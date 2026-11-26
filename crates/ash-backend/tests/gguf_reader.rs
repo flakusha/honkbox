@@ -3,6 +3,7 @@
 //! Every test owns a unique temp directory under `TMPDIR` with PID, timestamp
 //! and a local collision counter; RAII removes it on every exit path.
 #![cfg(feature = "ash-compute")]
+#![allow(clippy::float_cmp, clippy::too_many_lines)] // generated fixtures use exact float constants and one long rejection table
 use honkbox_ash_backend::checkpoint::{GgufMap, GgufType, GgufValue, decode_gguf_tensor};
 use std::fs;
 use std::io::ErrorKind;
@@ -153,11 +154,11 @@ fn kv_f64(key: &str, value: f64) -> Kv {
     kv_scalar(key, 12, bytes.0)
 }
 
-fn kv_array(key: &str, elem_type: u32, count: u64, elements: Vec<u8>) -> Kv {
+fn kv_array(key: &str, elem_type: u32, count: u64, elements: &[u8]) -> Kv {
     let mut bytes = Bytes::default();
     bytes.u32(elem_type);
     bytes.u64(count);
-    bytes.raw(&elements);
+    bytes.raw(elements);
     kv_raw(key.as_bytes(), 9, bytes.0)
 }
 
@@ -189,8 +190,9 @@ fn declared_alignment(kvs: &[Kv]) -> u32 {
     kvs.iter()
         .find(|kv| kv.key.as_slice() == &b"general.alignment"[..] && kv.type_id == 4)
         .and_then(|kv| kv.value.get(..4))
-        .map(|bytes| u32::from_le_bytes(bytes.try_into().expect("u32 bytes")))
-        .unwrap_or(32)
+        .map_or(32, |bytes| {
+            u32::from_le_bytes(bytes.try_into().expect("u32 bytes"))
+        })
 }
 
 fn build(version: u32, kvs: &[Kv], tensors: &[TensorSpec], payload: &[u8]) -> Vec<u8> {
@@ -226,7 +228,7 @@ fn build_with_counts(
     }
     for entry in tensors {
         bytes.bytes(entry.name.as_bytes());
-        bytes.u32(entry.dims.len() as u32);
+        bytes.u32(u32::try_from(entry.dims.len()).expect("dimension count fits u32"));
         for dim in &entry.dims {
             bytes.i64(*dim);
         }
@@ -354,12 +356,12 @@ fn parses_all_scalar_kv_types_and_nested_arrays() {
     u32_elements.u32(1);
     u32_elements.u32(2);
     u32_elements.u32(3);
-    kvs.push(kv_array("t.arr.u32", 4, 3, u32_elements.0));
+    kvs.push(kv_array("t.arr.u32", 4, 3, &u32_elements.0));
 
     let mut string_elements = Bytes::default();
     string_elements.bytes(b"a");
     string_elements.bytes(b"bb");
-    kvs.push(kv_array("t.arr.str", 8, 2, string_elements.0));
+    kvs.push(kv_array("t.arr.str", 8, 2, &string_elements.0));
 
     let mut inner = Bytes::default();
     inner.u32(0);
@@ -422,10 +424,10 @@ fn exact_lookup_wins_over_aliases_and_reads_only_requested_bytes() {
     let tensors = vec![tensor("primary", &[2], 0, 0), tensor("legacy", &[2], 0, 32)];
     let mut payload = vec![0u8; 40];
     for (index, value) in payload.iter_mut().enumerate().take(8) {
-        *value = (index + 1) as u8;
+        *value = u8::try_from(index + 1).expect("index fits u8");
     }
     for (index, value) in payload.iter_mut().enumerate().skip(32) {
-        *value = (100 + index) as u8;
+        *value = u8::try_from(100 + index).expect("index fits u8");
     }
     let bytes = build(3, &base_kvs(None), &tensors, &payload);
     let path = dir.write("aliases.gguf", &bytes);
@@ -541,7 +543,7 @@ fn rejects_malformed_truncated_and_oversized_inputs() {
     let mut odd_alignment = base_kvs(None);
     odd_alignment.push(kv_u32("general.alignment", 12));
     let mut huge_alignment = base_kvs(None);
-    huge_alignment.push(kv_u32("general.alignment", u32::MAX & !7));
+    huge_alignment.push(kv_u32("general.alignment", !7));
     let mut bad_type = base_kvs(None);
     bad_type.push(kv_raw(b"t.bad", 13, vec![]));
     let mut bad_bool = base_kvs(None);
@@ -553,11 +555,11 @@ fn rejects_malformed_truncated_and_oversized_inputs() {
     let mut huge_string = base_kvs(None);
     huge_string.push(kv_raw(b"t.huge", 8, u64::MAX.to_le_bytes().to_vec()));
     let mut bad_array_type = base_kvs(None);
-    bad_array_type.push(kv_array("t.arr", 13, 0, vec![]));
+    bad_array_type.push(kv_array("t.arr", 13, 0, &[]));
     let mut overflow_array = base_kvs(None);
-    overflow_array.push(kv_array("t.arr", 10, u64::MAX, vec![]));
+    overflow_array.push(kv_array("t.arr", 10, u64::MAX, &[]));
     let mut oversized_array = base_kvs(None);
-    oversized_array.push(kv_array("t.arr", 0, (16 * 1024 * 1024) + 1, vec![]));
+    oversized_array.push(kv_array("t.arr", 0, (16 * 1024 * 1024) + 1, &[]));
     let mut deep_array = base_kvs(None);
     deep_array.push(kv_raw(b"t.deep", 9, nested_arrays(5)));
 

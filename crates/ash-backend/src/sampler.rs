@@ -114,6 +114,148 @@ impl DdimStep {
     }
 }
 
+/// One Euler-a (ancestral) denoising step, computed on the host in f32.
+///
+/// Mirrors the sigma-space update in stable-diffusion.cpp `sample_euler_ancestral`
+/// (MIT, leejet 2023); the equations are reimplemented here, no upstream source
+/// text is copied. `denoised` is the model output at `sigma`; caller-supplied
+/// `noise` is used only when `eta > 0`, so this stays device-independent.
+///
+/// Provenance: MIT upstream step-update equation, white-room reimplementation.
+#[allow(clippy::float_cmp)] // sigma grid endpoints are exact zero
+pub fn euler_a_step(
+    latent: &[f32],
+    denoised: &[f32],
+    sigma: f32,
+    sigma_next: f32,
+    eta: f32,
+    noise: Option<&[f32]>,
+) -> Result<Vec<f32>, VkError> {
+    if latent.is_empty() || latent.len() != denoised.len() {
+        return Err(VkError::Device(
+            "euler-a: non-empty latent and denoised of equal length required".into(),
+        ));
+    }
+    if !sigma.is_finite()
+        || sigma <= 0.0
+        || !sigma_next.is_finite()
+        || sigma_next < 0.0
+        || sigma_next > sigma
+    {
+        return Err(VkError::Device("euler-a: invalid sigma pair".into()));
+    }
+    if !eta.is_finite() || eta < 0.0 {
+        return Err(VkError::Device(
+            "euler-a: eta must be finite and non-negative".into(),
+        ));
+    }
+    if sigma_next == 0.0 {
+        return Ok(denoised.to_vec());
+    }
+    if eta == 0.0 {
+        let ratio = sigma_next / sigma;
+        return Ok(latent
+            .iter()
+            .zip(denoised)
+            .map(|(x, d)| ratio * x + (1.0 - ratio) * d)
+            .collect());
+    }
+    let noise =
+        noise.ok_or_else(|| VkError::Device("euler-a: noise required when eta > 0".into()))?;
+    if noise.len() != latent.len() {
+        return Err(VkError::Device("euler-a: noise length mismatch".into()));
+    }
+    let from_sq = sigma * sigma;
+    let to_sq = sigma_next * sigma_next;
+    let term = to_sq * (from_sq - to_sq) / from_sq;
+    let sigma_up = sigma_next.min(eta * term.max(0.0).sqrt());
+    let down_sq = to_sq - sigma_up * sigma_up;
+    let sigma_down = if down_sq > 0.0 { down_sq.sqrt() } else { 0.0 };
+    let ratio = sigma_down / sigma;
+    Ok(latent
+        .iter()
+        .zip(denoised)
+        .zip(noise)
+        .map(|((x, d), n)| ratio * x + (1.0 - ratio) * d + n * sigma_up)
+        .collect())
+}
+
+/// One DPM++ 2M step, computed on the host in f32.
+///
+/// Mirrors `sample_dpmpp_2m` in stable-diffusion.cpp (MIT, leejet 2023).
+/// Pass `old_denoised` and `sigma_prev` together after the first step;
+/// omitting both selects the upstream first-step update. No kernel, model or
+/// download is involved.
+///
+/// Provenance: MIT upstream step-update equation, white-room reimplementation.
+#[allow(clippy::float_cmp)] // sigma grid endpoints are exact zero
+pub fn dpmpp_2m_step(
+    latent: &[f32],
+    denoised: &[f32],
+    old_denoised: Option<&[f32]>,
+    sigma_prev: Option<f32>,
+    sigma: f32,
+    sigma_next: f32,
+) -> Result<Vec<f32>, VkError> {
+    if latent.is_empty() || latent.len() != denoised.len() {
+        return Err(VkError::Device(
+            "dpm++-2m: non-empty latent and denoised of equal length required".into(),
+        ));
+    }
+    if old_denoised.is_some() != sigma_prev.is_some() {
+        return Err(VkError::Device(
+            "dpm++-2m: old_denoised and sigma_prev must be supplied together".into(),
+        ));
+    }
+    if let Some(old) = old_denoised
+        && old.len() != latent.len()
+    {
+        return Err(VkError::Device(
+            "dpm++-2m: old denoised length mismatch".into(),
+        ));
+    }
+    if !sigma.is_finite()
+        || sigma <= 0.0
+        || !sigma_next.is_finite()
+        || sigma_next < 0.0
+        || sigma_next > sigma
+    {
+        return Err(VkError::Device("dpm++-2m: invalid sigma pair".into()));
+    }
+    if let Some(prev) = sigma_prev
+        && (!prev.is_finite() || prev < sigma)
+    {
+        return Err(VkError::Device(
+            "dpm++-2m: sigma_prev must be >= sigma".into(),
+        ));
+    }
+    if sigma_next == 0.0 {
+        return Ok(denoised.to_vec());
+    }
+    let h = (sigma / sigma_next).ln();
+    let a = sigma_next / sigma;
+    let b = (-h).exp() - 1.0;
+    let (Some(old), Some(prev)) = (old_denoised, sigma_prev) else {
+        return Ok(latent
+            .iter()
+            .zip(denoised)
+            .map(|(x, d)| a * x - b * d)
+            .collect());
+    };
+    let h_last = (prev / sigma).ln();
+    let r = h_last / h;
+    if !r.is_finite() || r <= 0.0 {
+        return Err(VkError::Device("dpm++-2m: degenerate step ratio".into()));
+    }
+    let weight = 1.0 / (2.0 * r);
+    Ok(latent
+        .iter()
+        .zip(denoised)
+        .zip(old)
+        .map(|((x, d), o)| a * x - b * ((1.0 + weight) * d - weight * o))
+        .collect())
+}
+
 /// Deterministic Gaussian `N(0, 1)` latent noise, derived only from a seed
 /// and an index.
 ///
@@ -161,94 +303,6 @@ pub fn seeded_uniform_noise(len: usize, seed: u64) -> Result<Vec<f32>, VkError> 
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn device() -> Option<Arc<VulkanDevice>> {
-        match VulkanDevice::headless() {
-            Ok(device) => Some(Arc::new(device)),
-            Err(VkError::Loader(_) | VkError::NoDevices | VkError::NoComputeQueue) => {
-                eprintln!("skipping: no usable Vulkan environment");
-                None
-            }
-            Err(e) => panic!("vulkan api failed: {e:?}"),
-        }
-    }
-
-    fn cpu_step(latent: &[f32], prediction: &[f32], alphas: DdimAlphas) -> Vec<f32> {
-        latent
-            .iter()
-            .zip(prediction)
-            .map(|(x, eps)| {
-                let x0 = (x - alphas.sqrt_one_minus_alpha * eps) / alphas.sqrt_alpha;
-                alphas.sqrt_alpha_prev * x0 + alphas.sqrt_one_minus_alpha_prev * eps
-            })
-            .collect()
-    }
-
-    #[test]
-    fn alphas_reject_out_of_range_cumprod() {
-        assert!(DdimAlphas::from_cumprod(0.0, 0.9).is_err());
-        assert!(DdimAlphas::from_cumprod(1.1, 0.9).is_err());
-        assert!(DdimAlphas::from_cumprod(f32::NAN, 0.9).is_err());
-        assert!(DdimAlphas::from_cumprod(0.8, -0.1).is_err());
-        let alphas = DdimAlphas::from_cumprod(0.8, 0.9).expect("valid alphas");
-        assert!((alphas.sqrt_alpha - 0.8_f32.sqrt()).abs() < 1e-6);
-        assert!((alphas.sqrt_alpha_prev - 0.9_f32.sqrt()).abs() < 1e-6);
-    }
-
-    #[cfg(feature = "ash-sd")]
-    #[test]
-    fn seeded_uniform_noise_is_standard_normal() {
-        const N: usize = 4096;
-        const SEED: u64 = 42;
-        let n = f64::from(u32::try_from(N).expect("sample count fits u32"));
-        let noise = seeded_uniform_noise(N, SEED).expect("noise");
-        assert_eq!(noise, seeded_uniform_noise(N, SEED).expect("noise"));
-        assert_ne!(noise, seeded_uniform_noise(N, SEED + 1).expect("noise"));
-        assert!(noise.iter().all(|v| v.is_finite()));
-
-        let mean = noise.iter().map(|v| f64::from(*v)).sum::<f64>() / n;
-        let variance = noise
-            .iter()
-            .map(|v| {
-                let d = f64::from(*v) - mean;
-                d * d
-            })
-            .sum::<f64>()
-            / n;
-        // P(|N(0, 1)| > 0.99) ~ 0.32; uniform noise has almost no tail here.
-        let tail_count = noise.iter().filter(|v| f64::from(**v).abs() > 0.99).count();
-        let tail = f64::from(u32::try_from(tail_count).expect("tail count fits u32")) / n;
-        assert!(mean.abs() < 0.05, "mean {mean}");
-        assert!((0.8..1.2).contains(&variance), "variance {variance}");
-        assert!((0.28..0.37).contains(&tail), "tail {tail}");
-    }
-
-    #[test]
-    fn ddim_step_dispatches_on_vulkan_device() {
-        let Some(device) = device() else { return };
-        let sampler = DdimStep::new(device).expect("pipeline");
-        let latent = [0.4_f32, -0.2, 0.9, -0.7, 0.1, 0.6, -0.3, 0.8];
-        let prediction = [-0.1_f32, 0.5, 0.2, -0.6, 0.3, -0.4, 0.7, 0.15];
-        let alphas = DdimAlphas::from_cumprod(0.8, 0.9).expect("alphas");
-        let expected = cpu_step(&latent, &prediction, alphas);
-        let actual = sampler
-            .run(&latent, &prediction, alphas)
-            .expect("ddim step");
-        assert_eq!(actual.len(), latent.len());
-        for (got, want) in actual.iter().zip(&expected) {
-            assert!((got - want).abs() < 1e-4, "got {got}, want {want}");
-        }
-    }
-
-    #[test]
-    fn ddim_step_rejects_bad_shapes() {
-        let Some(device) = device() else { return };
-        let sampler = DdimStep::new(device).expect("pipeline");
-        let alphas = DdimAlphas::from_cumprod(0.8, 0.9).expect("alphas");
-        assert!(sampler.run(&[], &[], alphas).is_err());
-        assert!(sampler.run(&[0.1], &[], alphas).is_err());
-        assert!(sampler.run(&[0.1], &[0.2, 0.3], alphas).is_err());
-    }
-}
+#[allow(clippy::excessive_precision)] // golden vectors are transcribed at reference precision
+#[path = "sampler/tests.rs"]
+mod tests;

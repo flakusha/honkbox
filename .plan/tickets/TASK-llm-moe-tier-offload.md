@@ -25,3 +25,6 @@ Policy idea from `Niko1221/Strata` (MIT — hot-expert residency with CPU fallba
 - [ ] Over-budget tier assignment is refused before load with the exact error named; a budget too small for one token keeps one token (existing clamp contract).
 - [ ] Cold experts complete on CPU with no request failure; placement is observable in metrics.
 - [ ] Unit tests use `StubLlm` only; no GPU, checkpoint, or download in any test.
+
+
+git issue: dd3db32

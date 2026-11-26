@@ -26,6 +26,8 @@ mod downloads;
 #[allow(dead_code)]
 #[path = "../src/formats.rs"]
 mod formats;
+#[path = "../src/job_journal.rs"]
+mod job_journal;
 #[allow(dead_code)]
 #[path = "../src/jobs.rs"]
 mod jobs;
@@ -44,6 +46,21 @@ mod raster;
 #[path = "../src/routes.rs"]
 mod routes;
 #[allow(dead_code)]
+#[path = "../src/salvo_app.rs"]
+mod salvo_app;
+#[allow(dead_code)]
+#[path = "../src/salvo_middleware.rs"]
+mod salvo_middleware;
+#[allow(dead_code)]
+#[path = "../src/salvo_routes/mod.rs"]
+mod salvo_routes;
+#[allow(dead_code)]
+#[path = "../src/salvo_support.rs"]
+mod salvo_support;
+#[allow(dead_code)]
+#[path = "../src/salvo_version.rs"]
+mod salvo_version;
+#[allow(dead_code)]
 #[path = "../src/svg.rs"]
 mod svg;
 #[allow(dead_code)]
@@ -53,19 +70,24 @@ mod swap;
 #[path = "../src/texture_postprocess.rs"]
 mod texture_postprocess;
 
+#[path = "support/listener.rs"]
+mod listener;
+
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
-use axum::{
-    Router,
-    body::{Body, to_bytes},
-    http::{Request, StatusCode},
-};
 use honkbox_api_types::ModelCatalog;
+use listener::TestServer;
+use reqwest::StatusCode;
 use serde_json::{Value, json};
-use tower::ServiceExt as _;
 
-use routes::{AppConfig, AuthConfig, app};
+use routes::{AppConfig, AuthConfig};
+
+/// Config handle: each helper call starts its own Salvo test server.
+#[derive(Clone)]
+struct TestApp {
+    config: Arc<AppConfig>,
+}
 
 const STATE_ENV: &str = "HONKBOX_RERANK_CONTRACT_STATE";
 const TEST_NAME: &str = "rerank_capability_follows_python_and_allowlist";
@@ -75,43 +97,45 @@ const STATES: [&str; 3] = [
     "python-enabled-with-slug",
 ];
 
-fn app_with_no_catalog() -> Router {
-    app(AppConfig {
-        recognition: Arc::new(honkbox_recognition_worker::StubRecognition),
-        auth: AuthConfig::default(),
-        dev: false,
-        web_dist_dir: "web-dist".into(),
-        catalog: Arc::new(RwLock::new(Arc::new(ModelCatalog {
-            object: "list".to_owned(),
-            data: Vec::new(),
-        }))),
-        roots: honkbox_registry::ModelRoots {
-            llm_dirs: Vec::new(),
-            comfyui_dirs: Vec::new(),
-            stt_dirs: Vec::new(),
-            tts_dirs: Vec::new(),
-            ocr_dirs: Vec::new(),
-        },
-        llm_model: None,
-        stt_model: None,
-        tts_model: None,
-        sd_model: None,
-        llm: Arc::new(honkbox_llm_worker::StubLlm::default()),
-        stt: Arc::new(honkbox_audio_worker::StubStt),
-        tts: Arc::new(honkbox_audio_worker::StubTts),
-        sd: Arc::new(honkbox_sd_core::StubPipeline),
-        swap: None,
-        embed: Arc::new(swap::stub_embed_cache()),
-        swap_max_ttl: Duration::from_hours(24),
-        data_dir: None,
-        artifacts: Arc::new(crate::artifacts::Registry::new(
-            None,
-            crate::config::DEFAULT_ARTIFACT_MAX_BYTES,
-        )),
-        vram_budget: None,
-        model_entries: Vec::new(),
-        downloads: Arc::new(downloads::DownloadManager::new(None).expect("download manager")),
-    })
+fn app_with_no_catalog() -> TestApp {
+    TestApp {
+        config: Arc::new(AppConfig {
+            recognition: Arc::new(honkbox_recognition_worker::StubRecognition),
+            auth: AuthConfig::default(),
+            dev: false,
+            web_dist_dir: "web-dist".into(),
+            catalog: Arc::new(RwLock::new(Arc::new(ModelCatalog {
+                object: "list".to_owned(),
+                data: Vec::new(),
+            }))),
+            roots: honkbox_registry::ModelRoots {
+                llm_dirs: Vec::new(),
+                comfyui_dirs: Vec::new(),
+                stt_dirs: Vec::new(),
+                tts_dirs: Vec::new(),
+                ocr_dirs: Vec::new(),
+            },
+            llm_model: None,
+            stt_model: None,
+            tts_model: None,
+            sd_model: None,
+            llm: Arc::new(honkbox_llm_worker::StubLlm::default()),
+            stt: Arc::new(honkbox_audio_worker::StubStt),
+            tts: Arc::new(honkbox_audio_worker::StubTts),
+            sd: Arc::new(honkbox_sd_core::StubPipeline),
+            swap: None,
+            embed: Arc::new(swap::stub_embed_cache()),
+            swap_max_ttl: Duration::from_hours(24),
+            data_dir: None,
+            artifacts: Arc::new(crate::artifacts::Registry::new(
+                None,
+                crate::config::DEFAULT_ARTIFACT_MAX_BYTES,
+            )),
+            vram_budget: None,
+            model_entries: Vec::new(),
+            downloads: Arc::new(downloads::DownloadManager::new(None).expect("download manager")),
+        }),
+    }
 }
 
 /// Publish exactly one facts snapshot for this child process. The allowlist
@@ -142,44 +166,24 @@ fn configure_for(state: &str) {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-async fn get_capabilities(app: &Router) -> Value {
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri("/v1/capabilities")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .expect("infallible");
-    assert_eq!(response.status(), StatusCode::OK);
-    let bytes = to_bytes(response.into_body(), usize::MAX)
-        .await
-        .expect("body");
-    serde_json::from_slice(&bytes).expect("capabilities JSON")
+async fn get_capabilities(app: &TestApp) -> Value {
+    let server = TestServer::start(salvo_app::router(&app.config)).await;
+    let response = server.get("/v1/capabilities").await;
+    server.shutdown().await;
+    assert_eq!(response.status, StatusCode::OK);
+    response.json().expect("capabilities JSON")
 }
 
-async fn post_rerank(app: &Router) -> (StatusCode, String) {
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/v1/rerank")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    json!({"query": "q", "texts": ["alpha", "beta"]}).to_string(),
-                ))
-                .unwrap(),
+async fn post_rerank(app: &TestApp) -> (StatusCode, String) {
+    let server = TestServer::start(salvo_app::router(&app.config)).await;
+    let response = server
+        .post_json(
+            "/v1/rerank",
+            &json!({"query": "q", "texts": ["alpha", "beta"]}),
         )
-        .await
-        .expect("infallible");
-    let status = response.status();
-    let bytes = to_bytes(response.into_body(), usize::MAX)
-        .await
-        .expect("body");
-    (status, String::from_utf8_lossy(&bytes).into_owned())
+        .await;
+    server.shutdown().await;
+    (response.status, response.text())
 }
 
 async fn run_state(state: &str) {

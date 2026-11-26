@@ -1,6 +1,8 @@
 # FEAT: Pure-Vulkan (`ash`) inference backend
 
-Status: Done
+Status: done
+
+Status evidence: FIXED-ash-e2e-2026-11-24.md + promotion gates (TASK-ash-backend-promote done) (reconciled 2026-11-29)
 Priority: P1
 Epic: epic-full-ai-cycle
 Owner: ash-vulkan lane
@@ -1042,3 +1044,6 @@ no local checkpoint configured (skip path, as designed).
 decisions.
 
 **Resolved:** 2026-11-25 registry-driven close: git issue hash unknown
+
+
+git issue: dcbb860

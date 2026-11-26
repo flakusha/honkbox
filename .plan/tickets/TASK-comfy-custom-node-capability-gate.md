@@ -159,3 +159,6 @@ bun run check
 HONKBOX_COMFY_LIVE=1 cargo test --locked -p honkbox-server \
   --test comfy_workflows -- --ignored --nocapture
 ```
+
+
+git issue: 6a93639

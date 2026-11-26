@@ -6,16 +6,17 @@
 //! fallback and no shared ranker process: the seam owns a temp job dir and a
 //! supervised child for every request.
 
-use axum::{
-    Json,
-    body::Bytes,
-    http::StatusCode,
-    response::{IntoResponse, Response},
-};
 use honkbox_api_types::{RerankItem, RerankRequest, RerankResult};
+#[allow(
+    unused_imports,
+    reason = "ResBody is used by the rerank harness via super::*"
+)]
+use salvo::http::{ResBody, StatusCode};
+use salvo::prelude::{Response, Text};
 use serde::Deserialize;
 use utoipa::ToSchema;
 
+use super::openai_constraints::json_response;
 use super::runtime_config::{python_allowlist, rerank_supported};
 
 use super::python_sidecar;
@@ -89,19 +90,26 @@ fn candidates(body: &RerankBody) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Plain text response with the original `(StatusCode, String)` wire shape.
+fn text_response(status: StatusCode, message: String) -> Response {
+    let mut response = Response::new();
+    response.status_code(status);
+    response.render(Text::Plain(message));
+    response
+}
+
 /// One bad request, as a plain text response (TEI/Jina flavor).
 fn bad_request(message: &str) -> Response {
-    (StatusCode::BAD_REQUEST, message.to_owned()).into_response()
+    text_response(StatusCode::BAD_REQUEST, message.to_owned())
 }
 
 /// Named 501 for an unconfigured ranker, shared by both guards below.
 fn no_ranker() -> Response {
-    (
+    text_response(
         StatusCode::NOT_IMPLEMENTED,
         "rerank unavailable: no ranker model configured; see GET /v1/capabilities rerank"
             .to_owned(),
     )
-        .into_response()
 }
 
 /// Shape sidecar scores into the wire result: stable order, `top_n` cut,
@@ -132,7 +140,7 @@ fn scored_result(
 }
 
 /// Shared implementation behind both route registrations.
-async fn rerank(body: Bytes) -> Response {
+async fn rerank(body: Vec<u8>) -> Response {
     let body: RerankBody = match serde_json::from_slice(&body) {
         Ok(body) => body,
         Err(err) => return bad_request(&format!("invalid rerank request: {err}")),
@@ -163,9 +171,9 @@ async fn rerank(body: Bytes) -> Response {
     let scores = match python_sidecar::rank(&request.query, texts.as_slice(), &model).await {
         Ok(scores) => scores,
         Err(err) if err.starts_with(python_sidecar::UNAVAILABLE_PREFIX) => {
-            return (StatusCode::NOT_IMPLEMENTED, err).into_response();
+            return text_response(StatusCode::NOT_IMPLEMENTED, err);
         }
-        Err(err) => return (StatusCode::INTERNAL_SERVER_ERROR, err).into_response(),
+        Err(err) => return text_response(StatusCode::INTERNAL_SERVER_ERROR, err),
     };
 
     let result = scored_result(
@@ -175,7 +183,7 @@ async fn rerank(body: Bytes) -> Response {
         request.top_n,
         request.return_text.unwrap_or(false),
     );
-    Json(result).into_response()
+    json_response(StatusCode::OK, result)
 }
 
 /// `POST /v1/rerank` — TEI `texts[]` or Jina `documents[]` in, ranked items out.
@@ -190,7 +198,7 @@ async fn rerank(body: Bytes) -> Response {
         (status = 500, description = "Rerank failed")
     )
 )]
-pub(crate) async fn post_rerank(body: Bytes) -> Response {
+pub(crate) async fn post_rerank(body: Vec<u8>) -> Response {
     rerank(body).await
 }
 
@@ -206,48 +214,10 @@ pub(crate) async fn post_rerank(body: Bytes) -> Response {
         (status = 500, description = "Rerank failed")
     )
 )]
-pub(crate) async fn post_rerank_slash(body: Bytes) -> Response {
+pub(crate) async fn post_rerank_slash(body: Vec<u8>) -> Response {
     rerank(body).await
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn stubbed_scores_produce_a_valid_ranked_result() {
-        let texts = ["alpha".to_owned(), "beta".to_owned(), "gamma".to_owned()];
-        let result = scored_result(
-            "ranker:stub".to_owned(),
-            &texts,
-            vec![0.1, 0.9, 0.5],
-            Some(2),
-            true,
-        );
-        assert_eq!(result.model, "ranker:stub");
-        assert_eq!(result.results.len(), 2);
-        assert_eq!(result.results[0].index, 1);
-        assert_eq!(result.results[0].text.as_deref(), Some("beta"));
-        assert_eq!(result.results[1].index, 2);
-        assert_eq!(result.results[1].text.as_deref(), Some("gamma"));
-    }
-
-    #[tokio::test]
-    async fn unconfigured_rerank_route_returns_named_501() {
-        // The 501 must be produced before any slot, job dir or child
-        // process is touched; do not assert on global FACTS here, which
-        // other tests may have configured first.
-        let response = rerank(Bytes::from_static(
-            br#"{"query":"q","texts":["alpha","beta"]}"#,
-        ))
-        .await;
-        assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
-        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .expect("body");
-        assert!(
-            String::from_utf8_lossy(&body).contains("no ranker model configured"),
-            "{body:?}"
-        );
-    }
-}
+#[path = "rerank/tests.rs"]
+mod tests;

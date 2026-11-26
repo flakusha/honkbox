@@ -28,6 +28,8 @@ mod downloads;
 #[allow(dead_code)]
 #[path = "../src/formats.rs"]
 mod formats;
+#[path = "../src/job_journal.rs"]
+mod job_journal;
 #[allow(dead_code)]
 #[path = "../src/jobs.rs"]
 mod jobs;
@@ -55,20 +57,36 @@ mod swap;
 #[path = "../src/texture_postprocess.rs"]
 mod texture_postprocess;
 
+#[allow(dead_code)]
+#[path = "../src/salvo_app.rs"]
+mod salvo_app;
+#[allow(dead_code)]
+#[path = "../src/salvo_middleware.rs"]
+mod salvo_middleware;
+#[allow(dead_code)]
+#[path = "../src/salvo_routes/mod.rs"]
+mod salvo_routes;
+#[allow(dead_code)]
+#[path = "../src/salvo_support.rs"]
+mod salvo_support;
+#[allow(dead_code)]
+#[path = "../src/salvo_version.rs"]
+mod salvo_version;
+
+#[path = "support/listener.rs"]
+mod listener;
+
 use std::sync::{Arc, LazyLock, RwLock};
 
-use axum::{
-    Router,
-    body::{Body, to_bytes},
-    http::{HeaderMap, Request, StatusCode},
-};
 use honkbox_api_types::{ModelCapabilities, ModelCatalog, ModelCatalogEntry, ModelKind};
 use honkbox_audio_worker::{StubStt, StubTts};
 use honkbox_llm_worker::StubLlm;
+use listener::TestServer;
+use reqwest::StatusCode;
+use reqwest::header::HeaderMap;
 use serde_json::{Value, json};
-use tower::ServiceExt as _;
 
-use routes::{AppConfig, AuthConfig, app};
+use routes::{AppConfig, AuthConfig};
 
 /// Serializes this binary's tests: each installs a different ledger config
 /// on the process-global, so they must never overlap.
@@ -103,8 +121,8 @@ fn catalog_with(ids: &[&str]) -> ModelCatalog {
     }
 }
 
-fn test_app(catalog: ModelCatalog) -> Router {
-    app(AppConfig {
+fn test_app(catalog: ModelCatalog) -> AppConfig {
+    AppConfig {
         recognition: Arc::new(honkbox_recognition_worker::StubRecognition),
         auth: AuthConfig::default(),
         dev: false,
@@ -136,7 +154,7 @@ fn test_app(catalog: ModelCatalog) -> Router {
         vram_budget: None,
         model_entries: Vec::new(),
         downloads: Arc::new(downloads::DownloadManager::new(None).expect("download manager")),
-    })
+    }
 }
 
 fn completion_body(model: &str) -> Value {
@@ -147,26 +165,18 @@ fn completion_body(model: &str) -> Value {
 }
 
 /// `POST /v1/chat/completions`; returns (status, headers, body text).
-async fn completions(app: Router, body: Value) -> (StatusCode, HeaderMap, String) {
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/v1/chat/completions")
-                .header("content-type", "application/json")
-                .body(Body::from(body.to_string()))
-                .unwrap(),
+async fn completions(config: AppConfig, body: Value) -> (StatusCode, HeaderMap, String) {
+    let server = TestServer::start(salvo_app::router(&Arc::new(config))).await;
+    let response = server
+        .request(
+            TestServer::client()
+                .post(server.url("/v1/chat/completions"))
+                .json(&body),
         )
-        .await
-        .unwrap();
-    let status = response.status();
-    let headers = response.headers().clone();
-    let bytes = to_bytes(response.into_body(), 256 * 1024).await.unwrap();
-    (
-        status,
-        headers,
-        String::from_utf8_lossy(&bytes).into_owned(),
-    )
+        .await;
+    let result = (response.status, response.headers.clone(), response.text());
+    server.shutdown().await;
+    result
 }
 
 /// The serve-startup default shape (one GPU slot, unmanaged budgets), made

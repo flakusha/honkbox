@@ -1,0 +1,12 @@
+# Lane llamacpp-perf-resume — 2026-12-03
+
+- Claimed: 2026-12-03 by `resume-llamacpp-perf` on branch `feat/llamacpp-vulkan-perf` (worktree `tree/feat-llamacpp-vulkan-perf`).
+- Scope: ONE CPU-only, deterministic benchmark-harness slice — KV/quant label → conservative bytes-per-element check for `scripts/llm-bench/ceiling.ts`, shared in `scripts/llm-bench/lib.ts`, with hermetic unit tests in `scripts/llm-bench/lib.test.ts`. No GPU/Vulkan timing, no model downloads, no licence-gated fixtures, no vendor/Cargo/DTO changes.
+- Rebase: onto master `7a304cc`; no `downloads/*.rs` / `model_formats/*.rs` scaffolding dirs exist in this worktree, so none needed cleaning. Prior worker's uncommitted set was preserved: autostash left at `stash@{0}`; its cleanly-applied perf files remain in the worktree unstaged. Commit only this lane's files.
+
+## Outcome
+
+- Slice: `kvBytesPerElem(label)` in `lib.ts` maps honkbox's five labels to the same conservative bytes-per-element as Rust `KvQuant::bytes_per_element` (f16/bf16 → 2; q8_0/q4_0/iq4_nl → 1) and fails closed on unknown labels. `ceiling.ts` accepts `--kv-quant <label>` with `--kv-bytes-per-elem` retained as the explicit override. `lib.test.ts` gains three hermetic tests.
+- Rebase repair: weave duplicated `impl LlamaCppLlm` in `crates/llm-worker/src/backend.rs` (494 lines) and left doc/whitespace drift plus five `doc_markdown` warnings in the MoE commit; removed the duplicate, restored the MoE field doc/default, and fixed the warnings. Autostash conflicts in unrelated files were resolved to HEAD; the full pre-existing dirty set stays in `stash@{0}` and unstaged files.
+- Gates (all under `flock /tmp/cargo/serialize.lock`): `bunx dprint fmt` 0, `bunx dprint check` 0, `bunx oxlint` 0, `bun test --isolate scripts/llm-bench` 27 pass / 0 fail; `cargo fmt -p honkbox-llm-worker -- --check` 0; scoped `cargo clippy -p honkbox-llm-worker --lib -- -D warnings` 0. `clippy --all-targets` is red ONLY on unstaged stash residue in `crates/llm-worker/src/tests.rs` (widened `KvQuant` variants absent from HEAD), not on this lane's files. No DTO change → no `codegen:check`.
+- CLI smoke (synthetic, input-derived only): `--kv-quant q4_0` → 262144 bytes/token, 2147483648 at ctx 8192; adding `--kv-bytes-per-elem 2` → 524288 / 4294967296; unknown `q5_k` → exit 1 with `unknown KV quant label: q5_k`. No throughput claim; real GPU baseline remains blocked (research §5 item 9).

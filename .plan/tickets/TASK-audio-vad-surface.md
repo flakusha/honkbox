@@ -20,3 +20,9 @@ Resources: per-test audio fixture dirs; no shared `ort` session
 
 A build without the feature has `audio.vad = false` in capabilities; a build
 with it chunks speech without unbounded buffering.
+
+## Follow-up
+
+Turn detection (silence timeout plus semantic-stop composition) is owned by
+`TASK-voice-turn-detection.md`; this ticket remains done for VAD-to-STT
+chunking.

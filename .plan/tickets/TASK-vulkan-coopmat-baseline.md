@@ -1,13 +1,23 @@
 # TASK: Capability-gated RDNA3/RDNA4 Vulkan cooperative-matrix baseline
 
-Status: proposed
+Status: in_progress
 Priority: P1
 Epic: epic-full-ai-cycle
-Owner: unassigned
+Owner: honkbox-loop-fast (lane feat/ash-int8-coopmat-baseline)
 Acceptance: a test-only, capability-gated Ash quantized-matmul baseline runs on RDNA3/RDNA4 with the current scalar f32 path as fallback; full Vulkan op coverage includes `MUL_MAT_ID`/expert routing; numerical, same-window timing, and peak-memory evidence is recorded; no public backend flag or default change ships before review.
 Verification: `TMPDIR="$PWD/.tmp" cargo test --locked -p honkbox-ash-backend --features ash-compute coopmat -- --test-threads=1`; `HONKBOX_ASH_BENCH_DEVICE_INDEX=0 TMPDIR="$PWD/.tmp" XDG_CACHE_HOME="$PWD/.tmp/coopmat-shader-cache-$$" cargo test --locked -p honkbox-ash-backend --features ash-compute --test vulkan_coopmat_baseline -- --ignored --nocapture`; `TMPDIR="$PWD/.tmp" GGML_VK_VISIBLE_DEVICES=0 "$PWD/.tmp/llama-b11160-build/bin/test-backend-ops" test -b Vulkan0`; `bun run lint:rs`
 Links: `.tmp/research/llm-runtime-memory-2026-11-25.md`; `.tmp/research/vulkan-inference-catalogue-llm-2026-11-24.md`; `.tmp/research/vulkan-inference-components-2026-11-24.md`; `.plan/tickets/TASK-ash-backend-promote.md`; `crates/ash-backend/src/device.rs:47-86`; `crates/ash-backend/shaders/matmul.comp`; `crates/ash-backend/src/llm.rs:29-84`; `vendor/llama-cpp-sys-4-0.11.0/llama.cpp/ggml/src/ggml-vulkan/ggml-vulkan.cpp:2481-2495,2554-2568`; <https://github.com/ggml-org/llama.cpp/releases/tag/b11160>; <https://github.com/ggml-org/llama.cpp/discussions/31958>
 Resources: one isolated process per selected GPU; private test-only device selector; separate gitignored `.tmp/` build/shader-cache dirs; `--test-threads=1`; no concurrent honkbox server or GPU job; record GPU/driver/Mesa/RADV/CPU/power state and exact source pins.
+
+## Work landed (2026-11-29, lane feat/ash-int8-coopmat-baseline)
+
+- `a6a505d` feat(ash): test-only int8 coopmat baseline — capability probe, test-only `coopmat` cargo feature, private bench device selector, deterministic scalar-fallback selection with unit tests on synthetic capability records.
+- `a1324ca` feat(ash): test-only coopmat MUL_MAT_ID and per-channel scales — routed expert-id coverage (repeated, out-of-range, boundary) and per-channel scale dequantization on top of the scalar reference path.
+- `ffcde76` feat(ash): test-only grouped int8 coopmat quantization — grouped-scheme int8 kernels with tail/non-multiple shapes against the scalar fallback.
+
+Verification recorded in-lane: `cargo test --locked -p honkbox-ash-backend --features coopmat` — 210 passed / 5 ignored; clippy clean in changed files; all new shaders pass `glslangValidator`. All changes confined to `crates/ash-backend/**`.
+
+Still open (out of lane scope, unrun): GPU measurement evidence (same-window timing + peak memory, ticket §4), the numerical-acceptance table against hardware runs (§3 evidence), and the pinned b11160 upstream `test-backend-ops` full-suite run.
 
 ## Verified premise
 
@@ -137,3 +147,6 @@ the coopmat evidence; it does not fabricate a result.
 - New public CLI/config flags or a default backend change.
 - Cross-backend byte equality, model-weight redistribution, or shader-source
   copying from another project without provenance review.
+
+
+git issue: 629391f

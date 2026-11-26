@@ -1,6 +1,6 @@
 //! Shared Vulkan compute scaffold plus the first elementwise kernel.
 //!
-//! [`Kernel`] owns the shader, pipeline, descriptor set and command buffer;
+//! `Kernel` owns the shader, pipeline, descriptor set and command buffer;
 //! each op only validates, uploads, dispatches and decodes. All Vulkan calls
 //! go through [`crate::raw`], so unsafe stays confined to that module.
 //!
@@ -18,6 +18,18 @@ const ELEMENTWISE_LOCAL_SIZE: u32 = 64;
 pub(crate) static ELEMENTWISE_SPIRV: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/elementwise_add.spv"));
 pub(crate) static MATMUL_SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/matmul.spv"));
+#[cfg(feature = "coopmat")]
+pub(crate) static COOPMAT_SPIRV: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/coopmat_matmul.spv"));
+#[cfg(feature = "coopmat")]
+pub(crate) static COOPMAT_ID_SPIRV: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/coopmat_matmul_id.spv"));
+#[cfg(feature = "coopmat")]
+pub(crate) static COOPMAT_GROUPED_SPIRV: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/coopmat_grouped_matmul.spv"));
+#[cfg(feature = "coopmat")]
+pub(crate) static COOPMAT_GROUPED_ID_SPIRV: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/coopmat_grouped_matmul_id.spv"));
 pub(crate) static SOFTMAX_SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/softmax.spv"));
 pub(crate) static LAYER_NORM_SPIRV: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/layer_norm.spv"));
@@ -45,6 +57,8 @@ pub(crate) static ROPE_SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/
 pub(crate) static SWIGLU_SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/swiglu.spv"));
 pub(crate) static SHORT_CONV_SPIRV: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/short_conv.spv"));
+pub(crate) static DEQUANT_Q8_0_SPIRV: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/dequant_q8_0.spv"));
 
 /// Reinterpret a little-endian SPIR-V byte stream as Vulkan words.
 pub(crate) fn spirv_words(bytes: &[u8]) -> Vec<u32> {
@@ -244,7 +258,7 @@ impl Kernel {
         raw::destroy_shader_module(device.logical(), module);
     }
 
-    /// Bind `buffers` to the four bindings, dispatch, fence-wait, read output.
+    /// Bind four buffers, dispatch, fence-wait, read output.
     pub(crate) fn dispatch(
         &self,
         buffers: &[GpuBuffer<'_>],
@@ -253,19 +267,38 @@ impl Kernel {
         output_len: usize,
         workgroups: [u32; 3],
     ) -> Result<Vec<u8>, VkError> {
+        self.dispatch_slices(buffers, &sizes, output, output_len, workgroups)
+    }
+
+    /// Five-binding variant for grouped coopmat (extra scale table).
+    #[cfg(feature = "coopmat")]
+    pub(crate) fn dispatch5(
+        &self,
+        buffers: &[GpuBuffer<'_>],
+        sizes: [u64; 5],
+        output: usize,
+        output_len: usize,
+        workgroups: [u32; 3],
+    ) -> Result<Vec<u8>, VkError> {
+        self.dispatch_slices(buffers, &sizes, output, output_len, workgroups)
+    }
+
+    fn dispatch_slices(
+        &self,
+        buffers: &[GpuBuffer<'_>],
+        sizes: &[u64],
+        output: usize,
+        output_len: usize,
+        workgroups: [u32; 3],
+    ) -> Result<Vec<u8>, VkError> {
         let _guard = self
             .dispatch_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        assert_eq!(buffers.len(), 4, "shaders declare four bindings");
+        assert_eq!(buffers.len(), sizes.len(), "one size per binding");
         assert!(output < buffers.len(), "output binding must exist");
-        let handles = [
-            buffers[0].buffer,
-            buffers[1].buffer,
-            buffers[2].buffer,
-            buffers[3].buffer,
-        ];
-        raw::write_storage_descriptors(self.device.logical(), self.set, handles, sizes);
+        let handles: Vec<_> = buffers.iter().map(|buffer| buffer.buffer).collect();
+        raw::write_storage_descriptors(self.device.logical(), self.set, &handles, sizes);
         raw::reset_command_buffer(self.device.logical(), self.command)?;
         raw::record_dispatch(
             self.device.logical(),
@@ -376,72 +409,5 @@ impl ElementwiseAdd {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn device() -> Option<Arc<VulkanDevice>> {
-        match VulkanDevice::headless() {
-            Ok(device) => Some(Arc::new(device)),
-            Err(VkError::Loader(_) | VkError::NoDevices | VkError::NoComputeQueue) => None,
-            Err(e) => panic!("vulkan api failed: {e:?}"),
-        }
-    }
-
-    #[test]
-    fn embedded_shaders_are_valid_spirv() {
-        assert_eq!(spirv_words(ELEMENTWISE_SPIRV).first(), Some(&SPIRV_MAGIC));
-        assert_eq!(spirv_words(MATMUL_SPIRV).first(), Some(&SPIRV_MAGIC));
-        assert_eq!(spirv_words(SOFTMAX_SPIRV).first(), Some(&SPIRV_MAGIC));
-        assert_eq!(spirv_words(LAYER_NORM_SPIRV).first(), Some(&SPIRV_MAGIC));
-        assert_eq!(spirv_words(CONV2D_SPIRV).first(), Some(&SPIRV_MAGIC));
-        assert_eq!(spirv_words(SILU_SPIRV).first(), Some(&SPIRV_MAGIC));
-        assert_eq!(spirv_words(LEAKY_RELU_SPIRV).first(), Some(&SPIRV_MAGIC));
-        assert_eq!(spirv_words(GROUP_NORM_SPIRV).first(), Some(&SPIRV_MAGIC));
-        assert_eq!(
-            spirv_words(CONV_TRANSPOSE_SPIRV).first(),
-            Some(&SPIRV_MAGIC)
-        );
-        assert_eq!(spirv_words(RMS_NORM_SPIRV).first(), Some(&SPIRV_MAGIC));
-        assert_eq!(spirv_words(ROPE_SPIRV).first(), Some(&SPIRV_MAGIC));
-        assert_eq!(spirv_words(SWIGLU_SPIRV).first(), Some(&SPIRV_MAGIC));
-        assert_eq!(spirv_words(SHORT_CONV_SPIRV).first(), Some(&SPIRV_MAGIC));
-    }
-
-    #[test]
-    fn elementwise_add_dispatches_on_vulkan_device() {
-        let device = match VulkanDevice::headless() {
-            Ok(device) => Arc::new(device),
-            Err(VkError::Loader(_) | VkError::NoDevices | VkError::NoComputeQueue) => {
-                eprintln!("skipping: no usable Vulkan environment");
-                return;
-            }
-            Err(e) => panic!("vulkan api failed: {e:?}"),
-        };
-        let kernel = ElementwiseAdd::new(device).expect("pipeline creation");
-        // 4097 is deliberately not a multiple of the 64-wide local size: it
-        // exercises the shader's count guard and the workgroup ceil.
-        let lhs = vec![1.5_f32; 4097];
-        let rhs = vec![2.25_f32; 4097];
-        assert_eq!(
-            kernel.run(&lhs, &rhs).expect("gpu dispatch"),
-            vec![3.75; 4097]
-        );
-        assert!(matches!(kernel.run(&[], &[]), Err(VkError::Device(_))));
-    }
-
-    #[test]
-    fn elementwise_add_broadcasts_row_bias() {
-        let Some(device) = device() else { return };
-        let kernel = ElementwiseAdd::new(device).expect("pipeline");
-        let values = [1.0_f32, 2.0, 3.0, 4.0];
-        let bias = [0.5_f32, -0.5];
-        assert_eq!(
-            kernel.run_broadcast(&values, &bias).expect("broadcast"),
-            vec![1.5_f32, 1.5, 3.5, 3.5]
-        );
-        assert!(matches!(
-            kernel.run_broadcast(&values, &[1.0, 2.0, 3.0]),
-            Err(VkError::Device(_))
-        ));
-    }
-}
+#[path = "compute/tests.rs"]
+mod tests;

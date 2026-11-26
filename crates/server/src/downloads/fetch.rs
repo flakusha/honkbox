@@ -1,0 +1,340 @@
+use std::path::Path;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
+
+use honkbox_api_types::DownloadStatus;
+use sha2::{Digest, Sha256};
+use tokio::io::AsyncWriteExt as _;
+use tokio_stream::StreamExt as _;
+use tokio_util::sync::CancellationToken;
+
+use super::artifact_digest::write_artifact_meta;
+use super::metrics::{DOWNLOAD_BYTES, DOWNLOAD_FAILURES, kind_slot};
+use super::resume::{
+    ResumeInputs, hex_lower, negotiate_response, open_part, resume_state, send_get, strong_etag,
+};
+use super::sidecars::{record_meta, remove_sidecars, with_suffix};
+use super::state::{
+    ARTIFACT_META_SUFFIX, DownloadManager, Entry, Job, META_SUFFIX, Outcome, PART_FLUSH_FAILED,
+    PART_SUFFIX,
+};
+
+/// Remove the single-flight mapping only when it is still ours (a newer
+/// pull may have replaced it in the tiny cancelled-but-cleaning window).
+fn release_target(manager: &DownloadManager, target: &Path, id: &str) {
+    let mut in_flight = manager
+        .in_flight
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if in_flight.get(target).map(String::as_str) == Some(id) {
+        in_flight.remove(target);
+    }
+}
+
+/// Field-write helper (locks are never held across IO).
+fn patch_entry(entry: &Arc<Mutex<Entry>>, patch: impl FnOnce(&mut Entry)) {
+    let mut guard = entry
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    patch(&mut guard);
+}
+
+/// Task body: wait for a slot, fetch, then land the terminal state. The
+/// terminal write wins over a racing handler-side `cancelled` mark — the
+/// task owns the truth about the outcome.
+pub(super) async fn run_download(manager: Arc<DownloadManager>, job: Job) {
+    let token = entry_token(&job.entry);
+    let _permit = match token
+        .run_until_cancelled(Arc::clone(&manager.sem).acquire_owned())
+        .await
+    {
+        Some(Ok(permit)) => permit,
+        Some(Err(err)) => {
+            finish_failed(
+                &manager,
+                &job,
+                &format!("download scheduler failed: {err}"),
+                true,
+            )
+            .await;
+            return;
+        }
+        // Cancelled while queued: never started, just clean up.
+        None => return finish_cancelled(&manager, &job).await,
+    };
+    match fetch(&manager.client, &job, &token).await {
+        Outcome::Done => finish_done(&manager, &job, false),
+        Outcome::AlreadyPresent => finish_done(&manager, &job, true),
+        Outcome::Cancelled => finish_cancelled(&manager, &job).await,
+        Outcome::Failed { error, keep_part } => {
+            finish_failed(&manager, &job, &error, keep_part).await;
+        }
+        // Defensive: `fetch` resolves this internally; it never reaches here.
+        Outcome::RetryCold { .. } => {
+            finish_failed(&manager, &job, "unusable resume response", false).await;
+        }
+    }
+}
+
+/// Clone the entry's cancel handle (short lock).
+fn entry_token(entry: &Arc<Mutex<Entry>>) -> CancellationToken {
+    entry
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .token
+        .clone()
+}
+
+/// Terminal write: committed → `done` + rescan signal (the catalog refresh
+/// loop picks the file up with its normal slug).
+fn finish_done(manager: &DownloadManager, job: &Job, already_present: bool) {
+    release_target(manager, &job.target, &job.id);
+    patch_entry(&job.entry, |e| {
+        e.state = DownloadStatus::Done;
+        e.already_present = already_present;
+        e.error = None;
+    });
+    manager.rescan.notify_one();
+}
+
+/// Terminal write: failed → `failed` + failure metric. Sidecars survive
+/// unless the fetcher already removed them (checksum mismatch).
+async fn finish_failed(manager: &DownloadManager, job: &Job, error: &str, keep_part: bool) {
+    if !keep_part {
+        remove_sidecars(&job.target).await;
+    }
+    DOWNLOAD_FAILURES[kind_slot(job.kind)].fetch_add(1, Ordering::Relaxed);
+    release_target(manager, &job.target, &job.id);
+    patch_entry(&job.entry, |e| {
+        e.state = DownloadStatus::Failed;
+        e.error = Some(error.to_owned());
+    });
+}
+
+/// Terminal write: cancelled → `cancelled` + sidecar removal.
+async fn finish_cancelled(manager: &DownloadManager, job: &Job) {
+    remove_sidecars(&job.target).await;
+    release_target(manager, &job.target, &job.id);
+    patch_entry(&job.entry, |e| {
+        e.state = DownloadStatus::Cancelled;
+    });
+}
+
+/// Commit a fully fetched `.part`: honor an externally landed target,
+/// otherwise rename into place and drop the sidecar, persisting the
+/// verified digest (if the source published one and it matched) as the
+/// artifact provenance sidecar.
+async fn commit(job: &Job, part: &Path, verified: Option<String>) -> Outcome {
+    // Someone landed the file while we fetched: keep theirs, drop ours.
+    if job.target.is_file() {
+        remove_sidecars(&job.target).await;
+        let _ = tokio::fs::remove_file(with_suffix(&job.target, ARTIFACT_META_SUFFIX)).await;
+        return Outcome::AlreadyPresent;
+    }
+    if let Err(err) = tokio::fs::rename(part, &job.target).await {
+        return Outcome::failed(format!("commit rename failed: {err}"));
+    }
+    let _ = tokio::fs::remove_file(with_suffix(&job.target, META_SUFFIX)).await;
+    if let Some(sha256) = verified {
+        write_artifact_meta(&job.target, &sha256);
+    }
+    Outcome::Done
+}
+
+/// Terminal tail of a fetched stream: fsync, checksum enforcement (only
+/// when the source published one — a mismatch deletes the sidecars), then
+/// the commit rename, carrying the verified digest for provenance.
+async fn finalize(
+    job: &Job,
+    part: &Path,
+    file: tokio::fs::File,
+    hasher: Option<Sha256>,
+    expected: Option<String>,
+    done: u64,
+) -> Outcome {
+    if let Err(err) = file.sync_all().await {
+        tracing::warn!(path = %part.display(), %err, "part flush failed");
+        return Outcome::failed(PART_FLUSH_FAILED.to_owned());
+    }
+    drop(file);
+    let mut verified: Option<String> = None;
+    if let (Some(expected), Some(hash)) = (expected, hasher) {
+        let got = hex_lower(&hash.finalize());
+        if got != expected.to_ascii_lowercase() {
+            remove_sidecars(&job.target).await;
+            return Outcome::Failed {
+                error: format!("checksum mismatch: expected sha256 {expected}, got {got}"),
+                keep_part: false,
+            };
+        }
+        verified = Some(got);
+    }
+    let outcome = commit(job, part, verified).await;
+    if outcome == Outcome::Done {
+        patch_entry(&job.entry, |e| e.bytes_done = done);
+    }
+    outcome
+}
+
+/// The actual ranged fetch: ETag-gated resume negotiation, streamed writes
+/// with cancel-at-chunk-boundary, checksum verification, fsync + rename. An
+/// unusable resume response (416 / wrong offset / wrong `ETag`) self-heals:
+/// sidecars are dropped and the fetch is retried cold once.
+async fn fetch(client: &reqwest::Client, job: &Job, token: &CancellationToken) -> Outcome {
+    let part = with_suffix(&job.target, PART_SUFFIX);
+    let meta_path = with_suffix(&job.target, META_SUFFIX);
+    let mut cold_sha = None;
+    for cold_retry in [false, true] {
+        let outcome = fetch_attempt(
+            client,
+            job,
+            token,
+            &part,
+            &meta_path,
+            cold_retry,
+            cold_sha.clone(),
+        )
+        .await;
+        match outcome {
+            Outcome::RetryCold { saved_sha } => {
+                // Drop the poisoned prefix; carry its checksum into the cold
+                // retry so verification cannot silently disappear.
+                remove_sidecars(&job.target).await;
+                cold_sha = saved_sha;
+            }
+            terminal => return terminal,
+        }
+    }
+    // Unreachable: without a resume there is no Range to reject.
+    Outcome::failed("cold retry after unusable resume failed".to_owned())
+}
+
+/// One fetch attempt; `cold_retry` ignores the sidecar entirely.
+// Setup → negotiate → stream → finalize stays in one function so cancel
+// handling and sidecar state cannot drift apart.
+#[allow(clippy::too_many_lines)]
+async fn fetch_attempt(
+    client: &reqwest::Client,
+    job: &Job,
+    token: &CancellationToken,
+    part: &Path,
+    meta_path: &Path,
+    cold_retry: bool,
+    cold_sha: Option<String>,
+) -> Outcome {
+    // Another pull (or process) committed the file while we waited.
+    if job.target.is_file() {
+        remove_sidecars(&job.target).await;
+        return Outcome::AlreadyPresent;
+    }
+    let (saved, resumed_size) = if cold_retry {
+        (None, 0)
+    } else {
+        resume_state(part, meta_path, &job.url).await
+    };
+    let resume = resumed_size > 0
+        && saved
+            .as_ref()
+            .and_then(|meta| strong_etag(meta.etag.as_deref()))
+            .is_some();
+
+    patch_entry(&job.entry, |e| {
+        e.state = if resume {
+            DownloadStatus::Resuming
+        } else {
+            DownloadStatus::Running
+        };
+        e.bytes_done = if resume { resumed_size } else { 0 };
+        e.bytes_total = if resume {
+            saved.as_ref().and_then(|meta| meta.bytes_total)
+        } else {
+            None
+        };
+    });
+
+    let response = match send_get(client, job, token, saved.as_ref(), resumed_size, resume).await {
+        Ok(response) => response,
+        Err(outcome) => return outcome,
+    };
+    let negotiated = match negotiate_response(
+        response.status(),
+        response.headers(),
+        response.content_length(),
+        &ResumeInputs {
+            resume,
+            resumed_size,
+            saved_total: saved.as_ref().and_then(|meta| meta.bytes_total),
+            saved_sha: saved
+                .as_ref()
+                .and_then(|meta| meta.sha256.clone())
+                .or(cold_sha),
+            saved_etag: saved.as_ref().and_then(|meta| meta.etag.clone()),
+            fresh_sha: job.expected_sha.clone(),
+        },
+    ) {
+        Ok(negotiated) => negotiated,
+        Err(outcome) => return outcome,
+    };
+
+    patch_entry(&job.entry, |e| {
+        e.bytes_done = negotiated.start_done;
+        e.bytes_total = negotiated.total;
+        e.resumable = negotiated.can_resume;
+    });
+    record_meta(meta_path, job, &negotiated);
+
+    let (mut file, mut hasher) = match open_part(
+        part,
+        negotiated.append,
+        resumed_size,
+        negotiated.expected_sha.as_ref(),
+    )
+    .await
+    {
+        Ok(opened) => opened,
+        Err(outcome) => return outcome,
+    };
+
+    let stream = response.bytes_stream();
+    tokio::pin!(stream);
+    let mut done = negotiated.start_done;
+    loop {
+        let chunk = tokio::select! {
+            biased;
+            () = token.cancelled() => {
+                drop(file);
+                return Outcome::Cancelled;
+            }
+            item = stream.next() => match item {
+                Some(Ok(chunk)) => chunk,
+                Some(Err(err)) => {
+                    drop(file);
+                    // Connection loss and ENOSPC (write-side lands just
+                    // below) both come back here: transient failure,
+                    // sidecars kept.
+                    return Outcome::failed(format!("transfer failed: {err}"));
+                }
+                None => break,
+            }
+        };
+        if let Err(err) = file.write_all(&chunk).await {
+            return Outcome::failed(format!("write failed: {err}"));
+        }
+        if let Some(hash) = hasher.as_mut() {
+            hash.update(&chunk);
+        }
+        let chunk_len = u64::try_from(chunk.len()).unwrap_or(u64::MAX);
+        done += chunk_len;
+        DOWNLOAD_BYTES[kind_slot(job.kind)].fetch_add(chunk_len, Ordering::Relaxed);
+        patch_entry(&job.entry, |e| e.bytes_done = done);
+    }
+    finalize(
+        job,
+        part,
+        file,
+        hasher,
+        negotiated.expected_sha.clone(),
+        done,
+    )
+    .await
+}

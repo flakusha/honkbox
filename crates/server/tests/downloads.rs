@@ -24,6 +24,8 @@ mod downloads;
 #[allow(dead_code)]
 #[path = "../src/formats.rs"]
 mod formats;
+#[path = "../src/job_journal.rs"]
+mod job_journal;
 #[allow(dead_code)]
 #[path = "../src/jobs.rs"]
 mod jobs;
@@ -46,6 +48,25 @@ mod svg;
 #[allow(dead_code)]
 #[path = "../src/texture_postprocess.rs"]
 mod texture_postprocess;
+
+#[allow(dead_code)]
+#[path = "../src/salvo_app.rs"]
+mod salvo_app;
+#[allow(dead_code)]
+#[path = "../src/salvo_middleware.rs"]
+mod salvo_middleware;
+#[path = "../src/salvo_routes/mod.rs"]
+mod salvo_routes;
+#[allow(dead_code)]
+#[path = "../src/salvo_support.rs"]
+mod salvo_support;
+#[allow(dead_code)]
+#[path = "../src/salvo_version.rs"]
+mod salvo_version;
+
+#[path = "support/listener.rs"]
+mod listener;
+
 // Included only so `routes.rs`'s `crate::swap` paths resolve in this test
 // binary; the swap module itself is not exercised here.
 #[allow(dead_code)]
@@ -60,11 +81,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use axum::http::StatusCode;
 use honkbox_api_types::{DownloadKind, DownloadRequest, DownloadStatus};
+use listener::{ResponseEnvelope, TestServer};
+use reqwest::StatusCode;
 use routes::{AppConfig, AuthConfig};
 use sha2::{Digest, Sha256};
-use tower::ServiceExt as _;
 
 // ---------------------------------------------------------------- fixture
 
@@ -1102,35 +1123,21 @@ async fn failure_dto_has_no_absolute_path() {
 
 // ----------------------------------------------------------- route tests
 
-/// POST a JSON body at `/v1/downloads` (oneshot helper).
-async fn post_json(
-    app: &axum::Router,
-    body: &serde_json::Value,
-) -> axum::http::Response<axum::body::Body> {
-    app.clone()
-        .oneshot(
-            axum::http::Request::builder()
-                .method("POST")
-                .uri("/v1/downloads")
-                .header("content-type", "application/json")
-                .body(axum::body::Body::from(body.to_string()))
-                .expect("request"),
-        )
-        .await
-        .expect("response")
+/// POST a JSON body at `/v1/downloads`.
+async fn post_json(server: &TestServer, body: &serde_json::Value) -> ResponseEnvelope {
+    server.post_json("/v1/downloads", body).await
 }
 
-/// GET a URI via oneshot (helper for the polling loop).
-async fn get_uri(app: &axum::Router, uri: String) -> axum::http::Response<axum::body::Body> {
-    app.clone()
-        .oneshot(
-            axum::http::Request::builder()
-                .uri(uri)
-                .body(axum::body::Body::empty())
-                .expect("request"),
-        )
+/// GET a URI (helper for the polling loop).
+async fn get_uri(server: &TestServer, uri: String) -> ResponseEnvelope {
+    server.get(&uri).await
+}
+
+/// DELETE a URI on the test server.
+async fn delete_uri(server: &TestServer, uri: &str) -> ResponseEnvelope {
+    server
+        .request(TestServer::client().delete(server.url(uri)))
         .await
-        .expect("response")
 }
 
 /// Full app flow over the routes: 202 acceptance, poll to done, list,
@@ -1140,36 +1147,32 @@ async fn downloads_route_flow() {
     let root = temp_root("routes");
     let body = b"route-body".to_vec();
     let payload = body.clone();
-    let server = MockServer::new(move |_| MockResponse::once(200, Vec::new(), payload.clone()));
-    let app = routes::app(app_config(&root, manager(&root)));
+    let mock = MockServer::new(move |_| MockResponse::once(200, Vec::new(), payload.clone()));
+    let server = TestServer::start(salvo_app::router(&Arc::new(app_config(
+        &root,
+        manager(&root),
+    ))))
+    .await;
 
     // Bad payload: no source at all → 400.
-    let response = post_json(&app, &serde_json::json!({"kind": "llm"})).await;
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let response = post_json(&server, &serde_json::json!({"kind": "llm"})).await;
+    assert_eq!(response.status, StatusCode::BAD_REQUEST);
 
     // Happy path: POST → 202 with an id, then poll GET until done.
     let response = post_json(
-        &app,
-        &serde_json::json!({"url": server.url("route.gguf"), "kind": "llm"}),
+        &server,
+        &serde_json::json!({"url": mock.url("route.gguf"), "kind": "llm"}),
     )
     .await;
-    assert_eq!(response.status(), StatusCode::ACCEPTED);
-    let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
-        .await
-        .expect("body");
-    let accepted: honkbox_api_types::DownloadAccepted =
-        serde_json::from_slice(&bytes).expect("accepted dto");
+    assert_eq!(response.status, StatusCode::ACCEPTED);
+    let accepted: honkbox_api_types::DownloadAccepted = response.json().expect("accepted dto");
     let id = accepted.id;
 
     let mut done = None;
     for _ in 0..250 {
-        let response = get_uri(&app, format!("/v1/downloads/{id}")).await;
-        assert_eq!(response.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
-            .await
-            .expect("body");
-        let state: honkbox_api_types::DownloadState =
-            serde_json::from_slice(&bytes).expect("state dto");
+        let response = get_uri(&server, format!("/v1/downloads/{id}")).await;
+        assert_eq!(response.status, StatusCode::OK);
+        let state: honkbox_api_types::DownloadState = response.json().expect("state dto");
         if state.state == DownloadStatus::Done {
             done = Some(state);
             break;
@@ -1186,40 +1189,25 @@ async fn downloads_route_flow() {
     );
 
     // List contains the download.
-    let response = get_uri(&app, "/v1/downloads".to_owned()).await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let bytes = axum::body::to_bytes(response.into_body(), 256 * 1024)
-        .await
-        .expect("body");
-    let list: honkbox_api_types::DownloadList = serde_json::from_slice(&bytes).expect("list");
+    let response = get_uri(&server, "/v1/downloads".to_owned()).await;
+    assert_eq!(response.status, StatusCode::OK);
+    let list: honkbox_api_types::DownloadList = response.json().expect("list");
     assert!(list.downloads.iter().any(|d| d.id == id));
 
     // Cancel after done → 409; unknown id → 404 (DELETE and GET).
-    let delete = |uri: String, app: axum::Router| async move {
-        app.oneshot(
-            axum::http::Request::builder()
-                .method("DELETE")
-                .uri(uri)
-                .body(axum::body::Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("response")
-    };
     assert_eq!(
-        delete(format!("/v1/downloads/{id}"), app.clone())
+        delete_uri(&server, &format!("/v1/downloads/{id}"))
             .await
-            .status(),
+            .status,
         StatusCode::CONFLICT
     );
     assert_eq!(
-        delete("/v1/downloads/dl_unknown".to_owned(), app.clone())
-            .await
-            .status(),
+        delete_uri(&server, "/v1/downloads/dl_unknown").await.status,
         StatusCode::NOT_FOUND
     );
-    let response = get_uri(&app, "/v1/downloads/dl_unknown".to_owned()).await;
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let response = get_uri(&server, "/v1/downloads/dl_unknown".to_owned()).await;
+    assert_eq!(response.status, StatusCode::NOT_FOUND);
+    server.shutdown().await;
     std::fs::remove_dir_all(&root).ok();
 }
 
@@ -1257,14 +1245,11 @@ async fn catalog_route_merges_snapshot_and_budget() {
         }],
     };
     *config.catalog.write().expect("catalog lock") = std::sync::Arc::new(snapshot);
-    let app = routes::app(config);
+    let server = TestServer::start(salvo_app::router(&Arc::new(config))).await;
 
-    let response = get_uri(&app, "/v1/catalog".to_owned()).await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let bytes = axum::body::to_bytes(response.into_body(), 256 * 1024)
-        .await
-        .expect("body");
-    let list: honkbox_api_types::CatalogList = serde_json::from_slice(&bytes).expect("list dto");
+    let response = get_uri(&server, "/v1/catalog".to_owned()).await;
+    assert_eq!(response.status, StatusCode::OK);
+    let list: honkbox_api_types::CatalogList = response.json().expect("list dto");
     assert_eq!(list.object, "list");
     assert_ne!(list.data.len(), 0);
     let llama = list
@@ -1285,22 +1270,25 @@ async fn catalog_route_merges_snapshot_and_budget() {
         .find(|entry| entry.id == "flux1-schnell-bf16")
         .expect("curated flux entry");
     assert!(flux.local.is_none());
+    server.shutdown().await;
 }
 
 /// POST without a managed models root maps the enqueue error to 500.
 #[tokio::test]
 async fn post_without_models_root_is_500() {
     let root = temp_root("noroot");
-    let app = routes::app(app_config(
+    let server = TestServer::start(salvo_app::router(&Arc::new(app_config(
         &root,
         Arc::new(downloads::DownloadManager::new(None).expect("manager")),
-    ));
+    ))))
+    .await;
     let response = post_json(
-        &app,
+        &server,
         &serde_json::json!({"url": "http://127.0.0.1:9/x.gguf", "kind": "llm"}),
     )
     .await;
-    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(response.status, StatusCode::INTERNAL_SERVER_ERROR);
+    server.shutdown().await;
     std::fs::remove_dir_all(&root).ok();
 }
 

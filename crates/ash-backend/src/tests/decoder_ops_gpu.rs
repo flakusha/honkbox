@@ -1,4 +1,4 @@
-#![allow(clippy::cast_possible_truncation)]
+#![allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)] // small test indices are exact in f32/f64
 
 use super::*;
 use crate::{
@@ -146,7 +146,7 @@ fn ash_decoder_ops_gpu_rope_cpu_reference() {
                 &out,
                 &reference_rope(&values, 8, position, rotary_dim, 500.0),
             );
-            for (index, head) in out.chunks_exact(8).enumerate() {
+            for (index, head) in out.as_chunks::<8>().0.iter().enumerate() {
                 let source = &values[index * 8..index * 8 + 8];
                 assert_eq!(
                     &head[rotary_dim..],
@@ -463,7 +463,7 @@ fn ash_decoder_ops_gpu_rope_dispatch_on_vulkan_device() {
                 &actual,
                 &reference_rope(&values, 8, position, rotary_dim, 10_000.0),
             );
-            for (index, head) in actual.chunks_exact(8).enumerate() {
+            for (index, head) in actual.as_chunks::<8>().0.iter().enumerate() {
                 let source = &values[index * 8..index * 8 + 8];
                 assert_eq!(&head[rotary_dim..], &source[rotary_dim..], "tail changed");
             }

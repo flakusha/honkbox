@@ -28,6 +28,8 @@ mod downloads;
 #[allow(dead_code)]
 #[path = "../src/formats.rs"]
 mod formats;
+#[path = "../src/job_journal.rs"]
+mod job_journal;
 #[allow(dead_code)]
 #[path = "../src/jobs.rs"]
 mod jobs;
@@ -55,20 +57,34 @@ mod swap;
 #[path = "../src/texture_postprocess.rs"]
 mod texture_postprocess;
 
+#[allow(dead_code)]
+#[path = "../src/salvo_app.rs"]
+mod salvo_app;
+#[allow(dead_code)]
+#[path = "../src/salvo_middleware.rs"]
+mod salvo_middleware;
+#[allow(dead_code)]
+#[path = "../src/salvo_routes/mod.rs"]
+mod salvo_routes;
+#[allow(dead_code)]
+#[path = "../src/salvo_support.rs"]
+mod salvo_support;
+#[allow(dead_code)]
+#[path = "../src/salvo_version.rs"]
+mod salvo_version;
+
+#[path = "support/listener.rs"]
+mod listener;
+
 use std::sync::{Arc, RwLock};
 
-use axum::{
-    Router,
-    body::{Body, to_bytes},
-    http::{Request, StatusCode},
-};
 use honkbox_api_types::ModelCatalog;
 use honkbox_audio_worker::{StubStt, StubTts};
 use honkbox_llm_worker::StubLlm;
+use listener::TestServer;
+use routes::{AppConfig, AuthConfig, AuthMode, set_env_var};
+use salvo::http::StatusCode;
 use serde_json::Value;
-use tower::ServiceExt as _;
-
-use routes::{AppConfig, AuthConfig, AuthMode, app, set_env_var};
 
 /// Per-test env-var NAMEs: `std::env` is process-global and tests run in
 /// parallel threads, so every test owns a unique name (values never
@@ -77,8 +93,8 @@ const KEY_ENV: &str = "HONKBOX_TEST_AUTH_KEY";
 const EMPTY_ENV: &str = "HONKBOX_TEST_AUTH_EMPTY_KEY";
 const ROTATION_ENV: &str = "HONKBOX_TEST_AUTH_ROTATION_KEY";
 
-fn bearer_app(auth: AuthConfig) -> Router {
-    app(AppConfig {
+fn bearer_app(auth: AuthConfig) -> Arc<AppConfig> {
+    Arc::new(AppConfig {
         recognition: Arc::new(honkbox_recognition_worker::StubRecognition),
         auth,
         dev: false,
@@ -125,18 +141,20 @@ fn bearer_auth() -> AuthConfig {
 }
 
 /// GET `path` with an optional Authorization header; returns (status, body).
-async fn get(app: Router, path: &str, authorization: Option<&str>) -> (StatusCode, String) {
-    let mut builder = Request::builder().uri(path);
+async fn get(
+    app: &Arc<AppConfig>,
+    path: &str,
+    authorization: Option<&str>,
+) -> (StatusCode, String) {
+    let server = TestServer::start(salvo_app::router(app)).await;
+    let mut request = TestServer::client().get(server.url(path));
     if let Some(value) = authorization {
-        builder = builder.header("authorization", value);
+        request = request.header("authorization", value);
     }
-    let response = app
-        .oneshot(builder.body(Body::empty()).unwrap())
-        .await
-        .unwrap();
-    let status = response.status();
-    let bytes = to_bytes(response.into_body(), 256 * 1024).await.unwrap();
-    (status, String::from_utf8(bytes.to_vec()).unwrap())
+    let response = server.request(request).await;
+    let body = response.text();
+    server.shutdown().await;
+    (response.status, body)
 }
 
 /// The OpenAI-shaped 401 envelope contract: `{error:{message,type:
@@ -159,7 +177,7 @@ async fn bearer_right_key_passes_wrong_and_missing_get_401() {
     let app = bearer_app(bearer_auth());
 
     // Wrong key: 401 + envelope; the key VALUE never appears anywhere.
-    let (status, body) = get(app.clone(), "/v1/models", Some("Bearer nope")).await;
+    let (status, body) = get(&app, "/v1/models", Some("Bearer nope")).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert_auth_error_envelope(&body);
     assert!(
@@ -168,16 +186,16 @@ async fn bearer_right_key_passes_wrong_and_missing_get_401() {
     );
 
     // Missing header: same 401 + envelope.
-    let (status, body) = get(app.clone(), "/v1/models", None).await;
+    let (status, body) = get(&app, "/v1/models", None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert_auth_error_envelope(&body);
 
     // Malformed scheme (no Bearer prefix): 401 too.
-    let (status, _) = get(app.clone(), "/v1/models", Some("sekrit-honk-key")).await;
+    let (status, _) = get(&app, "/v1/models", Some("sekrit-honk-key")).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 
     // Right key: 200.
-    let (status, _) = get(app.clone(), "/v1/models", Some("Bearer sekrit-honk-key")).await;
+    let (status, _) = get(&app, "/v1/models", Some("Bearer sekrit-honk-key")).await;
     assert_eq!(status, StatusCode::OK);
 
     set_env_var(KEY_ENV, None);
@@ -188,25 +206,27 @@ async fn health_and_metrics_stay_keyless() {
     // Fail-closed baseline: env unset, so ANY bearer request would 401 —
     // these two must still succeed.
     let app = bearer_app(bearer_auth());
-    let (status, _) = get(app.clone(), "/health", None).await;
+    let (status, _) = get(&app, "/health", None).await;
     assert_eq!(status, StatusCode::OK);
-    let (status, _) = get(app.clone(), "/metrics", None).await;
+    let (status, _) = get(&app, "/metrics", None).await;
     assert_eq!(status, StatusCode::OK);
 }
 
 #[tokio::test]
 async fn ui_fallback_stays_keyless() {
-    // The static fallback is structurally exempt: route_layer middleware
-    // never runs for unmatched (fallback) requests.
+    // The static fallback is a sibling of the API router, so its bearer
+    // hoops never run for unmatched (fallback) requests.
     let app = bearer_app(bearer_auth());
-    let (status, _) = get(app, "/some/ui/page", None).await;
+    let (status, _) = get(&app, "/some/ui/page", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = get(&app, "/", None).await;
     assert_eq!(status, StatusCode::OK);
 }
 
 #[tokio::test]
 async fn auth_none_needs_no_key() {
     let app = bearer_app(AuthConfig::default());
-    let (status, _) = get(app, "/v1/models", None).await;
+    let (status, _) = get(&app, "/v1/models", None).await;
     assert_eq!(status, StatusCode::OK);
 }
 
@@ -218,20 +238,20 @@ async fn env_rotation_applies_without_rebuild() {
         api_key_env: ROTATION_ENV.to_owned(),
         jwt: crate::config::JwtConfig::default(),
     });
-    let (status, _) = get(app.clone(), "/v1/models", Some("Bearer key-one")).await;
+    let (status, _) = get(&app, "/v1/models", Some("Bearer key-one")).await;
     assert_eq!(status, StatusCode::OK);
 
     // Rotate: same app instance, new env value — the old key stops working.
     set_env_var(ROTATION_ENV, Some("key-two"));
-    let (status, body) = get(app.clone(), "/v1/models", Some("Bearer key-one")).await;
+    let (status, body) = get(&app, "/v1/models", Some("Bearer key-one")).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert_auth_error_envelope(&body);
-    let (status, _) = get(app.clone(), "/v1/models", Some("Bearer key-two")).await;
+    let (status, _) = get(&app, "/v1/models", Some("Bearer key-two")).await;
     assert_eq!(status, StatusCode::OK);
 
     // Unset env fails closed.
     set_env_var(ROTATION_ENV, None);
-    let (status, body) = get(app, "/v1/models", Some("Bearer key-two")).await;
+    let (status, body) = get(&app, "/v1/models", Some("Bearer key-two")).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert_auth_error_envelope(&body);
 }
@@ -245,7 +265,7 @@ async fn empty_bearer_header_value_is_rejected() {
         jwt: crate::config::JwtConfig::default(),
     });
     for header in ["Bearer ", "Bearer", "Bearer   "] {
-        let (status, _) = get(app.clone(), "/v1/models", Some(header)).await;
+        let (status, _) = get(&app, "/v1/models", Some(header)).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "header {header:?}");
     }
     set_env_var(EMPTY_ENV, None);

@@ -1,5 +1,9 @@
 # TASK: Salvo middleware and codegen parity
 
+> **SUPERSEDED (2026-12-02):** Axum was retired in commits `debba50` and
+> `5a3d8f8`; Salvo is the only HTTP framework. Axum-era text below is retained
+> as history.
+
 Status: done (2026-11-24; hoops installed on the API sub-router)
 Priority: P1
 Epic: epic-salvo-migration
@@ -56,8 +60,8 @@ are reused from `routes::middleware` (widened to `pub(crate)`), not duplicated.
 `crates/server/tests/salvo_middleware.rs` adds 5 named parity tests using the
 port-0 listener helper; `cargo test --locked -p honkbox-server --test
 salvo_middleware` PASS (162 tests incl. included-module units), `bun run check`
-PASS. The hoops are not yet installed on the serving router — that lands with
-the route cutover.
+PASS. The hoops were not yet installed on the serving router at this record's
+date; they now run in `salvo_app::router()` (`debba50` / `5a3d8f8`).
 
 
 git issue: b57ea77

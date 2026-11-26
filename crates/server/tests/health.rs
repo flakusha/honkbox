@@ -23,6 +23,8 @@ mod downloads;
 #[allow(dead_code)]
 #[path = "../src/formats.rs"]
 mod formats;
+#[path = "../src/job_journal.rs"]
+mod job_journal;
 #[allow(dead_code)]
 #[path = "../src/jobs.rs"]
 mod jobs;
@@ -45,26 +47,41 @@ mod svg;
 #[allow(dead_code)]
 #[path = "../src/texture_postprocess.rs"]
 mod texture_postprocess;
+
+#[allow(dead_code)]
+#[path = "../src/salvo_app.rs"]
+mod salvo_app;
+#[allow(dead_code)]
+#[path = "../src/salvo_middleware.rs"]
+mod salvo_middleware;
+#[path = "../src/salvo_routes/mod.rs"]
+mod salvo_routes;
+#[allow(dead_code)]
+#[path = "../src/salvo_support.rs"]
+mod salvo_support;
+#[allow(dead_code)]
+#[path = "../src/salvo_version.rs"]
+mod salvo_version;
+
+#[path = "support/listener.rs"]
+mod listener;
+
 // Included only so `routes.rs`'s `crate::swap` paths resolve in this test
 // binary; the swap module itself is not exercised here.
 #[allow(dead_code)]
 #[path = "../src/swap.rs"]
 mod swap;
 
-use axum::{
-    body::{Body, to_bytes},
-    http::{Request, StatusCode},
-};
-use tower::ServiceExt as _;
-
 use honkbox_api_types::ModelCatalog;
 use honkbox_audio_worker::{StubStt, StubTts};
 use honkbox_llm_worker::StubLlm;
-use routes::{AppConfig, AuthConfig, app};
+use listener::TestServer;
+use reqwest::StatusCode;
+use routes::{AppConfig, AuthConfig};
 use std::sync::{Arc, RwLock};
 
-fn test_app() -> axum::Router {
-    app(AppConfig {
+fn test_app() -> AppConfig {
+    AppConfig {
         recognition: Arc::new(honkbox_recognition_worker::StubRecognition),
         auth: AuthConfig::default(),
         dev: false,
@@ -101,33 +118,28 @@ fn test_app() -> axum::Router {
         downloads: std::sync::Arc::new(
             downloads::DownloadManager::new(None).expect("download manager"),
         ),
-    })
+    }
 }
 
 /// GET `/health` with the given `Accept` value (`None` = no header);
 /// returns (status, content-type, body).
 async fn health_with_accept(accept: Option<&str>) -> (StatusCode, String, String) {
-    let mut builder = Request::builder().uri("/health");
+    let server = TestServer::start(salvo_app::router(&Arc::new(test_app()))).await;
+    let mut request = TestServer::client().get(server.url("/health"));
     if let Some(accept) = accept {
-        builder = builder.header("accept", accept);
+        request = request.header("accept", accept);
     }
-    let response = test_app()
-        .oneshot(builder.body(Body::empty()).unwrap())
-        .await
-        .unwrap();
+    let response = server.request(request).await;
     let content_type = response
-        .headers()
+        .headers
         .get("content-type")
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .to_owned();
-    let status = response.status();
-    let body = to_bytes(response.into_body(), 1024).await.unwrap();
-    (
-        status,
-        content_type,
-        String::from_utf8_lossy(&body).into_owned(),
-    )
+    let status = response.status;
+    let body = response.text();
+    server.shutdown().await;
+    (status, content_type, body)
 }
 
 /// Release-shaped default: JSON `Health` (no Accept header at all).

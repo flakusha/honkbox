@@ -26,6 +26,137 @@ pub mod determinism;
 #[path = "image_metadata.rs"]
 pub mod image_metadata;
 
+/// Internal classification of one admission attempt (TASK-scheduler-lifecycle-spec).
+///
+/// Pure bookkeeping: every variant maps onto the status code and reason label
+/// the wire already uses, so the enum cannot change a response. `None` status
+/// means admitted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AdmissionOutcome {
+    /// Idle capacity granted without touching the queue.
+    AcquiredFast,
+    /// A bounded-queue ticket was granted.
+    AcquiredAfterQueue,
+    /// Demand can never fit the configured capacity (503).
+    RejectedOversized,
+    /// Busy with queueing disabled (429).
+    RejectedNoWait,
+    /// The per-kind bounded queue was full (429).
+    RejectedQueueFull,
+    /// The bounded wait expired (429).
+    RejectedTimeout,
+    /// A queued ticket was cancelled before admission (429).
+    CancelledQueued,
+}
+
+impl AdmissionOutcome {
+    /// Rejection status code, or `None` when admitted.
+    #[must_use]
+    pub(crate) fn status(self) -> Option<u16> {
+        match self {
+            Self::AcquiredFast | Self::AcquiredAfterQueue => None,
+            Self::RejectedOversized => Some(503),
+            Self::RejectedNoWait
+            | Self::RejectedQueueFull
+            | Self::RejectedTimeout
+            | Self::CancelledQueued => Some(429),
+        }
+    }
+
+    /// Stable reason label; busy labels match the existing metric labels.
+    #[allow(dead_code)] // reserved metric-label mapping used by harnesses
+    #[must_use]
+    pub(crate) fn reason(self) -> &'static str {
+        match self {
+            Self::AcquiredFast => "acquired_fast",
+            Self::AcquiredAfterQueue => "acquired_after_queue",
+            Self::RejectedOversized => "oversized",
+            Self::RejectedNoWait => "no_wait",
+            Self::RejectedQueueFull => "queue_full",
+            Self::RejectedTimeout => "queue_timeout",
+            Self::CancelledQueued => "cancelled_queued",
+        }
+    }
+
+    /// Lifecycle phase this attempt transitions to.
+    #[must_use]
+    pub(crate) fn job_phase(self) -> JobPhase {
+        match self {
+            Self::AcquiredFast | Self::AcquiredAfterQueue => JobPhase::Admitted,
+            Self::RejectedOversized
+            | Self::RejectedNoWait
+            | Self::RejectedQueueFull
+            | Self::RejectedTimeout
+            | Self::CancelledQueued => JobPhase::Rejected,
+        }
+    }
+}
+
+/// Internal lifecycle phase of a job (TASK-scheduler-lifecycle-spec). Names
+/// the phase behind the existing job events; no event names are invented.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum JobPhase {
+    #[allow(dead_code)] // scheduler lifecycle phase; not constructed in this target
+    Queued,
+    Admitted,
+    Running,
+    CancelRequested,
+    Finished,
+    Cancelled,
+    Rejected,
+}
+
+impl JobPhase {
+    /// Wire label of the additive `phase` snapshot field.
+    #[must_use]
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Queued => "queued",
+            Self::Admitted => "admitted",
+            Self::Running => "running",
+            Self::CancelRequested => "cancel_requested",
+            Self::Finished => "finished",
+            Self::Cancelled => "cancelled",
+            Self::Rejected => "rejected",
+        }
+    }
+
+    /// Existing job event name, or `None` where no event is emitted today.
+    #[allow(dead_code)] // reserved event-name mapping for phases with no event today
+    #[must_use]
+    pub(crate) fn event_name(self) -> Option<&'static str> {
+        match self {
+            Self::Queued | Self::Rejected => None,
+            Self::Admitted | Self::Running => Some("job_registered"),
+            Self::CancelRequested => Some("job_cancelled"),
+            Self::Finished | Self::Cancelled => Some("job_finished"),
+        }
+    }
+
+    /// Live snapshot from the cancel token: a marked token is a request,
+    /// never proof that work stopped early.
+    #[must_use]
+    pub(crate) fn snapshot(cancelled_token: bool) -> Self {
+        if cancelled_token {
+            Self::CancelRequested
+        } else {
+            Self::Running
+        }
+    }
+
+    /// Terminal phase: `Cancelled` only for an observed early stop. A
+    /// non-interruptible job that ran to completion is `Finished` even when
+    /// its token was marked (the event's `cancelled` flag carries that fact).
+    #[must_use]
+    pub(crate) fn terminal(early_stop_observed: bool) -> Self {
+        if early_stop_observed {
+            Self::Cancelled
+        } else {
+            Self::Finished
+        }
+    }
+}
+
 /// How long a job bundle or stray temp file survives before `gc_jobs` removes
 /// it (default 7 days, override via `[jobs] gc_ttl` / `HONKBOX_GC_TTL`).
 pub const DEFAULT_GC_TTL: Duration = Duration::from_hours(7 * 24);
@@ -65,6 +196,9 @@ pub struct BundleInputs {
     pub engine_version: Option<&'static str>,
     /// Sampler wire name actually used (e.g. `"euler"`).
     pub sampler: String,
+    /// Additive provenance: the kernel the backend actually executed. `None`
+    /// when the backend exposes no stable kernel id.
+    pub executed_kernel: Option<String>,
     /// Scheduler wire name actually used (`"normal"` = vendor discrete).
     pub scheduler: String,
     /// CFG guidance scale actually used (default 7.0).
@@ -267,6 +401,7 @@ pub fn write_bundle_into(
         "seed": inputs.seed,
         "steps": inputs.steps,
         "sampler": inputs.sampler,
+        "executed_kernel": inputs.executed_kernel,
         "scheduler": inputs.scheduler,
         "cfg_scale": inputs.cfg_scale,
         "negative_prompt": inputs.negative_prompt.clone().unwrap_or_default(),
@@ -564,6 +699,7 @@ fn gc_dir(root: &Path, max_age: Duration, max_bytes: u64) {
                 }
                 let path = entry.path();
                 let (mtime, size) = dir_stats(&path);
+                let transient = entry.file_name().to_string_lossy().starts_with('.');
                 if now.duration_since(mtime).unwrap_or(Duration::ZERO) > max_age {
                     if let Err(e) = fs::remove_dir_all(&path) {
                         warn!("gc: cannot remove {}: {e}", path.display());
@@ -571,6 +707,12 @@ fn gc_dir(root: &Path, max_age: Duration, max_bytes: u64) {
                         debug!("gc: removed expired job dir {}", path.display());
                         note_gc_reclaim(GcReason::Expired, size);
                     }
+                    continue;
+                }
+                // Fresh publish staging dirs share the jobs root but are not
+                // job bundles: never charge them to retention or evict them
+                // underneath a live rename. Expired ones were swept above.
+                if transient {
                     continue;
                 }
                 total += size;
@@ -597,7 +739,9 @@ fn gc_dir(root: &Path, max_age: Duration, max_bytes: u64) {
     // Crash leftovers inside surviving bundles.
     if let Ok(entries) = fs::read_dir(root) {
         for entry in entries.flatten() {
-            if entry.file_type().is_ok_and(|t| t.is_dir()) {
+            if entry.file_type().is_ok_and(|t| t.is_dir())
+                && !entry.file_name().to_string_lossy().starts_with('.')
+            {
                 sweep_parts_in(&entry.path());
             }
         }
@@ -643,7 +787,7 @@ fn sweep_stale_temp_pngs(max_age: Duration, now: SystemTime) {
             continue;
         }
         let meta = entry.metadata();
-        let bytes = meta.as_ref().map_or(0, |meta| meta.len());
+        let bytes = meta.as_ref().map_or(0, std::fs::Metadata::len);
         let mtime = meta
             .and_then(|meta| meta.modified())
             .unwrap_or(SystemTime::UNIX_EPOCH);
@@ -686,464 +830,5 @@ fn dir_stats(dir: &Path) -> (SystemTime, u64) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use honkbox_external_tools::scratch_dir;
-
-    fn inputs() -> BundleInputs {
-        BundleInputs {
-            model_slug: "comfy:checkpoints/x.safetensors".to_string(),
-            prompt: "a red fox".to_string(),
-            seed: 42,
-            steps: 20,
-            width: 16,
-            height: 16,
-            format: honkbox_sd_core::OutputFormat::Png,
-            backend_id: "stub",
-            model_sha256: None,
-            engine_version: None,
-            sampler: "euler".to_string(),
-            scheduler: "normal".to_string(),
-            cfg_scale: 7.0,
-            negative_prompt: None,
-            loras: Vec::new(),
-            strength: None,
-            mask_mode: None,
-            mask_sha256: None,
-            checkpoint_base_model: None,
-            recipe: None,
-            hires: None,
-            annotations: Vec::new(),
-        }
-    }
-
-    /// Backdate `path`'s mtime to `age_secs` before now.
-    fn backdate(path: &Path, age_secs: u64) {
-        let t = SystemTime::now()
-            .checked_sub(Duration::from_secs(age_secs))
-            .expect("age below now");
-        let times = fs::FileTimes::new().set_modified(t).set_accessed(t);
-        fs::File::options()
-            .write(true)
-            .open(path)
-            .expect("open for backdate")
-            .set_times(times)
-            .expect("backdate");
-    }
-
-    fn fresh_root(_tag: &str) -> PathBuf {
-        scratch_dir("jobs-gc").expect("test root")
-    }
-
-    #[test]
-    fn parse_size_ok() {
-        assert_eq!(parse_size("1024x1024"), Ok((1024, 1024)));
-        assert_eq!(parse_size("512x768"), Ok((512, 768)));
-    }
-
-    #[test]
-    fn parse_size_rejects() {
-        for bad in ["", "1024", "0x64", "1024x0", "axb", "1024x", "x1024"] {
-            assert!(parse_size(bad).is_err(), "{bad}");
-        }
-    }
-
-    #[test]
-    fn format_changes_art_filename_and_sidecar() {
-        for (format, ext, name) in [
-            (honkbox_sd_core::OutputFormat::Png, "final_00.png", "png"),
-            (honkbox_sd_core::OutputFormat::Jpeg, "final_00.jpg", "jpeg"),
-            (honkbox_sd_core::OutputFormat::Webp, "final_00.webp", "webp"),
-        ] {
-            let dir = scratch_dir("jobs-recipe").expect("test dir");
-            let mut bundle = inputs();
-            bundle.format = format;
-            write_bundle_into(&dir, &bundle, &[0u8; 8], 7).expect("bundle");
-            assert!(fs::read(dir.join(ext)).is_ok(), "{ext}");
-            let side: serde_json::Value =
-                serde_json::from_slice(&fs::read(dir.join("final_00.json")).expect("sidecar"))
-                    .expect("sidecar json");
-            assert_eq!(side["format"], name, "{ext}");
-            fs::remove_dir_all(&dir).ok();
-        }
-    }
-
-    #[test]
-    fn sidecar_records_requested_recipe() {
-        let dir = scratch_dir("jobs-recipe").expect("test dir");
-        let mut bundle = inputs();
-        bundle.sampler = "dpm++2m".to_string();
-        bundle.scheduler = "karras".to_string();
-        bundle.cfg_scale = 4.5;
-        bundle.negative_prompt = Some("blurry".to_string());
-        write_bundle_into(&dir, &bundle, &[0u8; 8], 7).expect("bundle");
-        let side: serde_json::Value =
-            serde_json::from_slice(&fs::read(dir.join("final_00.json")).expect("sidecar"))
-                .expect("sidecar json");
-        assert_eq!(side["sampler"], "dpm++2m");
-        assert_eq!(side["scheduler"], "karras");
-        assert_eq!(side["cfg_scale"], 4.5);
-        assert_eq!(side["negative_prompt"], "blurry");
-        fs::remove_dir_all(&dir).ok();
-    }
-
-    /// Provenance (TASK-determinism-contract): the verified model digest
-    /// and vendored engine identity land in the sidecar when known and
-    /// stay explicit nulls (never absent, never fabricated) otherwise.
-    #[test]
-    fn sidecar_records_provenance() {
-        let dir = scratch_dir("jobs-recipe").expect("test dir");
-
-        let mut bundle = inputs();
-        bundle.model_sha256 = Some("a".repeat(64));
-        bundle.engine_version = Some("stable-diffusion.cpp test");
-        write_bundle_into(&dir, &bundle, &[0u8; 8], 7).expect("bundle");
-        let side: serde_json::Value =
-            serde_json::from_slice(&fs::read(dir.join("final_00.json")).expect("sidecar"))
-                .expect("sidecar json");
-        assert_eq!(side["model_sha256"], "a".repeat(64));
-        assert_eq!(side["engine_version"], "stable-diffusion.cpp test");
-
-        write_bundle_into(&dir, &inputs(), &[0u8; 8], 7).expect("plain bundle");
-        let side: serde_json::Value =
-            serde_json::from_slice(&fs::read(dir.join("final_00.json")).expect("sidecar"))
-                .expect("sidecar json");
-        assert!(side["model_sha256"].is_null());
-        assert!(side["engine_version"].is_null());
-        fs::remove_dir_all(&dir).ok();
-    }
-
-    /// `LoRA` adapters and the img2img strength land in the sidecar when set,
-    /// and stay `[]`/`null` (not missing) for plain txt2img records.
-    #[test]
-    fn sidecar_records_loras_and_strength() {
-        let dir = scratch_dir("jobs-recipe").expect("test dir");
-
-        let mut bundle = inputs();
-        bundle.loras = vec![LoraRecord {
-            slug: "comfy:loras/detail.safetensors".to_string(),
-            strength: 0.8,
-            base_model: Some("sdxl".to_owned()),
-        }];
-        bundle.strength = Some(0.6);
-        write_bundle_into(&dir, &bundle, &[0u8; 8], 7).expect("bundle");
-        let side: serde_json::Value =
-            serde_json::from_slice(&fs::read(dir.join("final_00.json")).expect("sidecar"))
-                .expect("sidecar json");
-        // f32 strengths widen to f64 in the sidecar JSON: compare exactly
-        // representable values with a tolerance, not equality.
-        assert!((side["loras"][0]["strength"].as_f64().unwrap() - 0.8).abs() < 1e-6);
-        assert_eq!(side["loras"][0]["slug"], "comfy:loras/detail.safetensors");
-        assert!((side["strength"].as_f64().unwrap() - 0.6).abs() < 1e-6);
-
-        write_bundle_into(&dir, &inputs(), &[0u8; 8], 7).expect("plain bundle");
-        let side: serde_json::Value =
-            serde_json::from_slice(&fs::read(dir.join("final_00.json")).expect("sidecar"))
-                .expect("sidecar json");
-        assert_eq!(side["loras"], serde_json::json!([]));
-        assert!(side["strength"].is_null());
-        assert!(side["recipe"].is_null());
-        assert!(side["hires"].is_null());
-        fs::remove_dir_all(&dir).ok();
-    }
-
-    /// The named recipe and the hires-fix pass land verbatim in the sidecar
-    /// when set (the recipe name + the pass actually applied).
-    #[test]
-    fn sidecar_records_recipe_and_hires() {
-        let dir = scratch_dir("jobs-recipe").expect("test dir");
-
-        let mut bundle = inputs();
-        bundle.recipe = Some("sdxl".to_string());
-        bundle.hires = Some(HiresRecord {
-            upscaler: "latent",
-            target: "2048x1024".to_string(),
-            scale: 2.0,
-            denoising_strength: 0.55,
-        });
-        write_bundle_into(&dir, &bundle, &[0u8; 8], 7).expect("bundle");
-        let side: serde_json::Value =
-            serde_json::from_slice(&fs::read(dir.join("final_00.json")).expect("sidecar"))
-                .expect("sidecar json");
-        assert_eq!(side["recipe"], "sdxl");
-        assert_eq!(side["hires"]["upscaler"], "latent");
-        assert_eq!(side["hires"]["target"], "2048x1024");
-        assert!((side["hires"]["scale"].as_f64().unwrap() - 2.0).abs() < 1e-6);
-        assert!((side["hires"]["denoising_strength"].as_f64().unwrap() - 0.55).abs() < 1e-6);
-
-        write_bundle_into(&dir, &inputs(), &[0u8; 8], 7).expect("plain bundle");
-        let side: serde_json::Value =
-            serde_json::from_slice(&fs::read(dir.join("final_00.json")).expect("sidecar"))
-                .expect("sidecar json");
-        assert!(side["recipe"].is_null());
-        assert!(side["hires"].is_null());
-        fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn bundle_layout_exact() {
-        let dir = scratch_dir("jobs-recipe").expect("test dir");
-        write_bundle_into(&dir, &inputs(), &[0u8; 8], 7).expect("bundle");
-        let mut names: Vec<_> = fs::read_dir(&dir)
-            .expect("ls")
-            .map(|e| e.expect("entry").file_name())
-            .collect();
-        names.sort();
-        assert_eq!(
-            names,
-            ["c2pa_manifest.json", "final_00.json", "final_00.png"].map(std::ffi::OsString::from)
-        );
-        assert_ne!(
-            fs::read(dir.join("final_00.png")).expect("artifact"),
-            [] as [u8; 0]
-        );
-        let side: serde_json::Value =
-            serde_json::from_slice(&fs::read(dir.join("final_00.json")).expect("sidecar"))
-                .expect("sidecar json");
-        assert_eq!(side["sampler"], "euler");
-        assert_eq!(side["scheduler"], "normal");
-        assert_eq!(side["cfg_scale"], 7.0);
-        assert_eq!(side["negative_prompt"], "");
-        assert_eq!(side["backend_id"], "stub");
-        assert_eq!(side["format"], "png");
-        assert_eq!(side["model_slug"], "comfy:checkpoints/x.safetensors");
-        assert_eq!(side.as_object().expect("object").len(), 25);
-        assert_eq!(side["elapsed_ms"], 7);
-        assert!(side.get("event").is_none());
-        assert!(side.get("width").is_none());
-        assert!(side.get("height").is_none());
-        fs::remove_dir_all(&dir).ok();
-    }
-
-    /// Old job dir removed, fresh job dir kept.
-    #[test]
-    fn gc_removes_expired_keeps_fresh() {
-        let root = fresh_root("old");
-        let old = root.join("01OLD");
-        let new = root.join("01NEW");
-        for dir in [&old, &new] {
-            fs::create_dir_all(dir).expect("dir");
-            fs::write(dir.join("final_00.png"), [0u8; 16]).expect("file");
-        }
-        backdate(&old.join("final_00.png"), 7200);
-        // `dir_stats` takes the max child mtime, so backdating the child is
-        // enough; assert the helper agrees before sweeping.
-        gc_dir(&root, Duration::from_secs(1), u64::MAX);
-        assert!(!old.exists(), "expired dir removed");
-        assert!(new.exists(), "fresh dir kept");
-        fs::remove_dir_all(&root).ok();
-    }
-
-    /// Size cap evicts the oldest dir first while over budget.
-    #[test]
-    fn gc_size_cap_evicts_oldest() {
-        let root = fresh_root("cap");
-        let a = root.join("01A");
-        let b = root.join("02B");
-        let c = root.join("03C");
-        for dir in [&a, &b, &c] {
-            fs::create_dir_all(dir).expect("dir");
-            fs::write(dir.join("blob"), [0u8; 100]).expect("blob");
-        }
-        for (dir, age) in [(&a, 600), (&b, 500), (&c, 400)] {
-            backdate(&dir.join("blob"), age);
-        }
-        // Cap fits only two 100-byte bundles.
-        gc_dir(&root, Duration::from_secs(3600), 200);
-        assert!(!a.exists(), "oldest evicted");
-        assert!(b.exists() && c.exists(), "newer kept");
-        fs::remove_dir_all(&root).ok();
-    }
-
-    /// Stray `*.part` files in the root and inside job dirs are swept.
-    #[test]
-    fn gc_sweeps_part_files() {
-        let root = fresh_root("part");
-        let job = root.join("01J");
-        fs::create_dir_all(&job).expect("dir");
-        fs::write(root.join("final_00.png.part"), b"x").expect("root part");
-        fs::write(job.join("run.log.part"), b"x").expect("job part");
-        gc_dir(&root, Duration::from_secs(3600), u64::MAX);
-        assert!(!root.join("final_00.png.part").exists(), "root part swept");
-        assert!(!job.join("run.log.part").exists(), "job part swept");
-        assert!(job.exists(), "fresh job kept");
-        fs::remove_dir_all(&root).ok();
-    }
-
-    /// Fizgig work dirs share the job retention policy.
-    #[test]
-    fn gc_jobs_sweeps_fizgig_work_dirs() {
-        let base = fresh_root("fizgig-gc");
-        let jobs = base.join("jobs");
-        let work = base.join("fizgig").join("job_OLD");
-        fs::create_dir_all(&jobs).expect("jobs root");
-        fs::create_dir_all(&work).expect("work dir");
-        fs::write(work.join("cache.bin"), [0_u8; 16]).expect("cache");
-        backdate(&work.join("cache.bin"), 7200);
-        gc_jobs(Some(&jobs), Duration::from_secs(1), u64::MAX);
-        assert!(!work.exists(), "expired fizgig work dir removed");
-        fs::remove_dir_all(&base).ok();
-    }
-
-    /// F5: the artifact is committed before its sidecar. Forcing the
-    /// artifact commit to fail (its target path is a directory) must leave
-    /// NO sidecar behind — under the old request.json-first order a
-    /// complete-looking bundle survived exactly this kind of crash.
-    #[test]
-    fn artifact_is_written_before_sidecars() {
-        let dir = scratch_dir("jobs-recipe").expect("test dir");
-        fs::create_dir(dir.join("final_00.png")).expect("artifact blocker dir");
-        assert!(write_bundle_into(&dir, &inputs(), &[0u8; 8], 7).is_err());
-        assert!(
-            !dir.join("final_00.json").exists(),
-            "final_00.json must not be written before the artifact"
-        );
-        assert!(
-            !dir.join(image_metadata::MANIFEST_NAME).exists(),
-            "the provenance manifest must not be written before the artifact"
-        );
-        fs::remove_dir_all(&dir).ok();
-    }
-
-    /// F4: a short byte vector is rejected before ANY file is written, so
-    /// ops.json can never list a file that has no bytes. Equal lengths still
-    /// succeed.
-    #[test]
-    fn ops_bundle_rejects_output_byte_count_mismatch() {
-        let root = fresh_root("ops-mismatch");
-        let bundle = OpsBundleInputs {
-            op: "resize".to_string(),
-            command_sha256: "a".repeat(64),
-            request_id: "req-1".to_string(),
-            job_id: "01JOB".to_string(),
-            client: None,
-            inputs: Vec::new(),
-            format: honkbox_sd_core::OutputFormat::Png,
-            annotations: Vec::new(),
-        };
-        let outputs = [
-            OpsOutputRecord {
-                file: "op_00.png".to_string(),
-                sha256: "b".repeat(64),
-                artifact_id: "a".repeat(64),
-                bytes: 1,
-            },
-            OpsOutputRecord {
-                file: "op_01.png".to_string(),
-                sha256: "c".repeat(64),
-                artifact_id: "b".repeat(64),
-                bytes: 2,
-            },
-        ];
-        let one: [&[u8]; 1] = [&[1u8, 2, 3]];
-        let err = write_ops_bundle(&root, &bundle, &outputs, &one, 1)
-            .expect_err("mismatched byte count rejected");
-        assert!(err.contains("mismatch"), "{err}");
-        assert!(
-            !root.join("jobs").exists(),
-            "no partial job dir on mismatch"
-        );
-
-        let both: [&[u8]; 2] = [&[1u8], &[2u8]];
-        let dir = write_ops_bundle(&root, &bundle, &outputs, &both, 1).expect("matched bundle");
-        let side: serde_json::Value =
-            serde_json::from_slice(&fs::read(dir.join("ops.json")).expect("sidecar"))
-                .expect("sidecar json");
-        assert_eq!(side["outputs"].as_array().map_or(0, Vec::len), 2);
-        fs::remove_dir_all(&root).ok();
-    }
-
-    fn sha256_hex(bytes: &[u8]) -> String {
-        use sha2::{Digest as _, Sha256};
-        Sha256::digest(bytes)
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect()
-    }
-
-    /// The manifest pins the exact ordered artifact chain and is committed
-    /// after every other bundle file (mtimes are non-decreasing in write
-    /// order; equal timestamps still satisfy the check).
-    #[test]
-    fn ops_manifest_pins_ordered_artifact_hashes_and_is_last() {
-        let root = fresh_root("ops-manifest");
-        let inputs = OpsBundleInputs {
-            op: "resize".to_string(),
-            command_sha256: "a".repeat(64),
-            request_id: "req-manifest".to_string(),
-            job_id: "01OPJOB".to_string(),
-            client: None,
-            inputs: vec![OpsInputRecord {
-                source: "data_uri".to_string(),
-                sha256: "d".repeat(64),
-                artifact_id: None,
-            }],
-            format: honkbox_sd_core::OutputFormat::Png,
-            annotations: vec![BundleAnnotation {
-                name: "source".to_string(),
-                value: serde_json::json!("debug"),
-            }],
-        };
-        let first: &[u8] = &[1, 2];
-        let second: &[u8] = &[3, 4, 5];
-        let outputs = [
-            OpsOutputRecord {
-                file: "op_00.png".to_string(),
-                sha256: sha256_hex(first),
-                artifact_id: sha256_hex(first),
-                bytes: first.len() as u64,
-            },
-            OpsOutputRecord {
-                file: "op_01.png".to_string(),
-                sha256: sha256_hex(second),
-                artifact_id: sha256_hex(second),
-                bytes: second.len() as u64,
-            },
-        ];
-        let dir = write_ops_bundle(&root, &inputs, &outputs, &[first, second], 12)
-            .expect("matched bundle");
-        let manifest: serde_json::Value =
-            serde_json::from_slice(&fs::read(dir.join("manifest.json")).expect("manifest"))
-                .expect("manifest json");
-        assert_eq!(manifest["manifest"], 1);
-        assert_eq!(manifest["job_id"], "01OPJOB");
-        assert_eq!(manifest["request_id"], "req-manifest");
-        assert_eq!(manifest["command_sha256"], "a".repeat(64));
-        assert_eq!(manifest["op"], "resize");
-        assert_eq!(manifest["outcome"], "done");
-        assert_eq!(manifest["elapsed_ms"], 12);
-        assert_eq!(manifest["warnings"].as_array().map_or(0, Vec::len), 0);
-        assert_eq!(manifest["tool"]["name"], "honkbox-image-ops");
-        assert_eq!(manifest["inputs"][0]["sha256"], "d".repeat(64));
-        assert_eq!(manifest["annotations"][0]["name"], "source");
-
-        let rows = manifest["artifacts"].as_array().expect("ordered artifacts");
-        assert_eq!(rows.len(), 2);
-        for (index, (row, bytes)) in rows.iter().zip([first, second]).enumerate() {
-            let digest = sha256_hex(bytes);
-            assert_eq!(row["name"], format!("op_{index:02}.png"));
-            assert_eq!(row["kind"], "output");
-            assert_eq!(row["sha256"], digest);
-            assert_eq!(row["artifact_id"], digest);
-            assert_eq!(row["bytes"], bytes.len() as u64);
-            let name = row["name"].as_str().expect("artifact name");
-            assert_eq!(
-                fs::read(dir.join(name)).expect("artifact bytes").as_slice(),
-                bytes
-            );
-        }
-
-        let modified = |name| {
-            fs::metadata(dir.join(name))
-                .expect("bundle file")
-                .modified()
-                .expect("mtime")
-        };
-        assert!(modified("op_01.png") >= modified("op_00.png"));
-        assert!(modified("command.json") >= modified("op_01.png"));
-        assert!(modified("ops.json") >= modified("command.json"));
-        assert!(modified("run.log") >= modified("ops.json"));
-        assert!(modified("manifest.json") >= modified("run.log"));
-        fs::remove_dir_all(&root).ok();
-    }
-}
+#[path = "jobs/tests.rs"]
+mod tests;

@@ -7,6 +7,7 @@
 //! The end-to-end bake needs a real Blender; CI has no engine, so what CI
 //! proves is the gate: the route refuses honestly instead of pretending.
 
+// No lib target on this binary crate, so include the modules directly.
 #[allow(dead_code)]
 #[path = "../src/admission.rs"]
 mod admission;
@@ -28,6 +29,8 @@ mod downloads;
 #[allow(dead_code)]
 #[path = "../src/formats.rs"]
 mod formats;
+#[path = "../src/job_journal.rs"]
+mod job_journal;
 #[allow(dead_code)]
 #[path = "../src/jobs.rs"]
 mod jobs;
@@ -55,22 +58,37 @@ mod swap;
 #[path = "../src/texture_postprocess.rs"]
 mod texture_postprocess;
 
+#[allow(dead_code)]
+#[path = "../src/salvo_app.rs"]
+mod salvo_app;
+#[allow(dead_code)]
+#[path = "../src/salvo_middleware.rs"]
+mod salvo_middleware;
+#[path = "../src/salvo_routes/mod.rs"]
+mod salvo_routes;
+#[allow(dead_code)]
+#[path = "../src/salvo_support.rs"]
+mod salvo_support;
+#[allow(dead_code)]
+#[path = "../src/salvo_version.rs"]
+mod salvo_version;
+
+#[path = "support/listener.rs"]
+mod listener;
+
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
-use axum::{
-    Router,
-    body::{Body, to_bytes},
-    http::{HeaderMap, Request, StatusCode},
-};
 use honkbox_api_types::ModelCatalog;
 use honkbox_audio_worker::{StubStt, StubTts};
 use honkbox_llm_worker::StubLlm;
+use listener::TestServer;
+use reqwest::StatusCode;
+use reqwest::header::HeaderMap;
 use serde_json::{Value, json};
-use tower::ServiceExt as _;
 
-use routes::{AppConfig, AuthConfig, app};
+use routes::{AppConfig, AuthConfig};
 
 /// One test-scoped data dir (unique per test name + pid; pre-cleaned).
 fn tmp_dir(name: &str) -> PathBuf {
@@ -81,8 +99,8 @@ fn tmp_dir(name: &str) -> PathBuf {
 }
 
 /// The app under test: no GPU slot, no engine, a per-test data dir.
-fn app_with(data_dir: Option<PathBuf>) -> Router {
-    app(AppConfig {
+fn app_config(data_dir: Option<PathBuf>) -> AppConfig {
+    AppConfig {
         auth: AuthConfig::default(),
         dev: false,
         web_dist_dir: "web-dist".into(),
@@ -117,7 +135,12 @@ fn app_with(data_dir: Option<PathBuf>) -> Router {
             data_dir,
             crate::config::DEFAULT_ARTIFACT_MAX_BYTES,
         )),
-    })
+    }
+}
+
+/// Start the app under test on its own OS-assigned port.
+async fn app_with(data_dir: Option<PathBuf>) -> TestServer {
+    TestServer::start(salvo_app::router(&Arc::new(app_config(data_dir)))).await
 }
 
 /// The typed request for the mesh with the given digest.
@@ -136,119 +159,97 @@ fn job_request(sha: &str) -> Value {
 }
 
 /// POST the request; returns the status, the decoded body and the headers.
-async fn post_job(app: Router, body: Value) -> (StatusCode, Value, HeaderMap) {
-    let response = app
-        .oneshot(
-            Request::builder()
-                .uri("/v1/jobs/blender")
-                .method("POST")
+async fn post_job(server: &TestServer, body: Value) -> (StatusCode, Value, HeaderMap) {
+    let response = server
+        .request(
+            TestServer::client()
+                .post(server.url("/v1/jobs/blender"))
                 .header("content-type", "application/json")
-                .body(Body::from(serde_json::to_vec(&body).expect("json")))
-                .expect("request"),
+                .body(serde_json::to_vec(&body).expect("json")),
         )
-        .await
-        .expect("response");
-    let status = response.status();
-    let headers = response.headers().clone();
-    let bytes = to_bytes(response.into_body(), usize::MAX)
-        .await
-        .expect("body");
-    let value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-    (status, value, headers)
+        .await;
+    let value = serde_json::from_slice(&response.body).unwrap_or(Value::Null);
+    (response.status, value, response.headers)
 }
 
 /// Upload one artifact; returns its sha256 (the artifact id).
-async fn upload(app: Router, bytes: &[u8]) -> String {
-    let response = app
-        .oneshot(
-            Request::builder()
-                .uri("/v1/artifacts")
-                .method("POST")
+async fn upload(server: &TestServer, bytes: &[u8]) -> String {
+    let response = server
+        .request(
+            TestServer::client()
+                .post(server.url("/v1/artifacts"))
                 .header("content-type", "application/octet-stream")
                 .header("x-artifact-content-type", "model/gltf-binary")
-                .body(Body::from(bytes.to_vec()))
-                .expect("request"),
+                .body(bytes.to_vec()),
         )
-        .await
-        .expect("response");
-    assert_eq!(response.status(), StatusCode::CREATED, "artifact upload");
-    let bytes = to_bytes(response.into_body(), usize::MAX)
-        .await
-        .expect("body");
-    let info: Value = serde_json::from_slice(&bytes).expect("artifact info");
+        .await;
+    assert_eq!(response.status, StatusCode::CREATED, "artifact upload");
+    let info: Value = serde_json::from_slice(&response.body).expect("artifact info");
     info["sha256"].as_str().expect("sha256").to_owned()
 }
 
 /// GET a JSON document from the app.
-async fn get_json(app: Router, uri: &str) -> Value {
-    let response = app
-        .oneshot(
-            Request::builder()
-                .uri(uri)
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("response");
-    assert_eq!(response.status(), StatusCode::OK, "GET {uri}");
-    let bytes = to_bytes(response.into_body(), usize::MAX)
-        .await
-        .expect("body");
-    serde_json::from_slice(&bytes).expect("json")
+async fn get_json(server: &TestServer, uri: &str) -> Value {
+    let response = server.get(uri).await;
+    assert_eq!(response.status, StatusCode::OK, "GET {uri}");
+    serde_json::from_slice(&response.body).expect("json")
 }
 
 /// The request shape is checked BEFORE the store: an unsupported manifest
 /// version is a named 400 even when the mesh is not stored.
 #[tokio::test]
 async fn the_request_shape_is_checked_before_the_store() {
-    let app = app_with(Some(tmp_dir("shape")));
+    let server = app_with(Some(tmp_dir("shape"))).await;
     let mut request = job_request(&"a".repeat(64));
     request["manifest"] = json!(2);
-    let (status, body, headers) = post_job(app, request).await;
+    let (status, body, headers) = post_job(&server, request).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body["error"]["code"], "blender_manifest_version");
     assert!(
         headers.get("x-job-id").is_none(),
         "refused before the job: the request never reached the slot"
     );
+    server.shutdown().await;
 }
 
 /// A mesh that is not in the store is a 404, not a 400.
 #[tokio::test]
 async fn an_unstored_mesh_is_a_404() {
-    let app = app_with(Some(tmp_dir("missing")));
-    let (status, body, headers) = post_job(app, job_request(&"a".repeat(64))).await;
+    let server = app_with(Some(tmp_dir("missing"))).await;
+    let (status, body, headers) = post_job(&server, job_request(&"a".repeat(64))).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(body["error"]["code"], "blender_input_not_found");
     assert!(
         headers.get("x-job-id").is_none(),
         "refused before the job: the request never reached the slot"
     );
+    server.shutdown().await;
 }
 
 /// The artifact id IS the content digest: a caller naming another digest
 /// asks for bytes the store does not hold.
 #[tokio::test]
 async fn a_digest_mismatch_is_a_400() {
-    let app = app_with(Some(tmp_dir("digest")));
+    let server = app_with(Some(tmp_dir("digest"))).await;
     let mut request = job_request(&"a".repeat(64));
     request["input"]["sha256"] = json!("c".repeat(64));
-    let (status, body, headers) = post_job(app, request).await;
+    let (status, body, headers) = post_job(&server, request).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body["error"]["code"], "blender_input_sha256_mismatch");
     assert!(
         headers.get("x-job-id").is_none(),
         "refused before the job: the request never reached the slot"
     );
+    server.shutdown().await;
 }
 
 /// Without an installed Blender the route answers a named 501 and
 /// registers NO job: a refused request never enters the registry.
 #[tokio::test]
 async fn without_an_engine_the_route_is_a_named_501() {
-    let app = app_with(Some(tmp_dir("engine")));
-    let sha = upload(app.clone(), b"glTF fake").await;
-    let (status, body, headers) = post_job(app.clone(), job_request(&sha)).await;
+    let server = app_with(Some(tmp_dir("engine"))).await;
+    let sha = upload(&server, b"glTF fake").await;
+    let (status, body, headers) = post_job(&server, job_request(&sha)).await;
     assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
     assert_eq!(body["error"]["code"], "blender_unavailable");
     assert!(
@@ -256,19 +257,21 @@ async fn without_an_engine_the_route_is_a_named_501() {
         "refused before the job: the request never reached the slot"
     );
 
-    let jobs = get_json(app, "/v1/jobs").await;
+    let jobs = get_json(&server, "/v1/jobs").await;
     assert_eq!(jobs["data"].as_array().map(Vec::len), Some(0));
+    server.shutdown().await;
 }
 
 /// The `OpenAPI` document serves the route.
 #[tokio::test]
 async fn the_openapi_document_serves_the_route() {
-    let app = app_with(Some(tmp_dir("openapi")));
-    let doc = get_json(app, "/v1/openapi.json").await;
+    let server = app_with(Some(tmp_dir("openapi"))).await;
+    let doc = get_json(&server, "/v1/openapi.json").await;
     assert!(
         doc["paths"]["/v1/jobs/blender"].is_object(),
         "the path is served"
     );
+    server.shutdown().await;
 }
 
 /// The capability document agrees with the route: the flag is `false`
@@ -276,8 +279,8 @@ async fn the_openapi_document_serves_the_route() {
 /// exists), so it is no longer reserved capacity.
 #[tokio::test]
 async fn the_capability_document_agrees_with_the_route() {
-    let app = app_with(Some(tmp_dir("caps")));
-    let doc = get_json(app, "/v1/capabilities").await;
+    let server = app_with(Some(tmp_dir("caps"))).await;
+    let doc = get_json(&server, "/v1/capabilities").await;
     assert_eq!(doc["features"]["blender"], false);
     let kinds = doc["queue"]["kinds"].as_array().expect("queue kinds");
     let blender = kinds
@@ -285,4 +288,5 @@ async fn the_capability_document_agrees_with_the_route() {
         .find(|row| row["kind"] == "blender")
         .expect("the blender row");
     assert_eq!(blender["reserved"], false);
+    server.shutdown().await;
 }

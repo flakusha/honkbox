@@ -22,3 +22,6 @@ Resources: CPU synthetic fixtures only; no GPU, no weights, no downloads
 - [ ] No new kernels, no weights, no GPU, no download in this ticket. [UNKNOWN] optimal tile edge/overlap pending measurement on real decodes.
 
 Licensing: neural-network weight/tokenizer license and inference-use applicability are the operator's responsibility; honkbox records digest/source and never clears, grants, or assumes a license. This ticket uses synthetic fixtures only; any operator-supplied weights stay gated on the operator's own license review.
+
+
+git issue: 30d3aeb

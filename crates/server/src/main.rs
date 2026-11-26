@@ -1,5 +1,6 @@
 //! `honkbox` binary: serve the HTTP API + UI, or print the `OpenAPI` document.
 
+#![allow(clippy::duplicate_mod)] // bin + bin-test include the same files twice by design
 mod admission;
 
 mod artifacts;
@@ -9,6 +10,9 @@ mod config;
 mod container;
 mod downloads;
 mod formats;
+mod job_journal;
+#[cfg(test)]
+mod job_journal_stub;
 mod jobs;
 mod jobs_registry;
 mod llm_attached;
@@ -16,6 +20,10 @@ mod logging;
 mod metrics;
 mod model_formats;
 mod ora;
+#[allow(dead_code)] // persistence seam; the chat route admission stays on the prefix-layout cut
+mod prompt_kv;
+#[allow(dead_code)] // explicit family seam; no HTTP route is added by this slice
+mod qwen_image21_admission;
 mod raster;
 mod routes;
 #[allow(dead_code)] // wired into the salvo server at the route cutover
@@ -28,6 +36,9 @@ mod salvo_routes;
 mod salvo_support;
 mod salvo_version;
 mod svg;
+#[allow(dead_code)] // bin copy; mounted via salvo_routes::specials at GET /v1/chat/websocket
+#[path = "routes/ws_chat.rs"]
+mod ws_chat;
 use salvo::conn::Listener as _;
 mod swap;
 mod texture_postprocess;
@@ -87,6 +98,9 @@ enum Command {
     Generate(GenerateArgs),
     /// Chat once via the LLM pipeline; prints `ChatResponse` JSON.
     Chat(ChatArgs),
+    /// Dump deterministic greedy top-k logits for a fixed prompt (the KLD
+    /// gate's input; needs a GGUF file path, no registry involvement).
+    Logits(LogitsArgs),
     /// Transcribe a wav file; prints `Transcript` JSON.
     Transcribe(TranscribeArgs),
     /// Synthesize text to wav; writes `--out`, prints a JSON summary.
@@ -100,6 +114,14 @@ enum Command {
         /// Total size cap across job bundles (bytes); oldest evicted first.
         #[arg(long, default_value_t = GC_MAX_BYTES)]
         max_bytes: u64,
+    },
+    /// Revalidate and explicitly resume an interrupted or failed inference journal.
+    JobJournalResume {
+        /// Registered job id whose journal should resume.
+        job_id: String,
+        /// Exact plan hash recorded by the original submission.
+        #[arg(long)]
+        plan_sha256: String,
     },
 }
 
@@ -236,6 +258,26 @@ struct ChatArgs {
     llm_backend: LlmBackend,
 }
 
+/// `logits` flags: one deterministic greedy prefill (+ optional decode
+/// steps) through the real backend, dumping top-k logits per step.
+#[derive(Debug, clap::Args)]
+struct LogitsArgs {
+    /// GGUF model file path (direct path; the registry is not consulted).
+    #[arg(long)]
+    model: PathBuf,
+    /// Prompt: a file path (read verbatim) or a literal prompt string.
+    #[arg(long)]
+    prompt: String,
+    /// Top-k tokens recorded per step.
+    #[arg(long, default_value_t = 64)]
+    top_k: usize,
+    /// Greedy decode steps recorded after the prefill.
+    #[arg(long, default_value_t = 1)]
+    max_tokens: u32,
+    /// JSON dump destination (pretty-printed, object keys sorted).
+    #[arg(long)]
+    out: PathBuf,
+}
 /// `transcribe` flags: wav file in, transcript JSON out.
 #[derive(Debug, clap::Args)]
 struct TranscribeArgs {
@@ -306,10 +348,17 @@ enum ModelsAction {
 /// P1 swap manager for the chat modality: load-on-demand + TTL/LRU
 /// eviction, active only with the real llama backend (a stub server keeps
 /// its single zero-cost stub pipeline; SD/audio stay startup-loaded — their
-/// constructors and eviction costs differ). The eager startup load is
-/// retained as a pre-warmed cache entry (the llama-swap `preload` analog):
-/// the configured slug answers instantly, and idle TTL eviction frees it
-/// like any other entry.
+/// constructors and eviction costs differ). Entries are keyed by verified
+/// content identity: the same catalog resolver that fingerprints the
+/// weights also guards every lookup, so a same-path replacement, a changed
+/// sibling mmproj, or a changed cache knob reloads instead of replaying.
+/// The eager startup load is retained as a pre-warmed cache entry (the
+/// llama-swap `preload` analog): the configured slug answers instantly,
+/// and idle TTL eviction frees it like any other entry. Startup seeding
+/// requires the identity resolved before construction to still match after
+/// it; a model whose identity cannot be verified or changed across the load
+/// is logged and skipped (the request path will fail by name or reload, never
+/// replay an unverified pipeline).
 fn build_swap_manager(
     swap_cfg: &config::SwapConfig,
     llm_backend: backends::LlmBackend,
@@ -317,11 +366,16 @@ fn build_swap_manager(
     llm: &Arc<dyn honkbox_llm_worker::LlmPipeline>,
     llm_model: Option<&str>,
     cache_policy: swap::CachePolicy,
+    startup: swap::StartupSeed,
 ) -> Option<Arc<swap::SwapManager>> {
+    let swap::StartupSeed {
+        resolver: identity,
+        startup_identity,
+    } = startup;
     if !(swap_cfg.enabled && matches!(llm_backend, backends::LlmBackend::LlamaCpp)) {
         return None;
     }
-    let manager = Arc::new(swap::SwapManager::new(
+    let manager = Arc::new(swap::SwapManager::with_identity(
         swap::SwapSettings {
             llm_ttl: swap_cfg.llm_ttl,
             llm_max_loaded: swap_cfg.llm_max_loaded,
@@ -329,9 +383,21 @@ fn build_swap_manager(
             pinned: swap_cfg.pin.iter().cloned().collect(),
         },
         swap::catalog_llm_loader(Arc::clone(catalog), cache_policy),
+        Arc::clone(&identity),
     ));
-    if let Some(slug) = llm_model {
-        manager.seed(slug, Arc::clone(llm));
+    if let (Some(slug), Some(before)) = (llm_model, startup_identity) {
+        match identity(slug, None) {
+            Ok(after) if after.key == before.key => manager.seed(&after, Arc::clone(llm)),
+            Ok(_) => {
+                tracing::warn!(
+                    slug,
+                    "startup model not cached: its bytes changed while loading"
+                );
+            }
+            Err(err) => {
+                tracing::warn!(slug, %err, "startup model not cached: its identity could not be revalidated");
+            }
+        }
     }
     // The reaper runs detached for the server's lifetime; the handle is
     // dropped on purpose (a missed idle sweep only delays a free, and the
@@ -358,14 +424,28 @@ async fn main() {
         }
         Command::SalvoOpenapi => {
             let doc = salvo::oapi::OpenApi::new("honkbox", env!("CARGO_PKG_VERSION"))
-                .merge_router(&crate::salvo_version::router());
+                .merge_router(&crate::salvo_version::router())
+                .merge_router(&crate::salvo_routes::specials::router());
             println!("{}", doc.to_pretty_json().expect("serialize salvo openapi"));
         }
         Command::Codegen => codegen(),
         Command::Generate(args) => generate(args, config, data_dir),
         Command::Chat(args) => chat(args, config, data_dir),
+        Command::Logits(args) => logits(args, config, data_dir),
         Command::Transcribe(args) => transcribe(args, config, data_dir),
         Command::Synthesize(args) => synthesize(args, config, data_dir),
+        Command::JobJournalResume {
+            job_id,
+            plan_sha256,
+        } => {
+            let loaded = or_exit(config::load(config, data_dir));
+            let data_dir = or_exit(
+                loaded
+                    .data_dir
+                    .ok_or_else(|| "no data dir: inference job journals are disabled".to_owned()),
+            );
+            resume_job_journal(&data_dir, &job_id, &plan_sha256);
+        }
         Command::Gc {
             max_age_secs,
             max_bytes,
@@ -396,12 +476,32 @@ async fn main() {
     }
 }
 
+/// Verify reusable stage evidence from any inference journal (Blender,
+/// image or chat) and print the plan. Re-dispatch is a fresh job submission;
+/// verification never mutates the journal.
+fn resume_job_journal(data_dir: &std::path::Path, job_id: &str, plan_sha256: &str) {
+    let mut journal = or_exit(job_journal::Journal::load(data_dir, job_id));
+    let plan = or_exit(journal.resume(plan_sha256, |stage, expected| {
+        let parts = job_journal::stage_evidence(data_dir, job_id, stage)?;
+        let slices: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
+        if job_journal::hash_parts(&slices) == expected {
+            Ok(())
+        } else {
+            Err(format!("journal stage {stage} output hash mismatch"))
+        }
+    }));
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&plan).expect("serialize resume plan")
+    );
+}
 /// Print both documents as raw JSON strings plus salvo-served paths. The
 /// script merges them so the original utoipa key order survives regeneration.
 fn codegen() {
     let utoipa = serde_json::to_string_pretty(&ApiDoc::openapi()).expect("serialize openapi");
     let salvo = salvo::oapi::OpenApi::new("honkbox", env!("CARGO_PKG_VERSION"))
-        .merge_router(&salvo_version::router());
+        .merge_router(&salvo_version::router())
+        .merge_router(&salvo_routes::specials::router());
     let salvo = salvo.to_pretty_json().expect("serialize salvo openapi");
 
     let envelope = serde_json::json!({
@@ -511,6 +611,9 @@ async fn serve(args: ServeArgs, config: Option<PathBuf>, data_dir_flag: Option<P
     let loaded = or_exit(config::load(config, data_dir_flag));
     // License gates read one immutable `[licenses]` snapshot for the process.
     config::install_licenses(loaded.licenses.clone());
+    // Command-block catalog conflicts and unbounded fields fail startup,
+    // before any HTTP route can serve an ambiguous descriptor.
+    routes::command_blocks::validate_registry();
     // Publish the read-only runtime facts snapshot before any `loaded`
     // field moves, so every feature lane reads one complete configuration.
     routes::runtime_config::configure(&loaded);
@@ -577,6 +680,11 @@ async fn serve(args: ServeArgs, config: Option<PathBuf>, data_dir_flag: Option<P
         );
     }
     spawn_startup_gc(&cfg.jobs, data_dir.as_deref());
+    if let Some(dir) = data_dir.as_deref() {
+        for err in job_journal::reconcile(dir) {
+            warn!("job journal reconciliation: {err}");
+        }
+    }
     let (addr, auth) = or_exit(resolve_bind(
         &host,
         port,
@@ -619,8 +727,34 @@ async fn serve(args: ServeArgs, config: Option<PathBuf>, data_dir_flag: Option<P
     // into `AppConfig` (they are accepted as request `model` values alongside
     // the catalog).
     // The per-slug LLM cache policy: the operator's per-entry knobs plus the
-    // global VRAM ceiling the KV cache is clamped to.
-    let cache_policy = swap::CachePolicy::new(cache_knobs, vram_budget);
+    // global VRAM ceiling the KV cache is clamped to, and the `[llm]` MoE
+    // expert-cache knobs (config-only, TASK-llm-moe-cache-exposure).
+    let moe_cache = loaded.llm.moe_settings();
+    let llm_kv_quant = loaded.llm.kv_cache_quant;
+    let llm_spec_decode = loaded.llm.spec_decode.clone();
+    let llm_prefix_kv_reuse = loaded.llm.prefix_kv_reuse;
+    let cache_policy = swap::CachePolicy::new(cache_knobs, vram_budget)
+        .with_moe_cache(moe_cache)
+        .with_llm_kv_quant(llm_kv_quant)
+        .with_spec_decode(llm_spec_decode.clone())
+        .with_prefix_kv_reuse(loaded.llm.prefix_kv_reuse);
+    // Fingerprint the eager model before construction and revalidate after
+    // it: a stable same-path replacement across the load must never seed the
+    // old pipeline under the new bytes' identity.
+    let swap_identity = swap::catalog_identity_resolver(Arc::clone(&catalog), cache_policy.clone());
+    let startup_identity = if swap_cfg.enabled
+        && matches!(llm_backend, backends::LlmBackend::LlamaCpp)
+    {
+        llm_model.as_deref().and_then(|slug| match swap_identity(slug, None) {
+            Ok(identity) => Some(identity),
+            Err(err) => {
+                tracing::warn!(slug, %err, "startup model identity could not be verified before loading");
+                None
+            }
+        })
+    } else {
+        None
+    };
     // The seeded pipeline is the model the swap manager would load, so it
     // gets the same knobs: the catalog resolves the requested id (an alias)
     // to the registry slug the operator keyed the knobs by.
@@ -635,6 +769,7 @@ async fn serve(args: ServeArgs, config: Option<PathBuf>, data_dir_flag: Option<P
         let url = attach_url.clone();
         let model = llm_model.clone();
         let found = found.clone();
+        let spec_decode = llm_spec_decode.clone();
         or_exit(
             tokio::task::spawn_blocking(move || {
                 backends::make_llm(
@@ -644,6 +779,10 @@ async fn serve(args: ServeArgs, config: Option<PathBuf>, data_dir_flag: Option<P
                     &|slug| resolve_model(&found, slug),
                     llm_cache,
                     vram_budget,
+                    moe_cache,
+                    llm_kv_quant,
+                    spec_decode,
+                    llm_prefix_kv_reuse,
                 )
             })
             .await,
@@ -656,6 +795,10 @@ async fn serve(args: ServeArgs, config: Option<PathBuf>, data_dir_flag: Option<P
             &resolve,
             llm_cache,
             vram_budget,
+            moe_cache,
+            llm_kv_quant,
+            llm_spec_decode.clone(),
+            llm_prefix_kv_reuse,
         )
     };
     let stt = backends::make_stt(
@@ -673,9 +816,22 @@ async fn serve(args: ServeArgs, config: Option<PathBuf>, data_dir_flag: Option<P
         &llm,
         llm_model.as_deref(),
         cache_policy,
+        swap::StartupSeed {
+            resolver: swap_identity,
+            startup_identity,
+        },
     );
-    // POST /v1/embeddings (REQ-4): load-once cache keyed by slug; the idle
-    // reuse window reuses `[swap] max_ttl` (see `EmbedCache::catalog`).
+    // Swap routes never read AppConfig.llm. Release the eager Arc after seeding
+    // so an identity mismatch drops the stale pipeline instead of retaining
+    // its weights alongside the first corrected reload.
+    let llm: Arc<dyn honkbox_llm_worker::LlmPipeline> = if swap.is_some() {
+        Arc::new(honkbox_llm_worker::StubLlm::default())
+    } else {
+        llm
+    };
+    // POST /v1/embeddings (REQ-4): load-once cache keyed by verified
+    // identity; the idle reuse window reuses `[swap] max_ttl` (see
+    // `EmbedCache::catalog`).
     let embed = Arc::new(crate::swap::EmbedCache::catalog(swap_cfg.max_ttl));
     // Managed download supervisor: fetches into <data_dir>/models and fires
     // a rescan on every commit (stale *.part files are kept for resume; the
@@ -697,6 +853,10 @@ async fn serve(args: ServeArgs, config: Option<PathBuf>, data_dir_flag: Option<P
     // TASK-reroute-policy: install the resolved [mesh] config once before the
     // router is built; the mounted reroute handler reads it from this slot.
     routes::install_mesh_config(loaded.mesh.clone());
+    // The [llm] MoE knobs ride the same slot pattern: capabilities reads
+    // them from here instead of widening AppConfig (tests rebuild that).
+    routes::capabilities::install_moe_cache_settings(moe_cache);
+    routes::capabilities::install_spec_decode_settings(llm_spec_decode);
     let app_config = AppConfig {
         dev,
         web_dist_dir,
@@ -743,253 +903,10 @@ fn emit_config_warnings(warnings: &[String]) {
     }
 }
 
-/// `models show`: load config (loud exit-1 on error), scan, print table/`--json`.
-fn models_show(config: Option<PathBuf>, data_dir: Option<PathBuf>, json: bool) {
-    let loaded = or_exit(config::load(config, data_dir));
-    // No subscriber here (stdout is the product); warnings go to stderr.
-    for warning in &loaded.warnings {
-        eprintln!("warn: {warning}");
-    }
-    let cfg = loaded.models;
-    let mut found = honkbox_registry::scan_roots(&honkbox_registry::ModelRoots {
-        llm_dirs: cfg.llm_dirs,
-        comfyui_dirs: cfg.comfyui_dirs,
-        stt_dirs: cfg.stt_dirs,
-        tts_dirs: cfg.tts_dirs,
-        ocr_dirs: cfg.ocr_dirs,
-    });
-    found.sort_by(|a, b| a.slug.cmp(&b.slug));
-    if json {
-        // Same shape as `GET /v1/models` (P0 exit of the parity plan) with
-        // the operator bindings applied (REQ-2); a binding conflict is the
-        // same hard error the server exits on.
-        let bindings = or_exit(routes::bind_entries(&cfg.entries, &found));
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&routes::build_catalog(&found, &bindings))
-                .expect("serialize models")
-        );
-    } else {
-        println!("{:<64} {:<6} {:>10}  PATH", "SLUG", "KIND", "SIZE");
-        for m in &found {
-            let kind = match m.root {
-                honkbox_registry::RootKind::Llm => "llm",
-                honkbox_registry::RootKind::Comfy => "comfy",
-                honkbox_registry::RootKind::Stt => "stt",
-                honkbox_registry::RootKind::Tts => "tts",
-                honkbox_registry::RootKind::Ocr => "ocr",
-            };
-            println!(
-                "{:<64} {:<6} {:>10}  {}",
-                m.slug,
-                kind,
-                human_size(m.bytes),
-                m.path.display()
-            );
-        }
-    }
-}
+#[path = "models_cmds.rs"]
+mod models_cmds;
 
-/// `models inspect-ash`: validate a checkpoint, print inferred stage widths and
-/// a graceful device/capability report. No GPU slot is reserved.
-#[cfg(feature = "ash-sd")]
-fn models_inspect_ash(
-    config: Option<PathBuf>,
-    data_dir: Option<PathBuf>,
-    slug: &str,
-    all_missing: bool,
-) {
-    let loaded = or_exit(config::load(config, data_dir));
-    for warning in &loaded.warnings {
-        eprintln!("warn: {warning}");
-    }
-    let cfg = loaded.models;
-    let found = honkbox_registry::scan_roots(&honkbox_registry::ModelRoots {
-        llm_dirs: cfg.llm_dirs,
-        comfyui_dirs: cfg.comfyui_dirs,
-        stt_dirs: cfg.stt_dirs,
-        tts_dirs: cfg.tts_dirs,
-        ocr_dirs: cfg.ocr_dirs,
-    });
-    let path = resolve_model(&found, slug);
-    let map = or_exit(
-        honkbox_ash_backend::checkpoint::CheckpointMap::read(&path).map_err(|e| e.to_string()),
-    );
-    let family = honkbox_ash_backend::checkpoint_family::detect(&map);
-    if family == honkbox_ash_backend::checkpoint_family::CheckpointFamily::Sdxl {
-        let (shapes, keys) = or_exit(honkbox_ash_backend::sdxl::inspect_sdxl_checkpoint(&path));
-        let marker = or_exit(readiness_markers(
-            family.label(),
-            keys.unet_ready && keys.clip_ready,
-        ));
-        println!("family: sdxl");
-        println!("{marker}");
-        print_ash_capabilities();
-        println!("latent_channels: {}", shapes.latent_channels);
-        println!("entry_kernel: {}", shapes.entry_kernel);
-        println!(
-            "timestep: dim={} hidden={} channels={}",
-            shapes.timestep_dim, shapes.timestep_hidden, shapes.timestep_channels
-        );
-        println!("label_emb_in: {}", shapes.label_emb_in);
-        println!("context_dim: {}", shapes.context_dim);
-        println!("vae_entry_in: {}", shapes.vae_entry_in);
-        println!("vae_entry_out: {}", shapes.vae_entry_out);
-        println!("vae_exit_in: {}", shapes.vae_exit_in);
-        println!("vae_exit_out: {}", shapes.vae_exit_out);
-        println!(
-            "unet_keys: subset_audit ready={} missing={}",
-            keys.unet_ready,
-            keys.unet_missing.len()
-        );
-        println!(
-            "clip_keys: subset_audit ready={} missing={}",
-            keys.clip_ready,
-            keys.clip_missing.len()
-        );
-        print_missing("unet", &keys.unet_missing, all_missing);
-        print_missing("clip", &keys.clip_missing, all_missing);
-        return;
-    }
-    let family_label = family.label();
-    if family == honkbox_ash_backend::checkpoint_family::CheckpointFamily::Sd2 {
-        println!("family: {family_label}");
-        println!("{}", or_exit(readiness_markers(family_label, false)));
-        print_ash_capabilities();
-        return;
-    }
-    // Compute the subset audits first: the marker precedes all detail output,
-    // and an unrecognised family is rejected by name before any SD1.5 audit.
-    let unet = honkbox_ash_backend::sd15_keys::audit(&map);
-    let clip = honkbox_ash_backend::clip_checkpoint::audit(
-        &map,
-        honkbox_ash_backend::clip_checkpoint::SD15_CLIP,
-    );
-    let marker = or_exit(readiness_markers(
-        family_label,
-        unet.is_ready() && clip.is_ready(),
-    ));
-    let shapes = or_exit(honkbox_ash_backend::sd::inspect_checkpoint(&path));
-    println!("family: {family_label}");
-    println!("{marker}");
-    print_ash_capabilities();
-    println!("latent_channels: {}", shapes.latent_channels);
-    println!("entry_kernel: {}", shapes.entry_kernel);
-    println!("downsamples: {:?}", shapes.downsamples);
-    println!("mid_channels: {}", shapes.mid_channels);
-    println!("projections: {:?}", shapes.projections);
-    println!("output_channels: {}", shapes.output_channels);
-    println!(
-        "timestep: dim={} hidden={} channels={}",
-        shapes.timestep_dim, shapes.timestep_hidden, shapes.timestep_channels
-    );
-    println!("vae_entry: {:?}", shapes.vae_entry);
-    println!("vae_exit: {:?}", shapes.vae_exit);
-    println!(
-        "unet_keys: subset_audit ready={} missing={}",
-        unet.is_ready(),
-        unet.missing.len()
-    );
-    print_missing("unet", &unet.missing, all_missing);
-    println!(
-        "clip_keys: subset_audit ready={} missing={} wrong_shape={}",
-        clip.is_ready(),
-        clip.missing.len(),
-        clip.wrong_shape.len()
-    );
-    print_missing("clip", &clip.missing, all_missing);
-}
-
-/// Stable one-line marker: accepted header, subset-only key audit and actual
-/// execution scope. Never a whole-family availability boolean.
-#[cfg(feature = "ash-sd")]
-fn readiness_markers(family: &str, subset_keys_pass: bool) -> Result<&'static str, &'static str> {
-    match (family, subset_keys_pass) {
-        ("sd15", true) => Ok(
-            "readiness: family=sd15 header=accepted keys=subset-audit-pass execution=reduced-sd15-path",
-        ),
-        ("sd15", false) => Ok(
-            "readiness: family=sd15 header=accepted keys=subset-audit-incomplete execution=reduced-sd15-path",
-        ),
-        ("sd2", _) => Ok(
-            "readiness: family=sd2 header=accepted keys=family-spec-required execution=blocked-spec-only",
-        ),
-        ("sdxl", true) => Ok(
-            "readiness: family=sdxl header=accepted keys=subset-audit-pass execution=inspection-only",
-        ),
-        ("sdxl", false) => Ok(
-            "readiness: family=sdxl header=accepted keys=subset-audit-incomplete execution=inspection-only",
-        ),
-        _ => Err("unsupported checkpoint family"),
-    }
-}
-/// Print missing keys, or nothing when the inventory is complete.
-/// Limits to the first three unless `all` is set.
-#[cfg(feature = "ash-sd")]
-fn print_missing(label: &str, missing: &[impl AsRef<str>], all: bool) {
-    let shown = if all {
-        missing
-    } else {
-        &missing[..missing.len().min(3)]
-    };
-    for key in shown {
-        println!("{label}_missing: {}", key.as_ref());
-    }
-}
-
-/// Probe the selected Vulkan device and report op/capability readiness.
-/// A missing device is a diagnostic line, not a CLI failure.
-#[cfg(feature = "ash-sd")]
-fn print_ash_capabilities() {
-    use honkbox_ash_backend::device::VulkanDevice;
-
-    match VulkanDevice::headless() {
-        Ok(device) => {
-            let info = &device.info;
-            let ops = honkbox_ash_backend::sd::SD_OPS;
-            let ready = ops
-                .iter()
-                .filter(|op| info.admit(&(*op).requirements()).is_ok())
-                .count();
-            println!("device: {}", info.name);
-            println!("ops: ready={ready} total={}", ops.len());
-        }
-        Err(err) => println!("vulkan: unavailable: {err}"),
-    }
-}
-/// `bytes` as B/KB/MB/GB with one decimal (bare bytes stay integral; integer math, no float).
-fn human_size(bytes: u64) -> String {
-    const KB: u64 = 1024;
-    const MB: u64 = 1024 * KB;
-    const GB: u64 = 1024 * MB;
-    let (div, unit) = if bytes < KB {
-        return format!("{bytes}B");
-    } else if bytes < MB {
-        (KB, "KB")
-    } else if bytes < GB {
-        (MB, "MB")
-    } else {
-        (GB, "GB")
-    };
-    format!("{}.{}{}", bytes / div, (bytes % div) * 10 / div, unit)
-}
-/// Registry slug → model path; unknown slug is a loud exit-1.
-fn resolve_model(found: &[honkbox_registry::FoundModel], slug: &str) -> PathBuf {
-    if let Some(m) = found.iter().find(|m| m.slug == slug) {
-        m.path.clone()
-    } else {
-        eprintln!("error: unknown model {slug:?}; see `honkbox models show`");
-        std::process::exit(1);
-    }
-}
-
-/// Unwrap a fallible CLI step; `Err` is a loud exit-1 naming the cause.
-fn or_exit<T, E: std::fmt::Display>(result: Result<T, E>) -> T {
-    result.unwrap_or_else(|e| {
-        eprintln!("error: {e}");
-        std::process::exit(1);
-    })
-}
+use models_cmds::{models_show, or_exit, resolve_model};
 
 /// `generate`: slug check, single-slot reserve, sample, bundle write.
 ///
@@ -1104,6 +1021,7 @@ fn generate(args: GenerateArgs, config: Option<PathBuf>, data_dir_flag: Option<P
         model_sha256: None,
         engine_version: honkbox_sd_core::engine_version_for(pipeline.backend_id()),
         sampler: honkbox_sd_core::SAMPLER.to_string(),
+        executed_kernel: None,
         scheduler: honkbox_sd_core::SCHEDULER.to_string(),
         cfg_scale: 7.0,
         negative_prompt: None,
@@ -1171,6 +1089,10 @@ fn chat(args: ChatArgs, config: Option<PathBuf>, data_dir_flag: Option<PathBuf>)
         &resolve,
         llm_cache,
         vram_budget,
+        loaded.llm.moe_settings(),
+        loaded.llm.kv_cache_quant,
+        loaded.llm.spec_decode.clone(),
+        loaded.llm.prefix_kv_reuse,
     );
     // Reserve BEFORE the model loads; the chat CLI is an `llm` job in the
     // ledger's fixed kind vocabulary.
@@ -1199,6 +1121,90 @@ fn chat(args: ChatArgs, config: Option<PathBuf>, data_dir_flag: Option<PathBuf>)
     );
 }
 
+/// `logits`: one greedy pass over a fixed prompt on the real backend; the
+/// top-k logit dump goes to `--out` as pretty JSON with sorted object keys
+/// (`serde_json`'s default `BTreeMap` map). Determinism contract: same model
+/// file + prompt + `--top-k` + `--max-tokens` ⇒ byte-identical output, so a
+/// vendor patch can be KLD-gated against the unpatched build.
+///
+/// Every failure is a loud exit-1 naming the cause.
+fn logits(args: LogitsArgs, config: Option<PathBuf>, data_dir_flag: Option<PathBuf>) {
+    let loaded = or_exit(config::load(config, data_dir_flag));
+    logging::init(None, loaded.data_dir.as_deref());
+    emit_config_warnings(&loaded.warnings);
+    let LogitsArgs {
+        model,
+        prompt,
+        top_k,
+        max_tokens,
+        out,
+    } = args;
+    info!(
+        "honkbox logits model={} top_k={top_k} max_tokens={max_tokens}",
+        model.display()
+    );
+    // `--prompt` doubles as a file path (the KLD gate pins its prompt file);
+    // anything that is not a readable file stands as the literal prompt.
+    let prompt_text = match std::fs::read_to_string(&prompt) {
+        Ok(text) => text,
+        Err(_) => prompt.clone(),
+    };
+    // The shared llama.cpp construction helper (`LlamaCppLlm::load`); the
+    // CLI addresses the model by direct path, so no registry scan runs.
+    // Honor `[llm]` config/env knobs (KV cache quant, MoE, spec_decode) so
+    // `honkbox logits` can measure KLD across KV types and perf knobs.
+    let opts = crate::swap::llm_options(
+        crate::config::CacheConfig::default(),
+        None,
+        loaded.llm.moe_settings(),
+        loaded.llm.kv_cache_quant,
+        loaded.llm.spec_decode.clone(),
+        loaded.llm.prefix_kv_reuse,
+    );
+    let pipe = or_exit(
+        honkbox_llm_worker::LlamaCppLlm::load(&model, &opts).map_err(|err| err.to_string()),
+    );
+    // Reserve BEFORE the model loads; same fixed `llm` job kind as `chat`.
+    let _lease =
+        or_exit(honkbox_residency::global().try_acquire(honkbox_residency::ResourceKind::Llm));
+    let dump = or_exit(
+        pipe.logits_topk(&prompt_text, top_k, max_tokens)
+            .map_err(|err| err.to_string()),
+    );
+    let steps = dump
+        .steps
+        .iter()
+        .map(|step| {
+            serde_json::json!({
+                "sampled": step.sampled,
+                "top_k": step
+                    .top_k
+                    .iter()
+                    .map(|(id, logit)| serde_json::json!([id, logit]))
+                    .collect::<Vec<_>>(),
+            })
+        })
+        .collect::<Vec<_>>();
+    let document = serde_json::json!({
+        "backend_id": dump.backend_id,
+        "model": model.display().to_string(),
+        "n_vocab": dump.n_vocab,
+        "prompt_hash": job_journal::hash_parts(&[prompt_text.as_bytes()]),
+        "prompt_tokens": dump.prompt_tokens,
+        "steps": steps,
+        "top_k": top_k,
+    });
+    let rendered = serde_json::to_string_pretty(&document).expect("serialize logits dump");
+    or_exit(
+        std::fs::write(&out, format!("{rendered}\n"))
+            .map_err(|err| format!("write {}: {err}", out.display())),
+    );
+    println!(
+        "logits dump written to {} ({} steps)",
+        out.display(),
+        steps.len()
+    );
+}
 /// `transcribe`: decode the `<input>` wav, run the STT pipeline, print
 /// `Transcript` JSON (`--out` also writes it to a file).
 ///
@@ -1321,97 +1327,5 @@ fn synthesize(args: SynthesizeArgs, config: Option<PathBuf>, data_dir_flag: Opti
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The global `--config` flag must be parsed for the four subcommands
-    /// that load model config (the ones that used to hard-code `None`).
-    #[test]
-    fn global_config_flag_is_parsed_by_config_loading_subcommands() {
-        let path = "/tmp/honkbox-cli-test.toml";
-        let cases: [Vec<&str>; 4] = [
-            vec![
-                "honkbox", "--config", path, "generate", "--model", "m", "--prompt", "p",
-            ],
-            vec![
-                "honkbox", "chat", "--config", path, "--model", "m", "--prompt", "p",
-            ],
-            vec![
-                "honkbox",
-                "--config",
-                path,
-                "transcribe",
-                "--model",
-                "m",
-                "--input",
-                "in.wav",
-            ],
-            vec![
-                "honkbox",
-                "synthesize",
-                "--config",
-                path,
-                "--model",
-                "m",
-                "--text",
-                "hi",
-            ],
-        ];
-        for args in cases {
-            let cli = Cli::try_parse_from(args.clone()).expect("parse CLI");
-            assert_eq!(
-                cli.config.as_deref(),
-                Some(std::path::Path::new(path)),
-                "{args:?}"
-            );
-        }
-    }
-
-    #[cfg(feature = "ash-sd")]
-    #[test]
-    fn readiness_markers_sd15_reports_subset_audit_and_reduced_execution() {
-        assert_eq!(
-            readiness_markers("sd15", true).expect("marker"),
-            "readiness: family=sd15 header=accepted keys=subset-audit-pass execution=reduced-sd15-path"
-        );
-        assert_eq!(
-            readiness_markers("sd15", false).expect("marker"),
-            "readiness: family=sd15 header=accepted keys=subset-audit-incomplete execution=reduced-sd15-path"
-        );
-    }
-
-    #[cfg(feature = "ash-sd")]
-    #[test]
-    fn readiness_markers_sd2_requires_family_spec_and_blocks_execution() {
-        assert_eq!(
-            readiness_markers("sd2", true).expect("marker"),
-            "readiness: family=sd2 header=accepted keys=family-spec-required execution=blocked-spec-only"
-        );
-    }
-
-    #[cfg(feature = "ash-sd")]
-    #[test]
-    fn readiness_markers_sdxl_is_inspection_only() {
-        assert_eq!(
-            readiness_markers("sdxl", true).expect("marker"),
-            "readiness: family=sdxl header=accepted keys=subset-audit-pass execution=inspection-only"
-        );
-        assert_eq!(
-            readiness_markers("sdxl", false).expect("marker"),
-            "readiness: family=sdxl header=accepted keys=subset-audit-incomplete execution=inspection-only"
-        );
-    }
-
-    #[cfg(feature = "ash-sd")]
-    #[test]
-    fn readiness_markers_reject_wrong_family() {
-        assert_eq!(
-            readiness_markers("sd35", true),
-            Err("unsupported checkpoint family")
-        );
-        assert_eq!(
-            readiness_markers("unknown", false),
-            Err("unsupported checkpoint family")
-        );
-    }
-}
+#[path = "tests.rs"]
+mod tests;

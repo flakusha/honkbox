@@ -29,6 +29,8 @@ mod downloads;
 #[allow(dead_code)]
 #[path = "../src/formats.rs"]
 mod formats;
+#[path = "../src/job_journal.rs"]
+mod job_journal;
 #[allow(dead_code)]
 #[path = "../src/jobs.rs"]
 mod jobs;
@@ -56,25 +58,42 @@ mod swap;
 #[path = "../src/texture_postprocess.rs"]
 mod texture_postprocess;
 
+#[allow(dead_code)]
+#[path = "../src/salvo_app.rs"]
+mod salvo_app;
+#[allow(dead_code)]
+#[path = "../src/salvo_middleware.rs"]
+mod salvo_middleware;
+#[allow(dead_code)]
+#[path = "../src/salvo_routes/mod.rs"]
+mod salvo_routes;
+#[allow(dead_code)]
+#[path = "../src/salvo_support.rs"]
+mod salvo_support;
+#[allow(dead_code)]
+#[path = "../src/salvo_version.rs"]
+mod salvo_version;
+
+#[path = "support/listener.rs"]
+mod listener;
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, LazyLock, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
-use axum::{
-    Router,
-    body::{Body, to_bytes},
-    http::{Request, StatusCode},
-};
 use base64::Engine as _;
 use honkbox_api_types::{ModelCatalog, ModelKind};
 use honkbox_audio_worker::{StubStt, StubTts};
 use honkbox_llm_worker::StubLlm;
+use listener::TestServer;
+use reqwest::StatusCode;
+use reqwest::header::HeaderMap;
 use serde_json::{Value, json};
+use std::pin::Pin;
 use tokio_stream::StreamExt as _;
-use tower::ServiceExt as _;
 
-use routes::{AppConfig, AuthConfig, app};
+use routes::{AppConfig, AuthConfig};
 
 /// Serializes the process-global GPU slot across this binary's tests.
 static SLOT_LOCK: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(|| tokio::sync::Mutex::new(()));
@@ -150,8 +169,13 @@ impl honkbox_sd_core::SdPipeline for GatedSd {
     }
 }
 
-fn test_app(sd: Arc<dyn honkbox_sd_core::SdPipeline>) -> Router {
+fn test_app(sd: Arc<dyn honkbox_sd_core::SdPipeline>) -> Arc<AppConfig> {
     test_app_with_entries(sd, Vec::new(), None)
+}
+
+/// One owned listener per test config: OS-assigned port, deterministic stop.
+async fn server(config: Arc<AppConfig>) -> Arc<TestServer> {
+    Arc::new(TestServer::start(salvo_app::router(&config)).await)
 }
 
 /// SD double that parks on the second image only: the first artifact frame
@@ -189,8 +213,8 @@ fn test_app_with_entries(
     sd: Arc<dyn honkbox_sd_core::SdPipeline>,
     entries: Vec<honkbox_api_types::ModelCatalogEntry>,
     data_dir: Option<std::path::PathBuf>,
-) -> Router {
-    app(AppConfig {
+) -> Arc<AppConfig> {
+    Arc::new(AppConfig {
         recognition: Arc::new(honkbox_recognition_worker::StubRecognition),
         auth: AuthConfig::default(),
         dev: false,
@@ -228,51 +252,28 @@ fn test_app_with_entries(
     })
 }
 
-async fn send(app: Router, request: Request<Body>) -> (StatusCode, axum::http::HeaderMap, String) {
-    let response = app.oneshot(request).await.unwrap();
-    let status = response.status();
-    let headers = response.headers().clone();
-    let bytes = to_bytes(response.into_body(), 16 * 1024 * 1024)
-        .await
-        .unwrap();
-    (status, headers, String::from_utf8(bytes.to_vec()).unwrap())
+async fn send(
+    app: Arc<TestServer>,
+    request: reqwest::RequestBuilder,
+) -> (StatusCode, HeaderMap, String) {
+    let response = app.request(request).await;
+    (response.status, response.headers.clone(), response.text())
 }
 
-async fn images(app: Router, body: Value) -> (StatusCode, axum::http::HeaderMap, String) {
-    send(
-        app,
-        Request::builder()
-            .method("POST")
-            .uri("/v1/images/generations")
-            .header("content-type", "application/json")
-            .body(Body::from(body.to_string()))
-            .unwrap(),
-    )
-    .await
+async fn images(app: Arc<TestServer>, body: Value) -> (StatusCode, HeaderMap, String) {
+    let url = app.url("/v1/images/generations");
+    send(app, TestServer::client().post(url).json(&body)).await
 }
 
-async fn jobs_list(app: Router) -> Value {
-    let (_, _, body) = send(
-        app,
-        Request::builder()
-            .uri("/v1/jobs")
-            .body(Body::empty())
-            .unwrap(),
-    )
-    .await;
+async fn jobs_list(app: Arc<TestServer>) -> Value {
+    let url = app.url("/v1/jobs");
+    let (_, _, body) = send(app, TestServer::client().get(url)).await;
     serde_json::from_str(&body).unwrap_or_else(|err| panic!("jobs list not JSON: {err}: {body}"))
 }
 
-async fn cancel_job(app: Router, id: &str) -> (StatusCode, axum::http::HeaderMap, String) {
-    send(
-        app,
-        Request::builder()
-            .method("POST")
-            .uri(format!("/v1/jobs/{id}/cancel"))
-            .body(Body::empty())
-            .unwrap(),
-    )
-    .await
+async fn cancel_job(app: Arc<TestServer>, id: &str) -> (StatusCode, HeaderMap, String) {
+    let url = app.url(&format!("/v1/jobs/{id}/cancel"));
+    send(app, TestServer::client().post(url)).await
 }
 
 /// Wait (bounded) until the SD double has entered its first generate call
@@ -299,7 +300,7 @@ async fn multi_image_cancel_aborts_between_images() {
         entered: AtomicBool::new(false),
         honor_cancel: false,
     });
-    let app = test_app(sd.clone());
+    let app = server(test_app(sd.clone())).await;
 
     let generation = tokio::spawn(images(
         app.clone(),
@@ -364,7 +365,7 @@ async fn single_image_cancel_interrupts_mid_generation() {
         entered: AtomicBool::new(false),
         honor_cancel: true,
     });
-    let app = test_app(sd.clone());
+    let app = server(test_app(sd.clone())).await;
 
     let generation = tokio::spawn(images(
         app.clone(),
@@ -414,7 +415,7 @@ async fn single_image_cancel_interrupts_mid_generation() {
 #[tokio::test]
 async fn cancel_unknown_job_is_404() {
     let _slot = SLOT_LOCK.lock().await;
-    let app = test_app(Arc::new(honkbox_sd_core::StubPipeline));
+    let app = server(test_app(Arc::new(honkbox_sd_core::StubPipeline))).await;
 
     let (status, _, body) = cancel_job(app.clone(), "job_00000000000000000000000000").await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
@@ -438,7 +439,7 @@ async fn delete_job_alias_cancels_in_flight() {
         entered: AtomicBool::new(false),
         honor_cancel: false,
     });
-    let app = test_app(sd.clone());
+    let app = server(test_app(sd.clone())).await;
 
     let generation = tokio::spawn(images(
         app.clone(),
@@ -453,11 +454,7 @@ async fn delete_job_alias_cancels_in_flight() {
 
     let (status, _, body) = send(
         app.clone(),
-        Request::builder()
-            .method("DELETE")
-            .uri(format!("/v1/jobs/{id}"))
-            .body(Body::empty())
-            .unwrap(),
+        TestServer::client().delete(app.url(&format!("/v1/jobs/{id}"))),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -476,12 +473,8 @@ async fn delete_job_alias_cancels_in_flight() {
 
     // The id is gone once the request ended.
     let (status, _, body) = send(
-        app,
-        Request::builder()
-            .method("DELETE")
-            .uri(format!("/v1/jobs/{id}"))
-            .body(Body::empty())
-            .unwrap(),
+        app.clone(),
+        TestServer::client().delete(app.url(&format!("/v1/jobs/{id}"))),
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
@@ -491,14 +484,10 @@ async fn delete_job_alias_cancels_in_flight() {
 #[tokio::test]
 async fn delete_unknown_job_is_404() {
     let _slot = SLOT_LOCK.lock().await;
-    let app = test_app(Arc::new(honkbox_sd_core::StubPipeline));
+    let app = server(test_app(Arc::new(honkbox_sd_core::StubPipeline))).await;
     let (status, _, body) = send(
-        app,
-        Request::builder()
-            .method("DELETE")
-            .uri("/v1/jobs/job_00000000000000000000000000")
-            .body(Body::empty())
-            .unwrap(),
+        app.clone(),
+        TestServer::client().delete(app.url("/v1/jobs/job_00000000000000000000000000")),
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
@@ -526,7 +515,11 @@ fn parse_frame(frame: &str) -> Option<(String, Value)> {
 
 /// The next complete SSE frame (through its blank line). Chunks may split
 /// frames, so bytes accumulate until a blank line shows up.
-async fn next_frame(stream: &mut axum::body::BodyDataStream) -> (String, Value) {
+/// reqwest's raw byte stream; frames are still parsed from accumulated bytes.
+type EventStream =
+    Pin<Box<dyn tokio_stream::Stream<Item = Result<bytes::Bytes, reqwest::Error>> + Send>>;
+
+async fn next_frame(stream: &mut EventStream) -> (String, Value) {
     let mut buffer = String::new();
     loop {
         let chunk = tokio::time::timeout(Duration::from_secs(5), stream.next())
@@ -548,7 +541,7 @@ async fn next_frame(stream: &mut axum::body::BodyDataStream) -> (String, Value) 
 /// this binary run concurrently against the SAME global registry, so the
 /// stream legitimately carries foreign jobs' events — filtering by id is
 /// what keeps the assertion meaningful.
-async fn frame_for(stream: &mut axum::body::BodyDataStream, event: &str, id: &str) -> Value {
+async fn frame_for(stream: &mut EventStream, event: &str, id: &str) -> Value {
     loop {
         let (name, data) = next_frame(stream).await;
         if name == event && data["id"].as_str() == Some(id) {
@@ -571,17 +564,12 @@ async fn events_stream_delivers_the_lifecycle() {
         entered: AtomicBool::new(false),
         honor_cancel: false,
     });
-    let app = test_app(sd.clone());
+    let app = server(test_app(sd.clone())).await;
 
     // Subscribe FIRST so the registered event cannot race the stream.
-    let sse = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri("/v1/events")
-                .body(Body::empty())
-                .unwrap(),
-        )
+    let sse = TestServer::client()
+        .get(app.url("/v1/events"))
+        .send()
         .await
         .unwrap();
     assert_eq!(sse.status(), StatusCode::OK);
@@ -591,7 +579,7 @@ async fn events_stream_delivers_the_lifecycle() {
             .and_then(|v| v.to_str().ok()),
         Some("text/event-stream"),
     );
-    let mut stream = sse.into_body().into_data_stream();
+    let mut stream: EventStream = Box::pin(sse.bytes_stream());
 
     let generation = tokio::spawn(images(
         app.clone(),
@@ -637,19 +625,14 @@ async fn events_stream_reports_plain_finish() {
         entered: AtomicBool::new(false),
         honor_cancel: false,
     });
-    let app = test_app(sd.clone());
+    let app = server(test_app(sd.clone())).await;
 
-    let sse = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri("/v1/events")
-                .body(Body::empty())
-                .unwrap(),
-        )
+    let sse = TestServer::client()
+        .get(app.url("/v1/events"))
+        .send()
         .await
         .unwrap();
-    let mut stream = sse.into_body().into_data_stream();
+    let mut stream: EventStream = Box::pin(sse.bytes_stream());
 
     let generation = tokio::spawn(images(
         app.clone(),
@@ -694,31 +677,26 @@ async fn artifact_result_frames_and_snapshot_agree() {
         ulid::Ulid::new()
     ));
     std::fs::create_dir_all(&dir).expect("test data dir");
-    let app = test_app_with_entries(sd.clone(), Vec::new(), Some(dir.clone()));
+    let app = server(test_app_with_entries(
+        sd.clone(),
+        Vec::new(),
+        Some(dir.clone()),
+    ))
+    .await;
 
-    let sse = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri("/v1/events")
-                .body(Body::empty())
-                .unwrap(),
-        )
+    let sse = TestServer::client()
+        .get(app.url("/v1/events"))
+        .send()
         .await
         .expect("sse");
-    let mut stream = sse.into_body().into_data_stream();
+    let mut stream: EventStream = Box::pin(sse.bytes_stream());
 
     let generation = tokio::spawn(send(
         app.clone(),
-        Request::builder()
-            .method("POST")
-            .uri("/v1/images/generations")
-            .header("content-type", "application/json")
+        TestServer::client()
+            .post(app.url("/v1/images/generations"))
             .header("x-honkbox-delivery", "artifact")
-            .body(Body::from(
-                json!({"prompt":"a honk","n":2,"size":"64x64"}).to_string(),
-            ))
-            .unwrap(),
+            .json(&json!({"prompt":"a honk","n":2,"size":"64x64"})),
     ));
     // Second image parked ⇒ first frame emitted; the job is still live.
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -806,7 +784,12 @@ async fn controlnet_rejections_are_precise_400s() {
         entered: AtomicBool::new(false),
         honor_cancel: false,
     });
-    let app = test_app_with_entries(sd.clone(), vec![controlnet_entry()], None);
+    let app = server(test_app_with_entries(
+        sd.clone(),
+        vec![controlnet_entry()],
+        None,
+    ))
+    .await;
 
     // Slug without the conditioning image.
     let (status, _, body) = images(
@@ -924,14 +907,14 @@ async fn identical_request_on_two_configs_does_not_replay() {
     let _slot = SLOT_LOCK.lock().await;
     let body = json!({"prompt": "a honk", "size": "64x64"});
 
-    let first = test_app(Arc::new(SentinelSd));
+    let first = server(test_app(Arc::new(SentinelSd))).await;
     let (status, _, first_body) = images(first, body.clone()).await;
     assert_eq!(status, StatusCode::OK, "{first_body}");
 
     let sd = Arc::new(CapturingSd {
         captured: Mutex::new(None),
     });
-    let second = test_app(sd.clone());
+    let second = server(test_app(sd.clone())).await;
     let (status, _, second_body) = images(second, body).await;
     assert_eq!(status, StatusCode::OK, "{second_body}");
     assert!(
@@ -953,11 +936,12 @@ async fn identical_request_on_two_configs_does_not_replay() {
 #[tokio::test]
 async fn controlnet_valid_inputs_answer_501_and_empties_fall_through() {
     let _slot = SLOT_LOCK.lock().await;
-    let app = test_app_with_entries(
+    let app = server(test_app_with_entries(
         Arc::new(honkbox_sd_core::StubPipeline),
         vec![controlnet_entry()],
         None,
-    );
+    ))
+    .await;
 
     let (status, _, body) = images(
         app.clone(),
@@ -993,7 +977,12 @@ async fn controlnet_valid_pair_is_threaded_into_the_sd_cpp_pipeline() {
     let sd = Arc::new(CapturingSd {
         captured: Mutex::new(None),
     });
-    let app = test_app_with_entries(sd.clone(), vec![controlnet_entry()], None);
+    let app = server(test_app_with_entries(
+        sd.clone(),
+        vec![controlnet_entry()],
+        None,
+    ))
+    .await;
 
     let (status, _, body) = images(
         app,
@@ -1033,7 +1022,12 @@ async fn controlnet_strength_default_and_rejection() {
     let sd = Arc::new(CapturingSd {
         captured: Mutex::new(None),
     });
-    let app = test_app_with_entries(sd.clone(), vec![controlnet_entry()], None);
+    let app = server(test_app_with_entries(
+        sd.clone(),
+        vec![controlnet_entry()],
+        None,
+    ))
+    .await;
 
     let (status, _, body) = images(
         app.clone(),
@@ -1077,7 +1071,12 @@ async fn controlnet_type_execution_contract() {
     let sd = Arc::new(CapturingSd {
         captured: Mutex::new(None),
     });
-    let app = test_app_with_entries(sd.clone(), vec![controlnet_entry()], None);
+    let app = server(test_app_with_entries(
+        sd.clone(),
+        vec![controlnet_entry()],
+        None,
+    ))
+    .await;
 
     let canny = honkbox_sd_core::control_type_from_name("canny").expect("engine name");
     let (status, _, body) = images(

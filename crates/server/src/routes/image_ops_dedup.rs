@@ -7,8 +7,8 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, LazyLock, Mutex};
 
-use axum::http::StatusCode;
 use honkbox_api_types::{ImageOpCommand, ImageOpResponse};
+use salvo::http::StatusCode;
 use sha2::{Digest as _, Sha256};
 use tokio::sync::OnceCell;
 

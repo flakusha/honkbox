@@ -12,17 +12,15 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use axum::body::Body;
-use axum::extract::{Request, State};
-use axum::http::{HeaderMap, HeaderValue, Method};
-use axum::response::Response;
-use axum::routing::post;
+use listener::TestServer;
+use salvo::affix_state;
+use salvo::http::{HeaderMap, HeaderValue, Method, ResBody, StatusCode};
+use salvo::prelude::*;
 use serde_json::json;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 use tokio_stream::StreamExt as _;
-use tower::ServiceExt as _;
 
 // No lib target on this binary crate, so include the modules directly
 // (house pattern: per-mod allow(dead_code); this harness does not mount the
@@ -36,6 +34,12 @@ mod config;
 #[allow(dead_code)]
 #[path = "../src/jobs.rs"]
 mod jobs;
+#[allow(dead_code)]
+#[path = "../src/metrics.rs"]
+mod metrics;
+
+#[path = "support/listener.rs"]
+mod listener;
 
 use config::mesh::{MeshConfig, MeshError, MeshProxy, MeshUpstream};
 
@@ -152,18 +156,34 @@ fn poisoned_inbound_headers() -> HeaderMap {
 }
 
 /// Inbound body for the chat turn.
-fn chat_body() -> axum::body::Bytes {
+fn chat_body() -> bytes::Bytes {
     json!({"model": "remote-model", "stream": true})
         .to_string()
         .into()
 }
 
-/// Read the relayed body to a string (bounded).
-async fn body_text(body: Body) -> String {
-    let bytes = axum::body::to_bytes(body, 8 * 1024 * 1024)
-        .await
-        .expect("body reads under the test cap");
-    String::from_utf8(bytes.to_vec()).expect("utf8 body")
+/// Read the relayed body to a string (bounded by the test's own assertions).
+async fn body_bytes(mut body: ResBody) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    while let Some(Ok(frame)) = body.next().await {
+        if let Ok(chunk) = frame.into_data() {
+            bytes.extend_from_slice(&chunk);
+        }
+    }
+    bytes
+}
+
+async fn body_text(body: ResBody) -> String {
+    String::from_utf8(body_bytes(body).await).expect("utf8 body")
+}
+
+/// One body frame, including stream errors (the cap fires as an item).
+async fn next_chunk(body: &mut ResBody) -> Option<Result<bytes::Bytes, std::io::Error>> {
+    match body.next().await {
+        Some(Ok(frame)) => frame.into_data().ok().map(Ok),
+        Some(Err(err)) => Some(Err(err)),
+        None => None,
+    }
 }
 
 /// HEADER PASSING (trust boundary): the upstream-bound request carries ONLY
@@ -307,23 +327,34 @@ async fn response_headers_allowlisted_and_retry_after_mapped() {
     );
 }
 
-/// Route-shaped relay (what the reroute ticket mounts): an axum handler
-/// that forwards through `MeshProxy` and returns the streamed body.
-async fn relay(State(proxy): State<Arc<MeshProxy>>, request: Request) -> Response {
+/// Route-shaped relay (what the reroute ticket mounts): a native Salvo
+/// handler that forwards through `MeshProxy` and streams the body through.
+#[handler]
+async fn relay(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    let proxy = depot
+        .get_typed::<Arc<MeshProxy>>()
+        .expect("MeshProxy must be injected")
+        .clone();
     let upstream = proxy.upstream("peer").expect("peer resolves");
-    let headers = request.headers().clone();
-    let body = axum::body::to_bytes(request.into_body(), 1024 * 1024)
-        .await
-        .expect("request body");
+    let headers = req.headers().clone();
+    let body = req.payload().await.expect("request body").clone();
     let forwarded = proxy
         .forward(upstream, Method::POST, "/mesh/echo", &headers, body)
         .await
         .expect("forward succeeds");
-    let mut builder = axum::http::Response::builder().status(forwarded.status);
+    res.status_code(forwarded.status);
     for (name, value) in &forwarded.headers {
-        builder = builder.header(name, value);
+        res.headers_mut().insert(name.clone(), value.clone());
     }
-    builder.body(forwarded.body).expect("static relay response")
+    res.body = forwarded.body;
+}
+
+fn relay_router(proxy: Arc<MeshProxy>) -> Router {
+    Router::new().push(
+        Router::with_path("_mesh_relay")
+            .hoop(affix_state::inject(proxy))
+            .post(relay),
+    )
 }
 
 /// SSE pass-through: a frame arrives at the caller WHILE the upstream is
@@ -359,29 +390,23 @@ async fn sse_frames_arrive_incrementally_through_relay() {
     })
     .await;
     let proxy = Arc::new(proxy_at(addr, 8 * 1024 * 1024));
-    let app = axum::Router::new()
-        .route("/_mesh_relay", post(relay))
-        .with_state(proxy);
+    let server = TestServer::start(relay_router(proxy)).await;
 
-    let response = app
-        .oneshot(
-            axum::http::Request::builder()
-                .method(Method::POST)
-                .uri("/_mesh_relay")
-                .header("accept", "text/event-stream")
-                .body(Body::from(chat_body()))
-                .expect("request"),
-        )
+    let response = TestServer::client()
+        .post(server.url("/_mesh_relay"))
+        .header("accept", "text/event-stream")
+        .body(chat_body())
+        .send()
         .await
         .expect("relay responds");
-    assert_eq!(response.status(), 200);
+    assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(
         response.headers().get("content-type").unwrap(),
         "text/event-stream",
         "SSE content type passes through the relay"
     );
 
-    let mut stream = response.into_body().into_data_stream();
+    let mut stream = Box::pin(response.bytes_stream());
     let first = tokio::time::timeout(Duration::from_secs(5), stream.next())
         .await
         .expect("frame 1 arrives while the upstream is still open — NOT buffered")
@@ -436,7 +461,7 @@ async fn dropping_relayed_body_aborts_upstream() {
     .await;
     let proxy = proxy_at(addr, 8 * 1024 * 1024);
     let upstream = proxy.upstream("peer").expect("peer resolves");
-    let response = proxy
+    let mut response = proxy
         .forward(
             upstream,
             Method::POST,
@@ -446,16 +471,15 @@ async fn dropping_relayed_body_aborts_upstream() {
         )
         .await
         .expect("forward succeeds");
-    let mut stream = response.body.into_data_stream();
-    let first = tokio::time::timeout(Duration::from_secs(5), stream.next())
+    let first = tokio::time::timeout(Duration::from_secs(5), next_chunk(&mut response.body))
         .await
         .expect("frame 1 arrives")
         .expect("frame 1 item")
         .expect("frame 1 ok");
     assert!(String::from_utf8_lossy(&first).contains("{\"i\":1}"));
     // The honkbox side cancels: drop the relayed body (what a cancelled
-    // axum job / client disconnect does to the stream).
-    drop(stream);
+    // request / client disconnect does to the stream).
+    drop(response);
 
     let outcome = tokio::time::timeout(Duration::from_secs(5), upstream_closed_rx)
         .await
@@ -488,7 +512,7 @@ async fn size_cap_rejects_mid_stream() {
     // 8 bytes of cap against a 256-byte body.
     let proxy = proxy_at(addr, 8);
     let upstream = proxy.upstream("peer").expect("peer resolves");
-    let response = proxy
+    let mut response = proxy
         .forward(
             upstream,
             Method::POST,
@@ -498,14 +522,13 @@ async fn size_cap_rejects_mid_stream() {
         )
         .await
         .expect("forward itself succeeds; the cap is a STREAM error");
-    let mut stream = response.body.into_data_stream();
     // Some prefix may arrive before the cap error (chunking is hyper's).
     let mut saw_error = false;
     for _ in 0..16 {
-        match tokio::time::timeout(Duration::from_secs(5), stream.next()).await {
+        match tokio::time::timeout(Duration::from_secs(5), next_chunk(&mut response.body)).await {
             Ok(None) | Err(_) => break,
             Ok(Some(Err(err))) => {
-                // The axum error renders the named
+                // The stream error renders the named
                 // `MeshError::StreamLimitExceeded` text.
                 saw_error = err.to_string().contains("byte cap");
                 assert!(saw_error, "cap error names the limit, got: {err}");
@@ -582,13 +605,10 @@ async fn disabled_mesh_resolves_no_upstream_and_errors_have_codes() {
         message: "connect refused".to_owned(),
     };
     assert_eq!(transport.code(), "upstream_unavailable");
-    assert_eq!(
-        config::mesh::MeshError::status(),
-        axum::http::StatusCode::BAD_GATEWAY
-    );
+    assert_eq!(config::mesh::MeshError::status(), StatusCode::BAD_GATEWAY);
     let cap = MeshError::StreamLimitExceeded(64);
     assert_eq!(cap.code(), "upstream_stream_limit");
-    assert_eq!(MeshError::status(), axum::http::StatusCode::BAD_GATEWAY);
+    assert_eq!(MeshError::status(), StatusCode::BAD_GATEWAY);
     assert_eq!(
         transport.to_string(),
         "mesh upstream \"peer\" unreachable: connect refused"

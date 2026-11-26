@@ -217,7 +217,7 @@ impl UnigramAsset {
     }
 }
 
-fn io_error(error: TokenizerError) -> io::Error {
+fn io_error(error: &TokenizerError) -> io::Error {
     io::Error::new(ErrorKind::InvalidData, error.to_string())
 }
 
@@ -444,15 +444,13 @@ impl ByteBpe {
                         spans.push(start..cursor);
                     }
                     None if byte_fallback => {
-                        let mut offset = start;
-                        for character in token.chars() {
+                        for (offset, character) in (start..).zip(token.chars()) {
                             let id = *self
                                 .byte_tokens
                                 .get(&character)
                                 .ok_or_else(|| TokenizerError::UnknownToken(token.clone()))?;
                             ids.push(id);
                             spans.push(offset..offset + 1);
-                            offset += 1;
                         }
                     }
                     None => return Err(TokenizerError::UnknownToken(token)),
@@ -482,7 +480,7 @@ impl ByteBpe {
     }
 }
 
-/// CLIP BPE asset holder. Its merge algorithm lives in the shared [`ByteBpe`] core.
+/// CLIP BPE asset holder. Its merge algorithm lives in the shared `ByteBpe` core.
 #[derive(Debug, Clone)]
 pub struct ClipTokenizer {
     core: ByteBpe,
@@ -500,7 +498,7 @@ impl ClipTokenizer {
     pub fn from_str(vocab_json: &str, merges_text: &str) -> io::Result<Self> {
         ByteBpe::from_str(vocab_json, merges_text, Some(END_OF_WORD))
             .map(|core| Self { core })
-            .map_err(io_error)
+            .map_err(|error| io_error(&error))
     }
 
     fn core(self) -> ByteBpe {
@@ -632,6 +630,10 @@ impl Unigram {
     }
 }
 
+#[expect(
+    clippy::large_enum_variant,
+    reason = "ByteBpe is the common variant; boxing it would add an allocation without reducing residency"
+)]
 #[derive(Debug, Clone)]
 enum Model {
     ByteBpe(ByteBpe),
@@ -734,7 +736,7 @@ pub struct Tokenizer {
     profile: TokenizerProfile,
     model: Model,
     specials: HashMap<String, u32>,
-    pre_tokenizer: PreTokenizer,
+    pre_token: PreTokenizer,
     literal_specials: bool,
 }
 
@@ -758,39 +760,51 @@ impl Tokenizer {
         Self::build(
             TokenizerProfile::Clip,
             Model::ByteBpe(clip.core()),
-            metadata,
+            &metadata,
         )
     }
 
     /// Build the `lfm2` byte-BPE profile from caller-supplied assets/metadata.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "public constructor takes owned metadata to keep the established API stable"
+    )]
     pub fn lfm2(
         vocab_json: &str,
         merges_text: &str,
         metadata: TokenizerMetadata,
     ) -> Result<Self, TokenizerError> {
         let core = ByteBpe::from_str(vocab_json, merges_text, None)?;
-        Self::build(TokenizerProfile::Lfm2, Model::ByteBpe(core), metadata)
+        Self::build(TokenizerProfile::Lfm2, Model::ByteBpe(core), &metadata)
     }
 
     /// Build the `gemma` Unigram profile from caller-supplied assets/metadata.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "public constructor takes owned metadata to keep the established API stable"
+    )]
     pub fn gemma(asset: UnigramAsset, metadata: TokenizerMetadata) -> Result<Self, TokenizerError> {
         let model = Unigram::from_asset(asset)?;
-        Self::build(TokenizerProfile::Gemma, Model::Unigram(model), metadata)
+        Self::build(TokenizerProfile::Gemma, Model::Unigram(model), &metadata)
     }
 
     /// Build the `qwen35` Unigram adapter from caller-supplied assets/metadata.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "public constructor takes owned metadata to keep the established API stable"
+    )]
     pub fn qwen35(
         asset: UnigramAsset,
         metadata: TokenizerMetadata,
     ) -> Result<Self, TokenizerError> {
         let model = Unigram::from_asset(asset)?;
-        Self::build(TokenizerProfile::Qwen35, Model::Unigram(model), metadata)
+        Self::build(TokenizerProfile::Qwen35, Model::Unigram(model), &metadata)
     }
 
     fn build(
         profile: TokenizerProfile,
         model: Model,
-        metadata: TokenizerMetadata,
+        metadata: &TokenizerMetadata,
     ) -> Result<Self, TokenizerError> {
         if metadata.chat_template.is_some() {
             return Err(TokenizerError::UnsupportedFeature(
@@ -803,10 +817,10 @@ impl Tokenizer {
         if metadata.media {
             return Err(TokenizerError::UnsupportedFeature("media".to_owned()));
         }
-        let pre_tokenizer = metadata
+        let pre_token = metadata
             .pre_tokenizer
             .unwrap_or_else(|| default_pre_tokenizer(profile));
-        if pre_tokenizer != default_pre_tokenizer(profile) {
+        if pre_token != default_pre_tokenizer(profile) {
             return Err(TokenizerError::UnsupportedField("pre_tokenizer".to_owned()));
         }
         let mut specials = HashMap::new();
@@ -851,7 +865,7 @@ impl Tokenizer {
             profile,
             model,
             specials,
-            pre_tokenizer,
+            pre_token,
             literal_specials: profile == TokenizerProfile::Clip,
         })
     }
@@ -877,7 +891,7 @@ impl Tokenizer {
             ids.push(id);
             spans.push(text.len()..text.len());
         }
-        self.finish(ids, spans, limit)
+        Self::finish(ids, spans, limit)
     }
 
     /// Decode IDs strictly: out-of-range IDs and invalid UTF-8 are named failures.
@@ -934,11 +948,11 @@ impl Tokenizer {
                 }
             }
         }
-        self.finish(ids, spans, limit)
+        Self::finish(ids, spans, limit)
     }
 
     fn split(&self, text: &str) -> Vec<String> {
-        match self.pre_tokenizer {
+        match self.pre_token {
             PreTokenizer::Clip => {
                 let normalized = text
                     .to_lowercase()
@@ -974,7 +988,6 @@ impl Tokenizer {
     }
 
     fn finish(
-        &self,
         ids: Vec<u32>,
         spans: Vec<Range<usize>>,
         limit: usize,

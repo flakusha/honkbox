@@ -1,6 +1,12 @@
 # TASK: Decide on salvo.rs as the server framework
 
-Status: Done
+> **SUPERSEDED (2026-12-02):** Axum was retired in commits `debba50` and
+> `5a3d8f8`; Salvo is the only HTTP framework. Axum-era text below is retained
+> as history.
+
+Status: done
+
+Status evidence: decision gate closed by TASK-salvo-migration-spike (12e7bd7) + salvo cutover tickets done (reconciled 2026-11-29)
 Priority: P3
 Epic: epic-salvo-migration
 Owner: unassigned

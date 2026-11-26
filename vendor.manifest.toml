@@ -31,26 +31,36 @@
 [vendor]
 url = "https://github.com/newfla/diffusion-rs"
 rev = "89dcf933f754a173c31b2db30ca3df14ec899dac"
-patches = ["0000-sd-cpp-5dcfa79-ffi-port.patch", "0001-no-free-of-null-context.patch", "0002-sd-cpp-log-wire.patch", "0003-sys-cargo-lints-allow.patch", "0004-gen-img-control-image.patch", "0005-gen-img-control-type.patch", "0006-sd-cancel-generation.patch"]
+patches = ["0000-sd-cpp-5dcfa79-ffi-port.patch", "0001-no-free-of-null-context.patch", "0002-sd-cpp-log-wire.patch", "0003-sys-cargo-lints-allow.patch", "0004-gen-img-control-image.patch", "0005-gen-img-control-type.patch", "0006-sd-cancel-generation.patch", "0007-localize-sd-ggml.patch", "0008-rename-sd-ggml-comdat.patch"]
+#
+# WARNING missing-vendor-archives: without a synced vendor/ tree 0007 finds no sd.cpp
+# ggml archives and cannot localize them; build.rs tags each miss with a named cargo
+# warning (`honkbox-sd[0007-localize-sd-ggml]`). 2000 mirrors this for whisper.cpp
+# (`honkbox[2000-localize-whisper-ggml]`); both need a synced vendor/ tree.
 
-# Vendored crates.io tarball (llama-cpp-sys-4 0.11.0): [patch.crates-io]
-# points at the extracted tree (vendor/llama-cpp-sys-4-0.11.0) once sync
-# lands it. The tarball is the exact published artifact (sha256 pinned;
-# the registry cache stores the same bytes), chosen over the upstream git
-# repo because the tarball ships the llama.cpp sources inline while the
-# repo tracks them as a submodule. Reason for vendoring: the 0.11.0 build
-# script cannot link the mtmd/vision path statically — its CMake installs
-# the `mtmd` archive but never the `vendor-hash` archive that
-# `mtmd-helper.cpp` references (`hash_sha256_hex`), so any binary touching
-# the mtmd bitmap loaders fails with an undefined-symbol link error. The
-# patch below emits the missing link directive (build-tree search +
-# `static=vendor-hash`), the same pattern as the crate's own
-# `llama-common-base` special case.
+# Vendored crates.io tarball (llama-cpp-sys-4 0.12.0, llama.cpp
+# 1c2adc75f / b12388 incl. v1.0.0): [patch.crates-io] points at the extracted
+# tree (vendor/llama-cpp-sys-4-0.12.0) once sync lands it. The tarball is the
+# exact published artifact (sha256 pinned; no .sha256 sidecar exists on the
+# static CDN — NoSuchKey — so the pin was verified by downloading the tarball
+# and hashing it), chosen over the upstream git repo because the tarball
+# ships the llama.cpp sources inline while the repo tracks them as a
+# submodule. Reason for vendoring: the build script cannot link the
+# mtmd/vision path statically — its CMake installs the `mtmd` archive but
+# never the `vendor-hash` archive that `mtmd-helper.cpp` references
+# (`hash_sha256_hex`; still true at 0.12.0, tools/mtmd/CMakeLists.txt:114),
+# so any binary touching the mtmd bitmap loaders fails with an
+# undefined-symbol link error. The patch below emits the missing link
+# directive (build-tree search + `static=vendor-hash`), the same pattern as
+# the crate's own `llama-common-base` special case.
+#
+# Patch-stack layering (vendor_patches/README.md): 1000 is F1 (plumbing,
+# build.rs link directive only).
 [[vendor.crate]]
 name = "llama-cpp-sys-4"
-version = "0.11.0"
-sha256 = "814738cddce0c910aa0f5192fd9d3e2ff7e447453e66326dd2f5df7f1375aea3"
-dir = "llama-cpp-sys-4-0.11.0"
+version = "0.12.0"
+sha256 = "c682290d4dc7eeda1d446ffdd4cf471a830dc0ac16493972abe13e5b74b604a7"
+dir = "llama-cpp-sys-4-0.12.0"
 patches = ["1000-llama-cpp-sys-4-vendor-hash-link.patch"]
 
 # audio-cpp-sys 0.9.0's build script (`ensure_audio_src`) clones UNPINNED
@@ -63,13 +73,34 @@ patches = ["1000-llama-cpp-sys-4-vendor-hash-link.patch"]
 # (`core-models` default; eSpeak-free candidates only — the eSpeak consumers
 # in this tree are kokoro_tts/sanotts/inflect_v2/zipvoice/piper_tts/
 # kitten_tts and none is enabled).
+# Vendored crates.io tarball (llama-cpp-4 0.12.0, the safe wrapper): the
+# registry crate exposes `with_moe_cache_size` but NOT the
+# `moe_cache_cpu_share` sibling (`llama_context_params.moe_cache_cpu_share`,
+# upstream #30966), and its raw params struct is `pub(crate)` — no safe way
+# to set the share. The patch below adds the missing chainable builder in
+# the crate's own style (`1100`, layer F1). sha256 verified from the
+# static.crates.io tarball (byte-identical to the lock's registry checksum).
+[[vendor.crate]]
+name = "llama-cpp-4"
+version = "0.12.0"
+sha256 = "8f8a9e10a54b9075fa920b06f8677a3e2c5c0ac2b1fae4385551b0f65eef56e2"
+dir = "llama-cpp-4-0.12.0"
+patches = ["1100-llama-cpp-4-moe-cache-cpu-share.patch"]
+
 [[vendor.crate]]
 name = "audio-cpp-sys"
 version = "0.9.0"
 sha256 = "638ae5556095ba8d044aa4b8234e2e3f1d0addbe1069be2974574bfa8f81401f"
 dir = "audio-cpp-sys-0.9.0"
 patches = []
-
+# whisper-rs-sys 0.15.0: the crates.io tarball ships whisper.cpp inline; vendored
+# so its build.rs can localize ggml globals that otherwise duplicate llama.cpp's.
+[[vendor.crate]]
+name = "whisper-rs-sys"
+version = "0.15.0"
+sha256 = "6986c0fe081241d391f09b9a071fbcbb59720c3563628c3c829057cf69f2a56f"
+dir = "whisper-rs-sys-0.15.0"
+patches = ["2000-localize-whisper-ggml.patch", "2100-rename-whisper-vk-instance.patch", "2101-rename-whisper-ggml-comdat.patch"]
 [[vendor.nested]]
 path = "audio-cpp-sys-0.9.0/audio.cpp"
 url = "https://github.com/0xShug0/audio.cpp"

@@ -20,3 +20,6 @@ Resources: per-test temp model dirs and fake HF/HTTP endpoints; no live Hub toke
 - A fake HF endpoint proves revision-pinned resolution and sha256 mismatch failure; no real model bytes enter the repo.
 - A fake llama.cpp source proves `--model-url` handling without forwarding a client string into a process argv.
 - ComfyUI adapter is proven by a manifest/fixture path only; no live custom-node install occurs.
+
+
+git issue: d0550a0

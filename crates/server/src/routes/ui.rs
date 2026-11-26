@@ -6,12 +6,10 @@
 
 use std::path::Path;
 
-use axum::{
-    extract::State,
-    http::{Uri, header},
-    response::{Html, IntoResponse, Response},
-};
+use bytes::Bytes;
 use honkbox_api_types::ModelCatalog;
+use salvo::http::{HeaderValue, ResBody, StatusCode, header};
+use salvo::prelude::{Response, Text};
 
 use super::{AppConfig, resolve_model_entry};
 
@@ -45,14 +43,14 @@ pub fn validate_model(
 
 /// Owning registry slug for a request `model` value: the entry whose alias
 /// (served `id`) or registry `slug` matches. Aliases are bound by operator
-/// config ([`bind_entries`]); the raw slug always keeps working.
+/// config (`bind_entries`); the raw slug always keeps working.
 pub fn resolve_model_slug<'a>(model: &str, catalog: &'a ModelCatalog) -> Option<&'a str> {
     resolve_model_entry(model, catalog).map(|e| e.slug.as_str())
 }
 
 /// Embedded `web-dist/` asset when present, dev-disk file in `--dev`,
 /// otherwise the static fallback page.
-pub async fn fallback(State(config): State<AppConfig>, uri: Uri) -> Response {
+pub(crate) async fn fallback(config: AppConfig, uri: salvo::http::uri::Uri) -> salvo::Response {
     let raw = uri.path().trim_start_matches('/');
     let file = if raw.is_empty() { "index.html" } else { raw };
     if config.dev {
@@ -62,7 +60,10 @@ pub async fn fallback(State(config): State<AppConfig>, uri: Uri) -> Response {
     } else if let Some(asset) = super::EmbeddedUi::get(file) {
         return asset_response(file, asset.data.into_owned());
     }
-    Html(include_str!("../../fallback.html")).into_response()
+    let mut response = Response::new();
+    response.status_code(StatusCode::OK);
+    response.render(Text::Html(include_str!("../../fallback.html")));
+    response
 }
 
 /// Serve one file from the dev web-dist directory; `None` = miss or escape attempt.
@@ -84,5 +85,11 @@ fn asset_response(file: &str, bytes: Vec<u8>) -> Response {
         Some("svg") => "image/svg+xml",
         _ => "application/octet-stream",
     };
-    ([(header::CONTENT_TYPE, mime)], bytes).into_response()
+    let mut response = Response::new();
+    response.status_code(StatusCode::OK);
+    response
+        .headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
+    response.body = ResBody::Once(Bytes::from(bytes));
+    response
 }

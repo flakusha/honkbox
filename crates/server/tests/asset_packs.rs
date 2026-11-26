@@ -23,6 +23,8 @@ mod downloads;
 #[allow(dead_code)]
 #[path = "../src/formats.rs"]
 mod formats;
+#[path = "../src/job_journal.rs"]
+mod job_journal;
 #[allow(dead_code)]
 #[path = "../src/jobs.rs"]
 mod jobs;
@@ -50,6 +52,24 @@ mod swap;
 #[path = "../src/texture_postprocess.rs"]
 mod texture_postprocess;
 
+#[allow(dead_code)]
+#[path = "../src/salvo_app.rs"]
+mod salvo_app;
+#[allow(dead_code)]
+#[path = "../src/salvo_middleware.rs"]
+mod salvo_middleware;
+#[path = "../src/salvo_routes/mod.rs"]
+mod salvo_routes;
+#[allow(dead_code)]
+#[path = "../src/salvo_support.rs"]
+mod salvo_support;
+#[allow(dead_code)]
+#[path = "../src/salvo_version.rs"]
+mod salvo_version;
+
+#[path = "support/listener.rs"]
+mod listener;
+
 use std::fmt::Write as _;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -57,14 +77,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use axum::Router;
-use axum::body::Body;
-use axum::http::{Request, StatusCode};
-use axum::response::Response;
+use listener::{ResponseEnvelope, TestServer};
+use reqwest::StatusCode;
 use routes::AppConfig;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tower::ServiceExt as _;
 
 use catalog::asset_packs as packs;
 use catalog::asset_packs::{FetchError, FetchJob};
@@ -201,25 +218,12 @@ fn app_config(root: &Path) -> AppConfig {
     }
 }
 
-async fn post_json(app: &Router, body: Value) -> Response {
-    app.clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/v1/asset-packs/fetch")
-                .header("content-type", "application/json")
-                .body(Body::from(body.to_string()))
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot")
+async fn post_json(server: &TestServer, body: Value) -> ResponseEnvelope {
+    server.post_json("/v1/asset-packs/fetch", &body).await
 }
 
-async fn body_json(response: Response) -> Value {
-    let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
-        .await
-        .expect("body");
-    serde_json::from_slice(&bytes).expect("json body")
+fn body_json(response: &ResponseEnvelope) -> Value {
+    serde_json::from_slice(&response.body).expect("json body")
 }
 
 fn bundle_inputs() -> jobs::BundleInputs {
@@ -235,6 +239,7 @@ fn bundle_inputs() -> jobs::BundleInputs {
         model_sha256: None,
         engine_version: None,
         sampler: "euler".to_string(),
+        executed_kernel: None,
         scheduler: "normal".to_string(),
         cfg_scale: 7.0,
         negative_prompt: None,
@@ -255,9 +260,9 @@ fn bundle_inputs() -> jobs::BundleInputs {
 #[tokio::test]
 async fn qal_pack_refused_at_enqueue_with_named_error() {
     let root = temp_root("qal-enqueue");
-    let app = routes::app(app_config(&root));
+    let server = TestServer::start(salvo_app::router(&Arc::new(app_config(&root)))).await;
     let response = post_json(
-        &app,
+        &server,
         json!({
             "pack_id": "quaternius-ultimate-modular-nature-kit",
             "source_url": "http://127.0.0.1:9/never.zip",
@@ -265,8 +270,8 @@ async fn qal_pack_refused_at_enqueue_with_named_error() {
         }),
     )
     .await;
-    assert_eq!(response.status(), StatusCode::PRECONDITION_FAILED);
-    let body = body_json(response).await;
+    assert_eq!(response.status, StatusCode::PRECONDITION_FAILED);
+    let body = body_json(&response);
     assert_eq!(body["error"]["code"], "pack_license_restricted");
     let message = body["error"]["message"].as_str().expect("message");
     assert!(message.contains("quaternius-ultimate-modular-nature-kit"));
@@ -282,28 +287,28 @@ async fn cc0_fetch_records_sha_and_license_row() {
     let root = temp_root("cc0-fetch");
     let bytes = b"polyhaven fixture bytes v1".to_vec();
     let expected = sha256_hex(&bytes);
-    let server = MockServer::new(bytes.clone(), None);
+    let mock = MockServer::new(bytes.clone(), None);
     let _mirror_lock = MIRROR_LOCK.lock().await;
-    packs::set_mirror_override(Some(&server.base));
+    packs::set_mirror_override(Some(&mock.base));
     let _mirror_guard = MirrorGuard;
-    let app = routes::app(app_config(&root));
+    let server = TestServer::start(salvo_app::router(&Arc::new(app_config(&root)))).await;
     let response = post_json(
-        &app,
+        &server,
         json!({
             "pack_id": "polyhaven-rocks",
-            "source_url": server.url("/rocks.zip"),
+            "source_url": mock.url("/rocks.zip"),
             "artifact_id": "attribution-fixture"
         }),
     )
     .await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let record = body_json(response).await;
+    assert_eq!(response.status, StatusCode::OK);
+    let record = body_json(&response);
     assert_eq!(record["pack_id"], "polyhaven-rocks");
     assert_eq!(record["license"], "CC0-1.0");
     assert_eq!(record["sha256"], expected);
     assert_eq!(record["bytes"], bytes.len() as u64);
     assert_eq!(record["source_url"], "https://polyhaven.com/a/rocks");
-    assert_eq!(record["fetch_url"], server.url("/rocks.zip"));
+    assert_eq!(record["fetch_url"], mock.url("/rocks.zip"));
     assert_eq!(record["attribution_text"], "Poly Haven — CC0-1.0");
 
     let packs_dir = root.join("asset-packs");
@@ -334,25 +339,22 @@ async fn cc0_fetch_records_sha_and_license_row() {
 async fn arbitrary_source_url_is_refused_before_any_request() {
     let root = temp_root("ssrf-url");
     let hits = Arc::new(AtomicUsize::new(0));
-    let server = MockServer::new(b"internal".to_vec(), Some(Arc::clone(&hits)));
+    let mock = MockServer::new(b"internal".to_vec(), Some(Arc::clone(&hits)));
     let _mirror_lock = MIRROR_LOCK.lock().await;
     packs::set_mirror_override(None);
     let _mirror_guard = MirrorGuard;
-    let app = routes::app(app_config(&root));
+    let server = TestServer::start(salvo_app::router(&Arc::new(app_config(&root)))).await;
     let response = post_json(
-        &app,
+        &server,
         json!({
             "pack_id": "polyhaven-rocks",
-            "source_url": server.url("/metadata"),
+            "source_url": mock.url("/metadata"),
             "artifact_id": "ssrf-fixture"
         }),
     )
     .await;
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(
-        body_json(response).await["error"]["code"],
-        "invalid_source_url"
-    );
+    assert_eq!(response.status, StatusCode::BAD_REQUEST);
+    assert_eq!(body_json(&response)["error"]["code"], "invalid_source_url");
     assert_eq!(hits.load(Ordering::SeqCst), 0);
     assert!(!root.join("asset-packs").exists());
     std::fs::remove_dir_all(&root).ok();

@@ -5,20 +5,17 @@
 
 use std::time::{Duration, Instant};
 
-use axum::{
-    Json,
-    extract::{Path as AxumPath, State},
-    http::{HeaderName, HeaderValue, StatusCode},
-    response::{IntoResponse, Response},
-};
 use honkbox_api_types::{
-    MemoryCapacity, MemoryGpu, MemoryInfo, ResidentModel, RunningList, RunningModel,
-    UnloadAllResult, UnloadResult,
+    MemoryCapacity, MemoryGpu, MemoryInfo, PrefixLayoutDiagnostic, ResidentModel, RunningList,
+    RunningModel, UnloadAllResult, UnloadResult,
 };
+use salvo::http::{HeaderName, HeaderValue, StatusCode};
+use salvo::prelude::Response;
 
 use crate::swap::{DrainProbe, SwapManager};
 
 use super::AppConfig;
+use super::openai_constraints::json_response;
 
 /// Fixed courtesy grace for an explicit unload: a real model can take much
 /// longer to free, so control routes report the truth at the bound instead
@@ -97,7 +94,7 @@ fn with_drain(mut response: Response, state: DrainState) -> Response {
     path = "/v1/memory",
     responses((status = 200, description = "Residency readout", body = MemoryInfo))
 )]
-pub(crate) async fn get_memory(State(config): State<AppConfig>) -> Response {
+pub(crate) async fn get_memory(config: AppConfig) -> Response {
     let catalog = config.catalog_snapshot();
     let (resident, capacity, bytes_reserved) = match &config.swap {
         Some(swap) => {
@@ -119,6 +116,8 @@ pub(crate) async fn get_memory(State(config): State<AppConfig>) -> Response {
                     loaded_at: entry.loaded_at,
                     expires_at: entry.expires_at,
                     pinned: entry.pinned,
+                    ttl_secs: entry.ttl_secs,
+                    requested_keep_alive: entry.requested_keep_alive.clone(),
                     in_use: entry.in_use,
                     bytes: catalog
                         .data
@@ -147,15 +146,37 @@ pub(crate) async fn get_memory(State(config): State<AppConfig>) -> Response {
             None,
         ),
     };
-    Json(MemoryInfo {
-        resident,
-        capacity,
-        gpu: MemoryGpu {
-            slot_busy: honkbox_residency::global().is_busy(),
+
+    let prefix_layouts: Vec<PrefixLayoutDiagnostic> = config
+        .swap
+        .as_ref()
+        .map(|swap| {
+            swap.prefix_layout_diagnostics()
+                .into_iter()
+                .map(|diag| PrefixLayoutDiagnostic {
+                    key: diag.key,
+                    slug: diag.slug,
+                    prefix_tokens: diag.prefix_tokens,
+                    layers: diag.layers,
+                    kv_dim: diag.kv_dim,
+                    quant: diag.quant.label().to_owned(),
+                    bytes_per_token: diag.bytes_per_token,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    json_response(
+        StatusCode::OK,
+        MemoryInfo {
+            resident,
+            capacity,
+            gpu: MemoryGpu {
+                slot_busy: honkbox_residency::global().is_busy(),
+            },
+            bytes_reserved,
+            prefix_layouts,
         },
-        bytes_reserved,
-    })
-    .into_response()
+    )
 }
 
 /// `GET /running`: llama-swap-compatible warm-set envelope (REQ-5). The
@@ -168,10 +189,7 @@ pub(crate) async fn get_memory(State(config): State<AppConfig>) -> Response {
     path = "/running",
     responses((status = 200, description = "Running (resident) models", body = RunningList))
 )]
-pub(crate) async fn get_running(State(config): State<AppConfig>) -> Response {
-    let now_epoch = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
+pub(crate) async fn get_running(config: AppConfig) -> Response {
     let running: Vec<RunningModel> = match &config.swap {
         Some(swap) => swap
             .residency()
@@ -179,15 +197,13 @@ pub(crate) async fn get_running(State(config): State<AppConfig>) -> Response {
             .map(|entry| RunningModel {
                 model: entry.slug,
                 state: "running".to_owned(),
-                ttl_secs: entry
-                    .expires_at
-                    .map(|expires| expires.saturating_sub(now_epoch)),
+                ttl_secs: entry.ttl_secs,
                 pinned: entry.pinned,
             })
             .collect(),
         None => Vec::new(),
     };
-    Json(RunningList { running }).into_response()
+    json_response(StatusCode::OK, RunningList { running })
 }
 
 /// `POST /api/models/unload`: llama-swap-compatible bulk unload (REQ-5) -
@@ -198,7 +214,7 @@ pub(crate) async fn get_running(State(config): State<AppConfig>) -> Response {
     path = "/api/models/unload",
     responses((status = 200, description = "Non-pinned residents evicted; X-Honkbox-Drain: drained|in-flight|reloaded (evicted entries only)", body = UnloadAllResult))
 )]
-pub(crate) async fn post_unload_all(State(config): State<AppConfig>) -> Response {
+pub(crate) async fn post_unload_all(config: AppConfig) -> Response {
     // Capture weak handles BEFORE eviction; pinned survivors are not probed.
     let probes = config
         .swap
@@ -212,22 +228,26 @@ pub(crate) async fn post_unload_all(State(config): State<AppConfig>) -> Response
         tracing::info!(count = evicted, "bulk explicit unload");
     }
     if probes.is_empty() {
-        return Json(UnloadAllResult {
-            unloaded: u32::try_from(evicted).unwrap_or(u32::MAX),
-            reason: "explicit".to_owned(),
-        })
-        .into_response();
+        return json_response(
+            StatusCode::OK,
+            UnloadAllResult {
+                unloaded: u32::try_from(evicted).unwrap_or(u32::MAX),
+                reason: "explicit".to_owned(),
+            },
+        );
     }
     let state = match &config.swap {
         Some(swap) => drain_state(swap, &probes).await,
         None => DrainState::Drained,
     };
     with_drain(
-        Json(UnloadAllResult {
-            unloaded: u32::try_from(evicted).unwrap_or(u32::MAX),
-            reason: "explicit".to_owned(),
-        })
-        .into_response(),
+        json_response(
+            StatusCode::OK,
+            UnloadAllResult {
+                unloaded: u32::try_from(evicted).unwrap_or(u32::MAX),
+                reason: "explicit".to_owned(),
+            },
+        ),
         state,
     )
 }
@@ -249,14 +269,14 @@ pub(crate) async fn post_unload_all(State(config): State<AppConfig>) -> Response
         (status = 409, description = "Model is pinned; explicit refusal")
     )
 )]
-pub(crate) async fn post_unload_one(
-    State(config): State<AppConfig>,
-    AxumPath(model): AxumPath<String>,
-) -> Response {
+pub(crate) async fn post_unload_one(config: AppConfig, model: String) -> Response {
     let catalog = config.catalog_snapshot();
     let Some(slug) = super::models::control_slug(&model, &catalog) else {
         // Literal substring is load-bearing for loop-lore's classifier.
-        return (StatusCode::NOT_FOUND, format!("model not found: {model}")).into_response();
+        let mut response = Response::new();
+        response.status_code(StatusCode::NOT_FOUND);
+        response.render(format!("model not found: {model}"));
+        return response;
     };
     let slug = slug.to_owned();
     // Weak handle captured while the entry is still resident: after eviction
@@ -272,7 +292,11 @@ pub(crate) async fn post_unload_one(
         None => crate::swap::EvictOutcome::NotLoaded,
     };
     let response = super::models::unload_response(outcome, slug);
-    if !response.status().is_success() || probes.is_empty() {
+    if !response
+        .status_code
+        .is_some_and(|status| status.is_success())
+        || probes.is_empty()
+    {
         return response;
     }
     let state = match &config.swap {

@@ -20,7 +20,6 @@ pub mod provenance;
 
 pub use db::env_db_path as registry_db_path;
 pub use db::{AliasRow, DB_ENV, Db, DbError, DbResult, EntryOverride, SCHEMA_VERSION};
-use metadata::probe;
 pub use metadata::{GgufMetadata, ModelFileMetadata, SafetensorsMetadata};
 pub use provenance::{
     Confidence, CuratedIdentity, IdentityStatus, PROBE_VERSION, PROVENANCE_SCHEMA_VERSION,
@@ -93,22 +92,28 @@ impl serde::Serialize for RootKind {
     }
 }
 
-/// Modality of a catalog entry, derived from the root kind plus (for `ComfyUI`
-/// files) the category directory.
+/// Modality of a catalog entry. Header-first ladder (see `classify_kind`):
+/// GGUF `general.type` / `general.architecture` and safetensors tensor-name
+/// cascades win over the root kind + `ComfyUI` category directory; the
+/// directory mapping is the fallback, and probed-but-unrecognized files are
+/// [`ModelKind::Unknown`] instead of misfiled as [`ModelKind::Sd`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModelKind {
     /// Language-model weights under an LLM root.
     Llm,
-    /// Stable-Diffusion weights: `ComfyUI` `checkpoints`/`diffusion_models`
-    /// categories and unclassified root-level files.
+    /// Stable-Diffusion weights: `ComfyUI` `checkpoints`/`diffusion_models`/
+    /// `unet` categories, or safetensors files with UNet/DiT block markers.
     Sd,
-    /// `ControlNet` conditioning weights (`controlnet` category).
+    /// `ControlNet` conditioning weights (`controlnet` category or the
+    /// `control_model.`/`input_hint_block.` tensor cascade).
     ControlNet,
-    /// `LoRA` adapter (`loras` category).
+    /// `LoRA` adapter (`loras` category, the `LoRA` tensor cascade, or a GGUF
+    /// with `general.type == lora-adapter` under any root).
     Lora,
     /// Embedding / textual-inversion weights (`embeddings` category).
     Embedding,
-    /// Standalone VAE weights (`vae` category).
+    /// Standalone VAE weights (`vae` category or the `decoder.conv_in`
+    /// tensor cascade).
     Vae,
     /// Speech-to-text weights under an STT root.
     Stt,
@@ -116,6 +121,30 @@ pub enum ModelKind {
     Tts,
     /// OCR weights under an OCR root.
     Ocr,
+    /// Text-encoder weights (`text_encoders`/`clip` categories or the TE
+    /// tensor-name ladder). Pairing compatibility is not inferred here.
+    TextEncoder,
+    /// Tiny autoencoder (`vae_approx` category or the `taesd_decoder.`
+    /// tensor prefix).
+    Tae,
+    /// GGUF vision projector (`*mmproj*.gguf`): never chat weights; pairs
+    /// with a sibling text model via [`sibling_mmproj`] (two entries, not
+    /// one merged kind).
+    VisionProjector,
+    /// Draft / speculative-decoding weights (`llama.cpp` draft `architecture`
+    /// values or `eagle`/`medusa`/`mtp`/`dflash` file-name tokens).
+    SpeculativeDecoder,
+    /// ESRGAN-style upscaler (`upscale_models` category or the
+    /// `conv_first.`/`body.`/`conv_last.` tensor triple).
+    Upscaler,
+    /// `LoRA` adapter for `ControlNet` (`LoRA` keys plus `ControlNet` keys,
+    /// or `LoRA` keys under the `controlnet` category).
+    ControlLora,
+    /// IP-Adapter conditioning weights (`ip_adapter.`/`image_proj.` keys).
+    IpAdapter,
+    /// Probed but unrecognized: kept out of every pipeline instead of
+    /// misfiled as `sd` (`InvokeAI` `Unknown_Config` idiom).
+    Unknown,
 }
 
 impl serde::Serialize for ModelKind {
@@ -130,6 +159,14 @@ impl serde::Serialize for ModelKind {
             ModelKind::Stt => "stt",
             ModelKind::Tts => "tts",
             ModelKind::Ocr => "ocr",
+            ModelKind::TextEncoder => "text-encoder",
+            ModelKind::Tae => "tae",
+            ModelKind::VisionProjector => "vision-projector",
+            ModelKind::SpeculativeDecoder => "speculative-decoder",
+            ModelKind::Upscaler => "upscaler",
+            ModelKind::ControlLora => "control-lora",
+            ModelKind::IpAdapter => "ip-adapter",
+            ModelKind::Unknown => "unknown",
         })
     }
 }
@@ -154,23 +191,86 @@ pub struct CatalogEntry {
 }
 
 /// Reads a few KB of header per file (GGUF/safetensors probing, see
-/// `metadata::probe`); any probe failure is a silent `None`, never an error.
+/// `metadata::probe_with_tensors`); any probe failure is a silent `None`,
+/// never an error. The kind comes from the header-first ladder
+/// (`classify_kind`), not the folder alone.
 impl From<&FoundModel> for CatalogEntry {
     fn from(m: &FoundModel) -> Self {
         let ext = ext_of(&m.path).unwrap_or_default();
+        let (metadata, tensors) =
+            metadata::probe_with_tensors(&m.path, &ext, m.root == RootKind::Comfy);
         Self {
             slug: m.slug.clone(),
-            kind: model_kind(m.root, &m.category),
+            kind: classify_kind(m.root, &m.category, &m.path, metadata.as_ref(), &tensors),
             category: m.category.clone(),
             path: m.path.clone(),
             bytes: m.bytes,
-            metadata: probe(&m.path, &ext),
+            metadata,
         }
     }
 }
 
-/// Modality from root kind + `ComfyUI` category (see `ModelKind`).
-fn model_kind(root: RootKind, category: &str) -> ModelKind {
+/// Header-first classification ladder (cheap to expensive, first hit wins;
+/// explicit operator aliases always win above this layer). Container KV and
+/// tensor-name signals beat the folder; the root + category mapping below is
+/// the fallback for unprobed headers, and probed-but-unrecognized files are
+/// [`ModelKind::Unknown`], never misfiled.
+fn classify_kind(
+    root: RootKind,
+    category: &str,
+    path: &Path,
+    metadata: Option<&ModelFileMetadata>,
+    tensors: &[String],
+) -> ModelKind {
+    // `general.type == lora-adapter` is authoritative under any root: an
+    // adapter riding along with chat weights is never the chat model itself.
+    if let Some(ModelFileMetadata::Gguf(meta)) = metadata {
+        if meta
+            .general_type
+            .as_deref()
+            .is_some_and(|t| t.eq_ignore_ascii_case("lora-adapter"))
+        {
+            return ModelKind::Lora;
+        }
+        if root == RootKind::Llm && is_draft_arch(meta.architecture.as_deref()) {
+            return ModelKind::SpeculativeDecoder;
+        }
+    }
+    // A projector file is never chat weights; the sibling text model keeps
+    // its own entry and kind, linked by `sibling_mmproj`.
+    if is_mmproj_file(path) {
+        return ModelKind::VisionProjector;
+    }
+    // The tensor-name cascade only runs on `ComfyUI` image weights:
+    // LLM-root safetensors carry `model.layers.*` decoder blocks, which are
+    // chat weights, not text encoders. Tensor evidence also beats a
+    // draft-looking file name.
+    if root == RootKind::Comfy
+        && let Some(kind) = safetensors_cascade(category, tensors)
+    {
+        return kind;
+    }
+    let declared_gguf_arch = matches!(
+        metadata,
+        Some(ModelFileMetadata::Gguf(meta))
+            if meta.architecture.as_deref().is_some_and(|arch| !arch.trim().is_empty())
+    );
+    if root == RootKind::Llm && !declared_gguf_arch && is_draft_file_name(path) {
+        return ModelKind::SpeculativeDecoder;
+    }
+    // A readable safetensors header with no recognized signature is not
+    // evidence for the folder's usual kind. Unprobed headers still fall back.
+    if root == RootKind::Comfy && matches!(metadata, Some(ModelFileMetadata::Safetensors(_))) {
+        return ModelKind::Unknown;
+    }
+    fallback_kind(root, category)
+}
+
+/// Modality from root kind + `ComfyUI` category: the ladder fallback for
+/// unprobed headers. Unrecognized `ComfyUI` slots are
+/// [`ModelKind::Unknown`]; the previous catch-all `Sd` misfiled every
+/// unknown file into the image pipeline.
+fn fallback_kind(root: RootKind, category: &str) -> ModelKind {
     match root {
         RootKind::Llm => ModelKind::Llm,
         RootKind::Comfy => match category {
@@ -178,12 +278,102 @@ fn model_kind(root: RootKind, category: &str) -> ModelKind {
             "controlnet" => ModelKind::ControlNet,
             "embeddings" => ModelKind::Embedding,
             "vae" => ModelKind::Vae,
-            _ => ModelKind::Sd,
+            "vae_approx" => ModelKind::Tae,
+            "upscale_models" => ModelKind::Upscaler,
+            "clip" | "text_encoders" => ModelKind::TextEncoder,
+            "checkpoints" | "diffusion_models" | "unet" => ModelKind::Sd,
+            _ => ModelKind::Unknown,
         },
         RootKind::Stt => ModelKind::Stt,
         RootKind::Tts => ModelKind::Tts,
         RootKind::Ocr => ModelKind::Ocr,
     }
+}
+
+/// Draft / speculative-decoder GGUF `general.architecture` values:
+/// substring match, architectures are short ids.
+fn is_draft_arch(architecture: Option<&str>) -> bool {
+    architecture.is_some_and(|arch| {
+        let arch = arch.to_ascii_lowercase();
+        ["eagle", "medusa", "mtp", "dflash"]
+            .iter()
+            .any(|marker| arch.contains(marker))
+    })
+}
+
+/// Draft file-name tokens (`LocalAI` sidecar idiom). Token, not substring,
+/// match on separator-split stem pieces: `attempt.safetensors` is not a
+/// draft model.
+fn is_draft_file_name(path: &Path) -> bool {
+    let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+        return false;
+    };
+    stem.to_ascii_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|token| matches!(token, "eagle" | "eagle3" | "medusa" | "mtp" | "dflash"))
+}
+
+/// Safetensors header-only tensor-name cascade (first hit wins). `tensors`
+/// is empty for unprobed headers, which fall through to the folder
+/// fallback; full checkpoints only match the SD-positive arm below.
+fn safetensors_cascade(category: &str, tensors: &[String]) -> Option<ModelKind> {
+    if tensors.is_empty() {
+        return None;
+    }
+    let prefixed = |prefix: &str| tensors.iter().any(|name| name.starts_with(prefix));
+    let contained = |needle: &str| tensors.iter().any(|name| name.contains(needle));
+    // Tiny autoencoder before VAE: disjoint prefixes, cheapest arm first.
+    if prefixed("taesd_decoder.") {
+        return Some(ModelKind::Tae);
+    }
+    if prefixed("ip_adapter.") || prefixed("image_proj.") {
+        return Some(ModelKind::IpAdapter);
+    }
+    let control = prefixed("control_model.")
+        || prefixed("input_hint_block.")
+        || prefixed("controlnet_mode_embedder");
+    let lora = ["lora_down", "lora_up", "lora_A", "lora_B"]
+        .iter()
+        .any(|needle| contained(needle));
+    if control && lora {
+        return Some(ModelKind::ControlLora);
+    }
+    if control {
+        return Some(ModelKind::ControlNet);
+    }
+    if lora {
+        return Some(if category == "controlnet" {
+            ModelKind::ControlLora
+        } else {
+            ModelKind::Lora
+        });
+    }
+    if prefixed("text_model.encoder.layers.")
+        || prefixed("encoder.block.")
+        || prefixed("model.layers.")
+    {
+        return Some(ModelKind::TextEncoder);
+    }
+    if prefixed("decoder.conv_in") {
+        return Some(ModelKind::Vae);
+    }
+    // ESRGAN / Real-ESRGAN upscaler triple.
+    if prefixed("conv_first.") && prefixed("body.") && prefixed("conv_last.") {
+        return Some(ModelKind::Upscaler);
+    }
+    // SD-positive: UNet/DiT block markers. Anything else stays `None` for
+    // the `Unknown` fallback, never a guessed `Sd`.
+    if contained("diffusion_model.")
+        || prefixed("double_blocks.")
+        || prefixed("single_blocks.")
+        || prefixed("joint_blocks.")
+        || prefixed("down_blocks.")
+        || prefixed("up_blocks.")
+        || prefixed("mid_block.")
+    {
+        return Some(ModelKind::Sd);
+    }
+    None
 }
 
 /// Base extensions accepted everywhere under a `ComfyUI` root (lowercase, no dot).
@@ -468,388 +658,5 @@ fn scan_one(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn comfy_ext_table() {
-        assert!(comfy_allowed("checkpoints", "safetensors"));
-        assert!(comfy_allowed("loras", "ckpt"));
-        assert!(comfy_allowed("checkpoints", "gguf"));
-        assert!(comfy_allowed("diffusion_models", "gguf"));
-        assert!(!comfy_allowed("loras", "gguf"));
-        assert!(comfy_allowed("embeddings", "bin"));
-        assert!(!comfy_allowed("checkpoints", "bin"));
-        assert!(!comfy_allowed("vae", "gguf"));
-        assert!(!comfy_allowed("vae", "json"));
-    }
-
-    #[test]
-    fn rel_posix_uses_slashes() {
-        let rel = rel_posix(Path::new("/r"), Path::new("/r/a/b.safetensors"));
-        assert_eq!(rel.as_deref(), Some("a/b.safetensors"));
-    }
-
-    #[test]
-    fn scan_tmp_tree() {
-        let base = std::env::temp_dir().join(format!("honkbox-scan-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        let llm = base.join("llm");
-        let comfy = base.join("comfy");
-        std::fs::create_dir_all(llm.join("org/model")).unwrap();
-        std::fs::create_dir_all(comfy.join("checkpoints")).unwrap();
-        std::fs::create_dir_all(comfy.join("loras")).unwrap();
-        std::fs::write(llm.join("org/model/q.gguf"), b"x").unwrap();
-        std::fs::write(llm.join("top.safetensors"), b"yy").unwrap();
-        std::fs::create_dir_all(llm.join("blobs")).unwrap();
-        std::fs::write(llm.join("blobs/abc123"), b"content-addressed, no ext").unwrap();
-        std::fs::write(llm.join("skip.json"), b"{}").unwrap();
-        std::fs::write(comfy.join("checkpoints/sdxl.safetensors"), b"zzz").unwrap();
-        std::fs::write(comfy.join("loras/a.gguf"), b"no").unwrap();
-        std::fs::write(comfy.join(".hidden.safetensors"), b"no").unwrap();
-        let roots = ModelRoots {
-            llm_dirs: vec![llm.clone(), base.join("missing-root")],
-            comfyui_dirs: vec![comfy.clone()],
-            stt_dirs: Vec::new(),
-            tts_dirs: Vec::new(),
-            ocr_dirs: Vec::new(),
-        };
-        let found = scan_roots(&roots);
-        // Cleanup before asserting: no debris even when an assert fails.
-        std::fs::remove_dir_all(&base).unwrap();
-        let slugs: Vec<&str> = found.iter().map(|m| m.slug.as_str()).collect();
-        assert_eq!(
-            slugs,
-            [
-                "comfy:checkpoints/sdxl.safetensors",
-                "llm:org/model/q.gguf",
-                "llm:top.safetensors",
-            ]
-        );
-        assert_eq!(found[0].category, "checkpoints");
-        assert_eq!(found[1].category, "model");
-        assert_eq!(found[2].category, "root");
-        assert_eq!(found[0].bytes, 3);
-    }
-
-    #[test]
-    fn catalog_maps_kinds() {
-        let base =
-            std::env::temp_dir().join(format!("honkbox-catalog-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        let llm = base.join("llm");
-        let comfy = base.join("comfy");
-        std::fs::create_dir_all(llm.join("qwen")).unwrap();
-        std::fs::create_dir_all(comfy.join("checkpoints")).unwrap();
-        std::fs::create_dir_all(comfy.join("controlnet")).unwrap();
-        std::fs::create_dir_all(comfy.join("loras")).unwrap();
-        std::fs::create_dir_all(comfy.join("embeddings")).unwrap();
-        std::fs::create_dir_all(comfy.join("vae")).unwrap();
-        std::fs::write(llm.join("qwen/q.gguf"), b"x").unwrap();
-        std::fs::write(comfy.join("checkpoints/sd.safetensors"), b"yy").unwrap();
-        std::fs::write(comfy.join("controlnet/c.safetensors"), b"cn").unwrap();
-        std::fs::write(comfy.join("loras/a.ckpt"), b"z").unwrap();
-        std::fs::write(comfy.join("embeddings/e.bin"), b"w").unwrap();
-        std::fs::write(comfy.join("vae/v.safetensors"), b"v").unwrap();
-        let entries = catalog(&ModelRoots {
-            llm_dirs: vec![llm],
-            comfyui_dirs: vec![comfy],
-            stt_dirs: Vec::new(),
-            tts_dirs: Vec::new(),
-            ocr_dirs: Vec::new(),
-        });
-        // Cleanup before asserting: no debris even when an assert fails.
-        std::fs::remove_dir_all(&base).unwrap();
-        let kinds: Vec<(String, ModelKind)> =
-            entries.iter().map(|e| (e.slug.clone(), e.kind)).collect();
-        assert_eq!(
-            kinds,
-            [
-                ("comfy:checkpoints/sd.safetensors".to_owned(), ModelKind::Sd),
-                (
-                    "comfy:controlnet/c.safetensors".to_owned(),
-                    ModelKind::ControlNet
-                ),
-                ("comfy:embeddings/e.bin".to_owned(), ModelKind::Embedding),
-                ("comfy:loras/a.ckpt".to_owned(), ModelKind::Lora),
-                ("comfy:vae/v.safetensors".to_owned(), ModelKind::Vae),
-                ("llm:qwen/q.gguf".to_owned(), ModelKind::Llm),
-            ]
-        );
-    }
-
-    #[test]
-    fn audio_roots_scan_slugs_and_kinds() {
-        let base = std::env::temp_dir().join(format!("honkbox-audio-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        let stt = base.join("stt");
-        let tts = base.join("tts");
-        std::fs::create_dir_all(stt.join("whisper")).unwrap();
-        std::fs::create_dir_all(&tts).unwrap();
-        std::fs::write(stt.join("whisper/ggml-base.bin"), b"x").unwrap();
-        std::fs::write(stt.join("whisper-q5.gguf"), b"yy").unwrap();
-        std::fs::write(stt.join("skip.onnx"), b"no").unwrap();
-        std::fs::write(tts.join("kokoro.safetensors"), b"zzz").unwrap();
-        std::fs::write(tts.join("piper.onnx"), b"w").unwrap();
-        std::fs::write(tts.join("skip.bin"), b"no").unwrap();
-        let entries = catalog(&ModelRoots {
-            llm_dirs: Vec::new(),
-            comfyui_dirs: Vec::new(),
-            stt_dirs: vec![stt],
-            tts_dirs: vec![tts],
-            ocr_dirs: Vec::new(),
-        });
-        // Cleanup before asserting: no debris even when an assert fails.
-        std::fs::remove_dir_all(&base).unwrap();
-        let kinds: Vec<(String, ModelKind)> =
-            entries.iter().map(|e| (e.slug.clone(), e.kind)).collect();
-        assert_eq!(
-            kinds,
-            [
-                ("stt:whisper-q5.gguf".to_owned(), ModelKind::Stt),
-                ("stt:whisper/ggml-base.bin".to_owned(), ModelKind::Stt),
-                ("tts:kokoro.safetensors".to_owned(), ModelKind::Tts),
-                ("tts:piper.onnx".to_owned(), ModelKind::Tts),
-            ]
-        );
-    }
-
-    #[test]
-    fn multiple_comfy_roots_scan() {
-        let base = std::env::temp_dir().join(format!("honkbox-comfy2-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        let a = base.join("a");
-        let b = base.join("b");
-        std::fs::create_dir_all(a.join("checkpoints")).unwrap();
-        std::fs::create_dir_all(b.join("loras")).unwrap();
-        std::fs::write(a.join("checkpoints/x.safetensors"), b"1").unwrap();
-        std::fs::write(b.join("loras/y.safetensors"), b"22").unwrap();
-        let entries = catalog(&ModelRoots {
-            llm_dirs: Vec::new(),
-            comfyui_dirs: vec![a, b],
-            stt_dirs: Vec::new(),
-            tts_dirs: Vec::new(),
-            ocr_dirs: Vec::new(),
-        });
-        std::fs::remove_dir_all(&base).unwrap();
-        let slugs: Vec<&str> = entries.iter().map(|e| e.slug.as_str()).collect();
-        assert_eq!(
-            slugs,
-            [
-                "comfy:checkpoints/x.safetensors",
-                "comfy:loras/y.safetensors"
-            ]
-        );
-    }
-
-    #[test]
-    fn mmproj_detection_and_sibling_lookup() {
-        let base = std::env::temp_dir().join(format!("honkbox-mmproj-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        let dir = base.join("qwen-vl");
-        std::fs::create_dir_all(&dir).unwrap();
-        let model = dir.join("model.gguf");
-        std::fs::write(&model, b"m").unwrap();
-        // No sibling yet.
-        assert_eq!(sibling_mmproj(&model), None);
-        // Not an mmproj file: wrong extension, wrong name.
-        std::fs::write(dir.join("notes.txt"), b"n").unwrap();
-        std::fs::write(dir.join("vision.gguf"), b"v").unwrap();
-        assert_eq!(sibling_mmproj(&model), None);
-        assert!(!is_mmproj_file(&dir.join("vision.gguf")));
-        // The convention match: `mmproj` in the file name, `.gguf` ext.
-        std::fs::write(dir.join("mmproj-model-f16.gguf"), b"p").unwrap();
-        assert_eq!(
-            sibling_mmproj(&model),
-            Some(dir.join("mmproj-model-f16.gguf"))
-        );
-        // Detection is case-insensitive on the name (and pure — no disk IO).
-        assert!(is_mmproj_file(Path::new("/any/MMProj-F16.GGUF")));
-        assert!(!is_mmproj_file(Path::new("/any/model.gguf")));
-        assert!(!is_mmproj_file(Path::new("/any/mmproj.txt")));
-        // Case-insensitive match also associates (deterministic: sorted).
-        std::fs::write(dir.join("MMProj-small.gguf"), b"q").unwrap();
-        // Lexicographic order is byte-order: "MMProj-small.gguf" < "mmproj-model-f16.gguf".
-        assert_eq!(sibling_mmproj(&model), Some(dir.join("MMProj-small.gguf")));
-        // The projector itself never gets a sibling (no nesting).
-        assert_eq!(sibling_mmproj(&dir.join("mmproj-model-f16.gguf")), None);
-        // Missing dir / bare file name: quiet None.
-        assert_eq!(
-            sibling_mmproj(Path::new("/nonexistent/dir/model.gguf")),
-            None
-        );
-        assert_eq!(sibling_mmproj(Path::new("model.gguf")), None);
-        std::fs::remove_dir_all(&base).unwrap();
-    }
-
-    #[test]
-    fn nested_roots_are_scanned_per_kind() {
-        let base = std::env::temp_dir().join(format!("honkbox-nested-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        let models = base.join("models");
-        let comfy = models.join("comfy");
-        std::fs::create_dir_all(comfy.join("checkpoints")).unwrap();
-        std::fs::write(models.join("top.safetensors"), b"m").unwrap();
-        std::fs::write(comfy.join("checkpoints/sdxl.safetensors"), b"s").unwrap();
-        let entries = catalog(&ModelRoots {
-            llm_dirs: vec![models],
-            comfyui_dirs: vec![comfy],
-            stt_dirs: Vec::new(),
-            tts_dirs: Vec::new(),
-            ocr_dirs: Vec::new(),
-        });
-        std::fs::remove_dir_all(&base).unwrap();
-        let kinds: Vec<(String, ModelKind)> =
-            entries.iter().map(|e| (e.slug.clone(), e.kind)).collect();
-        // The nested comfy root is scanned even though it lives under the llm
-        // root; the comfy slug carries the comfy modality.
-        assert!(
-            kinds.contains(&(
-                "comfy:checkpoints/sdxl.safetensors".to_owned(),
-                ModelKind::Sd
-            )),
-            "{kinds:?}"
-        );
-        assert!(
-            kinds.contains(&("llm:top.safetensors".to_owned(), ModelKind::Llm)),
-            "{kinds:?}"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn symlink_cycle_in_one_root_is_guarded() {
-        use std::os::unix::fs::symlink;
-
-        let base = std::env::temp_dir().join(format!("honkbox-cycle-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        let root = base.join("cyc");
-        let dir = root.join("dir");
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("m.gguf"), b"x").unwrap();
-        // `dir/loop` points back at the root: a symlink cycle.
-        symlink(&root, dir.join("loop")).unwrap();
-        let entries = catalog(&ModelRoots {
-            llm_dirs: vec![root],
-            comfyui_dirs: Vec::new(),
-            stt_dirs: Vec::new(),
-            tts_dirs: Vec::new(),
-            ocr_dirs: Vec::new(),
-        });
-        std::fs::remove_dir_all(&base).unwrap();
-        let slugs: Vec<&str> = entries.iter().map(|e| e.slug.as_str()).collect();
-        // The cycle is cut, the real file is found exactly once.
-        assert_eq!(slugs, ["llm:dir/m.gguf"]);
-    }
-
-    /// HF cache layout under an LLM root: `hub/models--<owner>--<name>/
-    /// snapshots/<sha>/model.gguf` keeps its slug but takes the decoded repo
-    /// id (`<owner>/<name>`) as category; cache-internal `blobs`/`refs` dirs
-    /// are skipped, ordinary layouts keep the parent-dir category.
-    #[test]
-    fn hf_cache_layout_sets_repo_category() {
-        let base =
-            std::env::temp_dir().join(format!("honkbox-hf-cache-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        let llm = base.join("llm");
-        let repo = llm.join("hub/models--acme--tiny");
-        std::fs::create_dir_all(repo.join("snapshots/deadbeef")).unwrap();
-        std::fs::create_dir_all(repo.join("blobs")).unwrap();
-        std::fs::write(repo.join("snapshots/deadbeef/model.gguf"), b"m").unwrap();
-        // Cache internals never yield entries.
-        std::fs::write(repo.join("blobs/blob.gguf"), b"b").unwrap();
-        let entries = catalog(&ModelRoots {
-            llm_dirs: vec![llm],
-            comfyui_dirs: Vec::new(),
-            stt_dirs: Vec::new(),
-            tts_dirs: Vec::new(),
-            ocr_dirs: Vec::new(),
-        });
-        // Cleanup before asserting: no debris even when an assert fails.
-        std::fs::remove_dir_all(&base).unwrap();
-        assert_eq!(entries.len(), 1, "{entries:?}");
-        assert_eq!(
-            entries[0].slug,
-            "llm:hub/models--acme--tiny/snapshots/deadbeef/model.gguf"
-        );
-        assert_eq!(entries[0].category, "acme/tiny");
-        assert_eq!(entries[0].kind, ModelKind::Llm);
-        // The absolute path is untouched by the category override.
-        assert!(
-            entries[0].path.ends_with("model.gguf"),
-            "{:?}",
-            entries[0].path
-        );
-    }
-
-    /// Non-HF LLM layouts keep the parent-dir category.
-    #[test]
-    fn ordinary_llm_layout_keeps_parent_category() {
-        let base =
-            std::env::temp_dir().join(format!("honkbox-hf-plain-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        let llm = base.join("llm");
-        std::fs::create_dir_all(llm.join("org/model")).unwrap();
-        // A user dir named `blobs` is not a cache internal: it is kept.
-        std::fs::create_dir_all(llm.join("blobs")).unwrap();
-        std::fs::write(llm.join("org/model/q.gguf"), b"q").unwrap();
-        std::fs::write(llm.join("blobs/keep.gguf"), b"k").unwrap();
-        let entries = catalog(&ModelRoots {
-            llm_dirs: vec![llm],
-            comfyui_dirs: Vec::new(),
-            stt_dirs: Vec::new(),
-            tts_dirs: Vec::new(),
-            ocr_dirs: Vec::new(),
-        });
-        std::fs::remove_dir_all(&base).unwrap();
-        assert_eq!(entries.len(), 2, "{entries:?}");
-        assert_eq!(entries[0].slug, "llm:blobs/keep.gguf");
-        assert_eq!(entries[0].category, "blobs");
-        assert_eq!(entries[1].slug, "llm:org/model/q.gguf");
-        assert_eq!(entries[1].category, "model");
-        assert_eq!(entries[1].kind, ModelKind::Llm);
-    }
-
-    /// The repo id decodes `--` to `/` (`Qwen--Qwen2.5-7B-Instruct`).
-    #[test]
-    fn hf_repo_category_decodes_repo_id() {
-        assert_eq!(
-            hf_repo_category("hub/models--Qwen--Qwen2.5-7B-Instruct/snapshots/sha/m.gguf")
-                .as_deref(),
-            Some("Qwen/Qwen2.5-7B-Instruct")
-        );
-        // Not the HF layout: no category override.
-        assert_eq!(hf_repo_category("org/model/q.gguf"), None);
-        assert_eq!(hf_repo_category("hub/models--acme--tiny/x.gguf"), None);
-    }
-
-    /// OCR roots yield `ocr:` slugs and `ModelKind::Ocr`, with the same
-    /// `.rten`/`.onnx` extension gate as the other model roots.
-    #[test]
-    fn ocr_roots_scan_slugs_and_kinds() {
-        let base = std::env::temp_dir().join(format!("honkbox-ocr-scan-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        let ocr = base.join("ocr");
-        std::fs::create_dir_all(ocr.join("en")).unwrap();
-        std::fs::write(ocr.join("text-detection.rten"), b"det").unwrap();
-        std::fs::write(ocr.join("en/text-rec.onnx"), b"rec").unwrap();
-        std::fs::write(ocr.join("skip.safetensors"), b"no").unwrap();
-        let entries = catalog(&ModelRoots {
-            llm_dirs: Vec::new(),
-            comfyui_dirs: Vec::new(),
-            stt_dirs: Vec::new(),
-            tts_dirs: Vec::new(),
-            ocr_dirs: vec![ocr],
-        });
-        std::fs::remove_dir_all(&base).unwrap();
-        let kinds: Vec<(String, ModelKind)> =
-            entries.iter().map(|e| (e.slug.clone(), e.kind)).collect();
-        assert_eq!(
-            kinds,
-            [
-                ("ocr:en/text-rec.onnx".to_owned(), ModelKind::Ocr),
-                ("ocr:text-detection.rten".to_owned(), ModelKind::Ocr),
-            ]
-        );
-    }
-}
+#[path = "tests.rs"]
+mod tests;

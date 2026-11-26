@@ -34,6 +34,9 @@ belong to `epic-ash-native-families.md`; retrieval/rerank stays in
   long-prefix workloads and bounded KV eviction. The done prompt-cache ticket is not evidence that this exists.
 6. `TASK-llm-speculative-decoding-spike.md` (P2): draftless `ngram-mod` spike;
    promotion depends on measured prefill/decode behavior, not assumed wins.
+7. `epic-prompt-layout-cache.md` (P2, in progress): preserve ordered
+   content parts, measure prefix layout, and shadow-test caller-declared
+   reordering before any opt-in serving canary.
 
 ## Tickets
 
@@ -55,6 +58,9 @@ belong to `epic-ash-native-families.md`; retrieval/rerank stays in
 - `TASK-embed-cache-parity.md` — embed cache parity wave-1 follow-up.
 - `TASK-llm-keepalive-knob.md` — LLM keepalive knob wave-1 follow-up.
 - `TASK-memory-readout-bytes.md` — memory readout bytes wave-1 follow-up.
+- `epic-prompt-layout-cache.md` — ordered content-part preservation,
+  prefix-layout diagnostics, deterministic shadow transform, and a blocked
+  opt-in canary (P2/P3).
 
 ## Current status (2026-11-25)
 

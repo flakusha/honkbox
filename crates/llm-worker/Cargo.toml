@@ -10,6 +10,7 @@ workspace = true
 
 [dependencies]
 llama-cpp-4 = { workspace = true }
+honkbox-residency = { workspace = true }
 serde_json = { workspace = true }
 
 [features]
@@ -30,4 +31,17 @@ llm-cuda = ["llama-cpp-4/cuda"]
 # (`llm-vision`). Still off by default here so non-server consumers stay
 # text-only unless they opt in.
 vision = []
+# MoE expert-cache wiring (`moe_cache_size` + `moe_cache_cpu_share` context
+# params, TASK-llm-moe-cache-exposure). Off by default here; the server
+# crate forwards it as `llm-moe-cache` and carries it in its defaults. A
+# build without it refuses a configured `[llm] moe_cache_*` loudly.
+moe-cache = []
+# Speculative-decoding wiring (MTP/EAGLE3/DFlash draft sessions,
+# TASK-llm-speculative-model-draft, step 5): `LlamaCppLlm` builds a wrapper
+# draft-verify session when `[llm] spec_decode` is configured AND the
+# request asks for it (`features.spec_decoding`). Off by default here; the
+# server forwards it as `llm-spec-decode`, NOT in its defaults. A build
+# without it refuses a configured `[llm] spec_decode` loudly. The ngram
+# hook (`speculative.rs`) stays the draftless path.
+spec-decode = []
 

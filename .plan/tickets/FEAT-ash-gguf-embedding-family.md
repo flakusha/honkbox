@@ -28,7 +28,11 @@ Discovery index §2.12 and the next-networks note mark this the cheapest genuine
 
 - `.tmp/research/ash-next-wave-promotion-candidates-2026-11-24.md` (candidate 6)
 - `ash-feature-discovery-index-2026-11-24.md` §2.12
+- `TASK-ash-gguf-q8_0-dequant.md` owns the Q8_0 decode and pooled-parity slice.
 
 **Non-goals:**
 
 - No bundled weights, license gate for inference-only weights, or new API surface.
+
+
+git issue: e7fa0b3

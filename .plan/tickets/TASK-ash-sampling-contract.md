@@ -1,9 +1,9 @@
 # TASK: Add Ash sampling and stop contract
 
-Status: proposed
+Status: done
 Priority: P1
 Epic: epic-ash-native-families
-Owner: unassigned
+Owner: ash-modern-inference-next
 Acceptance: Ash consumes shared autoregressive state through the existing `LlmPipeline` seam with deterministic greedy sampling, reproducible seeded temperature/top-k/top-p, EOS/max-token/context stop rules, explicit unsupported tool/grammar policy, and cancellable streaming that never returns partial output as success.
 Verification: `cargo test --locked -p honkbox-ash-backend --features ash-llm ash_sampling`; `cargo test --locked -p honkbox-llm-worker sampler`; `cargo test --locked -p honkbox-server openai_constraints`; `bun run codegen:check`.
 Links: `.tmp/research/ash-family-implementation-index-2026-11-25.md` §4 S6 and §5; `.tmp/research/ash-qwen35plus-implementation-candidate-2026-11-25.md` §§4–5; `.tmp/research/ash-lfm-implementation-candidate-2026-11-25.md` §§5–6; `crates/ash-backend/src/llm.rs`; `crates/llm-worker/src/lib.rs`; `crates/llm-worker/src/backend.rs`.
@@ -81,20 +81,20 @@ Resources: synthetic logits and token IDs only; unique `.tmp/ash-sampling.*` tes
 
 ## Acceptance criteria
 
-- [ ] Greedy fixtures prove deterministic argmax and token-id tie-breaking;
+- [x] Greedy fixtures prove deterministic argmax and token-id tie-breaking;
       seeded temperature/top-k/top-p fixtures prove exact repeatable token IDs.
-- [ ] Boundary tests cover temperature zero, disabled top-k, top-p 1, one-token
+- [x] Boundary tests cover temperature zero, disabled top-k, top-p 1, one-token
       nuclei, ties, all-masked logits, NaN/infinity and invalid parameter ranges.
-- [ ] EOS, max-token and context-overflow tests prove correct stop point and
+- [x] EOS, max-token and context-overflow tests prove correct stop point and
       accounting; EOS never appears in generated text.
-- [ ] Unsupported sampler knobs and tool/grammar constraints fail by name before
+- [x] Unsupported sampler knobs and tool/grammar constraints fail by name before
       prefill; no request field is silently ignored.
-- [ ] Streaming and non-streaming calls produce identical tokens for the same
+- [x] Streaming and non-streaming calls produce identical tokens for the same
       seed; cancellation before first emission leaves the sink empty, and
       mid-stream cancellation returns `Cancelled` with no success response.
-- [ ] `top_p` crosses the worker/OpenAI seam and passes codegen; attached
+- [x] `top_p` crosses the worker/OpenAI seam and passes codegen; attached
       llama-server behavior is unchanged apart from an honest local rejection.
-- [ ] No family-specific model, real weights, default speculative decoding,
+- [x] No family-specific model, real weights, default speculative decoding,
       response/prefix cache, multi-GPU path or hosted llama-server change exists.
 
 ## Verification
@@ -116,6 +116,24 @@ bun run codegen:check
 All tests use generated logits/token fixtures and unique per-test child
 directories. No command is run by the filing pass.
 
+### Local results (2026-11-29)
+
+- `cargo test --locked -p honkbox-ash-backend --features ash-llm ash_sampling`:
+  9 passed.
+- `cargo test --locked -p honkbox-llm-worker sampler`: clean build, 0 matching
+  tests (14 filtered).
+- Server binary unit tests: `openai_constraints` 3 passed; attached `top_p`
+  rejection 1 passed.
+- Completion integration tests: extended sampler acceptance and unknown-key
+  tolerance both passed. The integration binary required a verification-only
+  `--allow-multiple-definition` linker flag because the default feature set
+  links duplicate ggml symbols from llama.cpp and diffusion-rs.
+- `bun run codegen:check`: 22 API tests passed, OpenAPI covers 73 routes, no
+  generated drift; `bun run typecheck` and `cargo fmt --all -- --check` passed.
+- Clippy warning-mode passes report no diagnostics in the touched files. Strict
+  `-D warnings` remains blocked by pre-existing Ash findings and the unrelated
+  server `qwen_image21_license` test (`Config.enforce` missing).
+
 ## Non-goals
 
 Qwen/LFM/model graphs or tensor maps; GGUF loading; real-checkpoint parity;
@@ -123,3 +141,6 @@ user stop-string matching; grammar or tool-call execution; min-p/typical/repeat/
 XTC/DRY/dynamic-temperature support; default speculative decoding; a second
 inference/response/prefix cache; multi-GPU; hosted llama-server changes; quality,
 latency or availability claims.
+
+
+git issue: 0030a5a

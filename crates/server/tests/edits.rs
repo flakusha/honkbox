@@ -27,6 +27,8 @@ mod downloads;
 #[allow(dead_code)]
 #[path = "../src/formats.rs"]
 mod formats;
+#[path = "../src/job_journal.rs"]
+mod job_journal;
 #[allow(dead_code)]
 #[path = "../src/jobs.rs"]
 mod jobs;
@@ -45,6 +47,21 @@ mod raster;
 #[path = "../src/routes.rs"]
 mod routes;
 #[allow(dead_code)]
+#[path = "../src/salvo_app.rs"]
+mod salvo_app;
+#[allow(dead_code)]
+#[path = "../src/salvo_middleware.rs"]
+mod salvo_middleware;
+#[allow(dead_code)]
+#[path = "../src/salvo_routes/mod.rs"]
+mod salvo_routes;
+#[allow(dead_code)]
+#[path = "../src/salvo_support.rs"]
+mod salvo_support;
+#[allow(dead_code)]
+#[path = "../src/salvo_version.rs"]
+mod salvo_version;
+#[allow(dead_code)]
 #[path = "../src/svg.rs"]
 mod svg;
 #[allow(dead_code)]
@@ -54,25 +71,23 @@ mod swap;
 #[path = "../src/texture_postprocess.rs"]
 mod texture_postprocess;
 
+#[path = "support/listener.rs"]
+mod listener;
+
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, RwLock};
 
-use axum::{
-    Router,
-    body::{Body, to_bytes},
-    http::{Request, StatusCode},
-};
 use honkbox_api_types::{
     ModelCapabilities, ModelCatalog, ModelCatalogEntry, ModelKind, ModelMetadata,
     SafetensorsMetadata,
 };
 use honkbox_audio_worker::{StubStt, StubTts};
 use honkbox_llm_worker::StubLlm;
+use listener::TestServer;
+use reqwest::StatusCode;
 use serde_json::{Value, json};
-use tokio_stream::StreamExt as _;
-use tower::ServiceExt as _;
 
-use routes::{AppConfig, AuthConfig, app};
+use routes::{AppConfig, AuthConfig};
 
 /// Serializes the process-global GPU slot across this binary's tests.
 static SLOT_LOCK: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(|| tokio::sync::Mutex::new(()));
@@ -122,17 +137,17 @@ impl honkbox_sd_core::SdPipeline for AshLikeSd {
         "ash-sd"
     }
 }
-fn app_with(catalog: ModelCatalog, data_dir: Option<std::path::PathBuf>) -> Router {
-    app_with_sd(catalog, data_dir, Arc::new(honkbox_sd_core::StubPipeline))
+async fn app_with(catalog: ModelCatalog, data_dir: Option<std::path::PathBuf>) -> TestServer {
+    app_with_sd(catalog, data_dir, Arc::new(honkbox_sd_core::StubPipeline)).await
 }
 
 #[allow(clippy::needless_pass_by_value)] // mirrors the other test helpers' owned-argument style
-fn app_with_sd(
+async fn app_with_sd(
     catalog: ModelCatalog,
     data_dir: Option<std::path::PathBuf>,
     sd: Arc<dyn honkbox_sd_core::SdPipeline>,
-) -> Router {
-    app(AppConfig {
+) -> TestServer {
+    let config = Arc::new(AppConfig {
         recognition: Arc::new(honkbox_recognition_worker::StubRecognition),
         auth: AuthConfig::default(),
         dev: false,
@@ -164,7 +179,8 @@ fn app_with_sd(
         vram_budget: None,
         model_entries: Vec::new(),
         downloads: Arc::new(downloads::DownloadManager::new(None).expect("download manager")),
-    })
+    });
+    TestServer::start(salvo_app::router(&config)).await
 }
 
 /// One multipart form part.
@@ -225,34 +241,28 @@ fn multipart_body(parts: &[Part]) -> (String, Vec<u8>) {
 }
 
 /// `POST /v1/images/edits`; returns (status, parsed JSON body).
-async fn edits(app: Router, parts: &[Part]) -> (StatusCode, Value) {
-    edits_with_delivery(app, parts, None).await
+async fn edits(server: &TestServer, parts: &[Part]) -> (StatusCode, Value) {
+    edits_with_delivery(server, parts, None).await
 }
 
 /// Same request with an explicit `X-Honkbox-Delivery` value.
 async fn edits_with_delivery(
-    app: Router,
+    server: &TestServer,
     parts: &[Part],
     delivery: Option<&str>,
 ) -> (StatusCode, Value) {
     let (content_type, body) = multipart_body(parts);
-    let mut builder = Request::builder()
-        .method("POST")
-        .uri("/v1/images/edits")
-        .header("content-type", content_type);
+    let mut builder = TestServer::client()
+        .post(server.url("/v1/images/edits"))
+        .header("content-type", content_type)
+        .body(body);
     if let Some(delivery) = delivery {
         builder = builder.header("X-Honkbox-Delivery", delivery);
     }
-    let response = app
-        .oneshot(builder.body(Body::from(body)).unwrap())
-        .await
-        .unwrap();
-    let status = response.status();
-    let bytes = to_bytes(response.into_body(), 64 * 1024 * 1024)
-        .await
-        .unwrap();
-    let parsed =
-        serde_json::from_slice(&bytes).unwrap_or_else(|err| panic!("response not JSON: {err}"));
+    let response = server.request(builder).await;
+    let status = response.status;
+    let parsed = serde_json::from_slice(&response.body)
+        .unwrap_or_else(|err| panic!("response not JSON: {err}"));
     (status, parsed)
 }
 
@@ -294,7 +304,7 @@ fn assert_png(entry: &Value, width: u32, height: u32) {
 async fn missing_image_is_400() {
     let _slot = SLOT_LOCK.lock().await;
     let (status, body) = edits(
-        app_with(catalog_with(&[sd_entry("comfy:f.safetensors")]), None),
+        &app_with(catalog_with(&[sd_entry("comfy:f.safetensors")]), None).await,
         &[part("prompt", "redo this")],
     )
     .await;
@@ -307,7 +317,7 @@ async fn missing_image_is_400() {
 async fn missing_prompt_is_400() {
     let _slot = SLOT_LOCK.lock().await;
     let (status, body) = edits(
-        app_with(catalog_with(&[sd_entry("comfy:f.safetensors")]), None),
+        &app_with(catalog_with(&[sd_entry("comfy:f.safetensors")]), None).await,
         &[png_part("image", png_bytes(4, 4))],
     )
     .await;
@@ -324,7 +334,8 @@ async fn ash_backend_refuses_image_inputs() {
         catalog_with(&[sd_entry("comfy:f.safetensors")]),
         None,
         Arc::new(AshLikeSd),
-    );
+    )
+    .await;
     for parts in [
         vec![png_part("image", png_bytes(4, 4)), part("prompt", "redo")],
         vec![
@@ -333,7 +344,7 @@ async fn ash_backend_refuses_image_inputs() {
             part("prompt", "inpaint"),
         ],
     ] {
-        let (status, body) = edits(app.clone(), &parts).await;
+        let (status, body) = edits(&app, &parts).await;
         assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{body}");
         assert_eq!(body["error"]["code"], "conditioning_unsupported", "{body}");
         assert!(
@@ -350,7 +361,7 @@ async fn ash_backend_refuses_image_inputs() {
 async fn non_png_image_is_400() {
     let _slot = SLOT_LOCK.lock().await;
     let (status, body) = edits(
-        app_with(catalog_with(&[sd_entry("comfy:f.safetensors")]), None),
+        &app_with(catalog_with(&[sd_entry("comfy:f.safetensors")]), None).await,
         &[
             Part {
                 name: "image",
@@ -371,7 +382,7 @@ async fn non_png_image_is_400() {
 async fn non_png_mask_is_400() {
     let _slot = SLOT_LOCK.lock().await;
     let (status, body) = edits(
-        app_with(catalog_with(&[sd_entry("comfy:f.safetensors")]), None),
+        &app_with(catalog_with(&[sd_entry("comfy:f.safetensors")]), None).await,
         &[
             png_part("image", png_bytes(4, 4)),
             Part {
@@ -394,7 +405,7 @@ async fn non_png_mask_is_400() {
 async fn mismatched_mask_dimensions_are_400() {
     let _slot = SLOT_LOCK.lock().await;
     let (status, body) = edits(
-        app_with(catalog_with(&[sd_entry("comfy:f.safetensors")]), None),
+        &app_with(catalog_with(&[sd_entry("comfy:f.safetensors")]), None).await,
         &[
             png_part("image", png_bytes(4, 4)),
             png_part("mask", png_bytes(8, 4)),
@@ -411,10 +422,10 @@ async fn mismatched_mask_dimensions_are_400() {
 #[tokio::test]
 async fn strength_out_of_range_is_400() {
     let _slot = SLOT_LOCK.lock().await;
-    let app = app_with(catalog_with(&[sd_entry("comfy:f.safetensors")]), None);
+    let app = app_with(catalog_with(&[sd_entry("comfy:f.safetensors")]), None).await;
     for strength in ["0", "0.0", "1.5", "-0.5", "nan"] {
         let (status, body) = edits(
-            app.clone(),
+            &app,
             &[
                 png_part("image", png_bytes(4, 4)),
                 part("prompt", "redo this"),
@@ -433,7 +444,7 @@ async fn strength_out_of_range_is_400() {
         );
     }
     let (status, body) = edits(
-        app,
+        &app,
         &[
             png_part("image", png_bytes(4, 4)),
             part("prompt", "redo this"),
@@ -456,9 +467,9 @@ async fn strength_out_of_range_is_400() {
 async fn unknown_model_is_404() {
     let _slot = SLOT_LOCK.lock().await;
     let catalog = catalog_with(&[sd_entry("comfy:f.safetensors")]);
-    let app = app_with(catalog, None);
+    let app = app_with(catalog, None).await;
     let (status, body) = edits(
-        app,
+        &app,
         &[
             png_part("image", png_bytes(4, 4)),
             part("prompt", "redo this"),
@@ -478,10 +489,11 @@ async fn img2img_without_mask_records_default_strength() {
     let data_dir = std::env::temp_dir().join(format!("honkbox-edit-test-{}", ulid::Ulid::new()));
     std::fs::create_dir_all(&data_dir).unwrap();
     let (status, body) = edits(
-        app_with(
+        &app_with(
             catalog_with(&[sd_entry("comfy:f.safetensors")]),
             Some(data_dir.clone()),
-        ),
+        )
+        .await,
         &[
             png_part("image", png_bytes(4, 4)),
             part("prompt", "make it blue"),
@@ -514,10 +526,11 @@ async fn inpaint_with_mask_records_explicit_strength() {
     std::fs::create_dir_all(&data_dir).unwrap();
     let mask = png_bytes(4, 4);
     let (status, body) = edits(
-        app_with(
+        &app_with(
             catalog_with(&[sd_entry("comfy:f.safetensors")]),
             Some(data_dir.clone()),
-        ),
+        )
+        .await,
         &[
             png_part("image", png_bytes(4, 4)),
             png_part("mask", mask.clone()),
@@ -552,7 +565,7 @@ async fn inpaint_with_mask_records_explicit_strength() {
 async fn size_override_changes_output_dims() {
     let _slot = SLOT_LOCK.lock().await;
     let (status, body) = edits(
-        app_with(catalog_with(&[sd_entry("comfy:f.safetensors")]), None),
+        &app_with(catalog_with(&[sd_entry("comfy:f.safetensors")]), None).await,
         &[
             png_part("image", png_bytes(4, 4)),
             part("prompt", "redo this"),
@@ -570,7 +583,7 @@ async fn size_override_changes_output_dims() {
 async fn bad_size_is_400() {
     let _slot = SLOT_LOCK.lock().await;
     let (status, body) = edits(
-        app_with(catalog_with(&[sd_entry("comfy:f.safetensors")]), None),
+        &app_with(catalog_with(&[sd_entry("comfy:f.safetensors")]), None).await,
         &[
             png_part("image", png_bytes(4, 4)),
             part("prompt", "redo this"),
@@ -587,9 +600,9 @@ async fn bad_size_is_400() {
 #[tokio::test]
 async fn recipe_fields_parity() {
     let _slot = SLOT_LOCK.lock().await;
-    let app = app_with(catalog_with(&[sd_entry("comfy:f.safetensors")]), None);
+    let app = app_with(catalog_with(&[sd_entry("comfy:f.safetensors")]), None).await;
     let (status, body) = edits(
-        app.clone(),
+        &app,
         &[
             png_part("image", png_bytes(4, 4)),
             part("prompt", "redo this"),
@@ -599,7 +612,7 @@ async fn recipe_fields_parity() {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let (status, body) = edits(
-        app,
+        &app,
         &[
             png_part("image", png_bytes(4, 4)),
             part("prompt", "redo this"),
@@ -617,9 +630,9 @@ async fn recipe_fields_parity() {
 #[tokio::test]
 async fn recipe_and_steps_parity() {
     let _slot = SLOT_LOCK.lock().await;
-    let app = app_with(catalog_with(&[sd_entry("comfy:f.safetensors")]), None);
+    let app = app_with(catalog_with(&[sd_entry("comfy:f.safetensors")]), None).await;
     let (status, body) = edits(
-        app.clone(),
+        &app,
         &[
             png_part("image", png_bytes(4, 4)),
             part("prompt", "redo this"),
@@ -635,7 +648,7 @@ async fn recipe_and_steps_parity() {
         ("steps", "101", "invalid_steps"),
     ] {
         let (status, body) = edits(
-            app.clone(),
+            &app,
             &[
                 png_part("image", png_bytes(4, 4)),
                 part("prompt", "redo this"),
@@ -707,10 +720,11 @@ async fn jpeg_output_format_and_bundle_agree() {
     let data_dir = std::env::temp_dir().join(format!("honkbox-edit-fmt-{}", ulid::Ulid::new()));
     std::fs::create_dir_all(&data_dir).unwrap();
     let (status, body) = edits(
-        app_with(
+        &app_with(
             catalog_with(&[sd_entry("comfy:f.safetensors")]),
             Some(data_dir.clone()),
-        ),
+        )
+        .await,
         &[
             png_part("image", png_bytes(4, 4)),
             part("prompt", "redo this"),
@@ -762,9 +776,9 @@ async fn jpeg_output_format_and_bundle_agree() {
 #[tokio::test]
 async fn output_format_and_compression_parity() {
     let _slot = SLOT_LOCK.lock().await;
-    let app = app_with(catalog_with(&[sd_entry("comfy:f.safetensors")]), None);
+    let app = app_with(catalog_with(&[sd_entry("comfy:f.safetensors")]), None).await;
     let (status, body) = edits(
-        app.clone(),
+        &app,
         &[
             png_part("image", png_bytes(4, 4)),
             part("prompt", "redo this"),
@@ -783,7 +797,7 @@ async fn output_format_and_compression_parity() {
         ("output_compression", "-1", "invalid_output_compression"),
     ] {
         let (status, body) = edits(
-            app.clone(),
+            &app,
             &[
                 png_part("image", png_bytes(4, 4)),
                 part("prompt", "redo this"),
@@ -836,10 +850,10 @@ async fn edits_unknown_lora_slug_is_400() {
         "comfy:loras/detail.safetensors",
         "/models/loras/detail.safetensors",
     ));
-    let app = app_with(catalog, None);
+    let app = app_with(catalog, None).await;
     for slug in ["comfy:loras/missing.safetensors", "comfy:f.safetensors"] {
         let (status, body) = edits(
-            app.clone(),
+            &app,
             &[
                 png_part("image", png_bytes(4, 4)),
                 part("prompt", "redo this"),
@@ -867,7 +881,7 @@ async fn known_base_model_mismatch_is_400() {
         ),
     ]);
     let (status, body) = edits(
-        app_with(catalog, None),
+        &app_with(catalog, None).await,
         &[
             png_part("image", png_bytes(4, 4)),
             part("model", "comfy:sd15.safetensors"),
@@ -897,7 +911,7 @@ async fn matching_base_model_tags_are_recorded_in_sidecar() {
         ),
     ]);
     let (status, body) = edits(
-        app_with(catalog, Some(data_dir.clone())),
+        &app_with(catalog, Some(data_dir.clone())).await,
         &[
             png_part("image", png_bytes(4, 4)),
             part("model", "comfy:sd15.safetensors"),
@@ -927,7 +941,7 @@ async fn edits_too_many_loras_is_400() {
         lora_entry("comfy:loras/b.safetensors", "/models/loras/b.safetensors"),
     ]);
     let (status, body) = edits(
-        app_with(catalog, None),
+        &app_with(catalog, None).await,
         &[
             png_part("image", png_bytes(4, 4)),
             part("prompt", "redo this"),
@@ -952,10 +966,10 @@ async fn edits_lora_strength_out_of_range_is_400() {
         sd_entry("comfy:f.safetensors"),
         lora_entry("comfy:loras/a.safetensors", "/models/loras/a.safetensors"),
     ]);
-    let app = app_with(catalog, None);
+    let app = app_with(catalog, None).await;
     for strength in [5.0_f64, -3.0] {
         let (status, body) = edits(
-            app.clone(),
+            &app,
             &[
                 png_part("image", png_bytes(4, 4)),
                 part("prompt", "redo this"),
@@ -991,7 +1005,7 @@ async fn edits_mixed_lora_dirs_is_400() {
         ),
     ]);
     let (status, body) = edits(
-        app_with(catalog, None),
+        &app_with(catalog, None).await,
         &[
             png_part("image", png_bytes(4, 4)),
             part("prompt", "redo this"),
@@ -1022,7 +1036,7 @@ async fn edits_loras_warn_and_record() {
         ),
     ]);
     let (status, body) = edits(
-        app_with(catalog, Some(data_dir.clone())),
+        &app_with(catalog, Some(data_dir.clone())).await,
         &[
             png_part("image", png_bytes(4, 4)),
             part("prompt", "redo this"),
@@ -1062,7 +1076,7 @@ async fn edits_loras_warn_and_record() {
 async fn edits_warnings_absent_without_loras() {
     let _slot = SLOT_LOCK.lock().await;
     let (status, body) = edits(
-        app_with(catalog_with(&[sd_entry("comfy:f.safetensors")]), None),
+        &app_with(catalog_with(&[sd_entry("comfy:f.safetensors")]), None).await,
         &[
             png_part("image", png_bytes(4, 4)),
             part("prompt", "redo this"),
@@ -1083,7 +1097,7 @@ async fn edits_malformed_loras_field_is_400() {
         lora_entry("comfy:loras/a.safetensors", "/models/loras/a.safetensors"),
     ]);
     let (status, body) = edits(
-        app_with(catalog, None),
+        &app_with(catalog, None).await,
         &[
             png_part("image", png_bytes(4, 4)),
             part("prompt", "redo this"),
@@ -1102,47 +1116,67 @@ async fn edits_malformed_loras_field_is_400() {
 
 /// `GET /v1/jobs` while a job is registered (the guard drops when the
 /// request ends, so an in-flight gate keeps the row observable).
-async fn jobs_list(app: Router) -> Value {
-    let response = app
-        .oneshot(
-            Request::builder()
-                .uri("/v1/jobs")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let bytes = to_bytes(response.into_body(), 64 * 1024 * 1024)
-        .await
-        .unwrap();
-    serde_json::from_slice(&bytes).unwrap()
+async fn jobs_list(server: &TestServer) -> Value {
+    let response = server.get("/v1/jobs").await;
+    assert_eq!(response.status, StatusCode::OK);
+    serde_json::from_slice(&response.body).unwrap()
+}
+
+/// One streaming SSE subscription, owned and closed by this test.
+struct SseStream {
+    response: reqwest::Response,
+    buffer: String,
+}
+
+impl SseStream {
+    async fn open(server: &TestServer) -> Self {
+        let response = TestServer::client()
+            .get(server.url("/v1/events"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        Self {
+            response,
+            buffer: String::new(),
+        }
+    }
+
+    async fn next(&mut self) -> String {
+        loop {
+            let chunk =
+                tokio::time::timeout(std::time::Duration::from_secs(5), self.response.chunk())
+                    .await
+                    .expect("sse frame within 5s")
+                    .expect("stream alive")
+                    .expect("frame bytes");
+            self.buffer
+                .push_str(std::str::from_utf8(&chunk).expect("utf8"));
+            while let Some(pos) = self.buffer.find("\n\n") {
+                let frame: String = self.buffer.drain(..pos + 2).collect();
+                if !frame.trim().is_empty() {
+                    return frame;
+                }
+            }
+        }
+    }
 }
 
 /// Read SSE frames until the `job_result` for `job_id`; other tests in
 /// this binary share the global registry, so frames are filtered by id.
-async fn result_frame(stream: &mut axum::body::BodyDataStream, job_id: &str) -> Value {
-    let mut buffer = String::new();
+async fn result_frame(stream: &mut SseStream, job_id: &str) -> Value {
     loop {
-        let chunk = tokio::time::timeout(std::time::Duration::from_secs(5), stream.next())
-            .await
-            .expect("sse frame within 5s")
-            .expect("stream alive")
-            .expect("frame bytes");
-        buffer.push_str(std::str::from_utf8(&chunk).expect("utf8"));
-        while let Some(pos) = buffer.find("\n\n") {
-            let frame: String = buffer.drain(..pos + 2).collect();
-            let Some(data) = frame
-                .lines()
-                .filter_map(|line| line.strip_prefix("data: "))
-                .next_back()
-            else {
-                continue;
-            };
-            let parsed: Value = serde_json::from_str(data).expect("frame data JSON");
-            if frame.contains("event: job_result") && parsed["id"].as_str() == Some(job_id) {
-                return parsed;
-            }
+        let frame = stream.next().await;
+        let Some(data) = frame
+            .lines()
+            .filter_map(|line| line.strip_prefix("data: "))
+            .next_back()
+        else {
+            continue;
+        };
+        let parsed: Value = serde_json::from_str(data).expect("frame data JSON");
+        if frame.contains("event: job_result") && parsed["id"].as_str() == Some(job_id) {
+            return parsed;
         }
     }
 }
@@ -1216,7 +1250,7 @@ async fn wait_entered(entered: &AtomicBool) {
 async fn inline_delivery_with_mask_keeps_base64_response() {
     let _slot = SLOT_LOCK.lock().await;
     let (status, body) = edits_with_delivery(
-        app_with(catalog_with(&[sd_entry("comfy:f.safetensors")]), None),
+        &app_with(catalog_with(&[sd_entry("comfy:f.safetensors")]), None).await,
         &[
             png_part("image", png_bytes(4, 4)),
             png_part("mask", png_bytes(4, 4)),
@@ -1249,39 +1283,31 @@ async fn artifact_delivery_with_mask_registers_live_job_and_emits_result() {
     std::fs::create_dir_all(&data_dir).unwrap();
     let gate = Arc::new(Gate::new());
     let entered = Arc::new(AtomicBool::new(false));
-    let app = app_with_sd(
-        catalog_with(&[sd_entry("comfy:f.safetensors")]),
-        Some(data_dir.clone()),
-        Arc::new(GatedSd {
-            entered: Arc::clone(&entered),
-            gate: Arc::clone(&gate),
-        }),
+    let app = Arc::new(
+        app_with_sd(
+            catalog_with(&[sd_entry("comfy:f.safetensors")]),
+            Some(data_dir.clone()),
+            Arc::new(GatedSd {
+                entered: Arc::clone(&entered),
+                gate: Arc::clone(&gate),
+            }),
+        )
+        .await,
     );
     // Subscribe first: registration/result events must not be missed.
-    let sse = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri("/v1/events")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(sse.status(), StatusCode::OK);
-    let mut stream = sse.into_body().into_data_stream();
+    let mut stream = SseStream::open(&app).await;
     let parts = [
         png_part("image", png_bytes(4, 4)),
         png_part("mask", png_bytes(4, 4)),
         part("prompt", "inpaint here"),
     ];
-    let request_app = app.clone();
+    let request_app = Arc::clone(&app);
     let request =
         tokio::spawn(
-            async move { edits_with_delivery(request_app, &parts, Some("artifact")).await },
+            async move { edits_with_delivery(&request_app, &parts, Some("artifact")).await },
         );
     wait_entered(&entered).await;
-    let live = jobs_list(app.clone()).await;
+    let live = jobs_list(&app).await;
     let rows = live["data"].as_array().expect("jobs array");
     assert!(!rows.is_empty(), "no live jobs: {live}");
     gate.open();
@@ -1326,7 +1352,7 @@ async fn inline_delivery_with_lora_keeps_warning_and_base64() {
         ),
     ]);
     let (status, body) = edits_with_delivery(
-        app_with(catalog, None),
+        &app_with(catalog, None).await,
         &[
             png_part("image", png_bytes(4, 4)),
             part("prompt", "redo this"),
@@ -1365,20 +1391,10 @@ async fn artifact_delivery_with_lora_emits_matching_result() {
             "/models/loras/detail.safetensors",
         ),
     ]);
-    let app = app_with(catalog, Some(data_dir.clone()));
-    let sse = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri("/v1/events")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    let mut stream = sse.into_body().into_data_stream();
+    let app = app_with(catalog, Some(data_dir.clone())).await;
+    let mut stream = SseStream::open(&app).await;
     let (status, body) = edits_with_delivery(
-        app,
+        &app,
         &[
             png_part("image", png_bytes(4, 4)),
             part("prompt", "redo this"),
@@ -1413,7 +1429,7 @@ async fn artifact_delivery_with_lora_emits_matching_result() {
 async fn unknown_delivery_header_is_named_400() {
     let _slot = SLOT_LOCK.lock().await;
     let (status, body) = edits_with_delivery(
-        app_with(catalog_with(&[sd_entry("comfy:f.safetensors")]), None),
+        &app_with(catalog_with(&[sd_entry("comfy:f.safetensors")]), None).await,
         &[
             png_part("image", png_bytes(4, 4)),
             part("prompt", "redo this"),

@@ -1,5 +1,9 @@
 # TASK: Salvo migration spike — one route, one test, one artifact
 
+> **SUPERSEDED (2026-12-02):** Axum was retired in commits `debba50` and
+> `5a3d8f8`; Salvo is the only HTTP framework. Axum-era text below is retained
+> as history.
+
 Status: done (2026-11-24; landed in `12e7bd7`)
 Priority: P1
 Epic: epic-salvo-migration

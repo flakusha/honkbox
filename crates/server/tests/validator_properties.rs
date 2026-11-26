@@ -1,6 +1,6 @@
 //! Contract-hardening property tests (proptest) for the server's request
 //! validators and their HTTP contract, driven through the actual routes
-//! (`tower::ServiceExt::oneshot`, stub backends) so the asserted behavior is
+//! (stub backends over real HTTP listeners) so the asserted behavior is
 //! the real validator → status/code mapping, not a copy of it.
 //!
 //! Surfaces and their invariants:
@@ -72,6 +72,8 @@ mod downloads;
 #[allow(dead_code)]
 #[path = "../src/formats.rs"]
 mod formats;
+#[path = "../src/job_journal.rs"]
+mod job_journal;
 #[allow(dead_code)]
 #[path = "../src/jobs.rs"]
 mod jobs;
@@ -99,21 +101,36 @@ mod swap;
 #[path = "../src/texture_postprocess.rs"]
 mod texture_postprocess;
 
+#[allow(dead_code)]
+#[path = "../src/salvo_app.rs"]
+mod salvo_app;
+#[allow(dead_code)]
+#[path = "../src/salvo_middleware.rs"]
+mod salvo_middleware;
+#[allow(dead_code)]
+#[path = "../src/salvo_routes/mod.rs"]
+mod salvo_routes;
+#[allow(dead_code)]
+#[path = "../src/salvo_support.rs"]
+mod salvo_support;
+#[allow(dead_code)]
+#[path = "../src/salvo_version.rs"]
+mod salvo_version;
+
+#[path = "support/listener.rs"]
+mod listener;
+
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, RwLock};
 use std::time::Duration;
 
-use axum::{
-    Router,
-    body::{Body, to_bytes},
-    http::{Request, StatusCode},
-};
 use honkbox_api_types::{ModelCapabilities, ModelCatalog, ModelCatalogEntry, ModelKind};
+use listener::TestServer;
 use proptest::prelude::*;
-use routes::{AppConfig, app};
+use reqwest::StatusCode;
+use routes::AppConfig;
 use serde_json::{Value, json};
-use tower::ServiceExt as _;
 
 /// Serializes the process-global GPU slot across this binary's tests
 /// (parallel routed requests would otherwise race the one slot into
@@ -134,66 +151,47 @@ static RT: LazyLock<tokio::runtime::Runtime> = LazyLock::new(|| {
 
 /// POST `body` to `uri`, return `(status, parsed JSON)` (null for non-JSON
 /// bodies). Lock-free: callers hold `SLOT_LOCK` (sync bodies hold the std
-/// guard across `block_on`; `#[tokio::test]` bodies do the same).
-async fn post_json(router: &Router, uri: &str, body: &Value) -> (StatusCode, Value) {
-    let response = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri(uri)
-                .header("content-type", "application/json")
-                .body(Body::from(body.to_string()))
-                .expect("request builds"),
-        )
-        .await
-        .expect("oneshot");
-    let status = response.status();
-    let bytes = to_bytes(response.into_body(), 64 * 1024 * 1024)
-        .await
-        .expect("body reads");
-    let parsed = if bytes.is_empty() {
+/// guard across `block_on`; `#[tokio::test]` bodies do the same). Every call
+/// owns one listener and shuts it down before returning.
+async fn post_json(config: &Arc<AppConfig>, uri: &str, body: &Value) -> (StatusCode, Value) {
+    let server = TestServer::start(salvo_app::router(config)).await;
+    let response = server
+        .request(TestServer::client().post(server.url(uri)).json(body))
+        .await;
+    let status = response.status;
+    let parsed = if response.body.is_empty() {
         Value::Null
     } else {
-        serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+        serde_json::from_slice(&response.body).unwrap_or(Value::Null)
     };
+    server.shutdown().await;
     (status, parsed)
 }
 
 /// Sync-side request helper for proptest bodies: acquires the GPU-slot std
 /// guard, then drives the lock-free async POST on the shared current-thread
 /// runtime. The guard lives in the SYNC frame (never across an await).
-fn post_json_sync(router: &Router, uri: &str, body: &Value) -> (StatusCode, Value) {
+fn post_json_sync(config: &Arc<AppConfig>, uri: &str, body: &Value) -> (StatusCode, Value) {
     let _slot = SLOT_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    RT.block_on(post_json(router, uri, body))
+    RT.block_on(post_json(config, uri, body))
 }
 
 /// POST without the slot lock, returning the RAW body (downloads never
 /// touch the GPU slot and their errors are plain text, not envelopes).
-async fn post_text(router: &Router, uri: &str, body: &Value) -> (StatusCode, String) {
-    let response = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri(uri)
-                .header("content-type", "application/json")
-                .body(Body::from(body.to_string()))
-                .expect("request builds"),
-        )
-        .await
-        .expect("oneshot");
-    let status = response.status();
-    let bytes = to_bytes(response.into_body(), 64 * 1024 * 1024)
-        .await
-        .expect("body reads");
-    (status, String::from_utf8_lossy(&bytes).into_owned())
+async fn post_text(config: &Arc<AppConfig>, uri: &str, body: &Value) -> (StatusCode, String) {
+    let server = TestServer::start(salvo_app::router(config)).await;
+    let response = server
+        .request(TestServer::client().post(server.url(uri)).json(body))
+        .await;
+    let result = (response.status, response.text());
+    server.shutdown().await;
+    result
 }
 
 /// `error.code` of an OpenAI-shaped error envelope (empty when the body is
-/// not an envelope, e.g. an axum Json rejection's plain text).
+/// not an envelope, e.g. a JSON rejection's plain text).
 fn error_code(payload: &Value) -> String {
     payload["error"]["code"]
         .as_str()
@@ -294,8 +292,8 @@ fn base_config(catalog: Vec<ModelCatalogEntry>, data_dir: Option<PathBuf>) -> Ap
 /// Embeddings fixture: an embeddings-capable model with an alias plus a
 /// chat-only model (the alias, the raw slug and the incapable model cover
 /// every resolution branch of `validate_embeddings_request`).
-static EMBEDDINGS_APP: LazyLock<Router> = LazyLock::new(|| {
-    app(base_config(
+static EMBEDDINGS_APP: LazyLock<Arc<AppConfig>> = LazyLock::new(|| {
+    Arc::new(base_config(
         vec![
             entry(
                 "emb-alias",
@@ -318,15 +316,15 @@ static EMBEDDINGS_APP: LazyLock<Router> = LazyLock::new(|| {
     ))
 });
 
-fn embeddings_app() -> Router {
+fn embeddings_app() -> Arc<AppConfig> {
     EMBEDDINGS_APP.clone()
 }
 
 /// Completions fixture: a chat-capable model with an alias, served through
 /// an ACTIVE swap manager with a stub loader — required because the
 /// `ttl_seconds` clamp is only observable on the swap path.
-static COMPLETIONS_APP: LazyLock<Router> = LazyLock::new(|| {
-    let loader: swap::LlmLoader = Arc::new(|_slug| {
+static COMPLETIONS_APP: LazyLock<Arc<AppConfig>> = LazyLock::new(|| {
+    let loader: swap::LlmLoader = Arc::new(|_slug, _| {
         Ok(Arc::new(honkbox_llm_worker::StubLlm::default())
             as Arc<dyn honkbox_llm_worker::LlmPipeline>)
     });
@@ -350,33 +348,35 @@ static COMPLETIONS_APP: LazyLock<Router> = LazyLock::new(|| {
         },
         loader,
     )));
-    app(config)
+    Arc::new(config)
 });
 
-fn completions_app() -> Router {
+fn completions_app() -> Arc<AppConfig> {
     COMPLETIONS_APP.clone()
 }
 
 /// Images fixture: no catalog, stub SD pipeline (the validator properties
 /// exercise the request surface; the stub renders deterministic pixels).
-static IMAGES_APP: LazyLock<Router> = LazyLock::new(|| app(base_config(Vec::new(), None)));
+static IMAGES_APP: LazyLock<Arc<AppConfig>> =
+    LazyLock::new(|| Arc::new(base_config(Vec::new(), None)));
 
-fn images_app() -> Router {
+fn images_app() -> Arc<AppConfig> {
     IMAGES_APP.clone()
 }
 
 /// Images fixture with a per-test data dir (only the sidecar-precedence
 /// test needs one; the caller owns cleanup).
-fn images_app_with_dir(data_dir: PathBuf) -> Router {
-    app(base_config(Vec::new(), Some(data_dir)))
+fn images_app_with_dir(data_dir: PathBuf) -> Arc<AppConfig> {
+    Arc::new(base_config(Vec::new(), Some(data_dir)))
 }
 
 /// Downloads fixture (`models_root: None` — only the repo-validation
 /// rejection path is asserted; a plausible repo would proceed to a real
 /// `HuggingFace` metadata fetch, which tests must not perform).
-static DOWNLOADS_APP: LazyLock<Router> = LazyLock::new(|| app(base_config(Vec::new(), None)));
+static DOWNLOADS_APP: LazyLock<Arc<AppConfig>> =
+    LazyLock::new(|| Arc::new(base_config(Vec::new(), None)));
 
-fn downloads_app() -> Router {
+fn downloads_app() -> Arc<AppConfig> {
     DOWNLOADS_APP.clone()
 }
 

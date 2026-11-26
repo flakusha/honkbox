@@ -25,3 +25,6 @@ Resources: per-test tmp dirs; `StubLlm` only; no GPU, no model downloads
 Licensing: neural-network weight/tokenizer license and inference-use applicability are the operator's responsibility; honkbox records digest/source and never clears, grants, or assumes a license.
 
 [UNKNOWN] Safe default byte headroom for mixed LLM/SD/embedding workloads on 8-16 GiB consumer GPUs; the `budget` object reports headroom but sets no policy.
+
+
+git issue: 3a06ef2

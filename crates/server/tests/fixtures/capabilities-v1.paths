@@ -4,6 +4,9 @@ blender_limits.default_timeout_secs
 blender_limits.max_input_bytes
 blender_limits.max_output_bytes
 blender_limits.max_timeout_secs
+command_blocks.blocks
+command_blocks.scenarios
+command_blocks.schema_version
 external_tools.tools
 features.artifact_delivery
 features.audio_cpp.built
@@ -18,6 +21,7 @@ features.experimental_ash_sd
 features.fizgig
 features.jobs
 features.lora
+features.openscad
 features.python_sidecar
 features.rerank
 features.residency_control
@@ -46,6 +50,13 @@ nsfw.model_version
 nsfw.policy
 nsfw.threshold
 openapi
+openscad_limits.default_timeout_secs
+openscad_limits.max_dimension_mm
+openscad_limits.max_output_bytes
+openscad_limits.max_segments
+openscad_limits.max_timeout_secs
+openscad_limits.min_dimension_mm
+openscad_limits.min_segments
 queue.gpu_slots
 queue.kinds
 queue.queue_wait_secs

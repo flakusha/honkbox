@@ -5,19 +5,16 @@
 //! slot: they parse a small local document and compose its text into the
 //! existing generation request shape.
 
-use axum::{
-    Json,
-    extract::Path as AxumPath,
-    http::StatusCode,
-    response::{IntoResponse, Response},
-};
 use honkbox_api_types::ImagesGenerationRequest;
 use honkbox_registry::{
     Preset, PresetLoadError, PresetManifest, empty_preset_manifest, load_presets,
 };
+use salvo::http::StatusCode;
+use salvo::prelude::Response;
 use serde::Serialize;
 
 use super::AppConfig;
+use super::openai_constraints::json_response;
 
 /// `GET /v1/presets` envelope. The schema version is the parsed manifest's
 /// version so a client can detect a stale operator file.
@@ -47,7 +44,7 @@ fn manifest(config: &AppConfig) -> Result<PresetManifest, PresetLoadError> {
     }
 }
 
-fn manifest_error_response(err: PresetLoadError) -> Response {
+fn manifest_error_response(err: &PresetLoadError) -> Response {
     tracing::error!(%err, "preset manifest rejected");
     super::openai_error_response(
         StatusCode::INTERNAL_SERVER_ERROR,
@@ -67,14 +64,16 @@ fn manifest_error_response(err: PresetLoadError) -> Response {
         (status = 500, description = "Manifest invalid or unreadable", body = String)
     )
 )]
-pub(crate) async fn get_presets(State(config): State<AppConfig>) -> Response {
+pub(crate) async fn get_presets(config: AppConfig) -> Response {
     match manifest(&config) {
-        Ok(loaded) => Json(PresetListResponse {
-            schema_version: loaded.schema_version,
-            presets: loaded.presets,
-        })
-        .into_response(),
-        Err(err) => manifest_error_response(err),
+        Ok(loaded) => json_response(
+            StatusCode::OK,
+            PresetListResponse {
+                schema_version: loaded.schema_version,
+                presets: loaded.presets,
+            },
+        ),
+        Err(err) => manifest_error_response(&err),
     }
 }
 
@@ -91,13 +90,10 @@ pub(crate) async fn get_presets(State(config): State<AppConfig>) -> Response {
         (status = 500, description = "Manifest invalid or unreadable", body = String)
     )
 )]
-pub(crate) async fn get_preset(
-    State(config): State<AppConfig>,
-    AxumPath(id): AxumPath<String>,
-) -> Response {
+pub(crate) async fn get_preset(config: AppConfig, id: String) -> Response {
     let loaded = match manifest(&config) {
         Ok(loaded) => loaded,
-        Err(err) => return manifest_error_response(err),
+        Err(err) => return manifest_error_response(&err),
     };
     let Some(preset) = loaded.presets.iter().find(|preset| preset.id == id) else {
         return super::openai_error_response(
@@ -106,16 +102,19 @@ pub(crate) async fn get_preset(
             Some("unknown_preset"),
         );
     };
-    Json(PresetDetailResponse {
-        schema_version: loaded.schema_version,
-        preset: preset.clone(),
-    })
-    .into_response()
+    json_response(
+        StatusCode::OK,
+        PresetDetailResponse {
+            schema_version: loaded.schema_version,
+            preset: preset.clone(),
+        },
+    )
 }
 
 /// Compose a named preset into the existing request DTO before validation.
 /// `X-Honkbox-Preset` is a routing header (H1): prompt text stays in the
 /// body. No new client format and no GPU slot are involved.
+#[allow(clippy::result_large_err)] // the rendered Salvo Response is the request-path error type
 pub(super) fn apply_preset(
     config: &AppConfig,
     preset_id: Option<&str>,
@@ -124,7 +123,7 @@ pub(super) fn apply_preset(
     let Some(id) = preset_id else {
         return Ok(());
     };
-    let loaded = manifest(config).map_err(manifest_error_response)?;
+    let loaded = manifest(config).map_err(|err| manifest_error_response(&err))?;
     let Some(preset) = loaded.presets.iter().find(|preset| preset.id == id) else {
         return Err(super::openai_error_response(
             StatusCode::BAD_REQUEST,
@@ -139,18 +138,20 @@ pub(super) fn apply_preset(
 /// Append preset text deterministically: caller text first, preset text
 /// second; explicit caller text is never discarded.
 fn compose(req: &mut ImagesGenerationRequest, preset: &Preset) {
+    let prompt = req.prompt.trim();
     if let Some(style) = preset
         .style_prompt
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        let prompt = req.prompt.trim();
         req.prompt = if prompt.is_empty() {
             style.to_owned()
         } else {
             format!("{prompt}, {style}")
         };
+    } else {
+        req.prompt = prompt.to_owned();
     }
     if let Some(negative) = preset
         .negative_prompt
@@ -171,49 +172,5 @@ fn compose(req: &mut ImagesGenerationRequest, preset: &Preset) {
 }
 
 #[cfg(test)]
-mod tests {
-    use honkbox_registry::PRESET_SCHEMA_VERSION as SCHEMA;
-
-    use super::*;
-
-    fn request(prompt: &str, negative: Option<&str>) -> ImagesGenerationRequest {
-        let mut body = serde_json::json!({ "prompt": prompt });
-        if let Some(negative) = negative {
-            body["negative_prompt"] = serde_json::Value::String(negative.to_owned());
-        }
-        serde_json::from_value(body).expect("request fixture")
-    }
-
-    #[test]
-    fn compose_appends_without_dropping_caller_text() {
-        let preset = Preset {
-            id: "clean".to_owned(),
-            version: SCHEMA,
-            title: None,
-            negative_prompt: Some(" blur ".to_owned()),
-            style_prompt: Some("cinematic ".to_owned()),
-            tags: Vec::new(),
-        };
-        let mut req = request("a fox", Some("jpeg artifacts"));
-        compose(&mut req, &preset);
-        assert_eq!(req.prompt, "a fox, cinematic");
-        assert_eq!(req.negative_prompt.as_deref(), Some("jpeg artifacts, blur"));
-        assert_eq!(req.size, None);
-    }
-
-    #[test]
-    fn compose_fills_empty_fields_without_duplication() {
-        let preset = Preset {
-            id: "only-negative".to_owned(),
-            version: 1,
-            title: None,
-            negative_prompt: Some("blurry".to_owned()),
-            style_prompt: Some("  ".to_owned()),
-            tags: Vec::new(),
-        };
-        let mut req = request(" a fox ", Some("  "));
-        compose(&mut req, &preset);
-        assert_eq!(req.prompt, "a fox");
-        assert_eq!(req.negative_prompt.as_deref(), Some("blurry"));
-    }
-}
+#[path = "presets/tests.rs"]
+mod tests;

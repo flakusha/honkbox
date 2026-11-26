@@ -15,6 +15,7 @@ export async function main(argv: string[] = Bun.argv.slice(2)): Promise<void> {
       throw new Error(`uninstall: unknown option ${arg}`);
     }
   }
+
   uninstallFiles(layout, { dryRun, purge });
   if (!dryRun) {
     console.log(`uninstalled ${layout.link}`);

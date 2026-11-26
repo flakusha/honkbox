@@ -1,22 +1,19 @@
-//! Salvo endpoints for the text/image generation family. Handler logic stays
-//! in the axum-style modules; this module only adapts request parts and
-//! renders the existing `IntoResponse` results byte-for-byte.
+//! Salvo endpoints for the text/image generation family. Handler logic lives
+//! in the route modules; this file only adapts request parts and renders the
+//! handlers' Salvo responses byte-for-byte.
 
-use axum::Json;
-use axum::body::Bytes;
-use axum::extract::{Query as AxumQuery, State};
-use honkbox_api_types::{
-    BlenderJobRequest, ImageOpRequest, ImagesGenerationRequest, RecognizeRequest, SynthesizeRequest,
-};
+use honkbox_api_types::{RecognizeRequest, SynthesizeRequest};
+use salvo::http::{ResBody, StatusCode};
 use salvo::prelude::*;
 use serde::de::DeserializeOwned;
 
-use crate::routes::chat_prep::TranscribeQuery;
+use crate::routes::audio_upload::AudioTranscribeQuery;
+use crate::routes::job_records::RecordQuery;
 use crate::routes::{
-    audio_upload, blender, embeddings, image_ops_route, images_generate, recognition, rerank,
-    shader_validate, texture_postprocess,
+    apps, audio_upload, blender, commands, embeddings, image_ops_route, images_generate,
+    job_records, openscad, presets, recognition, rerank, shader_validate, texture_postprocess,
 };
-use crate::salvo_support::{config, json, query, respond};
+use crate::salvo_support::{config, json, path, query, respond};
 
 /// Route table for this batch.
 pub fn router() -> Router {
@@ -26,160 +23,188 @@ pub fn router() -> Router {
         .push(Router::with_path("/v1/rerank").post(post_rerank))
         .push(Router::with_path("/v1/rerank/").post(post_rerank_slash))
         .push(Router::with_path("/v1/embeddings").post(post_embeddings))
-        .push(Router::with_path("/v1/image-ops").post(post_image_ops))
-        .push(Router::with_path("/v1/images/generations").post(post_images_generations))
+        .push(Router::with_path("/v1/image-ops").post(image_ops_route::post_image_ops_endpoint))
+        .push(Router::with_path("/v1/commands").post(commands::post_commands_endpoint))
+        .push(
+            Router::with_path("/v1/images/generations")
+                .post(images_generate::post_images_generations_endpoint),
+        )
         .push(Router::with_path("/v1/jobs/blender").post(post_blender_job))
+        .push(Router::with_path("/v1/jobs/comfyui").post(apps::post_comfyui_job))
+        .push(Router::with_path("/v1/jobs/openscad").post(post_openscad_job))
         .push(Router::with_path("/v1/texture-postprocess").post(post_texture_postprocess))
         .push(Router::with_path("/v1/shader-validate").post(post_shader_validate))
         .push(Router::with_path("/v1/recognize").post(post_recognize))
+        .push(Router::with_path("/v1/presets").get(get_presets))
+        .push(Router::with_path("/v1/presets/{id}").get(get_preset))
+        .push(Router::with_path("/v1/jobs/records").get(get_job_records))
+        .push(Router::with_path("/v1/jobs/records/{id}").get(get_job_record))
 }
 
-/// Raw body with axum's lifted ceiling; salvo's 64 KiB default would truncate.
-async fn raw_body(req: &mut Request) -> Result<Bytes, StatusError> {
-    let payload = req
-        .payload_with_max_size(usize::MAX)
+/// Owned body bytes: salvo's 64 KiB default would truncate uploads that the
+/// the previous extractors accepted.
+async fn raw_body(req: &mut Request) -> Result<Vec<u8>, StatusError> {
+    req.payload_with_max_size(64 * 1024 * 1024)
         .await
-        .map_err(|error| StatusError::bad_request().detail(error.to_string()))?;
-    Ok(Bytes::from(payload.to_vec()))
+        .map_err(|error| StatusError::bad_request().detail(error.to_string()))
+        .map(|payload| payload.to_vec())
 }
 
-/// Parse a JSON body once and hand the handler the `Ok` arm it expects.
-async fn json_ok<T: DeserializeOwned>(req: &mut Request) -> Result<Json<T>, StatusError> {
-    json::<T>(req).await.map(Json)
+/// JSON body with the old 2 MiB extractor ceiling.
+async fn json_body<T: DeserializeOwned>(req: &mut Request) -> Result<T, StatusError> {
+    req.set_secure_max_size(2 * 1024 * 1024);
+    json::<T>(req).await
 }
 
-/// Named 400 for failed salvo-side extraction, using axum's response shape.
-async fn bad_request(res: &mut Response, error: StatusError) {
+/// Named 400 for failed salvo-side extraction, using the plain-text shape the
+/// old adapter rendered for these failures.
+fn bad_request(res: &mut Response, error: StatusError) {
     let detail = error.detail.unwrap_or_default();
-    respond(res, (axum::http::StatusCode::BAD_REQUEST, detail)).await;
+    let mut bad = Response::default();
+    bad.status_code = Some(StatusCode::BAD_REQUEST);
+    bad.body = ResBody::from(detail.into_bytes());
+    respond(res, bad);
 }
 
 #[salvo::handler]
 async fn post_transcribe(req: &mut Request, depot: &mut Depot, res: &mut Response) {
-    let query = match query::<TranscribeQuery>(req) {
-        Ok(query) => AxumQuery(query),
-        Err(error) => return bad_request(res, error).await,
+    let query = match query::<AudioTranscribeQuery>(req) {
+        Ok(query) => query,
+        Err(error) => return bad_request(res, error),
     };
     let body = match raw_body(req).await {
         Ok(body) => body,
-        Err(error) => return bad_request(res, error).await,
+        Err(error) => return bad_request(res, error),
     };
     let result =
-        audio_upload::post_transcribe(State(config(depot)), query, req.headers().clone(), body)
-            .await;
-    respond(res, result).await;
+        audio_upload::post_transcribe(config(depot), query, req.headers().clone(), body).await;
+    respond(res, result);
 }
 
 #[salvo::handler]
 async fn post_synthesize(req: &mut Request, depot: &mut Depot, res: &mut Response) {
-    let body = match json_ok::<SynthesizeRequest>(req).await {
+    let body = match json_body::<SynthesizeRequest>(req).await {
         Ok(body) => body,
-        Err(error) => return bad_request(res, error).await,
+        Err(error) => return bad_request(res, error),
     };
-    let result = audio_upload::post_synthesize(State(config(depot)), body).await;
-    respond(res, result).await;
+    respond(
+        res,
+        audio_upload::post_synthesize(config(depot), body).await,
+    );
 }
 
 #[salvo::handler]
 async fn post_rerank(req: &mut Request, _depot: &mut Depot, res: &mut Response) {
     let body = match raw_body(req).await {
         Ok(body) => body,
-        Err(error) => return bad_request(res, error).await,
+        Err(error) => return bad_request(res, error),
     };
-    respond(res, rerank::post_rerank(body).await).await;
+    respond(res, rerank::post_rerank(body).await);
 }
 
 #[salvo::handler]
 async fn post_rerank_slash(req: &mut Request, _depot: &mut Depot, res: &mut Response) {
     let body = match raw_body(req).await {
         Ok(body) => body,
-        Err(error) => return bad_request(res, error).await,
+        Err(error) => return bad_request(res, error),
     };
-    respond(res, rerank::post_rerank_slash(body).await).await;
+    respond(res, rerank::post_rerank_slash(body).await);
 }
 
 #[salvo::handler]
 async fn post_embeddings(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     let body = match raw_body(req).await {
         Ok(body) => body,
-        Err(error) => return bad_request(res, error).await,
+        Err(error) => return bad_request(res, error),
     };
-    respond(
-        res,
-        embeddings::post_embeddings(State(config(depot)), body).await,
-    )
-    .await;
-}
-
-#[salvo::handler]
-async fn post_image_ops(req: &mut Request, depot: &mut Depot, res: &mut Response) {
-    let body = match json_ok::<ImageOpRequest>(req).await {
-        Ok(body) => Ok(body),
-        Err(error) => return bad_request(res, error).await,
-    };
-    respond(
-        res,
-        image_ops_route::post_image_ops(State(config(depot)), req.headers().clone(), body).await,
-    )
-    .await;
-}
-
-#[salvo::handler]
-async fn post_images_generations(req: &mut Request, depot: &mut Depot, res: &mut Response) {
-    let body = match json_ok::<ImagesGenerationRequest>(req).await {
-        Ok(body) => body,
-        Err(error) => return bad_request(res, error).await,
-    };
-    let result =
-        images_generate::post_images_generations(State(config(depot)), req.headers().clone(), body)
-            .await;
-    respond(res, result).await;
+    respond(res, embeddings::post_embeddings(config(depot), body).await);
 }
 
 #[salvo::handler]
 async fn post_blender_job(req: &mut Request, depot: &mut Depot, res: &mut Response) {
-    let body = match json_ok::<BlenderJobRequest>(req).await {
-        Ok(body) => Ok(body),
-        Err(error) => return bad_request(res, error).await,
+    let body = match raw_body(req).await {
+        Ok(body) => body,
+        Err(error) => return bad_request(res, error),
     };
     respond(
         res,
-        blender::post_blender_job(State(config(depot)), req.headers().clone(), body).await,
-    )
-    .await;
+        blender::post_blender_job(config(depot), req.headers().clone(), body).await,
+    );
+}
+
+#[salvo::handler]
+async fn post_openscad_job(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    let body = match raw_body(req).await {
+        Ok(body) => body,
+        Err(error) => return bad_request(res, error),
+    };
+    respond(
+        res,
+        openscad::post_openscad_job(config(depot), req.headers().clone(), body).await,
+    );
 }
 
 #[salvo::handler]
 async fn post_texture_postprocess(req: &mut Request, depot: &mut Depot, res: &mut Response) {
-    let body = match json_ok::<texture_postprocess::TexturePostprocessRequest>(req).await {
+    let body = match json_body::<texture_postprocess::TexturePostprocessRequest>(req).await {
         Ok(body) => Ok(body),
-        Err(error) => return bad_request(res, error).await,
+        Err(error) => Err(error.detail.unwrap_or_default()),
     };
     respond(
         res,
-        texture_postprocess::post_texture_postprocess(State(config(depot)), body).await,
-    )
-    .await;
+        texture_postprocess::post_texture_postprocess(config(depot), body).await,
+    );
 }
 
 #[salvo::handler]
 async fn post_shader_validate(req: &mut Request, _depot: &mut Depot, res: &mut Response) {
-    let body = match json_ok::<shader_validate::ShaderValidateRequest>(req).await {
+    let body = match json_body::<shader_validate::ShaderValidateRequest>(req).await {
         Ok(body) => Ok(body),
-        Err(error) => return bad_request(res, error).await,
+        Err(error) => Err(error.detail.unwrap_or_default()),
     };
-    respond(res, shader_validate::post_shader_validate(body).await).await;
+    respond(res, shader_validate::post_shader_validate(body).await);
 }
 
 #[salvo::handler]
 async fn post_recognize(req: &mut Request, depot: &mut Depot, res: &mut Response) {
-    let body = match json_ok::<RecognizeRequest>(req).await {
+    let body = match json_body::<RecognizeRequest>(req).await {
         Ok(body) => Ok(body),
-        Err(error) => return bad_request(res, error).await,
+        Err(error) => Err(error.detail.unwrap_or_default()),
+    };
+    respond(res, recognition::post_recognize(config(depot), body).await);
+}
+
+#[salvo::handler]
+async fn get_presets(_req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    respond(res, presets::get_presets(config(depot)).await);
+}
+
+#[salvo::handler]
+async fn get_preset(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    let id = match path::<String>(req, "id") {
+        Ok(id) => id,
+        Err(error) => return bad_request(res, error),
+    };
+    respond(res, presets::get_preset(config(depot), id).await);
+}
+
+#[salvo::handler]
+async fn get_job_records(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    let query = match query::<RecordQuery>(req) {
+        Ok(query) => query,
+        Err(error) => return bad_request(res, error),
     };
     respond(
         res,
-        recognition::post_recognize(State(config(depot)), body).await,
-    )
-    .await;
+        job_records::get_job_records(config(depot), query).await,
+    );
+}
+
+#[salvo::handler]
+async fn get_job_record(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    let id = match path::<String>(req, "id") {
+        Ok(id) => id,
+        Err(error) => return bad_request(res, error),
+    };
+    respond(res, job_records::get_job_record(config(depot), id).await);
 }

@@ -1,8 +1,16 @@
-diff --git a/vendor/llama-cpp-sys-4-0.11.0/build.rs b/vendor/llama-cpp-sys-4-0.11.0/build.rs
-index 3b47528..211a684 100644
---- a/vendor/llama-cpp-sys-4-0.11.0/build.rs
-+++ b/vendor/llama-cpp-sys-4-0.11.0/build.rs
-@@ -3287,6 +3287,45 @@ fn main() {
+# Layer: F1 (plumbing — build.rs link directive, zero C++ change)
+# Upstream-PR: none (vendored-crate fix; see vendor.manifest.toml comment)
+# Provenance: honkbox, 0.11.0 original; regenerated against llama-cpp-sys-4
+#   0.12.0 (llama.cpp 1c2adc75f / b12388) — tools/mtmd/CMakeLists.txt:114
+#   still links `vendor::hash` PRIVATE while installing only `mtmd`
+#   (`install(TARGETS mtmd ...)`), so `libvendor-hash.a` still never lands in
+#   the install tree and mtmd bitmap loaders fail with
+#   `undefined symbol: hash_sha256_hex` without this directive.
+# KLD: n/a — link-time only, no numeric surface.
+diff --git a/vendor/llama-cpp-sys-4-0.12.0/build.rs b/vendor/llama-cpp-sys-4-0.12.0/build.rs
+--- a/vendor/llama-cpp-sys-4-0.12.0/build.rs
++++ b/vendor/llama-cpp-sys-4-0.12.0/build.rs
+@@ -3720,4 +3720,44 @@ fn main() {
          }
      }
  
@@ -45,6 +53,5 @@ index 3b47528..211a684 100644
 +        }
 +    }
 +
++
      compile_shims(Path::new(&manifest_dir), &llama_dst, &target);
- 
-     // OpenMP: link gomp when the cmake build enabled it (GGML_OPENMP_ENABLED=ON).

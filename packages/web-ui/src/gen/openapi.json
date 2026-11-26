@@ -697,7 +697,7 @@
     "/v1/audio/transcriptions": {
       "post": {
         "tags": [],
-        "summary": "`POST /v1/audio/transcriptions` (REQ-9): `OpenAI`-shaped multipart\nwrapper over the same STT worker as `/v1/transcribe`. `file` is\nrequired (`audio/wav`, RIFF-sniffed `application/octet-stream`, or\n`audio/pcm-s16le` + `sample_rate` form field / query); `model` is\noptional (server default STT); `language` optional; `response_format`\n`json` (default), `verbose_json` (adds the worker's timestamped\nsegments), `srt` or `vtt` (`SubRip` / `WebVTT` subtitles rendered from the\nsame segments; `application/x-subrip` / `text/vtt`). Errors are\n`OpenAI` envelopes; only a request that is not multipart at all gets\naxum's transport-level 400 before the handler runs. The native route is\nunchanged. `?stream=true` switches to an additive SSE feed of ordered\npartial/final transcript frames over bounded windows; absent/false keeps\nthe file-only response exactly as before.",
+        "summary": "`POST /v1/audio/transcriptions` (REQ-9): `OpenAI`-shaped multipart\nwrapper over the same STT worker as `/v1/transcribe`. `file` is\nrequired (`audio/wav`, RIFF-sniffed `application/octet-stream`, or\n`audio/pcm-s16le` + `sample_rate` form field / query); `model` is\noptional (server default STT); `language` optional; `response_format`\n`json` (default), `verbose_json` (adds the worker's timestamped\nsegments), `srt` or `vtt` (`SubRip` / `WebVTT` subtitles rendered from the\nsame segments; `application/x-subrip` / `text/vtt`). Errors are\n`OpenAI` envelopes; only a request that is not multipart at all gets\nthe transport-level 400 before the handler runs. The native route is\nunchanged. `?stream=true` switches to an additive SSE feed of ordered\npartial/final transcript frames over bounded windows; absent/false keeps\nthe file-only response exactly as before.",
         "operationId": "post_audio_transcriptions",
         "parameters": [
           {
@@ -875,6 +875,114 @@
         }
       }
     },
+    "/v1/blocks": {
+      "get": {
+        "tags": [],
+        "summary": "`GET /v1/blocks`: every registered command-block descriptor.",
+        "operationId": "get_blocks",
+        "responses": {
+          "200": {
+            "description": "Versioned command-block descriptors",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BlockDescriptorList"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/blocks/{id}": {
+      "get": {
+        "tags": [],
+        "summary": "`GET /v1/blocks/{id}`: one descriptor by stable id. Unknown ids are a\nnamed 400, never a silent empty document or a 500.",
+        "operationId": "get_block",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Stable block id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One registered block descriptor",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BlockDescriptor"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Unknown block id",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/blocks/{id}/{version}": {
+      "get": {
+        "tags": [],
+        "summary": "`GET /v1/blocks/{id}/{version}`: one exact contract version. An unknown\nversion is a named 400 — no implicit \"latest\" fallback.",
+        "operationId": "get_block_version",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Stable block id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "version",
+            "in": "path",
+            "description": "Exact contract version",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One exact block descriptor",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BlockDescriptor"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Unknown block id or version",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/capabilities": {
       "get": {
         "tags": [],
@@ -955,7 +1063,7 @@
     "/v1/chat/completions": {
       "post": {
         "tags": [],
-        "summary": "`POST /v1/chat/completions`: the `OpenAI`-compatible translation surface\n(REQ-1) over the SAME pipeline, GPU lease, and swap decision as\n`/v1/chat` — never an HTTP proxy. JSON body or `OpenAI` SSE\n(`stream: true`). Errors are `OpenAI` envelopes; statuses: 400 bad\nrequest, 404 unknown model, 429 busy (+`Retry-After` via the shared\nmiddleware), 500 inference failure. Undeclared request keys (`top_p`,\n`stop`, …) are accepted and ignored by serde.",
+        "summary": "`POST /v1/chat/completions`: the `OpenAI`-compatible translation surface\n(REQ-1) over the SAME pipeline, GPU lease, and swap decision as\n`/v1/chat` — never an HTTP proxy. JSON body or `OpenAI` SSE\n(`stream: true`). Errors are `OpenAI` envelopes; statuses: 400 bad\nrequest, 404 unknown model, 429 busy (+`Retry-After` via the shared\nmiddleware), 500 inference failure. Undeclared request keys (`stop`, …)\nare accepted and ignored by serde.",
         "description": "An omitted/empty `model` is a 400 naming the requirement — the native\nroute's empty-means-server-default fallback stays native-only.",
         "operationId": "post_chat_completions",
         "requestBody": {
@@ -1054,10 +1162,59 @@
         }
       }
     },
+    "/v1/commands": {
+      "post": {
+        "tags": [],
+        "summary": "`POST /v1/commands`: validate, claim, persist, register, 202. Execution runs\nin the background and updates the same claim's `response.json` last.",
+        "operationId": "post_commands",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CommandRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Command accepted as one job",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommandResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Unsupported command shape or invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenAiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Idempotency key reused with a different command",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenAiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/content-urls": {
       "post": {
         "tags": [],
-        "summary": "Mint a signed relative URL after checking the job exists. HMAC keying and\nexpiry come from runtime config; the secret VALUE is read from its env NAME\nat request time (rotation needs no restart, and it is never logged/stored).",
+        "summary": "Mint a signed relative URL for a validated bundle id. HMAC keying and\nexpiry come from runtime config; the secret VALUE is read from its env NAME\nat request time (rotation needs no restart, and it is never logged/stored).",
         "operationId": "post_content_urls",
         "requestBody": {
           "content": {
@@ -1082,16 +1239,6 @@
           },
           "400": {
             "description": "Malformed job id or content name",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/OpenAiError"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "No such job",
             "content": {
               "application/json": {
                 "schema": {
@@ -1687,7 +1834,7 @@
     "/v1/images/generations": {
       "post": {
         "tags": [],
-        "summary": "`POST /v1/images/generations` (REQ-10): the `OpenAI` image-generation\nshape over the startup-configured [`SdPipeline`]. SD pipelines are\nstartup-static (no swap manager), so a request `model` is validated and\nrecorded (bundle sidecar) but the pipeline stays the one built at\nstartup — with the stub backend any slug is honest; with `sd-cpp` the\ncheckpoint is the `--sd-model` one.",
+        "summary": "`POST /v1/images/generations` (REQ-10): the `OpenAI` image-generation\nshape over the startup-configured `SdPipeline`. SD pipelines are\nstartup-static (no swap manager), so a request `model` is validated and\nrecorded (bundle sidecar) but the pipeline stays the one built at\nstartup — with the stub backend any slug is honest; with `sd-cpp` the\ncheckpoint is the `--sd-model` one.",
         "description": "`output_format` selects the container for the returned bytes (`png`\ndefault, `jpeg`, `webp` lossless; unknown names are a 400 naming it) and\nthe bundle sidecar/extension agree with it. `output_compression` is the\nJPEG quality `[0, 100]`; non-numeric/out-of-range values are a named 400,\nand the knob is ignored (as documented) for lossless PNG/WebP.\n\nEach image in the request is generated under the GPU lease\n(`spawn_blocking`, like every other GPU route) and written to the\nexisting job bundle store (`<data_dir>/jobs/`), so CLI GC and\nrecordkeeping cover HTTP generations too. Errors are `OpenAI`\nenvelopes: 400 bad `size`/`response_format`/`output_format`/\n`output_compression`/recipe params (unknown\nrecipe/sampler/scheduler name, `cfg_scale` outside [1.0, 30.0], `steps`\noutside [1, 100], invalid `hires_fix` scale/target/denoise, `LoRA` slug\n/ strength / count violations), 404 unknown model, 429 busy, 500\nbackend failure. `n` clamps to `[1, 4]` (warn, never reject).\nPer-request `loras` resolve against `ModelKind::Lora` catalog entries;\ntheir license notes surface as response `warnings` (weights are never\nbundled; ReviewedLicense-AGPL §2b/§2c). `recipe` selects a curated\nsampler/scheduler/cfg/steps bundle (per-field overrides win, then\nserver defaults); `hires_fix` runs the vendor-native second-pass\nupscale and is recorded in the bundle sidecar. A valid `controlnet` +\n`control_image` pair (plus optional `controlnet_strength`) is applied by\nthe sd-cpp pipeline — the weights load with the model context and the\nconditioning image steers the render — while backends without a\n`ControlNet` branch get the named 501 instead.",
         "operationId": "post_images_generations",
         "requestBody": {
@@ -1871,6 +2018,132 @@
           },
           "503": {
             "description": "No data dir: the artifact store and the job bundles are disabled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenAiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/jobs/comfyui": {
+      "post": {
+        "tags": [],
+        "summary": "Salvo adapter for `POST /v1/jobs/comfyui`. Router mounting lives with\nthe other specialized job routes; this handler owns the wire mapping.",
+        "operationId": "post_comfyui_job",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {}
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Accepted ComfyUI workflow job",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BlenderJobAccepted"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid workflow request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenAiError"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "ComfyUI unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenAiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/jobs/openscad": {
+      "post": {
+        "tags": [],
+        "summary": "`POST /v1/jobs/openscad`: validate and admit a typed parametric prop job.",
+        "operationId": "post_openscad_job",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OpenScadJobRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Job admitted; the bundle id names the durable job directory",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenScadJobAccepted"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request, unsupported manifest, invalid prop/output/timeout, or invalid Idempotency-Key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenAiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The engine version differs or the consumer reused an Idempotency-Key with a different request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenAiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "The 3d admission queue is full or its wait bound expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenAiError"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "No probed OpenSCAD engine is available, or the host lacks process-group supervision",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenAiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No data dir: durable bundles and artifacts are disabled",
             "content": {
               "application/json": {
                 "schema": {
@@ -2120,7 +2393,7 @@
           {
             "name": "name",
             "in": "path",
-            "description": "A file listed in the job's manifest.json: manifest.json or any artifacts[].name",
+            "description": "status.json, manifest.json, or an artifacts[].name from the job manifest",
             "required": true,
             "schema": {
               "type": "string"
@@ -2402,7 +2675,7 @@
     "/v1/ocr/ingest": {
       "post": {
         "tags": [],
-        "summary": "`POST /v1/ocr/ingest`: admit one OCR job and answer `202` with its id.\nThe result is committed atomically into the job bundle as\n`ocr_result.json` and replayable from the bounded cache.",
+        "summary": "`POST /v1/ocr/ingest`: admit one OCR job and answer `202` with its id.\nThe result is committed atomically into the job bundle as\n`ocr_result.json` and replayable from the private persistent cache.",
         "operationId": "post_ocr_ingest",
         "requestBody": {
           "content": {
@@ -2490,10 +2763,89 @@
         }
       }
     },
+    "/v1/presets": {
+      "get": {
+        "tags": [],
+        "summary": "`GET /v1/presets`: all operator presets in stable id order. Empty list\nwhen no manifest is configured; a malformed manifest is a named 500,\nnever a silent empty list.",
+        "operationId": "get_presets",
+        "responses": {
+          "200": {
+            "description": "Versioned prompt/style presets",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Manifest invalid or unreadable",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/presets/{id}": {
+      "get": {
+        "tags": [],
+        "summary": "`GET /v1/presets/{id}`: one preset by its stable id. An unknown id is a\nnamed 400 so a client can distinguish a stale picker entry from a server\nfailure.",
+        "operationId": "get_preset",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Stable preset id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One versioned preset",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Unknown preset id",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Manifest invalid or unreadable",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/queue": {
       "get": {
         "tags": [],
-        "summary": "`GET /v1/queue`: side-effect-free snapshot of the live running jobs and\nthe bounded admission queue's aggregate depth.",
+        "summary": "`GET /v1/queue`: side-effect-free snapshot of the live running jobs, the\nbounded admission queue's aggregate depth, and the resource ledger.'s\nconfigured-vs-committed pressure.",
         "operationId": "get_queue",
         "responses": {
           "200": {
@@ -2644,6 +2996,74 @@
         }
       }
     },
+    "/v1/scenarios": {
+      "get": {
+        "tags": [],
+        "summary": "`GET /v1/scenarios`: registered scenario contracts. Empty until a real\nexecutor and fixture exist — blocks alone never become a scenario.",
+        "operationId": "get_scenarios",
+        "responses": {
+          "200": {
+            "description": "Versioned scenario descriptors",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScenarioDescriptorList"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/scenarios/{id}/{version}": {
+      "get": {
+        "tags": [],
+        "summary": "`GET /v1/scenarios/{id}/{version}`: exact scenario contract. The catalog\nis empty today, so every id/version is a named 400 — never a fabricated\nscenario synthesized from blocks.",
+        "operationId": "get_scenario_version",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Stable scenario id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "version",
+            "in": "path",
+            "description": "Exact contract version",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One exact scenario descriptor",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScenarioDescriptor"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Unknown scenario id or version",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/shader-validate": {
       "post": {
         "tags": [],
@@ -2692,6 +3112,25 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/OpenAiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/status/warnings": {
+      "get": {
+        "tags": [],
+        "summary": "`GET /v1/status/warnings`: startup notices as a bounded JSON document.",
+        "operationId": "get_status_warnings",
+        "responses": {
+          "200": {
+            "description": "Bounded startup warnings",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
                 }
               }
             }
@@ -2826,6 +3265,17 @@
           },
           "500": {
             "description": "Transcription failed"
+          }
+        }
+      }
+    },
+    "/v1/chat/websocket": {
+      "get": {
+        "summary": "Upgrade to a WebSocket chat stream; the first frame carries a `ChatRequest`.",
+        "operationId": "honkbox.salvo_routes.specials.chat_websocket",
+        "responses": {
+          "default": {
+            "description": "Response"
           }
         }
       }
@@ -3600,6 +4050,435 @@
         ],
         "description": "One stage of a Blender job, in execution order, as a tagged record\n(`{ \"op\": \"uv_unpack\", \"margin\": … }`). The vocabulary is closed: these\n`snake_case` `op` tags are the only wire names — internal Rust variant\nnames and array/tuple shapes are never part of this contract. An\nunknown `op` is rejected as a named 400 at the route."
       },
+      "BlockDescriptor": {
+        "type": "object",
+        "description": "One immutable command-block contract. `sha256` is SHA-256 over the\ncanonical JSON of this same descriptor with `sha256` set to `\"\"`; consumers\nrecompute it by zeroing the field, never by hashing the received digest.",
+        "required": [
+          "id",
+          "version",
+          "sha256",
+          "title",
+          "description",
+          "inputs",
+          "outputs",
+          "effects",
+          "resource_profile",
+          "requirements",
+          "retryable",
+          "cancellable",
+          "limits",
+          "verification"
+        ],
+        "properties": {
+          "cancellable": {
+            "type": "boolean",
+            "description": "Whether an in-flight run honours the cancel token."
+          },
+          "description": {
+            "type": "string",
+            "description": "Honest description naming the route whose contract this carries."
+          },
+          "effects": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BlockEffect"
+            },
+            "description": "Declared side effects."
+          },
+          "id": {
+            "type": "string",
+            "description": "Stable id (e.g. `image.generate`), unique per server catalog."
+          },
+          "inputs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PortDescriptor"
+            },
+            "description": "Declared inputs."
+          },
+          "limits": {
+            "$ref": "#/components/schemas/BlockLimits",
+            "description": "Route-enforced limits."
+          },
+          "outputs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PortDescriptor"
+            },
+            "description": "Declared outputs."
+          },
+          "requirements": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BlockRequirement"
+            },
+            "description": "Backend/tool capability ids this block needs; never an availability claim."
+          },
+          "resource_profile": {
+            "type": "string",
+            "description": "Referenced resource-profile id; the profile itself is not defined here."
+          },
+          "retryable": {
+            "type": "boolean",
+            "description": "Whether a failed run may be retried under a new job id."
+          },
+          "sha256": {
+            "type": "string",
+            "description": "Self-hash of the descriptor with this field zeroed."
+          },
+          "title": {
+            "type": "string",
+            "description": "Short human title."
+          },
+          "verification": {
+            "$ref": "#/components/schemas/BlockVerification",
+            "description": "Honest verification state."
+          },
+          "version": {
+            "type": "string",
+            "description": "Contract version (e.g. `1`); bump on any wire-shape change."
+          }
+        },
+        "additionalProperties": false
+      },
+      "BlockDescriptorList": {
+        "type": "object",
+        "description": "`GET /v1/blocks` envelope. Blocks are sorted by `(id, version)` so the\nwire form is byte-stable for identical catalogs.",
+        "required": [
+          "schema_version",
+          "blocks"
+        ],
+        "properties": {
+          "blocks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BlockDescriptor"
+            },
+            "description": "Registered descriptors."
+          },
+          "schema_version": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Catalog schema version; bump on catalog-wide wire changes.",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "BlockEffect": {
+        "type": "string",
+        "description": "Side effects a block declares so stage admission can refuse unadvertised\nwork. No effect is implied by a descriptor outside this set.",
+        "enum": [
+          "artifact_write",
+          "cpu_work",
+          "gpu_work"
+        ]
+      },
+      "BlockLimits": {
+        "type": "object",
+        "description": "Route-backed limits advertised by a descriptor. Absent fields are NOT\nunbounded claims — they mean the route does not enforce that dimension.",
+        "properties": {
+          "max_artifacts": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Artifact ids emitted in one call.",
+            "minimum": 0
+          },
+          "max_cfg": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Classifier-free guidance upper bound."
+          },
+          "max_edge_px": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Longest image edge, in pixels.",
+            "minimum": 0
+          },
+          "max_outputs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Number of images produced per call.",
+            "minimum": 0
+          },
+          "max_steps": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Diffusion steps per image.",
+            "minimum": 0
+          },
+          "max_total_pixels": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Total decoded pixels per image (edge × edge), when bounded.",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "BlockPortType": {
+        "type": "string",
+        "description": "Closed vocabulary of a command-block port's wire type. A port accepts\nexactly its declared value shape — no open-ended JSON objects.",
+        "enum": [
+          "text",
+          "number",
+          "u64",
+          "bool",
+          "enum",
+          "model",
+          "artifact",
+          "artifact_list"
+        ]
+      },
+      "BlockRef": {
+        "type": "object",
+        "description": "One immutable reference to a registered block version inside a scenario.",
+        "required": [
+          "id",
+          "version"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Referenced block id."
+          },
+          "version": {
+            "type": "string",
+            "description": "Exact block version; no implicit \"latest\" resolution."
+          }
+        },
+        "additionalProperties": false
+      },
+      "BlockRequirement": {
+        "type": "string",
+        "description": "Closed vocabulary of backend/tool requirements a block declares. These\nare capability ids, not runtime availability claims.",
+        "enum": [
+          "sd_pipeline",
+          "artifact_store",
+          "cpu_ops"
+        ]
+      },
+      "BlockValue": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "Text value.",
+            "required": [
+              "value",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "text"
+                ]
+              },
+              "value": {
+                "type": "string",
+                "description": "Bounded UTF-8 string."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Finite number value.",
+            "required": [
+              "value",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "number"
+                ]
+              },
+              "value": {
+                "type": "number",
+                "format": "double",
+                "description": "Rejects NaN/±Infinity on deserialize."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Unsigned integer value.",
+            "required": [
+              "value",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "u64"
+                ]
+              },
+              "value": {
+                "type": "integer",
+                "format": "int64",
+                "description": "Integer value.",
+                "minimum": 0
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Boolean value.",
+            "required": [
+              "value",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "bool"
+                ]
+              },
+              "value": {
+                "type": "boolean",
+                "description": "Boolean value."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Closed-set enum value.",
+            "required": [
+              "value",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "enum"
+                ]
+              },
+              "value": {
+                "type": "string",
+                "description": "One of the values declared by the port."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Model reference.",
+            "required": [
+              "slug",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "model"
+                ]
+              },
+              "slug": {
+                "type": "string",
+                "description": "Registry slug; never a filesystem path."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Artifact reference.",
+            "required": [
+              "artifact_id",
+              "kind"
+            ],
+            "properties": {
+              "artifact_id": {
+                "type": "string",
+                "description": "Content-addressed artifact id (64 lowercase hex chars)."
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "artifact"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Bounded artifact-id list.",
+            "required": [
+              "artifact_ids",
+              "kind"
+            ],
+            "properties": {
+              "artifact_ids": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Content-addressed artifact ids."
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "artifact_list"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "One typed value carried by a block port. Internally tagged with `kind`\nand closed to unknown fields, so a client cannot smuggle an untyped\npayload through a descriptor default."
+      },
+      "BlockVerification": {
+        "type": "object",
+        "description": "Verification evidence attached to a descriptor. Registered blocks carry\nno runtime evidence: a name is not a successful run.",
+        "required": [
+          "state"
+        ],
+        "properties": {
+          "evidence": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Machine-checkable evidence identifiers (empty when registered-only)."
+          },
+          "state": {
+            "$ref": "#/components/schemas/BlockVerificationState",
+            "description": "Highest honestly reached state."
+          }
+        },
+        "additionalProperties": false
+      },
+      "BlockVerificationState": {
+        "type": "string",
+        "description": "Honest verification state of a registered command block. `Registered`\nmeans contract-only: no conformance run, no runtime probe, no promotion.",
+        "enum": [
+          "registered",
+          "contract_validated",
+          "conformance_recorded",
+          "runtime_available",
+          "runtime_verified"
+        ]
+      },
       "Capabilities": {
         "type": "object",
         "description": "Machine-readable server contract (`GET /v1/capabilities`). Everything is\nDERIVED at request time from compiled features, runtime config, and the\nlive catalog snapshot — never a prose hard-code — so the document is\nalways true of the process answering.\n\nAPI version policy: `api_version` is the wire-contract version,\nindependent of the crate version. Bump it when the contract changes\nincompatibly (DTO field removal/type change, error-code change, or an\nadvertised-flag semantic change); purely additive optional fields may\nland under the existing version. Crate `version` tracks releases, not\nthe wire contract.",
@@ -3627,6 +4506,17 @@
               {
                 "$ref": "#/components/schemas/BlenderLimitsCapability",
                 "description": "Enforced Blender job bounds (`POST /v1/jobs/blender`): the input-byte\ncap, the output-byte cap and the wall-clock timeout bounds the route\nenforces. Read from the route’s own constants, so the advertisement\ncannot drift from the enforcement. Additive optional field per the\nversion policy above."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "command_blocks": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CommandBlocksCapability",
+                "description": "Command-block registry surface: registered ids derived from the\nserver-owned catalog, NOT a runtime-availability claim. Additive\noptional field per the version policy above."
               },
               {
                 "type": "null"
@@ -3703,6 +4593,17 @@
           "openapi": {
             "type": "string",
             "description": "Where the generated `OpenAPI` document lives."
+          },
+          "openscad_limits": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/OpenScadLimitsCapability",
+                "description": "Enforced `OpenSCAD` prop-job bounds (`POST /v1/jobs/openscad`): output\nbytes, wall-clock timeouts, dimensions and cylinder resolution. The\nvalues are read from the route's own limits so the advertisement\ncannot drift from enforcement. Additive optional field per the API\nversion policy above."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "queue": {
             "$ref": "#/components/schemas/QueueCapabilities",
@@ -3945,6 +4846,21 @@
           "messages"
         ],
         "properties": {
+          "features": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RequestFeatures",
+                "description": "Per-request LLM feature knobs (TASK-llm-inference-feature-gating):\neach field is validated at admission against `GET /v1/capabilities`\n— an unknown knob or an above-capability value is a 400, never a\nsilent clamp. `None` keeps the configured defaults."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "keep_alive": {
+            "type": "string",
+            "description": "Additive Ollama-style residency override. Takes precedence over\n`ttl_seconds` when present; over-cap seconds are clamped, never a 400."
+          },
           "max_tokens": {
             "type": [
               "integer",
@@ -3964,6 +4880,17 @@
           "model": {
             "type": "string",
             "description": "Model id (informational; the backend is chosen by the server)."
+          },
+          "prefix_layout": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PrefixLayoutSpec",
+                "description": "Explicit K/V layout of a prefix the caller expects this pipeline to\nreuse. Absent = ordinary admission; present = exact identity+layout\nreuse, miss = ordinary admission, mismatch = 409."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "temperature": {
             "type": [
@@ -4194,6 +5121,298 @@
           }
         }
       },
+      "CommandBlocksCapability": {
+        "type": "object",
+        "description": "Additive capability block derived from the server-owned registry: the\nadvertised ids are the ones the catalog actually serves, and availability\nis NOT implied by registration.",
+        "required": [
+          "schema_version",
+          "blocks",
+          "scenarios"
+        ],
+        "properties": {
+          "blocks": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Registered `id@version` strings in catalog order."
+          },
+          "scenarios": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Registered scenario `id@version` strings in catalog order."
+          },
+          "schema_version": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Block catalog schema version.",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "CommandInput": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "Inline `data:image/…;base64,…` payload (the same admission gate as\n`POST /v1/image-ops`).",
+            "required": [
+              "data_uri"
+            ],
+            "properties": {
+              "data_uri": {
+                "type": "string",
+                "description": "Inline `data:image/…;base64,…` payload (the same admission gate as\n`POST /v1/image-ops`)."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "A promoted content-addressed artifact id from a prior run.",
+            "required": [
+              "artifact_id"
+            ],
+            "properties": {
+              "artifact_id": {
+                "type": "object",
+                "description": "A promoted content-addressed artifact id from a prior run.",
+                "required": [
+                  "artifact_id"
+                ],
+                "properties": {
+                  "artifact_id": {
+                    "type": "string",
+                    "description": "Content-addressed artifact id from a prior run."
+                  }
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "The committed output artifact of an earlier stage index.",
+            "required": [
+              "stage"
+            ],
+            "properties": {
+              "stage": {
+                "type": "object",
+                "description": "The committed output artifact of an earlier stage index.",
+                "required": [
+                  "stage"
+                ],
+                "properties": {
+                  "stage": {
+                    "type": "integer",
+                    "format": "int32",
+                    "description": "Zero-based index of the upstream stage.",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          }
+        ],
+        "description": "One stage input of a linear command plan: a data URI, a promoted artifact\nid, or `stage:N` — the committed output artifact of an earlier stage."
+      },
+      "CommandRequest": {
+        "type": "object",
+        "description": "`POST /v1/commands` request. The `Idempotency-Key` header, when present,\noverrides `request_id` as the dedupe key; neither reaches the command hash.",
+        "required": [
+          "request_id",
+          "stages"
+        ],
+        "properties": {
+          "client": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Free-form caller identity recorded in the durable claim, never read."
+          },
+          "request_id": {
+            "type": "string",
+            "description": "Caller-chosen idempotency key, `1..=128` characters."
+          },
+          "stages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CommandStage"
+            },
+            "description": "Two-stage linear plan, in execution order."
+          }
+        },
+        "additionalProperties": false
+      },
+      "CommandResponse": {
+        "type": "object",
+        "description": "`POST /v1/commands` response, persisted next to the claim and updated last\nwhen the job settles. Replays return the same shape byte-for-byte.",
+        "required": [
+          "created",
+          "job_id",
+          "request_id",
+          "command_sha256",
+          "plan_sha256",
+          "status"
+        ],
+        "properties": {
+          "command_sha256": {
+            "type": "string",
+            "description": "Canonical hash of the original command plan."
+          },
+          "created": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Completion/acceptance time, Unix seconds.",
+            "minimum": 0
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Named failure message; present only when `status` is `failed`."
+          },
+          "job_id": {
+            "type": "string",
+            "description": "Registry job id (`job_<ulid>`); matches `X-Job-Id` and `/v1/jobs`."
+          },
+          "plan_sha256": {
+            "type": "string",
+            "description": "Hash of the resolved plan (identical to `command_sha256` this slice)."
+          },
+          "request_id": {
+            "type": "string",
+            "description": "Effective idempotency key, verbatim."
+          },
+          "stages": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/CommandStageResult"
+            },
+            "description": "Per-stage committed artifacts; present once execution completes."
+          },
+          "status": {
+            "type": "string",
+            "description": "`accepted` until execution settles, then `completed` or `failed`."
+          }
+        }
+      },
+      "CommandStage": {
+        "type": "object",
+        "description": "One stage of a linear command plan. `block`/`version` resolve in the\nserver-owned command-block catalog; `op` is the bounded image op applied\nto exactly one `inputs` entry in this slice.",
+        "required": [
+          "block",
+          "version",
+          "op",
+          "inputs"
+        ],
+        "properties": {
+          "block": {
+            "type": "string",
+            "description": "Registered block id (for example `image.resize`)."
+          },
+          "inputs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CommandInput"
+            },
+            "description": "Exactly one input; later stages reference an earlier stage's output."
+          },
+          "op": {
+            "$ref": "#/components/schemas/ImageOpCommand",
+            "description": "The op plus its params (see [`ImageOpCommand`])."
+          },
+          "version": {
+            "type": "string",
+            "description": "Exact catalog version — no implicit \"latest\" resolution."
+          }
+        },
+        "additionalProperties": false
+      },
+      "CommandStageResult": {
+        "type": "object",
+        "description": "One stage's committed output identity in a command response.",
+        "required": [
+          "stage",
+          "block",
+          "version",
+          "artifact_id",
+          "sha256",
+          "size_bytes"
+        ],
+        "properties": {
+          "artifact_id": {
+            "type": "string",
+            "description": "Content-addressed artifact id of the committed output."
+          },
+          "block": {
+            "type": "string",
+            "description": "Block id executed by this stage."
+          },
+          "sha256": {
+            "type": "string",
+            "description": "SHA-256 hex digest of the committed bytes."
+          },
+          "size_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Committed output size in bytes.",
+            "minimum": 0
+          },
+          "stage": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Zero-based stage index.",
+            "minimum": 0
+          },
+          "version": {
+            "type": "string",
+            "description": "Exact catalog version executed."
+          }
+        }
+      },
+      "CommittedResources": {
+        "type": "object",
+        "description": "Resources committed to live leases right now. Every value is a concrete\nsum of admission ESTIMATES — never a device measurement; `0` means no\nlease currently claims that dimension.",
+        "required": [
+          "gpu_slots",
+          "vram_bytes",
+          "ram_bytes",
+          "cpu_threads"
+        ],
+        "properties": {
+          "cpu_threads": {
+            "type": "integer",
+            "format": "int64",
+            "description": "CPU worker threads occupied by live leases.",
+            "minimum": 0
+          },
+          "gpu_slots": {
+            "type": "integer",
+            "format": "int64",
+            "description": "GPU slots held by live leases.",
+            "minimum": 0
+          },
+          "ram_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Estimated RAM bytes pinned by live leases.",
+            "minimum": 0
+          },
+          "vram_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Estimated VRAM bytes pinned by live leases.",
+            "minimum": 0
+          }
+        }
+      },
       "CompressionRange": {
         "type": "object",
         "description": "Inclusive integer range (`FormatLimits::output_compression`).",
@@ -4235,7 +5454,7 @@
           },
           "job_id": {
             "type": "string",
-            "description": "26-character Crockford ULID of a job in the in-flight registry."
+            "description": "26-character Crockford ULID of the job bundle."
           }
         }
       },
@@ -4550,6 +5769,10 @@
             "$ref": "#/components/schemas/EmbeddingsInput",
             "description": "One input or a batch of inputs; batch order maps onto\n`data[].index` one-to-one."
           },
+          "keep_alive": {
+            "type": "string",
+            "description": "Additive per-request residency override, same contract as\n`ChatRequest::keep_alive`."
+          },
           "model": {
             "type": "string",
             "description": "Model id: an operator alias or registry slug whose\n`capabilities.embeddings` is true (`REQ-2` override honored)."
@@ -4685,9 +5908,13 @@
           "audio_cpp",
           "jobs",
           "events",
+          "moe_cache",
+          "kv_quant",
+          "spec_decoding",
           "vad",
           "experimental_ash_sd",
           "blender",
+          "openscad",
           "artifact_delivery",
           "rerank",
           "python_sidecar",
@@ -4732,9 +5959,24 @@
             "type": "boolean",
             "description": "Job registry (`GET /v1/jobs`, cancel/delete routes)."
           },
+          "kv_quant": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "KV cache element types this server accepts on a chat request\n(`features.kv_cache_quant`), sorted, always containing `f16`. The\nquantized/`bf16` types appear only when the real llama.cpp pipeline\nbacks the chat route; a request naming anything outside this list\nis the named `capability_unavailable` 400."
+          },
           "lora": {
             "type": "boolean",
             "description": "Per-request `LoRA` stacks on image generations AND edits."
+          },
+          "moe_cache": {
+            "type": "boolean",
+            "description": "`MoE` expert cache: `true` only when the build compiled the\n`llm-moe-cache` feature AND a `[llm]` `moe_cache_*` knob is set —\nthe knobs are config-only (no request override); the worker refuses\na configured cache loudly when the feature is compiled out."
+          },
+          "openscad": {
+            "type": "boolean",
+            "description": "Typed `OpenSCAD` prop jobs (`POST /v1/jobs/openscad`). `true` only when\na compatible `OpenSCAD` engine is installed and probed; the route\nanswers a named 501 otherwise."
           },
           "python_sidecar": {
             "type": "boolean",
@@ -4747,6 +5989,10 @@
           "residency_control": {
             "type": "boolean",
             "description": "Residency control (`GET /running`, `POST /api/models/unload`): `true`\nexactly when a swap manager exists, so the warm-set readout and\nexplicit unload have something to act on. The control routes never\ntake a GPU slot themselves."
+          },
+          "spec_decoding": {
+            "$ref": "#/components/schemas/SpecDecodingCapability",
+            "description": "Speculative decoding (`features.spec_decoding`). `enabled` mirrors\nthe `llm-spec-decode` compile feature (FALSE until step 5 of\nTASK-llm-speculative-model-draft lands); `max_draft` is the\nadvertised draft bound (`0` = none advertised → any requested\ndepth above 0 is the named 400)."
           },
           "texture_postprocess": {
             "type": "boolean",
@@ -6083,6 +7329,13 @@
             },
             "description": "Artifacts emitted so far by this live job, in emission order (bounded\nto 64). Absent until the first `job_result`; a dropped frame can be\nreconciled from this snapshot without a second request. The snapshot\ndisappears with the live entry — this is not history or replay."
           },
+          "cancelled_token": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether a cancel token was marked at snapshot time (additive). Independent of `interruptible` and of whether work stopped early."
+          },
           "id": {
             "type": "string",
             "description": "Registry id (`job_<ulid>`); pass to `POST /v1/jobs/{id}/cancel`.\nAlso stamped as the `X-Job-Id` response header of the owning request\n(on SSE routes it precedes the stream body)."
@@ -6101,6 +7354,13 @@
               "null"
             ],
             "description": "Model slug the job runs against, when known."
+          },
+          "phase": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Coarse lifecycle phase at snapshot time (additive). `running` and `cancel_requested` are derived from the cancel token at snapshot time; a marked token is a request, never proof of an early stop."
           },
           "started_at_ms": {
             "type": "integer",
@@ -6153,6 +7413,64 @@
           "strict": {
             "type": "boolean",
             "description": "`OpenAI` strict-mode flag; accepted (grammar enforcement is always\nstrict here)."
+          }
+        }
+      },
+      "LedgerKindResources": {
+        "type": "object",
+        "description": "One per-kind row of a [`LedgerResourceSnapshot`].",
+        "required": [
+          "kind",
+          "committed",
+          "queue_depth",
+          "running"
+        ],
+        "properties": {
+          "committed": {
+            "$ref": "#/components/schemas/CommittedResources",
+            "description": "Estimated resources committed to this kind's live leases."
+          },
+          "kind": {
+            "type": "string",
+            "description": "Fixed kind label (`sd`, `llm`, `ocr`, `embed`, `rag`, `comfy`,\n`blender`, `3d`, `training`) — the closed ledger vocabulary, never\nuser data."
+          },
+          "queue_depth": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Waiters currently queued for this kind.",
+            "minimum": 0
+          },
+          "running": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Leases currently held for this kind.",
+            "minimum": 0
+          }
+        }
+      },
+      "LedgerResourceSnapshot": {
+        "type": "object",
+        "description": "All-kind resource-ledger snapshot (`QueueSnapshot::resources`): the\nconfigured ceilings against the committed totals, in aggregate and per\nkind, read under one lock. Committed values are sums of admission\nestimates, not measurements; actual VRAM/RSS measurement is separate.",
+        "required": [
+          "capacities",
+          "committed",
+          "per_kind"
+        ],
+        "properties": {
+          "capacities": {
+            "$ref": "#/components/schemas/ResourceAmounts",
+            "description": "Configured ceilings."
+          },
+          "committed": {
+            "$ref": "#/components/schemas/CommittedResources",
+            "description": "Sum of every live lease's admission estimate."
+          },
+          "per_kind": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LedgerKindResources"
+            },
+            "description": "One row per kind, in the fixed ledger kind order."
           }
         }
       },
@@ -6336,7 +7654,8 @@
         "required": [
           "resident",
           "capacity",
-          "gpu"
+          "gpu",
+          "prefix_layouts"
         ],
         "properties": {
           "bytes_reserved": {
@@ -6355,6 +7674,13 @@
           "gpu": {
             "$ref": "#/components/schemas/MemoryGpu",
             "description": "GPU slot state."
+          },
+          "prefix_layouts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PrefixLayoutDiagnostic"
+            },
+            "description": "Resident prefixes with verified identities and explicit K/V layouts."
           },
           "resident": {
             "type": "array",
@@ -6600,7 +7926,15 @@
           "vae",
           "stt",
           "tts",
-          "ocr"
+          "ocr",
+          "text-encoder",
+          "tae",
+          "vision-projector",
+          "speculative-decoder",
+          "upscaler",
+          "control-lora",
+          "ip-adapter",
+          "unknown"
         ]
       },
       "ModelMetadata": {
@@ -6988,7 +8322,7 @@
       },
       "OpenAiChatRequest": {
         "type": "object",
-        "description": "OpenAI-compatible chat completion request (`POST /v1/chat/completions`;\nREQ-1). A translation surface over honkbox's native chat pipeline — the\nrequest is served by the same pipeline, GPU lease, and swap decision as\n`POST /v1/chat`.\n\nUndeclared keys (`top_p`, `stop`, `reasoning_budget`, `cache_prompt`, …)\nare accepted and silently ignored (serde's default unknown-key behavior);\nonly the fields below have honkbox-side meaning.\n\nREQ-3 additions and their fidelity:\n- **Enforced** (never silently ignored): `tools` + `tool_calls`,\n  `response_format` (`json_object`/`json_schema` → GBNF grammar), raw\n  `grammar` (llama.cpp GBNF, honored verbatim), `tool_choice: \"none\"`.\n  `tools` combined with `grammar`/`response_format` is a 400 (mutually\n  exclusive constraint), matching llama.cpp's own hard error.\n- **Clamped, disclosed**: `tool_choice` `\"required\"`/`\"any\"`/named\n  function all behave as `\"auto\"` (tools offered, model decides) —\n  accepted, never a 400; the clamp is published machine-readably on\n  `GET /v1/capabilities` (`tools`), so the contract is visible before\n  the client sends.\n- **Accepted and ignored, disclosed**: `parallel_tool_calls` — one tool\n  call is produced per turn regardless; the field exists so clients\n  that always send it are not rejected. `capabilities.tools.\n  parallel_tool_calls = false` says so up front.\n- **Extended sampler params, wired into the sampler chain**: `top_k`,\n  `min_p`, `typical_p`, `repeat_penalty`, `xtc_probability`,\n  `dry_multiplier`/`dry_base`/`dry_allowed_length`,\n  `dynatemp_range`/`dynatemp_exponent`. All are supported by the\n  llama-cpp-4 binding; each is applied only when present.",
+        "description": "OpenAI-compatible chat completion request (`POST /v1/chat/completions`;\nREQ-1). A translation surface over honkbox's native chat pipeline — the\nrequest is served by the same pipeline, GPU lease, and swap decision as\n`POST /v1/chat`.\n\nUndeclared keys (`stop`, `reasoning_budget`, `cache_prompt`, …)\nare accepted and silently ignored (serde's default unknown-key behavior);\nonly the fields below have honkbox-side meaning.\n\nREQ-3 additions and their fidelity:\n- **Enforced** (never silently ignored): `tools` + `tool_calls`,\n  `response_format` (`json_object`/`json_schema` → GBNF grammar), raw\n  `grammar` (llama.cpp GBNF, honored verbatim), `tool_choice: \"none\"`.\n  `tools` combined with `grammar`/`response_format` is a 400 (mutually\n  exclusive constraint), matching llama.cpp's own hard error.\n- **Clamped, disclosed**: `tool_choice` `\"required\"`/`\"any\"`/named\n  function all behave as `\"auto\"` (tools offered, model decides) —\n  accepted, never a 400; the clamp is published machine-readably on\n  `GET /v1/capabilities` (`tools`), so the contract is visible before\n  the client sends.\n- **Accepted and ignored, disclosed**: `parallel_tool_calls` — one tool\n  call is produced per turn regardless; the field exists so clients\n  that always send it are not rejected. `capabilities.tools.\n  parallel_tool_calls = false` says so up front.\n- **Extended sampler params, wired into the sampler chain**: `top_k`,\n  `top_p`, `min_p`, `typical_p`, `repeat_penalty`, `xtc_probability`,\n  `dry_multiplier`/`dry_base`/`dry_allowed_length`,\n  `dynatemp_range`/`dynatemp_exponent`. All are supported by the\n  llama-cpp-4 binding; each is applied only when present.",
         "required": [
           "messages"
         ],
@@ -7034,12 +8368,27 @@
             "format": "float",
             "description": "Dynamic temperature range (0 = off). Wired when present."
           },
+          "features": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RequestFeatures",
+                "description": "Per-request LLM feature knobs — identical contract to the native\n`ChatRequest::features` (admission-validated against\n`/v1/capabilities`; unknown knob or above-capability value = 400)."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "grammar": {
             "type": [
               "string",
               "null"
             ],
             "description": "Raw GBNF grammar (llama.cpp `grammar` field), honored verbatim as\nthe sampler chain's head. An unparseable grammar is a 400."
+          },
+          "keep_alive": {
+            "type": "string",
+            "description": "Same additive override contract as `ChatRequest::keep_alive`."
           },
           "max_tokens": {
             "type": [
@@ -7151,13 +8500,21 @@
             "format": "int32",
             "description": "Distinct tokens considered per step (llama.cpp `top_k`; `<= 0`\ndisables). Wired when present."
           },
+          "top_p": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "float",
+            "description": "Nucleus probability mass retained before temperature (`0 < top_p <= 1`).\nWired when present; the attached llama-server backend rejects it locally."
+          },
           "ttl_seconds": {
             "type": [
               "integer",
               "null"
             ],
             "format": "int64",
-            "description": "Per-request residency advice; identical contract to\n[`ChatRequest::ttl_seconds`].",
+            "description": "Per-request residency advice; identical contract to\n`ChatRequest::ttl_seconds`.",
             "minimum": 0
           },
           "typical_p": {
@@ -7391,6 +8748,369 @@
           }
         }
       },
+      "OpenScadEngine": {
+        "type": "object",
+        "description": "The engine contract an `OpenSCAD` job expects.",
+        "required": [
+          "openscad_version"
+        ],
+        "properties": {
+          "openscad_version": {
+            "type": "string",
+            "description": "The exact `OpenSCAD` version the caller expects (e.g. `\"2021.01\"`)."
+          }
+        },
+        "additionalProperties": false
+      },
+      "OpenScadJobAccepted": {
+        "type": "object",
+        "description": "202 acceptance body (`POST /v1/jobs/openscad`).",
+        "required": [
+          "job_id",
+          "status"
+        ],
+        "properties": {
+          "bundle": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Bundle id (ULID) under `<data_dir>/jobs/{bundle}/` — the manifest and\nSTL artifact land there. Absent when bundles are disabled."
+          },
+          "job_id": {
+            "type": "string",
+            "description": "Registry job id (`job_<ulid>`); matches `GET /v1/jobs`, the\n`X-Job-Id` header and the cancel route while the job is live."
+          },
+          "status": {
+            "type": "string",
+            "description": "The state at acceptance: always `\"queued\"`."
+          }
+        }
+      },
+      "OpenScadJobCompletion": {
+        "type": "object",
+        "description": "The typed completion record of an `OpenSCAD` prop job: the same shape the\nbundle's `manifest.json` carries. Every field is path-free.",
+        "required": [
+          "manifest",
+          "openscad_version",
+          "recipe_version",
+          "recipe_sha256",
+          "job",
+          "artifacts",
+          "warnings",
+          "stats"
+        ],
+        "properties": {
+          "artifacts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OpenScadJobCompletionArtifact"
+            },
+            "description": "The produced artifacts, in recipe order."
+          },
+          "job": {
+            "$ref": "#/components/schemas/OpenScadJobCompletionJob",
+            "description": "The canonical job parameters, echoed back."
+          },
+          "manifest": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The manifest schema version (currently `1`).",
+            "minimum": 0
+          },
+          "openscad_version": {
+            "type": "string",
+            "description": "The `OpenSCAD` version that ran the job."
+          },
+          "recipe_sha256": {
+            "type": "string",
+            "description": "The sha256 of the generated recipe bytes that ran the job."
+          },
+          "recipe_version": {
+            "type": "string",
+            "description": "The recipe version that ran the job (currently `\"prop/v1\"`)."
+          },
+          "stats": {
+            "$ref": "#/components/schemas/OpenScadJobCompletionStats",
+            "description": "Geometry statistics computed from the produced STL."
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Non-fatal notes from the recipe."
+          }
+        },
+        "additionalProperties": false
+      },
+      "OpenScadJobCompletionArtifact": {
+        "type": "object",
+        "description": "One produced artifact in an [`OpenScadJobCompletion`].",
+        "required": [
+          "name",
+          "kind",
+          "bytes",
+          "sha256",
+          "artifact_id"
+        ],
+        "properties": {
+          "artifact_id": {
+            "type": "string",
+            "description": "Content-addressed id of the promoted artifact in the registry\n(`GET /v1/artifacts/{id}/bytes`)."
+          },
+          "bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Its size in bytes.",
+            "minimum": 0
+          },
+          "kind": {
+            "type": "string",
+            "description": "What it is (`\"stl\"` in v1)."
+          },
+          "name": {
+            "type": "string",
+            "description": "The bundle file name (never a staging path)."
+          },
+          "sha256": {
+            "type": "string",
+            "description": "Its sha256 (of the bundle bytes)."
+          }
+        },
+        "additionalProperties": false
+      },
+      "OpenScadJobCompletionJob": {
+        "type": "object",
+        "description": "The echoed job inside an [`OpenScadJobCompletion`].",
+        "required": [
+          "prop"
+        ],
+        "properties": {
+          "prop": {
+            "$ref": "#/components/schemas/OpenScadProp",
+            "description": "The canonical prop that ran, without any executable recipe text."
+          }
+        },
+        "additionalProperties": false
+      },
+      "OpenScadJobCompletionStats": {
+        "type": "object",
+        "description": "Geometry statistics for an [`OpenScadJobCompletion`].",
+        "required": [
+          "triangles",
+          "min_mm",
+          "max_mm"
+        ],
+        "properties": {
+          "max_mm": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "description": "Maximum mesh corner `[x, y, z]`, in millimetres."
+          },
+          "min_mm": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "description": "Minimum mesh corner `[x, y, z]`, in millimetres."
+          },
+          "triangles": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Number of triangles in the STL.",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "OpenScadJobRequest": {
+        "type": "object",
+        "description": "One typed `OpenSCAD` prop job (`POST /v1/jobs/openscad`). The route admits\nthe job asynchronously and publishes one STL artifact on success.",
+        "required": [
+          "manifest",
+          "prop",
+          "engine",
+          "output"
+        ],
+        "properties": {
+          "engine": {
+            "$ref": "#/components/schemas/OpenScadEngine",
+            "description": "The exact engine version contract; checked before `OpenSCAD` starts."
+          },
+          "manifest": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The manifest schema version the caller expects (currently `1`).",
+            "minimum": 0
+          },
+          "output": {
+            "$ref": "#/components/schemas/OpenScadOutput",
+            "description": "The output limits the caller expects. STL is the only v1 output."
+          },
+          "prop": {
+            "$ref": "#/components/schemas/OpenScadProp",
+            "description": "The closed parametric prop to generate."
+          },
+          "timeout_secs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The job's wall-clock bound in seconds. Omitted uses the advertised\ndefault; the process group is killed when it expires.",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "OpenScadLimitsCapability": {
+        "type": "object",
+        "description": "Enforced `OpenSCAD` prop-job bounds (`Capabilities::openscad_limits`).",
+        "required": [
+          "max_output_bytes",
+          "default_timeout_secs",
+          "max_timeout_secs",
+          "min_dimension_mm",
+          "max_dimension_mm",
+          "min_segments",
+          "max_segments"
+        ],
+        "properties": {
+          "default_timeout_secs": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Wall-clock bound applied when the request names no timeout, in seconds.",
+            "minimum": 0
+          },
+          "max_dimension_mm": {
+            "type": "number",
+            "format": "double",
+            "description": "Largest box dimension or cylinder diameter/height, in millimetres."
+          },
+          "max_output_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Largest STL artifact set a job may produce, in bytes.",
+            "minimum": 0
+          },
+          "max_segments": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Largest cylinder segment count.",
+            "minimum": 0
+          },
+          "max_timeout_secs": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Largest wall-clock bound a request may ask for, in seconds.",
+            "minimum": 0
+          },
+          "min_dimension_mm": {
+            "type": "number",
+            "format": "double",
+            "description": "Smallest box dimension or cylinder diameter/height, in millimetres."
+          },
+          "min_segments": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Smallest cylinder segment count.",
+            "minimum": 0
+          }
+        }
+      },
+      "OpenScadOutput": {
+        "type": "object",
+        "description": "The output limits an `OpenSCAD` job expects.",
+        "required": [
+          "max_bytes"
+        ],
+        "properties": {
+          "max_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The byte cap for the produced STL artifact.",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "OpenScadProp": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "A rectangular box.",
+            "required": [
+              "width_mm",
+              "depth_mm",
+              "height_mm",
+              "kind"
+            ],
+            "properties": {
+              "depth_mm": {
+                "type": "number",
+                "format": "double",
+                "description": "Depth in millimetres."
+              },
+              "height_mm": {
+                "type": "number",
+                "format": "double",
+                "description": "Height in millimetres."
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "box"
+                ]
+              },
+              "width_mm": {
+                "type": "number",
+                "format": "double",
+                "description": "Width in millimetres."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "A circular cylinder.",
+            "required": [
+              "diameter_mm",
+              "height_mm",
+              "segments",
+              "kind"
+            ],
+            "properties": {
+              "diameter_mm": {
+                "type": "number",
+                "format": "double",
+                "description": "Diameter in millimetres."
+              },
+              "height_mm": {
+                "type": "number",
+                "format": "double",
+                "description": "Height in millimetres."
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "cylinder"
+                ]
+              },
+              "segments": {
+                "type": "integer",
+                "format": "int32",
+                "description": "Number of segments around the circumference.",
+                "minimum": 0
+              }
+            }
+          }
+        ],
+        "description": "One closed `OpenSCAD` parametric prop (`POST /v1/jobs/openscad`). Dimensions\nare millimetres. The server generates the recipe from these typed values;\nraw SCAD, paths, argv, Python, shell strings and plug-ins are not accepted."
+      },
       "OutputFormatCapability": {
         "type": "object",
         "description": "One writable container (`Formats::write`).",
@@ -7417,6 +9137,141 @@
           "slow",
           "fail"
         ]
+      },
+      "PortDescriptor": {
+        "type": "object",
+        "description": "One declared block input or output. Ports are closed to unknown fields;\n`default` (when present) must have the same kind as `port_type`.",
+        "required": [
+          "name",
+          "port_type"
+        ],
+        "properties": {
+          "default": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/BlockValue",
+                "description": "Optional typed default; absent means no default is advertised."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "max_items": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Upper bound for `ArtifactList`/repeated values, when bounded.",
+            "minimum": 0
+          },
+          "media": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional media annotation (e.g. `image/png`), never a decoder promise."
+          },
+          "name": {
+            "type": "string",
+            "description": "Stable within the descriptor (e.g. `prompt`, `model`, `artifacts`)."
+          },
+          "port_type": {
+            "$ref": "#/components/schemas/BlockPortType",
+            "description": "The only wire shape this port accepts."
+          },
+          "required": {
+            "type": "boolean",
+            "description": "Whether stage admission must supply this input."
+          }
+        },
+        "additionalProperties": false
+      },
+      "PrefixLayoutDiagnostic": {
+        "type": "object",
+        "description": "One resident prefix's verified identity and explicit K/V layout\n(`GET /v1/memory`). Read-only: the readout never mutates the cache.",
+        "required": [
+          "key",
+          "slug",
+          "prefix_tokens",
+          "layers",
+          "kv_dim",
+          "quant",
+          "bytes_per_token"
+        ],
+        "properties": {
+          "bytes_per_token": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Bytes of K/V per token implied by the layout.",
+            "minimum": 0
+          },
+          "key": {
+            "type": "string",
+            "description": "Verified identity key — never a bare slug or alias."
+          },
+          "kv_dim": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Per-layer K/V width.",
+            "minimum": 0
+          },
+          "layers": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Cached layer count.",
+            "minimum": 0
+          },
+          "prefix_tokens": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Cached prefix length in tokens.",
+            "minimum": 0
+          },
+          "quant": {
+            "type": "string",
+            "description": "K/V element type (`\"f16\"` or `\"q8_0\"`)."
+          },
+          "slug": {
+            "type": "string",
+            "description": "Canonical registry slug the resident is booked under."
+          }
+        }
+      },
+      "PrefixLayoutSpec": {
+        "type": "object",
+        "description": "Caller-declared K/V layout of a reusable prefix. Reuse requires an exact\nmatch with the resident layout under the verified identity; a mismatch is\nrejected, never replayed against a different K/V shape.",
+        "required": [
+          "prefix_tokens",
+          "layers",
+          "kv_dim",
+          "quant"
+        ],
+        "properties": {
+          "kv_dim": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Per-layer K/V width.",
+            "minimum": 0
+          },
+          "layers": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Number of cached transformer layers.",
+            "minimum": 0
+          },
+          "prefix_tokens": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Cached prefix length in tokens.",
+            "minimum": 0
+          },
+          "quant": {
+            "type": "string",
+            "description": "K/V element type: `\"f16\"` or `\"q8_0\"`. Unknown values are rejected."
+          }
+        }
       },
       "QueueCapabilities": {
         "type": "object",
@@ -7539,7 +9394,8 @@
           "jobs",
           "gpu_slots",
           "queued",
-          "queue_wait_secs"
+          "queue_wait_secs",
+          "resources"
         ],
         "properties": {
           "gpu_slots": {
@@ -7566,6 +9422,10 @@
             "format": "int64",
             "description": "Aggregate pending count from the ledger queue depth.",
             "minimum": 0
+          },
+          "resources": {
+            "$ref": "#/components/schemas/LedgerResourceSnapshot",
+            "description": "Resource-ledger snapshot (configured vs committed, aggregate and per\nkind); committed values are sums of admission estimates, not\nmeasurements."
           }
         }
       },
@@ -7763,6 +9623,31 @@
             "description": "One entry per processed page."
           }
         }
+      },
+      "RequestFeatures": {
+        "type": "object",
+        "description": "The `features` object accepted on both chat surfaces. Unknown fields\nare a deserialization error (a 400 at the route) — a knob this server\ndoes not know is never silently ignored.",
+        "properties": {
+          "kv_cache_quant": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "KV cache element type for this request (`f16`/`q8_0`/`q4_0`/`bf16`/\n`iq4_nl`). Must be one of the advertised\n`capabilities.features.kv_quant` types; the override replaces the\nconfigured default for this request (a resident built with another\ntype is reloaded, never reused)."
+          },
+          "spec_decoding": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SpecDecodingFeatures",
+                "description": "Speculative decoding request (draft sessions). Rejected with the\nnamed `capability_unavailable` 400 unless\n`capabilities.features.spec_decoding.enabled` is `true`."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
       },
       "RerankBody": {
         "type": "object",
@@ -8005,9 +9890,67 @@
             "type": "boolean",
             "description": "`[swap].pin` member (never auto-evicts; explicit unload refuses)."
           },
+          "requested_keep_alive": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Last `keep_alive` override for this entry, echoed canonically."
+          },
           "slug": {
             "type": "string",
             "description": "Owning registry slug."
+          },
+          "ttl_secs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Effective idle-window budget in seconds; absent for pinned entries.",
+            "minimum": 0
+          }
+        }
+      },
+      "ResourceAmounts": {
+        "type": "object",
+        "description": "Configured resource ceilings (`LedgerResourceSnapshot::capacities`). A\n`null` byte/thread budget means the ledger does not manage that\ndimension (a `0` `[ledger]` budget) — never a fabricated zero budget.",
+        "required": [
+          "gpu_slots"
+        ],
+        "properties": {
+          "cpu_threads": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "CPU thread budget; `null` = unmanaged.",
+            "minimum": 0
+          },
+          "gpu_slots": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Shared GPU slots the ledger admits against.",
+            "minimum": 0
+          },
+          "ram_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "RAM budget in bytes; `null` = unmanaged.",
+            "minimum": 0
+          },
+          "vram_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "VRAM budget in bytes; `null` = unmanaged.",
+            "minimum": 0
           }
         }
       },
@@ -8122,6 +10065,98 @@
           }
         }
       },
+      "ScenarioDescriptor": {
+        "type": "object",
+        "description": "One immutable scenario contract: an ordered block chain, typed slots, and\ndeclared outputs. A descriptor alone does NOT mean an executor exists.",
+        "required": [
+          "id",
+          "version",
+          "sha256",
+          "title",
+          "description",
+          "blocks",
+          "slots",
+          "outputs",
+          "resource_envelope",
+          "verification"
+        ],
+        "properties": {
+          "blocks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BlockRef"
+            },
+            "description": "Ordered, version-pinned block references."
+          },
+          "description": {
+            "type": "string",
+            "description": "Honest description of the scenario's contract."
+          },
+          "id": {
+            "type": "string",
+            "description": "Stable scenario id."
+          },
+          "outputs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PortDescriptor"
+            },
+            "description": "Typed scenario outputs."
+          },
+          "resource_envelope": {
+            "type": "string",
+            "description": "Referenced resource-envelope id; not a reservation."
+          },
+          "sha256": {
+            "type": "string",
+            "description": "Self-hash with `sha256` zeroed (same rule as `BlockDescriptor`)."
+          },
+          "slots": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PortDescriptor"
+            },
+            "description": "Typed scenario inputs."
+          },
+          "title": {
+            "type": "string",
+            "description": "Short human title."
+          },
+          "verification": {
+            "$ref": "#/components/schemas/BlockVerification",
+            "description": "Honest verification state."
+          },
+          "version": {
+            "type": "string",
+            "description": "Contract version."
+          }
+        },
+        "additionalProperties": false
+      },
+      "ScenarioDescriptorList": {
+        "type": "object",
+        "description": "`GET /v1/scenarios` envelope. Empty until a scenario executor and its\nfixture land — no scenario is fabricated from a block list alone.",
+        "required": [
+          "schema_version",
+          "scenarios"
+        ],
+        "properties": {
+          "scenarios": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ScenarioDescriptor"
+            },
+            "description": "Registered scenario descriptors, sorted by `(id, version)`."
+          },
+          "schema_version": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Scenario catalog schema version.",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
       "ScopeCapability": {
         "type": "object",
         "description": "Scope capability (`Capabilities::scopes`): whether scoped credentials\nare enabled, and which scopes the server recognizes.",
@@ -8180,6 +10215,49 @@
             "minimum": 0
           }
         }
+      },
+      "SpecDecodingCapability": {
+        "type": "object",
+        "description": "Speculative-decoding capability (`FeatureFlags::spec_decoding`).",
+        "required": [
+          "enabled",
+          "max_draft"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "`true` only when this build compiles the `llm-spec-decode` wiring.\nA request asking for spec decoding against `false` is the named\n`capability_unavailable` 400 — never a silently ignored knob."
+          },
+          "max_draft": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Advertised maximum draft depth; `0` = none advertised (any\nrequested depth above 0 is a 400). Grows when step 5 measures and\nwires the draft sessions.",
+            "minimum": 0
+          }
+        }
+      },
+      "SpecDecodingFeatures": {
+        "type": "object",
+        "description": "The speculative-decoding knob set (`features.spec_decoding`).",
+        "required": [
+          "enabled"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "Ask for speculative decoding on this request."
+          },
+          "max_draft": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Requested draft depth; must be `<=` the advertised\n`spec_decoding.max_draft` (`0` = none advertised → any `>0`\nis a 400). Absent = the server default.",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
       },
       "SpeechRequest": {
         "type": "object",
@@ -8259,7 +10337,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "Per-request residency budget for this model's swap entry, in seconds\n(NEW-8; same contract as [`ChatRequest::ttl_seconds`]). Over-cap\nvalues are clamped at the route; audio pipelines are startup-loaded\ntoday, so the advice takes effect once per-kind swap lands.",
+            "description": "Per-request residency budget for this model's swap entry, in seconds\n(NEW-8; same contract as `ChatRequest::ttl_seconds`). Over-cap\nvalues are clamped at the route; audio pipelines are startup-loaded\ntoday, so the advice takes effect once per-kind swap lands.",
             "minimum": 0
           },
           "voice": {
@@ -8473,7 +10551,7 @@
             }
           }
         ],
-        "description": "`OpenAI` `tool_choice` (`REQ-3`): a mode string or a named function.\nEverything except `\"none\"` is clamped to `auto` behavior (tools are\noffered; the model decides) — no rejection. The clamp is disclosed, not\nsilent: [`Capabilities::tools`] publishes the exact honored/clamped\nvocabulary machine-readably before the client sends."
+        "description": "`OpenAI` `tool_choice` (`REQ-3`): a mode string or a named function.\nEverything except `\"none\"` is clamped to `auto` behavior (tools are\noffered; the model decides) — no rejection. The clamp is disclosed, not\nsilent: `Capabilities::tools` publishes the exact honored/clamped\nvocabulary machine-readably before the client sends."
       },
       "ToolType": {
         "type": "string",

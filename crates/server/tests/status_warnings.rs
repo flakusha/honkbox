@@ -22,6 +22,8 @@ mod downloads;
 #[allow(dead_code)]
 #[path = "../src/formats.rs"]
 mod formats;
+#[path = "../src/job_journal.rs"]
+mod job_journal;
 #[allow(dead_code)]
 #[path = "../src/jobs.rs"]
 mod jobs;
@@ -50,21 +52,36 @@ mod texture_postprocess;
 #[path = "../src/swap.rs"]
 mod swap;
 
-use axum::{
-    Router,
-    body::{Body, to_bytes},
-    http::{Request, StatusCode},
-};
+#[allow(dead_code)]
+#[path = "../src/salvo_app.rs"]
+mod salvo_app;
+#[allow(dead_code)]
+#[path = "../src/salvo_middleware.rs"]
+mod salvo_middleware;
+#[allow(dead_code)]
+#[path = "../src/salvo_routes/mod.rs"]
+mod salvo_routes;
+#[allow(dead_code)]
+#[path = "../src/salvo_support.rs"]
+mod salvo_support;
+#[allow(dead_code)]
+#[path = "../src/salvo_version.rs"]
+mod salvo_version;
+
+#[path = "support/listener.rs"]
+mod listener;
+
 use honkbox_api_types::ModelCatalog;
 use honkbox_audio_worker::{StubStt, StubTts};
 use honkbox_llm_worker::StubLlm;
+use listener::TestServer;
+use reqwest::StatusCode;
 use std::sync::{Arc, RwLock};
-use tower::ServiceExt as _;
 
-use routes::{AppConfig, AuthConfig, app};
+use routes::{AppConfig, AuthConfig};
 
-fn test_app() -> Router {
-    app(AppConfig {
+fn test_app() -> Arc<AppConfig> {
+    Arc::new(AppConfig {
         recognition: Arc::new(honkbox_recognition_worker::StubRecognition),
         auth: AuthConfig::default(),
         dev: false,
@@ -120,18 +137,12 @@ async fn status_warnings_document_is_stable_and_bounded() {
     let messages: Vec<String> = (0..70).map(|i| format!("warning {i}")).collect();
     routes::status::set_warnings_for_tests(messages.clone());
 
-    let response = test_app()
-        .oneshot(
-            Request::builder()
-                .uri("/v1/status/warnings")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
+    let config = test_app();
+    let server = TestServer::start(salvo_app::router(&config)).await;
+    let response = server.get("/v1/status/warnings").await;
+    assert_eq!(response.status, StatusCode::OK);
     let content_type = response
-        .headers()
+        .headers
         .get("content-type")
         .and_then(|value| value.to_str().ok())
         .expect("content-type header")
@@ -141,8 +152,7 @@ async fn status_warnings_document_is_stable_and_bounded() {
         "{content_type}"
     );
 
-    let body = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
-    let document: serde_json::Value = serde_json::from_slice(&body).expect("JSON body");
+    let document: serde_json::Value = response.json().expect("JSON body");
     assert_eq!(document["schema_version"], 1);
     let warnings = document["warnings"].as_array().expect("warnings array");
     assert!(warnings.len() <= 64, "warning list is unbounded");
@@ -152,4 +162,5 @@ async fn status_warnings_document_is_stable_and_bounded() {
         assert_eq!(row["message"].as_str(), Some(message.as_str()));
         assert_eq!(row["source"].as_str(), Some("config"));
     }
+    server.shutdown().await;
 }

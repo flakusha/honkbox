@@ -21,3 +21,6 @@ Resources: CI runners only; no GPU, checkpoint, or download in any test.
 - [ ] Lavapipe job green on a runner with no GPU; log names the software driver.
 - [ ] A golden change without a read diff is rejectable by inspection (candidate artifact preserved).
 - [ ] No GPU runner, checkpoint download, or network fetch added to CI.
+
+
+git issue: c1cd073

@@ -149,7 +149,7 @@ fn valid_ora_reads_layers_and_flattens() {
     assert_eq!(layer.height, 2);
     assert_eq!(layer.x, 0);
     assert_eq!(layer.y, 0);
-    assert_eq!(layer.opacity, 1.0);
+    assert_eq!(layer.opacity.to_bits(), 1.0f32.to_bits());
     assert_eq!(layer.sha256.len(), 64);
     assert!(layer.sha256.chars().all(|c| c.is_ascii_hexdigit()));
     assert_eq!(document.sha256.len(), 64);

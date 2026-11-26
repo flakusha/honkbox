@@ -9,15 +9,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use axum::body::Body;
-use axum::extract::Request;
-use axum::http::{Method, StatusCode};
-use axum::response::Response;
-use axum::routing::post;
+use listener::TestServer;
+use salvo::affix_state;
+use salvo::http::StatusCode;
+use salvo::prelude::*;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
-use tower::ServiceExt as _;
 
 // Binary crate: include the modules the handler needs, house pattern from
 // tests/mesh_proxy.rs.
@@ -33,6 +31,15 @@ mod jobs;
 #[allow(dead_code)]
 #[path = "../src/routes/mesh.rs"]
 mod mesh_route;
+#[allow(dead_code)]
+#[path = "../src/metrics.rs"]
+mod metrics;
+#[allow(dead_code)]
+#[path = "../src/routes/openai_constraints.rs"]
+mod openai_constraints;
+
+#[path = "support/listener.rs"]
+mod listener;
 
 use config::mesh::{
     DEFAULT_MAX_RESPONSE_BYTES, MESH_METRIC_KINDS, MeshConfig, MeshError, MeshMetricKind,
@@ -154,34 +161,72 @@ fn config_with(upstreams: Vec<MeshUpstream>) -> MeshConfig {
     }
 }
 
-fn app(state: RerouteState) -> axum::Router {
-    axum::Router::new()
-        .route(MESH_REROUTE_PATH, post(post_mesh_reroute))
-        .route("/private/v1/mesh/reroute", post(post_mesh_reroute))
-        .with_state(Arc::new(state))
+/// Native Salvo adapter: the handler reads plain values, the router injects
+/// the per-test reroute state (and a unique port per started listener).
+#[handler]
+async fn reroute(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    let state = depot
+        .get_typed::<Arc<RerouteState>>()
+        .expect("RerouteState must be injected")
+        .clone();
+    let body = req
+        .payload_with_max_size(64 * 1024 * 1024)
+        .await
+        .expect("request body")
+        .clone();
+    *res = post_mesh_reroute(
+        state,
+        req.method().clone(),
+        req.uri().clone(),
+        req.headers().clone(),
+        body,
+    )
+    .await;
 }
 
-fn turn(headers: &[(&str, &str)], model: &str) -> Request {
-    let mut builder = Request::builder()
-        .method(Method::POST)
-        .uri(MESH_REROUTE_PATH);
+fn app(state: RerouteState) -> Router {
+    let state = Arc::new(state);
+    Router::new()
+        .push(
+            Router::with_path(MESH_REROUTE_PATH)
+                .hoop(affix_state::inject(state.clone()))
+                .post(reroute),
+        )
+        .push(
+            Router::with_path("/private/v1/mesh/reroute")
+                .hoop(affix_state::inject(state))
+                .post(reroute),
+        )
+}
+
+fn turn(
+    server: &TestServer,
+    path: &str,
+    headers: &[(&str, &str)],
+    model: &str,
+) -> reqwest::RequestBuilder {
+    let mut builder = TestServer::client()
+        .post(server.url(path))
+        .json(&json!({ "model": model }));
     for (name, value) in headers {
         builder = builder.header(*name, *value);
     }
     builder
-        .body(Body::from(json!({ "model": model }).to_string()))
-        .expect("request builds")
 }
 
-async fn status_and_body(response: Response) -> (StatusCode, String) {
-    let status = response.status();
-    let bytes = axum::body::to_bytes(response.into_body(), 8 * 1024 * 1024)
-        .await
-        .expect("body reads");
-    (
-        status,
-        String::from_utf8(bytes.to_vec()).expect("utf8 body"),
-    )
+/// One owned listener per request; the shared `RerouteState` carries its
+/// cooldown state across requests exactly as the in-process router did.
+async fn post(
+    state: RerouteState,
+    path: &str,
+    headers: &[(&str, &str)],
+    model: &str,
+) -> (StatusCode, String) {
+    let server = TestServer::start(app(state)).await;
+    let response = server.request(turn(&server, path, headers, model)).await;
+    let result = (response.status, response.text());
+    server.shutdown().await;
+    result
 }
 
 /// Pull the named code out of the house `{"error":{"code":...}}` envelope.
@@ -215,11 +260,13 @@ async fn private_scope_header_never_falls_back_to_public() {
     ]))
     .expect("state builds");
 
-    let response = app(state)
-        .oneshot(turn(&[("x-mesh-scope", "private")], "chat"))
-        .await
-        .expect("handler responds");
-    let (status, body) = status_and_body(response).await;
+    let (status, body) = post(
+        state,
+        MESH_REROUTE_PATH,
+        &[("x-mesh-scope", "private")],
+        "chat",
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains("private"), "private provider answered");
     assert_eq!(private_hits.load(Ordering::SeqCst), 1);
@@ -251,10 +298,7 @@ async fn private_path_marker_never_falls_back_to_public() {
     ]))
     .expect("state builds");
 
-    let mut request = turn(&[], "chat");
-    *request.uri_mut() = "/private/v1/mesh/reroute".parse().expect("private uri");
-    let response = app(state).oneshot(request).await.expect("handler responds");
-    let (status, body) = status_and_body(response).await;
+    let (status, body) = post(state, "/private/v1/mesh/reroute", &[], "chat").await;
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains("private"));
     assert_eq!(public_hits.load(Ordering::SeqCst), 0);
@@ -281,11 +325,7 @@ async fn private_model_marker_never_falls_back_to_public() {
     ]))
     .expect("state builds");
 
-    let response = app(state)
-        .oneshot(turn(&[], "chat@private"))
-        .await
-        .expect("handler responds");
-    let (status, body) = status_and_body(response).await;
+    let (status, body) = post(state, MESH_REROUTE_PATH, &[], "chat@private").await;
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains("private"));
     assert_eq!(public_hits.load(Ordering::SeqCst), 0);
@@ -304,11 +344,13 @@ async fn private_scope_without_private_provider_fails_closed() {
     let state = RerouteState::new(&config_with(vec![upstream("chat@public-a", public)]))
         .expect("state builds");
 
-    let response = app(state)
-        .oneshot(turn(&[("x-mesh-scope", "private")], "chat"))
-        .await
-        .expect("handler responds");
-    let (status, body) = status_and_body(response).await;
+    let (status, body) = post(
+        state,
+        MESH_REROUTE_PATH,
+        &[("x-mesh-scope", "private")],
+        "chat",
+    )
+    .await;
     assert_eq!(status, StatusCode::BAD_GATEWAY);
     assert_eq!(code(&body), "mesh_private_scope_blocked");
     assert_eq!(public_hits.load(Ordering::SeqCst), 0);
@@ -328,24 +370,23 @@ async fn malformed_routing_headers_are_named_400() {
         (vec![("x-mesh-exclude", "a b")], "mesh_invalid_exclude"),
         (vec![("x-mesh-scope", "secret")], "mesh_invalid_scope"),
     ] {
-        let response = app(state.clone())
-            .oneshot(turn(&headers, "chat"))
-            .await
-            .expect("handler responds");
-        let (status, body) = status_and_body(response).await;
+        let (status, body) = post(state.clone(), MESH_REROUTE_PATH, &headers, "chat").await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{headers:?}");
         assert_eq!(code(&body), expected);
         assert!(body.contains("\"type\":\"invalid_request_error\""));
     }
 
     // A duplicated pin is ambiguous: also a named 400.
-    let mut request = turn(&[("x-mesh-target", "chat@public-a")], "chat");
-    request.headers_mut().append(
-        "x-mesh-target",
-        "chat@public-a".parse().expect("header value"),
-    );
-    let response = app(state).oneshot(request).await.expect("handler responds");
-    let (status, body) = status_and_body(response).await;
+    let (status, body) = post(
+        state,
+        MESH_REROUTE_PATH,
+        &[
+            ("x-mesh-target", "chat@public-a"),
+            ("x-mesh-target", "chat@public-a"),
+        ],
+        "chat",
+    )
+    .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(code(&body), "mesh_invalid_target");
 }
@@ -369,11 +410,7 @@ async fn conflicting_targets_are_named_409() {
         ],
         vec![("x-mesh-target", "chat@public-a,chat@public-a")],
     ] {
-        let response = app(state.clone())
-            .oneshot(turn(&headers, "chat"))
-            .await
-            .expect("handler responds");
-        let (status, body) = status_and_body(response).await;
+        let (status, body) = post(state.clone(), MESH_REROUTE_PATH, &headers, "chat").await;
         assert_eq!(status, StatusCode::CONFLICT, "{headers:?}");
         assert_eq!(code(&body), "mesh_target_conflict");
     }
@@ -399,11 +436,7 @@ async fn retry_budget_is_never_exceeded() {
         )
         .expect("state builds");
 
-        let response = app(state)
-            .oneshot(turn(&[], "chat"))
-            .await
-            .expect("handler responds");
-        let (status, body) = status_and_body(response).await;
+        let (status, body) = post(state, MESH_REROUTE_PATH, &[], "chat").await;
         assert_eq!(status, StatusCode::BAD_GATEWAY);
         assert_eq!(code(&body), "mesh_retry_budget_exhausted");
         // One configured upstream is one candidate: the budget is a ceiling,
@@ -440,24 +473,13 @@ async fn cooling_pinned_target_is_a_named_502_without_reroute() {
         },
     )
     .expect("state builds");
-    let app = app(state);
-
     let pin = [("x-mesh-target", "chat@public-a")];
-    let response = app
-        .clone()
-        .oneshot(turn(&pin, "chat"))
-        .await
-        .expect("handler responds");
-    let (status, body) = status_and_body(response).await;
+    let (status, body) = post(state.clone(), MESH_REROUTE_PATH, &pin, "chat").await;
     assert_eq!(status, StatusCode::BAD_GATEWAY);
     assert_eq!(code(&body), "mesh_retry_budget_exhausted");
     assert_eq!(dead_hits.load(Ordering::SeqCst), 1);
 
-    let response = app
-        .oneshot(turn(&pin, "chat"))
-        .await
-        .expect("handler responds");
-    let (status, body) = status_and_body(response).await;
+    let (status, body) = post(state, MESH_REROUTE_PATH, &pin, "chat").await;
     assert_eq!(status, StatusCode::BAD_GATEWAY);
     assert_eq!(code(&body), "mesh_target_unavailable");
     assert_eq!(
@@ -494,11 +516,7 @@ async fn fallback_order_prefers_the_requested_model_group() {
     ]))
     .expect("state builds");
 
-    let response = app(state)
-        .oneshot(turn(&[], "chat"))
-        .await
-        .expect("handler responds");
-    let (status, body) = status_and_body(response).await;
+    let (status, body) = post(state, MESH_REROUTE_PATH, &[], "chat").await;
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains("chat"));
     assert_eq!(chat_hits.load(Ordering::SeqCst), 1);
@@ -527,24 +545,10 @@ async fn per_provider_cooldown_expires() {
         },
     )
     .expect("state builds");
-    let app = app(state);
+    let first = post(state.clone(), MESH_REROUTE_PATH, &[], "chat").await;
+    assert_eq!(code(&first.1), "mesh_retry_budget_exhausted");
 
-    let first = app
-        .clone()
-        .oneshot(turn(&[], "chat"))
-        .await
-        .expect("handler responds");
-    assert_eq!(
-        code(&status_and_body(first).await.1),
-        "mesh_retry_budget_exhausted"
-    );
-
-    let cooled = app
-        .clone()
-        .oneshot(turn(&[], "chat"))
-        .await
-        .expect("handler responds");
-    let (status, body) = status_and_body(cooled).await;
+    let (status, body) = post(state.clone(), MESH_REROUTE_PATH, &[], "chat").await;
     assert_eq!(status, StatusCode::BAD_GATEWAY);
     assert_eq!(
         code(&body),
@@ -554,11 +558,7 @@ async fn per_provider_cooldown_expires() {
     assert_eq!(hits.load(Ordering::SeqCst), 1);
 
     tokio::time::sleep(Duration::from_millis(300)).await;
-    let after = app
-        .oneshot(turn(&[], "chat"))
-        .await
-        .expect("handler responds");
-    let (status, body) = status_and_body(after).await;
+    let (status, body) = post(state, MESH_REROUTE_PATH, &[], "chat").await;
     assert_eq!(status, StatusCode::BAD_GATEWAY);
     assert_eq!(code(&body), "mesh_retry_budget_exhausted");
     assert_eq!(hits.load(Ordering::SeqCst), 2, "cooldown expired");
@@ -594,11 +594,8 @@ async fn routing_hints_and_credentials_never_reach_the_wire() {
         ("accept-encoding", "gzip"),
         ("connection", "keep-alive"),
     ];
-    let response = app(state)
-        .oneshot(turn(&headers, "chat"))
-        .await
-        .expect("handler responds");
-    assert_eq!(response.status(), StatusCode::OK);
+    let (status, _) = post(state, MESH_REROUTE_PATH, &headers, "chat").await;
+    assert_eq!(status, StatusCode::OK);
 
     let seen = seen.lock().expect("capture lock").clone();
     let wire = &seen[0];
@@ -656,11 +653,14 @@ async fn reroute_metrics_use_bounded_kinds_only() {
     let rejected_before = mesh_metric_count(MeshMetricKind::Rejected);
     let exhausted_before = mesh_metric_count(MeshMetricKind::Exhausted);
     let state = RerouteState::new(&config_with(vec![])).expect("empty state builds");
-    let response = app(state)
-        .oneshot(turn(&[("x-mesh-target", "a,,b")], "chat"))
-        .await
-        .expect("handler responds");
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let (status, _) = post(
+        state,
+        MESH_REROUTE_PATH,
+        &[("x-mesh-target", "a,,b")],
+        "chat",
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
     // Other tests share these process-global counters and run in parallel.
     assert!(mesh_metric_count(MeshMetricKind::Rejected) > rejected_before);
     assert!(mesh_metric_count(MeshMetricKind::Exhausted) >= exhausted_before);

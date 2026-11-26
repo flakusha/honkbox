@@ -33,3 +33,6 @@ The licensing note records a 404 SDXL `license_url`, FLUX.1-schnell `gated` drif
 **Non-goals:**
 
 - No license-policy rewrite, model redistribution or vendored GPL code.
+
+
+git issue: d1930e2

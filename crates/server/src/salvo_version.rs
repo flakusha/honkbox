@@ -76,11 +76,5 @@ pub(crate) fn served_paths() -> Vec<String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn served_paths_come_from_router_filters() {
-        assert_eq!(served_paths(), vec!["/api/version"]);
-    }
-}
+#[path = "salvo_version/tests.rs"]
+mod tests;

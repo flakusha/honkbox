@@ -1,0 +1,238 @@
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
+
+use tokio::sync::broadcast;
+use tokio_util::sync::CancellationToken;
+
+use honkbox_api_types::{JobArtifactRef, JobEvent, JobEventType};
+/// Broadcast capacity for lifecycle events, in events (not bytes). A
+/// subscriber that falls further behind is `Lagged` — surfaced honestly by
+/// the SSE route instead of silently skipped. Small by design: this is a
+/// liveness stream, not a history log.
+pub(super) const EVENT_CHANNEL_CAPACITY: usize = 256;
+
+/// Cap on artifact refs kept per live job. Frames are never capped; the
+/// snapshot only needs enough identity to reconcile a dropped frame.
+pub(super) const MAX_ARTIFACT_REFS: usize = 64;
+
+/// Borrowed selection metadata the producer already holds at emit time.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ArtifactFrameMeta<'a> {
+    pub name: &'a str,
+    pub kind: &'a str,
+    pub index: u32,
+    pub primary: bool,
+}
+
+/// The process-wide registry.
+static REGISTRY: LazyLock<Registry> = LazyLock::new(Registry::default);
+
+/// The shared in-flight job registry.
+pub(crate) fn global() -> &'static Registry {
+    &REGISTRY
+}
+/// Modality of the GPU work behind a job (the `kind` field of `JobInfo`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum JobKind {
+    /// Chat completion (sync `/v1/chat`, `/v1/chat/completions`, or either
+    /// streaming variant — the stream variant is the interruptible one).
+    Chat,
+    /// Embedding batch (`POST /v1/embeddings`).
+    Embeddings,
+    /// Image generation (`POST /v1/images/generations`).
+    Images,
+    /// Speech-to-text (`/v1/transcribe`, `/v1/audio/transcriptions`).
+    Transcribe,
+    /// Text-to-speech (`/v1/synthesize`, `/v1/audio/speech`).
+    Synthesize,
+    /// Speech translation to English (`/v1/audio/translations`).
+    Translations,
+    /// CPU image ops (`POST /v1/image-ops`): decode/transform/encode work
+    /// on the blocking pool — no GPU slot; cancel is honored between
+    /// inputs (one op batch = many work units).
+    ImageOps,
+    /// Blender asset jobs (`POST /v1/jobs/blender`): an external Blender
+    /// process; cancel kills the supervised process group and releases the
+    /// lease immediately.
+    Blender,
+    /// `OpenSCAD` prop jobs (`POST /v1/jobs/openscad`): an external `OpenSCAD`
+    /// process; cancel is honored at the process-group boundary through the
+    /// supervisor's token.
+    OpenScad,
+    /// OCR document ingest (`POST /v1/ocr/ingest`): in-process CPU work;
+    /// cancel is honored between pages of a document.
+    Ocr,
+    /// `ComfyUI` workflow jobs (`POST /v1/jobs/comfyui`): immutable
+    /// operator-authored API-format templates driven by closed typed
+    /// slots. The worker checks the token between upstream steps and
+    /// sends targeted queue/interrupt requests, never a global clear.
+    ComfyUiWorkflow,
+    /// Linear command plans (`POST /v1/commands`): one job for the whole
+    /// chain; cancel is checked between stages, never mid-unit.
+    Command,
+}
+
+impl JobKind {
+    /// Wire label served by `GET /v1/jobs`.
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Chat => "chat",
+            Self::Embeddings => "embeddings",
+            Self::Images => "images",
+            Self::Transcribe => "transcribe",
+            Self::Synthesize => "synthesize",
+            Self::Translations => "translations",
+            Self::ImageOps => "image_ops",
+            Self::Blender => "blender",
+            Self::OpenScad => "openscad",
+            Self::Ocr => "ocr",
+            Self::ComfyUiWorkflow => "comfy_workflow",
+            Self::Command => "command",
+        }
+    }
+}
+
+/// One registry entry: everything `GET /v1/jobs` reports plus the cancel
+/// token the route's worker checks between work units.
+#[derive(Debug)]
+pub(super) struct JobEntry {
+    pub(super) id: String,
+    pub(super) token: CancellationToken,
+    pub(super) kind: JobKind,
+    pub(super) model: Option<String>,
+    pub(super) started_at_ms: u64,
+    /// Monotonic order key: the `seq` stamped on this job `job_registered`
+    /// event (`started_at_ms` ties at millisecond resolution; `HashMap`
+    /// iteration order would be nondeterministic).
+    pub(super) seq: u64,
+    /// Whether the route honors the token — between work units (multi-image
+    /// generations, streaming chat) or by bridging it into an engine-level
+    /// stop (image generations mid-sampling via `sd_cancel_generation`).
+    /// Surfaced verbatim by `cancel` so the response never promises an
+    /// interruption the route cannot deliver.
+    pub(super) interruptible: bool,
+    /// Artifact identities emitted so far (bounded, emission order).
+    pub(super) artifacts: Vec<JobArtifactRef>,
+}
+
+impl JobEntry {
+    /// The event-stream projection of this entry (with the lifecycle
+    /// transition and the cancel-requested flag filled in).
+    pub(super) fn to_event(&self, event: JobEventType, cancelled: bool) -> JobEvent {
+        JobEvent {
+            // Placeholder: `EventBus::publish` stamps the real `seq`.
+            seq: 0,
+            event,
+            id: self.id.clone(),
+            kind: self.kind.label().to_owned(),
+            model: self.model.clone(),
+            started_at_ms: self.started_at_ms,
+            interruptible: self.interruptible,
+            cancelled,
+            step: None,
+            total_steps: None,
+            pct: None,
+            artifact_id: None,
+            sha256: None,
+            size_bytes: None,
+            artifact_name: None,
+            artifact_kind: None,
+            artifact_index: None,
+            artifact_primary: None,
+            annotations: None,
+        }
+    }
+}
+
+/// The two independent facts a cancel establishes, kept separate so no
+/// caller mistakes "the token was marked" for "the work can stop".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CancelOutcome {
+    /// The id was live and its cancel token was marked (`job_cancelled`
+    /// emitted). Always `true` for a found id.
+    pub cancelled: bool,
+    /// The route honors the token and can stop before the work completes.
+    pub interruptible: bool,
+}
+
+/// Registry of live GPU jobs: id → entry. The map lives behind an `Arc` so
+/// each [`JobGuard`](super::guard::JobGuard) unregisters from ITS OWN registry on drop (a locally
+/// built registry in tests behaves exactly like the global one). The
+/// lifecycle-event broadcaster rides alongside: `register`, `cancel`, and
+/// [`JobGuard::drop`](super::guard::JobGuard::drop) are the only emitters, all keyed by the registry.
+/// Central event emit: one `AtomicU64` stamps every event `seq`, appends
+/// it to the bounded replay window, and broadcasts it. All emitters
+/// (`register`, `cancel`, `JobGuard::drop`, progress/result/annotations)
+/// route through [`EventBus::publish`] — no call site stamps its own `seq`.
+#[derive(Debug)]
+pub(super) struct EventBus {
+    pub(super) sender: broadcast::Sender<JobEvent>,
+    seq: AtomicU64,
+    history: Mutex<VecDeque<JobEvent>>,
+}
+
+impl EventBus {
+    /// Stamp `seq`, retain in the replay window, broadcast fire-and-forget.
+    /// Returns the assigned `seq` so `register` can key entry order on it.
+    pub(super) fn publish(&self, mut event: JobEvent) -> u64 {
+        let seq = self.seq.fetch_add(1, Ordering::Relaxed);
+        event.seq = seq;
+        {
+            let mut history = self
+                .history
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            history.push_back(event.clone());
+            while history.len() > EVENT_CHANNEL_CAPACITY {
+                history.pop_front();
+            }
+        }
+        // No live subscriber is a normal idle state, not an error
+        // (observability never back-pressures GPU work).
+        let _ = self.sender.send(event);
+        seq
+    }
+
+    /// Events after `cursor`, oldest first. `Err(skipped)` when the cursor
+    /// predates the retained window: the caller owes one `events_dropped`
+    /// gap marker naming `skipped` instead of a replay.
+    pub(super) fn replay_since(&self, cursor: u64) -> Result<Vec<JobEvent>, u64> {
+        let history = self
+            .history
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(oldest) = history.front().map(|event| event.seq) else {
+            return Ok(Vec::new());
+        };
+        if cursor < oldest {
+            let latest = history.back().map_or(oldest, |event| event.seq);
+            return Err(latest - cursor);
+        }
+        Ok(history
+            .iter()
+            .filter(|event| event.seq > cursor)
+            .cloned()
+            .collect())
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct Registry {
+    pub(super) entries: Arc<Mutex<HashMap<String, JobEntry>>>,
+    pub(super) bus: Arc<EventBus>,
+}
+
+impl Default for Registry {
+    fn default() -> Self {
+        let (events, _) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
+        Self {
+            entries: Arc::default(),
+            bus: Arc::new(EventBus {
+                sender: events,
+                seq: AtomicU64::new(0),
+                history: Mutex::new(VecDeque::new()),
+            }),
+        }
+    }
+}

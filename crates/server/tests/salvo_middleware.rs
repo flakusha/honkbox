@@ -34,6 +34,8 @@ mod downloads;
 #[allow(dead_code)]
 #[path = "../src/formats.rs"]
 mod formats;
+#[path = "../src/job_journal.rs"]
+mod job_journal;
 #[allow(dead_code)]
 #[path = "../src/jobs.rs"]
 mod jobs;
@@ -167,7 +169,7 @@ async fn ui(res: &mut Response) {
     res.render(Text::Plain("ui"));
 }
 
-/// API routes get the hoops; `/ui` is outside them, like axum's fallback.
+/// API routes get the hoops; `/ui` is a sibling branch outside them.
 fn router(key_env: &str) -> Router {
     let api = Router::new()
         .push(Router::with_path("health").get(probe))
@@ -299,8 +301,8 @@ async fn sse_response_has_no_content_encoding() {
     server.shutdown().await;
 }
 
-/// The assembled salvo router serves the cutover surface with the same hoops
-/// as the old axum stack: probes stay open, API routes need the bearer key.
+/// The assembled salvo router serves the cutover surface with the same hoops:
+/// probes stay open, API routes need the bearer key.
 #[tokio::test]
 async fn assembled_salvo_router_serves_cutover_surface() {
     let key_env = "HONKBOX_SALVO_CUTOVER_KEY";
@@ -342,7 +344,7 @@ async fn assembled_salvo_router_serves_cutover_surface() {
 /// The salvo front serves the `/comfyui/start` alias with the same hoops:
 /// bearer gate, then the honest 501 when no manager is installed.
 #[tokio::test]
-async fn salvo_comfyui_start_alias_matches_axum_branches() {
+async fn comfyui_start_alias_keeps_bearer_and_501() {
     let key_env = "HONKBOX_SALVO_COMFYUI_START_KEY";
     set_env_var(key_env, Some("comfyui-start-key"));
     let cfg = config(key_env);
@@ -362,6 +364,31 @@ async fn salvo_comfyui_start_alias_matches_axum_branches() {
         .await;
     assert_eq!(down.status, StatusCode::NOT_IMPLEMENTED);
     assert!(down.text().contains("comfyui unavailable"));
+
+    server.shutdown().await;
+    set_env_var(key_env, None);
+}
+
+#[tokio::test]
+async fn salvo_openscad_malformed_json_uses_the_typed_error_envelope() {
+    let key_env = "HONKBOX_SALVO_OPENSCAD_INVALID_KEY";
+    set_env_var(key_env, Some("openscad-invalid-key"));
+    let cfg = config(key_env);
+    let server = TestServer::start(salvo_app::router(&cfg)).await;
+
+    let invalid = server
+        .request(
+            TestServer::client()
+                .post(server.url("/v1/jobs/openscad"))
+                .bearer_auth("openscad-invalid-key")
+                .header(CONTENT_TYPE, "application/json")
+                .body("{"),
+        )
+        .await;
+    assert_eq!(invalid.status, StatusCode::BAD_REQUEST);
+    let body: Value = invalid.json().expect("typed error JSON");
+    assert_eq!(body["error"]["code"], "openscad_request_invalid");
+    assert!(invalid.headers.get("x-job-id").is_none());
 
     server.shutdown().await;
     set_env_var(key_env, None);

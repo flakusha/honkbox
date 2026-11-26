@@ -1,6 +1,20 @@
 # TASK: model identity and provenance contract
 
-Status: proposed
+> **SUPERSEDED (2026-12-02):** The Axum/Salvo parity caveat below predates
+> axum retirement (`debba50`, `5a3d8f8`); JWT verification is framework-neutral
+> and runs in the Salvo bearer hoop. Text below is retained as history and
+> corrected where its current-state claim no longer holds.
+
+Status: in_progress
+
+## Remaining
+
+- Server/api-types provenance surface beyond the landed registry core (persisted verdicts
+  surviving restart, admin read/write authorization projection) — only the registry core is
+  recorded as landed (`FIXED-TASK-model-provenance-contract-registry-core.md`, dafbf7c6,
+  registry tests 51/51).
+
+Status evidence: registry-core landing intercom in .tmp/intercom, squash dafbf7c6 (reconciled 2026-11-29)
 Priority: P1
 Epic: epic-binary-formats
 Owner: unassigned
@@ -88,7 +102,7 @@ Resources: tiny local GGUF/safetensors/JSON fixtures, per-test registry DB and m
   the internal continuation of an admin-authorized download are the only
   registry mutation paths. Model,
   component and capability reads remain behind the existing `read` scope;
-  mutations retain `write`/`admin` scope checks in both Axum and Salvo.
+  mutations retain `write`/`admin` scope checks in the Salvo router.
 - Component fixtures prove projector/encoder/VAE/adapter relations, required
   component absence, and restrictive-parent license propagation. A Qwen Apache
   encoder inside MiniMax H3 does not make the H3 composite Apache-2.0.
@@ -104,11 +118,14 @@ Resources: tiny local GGUF/safetensors/JSON fixtures, per-test registry DB and m
   while identity, digest, component or policy-result changes do.
 - A fake network guard fails the test if catalog refresh/probe attempts any HTTP.
   Restricted/gated fixtures record zero fetch attempts and zero bundle writes.
-- Both router stacks reject missing/invalid credentials, expired or badly signed
-  JWTs, wrong configured issuer/audience and insufficient read/write/admin scope
-  before any registry read or mutation. Successful env-key fixtures prove DTO
-  parity; Axum-only JWT acceptance is not claimed as Salvo parity, and this ticket
-  adds no token issuance/revocation engine. Response projections never include
+- Salvo auth rejects missing/invalid credentials, expired or badly signed JWTs,
+  wrong configured issuer/audience and insufficient read/write/admin scope before
+  any registry read or mutation. JWT verification is framework-neutral
+  (`routes/middleware.rs`) and invoked by the Salvo bearer hoop; the "Axum-only
+  JWT acceptance" caveat is obsolete after `debba50` / `5a3d8f8`.
+  `crates/server/tests/auth.rs` covers the env-key arm with default JWT config
+  (no JWT token fixtures), and this ticket adds no token issuance/revocation
+  engine. Response projections never include
   token values, unredacted source URLs or caller-selected DB paths; capability
   omission is not used as an authorization control.
 - After DTO implementation, `/v1/capabilities` advertises the provenance schema,
@@ -124,3 +141,5 @@ No automatic Hub/card/license fetch, remote attestation, legal determination,
 weight bundling, signature service, output-ownership guarantee, or per-user
 tenancy. Exact remote revision/digest remains unknown unless local evidence
 supplies it. Future tenancy requires explicit per-resource authorization.
+
+git issue: b02d3a2

@@ -3,7 +3,9 @@
 Owner: omp (2026-11-19 user call: Opus/FLAC desirable now)
 Priority: P0
 Epic: epic-output-formats
-Status: finished
+Status: done
+
+Status evidence: commit 21d349c + FIXED-FEAT-audio-output-formats.md; in-ticket Verification (2026-11-19) 19/19 (reconciled 2026-11-29)
 Acceptance: `/v1/audio/speech` supports at least one additional container (Opus or FLAC) alongside WAV/PCM16.
 Verification: `cargo test --locked -p honkbox-server`, `bun run codegen:check`, `bun run lint:rs`
 Links: `.tmp/research/ReviewedOutput-Formats.md` §2

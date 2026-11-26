@@ -20,3 +20,6 @@ Resources: per-test temp video/audio fixtures; no shared ComfyUI output dir
 - `mix_original` provably contains both the original waveform and the generated track in the fixture; clipping is bounded by the allowed gain range.
 - `reference_original` uses only a short reference and does not silently replace the source audio track.
 - LTX-2 and MiniMax-H3 weights/audio stay user-supplied; honkbox downloads, mirrors and bundles none of them.
+
+
+git issue: 4fa89a8

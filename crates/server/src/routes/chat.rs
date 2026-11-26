@@ -3,28 +3,64 @@
 //! Extracted from `routes.rs`; the router registrations and the `OpenAPI`
 //! coverage gate stay there.
 
-use std::convert::Infallible;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 
-use axum::{
-    Json,
-    extract::State,
-    http::StatusCode,
-    response::{IntoResponse, Response, sse::Event, sse::Sse},
-};
 use honkbox_api_types::{ChatRequest, ChatResponse};
 use honkbox_llm_worker::{LlmPipeline, RequestCancel};
+use salvo::http::{HeaderValue, ResBody, StatusCode, header};
+use salvo::prelude::Response;
 use tokio::sync::mpsc;
 use tokio_stream::{Stream, wrappers::UnboundedReceiverStream};
 
 use super::AppConfig;
 use super::chat_prep::{
-    admit_then_register, chat_pipeline, chat_unsupported_message, clamp_ttl_seconds,
-    vision_rejection, with_job_id, worker_messages, worker_request_base,
+    admit_then_register, chat_pipeline_with_prefix, chat_unsupported_message,
+    prefix_layout_from_dto, vision_rejection, with_job_id, worker_messages, worker_request_base,
 };
+use super::openai_constraints::json_response;
+use crate::swap::{advice_from, clamp_keep_alive};
+
+/// Admission journal for one native chat job. Only the request shape and a
+/// digest of the turns are recorded — prompt text never enters the record.
+fn admit_journal(
+    config: &AppConfig,
+    job_id: &str,
+    slug: &str,
+    req: &ChatRequest,
+) -> Option<crate::job_journal::Guard> {
+    let turns = serde_json::to_vec(&req.messages).unwrap_or_default();
+    let plan = serde_json::json!({
+        "kind": "chat",
+        "route": "native",
+        "model": slug,
+        "messages_sha256": crate::job_journal::hash_parts(&[&turns]),
+        "max_tokens": req.max_tokens,
+        "temperature": req.temperature,
+        "code_version": env!("CARGO_PKG_VERSION"),
+    });
+    let hash = match crate::job_journal::hash_json(&plan) {
+        Ok(hash) => hash,
+        Err(err) => {
+            tracing::warn!(error = %err, "cannot hash chat journal plan");
+            return None;
+        }
+    };
+    match crate::job_journal::admit(
+        config.data_dir.as_deref(),
+        job_id,
+        &hash,
+        crate::job_journal::stages::CHAT,
+    ) {
+        Ok(guard) => guard,
+        Err(err) => {
+            tracing::warn!(error = %err, "cannot create chat job journal");
+            None
+        }
+    }
+}
 
 /// `POST /v1/chat`: sync worker call inside `spawn_blocking`; the residency
 /// lease is held across the call. Only the server edge is async.
@@ -40,8 +76,8 @@ use super::chat_prep::{
     )
 )]
 pub(crate) async fn post_chat(
-    State(config): State<AppConfig>,
-    Json(req): Json<ChatRequest>,
+    config: AppConfig,
+    req: ChatRequest,
 ) -> Result<Response, (StatusCode, String)> {
     let catalog = config.catalog_snapshot();
     super::validate_model(Some(&req.model), config.llm_model.as_deref(), &catalog)
@@ -69,10 +105,25 @@ pub(crate) async fn post_chat(
     {
         return Err((StatusCode::BAD_REQUEST, message));
     }
-    let pipe = chat_pipeline(
+    let prefix_layout = req
+        .prefix_layout
+        .as_ref()
+        .map(prefix_layout_from_dto)
+        .transpose()?;
+    let validated = super::chat_prep::validate_features(
+        req.features.as_ref(),
+        &super::capabilities::llm_feature_advertisement(&config),
+    )
+    .map_err(|(param, message)| (StatusCode::BAD_REQUEST, format!("{param}: {message}")))?;
+    let resolved = chat_pipeline_with_prefix(
         &config,
         &slug,
-        clamp_ttl_seconds(config.swap_max_ttl, req.ttl_seconds),
+        prefix_layout,
+        clamp_keep_alive(
+            config.swap_max_ttl,
+            advice_from(req.ttl_seconds, req.keep_alive.clone()),
+        ),
+        validated.kv_override,
     )
     .await?;
     // NEW-3: take the GPU slot first, then register the in-flight job. A
@@ -90,16 +141,24 @@ pub(crate) async fn post_chat(
         Ok(pair) => pair,
         Err(error) => return Err(error),
     };
+    let mut journal = admit_journal(&config, job.id(), &slug, &req);
+    if let Some(journal) = journal.as_mut()
+        && let Err(err) = journal.start(crate::job_journal::stages::INFER)
+    {
+        tracing::warn!(error = %err, "cannot start chat journal stage");
+    }
     let worker_req = worker_request_base(
         slug,
         worker_messages(&req.messages),
         req.max_tokens,
         req.temperature,
+        validated.spec,
+        resolved.identity,
     )
     .map_err(|message| (StatusCode::BAD_REQUEST, message))?;
     let reply = tokio::task::spawn_blocking(move || {
         let _lease = lease;
-        pipe.complete(&worker_req).map_err(|err| {
+        resolved.pipe.complete(&worker_req).map_err(|err| {
             let (status, _, message) = super::openai_constraints::llm_error_class(&err);
             (status, message)
         })
@@ -111,14 +170,22 @@ pub(crate) async fn post_chat(
             format!("chat task failed: {err}"),
         )
     })??;
+    if let Some(journal) = journal.as_mut()
+        && let Err(err) =
+            journal.succeed(crate::job_journal::stages::INFER, &[reply.text.as_bytes()])
+    {
+        tracing::warn!(error = %err, "cannot settle chat job journal");
+    }
     Ok(with_job_id(
-        Json(ChatResponse {
-            backend_id: reply.backend_id,
-            text: reply.text,
-            tokens: reply.tokens,
-            millis: reply.millis,
-        })
-        .into_response(),
+        json_response(
+            StatusCode::OK,
+            ChatResponse {
+                backend_id: reply.backend_id,
+                text: reply.text,
+                tokens: reply.tokens,
+                millis: reply.millis,
+            },
+        ),
         job.id(),
     ))
 }
@@ -147,6 +214,35 @@ pub(super) fn watch_job_cancel(
         cancel.cancel();
     })
     .abort_handle()
+}
+
+/// Render a live SSE stream into a Salvo response, keeping the original
+/// `text/event-stream` + `no-cache` headers. Frames carry `data: ...\n\n`.
+pub(super) fn sse_response<S>(stream: S, job_id: &str) -> Response
+where
+    S: Stream<Item = Result<String, std::io::Error>> + Send + Unpin + 'static,
+{
+    let mut response = Response::new();
+    response.status_code(StatusCode::OK);
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/event-stream"),
+    );
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    response.body = ResBody::stream(stream);
+    with_job_id(response, job_id)
+}
+
+/// One SSE data frame (payloads are single-line JSON or `[DONE]`).
+#[allow(
+    clippy::needless_pass_by_value,
+    clippy::unnecessary_wraps,
+    reason = "SSE stream item type and owned caller payloads are fixed"
+)]
+pub(super) fn sse_data(data: String) -> Result<String, std::io::Error> {
+    Ok(format!("data: {data}\n\n"))
 }
 
 /// SSE body wrapper: dropping the body (client disconnect, or the stream
@@ -213,9 +309,13 @@ impl<S> Drop for CancelOnDrop<S> {
         (status = 500, description = "Inference failed")
     )
 )]
+#[allow(
+    clippy::too_many_lines,
+    reason = "handler shape keeps lease/cancel ordering together"
+)]
 pub(crate) async fn post_chat_stream(
-    State(config): State<AppConfig>,
-    Json(req): Json<ChatRequest>,
+    config: AppConfig,
+    req: ChatRequest,
 ) -> Result<Response, (StatusCode, String)> {
     let catalog = config.catalog_snapshot();
     super::validate_model(Some(&req.model), config.llm_model.as_deref(), &catalog)
@@ -237,10 +337,25 @@ pub(crate) async fn post_chat_stream(
     {
         return Err((StatusCode::BAD_REQUEST, message));
     }
-    let pipe = chat_pipeline(
+    let prefix_layout = req
+        .prefix_layout
+        .as_ref()
+        .map(prefix_layout_from_dto)
+        .transpose()?;
+    let validated = super::chat_prep::validate_features(
+        req.features.as_ref(),
+        &super::capabilities::llm_feature_advertisement(&config),
+    )
+    .map_err(|(param, message)| (StatusCode::BAD_REQUEST, format!("{param}: {message}")))?;
+    let resolved = chat_pipeline_with_prefix(
         &config,
         &slug,
-        clamp_ttl_seconds(config.swap_max_ttl, req.ttl_seconds),
+        prefix_layout,
+        clamp_keep_alive(
+            config.swap_max_ttl,
+            advice_from(req.ttl_seconds, req.keep_alive.clone()),
+        ),
+        validated.kv_override,
     )
     .await?;
     let worker_req = worker_request_base(
@@ -248,9 +363,11 @@ pub(crate) async fn post_chat_stream(
         worker_messages(&req.messages),
         req.max_tokens,
         req.temperature,
+        validated.spec,
+        resolved.identity,
     )
     .map_err(|message| (StatusCode::BAD_REQUEST, message))?;
-    let (tx, rx) = mpsc::unbounded_channel::<Result<Event, Infallible>>();
+    let (tx, rx) = mpsc::unbounded_channel::<Result<String, std::io::Error>>();
     let cancelled = Arc::new(AtomicBool::new(false));
     let cancel = RequestCancel::new();
     // Set by the worker after the terminal frame: a normal end must not
@@ -265,12 +382,13 @@ pub(crate) async fn post_chat_stream(
         crate::jobs_registry::global(),
         crate::admission::acquire(honkbox_residency::ResourceKind::Llm).await,
         crate::jobs_registry::JobKind::Chat,
-        Some(slug),
+        Some(slug.clone()),
         true,
     ) {
         Ok(pair) => pair,
         Err(error) => return Err(error),
     };
+    let journal = admit_journal(&config, job.id(), &slug, &req);
     // NEW-3: only an admitted stream is registry-visible and
     // interruptible — its cancel token is checked at every token boundary
     // below (the same abort-at-next-boundary path an SSE disconnect takes).
@@ -281,7 +399,7 @@ pub(crate) async fn post_chat_stream(
     let lease_slot = Arc::new(Mutex::new(None::<crate::admission::GpuLease>));
     // Separate handle for the SSE body: the worker closure consumes its own
     // clone, the drop path calls `abort` through this one.
-    let abort_pipe = Arc::clone(&pipe);
+    let abort_pipe = Arc::clone(&resolved.pipe);
     let worker_cancel = cancel.clone();
     let body_cancel = cancel.clone();
     let worker_cancelled = cancelled.clone();
@@ -290,6 +408,13 @@ pub(crate) async fn post_chat_stream(
     let worker_done = done.clone();
     let job_id = job.id().to_owned();
     let worker = tokio::task::spawn_blocking(move || {
+        let mut journal = journal;
+        let mut output = Vec::new();
+        if let Some(journal) = journal.as_mut()
+            && let Err(err) = journal.start(crate::job_journal::stages::INFER)
+        {
+            tracing::warn!(error = %err, "cannot start chat stream journal stage");
+        }
         // The job guard rides with the worker: the registry entry lives
         // exactly as long as the stream (the JoinHandle is dropped/detached
         // when the SSE body goes away, the task still unwinds and
@@ -298,23 +423,24 @@ pub(crate) async fn post_chat_stream(
         *lease_slot
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(lease);
-        let result = pipe.complete_stream_cancellable(
+        let result = resolved.pipe.complete_stream_cancellable(
             &worker_req,
             &mut |token: &str| {
                 if worker_cancelled.load(Ordering::Relaxed) || job_token.is_cancelled() {
                     // Also abort the FFI loop itself, not just delivery
                     // (disconnect, or `POST /v1/jobs/{id}/cancel`).
                     worker_cancel.cancel();
-                    pipe.abort();
+                    resolved.pipe.abort();
                     free_gpu_lease(&lease_slot);
                     return;
                 }
+                output.extend_from_slice(token.as_bytes());
                 let data = serde_json::json!({ "token": token }).to_string();
-                if tx.send(Ok(Event::default().data(data))).is_err() {
+                if tx.send(sse_data(data)).is_err() {
                     // Receiver gone without the drop guard (drop raced the send).
                     worker_cancelled.store(true, Ordering::Relaxed);
                     worker_cancel.cancel();
-                    pipe.abort();
+                    resolved.pipe.abort();
                     free_gpu_lease(&lease_slot);
                 }
             },
@@ -323,18 +449,30 @@ pub(crate) async fn post_chat_stream(
         // Set before terminal frames: the body can drop as `[DONE]` is read.
         worker_done.store(true, Ordering::Relaxed);
         // A disconnect between the last token and completion frees here.
+        let cancelled = worker_cancelled.load(Ordering::Relaxed) || job_token.is_cancelled();
+        if let Some(journal) = journal.as_mut() {
+            if cancelled {
+                journal.cancel();
+            } else if result.is_err() {
+                journal.fail("chat stream inference failed");
+            } else if let Err(err) =
+                journal.succeed(crate::job_journal::stages::INFER, &[output.as_slice()])
+            {
+                tracing::warn!(error = %err, "cannot settle chat stream journal");
+            }
+        }
         free_gpu_lease(&lease_slot);
         if let Err(err) = result {
             // loop-lore's parser reads `data:` only: a terminal error must
             // be a JSON data frame with no `[DONE]` after it.
             let payload = serde_json::json!({ "error": format!("chat failed: {err}") }).to_string();
-            let _ = tx.send(Ok(Event::default().data(payload)));
+            let _ = tx.send(sse_data(payload));
         } else {
-            let _ = tx.send(Ok(Event::default().data("[DONE]")));
+            let _ = tx.send(sse_data("[DONE]".to_owned()));
         }
     });
-    Ok(with_job_id(
-        Sse::new(CancelOnDrop {
+    Ok(sse_response(
+        CancelOnDrop {
             inner: UnboundedReceiverStream::new(rx),
             cancelled,
             done,
@@ -342,35 +480,11 @@ pub(crate) async fn post_chat_stream(
             cancel: body_cancel,
             job_cancel_watcher: Some(job_cancel_watcher),
             _worker: worker,
-        })
-        .into_response(),
+        },
         &job_id,
     ))
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use tokio_util::sync::CancellationToken;
-
-    #[tokio::test]
-    async fn job_cancel_watcher_sets_only_its_request_cancel() {
-        let token = CancellationToken::new();
-        let request_cancel = RequestCancel::new();
-        let sibling = RequestCancel::new();
-        let handle = watch_job_cancel(token.clone(), request_cancel.clone());
-
-        token.cancel();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
-        while !request_cancel.is_cancelled() && std::time::Instant::now() < deadline {
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-
-        assert!(
-            request_cancel.is_cancelled(),
-            "job cancel did not reach the reader"
-        );
-        assert!(!sibling.is_cancelled(), "sibling request was cancelled");
-        handle.abort();
-    }
-}
+#[path = "chat/tests.rs"]
+mod tests;

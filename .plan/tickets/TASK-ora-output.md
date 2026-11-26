@@ -1,6 +1,14 @@
 # TASK: OpenRaster output
 
-Status: proposed
+Status: in_progress
+
+## Remaining
+
+- ORA write/output path: editor jobs emitting `result.ora` (zip with `stack.xml`, relative
+  paths, PNG layers) — only the ORA **read** path (TASK-svg-ora-support) is on master
+  (`routes/ora.rs`, `read_ora`/`flatten_ora` in `image_ops_exec.rs`).
+
+Status evidence: ORA read path on master (reconciled 2026-11-29)
 Priority: P2
 Epic: epic-editor-integration
 Owner: unassigned

@@ -10,7 +10,7 @@ license = "AGPL-3.0-or-later"
 publish = false
 
 [workspace.dependencies]
-axum = { version = "0.8.9", features = ["multipart"] }
+bytes = "1"
 salvo = { version = "=1.1.2", default-features = false, features = ["oapi", "server", "server-handle", "socket2", "http1", "compression", "affix-state"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time", "fs", "net"] }
 serde = { version = "1", features = ["derive"] }
@@ -28,7 +28,7 @@ home = "0.5"
 # (CVE-2026-119375, WAL page-size memory exposure in older bundles).
 rusqlite = { version = "0.41", features = ["bundled"] }
 toml = "1"
-llama-cpp-4 = "0.11"
+llama-cpp-4 = "0.12"
 honkbox-registry = { path = "crates/registry" }
 
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "exr"] }
@@ -57,14 +57,6 @@ jsonwebtoken = "9"
 # collects the run's output artifacts. Both are already in Cargo.lock.
 rustix = { version = "1.1", features = ["process"] }
 glob = "0.3"
-# Response compression (FEAT-response-compression): gzip + brotli encoders.
-# The predicate set (SSE/image/grpc exclusion, size floor) is always
-# compiled — no filter feature in tower-http 0.6. Encoders reuse
-# lock-resident flate2/brotli via async-compression — no new heavy tree.
-tower-http = { version = "0.6", default-features = false, features = [
-    "compression-gzip",
-    "compression-br",
-] }
 honkbox-residency = { path = "crates/residency" }
 honkbox-sd-core = { path = "crates/sd-core" }
 honkbox-ash-backend = { path = "crates/ash-backend" }
@@ -97,39 +89,61 @@ missing_errors_doc = "allow"
 missing_panics_doc = "allow"
 must_use_candidate = "allow"
 
-# Profiles: dev stays Cargo default (fast incremental rebuilds).
+# Profiles: dev stays Cargo default (opt-level 0, fast incremental rebuilds).
 # Deferred (add only when measured): fat LTO (when thin-LTO gains plateau and slower links affordable);
 # codegen-units = 1 (when single-digit % runtime beats link parallelism); panic = "abort"
 # (when binary size/panic-unwind cost measured and abort acceptable); custom profiles
 # e.g. dist/release-fast (when a second release tradeoff is actually used);
 # per-package overrides (when one crate provably needs different opts).
-# Optimize dependency code in dev builds too: Cargo's default opt-level 0 makes
-# pure-Rust compute deps (e.g. image decode/resize in honkbox-sd-core) unusably
-# slow at inference time. Workspace crates stay at opt-level 0, so incremental
-# rebuilds of our own code stay fast; only the initial cold dep build costs more.
-# NOTE: this does NOT speed up the C/C++ backends. stable-diffusion.cpp
-# (vendor/diffusion-rs), llama.cpp (llama-cpp-sys), whisper.cpp (whisper-rs) and
-# ONNX Runtime (ort) are cmake/foreign builds — their optimization is governed
-# by their own build flags (vendor_patches / vendor.manifest.toml and
-# .cargo/config.toml env), not by Rust opt-level.
-[profile.dev.package."*"]
-opt-level = 3
+# `dev-opt` is the opt-in profile for usable inference speed from a dev
+# build: same as dev but with optimized dependencies. Default `dev` stays
+# O0 — taxing every debug build with O3 codegen slowed iteration for code
+# paths that never run models. NOTE: neither profile speeds up the C/C++
+# backends. stable-diffusion.cpp (vendor/diffusion-rs), llama.cpp
+# (llama-cpp-sys), whisper.cpp (whisper-rs) and ONNX Runtime (ort) are
+# cmake/foreign builds — their optimization is governed by their own build
+# flags (vendor_patches / vendor.manifest.toml and .cargo/config.toml env),
+# not by Rust opt-level. Pair with `--no-default-features` for the fastest
+# iteration (CPU-only, no Vulkan/cmake shader builds).
+[profile.dev-opt]
+inherits = "dev"
+[profile.dev-opt.package."*"]
+opt-level = 2
 
 [profile.release]
 strip = "debuginfo"
 lto = "thin"
 
 # Pin bump: sd.cpp master-1104 (5dcfa79) vendored in-repo (local-first; no upstream remote) + Rust FFI port to the new C ABI.
+# Deterministic llama.cpp CMake configuration read by the vendored
+# llama-cpp-sys-4 0.12.0 build script (its own metadata reader, section
+# `[workspace.metadata.llama-cpp-sys-4.cmake]`; only LLAMA_* keys accepted):
+# upstream defaults LLAMA_OPENSSL on, which would link a second TLS stack
+# into `common` that nothing in honkbox uses. LLAMA_NO_SCCACHE lives in
+# .cargo/config.toml [env] instead — it is a build-script knob with no
+# CMake equivalent (the build script refuses to pass it through as
+# -DLLAMA_*), and disabling sccache removes the CI failure mode where the
+# build script's sccache-wrapped compilers die on `connection reset`.
+[workspace.metadata.llama-cpp-sys-4.cmake]
+LLAMA_OPENSSL = "OFF"
+
 [patch.crates-io]
 diffusion-rs = { path = "vendor/diffusion-rs" }
 diffusion-rs-sys = { path = "vendor/diffusion-rs/sys" }
-# llama-cpp-sys-4 0.11.0: vendored (crates.io tarball, sha256-pinned in
+# llama-cpp-sys-4 0.12.0: vendored (crates.io tarball, sha256-pinned in
 # vendor.manifest.toml) so the mtmd/vision path can link — the published
 # build script never links the `vendor-hash` archive its mtmd-helper.cpp
-# references (`undefined symbol: hash_sha256_hex`); the patch adds the
-# missing build-tree link directive. Landed by `bun scripts/vendor-patches.ts
-# sync`; the [vendor.crate] manifest entry carries the pin.
-llama-cpp-sys-4 = { path = "vendor/llama-cpp-sys-4-0.11.0" }
+# references (`undefined symbol: hash_sha256_hex`; still unfixed upstream at
+# 0.12.0); the patch adds the missing build-tree link directive. Landed by
+# `bun scripts/vendor-patches.ts sync`; the [vendor.crate] manifest entry
+# carries the pin.
+llama-cpp-sys-4 = { path = "vendor/llama-cpp-sys-4-0.12.0" }
+# llama-cpp-4 0.12.0: vendored (crates.io tarball, sha256-pinned in
+# vendor.manifest.toml) so the MoE expert-cache CPU-share knob has a safe
+# builder — the published crate exposes `with_moe_cache_size` but keeps its
+# params struct `pub(crate)`, leaving `moe_cache_cpu_share` unreachable; the
+# `1100` patch adds the missing chainable builder (TASK-llm-moe-cache-exposure).
+llama-cpp-4 = { path = "vendor/llama-cpp-4-0.12.0" }
 # audio-cpp-sys 0.9.0: vendored (crates.io tarball, sha256-pinned in
 # vendor.manifest.toml) for the audio.cpp STT backend (`audio-cpp` feature,
 # TASK-audiocpp-stt-provider). The published build script clones UNPINNED
@@ -138,3 +152,8 @@ llama-cpp-sys-4 = { path = "vendor/llama-cpp-sys-4-0.11.0" }
 # landing, applied by `bun scripts/vendor-patches.ts sync`) selects the
 # offline, reproducible strategy instead.
 audio-cpp-sys = { path = "vendor/audio-cpp-sys-0.9.0" }
+# whisper-rs-sys 0.15.0: vendored (crates.io tarball, sha256-pinned in
+# vendor.manifest.toml) so its whisper.cpp ggml archives can be localized like
+# sd.cpp's (0007) instead of exporting duplicate ggml globals. Landed by
+# `bun scripts/vendor-patches.ts sync`; the crate pin is in the manifest.
+whisper-rs-sys = { path = "vendor/whisper-rs-sys-0.15.0" }

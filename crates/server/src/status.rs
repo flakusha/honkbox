@@ -5,14 +5,13 @@
 
 use std::sync::{LazyLock, PoisonError, RwLock};
 
-use axum::{
-    Json,
-    response::{IntoResponse, Response},
-};
+use salvo::http::{HeaderValue, Response, header};
+use salvo::prelude::Json;
 use serde::Serialize;
 
 /// Hard cap on stored warnings, so neither the store nor the response grows
 /// with config history.
+#[cfg_attr(test, allow(dead_code))]
 const MAX_WARNINGS: usize = 64;
 
 static WARNINGS: LazyLock<RwLock<Vec<String>>> = LazyLock::new(|| RwLock::new(Vec::new()));
@@ -32,6 +31,7 @@ pub(crate) struct StatusWarning {
     pub(crate) source: String,
 }
 
+#[cfg_attr(test, allow(dead_code))]
 fn store(warnings: Vec<String>) {
     let mut warnings = warnings;
     warnings.truncate(MAX_WARNINGS);
@@ -39,12 +39,14 @@ fn store(warnings: Vec<String>) {
 }
 
 /// Publish the non-fatal notices collected at startup (overwrites prior set).
+#[cfg_attr(test, allow(dead_code))]
 pub(crate) fn set_warnings(warnings: Vec<String>) {
     store(warnings);
 }
 
 /// Overwrite the store from an isolated test, with the same clamp as prod.
 #[cfg(test)]
+#[allow(dead_code)]
 pub(crate) fn set_warnings_for_tests(warnings: Vec<String>) {
     store(warnings);
 }
@@ -71,6 +73,12 @@ pub(crate) fn warnings_document() -> StatusWarnings {
     path = "/v1/status/warnings",
     responses((status = 200, description = "Bounded startup warnings", body = String))
 )]
-pub(crate) async fn get_status_warnings_axum() -> Response {
-    Json(warnings_document()).into_response()
+pub(crate) async fn get_status_warnings() -> Response {
+    let mut response = Response::new();
+    response.render(Json(warnings_document()));
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    response
 }

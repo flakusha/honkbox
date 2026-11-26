@@ -49,3 +49,6 @@ Verification commands were not run in this lane (docs-only lane, no cargo build)
 
 - New capability rows for FreeCAD/MuseScore/REAPER/Natron/QGIS/Scribus (gated on H-ADD1–H-ADD6 preconditions).
 - Second capability registry or agent framework.
+
+
+git issue: bc0bc9b

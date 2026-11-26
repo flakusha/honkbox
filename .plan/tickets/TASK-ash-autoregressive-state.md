@@ -120,3 +120,6 @@ Any Qwen/LFM/model graph; GGUF parsing/dequantization; tokenizer or sampler;
 family tensor maps; real weights or downloads; response/prefix caching;
 cross-request KV reuse; default speculative decoding; hosted llama-server changes;
 multi-GPU/tensor parallelism; performance, quality, availability or VRAM claims.
+
+
+git issue: 4e2eb71

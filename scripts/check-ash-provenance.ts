@@ -29,6 +29,7 @@ if (missing.length > 0) {
   for (const path of missing) {
     console.error(`  ${path}`);
   }
+
   process.exit(1);
 }
 

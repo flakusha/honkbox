@@ -27,6 +27,8 @@ mod downloads;
 #[allow(dead_code)]
 #[path = "../src/formats.rs"]
 mod formats;
+#[path = "../src/job_journal.rs"]
+mod job_journal;
 #[allow(dead_code)]
 #[path = "../src/jobs.rs"]
 mod jobs;
@@ -45,6 +47,21 @@ mod raster;
 #[path = "../src/routes.rs"]
 mod routes;
 #[allow(dead_code)]
+#[path = "../src/salvo_app.rs"]
+mod salvo_app;
+#[allow(dead_code)]
+#[path = "../src/salvo_middleware.rs"]
+mod salvo_middleware;
+#[allow(dead_code)]
+#[path = "../src/salvo_routes/mod.rs"]
+mod salvo_routes;
+#[allow(dead_code)]
+#[path = "../src/salvo_support.rs"]
+mod salvo_support;
+#[allow(dead_code)]
+#[path = "../src/salvo_version.rs"]
+mod salvo_version;
+#[allow(dead_code)]
 #[path = "../src/svg.rs"]
 mod svg;
 #[allow(dead_code)]
@@ -54,22 +71,21 @@ mod swap;
 #[path = "../src/texture_postprocess.rs"]
 mod texture_postprocess;
 
+#[path = "support/listener.rs"]
+mod listener;
+
 use std::sync::{Arc, LazyLock, RwLock};
 
-use axum::{
-    Router,
-    body::{Body, to_bytes},
-    http::{Request, StatusCode},
-};
 use base64::Engine as _;
 use honkbox_api_types::{ModelCapabilities, ModelCatalog, ModelCatalogEntry, ModelKind};
 use honkbox_audio_worker::{StubStt, StubTts};
 use honkbox_llm_worker::StubLlm;
 use image::GenericImageView;
+use listener::TestServer;
+use reqwest::StatusCode;
 use serde_json::{Value, json};
-use tower::ServiceExt as _;
 
-use routes::{AppConfig, AuthConfig, app};
+use routes::{AppConfig, AuthConfig};
 
 /// Serializes the process-global GPU slot across this binary's tests.
 static SLOT_LOCK: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(|| tokio::sync::Mutex::new(()));
@@ -121,12 +137,12 @@ impl honkbox_sd_core::SdPipeline for AshLikeSd {
 }
 
 #[allow(clippy::needless_pass_by_value)] // mirrors the other test helpers' owned-argument style
-fn app_with_sd(
+async fn app_with_sd(
     catalog: ModelCatalog,
     data_dir: Option<std::path::PathBuf>,
     sd: Arc<dyn honkbox_sd_core::SdPipeline>,
-) -> Router {
-    app(AppConfig {
+) -> TestServer {
+    let config = Arc::new(AppConfig {
         recognition: Arc::new(honkbox_recognition_worker::StubRecognition),
         auth: AuthConfig::default(),
         dev: false,
@@ -158,31 +174,19 @@ fn app_with_sd(
         vram_budget: None,
         model_entries: Vec::new(),
         downloads: Arc::new(downloads::DownloadManager::new(None).expect("download manager")),
-    })
+    });
+    TestServer::start(salvo_app::router(&config)).await
 }
 
-fn app_with(catalog: ModelCatalog, data_dir: Option<std::path::PathBuf>) -> Router {
-    app_with_sd(catalog, data_dir, Arc::new(honkbox_sd_core::StubPipeline))
+async fn app_with(catalog: ModelCatalog, data_dir: Option<std::path::PathBuf>) -> TestServer {
+    app_with_sd(catalog, data_dir, Arc::new(honkbox_sd_core::StubPipeline)).await
 }
 
 /// `POST /v1/images/generations`; returns (status, parsed JSON body).
-async fn images(app: Router, body: Value) -> (StatusCode, Value) {
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/v1/images/generations")
-                .header("content-type", "application/json")
-                .body(Body::from(body.to_string()))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    let status = response.status();
-    let bytes = to_bytes(response.into_body(), 64 * 1024 * 1024)
-        .await
-        .unwrap();
-    let text = String::from_utf8(bytes.to_vec()).unwrap();
+async fn images(server: &TestServer, body: Value) -> (StatusCode, Value) {
+    let response = server.post_json("/v1/images/generations", &body).await;
+    let status = response.status;
+    let text = response.text();
     let parsed = serde_json::from_str(&text)
         .unwrap_or_else(|err| panic!("response not JSON: {err}: {text}"));
     (status, parsed)
@@ -306,10 +310,11 @@ fn webp_exif(bytes: &[u8]) -> &[u8] {
 async fn generation_returns_png_matching_size() {
     let _slot = SLOT_LOCK.lock().await;
     let (status, body) = images(
-        app_with(
+        &app_with(
             catalog_with(&[sd_entry("comfy:checkpoints/fake.safetensors")]),
             None,
-        ),
+        )
+        .await,
         json!({
             "model": "comfy:checkpoints/fake.safetensors",
             "prompt": "a red panda wearing a hat",
@@ -329,7 +334,7 @@ async fn generation_returns_png_matching_size() {
 async fn n_defaults_to_one() {
     let _slot = SLOT_LOCK.lock().await;
     let (status, body) = images(
-        app_with(catalog_with(&[sd_entry("comfy:f.safetensors")]), None),
+        &app_with(catalog_with(&[sd_entry("comfy:f.safetensors")]), None).await,
         json!({"prompt": "hi"}),
     )
     .await;
@@ -342,7 +347,7 @@ async fn n_defaults_to_one() {
 async fn n_two_returns_two_distinct_images() {
     let _slot = SLOT_LOCK.lock().await;
     let (status, body) = images(
-        app_with(catalog_with(&[sd_entry("comfy:f.safetensors")]), None),
+        &app_with(catalog_with(&[sd_entry("comfy:f.safetensors")]), None).await,
         json!({"prompt": "hi", "n": 2, "size": "64x64"}),
     )
     .await;
@@ -359,7 +364,7 @@ async fn n_two_returns_two_distinct_images() {
 async fn n_above_cap_clamps_to_four() {
     let _slot = SLOT_LOCK.lock().await;
     let (status, body) = images(
-        app_with(catalog_with(&[sd_entry("comfy:f.safetensors")]), None),
+        &app_with(catalog_with(&[sd_entry("comfy:f.safetensors")]), None).await,
         json!({"prompt": "hi", "n": 99, "size": "16x16"}),
     )
     .await;
@@ -371,9 +376,9 @@ async fn n_above_cap_clamps_to_four() {
 #[tokio::test]
 async fn bad_size_is_400_envelope() {
     let _slot = SLOT_LOCK.lock().await;
-    let app = app_with(catalog_with(&[sd_entry("comfy:f.safetensors")]), None);
+    let app = app_with(catalog_with(&[sd_entry("comfy:f.safetensors")]), None).await;
     for size in ["abc", "0x0", "1024", "1024x0"] {
-        let (status, body) = images(app.clone(), json!({"prompt": "hi", "size": size})).await;
+        let (status, body) = images(&app, json!({"prompt": "hi", "size": size})).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "size {size}: {body}");
         assert_eq!(body["error"]["type"], "invalid_request_error", "{body}");
     }
@@ -385,7 +390,7 @@ async fn bad_size_is_400_envelope() {
 async fn unsupported_response_format_is_400() {
     let _slot = SLOT_LOCK.lock().await;
     let (status, body) = images(
-        app_with(catalog_with(&[sd_entry("comfy:f.safetensors")]), None),
+        &app_with(catalog_with(&[sd_entry("comfy:f.safetensors")]), None).await,
         json!({"prompt": "hi", "response_format": "url"}),
     )
     .await;
@@ -409,9 +414,9 @@ async fn unknown_model_is_404_envelope() {
         modalities: vec!["text".to_owned()],
         ..sd_entry("llm:fake.gguf")
     });
-    let app = app_with(catalog, None);
+    let app = app_with(catalog, None).await;
     for model in ["nope", "llm:fake.gguf"] {
-        let (status, body) = images(app.clone(), json!({"prompt": "hi", "model": model})).await;
+        let (status, body) = images(&app, json!({"prompt": "hi", "model": model})).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "model {model}: {body}");
         assert_eq!(body["error"]["code"], "model_not_found", "{body}");
     }
@@ -425,10 +430,11 @@ async fn job_bundle_written_per_generation() {
     let data_dir = std::env::temp_dir().join(format!("honkbox-img-test-{}", ulid::Ulid::new()));
     std::fs::create_dir_all(&data_dir).unwrap();
     let (status, body) = images(
-        app_with(
+        &app_with(
             catalog_with(&[sd_entry("comfy:f.safetensors")]),
             Some(data_dir.clone()),
-        ),
+        )
+        .await,
         json!({"prompt": "bundle me", "size": "32x32", "n": 2}),
     )
     .await;
@@ -458,10 +464,11 @@ async fn emitted_bytes_bundle_and_manifest_share_record() {
         std::fs::create_dir_all(&data_dir).unwrap();
         let _cleanup = ScratchDir(data_dir.clone());
         let (status, body) = images(
-            app_with(
+            &app_with(
                 catalog_with(&[sd_entry("comfy:f.safetensors")]),
                 Some(data_dir.clone()),
-            ),
+            )
+            .await,
             json!({
                 "model": "comfy:f.safetensors",
                 "prompt": "provenance red panda 🦝",
@@ -528,7 +535,7 @@ async fn emitted_bytes_bundle_and_manifest_share_record() {
 async fn unknown_sampler_is_400() {
     let _slot = SLOT_LOCK.lock().await;
     let (status, body) = images(
-        app_with(catalog_with(&[sd_entry("comfy:f.safetensors")]), None),
+        &app_with(catalog_with(&[sd_entry("comfy:f.safetensors")]), None).await,
         json!({"prompt": "hi", "sampler": "snooze"}),
     )
     .await;
@@ -544,7 +551,7 @@ async fn unknown_sampler_is_400() {
 async fn unknown_scheduler_is_400() {
     let _slot = SLOT_LOCK.lock().await;
     let (status, body) = images(
-        app_with(catalog_with(&[sd_entry("comfy:f.safetensors")]), None),
+        &app_with(catalog_with(&[sd_entry("comfy:f.safetensors")]), None).await,
         json!({"prompt": "hi", "scheduler": "sundial"}),
     )
     .await;
@@ -560,16 +567,16 @@ async fn unknown_scheduler_is_400() {
 #[tokio::test]
 async fn cfg_scale_out_of_range_is_400() {
     let _slot = SLOT_LOCK.lock().await;
-    let app = app_with(catalog_with(&[sd_entry("comfy:f.safetensors")]), None);
+    let app = app_with(catalog_with(&[sd_entry("comfy:f.safetensors")]), None).await;
     for value in [0.9, 30.5] {
-        let (status, body) = images(app.clone(), json!({"prompt": "hi", "cfg_scale": value})).await;
+        let (status, body) = images(&app, json!({"prompt": "hi", "cfg_scale": value})).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "cfg {value}: {body}");
         assert_eq!(body["error"]["code"], "invalid_cfg_scale", "{body}");
     }
     // The accepted bounds themselves pass.
     for value in [1.0, 30.0] {
         let (status, _) = images(
-            app.clone(),
+            &app,
             json!({"prompt": "hi", "cfg_scale": value, "size": "16x16"}),
         )
         .await;
@@ -582,10 +589,10 @@ async fn cfg_scale_out_of_range_is_400() {
 #[tokio::test]
 async fn defaults_match_explicit_recipe() {
     let _slot = SLOT_LOCK.lock().await;
-    let app = app_with(catalog_with(&[sd_entry("comfy:f.safetensors")]), None);
-    let (s1, b1) = images(app.clone(), json!({"prompt": "hi", "size": "16x16"})).await;
+    let app = app_with(catalog_with(&[sd_entry("comfy:f.safetensors")]), None).await;
+    let (s1, b1) = images(&app, json!({"prompt": "hi", "size": "16x16"})).await;
     let (s2, b2) = images(
-        app,
+        &app,
         json!({
             "prompt": "hi",
             "size": "16x16",
@@ -605,13 +612,10 @@ async fn defaults_match_explicit_recipe() {
 #[tokio::test]
 async fn seed_determinism() {
     let _slot = SLOT_LOCK.lock().await;
-    let app = app_with(catalog_with(&[sd_entry("comfy:f.safetensors")]), None);
-    let body_for = |app: Router, seed: Value| async move {
-        images(app, json!({"prompt": "hi", "size": "16x16", "seed": seed})).await
-    };
-    let (_, a) = body_for(app.clone(), json!(7)).await;
-    let (_, b) = body_for(app.clone(), json!(7)).await;
-    let (_, c) = body_for(app, json!(8)).await;
+    let app = app_with(catalog_with(&[sd_entry("comfy:f.safetensors")]), None).await;
+    let (_, a) = images(&app, json!({"prompt": "hi", "size": "16x16", "seed": 7})).await;
+    let (_, b) = images(&app, json!({"prompt": "hi", "size": "16x16", "seed": 7})).await;
+    let (_, c) = images(&app, json!({"prompt": "hi", "size": "16x16", "seed": 8})).await;
     assert_eq!(a["data"][0]["b64_json"], b["data"][0]["b64_json"]);
     assert_ne!(a["data"][0]["b64_json"], c["data"][0]["b64_json"]);
 }
@@ -624,10 +628,11 @@ async fn bundle_records_requested_recipe() {
     let data_dir = std::env::temp_dir().join(format!("honkbox-img-recipe-{}", ulid::Ulid::new()));
     std::fs::create_dir_all(&data_dir).unwrap();
     let (status, _) = images(
-        app_with(
+        &app_with(
             catalog_with(&[sd_entry("comfy:f.safetensors")]),
             Some(data_dir.clone()),
-        ),
+        )
+        .await,
         json!({
             "prompt": "recipe me",
             "size": "16x16",
@@ -676,13 +681,9 @@ async fn unknown_lora_slug_is_400() {
         "comfy:loras/detail.safetensors",
         "/models/loras/detail.safetensors",
     ));
-    let app = app_with(catalog, None);
+    let app = app_with(catalog, None).await;
     for slug in ["comfy:loras/missing.safetensors", "comfy:f.safetensors"] {
-        let (status, body) = images(
-            app.clone(),
-            json!({"prompt": "hi", "loras": [{"slug": slug}]}),
-        )
-        .await;
+        let (status, body) = images(&app, json!({"prompt": "hi", "loras": [{"slug": slug}]})).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "slug {slug}: {body}");
         assert_eq!(body["error"]["code"], "unknown_lora", "slug {slug}: {body}");
     }
@@ -698,7 +699,7 @@ async fn too_many_loras_is_400() {
         lora_entry("comfy:loras/b.safetensors", "/models/loras/b.safetensors"),
     ]);
     let (status, body) = images(
-        app_with(catalog, None),
+        &app_with(catalog, None).await,
         json!({"prompt": "hi", "loras": [
             {"slug": "comfy:loras/a.safetensors"},
             {"slug": "comfy:loras/b.safetensors"},
@@ -719,10 +720,10 @@ async fn lora_strength_out_of_range_is_400() {
         sd_entry("comfy:f.safetensors"),
         lora_entry("comfy:loras/a.safetensors", "/models/loras/a.safetensors"),
     ]);
-    let app = app_with(catalog, None);
+    let app = app_with(catalog, None).await;
     for strength in [5.0_f64, -3.0] {
         let (status, body) = images(
-            app.clone(),
+            &app,
             json!({"prompt": "hi", "loras": [
                 {"slug": "comfy:loras/a.safetensors", "strength": strength}
             ]}),
@@ -754,7 +755,7 @@ async fn mixed_lora_dirs_is_400() {
         ),
     ]);
     let (status, body) = images(
-        app_with(catalog, None),
+        &app_with(catalog, None).await,
         json!({"prompt": "hi", "loras": [
             {"slug": "comfy:loras/a.safetensors"},
             {"slug": "comfy:loras/b.safetensors"}
@@ -781,7 +782,7 @@ async fn loras_warn_and_record() {
         ),
     ]);
     let (status, body) = images(
-        app_with(catalog, Some(data_dir.clone())),
+        &app_with(catalog, Some(data_dir.clone())).await,
         json!({"prompt": "hi", "loras": [
             {"slug": "comfy:loras/detail.safetensors", "strength": 0.8}
         ]}),
@@ -820,7 +821,7 @@ async fn loras_warn_and_record() {
 async fn warnings_absent_without_loras() {
     let _slot = SLOT_LOCK.lock().await;
     let (status, body) = images(
-        app_with(catalog_with(&[sd_entry("comfy:f.safetensors")]), None),
+        &app_with(catalog_with(&[sd_entry("comfy:f.safetensors")]), None).await,
         json!({"prompt": "hi"}),
     )
     .await;
@@ -834,7 +835,7 @@ async fn warnings_absent_without_loras() {
 async fn unknown_recipe_is_400() {
     let _slot = SLOT_LOCK.lock().await;
     let (status, body) = images(
-        app_with(catalog_with(&[sd_entry("comfy:f.safetensors")]), None),
+        &app_with(catalog_with(&[sd_entry("comfy:f.safetensors")]), None).await,
         json!({"prompt": "hi", "recipe": "dreamweaver"}),
     )
     .await;
@@ -858,10 +859,11 @@ async fn recipe_resolves_and_records() {
     let data_dir = std::env::temp_dir().join(format!("honkbox-img-recipe-{}", ulid::Ulid::new()));
     std::fs::create_dir_all(&data_dir).unwrap();
     let (status, body) = images(
-        app_with(
+        &app_with(
             catalog_with(&[sd_entry("comfy:f.safetensors")]),
             Some(data_dir.clone()),
-        ),
+        )
+        .await,
         json!({"prompt": "curated", "size": "8x8", "recipe": "sdxl"}),
     )
     .await;
@@ -887,10 +889,11 @@ async fn recipe_fields_overridden_by_explicit_request() {
     let data_dir = std::env::temp_dir().join(format!("honkbox-img-override-{}", ulid::Ulid::new()));
     std::fs::create_dir_all(&data_dir).unwrap();
     let (status, body) = images(
-        app_with(
+        &app_with(
             catalog_with(&[sd_entry("comfy:f.safetensors")]),
             Some(data_dir.clone()),
-        ),
+        )
+        .await,
         json!({
             "prompt": "mixed",
             "size": "8x8",
@@ -919,9 +922,9 @@ async fn recipe_fields_overridden_by_explicit_request() {
 #[tokio::test]
 async fn steps_out_of_range_is_400() {
     let _slot = SLOT_LOCK.lock().await;
-    let app = app_with(catalog_with(&[sd_entry("comfy:f.safetensors")]), None);
+    let app = app_with(catalog_with(&[sd_entry("comfy:f.safetensors")]), None).await;
     for steps in [0u32, 101] {
-        let (status, body) = images(app.clone(), json!({"prompt": "hi", "steps": steps})).await;
+        let (status, body) = images(&app, json!({"prompt": "hi", "steps": steps})).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "steps {steps}: {body}");
         assert_eq!(body["error"]["code"], "invalid_steps", "{body}");
     }
@@ -933,7 +936,7 @@ async fn steps_out_of_range_is_400() {
 #[tokio::test]
 async fn hires_fix_rejections_are_400() {
     let _slot = SLOT_LOCK.lock().await;
-    let app = app_with(catalog_with(&[sd_entry("comfy:f.safetensors")]), None);
+    let app = app_with(catalog_with(&[sd_entry("comfy:f.safetensors")]), None).await;
     let cases = [
         (json!({"scale": 5.0}), "invalid_hires_scale"),
         (json!({"scale": 0.5}), "invalid_hires_scale"),
@@ -943,7 +946,7 @@ async fn hires_fix_rejections_are_400() {
     ];
     for (hires_fix, code) in cases {
         let (status, body) = images(
-            app.clone(),
+            &app,
             json!({"prompt": "hi", "size": "1024x1024", "hires_fix": hires_fix}),
         )
         .await;
@@ -961,7 +964,8 @@ async fn ash_backend_refuses_unhonored_conditioning() {
         catalog_with(&[sd_entry("comfy:f.safetensors")]),
         None,
         Arc::new(AshLikeSd),
-    );
+    )
+    .await;
     let cases = [
         (
             json!({"prompt": "hi", "size": "8x8", "hires_fix": {"scale": 2.0}}),
@@ -973,7 +977,7 @@ async fn ash_backend_refuses_unhonored_conditioning() {
         ),
     ];
     for (request, field) in cases {
-        let (status, body) = images(app.clone(), request.clone()).await;
+        let (status, body) = images(&app, request.clone()).await;
         assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{request}: {body}");
         assert_eq!(body["error"]["code"], "conditioning_unsupported", "{body}");
         assert!(
@@ -983,7 +987,7 @@ async fn ash_backend_refuses_unhonored_conditioning() {
             "{body}"
         );
     }
-    let (status, _) = images(app, json!({"prompt": "hi", "size": "8x8"})).await;
+    let (status, _) = images(&app, json!({"prompt": "hi", "size": "8x8"})).await;
     assert_eq!(status, StatusCode::OK);
 }
 
@@ -1016,9 +1020,10 @@ async fn conditioning_unsupported_from_pipeline_maps_to_501() {
             catalog_with(&[sd_entry("comfy:f.safetensors")]),
             None,
             Arc::new(TypedConditioningSd(field)),
-        );
+        )
+        .await;
         let request = json!({"prompt": "hi", "size": "8x8"});
-        let (status, body) = images(app, request.clone()).await;
+        let (status, body) = images(&app, request.clone()).await;
         assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{field}: {body}");
         assert_eq!(body["error"]["code"], "conditioning_unsupported", "{body}");
         assert!(
@@ -1042,9 +1047,10 @@ async fn hires_fix_accepted_and_recorded() {
     let app = app_with(
         catalog_with(&[sd_entry("comfy:f.safetensors")]),
         Some(data_dir.clone()),
-    );
+    )
+    .await;
     let (status, body) = images(
-        app.clone(),
+        &app,
         json!({
             "prompt": "sharper",
             "size": "8x8",
@@ -1072,7 +1078,7 @@ async fn hires_fix_accepted_and_recorded() {
 
     // An explicit target wins over scale and is recorded verbatim.
     let (status, body) = images(
-        app,
+        &app,
         json!({
             "prompt": "sharper",
             "size": "8x8",
@@ -1107,7 +1113,7 @@ fn decode_entry(entry: &Value) -> Vec<u8> {
 async fn jpeg_output_format_returns_jpeg_bytes() {
     let _slot = SLOT_LOCK.lock().await;
     let (status, body) = images(
-        app_with(catalog_with(&[sd_entry("comfy:f.safetensors")]), None),
+        &app_with(catalog_with(&[sd_entry("comfy:f.safetensors")]), None).await,
         json!({"prompt": "hi", "size": "16x16", "output_format": "jpeg"}),
     )
     .await;
@@ -1122,7 +1128,7 @@ async fn jpeg_output_format_returns_jpeg_bytes() {
 async fn webp_output_format_returns_webp_bytes() {
     let _slot = SLOT_LOCK.lock().await;
     let (status, body) = images(
-        app_with(catalog_with(&[sd_entry("comfy:f.safetensors")]), None),
+        &app_with(catalog_with(&[sd_entry("comfy:f.safetensors")]), None).await,
         json!({"prompt": "hi", "size": "16x16", "output_format": "webp"}),
     )
     .await;
@@ -1145,10 +1151,11 @@ async fn bundle_sidecar_agrees_with_output_format() {
         let data_dir = std::env::temp_dir().join(format!("honkbox-img-fmt-{}", ulid::Ulid::new()));
         std::fs::create_dir_all(&data_dir).unwrap();
         let (status, body) = images(
-            app_with(
+            &app_with(
                 catalog_with(&[sd_entry("comfy:f.safetensors")]),
                 Some(data_dir.clone()),
-            ),
+            )
+            .await,
             json!({"prompt": "hi", "size": "16x16", "output_format": format}),
         )
         .await;
@@ -1176,13 +1183,9 @@ async fn bundle_sidecar_agrees_with_output_format() {
 #[tokio::test]
 async fn unknown_output_format_is_400() {
     let _slot = SLOT_LOCK.lock().await;
-    let app = app_with(catalog_with(&[sd_entry("comfy:f.safetensors")]), None);
+    let app = app_with(catalog_with(&[sd_entry("comfy:f.safetensors")]), None).await;
     for format in ["gif", "JPEG"] {
-        let (status, body) = images(
-            app.clone(),
-            json!({"prompt": "hi", "output_format": format}),
-        )
-        .await;
+        let (status, body) = images(&app, json!({"prompt": "hi", "output_format": format})).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{format:?}: {body}");
         assert_eq!(body["error"]["code"], "unsupported_output_format", "{body}");
     }
@@ -1194,11 +1197,11 @@ async fn unknown_output_format_is_400() {
 #[tokio::test]
 async fn output_compression_semantics() {
     let _slot = SLOT_LOCK.lock().await;
-    let app = app_with(catalog_with(&[sd_entry("comfy:f.safetensors")]), None);
+    let app = app_with(catalog_with(&[sd_entry("comfy:f.safetensors")]), None).await;
     // Accepted (JPEG quality endpoints + middle).
     for q in [0, 50, 100] {
         let (status, body) = images(
-            app.clone(),
+            &app,
             json!({"prompt": "hi", "size": "16x16", "output_format": "jpeg", "output_compression": q}),
         )
         .await;
@@ -1207,7 +1210,7 @@ async fn output_compression_semantics() {
     }
     // PNG (lossless) documents-and-ignores the knob.
     let (status, body) = images(
-        app.clone(),
+        &app,
         json!({"prompt": "hi", "size": "16x16", "output_compression": 42}),
     )
     .await;
@@ -1226,7 +1229,7 @@ async fn output_compression_semantics() {
         json!(1_000_000), // far above
     ] {
         let (status, body) = images(
-            app.clone(),
+            &app,
             json!({"prompt": "hi", "output_format": "jpeg", "output_compression": bad}),
         )
         .await;
@@ -1244,7 +1247,7 @@ async fn output_compression_semantics() {
 async fn default_output_format_unchanged_png() {
     let _slot = SLOT_LOCK.lock().await;
     let (status, body) = images(
-        app_with(catalog_with(&[sd_entry("comfy:f.safetensors")]), None),
+        &app_with(catalog_with(&[sd_entry("comfy:f.safetensors")]), None).await,
         json!({"prompt": "hi", "size": "16x16"}),
     )
     .await;

@@ -32,6 +32,8 @@ mod downloads;
 #[allow(dead_code)]
 #[path = "../src/formats.rs"]
 mod formats;
+#[path = "../src/job_journal.rs"]
+mod job_journal;
 #[allow(dead_code)]
 #[path = "../src/jobs.rs"]
 mod jobs;
@@ -50,6 +52,21 @@ mod raster;
 #[path = "../src/routes.rs"]
 mod routes;
 #[allow(dead_code)]
+#[path = "../src/salvo_app.rs"]
+mod salvo_app;
+#[allow(dead_code)]
+#[path = "../src/salvo_middleware.rs"]
+mod salvo_middleware;
+#[allow(dead_code)]
+#[path = "../src/salvo_routes/mod.rs"]
+mod salvo_routes;
+#[allow(dead_code)]
+#[path = "../src/salvo_support.rs"]
+mod salvo_support;
+#[allow(dead_code)]
+#[path = "../src/salvo_version.rs"]
+mod salvo_version;
+#[allow(dead_code)]
 #[path = "../src/svg.rs"]
 mod svg;
 #[allow(dead_code)]
@@ -59,23 +76,22 @@ mod swap;
 #[path = "../src/texture_postprocess.rs"]
 mod texture_postprocess;
 
+#[path = "support/listener.rs"]
+mod listener;
+
 use std::sync::{Arc, LazyLock, RwLock};
 
-use axum::{
-    Router,
-    body::{Body, to_bytes},
-    http::{Request, StatusCode},
-};
 use honkbox_api_types::{ModelCapabilities, ModelCatalog, ModelCatalogEntry, ModelKind};
 use honkbox_audio_worker::{
     KOKORO_BACKEND_ID, KOKORO_VOICES, StubStt, StubTts, SynthesizeRequest, SynthesizedAudio,
     TtsError, TtsPipeline, encode_wav,
 };
 use honkbox_llm_worker::StubLlm;
+use listener::TestServer;
+use reqwest::StatusCode;
 use serde_json::{Value, json};
-use tower::ServiceExt as _;
 
-use routes::{AppConfig, AuthConfig, app};
+use routes::{AppConfig, AuthConfig};
 
 /// Serializes the process-global GPU slot across this binary's tests:
 /// parallel requests could otherwise race the one slot into a spurious
@@ -111,13 +127,13 @@ fn catalog_with(ids: &[&str]) -> ModelCatalog {
     }
 }
 
-fn test_app() -> Router {
+fn test_app() -> Arc<AppConfig> {
     test_app_with_tts(Arc::new(StubTts))
 }
 
-/// Router fixture with an explicit TTS backend for the voices dispatch test.
-fn test_app_with_tts(tts: Arc<dyn TtsPipeline>) -> Router {
-    app(AppConfig {
+/// Config fixture with an explicit TTS backend for the voices dispatch test.
+fn test_app_with_tts(tts: Arc<dyn TtsPipeline>) -> Arc<AppConfig> {
+    Arc::new(AppConfig {
         recognition: Arc::new(honkbox_recognition_worker::StubRecognition),
         auth: AuthConfig::default(),
         dev: false,
@@ -215,29 +231,91 @@ fn test_wav() -> Vec<u8> {
     encode_wav(16_000, &pcm)
 }
 
-/// Fire a request at the app; returns (status, content-type, body bytes).
-async fn send(app: Router, request: Request<Body>) -> (StatusCode, String, Vec<u8>) {
-    let response = app.oneshot(request).await.unwrap();
-    let status = response.status();
-    let content_type = response
-        .headers()
-        .get("content-type")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .to_owned();
-    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    (status, content_type, bytes.to_vec())
+/// Minimal request spec used by the existing wire assertions. It keeps the
+/// tests focused on status/headers/bytes instead of a framework builder.
+struct Request {
+    method: String,
+    uri: String,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
 }
 
-async fn post_json(app: Router, uri: &str, body: Value) -> (StatusCode, String, Vec<u8>) {
+struct RequestBuilder(Request);
+
+impl Request {
+    fn builder() -> RequestBuilder {
+        RequestBuilder(Request {
+            method: "GET".to_owned(),
+            uri: "/".to_owned(),
+            headers: Vec::new(),
+            body: Vec::new(),
+        })
+    }
+}
+
+impl RequestBuilder {
+    fn method(mut self, method: &str) -> Self {
+        method.clone_into(&mut self.0.method);
+        self
+    }
+
+    fn uri(mut self, uri: &str) -> Self {
+        uri.clone_into(&mut self.0.uri);
+        self
+    }
+
+    fn header(mut self, name: &str, value: &str) -> Self {
+        self.0.headers.push((name.to_owned(), value.to_owned()));
+        self
+    }
+
+    fn body(mut self, body: Vec<u8>) -> Request {
+        self.0.body = body;
+        self.0
+    }
+}
+
+struct Body;
+
+impl Body {
+    fn from<T: Into<Vec<u8>>>(value: T) -> Vec<u8> {
+        value.into()
+    }
+
+    fn empty() -> Vec<u8> {
+        Vec::new()
+    }
+}
+
+/// Fire a request at the app; returns (status, content-type, body bytes).
+async fn send(app: Arc<AppConfig>, request: Request) -> (StatusCode, String, Vec<u8>) {
+    let server = TestServer::start(salvo_app::router(&app)).await;
+    let mut builder =
+        TestServer::client().request(request.method.parse().unwrap(), server.url(&request.uri));
+    for (name, value) in request.headers {
+        builder = builder.header(name, value);
+    }
+    let response = server.request(builder.body(request.body)).await;
+    let content_type = response
+        .headers
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .to_owned();
+    let bytes = response.body;
+    let status = response.status;
+    server.shutdown().await;
+    (status, content_type, bytes)
+}
+
+async fn post_json(app: Arc<AppConfig>, uri: &str, body: Value) -> (StatusCode, String, Vec<u8>) {
     send(
         app,
         Request::builder()
             .method("POST")
             .uri(uri)
             .header("content-type", "application/json")
-            .body(Body::from(body.to_string()))
-            .unwrap(),
+            .body(Body::from(body.to_string())),
     )
     .await
 }
@@ -320,9 +398,8 @@ async fn transcriptions_multipart_matches_native() {
         Request::builder()
             .method("POST")
             .uri("/v1/audio/transcriptions")
-            .header("content-type", content_type)
-            .body(Body::from(body))
-            .unwrap(),
+            .header("content-type", &content_type)
+            .body(Body::from(body)),
     )
     .await;
     assert_eq!(
@@ -347,8 +424,7 @@ async fn transcriptions_multipart_matches_native() {
             .method("POST")
             .uri("/v1/transcribe?model=llm%3Astt-fake.gguf")
             .header("content-type", "audio/wav")
-            .body(Body::from(wav))
-            .unwrap(),
+            .body(Body::from(wav)),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -375,9 +451,8 @@ async fn transcriptions_verbose_json_carries_segments() {
         Request::builder()
             .method("POST")
             .uri("/v1/audio/transcriptions")
-            .header("content-type", content_type)
-            .body(Body::from(body))
-            .unwrap(),
+            .header("content-type", &content_type)
+            .body(Body::from(body)),
     )
     .await;
     assert_eq!(
@@ -411,9 +486,8 @@ async fn transcriptions_octet_stream_sniffs_riff() {
         Request::builder()
             .method("POST")
             .uri("/v1/audio/transcriptions")
-            .header("content-type", content_type)
-            .body(Body::from(body))
-            .unwrap(),
+            .header("content-type", &content_type)
+            .body(Body::from(body)),
     )
     .await;
     assert_eq!(
@@ -450,9 +524,8 @@ async fn transcriptions_pcm_s16le_with_sample_rate() {
         Request::builder()
             .method("POST")
             .uri("/v1/audio/transcriptions")
-            .header("content-type", content_type)
-            .body(Body::from(body))
-            .unwrap(),
+            .header("content-type", &content_type)
+            .body(Body::from(body)),
     )
     .await;
     assert_eq!(
@@ -473,9 +546,8 @@ async fn transcriptions_pcm_s16le_with_sample_rate() {
         Request::builder()
             .method("POST")
             .uri("/v1/audio/transcriptions?sample_rate=8000")
-            .header("content-type", content_type)
-            .body(Body::from(body))
-            .unwrap(),
+            .header("content-type", &content_type)
+            .body(Body::from(body)),
     )
     .await;
     assert_eq!(
@@ -498,9 +570,8 @@ async fn transcriptions_rejections_are_envelopes() {
         Request::builder()
             .method("POST")
             .uri("/v1/audio/transcriptions")
-            .header("content-type", content_type)
-            .body(Body::from(body))
-            .unwrap(),
+            .header("content-type", &content_type)
+            .body(Body::from(body)),
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -522,9 +593,8 @@ async fn transcriptions_rejections_are_envelopes() {
         Request::builder()
             .method("POST")
             .uri("/v1/audio/transcriptions")
-            .header("content-type", content_type)
-            .body(Body::from(body))
-            .unwrap(),
+            .header("content-type", &content_type)
+            .body(Body::from(body)),
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -552,9 +622,8 @@ async fn transcriptions_rejections_are_envelopes() {
         Request::builder()
             .method("POST")
             .uri("/v1/audio/transcriptions")
-            .header("content-type", content_type)
-            .body(Body::from(body))
-            .unwrap(),
+            .header("content-type", &content_type)
+            .body(Body::from(body)),
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -578,9 +647,8 @@ async fn transcriptions_rejections_are_envelopes() {
         Request::builder()
             .method("POST")
             .uri("/v1/audio/transcriptions")
-            .header("content-type", content_type)
-            .body(Body::from(body))
-            .unwrap(),
+            .header("content-type", &content_type)
+            .body(Body::from(body)),
     )
     .await;
     assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
@@ -599,32 +667,29 @@ async fn synthesize_input_over_cap_is_rejected() {
     // slot: a gated 400 carries no `X-Job-Id`, so this request never reached
     // the ledger and needs no slot lock (the GPU-slot audit requires that
     // pin).
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/v1/synthesize")
+    let server = TestServer::start(salvo_app::router(&app)).await;
+    let response = server
+        .request(
+            TestServer::client()
+                .post(server.url("/v1/synthesize"))
                 .header("content-type", "application/json")
-                .body(Body::from(
+                .body(
                     json!({
                         "model": "llm:tts-fake.gguf",
                         "text": over_cap,
                         "voice": "af_heart"
                     })
                     .to_string(),
-                ))
-                .unwrap(),
+                ),
         )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        .await;
+    assert_eq!(response.status, StatusCode::BAD_REQUEST);
     assert!(
-        response.headers().get("x-job-id").is_none(),
+        response.headers.get("x-job-id").is_none(),
         "a gated 400 must not reach the GPU slot"
     );
-    let body = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
-    let body = String::from_utf8(body.to_vec()).expect("utf8 error body");
+    let body = String::from_utf8(response.body).expect("utf8 error body");
+    server.shutdown().await;
     assert!(body.contains("cap is 4096"), "{body}");
     assert!(body.contains("rejected, not truncated"), "{body}");
     // Blank text is rejected on the twin too (speech parity). Full valid
@@ -825,14 +890,13 @@ impl TtsPipeline for RecordingTts {
     }
 }
 
-async fn get_voices(app: Router) -> (StatusCode, String, Value) {
+async fn get_voices(app: Arc<AppConfig>) -> (StatusCode, String, Value) {
     let (status, ct, bytes) = send(
         app,
         Request::builder()
             .method("GET")
             .uri("/v1/audio/voices")
-            .body(Body::empty())
-            .unwrap(),
+            .body(Body::empty()),
     )
     .await;
     (
@@ -932,8 +996,7 @@ async fn openapi_documents_audio_and_delete_routes() {
         Request::builder()
             .method("GET")
             .uri("/v1/openapi.json")
-            .body(Body::empty())
-            .unwrap(),
+            .body(Body::empty()),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -995,9 +1058,8 @@ async fn transcriptions_srt_and_vtt_render_from_segments() {
             Request::builder()
                 .method("POST")
                 .uri("/v1/audio/transcriptions")
-                .header("content-type", content_type)
-                .body(Body::from(body))
-                .unwrap(),
+                .header("content-type", &content_type)
+                .body(Body::from(body)),
         )
         .await;
         assert_eq!(status, StatusCode::OK, "({format})");
@@ -1021,9 +1083,8 @@ async fn transcriptions_srt_and_vtt_render_from_segments() {
         Request::builder()
             .method("POST")
             .uri("/v1/audio/transcriptions")
-            .header("content-type", content_type)
-            .body(Body::from(body))
-            .unwrap(),
+            .header("content-type", &content_type)
+            .body(Body::from(body)),
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -1060,9 +1121,8 @@ async fn translations_return_english_json_and_verbose() {
         Request::builder()
             .method("POST")
             .uri("/v1/audio/translations")
-            .header("content-type", content_type)
-            .body(Body::from(body))
-            .unwrap(),
+            .header("content-type", &content_type)
+            .body(Body::from(body)),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -1086,9 +1146,8 @@ async fn translations_return_english_json_and_verbose() {
         Request::builder()
             .method("POST")
             .uri("/v1/audio/translations")
-            .header("content-type", content_type)
-            .body(Body::from(body))
-            .unwrap(),
+            .header("content-type", &content_type)
+            .body(Body::from(body)),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -1115,9 +1174,8 @@ async fn translations_rejections_are_envelopes() {
         Request::builder()
             .method("POST")
             .uri("/v1/audio/translations")
-            .header("content-type", content_type)
-            .body(Body::from(body))
-            .unwrap(),
+            .header("content-type", &content_type)
+            .body(Body::from(body)),
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -1145,9 +1203,8 @@ async fn translations_rejections_are_envelopes() {
         Request::builder()
             .method("POST")
             .uri("/v1/audio/translations")
-            .header("content-type", content_type)
-            .body(Body::from(body))
-            .unwrap(),
+            .header("content-type", &content_type)
+            .body(Body::from(body)),
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -1175,9 +1232,8 @@ async fn translations_rejections_are_envelopes() {
         Request::builder()
             .method("POST")
             .uri("/v1/audio/translations")
-            .header("content-type", content_type)
-            .body(Body::from(body))
-            .unwrap(),
+            .header("content-type", &content_type)
+            .body(Body::from(body)),
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);

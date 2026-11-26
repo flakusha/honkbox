@@ -338,5 +338,22 @@
     "attribution_text": "Zero123++ (sudo-ai/zero123plus-v1.2), CC BY-NC 4.0",
     "verified_date": "2026-11",
     "notes": "CC-BY-NC 4.0 is curated (HF publishes no cardData license); NC weights, research-only. Filename is a local alias."
+  },
+  {
+    "id": "qwen-image-21",
+    "repo": "Qwen/Qwen-Image-2.1",
+    "file": "qwen_image_2.1.safetensors",
+    "kind": "sd",
+    "quant": "bf16",
+    "license": "qwen-research-license",
+    "license_url": "https://raw.githubusercontent.com/QwenLM/Qwen-Image-2.1/main/LICENSE",
+    "territory": null,
+    "commercial_terms": "non-commercial",
+    "gated": false,
+    "source_url": "https://huggingface.co/Qwen/Qwen-Image-2.1",
+    "sha256": null,
+    "attribution_text": null,
+    "verified_date": "2026-11",
+    "notes": "Qwen Research License Agreement 2026-09-20; non-commercial unless separately licensed. Curated row; filename is a local alias, not a published HF filename."
   }
 ]

@@ -23,7 +23,8 @@ behavior is defined by repository code; ticket status is a claim to verify.
 | `interconnect.md` | Generated epic/ticket/path relationship index |
 | `code-map.json` | Generated code-to-plan ownership map |
 
-Generated artifacts are owned by their generators. Do not hand-edit them.
+Generated artifacts are owned by their generators: gitignored, regenerated
+locally with `giwt sync` / `giwt plan`, and never committed or hand-edited.
 
 ## Categories
 

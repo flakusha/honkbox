@@ -1,9 +1,8 @@
-//! Salvo port of the axum API middleware stack.
+//! Salvo API middleware stack.
 //!
-//! `api_hoops` returns the hoops in axum's layering order: metrics outermost,
+//! `api_hoops` returns the hoops in outside-in order: metrics outermost,
 //! compression inside it, bearer auth innermost. Attach them to API routers
-//! only; the UI/static fallback must stay outside the hooped router, exactly
-//! as axum's `route_layer` left the fallback untouched.
+//! only; the UI/static fallback must stay outside the hooped router.
 //!
 //! All decision logic (probe/signed exemptions, scopes, key comparison, env
 //! reads, error envelopes, compression constants) is reused from
@@ -20,13 +19,13 @@ use salvo::prelude::*;
 use crate::routes::AppConfig;
 use crate::routes::COMPRESSION_MIN_BYTES;
 use crate::routes::middleware::{
-    constant_time_eq, env_var, insufficient_scope_response, is_probe_exempt,
-    is_signed_content_request, mints_read_credential, required_scope, scoped_key_verdict,
-    unauthorized_response,
+    JwtVerdict, constant_time_eq, env_var, insufficient_scope_response, is_probe_exempt,
+    is_signed_content_request, jwt_verdict, mints_read_credential, required_scope,
+    scoped_key_verdict, unauthorized_response,
 };
 use crate::routes::runtime_config;
 
-/// Hoops wrapping API routes, in axum's outside-in layer order.
+/// Hoops wrapping API routes, outermost first.
 ///
 /// The caller attaches these to the API router rather than the root router so
 /// the UI/static fallback (and its assets) stays bearer-free.
@@ -39,8 +38,7 @@ pub fn api_hoops(config: Arc<AppConfig>) -> Vec<handler::ArcHandler> {
     ]
 }
 
-/// Bearer auth hoop: the exact `require_bearer` contract, expressed as a
-/// Salvo handler. Rejections set the same OpenAI-shaped response and stop the
+/// Bearer auth hoop. Rejections set the OpenAI-shaped response and stop the
 /// rest of the chain; allows simply return so the flow proceeds.
 struct RequireBearer {
     config: Arc<AppConfig>,
@@ -59,7 +57,7 @@ impl Handler for RequireBearer {
         let path = req.uri().path();
         if self.config.auth.mode != crate::config::AuthMode::Bearer
             || is_probe_exempt(method, path)
-            || is_signed_content_request(&salvo_to_axum_request(req))
+            || is_signed_content_request(req)
         {
             return;
         }
@@ -80,14 +78,14 @@ impl Handler for RequireBearer {
             let required = required_scope(method, path);
             if let Some(allowed) = scoped_key_verdict(provided, &scope_map, required) {
                 if !allowed {
-                    crate::salvo_support::respond(res, insufficient_scope_response(required)).await;
+                    crate::salvo_support::respond(res, insufficient_scope_response(required));
                     ctrl.skip_rest();
                     return;
                 }
                 if mints_read_credential(method, path)
                     && !matches!(scoped_key_verdict(provided, &scope_map, "read"), Some(true))
                 {
-                    crate::salvo_support::respond(res, insufficient_scope_response("read")).await;
+                    crate::salvo_support::respond(res, insufficient_scope_response("read"));
                     ctrl.skip_rest();
                     return;
                 }
@@ -100,24 +98,28 @@ impl Handler for RequireBearer {
         if ok {
             return;
         }
-        crate::salvo_support::respond(res, unauthorized_response()).await;
+
+        // JWT arm (additive): off unless `[auth] jwt_*` configures material,
+        // so the env-key path above stays byte-for-byte unchanged when it is
+        // unconfigured. Fail-closed: any bad token falls through to the 401.
+        match jwt_verdict(provided, &self.config.auth.jwt, method, path).await {
+            JwtVerdict::Pass => return,
+            JwtVerdict::Forbidden(scope) => {
+                crate::salvo_support::respond(res, insufficient_scope_response(scope));
+                ctrl.skip_rest();
+                return;
+            }
+            JwtVerdict::Reject => {}
+        }
+        crate::salvo_support::respond(res, unauthorized_response());
         ctrl.skip_rest();
     }
 }
 
-/// Reuse the axum helper's query-pair parsing without duplicating it. Both
-/// frameworks resolve to the same `http` 1.x `Method`/`Uri` types.
-fn salvo_to_axum_request(req: &Request) -> axum::http::Request<axum::body::Body> {
-    let mut out = axum::http::Request::new(axum::body::Body::empty());
-    *out.method_mut() = req.method().clone();
-    *out.uri_mut() = req.uri().clone();
-    out
-}
-
 // Error envelopes are rendered by `crate::salvo_support::respond`.
 /// Metrics hoop: one route/code counter and one duration observation, plus
-/// the 429 `Retry-After` default. Mirrors `track_metrics` exactly; runs
-/// outermost so the recorded response is the final (compressed) one.
+/// the 429 `Retry-After` default. Runs outermost so the recorded response is
+/// the final (compressed) one.
 struct TrackMetrics;
 
 #[async_trait]

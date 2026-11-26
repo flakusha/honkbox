@@ -54,6 +54,10 @@ pub enum TtsBackend {
 /// missing slug with a file backend is a loud exit-1 too. `attach_url` is
 /// config-only and required by the `Attached` arm.
 #[must_use]
+/// `--llm-backend` pipeline construction. The knobs are a plain tuple now
+/// (cache + VRAM ceiling + Moe + the `[llm]` KV type default); a settings
+/// struct is only worth it when a seventh knob arrives.
+#[allow(clippy::too_many_arguments)]
 pub fn make_llm(
     backend: LlmBackend,
     model: Option<&str>,
@@ -61,6 +65,10 @@ pub fn make_llm(
     resolve: &dyn Fn(&str) -> std::path::PathBuf,
     cache: crate::config::CacheConfig,
     vram_budget_bytes: Option<u64>,
+    moe_cache: honkbox_llm_worker::MoeCacheSettings,
+    llm_kv_quant: Option<crate::config::KvQuantConfig>,
+    spec_decode: Option<honkbox_llm_worker::SpecDecodeSettings>,
+    prefix_kv_reuse: bool,
 ) -> Arc<dyn LlmPipeline> {
     match backend {
         LlmBackend::Stub => Arc::new(StubLlm::default()),
@@ -72,7 +80,14 @@ pub fn make_llm(
             let path = resolve(slug);
             // The cache knobs: the declared ones, else the backend defaults;
             // the VRAM ceiling clamps the KV cache (see `swap::llm_options`).
-            let mut opts = crate::swap::llm_options(cache, vram_budget_bytes);
+            let mut opts = crate::swap::llm_options(
+                cache,
+                vram_budget_bytes,
+                moe_cache,
+                llm_kv_quant,
+                spec_decode,
+                prefix_kv_reuse,
+            );
             // Vision chat (REQ-8): a sibling mmproj projector (HF
             // `mmproj*.gguf` convention) upgrades the static pipeline to
             // multimodal — when the build compiles the mtmd path at all
@@ -375,39 +390,5 @@ pub fn make_recognition(
 }
 
 #[cfg(all(test, feature = "ocr-ocrs"))]
-mod ocr_tests {
-    use super::*;
-    use honkbox_recognition_worker::{BARCODE_COMPILED, RecError, RecKind, RecognizeRequest};
-
-    #[test]
-    fn absent_weights_are_unserved_and_name_the_engine() {
-        let pipeline = make_recognition(&[]);
-        assert_eq!(pipeline.backend_id(), "ocrs-rten");
-        assert!(!pipeline.serves(RecKind::Ocr));
-        // Feature-on keeps barcode when the barcode backend is compiled.
-        assert_eq!(pipeline.serves(RecKind::Barcode), BARCODE_COMPILED);
-        let req = RecognizeRequest {
-            kind: RecKind::Ocr,
-            image: vec![1, 2, 3],
-            language: None,
-            mode: None,
-            engine: None,
-        };
-        match pipeline.recognize(&req).unwrap_err() {
-            RecError::Unsupported { kind, backend } => {
-                assert_eq!(kind, RecKind::Ocr);
-                assert_eq!(backend, "ocrs-rten");
-            }
-            other => panic!("expected Unsupported, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn kind_specific_backend_ids_stay_distinct() {
-        let pipeline = make_recognition(&[]);
-        assert_eq!(pipeline.backend_id_for(RecKind::Ocr), "ocrs-rten");
-        if BARCODE_COMPILED {
-            assert_eq!(pipeline.backend_id_for(RecKind::Barcode), "rxing");
-        }
-    }
-}
+#[path = "backends/ocr_tests.rs"]
+mod ocr_tests;

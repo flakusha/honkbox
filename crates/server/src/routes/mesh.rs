@@ -9,14 +9,12 @@
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use axum::{
-    Json,
-    extract::{Request, State},
-    http::{HeaderMap, HeaderValue, Method},
-    response::{IntoResponse, Response},
-};
+use bytes::Bytes;
 use honkbox_api_types::OpenAiError;
+use salvo::http::{HeaderMap, HeaderValue, Method, uri::Uri};
+use salvo::prelude::Response;
 
+use super::openai_constraints::json_response;
 use crate::config::mesh::{
     Cooldowns, DEFAULT_ATTEMPT_BUDGET, DEFAULT_COOLDOWN, MAX_ATTEMPT_BUDGET, MESH_EXCLUDE_HEADER,
     MESH_SCOPE_HEADER, MESH_TARGET_HEADER, MeshConfig, MeshError, MeshMetricKind, MeshProxy,
@@ -70,7 +68,7 @@ impl Default for ReroutePolicy {
 }
 
 /// Handler state: the immutable proxy plus per-provider cooldowns. Clone-safe
-/// for `State<Arc<_>>`; the cooldown mutex is never held across an await.
+/// when injected as `Arc<_>`; the cooldown mutex is never held across an await.
 #[derive(Clone)]
 pub(crate) struct RerouteState {
     proxy: MeshProxy,
@@ -129,11 +127,10 @@ fn error_response(err: MeshError) -> Response {
         }
         other => other.to_string(),
     };
-    (
+    json_response(
         status,
-        Json(OpenAiError::new(status.as_u16(), message, Some(code))),
+        OpenAiError::new(status.as_u16(), message, Some(code)),
     )
-        .into_response()
 }
 
 /// Every failure goes through one place so the metric `kind` stays bounded.
@@ -165,37 +162,38 @@ fn fail(err: MeshError) -> Response {
     tag = "mesh"
 )]
 pub(crate) async fn post_mesh_reroute(
-    State(state): State<Arc<RerouteState>>,
-    request: Request,
+    state: Arc<RerouteState>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
 ) -> Response {
     if !state.enabled {
         return fail(MeshError::Disabled);
     }
-    let (parts, body) = request.into_parts();
-    let headers = &parts.headers;
-    let scope_header = match single_header(headers, MESH_SCOPE_HEADER) {
+    if body.len() > MAX_BODY_BYTES {
+        return fail(MeshError::InvalidBody);
+    }
+    let scope_header = match single_header(&headers, MESH_SCOPE_HEADER) {
         Ok(value) => value,
         Err(err) => return fail(err),
     };
-    let targets = match single_header(headers, MESH_TARGET_HEADER)
+    let targets = match single_header(&headers, MESH_TARGET_HEADER)
         .and_then(|value| parse_name_list(value, MESH_TARGET_HEADER))
     {
         Ok(names) => names,
         Err(err) => return fail(err),
     };
-    let exclude = match single_header(headers, MESH_EXCLUDE_HEADER)
+    let exclude = match single_header(&headers, MESH_EXCLUDE_HEADER)
         .and_then(|value| parse_name_list(value, MESH_EXCLUDE_HEADER))
     {
         Ok(names) => names,
         Err(err) => return fail(err),
     };
-    let Ok(body) = axum::body::to_bytes(body, MAX_BODY_BYTES).await else {
-        return fail(MeshError::InvalidBody);
-    };
     let model = serde_json::from_slice::<serde_json::Value>(&body)
         .ok()
         .and_then(|value| value.get("model")?.as_str().map(str::to_owned));
-    let scope = match parse_scope(scope_header, parts.uri.path(), model.as_deref()) {
+    let scope = match parse_scope(scope_header, uri.path(), model.as_deref()) {
         Ok(scope) => scope,
         Err(err) => return fail(err),
     };
@@ -228,7 +226,13 @@ pub(crate) async fn post_mesh_reroute(
         attempts += 1;
         if let Ok(forwarded) = state
             .proxy
-            .forward(upstream, Method::POST, FORWARD_PATH, headers, body.clone())
+            .forward(
+                upstream,
+                method.clone(),
+                FORWARD_PATH,
+                &headers,
+                body.clone(),
+            )
             .await
         {
             state.cooldowns.clear(&upstream.name);
@@ -236,14 +240,12 @@ pub(crate) async fn post_mesh_reroute(
             if attempts > 1 {
                 record_mesh_metric(MeshMetricKind::Retry);
             }
-            let status = forwarded.status;
-            let mut builder = Response::builder().status(status);
-            for (name, value) in &forwarded.headers {
-                builder = builder.header(name, value);
-            }
-            return builder
-                .body(forwarded.body)
-                .unwrap_or_else(|_| fail(MeshError::InvalidBody));
+            let mut response = Response::new();
+            response.status_code(forwarded.status);
+            response.headers = forwarded.headers;
+            // Relay the upstream's `ResBody::stream` unchanged (SSE included).
+            response.body = forwarded.body;
+            return response;
         }
         // Only transport failures reach here (body failures are stream
         // items): no retry of a partially streamed response.

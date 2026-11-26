@@ -22,6 +22,14 @@
 //! swap actors land. Request metrics stay slug-free by design (the safe
 //! label is `kind`: 100 models × route × code would multiply `requests_total`
 //! into the thousands).
+//!
+//! Ledger pressure gauges (`honkbox_ledger_{gpu_slots,vram_bytes,
+//! ram_bytes,cpu_threads}`) are rendered straight from one
+//! `honkbox_residency` snapshot: labels are `kind` (the closed 9-kind
+//! vocabulary plus `all`) and `reason` (`committed` = sum of admission
+//! ESTIMATES held by live leases — never a device measurement; `capacity`
+//! = the configured budget, omitted while a budget is unmanaged), so each
+//! family is at most 20 series and no user data can reach a label.
 
 use std::fmt::Write as _;
 use std::sync::LazyLock;
@@ -29,6 +37,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use honkbox_api_types::ModelKind;
+use honkbox_residency::{Capacities, Committed, ResourceSnapshot};
 
 /// Known route labels (bounded cardinality); parameterized control routes
 /// collapse to their template, everything else counts under `"other"` so
@@ -109,9 +118,11 @@ const CODE_SLOTS: usize = CODES.len() + 1;
 const BUCKETS: usize = BUCKET_EDGES_NS.len();
 
 /// Kind labels, matching `api-types::ModelKind` serde names one for one
-/// (`KIND_LABELS[kind_slot(k)]`). The closed 9-kind enum is the cardinality
-/// bound; the grids below never grow with the catalog.
-const KIND_LABELS: [&str; 9] = [
+/// (`KIND_LABELS[kind_slot(k)]`). The closed 17-kind enum is the cardinality
+/// bound; the grids below never grow with the catalog. New kinds append
+/// after `ocr` so existing slot indices (and shipped dashboards) never
+/// shift.
+const KIND_LABELS: [&str; 17] = [
     "llm",
     "sd",
     "controlnet",
@@ -121,12 +132,20 @@ const KIND_LABELS: [&str; 9] = [
     "stt",
     "tts",
     "ocr",
+    "text-encoder",
+    "tae",
+    "vision-projector",
+    "speculative-decoder",
+    "upscaler",
+    "control-lora",
+    "ip-adapter",
+    "unknown",
 ];
 /// Job-kind labels for `honkbox_jobs_total`, one per closed `JobKind`
 /// (`crates/server/src/jobs_registry.rs`). The vocabulary is fixed at
 /// compile time, so the series count never grows with the traffic and no
 /// user data (ids, paths, prompts) can reach the label.
-const JOB_KIND_LABELS: [&str; 9] = [
+const JOB_KIND_LABELS: [&str; 11] = [
     "chat",
     "embeddings",
     "images",
@@ -135,7 +154,9 @@ const JOB_KIND_LABELS: [&str; 9] = [
     "translations",
     "image_ops",
     "blender",
+    "openscad",
     "ocr",
+    "comfy_workflow",
 ];
 
 /// Load reasons (`request` = load-on-demand, `preload` = startup seed,
@@ -209,6 +230,14 @@ fn kind_slot(kind: ModelKind) -> usize {
         ModelKind::Stt => 6,
         ModelKind::Tts => 7,
         ModelKind::Ocr => 8,
+        ModelKind::TextEncoder => 9,
+        ModelKind::Tae => 10,
+        ModelKind::VisionProjector => 11,
+        ModelKind::SpeculativeDecoder => 12,
+        ModelKind::Upscaler => 13,
+        ModelKind::ControlLora => 14,
+        ModelKind::IpAdapter => 15,
+        ModelKind::Unknown => 16,
     }
 }
 
@@ -638,6 +667,79 @@ fn push_gc_families(out: &mut String) {
     }
 }
 
+/// `reason` label: demand committed to live leases (sum of estimates).
+const LEDGER_REASON_COMMITTED: &str = "committed";
+/// `reason` label: the configured budget (omitted while unmanaged).
+const LEDGER_REASON_CAPACITY: &str = "capacity";
+/// `kind` label for the aggregate series.
+const LEDGER_KIND_ALL: &str = "all";
+
+/// Render the ledger resource gauges from one snapshot: four gauge
+/// families, each `kind="all"` + one series per kind with
+/// `reason="committed"`, plus `kind="all",reason="capacity"` when the
+/// budget is managed. Committed values are sums of admission estimates,
+/// not measurements.
+fn push_ledger_resources(out: &mut String, snapshot: &ResourceSnapshot) {
+    #[allow(clippy::type_complexity)] // fixed 4-family table; a named type adds indirection
+    let families: [(
+        &str,
+        &str,
+        fn(&Committed) -> u64,
+        fn(Capacities) -> Option<u64>,
+    ); 4] = [
+        (
+            "honkbox_ledger_gpu_slots",
+            "GPU slots committed to live leases by kind (admission estimates, not a device \
+             measurement); reason=capacity is the configured slot count.",
+            |committed| u64::from(committed.gpu_slots),
+            |capacities| Some(u64::from(capacities.gpu_slots)),
+        ),
+        (
+            "honkbox_ledger_vram_bytes",
+            "Estimated VRAM bytes committed to live leases by kind (sum of admission \
+             estimates, NOT a device measurement); reason=capacity is the configured budget.",
+            |committed| committed.vram_bytes,
+            |capacities| (capacities.vram_bytes > 0).then_some(capacities.vram_bytes),
+        ),
+        (
+            "honkbox_ledger_ram_bytes",
+            "Estimated RAM bytes committed to live leases by kind (sum of admission \
+             estimates, NOT a device measurement); reason=capacity is the configured budget.",
+            |committed| committed.ram_bytes,
+            |capacities| (capacities.ram_bytes > 0).then_some(capacities.ram_bytes),
+        ),
+        (
+            "honkbox_ledger_cpu_threads",
+            "CPU threads committed to live leases by kind (admission estimates, not a device \
+             measurement); reason=capacity is the configured budget.",
+            |committed| u64::from(committed.cpu_threads),
+            |capacities| (capacities.cpu_threads > 0).then_some(capacities.cpu_threads),
+        ),
+    ];
+    for (name, help, committed, capacity) in families {
+        push_family(out, name, help, "gauge");
+        let _ = writeln!(
+            out,
+            "{name}{{kind=\"{LEDGER_KIND_ALL}\",reason=\"{LEDGER_REASON_COMMITTED}\"}} {}",
+            committed(&snapshot.committed)
+        );
+        for (kind, row) in &snapshot.per_kind {
+            let _ = writeln!(
+                out,
+                "{name}{{kind=\"{}\",reason=\"{LEDGER_REASON_COMMITTED}\"}} {}",
+                kind.label(),
+                committed(&row.committed)
+            );
+        }
+        if let Some(capacity) = capacity(snapshot.capacities) {
+            let _ = writeln!(
+                out,
+                "{name}{{kind=\"{LEDGER_KIND_ALL}\",reason=\"{LEDGER_REASON_CAPACITY}\"}} {capacity}"
+            );
+        }
+    }
+}
+
 /// Render the Prometheus text exposition (version 0.0.4) for every series.
 pub(crate) fn exposition() -> String {
     let mut out = String::new();
@@ -730,6 +832,7 @@ pub(crate) fn exposition() -> String {
 
     push_gc_families(&mut out);
     push_swap_families(&mut out);
+    push_ledger_resources(&mut out, &honkbox_residency::global().resource_snapshot());
     out
 }
 
@@ -739,185 +842,5 @@ fn push_family(out: &mut String, name: &str, help: &str, kind: &str) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn slots_map_known_and_unknown() {
-        assert_eq!(route_label("/v1/chat"), "/v1/chat");
-        assert_eq!(route_label("/nope/xyz"), "other");
-        assert_eq!(route_slot("other"), ROUTES.len());
-        assert_eq!(code_slot(429), 4);
-        assert_eq!(code_slot(418), CODES.len());
-    }
-
-    /// Numeric tail of the first exposition line with the given prefix.
-    fn series_value(body: &str, prefix: &str) -> u64 {
-        body.lines()
-            .find(|line| line.starts_with(prefix))
-            .unwrap_or_else(|| panic!("missing series line: {prefix}"))
-            .rsplit(' ')
-            .next()
-            .expect("series line has a value")
-            .parse()
-            .expect("series value parses as u64")
-    }
-
-    #[test]
-    fn exposition_counts_requests_and_buckets() {
-        // Parallel unit tests share the process-wide statics: assert >=, not ==.
-        record_request("/v1/models", 200, Duration::from_millis(12));
-        record_request("/v1/chat/stream", 200, Duration::from_nanos(5_000_000));
-        let body = exposition();
-
-        assert!(body.contains("# TYPE honkbox_requests_total counter"));
-        let models_line = "honkbox_requests_total{route=\"/v1/models\",code=\"200\"}";
-        assert!(series_value(&body, models_line) >= 1);
-        let stream_line = "honkbox_requests_total{route=\"/v1/chat/stream\",code=\"200\"}";
-        assert!(series_value(&body, stream_line) >= 1);
-        // 12ms lands in le=0.025 (and above); 5ms exactly on the le=0.005 edge.
-        let le25 = "honkbox_request_duration_seconds_bucket{le=\"0.025\"}";
-        assert!(series_value(&body, le25) >= 1);
-        let le005 = "honkbox_request_duration_seconds_bucket{le=\"0.005\"}";
-        assert!(series_value(&body, le005) >= 1);
-        assert!(body.contains("# TYPE honkbox_request_duration_seconds histogram"));
-        assert!(body.contains("honkbox_request_duration_seconds_bucket{le=\"+Inf\"}"));
-        // Family presence only: the cumulative sum crosses 1s when other
-        // tests in this binary recorded routed requests first (serial -j1),
-        // so a value-shape assert here would be ordering-dependent.
-        assert!(body.contains("honkbox_request_duration_seconds_sum "));
-        assert!(series_value(&body, "honkbox_request_duration_seconds_count") >= 2);
-
-        assert!(body.contains("# TYPE honkbox_gpu_slot_busy_rejections_total counter"));
-        note_gpu_slot_busy(BusyReason::NoWait);
-        assert!(
-            series_value(
-                &exposition(),
-                "honkbox_gpu_slot_busy_rejections_total{reason=\"no_wait\"}"
-            ) >= 1
-        );
-    }
-
-    /// The closed job-kind vocabulary the exposition must render (kept
-    /// local: `metrics` must not depend on `jobs_registry`).
-    const EXPECTED_JOB_KINDS: [&str; 9] = [
-        "chat",
-        "embeddings",
-        "images",
-        "transcribe",
-        "synthesize",
-        "translations",
-        "image_ops",
-        "blender",
-        "ocr",
-    ];
-
-    #[test]
-    fn jobs_total_renders_bounded_grid() {
-        note_job_started("blender");
-        note_job_started("not_a_job_kind");
-        let body = exposition();
-
-        assert!(body.contains("# TYPE honkbox_jobs_total counter"));
-        // Counters are process-global: assert >=, never ==.
-        assert!(series_value(&body, "honkbox_jobs_total{kind=\"blender\"}") >= 1);
-        // The full bounded grid renders (unpopulated kinds expose their `0`).
-        for kind in EXPECTED_JOB_KINDS {
-            let prefix = format!("honkbox_jobs_total{{kind=\"{kind}\"}}");
-            assert!(body.contains(&prefix), "missing job series: {prefix}");
-        }
-        // An unknown label adds no series.
-        assert!(!body.contains("not_a_job_kind"));
-        let series = body
-            .lines()
-            .filter(|line| line.starts_with("honkbox_jobs_total{"))
-            .count();
-        assert_eq!(series, EXPECTED_JOB_KINDS.len());
-    }
-
-    #[test]
-    fn build_info_is_present() {
-        let body = exposition();
-        assert!(body.starts_with("# HELP honkbox_build_info"));
-        assert!(body.contains("# TYPE honkbox_build_info gauge"));
-        assert!(body.contains("honkbox_build_info{version=\""));
-        assert!(body.ends_with('\n'));
-    }
-
-    #[test]
-    fn kind_slots_match_model_kind_order() {
-        assert_eq!(kind_slot(ModelKind::Llm), 0);
-        assert_eq!(kind_slot(ModelKind::Tts), 7);
-        assert_eq!(kind_slot(ModelKind::Ocr), KIND_SLOTS - 1);
-        assert_eq!(load_reason_slot(LoadReason::Manual), LOAD_REASONS.len() - 1);
-        assert_eq!(
-            unload_reason_slot(UnloadReason::Evict),
-            UNLOAD_REASONS.len() - 1
-        );
-    }
-
-    /// The kind-labeled families render a full bounded grid (7 kinds x
-    /// reasons), so unpopulated kinds still expose their `0` series.
-    #[test]
-    fn kind_labeled_families_render_bounded_grids() {
-        note_model_load(ModelKind::Llm, LoadReason::Request);
-        note_model_load(ModelKind::Tts, LoadReason::Preload);
-        note_model_unload(ModelKind::Llm, UnloadReason::Ttl);
-        note_model_unload(ModelKind::Sd, UnloadReason::Evict);
-        note_swap_eviction(ModelKind::Llm);
-        note_cache_hit(ModelKind::Llm);
-        note_cache_miss(ModelKind::Llm);
-        note_model_load_duration(ModelKind::Llm, Duration::from_millis(25));
-        let body = exposition();
-
-        assert!(body.contains("# TYPE honkbox_model_loads_total counter"));
-        assert!(
-            series_value(
-                &body,
-                "honkbox_model_loads_total{kind=\"llm\",reason=\"request\"}"
-            ) >= 1
-        );
-        assert!(
-            series_value(
-                &body,
-                "honkbox_model_loads_total{kind=\"tts\",reason=\"preload\"}"
-            ) >= 1
-        );
-        // Unpopulated slots still render (bounded pre-declared grid).
-        assert!(body.contains("honkbox_model_loads_total{kind=\"vae\",reason=\"manual\"} 0"));
-
-        assert!(body.contains("# TYPE honkbox_model_unloads_total counter"));
-        assert!(
-            series_value(
-                &body,
-                "honkbox_model_unloads_total{kind=\"llm\",reason=\"ttl\"}"
-            ) >= 1
-        );
-        assert!(
-            series_value(
-                &body,
-                "honkbox_model_unloads_total{kind=\"sd\",reason=\"evict\"}"
-            ) >= 1
-        );
-
-        assert!(body.contains("# TYPE honkbox_swap_evictions_total counter"));
-        assert!(series_value(&body, "honkbox_swap_evictions_total{kind=\"llm\"}") >= 1);
-        assert!(body.contains("honkbox_swap_evictions_total{kind=\"stt\"} 0"));
-
-        assert!(body.contains("# TYPE honkbox_cache_hits_total counter"));
-        assert!(series_value(&body, "honkbox_cache_hits_total{kind=\"llm\"}") >= 1);
-        assert!(body.contains("honkbox_cache_hits_total{kind=\"stt\"} 0"));
-        assert!(body.contains("# TYPE honkbox_cache_misses_total counter"));
-        assert!(series_value(&body, "honkbox_cache_misses_total{kind=\"llm\"}") >= 1);
-
-        assert!(body.contains("# TYPE honkbox_model_load_duration_seconds histogram"));
-        // 25ms lands in le=0.025 (and above), llm row only.
-        let le25 = "honkbox_model_load_duration_seconds_bucket{kind=\"llm\",le=\"0.025\"}";
-        assert!(series_value(&body, le25) >= 1);
-        assert!(
-            body.contains("honkbox_model_load_duration_seconds_bucket{kind=\"sd\",le=\"+Inf\"} 0")
-        );
-        assert!(body.contains("honkbox_model_load_duration_seconds_count{kind=\"llm\"}"));
-        assert!(body.contains("honkbox_model_load_duration_seconds_sum{kind=\"llm\"} 0."));
-    }
-}
+#[path = "metrics/tests.rs"]
+mod tests;

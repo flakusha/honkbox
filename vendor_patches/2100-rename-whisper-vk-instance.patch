@@ -1,0 +1,11 @@
+--- a/vendor/whisper-rs-sys-0.15.0/build.rs
++++ b/vendor/whisper-rs-sys-0.15.0/build.rs
+@@ -190,3 +190,8 @@
+         .very_verbose(true)
+         .pic(true);
++
++    // honkbox vendor patch: rename whisper's vk_instance_t at compile time so
++    // its weak destructor COMDATs cannot fold with sd/llama's incompatible
++    // class (test-teardown SIGSEGV).
++    config.cxxflag("-Dvk_instance_t=honkbox_whisper_vk_instance_t");
+ 

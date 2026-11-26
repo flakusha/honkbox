@@ -19,12 +19,55 @@ skipped. The escape hatch is `rm -rf vendor/` + sync — there is no `--force`.
 3. `bun scripts/vendor-patches.ts sync` lands it — the worktree already
    contains your edit, so the patch reverse-checks and is skipped as applied.
 
+## Layer convention (llama.cpp family)
+
+One patch = one revertible unit, named `<family><seq>-<slug>.patch` (family
+`0xxx` sd.cpp, `1xxx` llama.cpp, `2xxx` whisper.cpp). Every llama.cpp patch
+that touches the C/C++ tree or its build is placed in exactly one layer and
+may depend ONLY on lower layers:
+
+- **F0 — ABI**: op ids, type enums, push-constant layouts, shim entry points.
+- **F1 — plumbing**: build flags, link directives, buffer types, cache
+  wiring, wrapper builders.
+- **F2 — kernels**: `.comp` shaders + `vulkan-shaders-gen.cpp` variants.
+- **F3 — graph/fusion**.
+- **F4 — scheduler/policy** (prefer own-side code over F4 patches).
+
+Every llama.cpp patch file starts with a header block (`#` comment lines, the
+diff follows):
+
+```
+# Layer: F1
+# Upstream-PR: https://github.com/ggml-org/llama.cpp/pull/NNNN  (or: none)
+# Provenance: where the code came from, and what upstream state it was
+#   regenerated against.
+# KLD: measured prefill-logit KLD vs the unpatched build (or: n/a with a
+#   one-line reason, e.g. link-time only).
+```
+
+### Per-patch gate (four steps, in order)
+
+1. `bun scripts/vendor-patches.ts sync --dry-run` converges.
+2. Vulkan + lavapipe build green (CI already has a lavapipe smoke).
+3. Numerics: prefill-logit KLD vs the unpatched build on the pinned tiny
+   GGUF, same prompt, greedy — `bun run bench:llm:kld` against two
+   `honkbox logits` dumps. Ceiling: `--max-kld` (default 0.05,
+   **provisional** until stock-vs-stock noise is measured on lavapipe);
+   fail-closed when either side covers less than `--min-covered` (default
+   0.95) of the compared probability mass.
+4. Ceiling-harness t/s before/after (`scripts/llm-bench/`), plus a provenance
+   header on every added shader and a NOTICE entry.
+
+Current llama.cpp stack: `1000-llama-cpp-sys-4-vendor-hash-link.patch` —
+**F1** (a `build.rs` link directive, zero C++ change).
+
 ## Move the base (bump a rev)
 
 1. Put the new full SHA in `vendor.manifest.toml` (`rev` or a nested entry).
 2. `rm -rf vendor/` + `bun scripts/vendor-patches.ts sync` (a rev move under
    a dirty tree is refused, so the from-scratch fetch doubles as the move flow).
-3. If a patch's context drifted, regenerate it against the new tree and re-sync.
+3. If a patch's context drifted, regenerate it against the new tree, lowest
+   layer first (F0 → F4), and re-sync.
    0000 comes first: it adapts upstream sd.cpp to our C ABI.
 
 ## Dry run

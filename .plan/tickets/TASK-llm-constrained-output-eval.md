@@ -24,3 +24,6 @@ Parity-by-benchmark practice from `Niko1221/Strata` (MIT, GSM8K/MMLU-Pro parity 
 - [ ] Goldens match on stub and real backend; mismatch names the prompt and field.
 - [ ] Sampler-extremes test proves grammar validity is preserved.
 - [ ] No GPU, checkpoint, download, or network in any test.
+
+
+git issue: 33ad043

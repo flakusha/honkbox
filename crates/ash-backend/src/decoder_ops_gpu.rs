@@ -1,6 +1,6 @@
 //! Vulkan implementations of the portable decoder primitives.
 //!
-//! QK norm deliberately reuses the RMSNorm pipeline by flattening
+//! QK norm deliberately reuses the `RMSNorm` pipeline by flattening
 //! `[rows, heads, head_dim]` to `[rows * heads, head_dim]`.
 
 // size-allow: 420
@@ -160,7 +160,7 @@ fn validate_rope(
     let per_row = checked_mul(heads, head_dim, "rope", "heads * head_dim")?;
     let len = checked_mul(rows, per_row, "rope", "rows * heads * head_dim")?;
     require_len(values.len(), len, "rope", "values")?;
-    if rotary_dim == 0 || rotary_dim % 2 != 0 {
+    if rotary_dim == 0 || !rotary_dim.is_multiple_of(2) {
         return Err(invalid("rope", "rotary_dim", "must be even and non-zero"));
     }
     if rotary_dim > head_dim {
@@ -175,6 +175,10 @@ fn validate_rope(
     Ok((len, trig))
 }
 
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "RoPE dimensions are bounded model constants, exactly representable in f32"
+)]
 fn rope_trig(rotary_dim: usize, position: u32, theta: f32) -> Result<Vec<f32>, VkError> {
     let frequencies: Vec<f32> = (0..rotary_dim / 2)
         .map(|i| theta.powf(-2.0 * i as f32 / rotary_dim as f32))
@@ -234,7 +238,7 @@ fn validate_short_conv(
     Ok(len)
 }
 
-/// Reusable RMSNorm pipeline; also dispatches per-head QK norm.
+/// Reusable `RMSNorm` pipeline; also dispatches per-head QK norm.
 pub struct RmsNorm {
     kernel: Kernel,
 }
@@ -260,7 +264,7 @@ impl RmsNorm {
         self.dispatch_rms(values, len, rows, cols, gain, eps, "rms_norm")
     }
 
-    /// Apply RMSNorm independently to every `[row, head]` vector.
+    /// Apply `RMSNorm` independently to every `[row, head]` vector.
     pub fn qk_norm(
         &self,
         values: &[f32],
@@ -375,7 +379,7 @@ impl Rope {
     }
 }
 
-/// Reusable elementwise SwiGLU pipeline.
+/// Reusable elementwise `SwiGLU` pipeline.
 pub struct SwiGlu {
     kernel: Kernel,
 }

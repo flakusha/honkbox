@@ -23,3 +23,6 @@ Resources: CPU-only synthetic shape fixtures; no weights, no GPU, no downloads
 - [ ] Second-family execution is explicitly excluded — no decode path, no parity, no fixtures. [UNKNOWN] unblock criteria pending operator license/family decision.
 
 Licensing: neural-network weight/tokenizer license and inference-use applicability are the operator's responsibility; honkbox records digest/source and never clears, grants, or assumes a license. Second-family weights are recorded blocked pending the operator's own license review.
+
+
+git issue: dd9609f

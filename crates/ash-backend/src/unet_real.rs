@@ -7,6 +7,11 @@
 //!
 //! ponytail: up-block resnets, their skip connections and attention layers are
 //! the upgrade path. Adding them needs the full traversal, not more flags.
+//!
+//! [`UnetReal::predict_tapped`] reports every block output through a
+//! [`blocks::BlockCursor`] in [`blocks::REDUCED_BLOCKS`] order; the
+//! block-golden harness (`tests/block_goldens.rs`) keys its per-level goldens
+//! on that plan.
 
 use crate::{
     VkError,
@@ -27,6 +32,12 @@ use crate::{
 use std::io;
 use std::path::Path;
 use std::sync::Arc;
+
+/// Block plan and growth ladder of this topology.
+#[path = "unet_blocks.rs"]
+pub mod blocks;
+
+use self::blocks::{BlockCursor, BlockTap, GrowthLevel};
 
 const ROOT: &str = "model.diffusion_model.";
 const LATENT_CHANNELS: usize = 4;
@@ -519,7 +530,6 @@ impl UnetReal {
     }
 
     /// Predict noise for latent NCHW `[1,4,H,W]` with square H=W divisible by 8.
-    #[allow(clippy::too_many_lines)] // one linear reduced topology; no speculative graph engine
     pub fn predict(
         &self,
         latent: &[f32],
@@ -527,6 +537,27 @@ impl UnetReal {
         context: &[f32],
         weights: &UnetRealWeights,
     ) -> Result<Vec<f32>, VkError> {
+        self.predict_tapped(
+            latent,
+            timestep,
+            context,
+            weights,
+            &mut |_: &str, _: &[f32]| {},
+        )
+    }
+
+    /// [`Self::predict`], reporting every block output to `tap` in
+    /// [`blocks::REDUCED_BLOCKS`] order (the block-golden harness keys on it).
+    #[allow(clippy::too_many_lines)] // one linear reduced topology; no speculative graph engine
+    pub fn predict_tapped(
+        &self,
+        latent: &[f32],
+        timestep: usize,
+        context: &[f32],
+        weights: &UnetRealWeights,
+        tap: BlockTap<'_>,
+    ) -> Result<Vec<f32>, VkError> {
+        let mut cursor = BlockCursor::new(GrowthLevel::Reduced.blocks(), tap);
         let side = square_side(latent.len(), LATENT_CHANNELS)?;
         if !side.is_multiple_of(UPSAMPLE) {
             return Err(invalid(
@@ -537,6 +568,7 @@ impl UnetReal {
             return Err(invalid("unet_real: context must be [77,768] row-major"));
         }
         let time = self.time_embedding(timestep, &weights.time)?;
+        cursor.record(&time)?;
 
         let mut x = self.conv.run(
             latent,
@@ -544,7 +576,9 @@ impl UnetReal {
             &weights.input_conv.bias,
             conv_shape(LATENT_CHANNELS, TIME_DIM, side, side, side, side, 3, 1),
         )?;
+        cursor.record(&x)?;
         x = self.resnet(&x, &time, &weights.down1, TIME_DIM, TIME_DIM, side, side)?;
+        cursor.record(&x)?;
 
         let half = side / 2;
         x = self.conv.run(
@@ -553,7 +587,9 @@ impl UnetReal {
             &weights.downsample1.bias,
             conv_shape(TIME_DIM, TIME_DIM, side, side, half, half, 3, 2),
         )?;
+        cursor.record(&x)?;
         x = self.resnet(&x, &time, &weights.down2, TIME_DIM, 640, half, half)?;
+        cursor.record(&x)?;
 
         let quarter = side / 4;
         x = self.conv.run(
@@ -562,6 +598,7 @@ impl UnetReal {
             &weights.downsample2.bias,
             conv_shape(640, 640, half, half, quarter, quarter, 3, 2),
         )?;
+        cursor.record(&x)?;
         x = self.resnet(
             &x,
             &time,
@@ -571,6 +608,7 @@ impl UnetReal {
             quarter,
             quarter,
         )?;
+        cursor.record(&x)?;
 
         let eighth = side / 8;
         x = self.conv.run(
@@ -588,6 +626,7 @@ impl UnetReal {
                 2,
             ),
         )?;
+        cursor.record(&x)?;
         x = self.resnet(
             &x,
             &time,
@@ -597,6 +636,7 @@ impl UnetReal {
             eighth,
             eighth,
         )?;
+        cursor.record(&x)?;
 
         // NCHW [1280,eighth,eighth] → token rows for the attention pipeline →
         // back to NCHW.
@@ -624,6 +664,7 @@ impl UnetReal {
             },
         )?;
         x = transpose_2d(&attended, tokens, TIME_CHANNELS);
+        cursor.record(&x)?;
 
         x = self.resnet(
             &x,
@@ -634,7 +675,9 @@ impl UnetReal {
             eighth,
             eighth,
         )?;
+        cursor.record(&x)?;
         x = nearest_upsample(&x, TIME_CHANNELS, eighth, eighth, UPSAMPLE);
+        cursor.record(&x)?;
 
         x = self.conv.run(
             &x,
@@ -642,12 +685,14 @@ impl UnetReal {
             &weights.project1.bias,
             conv_shape(TIME_CHANNELS, 640, side, side, side, side, 1, 1),
         )?;
+        cursor.record(&x)?;
         x = self.conv.run(
             &x,
             &weights.project2.weight,
             &weights.project2.bias,
             conv_shape(640, TIME_DIM, side, side, side, side, 1, 1),
         )?;
+        cursor.record(&x)?;
 
         let hidden = self.group_norm.run(
             &x,
@@ -662,113 +707,20 @@ impl UnetReal {
             },
             EPS,
         )?;
+        cursor.record(&hidden)?;
         let hidden = self.silu.run(&hidden)?;
-        self.conv.run(
+        let out = self.conv.run(
             &hidden,
             &weights.out_conv.weight,
             &weights.out_conv.bias,
             conv_shape(TIME_DIM, LATENT_CHANNELS, side, side, side, side, 3, 1),
-        )
+        )?;
+        cursor.record(&out)?;
+        cursor.finish()?;
+        Ok(out)
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn transpose_2d_swaps_rows_and_columns() {
-        let values = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
-        assert_eq!(
-            transpose_2d(&values, 2, 3),
-            vec![1.0, 4.0, 2.0, 5.0, 3.0, 6.0]
-        );
-        assert_eq!(transpose_2d(&transpose_2d(&values, 2, 3), 3, 2), values);
-    }
-
-    #[test]
-    fn nearest_upsample_replicates_each_pixel() {
-        let values = [1.0, 2.0, 3.0, 4.0];
-        assert_eq!(
-            nearest_upsample(&values, 1, 2, 2, 2),
-            vec![
-                1.0, 1.0, 2.0, 2.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0, 3.0, 3.0, 4.0, 4.0
-            ]
-        );
-    }
-
-    #[test]
-    fn mid_cross_attention_heads_match_vendored_sd15_config() {
-        // `stable-diffusion.cpp/src/model/diffusion/unet.hpp`: `num_heads = 8`,
-        // `num_head_channels = -1` -> `head_dim` = 1280 / 8 = 160.
-        assert_eq!(CROSS_HEADS, 8);
-        assert_eq!(TIME_CHANNELS / CROSS_HEADS, 160);
-    }
-
-    #[test]
-    fn resblock_time_projection_matches_silu_then_linear() {
-        let device = match VulkanDevice::headless() {
-            Ok(device) => Arc::new(device),
-            Err(VkError::Loader(_) | VkError::NoDevices | VkError::NoComputeQueue) => {
-                eprintln!("skipping: no usable Vulkan environment");
-                return;
-            }
-            Err(e) => panic!("vulkan api failed: {e:?}"),
-        };
-        let unet = UnetReal::new(device).expect("pipelines");
-        let channels = GROUPS;
-        let as_f32 = |value: usize| f32::from(u16::try_from(value).expect("value fits u16"));
-        let time: Vec<f32> = (0..TIME_CHANNELS)
-            .map(|i| as_f32(i % 17) * 0.25 - 2.0)
-            .collect();
-        let weight: Vec<f32> = (0..TIME_CHANNELS * channels)
-            .map(|i| as_f32(i % 11) * 0.1 - 0.5)
-            .collect();
-        let bias: Vec<f32> = (0..channels).map(|c| as_f32(c) * 0.05 - 0.5).collect();
-        let norm = || NormWeights {
-            gamma: vec![1.0; channels],
-            beta: vec![0.0; channels],
-        };
-        let conv = || ConvWeights {
-            weight: vec![0.0; channels * channels * 9],
-            bias: vec![0.0; channels],
-        };
-        let weights = ResnetWeights {
-            norm1: norm(),
-            conv1: conv(),
-            time: LinearWeights {
-                weight: weight.clone(),
-                bias: bias.clone(),
-            },
-            norm2: norm(),
-            conv2: conv(),
-            shortcut: None,
-        };
-        let expected: Vec<f32> = (0..channels)
-            .map(|c| {
-                (0..TIME_CHANNELS)
-                    .map(|i| {
-                        let x = time[i];
-                        (x / (1.0 + (-x).exp())) * weight[i * channels + c]
-                    })
-                    .sum::<f32>()
-                    + bias[c]
-            })
-            .collect();
-        let actual = unet
-            .resnet(
-                &vec![0.0; channels],
-                &time,
-                &weights,
-                channels,
-                channels,
-                1,
-                1,
-            )
-            .expect("resnet");
-        assert_eq!(actual.len(), channels);
-        for (got, want) in actual.iter().zip(&expected) {
-            assert!((got - want).abs() < 1e-3, "got {got}, want {want}");
-        }
-    }
-}
+#[path = "unet_real/tests.rs"]
+mod tests;

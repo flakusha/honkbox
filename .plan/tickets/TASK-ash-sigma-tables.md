@@ -1,12 +1,12 @@
 # TASK: Ash sigma tables
 
-Status: proposed
+Status: Done
 Priority: P3
 Epic: epic-ash-native-families
 Owner: unassigned
 Acceptance: versioned sigma grids ship with named presets and CPU golden vectors; zero overlap with step-update functions
-Verification: `cargo test --locked -p honkbox-ash --lib sigma_tables`
-Links: `.tmp/research/api-provisioning-extended-fields-2026-11-25.md` §4 (sibling: scheduler-host ticket); `crates/ash/` scheduler seam
+Verification: `cargo test --locked -p honkbox-ash-backend sigma_tables`
+Links: `.tmp/research/api-provisioning-extended-fields-2026-11-25.md` §4, `.tmp/research/sd-modern-inference-next-cuts-2026-11-29.md` §3 S1, `.tmp/research/sdcpp-upstream-patterns-2026-11-25.md` §2.1 (sibling: scheduler-host ticket); `crates/ash-backend/src/` scheduler seam
 Resources: per-test tmp dirs; fixture JSON; port 0; no shared state
 
 ## Change
@@ -23,3 +23,8 @@ Neural-network weight/tokenizer license and inference-use applicability are the 
 - [ ] Named sigma presets pinned with `schedule_sha256` and CPU golden vectors passing.
 - [ ] No step-update/scheduler-host functions added or duplicated in this ticket.
 - [ ] Digest mismatch surfaces as 409 per the `transforms[]` contract.
+
+
+git issue: 90310cc
+
+**Resolved:** 2026-11-29 registry-driven close: git issue 90310cc (registry tip: 8539721 Konstantin Fedotov Close issue)

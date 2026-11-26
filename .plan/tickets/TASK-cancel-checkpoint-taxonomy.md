@@ -21,3 +21,6 @@ Resources: per-test tmp dirs; port 0; no shared state
 - [ ] Cooperative-cancel semantics hold: a cancel mark alone never implies interruption.
 
 Neural-network weight/tokenizer license and inference-use applicability are the operator's responsibility; honkbox records digest/source and never clears, grants, or assumes a license.
+
+
+git issue: 9f46285

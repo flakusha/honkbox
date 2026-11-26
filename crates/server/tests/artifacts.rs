@@ -29,6 +29,8 @@ mod downloads;
 #[allow(dead_code)]
 #[path = "../src/formats.rs"]
 mod formats;
+#[path = "../src/job_journal.rs"]
+mod job_journal;
 #[allow(dead_code)]
 #[path = "../src/jobs.rs"]
 mod jobs;
@@ -56,26 +58,44 @@ mod swap;
 #[path = "../src/texture_postprocess.rs"]
 mod texture_postprocess;
 
+#[allow(dead_code)]
+#[path = "../src/salvo_app.rs"]
+mod salvo_app;
+#[allow(dead_code)]
+#[path = "../src/salvo_middleware.rs"]
+mod salvo_middleware;
+#[path = "../src/salvo_routes/mod.rs"]
+mod salvo_routes;
+#[allow(dead_code)]
+#[path = "../src/salvo_support.rs"]
+mod salvo_support;
+#[allow(dead_code)]
+#[path = "../src/salvo_version.rs"]
+mod salvo_version;
+
+#[path = "support/listener.rs"]
+mod listener;
+
 use std::fmt::Write as _;
 use std::io::Read as _;
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
-use axum::{
-    Router,
-    body::{Body, to_bytes},
-    http::{HeaderMap, Request, StatusCode},
-};
 use flate2::read::GzDecoder;
 use honkbox_api_types::{ArtifactInfo, ModelCatalog, ModelCatalogEntry};
 use honkbox_audio_worker::{StubStt, StubTts};
 use honkbox_llm_worker::StubLlm;
+use listener::TestServer;
+use reqwest::{
+    Method, StatusCode,
+    header::HeaderMap,
+    multipart::{Form, Part},
+};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
-use tower::ServiceExt as _;
 
-use routes::{AppConfig, AuthConfig, app};
+use routes::{AppConfig, AuthConfig};
 
 /// One test-scoped data dir (unique per test name + pid; pre-cleaned).
 fn tmp_dir(name: &str) -> PathBuf {
@@ -92,8 +112,8 @@ fn catalog_with(entries: &[ModelCatalogEntry]) -> ModelCatalog {
     }
 }
 
-fn app_with(data_dir: Option<PathBuf>, max_artifact_bytes: u64) -> Router {
-    app(AppConfig {
+async fn app_with(data_dir: Option<PathBuf>, max_artifact_bytes: u64) -> Arc<TestServer> {
+    let config = Arc::new(AppConfig {
         auth: AuthConfig::default(),
         dev: false,
         web_dist_dir: "web-dist".into(),
@@ -122,13 +142,14 @@ fn app_with(data_dir: Option<PathBuf>, max_artifact_bytes: u64) -> Router {
         model_entries: Vec::new(),
         downloads: Arc::new(downloads::DownloadManager::new(None).expect("download manager")),
         artifacts: Arc::new(artifacts::Registry::new(data_dir, max_artifact_bytes)),
-    })
+    });
+    Arc::new(TestServer::start(salvo_app::router(&config)).await)
 }
 
-fn default_app(name: &str) -> (Router, PathBuf) {
+async fn default_app(name: &str) -> (Arc<TestServer>, PathBuf) {
     let dir = tmp_dir(name);
-    let router = app_with(Some(dir.clone()), crate::config::DEFAULT_ARTIFACT_MAX_BYTES);
-    (router, dir)
+    let server = app_with(Some(dir.clone()), crate::config::DEFAULT_ARTIFACT_MAX_BYTES).await;
+    (server, dir)
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -154,77 +175,57 @@ fn chunk(index: u32, data: &[u8]) -> Chunk {
     }
 }
 
-/// Encode chunks into a multipart/form-data body; returns the
-/// content-type value (boundary included) and the encoded body.
-fn multipart_body(parts: &[Chunk]) -> (String, Vec<u8>) {
-    let boundary = "honkbox-artifact-test";
-    let mut body = Vec::new();
-    for one in parts {
-        body.extend_from_slice(
-            format!("--{boundary}\r\ncontent-disposition: form-data; name=\"chunk\"\r\n")
-                .as_bytes(),
-        );
-        if let Some(index) = one.index {
-            body.extend_from_slice(format!("x-chunk-index: {index}\r\n").as_bytes());
-        }
-        body.extend_from_slice(b"content-type: application/octet-stream\r\n\r\n");
-        body.extend_from_slice(&one.data);
-        body.extend_from_slice(b"\r\n");
-    }
-    body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
-    (format!("multipart/form-data; boundary={boundary}"), body)
-}
-
 /// `POST /v1/artifacts` (multipart); returns (status, parsed JSON body).
 async fn post_chunks(
-    app: Router,
+    app: Arc<TestServer>,
     headers: &[(&str, String)],
     parts: &[Chunk],
 ) -> (StatusCode, Value) {
-    let (content_type, body) = multipart_body(parts);
-    let mut builder = Request::builder()
-        .method("POST")
-        .uri("/v1/artifacts")
-        .header("content-type", content_type);
+    let mut form = Form::new();
+    for one in parts {
+        let mut part_headers = HeaderMap::new();
+        if let Some(index) = one.index {
+            part_headers.insert(
+                reqwest::header::HeaderName::from_static("x-chunk-index"),
+                index.to_string().parse().expect("chunk index header"),
+            );
+        }
+        let part = Part::bytes(one.data.clone())
+            .mime_str("application/octet-stream")
+            .expect("part content type")
+            .headers(part_headers);
+        form = form.part("chunk", part);
+    }
+    let mut builder = TestServer::client()
+        .post(app.url("/v1/artifacts"))
+        .multipart(form);
     for (name, value) in headers {
         builder = builder.header(*name, value);
     }
-    let response = app
-        .oneshot(builder.body(Body::from(body)).expect("request"))
-        .await
-        .expect("oneshot");
-    let status = response.status();
-    let bytes = to_bytes(response.into_body(), 4 * 1024 * 1024)
-        .await
-        .expect("body");
-    let parsed =
-        serde_json::from_slice(&bytes).unwrap_or_else(|err| panic!("response not JSON: {err}"));
+    let response = app.request(builder).await;
+    let status = response.status;
+    let parsed = serde_json::from_slice(&response.body)
+        .unwrap_or_else(|err| panic!("response not JSON: {err}"));
     (status, parsed)
 }
 
 /// Raw-body request against the artifacts routes; returns everything.
 async fn raw_request(
-    app: Router,
+    app: Arc<TestServer>,
     method: &str,
     uri: &str,
     headers: &[(&str, String)],
     body: Vec<u8>,
 ) -> (StatusCode, HeaderMap, Vec<u8>) {
-    let mut builder = Request::builder().method(method).uri(uri);
+    let method = Method::from_bytes(method.as_bytes()).expect("method");
+    let mut builder = TestServer::client()
+        .request(method, app.url(uri))
+        .body(body);
     for (name, value) in headers {
         builder = builder.header(*name, value);
     }
-    let response = app
-        .oneshot(builder.body(Body::from(body)).expect("request"))
-        .await
-        .expect("oneshot");
-    let status = response.status();
-    let response_headers = response.headers().clone();
-    let bytes = to_bytes(response.into_body(), 16 * 1024 * 1024)
-        .await
-        .expect("body")
-        .to_vec();
-    (status, response_headers, bytes)
+    let response = app.request(builder).await;
+    (response.status, response.headers, response.body)
 }
 
 fn header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
@@ -247,7 +248,7 @@ fn gunzip(bytes: &[u8]) -> Vec<u8> {
 }
 
 /// Upload one single-shot artifact; returns the descriptor.
-async fn upload_single_shot(app: Router, content_type: &str, data: &[u8]) -> ArtifactInfo {
+async fn upload_single_shot(app: Arc<TestServer>, content_type: &str, data: &[u8]) -> ArtifactInfo {
     let (status, _, body) = raw_request(
         app,
         "POST",
@@ -267,7 +268,7 @@ async fn upload_single_shot(app: Router, content_type: &str, data: &[u8]) -> Art
 /// then GET/HEAD byte-identical with the house headers.
 #[tokio::test]
 async fn single_shot_roundtrip() {
-    let (app, dir) = default_app("single-shot");
+    let (app, dir) = default_app("single-shot").await;
     let data: Vec<u8> = (0..2048u32).map(|i| (i % 251) as u8).collect();
     let info = upload_single_shot(app.clone(), "application/x-honkbox", &data).await;
     assert_eq!(info.sha256, sha256_hex(&data));
@@ -319,7 +320,7 @@ async fn single_shot_roundtrip() {
 /// independently computed sha256 of the concatenation.
 #[tokio::test]
 async fn chunked_upload_interrupts_and_resumes() {
-    let (app, dir) = default_app("resume");
+    let (app, dir) = default_app("resume").await;
     let c0 = b"alpha-alpha-alpha".to_vec();
     let c1 = b"beta-beta-beta-beta".to_vec();
     let c2 = b"gamma-gamma".to_vec();
@@ -382,7 +383,7 @@ async fn chunked_upload_interrupts_and_resumes() {
 /// upload — insertion-order independence.
 #[tokio::test]
 async fn chunk_order_is_irrelevant() {
-    let (app, dir) = default_app("out-of-order");
+    let (app, dir) = default_app("out-of-order").await;
     let parts = [
         b"aaa".to_vec(),
         b"bbbbb".to_vec(),
@@ -432,7 +433,7 @@ async fn chunk_order_is_irrelevant() {
 /// overwrite; identical bytes are idempotent 200.
 #[tokio::test]
 async fn conflicting_chunk_is_409() {
-    let (app, dir) = default_app("conflict");
+    let (app, dir) = default_app("conflict").await;
     let (status, manifest) = post_chunks(
         app.clone(),
         &[("x-chunk-count", "2".to_owned())],
@@ -469,7 +470,7 @@ async fn conflicting_chunk_is_409() {
 /// Unknown or malformed upload ids are a named 404.
 #[tokio::test]
 async fn unknown_upload_id_is_404() {
-    let (app, dir) = default_app("unknown-upload");
+    let (app, dir) = default_app("unknown-upload").await;
     let (status, body) = post_chunks(
         app,
         &[("x-upload-id", "01ARZ3NDEKTSV4RRFFQ69G5FAV".to_owned())],
@@ -484,7 +485,7 @@ async fn unknown_upload_id_is_404() {
 /// A chunk above the 8 MiB per-chunk cap is a named 413 (reject-not-clamp).
 #[tokio::test]
 async fn oversized_chunk_is_named_413() {
-    let (app, dir) = default_app("chunk-cap");
+    let (app, dir) = default_app("chunk-cap").await;
     let oversized =
         vec![0u8; usize::try_from(artifacts::CHUNK_MAX_BYTES).expect("chunk cap fits usize") + 1];
     let (status, body) = post_chunks(
@@ -504,7 +505,7 @@ async fn oversized_chunk_is_named_413() {
 #[tokio::test]
 async fn artifact_cap_is_enforced_named() {
     let dir = tmp_dir("artifact-cap");
-    let app = app_with(Some(dir.clone()), 1024);
+    let app = app_with(Some(dir.clone()), 1024).await;
 
     // Single-shot, declared length: rejected before a byte is streamed.
     let (status, _, body) = raw_request(
@@ -546,7 +547,7 @@ async fn artifact_cap_is_enforced_named() {
     // Nothing was stored: a fresh app over the same dir has no blob for
     // the rejected chunk's digest.
     let (status, _, _) = raw_request(
-        app_with(Some(dir.clone()), 1024),
+        app_with(Some(dir.clone()), 1024).await,
         "GET",
         &format!("/v1/artifacts/{}/bytes", sha256_hex(&vec![1u8; 900])),
         &[],
@@ -565,7 +566,7 @@ async fn artifact_cap_is_enforced_named() {
 /// open-ended and suffix forms.
 #[tokio::test]
 async fn ranged_gets_return_exact_slices() {
-    let (app, dir) = default_app("ranges");
+    let (app, dir) = default_app("ranges").await;
     let data: Vec<u8> = (0..1024u32).map(|i| (i % 253) as u8).collect();
     let info = upload_single_shot(app.clone(), "application/octet-stream", &data).await;
     let uri = format!("/v1/artifacts/{}/bytes", info.id);
@@ -623,7 +624,7 @@ async fn ranged_gets_return_exact_slices() {
 /// `Content-Range: bytes */<size>`.
 #[tokio::test]
 async fn bad_ranges_are_416() {
-    let (app, dir) = default_app("bad-ranges");
+    let (app, dir) = default_app("bad-ranges").await;
     let data = vec![9u8; 1024];
     let info = upload_single_shot(app.clone(), "application/octet-stream", &data).await;
     let uri = format!("/v1/artifacts/{}/bytes", info.id);
@@ -659,7 +660,7 @@ async fn bad_ranges_are_416() {
 /// `If-Range` with a stale `ETag` degrades to a full 200 (RFC 7233).
 #[tokio::test]
 async fn if_match_and_if_range() {
-    let (app, dir) = default_app("preconditions");
+    let (app, dir) = default_app("preconditions").await;
     let data: Vec<u8> = (0..512u32).map(|i| (i % 61) as u8).collect();
     let info = upload_single_shot(app.clone(), "application/octet-stream", &data).await;
     let uri = format!("/v1/artifacts/{}/bytes", info.id);
@@ -724,17 +725,19 @@ async fn if_match_and_if_range() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// Unknown artifact ids — well-formed-but-absent and malformed — are the
-/// named 404. (Multi-segment or empty ids can't reach the route at all:
-/// they fall through to the UI fallback by routing, never the handler.)
+/// Unknown artifact ids — well-formed-but-absent and malformed segment
+/// text — reach the handler and are the named 404. Encoded dot-segments
+/// are different: `salvo_core` path decoding turns `%2e%2e` into `..` and
+/// removes the preceding path part BEFORE matching, so `/v1/artifacts/
+/// %2e%2e/bytes` never reaches the route and gets the router plain-text
+/// 404. (Empty and multi-segment ids likewise never reach the handler.)
 #[tokio::test]
 async fn unknown_artifacts_are_404() {
-    let (app, dir) = default_app("unknown-artifact");
-    for (id, envelope) in [
-        (sha256_hex(b"never uploaded"), false),
-        ("zz".to_owned(), true),
-        ("%2e%2e".to_owned(), true),
-        (format!("{}zz", "a".repeat(62)), true),
+    let (app, dir) = default_app("unknown-artifact").await;
+    for id in [
+        sha256_hex(b"never uploaded"),
+        "zz".to_owned(),
+        format!("{}zz", "a".repeat(62)),
     ] {
         let (status, _, body) = raw_request(
             app.clone(),
@@ -745,11 +748,28 @@ async fn unknown_artifacts_are_404() {
         )
         .await;
         assert_eq!(status, StatusCode::NOT_FOUND, "id {id:?}");
-        if envelope {
-            let parsed: Value = serde_json::from_slice(&body).expect("envelope");
-            assert_eq!(error_code(&parsed), Some("artifact_not_found"), "{id:?}");
-        }
+        let parsed: Value = serde_json::from_slice(&body)
+            .unwrap_or_else(|err| panic!("envelope for {id:?}: {err}; body={body:?}"));
+        assert_eq!(error_code(&parsed), Some("artifact_not_found"), "{id:?}");
     }
+
+    // Dot-segment normalization happens in the router, before the handler.
+    let (status, _, body) = raw_request(
+        app.clone(),
+        "GET",
+        "/v1/artifacts/%2e%2e/bytes",
+        &[],
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let text = String::from_utf8(body).expect("router 404 is text");
+    assert!(
+        text.contains("code: 404") && text.contains("Not Found"),
+        "{text}"
+    );
+    assert!(!text.contains("artifact_not_found"), "{text}");
+
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -757,7 +777,7 @@ async fn unknown_artifacts_are_404() {
 /// keeps it too.
 #[tokio::test]
 async fn content_type_roundtrip() {
-    let (app, dir) = default_app("content-type");
+    let (app, dir) = default_app("content-type").await;
     let info = upload_single_shot(app.clone(), "image/png", b"fakepng").await;
     let (status, headers, _) = raw_request(
         app,
@@ -780,7 +800,7 @@ async fn content_type_roundtrip() {
 /// honest.
 #[tokio::test]
 async fn range_responses_stay_uncompressed_full_get_may_compress() {
-    let (app, dir) = default_app("compression");
+    let (app, dir) = default_app("compression").await;
     let data = vec![b'h'; 4096]; // compressible, > 1 KiB floor
     let info = upload_single_shot(app.clone(), "text/plain", &data).await;
     let uri = format!("/v1/artifacts/{}/bytes", info.id);
@@ -831,7 +851,7 @@ async fn range_responses_stay_uncompressed_full_get_may_compress() {
 #[tokio::test]
 async fn resume_survives_server_restart() {
     let dir = tmp_dir("restart");
-    let app_before = app_with(Some(dir.clone()), crate::config::DEFAULT_ARTIFACT_MAX_BYTES);
+    let app_before = app_with(Some(dir.clone()), crate::config::DEFAULT_ARTIFACT_MAX_BYTES).await;
     let c0 = b"before-restart".to_vec();
     let c1 = b"after-restart".to_vec();
     let (status, manifest) = post_chunks(
@@ -845,10 +865,10 @@ async fn resume_survives_server_restart() {
         .as_str()
         .expect("upload id")
         .to_owned();
-    // `app_before` was consumed by the request — the new Registry below IS
-    // the restart (its in-memory upload map starts empty; only the on-disk
-    // manifest knows about chunk 0).
-    let app_after = app_with(Some(dir.clone()), crate::config::DEFAULT_ARTIFACT_MAX_BYTES);
+    // The last `app_before` handle was consumed, shutting its server down;
+    // the fresh Registry below IS the restart (empty in-memory upload map,
+    // only the on-disk manifest knows about chunk 0).
+    let app_after = app_with(Some(dir.clone()), crate::config::DEFAULT_ARTIFACT_MAX_BYTES).await;
     let (status, manifest) = post_chunks(
         app_after.clone(),
         &[("x-upload-id", upload_id)],
@@ -880,7 +900,7 @@ async fn resume_survives_server_restart() {
 /// chunked upload is a named 400.
 #[tokio::test]
 async fn chunk_count_contract() {
-    let (app, dir) = default_app("count-contract");
+    let (app, dir) = default_app("count-contract").await;
     // New upload without X-Chunk-Count → named 400.
     let (status, body) = post_chunks(app.clone(), &[], &[chunk(0, b"x")]).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -916,7 +936,7 @@ async fn chunk_count_contract() {
 /// write into the chunk registry).
 #[tokio::test]
 async fn out_of_bounds_chunk_index_is_400() {
-    let (app, dir) = default_app("index-bounds");
+    let (app, dir) = default_app("index-bounds").await;
     let (status, body) = post_chunks(
         app,
         &[("x-chunk-count", "2".to_owned())],
@@ -933,7 +953,7 @@ async fn out_of_bounds_chunk_index_is_400() {
 /// the server origin (S1).
 #[tokio::test]
 async fn active_content_types_rejected_and_get_forces_download() {
-    let (app, dir) = default_app("xss-hardening");
+    let (app, dir) = default_app("xss-hardening").await;
     for bad in [
         "text/html",
         "TEXT/HTML",
@@ -991,7 +1011,7 @@ async fn active_content_types_rejected_and_get_forces_download() {
 /// with no absolute `data_dir` path (S2).
 #[tokio::test]
 async fn storage_error_hides_data_dir_path() {
-    let (app, dir) = default_app("storage-error-redaction");
+    let (app, dir) = default_app("storage-error-redaction").await;
     let data = b"known payload for a deterministic digest";
     let sha = sha256_hex(data);
     // Make the sidecar's atomic-write .part path unwritable so the upload
@@ -1028,7 +1048,7 @@ async fn storage_error_hides_data_dir_path() {
 /// directory behind; the map entry is dropped too (S3).
 #[tokio::test]
 async fn failed_new_upload_leaves_no_session() {
-    let (app, dir) = default_app("abandoned-upload");
+    let (app, dir) = default_app("abandoned-upload").await;
     let uploads = dir.join("artifacts").join("uploads");
 
     let (status, body) = post_chunks(app.clone(), &[("x-chunk-count", "2".to_owned())], &[]).await;
@@ -1061,7 +1081,7 @@ async fn failed_new_upload_leaves_no_session() {
 /// still owns the upload id and can retry (S3).
 #[tokio::test]
 async fn failed_resumed_upload_stays_resumable() {
-    let (app, dir) = default_app("resume-after-error");
+    let (app, dir) = default_app("resume-after-error").await;
     let (status, manifest) = post_chunks(
         app.clone(),
         &[("x-chunk-count", "2".to_owned())],
@@ -1097,7 +1117,7 @@ async fn failed_resumed_upload_stays_resumable() {
 /// rejected instead of consuming a manifest slot (S4).
 #[tokio::test]
 async fn chunk_and_part_bounds_are_enforced() {
-    let (app, dir) = default_app("bounds");
+    let (app, dir) = default_app("bounds").await;
     // MAX_CHUNK_COUNT is 10_000 in artifacts.rs.
     let (status, body) = post_chunks(
         app.clone(),
@@ -1119,7 +1139,7 @@ async fn chunk_and_part_bounds_are_enforced() {
 /// running byte total is incremented (not re-summed) on each register (S4).
 #[tokio::test]
 async fn untagged_chunks_fill_lowest_index_across_resume() {
-    let (app, dir) = default_app("lowest-free");
+    let (app, dir) = default_app("lowest-free").await;
     let untagged = |data: &'static [u8]| Chunk {
         index: None,
         data: data.to_vec(),
@@ -1154,7 +1174,7 @@ async fn untagged_chunks_fill_lowest_index_across_resume() {
 /// A weak validator never matches the strong `ETag` (S6).
 #[tokio::test]
 async fn weak_if_match_is_rejected() {
-    let (app, dir) = default_app("weak-if-match");
+    let (app, dir) = default_app("weak-if-match").await;
     let info = upload_single_shot(app.clone(), "application/octet-stream", b"payload").await;
     let uri = format!("/v1/artifacts/{}/bytes", info.id);
 
@@ -1187,7 +1207,7 @@ async fn weak_if_match_is_rejected() {
 /// branch, including the digest-conflict branch.
 #[tokio::test]
 async fn conflicting_chunks_leave_no_part_files() {
-    let (app, dir) = default_app("conflict-no-debris");
+    let (app, dir) = default_app("conflict-no-debris").await;
     let uploads = dir.join("artifacts").join("uploads");
 
     let (status, manifest) = post_chunks(
@@ -1229,7 +1249,7 @@ async fn conflicting_chunks_leave_no_part_files() {
 /// and live ones, and a resumed upload still completes afterwards.
 #[tokio::test]
 async fn stale_sessions_swept_live_and_resume_intact() {
-    let (app, dir) = default_app("sweep-ttl");
+    let (app, dir) = default_app("sweep-ttl").await;
     let uploads = dir.join("artifacts").join("uploads");
 
     // Live session: present both in the registry and on disk.

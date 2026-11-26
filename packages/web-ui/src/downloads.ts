@@ -7,6 +7,7 @@ import type {
   DownloadState,
   DownloadStatus,
 } from "./gen/api-types";
+
 import { errMessage, httpJson, humanBytes, jsonInit, num } from "./util";
 
 // Panel handle so sibling panels (curated catalog rows) can kick the poll
@@ -43,6 +44,7 @@ function collapsed(done: DownloadState[]): HTMLElement | null {
     const line = `${state.id} ${state.state}${state.error === null ? "" : ` — ${state.error}`}`;
     details.append(el("div", line));
   }
+
   return details;
 }
 
@@ -66,6 +68,7 @@ export function mountDownloads(host: HTMLElement): DownloadsPanel {
     option.value = value;
     kind.append(option);
   }
+
   const url = el("input");
   url.placeholder = "https://…";
   url.required = true;
@@ -79,6 +82,7 @@ export function mountDownloads(host: HTMLElement): DownloadsPanel {
     file.disabled = urlMode.checked;
     url.disabled = !urlMode.checked;
   });
+
   const submit = el("button", "Download");
   const form = el("form");
   form.append(repo, file, kind, url, urlLabel, submit);
@@ -100,6 +104,7 @@ export function mountDownloads(host: HTMLElement): DownloadsPanel {
     const body: DownloadRequest = urlMode.checked
       ? { url: url.value.trim(), kind: kind.value as DownloadKind }
       : { repo: repo.value.trim(), file: file.value.trim(), kind: kind.value as DownloadKind };
+
     void start(body);
   });
 
@@ -110,6 +115,7 @@ export function mountDownloads(host: HTMLElement): DownloadsPanel {
     } catch (err) {
       errorLine.textContent = `cancel ${id}: ${errMessage(err)}`;
     }
+
     nudge();
   }
 
@@ -124,6 +130,7 @@ export function mountDownloads(host: HTMLElement): DownloadsPanel {
       errorLine.textContent = `downloads: ${errMessage(err)}`;
       return false;
     }
+
     errorLine.textContent = "";
     const active = list.downloads.filter((state) => ACTIVE.has(state.state));
     const done = list.downloads.filter((state) => !ACTIVE.has(state.state));

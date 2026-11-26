@@ -170,6 +170,14 @@ pub(super) fn catalog_entry(
             honkbox_registry::ModelKind::Stt => ModelKind::Stt,
             honkbox_registry::ModelKind::Tts => ModelKind::Tts,
             honkbox_registry::ModelKind::Ocr => ModelKind::Ocr,
+            honkbox_registry::ModelKind::TextEncoder => ModelKind::TextEncoder,
+            honkbox_registry::ModelKind::Tae => ModelKind::Tae,
+            honkbox_registry::ModelKind::VisionProjector => ModelKind::VisionProjector,
+            honkbox_registry::ModelKind::SpeculativeDecoder => ModelKind::SpeculativeDecoder,
+            honkbox_registry::ModelKind::Upscaler => ModelKind::Upscaler,
+            honkbox_registry::ModelKind::ControlLora => ModelKind::ControlLora,
+            honkbox_registry::ModelKind::IpAdapter => ModelKind::IpAdapter,
+            honkbox_registry::ModelKind::Unknown => ModelKind::Unknown,
         }
     };
     let mut capabilities = ModelCapabilities::for_kind(kind);
@@ -265,7 +273,7 @@ fn modality_for(kind: ModelKind, capabilities: ModelCapabilities) -> ModelModali
             input: vec!["text".to_owned()],
             output: vec!["audio".to_owned()],
         },
-        ModelKind::Embedding => ModelModalities {
+        ModelKind::Embedding | ModelKind::TextEncoder => ModelModalities {
             input: vec!["text".to_owned()],
             output: Vec::new(),
         },
@@ -273,10 +281,27 @@ fn modality_for(kind: ModelKind, capabilities: ModelCapabilities) -> ModelModali
             input: vec!["image".to_owned()],
             output: vec!["text".to_owned()],
         },
-        // ControlNet/LoRA/VAE have no I/O content contract today.
-        ModelKind::ControlNet | ModelKind::Lora | ModelKind::Vae => ModelModalities {
+        // Adapters, projectors, and unrecognized files have no I/O content
+        // contract today.
+        ModelKind::ControlNet
+        | ModelKind::Lora
+        | ModelKind::Vae
+        | ModelKind::ControlLora
+        | ModelKind::IpAdapter
+        | ModelKind::Tae
+        | ModelKind::VisionProjector
+        | ModelKind::Unknown => ModelModalities {
             input: Vec::new(),
             output: Vec::new(),
+        },
+        // A speculative decoder drafts chat text; an upscaler maps images.
+        ModelKind::SpeculativeDecoder => ModelModalities {
+            input: vec!["text".to_owned()],
+            output: vec!["text".to_owned()],
+        },
+        ModelKind::Upscaler => ModelModalities {
+            input: vec!["image".to_owned()],
+            output: vec!["image".to_owned()],
         },
     }
 }

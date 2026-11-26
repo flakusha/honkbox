@@ -1,0 +1,767 @@
+//! `POST /v1/jobs/comfyui` first slice (FEAT-comfyui-workflow-pipeline):
+//! bounded template admission, local class preflight, typed slot execution
+//! against a fake ComfyUI server, targeted cancel, and bounded event replay.
+//!
+//! No real external process and no shared port: every test owns its data
+//! dir, registry, artifact store and loopback listener.
+
+// No lib target on this binary crate, so include the modules directly.
+#[allow(dead_code)]
+#[path = "../src/admission.rs"]
+mod admission;
+#[allow(dead_code)]
+#[path = "../src/artifacts.rs"]
+mod artifacts;
+#[allow(dead_code)]
+#[path = "../src/catalog.rs"]
+mod catalog;
+#[allow(dead_code)]
+#[path = "../src/config.rs"]
+mod config;
+#[allow(dead_code)]
+#[path = "../src/container.rs"]
+mod container;
+#[allow(dead_code)]
+#[path = "../src/downloads.rs"]
+mod downloads;
+#[allow(dead_code)]
+#[path = "../src/formats.rs"]
+mod formats;
+#[path = "../src/job_journal.rs"]
+mod job_journal;
+#[allow(dead_code)]
+#[path = "../src/jobs.rs"]
+mod jobs;
+#[allow(dead_code)]
+#[path = "../src/jobs_registry.rs"]
+mod jobs_registry;
+#[allow(dead_code)]
+#[path = "../src/metrics.rs"]
+mod metrics;
+#[allow(dead_code)]
+#[path = "../src/ora.rs"]
+mod ora;
+#[allow(dead_code)]
+#[path = "../src/raster.rs"]
+mod raster;
+#[path = "../src/routes.rs"]
+mod routes;
+#[allow(dead_code)]
+#[path = "../src/salvo_support.rs"]
+mod salvo_support;
+#[allow(dead_code)]
+#[path = "../src/svg.rs"]
+mod svg;
+#[allow(dead_code)]
+#[path = "../src/swap.rs"]
+mod swap;
+#[allow(dead_code)]
+#[path = "../src/texture_postprocess.rs"]
+mod texture_postprocess;
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use honkbox_api_types::{JobEventType, ModelCatalog};
+use honkbox_audio_worker::{StubStt, StubTts};
+use honkbox_llm_worker::StubLlm;
+use jobs_registry::{JobKind, Registry};
+use reqwest::StatusCode;
+use salvo::http::ResBody;
+use serde_json::{Value, json};
+
+use routes::{AppConfig, AuthConfig};
+
+/// One pre-cleaned data dir per test name and pid.
+fn tmp_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("honkbox-comfy-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create test data dir");
+    dir
+}
+
+/// No GPU slot, no engine: only the typed job seam is under test.
+fn app_config(data_dir: Option<PathBuf>) -> AppConfig {
+    AppConfig {
+        auth: AuthConfig::default(),
+        dev: false,
+        web_dist_dir: "web-dist".into(),
+        catalog: Arc::new(std::sync::RwLock::new(Arc::new(ModelCatalog {
+            object: "list".to_owned(),
+            data: Vec::new(),
+        }))),
+        roots: honkbox_registry::ModelRoots {
+            llm_dirs: Vec::new(),
+            comfyui_dirs: Vec::new(),
+            stt_dirs: Vec::new(),
+            tts_dirs: Vec::new(),
+            ocr_dirs: Vec::new(),
+        },
+        llm_model: None,
+        stt_model: None,
+        tts_model: None,
+        sd_model: None,
+        llm: Arc::new(StubLlm::default()),
+        stt: Arc::new(StubStt),
+        tts: Arc::new(StubTts),
+        sd: Arc::new(honkbox_sd_core::StubPipeline),
+        recognition: Arc::new(honkbox_recognition_worker::StubRecognition),
+        swap: None,
+        embed: Arc::new(swap::stub_embed_cache()),
+        swap_max_ttl: Duration::from_hours(24),
+        data_dir: data_dir.clone(),
+        vram_budget: None,
+        model_entries: Vec::new(),
+        downloads: Arc::new(downloads::DownloadManager::new(None).expect("download manager")),
+        artifacts: Arc::new(artifacts::Registry::new(
+            data_dir,
+            config::DEFAULT_ARTIFACT_MAX_BYTES,
+        )),
+    }
+}
+
+/// Operator-authored immutable template fixture; forbidden classes are
+/// operator-enumerated and must be disjoint from the required graph classes.
+fn template_manifest(forbidden: Vec<&str>) -> Value {
+    json!({
+        "class_types": ["CLIPTextEncode", "KSampler", "SaveImage"],
+        "templates": [{
+            "id": "txt2img-basic",
+            "version": "1",
+            "required_class_types": ["CLIPTextEncode", "KSampler", "SaveImage"],
+            "forbidden_class_types": forbidden,
+            "api_graph": {
+                "7": {"class_type": "CLIPTextEncode", "inputs": {"text": "unchanged"}},
+                "9": {"class_type": "KSampler", "inputs": {"seed": 0, "text_input": ["7", 0]}},
+                "12": {"class_type": "SaveImage", "inputs": {"images": ["9", 0]}}
+            },
+            "slots": [
+                {"name": "prompt", "node": "7", "input": "text", "kind": "text", "required": true},
+                {"name": "seed", "node": "9", "input": "seed", "kind": "u64", "required": true}
+            ],
+            "outputs": [{"node": "12", "media_key": "images", "ext": "png"}]
+        }]
+    })
+}
+
+fn write_manifest(root: &PathBuf, manifest: Value) {
+    let dir = root.join("comfy_workflows");
+    std::fs::create_dir_all(&dir).expect("template dir");
+    std::fs::write(
+        dir.join("templates.json"),
+        serde_json::to_vec(&manifest).unwrap(),
+    )
+    .expect("write template");
+}
+
+fn write_template(root: &PathBuf) {
+    write_manifest(root, template_manifest(Vec::new()));
+}
+
+fn job_request() -> Value {
+    json!({
+        "template_id": "txt2img-basic",
+        "template_version": "1",
+        "slots": {
+            "prompt": {"kind": "text", "value": "a lighthouse"},
+            "seed": {"kind": "u64", "value": 42}
+        }
+    })
+}
+
+/// Fake `/object_info/{class}` catalog response. `Empty` models both an
+/// honest missing class and a whole empty catalog.
+#[derive(Clone, Copy)]
+enum ObjectInfo {
+    Present,
+    Empty,
+    HttpError,
+    Truncated,
+    WrongType,
+    WrongValue,
+}
+
+fn http_response(status: &str, content_type: &str, body: &[u8]) -> Vec<u8> {
+    let mut out = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    )
+    .into_bytes();
+    out.extend_from_slice(body);
+    out
+}
+
+fn head_end(buffer: &[u8]) -> Option<usize> {
+    buffer
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .map(|at| at + 4)
+}
+
+/// One bounded request/response on a fake loopback connection.
+async fn serve_one(
+    mut socket: tokio::net::TcpStream,
+    requests: Arc<Mutex<Vec<String>>>,
+    output: Vec<u8>,
+    history_delay_ms: u64,
+    catalog: ObjectInfo,
+) {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let mut scratch = [0u8; 4096];
+    let mut buffer = Vec::new();
+    let end = loop {
+        match socket.read(&mut scratch).await {
+            Ok(0) | Err(_) => return,
+            Ok(count) => {
+                buffer.extend_from_slice(&scratch[..count]);
+                if let Some(end) = head_end(&buffer) {
+                    break end;
+                }
+                if buffer.len() > 128 * 1024 {
+                    return;
+                }
+            }
+        }
+    };
+    let head = String::from_utf8_lossy(&buffer[..end]).into_owned();
+    let mut lines = head.lines();
+    let first = lines.next().unwrap_or_default();
+    let mut words = first.split_whitespace();
+    let method = words.next().unwrap_or("").to_owned();
+    let target = words.next().unwrap_or("").to_owned();
+    let length = lines
+        .filter_map(|line| line.split_once(':'))
+        .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+        .and_then(|(_, value)| value.trim().parse::<usize>().ok())
+        .unwrap_or(0);
+    let mut body = buffer[end..].to_vec();
+    while body.len() < length && body.len() < 16 * 1024 * 1024 {
+        match socket.read(&mut scratch).await {
+            Ok(0) | Err(_) => break,
+            Ok(count) => body.extend_from_slice(&scratch[..count]),
+        }
+    }
+    let excerpt = String::from_utf8_lossy(&body[..body.len().min(512)]);
+    requests
+        .lock()
+        .expect("request log")
+        .push(format!("{method} {target} {excerpt}"));
+    let path = target.split('?').next().unwrap_or("");
+    let response = if method == "POST" && path == "/prompt" {
+        http_response(
+            "200 OK",
+            "application/json",
+            br#"{"prompt_id":"fake","number":1}"#,
+        )
+    } else if method == "GET" && path.starts_with("/object_info/") {
+        let class = path["/object_info/".len()..].to_owned();
+        match catalog {
+            ObjectInfo::Present => http_response(
+                "200 OK",
+                "application/json",
+                &serde_json::to_vec(&json!({ (class): {"input": {}} })).unwrap(),
+            ),
+            ObjectInfo::Empty => http_response("200 OK", "application/json", b"{}"),
+            ObjectInfo::HttpError => {
+                http_response("500 Internal Server Error", "text/plain", b"bad catalog")
+            }
+            ObjectInfo::Truncated => {
+                http_response("200 OK", "application/json", br#"{"CLIPTextEncode:"#)
+            }
+            ObjectInfo::WrongType => http_response("200 OK", "application/json", b"[]"),
+            ObjectInfo::WrongValue => {
+                http_response("200 OK", "application/json", br#"{"CLIPTextEncode": null}"#)
+            }
+        }
+    } else if method == "GET" && path.starts_with("/history/") {
+        tokio::time::sleep(Duration::from_millis(history_delay_ms)).await;
+        let id = &path["/history/".len()..];
+        let value = json!({
+            id: {
+                "status": {"status_str": "success", "completed": true},
+                "outputs": {"12": {"images": [
+                    {"filename": "render.png", "subfolder": "", "type": "output"}
+                ]}}
+            }
+        });
+        http_response(
+            "200 OK",
+            "application/json",
+            &serde_json::to_vec(&value).unwrap(),
+        )
+    } else if method == "GET" && path == "/view" {
+        http_response("200 OK", "image/png", &output)
+    } else if method == "POST" && path == "/upload/image" {
+        let text = String::from_utf8_lossy(&body);
+        let name = text
+            .split("filename=\"")
+            .nth(1)
+            .and_then(|part| part.split('"').next())
+            .unwrap_or("comfy_unknown.png")
+            .to_owned();
+        let value = json!({"name": name, "subfolder": "", "type": "input"});
+        http_response(
+            "200 OK",
+            "application/json",
+            &serde_json::to_vec(&value).unwrap(),
+        )
+    } else if method == "POST" && (path == "/queue" || path == "/interrupt") {
+        http_response("200 OK", "application/json", b"{}")
+    } else {
+        http_response("404 Not Found", "text/plain", b"not found")
+    };
+    let _ = socket.write_all(&response).await;
+}
+
+/// Loopback fake ComfyUI: one OS-assigned port, owned task, deterministic
+/// Drop. No bind-then-release, no detached infinite fixture thread.
+struct FakeComfy {
+    addr: std::net::SocketAddr,
+    requests: Arc<Mutex<Vec<String>>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl FakeComfy {
+    async fn start(output: Vec<u8>, history_delay_ms: u64, catalog: ObjectInfo) -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("fake comfy listener");
+        let addr = listener.local_addr().expect("fake comfy addr");
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let seen = requests.clone();
+        let task = tokio::spawn(async move {
+            loop {
+                let Ok((socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let seen = seen.clone();
+                let output = output.clone();
+                tokio::spawn(async move {
+                    serve_one(socket, seen, output, history_delay_ms, catalog).await;
+                });
+            }
+        });
+        Self {
+            addr,
+            requests,
+            task,
+        }
+    }
+
+    fn base(&self) -> String {
+        format!("http://{}", self.addr)
+    }
+
+    fn requests(&self) -> Vec<String> {
+        self.requests.lock().expect("request log").clone()
+    }
+}
+
+impl Drop for FakeComfy {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+struct Fixture {
+    config: AppConfig,
+    registry: Registry,
+    artifacts: artifacts::Registry,
+    client: reqwest::Client,
+    fake: FakeComfy,
+    data_dir: PathBuf,
+}
+
+async fn fixture(name: &str, history_delay_ms: u64, catalog: ObjectInfo) -> Fixture {
+    fixture_with_manifest(
+        name,
+        history_delay_ms,
+        catalog,
+        template_manifest(Vec::new()),
+    )
+    .await
+}
+
+async fn fixture_with_manifest(
+    name: &str,
+    history_delay_ms: u64,
+    catalog: ObjectInfo,
+    manifest: Value,
+) -> Fixture {
+    let data_dir = tmp_dir(name);
+    write_manifest(&data_dir, manifest);
+    let config = app_config(Some(data_dir.clone()));
+    let artifacts =
+        artifacts::Registry::new(Some(data_dir.clone()), config::DEFAULT_ARTIFACT_MAX_BYTES);
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .expect("http client");
+    let fake = FakeComfy::start(b"known-output".to_vec(), history_delay_ms, catalog).await;
+    Fixture {
+        config,
+        registry: Registry::default(),
+        artifacts,
+        client,
+        fake,
+        data_dir,
+    }
+}
+
+fn deps<'a>(fixture: &'a Fixture) -> routes::apps::ComfyWorkflowDeps<'a> {
+    routes::apps::ComfyWorkflowDeps {
+        config: &fixture.config,
+        registry: &fixture.registry,
+        artifacts: &fixture.artifacts,
+        client: &fixture.client,
+        upstream: fixture.fake.base(),
+    }
+}
+
+fn body_of(response: salvo::http::Response) -> (StatusCode, String, String) {
+    let status = StatusCode::from_u16(
+        response
+            .status_code
+            .map(|code| code.as_u16())
+            .unwrap_or(500),
+    )
+    .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    let job_id = response
+        .headers()
+        .get("x-job-id")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .to_owned();
+    let bytes = match response.body {
+        ResBody::Once(bytes) => bytes.to_vec(),
+        _ => Vec::new(),
+    };
+    (status, String::from_utf8_lossy(&bytes).into_owned(), job_id)
+}
+
+/// Accepted template: 202, one prompt, an artifact, an atomic bundle and
+/// the full lifecycle event vocabulary with the `comfy_workflow` label.
+#[tokio::test]
+async fn accepted_template_completes() {
+    let fixture = fixture("accepted", 0, ObjectInfo::Present).await;
+    let mut live = fixture.registry.subscribe();
+    let body = serde_json::to_vec(&job_request()).unwrap();
+    let response = routes::apps::run_comfy_workflow(&deps(&fixture), &body).await;
+    let (status, text, job_id) = body_of(response);
+    assert_eq!(status, StatusCode::ACCEPTED, "accepted workflow: {text}");
+    assert!(job_id.starts_with("job_"), "X-Job-Id: {job_id}");
+    let accepted: Value = serde_json::from_str(&text).expect("accepted body");
+    assert_eq!(accepted["status"], "ready");
+    let bundle = accepted["bundle"].as_str().expect("bundle id");
+    assert!(!bundle.is_empty());
+    let requests = fixture.fake.requests();
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|request| request.starts_with("POST /prompt"))
+            .count(),
+        1
+    );
+    for class in ["CLIPTextEncode", "KSampler", "SaveImage"] {
+        assert!(
+            requests
+                .iter()
+                .any(|request| request.starts_with(&format!("GET /object_info/{class}"))),
+            "targeted object_info preflight for {class}"
+        );
+    }
+    assert!(
+        !requests
+            .iter()
+            .any(|request| request.starts_with("GET /object_info "))
+    );
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.starts_with("GET /view"))
+    );
+    assert!(
+        !requests
+            .iter()
+            .any(|request| request.starts_with("POST /queue"))
+    );
+
+    let sha = jobs::determinism::sha256_hex(b"known-output");
+    assert!(
+        fixture.artifacts.stored_blob(&sha).is_some(),
+        "artifact committed"
+    );
+    let manifest_path = fixture
+        .data_dir
+        .join("jobs")
+        .join(bundle)
+        .join("manifest.json");
+    let manifest = std::fs::read(&manifest_path).expect("manifest last");
+    let text = String::from_utf8_lossy(&manifest);
+    let value: Value = serde_json::from_str(&text).expect("manifest JSON");
+    assert!(value.get("graph").is_none(), "no raw graph in manifest");
+    assert!(!text.contains("127.0.0.1"), "no upstream path in manifest");
+    let visibility = value["class_visibility"]
+        .as_array()
+        .expect("visibility only");
+    assert_eq!(visibility.len(), 3);
+    assert!(visibility.iter().all(|entry| entry["visible"] == true));
+    assert!(
+        value
+            .as_object()
+            .expect("manifest object")
+            .keys()
+            .all(|key| {
+                !key.contains("pack") && !key.contains("provenance") && !key.contains("approval")
+            })
+    );
+    assert!(!text.contains("provenance"), "no provenance claim");
+    assert!(
+        fixture
+            .data_dir
+            .join("jobs")
+            .join(bundle)
+            .join("comfy_12_0.png")
+            .exists()
+    );
+
+    let mut events = Vec::new();
+    while let Ok(event) = live.try_recv() {
+        events.push(event);
+    }
+    let kinds: Vec<&str> = events.iter().map(|event| event.event.label()).collect();
+    assert!(kinds.contains(&"job_registered"));
+    assert!(kinds.contains(&"job_progress"));
+    assert!(kinds.contains(&"job_result"));
+    assert!(kinds.contains(&"job_finished"));
+    assert!(events.iter().all(|event| event.kind == "comfy_workflow"));
+    assert!(
+        fixture.registry.list().is_empty(),
+        "guard dropped on every return path"
+    );
+}
+
+/// Honest absence: `{}` from a targeted lookup names the class in a 501
+/// before `/prompt`, with no job and no bundle.
+async fn assert_honest_absence(name: &str) {
+    let fixture = fixture(name, 0, ObjectInfo::Empty).await;
+    let body = serde_json::to_vec(&job_request()).unwrap();
+    let response = routes::apps::run_comfy_workflow(&deps(&fixture), &body).await;
+    let (status, text, job_id) = body_of(response);
+    assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
+    assert!(
+        text.contains("CLIPTextEncode"),
+        "501 must name the absent class: {text}"
+    );
+    assert!(job_id.is_empty(), "rejected request has no X-Job-Id");
+    let requests = fixture.fake.requests();
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.starts_with("GET /object_info/CLIPTextEncode"))
+    );
+    assert!(
+        !requests
+            .iter()
+            .any(|request| request.starts_with("POST /prompt"))
+    );
+    assert!(fixture.registry.list().is_empty());
+    assert!(!fixture.data_dir.join("jobs").exists());
+}
+
+#[tokio::test]
+async fn absent_class_is_named_501_before_prompt() {
+    assert_honest_absence("absent-class").await;
+}
+
+#[tokio::test]
+async fn empty_catalog_is_named_501_before_prompt() {
+    assert_honest_absence("empty-catalog").await;
+}
+
+/// Faulty catalogs (non-200, truncated JSON, wrong type/value) are 502, not
+/// a claim that the class is absent, and never reach `/prompt`.
+async fn assert_faulty_catalog(name: &str, catalog: ObjectInfo) {
+    let fixture = fixture(name, 0, catalog).await;
+    let body = serde_json::to_vec(&job_request()).unwrap();
+    let response = routes::apps::run_comfy_workflow(&deps(&fixture), &body).await;
+    let (status, text, job_id) = body_of(response);
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "faulty catalog: {text}");
+    assert!(job_id.is_empty(), "rejected request has no X-Job-Id");
+    let requests = fixture.fake.requests();
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.starts_with("GET /object_info/"))
+    );
+    assert!(
+        !requests
+            .iter()
+            .any(|request| request.starts_with("POST /prompt"))
+    );
+    assert!(fixture.registry.list().is_empty());
+    assert!(!fixture.data_dir.join("jobs").exists());
+}
+
+#[tokio::test]
+async fn faulty_catalogs_are_502_before_prompt() {
+    for (name, catalog) in [
+        ("http-error", ObjectInfo::HttpError),
+        ("truncated-json", ObjectInfo::Truncated),
+        ("wrong-type", ObjectInfo::WrongType),
+        ("wrong-value-type", ObjectInfo::WrongValue),
+    ] {
+        assert_faulty_catalog(name, catalog).await;
+    }
+}
+
+/// A class visible upstream but forbidden by the operator is rejected at
+/// load; visibility never grants policy approval.
+#[tokio::test]
+async fn forbidden_class_is_rejected_at_load() {
+    let fixture = fixture_with_manifest(
+        "forbidden",
+        0,
+        ObjectInfo::Present,
+        template_manifest(vec!["KSampler"]),
+    )
+    .await;
+    let body = serde_json::to_vec(&job_request()).unwrap();
+    let response = routes::apps::run_comfy_workflow(&deps(&fixture), &body).await;
+    let (status, text, job_id) = body_of(response);
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(text.contains("KSampler"), "forbidden class named: {text}");
+    assert!(job_id.is_empty());
+    assert!(
+        fixture.fake.requests().is_empty(),
+        "no upstream before load check"
+    );
+}
+
+/// Cancel during execution: only the exact prompt id is targeted.
+#[tokio::test]
+async fn cancelled_job_sends_targeted_requests() {
+    let fixture = Arc::new(fixture("cancel", 250, ObjectInfo::Present).await);
+    let runner = fixture.clone();
+    let task = tokio::spawn(async move {
+        let deps = deps(&runner);
+        let body = serde_json::to_vec(&job_request()).unwrap();
+        routes::apps::run_comfy_workflow(&deps, &body).await
+    });
+    let mut job_id = String::new();
+    for _ in 0..100 {
+        if let Some(entry) = fixture.registry.list().first() {
+            job_id = entry.id.clone();
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(!job_id.is_empty(), "job registered before upstream work");
+    assert!(fixture.registry.cancel(&job_id).is_some());
+    let response = tokio::time::timeout(Duration::from_secs(10), task)
+        .await
+        .expect("worker finishes")
+        .expect("worker task");
+    let (status, text, _) = body_of(response);
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert!(text.contains("cancelled"), "honest terminal status: {text}");
+    let requests = fixture.fake.requests();
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.starts_with("POST /queue") && request.contains("\"delete\""))
+    );
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.starts_with("POST /interrupt")
+                && request.contains("\"prompt_id\""))
+    );
+    assert!(!requests.iter().any(|request| request.contains("/free")));
+    let events = fixture.registry.replay_since(0).expect("replay window");
+    assert!(
+        events
+            .iter()
+            .any(|event| event.event == JobEventType::Cancelled && event.cancelled)
+    );
+    assert!(
+        events
+            .iter()
+            .any(|event| event.event == JobEventType::Finished && event.cancelled)
+    );
+}
+
+/// Bounded replay: a stale cursor gets an honest gap marker, a fresh
+/// cursor replays only the tail; no unbounded history is retained.
+#[test]
+fn bounded_event_replay() {
+    let registry = Registry::default();
+    let mut guards = Vec::new();
+    for _ in 0..20 {
+        guards.push(registry.register(JobKind::ComfyUiWorkflow, None, true));
+    }
+    let cursor = registry
+        .replay_since(0)
+        .expect("small history is retained")
+        .last()
+        .expect("events exist")
+        .seq;
+    for _ in 0..320 {
+        guards.push(registry.register(JobKind::ComfyUiWorkflow, None, true));
+    }
+    drop(guards);
+    assert!(
+        registry.replay_since(cursor).is_err(),
+        "stale cursor must not replay silently"
+    );
+    let tail = registry.replay_since(638).expect("fresh cursor");
+    assert!(
+        !tail.is_empty() && tail.len() <= 256,
+        "bounded tail: {}",
+        tail.len()
+    );
+    assert!(tail.iter().all(|event| event.kind == "comfy_workflow"));
+    assert!(
+        tail.iter()
+            .any(|event| event.event == JobEventType::Finished)
+    );
+}
+
+/// Deterministic validation: required sets must equal the graph, forbidden
+/// sets must be disjoint, and every named rejection fails at load.
+#[test]
+fn template_validation_is_deterministic_and_named() {
+    let root = tmp_dir("validation");
+    write_template(&root);
+    let bytes = std::fs::read(root.join("comfy_workflows/templates.json")).unwrap();
+    let one = routes::apps::WorkflowTemplates::parse(&bytes).expect("valid template");
+    let two = routes::apps::WorkflowTemplates::parse(&bytes).expect("valid template");
+    let first = one.get("txt2img-basic", "1").expect("template");
+    let second = two.get("txt2img-basic", "1").expect("template");
+    assert_eq!(first.graph_sha256(), second.graph_sha256());
+    assert_eq!(first.class_count(), 3);
+
+    let mut undeclared = template_manifest(Vec::new());
+    undeclared["class_types"] = json!(["KSampler", "SaveImage"]);
+    let error = routes::apps::WorkflowTemplates::parse(&serde_json::to_vec(&undeclared).unwrap())
+        .expect_err("undeclared required class at load");
+    assert!(format!("{error:?}").contains("CLIPTextEncode"));
+
+    let mut mismatch = template_manifest(Vec::new());
+    mismatch["templates"][0]["required_class_types"] = json!(["CLIPTextEncode", "KSampler"]);
+    let error = routes::apps::WorkflowTemplates::parse(&serde_json::to_vec(&mismatch).unwrap())
+        .expect_err("required set mismatch at load");
+    assert!(format!("{error:?}").contains("do not match"));
+
+    let forbidden = template_manifest(vec!["KSampler"]);
+    let error = routes::apps::WorkflowTemplates::parse(&serde_json::to_vec(&forbidden).unwrap())
+        .expect_err("forbidden class at load");
+    assert!(format!("{error:?}").contains("KSampler"));
+
+    let mut empty_class = template_manifest(Vec::new());
+    empty_class["templates"][0]["api_graph"]["7"]["class_type"] = json!("");
+    let error = routes::apps::WorkflowTemplates::parse(&serde_json::to_vec(&empty_class).unwrap())
+        .expect_err("empty class_type at load");
+    assert!(format!("{error:?}").contains("MalformedClass"));
+}

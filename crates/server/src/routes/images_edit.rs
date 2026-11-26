@@ -9,19 +9,14 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
-use axum::{
-    Json,
-    body::Bytes,
-    extract::{Multipart, State},
-    http::{HeaderMap, StatusCode},
-    response::{IntoResponse, Response},
-};
 use base64::Engine as _;
+use bytes::Bytes;
 use honkbox_api_types::{
     ImageArtifact, ImageB64, ImagesGenerationResponse, ImagesLora, OpenAiError,
 };
+use salvo::http::{HeaderMap, StatusCode, header};
+use salvo::prelude::{Depot, Json, Request, Response};
 
-use super::audio_multipart::bad_multipart;
 use super::chat_prep::{admit_then_register, with_job_id};
 use super::images_generate::{
     GenerateFailure, generate_image_bytes, image_scheduler_name, write_generation_bundle,
@@ -35,7 +30,24 @@ use super::openai_constraints::openai_error_response;
 use super::{AppConfig, epoch_secs, resolve_model_entry};
 
 use crate::catalog::license_gate::LicenseRefusal;
+use crate::salvo_support::{config, respond};
 use sha2::{Digest as _, Sha256};
+
+/// Multipart parse failure → the same `OpenAI` 400 envelope as `bad_multipart`.
+fn bad_edit_multipart(message: String) -> Response {
+    openai_error_response(StatusCode::BAD_REQUEST, message, None)
+}
+
+/// A JSON response with compact JSON body and `application/json` content type.
+fn json_response<T: serde::Serialize + Send>(value: T) -> Response {
+    let mut response = Response::default();
+    response.headers.insert(
+        salvo::http::header::CONTENT_TYPE,
+        salvo::http::HeaderValue::from_static("application/json"),
+    );
+    response.render(Json(value));
+    response
+}
 
 /// Output dimensions from a PNG's IHDR (big-endian `u32` at offsets 16/20).
 /// Only called on registry-verified bytes (`require_png_bytes` /
@@ -68,7 +80,7 @@ fn require_png_bytes(bytes: &[u8], need_ihdr: bool) -> Result<(), String> {
 }
 
 /// Collected multipart fields for `/v1/images/edits`.
-pub(super) struct ImageEditUpload {
+pub(crate) struct ImageEditUpload {
     /// `image` part: the source PNG (declared content type + bytes).
     pub(super) image: Option<(String, Bytes)>,
     /// `mask` part: optional inpaint-mask PNG.
@@ -107,9 +119,8 @@ pub(super) struct ImageEditUpload {
 
 /// Collect the multipart fields. Unknown fields are ignored (client SDKs
 /// add extras). The boxed error is the ready-made `OpenAI` envelope.
-async fn parse_image_edit_upload(
-    mut multipart: Multipart,
-) -> Result<ImageEditUpload, Box<Response>> {
+#[allow(clippy::result_large_err)] // Err is Salvo Response; boxing it would change the helper contract
+async fn parse_image_edit_upload(req: &mut Request) -> Result<ImageEditUpload, Response> {
     let mut edit = ImageEditUpload {
         image: None,
         mask: None,
@@ -128,19 +139,38 @@ async fn parse_image_edit_upload(
         output_compression: None,
         loras: None,
     };
+    let payload = req
+        .payload_with_max_size(usize::MAX)
+        .await
+        .map_err(|err| bad_edit_multipart(format!("invalid multipart body: {err}")))?
+        .clone();
+    let boundary = multra::parse_boundary(
+        req.headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default(),
+    )
+    .map_err(|err| bad_edit_multipart(format!("invalid multipart body: {err}")))?;
+    let stream = tokio_stream::iter(std::iter::once(Ok::<Bytes, std::convert::Infallible>(
+        payload,
+    )));
+    let mut multipart = multra::Multipart::new(stream, boundary);
     while let Some(field) = multipart
         .next_field()
         .await
-        .map_err(|err| bad_multipart(format!("invalid multipart body: {err}")))?
+        .map_err(|err| bad_edit_multipart(format!("invalid multipart body: {err}")))?
     {
         let name = field.name().unwrap_or("").to_owned();
         match name.as_str() {
             "image" | "mask" => {
-                let content_type = field.content_type().unwrap_or("").to_owned();
+                let content_type = field
+                    .content_type()
+                    .map(ToString::to_string)
+                    .unwrap_or_default();
                 let bytes = field
                     .bytes()
                     .await
-                    .map_err(|err| bad_multipart(format!("unreadable {name} field: {err}")))?;
+                    .map_err(|err| bad_edit_multipart(format!("unreadable {name} field: {err}")))?;
                 if name == "image" {
                     edit.image = Some((content_type, bytes));
                 } else {
@@ -153,7 +183,7 @@ async fn parse_image_edit_upload(
                 let text = field
                     .text()
                     .await
-                    .map_err(|err| bad_multipart(format!("unreadable {name} field: {err}")))?;
+                    .map_err(|err| bad_edit_multipart(format!("unreadable {name} field: {err}")))?;
                 set_edit_field(&mut edit, &name, &text)?;
             }
             _ => {}
@@ -164,7 +194,8 @@ async fn parse_image_edit_upload(
 
 /// One non-file multipart field, with per-field parse validation (the
 /// semantic range checks live in the handler, next to their 400 codes).
-fn set_edit_field(edit: &mut ImageEditUpload, name: &str, text: &str) -> Result<(), Box<Response>> {
+#[allow(clippy::result_large_err)] // Err is Salvo Response; boxing it would change the helper contract
+fn set_edit_field(edit: &mut ImageEditUpload, name: &str, text: &str) -> Result<(), Response> {
     let value = text.trim().to_owned();
     match name {
         "prompt" | "model" | "size" | "recipe" | "sampler" | "scheduler" | "negative_prompt"
@@ -182,27 +213,24 @@ fn set_edit_field(edit: &mut ImageEditUpload, name: &str, text: &str) -> Result<
             }
         }
         "strength" => {
-            edit.strength =
-                Some(value.parse().map_err(|_| {
-                    bad_multipart("strength must be a number in (0, 1]".to_owned())
-                })?);
+            edit.strength = Some(value.parse().map_err(|_| {
+                bad_edit_multipart("strength must be a number in (0, 1]".to_owned())
+            })?);
         }
         "cfg_scale" => {
             edit.cfg_scale = Some(value.parse().map_err(|_| {
-                bad_multipart("cfg_scale must be a number in [1.0, 30.0]".to_owned())
+                bad_edit_multipart("cfg_scale must be a number in [1.0, 30.0]".to_owned())
             })?);
         }
         "seed" => {
-            edit.seed =
-                Some(value.parse().map_err(|_| {
-                    bad_multipart("seed must be a non-negative integer".to_owned())
-                })?);
+            edit.seed = Some(value.parse().map_err(|_| {
+                bad_edit_multipart("seed must be a non-negative integer".to_owned())
+            })?);
         }
         "steps" => {
-            edit.steps =
-                Some(value.parse().map_err(|_| {
-                    bad_multipart("steps must be an integer in [1, 100]".to_owned())
-                })?);
+            edit.steps = Some(value.parse().map_err(|_| {
+                bad_edit_multipart("steps must be an integer in [1, 100]".to_owned())
+            })?);
         }
         "output_compression" => {
             edit.output_compression = (!value.is_empty()).then_some(value);
@@ -212,7 +240,7 @@ fn set_edit_field(edit: &mut ImageEditUpload, name: &str, text: &str) -> Result<
             // checks (count, range, catalog, single dir) all live in
             // [`resolve_loras`], next to their 400 codes.
             let parsed: Vec<ImagesLora> = serde_json::from_str(&value).map_err(|err| {
-                bad_multipart(format!(
+                bad_edit_multipart(format!(
                     "loras must be a JSON array of {{slug, strength}} objects: {err}"
                 ))
             })?;
@@ -270,9 +298,9 @@ fn set_edit_field(edit: &mut ImageEditUpload, name: &str, text: &str) -> Result<
     )
 )]
 pub(crate) async fn post_images_edits(
-    State(config): State<AppConfig>,
-    headers: HeaderMap,
-    multipart: Multipart,
+    config: &AppConfig,
+    headers: &HeaderMap,
+    edit: ImageEditUpload,
 ) -> Response {
     let delivery = match DeliveryMode::parse(
         headers
@@ -283,10 +311,6 @@ pub(crate) async fn post_images_edits(
         Err((message, code)) => {
             return openai_error_response(StatusCode::BAD_REQUEST, message, Some(code));
         }
-    };
-    let edit = match parse_image_edit_upload(multipart).await {
-        Ok(edit) => edit,
-        Err(response) => return *response,
     };
     // Same shared prompt gate as `/v1/images/generations`: refuse before
     // image checks, admission or any pipeline work.
@@ -620,6 +644,7 @@ pub(crate) async fn post_images_edits(
         model_sha256,
         engine_version,
         sampler: recipe.sampler.name().to_string(),
+        executed_kernel: None,
         scheduler: image_scheduler_name(recipe.scheduler),
         cfg_scale: recipe.cfg_scale,
         negative_prompt: recipe.negative_prompt,
@@ -652,14 +677,14 @@ pub(crate) async fn post_images_edits(
     let mut bundle = None;
     match delivery {
         DeliveryMode::Inline => {
-            write_generation_bundle(&config, &bundle_inputs, &bytes, elapsed_ms);
+            write_generation_bundle(config, &bundle_inputs, &bytes, elapsed_ms);
             data.push(ImageB64 {
                 b64_json: base64::engine::general_purpose::STANDARD.encode(&bytes),
             });
         }
         DeliveryMode::Artifact => {
             let dir =
-                match write_generation_bundle_strict(&config, &bundle_inputs, &bytes, elapsed_ms) {
+                match write_generation_bundle_strict(config, &bundle_inputs, &bytes, elapsed_ms) {
                     Ok(dir) => dir,
                     Err(message) => {
                         return with_job_id(
@@ -712,15 +737,31 @@ pub(crate) async fn post_images_edits(
     }
     drop(lease);
     with_job_id(
-        Json(ImagesGenerationResponse {
+        json_response(ImagesGenerationResponse {
             created: epoch_secs(),
             data,
             warnings: (!lora_warnings.is_empty()).then_some(lora_warnings),
             artifacts: (!artifacts.is_empty()).then_some(artifacts),
             bundle,
             job_id: (delivery == DeliveryMode::Artifact).then(|| job.id().to_owned()),
-        })
-        .into_response(),
+        }),
         job.id(),
     )
+}
+
+/// Salvo endpoint: parse multipart once, then render the handler's Salvo
+/// response byte-for-byte.
+#[salvo::handler]
+pub(crate) async fn post_images_edits_endpoint(
+    req: &mut Request,
+    depot: &mut Depot,
+    res: &mut Response,
+) {
+    let config = config(depot);
+    let headers = req.headers().clone();
+    let edit = match parse_image_edit_upload(req).await {
+        Ok(edit) => edit,
+        Err(response) => return respond(res, response),
+    };
+    respond(res, post_images_edits(&config, &headers, edit).await);
 }

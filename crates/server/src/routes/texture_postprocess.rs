@@ -12,20 +12,17 @@
 
 use std::path::Path;
 
-use axum::{
-    Json,
-    extract::{State, rejection::JsonRejection},
-    http::StatusCode,
-    response::{IntoResponse, Response},
-};
 use honkbox_external_tools::{
     ColorSpace, InputMap, MapRole, PostprocessError, PostprocessJob, PostprocessManifest,
     run_texture_postprocess,
 };
+use salvo::http::StatusCode;
+use salvo::prelude::Response;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use super::{AppConfig, openai_error_response};
+use super::AppConfig;
+use super::audio_multipart::{json_response, openai_error};
 
 #[derive(Debug, Clone, Deserialize, ToSchema)]
 pub(crate) struct TexturePostprocessMap {
@@ -59,7 +56,7 @@ pub(crate) struct TexturePostprocessResult {
 
 /// The named 501 body: the tool's own verdict, never a binary path.
 fn unavailable() -> Response {
-    openai_error_response(
+    openai_error(
         StatusCode::NOT_IMPLEMENTED,
         crate::texture_postprocess::unavailable_error(),
         Some("texture_postprocess_unavailable"),
@@ -89,27 +86,24 @@ fn gate(available: bool) -> Option<Response> {
 )]
 #[allow(clippy::too_many_lines)] // one validation + staging + sidecar flow by design
 pub(crate) async fn post_texture_postprocess(
-    State(config): State<AppConfig>,
-    body: Result<Json<TexturePostprocessRequest>, JsonRejection>,
+    config: AppConfig,
+    body: Result<TexturePostprocessRequest, String>,
 ) -> Response {
     if let Some(response) = gate(crate::texture_postprocess::capability().available) {
         return response;
     }
     let req = match body {
-        Ok(Json(req)) => req,
-        Err(rejection) => {
-            return openai_error_response(
+        Ok(req) => req,
+        Err(detail) => {
+            return openai_error(
                 StatusCode::BAD_REQUEST,
-                format!(
-                    "invalid texture post-process request: {}",
-                    rejection.body_text()
-                ),
+                format!("invalid texture post-process request: {detail}"),
                 Some("invalid_texture_postprocess_request"),
             );
         }
     };
     let Some(data_dir) = config.data_dir.clone() else {
-        return openai_error_response(
+        return openai_error(
             StatusCode::SERVICE_UNAVAILABLE,
             "no data dir: the job bundles are disabled".to_string(),
             Some("texture_postprocess_storage_unavailable"),
@@ -122,7 +116,7 @@ pub(crate) async fn post_texture_postprocess(
     let job = match build_job(&req, &config.artifacts, &bundle) {
         Ok(job) => job,
         Err(message) => {
-            return openai_error_response(
+            return openai_error(
                 StatusCode::BAD_REQUEST,
                 message,
                 Some("invalid_texture_postprocess_request"),
@@ -130,7 +124,7 @@ pub(crate) async fn post_texture_postprocess(
         }
     };
     if let Err(err) = std::fs::create_dir_all(&bundle) {
-        return openai_error_response(
+        return openai_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("cannot create the job bundle: {err}"),
             Some("texture_postprocess_bundle_failed"),
@@ -151,28 +145,28 @@ pub(crate) async fn post_texture_postprocess(
         // The binaries can disappear between the frozen probe and the run.
         Ok(Err(PostprocessError::Unavailable(_))) => return unavailable(),
         Ok(Err(PostprocessError::InvalidJob(reason))) => {
-            return openai_error_response(
+            return openai_error(
                 StatusCode::BAD_REQUEST,
                 format!("invalid texture post-process job: {reason}"),
                 Some("invalid_texture_postprocess_request"),
             );
         }
         Ok(Err(PostprocessError::InvalidMapSet(reason))) => {
-            return openai_error_response(
+            return openai_error(
                 StatusCode::BAD_REQUEST,
                 format!("invalid PBR map set: {reason}"),
                 Some("pbr_map_set_mismatch"),
             );
         }
         Ok(Err(err)) => {
-            return openai_error_response(
+            return openai_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 format!("texture post-process failed: {err}"),
                 Some("texture_postprocess_failed"),
             );
         }
         Err(err) => {
-            return openai_error_response(
+            return openai_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 format!("texture post-process task failed: {err}"),
                 Some("texture_postprocess_failed"),
@@ -182,22 +176,21 @@ pub(crate) async fn post_texture_postprocess(
     let (value, artifacts) = match publish_bundle(&bundle, &manifest) {
         Ok(pair) => pair,
         Err(message) => {
-            return openai_error_response(
+            return openai_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 message,
                 Some("texture_postprocess_bundle_failed"),
             );
         }
     };
-    (
+    json_response(
         StatusCode::OK,
-        Json(TexturePostprocessResult {
+        &TexturePostprocessResult {
             bundle: bundle_id,
             manifest: value,
             artifacts,
-        }),
+        },
     )
-        .into_response()
 }
 
 /// Overwrite the toolchain sidecar in the bundle with the same data plus the
@@ -366,77 +359,5 @@ fn color_space(raw: &str) -> Result<ColorSpace, String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn unavailable_toolchain_is_a_named_501() {
-        // The probe is a frozen LazyLock and this host may have the real
-        // binaries, so the unavailable state is injected at the gate — the
-        // exact branch the handler takes when capability().available is
-        // false — instead of racing a process-global env override.
-        assert!(gate(true).is_none());
-        let response = gate(false).expect("an unavailable toolchain must be gated");
-        assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
-        let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
-            .await
-            .expect("read the 501 body");
-        let body: serde_json::Value = serde_json::from_slice(&bytes).expect("JSON error body");
-        assert_eq!(body["error"]["code"], "texture_postprocess_unavailable");
-    }
-
-    #[test]
-    fn published_manifest_never_carries_host_paths() {
-        use honkbox_external_tools::{OrmPack, OutputMap};
-
-        let dir = std::env::temp_dir().join(format!("honkbox-redact-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("bundle dir");
-        let albedo = dir.join("albedo.tx");
-        let manifest = PostprocessManifest {
-            manifest: 1,
-            oiiotool_version: "2.5".to_owned(),
-            maketx_version: "7.1".to_owned(),
-            job: PostprocessJob {
-                name: "set".to_owned(),
-                maps: Vec::new(),
-                output_dir: dir.clone(),
-                tile_size: 256,
-            },
-            commands: vec![vec![
-                "/usr/bin/oiiotool".to_owned(),
-                albedo.to_string_lossy().into_owned(),
-            ]],
-            maps: vec![OutputMap {
-                role: MapRole::Albedo,
-                path: albedo,
-                sha256: "hash".to_owned(),
-                width: 8,
-                height: 8,
-                colorspace: ColorSpace::Srgb,
-                mip_levels: 4,
-                bytes: 1,
-            }],
-            orm_pack: Some(OrmPack {
-                path: dir.join("orm.tx"),
-                packed_png: dir.join("orm.png"),
-                sha256: "hash".to_owned(),
-                width: 8,
-                height: 8,
-                mip_levels: 4,
-                bytes: 1,
-                sources: [MapRole::Ao, MapRole::Rough, MapRole::Metal],
-            }),
-            warnings: Vec::new(),
-            missing_required_maps: Vec::new(),
-            bit_depth_unvalidated: Vec::new(),
-        };
-
-        let (value, _) = publish_bundle(&dir, &manifest).expect("published manifest");
-        let host = dir.to_string_lossy();
-        assert!(!value.to_string().contains(host.as_ref()), "{value}");
-        assert_eq!(value["maps"][0]["path"], "albedo.tx");
-        assert_eq!(value["orm_pack"]["path"], "orm.tx");
-        assert_eq!(value["orm_pack"]["packed_png"], "orm.png");
-        std::fs::remove_dir_all(&dir).ok();
-    }
-}
+#[path = "texture_postprocess/tests.rs"]
+mod tests;

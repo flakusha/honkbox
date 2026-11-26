@@ -87,3 +87,6 @@ returning a fake or silently uncontrolled image.
 - `cargo test --locked -p honkbox-ash-backend --features ash-sd conditioning_guard`: 1 passed.
 - `cargo test --locked -p honkbox-sd-core`: 26 passed, 1 ignored.
 - `cargo test --locked -p honkbox-server conditioning_unsupported`: blocked before execution by master-owned test-harness compile errors in `routes/blender.rs`, `routes/presets.rs` and `image_ops_settle.rs`. The production mapping and `tests/images.rs::conditioning_unsupported_from_pipeline_maps_to_501` are present; re-run this command after the upstream harness compiles.
+
+
+git issue: 9dd238e

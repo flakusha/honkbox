@@ -1,0 +1,40 @@
+// Provenance: original (test-only int8 cooperative-matrix GEMM tile; no upstream derivative).
+// License: AGPL-3.0-or-later via REUSE.toml (repo has no per-file SPDX headers).
+// Host contract: m/k/n are non-zero multiples of 16 matching the probed tile;
+// inputs are signed int8 with per-matrix scales applied by the caller.
+#version 450
+#extension GL_KHR_memory_scope_semantics : enable
+#extension GL_KHR_cooperative_matrix : enable
+#extension GL_EXT_shader_explicit_arithmetic_types : enable
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, binding = 0) readonly buffer A { int8_t lhs[]; };
+layout(std430, binding = 1) readonly buffer B { int8_t rhs[]; };
+layout(std430, binding = 2) buffer C { int32_t result[]; };
+layout(std430, binding = 3) readonly buffer Shape { uint dims[3]; }; // m, k, n
+
+void main() {
+    uint m = dims[0];
+    uint k = dims[1];
+    uint n = dims[2];
+    uint tiles_n = n / 16u;
+    uint tid = gl_GlobalInvocationID.x;
+    uint row = (tid / tiles_n) * 16u;
+    uint col = (tid % tiles_n) * 16u;
+    if (row >= m || col >= n) {
+        return;
+    }
+
+    coopmat<int8_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA> ma;
+    coopmat<int8_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB> mb;
+    coopmat<int32_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> acc =
+        coopmat<int32_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>(0);
+
+    for (uint t = 0; t < k / 16u; ++t) {
+        coopMatLoad(ma, lhs, row * k + t * 16u, k, gl_CooperativeMatrixLayoutRowMajor);
+        coopMatLoad(mb, rhs, t * 16u * n + col, n, gl_CooperativeMatrixLayoutRowMajor);
+        acc = coopMatMulAdd(ma, mb, acc);
+    }
+    coopMatStore(acc, result, row * n + col, n, gl_CooperativeMatrixLayoutRowMajor);
+}

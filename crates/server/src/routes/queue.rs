@@ -9,32 +9,67 @@
 //!   ticket, not a job — so they are reported only as the aggregate
 //!   [`QueueSnapshot::queued`] depth. No ids are invented for them.
 //!
-//! A few routes still register before admitting (`audio_upload`, `audio_speech`,
-//! `audio_transcriptions`, `image_ops_settle`), so a job can briefly be in both
-//! views while its ledger ticket waits: the two fields are independent facts,
-//! not a disjoint partition. Route-side ordering is the fix, not this snapshot.
+//! Every route goes through the shared `admit_then_register` seam
+//! (`routes/chat_prep.rs`): a lease is acquired BEFORE a registry entry is
+//! created, so a job that is queued on a busy slot never appears in this
+//! snapshot until it actually runs. The fields below are disjoint facts by
+//! construction, enforced by `tests/admit_before_register.rs`.
+//!
+//! `resources` is the all-kind ledger snapshot (`resource_snapshot`:
+//! configured capacities vs committed demand, aggregate and per kind, read
+//! under one lock). Committed values are sums of admission ESTIMATES, never
+//! device measurements — actual VRAM/RSS measurement stays with the model
+//! loader, not here.
 //!
 //! Everything is read through the same sources `/v1/capabilities` reports
 //! (the ledger's `admission_info` and `admission::queue_wait_secs`), and the
 //! handler acquires nothing, reserves nothing, and reorders nothing.
 
-use axum::Json;
-use honkbox_api_types::{QueueJob, QueueSnapshot};
+use honkbox_api_types::{
+    CommittedResources, LedgerKindResources, LedgerResourceSnapshot, QueueJob, QueueSnapshot,
+    ResourceAmounts,
+};
 use honkbox_residency::ResourceKind;
+use salvo::http::StatusCode;
+use salvo::prelude::Response;
 
-/// `GET /v1/queue`: side-effect-free snapshot of the live running jobs and
-/// the bounded admission queue's aggregate depth.
+use super::openai_constraints::json_response;
+
+/// `GET /v1/queue`: side-effect-free snapshot of the live running jobs, the
+/// bounded admission queue's aggregate depth, and the resource ledger.'s
+/// configured-vs-committed pressure.
 #[utoipa::path(
     get,
     path = "/v1/queue",
     responses((status = 200, description = "Live queue snapshot", body = QueueSnapshot))
 )]
-pub(crate) async fn get_queue() -> Json<QueueSnapshot> {
+pub(crate) async fn get_queue() -> Response {
     let ledger = honkbox_residency::global();
     // Same ledger snapshot capabilities uses for `queue.gpu_slots` and the
     // per-kind TTL; one read keeps all derived fields mutually consistent.
     let admission = ledger.admission_info();
     let ttl_secs = admission.queue_ttl.as_secs();
+    // One lock: aggregate and per-kind rows always agree with each other.
+    let snapshot = ledger.resource_snapshot();
+    let resources = LedgerResourceSnapshot {
+        capacities: ResourceAmounts {
+            gpu_slots: snapshot.capacities.gpu_slots,
+            vram_bytes: capacity_bytes(snapshot.capacities.vram_bytes),
+            ram_bytes: capacity_bytes(snapshot.capacities.ram_bytes),
+            cpu_threads: capacity_bytes(snapshot.capacities.cpu_threads),
+        },
+        committed: committed_resources(snapshot.committed),
+        per_kind: snapshot
+            .per_kind
+            .iter()
+            .map(|(kind, row)| LedgerKindResources {
+                kind: kind.label().to_owned(),
+                committed: committed_resources(row.committed),
+                queue_depth: row.queue_depth,
+                running: row.running,
+            })
+            .collect(),
+    };
 
     let jobs: Vec<QueueJob> = crate::jobs_registry::global()
         .list()
@@ -56,10 +91,31 @@ pub(crate) async fn get_queue() -> Json<QueueSnapshot> {
         .map(|kind| ledger.stats(*kind).queue_depth)
         .sum();
 
-    Json(QueueSnapshot {
-        jobs,
-        gpu_slots: u64::from(admission.gpu_slots),
-        queued,
-        queue_wait_secs: crate::admission::queue_wait_secs(),
-    })
+    json_response(
+        StatusCode::OK,
+        QueueSnapshot {
+            jobs,
+            gpu_slots: u64::from(admission.gpu_slots),
+            queued,
+            queue_wait_secs: crate::admission::queue_wait_secs(),
+            resources,
+        },
+    )
+}
+
+/// Map a ledger capacity: `0` byte/thread budget = unmanaged (`null`),
+/// never a fabricated zero budget.
+fn capacity_bytes(budget: u64) -> Option<u64> {
+    (budget > 0).then_some(budget)
+}
+
+/// Render the ledger's committed demand as wire totals (sums of
+/// admission estimates, not measurements).
+fn committed_resources(committed: honkbox_residency::Committed) -> CommittedResources {
+    CommittedResources {
+        gpu_slots: u64::from(committed.gpu_slots),
+        vram_bytes: committed.vram_bytes,
+        ram_bytes: committed.ram_bytes,
+        cpu_threads: u64::from(committed.cpu_threads),
+    }
 }

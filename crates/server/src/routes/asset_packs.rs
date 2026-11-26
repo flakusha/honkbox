@@ -5,15 +5,12 @@
 //! QAL guard runs here at enqueue AND in the fetch write seam, so a refused
 //! pack never produces a request, a directory, or a `.part`.
 
-use axum::{
-    Json,
-    extract::State,
-    http::StatusCode,
-    response::{IntoResponse, Response},
-};
 use honkbox_api_types::OpenAiError;
+use salvo::http::StatusCode;
+use salvo::prelude::Response;
 
 use super::AppConfig;
+use super::openai_constraints::json_response;
 use crate::catalog::asset_packs as packs;
 use crate::catalog::asset_packs::{FetchJob, FetchRecord, FetchRequest};
 
@@ -23,15 +20,10 @@ const MAX_ID_BYTES: usize = 128;
 const MAX_URL_BYTES: usize = 2048;
 
 fn error(status: StatusCode, message: &str, code: &str) -> Response {
-    (
+    json_response(
         status,
-        Json(OpenAiError::new(
-            status.as_u16(),
-            message.to_owned(),
-            Some(code.to_owned()),
-        )),
+        OpenAiError::new(status.as_u16(), message.to_owned(), Some(code.to_owned())),
     )
-        .into_response()
 }
 
 fn valid_id(value: &str) -> bool {
@@ -71,25 +63,22 @@ fn valid_url(value: &str) -> bool {
         (status = 502, description = "Source failed or checksum mismatched", body = OpenAiError)
     )
 )]
-pub(crate) async fn post_asset_pack_fetch(
-    State(config): State<AppConfig>,
-    Json(req): Json<FetchRequest>,
-) -> Response {
-    if !valid_id(&req.pack_id) {
+pub(crate) async fn post_asset_pack_fetch(config: AppConfig, body: FetchRequest) -> Response {
+    if !valid_id(&body.pack_id) {
         return error(
             StatusCode::BAD_REQUEST,
             &format!("pack_id must be 1..={MAX_ID_BYTES} characters of [A-Za-z0-9._-]"),
             "invalid_pack_id",
         );
     }
-    if !valid_url(&req.source_url) {
+    if !valid_url(&body.source_url) {
         return error(
             StatusCode::BAD_REQUEST,
             &format!("source_url must be an http(s) URL of at most {MAX_URL_BYTES} bytes"),
             "invalid_source_url",
         );
     }
-    if !valid_id(&req.artifact_id) {
+    if !valid_id(&body.artifact_id) {
         return error(
             StatusCode::BAD_REQUEST,
             &format!("artifact_id must be 1..={MAX_ID_BYTES} characters of [A-Za-z0-9._-]"),
@@ -98,15 +87,15 @@ pub(crate) async fn post_asset_pack_fetch(
     }
 
     // Enqueue-time gate: no HTTP request, no destination directory, no bytes.
-    if let Err(refusal) = packs::guard_pack(&req.pack_id) {
+    if let Err(refusal) = packs::guard_pack(&body.pack_id) {
         return error(
             packs::PackRefusal::status(),
             &refusal.message(),
             packs::PackRefusal::code(),
         );
     }
-    let pack = packs::lookup(&req.pack_id).expect("guard accepted a curated pack");
-    if !packs::source_allowed(pack, &req.source_url) {
+    let pack = packs::lookup(&body.pack_id).expect("guard accepted a curated pack");
+    if !packs::source_allowed(pack, &body.source_url) {
         return error(
             StatusCode::BAD_REQUEST,
             "source_url must be the curated publisher origin or HONKBOX_ASSET_PACK_MIRROR",
@@ -122,13 +111,13 @@ pub(crate) async fn post_asset_pack_fetch(
         );
     };
     let job = FetchJob {
-        pack_id: req.pack_id,
-        source_url: req.source_url,
-        artifact_id: req.artifact_id,
+        pack_id: body.pack_id,
+        source_url: body.source_url,
+        artifact_id: body.artifact_id,
         root,
     };
     match packs::fetch(&job).await {
-        Ok(record) => (StatusCode::OK, Json(record)).into_response(),
+        Ok(record) => json_response(StatusCode::OK, record),
         Err(packs::FetchError::Refused(refusal)) => error(
             packs::PackRefusal::status(),
             &refusal.message(),

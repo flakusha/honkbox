@@ -37,6 +37,37 @@ Resources: CPU-only synthetic fixtures in a unique `.tmp/ash-gemma.*` directory;
   against a pinned permissive upstream revision and the admitted file, not by
   guessing from the family name.
 
+## Verified 2026-11-30 — G1 synthetic proof (disconnected)
+
+- **[FACT]** G1 is implemented only in new, unwired files
+  `crates/ash-backend/src/gemma_embed/mod.rs` and `tests.rs`; no `lib.rs` mod
+  declaration, route, DTO, dependency, tokenizer, GGUF reader, cache or device
+  lease was added. G2/G3/G4 remain untouched and blocked.
+- **[FACT]** Strict admission checks 24 layers, width 512, 4 query heads,
+  2 local / 1 global KV heads, 5:1 plus final-global schedule, 1024 window,
+  non-causal block masking, and BF16/F32; F16 is refused by name. Every
+  mismatch returns a field-named `VkError::Device`.
+- **[FACT]** The reduced forward reuses `decoder_ops::{rms_norm, swiglu}` and
+  `embedding_pool::{pool_rows, l2_normalize}`. An independent hand-written CPU
+  reference matches every layer state over reduced widths at window sizes
+  256/512/1024 (boundaries 255/256, 511/512, 1023/1024), with unequal Q/KV
+  head grouping and padding.
+- **[FACT]** The head mean-pools valid states, projects 512→768, L2-normalizes
+  and emits prefixes 128/256/512/768 re-normalized; padding rows do not move
+  the embedding, zero vectors take the first-basis policy without NaN.
+- **[VERIFIED]** `rustfmt --edition 2024 --check
+  crates/ash-backend/src/gemma_embed/mod.rs
+  crates/ash-backend/src/gemma_embed/tests.rs` → exit 0. Isolated
+  `rustc --edition=2024 --test .tmp/ash-gemma-g1-harness.rs -o
+  .tmp/ash-gemma-g1-test` with `#[path]` includes for the real decoder_ops,
+  embedding_pool and new module → exit 0; `.tmp/ash-gemma-g1-test
+  --test-threads=1` → exit 0, 24 passed / 0 failed (8 new gemma_embed tests,
+  16 reused-module tests), ~2s.
+- **[DEFERRED]** The ticket cargo command is not runnable because the module is
+  intentionally unwired (no mod declaration); G1 verification uses the
+  isolated harness above. Real-weight, reference JSON, license and device
+  evidence for G2 remains unproduced; the `[UNKNOWN]` items above are unchanged.
+
 ## Dependencies
 
 - `TASK-ash-native-families-index.md` owns ordering and readiness vocabulary.
@@ -175,3 +206,5 @@ Bundled/downloaded/converted weights or tokenizers; new dependencies; a second
 parser/cache/residency/registry; multi-GPU; new routes/DTOs; prefix or
 speculative decode; 26B-A4B/MoE; E4B vision/audio; F16 activation; benchmarks,
 quality claims, or HTTP/capability promotion owned elsewhere.
+
+git issue: af86f2f

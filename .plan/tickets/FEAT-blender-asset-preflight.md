@@ -41,9 +41,9 @@ embedded with `include_str!`):
 - Cancel lands on a stage boundary (the runner drops a marker file, the recipe
   checks it between stages), so a bake is never interrupted half-written; the
   job deadline is the only kill.
-- `quadriflow` degrades to a warning where the build dropped the operator
-  (Blender 4.5 does); automatic retopology always reports the base-mesh
-  warning (no hero-character deformation promise).
+- `quadriflow` calls `bpy.ops.object.quadriflow_remesh` and fails closed when
+  the operator is absent or cannot finish; automatic retopology always reports
+  the base-mesh warning (no hero-character deformation promise).
 
 Verified: `cargo test --locked -p honkbox-external-tools` (30 passed, 2
 ignored) and the ignored real-install fixture against Blender 4.5.15 LTS

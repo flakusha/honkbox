@@ -22,3 +22,6 @@ Resources: per-test tmp dirs; port 0; no shared state
 - [ ] `bitexact` is unreachable without pinned engine/driver versions.
 
 Neural-network weight/tokenizer license and inference-use applicability are the operator's responsibility; honkbox records digest/source and never clears, grants, or assumes a license.
+
+
+git issue: f7a6b95

@@ -48,7 +48,7 @@ no state or registry mutation.
 ## Verification
 
 `bun run codegen:check`, `bun run test:server`, `cargo test --locked -p honkbox-server`,
-`bun run lint:rs`; Axum/Salvo auth parity and rejected-request no-mutation fixtures.
+`bun run lint:rs`; Salvo auth and rejected-request no-mutation fixtures.
 
 ## Non-goals
 

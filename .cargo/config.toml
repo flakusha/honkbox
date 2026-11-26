@@ -1,2 +1,11 @@
 [env]
 LLAMA_BUILD_SHARED_LIBS = "OFF"
+# llama-cpp-sys-4 0.12.0 build script: with sccache on PATH it wraps every
+# C/C++ compiler in sccache (CMAKE_{C,CXX}_COMPILER_LAUNCHER); when the
+# sccache daemon drops a connection the whole build dies with
+# `connection reset` (CI receipt `ci-red`). =1 disables the launcher.
+LLAMA_NO_SCCACHE = "1"
+# CMake resolves `glslc` through here first: the glslc concurrency limiter that
+# `bun scripts/vendor-patches.ts sync` stages (scripts/glslc-limit/glslc). An
+# explicit CMAKE_PROGRAM_PATH in the environment takes precedence.
+CMAKE_PROGRAM_PATH = { value = ".cargo/glslc-limit", relative = true }

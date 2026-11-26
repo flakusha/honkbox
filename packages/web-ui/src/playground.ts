@@ -1,16 +1,19 @@
 import { el, mountChatCore } from "./chat";
 import type { ChatParams } from "./chat";
 import type { ModelCatalog } from "./gen/api-types";
+import { openaiErrorMessage } from "./util";
 
 function isCatalog(value: unknown): value is ModelCatalog {
   if (typeof value !== "object" || value === null) {
     return false;
   }
+
   const record = value as Record<string, unknown>;
   const data = record["data"];
   if (!Array.isArray(data)) {
     return false;
   }
+
   return data.every(
     (entry) =>
       typeof entry === "object"
@@ -25,6 +28,7 @@ async function loadCatalog(): Promise<ModelCatalog | null> {
     if (!res.ok) {
       return null;
     }
+
     const body: unknown = await res.json();
     return isCatalog(body) ? body : null;
   } catch {
@@ -62,12 +66,14 @@ export function mountPlayground(host: HTMLElement): void {
       modelInput.disabled = false;
       return;
     }
+
     catalogOk = true;
     modelInput.remove();
     if (catalog.data.length === 0) {
       status.textContent = "catalog empty";
       return;
     }
+
     status.textContent = "";
     visionModels.clear();
     for (const entry of catalog.data) {
@@ -76,6 +82,7 @@ export function mountPlayground(host: HTMLElement): void {
       option.value = entry.id;
       modelSelect.append(option);
     }
+
     chat.refreshAttach();
   });
 
@@ -148,12 +155,11 @@ export function mountPlayground(host: HTMLElement): void {
     })
       .then(async (res) => {
         if (!res.ok) {
-          const body: { error?: { message?: string; }; } | null = await res
-            .json()
-            .catch(() => null);
-          const message = body?.error?.message ?? res.statusText;
-          throw new Error(message);
+          throw new Error(
+            openaiErrorMessage(await res.json().catch(() => null)) ?? res.statusText,
+          );
         }
+
         return res.json() as Promise<{ data: { b64_json: string; }[]; }>;
       })
       .then((body) => {
@@ -164,6 +170,7 @@ export function mountPlayground(host: HTMLElement): void {
           img.alt = prompt;
           imageOut.append(img);
         }
+
         status.textContent = "";
       })
       .catch((err: unknown) => {
@@ -174,6 +181,7 @@ export function mountPlayground(host: HTMLElement): void {
         image.textContent = "Generate image";
       });
   });
+
   knobs.append(
     maxTokens,
     temperature,
@@ -216,5 +224,6 @@ export function mountPlayground(host: HTMLElement): void {
       return params;
     },
   });
+
   modelSelect.addEventListener("change", () => chat.refreshAttach());
 }

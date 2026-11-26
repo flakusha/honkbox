@@ -21,3 +21,6 @@ Resources: per-test tmp dirs; port 0; no shared state
 - [ ] Implementation is explicitly gated: no product code in this ticket.
 
 Neural-network weight/tokenizer license and inference-use applicability are the operator's responsibility; honkbox records digest/source and never clears, grants, or assumes a license.
+
+
+git issue: 292d8d1

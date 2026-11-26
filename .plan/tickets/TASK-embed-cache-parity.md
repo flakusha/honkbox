@@ -25,3 +25,6 @@ Resources: per-test tmp dirs; `StubLlm` only; no GPU, no model downloads
 Licensing: neural-network weight/tokenizer license and inference-use applicability are the operator's responsibility; honkbox records digest/source and never clears, grants, or assumes a license.
 
 [UNKNOWN] Whether embed evict-on-conflict needs a reason distinct from the swap `Conflict` reason; provisionally reuse one vocabulary.
+
+
+git issue: 733afb6

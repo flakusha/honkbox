@@ -27,6 +27,8 @@ mod downloads;
 #[allow(dead_code)]
 #[path = "../src/formats.rs"]
 mod formats;
+#[path = "../src/job_journal.rs"]
+mod job_journal;
 #[allow(dead_code)]
 #[path = "../src/jobs.rs"]
 mod jobs;
@@ -45,6 +47,21 @@ mod raster;
 #[path = "../src/routes.rs"]
 mod routes;
 #[allow(dead_code)]
+#[path = "../src/salvo_app.rs"]
+mod salvo_app;
+#[allow(dead_code)]
+#[path = "../src/salvo_middleware.rs"]
+mod salvo_middleware;
+#[allow(dead_code)]
+#[path = "../src/salvo_routes/mod.rs"]
+mod salvo_routes;
+#[allow(dead_code)]
+#[path = "../src/salvo_support.rs"]
+mod salvo_support;
+#[allow(dead_code)]
+#[path = "../src/salvo_version.rs"]
+mod salvo_version;
+#[allow(dead_code)]
 #[path = "../src/svg.rs"]
 mod svg;
 #[allow(dead_code)]
@@ -54,23 +71,22 @@ mod swap;
 #[path = "../src/texture_postprocess.rs"]
 mod texture_postprocess;
 
+#[path = "support/listener.rs"]
+mod listener;
+
 use std::sync::{Arc, RwLock};
 
-use axum::{
-    Router,
-    body::{Body, to_bytes},
-    http::{Request, StatusCode},
-};
 use base64::Engine as _;
 use honkbox_api_types::{ModelCatalog, ModelCatalogEntry};
 use honkbox_audio_worker::{StubStt, StubTts};
 use honkbox_llm_worker::StubLlm;
+use listener::TestServer;
+use reqwest::StatusCode;
 use rxing::{BarcodeFormat, Writer};
 use serde_json::{Value, json};
 use std::io::Cursor;
-use tower::ServiceExt as _;
 
-use routes::{AppConfig, AuthConfig, app};
+use routes::{AppConfig, AuthConfig};
 
 fn base_config() -> AppConfig {
     AppConfig {
@@ -119,28 +135,24 @@ fn base_config() -> AppConfig {
 
 use std::time::Duration;
 
-fn app_with() -> Router {
-    app(base_config())
+fn app_with() -> Arc<AppConfig> {
+    Arc::new(base_config())
 }
 
 /// Post a JSON body and return (status, parsed body).
-async fn post_json(app: &Router, uri: &str, body: Value) -> (StatusCode, Value) {
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri(uri)
-                .header("content-type", "application/json")
-                .body(Body::from(body.to_string()))
-                .unwrap(),
-        )
-        .await
-        .expect("infallible");
-    let status = response.status();
-    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    let parsed = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-    (status, parsed)
+async fn post_json(app: &Arc<AppConfig>, uri: &str, body: Value) -> (StatusCode, Value) {
+    let server = TestServer::start(salvo_app::router(app)).await;
+    let response = server.post_json(uri, &body).await;
+    server.shutdown().await;
+    (response.status, response.json().unwrap_or(Value::Null))
+}
+
+/// GET a JSON document (used for the capabilities agreement checks).
+async fn get_json(app: &Arc<AppConfig>, uri: &str) -> Value {
+    let server = TestServer::start(salvo_app::router(app)).await;
+    let response = server.get(uri).await;
+    server.shutdown().await;
+    response.json().unwrap_or(Value::Null)
 }
 
 /// Error envelope shape helper: `{error: {message, code, type}}`-style —
@@ -341,18 +353,7 @@ async fn unserved_kind_is_named_501_matching_capabilities() {
     // The capabilities document agrees with the route's gate either way
     // (`recognition` sits at the document's top level — additive optional
     // block per the API version policy, like `image_ops`/`tools`).
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri("/v1/capabilities")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .expect("infallible");
-    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    let caps: Value = serde_json::from_slice(&bytes).unwrap();
+    let caps = get_json(&app, "/v1/capabilities").await;
     let recognition = &caps["recognition"];
     let barcode_flag = recognition["barcode"].as_bool().expect("barcode flag");
     let ocr_flag = recognition["ocr"].as_bool().expect("ocr flag");
@@ -389,17 +390,6 @@ async fn face_kind_without_wired_backend_is_named_501_matching_capabilities() {
         "501 must name the kind: {body}"
     );
     // The capabilities document agrees with the route's gate.
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri("/v1/capabilities")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .expect("infallible");
-    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    let caps: Value = serde_json::from_slice(&bytes).unwrap();
+    let caps = get_json(&app, "/v1/capabilities").await;
     assert_eq!(caps["recognition"]["face"], false, "face flag: {caps}");
 }

@@ -10,6 +10,7 @@ import type {
   ModelCatalogEntry,
   Pill,
 } from "./gen/api-types";
+
 import { errMessage, httpJson, humanBytes, jsonInit, num } from "./util";
 
 const PILL_COLOR: Record<Pill, string> = { ok: "#1a7f37", slow: "#9a6700", fail: "#cf222e" };
@@ -39,6 +40,7 @@ function localRow(entry: ModelCatalogEntry): HTMLElement {
     : entry.metadata.format === "gguf"
     ? entry.metadata.architecture ?? entry.metadata.name ?? "gguf"
     : `${entry.metadata.dtypes.length} dtypes`;
+
   const ctx = entry.context_length === null ? "" : ` · ctx ${num(entry.context_length)}`;
   row.append(
     badge,
@@ -46,6 +48,7 @@ function localRow(entry: ModelCatalogEntry): HTMLElement {
     entry.slug === entry.id ? "" : ` (${entry.slug})`,
     ` — ${meta}${meta ? " · " : ""}${size}${ctx}`,
   );
+
   row.title = `${entry.path} · ${flagList(entry.capabilities)}`;
   return row;
 }
@@ -62,14 +65,17 @@ function curatedRow(
     pill.style.fontWeight = "600";
     row.append(pill, " ");
   }
+
   row.append(
     el("strong", entry.id),
     ` ${entry.kind} ${entry.quant} · ${entry.license} — ${entry.notes}`,
   );
+
   if (entry.local !== null) {
     const est = entry.local.est_vram_bytes === null
       ? ""
       : ` · est vram ${humanBytes(entry.local.est_vram_bytes)}`;
+
     row.append(` · on disk ${humanBytes(entry.local.bytes)} (${entry.local.slug})${est}`);
   } else if (onDisk !== undefined) {
     row.append(` · on disk as ${onDisk.id}`);
@@ -84,10 +90,12 @@ function curatedRow(
     entry.kind === "llm" || entry.kind === "sd" || entry.kind === "stt" || entry.kind === "tts"
       ? (entry.kind as DownloadKind)
       : null;
+
   if (kind === null) {
     pull.disabled = true;
     pull.title = "kind is not downloadable";
   }
+
   pull.addEventListener("click", () => {
     if (kind === null) return;
     pull.disabled = true;
@@ -103,6 +111,7 @@ function curatedRow(
         pull.disabled = false;
       });
   });
+
   row.append(" ", pull, note);
   return row;
 }
@@ -122,6 +131,7 @@ export function mountModels(host: HTMLElement, downloads?: DownloadsPanel): void
       httpJson<ModelCatalog>("/v1/models"),
       httpJson<CatalogList>("/v1/catalog"),
     ]);
+
     localBox.innerHTML = "";
     curatedBox.innerHTML = "";
     budget.textContent = "";
@@ -134,6 +144,7 @@ export function mountModels(host: HTMLElement, downloads?: DownloadsPanel): void
       status.textContent = catalog.data.length === 0
         ? "no local models"
         : `${catalog.data.length} local models`;
+
       for (const entry of catalog.data) {
         byFile.set(baseName(entry.path), entry);
         localBox.append(localRow(entry));
@@ -144,6 +155,7 @@ export function mountModels(host: HTMLElement, downloads?: DownloadsPanel): void
       curatedBox.append(el("p", `catalog: ${errMessage(curated.reason)}`));
       return;
     }
+
     const entries = curated.value.data;
     curatedBox.append(el("h3", "Curated catalog"));
     let pills = 0;

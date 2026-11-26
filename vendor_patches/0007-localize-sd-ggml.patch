@@ -1,0 +1,173 @@
+diff --git a/vendor/diffusion-rs/sys/build.rs b/vendor/diffusion-rs/sys/build.rs
+index 22b9b8a..093c124 100644
+--- a/vendor/diffusion-rs/sys/build.rs
++++ b/vendor/diffusion-rs/sys/build.rs
+@@ -233,10 +233,17 @@ fn main() {
+     add_link_search_path(&out).unwrap();
+ 
+     println!("cargo:rustc-link-search=native={}", destination.display());
+-    println!("cargo:rustc-link-lib=static=stable-diffusion");
+-    println!("cargo:rustc-link-lib=static=ggml-base");
+-    println!("cargo:rustc-link-lib=static=ggml-cpu");
+-    println!("cargo:rustc-link-lib=static=ggml");
++
++    #[cfg(target_os = "linux")]
++    localize_sd_ggml(&destination, &out, use_vulkan);
++
++    #[cfg(not(target_os = "linux"))]
++    {
++        println!("cargo:rustc-link-lib=static=stable-diffusion");
++        println!("cargo:rustc-link-lib=static=ggml-base");
++        println!("cargo:rustc-link-lib=static=ggml-cpu");
++        println!("cargo:rustc-link-lib=static=ggml");
++    }
+ 
+     #[cfg(feature = "cuda")]
+     println!("cargo:rustc-link-lib=static=ggml-cuda");
+@@ -249,7 +256,7 @@ fn main() {
+         println!("cargo:rustc-link-lib=static=ggml-metal");
+     }
+ 
+-    if use_vulkan {
++    if use_vulkan && !cfg!(target_os = "linux") {
+         println!("cargo:rustc-link-lib=static=ggml-vulkan");
+     }
+ 
+@@ -257,6 +264,137 @@ fn main() {
+     println!("cargo:rustc-link-lib=static=ggml-sycl");
+ }
+ 
++// honkbox vendor patch: llama.cpp and sd.cpp each build their own, ABI-incompatible
++// ggml. Both sets of `ggml_*` globals in one binary make rust-lld reject test
++// binaries (duplicate symbol ggml_backend_buft_name, ...). Fold sd.cpp archives
++// into one relocatable object, localize strong globals except the Rust FFI
++// surface; weak/COMDAT globals stay global. sd.cpp binds to its own ggml,
++// llama keeps its own, and no duplicate global reaches the final link.
++// Linux/binutils only; other platforms keep the upstream link directives.
++#[cfg(target_os = "linux")]
++fn find_sd_archive(root: &Path, name: &str) -> Option<PathBuf> {
++    let wanted = format!("lib{name}.a");
++    let mut stack = vec![root.to_path_buf()];
++    while let Some(dir) = stack.pop() {
++        if let Ok(entries) = std::fs::read_dir(&dir) {
++            for entry in entries.flatten() {
++                let path = entry.path();
++                if path.is_dir() {
++                    stack.push(path);
++                } else if path.file_name().and_then(|n| n.to_str()) == Some(wanted.as_str()) {
++                    return Some(path);
++                }
++            }
++        }
++    }
++    None
++}
++
++#[cfg(target_os = "linux")]
++fn localize_sd_ggml(destination: &Path, out: &Path, use_vulkan: bool) {
++    use std::process::Command;
++
++    let mut names = vec!["stable-diffusion", "ggml-base", "ggml-cpu", "ggml"];
++    if use_vulkan {
++        names.push("ggml-vulkan");
++    }
++    let roots = [
++        destination.join("lib64"),
++        destination.join("lib"),
++        destination.join("build"),
++        destination.to_path_buf(),
++        out.to_path_buf(),
++    ];
++    let mut archives = Vec::new();
++    for name in names {
++        let found = roots.iter().find_map(|root| find_sd_archive(root, name));
++        match found {
++            Some(path) => archives.push(path),
++            None => println!(
++                "cargo:warning=honkbox-sd[0007-localize-sd-ggml]: lib{name}.a missing under {}; duplicate ggml symbols remain possible",
++                destination.display()
++            ),
++        }
++    }
++
++    let obj = out.join("honkbox-sd-local.o");
++    let combined = out.join("libhonkbox-sd-local.a");
++    let symbols = out.join("honkbox-sd-localize.syms");
++    let mut ld = Command::new("ld");
++    ld.arg("-r").arg("-o").arg(&obj).arg("--whole-archive");
++    for archive in &archives {
++        ld.arg(archive);
++    }
++    assert!(
++        ld.arg("--no-whole-archive")
++            .status()
++            .expect("honkbox: ld -r failed to start")
++            .success(),
++        "honkbox: ld -r failed while localizing sd.cpp ggml"
++    );
++
++    let listed = Command::new("nm")
++        .arg("-g")
++        .arg("--defined-only")
++        .arg("--format=posix")
++        .arg(&obj)
++        .output()
++        .expect("honkbox: nm failed to start");
++    assert!(listed.status.success(), "honkbox: nm failed");
++    let text = String::from_utf8(listed.stdout).expect("honkbox: nm emitted non-UTF8");
++    // Keep weak/COMDAT (W/V) and GNU-unique (u) globals: localizing those leaves
++    // relocations into discarded sections (C++ RTTI/exceptions, Vulkan runtime).
++    // Keep the Rust FFI surface (minus sd.cpp's own ggml/gguf); localize the rest.
++    let bindings = std::fs::read_to_string(out.join("bindings.rs"))
++        .expect("honkbox: cannot read generated bindings.rs");
++    let ffi: std::collections::HashSet<&str> = bindings
++        .lines()
++        .filter_map(|line| line.trim().strip_prefix("pub fn "))
++        .filter_map(|rest| rest.split('(').next())
++        .map(str::trim)
++        // sd.cpp's own ggml/gguf symbols are internal to this object; Rust never
++        // calls them directly, and llama.cpp exports the same names.
++        .filter(|name| !name.starts_with("ggml_") && !name.starts_with("gguf_"))
++        .collect();
++    let local: Vec<&str> = text
++        .lines()
++        .filter_map(|line| {
++            let mut parts = line.split_whitespace();
++            let name = parts.next()?;
++            let kind = parts.next()?;
++            if matches!(kind, "W" | "V" | "u") || ffi.contains(name) {
++                None
++            } else {
++                Some(name)
++            }
++        })
++        .collect();
++    std::fs::write(&symbols, local.join("\n")).expect("honkbox: cannot write sd.cpp symbol list");
++    assert!(
++        Command::new("objcopy")
++            .arg("--localize-symbols")
++            .arg(&symbols)
++            .arg(&obj)
++            .status()
++            .expect("honkbox: objcopy failed to start")
++            .success(),
++        "honkbox: objcopy failed while localizing sd.cpp ggml"
++    );
++    let _ = std::fs::remove_file(&combined);
++    assert!(
++        Command::new("ar")
++            .arg("rcs")
++            .arg(&combined)
++            .arg(&obj)
++            .status()
++            .expect("honkbox: ar failed to start")
++            .success(),
++        "honkbox: ar failed while localizing sd.cpp ggml"
++    );
++    println!("cargo:rustc-link-search=native={}", out.display());
++    println!("cargo:rustc-link-lib=static=honkbox-sd-local");
++}
++
+ fn add_link_search_path(dir: &Path) -> std::io::Result<()> {
+     if dir.is_dir() {
+         println!("cargo:rustc-link-search={}", dir.display());

@@ -12,15 +12,9 @@
 //! carries `confidence: None` and the engine metadata says
 //! `confidence_support: false`. Null is honest, never an invented score.
 
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use axum::{
-    Json,
-    extract::State,
-    http::StatusCode,
-    response::{IntoResponse, Response},
-};
 use base64::Engine as _;
 use honkbox_api_types::{
     OcrEngineMeta, OcrIngestMode, OcrIngestRequest, OcrJobAccepted, OcrPage, OcrRegion, OcrResult,
@@ -29,12 +23,16 @@ use honkbox_recognition_worker::{
     OCR_CACHE_ENGINE, OcrCacheKey, RecKind as WorkerRecKind, RecognitionPipeline,
     RecognizeRequest as WorkerRecognizeRequest,
 };
+use salvo::http::StatusCode;
+use salvo::prelude::Response;
 use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 
-use super::chat_prep::{admit_then_register, with_job_id};
-use super::request_cache::RequestCache;
-use super::{AppConfig, openai_error_response};
+use super::AppConfig;
+use super::audio_multipart::{json_response, openai_error, with_job_id};
+use super::audio_upload::status_from;
+use super::cache::PersistentCache;
+use super::chat_prep::admit_then_register;
 
 /// Decoded source-byte ceiling. Larger inputs get a named 413 before any
 /// extraction begins (the router-wide 64 MiB body cap is a different,
@@ -46,12 +44,17 @@ pub(crate) const OCR_MAX_INPUT_BYTES: usize = 16 * 1024 * 1024;
 /// key so a later rasterizer can honor it without a wire-contract change.
 const OCR_DPI_RANGE: std::ops::RangeInclusive<u32> = 72..=600;
 
-/// Bounded result cache: 64 entries, five-minute TTL. A hit replays the
-/// stored result with `cache_hit = true` and takes NO admission lease.
+/// Private persistent result cache: 64 entries, five-minute TTL, 64 MiB.
+/// A hit replays the stored result with `cache_hit = true` and takes NO
+/// admission lease. The namespace is explicitly server-owned because this
+/// route has no authenticated consumer id.
 const OCR_CACHE_MAX_ENTRIES: usize = 64;
 const OCR_CACHE_TTL: Duration = Duration::from_mins(5);
-static OCR_CACHE: LazyLock<RequestCache<OcrResult>> =
-    LazyLock::new(|| RequestCache::new(OCR_CACHE_MAX_ENTRIES, OCR_CACHE_TTL));
+const OCR_CACHE_MAX_BYTES: u64 = 64 * 1024 * 1024;
+/// Namespace v2: the canonical key builder tags model identity, changing the
+/// key format. Live v1 entries no longer replay; the five-minute TTL bounds
+/// the invalidation window.
+pub(crate) const OCR_CACHE_NAMESPACE: &str = "ocr-server-v2";
 
 /// What the data URI carried; PDF text layer and image OCR are distinct
 /// execution paths, and only the latter can raster-need modes.
@@ -62,20 +65,21 @@ enum InputKind {
 }
 
 /// Engine/model version from D1's dependency pins, never a local copy of a
-/// version string. Without the feature the engine cannot serve OCR at all
-/// (the route's `serves(Ocr)` gate answers 501 first).
+/// version string. `None` is an unknown identity: the key builder tags it so
+/// it cannot collide with a real version. Without the feature the engine
+/// cannot serve OCR at all (the `serves(Ocr)` gate answers 501 first).
 #[cfg(feature = "ocr-ocrs")]
-fn ocr_model_version() -> String {
-    format!(
+fn ocr_model_version() -> Option<String> {
+    Some(format!(
         "{}+{}",
         honkbox_recognition_worker::OCRS_VERSION,
         honkbox_recognition_worker::RTEN_VERSION
-    )
+    ))
 }
 
 #[cfg(not(feature = "ocr-ocrs"))]
-fn ocr_model_version() -> String {
-    "unavailable".to_owned()
+fn ocr_model_version() -> Option<String> {
+    None
 }
 
 /// Dependency version for an engine meta row. Only the real `ocrs-rten`
@@ -94,7 +98,7 @@ fn engine_version(backend: &str) -> Option<String> {
 
 /// `POST /v1/ocr/ingest`: admit one OCR job and answer `202` with its id.
 /// The result is committed atomically into the job bundle as
-/// `ocr_result.json` and replayable from the bounded cache.
+/// `ocr_result.json` and replayable from the private persistent cache.
 #[allow(clippy::too_many_lines)] // one validation gate per named error code, by design
 #[utoipa::path(
     post,
@@ -110,15 +114,15 @@ fn engine_version(backend: &str) -> Option<String> {
     )
 )]
 pub(crate) async fn post_ocr_ingest(
-    State(config): State<AppConfig>,
-    body: Result<Json<OcrIngestRequest>, axum::extract::rejection::JsonRejection>,
+    config: AppConfig,
+    body: Result<OcrIngestRequest, String>,
 ) -> Response {
     let req = match body {
-        Ok(Json(req)) => req,
-        Err(rejection) => {
-            return openai_error_response(
+        Ok(req) => req,
+        Err(detail) => {
+            return openai_error(
                 StatusCode::BAD_REQUEST,
-                format!("invalid OCR ingest request: {}", rejection.body_text()),
+                format!("invalid OCR ingest request: {detail}"),
                 Some("invalid_ocr_ingest_request"),
             );
         }
@@ -127,7 +131,7 @@ pub(crate) async fn post_ocr_ingest(
     // means no ingest, including the text-layer path. The same `serves(Ocr)`
     // drives `capabilities.recognition.ocr` and `/v1/recognize`.
     if !config.recognition.serves(WorkerRecKind::Ocr) {
-        return openai_error_response(
+        return openai_error(
             StatusCode::NOT_IMPLEMENTED,
             format!(
                 "OCR engine {:?} is unavailable (no backend or weights); see GET /v1/capabilities recognition",
@@ -138,10 +142,12 @@ pub(crate) async fn post_ocr_ingest(
     }
     let (bytes, kind) = match decode_ocr_input(&req.data_uri) {
         Ok(input) => input,
-        Err((status, code, message)) => return openai_error_response(status, message, Some(code)),
+        Err((status, code, message)) => {
+            return openai_error(status_from(status.as_u16()), message, Some(code));
+        }
     };
     if req.dpi.is_some_and(|dpi| !OCR_DPI_RANGE.contains(&dpi)) {
-        return openai_error_response(
+        return openai_error(
             StatusCode::BAD_REQUEST,
             format!(
                 "dpi must be within {}..={}",
@@ -154,7 +160,7 @@ pub(crate) async fn post_ocr_ingest(
     if kind == InputKind::Pdf && req.mode.needs_raster() {
         // Named 501, never a stub: no pure-Rust MIT/Apache rasterizer exists
         // in this build, so pretending to layout/render would be a lie.
-        return openai_error_response(
+        return openai_error(
             StatusCode::NOT_IMPLEMENTED,
             "PDF raster modes are unavailable in this build; use text_layer or replace_text_layer (or send an image)".to_owned(),
             Some("ocr_pdf_raster_unavailable"),
@@ -168,15 +174,37 @@ pub(crate) async fn post_ocr_ingest(
         dpi: req.dpi,
         mode: Some(req.mode.as_str().to_owned()),
     }
-    .as_key();
-    let cached = OCR_CACHE.get(&cache_key);
+    .as_persistent_key(env!("CARGO_PKG_VERSION"));
     let Some(data_dir) = config.data_dir.clone() else {
-        return openai_error_response(
+        return openai_error(
             StatusCode::SERVICE_UNAVAILABLE,
             "no data dir: OCR job bundles are disabled".to_owned(),
             Some("ocr_storage_unavailable"),
         );
     };
+    let cache = match PersistentCache::try_new(
+        &data_dir,
+        OCR_CACHE_NAMESPACE,
+        OCR_CACHE_MAX_ENTRIES,
+        OCR_CACHE_MAX_BYTES,
+        OCR_CACHE_TTL,
+    ) {
+        Ok(cache) => Some(cache),
+        Err(err) => {
+            tracing::warn!(kind = "ocr", "persistent cache unavailable: {err}");
+            None
+        }
+    };
+    let cached = cache
+        .as_ref()
+        .and_then(|cache| match cache.get::<OcrResult>(&cache_key) {
+            Ok(result) => result,
+            Err(err) => {
+                tracing::warn!(kind = "ocr", "persistent cache read missed: {err}");
+                None
+            }
+        });
+    let cache_miss = cached.is_none();
     let pipeline = Arc::clone(&config.recognition);
     // Admission first, registration second. A cache hit is a pure replay:
     // it registers a job for observability but takes NO GPU/CPU lease.
@@ -195,7 +223,7 @@ pub(crate) async fn post_ocr_ingest(
         ) {
             Ok((lease, guard)) => (Some(lease), guard),
             Err((status, message)) => {
-                return openai_error_response(status, message, Some("ocr_busy"));
+                return openai_error(status_from(status.as_u16()), message, Some("ocr_busy"));
             }
         }
     };
@@ -209,26 +237,30 @@ pub(crate) async fn post_ocr_ingest(
         let started = Instant::now();
         let (result, successful) = match cached {
             Some(cached) => {
-                let mut replay = (*cached).clone();
+                let mut replay = cached.clone();
                 replay.cache_hit = true;
                 (replay, true)
             }
             None => run_job(&bytes, kind, mode, language.as_deref(), &pipeline, &token),
         };
-        if successful && !result.cancelled {
-            OCR_CACHE.put(cache_key, result.clone());
+        if successful
+            && !result.cancelled
+            && cache_miss
+            && let Some(cache) = cache.as_ref()
+            && let Err(err) = cache.put(&cache_key, &result)
+        {
+            tracing::warn!(kind = "ocr", "persistent cache write missed: {err}");
         }
         commit(&data_dir, &result, &pipeline, started);
     });
     with_job_id(
-        (
+        json_response(
             StatusCode::ACCEPTED,
-            Json(OcrJobAccepted {
+            &OcrJobAccepted {
                 job_id: job_id.clone(),
                 status: "queued".to_owned(),
-            }),
-        )
-            .into_response(),
+            },
+        ),
         &job_id,
     )
 }
@@ -475,6 +507,7 @@ fn commit(
         model_sha256: None,
         engine_version: None,
         sampler: String::new(),
+        executed_kernel: None,
         scheduler: String::new(),
         cfg_scale: 0.0,
         negative_prompt: None,

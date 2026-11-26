@@ -6,21 +6,17 @@
 
 use std::sync::Arc;
 
-use axum::{
-    Json,
-    body::Bytes,
-    extract::State,
-    http::StatusCode,
-    response::{IntoResponse, Response},
-};
 use honkbox_api_types::{
     EmbeddingsData, EmbeddingsRequest, EmbeddingsResponse, EmbeddingsUsage, ModelCatalogEntry,
     OpenAiError,
 };
+use salvo::http::StatusCode;
+use salvo::prelude::Response;
 
 use super::chat_prep::{admit_then_register, with_job_id};
-use super::openai_constraints::openai_error_response;
+use super::openai_constraints::{json_response, openai_error_response};
 use super::{AppConfig, resolve_model_entry};
+use crate::swap::clamp_keep_alive;
 
 /// Small error payload from [`validate_embeddings_request`]; the route
 /// turns it into the `OpenAI` error envelope.
@@ -40,8 +36,8 @@ impl EmbeddingsRejection {
 /// embeddings capability, and non-empty inputs.
 fn validate_embeddings_request(
     config: &AppConfig,
-    body: &Bytes,
-) -> Result<(ModelCatalogEntry, Vec<String>), EmbeddingsRejection> {
+    body: &[u8],
+) -> Result<(ModelCatalogEntry, Vec<String>, honkbox_api_types::KeepAlive), EmbeddingsRejection> {
     let req: EmbeddingsRequest =
         serde_json::from_slice(body).map_err(|err| EmbeddingsRejection {
             status: StatusCode::BAD_REQUEST,
@@ -78,7 +74,11 @@ fn validate_embeddings_request(
             code: "input_required",
         });
     }
-    Ok((entry.clone(), inputs))
+    Ok((
+        entry.clone(),
+        inputs,
+        clamp_keep_alive(config.swap_max_ttl, req.keep_alive),
+    ))
 }
 
 /// `POST /v1/embeddings` (REQ-4): OpenAI-shaped embeddings over the same
@@ -103,8 +103,8 @@ fn validate_embeddings_request(
         (status = 500, description = "Embedding failed", body = OpenAiError)
     )
 )]
-pub(crate) async fn post_embeddings(State(config): State<AppConfig>, body: Bytes) -> Response {
-    let (entry, inputs) = match validate_embeddings_request(&config, &body) {
+pub(crate) async fn post_embeddings(config: AppConfig, body: Vec<u8>) -> Response {
+    let (entry, inputs, keep_alive) = match validate_embeddings_request(&config, &body) {
         Ok(pair) => pair,
         Err(rejection) => return rejection.response(),
     };
@@ -114,7 +114,7 @@ pub(crate) async fn post_embeddings(State(config): State<AppConfig>, body: Bytes
     // chat routes (load first, then reserve).
     let cache = Arc::clone(&config.embed);
     let load_entry = entry.clone();
-    let pipe = match tokio::task::spawn_blocking(move || cache.get(&load_entry)).await {
+    let pipe = match tokio::task::spawn_blocking(move || cache.get(&load_entry, keep_alive)).await {
         Ok(Ok(pipe)) => pipe,
         Ok(Err(message)) => {
             return openai_error_response(StatusCode::INTERNAL_SERVER_ERROR, message, None);
@@ -170,24 +170,26 @@ pub(crate) async fn post_embeddings(State(config): State<AppConfig>, body: Bytes
         }
     };
     with_job_id(
-        Json(EmbeddingsResponse {
-            object: "list".to_owned(),
-            data: embeddings
-                .into_iter()
-                .enumerate()
-                .map(|(index, embedding)| EmbeddingsData {
-                    object: "embedding".to_owned(),
-                    index: u32::try_from(index).unwrap_or(u32::MAX),
-                    embedding,
-                })
-                .collect(),
-            model: served_id,
-            usage: EmbeddingsUsage {
-                prompt_tokens,
-                total_tokens: u64::from(prompt_tokens),
+        json_response(
+            StatusCode::OK,
+            EmbeddingsResponse {
+                object: "list".to_owned(),
+                data: embeddings
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, embedding)| EmbeddingsData {
+                        object: "embedding".to_owned(),
+                        index: u32::try_from(index).unwrap_or(u32::MAX),
+                        embedding,
+                    })
+                    .collect(),
+                model: served_id,
+                usage: EmbeddingsUsage {
+                    prompt_tokens,
+                    total_tokens: u64::from(prompt_tokens),
+                },
             },
-        })
-        .into_response(),
+        ),
         job.id(),
     )
 }

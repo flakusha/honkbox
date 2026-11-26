@@ -26,6 +26,8 @@ mod downloads;
 #[allow(dead_code)]
 #[path = "../src/formats.rs"]
 mod formats;
+#[path = "../src/job_journal.rs"]
+mod job_journal;
 #[allow(dead_code)]
 #[path = "../src/jobs.rs"]
 mod jobs;
@@ -48,30 +50,46 @@ mod svg;
 #[allow(dead_code)]
 #[path = "../src/texture_postprocess.rs"]
 mod texture_postprocess;
+
+#[allow(dead_code)]
+#[path = "../src/salvo_app.rs"]
+mod salvo_app;
+#[allow(dead_code)]
+#[path = "../src/salvo_middleware.rs"]
+mod salvo_middleware;
+#[path = "../src/salvo_routes/mod.rs"]
+mod salvo_routes;
+#[allow(dead_code)]
+#[path = "../src/salvo_support.rs"]
+mod salvo_support;
+#[allow(dead_code)]
+#[path = "../src/salvo_version.rs"]
+mod salvo_version;
+
+#[path = "support/listener.rs"]
+mod listener;
+
 // Included only so `routes.rs`'s `crate::swap` paths resolve in this test
 // binary; the swap module itself is not exercised here.
 #[allow(dead_code)]
 #[path = "../src/swap.rs"]
 mod swap;
 
-use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
+use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
 /// Serializes the residency-slot tests: they share the process-global GPU
 /// slot, and cargo runs test fns in parallel threads. Async mutex so the
 /// guard may be held across `.await`.
 static SLOT_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-use axum::{
-    body::Body,
-    http::{Request, StatusCode},
-};
 use honkbox_api_types::ModelCatalog;
 use honkbox_audio_worker::{StubStt, StubTts};
 use honkbox_llm_worker::{ChatRequest as WorkerChatRequest, ChatResponse, LlmError, LlmPipeline};
-use tower::ServiceExt as _;
+use listener::TestServer;
+use reqwest::StatusCode;
 
-use routes::{AppConfig, AuthConfig, app};
+use routes::{AppConfig, AuthConfig};
 
 /// Park/notify pair the "generation" waits on until the test says go.
 struct Gate {
@@ -105,9 +123,10 @@ impl Gate {
 /// "generation"); after it opens, pushes another token — the cancel boundary
 /// the server reacts to — and signals the test before finishing.
 struct GatedLlm {
-    started: std::sync::mpsc::Sender<()>,
+    started: UnboundedSender<()>,
     gate: Arc<Gate>,
-    resumed: std::sync::mpsc::Sender<()>,
+    resumed: UnboundedSender<()>,
+    aborted: UnboundedSender<()>,
 }
 
 impl LlmPipeline for GatedLlm {
@@ -143,6 +162,10 @@ impl LlmPipeline for GatedLlm {
         })
     }
 
+    fn abort(&self) {
+        let _ = self.aborted.send(());
+    }
+
     fn backend_id(&self) -> &'static str {
         "gated-test"
     }
@@ -154,9 +177,9 @@ impl LlmPipeline for GatedLlm {
 /// otherwise it signals `"drained"` (proof the abort actually reached the
 /// pipeline rather than the gate timing out).
 struct AbortGateLlm {
-    started: std::sync::mpsc::Sender<()>,
+    started: UnboundedSender<()>,
     gate: Arc<Gate>,
-    finished: std::sync::mpsc::Sender<&'static str>,
+    finished: UnboundedSender<&'static str>,
     aborted: std::sync::atomic::AtomicBool,
 }
 
@@ -221,10 +244,11 @@ impl LlmPipeline for AbortGateLlm {
 #[tokio::test]
 async fn dropped_stream_body_frees_gpu_slot() {
     let _slot_guard = SLOT_LOCK.lock().await;
-    let (started_tx, started_rx): (_, Receiver<()>) = channel();
-    let (resumed_tx, resumed_rx): (_, Receiver<()>) = channel();
+    let (started_tx, mut started_rx) = unbounded_channel();
+    let (resumed_tx, mut resumed_rx) = unbounded_channel();
+    let (aborted_tx, mut aborted_rx) = unbounded_channel();
     let gate = Arc::new(Gate::new());
-    let app = app(AppConfig {
+    let server = TestServer::start(salvo_app::router(&Arc::new(AppConfig {
         recognition: Arc::new(honkbox_recognition_worker::StubRecognition),
         auth: AuthConfig::default(),
         dev: false,
@@ -247,6 +271,7 @@ async fn dropped_stream_body_frees_gpu_slot() {
             started: started_tx,
             gate: Arc::clone(&gate),
             resumed: resumed_tx,
+            aborted: aborted_tx,
         }),
         stt: Arc::new(StubStt),
         tts: Arc::new(StubTts),
@@ -265,39 +290,39 @@ async fn dropped_stream_body_frees_gpu_slot() {
         downloads: std::sync::Arc::new(
             downloads::DownloadManager::new(None).expect("download manager"),
         ),
-    });
+    })))
+    .await;
 
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/v1/chat/stream")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    serde_json::json!({
-                        "model": "",
-                        "messages": [{"role": "user", "content": "hi"}]
-                    })
-                    .to_string(),
-                ))
-                .unwrap(),
-        )
+    let response = TestServer::client()
+        .post(server.url("/v1/chat/stream"))
+        .json(&serde_json::json!({
+            "model": "",
+            "messages": [{"role": "user", "content": "hi"}]
+        }))
+        .send()
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
 
     // The worker reserved the slot before its first token.
-    started_rx.recv().expect("pipeline started");
+    started_rx.recv().await.expect("pipeline started");
     assert!(
         honkbox_residency::global().try_reserve().is_err(),
         "slot busy while the stream is parked mid-generation"
     );
 
-    // Client disconnect: drop the SSE body, then let the pipeline resume.
+    // Wait for the server-side body drop (cancel hook) before releasing
+    // the gate: a blocking recv here starves this current-thread runtime
+    // and the server task that observes the disconnect.
     drop(response);
+    aborted_rx
+        .recv()
+        .await
+        .expect("cancel reached the pipeline");
     gate.open();
     resumed_rx
         .recv()
+        .await
         .expect("pipeline resumed past the cancel boundary");
 
     // The slot freed at the token boundary even though the pipeline call is
@@ -307,6 +332,7 @@ async fn dropped_stream_body_frees_gpu_slot() {
         .try_reserve()
         .expect("slot freed at the cancel boundary");
     drop(probe);
+    server.shutdown().await;
 }
 
 /// Cancel during generation reaches the FFI: dropping the SSE body calls
@@ -316,8 +342,8 @@ async fn dropped_stream_body_frees_gpu_slot() {
 #[tokio::test]
 async fn dropped_stream_body_aborts_pipeline_mid_generation() {
     let _slot_guard = SLOT_LOCK.lock().await;
-    let (started_tx, started_rx): (_, Receiver<()>) = channel();
-    let (finished_tx, finished_rx): (_, Receiver<&'static str>) = channel();
+    let (started_tx, mut started_rx) = unbounded_channel();
+    let (finished_tx, mut finished_rx) = unbounded_channel();
     let gate = Arc::new(Gate::new());
     let llm = Arc::new(AbortGateLlm {
         started: started_tx,
@@ -325,7 +351,7 @@ async fn dropped_stream_body_aborts_pipeline_mid_generation() {
         finished: finished_tx,
         aborted: std::sync::atomic::AtomicBool::new(false),
     });
-    let app = app(AppConfig {
+    let server = TestServer::start(salvo_app::router(&Arc::new(AppConfig {
         recognition: Arc::new(honkbox_recognition_worker::StubRecognition),
         auth: AuthConfig::default(),
         dev: false,
@@ -362,29 +388,22 @@ async fn dropped_stream_body_aborts_pipeline_mid_generation() {
         downloads: std::sync::Arc::new(
             downloads::DownloadManager::new(None).expect("download manager"),
         ),
-    });
+    })))
+    .await;
 
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/v1/chat/stream")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    serde_json::json!({
-                        "model": "",
-                        "messages": [{"role": "user", "content": "hi"}]
-                    })
-                    .to_string(),
-                ))
-                .unwrap(),
-        )
+    let response = TestServer::client()
+        .post(server.url("/v1/chat/stream"))
+        .json(&serde_json::json!({
+            "model": "",
+            "messages": [{"role": "user", "content": "hi"}]
+        }))
+        .send()
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
 
     // Generation is parked mid-flight holding the slot.
-    started_rx.recv().expect("pipeline started");
+    started_rx.recv().await.expect("pipeline started");
     assert!(
         honkbox_residency::global().try_reserve().is_err(),
         "slot busy while parked mid-generation"
@@ -395,7 +414,7 @@ async fn dropped_stream_body_aborts_pipeline_mid_generation() {
     // "three" are ever generated.
     drop(response);
     assert_eq!(
-        finished_rx.recv().expect("pipeline finished"),
+        finished_rx.recv().await.expect("pipeline finished"),
         "aborted",
         "abort hook must stop generation mid-flight"
     );
@@ -414,4 +433,5 @@ async fn dropped_stream_body_aborts_pipeline_mid_generation() {
         tokio::task::yield_now().await;
     }
     drop(probe.expect("slot freed after aborted generation returned"));
+    server.shutdown().await;
 }

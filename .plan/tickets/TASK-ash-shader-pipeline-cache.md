@@ -24,3 +24,6 @@ Build-time-compile plus pipeline-cache practice from `maeddesg/vulkanforge` (GPL
 - [ ] Cold-start metric exists before any caching change.
 - [ ] Cache hit and fallback paths are both exercised in tests without a GPU.
 - [ ] Unknown-driver behavior stays runtime-compile, never an error.
+
+
+git issue: caed40a

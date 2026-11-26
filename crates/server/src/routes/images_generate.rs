@@ -9,25 +9,33 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
-use axum::{
-    Json,
-    extract::State,
-    http::{HeaderMap, StatusCode},
-    response::{IntoResponse, Response},
-};
 use base64::Engine as _;
 use honkbox_api_types::{
     ImageArtifact, ImageB64, ImagesGenerationRequest, ImagesGenerationResponse, OpenAiError,
 };
+use salvo::http::{HeaderMap, ResBody, StatusCode};
+use salvo::prelude::{Depot, Json, Request, Response};
 
 use super::chat_prep::{admit_then_register, with_job_id};
 use super::images_controlnet::resolve_controlnet;
 use super::images_inputs::{DeliveryMode, resolve_loras, validate_images_request};
 use super::images_recipe::{base_model_of, resolve_sd_model};
-use super::request_cache::RequestCache;
+use super::request_cache::{CacheKey, RequestCache};
 use super::{AppConfig, epoch_secs, resolve_model_entry};
 use crate::catalog::license_gate::LicenseRefusal;
 use crate::jobs::determinism::canonical_hash;
+use crate::salvo_support::{config, json, respond};
+
+/// A JSON response with compact JSON body and `application/json` content type.
+fn json_response<T: serde::Serialize + Send>(value: T) -> Response {
+    let mut response = Response::default();
+    response.headers.insert(
+        salvo::http::header::CONTENT_TYPE,
+        salvo::http::HeaderValue::from_static("application/json"),
+    );
+    response.render(Json(value));
+    response
+}
 
 /// Inline-only canonical-request cache: identical requests replay the first
 /// response without ever acquiring a GPU lease. Artifact delivery is excluded
@@ -88,41 +96,124 @@ fn file_sha256(path: &std::path::Path) -> Option<String> {
 
 /// Digest the caller-supplied CLIP tokenizer assets for ash cache identity.
 ///
-/// ponytail: env-var assets only; no new serve-side config knob. `none` is a
-/// stable marker, never a fabricated digest. Upgrade to config-owned paths
-/// when ash gains a serve-side tokenizer setting.
-fn ash_tokenizer_digest() -> String {
-    let Some(dir) = std::env::var_os("HONKBOX_ASH_CLIP_VOCAB_DIR") else {
-        return "none".to_owned();
-    };
+/// ponytail: env-var assets only; no new serve-side config knob. `None` means
+/// a required asset is absent/unreadable, so the response must bypass the
+/// cache — never a stable marker. Upgrade to config-owned paths when ash gains
+/// a serve-side tokenizer setting.
+fn ash_tokenizer_digest() -> Option<String> {
+    let dir = std::env::var_os("HONKBOX_ASH_CLIP_VOCAB_DIR")?;
     let dir = std::path::Path::new(&dir);
-    ["vocab.json", "merges.txt"]
+    let digests = ["vocab.json", "merges.txt"]
         .iter()
-        .map(|name| file_sha256(&dir.join(name)).unwrap_or_else(|| "none".to_owned()))
-        .collect::<Vec<_>>()
-        .join(":")
+        .map(|name| file_sha256(&dir.join(name)))
+        .collect::<Option<Vec<_>>>()?;
+    Some(digests.join(":"))
 }
 
-/// Cache identity for one inline generation. Digests are appended as opaque
-/// strings: a refreshed model sidecar or tokenizer asset must miss the old key.
+/// Cache identity for one inline generation. The checkpoint identity key (or
+/// the `"stub"` marker) and the verified `LoRA` adapter digests replace the old
+/// `"none"`-fallback components; the resolved model entry replaces the
+/// whole-catalog hash so unrelated discoveries do not invalidate entries.
 fn generation_cache_key(
     backend_id: &str,
-    configured_model: &str,
-    catalog: &honkbox_api_types::ModelCatalog,
+    model_identity: &str,
     req: &ImagesGenerationRequest,
-    model_digest: &str,
+    identity_key: &str,
     tokenizer_digest: &str,
+    lora_digests: &str,
 ) -> String {
     format!(
         "{}:{}:{}:{}:{}:{}",
         backend_id,
-        configured_model,
-        canonical_hash(&serde_json::to_value(catalog).unwrap_or(serde_json::Value::Null)),
+        model_identity,
         canonical_hash(&serde_json::to_value(req).unwrap_or(serde_json::Value::Null)),
-        model_digest,
+        identity_key,
         tokenizer_digest,
+        lora_digests,
     )
 }
+
+/// The checkpoint identity behind one inline generation's cache key
+/// (TASK-image-response-cache-identity). `Verified` carries the structured
+/// `InferenceIdentity` whose `key()` replaces the old `"none"`-fallback
+/// digest component; `Stub` is the backend-stub marker (no file read);
+/// `Unverifiable` bypasses the cache entirely — lookup AND insert.
+#[derive(Debug)]
+pub(super) enum StartupCheckpointIdentity {
+    /// The checkpoint's bytes are verified; the entry identity is exact.
+    Verified(crate::swap::inference_identity::InferenceIdentity),
+    /// The configured backend is the stub pipeline; no checkpoint file.
+    Stub,
+    /// No catalog entry/path resolves, or the verified digest failed
+    /// (missing, unreadable, or the file changed mid-hash): render fresh,
+    /// insert nothing, never fall back to a slug-only key.
+    Unverifiable,
+}
+
+/// The single 64-hex tokenizer component of the image identity: the raw
+/// `ash_tokenizer_digest` component digests are folded through SHA-256 so
+/// `TokenizerSource::External` carries one well-formed digest. Missing assets
+/// never reach this function — the resolver fails closed to `Unverifiable`.
+fn tokenizer_identity_sha256(components: &str) -> String {
+    use sha2::Digest as _;
+    let mut hasher = sha2::Sha256::new();
+    hasher.update(components.as_bytes());
+    crate::artifacts::hex_lower(hasher.finalize().as_slice())
+}
+
+/// Pure resolver: map a backend + tokenizer component string + a verified
+/// checkpoint-digest outcome to the entry identity. The async route does
+/// the catalog resolution and the (blocking-pool) digest verification and
+/// passes the result in, so this stays unit-testable without I/O.
+fn startup_checkpoint_identity(
+    backend_id: &str,
+    tokenizer_digest: Option<&str>,
+    verified: Option<Result<String, crate::downloads::ArtifactDigestError>>,
+) -> StartupCheckpointIdentity {
+    if backend_id == "stub" {
+        return StartupCheckpointIdentity::Stub;
+    }
+    let Some(Ok(digest)) = verified else {
+        return StartupCheckpointIdentity::Unverifiable;
+    };
+    let tokenizer = if backend_id == "ash-sd" {
+        let Some(components) = tokenizer_digest else {
+            // No external tokenizer content: bypass rather than key on "none".
+            return StartupCheckpointIdentity::Unverifiable;
+        };
+        crate::swap::inference_identity::TokenizerSource::External {
+            sha256: tokenizer_identity_sha256(components),
+        }
+    } else {
+        // GGUF/engine tokenizer metadata is covered by the weights digest.
+        crate::swap::inference_identity::TokenizerSource::Embedded
+    };
+    let identity = crate::swap::inference_identity::InferenceIdentity::new(
+        crate::swap::inference_identity::IdentityTask::Image,
+        vec![(
+            crate::swap::inference_identity::ArtifactRole::Weights,
+            digest,
+        )],
+        tokenizer,
+        serde_json::json!({
+            "backend_id": backend_id,
+        }),
+        honkbox_sd_core::engine_version_for(backend_id)
+            .unwrap_or("unknown")
+            .to_owned(),
+        env!("CARGO_PKG_VERSION").to_owned(),
+    );
+    identity.map_or(
+        StartupCheckpointIdentity::Unverifiable,
+        StartupCheckpointIdentity::Verified,
+    )
+}
+
+/// The process-global memo for SD checkpoint digests: a warm inline request
+/// pays one metadata probe; the first one reuses a describing sidecar or
+/// hashes once, on the blocking pool.
+static SD_CHECKPOINT_MEMO: LazyLock<crate::downloads::StampDigestMemo> =
+    LazyLock::new(crate::downloads::StampDigestMemo::new);
 /// Refuse conditioning the direct-Vulkan backend cannot actually apply.
 ///
 /// `sd-cpp` honors `LoRAs`, hires-fix and img2img/inpaint inputs; the stub and
@@ -199,6 +290,7 @@ pub(super) fn write_generation_bundle_strict(
 pub(super) const IMAGE_SEED_BASE: u64 = 42;
 /// Server-default diffusion steps for the HTTP surface (CLI default): used
 /// when the request names no recipe and passes no `steps` override.
+#[allow(dead_code)] // used by the binary; standalone route-module test crates need not call it
 pub(super) const IMAGE_STEPS: u32 = 20;
 
 /// Why an image generation stopped: a backend failure (500), or the job's
@@ -420,7 +512,7 @@ pub(super) fn image_scheduler_name(scheduler: honkbox_sd_core::Scheduler) -> Str
 }
 
 /// `POST /v1/images/generations` (REQ-10): the `OpenAI` image-generation
-/// shape over the startup-configured [`SdPipeline`]. SD pipelines are
+/// shape over the startup-configured `SdPipeline`. SD pipelines are
 /// startup-static (no swap manager), so a request `model` is validated and
 /// recorded (bundle sidecar) but the pipeline stays the one built at
 /// startup — with the stub backend any slug is honest; with `sd-cpp` the
@@ -469,15 +561,15 @@ pub(super) fn image_scheduler_name(scheduler: honkbox_sd_core::Scheduler) -> Str
     )
 )]
 pub(crate) async fn post_images_generations(
-    State(config): State<AppConfig>,
-    headers: HeaderMap,
-    Json(mut req): Json<ImagesGenerationRequest>,
+    config: &AppConfig,
+    headers: &HeaderMap,
+    mut req: ImagesGenerationRequest,
 ) -> Response {
     // H1: the preset id is a routing header; prompt text stays in the body.
     // Composition runs before validation so a preset's text is validated by
     // the same rules as caller-supplied text.
     if let Err(response) = super::presets::apply_preset(
-        &config,
+        config,
         headers
             .get("X-Honkbox-Preset")
             .map(|value| value.to_str().unwrap_or_default()),
@@ -506,9 +598,17 @@ pub(crate) async fn post_images_generations(
         return response;
     }
     let catalog = config.catalog_snapshot();
-    // Provenance digests travel with the cache key: a refresh of either the
-    // verified checkpoint sidecar or the caller-supplied ash tokenizer assets
-    // must never replay a response rendered with different inputs.
+    let cache = matches!(delivery, DeliveryMode::Inline).then(|| scoped_generation_cache(config));
+    let backend_id = config.sd.backend_id();
+    // Provenance digests travel with the cache key: a refresh of the verified
+    // checkpoint bytes, the caller-supplied ash tokenizer assets, or any LoRA
+    // adapter must never replay a response rendered with different inputs.
+    // An unknown required identity bypasses lookup AND insert; no stable
+    // `"none"` sentinel. Bundle provenance keeps the sidecar digest contract
+    // (`artifact_sha256`, `None` for locally placed weights).
+    let tokenizer_digest = (backend_id == "ash-sd")
+        .then(ash_tokenizer_digest)
+        .flatten();
     let model_hint = req
         .model
         .as_deref()
@@ -516,34 +616,37 @@ pub(crate) async fn post_images_generations(
         .filter(|m| !m.is_empty())
         .or(config.sd_model.as_deref())
         .unwrap_or("");
-    let model_sha256 = resolve_sd_model(model_hint, &catalog)
-        .and_then(|slug| resolve_model_entry(slug, &catalog))
-        .and_then(|entry| crate::downloads::artifact_sha256(std::path::Path::new(&entry.path)));
-    let model_digest = model_sha256.as_deref().unwrap_or("none");
-    let tokenizer_digest = (config.sd.backend_id() == "ash-sd")
-        .then(ash_tokenizer_digest)
-        .unwrap_or_else(|| "none".to_owned());
-    // Canonical hash of the validated request under the serving catalog; a
-    // cache hit replays the first response before admission, so identical
-    // inline work consumes no slot. The catalog hash keeps a refresh (new
-    // models/controlnet entries) from replaying a pre-refresh answer; backend
-    // and model identity travel with the instance-scoped key as well.
-    let cache = matches!(delivery, DeliveryMode::Inline).then(|| scoped_generation_cache(&config));
-    let cache_key = cache.as_ref().map(|_| {
-        generation_cache_key(
-            config.sd.backend_id(),
-            config.sd_model.as_deref().unwrap_or(""),
-            &catalog,
-            &req,
-            model_digest,
-            &tokenizer_digest,
-        )
-    });
-    if let (Some(cache), Some(key)) = (cache.as_ref(), cache_key.as_deref())
-        && let Some(hit) = cache.cache.get(key)
-    {
-        return axum::Json((*hit).clone()).into_response();
-    }
+    let model_entry =
+        resolve_sd_model(model_hint, &catalog).and_then(|slug| resolve_model_entry(slug, &catalog));
+    let entry_path = model_entry.map(|entry| std::path::PathBuf::from(&entry.path));
+    let model_identity = model_entry.map_or_else(
+        || config.sd_model.as_deref().unwrap_or("").to_owned(),
+        |entry| canonical_hash(&serde_json::to_value(entry).unwrap_or(serde_json::Value::Null)),
+    );
+    let model_sha256 = entry_path
+        .as_deref()
+        .and_then(crate::downloads::artifact_sha256);
+    // The stub identity reads no file: no digest is resolved for the stub
+    // backend, even when a catalog entry has a path.
+    let digest_needed = cache.is_some() && backend_id != "stub";
+    let verified = match (digest_needed, entry_path.as_deref()) {
+        (true, Some(path)) => {
+            let path = path.to_path_buf();
+            Some(
+                tokio::task::spawn_blocking(move || SD_CHECKPOINT_MEMO.verified(&path))
+                    .await
+                    .unwrap_or_else(|err| {
+                        Err(crate::downloads::ArtifactDigestError::Io(err.to_string()))
+                    }),
+            )
+        }
+        (true, None) | (false, _) => None,
+    };
+    let checkpoint_identity = cache
+        .as_ref()
+        .map(|_| startup_checkpoint_identity(backend_id, tokenizer_digest.as_deref(), verified));
+    // Resolve LoRAs before lookup so their verified adapter digests are part
+    // of the key — slug/strength alone cannot detect a same-size swap.
     let checkpoint_base = req
         .model
         .as_deref()
@@ -565,6 +668,51 @@ pub(crate) async fn post_images_generations(
             return super::openai_error_response(status, message, Some(code));
         }
     };
+    let lora_digests = if digest_needed {
+        let mut digests = Vec::with_capacity(pipeline_loras.len());
+        let mut known = true;
+        for lora in &pipeline_loras {
+            let path = lora.path.clone();
+            if let Ok(Ok(digest)) =
+                tokio::task::spawn_blocking(move || SD_CHECKPOINT_MEMO.verified(&path)).await
+            {
+                digests.push(digest);
+            } else {
+                known = false;
+                break;
+            }
+        }
+        known.then(|| digests.join(":"))
+    } else {
+        // Stub (or artifact delivery): no adapter bytes affect the render;
+        // the request hash still carries every LoRA slug and strength.
+        Some(String::new())
+    };
+    let cache_key = match (checkpoint_identity.as_ref(), lora_digests.as_deref()) {
+        (Some(StartupCheckpointIdentity::Verified(identity)), Some(loras)) => {
+            CacheKey::Identified(generation_cache_key(
+                backend_id,
+                &model_identity,
+                &req,
+                &identity.key(),
+                tokenizer_digest.as_deref().unwrap_or(""),
+                loras,
+            ))
+        }
+        (Some(StartupCheckpointIdentity::Stub), Some(loras)) => CacheKey::Identified(
+            generation_cache_key(backend_id, &model_identity, &req, "stub", "", loras),
+        ),
+        (Some(StartupCheckpointIdentity::Unverifiable), _) | (_, None) => {
+            tracing::debug!("inline image cache bypassed: required identity unverifiable");
+            CacheKey::Unknown
+        }
+        (None, _) => CacheKey::Unknown,
+    };
+    if let Some(cache) = cache.as_ref()
+        && let Some(hit) = cache.cache.get_identified(&cache_key)
+    {
+        return json_response((*hit).clone());
+    }
     // ControlNet (honkbox extension): slug + conditioning image are
     // validated here; a fully valid pair rides the generation request when
     // the configured pipeline can apply it, and pipelines that cannot are
@@ -625,9 +773,67 @@ pub(crate) async fn post_images_generations(
         Ok(pair) => pair,
         Err((status, message)) => return super::openai_error_response(status, message, None),
     };
+    let journal_plan = serde_json::json!({
+        "kind": "images",
+        "model": slug.as_str(),
+        "prompt_sha256": crate::job_journal::hash_parts(&[prompt.as_bytes()]),
+        "size": format!("{width}x{height}"),
+        "n": n,
+        "seed_base": recipe.seed_base,
+        "steps": recipe.steps,
+        "sampler": recipe.sampler.name(),
+        "scheduler": image_scheduler_name(recipe.scheduler),
+        "cfg_scale": recipe.cfg_scale,
+        "format": format.name(),
+        "backend_id": backend_id,
+        "engine_version": honkbox_sd_core::engine_version_for(backend_id),
+        "model_sha256": model_sha256.as_deref(),
+        "lora_sha256": lora_digests.as_deref(),
+        "code_version": env!("CARGO_PKG_VERSION"),
+    });
+    let (plan_bytes, plan_sha256) = match crate::job_journal::plan_bytes(&journal_plan) {
+        Ok(pair) => pair,
+        Err(message) => {
+            return with_job_id(
+                super::openai_error_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    message,
+                    Some("journal_plan_failed"),
+                ),
+                job.id(),
+            );
+        }
+    };
+    let mut journal = match crate::job_journal::admit(
+        config.data_dir.as_deref(),
+        job.id(),
+        &plan_sha256,
+        crate::job_journal::stages::IMAGE,
+    ) {
+        Ok(journal) => journal,
+        Err(err) => {
+            tracing::warn!(error = %err, "cannot create image job journal");
+            None
+        }
+    };
+    if let Some(journal) = journal.as_mut()
+        && let Err(err) = journal
+            .start(crate::job_journal::stages::PREPARE)
+            .and_then(|()| {
+                journal.complete(
+                    crate::job_journal::stages::PREPARE,
+                    &plan_sha256,
+                    &[plan_bytes.as_slice()],
+                )
+            })
+            .and_then(|()| journal.start(crate::job_journal::stages::RENDER))
+    {
+        tracing::warn!(error = %err, "cannot commit image journal prepare");
+    }
     let mut images = Vec::with_capacity(n as usize);
     let mut artifacts: Vec<ImageArtifact> = Vec::with_capacity(n as usize);
     let mut bundle: Option<String> = None;
+    let mut render_evidence: Vec<Vec<u8>> = Vec::with_capacity(n as usize);
     let backend_id = pipeline.backend_id();
     // Provenance (TASK-determinism-contract): the verified digest sidecar
     // was resolved before cache lookup, so key and sidecar agree; locally
@@ -644,6 +850,9 @@ pub(crate) async fn post_images_generations(
         // flag, DURING an image: the engine aborts its sampling loop and
         // the worker below answers the same named 409.
         if job.token().is_cancelled() {
+            if let Some(journal) = journal.as_mut() {
+                journal.cancel();
+            }
             return with_job_id(
                 super::openai_error_response(
                     StatusCode::CONFLICT,
@@ -682,6 +891,7 @@ pub(crate) async fn post_images_generations(
             controlnet_strength: controlnet.as_ref().and_then(|c| c.strength),
             control_type: controlnet.as_ref().and_then(|c| c.control_type),
         };
+        let executed_kernel = pipeline.executed_kernel_for(&txt2img).map(str::to_owned);
         let generated = match delivery {
             DeliveryMode::Inline => {
                 generate_image_bytes_typed(
@@ -723,6 +933,9 @@ pub(crate) async fn post_images_generations(
                 );
             }
             Err(GenerationFailure::Cancelled) => {
+                if let Some(journal) = journal.as_mut() {
+                    journal.cancel();
+                }
                 // The in-flight render was aborted mid-sampling: answer the
                 // named 409, honestly counting the interrupted image as NOT
                 // generated. A cancel that landed before this image started
@@ -769,6 +982,7 @@ pub(crate) async fn post_images_generations(
             model_sha256: model_sha256.clone(),
             engine_version,
             sampler: recipe.sampler.name().to_string(),
+            executed_kernel,
             scheduler: image_scheduler_name(recipe.scheduler),
             cfg_scale: recipe.cfg_scale,
             negative_prompt: recipe.negative_prompt.clone(),
@@ -803,14 +1017,17 @@ pub(crate) async fn post_images_generations(
                 );
             }
         };
+        if journal.is_some() {
+            render_evidence.push(bytes.clone());
+        }
         let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         match delivery {
             DeliveryMode::Inline => {
-                write_generation_bundle(&config, &bundle_inputs, &bytes, elapsed_ms);
+                write_generation_bundle(config, &bundle_inputs, &bytes, elapsed_ms);
             }
             DeliveryMode::Artifact => {
                 let dir = match write_generation_bundle_strict(
-                    &config,
+                    config,
                     &bundle_inputs,
                     &bytes,
                     elapsed_ms,
@@ -875,6 +1092,12 @@ pub(crate) async fn post_images_generations(
             });
         }
     }
+    if let Some(journal) = journal.as_mut() {
+        let parts: Vec<&[u8]> = render_evidence.iter().map(Vec::as_slice).collect();
+        if let Err(err) = journal.succeed(crate::job_journal::stages::RENDER, &parts) {
+            tracing::warn!(error = %err, "cannot settle image job journal");
+        }
+    }
     drop(lease);
     let response = ImagesGenerationResponse {
         created: epoch_secs(),
@@ -884,56 +1107,38 @@ pub(crate) async fn post_images_generations(
         bundle,
         job_id: (delivery == DeliveryMode::Artifact).then(|| job.id().to_owned()),
     };
-    if let (Some(cache), Some(key), Ok(value)) = (
-        cache.as_ref(),
-        cache_key.as_deref(),
-        serde_json::to_value(&response),
-    ) {
-        cache.cache.put(key.to_owned(), value);
+    if let (Some(cache), Ok(value)) = (cache.as_ref(), serde_json::to_value(&response)) {
+        cache.cache.put_identified(cache_key, value);
     }
-    with_job_id(Json(response).into_response(), job.id())
+    with_job_id(json_response(response), job.id())
+}
+
+/// Salvo endpoint: parse once, then render the handler's Salvo response byte-for-byte.
+#[salvo::handler]
+pub(crate) async fn post_images_generations_endpoint(
+    req: &mut Request,
+    depot: &mut Depot,
+    res: &mut Response,
+) {
+    req.set_secure_max_size(2 * 1024 * 1024);
+    let config = config(depot);
+    let body = match json::<ImagesGenerationRequest>(req).await {
+        Ok(body) => body,
+        Err(error) => {
+            // Same plain-text named 400 as the previous adapter's `bad_request`.
+            let detail = error.detail.unwrap_or_default();
+            let mut bad = Response::default();
+            bad.status_code = Some(StatusCode::BAD_REQUEST);
+            bad.body = ResBody::from(detail.into_bytes());
+            return respond(res, bad);
+        }
+    };
+    respond(
+        res,
+        post_images_generations(&config, req.headers(), body).await,
+    );
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn file_sha256_tracks_content_with_a_bounded_buffer() {
-        let dir = std::env::temp_dir().join(format!(
-            "honkbox-cache-digest-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).expect("create temp dir");
-        let a = dir.join("a.json");
-        let b = dir.join("b.json");
-        std::fs::write(&a, b"vocab-a").expect("write a");
-        std::fs::write(&b, b"vocab-b").expect("write b");
-        let digest_a = file_sha256(&a).expect("digest a");
-        let digest_b = file_sha256(&b).expect("digest b");
-        assert_eq!(digest_a.len(), 64);
-        assert_ne!(digest_a, digest_b);
-        assert!(file_sha256(&dir.join("missing")).is_none());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-    #[test]
-    fn cache_key_separates_model_and_tokenizer_digests() {
-        let catalog = honkbox_api_types::ModelCatalog {
-            object: "list".to_owned(),
-            data: Vec::new(),
-        };
-        let req: ImagesGenerationRequest =
-            serde_json::from_value(serde_json::json!({ "prompt": "x" })).expect("request");
-        let base = generation_cache_key("ash-sd", "sd15", &catalog, &req, "model-a", "tokenizer-a");
-        let different_model =
-            generation_cache_key("ash-sd", "sd15", &catalog, &req, "model-b", "tokenizer-a");
-        let different_tokenizer =
-            generation_cache_key("ash-sd", "sd15", &catalog, &req, "model-a", "tokenizer-b");
-        assert_ne!(base, different_model);
-        assert_ne!(base, different_tokenizer);
-    }
-}
+#[path = "images_generate/tests.rs"]
+mod tests;

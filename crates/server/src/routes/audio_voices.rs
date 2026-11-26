@@ -5,14 +5,12 @@
 //! scans that file for `.route()` calls. Only handlers and their helpers live
 //! here.
 
-use axum::{
-    Json,
-    extract::State,
-    response::{IntoResponse, Response},
-};
 use honkbox_api_types::{Voice, VoiceList};
+use salvo::http::StatusCode;
+use salvo::prelude::Response;
 
 use super::AppConfig;
+use super::audio_multipart::json_response;
 
 /// Map a Kokoro voice-id prefix to `(language, gender)` metadata.
 /// Kokoro ids are `<lang><gender>_<name>`: `a`/`b` US/GB English, `e` es,
@@ -51,7 +49,7 @@ pub(super) fn kokoro_voice_meta(id: &str) -> (&'static str, &'static str) {
     path = "/v1/audio/voices",
     responses((status = 200, description = "Supported TTS voices", body = VoiceList))
 )]
-pub(crate) async fn get_audio_voices(State(config): State<AppConfig>) -> Response {
+pub(crate) async fn get_audio_voices(config: AppConfig) -> Response {
     let data = if config.tts.backend_id() == honkbox_audio_worker::KOKORO_BACKEND_ID {
         honkbox_audio_worker::KOKORO_VOICES
             .iter()
@@ -68,9 +66,11 @@ pub(crate) async fn get_audio_voices(State(config): State<AppConfig>) -> Respons
     } else {
         Vec::new()
     };
-    Json(VoiceList {
-        object: "list".to_owned(),
-        data,
-    })
-    .into_response()
+    json_response(
+        StatusCode::OK,
+        &VoiceList {
+            object: "list".to_owned(),
+            data,
+        },
+    )
 }

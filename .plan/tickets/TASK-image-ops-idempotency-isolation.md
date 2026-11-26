@@ -23,3 +23,6 @@ Neural-network weight/tokenizer license and inference-use applicability are the 
 - [ ] Same triple replays; new attempt is a new key; changed command under the same key returns 409 with `{expected_hash, got_hash}`.
 - [ ] Auth failures (401/403) happen before ledger lookup and leave no ledger entry.
 - [ ] A foreign key never replays foreign bytes.
+
+
+git issue: e48a188

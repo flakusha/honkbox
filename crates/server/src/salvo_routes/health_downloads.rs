@@ -1,35 +1,36 @@
 //! Salvo endpoints for health, version, `OpenAPI`, metrics, downloads, queue
-//! and content URLs during the mixed axum → salvo cutover. Each wrapper
-//! calls the existing axum handler unchanged and renders its response through
-//! the `salvo_support` bridge.
+//! and content URLs. Each wrapper extracts request parts with `salvo_support`
+//! and calls a native handler that renders straight into a Salvo response.
 
-use axum::Json;
-use axum::extract::{Path, State};
-use honkbox_api_types::DownloadRequest;
-use salvo::prelude::{Depot, Request, Response, Router, StatusError};
+use salvo::prelude::*;
 
 use crate::routes::content_urls::ContentUrlRequest;
 use crate::salvo_support;
 
-/// GET /health: content negotiation stays in the axum handler.
-#[salvo::handler]
-async fn health(req: &mut Request, res: &mut Response) {
-    let result = crate::routes::health::health(req.headers().clone()).await;
-    salvo_support::respond(res, result).await;
+/// Raw body with a lifted ceiling (salvo's 64 KiB default would truncate).
+async fn raw_body(req: &mut Request) -> Result<Vec<u8>, StatusError> {
+    req.payload_with_max_size(64 * 1024 * 1024)
+        .await
+        .map(|bytes| bytes.to_vec())
+        .map_err(|error| StatusError::bad_request().detail(error.to_string()))
 }
 
-/// GET /v1/openapi.json: same schema document as the axum route.
+/// GET /health: content negotiation stays in the handler.
+#[salvo::handler]
+async fn health(req: &mut Request, res: &mut Response) {
+    *res = crate::routes::health::health(req.headers().clone()).await;
+}
+
+/// GET /v1/openapi.json: same schema document as the API contract.
 #[salvo::handler]
 async fn openapi_json(res: &mut Response) {
-    let result = crate::routes::health::openapi_json().await;
-    salvo_support::respond(res, result).await;
+    *res = crate::routes::health::openapi_json().await;
 }
 
 /// GET /metrics: Prometheus exposition from the shared metric sources.
 #[salvo::handler]
 async fn metrics(res: &mut Response) {
-    let result = crate::routes::health::metrics_endpoint().await;
-    salvo_support::respond(res, result).await;
+    *res = crate::routes::health::metrics_endpoint().await;
 }
 
 /// POST /v1/downloads.
@@ -40,9 +41,8 @@ async fn post_download(
     res: &mut Response,
 ) -> Result<(), StatusError> {
     let config = salvo_support::config(depot);
-    let request = salvo_support::json::<DownloadRequest>(req).await?;
-    let result = crate::routes::downloads::post_download(State(config), Json(request)).await;
-    salvo_support::respond(res, result).await;
+    let body = raw_body(req).await?;
+    *res = crate::routes::downloads::post_download(config, body).await;
     Ok(())
 }
 
@@ -50,8 +50,7 @@ async fn post_download(
 #[salvo::handler]
 async fn list_downloads(depot: &mut Depot, res: &mut Response) {
     let config = salvo_support::config(depot);
-    let result = crate::routes::downloads::list_downloads(State(config)).await;
-    salvo_support::respond(res, result).await;
+    *res = crate::routes::downloads::list_downloads(config).await;
 }
 
 /// GET /v1/downloads/{id}.
@@ -63,8 +62,7 @@ async fn get_download(
 ) -> Result<(), StatusError> {
     let id = salvo_support::path::<String>(req, "id")?;
     let config = salvo_support::config(depot);
-    let result = crate::routes::downloads::get_download(State(config), Path(id)).await;
-    salvo_support::respond(res, result).await;
+    *res = crate::routes::downloads::get_download(config, id).await;
     Ok(())
 }
 
@@ -77,31 +75,27 @@ async fn delete_download(
 ) -> Result<(), StatusError> {
     let id = salvo_support::path::<String>(req, "id")?;
     let config = salvo_support::config(depot);
-    let result = crate::routes::downloads::delete_download(State(config), Path(id)).await;
-    salvo_support::respond(res, result).await;
+    *res = crate::routes::downloads::delete_download(config, id).await;
     Ok(())
 }
 
-/// GET /v1/status/warnings: same bounded document as the axum route.
+/// GET /v1/status/warnings: same bounded document as the API contract.
 #[salvo::handler]
 async fn status_warnings(res: &mut Response) {
-    let result = axum::Json(crate::routes::status::warnings_document());
-    salvo_support::respond(res, result).await;
+    *res = crate::routes::status::get_status_warnings().await;
 }
 
 /// GET /v1/queue.
 #[salvo::handler]
 async fn get_queue(res: &mut Response) {
-    let result = crate::routes::queue::get_queue().await;
-    salvo_support::respond(res, result).await;
+    *res = crate::routes::queue::get_queue().await;
 }
 
 /// POST /v1/content-urls.
 #[salvo::handler]
 async fn post_content_urls(req: &mut Request, res: &mut Response) -> Result<(), StatusError> {
     let request = salvo_support::json::<ContentUrlRequest>(req).await?;
-    let result = crate::routes::content_urls::post_content_urls(Json(request)).await;
-    salvo_support::respond(res, result).await;
+    *res = crate::routes::content_urls::post_content_urls(request).await;
     Ok(())
 }
 

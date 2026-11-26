@@ -1,98 +1,17 @@
 use std::{collections::HashMap, time::Instant};
 
-use axum::{
-    Json,
-    extract::{Request, State},
-    http::{HeaderMap, StatusCode, header},
-    middleware::Next,
-    response::{IntoResponse, Response},
-};
+use salvo::http::{HeaderMap, StatusCode, header};
+use salvo::prelude::*;
 
 use jsonwebtoken::{Algorithm, DecodingKey, Validation};
 
-use super::AppConfig;
 use super::image_ops_dedup::sha256_hex;
 use super::runtime_config;
-
-/// Bearer auth middleware (REQ-7). `route_layer` runs ONLY for matched
-/// routes, so the UI/static fallback (and its assets) is structurally
-/// exempt — the web UI keeps working without a key. `GET /health` and
-/// `GET /metrics` are exempt too (probes/scrapers). When
-/// `[server] auth = "bearer"`, every other route requires
-/// `Authorization: Bearer <key>`; the key VALUE is read from the
-/// `[auth] api_key_env` env var AT REQUEST TIME (`std::env` is
-/// process-global, safe in async; rotation works without a restart) and is
-/// never logged, never in metrics, never echoed in responses. Missing/
-/// unset env is fail-closed: every bearer request gets 401.
-///
-/// Opt-in per-consumer scopes (TASK-per-consumer-api-scopes): when
-/// `runtime_config::scope_facts()` names key env vars with grants, the key's
-/// route family is checked here and a miss is a named 403. An empty scope map
-/// keeps the legacy single-key path byte-for-byte. Signed content requests
-/// bypass the header check because their HMAC is verified in `job_content`.
-#[allow(dead_code)] // axum middleware fixture; salvo has its own hoops
-pub(crate) async fn require_bearer(
-    State(cfg): State<AppConfig>,
-    req: Request,
-    next: Next,
-) -> Response {
-    if cfg.auth.mode != crate::config::AuthMode::Bearer
-        || is_probe_exempt(req.method(), req.uri().path())
-        || is_signed_content_request(&req)
-    {
-        return next.run(req).await;
-    }
-    let provided = req
-        .headers()
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| {
-            v.strip_prefix("Bearer ")
-                .or_else(|| v.strip_prefix("bearer "))
-        })
-        .map(str::trim)
-        .filter(|key| !key.is_empty());
-    // Scoped consumers are keyed by env NAME; only the VALUE is compared, in
-    // constant time, against the presented bearer key. No scope config means
-    // the legacy single-key check below runs exactly as before.
-    let (scopes_enabled, scope_map) = runtime_config::scope_facts();
-    if scopes_enabled && !scope_map.is_empty() {
-        let required = required_scope(req.method(), req.uri().path());
-        if let Some(allowed) = scoped_key_verdict(provided, &scope_map, required) {
-            if !allowed {
-                return insufficient_scope_response(required);
-            }
-            // Minting a signed content URL is a write that hands back a READ
-            // credential; a write-only consumer must not be able to mint one.
-            if mints_read_credential(req.method(), req.uri().path())
-                && !matches!(scoped_key_verdict(provided, &scope_map, "read"), Some(true))
-            {
-                return insufficient_scope_response("read");
-            }
-            return next.run(req).await;
-        }
-    }
-    let expected = env_var(&cfg.auth.api_key_env).filter(|key| !key.is_empty());
-    let ok = matches!((expected, provided), (Some(e), Some(p)) if constant_time_eq(e.as_bytes(), p.as_bytes()));
-    if ok {
-        return next.run(req).await;
-    }
-    // JWT arm (additive): off unless `[auth] jwt_*` configures material, so
-    // the env-key path above runs byte-for-byte when JWT is unconfigured.
-    // Fail-closed: missing material, bad signature, expired token, or a
-    // wrong iss/aud all fall through to the 401 below — never trusted.
-    match jwt_verdict(provided, &cfg.auth.jwt, req.method(), req.uri().path()).await {
-        JwtVerdict::Pass => return next.run(req).await,
-        JwtVerdict::Forbidden(scope) => return insufficient_scope_response(scope),
-        JwtVerdict::Reject => {}
-    }
-    unauthorized_response()
-}
 
 /// JWT arm outcome: `Pass` runs the request, `Forbidden` answers the named
 /// 403, `Reject` falls through to the 401 (arm off or token untrusted).
 #[derive(Debug, PartialEq, Eq)]
-enum JwtVerdict {
+pub(crate) enum JwtVerdict {
     Pass,
     Forbidden(&'static str),
     Reject,
@@ -100,10 +19,10 @@ enum JwtVerdict {
 
 /// JWT bearer attempt (see [`verify_jwt`]). `None` token or unconfigured
 /// material is `Reject`, not an error — the env-key path already ran.
-async fn jwt_verdict(
+pub(crate) async fn jwt_verdict(
     provided: Option<&str>,
     jwt: &crate::config::JwtConfig,
-    method: &axum::http::Method,
+    method: &salvo::http::Method,
     path: &str,
 ) -> JwtVerdict {
     if !jwt.enabled() {
@@ -130,8 +49,8 @@ async fn jwt_verdict(
 
 /// Keyless routes: the liveness/metrics probes, GET only (so a scraper
 /// cannot write anything and probes stay cheap).
-pub(crate) fn is_probe_exempt(method: &axum::http::Method, path: &str) -> bool {
-    method == axum::http::Method::GET && (path == "/health" || path == "/metrics")
+pub(crate) fn is_probe_exempt(method: &salvo::http::Method, path: &str) -> bool {
+    method == salvo::http::Method::GET && (path == "/health" || path == "/metrics")
 }
 
 /// Signed content requests carry their credential in additive query params.
@@ -139,7 +58,7 @@ pub(crate) fn is_probe_exempt(method: &axum::http::Method, path: &str) -> bool {
 /// the HMAC and expiry before any file read, so a forged set still gets the
 /// named `invalid_signed_url` 401. Only the two content routes qualify.
 pub(crate) fn is_signed_content_request(req: &Request) -> bool {
-    if req.method() != axum::http::Method::GET {
+    if req.method() != salvo::http::Method::GET {
         return false;
     }
     let path = req.uri().path();
@@ -193,9 +112,9 @@ pub(crate) fn scoped_key_verdict(
 
 /// Stable idempotency consumer for `POST /v1/image-ops`: the matched scope's
 /// env NAME when scopes are configured (never a credential), otherwise the
-/// sha256 of the presented bearer key. Both the axum and Salvo stacks call
-/// this one handler, so the namespace is identical on both. No header at
-/// all (auth-off dev/test) shares a single anonymous consumer.
+/// sha256 of the presented bearer key. All Salvo routes call this one
+/// handler, so the namespace is shared. No header at all (auth-off dev/test)
+/// shares a single anonymous consumer.
 pub(crate) fn consumer_id(headers: &HeaderMap) -> String {
     let presented = headers
         .get(header::AUTHORIZATION)
@@ -222,14 +141,14 @@ pub(crate) fn consumer_id(headers: &HeaderMap) -> String {
 
 /// `POST /v1/content-urls` mints a signed READ credential, so a scoped
 /// consumer needs both `write` (the verb) and `read` (what it hands back).
-pub(crate) fn mints_read_credential(method: &axum::http::Method, path: &str) -> bool {
-    method == axum::http::Method::POST && path == "/v1/content-urls"
+pub(crate) fn mints_read_credential(method: &salvo::http::Method, path: &str) -> bool {
+    method == salvo::http::Method::POST && path == "/v1/content-urls"
 }
 
 /// Route-family → required scope. Admin families are checked first for every
 /// verb, then all non-GET verbs are writes, then GET is a read. Family-level
 /// only: no per-route special cases.
-pub(crate) fn required_scope(method: &axum::http::Method, path: &str) -> &'static str {
+pub(crate) fn required_scope(method: &salvo::http::Method, path: &str) -> &'static str {
     if path.starts_with("/v1/downloads")
         || path.starts_with("/v1/external-tools")
         || path == "/v1/models/refresh"
@@ -238,7 +157,7 @@ pub(crate) fn required_scope(method: &axum::http::Method, path: &str) -> &'stati
     {
         return "admin";
     }
-    if method != axum::http::Method::GET {
+    if method != salvo::http::Method::GET {
         return "write";
     }
     "read"
@@ -256,7 +175,7 @@ pub(crate) fn insufficient_scope_response(required: &str) -> Response {
 /// Env read for the bearer key VALUE (REQ-7). Production: `std::env`, per
 /// request, so rotation needs no restart. Test builds (this module is
 /// `#[path]`-included into integration tests that run with
-/// `forbid(unsafe_code)`): [`set_env_var`] injects overrides instead of
+/// `forbid(unsafe_code)`): `set_env_var` injects overrides instead of
 /// mutating the process-global env; the real env is still consulted first
 /// when the name is not overridden.
 #[cfg(not(test))]
@@ -326,7 +245,10 @@ pub(crate) fn unauthorized_response() -> Response {
             "code": "invalid_api_key"
         }
     });
-    (StatusCode::UNAUTHORIZED, Json(body)).into_response()
+    let mut res = Response::new();
+    res.status_code(StatusCode::UNAUTHORIZED);
+    res.render(Json(body));
+    res
 }
 
 /// JWT claims the bearer arm enforces. `exp` is required by [`Validation`].
@@ -350,6 +272,7 @@ struct JwtClaims {
 /// is never logged, never in metrics, never echoed. HS256 re-reads its
 /// secret per request and JWKS refreshes through a TTL cache, so rotation
 /// needs no restart either way.
+#[allow(dead_code)] // JWT arm retained for scoped bearer support
 async fn verify_jwt(token: &str, jwt: &crate::config::JwtConfig) -> Option<JwtClaims> {
     let validation = jwt_validation(jwt);
     if let Some(claims) = verify_hs256(token, jwt, &validation) {
@@ -388,6 +311,7 @@ fn verify_hs256(
 }
 
 /// RS256 attempt: `kid`-selected key from the TTL-cached JWKS.
+#[allow(dead_code)] // JWT arm retained for scoped bearer support
 async fn verify_rs256(
     token: &str,
     jwt: &crate::config::JwtConfig,
@@ -424,6 +348,7 @@ fn jwt_scope_grants(claims: &JwtClaims, required: &str) -> bool {
 /// Stale entries and `kid` misses trigger one refresh before giving up, so
 /// rotation lands without a restart; a failed refresh is fail-closed
 /// (reject) rather than served stale.
+#[allow(dead_code)] // JWT arm retained for scoped bearer support
 #[derive(Default)]
 struct JwksCache {
     url: Option<String>,
@@ -432,12 +357,15 @@ struct JwksCache {
 }
 
 /// JWKS entries outlive this long before a request forces a refresh.
+#[allow(dead_code)] // JWT arm retained for scoped bearer support
 const JWKS_TTL: std::time::Duration = std::time::Duration::from_secs(300);
 
+#[allow(dead_code)] // JWT arm retained for scoped bearer support
 static JWKS: std::sync::OnceLock<tokio::sync::RwLock<JwksCache>> = std::sync::OnceLock::new();
 
 /// `kid`-selected RS256 key from the issuer JWKS, TTL-cached. `None` on any
 /// fetch/parse/miss failure — fail-closed upstream.
+#[allow(dead_code)] // JWT arm retained for scoped bearer support
 async fn jwks_key(url: &str, kid: &str) -> Option<DecodingKey> {
     let slot = JWKS.get_or_init(|| tokio::sync::RwLock::new(JwksCache::default()));
     {
@@ -459,6 +387,7 @@ async fn jwks_key(url: &str, kid: &str) -> Option<DecodingKey> {
 }
 
 /// Fetch + parse an issuer JWKS document, keeping RSA keys only.
+#[allow(dead_code)] // JWT arm retained for scoped bearer support
 async fn fetch_jwks(url: &str) -> Option<HashMap<String, DecodingKey>> {
     let doc: JwksDocument = reqwest::get(url).await.ok()?.json().await.ok()?;
     let mut keys = HashMap::new();
@@ -477,6 +406,7 @@ async fn fetch_jwks(url: &str) -> Option<HashMap<String, DecodingKey>> {
 }
 
 /// JWKS document shape: only the RSA fields the arm needs.
+#[allow(dead_code)] // JWT arm retained for scoped bearer support
 #[derive(Debug, serde::Deserialize)]
 struct JwksDocument {
     #[serde(default)]
@@ -485,6 +415,7 @@ struct JwksDocument {
 
 /// One JWK: `kid`-addressed RSA components (all optional — incomplete
 /// entries are skipped, never trusted).
+#[allow(dead_code)] // JWT arm retained for scoped bearer support
 #[derive(Debug, serde::Deserialize)]
 struct JwkEntry {
     #[serde(default)]
@@ -497,210 +428,6 @@ struct JwkEntry {
     e: Option<String>,
 }
 
-/// Per-request metrics: one route/code counter + one duration observation
-/// (see `metrics`); no per-request allocation. Every 429 without an
-/// explicit `Retry-After` (the GPU-slot busy contract, shared by the native
-/// and `OpenAI` chat routes) carries a 1s hint — additive on the native
-/// route, whose body/status do not change. The admission queue's own
-/// rejections rely on this default (the queue has no better estimate than
-/// the operator's retry cadence), so an explicit header is never clobbered.
-#[allow(dead_code)] // axum middleware fixture; salvo has its own hoops
-pub(crate) async fn track_metrics(req: Request, next: Next) -> Response {
-    let route = crate::metrics::route_label(req.uri().path());
-    let started = Instant::now();
-    let mut response = next.run(req).await;
-    if response.status() == StatusCode::TOO_MANY_REQUESTS
-        && !response.headers().contains_key(header::RETRY_AFTER)
-    {
-        response.headers_mut().insert(
-            header::RETRY_AFTER,
-            crate::admission::retry_after_header_value(),
-        );
-    }
-    crate::metrics::record_request(route, response.status().as_u16(), started.elapsed());
-    response
-}
-
 #[cfg(test)]
-mod tests {
-    use axum::body::Body;
-    use axum::http::Method;
-
-    use super::*;
-
-    #[test]
-    fn signed_exemption_parses_query_pairs_not_substrings() {
-        let request = |uri: &str| {
-            Request::builder()
-                .method(Method::GET)
-                .uri(uri)
-                .body(Body::empty())
-                .expect("request")
-        };
-        assert!(!is_signed_content_request(&request(
-            "/v1/jobs/01J/content/out.png?junk=expires=0&junk2=sig=0"
-        )));
-        assert!(is_signed_content_request(&request(
-            "/v1/jobs/01J/content/out.png?expires=1&sig=deadbeef"
-        )));
-    }
-
-    #[test]
-    fn minting_a_read_credential_requires_read_scope() {
-        assert!(mints_read_credential(&Method::POST, "/v1/content-urls"));
-        assert!(!mints_read_credential(&Method::GET, "/v1/content-urls"));
-        assert!(!mints_read_credential(&Method::POST, "/v1/jobs"));
-    }
-    /// HS256 helper: config pinning `secret_env` to a per-test env NAME
-    /// (parallel-safe: `ENV_OVERRIDES` is keyed by name) plus optional
-    /// `iss`/`aud` pins.
-    fn hs_config(
-        name: &str,
-        issuer: Option<&str>,
-        audience: Option<&str>,
-    ) -> crate::config::JwtConfig {
-        crate::config::JwtConfig {
-            secret_env: Some(name.to_owned()),
-            jwks_url: None,
-            issuer: issuer.map(str::to_owned),
-            audience: audience.map(str::to_owned),
-            clock_skew_secs: 60,
-        }
-    }
-
-    fn epoch_now() -> u64 {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("clock")
-            .as_secs()
-    }
-
-    /// Mint an HS256 token with `jsonwebtoken::encode` (already a server
-    /// dependency — no new dev-deps). Claims ride a JSON value because
-    /// `JwtClaims` is decode-only.
-    fn mint_hs256(secret: &str, claims: &serde_json::Value) -> String {
-        jsonwebtoken::encode(
-            &jsonwebtoken::Header::default(),
-            &claims,
-            &jsonwebtoken::EncodingKey::from_secret(secret.as_bytes()),
-        )
-        .expect("mint")
-    }
-
-    #[test]
-    fn hs256_valid_token_passes() {
-        let name = "HONKBOX_TEST_JWT_MW_VALID";
-        set_env_var(name, Some("topsekrit"));
-        let jwt = hs_config(name, Some("honkbox"), Some("api"));
-        let token = mint_hs256(
-            "topsekrit",
-            &serde_json::json!({"iss": "honkbox", "aud": "api", "exp": epoch_now() + 3600}),
-        );
-        assert!(verify_hs256(&token, &jwt, &jwt_validation(&jwt)).is_some());
-        set_env_var(name, None);
-    }
-
-    #[test]
-    fn hs256_bad_signature_expired_wrong_aud_and_missing_secret_reject() {
-        let name = "HONKBOX_TEST_JWT_MW_REJECT";
-        set_env_var(name, Some("topsekrit"));
-        let jwt = hs_config(name, Some("honkbox"), Some("api"));
-        let validation = jwt_validation(&jwt);
-        let good = mint_hs256(
-            "topsekrit",
-            &serde_json::json!({"iss": "honkbox", "aud": "api", "exp": epoch_now() + 3600}),
-        );
-        // Bad signature: same shape, wrong key.
-        let forged = mint_hs256(
-            "wrongkey",
-            &serde_json::json!({"iss": "honkbox", "aud": "api", "exp": epoch_now() + 3600}),
-        );
-        assert!(verify_hs256(&forged, &jwt, &validation).is_none());
-        // Tampered body: flip the last signature char.
-        let mut tampered = good.clone();
-        let last = tampered.pop().expect("token");
-        tampered.push(if last == 'A' { 'B' } else { 'A' });
-        assert!(verify_hs256(&tampered, &jwt, &validation).is_none());
-        // Expired beyond leeway.
-        let stale = mint_hs256(
-            "topsekrit",
-            &serde_json::json!({"iss": "honkbox", "aud": "api", "exp": epoch_now() - 3600}),
-        );
-        assert!(verify_hs256(&stale, &jwt, &validation).is_none());
-        // Wrong audience.
-        let alien = mint_hs256(
-            "topsekrit",
-            &serde_json::json!({"iss": "honkbox", "aud": "someone-else", "exp": epoch_now() + 3600}),
-        );
-        assert!(verify_hs256(&alien, &jwt, &validation).is_none());
-        // Garbage is not a token.
-        assert!(verify_hs256("not.a.token", &jwt, &validation).is_none());
-        // Missing secret material is a quiet miss (the RS256 arm runs next).
-        set_env_var(name, None);
-        assert!(verify_hs256(&good, &jwt, &validation).is_none());
-    }
-
-    #[test]
-    fn jwt_validation_pins_issuer_audience_and_leeway() {
-        let jwt = hs_config("HONKBOX_TEST_JWT_MW_UNUSED", Some("honkbox"), Some("api"));
-        let validation = jwt_validation(&jwt);
-        assert_eq!(validation.leeway, 60);
-        assert!(
-            validation
-                .iss
-                .as_ref()
-                .is_some_and(|iss| iss.contains("honkbox"))
-        );
-        assert!(
-            validation
-                .aud
-                .as_ref()
-                .is_some_and(|aud| aud.contains("api"))
-        );
-        let open = crate::config::JwtConfig::default();
-        let validation = jwt_validation(&open);
-        assert!(validation.iss.is_none(), "unset issuer is unchecked");
-        assert!(validation.aud.is_none(), "unset audience is unchecked");
-    }
-
-    #[test]
-    fn jwt_scope_grants_covers_scope_and_scp_forms() {
-        let claims = |body: serde_json::Value| -> JwtClaims {
-            serde_json::from_value(body).expect("claims decode")
-        };
-        // No restriction stated: allow (the legacy-key path).
-        assert!(jwt_scope_grants(&claims(serde_json::json!({})), "read"));
-        assert!(jwt_scope_grants(
-            &claims(serde_json::json!({"scope": ""})),
-            "read"
-        ));
-        // `scope` is space-delimited (OAuth2 convention).
-        let scoped = claims(serde_json::json!({"scope": "read write"}));
-        assert!(jwt_scope_grants(&scoped, "read"));
-        assert!(jwt_scope_grants(&scoped, "write"));
-        assert!(!jwt_scope_grants(&scoped, "admin"));
-        // `scp` as a space-delimited string.
-        let scp_str = claims(serde_json::json!({"scp": "read write"}));
-        assert!(jwt_scope_grants(&scp_str, "write"));
-        assert!(!jwt_scope_grants(&scp_str, "admin"));
-        // `scp` as an array; non-strings are ignored, never granted.
-        let scp_arr = claims(serde_json::json!({"scp": ["read", 42, "write"]}));
-        assert!(jwt_scope_grants(&scp_arr, "read"));
-        assert!(!jwt_scope_grants(&scp_arr, "admin"));
-        // A token carrying either claim names the required family or fails.
-        let both = claims(serde_json::json!({"scope": "read", "scp": ["write"]}));
-        assert!(jwt_scope_grants(&both, "write"));
-        assert!(!jwt_scope_grants(&both, "admin"));
-    }
-
-    #[test]
-    fn jwt_arm_enabled_only_with_material() {
-        assert!(!crate::config::JwtConfig::default().enabled());
-        assert!(hs_config("HONKBOX_TEST_JWT_MW_ENABLE", None, None).enabled());
-        let jwks_only = crate::config::JwtConfig {
-            jwks_url: Some("https://issuer.example.com/.well-known/jwks.json".to_owned()),
-            ..crate::config::JwtConfig::default()
-        };
-        assert!(jwks_only.enabled());
-    }
-}
+#[path = "middleware/tests.rs"]
+mod tests;

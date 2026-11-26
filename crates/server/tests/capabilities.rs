@@ -33,6 +33,8 @@ mod downloads;
 #[allow(dead_code)]
 #[path = "../src/formats.rs"]
 mod formats;
+#[path = "../src/job_journal.rs"]
+mod job_journal;
 #[allow(dead_code)]
 #[path = "../src/jobs.rs"]
 mod jobs;
@@ -60,14 +62,28 @@ mod swap;
 #[path = "../src/texture_postprocess.rs"]
 mod texture_postprocess;
 
+#[allow(dead_code)]
+#[path = "../src/salvo_app.rs"]
+mod salvo_app;
+#[allow(dead_code)]
+#[path = "../src/salvo_middleware.rs"]
+mod salvo_middleware;
+#[allow(dead_code)]
+#[path = "../src/salvo_routes/mod.rs"]
+mod salvo_routes;
+#[allow(dead_code)]
+#[path = "../src/salvo_support.rs"]
+mod salvo_support;
+#[allow(dead_code)]
+#[path = "../src/salvo_version.rs"]
+mod salvo_version;
+
+#[path = "support/listener.rs"]
+mod listener;
+
 use std::sync::{Arc, LazyLock, RwLock};
 use std::time::Duration;
 
-use axum::{
-    Router,
-    body::{Body, to_bytes},
-    http::{Request, StatusCode},
-};
 use base64::Engine as _;
 use honkbox_api_types::{
     ModelCapabilities, ModelCatalog, ModelCatalogEntry, ModelKind, ModelModalities,
@@ -76,10 +92,10 @@ use honkbox_audio_worker::{StubStt, StubTts};
 use honkbox_external_tools::{Config as ProbeConfig, Registry, Status, ToolId, Unavailable};
 use honkbox_llm_worker::StubLlm;
 use honkbox_residency::ResourceKind;
+use listener::TestServer;
+use routes::{AppConfig, AuthConfig, AuthMode};
+use salvo::http::StatusCode;
 use serde_json::{Value, json};
-use tower::ServiceExt as _;
-
-use routes::{AppConfig, AuthConfig, AuthMode, app};
 
 /// Serializes process-global state across this binary's tests: admission/
 /// ledger config and the external-tools registry cache. Tests that mutate
@@ -213,8 +229,8 @@ fn base_config(catalog: ModelCatalog, sd: Arc<dyn honkbox_sd_core::SdPipeline>) 
     }
 }
 
-fn app_with(catalog: ModelCatalog) -> Router {
-    app(base_config(
+fn app_with(catalog: ModelCatalog) -> Arc<AppConfig> {
+    Arc::new(base_config(
         catalog,
         Arc::new(honkbox_sd_core::StubPipeline),
     ))
@@ -242,34 +258,48 @@ impl honkbox_sd_core::SdPipeline for FakeSdCpp {
     }
 }
 
-async fn get_json(app: &Router, uri: &str) -> (StatusCode, Value) {
-    let response = app
-        .clone()
-        .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
-        .await
-        .expect("infallible");
-    let status = response.status();
-    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    let body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+async fn get_json(app: &Arc<AppConfig>, uri: &str) -> (StatusCode, Value) {
+    let server = TestServer::start(salvo_app::router(app)).await;
+    let response = server.get(uri).await;
+    let status = response.status;
+    let body = response.json().unwrap_or(Value::Null);
+    server.shutdown().await;
     (status, body)
 }
 
-async fn get_capabilities(app: &Router) -> Value {
+async fn get_capabilities(app: &Arc<AppConfig>) -> Value {
     let (status, body) = get_json(app, "/v1/capabilities").await;
     assert_eq!(status, StatusCode::OK, "capabilities status: {body}");
     body
 }
 
 /// Text bodies (named 501s) are deliberately not JSON.
-async fn get_text(app: &Router, uri: &str) -> (StatusCode, String) {
-    let response = app
-        .clone()
-        .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
-        .await
-        .expect("infallible");
-    let status = response.status();
-    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    (status, String::from_utf8_lossy(&bytes).into_owned())
+async fn get_text(app: &Arc<AppConfig>, uri: &str) -> (StatusCode, String) {
+    let server = TestServer::start(salvo_app::router(app)).await;
+    let response = server.get(uri).await;
+    let status = response.status;
+    let body = response.text();
+    server.shutdown().await;
+    (status, body)
+}
+
+async fn post_json(app: &Arc<AppConfig>, uri: &str, body: &Value) -> (StatusCode, Vec<u8>) {
+    let server = TestServer::start(salvo_app::router(app)).await;
+    let response = server.post_json(uri, body).await;
+    let status = response.status;
+    let bytes = response.body;
+    server.shutdown().await;
+    (status, bytes)
+}
+
+async fn post_empty(app: &Arc<AppConfig>, uri: &str) -> StatusCode {
+    let server = TestServer::start(salvo_app::router(app)).await;
+    let response = server
+        .request(TestServer::client().post(server.url(uri)))
+        .await;
+    let status = response.status;
+    server.shutdown().await;
+    status
 }
 
 /// 1x1 transparent PNG (smallest valid container bytes).
@@ -306,18 +336,11 @@ async fn api_version_is_the_wire_contract() {
 #[tokio::test]
 async fn version_advertises_canonical_contract_links() {
     let app = app_with(catalog_with(&[]));
-    let response = app
-        .oneshot(
-            Request::builder()
-                .uri("/api/version")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .expect("infallible");
-    assert_eq!(response.status(), StatusCode::OK);
+    let server = TestServer::start(salvo_app::router(&app)).await;
+    let response = server.get("/api/version").await;
+    assert_eq!(response.status, StatusCode::OK);
     let links = response
-        .headers()
+        .headers
         .get("link")
         .expect("discovery link header")
         .to_str()
@@ -334,6 +357,7 @@ async fn version_advertises_canonical_contract_links() {
         links.contains("</api-docs/index.html>; rel=\"help\""),
         "{links}"
     );
+    server.shutdown().await;
 }
 
 /// The version policy is discoverable WITHOUT prose: the generated `OpenAPI`
@@ -397,7 +421,15 @@ async fn document_carries_no_user_data() {
         assert!(
             matches!(
                 label,
-                "sd" | "llm" | "ocr" | "embed" | "rag" | "comfy" | "blender" | "3d" | "training"
+                "sd" | "llm"
+                    | "ocr"
+                    | "embed"
+                    | "rag"
+                    | "comfy"
+                    | "blender"
+                    | "3d"
+                    | "training"
+                    | "cpu"
             ),
             "unexpected kind label {label:?}"
         );
@@ -460,22 +492,7 @@ async fn vision_chat_gate_agrees_with_document() {
         doc["features"]["vision"]["built"],
         honkbox_llm_worker::VISION_COMPILED
     );
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri("/v1/chat")
-                .method("POST")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    serde_json::to_vec(&request("llm:v.gguf")).unwrap(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    let status = response.status();
-    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let (status, bytes) = post_json(&app, "/v1/chat", &request("llm:v.gguf")).await;
     assert_eq!(
         status,
         StatusCode::OK,
@@ -486,25 +503,11 @@ async fn vision_chat_gate_agrees_with_document() {
     let app = app_with(catalog_with(&[llm_entry("llm:t.gguf", false)]));
     let doc = get_capabilities(&app).await;
     assert_eq!(doc["features"]["vision"]["models"], 0);
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri("/v1/chat")
-                .method("POST")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    serde_json::to_vec(&request("llm:t.gguf")).unwrap(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let (status, bytes) = post_json(&app, "/v1/chat", &request("llm:t.gguf")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
     // The native route keeps its plain-text errors (only /v1/chat/completions
     // carries the JSON envelope); the message names the vision gate.
-    let text = String::from_utf8(bytes.to_vec()).unwrap();
+    let text = String::from_utf8(bytes.clone()).unwrap();
     assert!(
         text.contains("not vision-capable"),
         "vision 400 names the gate: {text}"
@@ -526,13 +529,13 @@ async fn controlnet_flag_agrees_with_backend_and_catalog() {
     assert_eq!(doc["features"]["controlnet"]["available"], false);
 
     // sd-cpp-tagged pipeline + a ControlNet entry: available.
-    let router = routes::app(base_config(catalog_with(&entries), Arc::new(FakeSdCpp)));
+    let router = Arc::new(base_config(catalog_with(&entries), Arc::new(FakeSdCpp)));
     let doc = get_capabilities(&router).await;
     assert_eq!(doc["features"]["controlnet"]["models"], 1);
     assert_eq!(doc["features"]["controlnet"]["available"], true);
 
     // No targets: false even with the sd-cpp backend.
-    let router = routes::app(base_config(
+    let router = Arc::new(base_config(
         catalog_with(&[sd_entry("comfy:f.safetensors")]),
         Arc::new(FakeSdCpp),
     ));
@@ -594,20 +597,7 @@ async fn formats_agree_with_compiled_encoders() {
             "prompt": "a b c",
             "output_format": format
         });
-        let response = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .uri("/v1/images/generations")
-                    .method("POST")
-                    .header("content-type", "application/json")
-                    .body(Body::from(serde_json::to_vec(&request).unwrap()))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        let status = response.status();
-        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let (status, bytes) = post_json(&app, "/v1/images/generations", &request).await;
         assert_eq!(
             status,
             StatusCode::OK,
@@ -644,6 +634,7 @@ async fn flags_cross_check_the_openapi_document() {
         "/v1/images/generations",
         "/v1/images/edits",
         "/v1/capabilities",
+        "/v1/jobs/openscad",
     ] {
         assert!(paths.contains_key(required), "openapi missing {required}");
     }
@@ -676,24 +667,21 @@ async fn auth_mode_reflects_config() {
     };
     // Unique env var name: no other test in this binary reads it.
     routes::set_env_var("HONKBOX_CAPABILITIES_TEST_KEY", Some("caps-test-key-value"));
-    let router = routes::app(config);
-    let response = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri("/v1/capabilities")
-                .header("authorization", "Bearer caps-test-key-value")
-                .body(Body::empty())
-                .unwrap(),
+    let router = Arc::new(config);
+    let server = TestServer::start(salvo_app::router(&router)).await;
+    let response = server
+        .request(
+            TestServer::client()
+                .get(server.url("/v1/capabilities"))
+                .header("authorization", "Bearer caps-test-key-value"),
         )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    let doc: Value = serde_json::from_slice(&bytes).unwrap();
+        .await;
+    assert_eq!(response.status, StatusCode::OK);
+    let doc: Value = serde_json::from_slice(&response.body).unwrap();
     assert_eq!(doc["auth"]["mode"], "bearer");
     let text = serde_json::to_string(&doc).unwrap();
     assert!(!text.contains("caps-test-key-value"), "key value leaked");
+    server.shutdown().await;
 }
 
 /// Queue knobs are read LIVE from the admission config and the resource
@@ -776,6 +764,47 @@ async fn reserved_rows_agree_with_the_admitting_routes() {
     }
 }
 
+/// `QueueSnapshot::resources` is purely additive in the contract: the
+/// pre-existing queue fields keep their schema, the snapshot schemas are
+/// registered, and the capacity byte/thread fields are nullable (an
+/// unmanaged ledger budget is `null`, never a zero budget).
+#[tokio::test]
+async fn queue_snapshot_resources_are_additive_in_openapi() {
+    let app = app_with(catalog_with(&[]));
+    let (status, openapi) = get_json(&app, "/v1/openapi.json").await;
+    assert_eq!(status, StatusCode::OK);
+    let schemas = openapi["components"]["schemas"]
+        .as_object()
+        .expect("schemas");
+    let queue = &schemas["QueueSnapshot"]["properties"];
+    for field in ["jobs", "gpu_slots", "queued", "queue_wait_secs"] {
+        assert!(queue.get(field).is_some(), "QueueSnapshot lost {field}");
+    }
+    let resources = &queue["resources"];
+    assert_eq!(
+        resources["$ref"],
+        "#/components/schemas/LedgerResourceSnapshot"
+    );
+    for name in [
+        "LedgerResourceSnapshot",
+        "LedgerKindResources",
+        "CommittedResources",
+        "ResourceAmounts",
+    ] {
+        assert!(schemas.contains_key(name), "missing schema {name}");
+    }
+    let snapshot = &schemas["LedgerResourceSnapshot"]["properties"];
+    assert_eq!(snapshot["per_kind"]["type"], "array");
+    assert_eq!(
+        snapshot["committed"]["$ref"],
+        "#/components/schemas/CommittedResources"
+    );
+    let capacities = &schemas["ResourceAmounts"]["properties"];
+    assert!(capacities["vram_bytes"].to_string().contains("null"));
+    assert!(capacities["cpu_threads"].to_string().contains("null"));
+    let committed = &schemas["CommittedResources"]["properties"];
+    assert!(!committed["vram_bytes"].to_string().contains("null"));
+}
 /// With no startup probe installed, the capability document still reports
 /// every known tool — honestly marked missing — in registry order.
 #[tokio::test]
@@ -797,12 +826,14 @@ async fn capabilities_report_external_tools_without_probing() {
             "splat_renderer",
             "shader_validator",
             "unirig",
+            "openscad",
             "llama_server"
         ]
     );
     // No probed Blender → the feature flag is false (the same truth the
     // job route's named 501 enforces).
     assert_eq!(doc["features"]["blender"], false);
+    assert_eq!(doc["features"]["openscad"], false);
     for tool in tools {
         assert_eq!(tool["available"], false);
         assert_eq!(tool["unavailable"], "not installed");
@@ -887,35 +918,94 @@ async fn blender_limits_match_enforced_route_bounds() {
     assert!(limits.get("poly_count").is_none());
 }
 
+/// The advertised `OpenSCAD` bounds are the values the typed route enforces.
+#[tokio::test]
+async fn openscad_limits_match_enforced_route_bounds() {
+    let app = app_with(catalog_with(&[]));
+    let doc = get_capabilities(&app).await;
+    let limits = doc["openscad_limits"].as_object().expect("openscad_limits");
+    let expected = routes::openscad::limits();
+    assert_eq!(limits["max_output_bytes"], json!(expected.max_output_bytes));
+    assert_eq!(
+        limits["default_timeout_secs"],
+        json!(expected.default_timeout_secs)
+    );
+    assert_eq!(limits["max_timeout_secs"], json!(expected.max_timeout_secs));
+    assert_eq!(limits["min_dimension_mm"], json!(expected.min_dimension_mm));
+    assert_eq!(limits["max_dimension_mm"], json!(expected.max_dimension_mm));
+    assert_eq!(limits["min_segments"], json!(expected.min_segments));
+    assert_eq!(limits["max_segments"], json!(expected.max_segments));
+}
+
+#[tokio::test]
+async fn openscad_flag_agrees_with_the_probe_registry() {
+    let _slot = SLOT_LOCK.lock().await;
+    let app = app_with(catalog_with(&[]));
+    assert_eq!(get_capabilities(&app).await["features"]["openscad"], false);
+
+    for available in [false, true] {
+        routes::set_registry_for_tests(Some(Registry::from_statuses(
+            ProbeConfig::default(),
+            vec![Status {
+                id: ToolId::OpenScad,
+                version: available.then(|| "2025.01".to_owned()),
+                capabilities: if available {
+                    vec![honkbox_external_tools::Capability::ParametricMesh]
+                } else {
+                    Vec::default()
+                },
+                devices: Vec::new(),
+                unavailable: (!available).then_some(Unavailable::NotInstalled),
+            }],
+        )))
+        .await;
+        let doc = get_capabilities(&app).await;
+        assert_eq!(doc["features"]["openscad"], available);
+        let tool = doc["external_tools"]["tools"]
+            .as_array()
+            .expect("tools")
+            .iter()
+            .find(|tool| tool["id"] == "openscad")
+            .expect("OpenSCAD row");
+        assert_eq!(tool["available"], available);
+        assert_eq!(
+            tool["capabilities"],
+            if available {
+                json!(["parametric_mesh"])
+            } else {
+                json!([])
+            }
+        );
+    }
+    routes::set_registry_for_tests(None).await;
+}
+
 #[tokio::test]
 async fn external_tool_routes_name_missing_tools() {
     let _slot = SLOT_LOCK.lock().await;
     let app = app_with(catalog_with(&[]));
     let (status, body) = get_json(&app, "/v1/external-tools").await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["tools"].as_array().unwrap().len(), 6);
+    assert_eq!(body["tools"].as_array().unwrap().len(), 7);
 
     let (status, body) = get_text(&app, "/v1/external-tools/blender").await;
     assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
     assert!(body.contains("blender"), "{body}");
     assert!(body.contains("not installed"), "{body}");
 
+    let (status, body) = get_text(&app, "/v1/external-tools/openscad").await;
+    assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
+    assert!(body.contains("openscad"), "{body}");
+    assert!(body.contains("not installed"), "{body}");
+
     let (status, _) = get_text(&app, "/v1/external-tools/unknown").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 
     // No registry installed: reloading is a cheap no-op, never a probe.
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/v1/external-tools/reload")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .expect("infallible");
-    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        post_empty(&app, "/v1/external-tools/reload").await,
+        StatusCode::OK
+    );
 }
 
 /// The opt-in external binaries are advertised as named rows even when no
@@ -947,22 +1037,12 @@ async fn opt_in_external_tools_are_named_and_unavailable() {
         "{body}"
     );
 
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/v1/shader-validate")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    json!({"shader": "shader_type spatial;"}).to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .expect("infallible");
-    let status = response.status();
-    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let (status, bytes) = post_json(
+        &app,
+        "/v1/shader-validate",
+        &json!({"shader": "shader_type spatial;"}),
+    )
+    .await;
     let body: Value = serde_json::from_slice(&bytes).expect("json response");
     // The route probes the real binary per request: a host with Godot
     // installed answers honestly with a verdict, not the absent-tool 501.
@@ -1016,24 +1096,13 @@ async fn unconfigured_rerank_flag_and_route_agree() {
     let doc = get_capabilities(&app).await;
     assert_eq!(doc["features"]["rerank"], false);
 
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/v1/rerank")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    json!({"query": "q", "texts": ["alpha", "beta"]}).to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .expect("infallible");
-    assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
-    let bytes = to_bytes(response.into_body(), usize::MAX)
-        .await
-        .expect("body");
+    let (status, bytes) = post_json(
+        &app,
+        "/v1/rerank",
+        &json!({"query": "q", "texts": ["alpha", "beta"]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
     let body = String::from_utf8_lossy(&bytes);
     assert!(
         body.contains("rerank unavailable: no ranker model configured"),
@@ -1137,19 +1206,8 @@ async fn catalog_modalities_match_kinds_and_keep_the_flat_list() {
             ..Default::default()
         },
     }];
-    let app = app(app_config);
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/v1/models/refresh")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("infallible");
-    assert_eq!(response.status(), StatusCode::OK);
+    let app = Arc::new(app_config);
+    assert_eq!(post_empty(&app, "/v1/models/refresh").await, StatusCode::OK);
     let (status, body) = get_json(&app, "/v1/models").await;
     assert_eq!(status, StatusCode::OK);
     let entry = |slug: &str| {

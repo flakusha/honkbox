@@ -1,6 +1,8 @@
 # TASK: Embed generation records in delivered images
 
-Status: Done
+Status: done
+
+Status evidence: in-ticket Verification Notes (2026-11-25) (reconciled 2026-11-29)
 **Scope:** Embed deterministic generation records in image bytes and unsigned
 bundle manifests.
 Priority: P2
@@ -13,6 +15,7 @@ Verification: `bun run test:server`, `cargo test --locked -p honkbox-server
 --test images`, `bun run codegen:check`; a bytes-level test reads the chunks
 back from a generated file.
 Links: `.tmp/research/content-experience-gaps-2026-11-20.md` §1 G1, §3 G8,
+`.tmp/research/safety-audit-transparency-contract-2026-11-26.md` §3,
 `TASK-determinism-contract.md`.
 Resources: per-test temp output dir.
 

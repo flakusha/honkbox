@@ -36,6 +36,10 @@ mod downloads;
 #[allow(dead_code)]
 #[path = "../src/formats.rs"]
 mod formats;
+
+#[allow(dead_code)]
+#[path = "../src/job_journal.rs"]
+mod job_journal;
 #[allow(dead_code)]
 #[path = "../src/jobs.rs"]
 mod jobs;
@@ -60,6 +64,7 @@ mod raster;
 #[path = "../src/routes/state.rs"]
 mod routes_state;
 mod routes {
+    pub(crate) use crate::harness::job_content;
     pub(crate) use crate::openai_constraints::openai_error_response;
     pub(crate) use crate::routes_state::AppConfig;
 }
@@ -115,6 +120,20 @@ mod harness {
                 _ => "application/octet-stream",
             }
         }
+
+        pub(crate) fn validate_content_name(name: &str) -> Result<(), &'static str> {
+            if name.is_empty()
+                || name.len() > 128
+                || name.contains('/')
+                || name.contains('\\')
+                || name.contains("..")
+                || name.contains('|')
+            {
+                Err("invalid content name")
+            } else {
+                Ok(())
+            }
+        }
     }
 
     /// `execute` is never called here; this only compiles its imports.
@@ -123,10 +142,13 @@ mod harness {
         use std::path::Path;
         use std::time::Duration;
 
+        use tokio_util::sync::CancellationToken;
+
         use crate::admission::GpuLease;
 
         pub(crate) struct Spec {
             pub(crate) lease: Option<GpuLease>,
+            pub(crate) cancel: Option<CancellationToken>,
         }
 
         impl Spec {
@@ -136,7 +158,10 @@ mod harness {
                 _cwd: &Path,
                 _timeout: Duration,
             ) -> Self {
-                Self { lease: None }
+                Self {
+                    lease: None,
+                    cancel: None,
+                }
             }
         }
 
@@ -182,7 +207,7 @@ use honkbox_api_types::{BlenderStage, JobEvent, JobEventType};
 use honkbox_external_tools::{
     AssetArtifact, AssetJob, AssetManifest, AssetSource, MeshFormat, Primitive,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use harness::blender::JobPlan;
 use harness::blender_exec::test_support::{Outcome, PublishStep, publish};
@@ -311,16 +336,18 @@ impl Drop for Fixture {
     }
 }
 
-/// A fault at ANY promotion step leaves no `done` record, no success
-/// manifest, no artifacts (old or new), and no completion frames.
+/// A fault at any promotion step never publishes `done` or result frames.
+/// Before the directory swap no manifest survives; after it the durable
+/// bundle is preserved and only its terminal record becomes failed.
 #[test]
 fn faults_at_each_promotion_step_never_publish_success() {
     let steps = [
         PublishStep::Artifact(0),
         PublishStep::Artifact(1),
         PublishStep::Manifest,
-        PublishStep::Terminal,
         PublishStep::Publish,
+        PublishStep::Promote(0),
+        PublishStep::Terminal,
     ];
     for step in steps {
         let mut fx = Fixture::new("fault");
@@ -332,7 +359,7 @@ fn faults_at_each_promotion_step_never_publish_success() {
         .expect("stale manifest");
         std::fs::write(fx.bundle.join("stale.glb"), b"stale").expect("stale artifact");
         let staged = stage_outputs(&fx.root, &[("a.glb", &b"aaa"[..]), ("b.png", &b"bbb"[..])]);
-        publish(
+        let result = publish(
             &fx.plan,
             &fx.bundle,
             Outcome::Done(manifest(staged)),
@@ -344,17 +371,27 @@ fn faults_at_each_promotion_step_never_publish_success() {
                 }
             },
         );
+        assert!(result.is_err(), "fault at {step:?} propagates");
 
         let terminal = read_json(&fx.bundle.join("status.json"));
-        assert_ne!(terminal["status"], "done", "fault at {step:?}");
         assert_eq!(terminal["status"], "failed", "fault at {step:?}");
-        assert!(
-            !fx.bundle.join("manifest.json").exists(),
+        let published = matches!(step, PublishStep::Promote(_) | PublishStep::Terminal);
+        assert_eq!(
+            fx.bundle.join("manifest.json").exists(),
+            published,
+            "fault at {step:?}"
+        );
+        assert_eq!(
+            fx.bundle.join("a.glb").exists(),
+            published,
+            "fault at {step:?}"
+        );
+        assert_eq!(
+            fx.bundle.join("b.png").exists(),
+            published,
             "fault at {step:?}"
         );
         assert!(!fx.bundle.join("stale.glb").exists(), "fault at {step:?}");
-        assert!(!fx.bundle.join("a.glb").exists(), "fault at {step:?}");
-        assert!(!fx.bundle.join("b.png").exists(), "fault at {step:?}");
         assert!(fx.result_frames().is_empty(), "fault at {step:?}");
         assert!(
             std::fs::read_dir(fx.root.join("jobs"))
@@ -367,6 +404,30 @@ fn faults_at_each_promotion_step_never_publish_success() {
             "the fresh staging dir must be swept on every path"
         );
     }
+}
+
+/// The cap applies to bytes actually staged, not only declared recipe sizes:
+/// a stale or incorrect manifest cannot overrun the output bound.
+#[test]
+fn actual_staged_bytes_enforce_the_output_cap() {
+    let mut fx = Fixture::new("actual-cap");
+    fx.plan.max_output_bytes = 3;
+    let mut artifacts = stage_outputs(&fx.root, &[("output.glb", b"four")]);
+    artifacts[0].bytes = 1;
+    publish(
+        &fx.plan,
+        &fx.bundle,
+        Outcome::Done(manifest(artifacts)),
+        |_| Ok(()),
+    )
+    .expect_err("actual bytes exceed the cap");
+    assert_eq!(
+        read_json(&fx.bundle.join("status.json"))["status"],
+        "failed"
+    );
+    assert!(!fx.bundle.join("manifest.json").exists());
+    assert!(!fx.bundle.join("output.glb").exists());
+    assert!(fx.result_frames().is_empty());
 }
 
 /// A reader cannot see a success manifest without its artifacts: artifacts
@@ -414,11 +475,12 @@ fn success_manifest_never_precedes_its_artifacts() {
                 PublishStep::Terminal => {
                     terminal_last = !bundle.join("status.json").exists() && no_frames;
                 }
-                PublishStep::Artifact(_) | PublishStep::Manifest => {}
+                PublishStep::Artifact(_) | PublishStep::Manifest | PublishStep::Promote(_) => {}
             }
             Ok(())
         },
-    );
+    )
+    .expect("publish bundle");
     assert!(
         published_together,
         "artifacts and manifest publish together"
@@ -450,6 +512,7 @@ fn no_result_frame_precedes_the_durable_terminal_record() {
         PublishStep::Artifact(0),
         PublishStep::Manifest,
         PublishStep::Publish,
+        PublishStep::Promote(0),
         PublishStep::Terminal,
     ] {
         let mut fx = Fixture::new("no-early-result");
@@ -472,14 +535,17 @@ fn no_result_frame_precedes_the_durable_terminal_record() {
                     Ok(())
                 }
             },
-        );
+        )
+        .expect_err("injected publication fault");
         assert_eq!(
             read_json(&fx.bundle.join("status.json"))["status"],
             "failed",
             "fault at {step:?}"
         );
-        assert!(
-            !fx.bundle.join("manifest.json").exists(),
+        let published = matches!(step, PublishStep::Promote(_) | PublishStep::Terminal);
+        assert_eq!(
+            fx.bundle.join("manifest.json").exists(),
+            published,
             "fault at {step:?}"
         );
         assert!(fx.result_frames().is_empty(), "fault at {step:?}");
@@ -494,7 +560,8 @@ fn rerun_reconciles_stale_success_metadata() {
     let first = stage_outputs(&fx.root, &[("output.glb", &b"old"[..])]);
     publish(&fx.plan, &fx.bundle, Outcome::Done(manifest(first)), |_| {
         Ok(())
-    });
+    })
+    .expect("first publish");
     assert!(fx.bundle.join("output.glb").is_file());
     let _ = fx.result_frames(); // drain the first run
 
@@ -504,7 +571,8 @@ fn rerun_reconciles_stale_success_metadata() {
         &fx.bundle,
         Outcome::Done(manifest(second)),
         |_| Ok(()),
-    );
+    )
+    .expect("second publish");
     assert!(!fx.bundle.join("output.glb").exists());
     let rows = artifact_rows(&fx.bundle);
     assert_eq!(rows.len(), 1);
@@ -523,7 +591,8 @@ fn rerun_reconciles_stale_success_metadata() {
                 Ok(())
             }
         },
-    );
+    )
+    .expect_err("injected rerun fault");
     assert_eq!(
         read_json(&fx.bundle.join("status.json"))["status"],
         "failed"
@@ -545,7 +614,8 @@ fn completion_events_agree_with_terminal_record() {
         &fx.bundle,
         Outcome::Done(manifest(staged)),
         |_| Ok(()),
-    );
+    )
+    .expect("successful publish");
     assert_eq!(read_json(&fx.bundle.join("status.json"))["status"], "done");
     let rows = artifact_rows(&fx.bundle);
     let frames = fx.result_frames();
@@ -563,7 +633,8 @@ fn completion_events_agree_with_terminal_record() {
         &fx.bundle,
         Outcome::Failed("boom".to_owned()),
         |_| Ok(()),
-    );
+    )
+    .expect("failed terminal publish");
     let terminal = read_json(&fx.bundle.join("status.json"));
     assert_eq!(terminal["status"], "failed");
     assert_eq!(terminal["error"], "boom");
@@ -571,11 +642,88 @@ fn completion_events_agree_with_terminal_record() {
     assert!(fx.result_frames().is_empty());
 
     let mut fx = Fixture::new("events-cancelled");
-    publish(&fx.plan, &fx.bundle, Outcome::Cancelled, |_| Ok(()));
+    publish(&fx.plan, &fx.bundle, Outcome::Cancelled, |_| Ok(()))
+        .expect("cancelled terminal publish");
     assert_eq!(
         read_json(&fx.bundle.join("status.json"))["status"],
         "cancelled"
     );
     assert!(!fx.bundle.join("manifest.json").exists());
+    assert!(fx.result_frames().is_empty());
+}
+
+/// Failed jobs name partial outputs without exposing host paths or internal
+/// recipe files in the client-reachable terminal record.
+#[test]
+fn failed_job_lists_partial_names_without_host_paths() {
+    let mut fx = Fixture::new("partial");
+    let staging = fx.bundle.join(".staging");
+    std::fs::create_dir_all(&staging).expect("staging");
+    std::fs::write(staging.join("output.glb"), b"partial").expect("partial output");
+    std::fs::write(staging.join("job.json"), b"internal").expect("recipe job");
+    std::fs::write(staging.join("output.glb.part"), b"temp").expect("partial temp");
+    let secret = fx.root.join("host-secret");
+    publish(
+        &fx.plan,
+        &fx.bundle,
+        Outcome::Failed(format!("cannot read {}", secret.display())),
+        |_| Ok(()),
+    )
+    .expect("failed terminal");
+    let terminal = read_json(&fx.bundle.join("status.json"));
+    assert_eq!(terminal["status"], "failed");
+    assert_eq!(terminal["partial"], json!(["output.glb"]));
+    let error = terminal["error"].as_str().expect("error");
+    assert!(!error.contains(&secret.display().to_string()), "{error}");
+    assert!(!error.contains("job.json"), "{error}");
+    assert!(fx.result_frames().is_empty());
+}
+
+/// The client-reachable error names the data dir with a visible placeholder
+/// instead of blanking it: blanking can splice prefix-overlapping paths and
+/// merge unrelated words into client-visible text.
+#[test]
+fn failed_error_redacts_the_data_dir_with_a_placeholder() {
+    let fx = Fixture::new("redact-placeholder");
+    let secret = fx.root.join("host-secret");
+    publish(
+        &fx.plan,
+        &fx.bundle,
+        Outcome::Failed(format!(
+            "cannot read {} and {}",
+            secret.display(),
+            fx.bundle.display()
+        )),
+        |_| Ok(()),
+    )
+    .expect("failed terminal publish");
+    let error = read_json(&fx.bundle.join("status.json"))["error"]
+        .as_str()
+        .expect("error")
+        .to_owned();
+    assert!(error.contains("<data-dir>"), "{error}");
+    assert!(!error.contains(&fx.root.display().to_string()), "{error}");
+    assert!(!error.contains("  "), "{error}");
+}
+/// A terminal write failure propagates to the background caller and never
+/// deletes the already-published artifact bundle.
+#[test]
+fn terminal_write_failure_propagates_and_preserves_bundle() {
+    let mut fx = Fixture::new("terminal-write");
+    let staged = stage_outputs(&fx.root, &[("output.glb", &b"glb"[..])]);
+    let result = publish(
+        &fx.plan,
+        &fx.bundle,
+        Outcome::Done(manifest(staged)),
+        |step| {
+            if step == PublishStep::Terminal {
+                std::fs::create_dir(fx.bundle.join("status.json")).expect("block terminal file");
+            }
+            Ok(())
+        },
+    );
+    assert!(result.is_err());
+    assert!(fx.bundle.join("manifest.json").is_file());
+    assert!(fx.bundle.join("output.glb").is_file());
     assert!(fx.result_frames().is_empty());
 }

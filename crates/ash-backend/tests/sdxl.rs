@@ -330,6 +330,10 @@ fn truncated_clip_g_names_a_missing_key() {
 }
 
 /// Original single-file SD 1.5 names consumed by `CheckpointMap::get_aliased`.
+#[expect(
+    clippy::too_many_lines,
+    reason = "flat SD1.5 expected-name fixture table"
+)]
 fn sd15_tensors() -> Vec<Tensor> {
     const RESNETS: &[&str] = &[
         "input_blocks.1.0",

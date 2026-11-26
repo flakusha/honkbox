@@ -44,6 +44,8 @@ mod downloads;
 #[allow(dead_code)]
 #[path = "../src/formats.rs"]
 mod formats;
+#[path = "../src/job_journal.rs"]
+mod job_journal;
 #[allow(dead_code)]
 #[path = "../src/jobs.rs"]
 mod jobs;
@@ -62,6 +64,21 @@ mod raster;
 #[path = "../src/routes.rs"]
 mod routes;
 #[allow(dead_code)]
+#[path = "../src/salvo_app.rs"]
+mod salvo_app;
+#[allow(dead_code)]
+#[path = "../src/salvo_middleware.rs"]
+mod salvo_middleware;
+#[allow(dead_code)]
+#[path = "../src/salvo_routes/mod.rs"]
+mod salvo_routes;
+#[allow(dead_code)]
+#[path = "../src/salvo_support.rs"]
+mod salvo_support;
+#[allow(dead_code)]
+#[path = "../src/salvo_version.rs"]
+mod salvo_version;
+#[allow(dead_code)]
 #[path = "../src/svg.rs"]
 mod svg;
 #[allow(dead_code)]
@@ -71,18 +88,23 @@ mod swap;
 #[path = "../src/texture_postprocess.rs"]
 mod texture_postprocess;
 
+#[path = "support/listener.rs"]
+mod listener;
+
 use std::sync::{Arc, LazyLock, RwLock};
 
-use axum::{
-    Router,
-    body::{Body, to_bytes},
-    http::{Request, StatusCode},
-};
 use honkbox_api_types::{ModelCapabilities, ModelCatalog, ModelCatalogEntry, ModelKind};
+use listener::TestServer;
+use reqwest::StatusCode;
 use serde_json::{Value, json};
-use tower::ServiceExt as _;
 
-use routes::{AppConfig, app};
+use routes::AppConfig;
+
+/// Config handle: each request helper starts its own Salvo test server.
+#[derive(Clone)]
+struct TestApp {
+    config: Arc<AppConfig>,
+}
 
 /// One fake model entry: `kind` decides the default capability set, an
 /// operator `capabilities` override wins (REQ-2 semantics).
@@ -108,43 +130,45 @@ fn entry(id: &str, kind: ModelKind, embeddings: bool) -> ModelCatalogEntry {
     }
 }
 
-fn test_app(entries: Vec<ModelCatalogEntry>) -> Router {
-    app(AppConfig {
-        recognition: Arc::new(honkbox_recognition_worker::StubRecognition),
-        dev: false,
-        web_dist_dir: "web-dist".into(),
-        catalog: Arc::new(RwLock::new(Arc::new(ModelCatalog {
-            object: "list".to_owned(),
-            data: entries,
-        }))),
-        roots: honkbox_registry::ModelRoots {
-            llm_dirs: Vec::new(),
-            comfyui_dirs: Vec::new(),
-            stt_dirs: Vec::new(),
-            tts_dirs: Vec::new(),
-            ocr_dirs: Vec::new(),
-        },
-        llm_model: None,
-        stt_model: None,
-        tts_model: None,
-        llm: Arc::new(honkbox_llm_worker::StubLlm::default()),
-        stt: Arc::new(honkbox_audio_worker::StubStt),
-        tts: Arc::new(honkbox_audio_worker::StubTts),
-        sd: std::sync::Arc::new(honkbox_sd_core::StubPipeline),
-        sd_model: None,
-        swap: None,
-        embed: Arc::new(swap::stub_embed_cache()),
-        swap_max_ttl: std::time::Duration::from_hours(24),
-        data_dir: None,
-        artifacts: std::sync::Arc::new(crate::artifacts::Registry::new(
-            None.clone(),
-            crate::config::DEFAULT_ARTIFACT_MAX_BYTES,
-        )),
-        vram_budget: None,
-        model_entries: Vec::new(),
-        downloads: Arc::new(downloads::DownloadManager::new(None).expect("download manager")),
-        auth: config::AuthConfig::default(),
-    })
+fn test_app(entries: Vec<ModelCatalogEntry>) -> TestApp {
+    TestApp {
+        config: Arc::new(AppConfig {
+            recognition: Arc::new(honkbox_recognition_worker::StubRecognition),
+            dev: false,
+            web_dist_dir: "web-dist".into(),
+            catalog: Arc::new(RwLock::new(Arc::new(ModelCatalog {
+                object: "list".to_owned(),
+                data: entries,
+            }))),
+            roots: honkbox_registry::ModelRoots {
+                llm_dirs: Vec::new(),
+                comfyui_dirs: Vec::new(),
+                stt_dirs: Vec::new(),
+                tts_dirs: Vec::new(),
+                ocr_dirs: Vec::new(),
+            },
+            llm_model: None,
+            stt_model: None,
+            tts_model: None,
+            llm: Arc::new(honkbox_llm_worker::StubLlm::default()),
+            stt: Arc::new(honkbox_audio_worker::StubStt),
+            tts: Arc::new(honkbox_audio_worker::StubTts),
+            sd: std::sync::Arc::new(honkbox_sd_core::StubPipeline),
+            sd_model: None,
+            swap: None,
+            embed: Arc::new(swap::stub_embed_cache()),
+            swap_max_ttl: std::time::Duration::from_hours(24),
+            data_dir: None,
+            artifacts: std::sync::Arc::new(crate::artifacts::Registry::new(
+                None.clone(),
+                crate::config::DEFAULT_ARTIFACT_MAX_BYTES,
+            )),
+            vram_budget: None,
+            model_entries: Vec::new(),
+            downloads: Arc::new(downloads::DownloadManager::new(None).expect("download manager")),
+            auth: config::AuthConfig::default(),
+        }),
+    }
 }
 
 /// Serializes the process-global GPU slot across this binary's tests: the
@@ -153,24 +177,23 @@ fn test_app(entries: Vec<ModelCatalogEntry>) -> Router {
 static SLOT_LOCK: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(|| tokio::sync::Mutex::new(()));
 
 /// `POST /v1/embeddings`; returns (status, body).
-async fn embed(app: Router, body: Value) -> (StatusCode, String) {
+async fn embed(app: TestApp, body: Value) -> (StatusCode, String) {
     let _slot = SLOT_LOCK.lock().await;
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/v1/embeddings")
-                .header("content-type", "application/json")
-                .body(Body::from(body.to_string()))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    let status = response.status();
-    let bytes = to_bytes(response.into_body(), 4 * 1024 * 1024)
-        .await
-        .unwrap();
-    (status, String::from_utf8(bytes.to_vec()).unwrap())
+    let server = TestServer::start(salvo_app::router(&app.config)).await;
+    let response = server.post_json("/v1/embeddings", &body).await;
+    server.shutdown().await;
+    (response.status, response.text())
+}
+
+/// Raw POST preserving headers: the reverse-gate test pins the absence of
+/// `X-Job-Id` on a gated 400.
+async fn post_json_envelope(app: &TestApp, path: &str, body: Value) -> listener::ResponseEnvelope {
+    let server = TestServer::start(salvo_app::router(&app.config)).await;
+    let response = server
+        .request(TestServer::client().post(server.url(path)).json(&body))
+        .await;
+    server.shutdown().await;
+    response
 }
 
 fn embed_body(model: &str, input: &Value) -> Value {
@@ -315,34 +338,25 @@ async fn operator_embeddings_override_is_loadable() {
 #[tokio::test]
 async fn embeddings_model_refused_by_chat_completions() {
     let app = test_app(default_catalog());
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/v1/chat/completions")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    json!({
-                        "model": "llm:embed.gguf",
-                        "messages": [{"role": "user", "content": "hi"}]
-                    })
-                    .to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let response = post_json_envelope(
+        &app,
+        "/v1/chat/completions",
+        json!({
+            "model": "llm:embed.gguf",
+            "messages": [{"role": "user", "content": "hi"}]
+        }),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::BAD_REQUEST);
     // The refusal is decided BEFORE the route registers a job or takes the
     // GPU slot: no `X-Job-Id` header means the request never reached the
     // ledger. This is why the request needs no slot lock — a gated 400 must
     // not burn the one shared slot (and must not race a parallel test).
     assert!(
-        response.headers().get("x-job-id").is_none(),
+        response.headers.get("x-job-id").is_none(),
         "a gated 400 must not reach the GPU slot"
     );
-    let bytes = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
-    let parsed: Value = serde_json::from_slice(&bytes).expect("envelope");
+    let parsed: Value = response.json().expect("envelope");
     assert_eq!(parsed["error"]["code"], "embeddings_model_for_chat");
     assert!(
         parsed["error"]["message"]

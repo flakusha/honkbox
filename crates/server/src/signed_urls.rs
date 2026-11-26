@@ -23,7 +23,7 @@ pub(crate) const READ_SCOPE: &str = "read";
 pub(crate) const BUNDLE_CONTENT: &str = "bundle.zip";
 
 /// Additive query parameters accepted by the two content routes. Every field
-/// is a string so a malformed value yields a named 401, not axum's generic 400.
+/// is a string so a malformed value yields a named 401, not a generic 400.
 #[derive(Debug, Default, Deserialize)]
 pub(crate) struct SignedQuery {
     pub expires: Option<String>,
@@ -135,43 +135,5 @@ pub(crate) fn verify_query(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn roundtrip_tamper_and_expiry() {
-        let secret = b"test-secret";
-        let job = "01J00000000000000000000000";
-        let query = signed_query(secret, job, "out.png", 4_102_444_800, READ_SCOPE);
-        let mut parts = query.split('&');
-        let expires = parts.next().unwrap().trim_start_matches("expires=");
-        let sig = parts.next().unwrap().trim_start_matches("sig=");
-        let scope = parts.next().unwrap().trim_start_matches("scope=");
-        let parsed = SignedQuery {
-            expires: Some(expires.to_owned()),
-            sig: Some(sig.to_owned()),
-            scope: Some(scope.to_owned()),
-        };
-        assert!(verify_query(secret, job, "out.png", &parsed));
-        // A URL for another job or another name must not authorize this one.
-        assert!(!verify_query(
-            secret,
-            "01J00000000000000000000001",
-            "out.png",
-            &parsed
-        ));
-        assert!(!verify_query(secret, job, "other.png", &parsed));
-        // An already-elapsed expiry is rejected even with a valid signature.
-        let expired_query = SignedQuery {
-            expires: Some("1".to_owned()),
-            ..parsed
-        };
-        assert!(!verify_query(secret, job, "out.png", &expired_query));
-        assert!(!verify_query(
-            secret,
-            job,
-            "out.png",
-            &SignedQuery::default()
-        ));
-    }
-}
+#[path = "signed_urls/tests.rs"]
+mod tests;

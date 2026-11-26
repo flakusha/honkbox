@@ -23,3 +23,6 @@ Resources: CPU-only fixtures; no GPU, no weights, no downloads
 - [ ] Requests without the grammar follow the exact pre-existing admission path. [UNKNOWN] capacity-estimate constants pending measurement.
 
 Licensing: neural-network weight/tokenizer license and inference-use applicability are the operator's responsibility; honkbox records digest/source and never clears, grants, or assumes a license. No weights involved; any operator-supplied weights stay gated on the operator's own license review.
+
+
+git issue: 0a0637c

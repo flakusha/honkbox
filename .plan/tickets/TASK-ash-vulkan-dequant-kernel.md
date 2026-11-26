@@ -1,6 +1,7 @@
 # TASK: Vulkan GGUF dequant kernel against the host oracle
 
-Status: proposed
+Status: Done
+**Scope:** Q8_0 Vulkan dequant kernel with host-oracle parity
 Priority: P2
 Epic: epic-ash-native-families
 Owner: unassigned
@@ -25,3 +26,8 @@ Oracle-ladder validation (oracle on CPU, kernel vs oracle, pipeline vs golden) s
 - [ ] Kernel output matches the host oracle; no kernel-vs-foreign-backend comparison anywhere.
 - [ ] `TASK-ash-gguf-dequant.md` non-goals (GPU kernels) are satisfied here without reopening that ticket.
 - [ ] No checkpoint download, GPU lease, or new dependency for the oracle tests.
+
+
+git issue: f10230b
+
+**Resolved:** 2026-11-30 registry-driven close: git issue f10230b (registry tip: 2dc5041 Konstantin Fedotov Close issue)

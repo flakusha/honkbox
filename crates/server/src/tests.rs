@@ -1,0 +1,133 @@
+use super::*;
+
+/// The global `--config` flag must be parsed for the four subcommands
+/// that load model config (the ones that used to hard-code `None`).
+#[test]
+fn global_config_flag_is_parsed_by_config_loading_subcommands() {
+    let path = "/tmp/honkbox-cli-test.toml";
+    let cases: [Vec<&str>; 4] = [
+        vec![
+            "honkbox", "--config", path, "generate", "--model", "m", "--prompt", "p",
+        ],
+        vec![
+            "honkbox", "chat", "--config", path, "--model", "m", "--prompt", "p",
+        ],
+        vec![
+            "honkbox",
+            "--config",
+            path,
+            "transcribe",
+            "--model",
+            "m",
+            "--input",
+            "in.wav",
+        ],
+        vec![
+            "honkbox",
+            "synthesize",
+            "--config",
+            path,
+            "--model",
+            "m",
+            "--text",
+            "hi",
+        ],
+    ];
+    for args in cases {
+        let cli = Cli::try_parse_from(args.clone()).expect("parse CLI");
+        assert_eq!(
+            cli.config.as_deref(),
+            Some(std::path::Path::new(path)),
+            "{args:?}"
+        );
+    }
+}
+
+#[cfg(feature = "ash-sd")]
+#[test]
+fn readiness_markers_sd15_reports_subset_audit_and_reduced_execution() {
+    assert_eq!(
+        readiness_markers("sd15", true).expect("marker"),
+        "readiness: family=sd15 header=accepted keys=subset-audit-pass execution=reduced-sd15-path"
+    );
+    assert_eq!(
+        readiness_markers("sd15", false).expect("marker"),
+        "readiness: family=sd15 header=accepted keys=subset-audit-incomplete execution=reduced-sd15-path"
+    );
+}
+
+#[cfg(feature = "ash-sd")]
+#[test]
+fn readiness_markers_sd2_requires_family_spec_and_blocks_execution() {
+    assert_eq!(
+        readiness_markers("sd2", true).expect("marker"),
+        "readiness: family=sd2 header=accepted keys=family-spec-required execution=blocked-spec-only"
+    );
+}
+
+#[cfg(feature = "ash-sd")]
+#[test]
+fn readiness_markers_sdxl_is_inspection_only() {
+    assert_eq!(
+        readiness_markers("sdxl", true).expect("marker"),
+        "readiness: family=sdxl header=accepted keys=subset-audit-pass execution=inspection-only"
+    );
+    assert_eq!(
+        readiness_markers("sdxl", false).expect("marker"),
+        "readiness: family=sdxl header=accepted keys=subset-audit-incomplete execution=inspection-only"
+    );
+}
+
+#[cfg(feature = "ash-sd")]
+#[test]
+fn readiness_markers_reject_wrong_family() {
+    assert_eq!(
+        readiness_markers("sd35", true),
+        Err("unsupported checkpoint family")
+    );
+    assert_eq!(
+        readiness_markers("unknown", false),
+        Err("unsupported checkpoint family")
+    );
+}
+
+/// The eager pipeline is seeded only when its post-load identity still
+/// matches the pre-load snapshot; a stable replacement across startup
+/// construction must not publish the old pipeline under the new key.
+#[tokio::test]
+async fn startup_seed_requires_unchanged_identity() {
+    for changed in [false, true] {
+        let catalog = Arc::new(RwLock::new(Arc::new(honkbox_api_types::ModelCatalog {
+            object: "list".to_owned(),
+            data: Vec::new(),
+        })));
+        let after_key = if changed { "k-b" } else { "k-a" };
+        let identity: swap::IdentityResolver =
+            Arc::new(move |_: &str, _: Option<honkbox_llm_worker::KvQuant>| {
+                Ok(swap::ResolvedIdentity {
+                    key: after_key.to_owned(),
+                    slug: "llm:m".to_owned(),
+                })
+            });
+        let before = swap::ResolvedIdentity {
+            key: "k-a".to_owned(),
+            slug: "llm:m".to_owned(),
+        };
+        let llm: Arc<dyn honkbox_llm_worker::LlmPipeline> =
+            Arc::new(honkbox_llm_worker::StubLlm::default());
+        let manager = build_swap_manager(
+            &config::SwapConfig::default(),
+            backends::LlmBackend::LlamaCpp,
+            &catalog,
+            &llm,
+            Some("llm:m"),
+            swap::CachePolicy::default(),
+            swap::StartupSeed {
+                resolver: identity,
+                startup_identity: Some(before),
+            },
+        )
+        .expect("swap manager");
+        assert_eq!(manager.residency().is_empty(), changed);
+    }
+}

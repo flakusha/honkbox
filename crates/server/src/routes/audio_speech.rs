@@ -4,20 +4,16 @@
 //! The router registrations stay in `routes.rs`: the `OpenAPI` coverage
 //! gate scans that file for `.route()` calls. Only the handler lives here.
 
-use axum::{
-    Json,
-    extract::State,
-    http::{StatusCode, header},
-    response::{IntoResponse, Response},
-};
 use honkbox_api_types::{OpenAiError, SpeechRequest};
 use honkbox_audio_worker::{
     SynthesizeRequest as WorkerSynthRequest, encode_flac, encode_opus, encode_wav,
 };
+use salvo::http::StatusCode;
+use salvo::prelude::Response;
 
+use super::audio_multipart::{bytes_response, openai_error, with_job_id};
 use super::audio_upload::run_synthesis;
-use super::chat_prep::{admit_then_register, with_job_id};
-use super::openai_constraints::openai_error_response;
+use super::chat_prep::admit_then_register;
 use super::{AppConfig, SPEECH_INPUT_MAX_CHARS, validate_model};
 
 /// Output container for `POST /v1/audio/speech`. Every variant encodes the
@@ -96,21 +92,18 @@ fn parse_speech_request(req: &SpeechRequest) -> Result<SpeechFormat, SpeechReque
         (status = 500, description = "Synthesis or audio encoding failed", body = OpenAiError)
     )
 )]
-pub(crate) async fn post_audio_speech(
-    State(config): State<AppConfig>,
-    Json(req): Json<SpeechRequest>,
-) -> Response {
+pub(crate) async fn post_audio_speech(config: AppConfig, req: SpeechRequest) -> Response {
     let format = match parse_speech_request(&req) {
         Ok(format) => format,
         Err((code, message, err_code)) => {
-            return openai_error_response(code, message, err_code);
+            return openai_error(code, message, err_code);
         }
     };
     let catalog = config.catalog_snapshot();
     if let Err(message) =
         validate_model(req.model.as_deref(), config.tts_model.as_deref(), &catalog)
     {
-        return openai_error_response(StatusCode::BAD_REQUEST, message, None);
+        return openai_error(StatusCode::BAD_REQUEST, message, None);
     }
     let worker_req = WorkerSynthRequest {
         model: req.model.unwrap_or_default(),
@@ -130,16 +123,17 @@ pub(crate) async fn post_audio_speech(
     ) {
         Ok(pair) => pair,
         Err((code, message)) => {
-            return openai_error_response(
-                code,
+            let code = code.as_u16();
+            return openai_error(
+                StatusCode::from_u16(code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
                 message,
-                (code == StatusCode::TOO_MANY_REQUESTS).then_some("gpu_slot_busy"),
+                (code == 429).then_some("gpu_slot_busy"),
             );
         }
     };
     let audio = match run_synthesis(config.tts.clone(), worker_req, lease).await {
         Ok(audio) => audio,
-        Err((code, message)) => return openai_error_response(code, message, None),
+        Err((code, message)) => return openai_error(code, message, None),
     };
     if format == SpeechFormat::Pcm {
         // Raw s16le: the exact samples the wav path wraps, header omitted.
@@ -148,16 +142,13 @@ pub(crate) async fn post_audio_speech(
             raw.extend_from_slice(&sample.to_le_bytes());
         }
         return with_job_id(
-            ([(header::CONTENT_TYPE, "audio/pcm-s16le")], raw).into_response(),
+            bytes_response(StatusCode::OK, "audio/pcm-s16le", raw),
             job.id(),
         );
     }
     if format == SpeechFormat::Wav {
         let wav = encode_wav(audio.sample_rate, &audio.pcm16);
-        return with_job_id(
-            ([(header::CONTENT_TYPE, "audio/wav")], wav).into_response(),
-            job.id(),
-        );
+        return with_job_id(bytes_response(StatusCode::OK, "audio/wav", wav), job.id());
     }
     // FLAC/Opus are CPU-bound encodes: off the async executor, same
     // spawn_blocking discipline as synthesis. The encoder input is the
@@ -174,14 +165,14 @@ pub(crate) async fn post_audio_speech(
     .await
     {
         Err(err) => {
-            return openai_error_response(
+            return openai_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 format!("encode task failed: {err}"),
                 None,
             );
         }
         Ok(Err(err)) => {
-            return openai_error_response(
+            return openai_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 format!("encode failed: {err}"),
                 None,
@@ -189,8 +180,5 @@ pub(crate) async fn post_audio_speech(
         }
         Ok(Ok((mime, bytes))) => (mime, bytes),
     };
-    with_job_id(
-        ([(header::CONTENT_TYPE, mime)], bytes).into_response(),
-        job.id(),
-    )
+    with_job_id(bytes_response(StatusCode::OK, mime, bytes), job.id())
 }

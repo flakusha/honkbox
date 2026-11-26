@@ -29,6 +29,8 @@ mod downloads;
 #[allow(dead_code)]
 #[path = "../src/formats.rs"]
 mod formats;
+#[path = "../src/job_journal.rs"]
+mod job_journal;
 #[allow(dead_code)]
 #[path = "../src/jobs.rs"]
 mod jobs;
@@ -47,6 +49,21 @@ mod raster;
 #[path = "../src/routes.rs"]
 mod routes;
 #[allow(dead_code)]
+#[path = "../src/salvo_app.rs"]
+mod salvo_app;
+#[allow(dead_code)]
+#[path = "../src/salvo_middleware.rs"]
+mod salvo_middleware;
+#[allow(dead_code)]
+#[path = "../src/salvo_routes/mod.rs"]
+mod salvo_routes;
+#[allow(dead_code)]
+#[path = "../src/salvo_support.rs"]
+mod salvo_support;
+#[allow(dead_code)]
+#[path = "../src/salvo_version.rs"]
+mod salvo_version;
+#[allow(dead_code)]
 #[path = "../src/svg.rs"]
 mod svg;
 #[allow(dead_code)]
@@ -56,23 +73,29 @@ mod swap;
 #[path = "../src/texture_postprocess.rs"]
 mod texture_postprocess;
 
+#[path = "support/listener.rs"]
+mod listener;
+
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, RwLock};
 
-use axum::{
-    Router,
-    body::{Body, to_bytes},
-    http::{Request, StatusCode},
-};
 use honkbox_api_types::{ModelCapabilities, ModelCatalog, ModelCatalogEntry, ModelKind};
 use honkbox_audio_worker::{StubStt, StubTts};
 use honkbox_llm_worker::{
     ChatRequest as WorkerChatRequest, ChatResponse, LlmError, LlmPipeline, StubLlm,
 };
+use listener::TestServer;
+use reqwest::StatusCode;
+use reqwest::header::CONTENT_TYPE;
 use serde_json::{Value, json};
-use tower::ServiceExt as _;
 
-use routes::{AppConfig, AuthConfig, app};
+use routes::{AppConfig, AuthConfig};
+
+/// Config handle: each helper call starts its own Salvo test server.
+#[derive(Clone)]
+struct TestApp {
+    config: Arc<AppConfig>,
+}
 
 /// Serializes the process-global GPU slot across this binary's tests (the
 /// busy-429 test holds it; the chat tests need it free).
@@ -107,75 +130,74 @@ fn catalog_with(ids: &[&str]) -> ModelCatalog {
     }
 }
 
-fn test_app(catalog: ModelCatalog) -> Router {
+fn test_app(catalog: ModelCatalog) -> TestApp {
     test_app_with_llm(catalog, Arc::new(StubLlm::default()))
 }
 
-fn test_app_with_llm(catalog: ModelCatalog, llm: Arc<dyn LlmPipeline>) -> Router {
-    app(AppConfig {
-        recognition: Arc::new(honkbox_recognition_worker::StubRecognition),
-        auth: AuthConfig::default(),
-        dev: false,
-        web_dist_dir: "web-dist".into(),
-        catalog: Arc::new(RwLock::new(Arc::new(catalog))),
-        roots: honkbox_registry::ModelRoots {
-            llm_dirs: Vec::new(),
-            comfyui_dirs: Vec::new(),
-            stt_dirs: Vec::new(),
-            tts_dirs: Vec::new(),
-            ocr_dirs: Vec::new(),
-        },
-        llm_model: None,
-        stt_model: None,
-        tts_model: None,
-        llm,
-        stt: Arc::new(StubStt),
-        tts: Arc::new(StubTts),
-        sd: std::sync::Arc::new(honkbox_sd_core::StubPipeline),
-        sd_model: None,
-        swap: None,
-        embed: Arc::new(swap::stub_embed_cache()),
-        swap_max_ttl: std::time::Duration::from_hours(24),
-        data_dir: None,
-        artifacts: std::sync::Arc::new(crate::artifacts::Registry::new(
-            None.clone(),
-            crate::config::DEFAULT_ARTIFACT_MAX_BYTES,
-        )),
-        vram_budget: None,
-        model_entries: Vec::new(),
-        downloads: std::sync::Arc::new(
-            downloads::DownloadManager::new(None).expect("download manager"),
-        ),
-    })
+fn test_app_with_llm(catalog: ModelCatalog, llm: Arc<dyn LlmPipeline>) -> TestApp {
+    TestApp {
+        config: Arc::new(AppConfig {
+            recognition: Arc::new(honkbox_recognition_worker::StubRecognition),
+            auth: AuthConfig::default(),
+            dev: false,
+            web_dist_dir: "web-dist".into(),
+            catalog: Arc::new(RwLock::new(Arc::new(catalog))),
+            roots: honkbox_registry::ModelRoots {
+                llm_dirs: Vec::new(),
+                comfyui_dirs: Vec::new(),
+                stt_dirs: Vec::new(),
+                tts_dirs: Vec::new(),
+                ocr_dirs: Vec::new(),
+            },
+            llm_model: None,
+            stt_model: None,
+            tts_model: None,
+            llm,
+            stt: Arc::new(StubStt),
+            tts: Arc::new(StubTts),
+            sd: std::sync::Arc::new(honkbox_sd_core::StubPipeline),
+            sd_model: None,
+            swap: None,
+            embed: Arc::new(swap::stub_embed_cache()),
+            swap_max_ttl: std::time::Duration::from_hours(24),
+            data_dir: None,
+            artifacts: std::sync::Arc::new(crate::artifacts::Registry::new(
+                None.clone(),
+                crate::config::DEFAULT_ARTIFACT_MAX_BYTES,
+            )),
+            vram_budget: None,
+            model_entries: Vec::new(),
+            downloads: std::sync::Arc::new(
+                downloads::DownloadManager::new(None).expect("download manager"),
+            ),
+        }),
+    }
 }
 
 /// `POST /v1/chat/completions` with a JSON body; returns (status,
 /// content-type, body).
-async fn completions(app: Router, body: Value) -> (StatusCode, String, String) {
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/v1/chat/completions")
-                .header("content-type", "application/json")
-                .body(Body::from(body.to_string()))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    let status = response.status();
+async fn completions(app: TestApp, body: Value) -> (StatusCode, String, String) {
+    let server = TestServer::start(salvo_app::router(&app.config)).await;
+    let response = server.post_json("/v1/chat/completions", &body).await;
+    server.shutdown().await;
     let content_type = response
-        .headers()
-        .get("content-type")
-        .and_then(|v| v.to_str().ok())
+        .headers
+        .get(CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
         .unwrap_or("")
         .to_owned();
-    let bytes = to_bytes(response.into_body(), 256 * 1024).await.unwrap();
-    (
-        status,
-        content_type,
-        String::from_utf8(bytes.to_vec()).unwrap(),
-    )
+    (response.status, content_type, response.text())
+}
+
+/// Raw POST against the native chat route, preserving status, headers and
+/// body for the plain-text and 429 assertions.
+async fn native_post(app: &TestApp, path: &str, body: Value) -> listener::ResponseEnvelope {
+    let server = TestServer::start(salvo_app::router(&app.config)).await;
+    let response = server
+        .request(TestServer::client().post(server.url(path)).json(&body))
+        .await;
+    server.shutdown().await;
+    response
 }
 
 fn completion_body(model: &str, extra: &Value) -> Value {
@@ -476,8 +498,8 @@ async fn unknown_model_is_404_envelope() {
     assert_eq!(status, StatusCode::OK);
 }
 
-/// Undeclared `OpenAI` keys (`top_p`, `stop`) and arbitrary extras are
-/// accepted silently.
+/// Undeclared `OpenAI` keys (`stop`) and arbitrary extras are accepted
+/// silently.
 #[tokio::test]
 async fn unknown_params_are_tolerated() {
     let _slot = SLOT_LOCK.lock().await;
@@ -485,7 +507,7 @@ async fn unknown_params_are_tolerated() {
         test_app(catalog_with(&["llm:fake.gguf"])),
         completion_body(
             "llm:fake.gguf",
-            &json!({"top_p": 0.9, "stop": ["\n"], "frequency_penalty": 0.1, "mystery": {"a": 1}}),
+            &json!({"stop": ["\n"], "frequency_penalty": 0.1, "mystery": {"a": 1}}),
         ),
     )
     .await;
@@ -526,30 +548,21 @@ async fn busy_slot_429_with_retry_after_on_both_routes() {
     assert_eq!(parsed["error"]["type"], "rate_limit_error");
     assert_eq!(parsed["error"]["code"], "gpu_slot_busy");
 
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/v1/chat")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    json!({"model": "llm:fake.gguf", "messages": [{"role": "user", "content": "hi"}]})
-                        .to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    let response = native_post(
+        &app,
+        "/v1/chat",
+        json!({"model": "llm:fake.gguf", "messages": [{"role": "user", "content": "hi"}]}),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(
         response
-            .headers()
+            .headers
             .get("retry-after")
-            .and_then(|v| v.to_str().ok()),
+            .and_then(|value| value.to_str().ok()),
         Some("1")
     );
-    let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
-    assert!(!String::from_utf8_lossy(&bytes).contains("choices"));
+    assert!(!response.text().contains("choices"));
 }
 
 /// The native route is untouched: same response shape, no `OpenAI` keys.
@@ -557,23 +570,14 @@ async fn busy_slot_429_with_retry_after_on_both_routes() {
 async fn native_route_shape_unchanged() {
     let _slot = SLOT_LOCK.lock().await;
     let app = test_app(catalog_with(&["llm:fake.gguf"]));
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/v1/chat")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    json!({"model": "llm:fake.gguf", "messages": [{"role": "user", "content": "hi"}]})
-                        .to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let bytes = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
-    let parsed: Value = serde_json::from_slice(&bytes).expect("native JSON");
+    let response = native_post(
+        &app,
+        "/v1/chat",
+        json!({"model": "llm:fake.gguf", "messages": [{"role": "user", "content": "hi"}]}),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK);
+    let parsed: Value = response.json().expect("native JSON");
     for key in ["backend_id", "text", "tokens", "millis"] {
         assert!(parsed.get(key).is_some(), "native key {key}: {parsed}");
     }
@@ -818,7 +822,7 @@ async fn tool_role_round_trip() {
     assert!(content.contains("4°C, raining"), "{content}");
 }
 
-/// REQ-3 acceptance: `min_p`, `top_k`, `dry_*`, `dynatemp_*`,
+/// REQ-3 acceptance: `min_p`, `top_k`, `top_p`, `dry_*`, `dynatemp_*`,
 /// `xtc_probability`, `repeat_penalty`, `typical_p` are accepted without a
 /// 400 (all wired into the llama.cpp sampler chain when a real model
 /// serves the request).
@@ -830,7 +834,7 @@ async fn extended_sampler_params_accepted() {
         completion_body(
             "llm:fake.gguf",
             &json!({
-                "top_k": 40, "min_p": 0.05, "typical_p": 0.9,
+                "top_k": 40, "top_p": 0.9, "min_p": 0.05, "typical_p": 0.9,
                 "repeat_penalty": 1.1, "xtc_probability": 0.5,
                 "dry_multiplier": 0.8, "dry_base": 1.75, "dry_allowed_length": 2,
                 "dynatemp_range": 1.0, "dynatemp_exponent": 1.0
@@ -907,19 +911,12 @@ async fn parallel_tool_calls_ignored() {
 
 /// GET helper for `/v1/capabilities` (the tool-choice fidelity note lives
 /// on the server contract, not on a completion response).
-async fn capabilities_get(app: Router) -> Value {
-    let response = app
-        .oneshot(
-            Request::builder()
-                .uri("/v1/capabilities")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let bytes = to_bytes(response.into_body(), 256 * 1024).await.unwrap();
-    serde_json::from_str(core::str::from_utf8(&bytes).unwrap()).expect("JSON body")
+async fn capabilities_get(app: TestApp) -> Value {
+    let server = TestServer::start(salvo_app::router(&app.config)).await;
+    let response = server.get("/v1/capabilities").await;
+    server.shutdown().await;
+    assert_eq!(response.status, StatusCode::OK);
+    response.json().expect("capabilities JSON")
 }
 
 /// TASK-llm-tool-choice-contract: the clamp and the ignored
@@ -1341,39 +1338,30 @@ async fn unknown_part_type_is_400_named() {
 async fn native_chat_rejects_image_parts_plain_400() {
     let _slot = SLOT_LOCK.lock().await;
     let app = test_app(catalog_with(&["llm:fake.gguf"]));
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/v1/chat")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    json!({
-                        "model": "llm:fake.gguf",
-                        "messages": [{
-                            "role": "user",
-                            "content": [
-                                {"type": "text", "text": "look"},
-                                {"type": "image_url", "image_url": {"url": "data:image/png;base64,x"}}
-                            ]
-                        }]
-                    })
-                    .to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let response = native_post(
+        &app,
+        "/v1/chat",
+        json!({
+            "model": "llm:fake.gguf",
+            "messages": [{
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "look"},
+                    {"type": "image_url", "image_url": {"url": "data:image/png;base64,x"}}
+                ]
+            }]
+        }),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::BAD_REQUEST);
     let content_type = response
-        .headers()
+        .headers
         .get("content-type")
-        .and_then(|v| v.to_str().ok())
+        .and_then(|value| value.to_str().ok())
         .unwrap_or("")
         .to_owned();
     assert!(content_type.starts_with("text/plain"), "{content_type}");
-    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    let text = String::from_utf8_lossy(&bytes);
+    let text = response.text();
     assert!(text.contains("is not vision-capable"), "{text}");
 }
 
@@ -1419,22 +1407,13 @@ async fn upstream_503_keeps_status_and_code() {
 async fn native_route_classifies_invalid_request() {
     let _slot = SLOT_LOCK.lock().await;
     let app = test_app_with_llm(catalog_with(&["llm:fake.gguf"]), Arc::new(FailingLlm));
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/v1/chat")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    json!({"model": "llm:fake.gguf", "messages": [{"role": "user", "content": "hi"}]})
-                        .to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
-    let text = String::from_utf8_lossy(&bytes);
+    let response = native_post(
+        &app,
+        "/v1/chat",
+        json!({"model": "llm:fake.gguf", "messages": [{"role": "user", "content": "hi"}]}),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::BAD_REQUEST);
+    let text = response.text();
     assert!(text.contains("prompt does not fit"), "{text}");
 }

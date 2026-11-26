@@ -109,3 +109,17 @@ History returns typed artifact refs that `/view` can fetch; progress is
 best-effort and absent when upstream history has none.
 
 Managed ComfyUI runs an operator-owned checkout: `.venv/bin/python main.py` (`installation`) or a fixed launcher (`script`), or a `path` binary. honkbox does not run `uv sync`, install ComfyUI, bump revisions or auto-restart it. The recorded pair (2026-11-20) is fork `85037383c2f7f982a85b71f19601a43d28f53016` on upstream `995456d0188ffb51032c28f41527cfa82d87d8a9`; bump both together, deliberately. Point `[models].comfyui_dir` at the same model store instead of duplicating weights. Readiness probes `/queue`; detached mode reports `available: false` because a startup probe cannot prove a live upstream.
+
+### Custom nodes: what HTTP can and cannot prove
+
+Workflow templates are operator-authored: `required_class_types` must equal the
+graph's `class_type` set and `forbidden_class_types` are operator-enumerated.
+Before `/prompt`, honkbox makes one bounded `GET /object_info/{class}` per
+required class; this proves a class exists with a schema now, not a pack's ref,
+version, digest, approval or provenance. `/system_stats` reports ComfyUI
+version/devices and `/extensions` lists JS asset directories — neither is pack
+identity. The operator owns manifest refs/extras/patches, immutable pins,
+signed policy, default-deny node whitelist and `custom_nodes_deps.py audit`;
+`WAS_BLOCK_AUTO_INSTALL` and disabled runtime fetch belong in that checkout,
+with nodes and weights pre-staged before launch. honkbox never runs
+pip/git/Manager/download paths and records class visibility only.

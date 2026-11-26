@@ -36,3 +36,6 @@ Resources: read-only plan fixtures in per-test temp dirs; no shared index, cache
 ## Non-goals
 
 Adopting giwt worktrees, creating git issues, changing ticket status semantics, moving `.plan/` into another repository, or building a docs site.
+
+
+git issue: a8eaf47

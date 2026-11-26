@@ -12,20 +12,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use axum::{
-    Json,
-    extract::{Path as AxumPath, State},
-    http::StatusCode,
-    response::{IntoResponse, Response},
-};
 use honkbox_api_types::{FizgigTrainAccepted, FizgigTrainRequest, FizgigTrainStatus, OpenAiError};
+use salvo::http::StatusCode;
+use salvo::prelude::Response;
 use tokio_util::sync::CancellationToken;
 use ulid::Ulid;
 
 use super::AppConfig;
 #[cfg(unix)]
 use super::fizgig_run;
-use super::openai_constraints::openai_error_response;
+use super::openai_constraints::{json_response, openai_error_response};
 #[cfg(unix)]
 use super::supervisor;
 
@@ -366,7 +362,7 @@ fn check_weight_license(family: &str, models: [(&str, Option<&Path>); 3]) -> Res
     Ok(())
 }
 
-// Axum's Response is the route's error type; boxing it would add indirection
+// Salvo's Response is the route's error type; boxing it would add indirection
 // to every rejected request without changing the wire contract.
 #[allow(clippy::result_large_err)]
 fn validate(
@@ -497,15 +493,10 @@ fn prune_jobs(jobs: &mut HashMap<String, LiveJob>) {
         (status = 501, description = "Backend disabled, CLI probe failed, or no data dir", body = OpenAiError)
     )
 )]
-pub(crate) async fn post_fizgig_train(
-    State(app): State<AppConfig>,
-    body: Result<Json<FizgigTrainRequest>, axum::extract::rejection::JsonRejection>,
-) -> Response {
-    let Json(req) = match body {
-        Ok(body) => body,
-        Err(rejection) => {
-            return bad_request(format!("invalid request: {}", rejection.body_text()));
-        }
+pub(crate) async fn post_fizgig_train(app: AppConfig, body: Vec<u8>) -> Response {
+    let req: FizgigTrainRequest = match serde_json::from_slice(&body) {
+        Ok(req) => req,
+        Err(err) => return bad_request(format!("invalid request: {err}")),
     };
     let id = format!("job_{}", Ulid::new());
     let plan = match validate(&req, config(), app.data_dir.as_deref(), &id) {
@@ -549,14 +540,13 @@ pub(crate) async fn post_fizgig_train(
         let _ = (plan, &id);
         return unavailable("process supervision requires unix");
     }
-    (
+    json_response(
         StatusCode::ACCEPTED,
-        Json(FizgigTrainAccepted {
+        FizgigTrainAccepted {
             job_id: id,
             state: "queued".to_owned(),
-        }),
+        },
     )
-        .into_response()
 }
 
 #[utoipa::path(
@@ -568,19 +558,21 @@ pub(crate) async fn post_fizgig_train(
         (status = 404, description = "Unknown job id", body = OpenAiError)
     )
 )]
-pub(crate) async fn get_fizgig_job(AxumPath(id): AxumPath<String>) -> Response {
+pub(crate) async fn get_fizgig_job(id: String) -> Response {
     let jobs = JOBS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     match jobs.get(&id) {
-        Some(job) => Json(FizgigTrainStatus {
-            job_id: id,
-            state: job.state.clone(),
-            stage: job.stage.clone(),
-            bundle: job.bundle.clone(),
-            error: job.error.clone(),
-        })
-        .into_response(),
+        Some(job) => json_response(
+            StatusCode::OK,
+            FizgigTrainStatus {
+                job_id: id,
+                state: job.state.clone(),
+                stage: job.stage.clone(),
+                bundle: job.bundle.clone(),
+                error: job.error.clone(),
+            },
+        ),
         None => openai_error_response(
             StatusCode::NOT_FOUND,
             "unknown fizgig job".to_owned(),
@@ -599,7 +591,7 @@ pub(crate) async fn get_fizgig_job(AxumPath(id): AxumPath<String>) -> Response {
         (status = 409, description = "Job already ended", body = OpenAiError)
     )
 )]
-pub(crate) async fn cancel_fizgig_job(AxumPath(id): AxumPath<String>) -> Response {
+pub(crate) async fn cancel_fizgig_job(id: String) -> Response {
     // Hold the lock across the marker write: a cancel that arrives after the
     // runner's terminal `set` must not leave a pause marker on a finished run.
     let mut jobs = JOBS
@@ -627,5 +619,7 @@ pub(crate) async fn cancel_fizgig_job(AxumPath(id): AxumPath<String>) -> Respons
         );
     }
     job.cancel.cancel();
-    StatusCode::ACCEPTED.into_response()
+    let mut response = Response::new();
+    response.status_code(StatusCode::ACCEPTED);
+    response
 }

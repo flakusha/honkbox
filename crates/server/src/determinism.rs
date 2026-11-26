@@ -210,6 +210,7 @@ pub fn bundle_record(inputs: &BundleInputs) -> Value {
         "height": inputs.height,
         "format": inputs.format.name(),
         "sampler": inputs.sampler,
+        "executed_kernel": inputs.executed_kernel,
         "scheduler": inputs.scheduler,
         "cfg_scale": inputs.cfg_scale,
         "loras": inputs.loras,

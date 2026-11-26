@@ -1,4 +1,4 @@
-export {};
+import { readdirSync } from "node:fs";
 
 // Regenerates packages/web-ui/src/gen/openapi.json from the server's
 // OpenAPI export. Drift is gated by the `git diff --exit-code` step in
@@ -17,12 +17,14 @@ const proc = Bun.spawn(
     stdout: "pipe",
   },
 );
+
 const body = await new Response(proc.stdout).text();
 const code = await proc.exited;
 if (code !== 0) {
   console.error(`honkbox codegen: openapi export failed (exit ${code})`);
   process.exit(code);
 }
+
 const payload = JSON.parse(body) as { utoipa: string; salvo: string; routes?: string[]; };
 type Doc = { paths: Record<string, unknown>; components: { schemas: Record<string, unknown>; }; };
 const doc = JSON.parse(payload.utoipa) as Doc;
@@ -36,11 +38,30 @@ console.log(`wrote ${out}`);
 // `git diff --exit-code` drift gate above cannot see this class — a route
 // missing from the `#[openapi(paths(...))]` list regenerates identically every
 // time, so the served reference just silently loses the endpoint.
-const routesSrc = await Bun.file("crates/server/src/routes.rs").text();
-const axumMounted = [...routesSrc.matchAll(/\.route\(\s*"([^"]+)"/g)].map((m) => m[1] as string);
-// Salvo spells params `<name>` (or `{name}`); axum documents use `{name}`.
-const salvoMounted = (payload.routes ?? []).map((path) => path.replace(/<([^<>]+)>/g, "{$1}"));
-const mounted = [...new Set([...axumMounted, ...salvoMounted])];
+// Production routes are mounted in salvo_routes/*.rs; the codegen JSON
+// exposes only a subset, so read the router builders themselves.
+const salvoDir = "crates/server/src/salvo_routes";
+const salvoSources = await Promise.all(
+  readdirSync(salvoDir)
+    .filter((name) => name.endsWith(".rs"))
+    .map((name) => Bun.file(`${salvoDir}/${name}`).text()),
+);
+
+const salvoMounted = salvoSources.flatMap((src) =>
+  [...src.matchAll(/Router::with_path\(\s*"([^"]+)"\s*\)/g)].map((m) => m[1] as string)
+);
+// Normalize Salvo `<name>` params to the `{name}` spelling used in OpenAPI.
+const normalize = (path: string) => {
+  const braced = path.replace(/<([^<>]+)>/g, "{$1}");
+  return braced.startsWith("/") ? braced : `/${braced}`;
+};
+
+const mounted = [
+  ...new Set(
+    [...salvoMounted, ...(payload.routes ?? [])].map(normalize),
+  ),
+];
+
 const documented = new Set(Object.keys(doc.paths));
 const missing = mounted.filter((path) => !documented.has(path)).sort();
 if (missing.length > 0) {
@@ -49,9 +70,12 @@ if (missing.length > 0) {
       missing.join(", ")
     }`,
   );
+
   console.error(
     "add them to the `#[openapi(paths(...))]` list in routes/openapi.rs or a salvo `#[endpoint]` router",
   );
+
   process.exit(1);
 }
+
 console.log(`openapi covers all ${mounted.length} mounted routes`);

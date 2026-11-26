@@ -24,3 +24,6 @@ Requirement pattern from `Niko1221/Strata` (MIT), which ships optional image inp
 - [ ] Fixture test passes where `vision` is compiled and skips honestly where it is not.
 - [ ] mmproj-less refusal names the model limitation; no vision inference is faked by the stub beyond its existing emulation.
 - [ ] No GPU, checkpoint, download, or network fetch in any test.
+
+
+git issue: 9924d87

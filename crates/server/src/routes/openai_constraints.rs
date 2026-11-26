@@ -4,21 +4,45 @@
 //! The router registrations stay in `routes.rs`; only the error helper and
 //! the constraint resolver live here.
 
-use axum::{
-    Json,
-    http::StatusCode,
-    response::{IntoResponse, Response},
-};
 use honkbox_api_types::{
     OpenAiChatRequest, OpenAiError, ResponseFormat, ResponseFormatType, ToolChoiceSpec,
 };
 use honkbox_llm_worker::{LlmError, SamplerParams};
+use salvo::http::{StatusCode, header};
+use salvo::prelude::{Json, Response};
+
+/// Any serializable body → JSON response with the exact wire content type.
+pub(super) fn json_response<T: serde::Serialize + Send>(status: StatusCode, body: T) -> Response {
+    let mut response = Response::new();
+    response.status_code(status);
+    response.render(Json(body));
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        salvo::http::HeaderValue::from_static("application/json"),
+    );
+    response
+}
 
 /// OpenAI-shaped error body → JSON response (`/v1/chat/completions` only;
 /// the native route keeps its plain-text errors).
 pub fn openai_error_response(status: StatusCode, message: String, code: Option<&str>) -> Response {
     let body = OpenAiError::new(status.as_u16(), message, code.map(str::to_owned));
-    (status, Json(body)).into_response()
+    json_response(status, body)
+}
+
+/// Like [`openai_error_response`] but naming the offending request field
+/// (`OpenAiErrorDetail.param`) — the shape the `features.*` admission gate
+/// answers with (`param: "features.<field>"`,
+/// `code: "capability_unavailable"`).
+pub(super) fn openai_error_param_response(
+    status: StatusCode,
+    message: String,
+    param: &str,
+) -> Response {
+    let mut body = OpenAiError::new(status.as_u16(), message, None);
+    body.error.param = Some(param.to_owned());
+    body.error.code = Some("capability_unavailable".to_owned());
+    json_response(status, body)
 }
 
 /// Classify one worker failure the same way on the sync and SSE paths.
@@ -175,6 +199,7 @@ pub(super) fn resolve_constraints(
             .is_some_and(ToolChoiceSpec::suppresses_tools),
         sampler: SamplerParams {
             top_k: req.top_k,
+            top_p: req.top_p,
             min_p: req.min_p,
             typical_p: req.typical_p,
             repeat_penalty: req.repeat_penalty,
@@ -189,28 +214,5 @@ pub(super) fn resolve_constraints(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn upstream_status_maps_to_gateway_errors() {
-        let loading = LlmError::Upstream {
-            status: 503,
-            message: "loading".to_owned(),
-        };
-        assert_eq!(llm_error_class(&loading).0, StatusCode::SERVICE_UNAVAILABLE);
-        let gone = LlmError::Upstream {
-            status: 404,
-            message: "gone".to_owned(),
-        };
-        assert_eq!(llm_error_class(&gone).0, StatusCode::BAD_GATEWAY);
-    }
-
-    #[test]
-    fn cancellation_is_an_explicit_marker() {
-        let (status, code, message) = llm_error_class(&LlmError::Cancelled);
-        assert_eq!(status, StatusCode::REQUEST_TIMEOUT);
-        assert_eq!(code, "cancelled");
-        assert_eq!(message, "chat cancelled");
-    }
-}
+#[path = "openai_constraints/tests.rs"]
+mod tests;

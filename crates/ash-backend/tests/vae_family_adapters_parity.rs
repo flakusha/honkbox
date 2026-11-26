@@ -2,6 +2,8 @@
 
 #![cfg(feature = "ash-sd")]
 
+mod common;
+
 use honkbox_ash_backend::{
     VkError,
     device::VulkanDevice,
@@ -28,6 +30,7 @@ fn check(spec: &'static VaeFamilySpec, packed_h: usize, packed_w: usize) {
     let Some(device) = device() else {
         return;
     };
+    let _serial = common::sd_lease_guard();
     let _lease = global()
         .try_acquire(ResourceKind::Sd)
         .expect("VAE parity requires the exclusive SD lease");

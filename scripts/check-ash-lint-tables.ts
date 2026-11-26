@@ -19,17 +19,20 @@ function table(text: string, header: string): string[] {
   if (start < 0) {
     return [];
   }
+
   const entries: string[] = [];
   for (let i = start + 1; i < lines.length; i += 1) {
     const line = lines[i] ?? "";
     if (line.trim().startsWith("[")) {
       break;
     }
+
     const value = line.split("#")[0]?.trim().replace(/\s+/g, "") ?? "";
     if (value !== "") {
       entries.push(value);
     }
   }
+
   return entries;
 }
 
@@ -54,6 +57,7 @@ for (const { label, expected, actual } of pairs) {
     drift.push(`${label}: missing lint table`);
     continue;
   }
+
   const want = expected.filter((line) => !UNSAFE_CODE.has(line)).sort();
   const have = actual.filter((line) => !UNSAFE_CODE.has(line)).sort();
   if (JSON.stringify(want) !== JSON.stringify(have)) {
@@ -66,6 +70,7 @@ if (drift.length > 0) {
   for (const line of drift) {
     console.error(`  ${line}`);
   }
+
   process.exit(1);
 }
 

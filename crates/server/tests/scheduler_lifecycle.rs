@@ -1,0 +1,184 @@
+//! TASK-scheduler-lifecycle-spec: additive lifecycle enums and the phase
+//! snapshot on `GET /v1/jobs`.
+//!
+//! No lib target on this binary crate, so the modules under test are included
+//! directly (the same `#[path]` pattern `tests/determinism.rs` uses). Nothing
+//! here starts a server or takes a GPU slot: the registry is built locally.
+
+#[allow(dead_code)]
+#[path = "../src/catalog.rs"]
+mod catalog;
+#[allow(dead_code)]
+#[path = "../src/config.rs"]
+mod config;
+#[allow(dead_code)]
+#[path = "../src/jobs.rs"]
+mod jobs;
+#[allow(dead_code)]
+#[path = "../src/jobs_registry.rs"]
+mod jobs_registry;
+#[allow(dead_code)]
+#[path = "../src/metrics.rs"]
+mod metrics;
+
+use honkbox_api_types::JobInfo;
+use jobs::{AdmissionOutcome, JobPhase};
+use jobs_registry::{JobKind, Registry};
+
+/// Every admission outcome maps to exactly one existing status/reason pair,
+/// and to the phase transition the wire already names.
+#[test]
+fn admission_outcomes_map_to_status_code_and_reason() {
+    let cases = [
+        (
+            AdmissionOutcome::AcquiredFast,
+            None,
+            "acquired_fast",
+            JobPhase::Admitted,
+        ),
+        (
+            AdmissionOutcome::AcquiredAfterQueue,
+            None,
+            "acquired_after_queue",
+            JobPhase::Admitted,
+        ),
+        (
+            AdmissionOutcome::RejectedOversized,
+            Some(503),
+            "oversized",
+            JobPhase::Rejected,
+        ),
+        (
+            AdmissionOutcome::RejectedNoWait,
+            Some(429),
+            "no_wait",
+            JobPhase::Rejected,
+        ),
+        (
+            AdmissionOutcome::RejectedQueueFull,
+            Some(429),
+            "queue_full",
+            JobPhase::Rejected,
+        ),
+        (
+            AdmissionOutcome::RejectedTimeout,
+            Some(429),
+            "queue_timeout",
+            JobPhase::Rejected,
+        ),
+        (
+            AdmissionOutcome::CancelledQueued,
+            Some(429),
+            "cancelled_queued",
+            JobPhase::Rejected,
+        ),
+    ];
+    for (outcome, status, reason, phase) in cases {
+        assert_eq!(outcome.status(), status, "{outcome:?}");
+        assert_eq!(outcome.reason(), reason, "{outcome:?}");
+        assert_eq!(outcome.job_phase(), phase, "{outcome:?}");
+    }
+}
+
+/// Phases reuse the existing job event vocabulary; queued and rejected have
+/// no event today, so they must not invent one.
+#[test]
+fn job_phases_map_to_existing_event_names() {
+    let cases = [
+        (JobPhase::Queued, None),
+        (JobPhase::Admitted, Some("job_registered")),
+        (JobPhase::Running, Some("job_registered")),
+        (JobPhase::CancelRequested, Some("job_cancelled")),
+        (JobPhase::Finished, Some("job_finished")),
+        (JobPhase::Cancelled, Some("job_finished")),
+        (JobPhase::Rejected, None),
+    ];
+    for (phase, event) in cases {
+        assert_eq!(phase.event_name(), event, "{phase:?}");
+    }
+}
+
+/// Snapshot phase comes from the cancellation token at snapshot time, not
+/// from `interruptible` and not from any completion claim.
+#[test]
+fn snapshot_phase_comes_from_the_cancel_token() {
+    assert_eq!(JobPhase::snapshot(false), JobPhase::Running);
+    assert_eq!(JobPhase::snapshot(false).label(), "running");
+    assert_eq!(JobPhase::snapshot(true), JobPhase::CancelRequested);
+    assert_eq!(JobPhase::snapshot(true).label(), "cancel_requested");
+}
+
+/// A non-interruptible job whose token was marked still ran to completion:
+/// terminal phase is Finished with `cancelled_token=true`, never Cancelled.
+#[test]
+fn non_interruptible_cancel_then_complete_is_finished_with_cancelled_token() {
+    let cancelled_token = true;
+    let interruptible = false;
+    let early_stop_observed = interruptible; // no stop observed
+    let phase = JobPhase::terminal(early_stop_observed);
+    assert_eq!(phase, JobPhase::Finished);
+    assert_eq!(phase.label(), "finished");
+    assert_eq!(phase.event_name(), Some("job_finished"));
+    assert!(cancelled_token, "the named token flag is true");
+    assert_ne!(phase, JobPhase::Cancelled);
+
+    // Only an actually observed early stop earns the Cancelled phase.
+    assert_eq!(JobPhase::terminal(true), JobPhase::Cancelled);
+}
+
+/// The registry snapshot carries the additive fields with values derived
+/// from the token, and keeps every pre-existing field intact.
+#[test]
+fn job_list_snapshot_exposes_additive_phase_and_token_flag() {
+    let registry = Registry::default();
+    let guard = registry.register(JobKind::Chat, None, false);
+    let rows = registry.list();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].phase.as_deref(), Some("running"));
+    assert_eq!(rows[0].cancelled_token, Some(false));
+    assert_eq!(rows[0].kind, "chat");
+    assert!(rows[0].started_at_ms > 0);
+    assert!(!rows[0].interruptible);
+
+    assert!(registry.cancel(guard.id()).expect("live id").cancelled);
+    let rows = registry.list();
+    assert_eq!(rows[0].phase.as_deref(), Some("cancel_requested"));
+    assert_eq!(rows[0].cancelled_token, Some(true));
+    assert!(!rows[0].interruptible, "unchanged wire field");
+    drop(guard);
+}
+
+/// The additive fields are optional on the wire: absent when a producer
+/// leaves them `None`, present with values when the registry fills them.
+#[test]
+fn job_info_additive_fields_are_wire_compatible() {
+    let base = JobInfo {
+        id: "job_01ARZ3NDEKTSV4RRFFQ69G5FAZ".to_owned(),
+        kind: "chat".to_owned(),
+        model: None,
+        started_at_ms: 1,
+        interruptible: false,
+        artifacts: None,
+        phase: None,
+        cancelled_token: None,
+    };
+    let old = serde_json::to_value(base).expect("serialize");
+    assert_eq!(old.get("phase"), None);
+    assert_eq!(old.get("cancelled_token"), None);
+    assert_eq!(old["id"], "job_01ARZ3NDEKTSV4RRFFQ69G5FAZ");
+
+    let with_phase = JobInfo {
+        id: "job_01ARZ3NDEKTSV4RRFFQ69G5FAZ".to_owned(),
+        kind: "chat".to_owned(),
+        model: None,
+        started_at_ms: 1,
+        interruptible: false,
+        artifacts: None,
+        phase: Some("cancel_requested".to_owned()),
+        cancelled_token: Some(true),
+    };
+    let value = serde_json::to_value(with_phase).expect("serialize");
+    assert_eq!(value["phase"], "cancel_requested");
+    assert_eq!(value["cancelled_token"], true);
+    assert_eq!(value["id"], old["id"], "no existing field renamed");
+}

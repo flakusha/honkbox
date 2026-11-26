@@ -2,12 +2,12 @@
 
 ## Project Overview
 
-`honkbox` — local-first generative studio in Rust: Stable-Diffusion image generation (txt2img today; LLM chat + Whisper STT / Kokoro TTS planned) behind a single Axum server with an embedded Bun/Vite web UI. Vulkan-first with CPU fallback, backed by a vendored `diffusion-rs` (stable-diffusion.cpp FFI). Early-stage: only the SD txt2img path is implemented; LLM/audio workers are doc-stubs. Design record lives in `.tmp/research/Reviewed*.md` — read before architecture changes. License: AGPL-3.0-or-later (REUSE.toml; GPL-family dependencies banned via `deny.toml`).
+`honkbox` — local-first generative studio in Rust: Stable-Diffusion image generation, LLM chat, Whisper STT / Kokoro TTS, and recognition behind a single Salvo HTTP server with an embedded Bun/Vite web UI. Vulkan-first with CPU fallback, backed by a vendored `diffusion-rs` (stable-diffusion.cpp FFI) plus an opt-in direct-Vulkan Ash backend. `salvo_app::router()` serves all traffic; `salvo_routes/` mounts the shared handlers in `routes/`. Design record lives in `.tmp/research/Reviewed*.md` and `.plan/` — read before architecture changes. License: AGPL-3.0-or-later (REUSE.toml; GPL-family dependencies banned via `deny.toml`).
 
 ## Architecture & Data Flow
 
 ```
-CLI (clap) / HTTP (axum)
+CLI (clap) / HTTP (salvo; shared handlers in routes/)
   → config::load                    crates/server/src/config.rs   (one data_dir knob: --data-dir > HONKBOX_DATA_DIR > [core] data_dir > $XDG_STATE_HOME/honkbox; config at <data_dir>/honkbox.toml → HONKBOX_* env)
   → registry::scan_roots             crates/registry/src/lib.rs    (model-dir scan; slugs llm:<rel> / comfy:<rel>)
   → residency::global().try_reserve  crates/residency/src/lib.rs   (process-wide single GPU slot, RAII Lease)
@@ -15,23 +15,23 @@ CLI (clap) / HTTP (axum)
   → encode_image → jobs::write_bundle crates/server/src/jobs.rs    (<data_dir>/jobs/<ulid>/, .part + fsync + rename)
 ```
 
-- **Trait-seam DI is the core pattern**: everything above the pipeline codes against `SdPipeline` (`generate`/`backend_id`); the server swaps constructors at `crates/server/src/main.rs:288-291`. Backend features forward `server/vulkan → sd-core/vulkan`; `ash-sd` gates the direct-Vulkan skeleton in `crates/ash-backend` (`honkbox-ash-backend`, empty until the server forwards the flag; `generate` still returns an unimplemented error).
-- TS types flow one way: `crates/api-types` (serde + ts-rs + utoipa) → generated `packages/web-ui/src/gen/` (never hand-edit); CI gates drift via `bun run codegen:check` and the server `openapi` subcommand.
+- **Trait-seam DI is the core pattern**: everything above the pipeline codes against `SdPipeline` (`generate`/`backend_id`); the server swaps constructors in `backends::make_sd` and `main.rs::generate`. Backend features forward `server/vulkan → sd-core/vulkan`; `ash-*` features gate the opt-in direct-Vulkan backend in `crates/ash-backend` (device, kernels, checkpoint/tokenizer decoding and partial diffusion stages). The default SD path stays `SdCppPipeline`.
+- TS types flow one way: `crates/api-types` (serde + ts-rs + utoipa) → generated `packages/web-ui/src/gen/` (never hand-edit); the Salvo router's separate `salvo::oapi` document is built in `server/src/salvo_version.rs`. CI gates drift via `bun run codegen:check` and the server `openapi` subcommand.
 
 ## Key Directories
 
 | Path | Purpose |
 |---|---|
-| `crates/server` (`honkbox-server`) | Only binary (`bin` name `honkbox`, shell alias `hbx` documented in README): main.rs (clap subcommands `serve`/`openapi`/`models show`/`generate`), routes.rs, metrics.rs, config.rs, jobs.rs, logging.rs, downloads.rs (`/v1/downloads` supervisor: `.part` + resume + cancel into `<data_dir>/models`)
+| `crates/server` (`honkbox-server`) | Only binary (`bin` name `honkbox`, shell alias `hbx` documented in README): main.rs (clap + Salvo assembly), salvo_app.rs, salvo_routes/, salvo_middleware.rs, salvo_support.rs, salvo_version.rs, routes.rs (shared handlers), metrics.rs, config.rs, jobs.rs, logging.rs, downloads.rs (`/v1/downloads` supervisor: `.part` + resume + cancel into `<data_dir>/models`) |
 | `crates/sd-core` | Diffusion pipeline trait + Stub/SdCpp impls |
-| `crates/registry` | Model-dir scanner (std + serde; serde_json only for GGUF/safetensors header metadata; SQLite/hf-hub are planned, NOT built) |
+| `crates/registry` | Model-dir scanner (std + serde; serde_json for GGUF/safetensors headers; bundled SQLite cache is built; hf-hub is not) |
 | `crates/residency` | GPU-slot ledger (`LazyLock` global, `Mutex` slot, RAII) |
 | `crates/api-types` | DTOs shared Rust↔TS via ts-rs codegen |
-| `crates/llm-worker`, `crates/audio-worker` | Zero-dep doc stubs |
-| `crates/recognition-worker` | Recognition pipelines (stub + barcode) behind `POST /v1/recognize` |
+| `crates/llm-worker`, `crates/audio-worker` | llama.cpp chat, Whisper STT, Kokoro TTS, VAD, optional audio.cpp engine |
+| `crates/recognition-worker` | Barcode + OCR pipelines (optional face detection) behind `POST /v1/recognize` |
 | `crates/external-tools` | Blender/ComfyUI probe-once registry; server reports it at `GET /v1/external-tools` and in `Capabilities` |
 | `packages/web-ui` | Bun/Vite frontend; `src/gen/` is generated |
-| `scripts/` | Bun helpers: `dev.ts` (Vite :5173 + cargo-watch :8080), `vendor-patches.ts` (fetches `vendor/` from `vendor.manifest.toml` pins, then applies the `vendor_patches/` stack), `codegen-openapi-check.ts` |
+| `scripts/` | Bun helpers: `dev.ts` (Vite :5173 + cargo-watch :8080), `vendor-patches.ts` (fetches `vendor/` from `vendor.manifest.toml` pins, then applies the `vendor_patches/` stack), `codegen-openapi-check.ts`, `cleanup-cargo-targets.ts` (dry-run prune of idle Cargo target dirs) |
 | `vendor/` | Fetched scratch (gitignored, never committed) — run `bun scripts/vendor-patches.ts sync` before any cargo command; edit only via `vendor_patches/` + `vendor.manifest.toml` |
 | `.tmp/research/Reviewed*.md` | Canonical design docs (~25) |
 
@@ -48,16 +48,16 @@ bun run spdx           # reuse lint
 cargo run -p honkbox-server -- serve --dev   # server alone; openapi/models show subcommands too
 ```
 
-Linux native deps (CI parity): `cmake clang libvulkan-dev glslang-tools spirv-headers`; `LIBCLANG_PATH` must be exported in every shell.
+Linux native deps (CI parity): `cmake clang libvulkan-dev glslang-tools glslc spirv-headers` (`glslc` is shaderc: every ggml tree resolves it through `find_package(Vulkan COMPONENTS glslc REQUIRED)`, and `glslangValidator` alone does not satisfy a Vulkan build); `LIBCLANG_PATH` must be exported in every shell.
 
 ## Code Conventions & Common Patterns
 
 - **Safety**: workspace-wide `unsafe_code = "forbid"`; clippy `all + pedantic`, warnings denied in CI.
 - **Errors**: hand-rolled enums with `Display` + `Error` (e.g. `SdError`, residency `Busy`); CLI paths return `Result<_, String>` + exit(1). No anyhow/thiserror.
 - **Async**: the compute workers (`crates/llm-worker`, `crates/audio-worker`, `crates/recognition-worker`) stay deliberately sync. Crates that are async by nature may use tokio directly (workspace pin: macros + rt-multi-thread) — `crates/server`, and async registry/probe crates such as `crates/external-tools` (HTTP client + subprocess probes). Blocking work inside an async fn goes on `tokio::task::spawn_blocking`.
-- **State**: `LazyLock` global singletons (residency), axum `with_state(AppConfig)`.
+- **State**: `LazyLock` global singletons (residency); Salvo injects config via `affix_state`, handlers read it through `salvo_support::config`.
 - **Formatting**: dprint (width 100, double quotes) for TS/JSON; `cargo fmt` for Rust; TS strict + `noUncheckedIndexedAccess` + `verbatimModuleSyntax`; oxlint correctness=error.
-- **Stub discipline**: unbuilt features (registry SQLite, llm/audio workers, `.plan/`) exist as zero-dep crates/docs — check what's actually implemented before assuming README scope.
+- **Stub discipline**: check code before trusting scope labels; registry SQLite, workers, and `.plan/` are implemented, while some Ash diffusion stages, external-tool integrations, and opt-in features remain partial or feature-gated.
 
 ## Important Files
 
@@ -65,7 +65,8 @@ Linux native deps (CI parity): `cmake clang libvulkan-dev glslang-tools spirv-he
 - `package.json` — all Bun scripts (single entry point for dev/QA commands)
 - `rust-toolchain.toml` — Rust 1.99.0 (minimal profile + clippy/rustfmt/rust-analyzer)
 - `crates/sd-core/src/lib.rs:84` — `SdPipeline` trait (the seam)
-- `crates/server/src/main.rs` — CLI + pipeline construction (line ~288)
+- `crates/server/src/main.rs` — CLI, pipeline construction, and Salvo server assembly (`serve` at ~491)
+- `crates/server/src/salvo_app.rs` — production router; `salvo_routes/` mounts the shared handlers in `routes/`
 - `vendor.manifest.toml` — fetch pins (full-SHA revs) + ordered vendor patch stack
 - `.github/workflows/ci.yml` — gate job list; release build requires all gates green
 
@@ -73,24 +74,24 @@ Linux native deps (CI parity): `cmake clang libvulkan-dev glslang-tools spirv-he
 
 - **Bun ≥1.4.4 only** for JS (no Node/npm/yarn); `bun install --frozen-lockfile` in CI.
 - Rust via `rust-toolchain.toml` (rustup-managed); standard builds MUST pass `--locked` (build, test, run, clippy) — Cargo.lock is the dep contract, unlocked builds risk silent drift.
-- **Cargo target dir**: builds use the shell-default target dir — never pass `CARGO_TARGET_DIR` ad hoc. Any alternate target dir (speedup side folders, shared caches) requires explicit permission first; `.tmp/` is never acceptable (multi-GB builds bloat worktree scratch shared with sibling lanes).
+- **Cargo target dir**: default is Cargo's own `target/` in the current worktree. Cargo supports a separate build dir per worktree natively via `CARGO_TARGET_DIR` (or `target-dir` in `.cargo/config.toml`) — opt in per command, e.g. `CARGO_TARGET_DIR=/tmp/cargo-honkbox-<lane> cargo test --locked ...`. Side folders and shared caches still require operator approval; never use `.tmp/` (multi-GB builds bloat worktree scratch shared with sibling lanes). Prune stale dirs with `bun run clean:targets` (dry-run) or `bun run clean:targets:apply` (deletes Cargo target dirs idle >24h); pass explicit paths to cover other worktrees.
 - **LLVM**: newest installed LLVM first on `PATH` with its libclang as `LIBCLANG_PATH` (23 as of 2026-11-24 — re-verify with `clang --version`, never hardcode the pin); one version across all lanes, since mixed versions (20 vs 22 seen) force bindgen/`-sys` rebuilds and inflate every target dir.
 - **Effective file budget** (opt-in, mirroring `../loop-lore`): 250 code lines default / 300 ceiling; blank and comment-only lines are free, `// size-allow: N` in the first 512 chars overrides, generated + test files exempt. `bun run size` reports, `bun run size:strict` fails. `bun run lint:padding` enforces a blank line after every multiline TS statement (`--fix` / path arguments supported); neither is in `bun run check` yet because existing files exceed both budgets.
 
 ## Build environment (operator-mandated 2026-11-24)
 
-- **Default cargo target folder**: whatever the OS setup provides — never name
- a path in `AGENTS.md`, never pass `CARGO_TARGET_DIR`. Speedup side folders
- (alternate target dirs, sccache, shared caches) require user confirmation
+- **Default cargo target folder**: Cargo's own `target/` in the worktree unless
+ a per-worktree `CARGO_TARGET_DIR` is opted into as above. Speedup side folders
+ (alternate target dirs, sccache, shared caches) still require user confirmation
  first. The `LLVM` bullet above picks the toolchain; `--locked`, the default
- target dir, and the `.tmp/` build ban are already mandated in the bullets
- above.
+ target dir, and the `.tmp/` build ban otherwise stand.
+- **Vulkan shader builds**: each ggml tree (llama.cpp, whisper.cpp, stable-diffusion.cpp) runs one `vulkan-shaders-gen` process per `.comp` source with up to `min(16, nproc)` `glslc` children (~65-85 MB RSS each), multiplied by the build tool's parallelism and by every lane building at the time; on a 32-core host a `glslc` process invoked the OOM killer while 178 `glslc` (9.7 GB) and 30 generators were alive (2026-11-28 23:39). `bun scripts/vendor-patches.ts sync` therefore stages `scripts/glslc-limit/glslc` into `.cargo/glslc-limit/` (Linux only) and `.cargo/config.toml` puts that directory first in `CMAKE_PROGRAM_PATH`, so CMake resolves `glslc` to a wrapper holding one of N per-user kernel `flock` slots for the compiler's lifetime. `HONKBOX_GLSLC_JOBS` sets N (default `min(16, online CPUs)`, `0` disables the limit). CMake resolves the compiler once per build dir, so an already-configured `-sys` crate keeps its cached `glslc` until its build dir is recreated (`cargo clean -p <crate>`); a CMake cache naming a deleted worktree's `.cargo/glslc-limit/glslc` needs the same cure.
 - Pre-commit hooks in `.githooks/` — activate with `bun run hooks:install`, verify with `bun run hooks:check`. Staged gates: dprint fmt + restage (TS/JSON), oxlint (TS), workspace `cargo fmt --all -- --check` (Rust), `sh -n` (shell), partial-staging guard, hook self-check. Generated files are not blocked here; `codegen:check` in pre-push/CI catches drift. Markdown is intentionally NOT dprint-gated.
-- Planning tooling (`.plan/` tickets with `TASK|FEAT|BUG-<slug>.md` + `Status/Priority/Epic` headers, giwt worktrees) is **specified but not yet adopted** — see `.tmp/research/ReviewedDocs-Ticketing.md`.
+- Planning tooling is active: `.plan/` tickets (`TASK|FEAT|BUG-<slug>.md` + `Status/Priority/Epic` headers), epics, and giwt worktrees. Generated `.plan/` artifacts (`epics-index.md`, `feature-matrix.md`, `interconnect.{md,json}`, `code-map.json`, `tickets/index.json{,.stamp}`) are gitignored: regenerate locally with `giwt sync`/`giwt plan`, never commit them; edit only the hand-authored tickets and epics.
 
 ## Testing & QA
 
-- Rust: inline `#[cfg(test)]` modules per crate + integration tests `crates/server/tests/{health,models,metrics,cancel,downloads,swap}.rs` (axum `tower::ServiceExt::oneshot`; use `#[path = "../src/routes.rs"]` + `#[path = "../src/metrics.rs"]` since server is bin-only).
+- Rust: inline `#[cfg(test)]` modules per crate + integration tests `crates/server/tests/{health,models,metrics,cancel,downloads,swap}.rs` (Salvo `TestServer`; use `#[path = "../src/routes.rs"]` + `#[path = "../src/metrics.rs"]` since server is bin-only).
 - TS: `bun test --isolate --pass-with-no-tests`; `scripts/pre-commit-hook.test.ts` exercises the `.githooks/pre-commit` hook with per-test shims.
 - Per-crate: `bun run test:core|test:server|test:registry|…` (each `cargo test --locked -p honkbox-<crate>`).
 - CI matrix: `test-rs` 3-OS (Linux Vulkan default features; Windows/macOS `--no-default-features` CPU-only) + `lavapipe` CPU-Vulkan smoke + lcov coverage (collected, **no threshold gate**).

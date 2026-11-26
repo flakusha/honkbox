@@ -7,11 +7,11 @@ use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
-use axum::http::{Extensions, HeaderMap, StatusCode, Version as HttpVersion, header};
 use honkbox_api_types::ModelCatalog;
 use honkbox_audio_worker::{SttPipeline, TtsPipeline};
 use honkbox_llm_worker::LlmPipeline;
 use honkbox_recognition_worker::RecognitionPipeline;
+use salvo::http::{HeaderMap, StatusCode, Version as HttpVersion, header};
 
 /// Runtime switch for the UI fallback plus the shared inference pipelines.
 ///
@@ -115,7 +115,7 @@ impl AppConfig {
 }
 
 /// Deliberate request-body ceiling for the whole router (H1, ReviewedAudio):
-/// axum's default 2 MiB caps audio uploads at ~65 s of 16 kHz mono s16
+/// A default 2 MiB body cap would limit audio uploads to ~65 s of 16 kHz mono s16
 /// (48000 Hz mono s16 would be ~22 s), which breaks any real recording.
 /// 64 MiB = 10 minutes of 48 kHz mono s16le (`48_000 * 2 * 600 = 57.6 MB`)
 /// with headroom for multipart framing and the octet-stream RIFF sniff —
@@ -152,12 +152,12 @@ pub(crate) const SPEECH_INPUT_MAX_CHARS: usize = 4096;
 /// (`DefaultPredicate`'s `NotForContentType` arm); it keys on the
 /// `Content-Range` header instead so arbitrary artifact content types are
 /// covered, and plain 200 downloads still compress when negotiated.
-#[allow(dead_code)] // axum compression predicate fixture; salvo compression is in salvo_middleware
+#[allow(dead_code)] // compression predicate fixture; salvo compression is in salvo_middleware
 pub(crate) fn partial_content_stays_plain(
     _: StatusCode,
     _: HttpVersion,
     headers: &HeaderMap,
-    _: &Extensions,
+    _: &salvo::http::Request,
 ) -> bool {
     !headers.contains_key(header::CONTENT_RANGE)
 }

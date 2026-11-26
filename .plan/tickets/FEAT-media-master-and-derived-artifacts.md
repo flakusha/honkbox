@@ -194,3 +194,5 @@ cargo test --locked -p honkbox-server --test job_content
 bun run codegen:check
 bun run check
 ```
+
+git issue: cca71b5

@@ -1,0 +1,51 @@
+// Provenance: original (test-only grouped-int8 cooperative-matrix GEMM tile; no upstream derivative).
+// License: AGPL-3.0-or-later via REUSE.toml (repo has no per-file SPDX headers).
+// Host contract: m/n are non-zero multiples of 16; k is a multiple of 32.
+// Each 32-wide k group shares one scale for both operands, so the exact i32
+// group accumulator is scaled once and added to an f32 accumulator.
+#version 450
+#extension GL_KHR_memory_scope_semantics : enable
+#extension GL_KHR_cooperative_matrix : enable
+#extension GL_EXT_shader_explicit_arithmetic_types : enable
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, binding = 0) readonly buffer A { int8_t lhs[]; };
+layout(std430, binding = 1) readonly buffer B { int8_t rhs[]; };
+layout(std430, binding = 2) buffer C { float result[]; };
+layout(std430, binding = 3) readonly buffer Shape { uint dims[4]; }; // m, k, n, group
+layout(std430, binding = 4) readonly buffer Scales { float scales[]; }; // lhs groups, rhs groups
+
+void main() {
+    uint m = dims[0];
+    uint k = dims[1];
+    uint n = dims[2];
+    uint group = dims[3];
+    uint groups = k / group;
+    uint tiles_n = n / 16u;
+    uint tid = gl_GlobalInvocationID.x;
+    uint row = (tid / tiles_n) * 16u;
+    uint col = (tid % tiles_n) * 16u;
+    if (row >= m || col >= n) {
+        return;
+    }
+
+    coopmat<int8_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA> ma;
+    coopmat<int8_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB> mb;
+    coopmat<int32_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> acc;
+    coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> sum =
+        coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>(0);
+
+    for (uint g = 0; g < groups; ++g) {
+        acc = coopmat<int32_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>(0);
+        for (uint t = 0; t < 2u; ++t) {
+            uint tile = g * 2u + t;
+            coopMatLoad(ma, lhs, row * k + tile * 16u, k, gl_CooperativeMatrixLayoutRowMajor);
+            coopMatLoad(mb, rhs, tile * 16u * n + col, n, gl_CooperativeMatrixLayoutRowMajor);
+            acc = coopMatMulAdd(ma, mb, acc);
+        }
+        float scale = scales[g] * scales[groups + g];
+        sum = sum + coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>(acc) * scale;
+    }
+    coopMatStore(sum, result, row * n + col, n, gl_CooperativeMatrixLayoutRowMajor);
+}

@@ -1,17 +1,19 @@
 //! Serving gates for curated model licenses (TASK-model-license-registry).
 //!
 //! One refusal shape, mapped to the `OpenAI` error envelope by the route
-//! (412 + named code). The gate runs before GPU admission and before any
-//! bundle write, so a refusal leaves no job, no lease and no partial bundle.
+//! (412 + named code). Refusals are opt-in: `[licenses] enforce = true` (or
+//! `HONKBOX_LICENSES_ENFORCE=true`). By default curated license facts are
+//! reported in capabilities and job sidecars only — the provider of inference
+//! decides which weights an operator loads.
 //!
-//! Fail-closed scope: a curated row with no license is refused. An
+//! With enforcement on, a curated row with no license is refused. An
 //! undeclared local file stays local-only (served with the existing warning)
 //! — making every scan hit unservable would break local LoRA/checkpoint use.
 
 use std::fmt;
 
-use axum::http::StatusCode;
 use honkbox_api_types::ModelCatalog;
+use salvo::http::StatusCode;
 
 use crate::catalog::licenses::{self, LicenseRecord};
 use crate::config;
@@ -34,6 +36,15 @@ pub(crate) enum LicenseRefusal {
         slug: String,
         terms_url: Option<String>,
     },
+    /// A declared family is absent, misnamed or has an empty model slug.
+    DeclarationInvalid {
+        reason: &'static str,
+    },
+    /// The declared family does not accept one of the requested conditioning fields.
+    UnsupportedConditioning {
+        slug: String,
+        field: &'static str,
+    },
 }
 
 impl LicenseRefusal {
@@ -44,6 +55,8 @@ impl LicenseRefusal {
             Self::Territory { .. } => "model_license_territory",
             Self::Gated { .. } => "model_license_gated",
             Self::NonCommercial { .. } => "model_license_non_commercial",
+            Self::DeclarationInvalid { .. } => "model_family_declaration_invalid",
+            Self::UnsupportedConditioning { .. } => "model_conditioning_unsupported",
         }
     }
 
@@ -73,6 +86,12 @@ impl LicenseRefusal {
                 "model {slug:?}: non-commercial weights cannot serve a commercial pipeline; terms: {}",
                 terms_text(terms_url.as_ref())
             ),
+            Self::DeclarationInvalid { reason } => {
+                format!("model family declaration invalid: {reason}")
+            }
+            Self::UnsupportedConditioning { slug, field } => {
+                format!("model {slug:?}: unsupported conditioning field {field:?}")
+            }
         }
     }
 }
@@ -122,15 +141,17 @@ fn local_only_record() -> LicenseRecord {
 }
 
 /// Refusal logic over an already-resolved record (the test seam: keeps the
-/// gate branches independent of the shipped manifest).
+/// gate branches independent of the shipped manifest). With `enforce = false`
+/// the curated record is returned unchanged: facts without policy.
 pub(crate) fn check(
     slug: &str,
     record: Option<LicenseRecord>,
     config: &config::Config,
 ) -> Result<LicenseRecord, LicenseRefusal> {
-    let Some(record) = record else {
-        return Ok(local_only_record());
-    };
+    let record = record.unwrap_or_else(local_only_record);
+    if !config.enforce {
+        return Ok(record);
+    }
     if record.license.trim().is_empty() {
         return Err(LicenseRefusal::MissingRecord);
     }
@@ -170,7 +191,7 @@ pub(crate) fn check(
     Ok(record)
 }
 
-/// Resolve `slug` against the live catalog, then apply the license policy.
+/// Resolve `slug` against the live catalog, then apply the opt-in license policy.
 pub(crate) fn gate(
     slug: &str,
     catalog: &ModelCatalog,

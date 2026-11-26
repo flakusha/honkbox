@@ -23,6 +23,8 @@ mod downloads;
 #[allow(dead_code)]
 #[path = "../src/formats.rs"]
 mod formats;
+#[path = "../src/job_journal.rs"]
+mod job_journal;
 #[allow(dead_code)]
 #[path = "../src/jobs.rs"]
 mod jobs;
@@ -51,24 +53,39 @@ mod texture_postprocess;
 #[path = "../src/swap.rs"]
 mod swap;
 
-use axum::{
-    Router,
-    body::{Body, to_bytes},
-    http::{Request, StatusCode},
-};
+#[allow(dead_code)]
+#[path = "../src/salvo_app.rs"]
+mod salvo_app;
+#[allow(dead_code)]
+#[path = "../src/salvo_middleware.rs"]
+mod salvo_middleware;
+#[allow(dead_code)]
+#[path = "../src/salvo_routes/mod.rs"]
+mod salvo_routes;
+#[allow(dead_code)]
+#[path = "../src/salvo_support.rs"]
+mod salvo_support;
+#[allow(dead_code)]
+#[path = "../src/salvo_version.rs"]
+mod salvo_version;
+
+#[path = "support/listener.rs"]
+mod listener;
+
 use honkbox_api_types::ModelCatalog;
 use honkbox_audio_worker::{StubStt, StubTts};
 use honkbox_llm_worker::StubLlm;
+use listener::TestServer;
+use reqwest::StatusCode;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, SystemTime};
-use tower::ServiceExt as _;
 
-use routes::{AppConfig, AuthConfig, app};
+use routes::{AppConfig, AuthConfig};
 
-fn test_app() -> Router {
-    app(AppConfig {
+fn test_app() -> Arc<AppConfig> {
+    Arc::new(AppConfig {
         recognition: Arc::new(honkbox_recognition_worker::StubRecognition),
         auth: AuthConfig::default(),
         dev: false,
@@ -110,41 +127,25 @@ fn test_app() -> Router {
 
 #[tokio::test]
 async fn metrics_lines_present_after_request() {
-    let app = test_app();
+    let config = test_app();
+    let server = TestServer::start(salvo_app::router(&config)).await;
 
     // One counted request first.
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri("/v1/models")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
+    let counted = server.get("/v1/models").await;
+    assert_eq!(counted.status, StatusCode::OK);
 
-    let response = app
-        .oneshot(
-            Request::builder()
-                .uri("/metrics")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
+    let response = server.get("/metrics").await;
+    assert_eq!(response.status, StatusCode::OK);
     let content_type = response
-        .headers()
+        .headers
         .get("content-type")
         .and_then(|value| value.to_str().ok())
         .expect("content-type header")
         .to_owned();
     assert!(content_type.starts_with("text/plain"), "{content_type}");
 
-    let body = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
-    let body = String::from_utf8_lossy(&body);
+    let body = response.text();
+    let body = body.as_str();
     assert!(body.contains("# HELP honkbox_build_info"));
     assert!(body.contains("honkbox_build_info{version=\""));
     assert!(body.contains("# TYPE honkbox_requests_total counter"));
@@ -196,6 +197,7 @@ async fn metrics_lines_present_after_request() {
     assert!(body.contains("honkbox_model_loads_total{kind=\"vae\",reason=\"manual\"} 0"));
     assert!(body.contains("honkbox_swap_evictions_total{kind=\"vae\"} 0"));
     assert!(body.ends_with('\n'));
+    server.shutdown().await;
 }
 
 fn fresh_gc_root() -> PathBuf {
@@ -236,6 +238,8 @@ impl Drop for CleanupGcRoot {
 /// Counters are process-wide, so assertions compare deltas, never totals.
 #[test]
 fn gc_reclaim_counters_increase_after_expired_sweep() {
+    const ENTRIES: &str = "honkbox_gc_entries_total";
+    const BYTES: &str = "honkbox_gc_reclaimed_bytes_total";
     let base = fresh_gc_root();
     let _cleanup = CleanupGcRoot(base.clone());
     let jobs_root = base.join("jobs");
@@ -256,8 +260,6 @@ fn gc_reclaim_counters_increase_after_expired_sweep() {
         .set_times(times)
         .expect("backdate blob");
 
-    const ENTRIES: &str = "honkbox_gc_entries_total";
-    const BYTES: &str = "honkbox_gc_reclaimed_bytes_total";
     let before = metrics::exposition();
     let before_entries = metric_value(&before, ENTRIES, "expired");
     let before_bytes = metric_value(&before, BYTES, "expired");

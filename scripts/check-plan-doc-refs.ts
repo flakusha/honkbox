@@ -39,6 +39,7 @@ function walk(dir: string): string[] {
     if (statSync(full).isDirectory()) out.push(...walk(full));
     else if (entry.endsWith(".md")) out.push(full);
   }
+
   return out;
 }
 
@@ -57,6 +58,7 @@ for (const file of walk(planDir)) {
       tmpRefs++;
       continue;
     }
+
     if (!repoPrefixes.some((prefix) => path.startsWith(prefix))) continue;
     checked++;
     if (existsSync(resolve(root, path))) continue;
@@ -99,6 +101,7 @@ for (const ticketFile of ticketFiles) {
     unlistedTickets++;
     continue;
   }
+
   if (!readFileSync(resolve(epicsDir, epicFile), "utf8").includes(ticketFile)) unlistedTickets++;
 }
 
@@ -114,6 +117,7 @@ for (const ticketFile of ticketFiles) {
     .split("\n")
     .slice(0, 20)
     .join("\n");
+
   const raw = /^Status:\s*(.+)$/m.exec(header)?.[1]?.trim() ?? "";
   const word = STATUS_WORDS.find((w) => raw.toLowerCase().startsWith(w));
   if (word) ticketStatus.set(ticketFile, word);
@@ -143,6 +147,7 @@ for (const epicFile of epicFiles) {
       statusDrift.push(
         `epics/${epicFile}:${index + 1}: ${ref} claimed "${claimed}", header says "${actual}"`,
       );
+
       break;
     }
   });
@@ -151,10 +156,12 @@ for (const epicFile of epicFiles) {
 console.log(
   `plan_md_files=${walk(planDir).length} repo_refs_checked=${checked} tmp_refs_skipped=${tmpRefs}`,
 );
+
 console.log(
   `advisory: missing_path=${advisory.length} orphan_ticket_refs=${orphanTicketRefs}`
     + ` tickets_not_indexed_by_epic=${unlistedTickets} epic_status_drift=${statusDrift.length}`,
 );
+
 for (const entry of statusDrift.sort()) console.log(`status drift: ${entry}`);
 for (const entry of dangling.sort()) console.error(`DANGLING: ${entry}`);
 
@@ -162,4 +169,5 @@ if (dangling.length > 0) {
   console.error(`${dangling.length} dangling plan reference(s)`);
   process.exit(1);
 }
+
 console.log("all intra-repo plan references resolve");

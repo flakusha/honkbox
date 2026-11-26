@@ -352,6 +352,11 @@ pub struct VulkanDevice {
     pub instance_version: Option<u32>,
     /// The selected physical device.
     pub info: PhysicalDeviceInfo,
+    /// Test-only cooperative-matrix capability of the selected device.
+    /// `None` without the `coopmat` feature or when the driver lacks the
+    /// extension/feature/shape needed by the baseline shader.
+    #[cfg(feature = "coopmat")]
+    pub coopmat: Option<crate::coopmat::CoopMatCaps>,
 }
 
 impl std::fmt::Debug for VulkanDevice {
@@ -375,14 +380,33 @@ impl VulkanDevice {
     /// [`VkError::NoDevices`], [`VkError::NoComputeQueue`], or wrapped API
     /// failures ([`VkError::Instance`] / [`VkError::Device`]).
     pub fn headless() -> Result<Self, VkError> {
+        Self::headless_index(None)
+    }
+
+    /// Test-only selector for same-window A/B benchmarks: `Some(index)` picks
+    /// exactly that enumerated device, `None` uses the normal preference.
+    #[doc(hidden)]
+    pub fn headless_index(index: Option<usize>) -> Result<Self, VkError> {
         let entry = raw::load_entry()?;
         let instance_version = raw::instance_version(&entry)?;
         let instance = raw::create_instance(&entry)?;
         let devices = PhysicalDeviceInfo::enumerate(&instance)?;
-        let info = select_device(&devices)?.clone();
+        let info = match index {
+            Some(index) => devices.get(index).ok_or(VkError::NoDevices)?.clone(),
+            None => select_device(&devices)?.clone(),
+        };
         let queue_family = info
             .compute_queue_family
             .expect("select_device only returns compute-capable devices");
+        #[cfg(feature = "coopmat")]
+        let coopmat = crate::coopmat::probe(&entry, &instance, &info);
+        #[cfg(feature = "coopmat")]
+        let (device, queue) = if coopmat.is_some() {
+            raw::create_logical_device_coopmat(&instance, info.handle, queue_family)?
+        } else {
+            raw::create_logical_device(&instance, info.handle, queue_family)?
+        };
+        #[cfg(not(feature = "coopmat"))]
         let (device, queue) = raw::create_logical_device(&instance, info.handle, queue_family)?;
         Ok(Self {
             entry,
@@ -392,6 +416,8 @@ impl VulkanDevice {
             queue_family,
             instance_version,
             info,
+            #[cfg(feature = "coopmat")]
+            coopmat,
         })
     }
 

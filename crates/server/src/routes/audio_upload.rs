@@ -6,25 +6,32 @@
 
 use std::sync::Arc;
 
-use axum::{
-    Json,
-    body::Bytes,
-    extract::{Query, State},
-    http::{HeaderMap, StatusCode, header},
-    response::{IntoResponse, Response},
-};
 use honkbox_api_types::{SynthesizeRequest, Transcript, TranscriptSegment};
 use honkbox_audio_worker::{
     SttPipeline, SynthesizeRequest as WorkerSynthRequest, SynthesizedAudio,
     TranscribeRequest as WorkerTranscribeRequest, Transcript as WorkerTranscript, TtsPipeline,
     decode_wav, encode_wav,
 };
+use salvo::http::{HeaderMap, StatusCode, header};
+use salvo::prelude::Response;
+use serde::Deserialize;
 
-use super::chat_prep::{TranscribeQuery, admit_then_register, clamp_ttl_seconds, with_job_id};
+use super::audio_multipart::{bytes_response, json_response, with_job_id};
+use super::chat_prep::{admit_then_register, clamp_ttl_seconds};
 // The multipart helpers now live in `audio_multipart`; re-exported so the
 // sibling `audio_transcriptions` routes keep a single import path.
 
 use super::{AppConfig, SPEECH_INPUT_MAX_CHARS, validate_model};
+
+/// Native `/v1/transcribe` query, mirrored here so the Salvo adapter owns
+/// its own wire type instead of borrowing a framework-shaped helper module.
+#[derive(Debug, Deserialize)]
+pub(crate) struct AudioTranscribeQuery {
+    pub(crate) model: Option<String>,
+    pub(crate) language: Option<String>,
+    pub(crate) sample_rate: Option<u32>,
+    pub(crate) ttl_seconds: Option<u64>,
+}
 
 /// `POST /v1/transcribe`: content-type dispatch (`audio/wav` → `decode_wav`,
 /// `audio/pcm-s16le` → raw LE bytes + required `?sample_rate=`), then the
@@ -41,10 +48,24 @@ use super::{AppConfig, SPEECH_INPUT_MAX_CHARS, validate_model};
     )
 )]
 pub(crate) async fn post_transcribe(
-    State(config): State<AppConfig>,
-    Query(query): Query<TranscribeQuery>,
+    config: AppConfig,
+    query: AudioTranscribeQuery,
     headers: HeaderMap,
-    body: Bytes,
+    body: Vec<u8>,
+) -> Response {
+    match transcribe(config, query, headers, body).await {
+        Ok(response) => response,
+        Err((status, message)) => {
+            bytes_response(status, "text/plain; charset=utf-8", message.into_bytes())
+        }
+    }
+}
+
+async fn transcribe(
+    config: AppConfig,
+    query: AudioTranscribeQuery,
+    headers: HeaderMap,
+    body: Vec<u8>,
 ) -> Result<Response, (StatusCode, String)> {
     let catalog = config.catalog_snapshot();
     validate_model(
@@ -102,26 +123,34 @@ pub(crate) async fn post_transcribe(
         crate::jobs_registry::JobKind::Transcribe,
         (!worker_req.model.is_empty()).then_some(worker_req.model.clone()),
         false,
-    )?;
+    )
+    .map_err(|(code, message)| (status_from(code.as_u16()), message))?;
     let out = run_transcription(config.stt.clone(), worker_req, sample_rate, pcm, lease).await?;
     Ok(with_job_id(
-        Json(Transcript {
-            backend_id: out.backend_id,
-            text: out.text,
-            segments: out
-                .segments
-                .into_iter()
-                .map(|segment| TranscriptSegment {
-                    start_ms: segment.start_ms,
-                    end_ms: segment.end_ms,
-                    text: segment.text,
-                })
-                .collect(),
-            millis: out.millis,
-        })
-        .into_response(),
+        json_response(
+            StatusCode::OK,
+            &Transcript {
+                backend_id: out.backend_id,
+                text: out.text,
+                segments: out
+                    .segments
+                    .into_iter()
+                    .map(|segment| TranscriptSegment {
+                        start_ms: segment.start_ms,
+                        end_ms: segment.end_ms,
+                        text: segment.text,
+                    })
+                    .collect(),
+                millis: out.millis,
+            },
+        ),
         job.id(),
     ))
+}
+
+/// Convert a wire status code from a shared helper into Salvo's type.
+pub(super) fn status_from(code: u16) -> StatusCode {
+    StatusCode::from_u16(code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
 }
 
 /// `POST /v1/synthesize`: JSON in, WAV bytes out (`audio/wav`).
@@ -136,9 +165,18 @@ pub(crate) async fn post_transcribe(
         (status = 500, description = "Synthesis failed")
     )
 )]
-pub(crate) async fn post_synthesize(
-    State(config): State<AppConfig>,
-    Json(req): Json<SynthesizeRequest>,
+pub(crate) async fn post_synthesize(config: AppConfig, req: SynthesizeRequest) -> Response {
+    match synthesize(config, req).await {
+        Ok(response) => response,
+        Err((status, message)) => {
+            bytes_response(status, "text/plain; charset=utf-8", message.into_bytes())
+        }
+    }
+}
+
+async fn synthesize(
+    config: AppConfig,
+    req: SynthesizeRequest,
 ) -> Result<Response, (StatusCode, String)> {
     // Same boundary as `/v1/audio/speech` (TASK-speech-input-cap): this is
     // the native twin of the OpenAI-shaped route — same worker, same
@@ -177,11 +215,12 @@ pub(crate) async fn post_synthesize(
         crate::jobs_registry::JobKind::Synthesize,
         (!worker_req.model.is_empty()).then_some(worker_req.model.clone()),
         false,
-    )?;
+    )
+    .map_err(|(code, message)| (status_from(code.as_u16()), message))?;
     let audio = run_synthesis(config.tts.clone(), worker_req, lease).await?;
     let wav = encode_wav(audio.sample_rate, &audio.pcm16);
     Ok(with_job_id(
-        ([(header::CONTENT_TYPE, "audio/wav")], wav).into_response(),
+        bytes_response(StatusCode::OK, "audio/wav", wav),
         job.id(),
     ))
 }

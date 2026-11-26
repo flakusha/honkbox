@@ -34,3 +34,6 @@ Resources: per-test job dirs; no shared GPU slot or fixed port
 - Gate run this turn: `cargo fmt --all -- --check` clean, `giwt plan check-links` clean. Product tests intentionally NOT run per operator instruction.
 - Partial outputs stay explicit; cancel between units writes no bundle,
   same as the existing route.
+
+
+git issue: 8906656

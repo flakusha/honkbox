@@ -74,3 +74,5 @@ The required-Vulkan test owns the exclusive device lease and records the selecte
 ## Non-goals
 
 MOSS-Image or Qwen-Image execution; text encoders; VAE decode; classifier-free guidance branch policy; mixed-segment/prefix-cache attention; Turbo assets; HTTP DTOs/routes; model admission or availability flags; real checkpoints; downloads, conversion or bundled weights; multi-GPU; quality, speed or memory claims.
+
+git issue: b66ad4b

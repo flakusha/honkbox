@@ -24,6 +24,8 @@ mod downloads;
 #[allow(dead_code)]
 #[path = "../src/formats.rs"]
 mod formats;
+#[path = "../src/job_journal.rs"]
+mod job_journal;
 #[allow(dead_code)]
 #[path = "../src/jobs.rs"]
 mod jobs;
@@ -51,20 +53,37 @@ mod swap;
 #[path = "../src/texture_postprocess.rs"]
 mod texture_postprocess;
 
+#[allow(dead_code)]
+#[path = "../src/salvo_app.rs"]
+mod salvo_app;
+#[allow(dead_code)]
+#[path = "../src/salvo_middleware.rs"]
+mod salvo_middleware;
+#[path = "../src/salvo_routes/mod.rs"]
+mod salvo_routes;
+#[allow(dead_code)]
+#[path = "../src/salvo_support.rs"]
+mod salvo_support;
+#[allow(dead_code)]
+#[path = "../src/salvo_version.rs"]
+mod salvo_version;
+
+#[path = "support/listener.rs"]
+mod listener;
+
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
-use axum::body::{Body, to_bytes};
-use axum::http::{Request, StatusCode};
 use honkbox_api_types::ModelCatalog;
 use honkbox_audio_worker::{StubStt, StubTts};
 use honkbox_llm_worker::StubLlm;
+use listener::TestServer;
+use reqwest::StatusCode;
 use serde_json::{Value, json};
-use tower::ServiceExt as _;
 
-use routes::{AppConfig, AuthConfig, app, set_env_var};
+use routes::{AppConfig, AuthConfig, set_env_var};
 
 // The training lease is process-global; serialize this test with other GPU tests.
 static SLOT_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -76,8 +95,8 @@ fn tmp_dir(name: &str) -> PathBuf {
     dir
 }
 
-fn app_with(data_dir: &Path) -> axum::Router {
-    app(AppConfig {
+async fn app_with(data_dir: &Path) -> TestServer {
+    let config = Arc::new(AppConfig {
         auth: AuthConfig::default(),
         dev: false,
         web_dist_dir: "web-dist".into(),
@@ -112,7 +131,8 @@ fn app_with(data_dir: &Path) -> axum::Router {
             Some(data_dir.to_path_buf()),
             config::DEFAULT_ARTIFACT_MAX_BYTES,
         )),
-    })
+    });
+    TestServer::start(salvo_app::router(&config)).await
 }
 
 /// Fake python: `--help` probes clean; each stage logs argv and the train
@@ -166,38 +186,21 @@ exit 0
     std::fs::set_permissions(&python, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
-async fn post(app: &axum::Router, path: &str, body: Value) -> (StatusCode, Value) {
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri(path)
-                .header("content-type", "application/json")
-                .body(Body::from(body.to_string()))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    let status = response.status();
-    let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
-    let value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+async fn post(server: &TestServer, path: &str, body: Value) -> (StatusCode, Value) {
+    let response = server.post_json(path, &body).await;
+    let status = response.status;
+    let value = serde_json::from_slice(&response.body).unwrap_or(Value::Null);
     (status, value)
 }
 
-async fn get(app: &axum::Router, path: &str) -> (StatusCode, Value) {
-    let response = app
-        .clone()
-        .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
-        .await
-        .unwrap();
-    let status = response.status();
-    let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
-    let value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+async fn get(server: &TestServer, path: &str) -> (StatusCode, Value) {
+    let response = server.get(path).await;
+    let status = response.status;
+    let value = serde_json::from_slice(&response.body).unwrap_or(Value::Null);
     (status, value)
 }
 
-async fn wait_state(app: &axum::Router, id: &str, wanted: &str) -> Value {
+async fn wait_state(app: &TestServer, id: &str, wanted: &str) -> Value {
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
         let (_, status) = get(app, &format!("/v1/fizgig/jobs/{id}")).await;
@@ -215,7 +218,7 @@ async fn wait_state(app: &axum::Router, id: &str, wanted: &str) -> Value {
 
 /// The probe is refreshed on the blocking pool, so capability flips are
 /// observed asynchronously even in the test harness.
-async fn wait_capability(app: &axum::Router, wanted: bool) -> Value {
+async fn wait_capability(app: &TestServer, wanted: bool) -> Value {
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
         let (_, caps) = get(app, "/v1/capabilities").await;
@@ -264,7 +267,7 @@ async fn fizgig_train_lifecycle_with_fake_cli() {
     set_env_var("HONKBOX_FIZGIG_GRACE_SECS", Some("1"));
     set_env_var("HONKBOX_FIZGIG_PROBE_TTL_SECS", Some("1"));
 
-    let app = app_with(&data_dir);
+    let app = app_with(&data_dir).await;
     let caps = wait_capability(&app, true).await;
     assert_eq!(caps["features"]["fizgig"], true, "probe: {caps}");
 
@@ -348,22 +351,8 @@ async fn fizgig_train_lifecycle_with_fake_cli() {
     let (status, err) = post(&app, "/v1/fizgig/train", outside).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "text encoder root: {err}");
 
-    // Curated weight terms are enforced before admission. These file names
-    // match the shipped restricted rows (gated/NC and territory-excluded).
-    let gated_weights = models.join("ae.safetensors");
-    std::fs::write(&gated_weights, b"gated").unwrap();
-    let mut restricted = valid.clone();
-    restricted["dit"] = json!(gated_weights.to_str().unwrap());
-    let (status, err) = post(&app, "/v1/fizgig/train", restricted).await;
-    assert_eq!(status, StatusCode::PRECONDITION_FAILED, "gated: {err}");
-    assert_eq!(err["error"]["code"], "model_license_gated");
-    let territory_weights = models.join("model.safetensors");
-    std::fs::write(&territory_weights, b"territory").unwrap();
-    let mut restricted = valid.clone();
-    restricted["dit"] = json!(territory_weights.to_str().unwrap());
-    let (status, err) = post(&app, "/v1/fizgig/train", restricted).await;
-    assert_eq!(status, StatusCode::PRECONDITION_FAILED, "territory: {err}");
-    assert_eq!(err["error"]["code"], "model_license_territory");
+    // Curated weight terms are informational by default; the license gate is
+    // opt-in. Default-inert semantics are covered by --test licenses.
 
     let (status, accepted) = post(&app, "/v1/fizgig/train", valid.clone()).await;
     assert_eq!(

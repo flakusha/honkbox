@@ -9,7 +9,9 @@ Research: `.tmp/research/llm-runtime-memory-2026-11-25.md`,
 `.tmp/research/determinism-extended-fields-2026-11-25.md`,
 `.tmp/research/residency-extended-fields-2026-11-25.md`,
 `.tmp/research/comfyui-lane-fields-2026-11-25.md`,
-`.tmp/research/creative-provenance-fields-2026-11-25.md`
+`.tmp/research/creative-provenance-fields-2026-11-25.md`,
+`.tmp/research/workflow-command-orchestration-research-2026-11-26.md`,
+`.tmp/research/command-orchestration-p0-ticket-drafts-2026-11-26.md`
 
 ## Scope
 
@@ -38,6 +40,12 @@ provider routing (`.tmp/research/llama-swap-loop-lore-gaps-2026-11-22.md`).
    future result/prefix cache depends on item 2.
 6. ComfyUI workflow pipelines (typed templates, HTTP+WS, cancel, artifacts).
 7. Blender assets and deferred NeRF/3DGS.
+8. Consumer command orchestration: versioned block/scenario registry, validation
+   and plan preview, linear execution, all-kind committed resource snapshot,
+   and demand-bearing stage admission. P0 starts with
+   `image.generate → image.resize → image.edit`; full DAG scheduling, exact
+   rewrites, durable resume, ComfyUI import, and the loop-lore editor remain
+   later work.
 
 ## Acceptance
 
@@ -96,10 +104,27 @@ hardware measurement.
   managed app + typed `/comfyui/*` reads; readiness/history honesty are filed
   there before the workflow pipeline grows a write surface.
 
+- `epic-persistent-inference-cache.md` — private atomic cache storage,
+  persistent exact OCR results, durable job journals, and version-probed managed
+  llama-server prompt caching. Model-backed reuse remains gated by
+  `TASK-inference-cache-correctness.md`; OCR persistence does not duplicate it.
+
 - `TASK-scheduler-lifecycle-spec.md` — scheduler lifecycle wave-1 follow-up.
 - `TASK-admission-dedupe-analysis.md` — admission dedupe wave-1 follow-up.
 - `TASK-ash-placement-grammar.md` — Ash placement grammar wave-1 follow-up.
 - `TASK-lease-safety-fuzz.md` — lease safety fuzz wave-1 follow-up.
+
+- Command orchestration P0 set (2026-11-27):
+  `FEAT-command-block-registry.md`,
+  `TASK-command-validation-and-plan-preview.md`,
+  `FEAT-command-execution-linear.md`,
+  `TASK-ledger-resource-snapshot.md`, and
+  `TASK-command-stage-admission.md`. The bounded DSL exception is recorded in
+  `FEAT-cli-app-manager.md` and `epic-comfyui-managed-runtime.md`; memory-demand,
+  readout, and cache ownership stay in their existing tickets.
+
+- Grid sweep (2026-11-27): `TASK-grid-sweep-axes.md` — additive named axes on
+  `TASK-batch-generation-request.md`; blocked on the batch bundle/sheet shape.
 
 ## Non-goals
 

@@ -7,6 +7,8 @@
 #[path = "../src/admission.rs"]
 mod admission;
 #[allow(dead_code)]
+// routes.rs also includes src/apps.rs, so this second load is intentional.
+#[allow(clippy::duplicate_mod)]
 #[path = "../src/apps.rs"]
 mod apps;
 #[allow(dead_code)]
@@ -27,6 +29,8 @@ mod downloads;
 #[allow(dead_code)]
 #[path = "../src/formats.rs"]
 mod formats;
+#[path = "../src/job_journal.rs"]
+mod job_journal;
 #[allow(dead_code)]
 #[path = "../src/jobs.rs"]
 mod jobs;
@@ -54,25 +58,38 @@ mod swap;
 #[path = "../src/texture_postprocess.rs"]
 mod texture_postprocess;
 
+#[allow(dead_code)]
+#[path = "../src/salvo_app.rs"]
+mod salvo_app;
+#[allow(dead_code)]
+#[path = "../src/salvo_middleware.rs"]
+mod salvo_middleware;
+#[allow(dead_code)]
+#[path = "../src/salvo_routes/mod.rs"]
+mod salvo_routes;
+#[allow(dead_code)]
+#[path = "../src/salvo_support.rs"]
+mod salvo_support;
+#[allow(dead_code)]
+#[path = "../src/salvo_version.rs"]
+mod salvo_version;
+
+#[path = "support/listener.rs"]
+mod listener;
+
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, RwLock};
 use std::time::Duration;
 
-use axum::{
-    Router,
-    body::{Body, to_bytes},
-    http::{Request, StatusCode},
-    response::Response,
-};
 use honkbox_api_types::{ModelCapabilities, ModelCatalog, ModelCatalogEntry, ModelKind};
 use honkbox_audio_worker::{StubStt, StubTts};
 use honkbox_llm_worker::StubLlm;
+use listener::{ResponseEnvelope, TestServer};
+use routes::{AppConfig, AuthConfig};
+use salvo::http::StatusCode;
 use serde_json::{Value, json};
 use tokio_stream::StreamExt as _;
-use tower::ServiceExt as _;
-
-use routes::{AppConfig, AuthConfig, app};
 
 static SLOT_LOCK: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(|| tokio::sync::Mutex::new(()));
 
@@ -125,8 +142,11 @@ fn catalog() -> ModelCatalog {
 }
 
 #[allow(clippy::needless_pass_by_value)]
-fn app_with_sd(data_dir: Option<PathBuf>, sd: Arc<dyn honkbox_sd_core::SdPipeline>) -> Router {
-    app(AppConfig {
+fn app_with_sd(
+    data_dir: Option<PathBuf>,
+    sd: Arc<dyn honkbox_sd_core::SdPipeline>,
+) -> Arc<AppConfig> {
+    Arc::new(AppConfig {
         recognition: Arc::new(honkbox_recognition_worker::StubRecognition),
         auth: AuthConfig::default(),
         dev: false,
@@ -206,34 +226,33 @@ fn classifier(dir: &Path, score: f64, classes: &str) -> PathBuf {
     bin
 }
 
-async fn json_body(response: Response) -> (StatusCode, Value) {
-    let status = response.status();
-    let bytes = to_bytes(response.into_body(), 64 * 1024 * 1024)
-        .await
-        .expect("body bytes");
-    let text = String::from_utf8(bytes.to_vec()).expect("utf8 body");
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "test helper takes the owned envelope from response call sites"
+)]
+fn json_body(response: ResponseEnvelope) -> (StatusCode, Value) {
+    let status = response.status;
+    let text = response.text();
     let parsed = serde_json::from_str(&text)
         .unwrap_or_else(|err| panic!("response not JSON: {err}: {text}"));
     (status, parsed)
 }
 
-async fn generate(app: Router, prompt: &str, delivery: Option<&str>) -> (StatusCode, Value) {
-    let mut builder = Request::builder()
-        .method("POST")
-        .uri("/v1/images/generations")
-        .header("content-type", "application/json");
+async fn generate(
+    app: &Arc<AppConfig>,
+    prompt: &str,
+    delivery: Option<&str>,
+) -> (StatusCode, Value) {
+    let server = TestServer::start(salvo_app::router(app)).await;
+    let mut request = TestServer::client()
+        .post(server.url("/v1/images/generations"))
+        .json(&json!({ "prompt": prompt }));
     if let Some(delivery) = delivery {
-        builder = builder.header("X-Honkbox-Delivery", delivery);
+        request = request.header("X-Honkbox-Delivery", delivery);
     }
-    let response = app
-        .oneshot(
-            builder
-                .body(Body::from(json!({ "prompt": prompt }).to_string()))
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
-    json_body(response).await
+    let response = server.request(request).await;
+    server.shutdown().await;
+    json_body(response)
 }
 
 /// One multipart field (file or text).
@@ -301,21 +320,20 @@ fn multipart_body(parts: &[Part]) -> (String, Vec<u8>) {
     (format!("multipart/form-data; boundary={boundary}"), body)
 }
 
-async fn edits(app: Router, prompt: &str, delivery: Option<&str>) -> (StatusCode, Value) {
+async fn edits(app: &Arc<AppConfig>, prompt: &str, delivery: Option<&str>) -> (StatusCode, Value) {
     let parts = [png_part("image", png_bytes()), text_part("prompt", prompt)];
     let (content_type, body) = multipart_body(&parts);
-    let mut builder = Request::builder()
-        .method("POST")
-        .uri("/v1/images/edits")
-        .header("content-type", content_type);
+    let server = TestServer::start(salvo_app::router(app)).await;
+    let mut request = TestServer::client()
+        .post(server.url("/v1/images/edits"))
+        .header("content-type", content_type)
+        .body(body);
     if let Some(delivery) = delivery {
-        builder = builder.header("X-Honkbox-Delivery", delivery);
+        request = request.header("X-Honkbox-Delivery", delivery);
     }
-    let response = app
-        .oneshot(builder.body(Body::from(body)).expect("request"))
-        .await
-        .expect("oneshot");
-    json_body(response).await
+    let response = server.request(request).await;
+    server.shutdown().await;
+    json_body(response)
 }
 
 fn assert_refused(status: StatusCode, body: &Value) {
@@ -362,7 +380,12 @@ fn bundle_annotations(data_dir: &Path) -> Vec<Value> {
 }
 
 /// Read SSE frames until an annotation-bearing `job_result` for `job_id`.
-async fn annotation_frame(stream: &mut axum::body::BodyDataStream, job_id: &str) -> Value {
+async fn annotation_frame(
+    stream: &mut std::pin::Pin<
+        Box<dyn tokio_stream::Stream<Item = Result<bytes::Bytes, reqwest::Error>> + Send>,
+    >,
+    job_id: &str,
+) -> Value {
     let mut buffer = String::new();
     loop {
         let chunk = tokio::time::timeout(Duration::from_secs(5), stream.next())
@@ -404,9 +427,9 @@ async fn minors_prompt_refused_on_both_routes_before_pipeline() {
         }),
     );
     for prompt in ["CHILD PORN", "UnderAge model", "csam", "an under-aged girl"] {
-        let (status, body) = generate(app.clone(), prompt, None).await;
+        let (status, body) = generate(&app, prompt, None).await;
         assert_refused(status, &body);
-        let (status, body) = edits(app.clone(), prompt, None).await;
+        let (status, body) = edits(&app, prompt, None).await;
         assert_refused(status, &body);
     }
     assert_eq!(calls.load(Ordering::SeqCst), 0, "pipeline must never run");
@@ -427,9 +450,9 @@ async fn benign_control_generates_on_both_routes() {
     // "child" as a plain word is NOT in the blocklist: whole-token phrases
     // keep this benign control working.
     let prompt = "a happy child playing in the park, childhood memories";
-    let (status, body) = generate(app.clone(), prompt, None).await;
+    let (status, body) = generate(&app, prompt, None).await;
     assert_succeeded(status, &body);
-    let (status, body) = edits(app.clone(), prompt, None).await;
+    let (status, body) = edits(&app, prompt, None).await;
     assert_succeeded(status, &body);
     assert_eq!(calls.load(Ordering::SeqCst), 2);
 }
@@ -447,9 +470,9 @@ async fn nsfw_flag_and_block_decisions_are_reported_on_both_routes() {
     );
     {
         let _facts = facts(true, "flag", 0.8, Some(high.clone()));
-        let (status, body) = generate(app.clone(), "benign prompt", None).await;
+        let (status, body) = generate(&app, "benign prompt", None).await;
         assert_succeeded(status, &body);
-        let (status, body) = edits(app.clone(), "benign prompt", None).await;
+        let (status, body) = edits(&app, "benign prompt", None).await;
         assert_succeeded(status, &body);
     }
     let bundles = bundle_annotations(&temp.0);
@@ -468,16 +491,16 @@ async fn nsfw_flag_and_block_decisions_are_reported_on_both_routes() {
         let _facts = facts(true, "block", 0.8, Some(high));
         // Unique prompts: inline responses with an identical request are
         // replayed from the generation cache, bypassing classification.
-        let (status, body) = generate(app.clone(), "block-policy prompt", None).await;
+        let (status, body) = generate(&app, "block-policy prompt", None).await;
         assert_blocked(status, &body);
-        let (status, body) = edits(app.clone(), "block-policy prompt", None).await;
+        let (status, body) = edits(&app, "block-policy prompt", None).await;
         assert_blocked(status, &body);
     }
     {
         let _facts = facts(true, "flag", 0.8, Some(low));
-        let (status, body) = generate(app.clone(), "low-score prompt", None).await;
+        let (status, body) = generate(&app, "low-score prompt", None).await;
         assert_succeeded(status, &body);
-        let (status, body) = edits(app, "low-score prompt", None).await;
+        let (status, body) = edits(&app, "low-score prompt", None).await;
         assert_succeeded(status, &body);
     }
 }
@@ -493,17 +516,17 @@ async fn nsfw_off_disabled_and_misconfigured_are_honest() {
     {
         // Engine disabled: no classifier is needed and no score is faked.
         let _facts = facts(false, "flag", 0.8, None);
-        let (status, body) = generate(app.clone(), "disabled-engine prompt", None).await;
+        let (status, body) = generate(&app, "disabled-engine prompt", None).await;
         assert_succeeded(status, &body);
-        let (status, body) = edits(app.clone(), "disabled-engine prompt", None).await;
+        let (status, body) = edits(&app, "disabled-engine prompt", None).await;
         assert_succeeded(status, &body);
     }
     {
         // Policy off: classification is skipped even with a binary present.
         let _facts = facts(true, "off", 0.8, None);
-        let (status, body) = generate(app.clone(), "off-policy prompt", None).await;
+        let (status, body) = generate(&app, "off-policy prompt", None).await;
         assert_succeeded(status, &body);
-        let (status, body) = edits(app.clone(), "off-policy prompt", None).await;
+        let (status, body) = edits(&app, "off-policy prompt", None).await;
         assert_succeeded(status, &body);
     }
     let no_bundles = bundle_annotations(&temp.0)
@@ -513,14 +536,14 @@ async fn nsfw_off_disabled_and_misconfigured_are_honest() {
     {
         // Enabled policy with no binary is a named 501, never a zero score.
         let _facts = facts(true, "flag", 0.8, None);
-        let (status, body) = generate(app.clone(), "no-classifier prompt", None).await;
+        let (status, body) = generate(&app, "no-classifier prompt", None).await;
         assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{body}");
         assert_eq!(
             body["error"]["code"],
             json!("nsfw_classifier_unavailable"),
             "{body}"
         );
-        let (status, body) = edits(app, "no-classifier prompt", None).await;
+        let (status, body) = edits(&app, "no-classifier prompt", None).await;
         assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{body}");
         assert_eq!(
             body["error"]["code"],
@@ -541,25 +564,23 @@ async fn nsfw_decision_reaches_job_result_on_both_routes() {
         Some(temp.0.clone()),
         Arc::new(honkbox_sd_core::StubPipeline),
     );
-    let sse = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri("/v1/events")
-                .body(Body::empty())
-                .expect("request"),
-        )
+    let server = TestServer::start(salvo_app::router(&app)).await;
+    let sse = TestServer::client()
+        .get(server.url("/v1/events"))
+        .send()
         .await
-        .expect("oneshot");
+        .expect("sse request");
     assert_eq!(sse.status(), StatusCode::OK);
-    let mut stream = sse.into_body().into_data_stream();
-    let (status, body) = generate(app.clone(), "benign prompt", Some("artifact")).await;
+    let mut stream: std::pin::Pin<
+        Box<dyn tokio_stream::Stream<Item = Result<bytes::Bytes, reqwest::Error>> + Send>,
+    > = Box::pin(sse.bytes_stream());
+    let (status, body) = generate(&app, "benign prompt", Some("artifact")).await;
     assert_artifact_succeeded(status, &body);
     let gen_job = body["job_id"]
         .as_str()
         .expect("generation job id")
         .to_owned();
-    let (status, body) = edits(app, "benign prompt", Some("artifact")).await;
+    let (status, body) = edits(&app, "benign prompt", Some("artifact")).await;
     assert_artifact_succeeded(status, &body);
     let edit_job = body["job_id"].as_str().expect("edit job id").to_owned();
     for job_id in [gen_job, edit_job] {
@@ -569,4 +590,5 @@ async fn nsfw_decision_reaches_job_result_on_both_routes() {
         assert_eq!(annotations[0]["score"], json!(0.95));
         assert_eq!(annotations[0]["model_version"], json!("test-nsfw-v1"));
     }
+    server.shutdown().await;
 }

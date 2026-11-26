@@ -7,9 +7,9 @@
 
 use std::path::PathBuf;
 
-use axum::{http::StatusCode, response::Response};
 use base64::Engine as _;
 use honkbox_api_types::{ImagesGenerationRequest, ModelCatalog, ModelKind};
+use salvo::http::{Response, StatusCode};
 
 use super::openai_constraints::openai_error_response;
 

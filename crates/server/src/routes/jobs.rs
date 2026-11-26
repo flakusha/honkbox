@@ -5,22 +5,20 @@
 //! scans that file for `.route()` calls. Only handlers and their helpers live
 //! here.
 
-use std::{collections::HashMap, convert::Infallible};
+use std::collections::HashMap;
+use std::convert::Infallible;
+use std::time::Duration;
 
-use axum::{
-    Json,
-    extract::{Path as AxumPath, Query},
-    http::{HeaderMap, StatusCode},
-    response::{
-        IntoResponse, Response,
-        sse::{Event, KeepAlive, Sse},
-    },
-};
+use bytes::Bytes;
 use honkbox_api_types::{JobCancelResult, JobEvent, JobList};
+use salvo::http::{HeaderValue, ResBody, StatusCode, header};
+use salvo::prelude::{Response, Text};
 use tokio_stream::{
-    Stream, StreamExt as _,
-    wrappers::{BroadcastStream, errors::BroadcastStreamRecvError},
+    StreamExt as _,
+    wrappers::{BroadcastStream, IntervalStream, errors::BroadcastStreamRecvError},
 };
+
+use super::openai_constraints::json_response;
 
 /// `GET /v1/jobs` (NEW-3): the in-flight registry — admitted GPU requests
 /// (running, or waiting in the admission queue), oldest first. Entries
@@ -33,11 +31,14 @@ use tokio_stream::{
         (status = 200, description = "In-flight jobs", body = JobList),
     )
 )]
-pub(crate) async fn get_jobs() -> Json<JobList> {
-    Json(JobList {
-        object: "list".to_owned(),
-        data: crate::jobs_registry::global().list(),
-    })
+pub(crate) async fn get_jobs() -> Response {
+    json_response(
+        StatusCode::OK,
+        JobList {
+            object: "list".to_owned(),
+            data: crate::jobs_registry::global().list(),
+        },
+    )
 }
 
 /// Shared cancel machinery for `POST /v1/jobs/{id}/cancel` and
@@ -52,12 +53,18 @@ pub(crate) async fn get_jobs() -> Json<JobList> {
 /// 404: unknown id (never registered, or the request already ended — the
 /// registry holds live work only).
 pub(super) fn cancel_job_response(id: &str) -> Response {
-    match crate::jobs_registry::global().cancel(id) {
-        Some(outcome) => Json(JobCancelResult {
-            cancelled: outcome.cancelled,
-        })
-        .into_response(),
-        None => (StatusCode::NOT_FOUND, format!("unknown job id {id:?}")).into_response(),
+    if let Some(outcome) = crate::jobs_registry::global().cancel(id) {
+        json_response(
+            StatusCode::OK,
+            JobCancelResult {
+                cancelled: outcome.cancelled,
+            },
+        )
+    } else {
+        let mut response = Response::new();
+        response.status_code(StatusCode::NOT_FOUND);
+        response.render(Text::Plain(format!("unknown job id {id:?}")));
+        response
     }
 }
 
@@ -71,7 +78,7 @@ pub(super) fn cancel_job_response(id: &str) -> Response {
         (status = 404, description = "Unknown job id"),
     )
 )]
-pub(crate) async fn post_job_cancel(AxumPath(id): AxumPath<String>) -> Response {
+pub(crate) async fn post_job_cancel(id: String) -> Response {
     cancel_job_response(&id)
 }
 
@@ -89,7 +96,7 @@ pub(crate) async fn post_job_cancel(AxumPath(id): AxumPath<String>) -> Response 
         (status = 404, description = "Unknown job id"),
     )
 )]
-pub(crate) async fn delete_job(AxumPath(id): AxumPath<String>) -> Response {
+pub(crate) async fn delete_job(id: String) -> Response {
     cancel_job_response(&id)
 }
 
@@ -134,29 +141,22 @@ pub(crate) async fn delete_job(AxumPath(id): AxumPath<String>) -> Response {
     )
 )]
 pub(crate) async fn get_events(
-    Query(params): Query<HashMap<String, String>>,
-    headers: HeaderMap,
-) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    query: HashMap<String, String>,
+    last_event_id: Option<String>,
+) -> Response {
     let registry = crate::jobs_registry::global();
-    // Reconnect cursor: an explicit `?since=` wins, else the SSE-standard
-    // `Last-Event-ID` (auto-sent by `EventSource` when frames carry `id:`).
-    // An unparseable cursor resumes live-only — a stale client never 400s.
-    let cursor: Option<u64> = params
+    // Reconnect cursor: explicit ?since= wins, else the SSE-standard
+    // Last-Event-ID (auto-sent by EventSource when frames carry id:).
+    // An unparseable cursor resumes live-only - a stale client never 400s.
+    let cursor: Option<u64> = query
         .get("since")
         .and_then(|s| s.parse().ok())
-        .or_else(|| {
-            headers
-                .get("last-event-id")
-                .and_then(|v| v.to_str().ok())
-                .and_then(|s| s.parse().ok())
-        });
-    // Subscribe BEFORE replaying: events admitted between a replay snapshot
-    // and the subscription would otherwise be lost (neither replayed nor
-    // live). The overlap is de-duplicated by seq below for exact-once
-    // delivery across the seam.
+        .or_else(|| last_event_id.as_deref().and_then(|s| s.parse().ok()));
+    // Subscribe BEFORE replaying so events admitted between the replay
+    // snapshot and the subscription are not lost; de-duplicate by seq.
     let receiver = registry.subscribe();
     let mut replayed_through: Option<u64> = None;
-    let mut prefix: Vec<Event> = Vec::new();
+    let mut prefix: Vec<Bytes> = Vec::new();
     if let Some(cursor) = cursor {
         match registry.replay_since(cursor) {
             Ok(missed) => {
@@ -178,52 +178,52 @@ pub(crate) async fn get_events(
             }
             Some(Ok::<_, Infallible>(job_event_frame(&event)))
         }
-        // This consumer fell behind: surface the gap instead of quietly
-        // skipping the missed events. (A closed channel has no error
-        // variant here — the stream simply ends, and the registry's sender
-        // never closes anyway.)
+        // Lagging consumers get a named gap instead of silently skipped events.
         Err(BroadcastStreamRecvError::Lagged(skipped)) => Some(Ok(events_dropped_frame(skipped))),
     });
-    let stream = tokio_stream::iter(prefix.into_iter().map(Ok::<_, Infallible>)).chain(live);
-    Sse::new(stream).keep_alive(KeepAlive::default())
+    // An idle stream still needs a comment every 15s so proxies and clients
+    // do not treat it as dead.
+    let keep_alive = IntervalStream::new(tokio::time::interval(Duration::from_secs(15)))
+        .skip(1)
+        .map(|_| Ok::<_, Infallible>(Bytes::from_static(b":\n\n")));
+    let stream = tokio_stream::iter(prefix.into_iter().map(Ok::<_, Infallible>))
+        .chain(live)
+        .merge(keep_alive);
+    let mut response = Response::new();
+    response.status_code(StatusCode::OK);
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/event-stream"),
+    );
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    response.body = ResBody::stream(stream);
+    response
 }
 
 /// One SSE frame for a registry lifecycle event: the `event:` line mirrors
 /// the JSON `event` field, so JSON-only consumers can ignore the envelope;
 /// the `id:` line carries the monotonic `seq`, so `EventSource` clients
 /// resume with `Last-Event-ID` on reconnect.
-pub(super) fn job_event_frame(event: &JobEvent) -> Event {
-    Event::default()
-        .event(event.event.label())
-        .id(event.seq.to_string())
-        .data(serde_json::to_string(&event).unwrap_or_default())
+pub(super) fn job_event_frame(event: &JobEvent) -> Bytes {
+    Bytes::from(format!(
+        "event: {}\nid: {}\ndata: {}\n\n",
+        event.event.label(),
+        event.seq,
+        serde_json::to_string(&event).unwrap_or_default(),
+    ))
 }
 
 /// Honest gap marker: the cursor predates the retained window (or the live
 /// subscriber fell behind), so the missed events are named by count instead
 /// of silently skipped.
-fn events_dropped_frame(skipped: u64) -> Event {
-    Event::default().event("events_dropped").data(format!(
-        "{{\"event\":\"events_dropped\",\"skipped\":{skipped}}}"
+fn events_dropped_frame(skipped: u64) -> Bytes {
+    Bytes::from(format!(
+        "event: events_dropped\ndata: {{\"event\":\"events_dropped\",\"skipped\":{skipped}}}\n\n"
     ))
 }
 
 #[cfg(test)]
-mod tests {
-    use honkbox_api_types::JobEventType;
-
-    /// The SSE `event:` line comes from `label()`; every event type,
-    /// progress and result included, must have a wire label.
-    #[test]
-    fn frame_labels_cover_every_event_type() {
-        for (kind, label) in [
-            (JobEventType::Registered, "job_registered"),
-            (JobEventType::Cancelled, "job_cancelled"),
-            (JobEventType::Finished, "job_finished"),
-            (JobEventType::Progress, "job_progress"),
-            (JobEventType::Result, "job_result"),
-        ] {
-            assert_eq!(kind.label(), label);
-        }
-    }
-}
+#[path = "jobs/tests.rs"]
+mod tests;

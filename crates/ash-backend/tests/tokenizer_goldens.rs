@@ -54,6 +54,7 @@ struct Case {
 }
 
 #[derive(Debug, Deserialize)]
+#[allow(clippy::struct_field_names)] // manifest_sha256 is the golden JSON key.
 struct Manifest {
     manifest_sha256: String,
     assets: Vec<AssetRecord>,
@@ -77,7 +78,7 @@ fn digest(command: &str, args: &[&str], path: &Path) -> Option<String> {
     String::from_utf8_lossy(&output.stdout)
         .split_whitespace()
         .next()
-        .map(|hex| hex.to_ascii_lowercase())
+        .map(str::to_ascii_lowercase)
 }
 
 fn sha256(path: &Path) -> String {

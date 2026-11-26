@@ -291,11 +291,17 @@ fn autoregressive_state_cpu_prefill_decode_equivalence() {
         &cpu_logits(&chunked, "attn", &query),
     );
     assert_eq!(format!("{full:?}"), format!("{chunked:?}"));
+    let views = full.recurrent_views("recurrent").unwrap();
+    assert_eq!(views.convolution, [3.0, 4.0]);
+    assert_eq!(views.matrices[0], [3.0, 4.0, 5.0, 6.0]);
 
     let mut rewound = chunked.copy();
     rewound.rewind(2).unwrap();
     assert_eq!(rewound.len(), 2);
     assert_ne!(format!("{rewound:?}"), format!("{chunked:?}"));
+    let views = rewound.recurrent_views("recurrent").unwrap();
+    assert_eq!(views.convolution, [1.0, 2.0]);
+    assert_eq!(views.matrices[0], [1.0, 2.0, 3.0, 4.0]);
 }
 
 #[test]

@@ -1,10 +1,16 @@
 # TASK: Barcode/QR decode via rxing
 
-Status: landed (stage 1, 2026-11-18 — synchronous `/v1/recognize` route; the job registry /
-stable cache-key portion moves to the FEAT-ocr-ingest implementation, per the orchestrator's
-stage-1 scoping. Full symbology coverage retained: rxing WITHOUT its `image` feature — the
-worker decodes containers with the workspace `image` and feeds rxing luma buffers, resolving
-rxing's hard `image =0.25.8` pin against the lock's `image 0.25.10` (diffusion-rs `=0.25.10`).)
+Status: done
+
+## Stages
+
+Stage 1 (2026-11-18) landed the synchronous `/v1/recognize` route; the job-registry /
+stable-cache-key portion was re-scoped into FEAT-ocr-ingest. Full symbology coverage retained:
+rxing without its `image` feature — the worker decodes containers with the workspace `image`
+and feeds rxing luma buffers, resolving rxing's hard `image =0.25.8` pin against the lock's
+`image 0.25.10` (diffusion-rs `=0.25.10`).
+
+Status evidence: commit 12892fe (recognition-worker crate + `/v1/recognize`) (reconciled 2026-11-29)
 Priority: P1
 Epic: epic-full-ai-cycle
 Owner: recognition lane

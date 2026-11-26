@@ -44,3 +44,5 @@ Resources: unix-only first; `rustix` process-group kill + `CancellationToken` + 
 
 llama-server router mode / llama-swap as a dependency (duplicate GPU
 scheduler), auto-install, generic command DSL, Windows job objects, app UI.
+
+Scope amendment (2026-11-27): “generic command DSL” above means an arbitrary shell/argv/script DSL. The bounded native block-command DSL is owned by `epic-full-ai-cycle` through `FEAT-command-block-registry.md` and `FEAT-command-execution-linear.md`; it reuses this app manager and adds no second scheduler, runtime installer, raw proxy, or consumer executable code.

@@ -125,3 +125,5 @@ interpretation; sampling, decoder ops or model graphs; numeric dequantization;
 checkpoint download, conversion or bundling; a second parser, cache, residency
 system, registry or availability mechanism; HTTP/CLI selection; multi-GPU;
 performance, VRAM, quality, compatibility or readiness claims.
+
+git issue: 76ed540

@@ -179,9 +179,9 @@ pub fn destroy_shader_module(device: &Device, module: vk::ShaderModule) {
     unsafe { device.destroy_shader_module(module, None) };
 }
 
-/// Four storage-buffer bindings: lhs, rhs, result, element count.
+/// Storage-buffer bindings: four for ordinary ops, five for grouped coopmat.
 pub fn create_descriptor_set_layout(device: &Device) -> Result<vk::DescriptorSetLayout, VkError> {
-    let bindings: Vec<_> = (0..4)
+    let bindings: Vec<_> = (0..5)
         .map(|binding| {
             vk::DescriptorSetLayoutBinding::default()
                 .binding(binding)
@@ -363,7 +363,7 @@ pub fn read_host_memory(
 pub fn create_descriptor_pool(device: &Device) -> Result<vk::DescriptorPool, VkError> {
     let sizes = [vk::DescriptorPoolSize::default()
         .ty(vk::DescriptorType::STORAGE_BUFFER)
-        .descriptor_count(4)];
+        .descriptor_count(5)];
     let info = vk::DescriptorPoolCreateInfo::default()
         .max_sets(1)
         .pool_sizes(&sizes);
@@ -397,17 +397,18 @@ pub fn allocate_descriptor_set(
         .ok_or_else(|| VkError::Device("vkAllocateDescriptorSets returned no set".into()))
 }
 
-/// Point the four bindings at the current op's buffers.
+/// Point the shader's bindings at the current op's buffers.
 pub fn write_storage_descriptors(
     device: &Device,
     set: vk::DescriptorSet,
-    buffers: [vk::Buffer; 4],
-    sizes: [u64; 4],
+    buffers: &[vk::Buffer],
+    sizes: &[u64],
 ) {
+    assert_eq!(buffers.len(), sizes.len(), "one size per binding");
     let infos: Vec<_> = buffers
         .iter()
         .zip(sizes)
-        .map(|(&buffer, range)| {
+        .map(|(&buffer, &range)| {
             vk::DescriptorBufferInfo::default()
                 .buffer(buffer)
                 .range(range)
@@ -419,7 +420,7 @@ pub fn write_storage_descriptors(
         .map(|(binding, info)| {
             vk::WriteDescriptorSet::default()
                 .dst_set(set)
-                .dst_binding(u32::try_from(binding).expect("four bindings"))
+                .dst_binding(u32::try_from(binding).expect("small binding index"))
                 .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
                 .buffer_info(std::slice::from_ref(info))
         })
@@ -575,4 +576,89 @@ pub fn enumerate_device_extensions(
                 .map(|name| name.to_string_lossy().into_owned())
         })
         .collect())
+}
+
+// --- Test-only cooperative-matrix path (`coopmat` feature). -----------------
+// These wrappers exist only for the benchmark baseline; no server feature
+// forwards `coopmat`, so production devices never see this extension request.
+
+/// Cooperative-matrix feature bit, queried via core `vkGetPhysicalDeviceFeatures2`.
+#[cfg(feature = "coopmat")]
+pub fn physical_device_coopmat_features(
+    instance: &Instance,
+    physical_device: vk::PhysicalDevice,
+    features: &mut vk::PhysicalDeviceCooperativeMatrixFeaturesKHR<'_>,
+) {
+    let mut features2 = vk::PhysicalDeviceFeatures2::default().push_next(features);
+    // SAFETY: `physical_device` was enumerated from this live `instance`;
+    // `features2` chains only the caller-owned struct, alive across the call.
+    // Pure query.
+    unsafe { instance.get_physical_device_features2(physical_device, &mut features2) };
+}
+
+/// Supported cooperative-matrix shapes/component types (device extension query).
+#[cfg(feature = "coopmat")]
+pub fn cooperative_matrix_properties(
+    entry: &Entry,
+    instance: &Instance,
+    physical_device: vk::PhysicalDevice,
+) -> Result<Vec<vk::CooperativeMatrixPropertiesKHR<'static>>, VkError> {
+    let extension = ash::khr::cooperative_matrix::Instance::new(entry, instance);
+    // SAFETY: `physical_device` came from `instance`; the extension wrapper
+    // resolves `vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR` from the
+    // same live loader and only fills the returned vector.
+    let properties =
+        unsafe { extension.get_physical_device_cooperative_matrix_properties(physical_device) }
+            .map_err(|res| {
+                VkError::instance("vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR", res)
+            })?;
+    // Copy into caller-independent structs: ash ties the query result to the
+    // extension wrapper's borrow, which does not outlive this function.
+    Ok(properties
+        .iter()
+        .map(|property| {
+            vk::CooperativeMatrixPropertiesKHR::default()
+                .m_size(property.m_size)
+                .n_size(property.n_size)
+                .k_size(property.k_size)
+                .a_type(property.a_type)
+                .b_type(property.b_type)
+                .c_type(property.c_type)
+                .result_type(property.result_type)
+                .saturating_accumulation(property.saturating_accumulation != 0)
+                .scope(property.scope)
+        })
+        .collect())
+}
+
+/// Logical device with `VK_KHR_cooperative_matrix` + its feature bit enabled.
+///
+/// Called only when the selected device advertised both; the baseline never
+/// enables the extension on a device that did not report it.
+#[cfg(feature = "coopmat")]
+pub fn create_logical_device_coopmat(
+    instance: &Instance,
+    physical_device: vk::PhysicalDevice,
+    queue_family: u32,
+) -> Result<(Device, vk::Queue), VkError> {
+    let priorities = [1.0_f32];
+    let queue_info = vk::DeviceQueueCreateInfo::default()
+        .queue_family_index(queue_family)
+        .queue_priorities(&priorities);
+    let extensions = [c"VK_KHR_cooperative_matrix".as_ptr()];
+    let mut coopmat =
+        vk::PhysicalDeviceCooperativeMatrixFeaturesKHR::default().cooperative_matrix(true);
+    let info = vk::DeviceCreateInfo::default()
+        .queue_create_infos(std::slice::from_ref(&queue_info))
+        .enabled_extension_names(&extensions)
+        .push_next(&mut coopmat);
+    // SAFETY: `physical_device` was enumerated from this live `instance`;
+    // `queue_family` is compute-capable (verified by the caller). `info`
+    // borrows only stack data alive for the call, including the chained
+    // feature struct; the returned `Device` is owned by the caller.
+    let device = unsafe { instance.create_device(physical_device, &info, None) }
+        .map_err(|res| VkError::device("vkCreateDevice", res))?;
+    // SAFETY: queue index 0 exists — one queue was just created for the family.
+    let queue = unsafe { device.get_device_queue(queue_family, 0) };
+    Ok((device, queue))
 }

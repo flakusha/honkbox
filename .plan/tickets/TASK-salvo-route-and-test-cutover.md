@@ -1,5 +1,9 @@
 # TASK: Cut salvo routes and server tests over
 
+> **SUPERSEDED (2026-12-02):** Axum was retired in commits `debba50` and
+> `5a3d8f8`; Salvo is the only HTTP framework. Axum-era text below is retained
+> as history.
+
 Status: done (2026-11-24)
 Priority: P1
 Epic: epic-salvo-migration
@@ -56,8 +60,8 @@ All 64 mounted paths now live in six `salvo_routes/*.rs` routers merged by
 streamed job/artifact bodies use salvo `ResBody::Stream`; multipart requests
 are rebuilt through axum's public `FromRequest` impl so the existing parsers
 stay authoritative. `main.rs::serve` binds with `salvo::conn::tcp::TcpListener`
-and serves `salvo_app::router(&Arc<AppConfig>)`; the axum `app()` builder stays
-only for the existing integration tests. Smoke test against a real server on
+and serves `salvo_app::router(&Arc<AppConfig>)`; integration tests use Salvo
+`TestServer` (the axum `app()` builder was removed in `debba50` / `5a3d8f8`). Smoke test against a real server on
 127.0.0.1:18081: `/health`, `/api/version`, `/v1/queue`, `/v1/models`,
 `/v1/capabilities` → 200, unknown path → 404, gzip applied to
 `/v1/openapi.json` (196,325 B → 75,943 B, `content-encoding: gzip`).

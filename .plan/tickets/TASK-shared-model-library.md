@@ -25,3 +25,6 @@ Neural-network weight/tokenizer license and inference-use applicability are the 
 - [ ] Symlink-vs-config-pointer method selected per platform without moving user files.
 - [ ] Same-slug/different-digest returns 409 naming both digests; dangling target returns 410 with `missing` flag.
 - [ ] Sidecar fields recorded; no verbatim checkpoint/weight filenames in code or tickets.
+
+
+git issue: ef0f495

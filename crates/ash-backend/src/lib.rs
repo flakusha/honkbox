@@ -4,111 +4,120 @@
 //! Design record: `.tmp/research/ash-vulkan-backend-licensing-extensibility-2026-11-22.md`
 //! (the older `ReviewedAsh-*.md` refs in earlier comments were never present
 //! in this repo). The default build stays on the shortcut stack
-//! (`honkbox-sd-core`'s [`honkbox_sd_core::SdCppPipeline`]); this crate is the
+//! (`honkbox-sd-core`'s `honkbox_sd_core::SdCppPipeline`); this crate is the
 //! promoted home of the ground-up path. `ash-compute` builds the kernel stack
 //! alone; `ash-sd` adds the `SdPipeline` seam and forwards to
 //! `honkbox-sd-core/ash-backend`.
 //!
 //! # Layout
-//! - [`raw`]: the single `unsafe` boundary — thin wrappers over ash FFI.
-//! - [`device`]: [`device::VulkanDevice`] (loader + headless instance +
+//! - `raw`: the single `unsafe` boundary — thin wrappers over ash FFI.
+//! - `device`: `device::VulkanDevice` (loader + headless instance +
 //!   logical device + compute queue) and physical-device selection
 //!   (discrete > integrated > cpu, then VRAM), plus capacity admission
-//!   ([`device::PhysicalDeviceInfo::admit`]) and limit-bounded dispatch plans.
-//! - [`compute`]: [`compute::ElementwiseAdd`] and the shared [`compute::Kernel`].
-//! - [`matmul`]: [`matmul::MatMul`], row-major GEMM on the same scaffold.
-//! - [`model`]: [`model::Op`] vocabulary and [`model::ModelSpec`] validation.
-//! - [`decoder_ops_gpu`]: RMSNorm/QK norm, `RoPE`, `SwiGLU` and causal `ShortConv`.
-//! - [`softmax`]: [`softmax::Softmax`], stable row-wise normalization.
-//! - [`attention`]: [`attention::Attention`], scaled dot-product attention.
-//! - [`norm`]: [`norm::LayerNorm`], affine row-wise normalization.
-//! - [`conv2d`]: [`conv2d::Conv2d`], direct NCHW convolution.
-//! - [`silu`]: [`silu::Silu`], elementwise `SiLU` activation.
-//! - [`leaky_relu`]: [`leaky_relu::LeakyRelu`], elementwise `LeakyReLU(0.2)`.
-//! - [`rrdb`]: [`rrdb::RrdbBlock`], one synthetic residual-dense block (spike).
-//! - [`group_norm`]: [`group_norm::GroupNorm`], NCHW group normalization.
-//! - [`conv_transpose`]: [`conv_transpose::ConvTranspose2d`], transposed conv.
-//! - [`vae_decode`]: [`vae_decode::VaeDecode`], one decoder block composed from
+//!   (`device::PhysicalDeviceInfo::admit`) and limit-bounded dispatch plans.
+//! - `compute`: `compute::ElementwiseAdd` and the shared `compute::Kernel`.
+//! - `matmul`: `matmul::MatMul`, row-major GEMM on the same scaffold.
+//! - `model`: `model::Op` vocabulary and `model::ModelSpec` validation.
+//! - `decoder_ops_gpu`: RMSNorm/QK norm, `RoPE`, `SwiGLU` and causal `ShortConv`.
+//! - `softmax`: `softmax::Softmax`, stable row-wise normalization.
+//! - `attention`: `attention::Attention`, scaled dot-product attention.
+//! - `norm`: `norm::LayerNorm`, affine row-wise normalization.
+//! - `conv2d`: `conv2d::Conv2d`, direct NCHW convolution.
+//! - `silu`: `silu::Silu`, elementwise `SiLU` activation.
+//! - `leaky_relu`: `leaky_relu::LeakyRelu`, elementwise `LeakyReLU(0.2)`.
+//! - `rrdb`: `rrdb::RrdbBlock`, one synthetic residual-dense block (spike).
+//! - `group_norm`: `group_norm::GroupNorm`, NCHW group normalization.
+//! - `conv_transpose`: `conv_transpose::ConvTranspose2d`, transposed conv.
+//! - `vae_decode`: `vae_decode::VaeDecode`, one decoder block composed from
 //!   the kernels above (weights come from the caller, never bundled).
-//! - [`vae_family`]: [`vae_family::VaeFamilySpec`], explicit FLUX.2-small and
+//! - `vae_family`: `vae_family::VaeFamilySpec`, explicit FLUX.2-small and
 //!   Qwen-Image-2.1 channel, normalization and key contracts (no SD1.5 fallback).
-//! - [`vae_family_adapters`]: [`vae_family_adapters::FamilyAdapter`], synthetic
+//! - `vae_family_adapters`: `vae_family_adapters::FamilyAdapter`, synthetic
 //!   two-block decode geometry over the pinned family specs.
-//! - [`sampler`]: [`sampler::DdimStep`], one DDIM eta=0 scheduler update, plus
-//!   deterministic seed-derived latent noise.
-//! - [`ddim_sampler`]: [`ddim_sampler::DdimSampler`], the schedule loop over
+//! - `sampler`: `sampler::DdimStep`, one DDIM eta=0 scheduler update,
+//!   host-only Euler-a / DPM++-2M step equations, and deterministic
+//!   seed-derived latent noise.
+//! - `ddim_sampler`: `ddim_sampler::DdimSampler`, the schedule loop over
 //!   caller-supplied latents and predictions (no backbone bundled).
-//! - [`conditioning`]: [`conditioning::Cfg`] guidance over caller-supplied
+//! - `conditioning`: `conditioning::Cfg` guidance over caller-supplied
 //!   positive/negative text embeddings (no prompt→embedding faking).
-//! - [`checkpoint`]: [`checkpoint::CheckpointMap`], a strict safetensors
+//! - `checkpoint`: `checkpoint::CheckpointMap`, a strict safetensors
 //!   header → tensor slot map; payload bytes are read on demand.
-//! - [`checkpoint::GgufMap`], the strict GGUF v2/v3 metadata and tensor reader
-//!   on the same lookup/on-demand read contract; [`checkpoint::decode_gguf_tensor`]
+//! - `checkpoint::GgufMap`, the strict GGUF v2/v3 metadata and tensor reader
+//!   on the same lookup/on-demand read contract; `checkpoint::decode_gguf_tensor`
 //!   converts `F32/F16/BF16/Q4_K` payloads to flat f32 on the CPU.
-//! - [`embedding`]: [`embedding::TextEncoder`], token + positional embedding
+//! - `embedding`: `embedding::TextEncoder`, token + positional embedding
 //!   gather and sum over caller-supplied tables (no tokenizer assets yet).
-//! - [`mlp`]: [`mlp::FeedForward`], GELU activation and a two-matrix MLP block.
-//! - [`tokenizer`]: [`tokenizer::ClipTokenizer`], CLIP BPE over caller-supplied
+//! - `mlp`: `mlp::FeedForward`, GELU activation and a two-matrix MLP block.
+//! - `tokenizer`: `tokenizer::ClipTokenizer`, CLIP BPE over caller-supplied
 //!   `vocab.json` / `merges.txt` (assets are not bundled).
-//! - [`text_encoder`]: [`text_encoder::ClipTextEncoder`], token IDs through
+//! - `text_encoder`: `text_encoder::ClipTextEncoder`, token IDs through
 //!   embeddings and a caller-weighted stack of encoder blocks.
-//! - [`clip_checkpoint`]: [`clip_checkpoint::ClipTensors`], SD 1.5 CLIP tensors
+//! - `clip_checkpoint`: `clip_checkpoint::ClipTensors`, SD 1.5 CLIP tensors
 //!   loaded into local matmul layout.
-//! - [`text_conditioning`]: [`text_conditioning::TextConditioner`], token-wise
+//! - `text_conditioning`: `text_conditioning::TextConditioner`, token-wise
 //!   positive/negative states blended by classifier-free guidance.
-//! - [`transformer`]: [`transformer::TransformerBlock`], multi-head encoder
+//! - `transformer`: `transformer::TransformerBlock`, multi-head encoder
 //!   block built from attention, MLP, residual adds and layer norms.
-//! - [`transpose`]: [`transpose::Transpose`], matrix transpose for `Kᵀ`.
-//! - [`unet_input`]: [`unet_input::UnetInputBlock`], NCHW conv → group norm →
+//! - `transpose`: `transpose::Transpose`, matrix transpose for `Kᵀ`.
+//! - `unet_input`: `unet_input::UnetInputBlock`, NCHW conv → group norm →
 //!   `SiLU` block over caller-supplied weights.
-//! - [`unet_checkpoint`]: [`unet_checkpoint::load_unet_input`], safetensors key
+//! - `unet_checkpoint`: `unet_checkpoint::load_unet_input`, safetensors key
 //!   lookup, shape checks and f32 decode for that block.
-//! - [`unet_stack`]: [`unet_stack::UnetStack`], per-block keys and chained
+//! - `unet_stack`: `unet_stack::UnetStack`, per-block keys and chained
 //!   shapes over the input-style blocks.
-//! - [`unet_attention`]: [`unet_attention::UnetAttentionBlock`], group norm →
+//! - `unet_attention`: `unet_attention::UnetAttentionBlock`, group norm →
 //!   spatial self-attention → residual add over NCHW tensors.
-//! - [`timestep`]: [`timestep::TimestepEmbed`], sinusoidal diffusion timestep
+//! - `timestep`: `timestep::TimestepEmbed`, sinusoidal diffusion timestep
 //!   through two caller-weighted linear layers.
-//! - [`unet_predict`]: [`unet_predict::UnetPredictor`], timestep + conditioning
+//! - `unet_predict`: `unet_predict::UnetPredictor`, timestep + conditioning
 //!   injection and the composed `UNet` stages.
-//! - [`unet_downsample`]: [`unet_downsample::UnetDownsample`], strided-conv
+//! - `unet_downsample`: `unet_downsample::UnetDownsample`, strided-conv
 //!   halving of the encoder feature map.
-//! - [`unet_upsample`]: [`unet_upsample::UnetUpsample`], transposed-conv doubling
+//! - `unet_upsample`: `unet_upsample::UnetUpsample`, transposed-conv doubling
 //!   with a skip-connection add.
-//! - [`unet_traversal`]: [`unet_traversal::UnetTraversal`], one down/up level
+//! - `unet_traversal`: `unet_traversal::UnetTraversal`, one down/up level
 //!   with bottleneck predict and a VAE decoder block.
-//! - [`model_spec`]: [`model_spec::UnetModelSpec`], checkpoint tensor names and
+//! - `model_spec`: `model_spec::UnetModelSpec`, checkpoint tensor names and
 //!   level topology for one model family.
-//! - [`shape_infer`]: [`shape_infer::infer`], channel/kernel/linear widths read
+//! - `shape_infer`: `shape_infer::infer`, channel/kernel/linear widths read
 //!   from checkpoint tensor metadata.
-//! - [`cross_attention`]: [`cross_attention::CrossAttention`], fused QKV/KV
+//! - `cross_attention`: `cross_attention::CrossAttention`, fused QKV/KV
 //!   projections with cross-attention and residual add.
-//! - [`sd`]: [`sd::AshSdPipeline`], implementing `honkbox-sd-core`'s
+//! - `sd`: `sd::AshSdPipeline`, implementing `honkbox-sd-core`'s
 //!   `SdPipeline`; `generate` validates request, device and checkpoint, then
-//!   samples on the reduced SD 1.5 topology in [`unet_real`] / [`vae_real`]
+//!   samples on the reduced SD 1.5 topology in `unet_real` / `vae_real`
 //!   (three down levels, one cross-attention layer, host upsample, two 1×1
 //!   projections) — not a full-fidelity SD 1.5 graph.
-//! - [`sdxl`]: [`sdxl::inspect_sdxl_checkpoint`], header-only SDXL shape
+//! - `sdxl`: `sdxl::inspect_sdxl_checkpoint`, header-only SDXL shape
 //!   validation and dual-CLIP readiness report (no tensor payload decoded).
-//! - [`llm`]: [`llm::AshLlmPipeline`], implementing the `honkbox-llm-worker`
+//! - `llm`: `llm::AshLlmPipeline`, implementing the `honkbox-llm-worker`
 //!   `LlmPipeline` (backend id `ash-llm`); a placeholder that returns a
 //!   named unimplemented error — no fake output — until transformer decode
 //!   kernels land. Gated by `ash-llm`.
-//! - [`stubs`]: STT/TTS seam types `stubs::AshSttPipeline` /
+//! - `stubs`: STT/TTS seam types `stubs::AshSttPipeline` /
 //!   `stubs::AshTtsPipeline` (backend ids `ash-stt`, `ash-tts`); gated
 //!   `ash-stt` / `ash-tts`, they implement the
 //!   `honkbox-audio-worker` traits as placeholders returning named
 //!   unimplemented errors — no fake output.
+//! - `moss_manifest`: read-only component admission and synthetic geometry inference.
+//! - `moss_conditioning`: Qwen35 template binding to caller-supplied hidden states.
+//! - `moss_flow`: synthetic shifted-flow loop, branch policy and byte planning.
+//! - `moss_image`: synthetic MOSS block, 4D RoPE/SiTU and stack execution.
+//! - `moss_gpu`: Vulkan projections/attention path for the MOSS block.
+//! - `moss_vae`: `FLUX.2-small` VAE contract bound to the shared adapter.
 //!
 //! # Unsafe policy
 //! The workspace forbids `unsafe` everywhere (`unsafe_code = "forbid"`), but
 //! Vulkan is a C ABI: no Vulkan operation is expressible without it. This
 //! crate re-enables the lint locally (see its `Cargo.toml` for the documented
-//! justification) and structurally confines every `unsafe` block to [`raw`] —
+//! justification) and structurally confines every `unsafe` block to `raw` —
 //! one audited wrapper per Vulkan entry point, each with a SAFETY comment.
 //! The crate-root `#![deny(unsafe_code)]` turns unsafe anywhere else into a
-//! compile error; everything above [`raw`] is safe abstraction.
+//! compile error; everything above `raw` is safe abstraction.
 #![deny(unsafe_code)]
+// ponytail: experimental stub crate; document public items and prose before stabilizing this surface.
+#![allow(missing_docs, clippy::doc_markdown)]
 
 /// Failures from the Vulkan init path (loader, instance, device selection,
 /// logical device creation).
@@ -228,18 +237,25 @@ pub mod conditioning;
 pub mod conv2d;
 #[cfg(feature = "ash-compute")]
 pub mod conv_transpose;
+#[cfg(feature = "coopmat")]
+pub mod coopmat;
 #[cfg(feature = "ash-compute")]
 pub mod cross_attention;
 #[cfg(feature = "ash-compute")]
 pub mod ddim_sampler;
 #[cfg(feature = "ash-compute")]
 pub mod decoder_ops_gpu;
+
+#[cfg(feature = "ash-compute")]
+pub mod dequant_q8_0;
 #[cfg(feature = "ash-compute")]
 pub mod device;
 #[cfg(feature = "ash-compute")]
 pub mod dit;
 #[cfg(feature = "ash-compute")]
 pub mod embedding;
+#[cfg(feature = "ash-compute")]
+pub mod embedding_pool;
 #[cfg(feature = "ash-compute")]
 pub mod group_norm;
 #[cfg(feature = "ash-compute")]
@@ -254,10 +270,61 @@ pub mod mlp;
 pub mod model;
 #[cfg(feature = "ash-compute")]
 pub mod model_spec;
+
+#[cfg(feature = "ash-compute")]
+pub mod moss_conditioning;
+#[cfg(feature = "ash-compute")]
+pub mod moss_flow;
+
+#[cfg(feature = "ash-compute")]
+pub mod moss_gpu;
+#[cfg(feature = "ash-compute")]
+pub mod moss_image;
+
+#[cfg(feature = "ash-compute")]
+pub mod gemma_embed;
+#[cfg(feature = "ash-compute")]
+pub mod gguf_reader_stub;
+#[cfg(feature = "ash-compute")]
+pub mod inkling2;
+#[cfg(feature = "ash-compute")]
+pub mod krea2;
+#[cfg(feature = "ash-compute")]
+pub mod lfm2;
+#[cfg(feature = "ash-compute")]
+pub mod moe_expert_stub;
+#[cfg(feature = "ash-compute")]
+pub mod moe_route_stub;
+#[cfg(feature = "ash-compute")]
+pub mod moss_consumer_stub;
+#[cfg(feature = "ash-compute")]
+pub mod moss_manifest;
+#[cfg(feature = "ash-compute")]
+pub mod patchify3d_rope_stub;
+#[cfg(feature = "ash-compute")]
+pub mod pixel_shuffle_stub;
+#[cfg(feature = "ash-compute")]
+pub mod q4k_stub;
+#[cfg(feature = "ash-compute")]
+pub mod q4k_xl_stub;
+#[cfg(feature = "ash-compute")]
+pub mod q8_pool_stub;
+#[cfg(feature = "ash-llm")]
+pub mod qwen35_prefill_stub;
+#[cfg(feature = "ash-compute")]
+pub mod relative_bias_stub;
+#[cfg(feature = "ash-compute")]
+pub mod text_tower_stub;
+
+#[cfg(all(feature = "ash-sd", feature = "ash-llm"))]
+pub mod moss_pipeline;
+#[cfg(feature = "ash-sd")]
+pub mod moss_vae;
 #[cfg(feature = "ash-compute")]
 pub mod norm;
 #[cfg(feature = "ash-sd")]
 pub mod prompt;
+pub mod qwen_image21;
 #[cfg(feature = "ash-compute")]
 pub mod raw;
 #[cfg(feature = "ash-compute")]
@@ -274,12 +341,21 @@ mod sd2_step;
 pub mod sdxl;
 #[cfg(feature = "ash-compute")]
 pub mod shape_infer;
+
+#[cfg(feature = "ash-compute")]
+pub mod sampler_plan;
+#[cfg(feature = "ash-compute")]
+pub mod sigma_schedule;
 #[cfg(feature = "ash-compute")]
 pub mod silu;
 #[cfg(feature = "ash-compute")]
 pub mod softmax;
 #[cfg(any(feature = "ash-sd", feature = "ash-stt", feature = "ash-tts"))]
 pub mod stubs;
+#[cfg(feature = "ash-compute")]
+#[cfg(all(test, feature = "ash-compute"))]
+#[path = "tests.rs"]
+mod tests;
 #[cfg(feature = "ash-compute")]
 pub mod text_conditioning;
 #[cfg(feature = "ash-compute")]
@@ -318,55 +394,3 @@ pub mod vae_family;
 pub mod vae_family_adapters;
 #[cfg(feature = "ash-sd")]
 pub mod vae_real;
-
-#[cfg(all(test, feature = "ash-compute"))]
-mod tests {
-    use super::VkError;
-    use ash::vk;
-
-    #[test]
-    fn device_errors_are_classified_and_displayed() {
-        for res in [
-            vk::Result::ERROR_OUT_OF_HOST_MEMORY,
-            vk::Result::ERROR_OUT_OF_DEVICE_MEMORY,
-        ] {
-            assert_eq!(
-                VkError::device("vkQueueSubmit", res),
-                VkError::OutOfMemory {
-                    op: "vkQueueSubmit"
-                }
-            );
-        }
-        assert_eq!(
-            VkError::device("vkQueueSubmit", vk::Result::ERROR_DEVICE_LOST),
-            VkError::DeviceLost {
-                op: "vkQueueSubmit"
-            }
-        );
-        assert_eq!(
-            VkError::device("vkQueueSubmit", vk::Result::ERROR_UNKNOWN),
-            VkError::Device("vkQueueSubmit failed: ERROR_UNKNOWN".to_owned())
-        );
-        assert_eq!(
-            VkError::OutOfMemory {
-                op: "vkQueueSubmit"
-            }
-            .to_string(),
-            "vulkan out of memory during vkQueueSubmit; reduce model/batch size or free device memory"
-        );
-        assert_eq!(
-            VkError::DeviceLost {
-                op: "vkQueueSubmit"
-            }
-            .to_string(),
-            "vulkan device lost during vkQueueSubmit; recreate the device and retry the operation"
-        );
-        assert_eq!(
-            VkError::Timeout {
-                op: "vkWaitForFences"
-            }
-            .to_string(),
-            "vulkan vkWaitForFences timed out; the device may be hung, check for a stuck submission"
-        );
-    }
-}

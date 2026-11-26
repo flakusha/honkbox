@@ -6,4 +6,7 @@ mod sequence;
 
 pub use mask::{AdditiveMask, MaskMode, TokenPosition, build_mask};
 pub use plan::{ConvolutionPlan, KvPlan, LayerPlan, MatrixPlan, RecurrentPlan, StatePlan};
-pub use sequence::{KvAttentionViews, LayerUpdate, SequenceState, StateBytes, TokenUpdate};
+pub(crate) use sequence::check_cancel;
+pub use sequence::{
+    KvAttentionViews, LayerUpdate, RecurrentViews, SequenceState, StateBytes, TokenUpdate,
+};

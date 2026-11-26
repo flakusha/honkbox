@@ -9,12 +9,38 @@ publish.workspace = true
 name = "honkbox"
 path = "src/main.rs"
 
+[[test]]
+name = "persistent_cache"
+path = "tests/persistent_cache.rs"
+
+[[test]]
+name = "prompt_kv"
+path = "tests/prompt_kv.rs"
+
+[[test]]
+name = "prompt_layout_shadow"
+path = "tests/prompt_layout_shadow.rs"
+
+[[test]]
+name = "chat_content_parts"
+path = "tests/chat_content_parts.rs"
+
+[[test]]
+name = "comfy_workflows"
+path = "tests/comfy_workflows.rs"
+required-features = ["no-vulkan-tests"]
+
+[[test]]
+name = "completions"
+path = "tests/completions.rs"
+required-features = ["no-vulkan-tests"]
 [lints]
 workspace = true
 
 [dependencies]
-axum = { workspace = true }
-salvo = { workspace = true }
+salvo = { workspace = true, features = ["websocket"] }
+bytes = { workspace = true }
+multra = "1.3"
 tokio = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -30,8 +56,10 @@ honkbox-registry = { workspace = true }
 honkbox-residency = { workspace = true }
 honkbox-sd-core = { workspace = true }
 ulid = { workspace = true }
-honkbox-llm-worker = { path = "../llm-worker" }
-honkbox-audio-worker = { path = "../audio-worker" }
+# Vulkan is opted in by the server `vulkan` feature, not by worker defaults,
+# so `--no-default-features` test lanes link no Vulkan ggml copies.
+honkbox-llm-worker = { path = "../llm-worker", default-features = false }
+honkbox-audio-worker = { path = "../audio-worker", default-features = false }
 honkbox-recognition-worker = { path = "../recognition-worker" }
 honkbox-external-tools = { path = "../external-tools" }
 tokio-stream = { version = "0.1", features = ["sync"] }
@@ -45,7 +73,6 @@ sha2 = { workspace = true }
 # teardown (rustix) and the artifact globs (glob).
 rustix = { workspace = true }
 glob = { workspace = true }
-tower-http = { workspace = true }
 # Pixel ops (`POST /v1/image-ops`): the same workspace-pinned `image` the
 # sd-core encoders use (png/jpeg/webp features, no new codecs).
 image = { workspace = true }
@@ -65,13 +92,15 @@ pdf-extract = "0.12.1"
 honkbox-ash-backend = { path = "../ash-backend", optional = true }
 
 [dev-dependencies]
-tower = { version = "0.5.3", features = ["util"] }
 # Property tests for the validator/contract surfaces (tests/validator_properties.rs):
 # MIT/Apache-2.0, dev-only — the shipped binary's dependency graph is unchanged.
 proptest = "1"
 # Decompress the gzip path in the compression tests (byte-identity proof).
 # Rust backend = the lock-resident miniz_oxide/zlib-rs, no system zlib.
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+# Real-transport WS chat test (port-0 Salvo listener + WS client).
+tokio-tungstenite = "0.30"
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 # Recognition contract tests (tests/recognition.rs): QR fixture ENCODE +
 # rasterization, dev-only (the runtime decode path lives in the worker).
 # Both MIT/Apache-2.0-class; rxing without its `image` feature (workspace
@@ -97,9 +126,10 @@ ash-sd = ["dep:honkbox-ash-backend", "honkbox-ash-backend/ash-sd"]
 ash-llm = ["dep:honkbox-ash-backend", "honkbox-ash-backend/ash-llm"]
 ash-stt = ["dep:honkbox-ash-backend", "honkbox-ash-backend/ash-stt"]
 ash-tts = ["dep:honkbox-ash-backend", "honkbox-ash-backend/ash-tts"]
-# Vulkan execution for the sd-cpp backend (honkbox-sd-core/vulkan → diffusion-rs/vulkan → SD_VULKAN=ON).
+# Vulkan for sd-cpp (→ diffusion-rs/vulkan), llama.cpp and whisper; these
+# forwards replace the workers’ former implicit Vulkan defaults.
 # Default-on: `--backend sd-cpp` (itself the default) is only a fast default on Vulkan.
-vulkan = ["honkbox-sd-core/vulkan"]
+vulkan = ["honkbox-sd-core/vulkan", "honkbox-llm-worker/llm-vulkan", "honkbox-audio-worker/stt-vulkan"]
 # Vision chat (mtmd/mmproj): compiles the worker's mtmd path and derives
 # `capabilities.vision` from sibling-mmproj discovery. Default-on: the
 # [patch.crates-io] llama-cpp-sys-4 vendor patch (workspace Cargo.toml,
@@ -110,6 +140,21 @@ vulkan = ["honkbox-sd-core/vulkan"]
 # image parts get the named `vision_unsupported` 400 and a configured
 # mmproj is a loud load error (backend.rs) — never a silent drop.
 llm-vision = ["honkbox-llm-worker/vision"]
+# MoE expert cache (TASK-llm-moe-cache-exposure): compiles the worker's
+# `moe_cache_size` / `moe_cache_cpu_share` wiring (the latter's builder is
+# the vendored `1100` wrapper patch) and flips `capabilities.moe_cache`.
+# Default-on after the 0.12.0 bump (TASK-llm-inference-feature-gating
+# decision): the knobs are config-only (`[llm] moe_cache_mib` /
+# `moe_cache_cpu_share`), unset = upstream defaults, so defaulting the
+# build changes nothing until an operator configures it. Off = configured
+# values are a loud load error (backend.rs), never a silent drop.
+llm-moe-cache = ["honkbox-llm-worker/moe-cache"]
+# Speculative decoding (step 5 of TASK-llm-speculative-model-draft):
+# forwards the worker's (still empty) `spec-decode` feature so
+# `features.spec_decoding` in `/v1/capabilities` stays compile-time truth.
+# Default OFF until measured acceptance; requests asking for spec decoding
+# get the named 400 while this is off.
+llm-spec-decode = ["honkbox-llm-worker/spec-decode"]
 # Barcode/QR recognition (TASK-barcode-decode): compiles the worker's rxing
 # backend and flips `capabilities.recognition.barcode`. Default-on:
 # pure-Rust CPU decode, sub-millisecond, no foreign builds.
@@ -142,4 +187,8 @@ ocr-ocrs = ["honkbox-recognition-worker/ocr-ocrs"]
 # build, so dev builds stay fast. ONE release command:
 # `bun run install:local` (build:release carries `--features release`).
 release = ["ocr-ocrs", "audio-vad", "audio-cpp"]
-default = ["vulkan", "llm-vision", "barcode"]
+# Test-only marker: gates the two server integration targets whose
+# default-vulkan binaries SIGSEGV at exit on colliding ggml weak statics.
+# Empty and non-default: production Vulkan behavior is unchanged.
+no-vulkan-tests = []
+default = ["vulkan", "llm-vision", "llm-moe-cache", "barcode"]

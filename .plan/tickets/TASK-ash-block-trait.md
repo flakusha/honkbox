@@ -24,3 +24,6 @@ Chain-of-blocks dispatch pattern from `JustVugg/colibri` (Apache-2.0 — `qwenim
 - [ ] All existing block parity tests pass unmodified against the trait.
 - [ ] No numerics, kernel, dispatch-order, or fixture change.
 - [ ] No GPU, checkpoint, download, or new dependency in any test.
+
+
+git issue: 62fc991

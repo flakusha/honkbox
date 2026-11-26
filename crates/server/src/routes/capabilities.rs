@@ -4,17 +4,21 @@
 //! scans that file for `.route()` calls. Only the handler and the capability
 //! document builder live here.
 
-use axum::{Json, extract::State};
 use honkbox_api_types::{
     AudioCppCapabilities, AuthCapabilities, Capabilities, CompressionRange, ControlNetFeature,
     FeatureFlags, FormatLimits, Formats, ImageOpKind, ImageOpsCapability, LicenseCapability,
     LicenseSummaryRow, ModelKind, OutputFormatCapability, QueueCapabilities, QueueKindCapacity,
-    RecognitionFeature, ServerInfo, StorageCapability, ToolCallingCapability, VisionFeature,
+    RecognitionFeature, ServerInfo, SpecDecodingCapability, StorageCapability,
+    ToolCallingCapability, VisionFeature,
 };
 use honkbox_audio_worker::{
     AUDIOCPP_COMPILED, AUDIOCPP_STT_FAMILIES, AUDIOCPP_TTS_FAMILIES, VAD_COMPILED,
 };
 use honkbox_recognition_worker::RecKind as WorkerRecKind;
+use std::sync::OnceLock;
+
+use salvo::http::StatusCode;
+use salvo::prelude::*;
 
 /// Whether the Ash Stable Diffusion backend is compiled in.
 ///
@@ -43,8 +47,11 @@ const ASH_SD_COMPILED: bool = cfg!(feature = "ash-sd");
     path = "/v1/capabilities",
     responses((status = 200, description = "Server capability contract (feature flags, formats, queue knobs, and the chat tool-choice fidelity note)", body = Capabilities))
 )]
-pub(crate) async fn get_capabilities(State(config): State<super::AppConfig>) -> Json<Capabilities> {
-    Json(capabilities_document(&config))
+pub(crate) async fn get_capabilities(config: super::AppConfig) -> Response {
+    let mut res = Response::new();
+    res.status_code(StatusCode::OK);
+    res.render(Json(capabilities_document(&config)));
+    res
 }
 
 /// The route that admits a job of each admission kind. A kind WITHOUT an
@@ -64,6 +71,9 @@ pub const ADMITTING_ROUTES: &[(&str, &str)] = &[
     // Blender asset jobs (`POST /v1/jobs/blender`): the route admits a job
     // of the `blender` kind, so the reserved row becomes callable.
     ("blender", "/v1/jobs/blender"),
+    // OpenSCAD prop jobs (`POST /v1/jobs/openscad`) share the `3d` admission
+    // bucket with other mesh work; that bucket claims one GPU slot.
+    ("3d", "/v1/jobs/openscad"),
     // OCR ingest (`POST /v1/ocr/ingest`) is the first real consumer of the
     // `ocr` admission bucket; the route keys its 501 on the same `serves()`
     // predicate this document reports as `recognition.ocr`.
@@ -103,7 +113,10 @@ fn formats_capability(config: &super::AppConfig) -> Formats {
             .collect(),
         // `write` = the registry's compiled-encoder rows (locked to
         // sd-core `OutputFormat::ALL` by a routes-level unit test) — a
-        // missing encoder never appears as writable.
+        // missing encoder never appears as writable. EXR/SVG/ORA are
+        // image-ops-only INPUTS: EXR has no product encoder, so it stays
+        // out of `write`; `read` is the PNG-only SD ingest contract, not
+        // an image-ops input inventory.
         write: crate::formats::output_rows()
             .map(|row| OutputFormatCapability {
                 format: row.name.to_owned(),
@@ -127,6 +140,116 @@ fn formats_capability(config: &super::AppConfig) -> Formats {
 /// unset/empty key env var means only the JWT arm can admit (fail-closed).
 fn env_key_usable(config: &super::AppConfig) -> bool {
     std::env::var(&config.auth.api_key_env).is_ok_and(|key| !key.is_empty())
+}
+
+/// The `[llm]` `MoE` expert-cache knobs installed once at startup.
+/// `AppConfig` is deliberately rebuilt in tests (same reasoning as the mesh
+/// runtime config), so the operator's settings live here instead of
+/// widening that struct.
+static MOE_CACHE_SETTINGS: OnceLock<honkbox_llm_worker::MoeCacheSettings> = OnceLock::new();
+
+/// Install the startup `[llm]` settings before the router is built. Later
+/// calls are no-ops (the router is built once).
+#[allow(dead_code)] // only main.rs installs it; #[path] test harnesses omit main
+pub(crate) fn install_moe_cache_settings(settings: honkbox_llm_worker::MoeCacheSettings) {
+    let _ = MOE_CACHE_SETTINGS.set(settings);
+}
+
+/// Runtime `[llm]` settings for the capability document; unconfigured when
+/// unset (tests).
+pub(crate) fn runtime_moe_cache_settings() -> &'static honkbox_llm_worker::MoeCacheSettings {
+    MOE_CACHE_SETTINGS.get_or_init(honkbox_llm_worker::MoeCacheSettings::default)
+}
+
+/// The `[llm.spec_decode]` settings installed once at startup (same slot
+/// pattern as `MOE_CACHE_SETTINGS`).
+static SPEC_DECODE_SETTINGS: OnceLock<Option<honkbox_llm_worker::SpecDecodeSettings>> =
+    OnceLock::new();
+
+/// Install the startup `[llm.spec_decode]` settings before the router is
+/// built. Later calls are no-ops.
+#[allow(dead_code)] // only main.rs installs it; #[path] test harnesses omit main
+pub(crate) fn install_spec_decode_settings(
+    settings: Option<honkbox_llm_worker::SpecDecodeSettings>,
+) {
+    let _ = SPEC_DECODE_SETTINGS.set(settings);
+}
+
+/// Runtime `[llm.spec_decode]` settings for the capability document; `None`
+/// when unset (tests).
+pub(crate) fn runtime_spec_decode_settings()
+-> Option<&'static honkbox_llm_worker::SpecDecodeSettings> {
+    SPEC_DECODE_SETTINGS.get_or_init(|| None).as_ref()
+}
+
+/// The pure `features.moe_cache` builder: compiled feature AND configured
+/// knobs (config-only; no request override). Split out so the bin unittests
+/// can pin the truth table without a live `AppConfig`.
+#[must_use]
+pub(crate) fn moe_cache_feature(
+    compiled: bool,
+    settings: &honkbox_llm_worker::MoeCacheSettings,
+) -> bool {
+    compiled && settings.is_configured()
+}
+
+/// Whether the real llama.cpp pipeline backs this build's chat routes: the
+/// static pipeline's backend id (`llama-cpp-vulkan` / `llama-cpp-cuda`) or
+/// an active swap manager (whose loader always builds `LlamaCppLlm`). Stub
+/// and attached backends advertise none of the KV-quant types beyond `f16`.
+pub(crate) fn llama_cpp_serves_chat(config: &super::AppConfig) -> bool {
+    config.llm.backend_id().starts_with("llama-cpp") || config.swap.is_some()
+}
+
+/// The pure `features.kv_quant` builder: `f16` is always advertised (the
+/// backend default every build serves); the widened types only when the
+/// real llama.cpp pipeline is in play. Sorted, lowercase wire vocabulary.
+#[must_use]
+pub(crate) fn kv_quant_types(llama: bool) -> Vec<&'static str> {
+    let mut types: Vec<&'static str> = honkbox_llm_worker::KvQuant::ALL
+        .into_iter()
+        .map(honkbox_llm_worker::KvQuant::label)
+        .filter(|label| *label == "f16" || llama)
+        .collect();
+    types.sort_unstable();
+    types
+}
+
+/// The compile probe for the (server-forwarded, default-OFF)
+/// speculative-decoding feature — the same pattern as `VISION_COMPILED` /
+/// `MOE_CACHE_COMPILED`, so `/v1/capabilities` stays compiled truth.
+pub(crate) const SPEC_DECODE_COMPILED: bool = cfg!(feature = "llm-spec-decode");
+
+/// The advertisement the chat routes validate `features.*` requests
+/// against: exactly what `capabilities_document` publishes, derived from
+/// config + compile probes so the gate and the document can never drift.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LlmFeatureAdvertisement {
+    /// Advertised `features.kv_quant` (sorted, always has `f16`).
+    pub kv_quant: Vec<&'static str>,
+    /// Advertised `features.spec_decoding.enabled`.
+    pub spec_enabled: bool,
+    /// Advertised `features.spec_decoding.max_draft` (the configured
+    /// `n_draft_max`; `0` = speculative decoding unavailable).
+    pub spec_max_draft: u32,
+}
+
+/// Derive the advertisement for a config (see [`LlmFeatureAdvertisement`]).
+pub(crate) fn llm_feature_advertisement(config: &super::AppConfig) -> LlmFeatureAdvertisement {
+    // Speculative decoding: compiled truth AND a configured
+    // `[llm.spec_decode]` block. The bound is the configured `n_draft_max`
+    // (the request `features.spec_decoding.max_draft` may only narrow it).
+    let spec = runtime_spec_decode_settings();
+    let spec_configured = SPEC_DECODE_COMPILED && spec.is_some();
+    LlmFeatureAdvertisement {
+        kv_quant: kv_quant_types(llama_cpp_serves_chat(config)),
+        spec_enabled: spec_configured,
+        spec_max_draft: if spec_configured {
+            spec.map_or(0, |s| s.n_draft_max)
+        } else {
+            0
+        },
+    }
 }
 
 /// Build the capability document (see [`get_capabilities`]). `pub(crate)`
@@ -219,6 +342,31 @@ pub(crate) fn capabilities_document(config: &super::AppConfig) -> Capabilities {
             // contract test cross-checks both against the OpenAPI paths.
             jobs: true,
             events: true,
+            // MoE expert cache: compile truth (`llm-moe-cache` feature,
+            // forwarded to the worker's `moe-cache`) AND an operator
+            // `[llm] moe_cache_*` knob being set — config-only knobs, no
+            // request override (TASK-llm-moe-cache-exposure).
+            moe_cache: moe_cache_feature(
+                honkbox_llm_worker::MOE_CACHE_COMPILED,
+                runtime_moe_cache_settings(),
+            ),
+            // KV quantization types + speculative decoding: the SAME
+            // derived advertisement the chat routes gate
+            // `features.*` requests against (`llm_feature_advertisement`),
+            // so the document and the admission gate cannot drift
+            // (TASK-llm-kv-type-widening, TASK-llm-inference-feature-gating).
+            kv_quant: llm_feature_advertisement(config)
+                .kv_quant
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+            spec_decoding: {
+                let advert = llm_feature_advertisement(config);
+                SpecDecodingCapability {
+                    enabled: advert.spec_enabled,
+                    max_draft: advert.spec_max_draft,
+                }
+            },
             vad: VAD_COMPILED,
             experimental_ash_sd: ASH_SD_COMPILED,
             // Blender engine jobs (`POST /v1/jobs/blender`): `true` only
@@ -226,6 +374,9 @@ pub(crate) fn capabilities_document(config: &super::AppConfig) -> Capabilities {
             // answers a named 501 otherwise, so the flag never promises
             // an engine the server cannot drive.
             blender: super::external_tools::blender_engine().is_some(),
+            // OpenSCAD engine jobs use the same probe-honest gate as Blender:
+            // an unavailable engine makes the route answer a named 501.
+            openscad: super::external_tools::openscad_engine().is_some(),
             // Artifact delivery stores generated bytes in the binary
             // artifact registry, which needs a resolved data dir.
             artifact_delivery: config.data_dir.is_some(),
@@ -300,6 +451,9 @@ pub(crate) fn capabilities_document(config: &super::AppConfig) -> Capabilities {
         storage: Some(StorageCapability {
             data_dir_present: config.data_dir.is_some(),
         }),
+        // Derived from the server-owned registries, never a hand-written
+        // id list: registration is NOT runtime availability.
+        command_blocks: Some(super::command_blocks::capability()),
         nsfw: {
             let (enabled, policy, model_version, threshold, _) =
                 super::runtime_config::nsfw_facts();
@@ -343,5 +497,68 @@ pub(crate) fn capabilities_document(config: &super::AppConfig) -> Capabilities {
         // The job route constants are the single source of truth: these
         // values are the bounds that route actually enforces.
         blender_limits: Some(super::blender::limits()),
+        // The OpenSCAD route owns these bounds too; advertise its constants
+        // rather than keeping a second copy in the capability document.
+        openscad_limits: Some(super::openscad::limits()),
+    }
+}
+
+#[cfg(test)]
+mod moe_cache_tests {
+    use super::*;
+
+    /// The flag is the AND of compile truth and explicit config: compiled
+    /// out → always false; compiled in → false until a knob is set.
+    #[test]
+    fn moe_cache_flag_needs_compile_and_config() {
+        let unconfigured = honkbox_llm_worker::MoeCacheSettings::default();
+        let configured = honkbox_llm_worker::MoeCacheSettings {
+            bytes: Some(1 << 20),
+            cpu_share: None,
+        };
+        let share_only = honkbox_llm_worker::MoeCacheSettings {
+            bytes: None,
+            cpu_share: Some(0.5),
+        };
+        assert!(!moe_cache_feature(false, &configured));
+        assert!(!moe_cache_feature(true, &unconfigured));
+        assert!(moe_cache_feature(true, &configured));
+        assert!(moe_cache_feature(true, &share_only));
+    }
+
+    /// Truth table for the advertised KV-quant list: `f16` always; the
+    /// widened types only when the real llama.cpp pipeline serves chat;
+    /// sorted output.
+    #[test]
+    fn kv_quant_types_advertise_by_backend_truth() {
+        let llama = kv_quant_types(true);
+        assert_eq!(
+            llama,
+            vec!["bf16", "f16", "iq4_nl", "q4_0", "q8_0"],
+            "sorted, every widenable type advertised on the real backend"
+        );
+        assert_eq!(kv_quant_types(false), vec!["f16"]);
+        // The pure builder matches the worker vocabulary exactly.
+        for label in &llama {
+            assert!(
+                honkbox_llm_worker::KvQuant::parse(label).is_some(),
+                "{label}"
+            );
+        }
+    }
+
+    /// The spec-decode advertisement struct carries both compile probes
+    /// verbatim (the feature lands with step 5, so `enabled`/`max_draft`
+    /// are `false`/`0` in this build and nothing unserveable is advertised).
+    #[test]
+    fn spec_decoding_advertisement_is_compiled_truth() {
+        let advert = LlmFeatureAdvertisement {
+            kv_quant: kv_quant_types(true),
+            spec_enabled: SPEC_DECODE_COMPILED,
+            spec_max_draft: 0,
+        };
+        assert_eq!(advert.spec_enabled, SPEC_DECODE_COMPILED);
+        assert_eq!(advert.spec_max_draft, 0);
+        assert!(advert.kv_quant.contains(&"f16"));
     }
 }

@@ -1,24 +1,21 @@
-//! `POST /v1/content-urls`: mint a short-lived signed URL for one job's
-//! content (TASK-capability-signed-urls). The route only checks that the job
-//! id is live in the registry; it never reads the bundle itself — the content
-//! route re-validates the name against the manifest when the URL is used.
+//! `POST /v1/content-urls`: mint a short-lived signed URL for one job
+//! bundle content (TASK-capability-signed-urls). The request carries the
+//! bundle ULID returned by job acceptance; the content route validates the
+//! bundle, signed query and manifest-listed name when the URL is used.
 
-use axum::{
-    Json,
-    http::StatusCode,
-    response::{IntoResponse, Response},
-};
 use honkbox_api_types::OpenAiError;
+use salvo::http::StatusCode;
+use salvo::prelude::Response;
 
 use super::middleware;
+use super::openai_constraints::json_response;
 use super::runtime_config;
 use super::signed_urls;
-use crate::jobs_registry;
 
 /// Request body: one job ULID plus a manifest name or `bundle.zip`.
 #[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
 pub(crate) struct ContentUrlRequest {
-    /// 26-character Crockford ULID of a job in the in-flight registry.
+    /// 26-character Crockford ULID of the job bundle.
     pub job_id: String,
     /// A file listed in the job's manifest, or the literal `bundle.zip`.
     pub content_name: String,
@@ -33,18 +30,13 @@ pub(crate) struct ContentUrlResponse {
 }
 
 fn error(status: StatusCode, message: &str, code: &str) -> Response {
-    (
+    json_response(
         status,
-        Json(OpenAiError::new(
-            status.as_u16(),
-            message.to_owned(),
-            Some(code.to_owned()),
-        )),
+        OpenAiError::new(status.as_u16(), message.to_owned(), Some(code.to_owned())),
     )
-        .into_response()
 }
 
-/// Mint a signed relative URL after checking the job exists. HMAC keying and
+/// Mint a signed relative URL for a validated bundle id. HMAC keying and
 /// expiry come from runtime config; the secret VALUE is read from its env NAME
 /// at request time (rotation needs no restart, and it is never logged/stored).
 #[utoipa::path(
@@ -54,17 +46,16 @@ fn error(status: StatusCode, message: &str, code: &str) -> Response {
     responses(
         (status = 200, description = "Short-lived signed relative content URL", body = ContentUrlResponse),
         (status = 400, description = "Malformed job id or content name", body = OpenAiError),
-        (status = 404, description = "No such job", body = OpenAiError),
         (status = 503, description = "Signed URLs unavailable", body = OpenAiError)
     )
 )]
-pub(crate) async fn post_content_urls(Json(req): Json<ContentUrlRequest>) -> Response {
+pub(crate) async fn post_content_urls(req: ContentUrlRequest) -> Response {
     let id = match super::job_content::validate_id(&req.job_id) {
         Ok(id) => id.to_owned(),
         Err(_) => {
             return error(
                 StatusCode::BAD_REQUEST,
-                "job id must be a 26-character Crockford ULID",
+                "bundle id must be a 26-character Crockford ULID",
                 "invalid_job_id",
             );
         }
@@ -83,15 +74,6 @@ pub(crate) async fn post_content_urls(Json(req): Json<ContentUrlRequest>) -> Res
             }
         }
     };
-    // Registry liveness only: no bundle file read here. A finished job's URL
-    // stops working when its bundle is removed, like any other content URL.
-    if !jobs_registry::global()
-        .list()
-        .iter()
-        .any(|job| job.id == id)
-    {
-        return error(StatusCode::NOT_FOUND, "no such job", "job_not_found");
-    }
     let (enabled, ttl, env_name) = runtime_config::signed_url_facts();
     if !enabled {
         return error(
@@ -120,12 +102,11 @@ pub(crate) async fn post_content_urls(Json(req): Json<ContentUrlRequest>) -> Res
         expires_unix,
         signed_urls::READ_SCOPE,
     );
-    (
+    json_response(
         StatusCode::OK,
-        Json(ContentUrlResponse {
+        ContentUrlResponse {
             url: format!("{path}?{query}"),
             expires_unix,
-        }),
+        },
     )
-        .into_response()
 }

@@ -1,5 +1,9 @@
 # TASK: Bridge shared DTO schemas for salvo
 
+> **SUPERSEDED (2026-12-02):** Axum was retired in commits `debba50` and
+> `5a3d8f8`; Salvo is the only HTTP framework. Axum-era text below is retained
+> as history.
+
 Status: done (2026-11-24)
 Priority: P1
 Epic: epic-salvo-migration

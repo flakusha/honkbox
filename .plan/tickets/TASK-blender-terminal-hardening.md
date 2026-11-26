@@ -1,13 +1,30 @@
 # TASK: Blender terminal hardening
 
 Status: blocked
-Priority: P0
-Epic: epic-blender-assets
-Owner: unassigned
-Acceptance: failed/cancelled Blender jobs have fetchable terminal status without requiring a manifest; `job_result` fires only after durable artifacts/manifest/status commit; partial outputs explicit; write errors propagate; duplicate submit is idempotent
-Verification: `bun run test:server`, `cargo test --locked -p honkbox-server --test blender_jobs`, `bun run codegen:check`
-Links: `.tmp/research/dcc-closed-loop-honkbox-2026-11-25.md` (H-DCC4); `.plan/tickets/FEAT-blender-job-route.md`; `crates/server/src/routes/blender_exec.rs`; `crates/server/src/jobs_registry.rs`
-Resources: per-test temp data dirs; stub Blender recipe; no shared GPU slot; one lease per test
+
+## Remaining
+
+- Product test runs for the landed idempotency work (`tests/blender_jobs`,
+  `tests/blender_exec`, `bun run test:server`) — intentionally not run per operator
+  instruction at landing; implementation is on master (75b2d60).
+
+Status evidence: FIXED-blender-terminal-hardening-2026-11-25.md, commit 75b2d60 (reconciled 2026-11-29)
+**Priority:** P0
+**Effort:** Medium
+**Epic:** epic-blender-assets
+**Owner:** unassigned
+**Scope:** Repair terminal-safe Blender publication, content allowlists, idempotency, and regression coverage
+**Caveats:** TOCTOU, security, authorization, parallelism, lock/unlock lifecycle, partial failure, rollback, stale state, data races, idempotency, observability — validated by fault-injection publication tests, header-keyed idempotency ledger, and process-group cancellation tests.
+**Summary:** Terminal-safe Blender publication: fetchable terminal status without a manifest, durable commit ordering before `job_result`, explicit partial outputs, propagated write errors, and idempotent duplicate submit.
+**Context:** loop-lore consumes Blender job results through honkbox's typed job boundary; failures must be observable without exposing partial artifacts as success.
+**Acceptance Criteria:**
+- [ ] Failed/cancelled jobs expose terminal status with no manifest.
+- [ ] `job_result` follows durable artifact/manifest/status commit.
+- [ ] Partial outputs are named only as partial; duplicate submit is idempotent.
+- [ ] Cancel kills the process group and releases the lease.
+**Verification:** `bun run test:server`, `cargo test --locked -p honkbox-server --test blender_jobs`, `bun run codegen:check`
+**Links:** `.tmp/research/dcc-closed-loop-honkbox-2026-11-25.md` (H-DCC4); `.plan/tickets/FEAT-blender-job-route.md`; `crates/server/src/routes/blender_exec.rs`; `crates/server/src/jobs_registry.rs`
+**Resources:** per-test temp data dirs; stub Blender recipe; no shared GPU slot; one lease per test
 
 ## Change
 
@@ -35,3 +52,6 @@ Resources: per-test temp data dirs; stub Blender recipe; no shared GPU slot; one
 - Terminal ordering, partial-output suppression and write-error propagation already hold in `crates/server/src/routes/blender_exec.rs` (`publish`:276-306, `stage_and_publish`:312-417, `publish_terminal`:485-490) and are pinned by `crates/server/tests/blender_exec.rs` fault-injection tests. `job_content::allowed_names` always permits `status.json` (`:82-85`), so failed/cancelled jobs are fetchable without a manifest.
 - Added header-based idempotency: `Idempotency-Key` (1..=128 chars) scoped by `consumer_id`, canonical request hash, 256-entry oldest-first ledger, `OnceCell` single-flight, named `blender_idempotency_conflict` on changed command, and forget-on-failure. Same response body and `X-Job-Id` are replayed. Axum and Salvo wrappers both pass headers; no DTO/OpenAPI change.
 - Gate run this turn: `cargo fmt --all -- --check` clean, `giwt plan check-links` clean. Product tests intentionally NOT run per operator instruction; run `cargo test --locked -p honkbox-server --test blender_jobs --test blender_exec` before final promotion.
+
+
+git issue: b613dfb

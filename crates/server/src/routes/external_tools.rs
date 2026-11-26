@@ -7,19 +7,17 @@
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
-use axum::{
-    Json,
-    extract::{Path as AxumPath, Query},
-    http::StatusCode,
-    response::{IntoResponse, Response},
-};
 use honkbox_api_types::{ExternalTool, ExternalToolsCapability};
 use honkbox_external_tools::{Registry, Status as ToolStatus, ToolId, Unavailable};
+use salvo::http::StatusCode;
+use salvo::prelude::Response;
+
+use super::openai_constraints::json_response;
 
 /// Cached external-engine registry slot: `None` until startup discovery
 /// runs; read-only test harnesses get a deterministic "not installed"
 /// snapshot instead of spawning probes (or inject one via
-/// [`set_registry_for_tests`]).
+/// snapshot instead of spawning probes (or inject one via `set_registry_for_tests`).
 static EXTERNAL_TOOLS: OnceLock<Arc<tokio::sync::RwLock<Option<Registry>>>> = OnceLock::new();
 
 /// The shared registry slot, created on first use.
@@ -106,6 +104,32 @@ pub(super) fn blender_engine() -> Option<BlenderEngine> {
     })
 }
 
+/// The `OpenSCAD` engine the job route drives: the probed version and the
+/// binary the probe used.
+#[derive(Debug, Clone)]
+pub(super) struct OpenScadEngine {
+    /// The probed `OpenSCAD` version.
+    pub version: String,
+    /// The executable the probe ran.
+    pub binary: PathBuf,
+}
+
+/// The `OpenSCAD` engine, when one is installed and probed. `None` before the
+/// startup probe ran, when `OpenSCAD` is not installed, or when the probe
+/// could not prove a version.
+pub(super) fn openscad_engine() -> Option<OpenScadEngine> {
+    let registry = cache().try_read().ok()?;
+    let registry = registry.as_ref()?;
+    let status = registry.status(ToolId::OpenScad)?;
+    if !status.is_available() {
+        return None;
+    }
+    Some(OpenScadEngine {
+        version: status.version.clone()?,
+        binary: registry.openscad_binary(),
+    })
+}
+
 pub(super) fn external_tools_capability() -> ExternalToolsCapability {
     ExternalToolsCapability {
         tools: ToolId::ALL
@@ -119,11 +143,10 @@ pub(super) fn external_tools_capability() -> ExternalToolsCapability {
 /// A missing tool or unproven capability is a named 501, never a panic or a
 /// leaked probe error chain.
 fn external_tool_501(tool: &str, missing: &str) -> Response {
-    (
-        StatusCode::NOT_IMPLEMENTED,
-        format!("external tool {tool} unavailable: {missing}"),
-    )
-        .into_response()
+    let mut response = Response::new();
+    response.status_code(StatusCode::NOT_IMPLEMENTED);
+    response.render(format!("external tool {tool} unavailable: {missing}"));
+    response
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -137,8 +160,8 @@ pub(crate) struct ExternalToolQuery {
     path = "/v1/external-tools",
     responses((status = 200, description = "Discovered external engines", body = ExternalToolsCapability))
 )]
-pub(crate) async fn get_external_tools() -> Json<ExternalToolsCapability> {
-    Json(external_tools_capability())
+pub(crate) async fn get_external_tools() -> Response {
+    json_response(StatusCode::OK, external_tools_capability())
 }
 
 /// Probe one external tool, optionally requiring a capability.
@@ -152,15 +175,15 @@ pub(crate) async fn get_external_tools() -> Json<ExternalToolsCapability> {
         (status = 501, description = "Tool or requested capability is unavailable")
     )
 )]
-pub(crate) async fn get_external_tool(
-    AxumPath(id): AxumPath<String>,
-    Query(query): Query<ExternalToolQuery>,
-) -> Response {
+pub(crate) async fn get_external_tool(id: String, query: ExternalToolQuery) -> Response {
     let Some(tool_id) = ToolId::ALL
         .into_iter()
         .find(|tool| tool.as_str() == id.as_str())
     else {
-        return (StatusCode::NOT_FOUND, format!("unknown external tool {id}")).into_response();
+        let mut response = Response::new();
+        response.status_code(StatusCode::NOT_FOUND);
+        response.render(format!("unknown external tool {id}"));
+        return response;
     };
     let status = external_tool_status(tool_id);
     if let Some(reason) = &status.unavailable {
@@ -174,7 +197,7 @@ pub(crate) async fn get_external_tool(
     {
         return external_tool_501(tool_id.as_str(), &format!("capability {capability}"));
     }
-    Json(external_tool_dto(&status)).into_response()
+    json_response(StatusCode::OK, external_tool_dto(&status))
 }
 
 /// Re-probe all external engines and refresh the capability cache.
@@ -183,46 +206,13 @@ pub(crate) async fn get_external_tool(
     path = "/v1/external-tools/reload",
     responses((status = 200, description = "Re-probed external engines", body = ExternalToolsCapability))
 )]
-pub(crate) async fn post_external_tools_reload() -> Json<ExternalToolsCapability> {
+pub(crate) async fn post_external_tools_reload() -> Response {
     if let Some(registry) = cache().write().await.as_mut() {
         registry.reload().await;
     }
-    Json(external_tools_capability())
+    json_response(StatusCode::OK, external_tools_capability())
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn external_tool_dto_keeps_probe_truth() {
-        let status = ToolStatus {
-            id: ToolId::Blender,
-            version: Some("4.5.15".to_owned()),
-            capabilities: vec![
-                honkbox_external_tools::Capability::Render,
-                honkbox_external_tools::Capability::Cycles,
-            ],
-            devices: vec!["CPU".to_owned()],
-            unavailable: None,
-        };
-        let dto = external_tool_dto(&status);
-        assert_eq!(dto.id, "blender");
-        assert_eq!(dto.version.as_deref(), Some("4.5.15"));
-        assert_eq!(dto.capabilities, ["render", "cycles"]);
-        assert_eq!(dto.devices, ["CPU"]);
-        assert!(dto.available);
-        assert!(dto.unavailable.is_none());
-
-        let broken = ToolStatus {
-            id: ToolId::ComfyUi,
-            unavailable: Some(Unavailable::ProbeFailed("http 500".to_owned())),
-            ..status
-        };
-        let dto = external_tool_dto(&broken);
-        assert_eq!(dto.unavailable.as_deref(), Some("probe failed: http 500"));
-        assert!(!dto.available);
-        let response = external_tool_501("comfyui", "capability workflow");
-        assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
-    }
-}
+#[path = "external_tools/tests.rs"]
+mod tests;

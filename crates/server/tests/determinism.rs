@@ -19,6 +19,9 @@ mod config;
 #[allow(dead_code)] // the whole module tree, not just the items used below
 #[path = "../src/jobs.rs"]
 mod jobs;
+#[allow(dead_code)]
+#[path = "../src/metrics.rs"]
+mod metrics;
 
 use jobs::{BundleInputs, determinism, write_bundle_into};
 
@@ -35,6 +38,7 @@ fn fixture() -> BundleInputs {
         model_sha256: None,
         engine_version: None,
         sampler: "euler".to_string(),
+        executed_kernel: None,
         scheduler: "normal".to_string(),
         cfg_scale: 7.0,
         negative_prompt: None,

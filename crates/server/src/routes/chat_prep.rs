@@ -7,26 +7,29 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::{
-    http::{HeaderValue, StatusCode, header},
-    response::Response,
+use honkbox_api_types::{
+    ChatMessage, ChatRole, KeepAlive, ModelCatalogEntry, PrefixLayoutSpec, RequestFeatures,
 };
-use honkbox_api_types::{ChatMessage, ChatRole, ModelCatalogEntry};
 use honkbox_llm_worker::{
     ChatImage as WorkerChatImage, ChatMessage as WorkerChatMessage,
-    ChatRequest as WorkerChatRequest, LlmPipeline, Role, SamplerParams, ToolCallSpec,
+    ChatRequest as WorkerChatRequest, KvQuant, LlmPipeline, Role, SamplerParams, SpecDecodeRequest,
+    ToolCallSpec,
 };
+use salvo::http::{HeaderValue, StatusCode, header};
+use salvo::prelude::Response;
 use serde::Deserialize;
 
 use super::AppConfig;
 use super::embeddings::embeddings_model_gate;
 use super::openai_constraints::openai_error_response;
+use crate::swap::PrefixLayout;
 
 /// `POST /v1/transcribe` query: model slug + language for the worker request;
 /// `sample_rate` is required only for raw `audio/pcm-s16le` bodies.
 /// `ttl_seconds` is per-request residency advice (NEW-8): clamped at this
 /// route, consumed once per-kind swap actors land (audio pipelines are
 /// startup-loaded today).
+#[allow(dead_code)] // legacy transcribe query; kept for the audio adapter contract
 #[derive(Debug, Deserialize)]
 pub(crate) struct TranscribeQuery {
     pub(super) model: Option<String>,
@@ -136,11 +139,15 @@ pub(super) fn chat_unsupported_message(model: &str) -> String {
 /// (`REQ-3` fields ride only on `/v1/chat/completions`), default sampler.
 /// Message conversion (vision decoding) can fail per message — the caller
 /// maps that to its surface's 400.
+/// `spec` is the admission-validated `features.spec_decoding` knob (`None`
+/// = the plain path); it rides the worker request into the backend.
 pub(super) fn worker_request_base(
     slug: String,
     messages: Result<Vec<WorkerChatMessage>, String>,
     max_tokens: Option<u32>,
     temperature: Option<f32>,
+    spec: Option<SpecDecodeRequest>,
+    identity: Option<String>,
 ) -> Result<WorkerChatRequest, String> {
     Ok(WorkerChatRequest {
         model: slug,
@@ -154,6 +161,8 @@ pub(super) fn worker_request_base(
         tools_json: None,
         tool_choice_none: false,
         sampler: SamplerParams::default(),
+        spec_decoding: spec,
+        prefix_kv_identity: identity,
     })
 }
 
@@ -300,19 +309,349 @@ pub(super) fn swap_rejection(err: crate::swap::SwapError) -> (StatusCode, String
     match err {
         crate::swap::SwapError::UnknownSlug(message) => (StatusCode::BAD_REQUEST, message),
         crate::swap::SwapError::Load(message) => (StatusCode::INTERNAL_SERVER_ERROR, message),
+        crate::swap::SwapError::Busy => (
+            StatusCode::TOO_MANY_REQUESTS,
+            "gpu slot busy: another load or inference is running; retry later".to_owned(),
+        ),
+        crate::swap::SwapError::OverBudget(message) => (StatusCode::SERVICE_UNAVAILABLE, message),
     }
 }
 
+/// The resolved chat pipeline plus its verified identity: the pipeline for
+/// the request, and — when the swap manager verified the model — the
+/// identity key the prefix/KV reuse store keys on (`None` without a swap
+/// manager: no verification, no reuse for the request).
+pub(super) struct ChatPipeline {
+    pub pipe: Arc<dyn LlmPipeline>,
+    pub identity: Option<String>,
+}
+
 /// Resolve the chat pipeline for a request: through the swap manager when
-/// active (the clamped per-request `ttl_seconds` rides along as the entry's
-/// window budget), otherwise the startup-configured static pipeline.
+/// active (the clamped `keep_alive` advice rides along as the entry's
+/// window/pin/unload decision), otherwise the startup-configured static
+/// pipeline.
 pub(super) async fn chat_pipeline(
     config: &AppConfig,
     model: &str,
-    ttl_seconds: Option<u64>,
-) -> Result<Arc<dyn LlmPipeline>, (StatusCode, String)> {
+    keep_alive: KeepAlive,
+    kv_override: Option<KvQuant>,
+) -> Result<ChatPipeline, (StatusCode, String)> {
     match &config.swap {
-        Some(swap) => swap.get(model, ttl_seconds).await.map_err(swap_rejection),
-        None => Ok(config.llm.clone()),
+        Some(swap) => {
+            // The verified identity (digest-memoized) keys the worker-side
+            // prefix/KV store; resolving before the load keeps the same
+            // verification contract as the prefix-layout path.
+            let identity = swap
+                .resolve(model, kv_override)
+                .await
+                .map_err(swap_rejection)?;
+            let pipe = swap
+                .get_for(model, None, keep_alive, kv_override)
+                .await
+                .map_err(swap_rejection)?;
+            Ok(ChatPipeline {
+                pipe,
+                identity: Some(identity.key),
+            })
+        }
+        // No swap manager: the startup pipeline is already built with its
+        // configured KV type. A request override that disagrees cannot be
+        // honored — an explicit rejection, never a silent reuse.
+        None if kv_override.is_some() => Err((
+            StatusCode::CONFLICT,
+            "features.kv_cache_quant requires the swap manager (no hot-swap of the \
+             startup pipeline); enable [swap] or drop the override"
+                .to_owned(),
+        )),
+        None => Ok(ChatPipeline {
+            pipe: config.llm.clone(),
+            identity: None,
+        }),
+    }
+}
+
+/// Parse a caller-declared KV element type. Unknown spellings are rejected;
+/// there is no silent default to another quant.
+fn parse_kv_quant(label: &str) -> Option<KvQuant> {
+    KvQuant::parse(label)
+}
+
+/// One admission check the native and `OpenAI` surfaces share: unknown and
+/// above-capability `features.*` values are a 400 (`invalid_request_error`,
+/// `param: "features.<field>"`, `code: "capability_unavailable"`), never a
+/// silent clamp (TASK-llm-inference-feature-gating). Returns the validated
+/// KV override for the swap manager and the validated speculative-decoding
+/// knob for the worker request.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct ValidatedFeatures {
+    /// `features.kv_cache_quant` (the swap identity rides it).
+    pub kv_override: Option<KvQuant>,
+    /// `features.spec_decoding` (`Some` = the request asks for speculative
+    /// decoding; the depth is already within the advertised bound).
+    pub spec: Option<SpecDecodeRequest>,
+}
+
+pub(super) fn validate_features(
+    features: Option<&RequestFeatures>,
+    advert: &super::capabilities::LlmFeatureAdvertisement,
+) -> Result<ValidatedFeatures, (&'static str, String)> {
+    let Some(features) = features else {
+        return Ok(ValidatedFeatures::default());
+    };
+    let mut validated = ValidatedFeatures::default();
+    if let Some(spec) = &features.spec_decoding {
+        if spec.enabled && !advert.spec_enabled {
+            return Err((
+                "features.spec_decoding.enabled",
+                "speculative decoding is not enabled in this build (capabilities.features.\
+                 spec_decoding.enabled is false)"
+                    .to_owned(),
+            ));
+        }
+        if let Some(max_draft) = spec.max_draft
+            && max_draft > advert.spec_max_draft
+        {
+            return Err((
+                "features.spec_decoding.max_draft",
+                format!(
+                    "requested max_draft {max_draft} exceeds the advertised maximum {}",
+                    advert.spec_max_draft
+                ),
+            ));
+        }
+        // An explicit `enabled: false` is honored as the plain path.
+        if spec.enabled {
+            validated.spec = Some(SpecDecodeRequest {
+                max_draft: spec.max_draft,
+            });
+        }
+    }
+    if let Some(label) = features.kv_cache_quant.as_deref() {
+        let Some(quant) = KvQuant::parse(label) else {
+            return Err((
+                "features.kv_cache_quant",
+                format!(
+                    "unknown kv_cache_quant {label:?}: not one of f16, q8_0, q4_0, bf16, iq4_nl"
+                ),
+            ));
+        };
+        if !advert.kv_quant.contains(&quant.label()) {
+            return Err((
+                "features.kv_cache_quant",
+                format!(
+                    "kv_cache_quant {label:?} is not advertised by this build (capabilities.\
+                     features.kv_quant); see GET /v1/capabilities"
+                ),
+            ));
+        }
+        validated.kv_override = Some(quant);
+    }
+    Ok(validated)
+}
+
+/// Parse a caller-declared prefix layout. An unknown K/V element type is a
+/// named 400 — never a silent fallback to the worker's default quant.
+pub(super) fn prefix_layout_from_dto(
+    spec: &PrefixLayoutSpec,
+) -> Result<PrefixLayout, (StatusCode, String)> {
+    let quant = parse_kv_quant(&spec.quant).ok_or_else(|| {
+        (
+            StatusCode::BAD_REQUEST,
+            format!(
+                "unknown prefix KV quant {:?}; expected f16 or q8_0",
+                spec.quant
+            ),
+        )
+    })?;
+    Ok(PrefixLayout {
+        prefix_tokens: spec.prefix_tokens,
+        layers: spec.layers,
+        kv_dim: spec.kv_dim,
+        quant,
+    })
+}
+
+/// Resolve a chat pipeline with explicit prefix reuse. A declared layout is
+/// reused only when the verified identity AND the layout both match the
+/// resident; a mismatch is a named 409. A miss proceeds through ordinary
+/// (identity-verified) admission — never a bare-slug reuse.
+pub(super) async fn chat_pipeline_with_prefix(
+    config: &AppConfig,
+    model: &str,
+    layout: Option<PrefixLayout>,
+    keep_alive: KeepAlive,
+    kv_override: Option<KvQuant>,
+) -> Result<ChatPipeline, (StatusCode, String)> {
+    if let (Some(swap), Some(layout)) = (&config.swap, layout) {
+        let identity = swap
+            .resolve(model, kv_override)
+            .await
+            .map_err(swap_rejection)?;
+        match swap.reuse_prefix(&identity, layout) {
+            Ok(Some(pipe)) => {
+                return Ok(ChatPipeline {
+                    pipe,
+                    identity: Some(identity.key),
+                });
+            }
+            Ok(None) => {}
+            Err(err) => return Err((StatusCode::CONFLICT, err.to_string())),
+        }
+    }
+    chat_pipeline(config, model, keep_alive, kv_override).await
+}
+
+#[cfg(test)]
+mod feature_gate_tests {
+    use super::super::capabilities::LlmFeatureAdvertisement;
+    use super::*;
+    use honkbox_api_types::SpecDecodingFeatures;
+
+    fn advert(kv_quant: &[&'static str], spec: bool, max_draft: u32) -> LlmFeatureAdvertisement {
+        LlmFeatureAdvertisement {
+            kv_quant: kv_quant.to_vec(),
+            spec_enabled: spec,
+            spec_max_draft: max_draft,
+        }
+    }
+
+    fn kv(label: &str) -> RequestFeatures {
+        RequestFeatures {
+            spec_decoding: None,
+            kv_cache_quant: Some(label.to_owned()),
+        }
+    }
+
+    #[test]
+    fn absent_features_pass() {
+        assert_eq!(
+            validate_features(None, &advert(&["f16"], false, 0)),
+            Ok(ValidatedFeatures::default())
+        );
+        let empty = RequestFeatures::default();
+        assert_eq!(
+            validate_features(Some(&empty), &advert(&["f16"], false, 0)),
+            Ok(ValidatedFeatures::default())
+        );
+    }
+
+    #[test]
+    fn kv_within_capability_is_accepted() {
+        let list = ["f16", "q8_0", "q4_0", "bf16", "iq4_nl"];
+        for label in list {
+            let validated =
+                validate_features(Some(&kv(label)), &advert(&list, false, 0)).expect("accepted");
+            assert_eq!(validated.kv_override.map(KvQuant::label), Some(label));
+            assert_eq!(validated.spec, None);
+        }
+    }
+
+    #[test]
+    fn kv_above_capability_is_rejected_by_name() {
+        // q8_0 exists as a type but the build does not advertise it.
+        let (param, message) = validate_features(Some(&kv("q8_0")), &advert(&["f16"], false, 0))
+            .expect_err("above capability");
+        assert_eq!(param, "features.kv_cache_quant");
+        assert!(message.contains("not advertised"), "{message}");
+    }
+
+    #[test]
+    fn unknown_kv_spelling_is_rejected_by_name() {
+        let (param, message) = validate_features(Some(&kv("q6_k")), &advert(&["f16"], false, 0))
+            .expect_err("unknown spelling");
+        assert_eq!(param, "features.kv_cache_quant");
+        assert!(message.contains("unknown kv_cache_quant"), "{message}");
+    }
+
+    #[test]
+    fn spec_decoding_rejected_while_compiled_out() {
+        // A build with `llm-spec-decode` compiled out advertises
+        // `spec_enabled: false` (the derived advertisement collapses the
+        // compiled+configured AND), so an enabled request is a named 400.
+        let features = RequestFeatures {
+            spec_decoding: Some(SpecDecodingFeatures {
+                enabled: true,
+                max_draft: None,
+            }),
+            kv_cache_quant: None,
+        };
+        let (param, message) = validate_features(Some(&features), &advert(&["f16"], false, 0))
+            .expect_err("spec decoding compiled out");
+        assert_eq!(param, "features.spec_decoding.enabled");
+        assert!(message.contains("not enabled in this build"), "{message}");
+    }
+
+    #[test]
+    fn spec_decoding_disabled_request_takes_the_plain_path() {
+        let features = RequestFeatures {
+            spec_decoding: Some(SpecDecodingFeatures {
+                enabled: false,
+                max_draft: Some(3),
+            }),
+            kv_cache_quant: None,
+        };
+        let validated = validate_features(Some(&features), &advert(&["f16"], true, 4))
+            .expect("disabled knob is not an error");
+        assert_eq!(validated.spec, None, "enabled: false = plain path");
+        assert_eq!(validated.kv_override, None);
+    }
+
+    #[test]
+    fn spec_decoding_enabled_when_advertised_is_accepted() {
+        let features = RequestFeatures {
+            spec_decoding: Some(SpecDecodingFeatures {
+                enabled: true,
+                max_draft: None,
+            }),
+            kv_cache_quant: None,
+        };
+        let validated = validate_features(Some(&features), &advert(&["f16"], true, 4))
+            .expect("compiled in and configured");
+        assert_eq!(
+            validated.spec,
+            Some(SpecDecodeRequest { max_draft: None }),
+            "no max_draft = the configured bound governs"
+        );
+    }
+
+    #[test]
+    fn max_draft_above_advertised_bound_is_rejected() {
+        let features = RequestFeatures {
+            spec_decoding: Some(SpecDecodingFeatures {
+                enabled: true,
+                max_draft: Some(1),
+            }),
+            kv_cache_quant: None,
+        };
+        // 0 = none advertised -> ANY requested depth is above capability.
+        let (param, message) = validate_features(Some(&features), &advert(&["f16"], true, 0))
+            .expect_err("no draft depth advertised");
+        assert_eq!(param, "features.spec_decoding.max_draft");
+        assert!(
+            message.contains("exceeds the advertised maximum 0"),
+            "{message}"
+        );
+        // An advertised bound accepts exactly `<= bound`.
+        let ok = validate_features(Some(&features), &advert(&["f16"], true, 4));
+        assert_eq!(
+            ok,
+            Ok(ValidatedFeatures {
+                kv_override: None,
+                spec: Some(SpecDecodeRequest { max_draft: Some(1) }),
+            }),
+            "spec with the gate compiled in passes"
+        );
+    }
+
+    #[test]
+    fn unknown_feature_field_is_a_deserialization_400() {
+        let err = serde_json::from_str::<RequestFeatures>(
+            r#"{"kv_cache_quant": "f16", "top_k_boost": 3}"#,
+        )
+        .expect_err("deny_unknown_fields");
+        assert!(err.to_string().contains("unknown field"), "{err}");
+        let parsed: RequestFeatures =
+            serde_json::from_str(r#"{"kv_cache_quant": "q8_0"}"#).expect("valid");
+        assert_eq!(parsed.kv_cache_quant.as_deref(), Some("q8_0"));
     }
 }

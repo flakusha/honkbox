@@ -11,7 +11,8 @@ Research: `.tmp/research/comfyui-workflow-sidecar-2026-11-25.md`,
 `.tmp/research/comfyui-lane-fields-2026-11-25.md`,
 `.tmp/research/video-ffi-fields-2026-11-25.md`,
 `.tmp/research/api-provisioning-extended-fields-2026-11-25.md`,
-`.tmp/research/creative-provenance-fields-2026-11-25.md`.
+`.tmp/research/creative-provenance-fields-2026-11-25.md`,
+`../loop-lore/.tmp/research/programmatic-dcc-flow-2026-11-26.md`.
 
 ## Scope
 
@@ -31,6 +32,7 @@ H-DCC3); aspirational tools are never advertised.
 ## Tickets
 
 - `TASK-external-tool-registry.md` — capability discovery + 501 on missing tool.
+- `FEAT-openscad-parametric-prop-jobs.md` — typed, supervised OpenSCAD prop jobs for the loop-lore consumer; no raw SCAD/argv or printer actuation.
 - `TASK-process-supervisor.md` — lifecycle, limits, cancel, artifact dir.
 - `TASK-llama-server-attach.md` — attach a user-installed `llama-server`
   (landed; six-tool capability contract green).
@@ -40,7 +42,7 @@ H-DCC3); aspirational tools are never advertised.
   the LLM seam (landed; also tracked in `epic-llm-expansion`).
 - `TASK-multi-gpu-device-axis.md` — device ids and affinity on ledger slots,
   keeping the single-slot default unchanged.
-- `TASK-fizgig-probe-honesty.md` — bounded retry, no blocked axum worker,
+- `TASK-fizgig-probe-honesty.md` — bounded retry, no blocked Salvo worker,
   honest capability rows; follow-up to the attach/probe slices.
 - `TASK-training-reservation-class.md` — dedicated training GPU class so
   capability rows never reserve a hidden route.

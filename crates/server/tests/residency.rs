@@ -27,6 +27,8 @@ mod downloads;
 #[allow(dead_code)]
 #[path = "../src/formats.rs"]
 mod formats;
+#[path = "../src/job_journal.rs"]
+mod job_journal;
 #[allow(dead_code)]
 #[path = "../src/jobs.rs"]
 mod jobs;
@@ -54,24 +56,38 @@ mod swap;
 #[path = "../src/texture_postprocess.rs"]
 mod texture_postprocess;
 
+#[allow(dead_code)]
+#[path = "../src/salvo_app.rs"]
+mod salvo_app;
+#[allow(dead_code)]
+#[path = "../src/salvo_middleware.rs"]
+mod salvo_middleware;
+#[allow(dead_code)]
+#[path = "../src/salvo_routes/mod.rs"]
+mod salvo_routes;
+#[allow(dead_code)]
+#[path = "../src/salvo_support.rs"]
+mod salvo_support;
+#[allow(dead_code)]
+#[path = "../src/salvo_version.rs"]
+mod salvo_version;
+
+#[path = "support/listener.rs"]
+mod listener;
+
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
-use axum::{
-    Router,
-    body::{Body, to_bytes},
-    http::{Request, StatusCode},
-};
 use honkbox_api_types::{ModelCatalog, ModelCatalogEntry, ModelKind};
 use honkbox_audio_worker::{StubStt, StubTts};
 use honkbox_llm_worker::{
     ChatRequest as WorkerChatRequest, ChatResponse, LlmError, LlmPipeline, SamplerParams, StubLlm,
 };
+use listener::TestServer;
+use routes::{AppConfig, AuthConfig};
+use salvo::http::StatusCode;
 use serde_json::Value;
-use tower::ServiceExt as _;
-
-use routes::{AppConfig, AuthConfig, app};
 use swap::{EvictOutcome, LlmLoader, SwapManager, SwapSettings};
 
 /// Serializes the residency-slot tests: they share the process-global GPU
@@ -138,7 +154,7 @@ impl LlmPipeline for CountingLlm {
 /// Constructor seam: counts constructions.
 fn counting_loader(probe: &Arc<Probe>) -> LlmLoader {
     let probe = Arc::clone(probe);
-    Arc::new(move |_slug: &str| {
+    Arc::new(move |_slug: &str, _: Option<honkbox_llm_worker::KvQuant>| {
         probe.loads.fetch_add(1, Ordering::Relaxed);
         probe.live.fetch_add(1, Ordering::Relaxed);
         Ok(Arc::new(CountingLlm {
@@ -185,7 +201,7 @@ fn catalog_with(entries: &[ModelCatalogEntry]) -> ModelCatalog {
     }
 }
 
-fn residency_app(catalog: ModelCatalog, swap_settings: SwapSettings) -> Router {
+fn residency_app(catalog: ModelCatalog, swap_settings: SwapSettings) -> Arc<AppConfig> {
     let probe = Arc::new(Probe::default());
     residency_app_with(
         catalog,
@@ -193,8 +209,11 @@ fn residency_app(catalog: ModelCatalog, swap_settings: SwapSettings) -> Router {
     )
 }
 
-fn residency_app_with(catalog: ModelCatalog, manager: impl Into<Arc<SwapManager>>) -> Router {
-    app(AppConfig {
+fn residency_app_with(
+    catalog: ModelCatalog,
+    manager: impl Into<Arc<SwapManager>>,
+) -> Arc<AppConfig> {
+    Arc::new(AppConfig {
         recognition: Arc::new(honkbox_recognition_worker::StubRecognition),
         auth: AuthConfig::default(),
         dev: false,
@@ -230,78 +249,58 @@ fn residency_app_with(catalog: ModelCatalog, manager: impl Into<Arc<SwapManager>
 }
 
 /// `POST` a control route with no body; returns (status, body).
-async fn post_control(app: Router, uri: &str) -> (StatusCode, String) {
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri(uri)
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    let status = response.status();
-    let bytes = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
-    (status, String::from_utf8(bytes.to_vec()).unwrap())
+async fn post_control(app: &Arc<AppConfig>, uri: &str) -> (StatusCode, String) {
+    let server = TestServer::start(salvo_app::router(app)).await;
+    let response = server
+        .request(TestServer::client().post(server.url(uri)))
+        .await;
+    let status = response.status;
+    let body = response.text();
+    server.shutdown().await;
+    (status, body)
 }
 
 /// Same POST, plus the additive `X-Honkbox-Drain` post-state header.
-async fn post_control_drain(app: Router, uri: &str) -> (StatusCode, String, Option<String>) {
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri(uri)
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    let status = response.status();
+async fn post_control_drain(
+    app: &Arc<AppConfig>,
+    uri: &str,
+) -> (StatusCode, String, Option<String>) {
+    let server = TestServer::start(salvo_app::router(app)).await;
+    let response = server
+        .request(TestServer::client().post(server.url(uri)))
+        .await;
+    let status = response.status;
     let drain = response
-        .headers()
+        .headers
         .get("x-honkbox-drain")
         .and_then(|value| value.to_str().ok())
         .map(str::to_owned);
-    let bytes = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
-    (status, String::from_utf8(bytes.to_vec()).unwrap(), drain)
+    let body = response.text();
+    server.shutdown().await;
+    (status, body, drain)
 }
 
 /// `GET` a readout route; returns (status, parsed JSON body).
-async fn get_json(app: Router, uri: &str) -> (StatusCode, Value) {
-    let response = app
-        .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
-        .await
-        .unwrap();
-    let status = response.status();
-    let bytes = to_bytes(response.into_body(), 256 * 1024).await.unwrap();
-    let body = String::from_utf8(bytes.to_vec()).unwrap();
+async fn get_json(app: &Arc<AppConfig>, uri: &str) -> (StatusCode, Value) {
+    let server = TestServer::start(salvo_app::router(app)).await;
+    let response = server.get(uri).await;
+    let status = response.status;
+    let body = response.text();
+    server.shutdown().await;
     let parsed = serde_json::from_str(&body).unwrap_or_else(|err| panic!("{uri}: {err}: {body}"));
     (status, parsed)
 }
 
 /// `POST /v1/chat` to warm a resident entry; asserts the 200.
-async fn warm(app: &Router, model: &str) {
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/v1/chat")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    serde_json::json!({
-                        "model": model,
-                        "messages": [{"role": "user", "content": "hi"}]
-                    })
-                    .to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK, "warm {model}");
+async fn warm(app: &Arc<AppConfig>, model: &str) {
+    let server = TestServer::start(salvo_app::router(app)).await;
+    let body = serde_json::json!({
+        "model": model,
+        "messages": [{"role": "user", "content": "hi"}]
+    });
+    let response = server.post_json("/v1/chat", &body).await;
+    assert_eq!(response.status, StatusCode::OK, "warm {model}");
+    server.shutdown().await;
 }
 
 /// Explicit unload of a resident model evicts it, returns
@@ -321,8 +320,7 @@ async fn unload_resident_evicts_and_frees() {
     warm(&app, "llm:fake.gguf").await;
     assert_eq!(probe.live.load(Ordering::Relaxed), 1, "resident after warm");
 
-    let (status, body, drain) =
-        post_control_drain(app.clone(), "/api/models/unload/llm:fake.gguf").await;
+    let (status, body, drain) = post_control_drain(&app, "/api/models/unload/llm:fake.gguf").await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(drain.as_deref(), Some("drained"));
     let parsed: Value = serde_json::from_str(&body).unwrap();
@@ -336,7 +334,7 @@ async fn unload_resident_evicts_and_frees() {
     );
 
     // The warm set reads empty afterwards.
-    let (status, running) = get_json(app, "/running").await;
+    let (status, running) = get_json(&app, "/running").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(running["running"].as_array().map(Vec::len), Some(0));
 }
@@ -355,7 +353,7 @@ async fn unload_not_resident_is_idempotent_200() {
         "/v1/models/llm:never-loaded.gguf/unload",
         "/api/models/unload/llm:fake.gguf",
     ] {
-        let (status, body, drain) = post_control_drain(app.clone(), uri).await;
+        let (status, body, drain) = post_control_drain(&app, uri).await;
         assert_eq!(status, StatusCode::OK, "{uri}: {body}");
         assert!(
             drain.is_none(),
@@ -376,7 +374,7 @@ async fn compat_unload_unknown_is_404_model_not_found() {
         catalog_with(&[entry("llm:fake.gguf", "llm:fake.gguf", ModelKind::Llm)]),
         settings(Duration::from_secs(3600), 2, &[]),
     );
-    let (status, body) = post_control(app, "/api/models/unload/llm:nope.gguf").await;
+    let (status, body) = post_control(&app, "/api/models/unload/llm:nope.gguf").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert!(
         body.to_lowercase().contains("model not found"),
@@ -397,12 +395,11 @@ async fn unload_pinned_is_409_and_stays_resident() {
         settings(Duration::from_secs(3600), 4, &["llm:pinned.gguf"]),
     );
     warm(&app, "llm:pinned.gguf").await;
-    let (status, body, drain) =
-        post_control_drain(app.clone(), "/v1/models/llm:pinned.gguf/unload").await;
+    let (status, body, drain) = post_control_drain(&app, "/v1/models/llm:pinned.gguf/unload").await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert!(drain.is_none(), "refusal never claims a drain: {drain:?}");
 
-    let (_, running) = get_json(app.clone(), "/running").await;
+    let (_, running) = get_json(&app, "/running").await;
     let models: Vec<&str> = running["running"]
         .as_array()
         .expect("running array")
@@ -412,7 +409,7 @@ async fn unload_pinned_is_409_and_stays_resident() {
     assert_eq!(models, vec!["llm:pinned.gguf"], "pinned stays resident");
 
     // Pinned but never loaded: idempotent no-op, not a 409.
-    let (status, body) = post_control(app, "/v1/models/llm:free.gguf/unload").await;
+    let (status, body) = post_control(&app, "/v1/models/llm:free.gguf/unload").await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let parsed: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(parsed["unloaded"], false);
@@ -429,7 +426,10 @@ async fn in_flight_pipeline_survives_eviction() {
         settings(Duration::from_secs(3600), 2, &[]),
         counting_loader(&probe),
     ));
-    let pipe = manager.get("llm:a.gguf", None).await.unwrap();
+    let pipe = manager
+        .get("llm:a.gguf", None, honkbox_api_types::KeepAlive::Default)
+        .await
+        .unwrap();
     assert_eq!(
         manager.evict_by_slug("llm:a.gguf", metrics::UnloadReason::Explicit),
         EvictOutcome::Evicted
@@ -447,6 +447,8 @@ async fn in_flight_pipeline_survives_eviction() {
         tools_json: None,
         tool_choice_none: false,
         sampler: SamplerParams::default(),
+        spec_decoding: None,
+        prefix_kv_identity: None,
     };
     let reply = pipe.complete(&req).expect("in-flight completion");
     assert_eq!(reply.backend_id, "counting-llm");
@@ -462,7 +464,10 @@ async fn in_flight_pipeline_survives_eviction() {
         "last holder drop frees the model"
     );
     // And the manager can load it again on demand.
-    let _reloaded = manager.get("llm:a.gguf", None).await.unwrap();
+    let _reloaded = manager
+        .get("llm:a.gguf", None, honkbox_api_types::KeepAlive::Default)
+        .await
+        .unwrap();
     assert_eq!(probe.loads.load(Ordering::Relaxed), 2);
 }
 
@@ -481,7 +486,7 @@ async fn running_envelope_shape() {
     warm(&app, "llm:a.gguf").await;
     warm(&app, "llm:b.gguf").await;
 
-    let (status, running) = get_json(app, "/running").await;
+    let (status, running) = get_json(&app, "/running").await;
     assert_eq!(status, StatusCode::OK);
     let list = running["running"].as_array().expect("envelope key running");
     assert_eq!(list.len(), 2);
@@ -512,7 +517,7 @@ async fn memory_readout_fields() {
     warm(&app, "qwen3").await; // by alias
     warm(&app, "llm:pinned.gguf").await;
 
-    let (status, memory) = get_json(app, "/v1/memory").await;
+    let (status, memory) = get_json(&app, "/v1/memory").await;
     assert_eq!(status, StatusCode::OK);
     let resident = memory["resident"].as_array().expect("resident array");
     assert_eq!(resident.len(), 2);
@@ -577,14 +582,14 @@ async fn bulk_unload_skips_pinned() {
     warm(&app, "llm:free.gguf").await;
     warm(&app, "llm:pinned.gguf").await;
 
-    let (status, body, drain) = post_control_drain(app.clone(), "/api/models/unload").await;
+    let (status, body, drain) = post_control_drain(&app, "/api/models/unload").await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(drain.as_deref(), Some("drained"));
     let parsed: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(parsed["unloaded"], 2, "non-pinned only: {body}");
     assert_eq!(parsed["reason"], "explicit");
 
-    let (_, running) = get_json(app.clone(), "/running").await;
+    let (_, running) = get_json(&app, "/running").await;
     let models: Vec<&str> = running["running"]
         .as_array()
         .expect("running array")
@@ -594,7 +599,7 @@ async fn bulk_unload_skips_pinned() {
     assert_eq!(models, vec!["llm:pinned.gguf"], "pinned survivor");
 
     // Single compat unload through the alias.
-    let (status, body) = post_control(app, "/api/models/unload/llm:free.gguf").await;
+    let (status, body) = post_control(&app, "/api/models/unload/llm:free.gguf").await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let parsed: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(parsed["unloaded"], false, "already bulk-evicted: {body}");
@@ -612,34 +617,23 @@ async fn native_stream_busy_is_429() {
         catalog_with(&[entry("llm:fake.gguf", "llm:fake.gguf", ModelKind::Llm)]),
         settings(Duration::from_secs(3600), 2, &[]),
     );
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/v1/chat/stream")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    serde_json::json!({
-                        "model": "llm:fake.gguf",
-                        "messages": [{"role": "user", "content": "hi"}]
-                    })
-                    .to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    let server = TestServer::start(salvo_app::router(&app)).await;
+    let request = serde_json::json!({
+        "model": "llm:fake.gguf",
+        "messages": [{"role": "user", "content": "hi"}]
+    });
+    let response = server.post_json("/v1/chat/stream", &request).await;
+    assert_eq!(response.status, StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(
         response
-            .headers()
+            .headers
             .get("retry-after")
             .and_then(|v| v.to_str().ok()),
         Some("1")
     );
-    let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
-    let body = String::from_utf8_lossy(&bytes);
+    let body = response.text();
     assert!(!body.contains("event:"), "plain 429 body, no SSE: {body}");
+    server.shutdown().await;
 }
 
 /// REQ-6 (Option B): with the GPU slot held, `stream:true` on
@@ -657,38 +651,27 @@ async fn completions_stream_busy_is_429_envelope() {
         catalog_with(&[entry("llm:fake.gguf", "llm:fake.gguf", ModelKind::Llm)]),
         settings(Duration::from_secs(3600), 2, &[]),
     );
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/v1/chat/completions")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    serde_json::json!({
-                        "model": "llm:fake.gguf",
-                        "stream": true,
-                        "messages": [{"role": "user", "content": "hi"}]
-                    })
-                    .to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    let server = TestServer::start(salvo_app::router(&app)).await;
+    let request = serde_json::json!({
+        "model": "llm:fake.gguf",
+        "stream": true,
+        "messages": [{"role": "user", "content": "hi"}]
+    });
+    let response = server.post_json("/v1/chat/completions", &request).await;
+    assert_eq!(response.status, StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(
         response
-            .headers()
+            .headers
             .get("retry-after")
             .and_then(|v| v.to_str().ok()),
         Some("1")
     );
-    let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
-    let body = String::from_utf8_lossy(&bytes);
+    let body = response.text();
     assert!(!body.contains("event:"), "no SSE frames on a 429: {body}");
     let parsed: Value = serde_json::from_str(&body).expect("OpenAI envelope");
     assert_eq!(parsed["error"]["type"], "rate_limit_error");
     assert_eq!(parsed["error"]["code"], "gpu_slot_busy");
+    server.shutdown().await;
 }
 
 /// REQ-6: the busy-rejection counter renders the bounded `reason` grid; an
@@ -704,37 +687,16 @@ async fn busy_rejection_reason_labels_render() {
         catalog_with(&[entry("llm:fake.gguf", "llm:fake.gguf", ModelKind::Llm)]),
         settings(Duration::from_secs(3600), 2, &[]),
     );
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/v1/chat")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    serde_json::json!({
-                        "model": "llm:fake.gguf",
-                        "messages": [{"role": "user", "content": "hi"}]
-                    })
-                    .to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    let server = TestServer::start(salvo_app::router(&app)).await;
+    let request = serde_json::json!({
+        "model": "llm:fake.gguf",
+        "messages": [{"role": "user", "content": "hi"}]
+    });
+    let response = server.post_json("/v1/chat", &request).await;
+    assert_eq!(response.status, StatusCode::TOO_MANY_REQUESTS);
 
-    let response = app
-        .oneshot(
-            Request::builder()
-                .uri("/metrics")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    let bytes = to_bytes(response.into_body(), 256 * 1024).await.unwrap();
-    let body = String::from_utf8_lossy(&bytes);
+    let response = server.get("/metrics").await;
+    let body = response.text();
     assert!(
         body.contains("honkbox_gpu_slot_busy_rejections_total{reason=\"no_wait\"} "),
         "reason series present: {body}"
@@ -747,6 +709,7 @@ async fn busy_rejection_reason_labels_render() {
             "reserved reason series renders: {body}"
         );
     }
+    server.shutdown().await;
 }
 
 /// Explicit unload with an in-flight holder: the bounded wait expires, the
@@ -765,11 +728,13 @@ async fn drain_timeout_reports_in_flight_without_killing() {
         catalog_with(&[entry("llm:a.gguf", "llm:a.gguf", ModelKind::Llm)]),
         Arc::clone(&manager),
     );
-    let holder = manager.get("llm:a.gguf", None).await.expect("warm");
+    let holder = manager
+        .get("llm:a.gguf", None, honkbox_api_types::KeepAlive::Default)
+        .await
+        .expect("warm");
     assert_eq!(probe.live.load(Ordering::Relaxed), 1);
 
-    let (status, body, drain) =
-        post_control_drain(app.clone(), "/api/models/unload/llm:a.gguf").await;
+    let (status, body, drain) = post_control_drain(&app, "/api/models/unload/llm:a.gguf").await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(drain.as_deref(), Some("in-flight"));
     let parsed: Value = serde_json::from_str(&body).unwrap();
@@ -780,7 +745,7 @@ async fn drain_timeout_reports_in_flight_without_killing() {
         1,
         "in-flight holder survives the eviction"
     );
-    let (_, running) = get_json(app, "/running").await;
+    let (_, running) = get_json(&app, "/running").await;
     assert_eq!(running["running"].as_array().map(Vec::len), Some(0));
 
     drop(holder);
@@ -800,8 +765,8 @@ async fn warm_set_serializes_concurrent_requests() {
         counting_loader(&probe),
     ));
     let (first, second) = tokio::join!(
-        manager.get("llm:a.gguf", None),
-        manager.get("llm:a.gguf", None)
+        manager.get("llm:a.gguf", None, honkbox_api_types::KeepAlive::Default),
+        manager.get("llm:a.gguf", None, honkbox_api_types::KeepAlive::Default)
     );
     let first = first.expect("first load");
     let second = second.expect("second load");
@@ -817,7 +782,7 @@ async fn residency_control_flag_follows_swap_presence() {
         catalog_with(&[entry("llm:a.gguf", "llm:a.gguf", ModelKind::Llm)]),
         settings(Duration::from_secs(3600), 2, &[]),
     );
-    let (status, doc) = get_json(app, "/v1/capabilities").await;
+    let (status, doc) = get_json(&app, "/v1/capabilities").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(doc["features"]["residency_control"], true);
     assert_eq!(doc["features"]["rerank"], false, "rerank flag unchanged");
@@ -834,10 +799,10 @@ async fn control_routes_take_no_gpu_slot() {
     let ledger = honkbox_residency::global();
     let before = ledger.stats(honkbox_residency::ResourceKind::Llm);
 
-    get_json(app.clone(), "/running").await;
-    get_json(app.clone(), "/v1/memory").await;
-    post_control(app.clone(), "/api/models/unload").await;
-    post_control(app, "/api/models/unload/llm:fake.gguf").await;
+    get_json(&app, "/running").await;
+    get_json(&app, "/v1/memory").await;
+    post_control(&app, "/api/models/unload").await;
+    post_control(&app, "/api/models/unload/llm:fake.gguf").await;
 
     let after = ledger.stats(honkbox_residency::ResourceKind::Llm);
     assert_eq!(after.admissions, before.admissions);

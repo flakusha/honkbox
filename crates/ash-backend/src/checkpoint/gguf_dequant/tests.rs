@@ -1,0 +1,259 @@
+use super::*;
+
+fn tensor(dtype: u32, shape: &[usize], byte_len: usize) -> GgufTensor {
+    GgufTensor {
+        name: "w".into(),
+        dtype,
+        shape: shape.to_vec(),
+        offset: 0,
+        byte_len,
+    }
+}
+
+fn block(d: u16, dmin: u16, scales: [u8; 12], quant: u8) -> [u8; Q4_K_BYTES] {
+    let mut bytes = [0; Q4_K_BYTES];
+    bytes[..2].copy_from_slice(&d.to_le_bytes());
+    bytes[2..4].copy_from_slice(&dmin.to_le_bytes());
+    bytes[4..16].copy_from_slice(&scales);
+    bytes[16..].fill(quant);
+    bytes
+}
+
+fn q8_0_block(scale_bits: u16, quants: &[i8]) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(Q8_0_BYTES);
+    bytes.extend_from_slice(&scale_bits.to_le_bytes());
+    bytes.extend(quants.iter().map(|&quant| quant.cast_unsigned()));
+    bytes
+}
+
+#[test]
+fn gguf_dequant_q8_0_matches_hand_computed_values() {
+    let quants: Vec<i8> = (0..Q8_0_VALUES)
+        .map(|i| i8::try_from(i % 5).expect("small") - 2)
+        .collect();
+    let bytes = q8_0_block(0x3800, &quants);
+    let values =
+        decode_gguf_tensor(&bytes, &tensor(8, &[Q8_0_VALUES], bytes.len())).expect("decode");
+    let expected: Vec<f32> = (0..Q8_0_VALUES)
+        .map(|i| match i % 5 {
+            0 => -1.0,
+            1 => -0.5,
+            2 => 0.0,
+            3 => 0.5,
+            _ => 1.0,
+        })
+        .collect();
+    assert_eq!(values, expected);
+}
+
+#[test]
+fn gguf_dequant_q8_0_multiple_blocks_and_refusals() {
+    let mut bytes = q8_0_block(0x3800, &[1_i8; Q8_0_VALUES]);
+    bytes.extend(q8_0_block(0x4000, &[-1_i8; Q8_0_VALUES]));
+    let values =
+        decode_gguf_tensor(&bytes, &tensor(8, &[2, Q8_0_VALUES], bytes.len())).expect("decode");
+    assert_eq!(&values[..Q8_0_VALUES], &[0.5; Q8_0_VALUES]);
+    assert_eq!(&values[Q8_0_VALUES..], &[-2.0; Q8_0_VALUES]);
+
+    assert!(decode_gguf_tensor(&bytes, &tensor(8, &[31], bytes.len())).is_err());
+    assert!(decode_gguf_tensor(&[0_u8; 33], &tensor(8, &[Q8_0_VALUES], 33)).is_err());
+    let nan = q8_0_block(0x7e00, &[1_i8; Q8_0_VALUES]);
+    let error = decode_gguf_tensor(&nan, &tensor(8, &[Q8_0_VALUES], nan.len()))
+        .expect_err("non-finite scale")
+        .to_string();
+    assert!(error.contains("non-finite"), "{error}");
+}
+
+#[test]
+fn gguf_dequant_q8_0_feeds_pooled_embedding_reference() {
+    use crate::embedding_pool::{PoolMode, l2_normalize, pool_rows};
+
+    let bytes = q8_0_block(0x4000, &[1_i8; Q8_0_VALUES]);
+    let values =
+        decode_gguf_tensor(&bytes, &tensor(8, &[Q8_0_VALUES], bytes.len())).expect("decode");
+    let mut pooled = pool_rows(&values[..8], 2, 4, &[true, false], PoolMode::Last).expect("pool");
+    assert_eq!(pooled, [2.0_f32; 4]);
+    l2_normalize(&mut pooled).expect("normalize");
+    assert_eq!(pooled, [0.5_f32; 4]);
+}
+
+#[test]
+fn gguf_dequant_q4_k_scale_boundaries_and_nibble_order() {
+    let scales = [
+        0x40, 0x80, 0xc0, 0x41, 0x80, 0xc0, 0x40, 0x80, 0xa7, 0xb6, 0xc5, 0xd4,
+    ];
+    let bytes = block(0x3c00, 0x3c00, scales, 0x11);
+    assert_eq!(half_bits_to_f32(0x3c00), 1.0);
+    assert_eq!(scale_min(&scales, 4), (23, 42));
+    let values = decode_gguf_tensor(&bytes, &tensor(12, &[256], bytes.len())).expect("decode");
+    let expected = [0.0, 0.0, 0.0, 1.0, -19.0, -21.0, 25.0, -25.0]
+        .into_iter()
+        .flat_map(|value| std::iter::repeat_n(value, 32))
+        .collect::<Vec<_>>();
+    assert_eq!(values, expected);
+
+    let unit_scales = [1, 1, 1, 1, 0, 0, 0, 0, 1, 1, 1, 1];
+    let bytes = block(0x3c00, 0, unit_scales, 0x21);
+    let values = decode_gguf_tensor(&bytes, &tensor(12, &[8, 32], bytes.len())).expect("decode");
+    let expected = [1.0, 2.0]
+        .into_iter()
+        .flat_map(|value| std::iter::repeat_n(value, 32))
+        .cycle()
+        .take(256)
+        .collect::<Vec<_>>();
+    assert_eq!(values, expected);
+}
+
+#[test]
+fn gguf_dequant_q4_k_signed_scales_and_multiple_blocks() {
+    let scales = [2, 2, 2, 2, 3, 3, 3, 3, 0x32, 0x32, 0x32, 0x32];
+    let bytes = block(0xb800, 0x3400, scales, 0xf0);
+    let values = decode_gguf_tensor(&bytes, &tensor(12, &[256], bytes.len())).expect("decode");
+    let expected = [-0.75, -15.75]
+        .into_iter()
+        .flat_map(|value| std::iter::repeat_n(value, 32))
+        .cycle()
+        .take(256)
+        .collect::<Vec<_>>();
+    assert_eq!(values, expected);
+
+    let ones = block(0x3c00, 0, [1, 1, 1, 1, 0, 0, 0, 0, 1, 1, 1, 1], 0xff);
+    let minus_ones = block(
+        0,
+        0x3c00,
+        [0, 0, 0, 0, 1, 1, 1, 1, 0x10, 0x10, 0x10, 0x10],
+        0,
+    );
+    let mut bytes = Vec::from(ones);
+    bytes.extend_from_slice(&minus_ones);
+    let values = decode_gguf_tensor(&bytes, &tensor(12, &[512], bytes.len())).expect("decode");
+    assert!(values[..256].iter().all(|&value| value == 15.0));
+    assert!(values[256..].iter().all(|&value| value == -1.0));
+}
+
+#[test]
+fn gguf_dequant_scalars_preserve_ieee_bits() {
+    let f16 = [
+        0x0000, 0x8000, 0x0001, 0x03ff, 0x0400, 0x3c00, 0x7bff, 0x7c00, 0xfc00, 0x7e00,
+    ];
+    let bytes = f16
+        .into_iter()
+        .flat_map(u16::to_le_bytes)
+        .collect::<Vec<_>>();
+    let values = decode_gguf_tensor(&bytes, &tensor(1, &[f16.len()], bytes.len())).expect("f16");
+    assert_eq!(
+        values
+            .iter()
+            .map(|value| value.to_bits())
+            .collect::<Vec<_>>(),
+        [
+            0x0000_0000,
+            0x8000_0000,
+            0x3380_0000,
+            0x387f_c000,
+            0x3880_0000,
+            0x3f80_0000,
+            0x477f_e000,
+            0x7f80_0000,
+            0xff80_0000,
+            0x7fc0_0000,
+        ]
+    );
+
+    let bf16 = [
+        0x0000, 0x8000, 0x0001, 0x007f, 0x0080, 0x3f80, 0x7f7f, 0x7f80, 0xff80, 0x7fc0,
+    ];
+    let bytes = bf16
+        .into_iter()
+        .flat_map(u16::to_le_bytes)
+        .collect::<Vec<_>>();
+    let values = decode_gguf_tensor(&bytes, &tensor(30, &[bf16.len()], bytes.len())).expect("bf16");
+    for (value, bits) in values.iter().zip(bf16) {
+        assert_eq!(value.to_bits(), u32::from(bits) << 16);
+    }
+
+    let f32 = [1.0_f32, -0.0, f32::INFINITY, f32::NAN];
+    let bytes = f32
+        .iter()
+        .flat_map(|value| value.to_le_bytes())
+        .collect::<Vec<_>>();
+    let values = decode_gguf_tensor(&bytes, &tensor(0, &[f32.len()], bytes.len())).expect("f32");
+    assert_eq!(
+        values
+            .iter()
+            .map(|value| value.to_bits())
+            .collect::<Vec<_>>(),
+        f32.into_iter().map(f32::to_bits).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn gguf_dequant_rejects_malformed_metadata_and_payloads() {
+    let valid = block(0x3c00, 0, [0; 12], 0);
+    let cases = [
+        (tensor(12, &[], 0), Vec::new(), "empty shape"),
+        (tensor(12, &[0], 0), Vec::new(), "zero dimension"),
+        (tensor(12, &[1], 0), Vec::new(), "not a multiple of 256"),
+        (
+            tensor(12, &[usize::MAX, 2], 0),
+            Vec::new(),
+            "element count overflow",
+        ),
+        (
+            tensor(13, &[256], 176),
+            vec![0; 176],
+            "unsupported dtype 13",
+        ),
+        (
+            tensor(12, &[257], 288),
+            vec![0; 288],
+            "not a multiple of 256",
+        ),
+        (
+            tensor(12, &[256], 144),
+            valid[..143].to_vec(),
+            "read 143 bytes",
+        ),
+        (
+            tensor(12, &[256], 145),
+            [valid.as_slice(), &[0]].concat(),
+            "payload has 145 bytes",
+        ),
+        (
+            tensor(12, &[256], 144),
+            block(0x7c00, 0, [0; 12], 0).to_vec(),
+            "non-finite Q4_K scale",
+        ),
+        (
+            tensor(12, &[256], 144),
+            block(0, 0xfc00, [0; 12], 0).to_vec(),
+            "non-finite Q4_K scale",
+        ),
+    ];
+    for (meta, bytes, needle) in cases {
+        let error = decode_gguf_tensor(&bytes, &meta).expect_err(needle);
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(error.to_string().contains(needle), "{error}");
+    }
+}
+
+#[test]
+fn gguf_dequant_values_feed_cpu_dot_reference() {
+    let bytes = block(0x3c00, 0, [1, 1, 1, 1, 0, 0, 0, 0, 1, 1, 1, 1], 0x21);
+    let weights = decode_gguf_tensor(&bytes, &tensor(12, &[256], bytes.len())).expect("decode");
+    let rhs = (0..256)
+        .map(|index| f32::from(u8::try_from(index % 7).expect("0..7")) * 0.25)
+        .collect::<Vec<_>>();
+    let actual = weights
+        .iter()
+        .zip(&rhs)
+        .map(|(left, right)| left * right)
+        .sum::<f32>();
+    let expected = (0..256)
+        .map(|index| {
+            let quant = if (index / 32) % 2 == 0 { 1.0 } else { 2.0 };
+            quant * f32::from(u8::try_from(index % 7).expect("0..7")) * 0.25
+        })
+        .sum::<f32>();
+    assert_eq!(actual, expected);
+}

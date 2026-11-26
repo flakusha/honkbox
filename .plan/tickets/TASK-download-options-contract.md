@@ -1,5 +1,10 @@
 # TASK: provider-neutral download options contract
 
+> **SUPERSEDED (2026-12-02):** The Axum-only JWT caveat below predates axum
+> retirement (`debba50`, `5a3d8f8`); JWT verification is framework-neutral and
+> runs in the Salvo bearer hoop. Text below is retained as history and
+> corrected where its current-state claim no longer holds.
+
 Status: proposed
 Priority: P1
 Epic: epic-external-tools
@@ -90,12 +95,15 @@ Resources: per-test temp model roots and staged trees, fake HTTP/metadata fixtur
 - Dry-run leaves the temp root empty and returns no cancellable id.
 - Restricted/ambiguous license fixtures refuse before a fake provider records any
   fetch; no weight bytes are added to the repository or test fixtures.
-- Axum and Salvo negative-auth fixtures reject missing/invalid credentials,
-  expired/bad-signature/wrong-issuer/wrong-audience JWTs, and non-admin scopes
-  with 401/403 before enqueue, cancellation, deletion or registry mutation.
-  Successful admin env-key fixtures prove the same DTO behavior on both stacks;
-  the existing Axum-only JWT acceptance path is not silently claimed as Salvo
-  parity, and this ticket adds no token issuance or revocation semantics.
+- Salvo negative-auth fixtures reject missing/invalid credentials and
+  non-admin scopes with 401/403 before enqueue, cancellation, deletion or
+  registry mutation. JWT verification (signature/expiry/issuer/audience) is
+  framework-neutral (`routes/middleware.rs`) and runs in the Salvo bearer hoop
+  (`salvo_middleware.rs`); the former "Axum-only acceptance path" caveat is
+  obsolete after `debba50` / `5a3d8f8`. `crates/server/tests/auth.rs` exercises
+  the env-key arm with default JWT config (no JWT token fixtures), so no JWT
+  parity is claimed from that suite; this ticket adds no token issuance or
+  revocation semantics.
 - `/v1/capabilities` advertisement is implemented only after the corresponding
   validator/route behavior lands; reserved providers/options are not advertised
   as supported.
@@ -105,3 +113,6 @@ Resources: per-test temp model roots and staged trees, fake HTTP/metadata fixtur
 No provider adapter, live network fetch, managed-engine flag passthrough, model
 bundle, or CI model download in this ticket. Those belong to
 `FEAT-download-provider-adapters.md`.
+
+
+git issue: 40ad941

@@ -1,0 +1,57 @@
+# TASK: Demand-bearing command stage admission
+
+Status: proposed
+Priority: P0
+Epic: epic-full-ai-cycle
+Owner: unassigned
+Acceptance: a command stage resolves an immutable resource profile, acquires demand-bearing capacity before model load or process start, rejects never-fitting demand with 503, queues transient busy demand with 429, and releases exactly the acquired demand on every terminal path.
+Verification: `cargo test --locked -p honkbox-residency demand_admission`; `cargo test --locked -p honkbox-server --test command_stage_admission`; `cargo test --locked -p honkbox-server --test command_execution`; `bun run codegen:check`; `bun run check`
+Links: `.tmp/research/workflow-command-orchestration-research-2026-11-26.md`; `.plan/tickets/FEAT-command-block-registry.md`; `.plan/tickets/FEAT-command-execution-linear.md`; `.plan/tickets/TASK-ledger-resource-snapshot.md`; `.plan/tickets/TASK-memory-demand-estimator.md`; `.plan/tickets/TASK-inference-cache-correctness.md`; `.plan/tickets/TASK-llm-load-plan-admission.md`; `crates/residency/src/lib.rs`; `crates/server/src/admission.rs`
+Resources: test-local `Ledger`, fake loaders/executors, unique temp roots; no global singleton, GPU, checkpoint, model download, external process, or fixed port
+
+## Context
+
+- **[FACT]** Current server admission calls `try_acquire(kind)`/`enqueue(kind)` with default kind demand (`crates/server/src/admission.rs:99-146`).
+- **[FACT]** `TASK-memory-demand-estimator.md` already specifies the eight-field `MemoryDemand`; this ticket must consume it, not define a rival struct.
+- **[FACT]** Chat/embedding load-before-lease and model-aware demand are owned by `TASK-inference-cache-correctness.md` / `TASK-llm-load-plan-admission.md`.
+- **[INFERENCE]** Command stages need the same demand-bearing admission path plus an honest CPU category for image ops and future OpenSCAD.
+
+## Change
+
+1. Add `BlockResourceProfile` referencing the existing `MemoryDemand` plus `gpu_slots`, `cpu_threads`, duration estimate, runtime/exclusive constraints, and profile digest/version. Do not add a second memory-demand schema.
+2. Extend residency with demand-bearing acquire/enqueue APIs, e.g. `try_acquire_with_demand(kind, Demand)` and `enqueue_with_demand(kind, Demand)`. Preserve existing kind-only wrappers and behavior for current callers.
+3. Queue tickets retain their exact demand. Capacity checks, cancellation, TTL, metrics, and RAII release use that demand; no default-demand substitution after enqueue.
+4. Add an honest CPU resource category (recommended `ResourceKind::Cpu`, default `gpu_slots=0`) or an equivalent demand-only lease. Do not overload `rag` or the GPU-default `3d` kind. Update the closed kind arrays, labels, capabilities, metrics, and tests together.
+5. Resolve each stage profile before admission. Acquire before model load, heavyweight allocation, or external process spawn. Hold through stage commit; release on success, failure, cancel, timeout, and panic/drop paths.
+6. Map `MemoryDemand` conservatively into `Demand`; never double-count offloaded bytes; label estimated/clamped/measured using the existing owner ticket.
+7. For P0 image blocks, use model/backend estimates and bounded CPU profiles. No measured claim is allowed without a harness. For later LLM/Comfy/Blender/OpenSCAD blocks, consume their owner adapter profiles.
+8. Record profile digest, demand, admission outcome, and release reason in the stage record. Coordinate with `TASK-scheduler-lifecycle-spec.md` for `AdmissionOutcome`/`JobPhase`; do not create parallel enums.
+9. Keep the managed ComfyUI lifetime-lease rule: a Comfy stage reuses the process permit and never double-acquires `ResourceKind::Comfy`.
+
+## Acceptance criteria
+
+- [ ] Never-fitting demand returns 503 before loader/executor invocation and creates no lease.
+- [ ] Fitting-but-busy demand follows the bounded queue and returns/records 429 outcomes according to existing policy.
+- [ ] A queued stage retains the exact demand that was validated; capacity changes cannot silently swap in kind defaults.
+- [ ] Fake loaders prove no allocation/process start occurs before lease acquisition.
+- [ ] Success, error, cancel, timeout, and drop release exactly the committed slots/bytes/threads; snapshot returns to its prior value.
+- [ ] CPU-only stages can reserve CPU/RAM with `gpu_slots=0`; no fake GPU reservation or misuse of `rag`/`3d`.
+- [ ] Offloaded weights/KV are not counted simultaneously in VRAM and RAM.
+- [ ] Existing kind-only admission callers and 429/503 wire behavior remain compatible.
+- [ ] No stage can bypass admission through a direct handler call.
+
+## Parallel/resource contract
+
+Each test owns a local `Ledger`, unique demand/profile ids, fake loader counters, and temp roots. No global ledger, shared loader, GPU, model, fixed port, or external process. Tests assert ordering with explicit counters/barriers local to the test and assert exact release in `finally`/RAII paths; no wall-clock ordering assumptions.
+
+## Non-goals
+
+- A new `MemoryDemand` struct, model identity scheme, or response cache.
+- Actual memory measurement, allocator hooks, multi-GPU placement, preemption.
+- Global scheduler policy, fairness guarantees, second queue/registry.
+- OpenSCAD/Blender/ComfyUI adapter implementation; those consume this seam later.
+- Automatic approximate rewrites or quality fallback.
+
+
+
+git issue: 3c14d44

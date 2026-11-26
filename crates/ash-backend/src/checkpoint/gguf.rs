@@ -169,7 +169,7 @@ impl GgufValue {
 pub struct GgufTensor {
     /// Tensor name from the GGUF tensor-info table.
     pub name: String,
-    /// ggml type ID (0 F32, 1 F16, 12 Q4_K, 30 BF16).
+    /// ggml type ID (0 F32, 1 F16, 8 `Q8_0`, 12 `Q4_K`, 30 BF16).
     pub dtype: u32,
     /// Dimensions in file (`ne`) order, never reversed.
     pub shape: Vec<usize>,
@@ -198,6 +198,7 @@ fn storage_layout(dtype: u32) -> Option<(u64, u64)> {
     match dtype {
         0 => Some((1, 4)),      // F32
         1 | 30 => Some((1, 2)), // F16, BF16
+        8 => Some((32, 34)),    // Q8_0
         12 => Some((256, 144)), // Q4_K
         _ => None,
     }
@@ -322,11 +323,11 @@ impl Bounded<'_> {
     fn value(&mut self, kind: GgufType, depth: u8, ctx: &str) -> io::Result<GgufValue> {
         Ok(match kind {
             GgufType::Uint8 => GgufValue::Uint8(self.u8(ctx)?),
-            GgufType::Int8 => GgufValue::Int8(self.u8(ctx)? as i8),
+            GgufType::Int8 => GgufValue::Int8(self.u8(ctx)?.cast_signed()),
             GgufType::Uint16 => GgufValue::Uint16(u16::from_le_bytes(self.fixed::<2>(ctx)?)),
             GgufType::Int16 => GgufValue::Int16(i16::from_le_bytes(self.fixed::<2>(ctx)?)),
             GgufType::Uint32 => GgufValue::Uint32(self.u32(ctx)?),
-            GgufType::Int32 => GgufValue::Int32(self.u32(ctx)? as i32),
+            GgufType::Int32 => GgufValue::Int32(self.u32(ctx)?.cast_signed()),
             GgufType::Float32 => GgufValue::Float32(f32::from_le_bytes(self.fixed::<4>(ctx)?)),
             GgufType::Bool => {
                 let raw = self.u8(ctx)?;
@@ -398,6 +399,10 @@ impl Bounded<'_> {
 impl GgufMap {
     /// Read and validate the metadata and tensor table of `path`. No payload
     /// bytes are decoded or copied.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one bounded sequential pass keeps GGUF header validation order explicit"
+    )]
     pub fn read(path: &Path) -> io::Result<Self> {
         let file_len = std::fs::metadata(path)?.len();
         let mut file = std::fs::File::open(path)?;
@@ -511,7 +516,7 @@ impl GgufMap {
             let dtype = reader.u32(&ctx)?;
             let (values_per_block, block_bytes) = storage_layout(dtype)
                 .ok_or_else(|| super::invalid(format!("GGUF: {ctx}: unsupported dtype {dtype}")))?;
-            if elements % values_per_block != 0 {
+            if !elements.is_multiple_of(values_per_block) {
                 return Err(super::invalid(format!(
                     "GGUF: {ctx}: element count not a multiple of {values_per_block}"
                 )));

@@ -26,3 +26,6 @@ Resources: per-test tmp dirs; `StubLlm` only; no GPU, no model downloads
 Licensing: neural-network weight/tokenizer license and inference-use applicability are the operator's responsibility; honkbox records digest/source and never clears, grants, or assumes a license.
 
 [UNKNOWN] No harness has calibrated a safe default byte cap for mixed workloads; the cap stays opt-in until estimator calibration lands.
+
+
+git issue: 5c350bd

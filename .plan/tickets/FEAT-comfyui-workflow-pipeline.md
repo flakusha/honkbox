@@ -1,7 +1,20 @@
 # FEAT: ComfyUI workflow pipelines through typed slots
 
-Status: proposed
-Priority: P0
+> **SUPERSEDED (2026-12-02):** The axum router and `tower::ServiceExt::oneshot`
+> harness were retired in `debba50` / `5a3d8f8`. Test text below is retained as
+> history; current integration tests use Salvo `TestServer`
+> (`tests/command_execution.rs`).
+
+> **IMPLEMENTED (2026-12-01):** The first slice landed on master, recovered
+> from dangling blob `752dd7712dab672bf54ce71ec660ce9b7b1f8923`
+> (`.tmp/intercom/FIXED-master-stabilization-2026-12-01.md:7`). Evidence: route
+> `POST /v1/jobs/comfyui` at `crates/server/src/routes/apps.rs:331`, mounted at
+> `crates/server/src/salvo_routes/generation.rs:33`, covered by
+> `crates/server/tests/comfy_workflows.rs`. Prior proposed/P0 text below is
+> retained as history.
+
+Status: implemented (2026-12-01; route, mount and integration tests above)
+Priority: P0 (original; first slice implemented 2026-12-01)
 Epic: epic-comfyui-managed-runtime
 Owner: unassigned
 Acceptance: typed submit/cancel/events/artifacts for immutable API-format

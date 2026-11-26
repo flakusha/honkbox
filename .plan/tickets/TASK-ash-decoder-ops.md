@@ -1,6 +1,8 @@
 # TASK: Add portable Ash decoder operations
 
-Status: proposed
+Status: done
+
+Status evidence: FIXED-ash-decoder-ops-2026-11-25.md (commit 36b465d11, merged via feat/ash-next-wave) — RMSNorm/QK-norm/RoPE/SwiGLU/ShortConv kernels + parity tests recorded (reconciled 2026-11-29)
 Priority: P1
 Epic: epic-ash-native-families
 Owner: unassigned
@@ -62,3 +64,5 @@ These tests use synthetic tensors only. Any later opt-in real-checkpoint proof m
 ## Non-goals
 
 Family-specific tensor maps or graphs; GQA/mask builders; KV cache, recurrent state or rolling convolution state; token sampling; GGUF parsing/dequantization; fused full decoder blocks; quantized kernels; multi-GPU; model downloads/bundling; benchmark, latency, VRAM, quality or availability claims.
+
+git issue: c6766b1

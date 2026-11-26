@@ -32,7 +32,7 @@ rejected before extraction; no unbounded base64 body enters a job. Model identit
 is evidence-based and persisted: ambiguous/unknown provenance never becomes a
 license or redistribution claim, restricted weights are never auto-fetched or
 bundled, and multi-file downloads become catalog-visible only after every digest
-and component probe passes. Existing Axum/Salvo auth middleware remains the
+and component probe passes. Salvo auth middleware remains the
 server-side boundary: downloads/refresh require admin scope, reads require read,
 and rejected credentials/scopes cause no registry or filesystem mutation.
 

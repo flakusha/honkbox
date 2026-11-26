@@ -4,29 +4,11 @@
 //! `/v1/jobs` (+`DELETE /v1/jobs/{id}`, `POST …/cancel`) and the
 //! `/v1/events` SSE lifecycle feed, UI fallback.
 //!
-//! The `OpenAPI` document is served as plain JSON via `Json` — no
-//! `utoipa-axum` router glue.
+//! The `OpenAPI` document is served as plain JSON by the Salvo router.
 
-#[allow(unused_imports)] // handler imports vary across #[path]-included test binaries
-use axum::{
-    Json, Router,
-    body::Bytes,
-    extract::{DefaultBodyLimit, Multipart, Path as AxumPath, Query, Request, State},
-    http::{Extensions, HeaderMap, StatusCode, Version as HttpVersion, header},
-    middleware::{self as axum_middleware, Next},
-    response::{
-        IntoResponse, Response,
-        sse::{Event, KeepAlive, Sse},
-    },
-    routing::{delete, get, post},
-};
-
-/// Re-exported auth settings (REQ-7): `app` consumers (integration tests,
-/// `main`) build `AppConfig.auth` from these.
+/// Re-exported auth settings (REQ-7): callers build `AppConfig.auth` from these.
 #[allow(unused_imports)] // which name is used varies per #[path]-included test binary
 pub use crate::config::{AuthConfig, AuthMode};
-use tower_http::compression::predicate::SizeAbove;
-use tower_http::compression::{CompressionLayer, DefaultPredicate, Predicate as _};
 
 #[path = "routes/external_tools.rs"]
 pub(super) mod external_tools;
@@ -38,13 +20,15 @@ pub(super) mod apps;
 use self::apps::{
     __path_get_app, __path_get_apps, __path_get_comfyui_history, __path_get_comfyui_queue,
     __path_get_comfyui_status, __path_get_comfyui_view, __path_post_app_start,
-    __path_post_app_stop, __path_post_comfyui_start, get_app, get_apps, get_comfyui_history,
-    get_comfyui_queue, get_comfyui_status, get_comfyui_view, post_app_start, post_app_stop,
-    post_comfyui_start,
+    __path_post_app_stop, __path_post_comfyui_job, __path_post_comfyui_start, get_app, get_apps,
+    get_comfyui_history, get_comfyui_queue, get_comfyui_status, get_comfyui_view, post_app_start,
+    post_app_stop, post_comfyui_job, post_comfyui_start,
 };
 
 #[allow(unused_imports)] // main.rs constructs the manager for install_manager
 pub(crate) use self::apps::Manager as ManagedAppManager;
+#[path = "command_blocks.rs"]
+pub(crate) mod command_blocks;
 #[allow(unused_imports)] // main.rs installs the managed app manager at startup
 pub(crate) use self::apps::install_manager;
 #[cfg(test)]
@@ -69,12 +53,22 @@ pub(super) mod status;
 
 #[path = "routes/capabilities.rs"]
 pub(super) mod capabilities;
-
 #[path = "routes/models.rs"]
 pub(super) mod models;
 
 #[path = "routes/presets.rs"]
 pub(super) mod presets;
+
+#[path = "routes/blocks.rs"]
+pub(super) mod blocks;
+
+#[allow(unused_imports)]
+// handler + generated __path symbols are used by app() and the OpenApi derive
+use self::blocks::{
+    __path_get_block, __path_get_block_version, __path_get_blocks, __path_get_scenario_version,
+    __path_get_scenarios, get_block, get_block_version, get_blocks, get_scenario_version,
+    get_scenarios,
+};
 
 #[path = "routes/runtime.rs"]
 pub(super) mod runtime;
@@ -103,7 +97,7 @@ use self::runtime::{
     get_memory, get_running, post_unload_all, post_unload_one,
 };
 #[allow(unused_imports)] // handler names are used by .route() and the OpenApi derive
-use self::status::{__path_get_status_warnings_axum, get_status_warnings_axum};
+use self::status::{__path_get_status_warnings, get_status_warnings};
 
 #[path = "routes/catalog.rs"]
 mod catalog;
@@ -117,23 +111,24 @@ pub(super) mod downloads;
 #[path = "routes/asset_packs.rs"]
 pub(super) mod asset_packs;
 
-#[path = "routes/ui.rs"]
-mod ui;
-
 #[path = "routes/blender.rs"]
 pub(super) mod blender;
-
-#[path = "routes/blender_stages.rs"]
-mod blender_stages;
-
 #[path = "routes/blender_exec.rs"]
 mod blender_exec;
+#[path = "routes/blender_stages.rs"]
+mod blender_stages;
+#[path = "routes/openscad.rs"]
+pub(super) mod openscad;
+#[path = "routes/openscad_exec.rs"]
+mod openscad_exec;
+#[path = "routes/ui.rs"]
+mod ui;
 
 #[path = "routes/job_content.rs"]
 pub(super) mod job_content;
 
 #[path = "routes/job_records.rs"]
-mod job_records;
+pub(crate) mod job_records;
 
 #[allow(unused_imports)] // used by .route() and the OpenApi derive's generated types
 use self::job_records::{
@@ -146,6 +141,8 @@ pub(super) mod texture_postprocess;
 #[path = "routes/mesh.rs"]
 pub(super) mod mesh;
 
+// (the `capabilities` re-export moved to `routes::capabilities`; main.rs
+// addresses `install_moe_cache_settings` through that module directly.)
 #[allow(unused_imports)] // main.rs installs the operator config at startup
 pub(crate) use self::mesh::install_mesh_config;
 #[allow(unused_imports)] // the OpenApi derive references the generated path symbol
@@ -154,14 +151,15 @@ use self::mesh::{__path_post_mesh_reroute, post_mesh_reroute};
 #[path = "routes/shader_validate.rs"]
 pub(super) mod shader_validate;
 
-#[allow(unused_imports)]
-// handler names are used by .route() and the OpenApi derive's generated types
-use self::blender::{__path_post_blender_job, post_blender_job};
+use self::blender::__path_post_blender_job;
 #[allow(unused_imports)]
 // handler names are used by .route() and the OpenApi derive's generated types
 use self::job_content::{
     __path_get_job_bundle, __path_get_job_content, get_job_bundle, get_job_content,
 };
+// handler names are used by .route() and the OpenApi derive's generated types
+#[allow(unused_imports)]
+use self::openscad::{__path_post_openscad_job, post_openscad_job};
 #[allow(unused_imports)]
 use self::shader_validate::{__path_post_shader_validate, post_shader_validate};
 #[allow(unused_imports)]
@@ -245,7 +243,7 @@ pub(super) mod audio_voices;
 mod image_ops_limits;
 
 #[path = "routes/image_ops_dedup.rs"]
-mod image_ops_dedup;
+pub(crate) mod image_ops_dedup;
 
 #[path = "routes/image_ops_params.rs"]
 mod image_ops_params;
@@ -258,6 +256,9 @@ mod image_ops_settle;
 
 #[path = "routes/image_ops_route.rs"]
 pub(super) mod image_ops_route;
+
+#[path = "routes/commands.rs"]
+pub(super) mod commands;
 
 #[path = "routes/recognition.rs"]
 pub(super) mod recognition;
@@ -286,6 +287,12 @@ pub(crate) mod nsfw;
 #[path = "mesh_discovery.rs"]
 pub(crate) mod mesh_discovery;
 
+#[path = "cache.rs"]
+pub(crate) mod cache;
+
+#[path = "prompt_layout.rs"]
+#[allow(dead_code)] // shadow harness; production wiring is a separate canary ticket
+pub(crate) mod prompt_layout;
 #[path = "request_cache.rs"]
 pub(crate) mod request_cache;
 
@@ -310,7 +317,6 @@ mod fizgig_run;
 
 #[path = "routes/content_urls.rs"]
 pub(super) mod content_urls;
-
 #[allow(unused_imports)]
 use self::content_urls::{__path_post_content_urls, post_content_urls};
 #[allow(unused_imports)]
@@ -328,9 +334,9 @@ use self::rerank::{__path_post_rerank, __path_post_rerank_slash, post_rerank, po
 pub use self::middleware::set_env_var;
 pub use self::openapi::{ApiDoc, EmbeddedUi};
 pub use self::state::AppConfig;
+#[allow(unused_imports)] // which constant is used varies per #[path] harness
 pub(crate) use self::state::{
     AUDIO_BODY_LIMIT_BYTES, COMPRESSION_MIN_BYTES, SPEECH_INPUT_MAX_CHARS,
-    partial_content_stays_plain,
 };
 
 #[allow(unused_imports)]
@@ -358,6 +364,8 @@ use self::chat_prep::{
     JOB_ID_HEADER, TranscribeQuery, admit_then_register, clamp_ttl_seconds,
     completions_request_gates, with_job_id, worker_messages,
 };
+#[allow(unused_imports)]
+use self::commands::{__path_post_commands, post_commands};
 #[allow(unused_imports)]
 use self::embeddings::{__path_post_embeddings, embeddings_model_gate, post_embeddings};
 #[allow(unused_imports)]
@@ -401,141 +409,6 @@ use self::openai_stream::{
 };
 #[allow(unused_imports)] // pinned by in-file tests
 use self::recognition::{__path_post_recognize, post_recognize, recognition_501_message};
-
-/// Build the full router.
-// The route list is the map of the HTTP surface; splitting it for line count
-// hides which handler serves which path from the same view.
-#[allow(clippy::too_many_lines, dead_code)] // kept for axum-level integration tests
-pub fn app(config: AppConfig) -> Router {
-    let mesh_router = Router::new()
-        .route(mesh::MESH_REROUTE_PATH, post(post_mesh_reroute))
-        .with_state(std::sync::Arc::new(
-            mesh::RerouteState::new(mesh::runtime_mesh_config()).expect("mesh proxy client builds"),
-        ));
-    Router::new()
-        .route("/health", get(health))
-        .route("/api/version", get(get_version))
-        .route("/v1/capabilities", get(get_capabilities))
-        .route("/v1/models", get(get_models))
-        .route("/v1/models/refresh", post(refresh_models))
-        .route("/v1/models/{slug}/unload", post(post_model_unload))
-        .route("/v1/models/{slug}", delete(delete_model))
-        .route("/v1/catalog", get(get_catalog))
-        .route("/v1/presets", get(get_presets))
-        .route("/v1/presets/{id}", get(get_preset))
-        .route("/v1/memory", get(get_memory))
-        .route("/v1/openapi.json", get(openapi_json))
-        .route(
-            "/v1/external-tools",
-            get(external_tools::get_external_tools),
-        )
-        .route(
-            "/v1/external-tools/reload",
-            post(external_tools::post_external_tools_reload),
-        )
-        .route(
-            "/v1/external-tools/{id}",
-            get(external_tools::get_external_tool),
-        )
-        .route("/v1/apps", get(get_apps))
-        .route("/v1/apps/{id}", get(get_app))
-        .route("/v1/apps/{id}/start", post(post_app_start))
-        .route("/v1/apps/{id}/stop", post(post_app_stop))
-        .route("/comfyui/start", post(post_comfyui_start))
-        .route("/comfyui/status", get(get_comfyui_status))
-        .route("/comfyui/queue", get(get_comfyui_queue))
-        .route("/comfyui/history/{id}", get(get_comfyui_history))
-        .route("/comfyui/view", get(get_comfyui_view))
-        .route("/v1/chat", post(post_chat))
-        .route("/v1/chat/stream", post(post_chat_stream))
-        .route("/v1/chat/completions", post(post_chat_completions))
-        .route("/v1/embeddings", post(post_embeddings))
-        .route("/v1/images/generations", post(post_images_generations))
-        .route("/v1/images/edits", post(post_images_edits))
-        .route("/v1/image-ops", post(post_image_ops))
-        .route("/v1/recognize", post(post_recognize))
-        .route("/v1/ocr/ingest", post(post_ocr_ingest))
-        .route("/v1/transcribe", post(post_transcribe))
-        .route("/v1/synthesize", post(post_synthesize))
-        .route("/v1/audio/voices", get(get_audio_voices))
-        .route("/v1/audio/transcriptions", post(post_audio_transcriptions))
-        .route("/v1/audio/translations", post(post_audio_translations))
-        .route("/v1/audio/speech", post(post_audio_speech))
-        .route("/v1/jobs", get(get_jobs))
-        .route("/v1/jobs/{id}/cancel", post(post_job_cancel))
-        .route("/v1/jobs/{id}", delete(delete_job))
-        .route("/v1/jobs/blender", post(post_blender_job))
-        .route("/v1/texture-postprocess", post(post_texture_postprocess))
-        .route("/v1/shader-validate", post(post_shader_validate))
-        .route("/v1/jobs/{id}/bundle.zip", get(get_job_bundle))
-        .route("/v1/jobs/{id}/content/{name}", get(get_job_content))
-        .route("/v1/jobs/records", get(get_job_records))
-        .route("/v1/jobs/records/{id}", get(get_job_record))
-        .route("/v1/events", get(get_events))
-        .route("/running", get(get_running))
-        .route("/api/models/unload", post(post_unload_all))
-        .route("/api/models/unload/{model}", post(post_unload_one))
-        .route("/v1/downloads", post(post_download).get(list_downloads))
-        .route("/v1/asset-packs/fetch", post(post_asset_pack_fetch))
-        .route(
-            "/v1/downloads/{id}",
-            get(get_download).delete(delete_download),
-        )
-        .route(
-            "/v1/artifacts",
-            // TASK-binary-artifact-api: bodies stream straight to disk under
-            // the chunk/artifact caps, so the POST route raises the router's
-            // 64 MiB audio ceiling to the configured total cap (plus per-
-            // chunk framing headroom) instead of rejecting large uploads
-            // before the streaming caps can name their 413s.
-            post(crate::artifacts::post_artifact).layer(DefaultBodyLimit::max(
-                usize::try_from(
-                    config
-                        .artifacts
-                        .max_artifact_bytes()
-                        .saturating_add(crate::artifacts::CHUNK_MAX_BYTES),
-                )
-                .unwrap_or(usize::MAX),
-            )),
-        )
-        .route(
-            "/v1/artifacts/{id}/bytes",
-            get(crate::artifacts::get_artifact_bytes),
-        )
-        .route("/v1/queue", get(get_queue))
-        .route("/v1/rerank", post(post_rerank))
-        .route("/v1/rerank/", post(post_rerank_slash))
-        .route("/v1/fizgig/train", post(post_fizgig_train))
-        .route("/v1/fizgig/jobs/{id}", get(get_fizgig_job))
-        .route("/v1/fizgig/jobs/{id}/cancel", post(cancel_fizgig_job))
-        .route("/v1/content-urls", post(post_content_urls))
-        .route("/metrics", get(metrics_endpoint))
-        .route("/v1/status/warnings", get(get_status_warnings_axum))
-        .merge(mesh_router)
-        .route_layer(axum_middleware::from_fn_with_state(
-            config.clone(),
-            middleware::require_bearer,
-        ))
-        .fallback(fallback)
-        // H1 (ReviewedAudio): lift the silent 2 MiB default; see
-        // [`AUDIO_BODY_LIMIT_BYTES`] for the byte math.
-        .layer(DefaultBodyLimit::max(AUDIO_BODY_LIMIT_BYTES))
-        // FEAT-response-compression: gzip/brotli on ordinary JSON/binary
-        // routes; the predicate is DefaultPredicate's exclusion set (gRPC,
-        // `image/*`, `text/event-stream` — BOTH SSE routes stay unbuffered)
-        // with a 1 KiB size floor. Mounted INSIDE `track_metrics` so
-        // status/`Retry-After` bookkeeping still sees the final response.
-        .layer(
-            CompressionLayer::new().compress_when(
-                DefaultPredicate::new()
-                    .and(SizeAbove::new(COMPRESSION_MIN_BYTES))
-                    .and(partial_content_stays_plain),
-            ),
-        )
-        .layer(axum_middleware::from_fn(middleware::track_metrics))
-        .with_state(config)
-}
-
 #[cfg(test)]
 #[path = "routes/tests_formats.rs"]
 mod tests_formats;
@@ -547,6 +420,10 @@ mod tests_bindings;
 #[cfg(test)]
 #[path = "routes/tests_capabilities.rs"]
 mod tests_capabilities;
+
+#[cfg(test)]
+#[path = "routes/tests_model_kinds.rs"]
+mod tests_model_kinds;
 
 #[cfg(test)]
 #[path = "routes/tests_behavior.rs"]

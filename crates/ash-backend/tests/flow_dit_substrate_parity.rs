@@ -39,9 +39,10 @@ fn device() -> Option<Arc<VulkanDevice>> {
     match VulkanDevice::headless() {
         Ok(device) => Some(Arc::new(device)),
         Err(VkError::Loader(_) | VkError::NoDevices | VkError::NoComputeQueue) => {
-            if std::env::var("HONKBOX_ASH_REQUIRE_VULKAN").as_deref() == Ok("1") {
-                panic!("HONKBOX_ASH_REQUIRE_VULKAN=1 but no usable Vulkan device");
-            }
+            assert!(
+                std::env::var("HONKBOX_ASH_REQUIRE_VULKAN").as_deref() != Ok("1"),
+                "HONKBOX_ASH_REQUIRE_VULKAN=1 but no usable Vulkan device"
+            );
             eprintln!("skipping flow-DiT parity: no usable Vulkan device");
             None
         }
@@ -69,7 +70,7 @@ fn synth(len: usize, seed: usize) -> Vec<f32> {
     (0..len)
         .map(|i| {
             let step = (i * 37 + seed * 17) % 33;
-            (step as i32 - 16) as f32 / 64.0
+            (i32::try_from(step).expect("step fits i32") - 16) as f32 / 64.0
         })
         .collect()
 }

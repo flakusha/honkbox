@@ -1,6 +1,10 @@
 # EPIC: Incremental axum → salvo cutover
 
-Status: in progress
+> **SUPERSEDED (2026-12-02):** Axum was retired in commits `debba50` and
+> `5a3d8f8`; this axum-era plan is retained as history. Salvo serves all
+> traffic today via `salvo_app::router()`.
+
+Status: complete (Salvo-only; axum retired in `debba50` / `5a3d8f8`)
 Priority: P1
 Owner: unassigned
 Research: `.tmp/research/salvo-migration-and-support-2026-11-24.md`,

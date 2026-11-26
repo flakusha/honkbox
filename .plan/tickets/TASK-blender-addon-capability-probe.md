@@ -52,8 +52,9 @@ headless job; the probe is deterministic for a given Blender install.
   `FEAT-blender-job-route.md`, which owns the job sidecar.
 - Determinism: add-ons and operators are sorted by id, so the same install
   always yields the same list.
-- Honest gap found while probing: Blender 4.5 removed `object.quadriflow`, so
-  the probe reports it absent instead of advertising a missing operator.
+- Operator correction (2026-11-27): the baseline now probes
+  `object.quadriflow_remesh`, matching the operator the recipe invokes. The
+  dead `object.quadriflow` id is not advertised.
 
 Verification: `cargo test --locked -p honkbox-external-tools` (22 passed, 1
 ignored) and the ignored test against the local Blender 4.5.15 LTS:
@@ -61,6 +62,6 @@ ignored) and the ignored test against the local Blender 4.5.15 LTS:
 
 Live HTTP check (server on :8099, real Blender 4.5.15):
 `GET /v1/external-tools/blender` advertises `addon:cycles`,
-`op:uv.smart_project`, ... and no `op:object.quadriflow`;
-`?capability=addon:quadriflow` -> 501 `external tool blender unavailable:
-capability addon:quadriflow`; `?capability=op:view3d.view_axis` -> 501.
+`op:uv.smart_project`, `op:object.quadriflow_remesh`, ... and no dead
+`op:object.quadriflow`; `?capability=addon:quadriflow` -> 501 naming the
+missing add-on; `?capability=op:view3d.view_axis` -> 501.

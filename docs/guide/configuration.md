@@ -171,3 +171,26 @@ sees latency, not an error); any further concurrent request gets the
 immediate 429 (`queue_full`) and a waiter past its bound gets 429
 (`queue_timeout`), both with a `Retry-After` hint. `0` restores the old
 fail-fast 429 for every request.
+
+## Resource ledger readout
+
+The resource ledger tracks GPU slots, VRAM, RAM, and CPU threads against the
+`[ledger]` budgets (`gpu_slots`, `vram_budget_bytes`, `ram_budget_bytes`,
+`cpu_threads`). Two readouts expose it:
+
+- `GET /v1/queue` carries a `resources` object: `capacities` (the configured
+  budgets), `committed` (the aggregate), and `per_kind` (one row per ledger
+  kind with `committed`, `queue_depth`, and `running`). A byte/thread budget
+  of `0` in `[ledger]` leaves that dimension unmanaged and serializes as
+  `null` — never as a zero budget.
+- `GET /metrics` renders `honkbox_ledger_gpu_slots`,
+  `honkbox_ledger_vram_bytes`, `honkbox_ledger_ram_bytes`, and
+  `honkbox_ledger_cpu_threads` gauges with `kind` (the fixed kind list plus
+  `all`) and `reason` (`committed` or `capacity`) labels; unmanaged budgets
+  have no `capacity` series.
+
+Every **committed** value is the sum of the admission-time estimates
+configured per kind (`[ledger.vram_demand]` and friends) for the jobs
+currently holding a lease. They are estimates, not measurements: the server
+does not read device VRAM or process RSS to produce them. `/v1/memory` and
+`/v1/running` are unchanged and report swap-manager residents separately.

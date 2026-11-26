@@ -13,18 +13,21 @@ mod config;
 #[allow(dead_code)]
 #[path = "../src/jobs.rs"]
 mod jobs;
+#[allow(dead_code)]
+#[path = "../src/metrics.rs"]
+mod metrics;
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use axum::http::StatusCode;
 use catalog::license_gate::{LicenseRefusal, check, gate};
 use catalog::licenses::{
     LicenseRecord, is_redistributable, record_for_entry, record_for_slug, record_for_weight_file,
     records, records_from,
 };
 use honkbox_api_types::{ModelCapabilities, ModelCatalog, ModelCatalogEntry};
+use salvo::http::StatusCode;
 
 static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
 
@@ -71,6 +74,14 @@ fn record(license: &str, terms: &str) -> LicenseRecord {
         source_url: Some("https://example.test/source".to_owned()),
         sha256: None,
         attribution_text: None,
+    }
+}
+
+fn enforcing(territory: &str, commercial: bool) -> config::Config {
+    config::Config {
+        enforce: true,
+        territory: territory.to_owned(),
+        commercial,
     }
 }
 
@@ -155,7 +166,7 @@ fn missing_record_refusal_is_named_412() {
     let refusal = check(
         "fixture-no-license",
         Some(record("", "commercial")),
-        &config::Config::default(),
+        &enforcing("us", true),
     )
     .unwrap_err();
     assert_eq!(refusal, LicenseRefusal::MissingRecord);
@@ -168,10 +179,7 @@ fn missing_record_refusal_is_named_412() {
 fn territory_refusal_needs_a_declared_outside_jurisdiction() {
     let mut restricted = record("tencent-hunyuan-community", "commercial");
     restricted.territory = Some("excludes-eu-uk-kr".to_owned());
-    let eu = config::Config {
-        territory: "eu".to_owned(),
-        commercial: true,
-    };
+    let eu = enforcing("eu", true);
     let refusal = check("hunyuan", Some(restricted.clone()), &eu).unwrap_err();
     assert_eq!(
         refusal,
@@ -183,19 +191,16 @@ fn territory_refusal_needs_a_declared_outside_jurisdiction() {
     assert_eq!(refusal.code(), "model_license_territory");
     assert!(refusal.message().contains("hunyuan"));
     assert!(refusal.message().contains("excludes-eu-uk-kr"));
-    // The default `unknown` jurisdiction fails closed too.
+    // Under enforcement, `unknown` fails closed too.
     assert!(
         check(
             "hunyuan",
             Some(restricted.clone()),
-            &config::Config::default()
+            &enforcing("unknown", true)
         )
         .is_err()
     );
-    let us = config::Config {
-        territory: "us".to_owned(),
-        commercial: true,
-    };
+    let us = enforcing("us", true);
     assert!(check("hunyuan", Some(restricted), &us).is_ok());
 }
 
@@ -203,10 +208,7 @@ fn territory_refusal_needs_a_declared_outside_jurisdiction() {
 fn gated_refusal_names_terms_and_missing_token() {
     let mut gated = record("flux-non-commercial-license", "non-commercial");
     gated.gated = true;
-    let research = config::Config {
-        territory: "us".to_owned(),
-        commercial: false,
-    };
+    let research = enforcing("us", false);
     let refusal = check("flux2", Some(gated), &research).unwrap_err();
     match &refusal {
         LicenseRefusal::Gated {
@@ -228,15 +230,12 @@ fn gated_refusal_names_terms_and_missing_token() {
 #[test]
 fn non_commercial_refuses_commercial_but_research_can_opt_out() {
     let nc = record("cc-by-nc-4.0", "non-commercial");
-    let refusal = check("zero123", Some(nc.clone()), &config::Config::default()).unwrap_err();
+    let refusal = check("zero123", Some(nc.clone()), &enforcing("us", true)).unwrap_err();
     assert_eq!(refusal.code(), "model_license_non_commercial");
     assert_eq!(LicenseRefusal::status(), StatusCode::PRECONDITION_FAILED);
     assert!(refusal.message().contains("zero123"));
     assert!(refusal.message().contains("https://example.test/license"));
-    let research = config::Config {
-        territory: "unknown".to_owned(),
-        commercial: false,
-    };
+    let research = enforcing("unknown", false);
     assert!(check("zero123", Some(nc), &research).is_ok());
 }
 
@@ -253,23 +252,49 @@ fn undeclared_local_file_is_local_only_not_refused() {
 }
 
 #[test]
+fn curated_restrictions_are_informational_by_default() {
+    let mut restricted = record("tencent-hunyuan-community", "non-commercial");
+    restricted.territory = Some("excludes-eu-uk-kr".to_owned());
+    restricted.gated = true;
+    let missing = record("", "all-rights-reserved");
+    let default = config::Config::default();
+    assert!(check("hunyuan", Some(restricted), &default).is_ok());
+    assert!(check("unknown", Some(missing), &default).is_ok());
+    let catalog = inline_catalog();
+    let resolved = gate("flux2-dev-vae", &catalog, &default).expect("gated curated row");
+    assert_eq!(resolved.license, "flux-non-commercial-license");
+}
+
+#[test]
 fn config_knobs_default_and_env_wins() {
     let mut warnings = Vec::new();
-    let defaults = config::resolve_licenses(None, None, None, None, &mut warnings);
+    let defaults = config::resolve_licenses(None, None, None, None, None, None, &mut warnings);
     assert_eq!(defaults, config::Config::default());
     let overridden = config::resolve_licenses(
         Some(" eu "),
         Some(true),
+        Some(false),
         Some("us"),
         Some("false"),
+        Some("true"),
         &mut warnings,
     );
     assert_eq!(overridden.territory, "us");
     assert!(!overridden.commercial);
-    let invalid = config::resolve_licenses(None, None, Some(""), Some("nonsense"), &mut warnings);
+    assert!(overridden.enforce);
+    let invalid = config::resolve_licenses(
+        None,
+        None,
+        None,
+        Some(""),
+        Some("nonsense"),
+        Some("nonsense"),
+        &mut warnings,
+    );
     assert_eq!(invalid.territory, "unknown");
     assert!(invalid.commercial);
-    assert_eq!(warnings.len(), 1);
+    assert!(!invalid.enforce);
+    assert_eq!(warnings.len(), 2);
 }
 
 /// Sidecar jobs pass local weight paths, not registry slugs: the file-name

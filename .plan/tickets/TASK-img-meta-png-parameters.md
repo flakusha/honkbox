@@ -25,3 +25,6 @@ Resources: per-test output dirs; no shared encode cache
 - Inline tests: `png_parameters_chunk_is_deterministic_and_ordered` (chunk order, byte-identical repeat embed, unchanged pixels) and `png_parameters_chunk_is_absent_without_recipe_facts`.
 - Sibling ticket `TASK-img-meta-comfyui-pair.md` stays `proposed`; its emit/ingest pair is a separate slice.
 - Verified 2026-11-25: `cargo test --locked -p honkbox-server --bin honkbox image_metadata` 12 pass, 0 fail (after `cargo clean -p honkbox-api-types` to clear the shared-target artifact collision); `cargo fmt --all -- --check` clean.
+
+
+git issue: 930159e

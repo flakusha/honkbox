@@ -1,5 +1,9 @@
 # TASK: Salvo WebSocket chat-stream route (mirror of SSE)
 
+> **SUPERSEDED (2026-12-02):** Axum was retired in `debba50` / `5a3d8f8`;
+> Salvo serves all traffic, and WS chat is already mounted in
+> `salvo_routes/specials.rs`. Text below is retained as history.
+
 Status: proposed
 Priority: P2
 Epic: epic-full-ai-cycle
@@ -19,9 +23,10 @@ Resources: per-test port 0, owned in-memory DB, deterministic teardown in
 
 ## Precondition
 
-Starts only after the salvo cutover serves traffic (`main.rs:serve()` still
-runs `axum::serve` on master; the salvo router is built but not serving).
-Axum has no native WS story worth keeping — this route lands on salvo only.
+Starts only after the salvo cutover serves traffic. Current state (2026-12-02):
+`main.rs::serve()` serves `salvo_app::router()`, and WS chat is already mounted
+in `salvo_routes/specials.rs`. Axum has no native WS story worth keeping —
+this route lands on salvo only.
 
 ## Scope
 
@@ -42,3 +47,6 @@ Axum has no native WS story worth keeping — this route lands on salvo only.
 
 Job-progress WS (separate ticket if wanted), binary/audio frames over WS,
 WebTransport (`TASK-salvo-webtransport-spike.md`), removing SSE.
+
+
+git issue: 6b4b8e1

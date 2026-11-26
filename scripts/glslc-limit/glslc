@@ -1,0 +1,84 @@
+#!/bin/sh
+# honkbox: machine-wide glslc concurrency limiter (POSIX sh).
+#
+# Why it exists: ggml's Vulkan backend compiles its shaders with one
+# `vulkan-shaders-gen` process per .comp source, and each of those runs up to
+# min(16, nproc) `glslc` children at once. The build tool multiplies that by
+# its own -j, and a default-feature honkbox build drives three ggml trees
+# (llama.cpp, whisper.cpp, stable-diffusion.cpp) at the same time. On a
+# 32-core host that ended a build with 178 glslc and 30 generator processes
+# alive when the kernel OOM killer fired (kern.log, 2026-11-28 23:39:27).
+#
+# How it works: CMake resolves `glslc` through CMAKE_PROGRAM_PATH, which
+# .cargo/config.toml points at the staged copy of this file, so every tree --
+# including whisper-rs-sys from the registry, which cannot be patched -- runs
+# this wrapper. It holds one of N kernel flock slots for as long as the real
+# compiler lives, then execs it: the lock belongs to the file description the
+# child inherits, so a killed wrapper never leaks a slot.
+#
+# HONKBOX_GLSLC_JOBS caps concurrent glslc processes per user on the machine
+# (default min(16, online CPUs); 0 disables the limit). Without flock(1) this
+# is a plain pass-through. Staged by `bun scripts/vendor-patches.ts sync`.
+
+set -u
+
+# Skip this wrapper's own directory so a copy of it on PATH cannot recurse.
+case $0 in
+  */*) self=${0%/*} ;;
+  *) self=$(command -v "$0" 2>/dev/null) && self=${self%/*} ;;
+esac
+real=
+old_ifs=$IFS
+IFS=:
+for dir in ${PATH-}; do
+  IFS=$old_ifs
+  [ -n "$dir" ] || dir=.
+  [ "$dir" = "$self" ] && continue
+  if [ -f "$dir/glslc" ] && [ -x "$dir/glslc" ]; then
+    real="$dir/glslc"
+    break
+  fi
+done
+IFS=$old_ifs
+if [ -z "$real" ]; then
+  echo "glslc: honkbox limiter found no real glslc on PATH" >&2
+  exit 127
+fi
+
+jobs=${HONKBOX_GLSLC_JOBS-}
+if [ -z "$jobs" ]; then
+  jobs=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 16)
+  case $jobs in
+    ''|*[!0-9]*|0) jobs=16 ;;
+  esac
+  [ "$jobs" -gt 16 ] && jobs=16
+fi
+case $jobs in
+  0) exec "$real" "$@" ;;
+  *[!0-9]*)
+    echo "glslc: HONKBOX_GLSLC_JOBS must be a non-negative integer, got '$jobs'" >&2
+    exit 2
+    ;;
+esac
+
+# One lock file per slot; a slot is free while nobody holds its flock.
+base=${XDG_RUNTIME_DIR:-/tmp}
+[ -d "$base" ] || base=/tmp
+slots="$base/honkbox-glslc-$(id -u 2>/dev/null || echo user)"
+if command -v flock >/dev/null 2>&1 &&
+  mkdir -p "$slots" 2>/dev/null &&
+  chmod 700 "$slots" 2>/dev/null &&
+  [ -w "$slots" ]; then
+  slot=$(($$ % jobs))
+  while :; do
+    # Park on the hashed slot; rotate on timeout so waiters spread out.
+    if exec 9>"$slots/slot-$slot" && flock -w 0.25 9; then
+      break
+    fi
+    exec 9>&-
+    slot=$(((slot + 1) % jobs))
+  done
+fi
+
+# fd 9 stays open in the compiler: the slot is released when it exits.
+exec "$real" "$@"

@@ -23,3 +23,11 @@ Resources: per-test bundle dirs; no shared glTF cache
 No engine SDK, engine build command, or MCP concept in honkbox code or DTOs.
 Godot headless import is demonstrated externally with `godot --headless
 --path <proj> --import`; loop-lore owns export profiles and MCP calls.
+
+## OpenSCAD producer addendum (2026-11-26)
+
+`FEAT-openscad-parametric-prop-jobs.md` is the typed mesh producer for
+code-authored props. Its STL artifact and manifest may feed this bundle after
+mesh QA and Blender processing; it does not create a second bundle schema or
+claim engine import. Loop-lore consumer record:
+`.plan/tickets/TASK-openscad-parametric-render-via-cli-allowlist.md`.

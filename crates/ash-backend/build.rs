@@ -4,7 +4,7 @@
 use std::{env, path::PathBuf, process::Command};
 
 fn main() {
-    let shaders = [
+    let mut shaders = vec![
         ("shaders/elementwise_add.comp", "elementwise_add.spv"),
         ("shaders/matmul.comp", "matmul.spv"),
         ("shaders/softmax.comp", "softmax.spv"),
@@ -24,8 +24,22 @@ fn main() {
         ("shaders/rope.comp", "rope.spv"),
         ("shaders/swiglu.comp", "swiglu.spv"),
         ("shaders/short_conv.comp", "short_conv.spv"),
+        ("shaders/dequant_q8_0.comp", "dequant_q8_0.spv"),
     ];
-    for (source, _) in shaders {
+    // Test-only extension: older glslang builds may not know coopmat GLSL.
+    if env::var_os("CARGO_FEATURE_COOPMAT").is_some() {
+        shaders.push(("shaders/coopmat_matmul.comp", "coopmat_matmul.spv"));
+        shaders.push(("shaders/coopmat_matmul_id.comp", "coopmat_matmul_id.spv"));
+        shaders.push((
+            "shaders/coopmat_grouped_matmul.comp",
+            "coopmat_grouped_matmul.spv",
+        ));
+        shaders.push((
+            "shaders/coopmat_grouped_matmul_id.comp",
+            "coopmat_grouped_matmul_id.spv",
+        ));
+    }
+    for (source, _) in &shaders {
         println!("cargo:rerun-if-changed={source}");
     }
     println!("cargo:rerun-if-env-changed=CARGO_FEATURE_ASH_COMPUTE");

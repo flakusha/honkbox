@@ -23,6 +23,8 @@ mod downloads;
 #[allow(dead_code)]
 #[path = "../src/formats.rs"]
 mod formats;
+#[path = "../src/job_journal.rs"]
+mod job_journal;
 #[allow(dead_code)]
 #[path = "../src/jobs.rs"]
 mod jobs;
@@ -41,6 +43,21 @@ mod raster;
 #[path = "../src/routes.rs"]
 mod routes;
 #[allow(dead_code)]
+#[path = "../src/salvo_app.rs"]
+mod salvo_app;
+#[allow(dead_code)]
+#[path = "../src/salvo_middleware.rs"]
+mod salvo_middleware;
+#[allow(dead_code)]
+#[path = "../src/salvo_routes/mod.rs"]
+mod salvo_routes;
+#[allow(dead_code)]
+#[path = "../src/salvo_support.rs"]
+mod salvo_support;
+#[allow(dead_code)]
+#[path = "../src/salvo_version.rs"]
+mod salvo_version;
+#[allow(dead_code)]
 #[path = "../src/svg.rs"]
 mod svg;
 #[allow(dead_code)]
@@ -50,6 +67,9 @@ mod swap;
 #[path = "../src/texture_postprocess.rs"]
 mod texture_postprocess;
 
+#[path = "support/listener.rs"]
+mod listener;
+
 use std::collections::HashSet;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
@@ -57,11 +77,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
-use axum::{
-    Router,
-    body::{Body, to_bytes},
-    http::{Request, StatusCode},
-};
 use base64::Engine as _;
 use honkbox_api_types::{ModelCatalog, ModelCatalogEntry, OcrIngestMode, OcrResult};
 use honkbox_audio_worker::{StubStt, StubTts};
@@ -70,10 +85,11 @@ use honkbox_recognition_worker::{
     RecEngine, RecError, RecKind, RecPage, RecRegion, RecognitionPipeline, RecognizeOutput,
     RecognizeRequest,
 };
+use listener::TestServer;
+use reqwest::StatusCode;
 use serde_json::{Value, json};
-use tower::ServiceExt as _;
 
-use routes::{AppConfig, AuthConfig, app};
+use routes::{AppConfig, AuthConfig};
 
 /// The admission ledger is process-global with one OCR slot; serialize the
 /// HTTP tests so a sibling job cannot turn another test's 202 into a 429.
@@ -193,25 +209,16 @@ fn base_config(data_dir: Option<PathBuf>, ocr: bool) -> AppConfig {
     }
 }
 
-async fn post(app: &Router, body: Value) -> (StatusCode, Value) {
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/v1/ocr/ingest")
-                .header("content-type", "application/json")
-                .body(Body::from(body.to_string()))
-                .unwrap(),
-        )
-        .await
-        .expect("infallible");
-    let status = response.status();
-    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    (
-        status,
-        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
-    )
+/// Shared config + Salvo listener for one request.
+fn app(config: AppConfig) -> Arc<AppConfig> {
+    Arc::new(config)
+}
+
+async fn post(app: &Arc<AppConfig>, body: Value) -> (StatusCode, Value) {
+    let server = TestServer::start(salvo_app::router(app)).await;
+    let response = server.post_json("/v1/ocr/ingest", &body).await;
+    server.shutdown().await;
+    (response.status, response.json().unwrap_or(Value::Null))
 }
 
 fn error_code(body: &Value) -> &str {
@@ -377,23 +384,63 @@ async fn image_ocr_happy_path_uses_real_boxes_and_no_confidence() {
 }
 
 #[tokio::test]
-async fn cache_hit_replays_the_result_without_a_second_run() {
+async fn cache_hit_survives_router_restart_and_data_dirs_are_isolated() {
     let _lock = OCR_LOCK.lock().await;
     wait_idle();
     let dir = temp_data_dir("cache");
-    let app = app(base_config(Some(dir.clone()), true));
+    let first_app = app(base_config(Some(dir.clone()), true));
     let body = request(&png_data_uri(31), "layout_regions");
-    assert_eq!(post(&app, body.clone()).await.0, StatusCode::ACCEPTED);
+    assert_eq!(post(&first_app, body.clone()).await.0, StatusCode::ACCEPTED);
     let first = wait_for_result(&dir, &HashSet::new());
     assert!(!first.cache_hit);
+
+    let restarted = app(base_config(Some(dir.clone()), true));
     let before: HashSet<PathBuf> = bundles(&dir).into_iter().collect();
-    assert_eq!(post(&app, body).await.0, StatusCode::ACCEPTED);
+    assert_eq!(post(&restarted, body.clone()).await.0, StatusCode::ACCEPTED);
     let replay = wait_for_result(&dir, &before);
     assert!(replay.cache_hit);
     assert_eq!(replay.pages, first.pages);
     assert_eq!(replay.engine, first.engine);
+
+    let other_dir = temp_data_dir("cache-other");
+    let other = app(base_config(Some(other_dir.clone()), true));
+    assert_eq!(post(&other, body.clone()).await.0, StatusCode::ACCEPTED);
+    assert!(!wait_for_result(&other_dir, &HashSet::new()).cache_hit);
+
+    let before: HashSet<PathBuf> = bundles(&dir).into_iter().collect();
+    let changed = request(&png_data_uri(31), "full_page");
+    assert_eq!(post(&restarted, changed).await.0, StatusCode::ACCEPTED);
+    assert!(!wait_for_result(&dir, &before).cache_hit);
 }
 
+#[tokio::test]
+async fn corrupt_persistent_cache_recomputes_instead_of_replaying() {
+    let _lock = OCR_LOCK.lock().await;
+    wait_idle();
+    let dir = temp_data_dir("cache-corrupt");
+    let app = app(base_config(Some(dir.clone()), true));
+    let body = request(&png_data_uri(41), "layout_regions");
+    assert_eq!(post(&app, body.clone()).await.0, StatusCode::ACCEPTED);
+    let first = wait_for_result(&dir, &HashSet::new());
+    assert!(!first.cache_hit);
+
+    let entry = std::fs::read_dir(
+        dir.join("cache")
+            .join(routes::ocr_ingest::OCR_CACHE_NAMESPACE),
+    )
+    .expect("cache dir")
+    .flatten()
+    .map(|entry| entry.path())
+    .find(|path| path.extension().and_then(|ext| ext.to_str()) == Some("json"))
+    .expect("cache entry");
+    std::fs::write(entry, b"broken").expect("corrupt cache");
+
+    let before: HashSet<PathBuf> = bundles(&dir).into_iter().collect();
+    assert_eq!(post(&app, body).await.0, StatusCode::ACCEPTED);
+    let recomputed = wait_for_result(&dir, &before);
+    assert!(!recomputed.cache_hit);
+    assert_eq!(recomputed.pages, first.pages);
+}
 #[test]
 fn cancel_stops_between_pages_and_reports_partial_progress() {
     let texts = vec!["p0".to_owned(), "p1".to_owned(), "p2".to_owned()];
@@ -414,18 +461,9 @@ async fn missing_weights_is_named_501_and_matches_capabilities() {
     let (status, body) = post(&app, request(&png_data_uri(11), "full_page")).await;
     assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
     assert_eq!(error_code(&body), "ocr_engine_unavailable");
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri("/v1/capabilities")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    let caps: Value = serde_json::from_slice(&bytes).unwrap();
+    let server = TestServer::start(salvo_app::router(&app)).await;
+    let caps: Value = server.get("/v1/capabilities").await.json().unwrap();
+    server.shutdown().await;
     assert_eq!(caps["recognition"]["ocr"], false);
 }
 

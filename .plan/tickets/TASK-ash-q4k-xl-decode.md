@@ -1,0 +1,43 @@
+# TASK: Ash Q4_K_XL 176-byte block decode primitive
+
+Status: proposed
+Priority: high
+Epic: epic-ash-native-families
+Owner: unassigned
+Acceptance: A disconnected CPU primitive decodes the 256-value / 176-byte K-quant block used by UD-Q4_K_XL GGUFs to flat f32 with exact-length validation, finite super-scale/min refusal and named `VkError::Device` errors; a hand-computed tiny block fixture matches an independent unpack reference; repeated calls are bit-stable. No module wiring, dtype registration, DTO, route, dependency or generated-file change.
+Verification: `rustfmt --edition 2024 --check crates/ash-backend/src/q4k_xl_stub.rs`; `rustc --edition 2024 --test .tmp/q4k_xl_stub_harness_2026-11-30.rs -o /tmp/q4k_xl_stub_test && /tmp/q4k_xl_stub_test` (isolated harness; no workspace build). Both commands complete well under 120 s.
+Links: `.tmp/research/ash-network-support-coverage-2026-11-30.md:134`; `.tmp/research/ash-inkling2-implementation-candidate-2026-11-25.md:104`; `crates/ash-backend/src/checkpoint/gguf_dequant.rs:144-185` (landed Q4_K and `scale_min`); `crates/ash-backend/src/dequant_q8_0.rs:14-37` (named `VkError` convention); `vendor/llama-cpp-sys-4-0.11.0/llama.cpp/ggml/src/ggml-common.h:340-356`; `vendor/llama-cpp-sys-4-0.11.0/llama.cpp/ggml/src/ggml-quants.c:1741-1766`.
+Resources: in-memory 176-byte fixture and hand-computed f32 vector; no device, model file, download, port, database, shared global or new dependency.
+
+**Caveats:** TOCTOU, security, authorization, parallelism, lock/unlock lifecycle, partial failure, rollback, stale state, data races, idempotency, observability
+
+## Verified 2026-11-30
+
+- **[FACT]** `.tmp/research/ash-network-support-coverage-2026-11-30.md:134` lists Q4_K_XL decode as a shared primitive gap: Inkling-2 GGUF consumer, Q4_K only on master, smallest proof "tiny block vs upstream CPU unpack, non-finite scale refusal".
+- **[FACT]** `crates/ash-backend/src/checkpoint/gguf_dequant.rs:16-17,144-185` decodes dtype 12 (Q4_K) at 256 values / 144 bytes and reuses a 6-bit `scale_min` pack; there is no 176-byte path and no dtype 13 path on master.
+- **[FACT]** Pinned ggml `block_q5_K` is 2 + 2 half words, 12 packed 6-bit scale/min bytes, 128 low 4-bit quants and 32 high bits = 176 bytes for 256 values; `dequantize_row_q5_K` reconstructs `d * scale * (ql + 16*qh) - dmin * min` per 32-value lane (`ggml-common.h:340-356`, `ggml-quants.c:1741-1766`).
+- **[FACT]** Public descriptions of `UD-Q4_K_XL` name a mixed-quant GGUF (Q4_K / Q5_K / Q6_K / Q8_0 / IQ types), not a distinct dtype; type id 13 is ggml `Q5_K`, the 176-byte block that carries the extra FFN gate/up bits. This ticket claims only that block decode, not file-level quant dispatch.
+- **[UNKNOWN]** Inkling-2 tensor mix, tolerance, device fit and real-checkpoint parity; no model bytes are opened here.
+
+## Change
+
+1. Add a disconnected `crates/ash-backend/src/q4k_xl_stub.rs` with the 256/176 geometry, dtype id 13, `validate` and `decode`, reusing the landed `scale_min`, the crate's half-bit conversion and the sibling `VkError::Device` naming convention.
+2. Refuse zero/non-multiple element counts, any payload whose length is not exactly 176 bytes per block, overflow, allocation failure and non-finite `d`/`dmin` with distinct named messages per block index.
+3. Decode deterministically to f32 in GGUF storage order; no fallback, no inference from `general.file_type`, no quantization path.
+4. Add in-file tests: hand-computed one-block fixture against an independent byte-offset unpack, infinite-scale and NaN-min refusal, short/long/non-multiple payload refusal, and repeated-call stability over two blocks.
+5. Leave module registration, reader admission, tensor dispatch, GPU kernel, shader and dependency work to a later consumer ticket.
+
+## Acceptance criteria
+
+- [ ] One 176-byte block decodes to 256 finite f32 values matching the independent hand-computed vector exactly.
+- [ ] Non-finite super scales/mins and wrong-length payloads fail with named errors before allocation.
+- [ ] Repeated decode calls on the same bytes produce identical vectors; multi-block payloads decode in storage order.
+- [ ] Only the new source file, this ticket and the lane outcome change; no workspace build, git state command or commit.
+
+## Non-goals
+
+Quantization/encoding, mixed-quant file parsing, GGUF reader admission, dtype registration, shader or Vulkan kernel, real-checkpoint parity, Inkling-2 model graph, tokenizer, KV cache, sampling, server wiring, bundled weights, throughput or VRAM claims.
+
+## Wiring note
+
+`VkError` and `checkpoint::half_bits_to_f32` are crate items gated by / defined in `crates/ash-backend/src/lib.rs:122-124` and `checkpoint.rs:119-142`. A future wiring ticket must add the module behind the same `ash-compute` feature gate as its consumer and run the crate's normal gates; this lane deliberately does not touch `lib.rs`, `Cargo.toml` or generated indexes.

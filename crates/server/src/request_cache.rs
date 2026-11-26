@@ -39,6 +39,17 @@ pub(crate) struct RequestCache<T> {
     ttl: Duration,
 }
 
+/// Required identity of a cacheable response. `Unknown` is a miss on both
+/// lookup and insert: a missing required digest must never become a stable
+/// sentinel that replays another render.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum CacheKey {
+    /// Every required identity component is known.
+    Identified(String),
+    /// A required identity component could not be verified.
+    Unknown,
+}
+
 impl<T> RequestCache<T> {
     /// Create a cache holding at most `max_entries` entries, each valid for
     /// `ttl` from insertion.
@@ -66,6 +77,21 @@ impl<T> RequestCache<T> {
     /// Store `value` under `key`, evicting the oldest entry over capacity.
     pub(crate) fn put(&self, key: String, value: T) {
         self.insert(key, value, Instant::now());
+    }
+
+    /// Lookup that fails closed: an unknown identity never consults the map.
+    pub(crate) fn get_identified(&self, key: &CacheKey) -> Option<Arc<T>> {
+        match key {
+            CacheKey::Identified(key) => self.get(key),
+            CacheKey::Unknown => None,
+        }
+    }
+
+    /// Insert that fails closed: an unknown identity never writes an entry.
+    pub(crate) fn put_identified(&self, key: CacheKey, value: T) {
+        if let CacheKey::Identified(key) = key {
+            self.put(key, value);
+        }
     }
 
     /// Whether any live (unexpired) response remains; also drops expired ones.
@@ -143,56 +169,5 @@ impl<T> Inner<T> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn cache(max: usize, ttl: Duration) -> RequestCache<i32> {
-        RequestCache::new(max, ttl)
-    }
-
-    #[test]
-    fn hit_and_miss() {
-        let c = cache(4, Duration::from_secs(60));
-        assert!(c.get("missing").is_none());
-        c.put("a".into(), 7);
-        assert_eq!(*c.get("a").unwrap(), 7);
-        // A get clones the same shared Arc, not a second allocation.
-        assert!(Arc::ptr_eq(&c.get("a").unwrap(), &c.get("a").unwrap()));
-    }
-
-    #[test]
-    fn ttl_expiry() {
-        let c = cache(4, Duration::from_secs(1));
-        // Insert an entry already 2s old against a 1s TTL: expired on read.
-        c.put_backdated("old".into(), 1, Duration::from_secs(2));
-        assert!(c.get("old").is_none());
-        assert_eq!(c.len(), 0);
-        c.put("fresh".into(), 2);
-        assert_eq!(c.len(), 1);
-        c.prune();
-        assert_eq!(c.len(), 1);
-    }
-
-    #[test]
-    fn distinct_hashes_do_not_collide() {
-        let c = cache(4, Duration::from_secs(60));
-        c.put("hash-a".into(), 10);
-        c.put("hash-b".into(), 20);
-        assert_eq!(*c.get("hash-a").unwrap(), 10);
-        assert_eq!(*c.get("hash-b").unwrap(), 20);
-    }
-
-    #[test]
-    fn eviction_is_oldest_first() {
-        let c = cache(2, Duration::from_secs(60));
-        c.put("a".into(), 1);
-        c.put("b".into(), 2);
-        c.put("c".into(), 3);
-        assert!(c.get("a").is_none());
-        assert_eq!(*c.get("b").unwrap(), 2);
-        assert_eq!(*c.get("c").unwrap(), 3);
-        assert_eq!(c.len(), 2);
-        c.clear();
-        assert_eq!(c.len(), 0);
-    }
-}
+#[path = "request_cache/tests.rs"]
+mod tests;

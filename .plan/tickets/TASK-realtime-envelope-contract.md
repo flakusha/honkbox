@@ -33,3 +33,6 @@ Resources: none (doc + contract test only).
 
 New endpoints, queue-semantics changes, binary/audio payload design (text
 JSON only in v1; OpenAI-Realtime-style event lifecycle if voice ever needs it).
+
+
+git issue: 2475645

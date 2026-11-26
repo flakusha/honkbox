@@ -78,3 +78,5 @@ Repeat the ignored command with `HONKBOX_ASH_VAE_FAMILY=qwen-image21` and that f
 ## Non-goals
 
 MOSS-Image or Qwen-Image generation; DiT/text-encoder execution; HTTP DTOs/routes; admission/availability flags; model downloads, conversion or bundling; tiling, training or video; multi-GPU; full-family quality, speed or memory claims; mandatory real-checkpoint validation for this synthetic substrate ticket.
+
+git issue: dadacf4

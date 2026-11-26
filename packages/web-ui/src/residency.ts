@@ -19,6 +19,7 @@ function residentRow(entry: ResidentModel, unload: (slug: string) => void): HTML
   const ttl = entry.expires_at == null
     ? "no ttl"
     : ttlLabel(num(entry.expires_at) - Date.now() / 1000);
+
   const button = el("button", "Unload");
   button.addEventListener("click", () => unload(entry.slug));
   row.append(
@@ -29,6 +30,7 @@ function residentRow(entry: ResidentModel, unload: (slug: string) => void): HTML
     " ",
     button,
   );
+
   return row;
 }
 
@@ -38,18 +40,21 @@ export function mountResidency(host: HTMLElement): void {
   const errorLine = el("p");
   errorLine.style.color = "#cf222e";
   const box = el("div");
+  let actionStatus = "";
+  let actionError = "";
   host.append(el("h2", "Residency"), status, box, errorLine);
 
   async function pollOnce(): Promise<void> {
     try {
       const info = await httpJson<MemoryInfo>("/v1/memory");
-      errorLine.textContent = "";
+      errorLine.textContent = actionError;
       box.innerHTML = "";
-      status.textContent =
-        `${info.resident.length} resident · capacity ${info.capacity.llm_max_loaded}`
+      status.textContent = `${actionStatus ? `${actionStatus} · ` : ""}`
+        + `${info.resident.length} resident · capacity ${info.capacity.llm_max_loaded}`
         + ` · ttl ${info.capacity.llm_ttl_secs}s · gpu slot ${
           info.gpu.slot_busy ? "busy" : "free"
         }`;
+
       if (info.resident.length === 0) box.append(el("p", "nothing resident"));
       for (const entry of info.resident) {
         box.append(residentRow(entry, (slug) => void unload(slug)));
@@ -66,10 +71,14 @@ export function mountResidency(host: HTMLElement): void {
         `/v1/models/${encodeURIComponent(slug)}/unload`,
         { method: "POST" },
       );
-      status.textContent = `${res.slug}: ${res.reason}`;
+
+      actionStatus = `${res.slug}: ${res.reason}`;
+      actionError = "";
     } catch (err) {
-      errorLine.textContent = `unload ${slug}: ${errMessage(err)}`;
+      actionError = `unload ${slug}: ${errMessage(err)}`;
+      errorLine.textContent = actionError;
     }
+
     await pollOnce();
   }
 
@@ -85,6 +94,7 @@ export function mountResidency(host: HTMLElement): void {
       else timer = undefined;
     });
   };
+
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) {
       if (timer !== undefined) {
@@ -95,5 +105,6 @@ export function mountResidency(host: HTMLElement): void {
       tick();
     }
   });
+
   tick();
 }

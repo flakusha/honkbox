@@ -1,12 +1,12 @@
 # TASK: Inference cache identity and memory-demand correctness
 
-Status: proposed
+Status: done
 Priority: P0
 Epic: epic-llm-expansion
 Owner: unassigned
 Acceptance: cache lookup is preceded by verified weight plus tokenizer/template/projector identity; existing caches never replay or retain a pipeline for changed bytes; weight and activation/working-memory demand are separately recorded and reserved; collision and same-path replacement tests pass.
 Verification: `TMPDIR="$PWD/.tmp" cargo test --locked -p honkbox-server --test inference_cache_correctness -- --test-threads=1`; `TMPDIR="$PWD/.tmp" cargo test --locked -p honkbox-llm-worker --lib kv_cache -- --test-threads=1`; `bun run test:server`; `bun run codegen:check`; `bun run lint:rs`
-Links: `.tmp/research/llm-runtime-memory-2026-11-25.md`; `.plan/tickets/TASK-llm-prompt-cache.md`; `.plan/tickets/TASK-determinism-contract.md`; `.plan/tickets/FEAT-residency-control-plane.md`; `crates/server/src/swap.rs:250-288,604-678,699-767`; `crates/server/src/determinism.rs`; `crates/server/src/routes/images_generate.rs:376-395`; `crates/llm-worker/src/backend.rs:119-152,429-432`; `crates/residency/src/lib.rs:126-159`
+Links: `.tmp/research/llm-runtime-memory-2026-11-25.md`; `.plan/tickets/TASK-llm-prompt-cache.md`; `.plan/tickets/TASK-determinism-contract.md`; `.plan/tickets/FEAT-residency-control-plane.md`; `.plan/tickets/TASK-image-response-cache-identity.md`; `crates/server/src/swap.rs` (`SwapManager`, `insert_resident`, `catalog_identity_resolver`); `crates/server/src/determinism.rs`; `crates/server/src/routes/images_generate.rs`; `crates/llm-worker/src/backend.rs`; `crates/llm-worker/src/lib.rs`; `crates/residency/src/lib.rs`
 Resources: per-test gitignored `.tmp/` model/sidecar/cache dirs; in-process router/oneshot or port 0; test-local `Ledger`, never `global()`; stub pipelines by default (no GPU); any opt-in real-GGUF test serializes and selects one device with `GGML_VK_VISIBLE_DEVICES`.
 
 ## Premise
@@ -115,3 +115,21 @@ identity, accounting, and isolation only.
   response caches.
 - New hash dependencies, a global digest service, or public backend flags.
 - Cross-backend byte-identical output claims.
+
+
+git issue: 8c62195
+
+## Progress (2026-11-25)
+
+Sections 1–2 are implemented for the LLM swap manager and the embeddings cache. Still open in this ticket: the inline image response cache (section 1, last bullet; acceptance detail 9) — split into `TASK-image-response-cache-identity.md` — and the demand decomposition (section 3; acceptance detail 7–8).
+
+- `crates/server/src/downloads.rs`: `verified_artifact_sha256` — a digest is reused from the sidecar only when its recorded length and mtime describe the current file; otherwise the file is streamed once, a mid-hash change is refused, and the digest is persisted best-effort with `source`/`local` origin.
+- `crates/server/src/inference_identity.rs`: `InferenceIdentity` — domain-separated canonical record (schema tag, task, ordered artifact digests and roles, tokenizer source, options, engine version, code version) keyed through the existing canonical-JSON + SHA-256 seam.
+- `crates/server/src/swap.rs`: `SwapManager` and `EmbedCache` are keyed by identity key; the slug stays the alias for pins, TTL advice, evict-by-slug and the residency readout, and one generation per slug is resident. The production resolvers share `catalog_llm_inputs` with the loader (path, options, sibling mmproj), so loader and identity cannot drift. Every load is revalidated before insertion: a replacement racing the load retries once against the new identity or fails by name; an unverifiable identity fails by name before any load; production has no slug-only fallback.
+- `crates/llm-worker/src/lib.rs`: `LLAMA_CPP_ENGINE_VERSION` (vendored tarball identity; no build number is claimed).
+
+Acceptance detail 1, 2, 4, 5 and 6 are covered by `inference_identity_tests.rs`, `swap_tests_identity.rs` and `tests/inference_cache_correctness.rs`; 3 by `mmproj_replacement_changes_identity` (vision builds) and the `VISION_COMPILED`-branching integration test.
+
+Verification on the lane base (`0b89706`): `cargo test --locked -p honkbox-server --bin honkbox -- swap::` 33 passed; `--test inference_cache_correctness -- --test-threads=1` 225 passed (the nine lane tests plus the included modules' unit tests); `--test swap` 232 passed. The integration suites need `--no-default-features` and `-C link-arg=-Wl,--allow-multiple-definition` on the development host, where default-features integration-test links fail with duplicate `ggml_backend_*` symbols on the shared Cargo target. The tree merged with master `ca70029` was not rebuilt (builds deferred by operator instruction); rerun the three commands above, `cargo test --locked -p honkbox-llm-worker --lib kv_cache -- --test-threads=1`, and `cargo clippy --locked -p honkbox-server --bin honkbox --tests -- -D warnings` (never yet run over the two new test files) when builds resume.
+
+Final verification on the rebased base (`master` `4462246`, lane tip `b5bc657`): `cargo test --locked -p honkbox-server --bin honkbox swap:: -- --test-threads=1` 38 passed; `--test inference_cache_correctness -- --test-threads=1` 269 passed; `--test swap` 277 passed; `--test models` 272 passed; `cargo test --locked -p honkbox-llm-worker --lib kv_cache -- --test-threads=1` 1 passed. The integration suites ran under `--no-default-features` with `-C link-arg=-Wl,--allow-multiple-definition`: the duplicate `ggml_backend_*` link failure reproduces in the lane-private target too, so it is a repo-wide default-features integration-link defect, not a shared-target artifact. `cargo clippy --locked --no-deps -p honkbox-server --bin honkbox -- -D warnings` is clean for every lane-owned file; the full `--all-targets` gate is red on PRE-EXISTING master lints in sibling-owned files (`routes.rs:167-169` duplicated attribute, `config.rs`, `jobs_registry.rs`, `routes/external_tools.rs`, `routes/openscad*.rs`, `tests_model_kinds.rs`) — not introduced or fixed by this lane. Open follow-up: the inline image response cache (TASK-image-response-cache-identity, proposed) and the demand decomposition (section 3, acceptance detail 7–8).

@@ -1,11 +1,11 @@
 # FEAT: Ash Qwen3.5 dense hybrid text proof
 
-Status: proposed
+Status: in progress
 Priority: P2
 Epic: epic-ash-native-families
 Owner: unassigned
 Acceptance: synthetic CPU-reference tests prove one Qwen3.5 Gated DeltaNet state step, one gated-attention/KV block, and a dense 3:1 motif through finite reference logits; a metadata-driven dense 9B gate admits only a verified user artifact and records an opt-in single-device logits comparison without adding sampling or claiming family availability.
-Verification: `TMPDIR="$(mktemp -d "$PWD/.tmp/ash-qwen35-dense.XXXXXX")" cargo test --locked -p honkbox-ash-backend --features ash-llm qwen35_dense_proof`; the isolated ignored-checkpoint command in `## Verification`; `bun scripts/check-ash-provenance.ts`.
+Verification: `TMPDIR="$(mktemp -d "$PWD/.tmp/ash-qwen35-dense.XXXXXX")" cargo test --locked -p honkbox-ash-backend --features ash-llm qwen35`; the isolated ignored-checkpoint command in `## Verification`; `bun scripts/check-ash-provenance.ts`.
 Links: `.tmp/research/ash-qwen35plus-implementation-candidate-2026-11-25.md` §§4–9; `.tmp/research/ash-family-implementation-index-2026-11-25.md` §4 S1–S6 and §6; `crates/ash-backend/src/attention.rs`; `crates/ash-backend/src/llm.rs`; `crates/ash-backend/src/model.rs`; `vendor/llama-cpp-sys-4-0.11.0/llama.cpp/src/models/qwen35.cpp`; `vendor/llama-cpp-sys-4-0.11.0/llama.cpp/src/models/delta-net-base.cpp`.
 Resources: bounded synthetic f32 tensors; unique gitignored `.tmp/ash-qwen35-dense.*` directories; read-only user GGUF plus reference manifest with recorded SHA-256/license; one private test-only device selector and exclusive single-device lease; no download, bundled weights, fixed port, database, shared cache or multi-GPU.
 
@@ -16,6 +16,29 @@ Resources: bounded synthetic f32 tensors; unique gitignored `.tmp/ash-qwen35-den
 - **[FACT]** Research identifies Qwen3.5-9B as dense `qwen35`: hidden 4096, 32 layers, eight `(GDN, GDN, GDN, gated attention)` motifs, padded vocabulary 248,320 and native context 262,144. These are research facts, not inspected user-checkpoint shapes.
 - **[FACT]** The smallest research slice is one synthetic GDN state step plus one gated-attention/KV block. Token and chunk recurrence must agree at lengths 1, 2, 63, 64 and 65 before a dense graph is assembled.
 - **[UNKNOWN]** Exact user-GGUF metadata, tensor names/shapes, quant types, tokenizer arrays, numerical tolerances, real-checkpoint quality, throughput and peak bytes. Recheck model-card and pinned-source facts at implementation start.
+
+## Verified 2026-11-29
+
+- **[FACT]** The rebased branch contains shared Ash decoder/state/sampling primitives, the Qwen3.5 tokenizer profile, Gated DeltaNet and gated-attention prefill math, and a synthetic dense 3:1 prefill graph. `AshLlmPipeline` still has no native model execution path.
+- **[FACT]** This slice adds caller-owned GDN convolution plus recurrent-matrix state and one-row decode. Deterministic CPU tests compare decode against full prefill at T=1,2,3,4,63,64,65, cover masked rows, and prove context overflow leaves state unchanged.
+
+- **[FACT]** Focused verification passed: `cargo fmt --all -- --check` and `cargo test --locked -p honkbox-ash-backend --features ash-llm qwen35` (10 passed, 0 failed, 1 opt-in real fixture ignored).
+- **[UNKNOWN]** GDN cancellation/save/restore/rewind isolation, metadata-driven 9B admission and real-checkpoint parity remain unmeasured. The first acceptance checkbox stays open until those GDN state-lifecycle proofs land.
+
+## Verified 2026-11-30
+
+- **[FACT]** Rebased `feat-ash-modern-inference-next` onto `feat/ash-modern-model-path` at `d1704d1`; the sampler and GDN commits replayed as `2859686` and `18fea3d`.
+- **[FACT]** Added `Qwen35AttentionState` over shared `SequenceState`: GQA K/V append, causal mask reuse, sigmoid gate, exact prefill/decode equivalence at T=1,2,17, trailing-padding parity, context errors, cancellation rollback, deep-copy isolation, rewind and clear.
+- **[FACT]** Focused verification passed: `cargo fmt --all -- --check` and `cargo test --locked -p honkbox-ash-backend --features ash-llm qwen35` (16 passed, 0 failed, 1 opt-in real fixture ignored).
+
+- **[FACT]** Scoped Ash library Clippy passed with `--no-deps -D warnings`. Full dependency/test-target Clippy remains blocked by pre-existing `honkbox-llm-worker/load_plan.rs` and `moss_flow.rs`/`moss_image.rs` findings.
+
+- **[FACT]** Added tied/untied Qwen3.5 output-head projection and a scalar dense 3:1 reference. Tests prove `[tokens, vocab]` logits, finite values, top-1 agreement, relative L2 `<= 1e-4`, max absolute error `<= 1e-3 * max(1, max_abs_reference)`, and named malformed/non-finite output-head rejection. Optional real-fixture `output_head` deserialization preserves existing hidden-row fixtures.
+- **[FACT]** Focused verification passed: fmt clean; Qwen3.5 gate 18 passed / 0 failed / 1 opt-in fixture ignored; affected MOSS integration tests 12 passed / 0 failed; Ash-library Clippy `--no-deps -D warnings` clean.
+
+- **[FACT]** GDN lifecycle now delegates exact snapshots, copy, rewind and clear to shared `SequenceState`; decode validates geometry/weights/state before mutation and rolls back cancellation, context overflow and non-finite inputs. Tests cover kernel-one history, save/restore, sibling isolation and all researched token boundaries.
+- **[FACT]** Added `Qwen35DenseState` token/chunk decode over the same RMSNorm, RoPE, residual and SwiGLU path as prefill, plus shared `project_logits`. Tied/untied tests prove exact full-prefill, chunked and token-decode hidden/logit parity, whole-chunk rollback, copy/rewind/clear isolation, cancellation and context limits.
+- **[FACT]** Focused verification passed on the configured `/tmp/cargo` target: fmt clean; Qwen3.5 25 passed / 0 failed / 1 opt-in real fixture ignored; affected MOSS integration tests 12 passed / 0 failed; Ash-library Clippy `--no-deps -D warnings` clean.
 
 ## Dependencies
 
@@ -55,9 +78,9 @@ Resources: bounded synthetic f32 tensors; unique gitignored `.tmp/ash-qwen35-den
 
 ## Acceptance criteria
 
-- [ ] CPU tests prove one GDN state step and token/chunk equivalence at all five boundary lengths, including state isolation and cancellation.
-- [ ] CPU tests prove gated attention/KV append against full recomputation, GQA, causal masking, gate application and named shape/context errors.
-- [ ] A tiny dense 3:1 motif produces finite CPU-reference logits and correct output-head geometry without external assets.
+- [x] CPU tests prove one GDN state step and token/chunk equivalence at all five boundary lengths, including state isolation and cancellation.
+- [x] CPU tests prove gated attention/KV append against full recomputation, GQA, causal masking, gate application and named shape/context errors.
+- [x] A tiny dense 3:1 motif produces finite CPU-reference logits and correct output-head geometry without external assets.
 - [ ] The 9B manifest gate derives geometry from metadata and rejects wrong architecture, missing tensors, unsupported dtype, overflow and unresolved license/identity before allocation.
 - [ ] The ignored real test verifies recorded SHA-256/license, uses one exclusive device lease and emits bounded comparison evidence; absence of a user artifact leaves real parity explicitly unmeasured, never passed.
 - [ ] Normal CI contains no real weights, downloads, device lease, model execution or performance/availability claim.
@@ -68,7 +91,7 @@ Resources: bounded synthetic f32 tensors; unique gitignored `.tmp/ash-qwen35-den
 tmp="$(mktemp -d "$PWD/.tmp/ash-qwen35-dense.XXXXXX")"
 trap 'rm -rf "$tmp"' EXIT
 TMPDIR="$tmp" cargo test --locked -p honkbox-ash-backend \
-  --features ash-llm qwen35_dense_proof
+  --features ash-llm qwen35
 bun scripts/check-ash-provenance.ts
 
 # Opt-in only; run alone on an idle GPU host, never in CI.
@@ -90,3 +113,6 @@ The reference manifest must name its generator command, source/build pin, artifa
 ## Non-goals
 
 Qwen3.6-35B-A3B MoE routing, Qwen3.8-27B execution, MTP/speculative decoding, vision/video/projectors, audio, 122B-class models, CPU-expert offload, expert streaming, multi-GPU, production token sampling/chat routes, new GGUF/tokenizer/cache/residency/registry mechanisms, automatic downloads/conversion, bundled weights/tokenizers, quality/throughput/VRAM claims or public Ash availability.
+
+
+git issue: bd565cd

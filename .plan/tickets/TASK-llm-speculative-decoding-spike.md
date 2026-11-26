@@ -6,7 +6,7 @@ Epic: epic-llm-expansion
 Owner: unassigned
 Acceptance: opt-in draftless `ngram-mod` runs per slug with bounded memory, reports `draft_n`/`draft_n_accepted`, and adds no draft-model VRAM.
 Verification: `bun run test:server`, `bun run lint:rs`; local model fixture only
-Links: `.tmp/research/ReviewedExpansion-SpeculativeDecoding.md` §Recommended rollout
+Links: `.tmp/research/llm-speculative-decoding-evidence-2026-11-26.md` §§1–4
 Resources: per-test model/slot dirs; no shared KV cache or CI downloads
 
 ## Change

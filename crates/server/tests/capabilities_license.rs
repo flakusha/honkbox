@@ -16,6 +16,9 @@ mod config;
 #[allow(dead_code)]
 #[path = "../src/jobs.rs"]
 mod jobs;
+#[allow(dead_code)]
+#[path = "../src/metrics.rs"]
+mod metrics;
 
 use std::collections::BTreeSet;
 
@@ -145,6 +148,7 @@ fn bundle_sidecar_stamps_curated_license_and_nc_flag() {
         model_sha256: None,
         engine_version: None,
         sampler: "euler".to_owned(),
+        executed_kernel: None,
         scheduler: "normal".to_owned(),
         cfg_scale: 7.0,
         negative_prompt: None,

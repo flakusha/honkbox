@@ -8,12 +8,6 @@ use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use axum::{
-    Json,
-    extract::{Multipart, Query, State},
-    http::{StatusCode, header},
-    response::{IntoResponse, Response, sse::Event, sse::KeepAlive, sse::Sse},
-};
 use honkbox_api_types::{
     OpenAiError, TranscriptSegment, TranscriptionStreamEvent, TranscriptionStreamPhase,
     TranscriptionText, TranscriptionVerbose,
@@ -21,25 +15,40 @@ use honkbox_api_types::{
 #[cfg(feature = "audio-vad")]
 use honkbox_audio_worker::SileroVad;
 use honkbox_audio_worker::TranscribeRequest as WorkerTranscribeRequest;
+use salvo::http::body::BytesFrame;
+use salvo::http::{HeaderValue, StatusCode, header};
+use salvo::prelude::{Request, Response};
+use serde::Deserialize;
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 
-use super::audio_multipart::{decode_upload_audio, parse_transcription_upload};
+use super::audio_multipart::{
+    MultipartField, TranscriptionUpload, bad_multipart, bytes_response, decode_upload_audio,
+    json_response, multipart_fields, openai_error, parse_transcription_upload, with_job_id,
+};
 use super::audio_subtitles::{render_srt, render_vtt};
-use super::audio_upload::run_transcription;
-use super::chat_prep::{admit_then_register, with_job_id};
-use super::openai_constraints::openai_error_response;
+use super::audio_upload::{run_transcription, status_from};
+use super::chat_prep::admit_then_register;
 use super::{AppConfig, validate_model};
-use serde::Deserialize;
 
 /// Query carried over from the native route: `audio/pcm-s16le` uploads
 /// without a `sample_rate` form field. `stream` is the additive SSE switch.
 #[derive(Debug, Deserialize)]
 pub struct AudioSampleRateQuery {
     /// Input sample rate in Hz (pcm-s16le uploads only).
-    pub(super) sample_rate: Option<u32>,
+    pub(crate) sample_rate: Option<u32>,
     /// `?stream=true` serves ordered partial transcripts over SSE.
-    pub(super) stream: Option<bool>,
+    pub(crate) stream: Option<bool>,
+}
+
+/// Parse the bounded multipart body into the shared upload shape.
+#[allow(clippy::result_large_err)] // Salvo Response Err is the wire contract; boxing changes callers
+async fn transcription_upload(
+    req: &mut Request,
+    sample_rate: Option<u32>,
+) -> Result<TranscriptionUpload, Response> {
+    let fields: Vec<MultipartField> = multipart_fields(req).await.map_err(bad_multipart)?;
+    parse_transcription_upload(fields, sample_rate).await
 }
 
 /// `POST /v1/audio/transcriptions` (REQ-9): `OpenAI`-shaped multipart
@@ -51,7 +60,7 @@ pub struct AudioSampleRateQuery {
 /// segments), `srt` or `vtt` (`SubRip` / `WebVTT` subtitles rendered from the
 /// same segments; `application/x-subrip` / `text/vtt`). Errors are
 /// `OpenAI` envelopes; only a request that is not multipart at all gets
-/// axum's transport-level 400 before the handler runs. The native route is
+/// the transport-level 400 before the handler runs. The native route is
 /// unchanged. `?stream=true` switches to an additive SSE feed of ordered
 /// partial/final transcript frames over bounded windows; absent/false keeps
 /// the file-only response exactly as before.
@@ -72,22 +81,22 @@ pub struct AudioSampleRateQuery {
     )
 )]
 pub(crate) async fn post_audio_transcriptions(
-    State(config): State<AppConfig>,
-    Query(query): Query<AudioSampleRateQuery>,
-    multipart: Multipart,
+    config: AppConfig,
+    query: AudioSampleRateQuery,
+    req: &mut Request,
 ) -> Response {
     // Additive mode: the file-only path below is byte-identical when the
     // flag is absent. The SSE feed emits bounded partial/final frames and
     // never touches the file response shape.
     if query.stream.unwrap_or(false) {
-        return post_audio_transcriptions_stream(State(config), Query(query), multipart).await;
+        return post_audio_transcriptions_stream(config, query, req).await;
     }
-    let upload = match parse_transcription_upload(multipart, query.sample_rate).await {
+    let upload = match transcription_upload(req, query.sample_rate).await {
         Ok(upload) => upload,
-        Err(response) => return *response,
+        Err(response) => return response,
     };
     let Some((content_type, bytes)) = upload.file else {
-        return openai_error_response(
+        return openai_error(
             StatusCode::BAD_REQUEST,
             "file is required: attach the audio payload as a `file` form field".to_owned(),
             None,
@@ -96,7 +105,7 @@ pub(crate) async fn post_audio_transcriptions(
     match upload.response_format.as_deref() {
         None | Some("json" | "verbose_json" | "srt" | "vtt") => {}
         Some(other) => {
-            return openai_error_response(
+            return openai_error(
                 StatusCode::BAD_REQUEST,
                 format!(
                     "unsupported response_format {other:?}: only \"json\", \"verbose_json\", \"srt\", \"vtt\""
@@ -111,11 +120,11 @@ pub(crate) async fn post_audio_transcriptions(
         config.stt_model.as_deref(),
         &catalog,
     ) {
-        return openai_error_response(StatusCode::BAD_REQUEST, message, None);
+        return openai_error(StatusCode::BAD_REQUEST, message, None);
     }
     let (sample_rate, pcm) = match decode_upload_audio(&content_type, &bytes, upload.sample_rate) {
         Ok(pair) => pair,
-        Err((code, message)) => return openai_error_response(code, message, None),
+        Err((code, message)) => return openai_error(code, message, None),
     };
     let worker_req = WorkerTranscribeRequest {
         model: upload.model.unwrap_or_default(),
@@ -134,43 +143,46 @@ pub(crate) async fn post_audio_transcriptions(
     ) {
         Ok(pair) => pair,
         Err((code, message)) => {
-            return openai_error_response(
-                code,
+            let code = code.as_u16();
+            return openai_error(
+                status_from(code),
                 message,
-                (code == StatusCode::TOO_MANY_REQUESTS).then_some("gpu_slot_busy"),
+                (code == 429).then_some("gpu_slot_busy"),
             );
         }
     };
     let out = match run_transcription(config.stt.clone(), worker_req, sample_rate, pcm, lease).await
     {
         Ok(out) => out,
-        Err((code, message)) => return openai_error_response(code, message, None),
+        Err((code, message)) => return openai_error(code, message, None),
     };
     let response = match upload.response_format.as_deref() {
-        Some("verbose_json") => Json(TranscriptionVerbose {
-            text: out.text,
-            segments: out
-                .segments
-                .into_iter()
-                .map(|segment| TranscriptSegment {
-                    start_ms: segment.start_ms,
-                    end_ms: segment.end_ms,
-                    text: segment.text,
-                })
-                .collect(),
-        })
-        .into_response(),
-        Some("srt") => (
-            [(header::CONTENT_TYPE, "application/x-subrip")],
-            render_srt(&out.segments),
-        )
-            .into_response(),
-        Some("vtt") => (
-            [(header::CONTENT_TYPE, "text/vtt; charset=utf-8")],
-            render_vtt(&out.segments),
-        )
-            .into_response(),
-        _ => Json(TranscriptionText { text: out.text }).into_response(),
+        Some("verbose_json") => json_response(
+            StatusCode::OK,
+            &TranscriptionVerbose {
+                text: out.text,
+                segments: out
+                    .segments
+                    .into_iter()
+                    .map(|segment| TranscriptSegment {
+                        start_ms: segment.start_ms,
+                        end_ms: segment.end_ms,
+                        text: segment.text,
+                    })
+                    .collect(),
+            },
+        ),
+        Some("srt") => bytes_response(
+            StatusCode::OK,
+            "application/x-subrip",
+            render_srt(&out.segments).into_bytes(),
+        ),
+        Some("vtt") => bytes_response(
+            StatusCode::OK,
+            "text/vtt; charset=utf-8",
+            render_vtt(&out.segments).into_bytes(),
+        ),
+        _ => json_response(StatusCode::OK, &TranscriptionText { text: out.text }),
     };
     with_job_id(response, job.id())
 }
@@ -195,17 +207,18 @@ pub(crate) async fn post_audio_transcriptions(
         (status = 500, description = "Translation failed", body = OpenAiError)
     )
 )]
+#[allow(clippy::too_many_lines)] // linear OpenAI contract; splitting risks behavior drift
 pub(crate) async fn post_audio_translations(
-    State(config): State<AppConfig>,
-    Query(query): Query<AudioSampleRateQuery>,
-    multipart: Multipart,
+    config: AppConfig,
+    query: AudioSampleRateQuery,
+    req: &mut Request,
 ) -> Response {
-    let upload = match parse_transcription_upload(multipart, query.sample_rate).await {
+    let upload = match transcription_upload(req, query.sample_rate).await {
         Ok(upload) => upload,
-        Err(response) => return *response,
+        Err(response) => return response,
     };
     let Some((content_type, bytes)) = upload.file else {
-        return openai_error_response(
+        return openai_error(
             StatusCode::BAD_REQUEST,
             "file is required: attach the audio payload as a `file` form field".to_owned(),
             None,
@@ -215,7 +228,7 @@ pub(crate) async fn post_audio_translations(
     // the translations contract it is a client error, never silently
     // ignored — the output language is fixed to English.
     if upload.language.is_some() {
-        return openai_error_response(
+        return openai_error(
             StatusCode::BAD_REQUEST,
             "language is not a /v1/audio/translations field: the output is always English"
                 .to_owned(),
@@ -225,7 +238,7 @@ pub(crate) async fn post_audio_translations(
     match upload.response_format.as_deref() {
         None | Some("json" | "verbose_json" | "srt" | "vtt") => {}
         Some(other) => {
-            return openai_error_response(
+            return openai_error(
                 StatusCode::BAD_REQUEST,
                 format!(
                     "unsupported response_format {other:?}: only \"json\", \"verbose_json\", \"srt\", \"vtt\""
@@ -240,11 +253,11 @@ pub(crate) async fn post_audio_translations(
         config.stt_model.as_deref(),
         &catalog,
     ) {
-        return openai_error_response(StatusCode::BAD_REQUEST, message, None);
+        return openai_error(StatusCode::BAD_REQUEST, message, None);
     }
     let (sample_rate, pcm) = match decode_upload_audio(&content_type, &bytes, upload.sample_rate) {
         Ok(pair) => pair,
-        Err((code, message)) => return openai_error_response(code, message, None),
+        Err((code, message)) => return openai_error(code, message, None),
     };
     let worker_req = WorkerTranscribeRequest {
         model: upload.model.unwrap_or_default(),
@@ -263,43 +276,46 @@ pub(crate) async fn post_audio_translations(
     ) {
         Ok(pair) => pair,
         Err((code, message)) => {
-            return openai_error_response(
-                code,
+            let code = code.as_u16();
+            return openai_error(
+                status_from(code),
                 message,
-                (code == StatusCode::TOO_MANY_REQUESTS).then_some("gpu_slot_busy"),
+                (code == 429).then_some("gpu_slot_busy"),
             );
         }
     };
     let out = match run_transcription(config.stt.clone(), worker_req, sample_rate, pcm, lease).await
     {
         Ok(out) => out,
-        Err((code, message)) => return openai_error_response(code, message, None),
+        Err((code, message)) => return openai_error(code, message, None),
     };
     let response = match upload.response_format.as_deref() {
-        Some("verbose_json") => Json(TranscriptionVerbose {
-            text: out.text,
-            segments: out
-                .segments
-                .into_iter()
-                .map(|segment| TranscriptSegment {
-                    start_ms: segment.start_ms,
-                    end_ms: segment.end_ms,
-                    text: segment.text,
-                })
-                .collect(),
-        })
-        .into_response(),
-        Some("srt") => (
-            [(header::CONTENT_TYPE, "application/x-subrip")],
-            render_srt(&out.segments),
-        )
-            .into_response(),
-        Some("vtt") => (
-            [(header::CONTENT_TYPE, "text/vtt; charset=utf-8")],
-            render_vtt(&out.segments),
-        )
-            .into_response(),
-        _ => Json(TranscriptionText { text: out.text }).into_response(),
+        Some("verbose_json") => json_response(
+            StatusCode::OK,
+            &TranscriptionVerbose {
+                text: out.text,
+                segments: out
+                    .segments
+                    .into_iter()
+                    .map(|segment| TranscriptSegment {
+                        start_ms: segment.start_ms,
+                        end_ms: segment.end_ms,
+                        text: segment.text,
+                    })
+                    .collect(),
+            },
+        ),
+        Some("srt") => bytes_response(
+            StatusCode::OK,
+            "application/x-subrip",
+            render_srt(&out.segments).into_bytes(),
+        ),
+        Some("vtt") => bytes_response(
+            StatusCode::OK,
+            "text/vtt; charset=utf-8",
+            render_vtt(&out.segments).into_bytes(),
+        ),
+        _ => json_response(StatusCode::OK, &TranscriptionText { text: out.text }),
     };
     with_job_id(response, job.id())
 }
@@ -409,16 +425,16 @@ fn stream_windows(pcm: &[i16], rate: u32) -> Vec<StreamWindow> {
 /// handler above is unchanged when the flag is absent.
 #[allow(clippy::too_many_lines)] // one linear pass: validate → admit → stream frames
 pub(super) async fn post_audio_transcriptions_stream(
-    State(config): State<AppConfig>,
-    Query(query): Query<AudioSampleRateQuery>,
-    multipart: Multipart,
+    config: AppConfig,
+    query: AudioSampleRateQuery,
+    req: &mut Request,
 ) -> Response {
-    let upload = match parse_transcription_upload(multipart, query.sample_rate).await {
+    let upload = match transcription_upload(req, query.sample_rate).await {
         Ok(upload) => upload,
-        Err(response) => return *response,
+        Err(response) => return response,
     };
     let Some((content_type, bytes)) = upload.file else {
-        return openai_error_response(
+        return openai_error(
             StatusCode::BAD_REQUEST,
             "file is required: attach the audio payload as a `file` form field".to_owned(),
             None,
@@ -428,7 +444,7 @@ pub(super) async fn post_audio_transcriptions_stream(
     if let Some(other) = upload.response_format.as_deref()
         && other != "json"
     {
-        return openai_error_response(
+        return openai_error(
             StatusCode::BAD_REQUEST,
             format!("unsupported response_format {other:?} for SSE streaming: only \"json\""),
             None,
@@ -440,14 +456,14 @@ pub(super) async fn post_audio_transcriptions_stream(
         config.stt_model.as_deref(),
         &catalog,
     ) {
-        return openai_error_response(StatusCode::BAD_REQUEST, message, None);
+        return openai_error(StatusCode::BAD_REQUEST, message, None);
     }
     let (sample_rate, pcm) = match decode_upload_audio(&content_type, &bytes, upload.sample_rate) {
         Ok(pair) => pair,
-        Err((code, message)) => return openai_error_response(code, message, None),
+        Err((code, message)) => return openai_error(code, message, None),
     };
     if sample_rate == 0 || pcm.is_empty() {
-        return openai_error_response(
+        return openai_error(
             StatusCode::BAD_REQUEST,
             "empty audio or zero sample_rate".to_owned(),
             None,
@@ -455,7 +471,7 @@ pub(super) async fn post_audio_transcriptions_stream(
     }
     let total_ms = samples_to_ms(pcm.len(), sample_rate);
     if total_ms > STREAM_TOTAL_MS {
-        return openai_error_response(
+        return openai_error(
             StatusCode::BAD_REQUEST,
             format!("audio is {total_ms} ms; streaming accepts at most {STREAM_TOTAL_MS} ms"),
             None,
@@ -479,16 +495,17 @@ pub(super) async fn post_audio_transcriptions_stream(
     ) {
         Ok(pair) => pair,
         Err((code, message)) => {
-            return openai_error_response(
-                code,
+            let code = code.as_u16();
+            return openai_error(
+                status_from(code),
                 message,
-                (code == StatusCode::TOO_MANY_REQUESTS).then_some("gpu_slot_busy"),
+                (code == 429).then_some("gpu_slot_busy"),
             );
         }
     };
     let job_id = job.id().to_owned();
     let cancel = job.token().clone();
-    let (tx, rx) = mpsc::channel::<Result<Event, Infallible>>(STREAM_CHANNEL_CAPACITY);
+    let (tx, rx) = mpsc::channel::<Result<BytesFrame, Infallible>>(STREAM_CHANNEL_CAPACITY);
     let pipe = Arc::clone(&config.stt);
     tokio::task::spawn_blocking(move || {
         // Both guards live exactly as long as the stream and drop on every
@@ -518,7 +535,7 @@ pub(super) async fn post_audio_transcriptions_stream(
                         end_ms: window.end_ms,
                     };
                     let data = serde_json::to_string(&frame).unwrap_or_default();
-                    let _ = tx.blocking_send(Ok(Event::default().data(data)));
+                    let _ = tx.blocking_send(Ok(BytesFrame::data(format!("data:{data}\n\n"))));
                     return;
                 }
             };
@@ -534,7 +551,10 @@ pub(super) async fn post_audio_transcriptions_stream(
                 end_ms: window.end_ms,
             };
             let data = serde_json::to_string(&frame).unwrap_or_default();
-            if tx.blocking_send(Ok(Event::default().data(data))).is_err() {
+            if tx
+                .blocking_send(Ok(BytesFrame::data(format!("data:{data}\n\n"))))
+                .is_err()
+            {
                 return; // client disconnected: the slot frees here
             }
             seq += 1;
@@ -550,74 +570,21 @@ pub(super) async fn post_audio_transcriptions_stream(
                 end_ms: last_ms,
             };
             let data = serde_json::to_string(&frame).unwrap_or_default();
-            let _ = tx.blocking_send(Ok(Event::default().data(data)));
+            let _ = tx.blocking_send(Ok(BytesFrame::data(format!("data:{data}\n\n"))));
         }
     });
-    with_job_id(
-        Sse::new(ReceiverStream::new(rx))
-            .keep_alive(KeepAlive::default())
-            .into_response(),
-        &job_id,
-    )
+    let mut res = Response::new();
+    res.status_code = Some(StatusCode::OK);
+    res.headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/event-stream"),
+    );
+    res.headers
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    res.stream(ReceiverStream::new(rx));
+    with_job_id(res, &job_id)
 }
 
 #[cfg(test)]
-mod stream_tests {
-    use super::*;
-
-    #[test]
-    fn fixed_windows_split_and_cover_all_samples() {
-        // 16 kHz, 5 s window = 80_000 samples.
-        let windows = fixed_windows(200_000, 16_000, STREAM_WINDOW_MS);
-        assert_eq!(windows.len(), 3);
-        assert_eq!(windows[0].start, 0);
-        assert_eq!(windows[0].end - windows[0].start, 80_000);
-        assert_eq!(windows[1].start, 80_000);
-        assert_eq!(windows[2].end, 200_000);
-        assert_eq!(windows[2].end_ms, samples_to_ms(200_000, 16_000));
-    }
-
-    #[test]
-    fn fixed_windows_accept_short_and_reject_degenerate_inputs() {
-        let short = fixed_windows(25_000, 16_000, STREAM_WINDOW_MS);
-        assert_eq!(short.len(), 1);
-        assert_eq!(short[0].end, 25_000);
-        assert!(fixed_windows(0, 16_000, STREAM_WINDOW_MS).is_empty());
-        assert!(fixed_windows(100, 0, STREAM_WINDOW_MS).is_empty());
-        assert!(fixed_windows(100, 16_000, 0).is_empty());
-    }
-
-    #[test]
-    fn total_duration_cap_yields_bounded_window_count() {
-        let samples = ms_to_samples(STREAM_TOTAL_MS, 16_000);
-        assert_eq!(samples_to_ms(samples, 16_000), STREAM_TOTAL_MS);
-        let windows = fixed_windows(samples, 16_000, STREAM_WINDOW_MS);
-        assert_eq!(
-            windows.len(),
-            usize::try_from(STREAM_TOTAL_MS / STREAM_WINDOW_MS).unwrap()
-        );
-        assert!(windows.len() <= STREAM_MAX_FRAMES);
-    }
-
-    #[test]
-    fn stream_frames_serialize_in_order_with_wire_phases() {
-        let frame = TranscriptionStreamEvent {
-            seq: 0,
-            phase: TranscriptionStreamPhase::Partial,
-            text: "hi".to_owned(),
-            start_ms: 0,
-            end_ms: 100,
-        };
-        let json = serde_json::to_string(&frame).unwrap();
-        assert!(json.starts_with("{\"seq\":0,\"phase\":\"partial\""));
-        assert!(json.contains("\"end_ms\":100"));
-    }
-
-    #[test]
-    fn stream_query_flag_defaults_off() {
-        let query: AudioSampleRateQuery = serde_json::from_str(r#"{"sample_rate":8000}"#).unwrap();
-        assert!(!query.stream.unwrap_or(false));
-        let query: AudioSampleRateQuery = serde_json::from_str(r#"{"stream":true}"#).unwrap();
-        assert_eq!(query.stream, Some(true));
-    }
-}
+#[path = "audio_transcriptions/stream_tests.rs"]
+mod stream_tests;

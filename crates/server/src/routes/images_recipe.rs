@@ -4,6 +4,7 @@
 //! coverage gate in `routes.rs` is unaffected.
 
 use honkbox_api_types::{ImagesHiresFix, ModelCatalog, ModelKind, ModelMetadata};
+use honkbox_sd_core::SD15_RECIPE;
 
 /// SD-side model resolution for `POST /v1/images/generations` (REQ-10):
 /// alias-or-slug over the catalog, restricted to `ModelKind::Sd` entries
@@ -68,8 +69,8 @@ pub(super) struct ImageRecipeSpec {
 }
 
 /// The curated recipe set (`POST /v1/images/generations` + `/edits`):
-/// - `sd15`: SD 1.x/2.x — the vendor SD1.5/SD2.1 presets leave everything
-///   at the sd.cpp defaults (`euler_a`, discrete schedule, CFG 7, 20 steps).
+/// - `sd15`: SD 1.x/2.x — the shared [`SD15_RECIPE`] (euler, discrete
+///   schedule, CFG 7, 20 steps); no second literal default.
 /// - `sdxl`: SDXL base + finetunes — the community-standard
 ///   dpm++2m/karras combo at 25 steps.
 /// - `sd35`: SD3.5 — the vendor `stable_diffusion_3_5_large` preset
@@ -83,10 +84,10 @@ pub(super) struct ImageRecipeSpec {
 pub(super) const IMAGE_RECIPES: &[ImageRecipeSpec] = &[
     ImageRecipeSpec {
         name: "sd15",
-        sampler: honkbox_sd_core::Sampler::EulerA,
-        scheduler: honkbox_sd_core::Scheduler::Discrete,
-        cfg_scale: 7.0,
-        steps: 20,
+        sampler: SD15_RECIPE.sampler,
+        scheduler: SD15_RECIPE.scheduler,
+        cfg_scale: SD15_RECIPE.cfg_scale,
+        steps: SD15_RECIPE.steps,
     },
     ImageRecipeSpec {
         name: "sdxl",
@@ -186,7 +187,7 @@ pub(super) fn validate_recipe(
                 "unknown_sampler",
             )
         })?,
-        None => spec.map_or(honkbox_sd_core::Sampler::Euler, |s| s.sampler),
+        None => spec.map_or(SD15_RECIPE.sampler, |s| s.sampler),
     };
     let scheduler_name = scheduler.map(str::trim).filter(|s| !s.is_empty());
     let scheduler = match scheduler_name {
@@ -201,7 +202,7 @@ pub(super) fn validate_recipe(
         })?,
         // The fixed recipe's recorded `normal` name IS the vendor discrete
         // schedule; wire spellings follow sd.cpp (`discrete`).
-        None => spec.map_or(honkbox_sd_core::Scheduler::Discrete, |s| s.scheduler),
+        None => spec.map_or(SD15_RECIPE.scheduler, |s| s.scheduler),
     };
     let cfg_scale = match cfg_scale {
         Some(v) if IMAGE_CFG_SCALE_RANGE.contains(&v) && v.is_finite() => v,
@@ -211,7 +212,7 @@ pub(super) fn validate_recipe(
                 "invalid_cfg_scale",
             ));
         }
-        None => spec.map_or(7.0, |s| s.cfg_scale),
+        None => spec.map_or(SD15_RECIPE.cfg_scale, |s| s.cfg_scale),
     };
     let steps = match steps {
         Some(v) if IMAGE_STEPS_RANGE.contains(&v) => v,
@@ -221,7 +222,7 @@ pub(super) fn validate_recipe(
                 "invalid_steps",
             ));
         }
-        None => spec.map_or(super::IMAGE_STEPS, |s| s.steps),
+        None => spec.map_or(SD15_RECIPE.steps, |s| s.steps),
     };
     let negative_prompt = negative_prompt
         .map(str::trim)

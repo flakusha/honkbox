@@ -3,6 +3,7 @@ const MODEL_KEY = "honkbox.voice.model";
 function loadModel(): string {
   return localStorage.getItem(MODEL_KEY) ?? "";
 }
+
 const RATE = 16000;
 
 function encodeWav(samples: Float32Array): Blob {
@@ -12,6 +13,7 @@ function encodeWav(samples: Float32Array): Blob {
   const ascii = (off: number, s: string): void => {
     for (let i = 0; i < s.length; i++) v.setUint8(off + i, s.charCodeAt(i));
   };
+
   ascii(0, "RIFF");
   v.setUint32(4, 36 + n * 2, true);
   ascii(8, "WAVE");
@@ -29,6 +31,7 @@ function encodeWav(samples: Float32Array): Blob {
     const s = Math.max(-1, Math.min(1, samples[i] ?? 0));
     v.setInt16(44 + i * 2, s * 32767, true);
   }
+
   return new Blob([buf], { type: "audio/wav" });
 }
 
@@ -54,6 +57,7 @@ async function record16k(stop: () => Promise<void>): Promise<Float32Array> {
       chunks.push(down);
     }
   };
+
   src.connect(proc);
   proc.connect(ctx.destination);
   await stop();
@@ -66,6 +70,7 @@ async function record16k(stop: () => Promise<void>): Promise<Float32Array> {
     out.set(c, off);
     off += c.length;
   }
+
   stream.getTracks().forEach((t) => t.stop());
   await ctx.close();
   return out;
@@ -92,6 +97,7 @@ export function mountVoice(host: HTMLElement): void {
       }
     })
     .catch(() => {}); // dropdown stays on "default" without the route
+
   const btn = document.createElement("button");
   btn.textContent = "Record";
   const status = document.createElement("p");
@@ -105,6 +111,7 @@ export function mountVoice(host: HTMLElement): void {
       stopFn();
       return;
     }
+
     localStorage.setItem(MODEL_KEY, slug.value);
     btn.textContent = "Stop";
     status.textContent = "recording…";
@@ -112,6 +119,7 @@ export function mountVoice(host: HTMLElement): void {
     const stopped = new Promise<void>((r) => {
       resolveStop = r;
     });
+
     stopFn = () => resolveStop();
     record16k(() => stopped)
       .then(async (samples) => {
@@ -123,6 +131,7 @@ export function mountVoice(host: HTMLElement): void {
           headers: { "content-type": "audio/wav" },
           body: encodeWav(samples),
         });
+
         if (!tres.ok) throw new Error(`transcribe ${tres.status}`);
         const t = (await tres.json()) as { text: string; };
         host.append(Object.assign(document.createElement("p"), { textContent: `you: ${t.text}` }));
@@ -135,11 +144,13 @@ export function mountVoice(host: HTMLElement): void {
             messages: [{ role: "user", content: t.text }],
           }),
         });
+
         if (!cres.ok) throw new Error(`chat ${cres.status}`);
         const c = (await cres.json()) as { text: string; };
         host.append(
           Object.assign(document.createElement("p"), { textContent: `assistant: ${c.text}` }),
         );
+
         status.textContent = "synthesizing…";
         const sres = await fetch("/v1/synthesize", {
           method: "POST",
@@ -150,6 +161,7 @@ export function mountVoice(host: HTMLElement): void {
             voice: voice.value || undefined,
           }),
         });
+
         if (!sres.ok) throw new Error(`synthesize ${sres.status}`);
         const wav = new Blob([await sres.arrayBuffer()], { type: "audio/wav" });
         player.src = URL.createObjectURL(wav);

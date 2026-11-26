@@ -119,3 +119,5 @@ kernels or optimization; persistent weight residency; family tensor maps,
 tokenizer, decoder or sampling; real-checkpoint parity; bundled weights,
 downloads or conversion; multi-GPU; availability, quality, latency or VRAM
 claims.
+
+git issue: 69824a4

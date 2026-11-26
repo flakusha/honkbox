@@ -1,0 +1,406 @@
+//! DTOs split out of the crate root; re-exported there for a flat API.
+
+use super::{Deserialize, Serialize, TS, ToSchema};
+
+/// One Blender asset job (`POST /v1/jobs/blender`).
+///
+/// The route admits the job asynchronously: it answers `202` with the
+/// registry id, and the lifecycle runs through `GET /v1/jobs` and
+/// `GET /v1/events` like every other job class.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BlenderJobRequest {
+    /// The mesh the job works on.
+    pub input: BlenderJobInput,
+    /// Tagged `{ "op": ... }` records in execution order — the only wire
+    /// shape. Array/tuple stages and internal recipe stage names are not
+    /// accepted; an unknown `op` is a named 400.
+    pub stages: Vec<BlenderStage>,
+    /// Job-wide parameters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub params: Option<BlenderJobParams>,
+    /// The engine contract the caller expects; checked before Blender starts.
+    pub engine: BlenderEngine,
+    /// The output limits the caller expects.
+    pub output: BlenderOutput,
+    /// The manifest schema version the caller expects (currently `1`).
+    pub manifest: u32,
+}
+
+/// The mesh a Blender job works on. The mesh is read from the artifact
+/// store by id — the route never accepts a filesystem path.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BlenderJobInput {
+    /// The stored artifact id: the 64-hex sha256 of the content.
+    pub asset_id: String,
+    /// The format the stored mesh is in.
+    pub format: BlenderMeshFormat,
+    /// The sha256 the caller expects; a mismatch is rejected before the
+    /// Blender process starts.
+    pub sha256: String,
+}
+
+/// The mesh formats a Blender job can read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BlenderMeshFormat {
+    /// Binary glTF.
+    Glb,
+    /// Wavefront OBJ.
+    Obj,
+    /// Stanford PLY.
+    Ply,
+}
+
+/// Job-wide parameters.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BlenderJobParams {
+    /// The seed recorded in the manifest. The recipe is deterministic, so
+    /// the seed is metadata, not entropy.
+    #[serde(default)]
+    pub seed: u64,
+    /// The artifact name prefix; defaults to `output` (the artifacts land
+    /// as `output.glb`, `output_color.png`, ...).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefix: Option<String>,
+    /// The job's wall-clock bound in seconds (default 600, max 3600). The
+    /// process group is killed when it expires.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_secs: Option<u64>,
+}
+
+/// The engine contract a Blender job expects. Both fields are checked
+/// against the installed engine before the process starts.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BlenderEngine {
+    /// The Blender version the caller expects (e.g. `"4.5.15"`).
+    pub blender_version: String,
+    /// The recipe content pin: the sha256 of the embedded recipe BYTES
+    /// (`recipe_sha256()`, 64 lowercase hex). Absent = the caller pins no
+    /// recipe (the server runs its current one); present = the digest must
+    /// match, so a recipe change is a named 409
+    /// (`blender_script_version_mismatch`) instead of a silently different
+    /// result. This is a CONTENT digest only: a digest of a script path (or
+    /// of any other string) can never match and is rejected the same way.
+    /// A caller that cannot compute the byte digest omits the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script_version: Option<String>,
+}
+
+/// The output limits a Blender job expects.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BlenderOutput {
+    /// The output format the caller expects (currently `"glb"`).
+    pub format: String,
+    /// The byte cap for the produced artifacts.
+    pub max_bytes: u64,
+}
+
+/// One stage of a Blender job, in execution order, as a tagged record
+/// (`{ "op": "uv_unpack", "margin": … }`). The vocabulary is closed: these
+/// `snake_case` `op` tags are the only wire names — internal Rust variant
+/// names and array/tuple shapes are never part of this contract. An
+/// unknown `op` is rejected as a named 400 at the route.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, ToSchema)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum BlenderStage {
+    /// Smart UV project.
+    UvUnpack {
+        /// The island margin in Blender units.
+        margin: f64,
+    },
+    /// Pack the file-backed images into the blend.
+    UvPack,
+    /// Voxel remesh.
+    VoxelRemesh {
+        /// The voxel size in Blender units.
+        voxel_size: f64,
+    },
+    /// Quadriflow retopology.
+    Quadriflow {
+        /// The target face count.
+        target_faces: u64,
+    },
+    /// Attach a texture through a `ShaderNodeTexImage`.
+    AttachTexture {
+        /// The stored artifact id of the image to attach.
+        image_id: String,
+        /// The node name to create.
+        node: String,
+    },
+    /// Bake maps to PNG files.
+    Bake {
+        /// The maps to bake.
+        maps: Vec<BlenderBakeMap>,
+        /// The square resolution of the baked maps.
+        resolution: u32,
+    },
+    /// Export the scene as a binary glTF.
+    ExportGlb,
+    /// Render a turntable preview: `frames` views around the object, tiled
+    /// into one image (the workspace has no animated webp encoder, so the
+    /// turntable ships as one still).
+    Turntable {
+        /// How many views to render (1..=8).
+        frames: u32,
+        /// The square resolution of each view (16..=1024).
+        resolution: u32,
+    },
+    /// Emit one thumbnail still plus one still per turntable view.
+    Thumbnail {
+        /// How many views to render (1..=8).
+        frames: u32,
+        /// The square resolution of each view (16..=1024).
+        resolution: u32,
+    },
+}
+
+/// The maps a bake can produce.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BlenderBakeMap {
+    /// The diffuse colour map.
+    Color,
+    /// The tangent-space normal map.
+    Normal,
+    /// The roughness map.
+    Roughness,
+    /// The metalness map (linear).
+    Metallic,
+    /// The ambient-occlusion map (linear).
+    Ao,
+    /// The height/displacement map (linear).
+    Height,
+}
+
+/// 202 acceptance body (`POST /v1/jobs/blender`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
+pub struct BlenderJobAccepted {
+    /// Registry job id (`job_<ulid>`); matches `GET /v1/jobs`, the
+    /// `X-Job-Id` header and the cancel route while the job is live.
+    pub job_id: String,
+    /// The state at acceptance: always `"queued"`.
+    pub status: String,
+    /// Bundle id (ULID) under `<data_dir>/jobs/{bundle}/` — the manifest and
+    /// the artifacts land there. Absent when the server runs without a data
+    /// dir (bundles are disabled).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bundle: Option<String>,
+}
+
+/// The typed completion record of a Blender asset job: the same shape the
+/// bundle's `manifest.json` carries. The writer is
+/// `routes/blender_exec.rs::manifest_record`, and a unit test there pins
+/// this DTO to it — the file on disk and this contract cannot drift apart.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BlenderJobCompletion {
+    /// The manifest schema version (currently `1`).
+    pub manifest: u32,
+    /// The Blender version that ran the job.
+    pub blender_version: String,
+    /// The recipe version that ran the job.
+    pub recipe_version: String,
+    /// The sha256 of the recipe bytes that ran the job.
+    pub recipe_sha256: String,
+    /// The job, echoed back.
+    pub job: BlenderJobCompletionJob,
+    /// The produced artifacts, in recipe order.
+    pub artifacts: Vec<BlenderJobCompletionArtifact>,
+    /// Non-fatal notes from the recipe.
+    pub warnings: Vec<String>,
+    /// The progress events the recipe reported.
+    pub progress: Vec<BlenderJobCompletionProgress>,
+}
+
+/// The echoed job inside a [`BlenderJobCompletion`]: what ran, without any
+/// filesystem path.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BlenderJobCompletionJob {
+    /// The mesh the job consumed.
+    pub input: BlenderJobCompletionInput,
+    /// The stages as requested (the request echo).
+    pub stages: Vec<BlenderStage>,
+    /// The artifact name prefix the job used.
+    pub prefix: String,
+    /// The seed recorded for the job (metadata, not entropy).
+    pub seed: u64,
+}
+
+/// The mesh a [`BlenderJobCompletion`] records as consumed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BlenderJobCompletionInput {
+    /// The artifact-store id of the mesh (its sha256).
+    pub artifact_id: String,
+    /// The mesh format (`glb`, `obj` or `ply`).
+    pub format: String,
+}
+
+/// One produced artifact in a [`BlenderJobCompletion`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BlenderJobCompletionArtifact {
+    /// The bundle file name (never a staging path).
+    pub name: String,
+    /// Content-addressed id of the promoted artifact in the registry
+    /// (`GET /v1/artifacts/{id}/bytes`); the digest recorded in the
+    /// bundle's `manifest.json`.
+    pub artifact_id: String,
+    /// What it is (`map`, `model` or the `preview` strip).
+    pub kind: String,
+    /// Its size in bytes (post-conversion for the preview).
+    pub bytes: u64,
+    /// Its sha256 (of the bundle bytes).
+    pub sha256: String,
+}
+
+/// One progress event a [`BlenderJobCompletion`] records.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BlenderJobCompletionProgress {
+    /// The stage the event belongs to.
+    pub stage: String,
+    /// What happened: `start`, `done` or `cancelled`.
+    pub event: String,
+}
+
+/// One closed `OpenSCAD` parametric prop (`POST /v1/jobs/openscad`). Dimensions
+/// are millimetres. The server generates the recipe from these typed values;
+/// raw SCAD, paths, argv, Python, shell strings and plug-ins are not accepted.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, ToSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum OpenScadProp {
+    /// A rectangular box.
+    Box {
+        /// Width in millimetres.
+        width_mm: f64,
+        /// Depth in millimetres.
+        depth_mm: f64,
+        /// Height in millimetres.
+        height_mm: f64,
+    },
+    /// A circular cylinder.
+    Cylinder {
+        /// Diameter in millimetres.
+        diameter_mm: f64,
+        /// Height in millimetres.
+        height_mm: f64,
+        /// Number of segments around the circumference.
+        segments: u32,
+    },
+}
+
+/// One typed `OpenSCAD` prop job (`POST /v1/jobs/openscad`). The route admits
+/// the job asynchronously and publishes one STL artifact on success.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OpenScadJobRequest {
+    /// The manifest schema version the caller expects (currently `1`).
+    pub manifest: u8,
+    /// The closed parametric prop to generate.
+    pub prop: OpenScadProp,
+    /// The exact engine version contract; checked before `OpenSCAD` starts.
+    pub engine: OpenScadEngine,
+    /// The output limits the caller expects. STL is the only v1 output.
+    pub output: OpenScadOutput,
+    /// The job's wall-clock bound in seconds. Omitted uses the advertised
+    /// default; the process group is killed when it expires.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_secs: Option<u64>,
+}
+
+/// The engine contract an `OpenSCAD` job expects.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OpenScadEngine {
+    /// The exact `OpenSCAD` version the caller expects (e.g. `"2021.01"`).
+    pub openscad_version: String,
+}
+
+/// The output limits an `OpenSCAD` job expects.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OpenScadOutput {
+    /// The byte cap for the produced STL artifact.
+    pub max_bytes: u64,
+}
+
+/// 202 acceptance body (`POST /v1/jobs/openscad`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
+pub struct OpenScadJobAccepted {
+    /// Registry job id (`job_<ulid>`); matches `GET /v1/jobs`, the
+    /// `X-Job-Id` header and the cancel route while the job is live.
+    pub job_id: String,
+    /// The state at acceptance: always `"queued"`.
+    pub status: String,
+    /// Bundle id (ULID) under `<data_dir>/jobs/{bundle}/` — the manifest and
+    /// STL artifact land there. Absent when bundles are disabled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bundle: Option<String>,
+}
+
+/// The typed completion record of an `OpenSCAD` prop job: the same shape the
+/// bundle's `manifest.json` carries. Every field is path-free.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OpenScadJobCompletion {
+    /// The manifest schema version (currently `1`).
+    pub manifest: u8,
+    /// The `OpenSCAD` version that ran the job.
+    pub openscad_version: String,
+    /// The recipe version that ran the job (currently `"prop/v1"`).
+    pub recipe_version: String,
+    /// The sha256 of the generated recipe bytes that ran the job.
+    pub recipe_sha256: String,
+    /// The canonical job parameters, echoed back.
+    pub job: OpenScadJobCompletionJob,
+    /// The produced artifacts, in recipe order.
+    pub artifacts: Vec<OpenScadJobCompletionArtifact>,
+    /// Non-fatal notes from the recipe.
+    pub warnings: Vec<String>,
+    /// Geometry statistics computed from the produced STL.
+    pub stats: OpenScadJobCompletionStats,
+}
+
+/// The echoed job inside an [`OpenScadJobCompletion`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OpenScadJobCompletionJob {
+    /// The canonical prop that ran, without any executable recipe text.
+    pub prop: OpenScadProp,
+}
+
+/// One produced artifact in an [`OpenScadJobCompletion`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OpenScadJobCompletionArtifact {
+    /// The bundle file name (never a staging path).
+    pub name: String,
+    /// What it is (`"stl"` in v1).
+    pub kind: String,
+    /// Its size in bytes.
+    pub bytes: u64,
+    /// Its sha256 (of the bundle bytes).
+    pub sha256: String,
+    /// Content-addressed id of the promoted artifact in the registry
+    /// (`GET /v1/artifacts/{id}/bytes`).
+    pub artifact_id: String,
+}
+
+/// Geometry statistics for an [`OpenScadJobCompletion`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OpenScadJobCompletionStats {
+    /// Number of triangles in the STL.
+    pub triangles: u64,
+    /// Minimum mesh corner `[x, y, z]`, in millimetres.
+    pub min_mm: [f64; 3],
+    /// Maximum mesh corner `[x, y, z]`, in millimetres.
+    pub max_mm: [f64; 3],
+}

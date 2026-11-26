@@ -1,0 +1,174 @@
+use salvo::http::Method;
+
+use super::*;
+
+#[test]
+fn signed_exemption_parses_query_pairs_not_substrings() {
+    let request = |uri: &str| {
+        let mut req = Request::new();
+        *req.method_mut() = Method::GET;
+        *req.uri_mut() = uri.parse().expect("uri");
+        req
+    };
+    assert!(!is_signed_content_request(&request(
+        "/v1/jobs/01J/content/out.png?junk=expires=0&junk2=sig=0"
+    )));
+    assert!(is_signed_content_request(&request(
+        "/v1/jobs/01J/content/out.png?expires=1&sig=deadbeef"
+    )));
+}
+
+#[test]
+fn minting_a_read_credential_requires_read_scope() {
+    assert!(mints_read_credential(&Method::POST, "/v1/content-urls"));
+    assert!(!mints_read_credential(&Method::GET, "/v1/content-urls"));
+    assert!(!mints_read_credential(&Method::POST, "/v1/jobs"));
+}
+/// HS256 helper: config pinning `secret_env` to a per-test env NAME
+/// (parallel-safe: `ENV_OVERRIDES` is keyed by name) plus optional
+/// `iss`/`aud` pins.
+fn hs_config(name: &str, issuer: Option<&str>, audience: Option<&str>) -> crate::config::JwtConfig {
+    crate::config::JwtConfig {
+        secret_env: Some(name.to_owned()),
+        jwks_url: None,
+        issuer: issuer.map(str::to_owned),
+        audience: audience.map(str::to_owned),
+        clock_skew_secs: 60,
+    }
+}
+
+fn epoch_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_secs()
+}
+
+/// Mint an HS256 token with `jsonwebtoken::encode` (already a server
+/// dependency — no new dev-deps). Claims ride a JSON value because
+/// `JwtClaims` is decode-only.
+fn mint_hs256(secret: &str, claims: &serde_json::Value) -> String {
+    jsonwebtoken::encode(
+        &jsonwebtoken::Header::default(),
+        &claims,
+        &jsonwebtoken::EncodingKey::from_secret(secret.as_bytes()),
+    )
+    .expect("mint")
+}
+
+#[test]
+fn hs256_valid_token_passes() {
+    let name = "HONKBOX_TEST_JWT_MW_VALID";
+    set_env_var(name, Some("topsekrit"));
+    let jwt = hs_config(name, Some("honkbox"), Some("api"));
+    let token = mint_hs256(
+        "topsekrit",
+        &serde_json::json!({"iss": "honkbox", "aud": "api", "exp": epoch_now() + 3600}),
+    );
+    assert!(verify_hs256(&token, &jwt, &jwt_validation(&jwt)).is_some());
+    set_env_var(name, None);
+}
+
+#[test]
+fn hs256_bad_signature_expired_wrong_aud_and_missing_secret_reject() {
+    let name = "HONKBOX_TEST_JWT_MW_REJECT";
+    set_env_var(name, Some("topsekrit"));
+    let jwt = hs_config(name, Some("honkbox"), Some("api"));
+    let validation = jwt_validation(&jwt);
+    let good = mint_hs256(
+        "topsekrit",
+        &serde_json::json!({"iss": "honkbox", "aud": "api", "exp": epoch_now() + 3600}),
+    );
+    // Bad signature: same shape, wrong key.
+    let forged = mint_hs256(
+        "wrongkey",
+        &serde_json::json!({"iss": "honkbox", "aud": "api", "exp": epoch_now() + 3600}),
+    );
+    assert!(verify_hs256(&forged, &jwt, &validation).is_none());
+    // Tampered body: flip the last signature char.
+    let mut tampered = good.clone();
+    let last = tampered.pop().expect("token");
+    tampered.push(if last == 'A' { 'B' } else { 'A' });
+    assert!(verify_hs256(&tampered, &jwt, &validation).is_none());
+    // Expired beyond leeway.
+    let stale = mint_hs256(
+        "topsekrit",
+        &serde_json::json!({"iss": "honkbox", "aud": "api", "exp": epoch_now() - 3600}),
+    );
+    assert!(verify_hs256(&stale, &jwt, &validation).is_none());
+    // Wrong audience.
+    let alien = mint_hs256(
+        "topsekrit",
+        &serde_json::json!({"iss": "honkbox", "aud": "someone-else", "exp": epoch_now() + 3600}),
+    );
+    assert!(verify_hs256(&alien, &jwt, &validation).is_none());
+    // Garbage is not a token.
+    assert!(verify_hs256("not.a.token", &jwt, &validation).is_none());
+    // Missing secret material is a quiet miss (the RS256 arm runs next).
+    set_env_var(name, None);
+    assert!(verify_hs256(&good, &jwt, &validation).is_none());
+}
+
+#[test]
+fn jwt_validation_pins_issuer_audience_and_leeway() {
+    let jwt = hs_config("HONKBOX_TEST_JWT_MW_UNUSED", Some("honkbox"), Some("api"));
+    let validation = jwt_validation(&jwt);
+    assert_eq!(validation.leeway, 60);
+    assert!(
+        validation
+            .iss
+            .as_ref()
+            .is_some_and(|iss| iss.contains("honkbox"))
+    );
+    assert!(
+        validation
+            .aud
+            .as_ref()
+            .is_some_and(|aud| aud.contains("api"))
+    );
+    let open = crate::config::JwtConfig::default();
+    let validation = jwt_validation(&open);
+    assert!(validation.iss.is_none(), "unset issuer is unchecked");
+    assert!(validation.aud.is_none(), "unset audience is unchecked");
+}
+
+#[test]
+fn jwt_scope_grants_covers_scope_and_scp_forms() {
+    let claims = |body: serde_json::Value| -> JwtClaims {
+        serde_json::from_value(body).expect("claims decode")
+    };
+    // No restriction stated: allow (the legacy-key path).
+    assert!(jwt_scope_grants(&claims(serde_json::json!({})), "read"));
+    assert!(jwt_scope_grants(
+        &claims(serde_json::json!({"scope": ""})),
+        "read"
+    ));
+    // `scope` is space-delimited (OAuth2 convention).
+    let scoped = claims(serde_json::json!({"scope": "read write"}));
+    assert!(jwt_scope_grants(&scoped, "read"));
+    assert!(jwt_scope_grants(&scoped, "write"));
+    assert!(!jwt_scope_grants(&scoped, "admin"));
+    // `scp` as a space-delimited string.
+    let scp_str = claims(serde_json::json!({"scp": "read write"}));
+    assert!(jwt_scope_grants(&scp_str, "write"));
+    assert!(!jwt_scope_grants(&scp_str, "admin"));
+    // `scp` as an array; non-strings are ignored, never granted.
+    let scp_arr = claims(serde_json::json!({"scp": ["read", 42, "write"]}));
+    assert!(jwt_scope_grants(&scp_arr, "read"));
+    assert!(!jwt_scope_grants(&scp_arr, "admin"));
+    // A token carrying either claim names the required family or fails.
+    let both = claims(serde_json::json!({"scope": "read", "scp": ["write"]}));
+    assert!(jwt_scope_grants(&both, "write"));
+    assert!(!jwt_scope_grants(&both, "admin"));
+}
+
+#[test]
+fn jwt_arm_enabled_only_with_material() {
+    assert!(!crate::config::JwtConfig::default().enabled());
+    assert!(hs_config("HONKBOX_TEST_JWT_MW_ENABLE", None, None).enabled());
+    let jwks_only = crate::config::JwtConfig {
+        jwks_url: Some("https://issuer.example.com/.well-known/jwks.json".to_owned()),
+        ..crate::config::JwtConfig::default()
+    };
+    assert!(jwks_only.enabled());
+}

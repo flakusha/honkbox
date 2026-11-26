@@ -86,3 +86,22 @@ fn sibling_mmproj_derives_vision_by_default() {
     };
     assert_eq!(entry.modalities, expected);
 }
+
+/// EXR is an image-ops INPUT only: `formats.write` derives from
+/// `output_rows()` and `formats.read` from `sd_ingest_names()`, so neither
+/// may claim EXR while the decoder-only row stays accepted for image-ops.
+#[test]
+fn exr_is_input_only_in_the_capability_registry() {
+    let inputs: Vec<&str> = crate::formats::image_ops_inputs()
+        .map(|row| row.name)
+        .collect();
+    assert!(inputs.contains(&"exr"), "EXR stays an image-ops input");
+    assert!(
+        !crate::formats::output_rows().any(|row| row.name == "exr"),
+        "EXR has no product encoder — never advertise it as writable"
+    );
+    assert!(
+        !crate::formats::sd_ingest_names().any(|name| name == "exr"),
+        "EXR is not an SD ingest format"
+    );
+}

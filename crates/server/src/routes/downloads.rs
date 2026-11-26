@@ -4,12 +4,10 @@
 //! scans that file for `.route()` calls. Only the handlers and their private
 //! helpers live here.
 
-use axum::{
-    Json,
-    extract::State,
-    http::StatusCode,
-    response::{IntoResponse, Response},
-};
+use salvo::http::StatusCode;
+use salvo::prelude::{Response, Text};
+
+use super::openai_constraints::json_response;
 use honkbox_api_types::{DownloadAccepted, DownloadList, DownloadRequest, DownloadState};
 
 use super::AppConfig;
@@ -25,6 +23,14 @@ fn enqueue_rejection(err: &crate::downloads::EnqueueError) -> (StatusCode, Strin
         _ => StatusCode::BAD_REQUEST,
     };
     (status, message)
+}
+
+/// Plain-text error body with the legacy status/message shape.
+fn text_response(status: StatusCode, message: String) -> Response {
+    let mut response = Response::new();
+    response.status_code(status);
+    response.render(Text::Plain(message));
+    response
 }
 
 /// `POST /v1/downloads`: start one managed download into the configured
@@ -43,13 +49,19 @@ fn enqueue_rejection(err: &crate::downloads::EnqueueError) -> (StatusCode, Strin
         (status = 500, description = "No managed models root or target directory create failed")
     )
 )]
-pub(crate) async fn post_download(
-    State(config): State<AppConfig>,
-    Json(request): Json<DownloadRequest>,
-) -> Response {
+pub(crate) async fn post_download(config: AppConfig, body: Vec<u8>) -> Response {
+    let request: DownloadRequest = match serde_json::from_slice(&body) {
+        Ok(request) => request,
+        Err(err) => {
+            return text_response(StatusCode::BAD_REQUEST, format!("invalid JSON body: {err}"));
+        }
+    };
     match config.downloads.enqueue(request).await {
-        Ok(accepted) => (StatusCode::ACCEPTED, Json(accepted)).into_response(),
-        Err(err) => enqueue_rejection(&err).into_response(),
+        Ok(accepted) => json_response(StatusCode::ACCEPTED, accepted),
+        Err(err) => {
+            let (status, message) = enqueue_rejection(&err);
+            text_response(status, message)
+        }
     }
 }
 
@@ -62,10 +74,13 @@ pub(crate) async fn post_download(
         (status = 200, description = "Known downloads", body = DownloadList),
     )
 )]
-pub(crate) async fn list_downloads(State(config): State<AppConfig>) -> Json<DownloadList> {
-    Json(DownloadList {
-        downloads: config.downloads.states(),
-    })
+pub(crate) async fn list_downloads(config: AppConfig) -> Response {
+    json_response(
+        StatusCode::OK,
+        DownloadList {
+            downloads: config.downloads.states(),
+        },
+    )
 }
 
 /// `GET /v1/downloads/{id}`: one download's progress; 404 for an unknown id.
@@ -78,13 +93,10 @@ pub(crate) async fn list_downloads(State(config): State<AppConfig>) -> Json<Down
         (status = 404, description = "Unknown download id")
     )
 )]
-pub(crate) async fn get_download(
-    State(config): State<AppConfig>,
-    axum::extract::Path(id): axum::extract::Path<String>,
-) -> Response {
+pub(crate) async fn get_download(config: AppConfig, id: String) -> Response {
     match config.downloads.state(&id) {
-        Some(state) => Json(state).into_response(),
-        None => (StatusCode::NOT_FOUND, format!("unknown download id {id:?}")).into_response(),
+        Some(state) => json_response(StatusCode::OK, state),
+        None => text_response(StatusCode::NOT_FOUND, format!("unknown download id {id:?}")),
     }
 }
 
@@ -101,17 +113,18 @@ pub(crate) async fn get_download(
         (status = 409, description = "Download already finished")
     )
 )]
-pub(crate) async fn delete_download(
-    State(config): State<AppConfig>,
-    axum::extract::Path(id): axum::extract::Path<String>,
-) -> Response {
+pub(crate) async fn delete_download(config: AppConfig, id: String) -> Response {
     match config.downloads.cancel(&id) {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Ok(()) => {
+            let mut response = Response::new();
+            response.status_code(StatusCode::NO_CONTENT);
+            response
+        }
         Err(crate::downloads::CancelError::Unknown(_)) => {
-            (StatusCode::NOT_FOUND, format!("unknown download id {id:?}")).into_response()
+            text_response(StatusCode::NOT_FOUND, format!("unknown download id {id:?}"))
         }
         Err(crate::downloads::CancelError::Terminal) => {
-            (StatusCode::CONFLICT, "download already finished".to_owned()).into_response()
+            text_response(StatusCode::CONFLICT, "download already finished".to_owned())
         }
     }
 }

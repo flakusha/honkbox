@@ -1,13 +1,12 @@
 //! Salvo wrappers for the managed apps / `ComfyUI` read surface, the UI
-//! fallback and `/v1/capabilities`. Behaviour stays in the axum handlers;
-//! this module adapts request parts and renders through the shared bridge.
+//! fallback and `/v1/capabilities`. Each wrapper extracts request parts with
+//! `salvo_support` and calls a native handler that renders into the response.
 
-use axum::extract::{Path as AxumPath, Query as AxumQuery, State};
 use salvo::prelude::*;
 
-use crate::routes::{apps, capabilities};
+use crate::routes::apps;
 
-/// Routes owned by this batch; axum and salvo use the same `{id}` syntax.
+/// Routes owned by this batch; Salvo keeps `{id}` paths verbatim.
 pub fn router() -> Router {
     Router::new()
         .push(Router::with_path("/v1/apps").get(get_apps))
@@ -22,14 +21,12 @@ pub fn router() -> Router {
         .push(Router::with_path("/v1/capabilities").get(get_capabilities))
 }
 
-/// Static/UI fallback. Kept outside the API hoops, like the axum route-layer exemption.
+/// Static/UI fallback. Kept outside the API hoops.
 pub fn fallback() -> impl Handler + Clone + 'static {
     #[salvo::handler]
     async fn ui_fallback(req: &mut Request, depot: &mut Depot, res: &mut Response) {
-        // axum 0.8 exports this URI as `axum::http::Uri` (formerly `extract::Uri`).
-        let uri: axum::http::Uri = req.uri().clone();
-        let result = crate::routes::fallback(State(crate::salvo_support::config(depot)), uri).await;
-        crate::salvo_support::respond(res, result).await;
+        *res =
+            crate::routes::fallback(crate::salvo_support::config(depot), req.uri().clone()).await;
     }
 
     ui_fallback.arc()
@@ -37,7 +34,7 @@ pub fn fallback() -> impl Handler + Clone + 'static {
 
 #[salvo::handler]
 async fn get_apps(_req: &mut Request, _depot: &mut Depot, res: &mut Response) {
-    crate::salvo_support::respond(res, apps::get_apps().await).await;
+    *res = apps::get_apps().await;
 }
 
 #[salvo::handler]
@@ -46,7 +43,7 @@ async fn get_app(req: &mut Request, _depot: &mut Depot, res: &mut Response) {
         Ok(id) => id,
         Err(error) => return res.render(error),
     };
-    crate::salvo_support::respond(res, apps::get_app(AxumPath(id)).await).await;
+    *res = apps::get_app(id).await;
 }
 
 #[salvo::handler]
@@ -55,8 +52,7 @@ async fn post_app_start(req: &mut Request, _depot: &mut Depot, res: &mut Respons
         Ok(id) => id,
         Err(error) => return res.render(error),
     };
-    let result = apps::post_app_start(req.headers().clone(), AxumPath(id)).await;
-    crate::salvo_support::respond(res, result).await;
+    *res = apps::post_app_start(req.headers().clone(), id).await;
 }
 
 #[salvo::handler]
@@ -65,24 +61,22 @@ async fn post_app_stop(req: &mut Request, _depot: &mut Depot, res: &mut Response
         Ok(id) => id,
         Err(error) => return res.render(error),
     };
-    let result = apps::post_app_stop(req.headers().clone(), AxumPath(id)).await;
-    crate::salvo_support::respond(res, result).await;
+    *res = apps::post_app_stop(req.headers().clone(), id).await;
 }
 
 #[salvo::handler]
 async fn post_comfyui_start(req: &mut Request, _depot: &mut Depot, res: &mut Response) {
-    let result = apps::post_comfyui_start(req.headers().clone()).await;
-    crate::salvo_support::respond(res, result).await;
+    *res = apps::post_comfyui_start(req.headers().clone()).await;
 }
 
 #[salvo::handler]
 async fn get_comfyui_status(_req: &mut Request, _depot: &mut Depot, res: &mut Response) {
-    crate::salvo_support::respond(res, apps::get_comfyui_status().await).await;
+    *res = apps::get_comfyui_status().await;
 }
 
 #[salvo::handler]
 async fn get_comfyui_queue(_req: &mut Request, _depot: &mut Depot, res: &mut Response) {
-    crate::salvo_support::respond(res, apps::get_comfyui_queue().await).await;
+    *res = apps::get_comfyui_queue().await;
 }
 
 #[salvo::handler]
@@ -91,7 +85,7 @@ async fn get_comfyui_history(req: &mut Request, _depot: &mut Depot, res: &mut Re
         Ok(id) => id,
         Err(error) => return res.render(error),
     };
-    crate::salvo_support::respond(res, apps::get_comfyui_history(AxumPath(id)).await).await;
+    *res = apps::get_comfyui_history(id).await;
 }
 
 #[salvo::handler]
@@ -100,11 +94,10 @@ async fn get_comfyui_view(req: &mut Request, _depot: &mut Depot, res: &mut Respo
         Ok(query) => query,
         Err(error) => return res.render(error),
     };
-    crate::salvo_support::respond(res, apps::get_comfyui_view(AxumQuery(query)).await).await;
+    *res = apps::get_comfyui_view(query).await;
 }
 
 #[salvo::handler]
 async fn get_capabilities(_req: &mut Request, depot: &mut Depot, res: &mut Response) {
-    let config = crate::salvo_support::config(depot);
-    crate::salvo_support::respond(res, capabilities::get_capabilities(State(config)).await).await;
+    *res = crate::routes::capabilities::get_capabilities(crate::salvo_support::config(depot)).await;
 }

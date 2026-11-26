@@ -25,6 +25,8 @@ mod downloads;
 #[allow(dead_code)]
 #[path = "../src/formats.rs"]
 mod formats;
+#[path = "../src/job_journal.rs"]
+mod job_journal;
 #[allow(dead_code)]
 #[path = "../src/jobs.rs"]
 mod jobs;
@@ -52,6 +54,24 @@ mod swap;
 #[path = "../src/texture_postprocess.rs"]
 mod texture_postprocess;
 
+#[allow(dead_code)]
+#[path = "../src/salvo_app.rs"]
+mod salvo_app;
+#[allow(dead_code)]
+#[path = "../src/salvo_middleware.rs"]
+mod salvo_middleware;
+#[path = "../src/salvo_routes/mod.rs"]
+mod salvo_routes;
+#[allow(dead_code)]
+#[path = "../src/salvo_support.rs"]
+mod salvo_support;
+#[allow(dead_code)]
+#[path = "../src/salvo_version.rs"]
+mod salvo_version;
+
+#[path = "support/listener.rs"]
+mod listener;
+
 use std::io::{Read as _, Write as _};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
@@ -59,17 +79,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
-use axum::{
-    body::to_bytes,
-    http::{Request, StatusCode},
-};
-use tower::ServiceExt as _;
+use listener::TestServer;
+use reqwest::StatusCode;
 
 use config::{ManagedAppLaunch, ManagedAppsConfig};
 use honkbox_external_tools::{
     Config as ToolsConfig, Registry as ToolsRegistry, Status as ToolStatus, ToolId,
 };
-use routes::{AppConfig, AuthConfig, AuthMode, ManagedAppManager, app, set_env_var};
+use routes::{AppConfig, AuthConfig, AuthMode, ManagedAppManager, set_env_var};
 use routes::{set_manager_for_tests, set_registry_for_tests};
 
 static SEQ: AtomicUsize = AtomicUsize::new(0);
@@ -411,63 +428,41 @@ async fn admin_routes_are_bearer_gated_and_comfyui_stays_honest_when_down() {
             .unwrap(),
     );
     set_manager_for_tests(Some(Arc::clone(&manager)));
-    let router = app(test_app_config());
-    let get_apps = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri("/v1/apps")
-                .body(axum::body::Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(get_apps.status(), StatusCode::UNAUTHORIZED);
+    let server = TestServer::start(salvo_app::router(&Arc::new(test_app_config()))).await;
+    let get_apps = server.get("/v1/apps").await;
+    assert_eq!(get_apps.status, StatusCode::UNAUTHORIZED);
 
     let auth = "Bearer test-apps-key";
-    let start = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/v1/apps/comfyui/start")
-                .header("Authorization", auth)
-                .body(axum::body::Body::empty())
-                .unwrap(),
+    let start = server
+        .request(
+            TestServer::client()
+                .post(server.url("/v1/apps/comfyui/start"))
+                .header("Authorization", auth),
         )
-        .await
-        .unwrap();
-    assert_eq!(start.status(), StatusCode::NOT_IMPLEMENTED);
+        .await;
+    assert_eq!(start.status, StatusCode::NOT_IMPLEMENTED);
 
-    let status = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri("/comfyui/status")
-                .header("Authorization", auth)
-                .body(axum::body::Body::empty())
-                .unwrap(),
+    let status = server
+        .request(
+            TestServer::client()
+                .get(server.url("/comfyui/status"))
+                .header("Authorization", auth),
         )
-        .await
-        .unwrap();
-    assert_eq!(status.status(), StatusCode::NOT_IMPLEMENTED);
-    let body = to_bytes(status.into_body(), 4096).await.unwrap();
-    assert!(String::from_utf8_lossy(&body).contains("comfyui unavailable"));
+        .await;
+    assert_eq!(status.status, StatusCode::NOT_IMPLEMENTED);
+    assert!(status.text().contains("comfyui unavailable"));
 
-    let list = router
-        .oneshot(
-            Request::builder()
-                .uri("/v1/apps")
-                .header("Authorization", auth)
-                .body(axum::body::Body::empty())
-                .unwrap(),
+    let list = server
+        .request(
+            TestServer::client()
+                .get(server.url("/v1/apps"))
+                .header("Authorization", auth),
         )
-        .await
-        .unwrap();
-    assert_eq!(list.status(), StatusCode::OK);
-    let body = to_bytes(list.into_body(), 4096).await.unwrap();
-    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        .await;
+    assert_eq!(list.status, StatusCode::OK);
+    let json: serde_json::Value = list.json().unwrap();
     assert_eq!(json["apps"].as_array().unwrap().len(), 2);
+    server.shutdown().await;
 
     set_manager_for_tests(None);
     set_env_var(KEY_ENV, None);
@@ -483,37 +478,24 @@ async fn comfyui_start_alias_matches_the_managed_start_branches() {
             .unwrap(),
     );
     set_manager_for_tests(Some(Arc::clone(&manager)));
-    let router = app(test_app_config());
+    let server = TestServer::start(salvo_app::router(&Arc::new(test_app_config()))).await;
 
     // Same bearer gate as the canonical route: no key, no start.
-    let denied = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/comfyui/start")
-                .body(axum::body::Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+    let denied = server
+        .request(TestServer::client().post(server.url("/comfyui/start")))
+        .await;
+    assert_eq!(denied.status, StatusCode::UNAUTHORIZED);
 
     // Disabled app: alias and canonical agree on the honest 501.
     for uri in ["/comfyui/start", "/v1/apps/comfyui/start"] {
-        let response = router
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri(uri)
-                    .header("Authorization", "Bearer test-apps-key")
-                    .body(axum::body::Body::empty())
-                    .unwrap(),
+        let response = server
+            .request(
+                TestServer::client()
+                    .post(server.url(uri))
+                    .header("Authorization", "Bearer test-apps-key"),
             )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED, "{uri}");
+            .await;
+        assert_eq!(response.status, StatusCode::NOT_IMPLEMENTED, "{uri}");
     }
 
     // No manager: the alias speaks /comfyui voice, the canonical speaks apps voice.
@@ -522,23 +504,18 @@ async fn comfyui_start_alias_matches_the_managed_start_branches() {
         ("/comfyui/start", "comfyui unavailable"),
         ("/v1/apps/comfyui/start", "managed apps unavailable"),
     ] {
-        let response = router
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri(uri)
-                    .header("Authorization", "Bearer test-apps-key")
-                    .body(axum::body::Body::empty())
-                    .unwrap(),
+        let response = server
+            .request(
+                TestServer::client()
+                    .post(server.url(uri))
+                    .header("Authorization", "Bearer test-apps-key"),
             )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED, "{uri}");
-        let body = to_bytes(response.into_body(), 4096).await.unwrap();
-        assert!(String::from_utf8_lossy(&body).contains(voice), "{uri}");
+            .await;
+        assert_eq!(response.status, StatusCode::NOT_IMPLEMENTED, "{uri}");
+        assert!(response.text().contains(voice), "{uri}");
     }
 
+    server.shutdown().await;
     set_env_var(KEY_ENV, None);
 }
 
@@ -554,25 +531,21 @@ async fn disabled_app_start_is_a_named_501_even_with_bearer() {
 }
 
 /// Every typed read route must fail closed without a reachable upstream.
-async fn assert_comfyui_501(router: &axum::Router) {
+async fn assert_comfyui_501(server: &TestServer) {
     for uri in [
         "/comfyui/status",
         "/comfyui/queue",
         "/comfyui/history/abc",
         "/comfyui/view?filename=out.png",
     ] {
-        let response = router
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .uri(uri)
-                    .header("Authorization", "Bearer test-apps-key")
-                    .body(axum::body::Body::empty())
-                    .unwrap(),
+        let response = server
+            .request(
+                TestServer::client()
+                    .get(server.url(uri))
+                    .header("Authorization", "Bearer test-apps-key"),
             )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED, "{uri}");
+            .await;
+        assert_eq!(response.status, StatusCode::NOT_IMPLEMENTED, "{uri}");
     }
 }
 
@@ -595,8 +568,9 @@ async fn external_tools_row_without_manager_never_claims_comfyui() {
     );
     set_registry_for_tests(Some(registry)).await;
     set_manager_for_tests(None);
-    let router = app(test_app_config());
-    assert_comfyui_501(&router).await;
+    let server = TestServer::start(salvo_app::router(&Arc::new(test_app_config()))).await;
+    assert_comfyui_501(&server).await;
+    server.shutdown().await;
     set_registry_for_tests(None).await;
     set_env_var(KEY_ENV, None);
 }
@@ -622,22 +596,19 @@ async fn detached_comfyui_status_never_claims_live_availability() {
             .unwrap(),
     );
     set_manager_for_tests(Some(Arc::clone(&manager)));
-    let router = app(test_app_config());
-    let response = router
-        .oneshot(
-            Request::builder()
-                .uri("/comfyui/status")
-                .header("Authorization", "Bearer test-apps-key")
-                .body(axum::body::Body::empty())
-                .unwrap(),
+    let server = TestServer::start(salvo_app::router(&Arc::new(test_app_config()))).await;
+    let response = server
+        .request(
+            TestServer::client()
+                .get(server.url("/comfyui/status"))
+                .header("Authorization", "Bearer test-apps-key"),
         )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let body = to_bytes(response.into_body(), 4096).await.unwrap();
-    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        .await;
+    assert_eq!(response.status, StatusCode::OK);
+    let json: serde_json::Value = response.json().unwrap();
     assert_eq!(json["available"], false);
     assert_eq!(json["state"], "detached-unverified");
+    server.shutdown().await;
     set_manager_for_tests(None);
     set_registry_for_tests(None).await;
     set_env_var(KEY_ENV, None);
@@ -662,8 +633,9 @@ async fn configured_but_stopped_comfyui_app_is_named_501() {
     let manager =
         Arc::new(ManagedAppManager::new(cfg, Some(dir), "http://127.0.0.1:8188").unwrap());
     set_manager_for_tests(Some(manager));
-    let router = app(test_app_config());
-    assert_comfyui_501(&router).await;
+    let server = TestServer::start(salvo_app::router(&Arc::new(test_app_config()))).await;
+    assert_comfyui_501(&server).await;
+    server.shutdown().await;
     set_manager_for_tests(None);
     set_env_var(KEY_ENV, None);
 }

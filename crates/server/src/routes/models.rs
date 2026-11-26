@@ -7,15 +7,20 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use axum::{
-    Json,
-    extract::{Path as AxumPath, State},
-    http::{StatusCode, header},
-    response::{IntoResponse, Response},
-};
 use honkbox_api_types::{CatalogList, ModelCatalog, ModelDeleteResult, OpenAiError, UnloadResult};
+use salvo::http::StatusCode;
+use salvo::prelude::Response;
 
 use super::AppConfig;
+use super::openai_constraints::json_response;
+
+/// Plain-text error body, byte-identical to the former `(status, String)`.
+fn text_response(status: StatusCode, body: String) -> Response {
+    let mut response = Response::new();
+    response.status_code(status);
+    response.render(body);
+    response
+}
 
 /// `GET /v1/catalog`: the raw catalog list, serialized from the shared
 /// snapshot so the response is byte-identical across refreshes.
@@ -26,36 +31,19 @@ use super::AppConfig;
         (status = 200, description = "Curated catalog with local presence + fit pills", body = CatalogList),
     )
 )]
-pub(crate) async fn get_catalog(State(config): State<AppConfig>) -> Response {
+pub(crate) async fn get_catalog(config: AppConfig) -> Response {
     let snapshot = config.catalog_snapshot();
     let list = crate::catalog::build(&snapshot, config.vram_budget);
-    match serde_json::to_string(&list) {
-        Ok(body) => ([(header::CONTENT_TYPE, "application/json")], body).into_response(),
-        Err(err) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("catalog serialize failed: {err}"),
-        )
-            .into_response(),
-    }
+    json_response(StatusCode::OK, &list)
 }
 
 /// `GET /v1/models`: the discovered-model catalog as an OpenAI-style list
 /// envelope (`{object: "list", data: [...]}`). Served from the shared scan
 /// snapshot; `POST /v1/models/refresh` re-scans and swaps it.
 #[utoipa::path(get, path = "/v1/models", responses((status = 200, description = "Discovered model catalog", body = ModelCatalog)))]
-pub(crate) async fn get_models(State(config): State<AppConfig>) -> Response {
+pub(crate) async fn get_models(config: AppConfig) -> Response {
     let catalog = config.catalog_snapshot();
-    // Serialized inline from the shared snapshot (`Arc<T>` only serializes
-    // with serde's `rc` feature, so `Json(Arc<…>)` is not `IntoResponse`);
-    // one `String` allocation beats cloning every entry into an owned `Json`.
-    match serde_json::to_string(&*catalog) {
-        Ok(body) => ([(header::CONTENT_TYPE, "application/json")], body).into_response(),
-        Err(err) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("catalog serialize failed: {err}"),
-        )
-            .into_response(),
-    }
+    json_response(StatusCode::OK, &*catalog)
 }
 
 /// `POST /v1/models/refresh`: re-scan the configured registry roots and
@@ -64,17 +52,10 @@ pub(crate) async fn get_models(State(config): State<AppConfig>) -> Response {
 /// they contribute empty results). Root *configuration* still needs a
 /// restart; refresh picks up files added under the configured roots.
 #[utoipa::path(post, path = "/v1/models/refresh", responses((status = 200, description = "Freshly scanned model catalog", body = ModelCatalog)))]
-pub(crate) async fn refresh_models(State(config): State<AppConfig>) -> Response {
+pub(crate) async fn refresh_models(config: AppConfig) -> Response {
     match super::rescan_catalog(&config).await {
-        Ok(catalog) => match serde_json::to_string(&catalog) {
-            Ok(body) => ([(header::CONTENT_TYPE, "application/json")], body).into_response(),
-            Err(err) => (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("catalog serialize failed: {err}"),
-            )
-                .into_response(),
-        },
-        Err(err) => (StatusCode::INTERNAL_SERVER_ERROR, err).into_response(),
+        Ok(catalog) => json_response(StatusCode::OK, &catalog),
+        Err(err) => text_response(StatusCode::INTERNAL_SERVER_ERROR, err),
     }
 }
 
@@ -93,26 +74,29 @@ pub(super) fn unload_response(outcome: crate::swap::EvictOutcome, slug: String) 
     match outcome {
         crate::swap::EvictOutcome::Evicted => {
             tracing::info!(slug, "explicit unload evicted resident model");
-            Json(UnloadResult {
-                unloaded: true,
-                slug,
-                reason: "explicit".to_owned(),
-            })
-            .into_response()
+            json_response(
+                StatusCode::OK,
+                UnloadResult {
+                    unloaded: true,
+                    slug,
+                    reason: "explicit".to_owned(),
+                },
+            )
         }
-        crate::swap::EvictOutcome::NotLoaded => Json(UnloadResult {
-            unloaded: false,
-            slug,
-            reason: "not_loaded".to_owned(),
-        })
-        .into_response(),
+        crate::swap::EvictOutcome::NotLoaded => json_response(
+            StatusCode::OK,
+            UnloadResult {
+                unloaded: false,
+                slug,
+                reason: "not_loaded".to_owned(),
+            },
+        ),
         crate::swap::EvictOutcome::Pinned => {
             tracing::warn!(slug, "explicit unload refused: model is pinned");
-            (
+            text_response(
                 StatusCode::CONFLICT,
                 format!("model {slug:?} is pinned via [swap].pin; remove the pin to unload it"),
             )
-                .into_response()
         }
     }
 }
@@ -133,10 +117,7 @@ pub(super) fn unload_response(outcome: crate::swap::EvictOutcome, slug: String) 
         (status = 409, description = "Model is pinned; explicit refusal")
     )
 )]
-pub(crate) async fn post_model_unload(
-    State(config): State<AppConfig>,
-    AxumPath(model): AxumPath<String>,
-) -> Response {
+pub(crate) async fn post_model_unload(config: AppConfig, model: String) -> Response {
     let catalog = config.catalog_snapshot();
     // Unknown ids resolve to themselves: the answer is the same idempotent
     // not-loaded no-op either way.
@@ -169,10 +150,7 @@ pub(crate) async fn post_model_unload(
         (status = 500, description = "File removal failed", body = OpenAiError)
     )
 )]
-pub(crate) async fn delete_model(
-    State(config): State<AppConfig>,
-    AxumPath(model): AxumPath<String>,
-) -> Response {
+pub(crate) async fn delete_model(config: AppConfig, model: String) -> Response {
     let catalog = config.catalog_snapshot();
     let Some(entry) = catalog
         .data
@@ -235,12 +213,14 @@ pub(crate) async fn delete_model(
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::new(fresh);
     tracing::info!(slug, removed = removed.len(), "model deleted permanently");
-    Json(ModelDeleteResult {
-        deleted: true,
-        slug,
-        removed,
-    })
-    .into_response()
+    json_response(
+        StatusCode::OK,
+        ModelDeleteResult {
+            deleted: true,
+            slug,
+            removed,
+        },
+    )
 }
 
 /// Remove one catalog weight file (or directory) from disk. A path that is

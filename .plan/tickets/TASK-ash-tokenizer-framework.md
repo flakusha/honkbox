@@ -69,3 +69,5 @@ The ignored test is CPU-only and uses read-only assets. A later real-checkpoint 
 ## Non-goals
 
 Family decoder or embedding graphs; KV/recurrent state; token sampling; streaming; tools/grammar execution; multimodal tokenizers; model downloads or conversion; bundled vocabularies/weights; multi-GPU; HTTP/DTO changes; benchmark, quality, latency or availability claims.
+
+git issue: c332d70

@@ -163,6 +163,10 @@ fn cpu_predict(latent: &[f32], conditioning: &[f32]) -> Vec<f32> {
         .collect()
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one sequential SD2 gate fixture setup"
+)]
 fn run_fixture() {
     let Some(device) = device() else { return };
     let fixture = fixture();

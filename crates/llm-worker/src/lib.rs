@@ -2,9 +2,18 @@
 
 mod backend;
 mod embed;
+pub mod kv_spill;
+pub mod load_plan;
+pub mod prefix_kv;
+pub mod spec_decode;
+pub mod speculative;
 
-pub use backend::LlamaCppLlm;
+pub use backend::{LlamaCppLlm, LogitsDump, LogitsStep};
 pub use embed::LlamaCppEmbed;
+pub use kv_spill::{KvSpill, SpillFile, SpillPlan, SpillStats, plan_prompt_kv};
+pub use load_plan::LlmLoadPlan;
+pub use prefix_kv::{PrefixKvConfig, PrefixKvStore};
+pub use spec_decode::{DraftDepth, SpecDecodeRequest, SpecDecodeSettings, SpecStats, SpecType};
 
 use std::fmt;
 use std::sync::Arc;
@@ -154,6 +163,18 @@ pub struct ChatRequest {
     /// Extended sampler knobs (`REQ-3`); `None` per knob = llama.cpp
     /// default / off.
     pub sampler: SamplerParams,
+    /// Per-request model-based speculative decoding
+    /// (`features.spec_decoding`, admission-validated by the server).
+    /// `None` (the default) = the plain path; `Some` asks the backend for a
+    /// draft-verify session (only honored when the build compiles
+    /// `spec-decode` AND `[llm] spec_decode` is configured - otherwise the
+    /// plain path runs; the capability gate keeps this reachable only when
+    /// both hold).
+    pub spec_decoding: Option<spec_decode::SpecDecodeRequest>,
+    /// The server-verified identity key for this request (`swap` path only;
+    /// `None` = no verified identity). Prefix/KV reuse keys its store on
+    /// this: `None` keeps the store inert for the request.
+    pub prefix_kv_identity: Option<String>,
 }
 
 /// Extended sampler parameters crossing the worker boundary (`REQ-3`).
@@ -162,6 +183,8 @@ pub struct ChatRequest {
 pub struct SamplerParams {
     /// Distinct tokens considered per step (`<= 0` disables).
     pub top_k: Option<i32>,
+    /// Nucleus probability mass retained before temperature (`0 < top_p <= 1`).
+    pub top_p: Option<f32>,
     /// Minimum probability for a token to be kept.
     pub min_p: Option<f32>,
     /// Locally-typical sampling mass.
@@ -218,6 +241,76 @@ pub struct ToolCallOut {
 /// cannot serve.
 pub const VISION_COMPILED: bool = cfg!(feature = "vision");
 
+/// The exact vendored llama.cpp engine identity: the `llama-cpp-sys-4`
+/// crate version plus the sha256 of the vendored tarball that
+/// `vendor.manifest.toml` pins — that manifest is the source of truth, so
+/// keep this string in sync when the pin moves. No llama.cpp build number
+/// is claimed: the vendored tarball carries no verified build number.
+pub const LLAMA_CPP_ENGINE_VERSION: &str = "llama-cpp-sys-4 0.12.0 (vendored tarball sha256 c682290d4dc7eeda1d446ffdd4cf471a830dc0ac16493972abe13e5b74b604a7)";
+
+/// Whether this build compiles the `MoE` expert-cache wiring (feature
+/// `moe-cache`; the server forwards it as `llm-moe-cache`, default ON):
+/// `/v1/capabilities` derives `features.moe_cache` from this flag AND the
+/// `[llm]` config, so a build without the feature never advertises it.
+pub const MOE_CACHE_COMPILED: bool = cfg!(feature = "moe-cache");
+
+/// Whether this build compiles the speculative-decoding wiring (feature
+/// `spec-decode`, forwarded by the server as `llm-spec-decode`; default
+/// OFF): `/v1/capabilities` derives `features.spec_decoding` from this
+/// flag, so a build without it never advertises spec decoding and a
+/// request asking for it is a named 400 (TASK-llm-inference-feature-gating).
+pub const SPEC_DECODE_COMPILED: bool = cfg!(feature = "spec-decode");
+
+/// The `MoE` expert-cache knobs ([`LlmOptions::moe_cache`]).
+///
+/// `bytes` maps to `llama_context_params.moe_cache_size` (`None` = upstream
+/// default: disabled); `cpu_share` maps to
+/// `llama_context_params.moe_cache_cpu_share` (`None` = upstream default:
+/// all misses uploaded). Both fields exist in `include/llama.h` of the
+/// vendored `llama-cpp-sys-4-0.12.0` tree; the builders are
+/// `with_moe_cache_size` (crate 0.12.0) and `with_moe_cache_cpu_share`
+/// (vendored patch `1100`).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct MoeCacheSettings {
+    /// Device cache budget for host-resident experts, in bytes.
+    pub bytes: Option<u64>,
+    /// Share of cache misses computed on the CPU instead of uploaded,
+    /// in `[0.0, 1.0]`.
+    pub cpu_share: Option<f32>,
+}
+
+impl MoeCacheSettings {
+    /// `true` when any knob is explicitly configured.
+    #[must_use]
+    pub fn is_configured(&self) -> bool {
+        self.bytes.is_some() || self.cpu_share.is_some()
+    }
+}
+
+/// The `MoE` expert-cache budget for one load, in bytes (the pure policy
+/// behind [`LlmOptions::moe_cache`]).
+///
+/// - An explicit `configured_mib` wins: `Some(0)` means disabled (`None`),
+///   any other value is taken verbatim, in bytes.
+/// - Otherwise the AUTO arm: the spare VRAM the ledger sees — capacity
+///   minus this load's planned VRAM — when BOTH figures are known and the
+///   spare is positive. Any missing figure means no derivation (`None` =
+///   upstream default), never a guess.
+/// - No heat profile, no persisted state (TASK-llm-moe-cache-exposure).
+#[must_use]
+pub fn moe_cache_bytes(
+    configured_mib: Option<u64>,
+    vram_capacity_bytes: Option<u64>,
+    planned_vram_bytes: Option<u64>,
+) -> Option<u64> {
+    if let Some(mib) = configured_mib {
+        return (mib > 0).then_some(mib.saturating_mul(1024 * 1024));
+    }
+    match (vram_capacity_bytes, planned_vram_bytes) {
+        (Some(capacity), Some(planned)) if capacity > planned => Some(capacity - planned),
+        _ => None,
+    }
+}
 /// Options for [`LlamaCppLlm::load`].
 #[derive(Debug, Clone)]
 pub struct LlmOptions {
@@ -245,6 +338,32 @@ pub struct LlmOptions {
     /// rejected with [`LlmError::Vision`]. A configured-but-unloadable
     /// projector is a [`LlmError::Load`] — never a silent text-only start.
     pub mmproj_path: Option<std::path::PathBuf>,
+    /// Opt-in ngram speculative hook. `None` (the default) keeps the generation loop byte-for-byte unchanged; `Some` observes emitted token ids, drafts up to the configured k, and reports the accepted prefix plus any rejection.
+    pub speculative: Option<speculative::SpeculativeConfig>,
+    /// Model-based speculative decoding (`[llm] spec_decode`,
+    /// TASK-llm-speculative-model-draft). `None` (the default) keeps the
+    /// generation loop byte-for-byte unchanged; `Some` builds a wrapper
+    /// draft-verify session per request that asks for it. Only wired when
+    /// this build compiles the `spec-decode` feature; a build without it
+    /// refuses a configured value loudly (see `LlamaCppLlm::load`). The
+    /// ngram hook above stays the draftless path; the two are independent.
+    pub spec_decode: Option<spec_decode::SpecDecodeSettings>,
+    /// Over-budget prompt policy ([`kv_spill::KvSpill`]). The default
+    /// [`kv_spill::KvSpill::Refuse`] is byte-identical to the historical
+    /// clamp + named failure; [`kv_spill::KvSpill::DropOldest`] is the
+    /// lossy opt-in (`[llm] kv_spill = "drop_oldest"`): oldest prompt tokens
+    /// are permanently dropped, never restored. Generation-only, explicitly
+    /// warned on the response path; never full-prompt attention.
+    pub kv_spill: kv_spill::KvSpill,
+    /// Opt-in prefix/KV reuse store configuration
+    /// (`[llm] prefix_kv_reuse`, TASK-llm-prefix-kv-reuse). Default off:
+    /// absent configuration means per-request fresh contexts.
+    pub prefix_kv: prefix_kv::PrefixKvConfig,
+    /// `MoE` expert-cache knobs (`moe_cache_size` + `moe_cache_cpu_share`).
+    /// Defaults to [`MoeCacheSettings::default`] (upstream defaults). Only
+    /// wired when this build compiles the `moe-cache` feature; a build
+    /// without it refuses a configured value loudly (see `LlamaCppLlm::load`).
+    pub moe_cache: MoeCacheSettings,
 }
 
 impl Default for LlmOptions {
@@ -258,6 +377,12 @@ impl Default for LlmOptions {
             threads: std::thread::available_parallelism()
                 .map_or(4, |n| u32::try_from(n.get()).unwrap_or(u32::MAX)),
             mmproj_path: None,
+
+            speculative: None,
+            spec_decode: None,
+            kv_spill: kv_spill::KvSpill::Refuse,
+            prefix_kv: prefix_kv::PrefixKvConfig::default(),
+            moe_cache: MoeCacheSettings::default(),
         }
     }
 }
@@ -270,16 +395,51 @@ pub enum KvQuant {
     F16,
     /// 8-bit quantized: half the cache bytes, a little perplexity.
     Q8_0,
+    /// 4-bit quantized (block scale): about a third of the cache bytes;
+    /// the largest quality step of the quantized set — measured before it
+    /// can become a default (TASK-llm-kv-type-widening).
+    Q4_0,
+    /// 16-bit brain floats: the same bytes per element as [`KvQuant::F16`],
+    /// a wider dynamic range at a coarser mantissa.
+    Bf16,
+    /// 4-bit non-linear i-quant: the same footprint as [`KvQuant::Q4_0`]
+    /// with a different codebook.
+    Iq4Nl,
 }
 
 impl KvQuant {
-    /// Bytes per cached element: 2 for [`KvQuant::F16`], 1 for
-    /// [`KvQuant::Q8_0`].
+    /// Every KV cache type this build can serve, in wire-vocabulary order
+    /// (`/v1/capabilities` filters, never extends, this list).
+    pub const ALL: [Self; 5] = [Self::F16, Self::Q8_0, Self::Q4_0, Self::Bf16, Self::Iq4Nl];
+
+    /// The lowercase wire/config vocabulary for this type (`f16`, `q8_0`,
+    /// `q4_0`, `bf16`, `iq4_nl`).
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::F16 => "f16",
+            Self::Q8_0 => "q8_0",
+            Self::Q4_0 => "q4_0",
+            Self::Bf16 => "bf16",
+            Self::Iq4Nl => "iq4_nl",
+        }
+    }
+
+    /// Parse the lowercase wire/config vocabulary ([`Self::label`]).
+    #[must_use]
+    pub fn parse(label: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|quant| quant.label() == label)
+    }
+
+    /// Bytes per cached element, ROUNDED UP so cache sizing stays
+    /// conservative (the VRAM clamp may over-estimate, never
+    /// under-estimate): 2 for the 16-bit floats, 1 for `q8_0`; the 4-bit
+    /// types are 0.625 bytes/element on the wire and round up to 1.
     #[must_use]
     pub fn bytes_per_element(self) -> u64 {
         match self {
-            Self::F16 => 2,
-            Self::Q8_0 => 1,
+            Self::F16 | Self::Bf16 => 2,
+            Self::Q8_0 | Self::Q4_0 | Self::Iq4Nl => 1,
         }
     }
 }
@@ -681,256 +841,5 @@ const _: fn() = || {
 };
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::path::Path;
-
-    fn req() -> ChatRequest {
-        ChatRequest {
-            model: "stub".to_string(),
-            messages: vec![ChatMessage {
-                role: Role::User,
-                content: "hello".to_string(),
-                ..ChatMessage::default()
-            }],
-            max_tokens: None,
-            temperature: None,
-            seed: None,
-            grammar: None,
-            json_schema: None,
-            json_object: false,
-            tools_json: None,
-            tool_choice_none: false,
-            sampler: SamplerParams::default(),
-        }
-    }
-
-    const TOOLS_JSON: &str = r#"[{"type":"function","function":{"name":"lookup_weather","description":"weather","parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}}]"#;
-
-    /// The KV cache's byte math: one token costs the K and the V cache per
-    /// layer, and `Q8_0` halves it.
-    #[test]
-    fn kv_cache_bytes_scale_with_quant() {
-        // 8-wide embedding, 1 layer: F16 -> 8 * 2 (K+V) * 2 bytes = 32.
-        assert_eq!(kv_cache_bytes_per_token(8, 1, KvQuant::F16), 32);
-        assert_eq!(kv_cache_bytes_per_token(8, 1, KvQuant::Q8_0), 16);
-        assert_eq!(kv_cache_bytes(100, 8, 1, KvQuant::F16), 3200);
-    }
-
-    /// The context size IS the cache budget: the clamp keeps the cache
-    /// inside the operator's ceiling and never returns 0.
-    #[test]
-    fn clamp_n_ctx_respects_the_budget() {
-        // No ceiling -> the context size is unchanged.
-        assert_eq!(clamp_n_ctx(8192, None, 4096, 32, KvQuant::F16), 8192);
-        // 4096 * 32 layers * 2 (K+V) * 2 bytes = 524288 bytes per token, so
-        // a 1 MiB ceiling buys exactly two tokens.
-        assert_eq!(clamp_n_ctx(8192, Some(1 << 20), 4096, 32, KvQuant::F16), 2);
-        // `Q8_0` halves the bytes per token: twice the tokens fit.
-        assert_eq!(clamp_n_ctx(8192, Some(1 << 20), 4096, 32, KvQuant::Q8_0), 4);
-        // A ceiling too small for one token still keeps one token (a
-        // zero-sized context would fail every request instead).
-        assert_eq!(clamp_n_ctx(8192, Some(1), 4096, 32, KvQuant::F16), 1);
-        // The clamp never grows the context.
-        assert_eq!(clamp_n_ctx(1, Some(1 << 30), 4096, 32, KvQuant::F16), 1);
-    }
-
-    #[test]
-    fn stub_tools_call_first_tool_with_schema_arguments() {
-        let llm = StubLlm::default();
-        let mut req = req();
-        req.tools_json = Some(TOOLS_JSON.to_owned());
-        let resp = llm.complete(&req).unwrap();
-        assert_eq!(resp.tool_calls.len(), 1);
-        assert_eq!(resp.tool_calls[0].name, "lookup_weather");
-        assert_eq!(resp.tool_calls[0].arguments, r#"{"city":"stub"}"#);
-        assert_eq!(resp.text, "");
-        // Streaming mirrors the parsed calls (route frames the fragments).
-        let streamed = llm.complete_stream(&req, &mut |_| {}).unwrap();
-        assert_eq!(streamed.tool_calls, resp.tool_calls);
-    }
-
-    #[test]
-    fn stub_tool_choice_none_suppresses_calls() {
-        let llm = StubLlm::default();
-        let mut req = req();
-        req.tools_json = Some(TOOLS_JSON.to_owned());
-        req.tool_choice_none = true;
-        let resp = llm.complete(&req).unwrap();
-        assert_eq!(resp.tool_calls, [] as [ToolCallOut; 0]);
-        assert!(resp.text.contains("hello"));
-    }
-
-    #[test]
-    fn stub_json_object_yields_parseable_content() {
-        let llm = StubLlm::default();
-        let mut object_req = req();
-        object_req.json_object = true;
-        let resp = llm.complete(&object_req).unwrap();
-        let parsed: serde_json::Value = serde_json::from_str(&resp.text).unwrap();
-        assert_eq!(parsed["reply"], "stub reply to: hello");
-        // Raw grammar behaves the same on the stub (deterministic JSON).
-        let mut grammar_req = req();
-        grammar_req.grammar = Some("root ::= \"{}\"".to_owned());
-        let grammar_resp = llm.complete(&grammar_req).unwrap();
-        serde_json::from_str::<serde_json::Value>(&grammar_resp.text).unwrap();
-    }
-
-    #[test]
-    fn stub_tool_role_round_trip_is_plain_text() {
-        let llm = StubLlm::default();
-        let mut req = req();
-        req.messages = vec![
-            ChatMessage {
-                role: Role::User,
-                content: "weather?".to_string(),
-                ..ChatMessage::default()
-            },
-            ChatMessage {
-                role: Role::Assistant,
-                content: String::new(),
-                tool_call_id: None,
-                tool_calls: vec![ToolCallSpec {
-                    id: "call_1".to_owned(),
-                    name: "lookup_weather".to_owned(),
-                    arguments: r#"{"city":"Reykjavik"}"#.to_owned(),
-                }],
-                ..ChatMessage::default()
-            },
-            ChatMessage {
-                role: Role::Tool,
-                content: "4C, raining".to_string(),
-                tool_call_id: Some("call_1".to_owned()),
-                ..ChatMessage::default()
-            },
-        ];
-        let resp = llm.complete(&req).unwrap();
-        assert_eq!(resp.tool_calls, [] as [ToolCallOut; 0]);
-        assert!(resp.text.contains("4C, raining"));
-    }
-
-    #[test]
-    fn stub_round_trip() {
-        let llm = StubLlm::default();
-        assert_eq!(llm.backend_id(), "stub-llm");
-        let resp = llm.complete(&req()).unwrap();
-        assert_eq!(resp.backend_id, "stub-llm");
-        assert!(resp.text.contains("hello"));
-
-        let mut pieces = Vec::new();
-        let streamed = llm
-            .complete_stream(&req(), &mut |s: &str| pieces.push(s.to_string()))
-            .unwrap();
-        assert_eq!(streamed.text, resp.text);
-        assert_eq!(streamed.text, pieces.concat());
-    }
-
-    #[test]
-    fn abort_stops_stub_stream_and_returns_partial() {
-        let llm = StubLlm::default();
-        let mut pieces = Vec::new();
-        // Abort before the run captures its generation: contract says this
-        // may be missed, so abort mid-stream via the sink callback instead.
-        let llm2 = std::sync::Arc::new(StubLlm::default());
-        let llm3 = std::sync::Arc::clone(&llm2);
-        let streamed = llm2
-            .complete_stream(&req(), &mut |s: &str| {
-                pieces.push(s.to_string());
-                // Cancel after the first piece: the loop must stop at the
-                // next checkpoint and return the partial text as `Ok`.
-                llm3.abort();
-            })
-            .unwrap();
-        assert_eq!(pieces.len(), 1, "stream stopped right after the abort");
-        assert_eq!(streamed.text, pieces.concat());
-        assert_eq!(streamed.tokens, 1);
-        // `complete` is unaffected by a stale abort from a finished run.
-        let fresh = llm.complete(&req()).unwrap();
-        assert!(fresh.text.contains("hello"));
-    }
-
-    #[test]
-    fn abort_with_no_generation_is_noop() {
-        let llm = StubLlm::default();
-        llm.abort();
-        llm.abort();
-        let resp = llm.complete_stream(&req(), &mut |_| {}).unwrap();
-        assert!(resp.text.contains("hello"));
-    }
-
-    #[test]
-    fn load_missing_file_errors() {
-        let err = LlamaCppLlm::load(Path::new("/nonexistent/model.gguf"), &LlmOptions::default())
-            .unwrap_err();
-        assert!(matches!(err, LlmError::Load(_)));
-    }
-
-    #[test]
-    fn load_missing_mmproj_errors_before_backend_init() {
-        // The projector existence check is fail-fast (before backend init and
-        // model load), so the error names the mmproj even though the "model"
-        // file is also garbage — the misconfiguration is the operator's to
-        // fix, never a silent text-only start.
-        let base = std::env::temp_dir().join(format!("honkbox-llm-mmproj-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        std::fs::create_dir_all(&base).unwrap();
-        let model = base.join("model.gguf");
-        std::fs::write(&model, b"not a gguf").unwrap();
-        let opts = LlmOptions {
-            mmproj_path: Some(base.join("missing-mmproj.gguf")),
-            ..LlmOptions::default()
-        };
-        let err = LlamaCppLlm::load(&model, &opts).unwrap_err();
-        std::fs::remove_dir_all(&base).unwrap();
-        let LlmError::Load(message) = err else {
-            panic!("expected Load error, got {err:?}");
-        };
-        assert!(message.contains("mmproj file not found"), "{message}");
-    }
-
-    #[test]
-    fn stub_accepts_image_attachments_as_emulated_text() {
-        // The stub emulates vision requests: image attachments ride along,
-        // the reply stays the canned text (no vision inference happens).
-        let llm = StubLlm::default();
-        let mut req = req();
-        req.messages[0].images = vec![ChatImage::new(vec![1, 2, 3])];
-        let resp = llm.complete(&req).unwrap();
-        assert!(resp.text.contains("hello"));
-        // Debug never prints pixel bytes.
-        assert_eq!(
-            format!("{:?}", ChatImage::new(vec![9; 700_000])),
-            "ChatImage(700000 bytes)"
-        );
-        assert!(ChatImage::new(Vec::new()).is_empty());
-        assert_eq!(ChatImage::new(vec![1, 2]).len(), 2);
-    }
-
-    #[test]
-    fn stub_seed_is_deterministic() {
-        // The stub has no sampler, but the seed-honored contract holds at the
-        // worker API level: two same-seed runs are byte-identical in text and
-        // token counts, with or without a seed supplied.
-        let llm = StubLlm::default();
-        let mut seeded = req();
-        seeded.seed = Some(42);
-        let a = llm.complete(&seeded).unwrap();
-        let b = llm.complete(&seeded).unwrap();
-        assert_eq!(a.text, b.text);
-        assert_eq!(a.tokens, b.tokens);
-        assert_eq!(a.prompt_tokens, b.prompt_tokens);
-        let unseeded = llm.complete(&req()).unwrap();
-        assert_eq!(unseeded.text, a.text);
-        assert_eq!(unseeded.tokens, a.tokens);
-    }
-
-    #[test]
-    fn stub_stream_reports_prompt_tokens_in_final_event() {
-        // Stream contract: pieces go through the sink, and the final
-        // `ChatResponse` carries `prompt_tokens` (0 for the stub).
-        let llm = StubLlm::default();
-        let resp = llm.complete_stream(&req(), &mut |_| {}).unwrap();
-        assert_eq!(resp.prompt_tokens, 0);
-        assert!(resp.tokens > 0);
-    }
-}
+#[path = "tests.rs"]
+mod tests;

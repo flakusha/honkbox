@@ -3,12 +3,6 @@
 //! `POST /v1/recognize` takes one `data:` URI image and returns a
 //! recognition result synchronously; unsupported kinds answer a named 501.
 
-use axum::{
-    Json,
-    extract::State,
-    http::StatusCode,
-    response::{IntoResponse, Response},
-};
 use base64::Engine as _;
 use honkbox_api_types::{
     OpenAiError, RecKind, RecognitionEngineMeta, RecognitionPage, RecognitionRegion,
@@ -17,8 +11,11 @@ use honkbox_api_types::{
 use honkbox_recognition_worker::{
     RecError, RecKind as WorkerRecKind, RecognizeRequest as WorkerRecognizeRequest,
 };
+use salvo::http::StatusCode;
+use salvo::prelude::Response;
 
-use super::{AppConfig, openai_error_response};
+use super::AppConfig;
+use super::audio_multipart::{json_response, openai_error};
 
 /// Shared 501 hint for unsupported recognition kinds: `recognition` is a
 /// TOP-LEVEL capabilities field, not a member of `features`.
@@ -45,7 +42,7 @@ pub(super) fn face_serving(config: &AppConfig) -> bool {
 }
 
 fn not_served(detail: &str, code: &'static str) -> Response {
-    openai_error_response(
+    openai_error(
         StatusCode::NOT_IMPLEMENTED,
         recognition_501_message(detail),
         Some(code),
@@ -78,17 +75,17 @@ fn not_served(detail: &str, code: &'static str) -> Response {
     )
 )]
 pub(crate) async fn post_recognize(
-    State(config): State<AppConfig>,
-    body: Result<Json<RecognizeRequest>, axum::extract::rejection::JsonRejection>,
+    config: AppConfig,
+    body: Result<RecognizeRequest, String>,
 ) -> Response {
     let req = match body {
-        Ok(Json(req)) => req,
-        Err(rejection) => {
+        Ok(req) => req,
+        Err(detail) => {
             // deny_unknown_fields / malformed JSON / unknown kind all land
             // here as one named 400 carrying serde's specific message.
-            return openai_error_response(
+            return openai_error(
                 StatusCode::BAD_REQUEST,
-                format!("invalid recognize request: {}", rejection.body_text()),
+                format!("invalid recognize request: {detail}"),
                 Some("invalid_recognize_request"),
             );
         }
@@ -134,14 +131,14 @@ pub(crate) async fn post_recognize(
     // the vocabulary, this deployment refuses it.
     if kind == WorkerRecKind::Face {
         if req.consent != Some(true) {
-            return openai_error_response(
+            return openai_error(
                 StatusCode::FORBIDDEN,
                 "face detection requires an explicit per-subject consent assertion (consent: true); see GET /v1/capabilities recognition".to_owned(),
                 Some("face_consent_required"),
             );
         }
         if !face_serving(&config) {
-            return openai_error_response(
+            return openai_error(
                 StatusCode::FORBIDDEN,
                 "face detection is not enabled for this server (face build, HONKBOX_FACE_ENABLED=1, and a data dir are all required); see GET /v1/capabilities recognition".to_owned(),
                 Some("face_disabled"),
@@ -153,7 +150,7 @@ pub(crate) async fn post_recognize(
     let bytes = match decode_recognize_image(&req.image) {
         Ok(bytes) => bytes,
         Err((message, code)) => {
-            return openai_error_response(StatusCode::BAD_REQUEST, message, Some(code));
+            return openai_error(StatusCode::BAD_REQUEST, message, Some(code));
         }
     };
     let worker_req = WorkerRecognizeRequest {
@@ -175,7 +172,7 @@ pub(crate) async fn post_recognize(
             );
         }
         Err(RecError::Invalid(message)) => {
-            return openai_error_response(
+            return openai_error(
                 StatusCode::BAD_REQUEST,
                 message,
                 Some("invalid_recognize_input"),
@@ -184,39 +181,41 @@ pub(crate) async fn post_recognize(
         Err(RecError::Engine(message)) => {
             // Metric label carries the kind, never the image or its text.
             tracing::warn!(kind = kind.as_str(), "recognition engine failure");
-            return openai_error_response(
+            return openai_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 format!("recognition engine failed: {message}"),
                 Some("recognition_engine_failed"),
             );
         }
     };
-    Json(RecognizeResult {
-        kind: req.kind,
-        engine: RecognitionEngineMeta {
-            id: out.engine.id.to_owned(),
-            version: out.engine.version.map(str::to_owned),
-            bbox_support: out.engine.bbox_support,
+    json_response(
+        StatusCode::OK,
+        &RecognizeResult {
+            kind: req.kind,
+            engine: RecognitionEngineMeta {
+                id: out.engine.id.to_owned(),
+                version: out.engine.version.map(str::to_owned),
+                bbox_support: out.engine.bbox_support,
+            },
+            pages: out
+                .pages
+                .into_iter()
+                .map(|page| RecognitionPage {
+                    text: page.text,
+                    regions: page
+                        .regions
+                        .into_iter()
+                        .map(|region| RecognitionRegion {
+                            bbox: region.bbox,
+                            text: region.text,
+                            confidence: region.confidence,
+                            landmarks: region.landmarks,
+                        })
+                        .collect(),
+                })
+                .collect(),
         },
-        pages: out
-            .pages
-            .into_iter()
-            .map(|page| RecognitionPage {
-                text: page.text,
-                regions: page
-                    .regions
-                    .into_iter()
-                    .map(|region| RecognitionRegion {
-                        bbox: region.bbox,
-                        text: region.text,
-                        confidence: region.confidence,
-                        landmarks: region.landmarks,
-                    })
-                    .collect(),
-            })
-            .collect(),
-    })
-    .into_response()
+    )
 }
 
 /// Decode the recognize route's `data:image/…;base64,…` input. Same MIME

@@ -18,6 +18,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+
 import { dirname, isAbsolute, join, resolve } from "node:path";
 
 const ROOT = join(import.meta.dir, "..");
@@ -45,6 +46,7 @@ function homeDir(env: NodeJS.ProcessEnv): string {
   if (!home || !isAbsolute(home)) {
     throw new Error("install: HOME must be set to an absolute path");
   }
+
   return home;
 }
 
@@ -55,6 +57,7 @@ export function defaultLayout(env: NodeJS.ProcessEnv): Layout {
   const prefix = xdgData && isAbsolute(xdgData)
     ? join(xdgData, "honkbox")
     : join(home, ".local/share/honkbox");
+
   const bindir = join(home, ".local/bin");
   return { prefix, bindir, binary: join(prefix, "bin", BIN), link: join(bindir, BIN) };
 }
@@ -73,11 +76,13 @@ export function parseLayout(
       dryRun = true;
       continue;
     }
+
     if (arg === "--prefix" || arg === "--bindir") {
       const value = argv[++i];
       if (!value || !isAbsolute(value)) {
         throw new Error(`install: ${arg} needs an absolute path`);
       }
+
       if (arg === "--prefix") {
         layout.prefix = value;
         layout.binary = join(value, "bin", BIN);
@@ -85,10 +90,13 @@ export function parseLayout(
         layout.bindir = value;
         layout.link = join(value, BIN);
       }
+
       continue;
     }
+
     rest.push(arg);
   }
+
   return { layout, dryRun, rest };
 }
 
@@ -97,6 +105,7 @@ export function releaseBinary(root: string, env: NodeJS.ProcessEnv): string {
   const target = env.CARGO_TARGET_DIR
     ? resolve(root, env.CARGO_TARGET_DIR)
     : join(root, "target");
+
   return join(target, "release", BIN);
 }
 
@@ -106,6 +115,7 @@ export function dataDirHint(env: NodeJS.ProcessEnv): string {
   if (xdgState && isAbsolute(xdgState)) {
     return join(xdgState, "honkbox");
   }
+
   return join(homeDir(env), ".local/state/honkbox");
 }
 
@@ -142,11 +152,13 @@ function createCommandLink(layout: Layout, opts: FileOptions): void {
     if (!(opts.fallbackToCopy ?? process.platform === "win32")) {
       throw err;
     }
+
     const warn = opts.warn ?? console.warn;
     warn(
       `honkbox install: symlink failed (${err instanceof Error ? err.message : String(err)}); `
         + `copying to ${layout.link}`,
     );
+
     copyFileSync(layout.binary, layout.link);
     writeFileSync(marker, layout.link, "utf8");
   }
@@ -164,18 +176,22 @@ export function installFiles(layout: Layout, source: string, opts: FileOptions =
     if (linkIsForeign && !opts.force) {
       console.log(`[dry-run] would refuse: ${layout.link} points somewhere else (use --force)`);
     }
+
     if (binaryIsLink && !opts.force) {
       console.log(`[dry-run] would refuse: ${layout.binary} is a symlink (use --force)`);
     }
+
     return;
   }
 
   if (!existsSync(source)) {
     throw new Error(`install: release binary missing: ${source} (run without --no-build)`);
   }
+
   if (binaryIsLink && !opts.force) {
     throw new Error(`install: refusing to overwrite symlink ${layout.binary} (use --force)`);
   }
+
   if (linkIsForeign && !opts.force) {
     throw new Error(`install: refusing to replace ${layout.link} (use --force)`);
   }
@@ -185,11 +201,13 @@ export function installFiles(layout: Layout, source: string, opts: FileOptions =
   if (binaryIsLink) {
     rmSync(layout.binary);
   }
+
   copyFileSync(source, layout.binary);
   chmodSync(layout.binary, 0o755);
   if (linkKind !== "missing") {
     rmSync(layout.link);
   }
+
   createCommandLink(layout, opts);
 }
 
@@ -228,6 +246,7 @@ export function uninstallFiles(
     if (linkTarget(layout.link) !== layout.binary) {
       throw new Error(`uninstall: ${layout.link} points elsewhere; refusing to remove`);
     }
+
     if (opts.dryRun) {
       console.log(`[dry-run] remove ${layout.link}`);
     } else {
@@ -237,6 +256,7 @@ export function uninstallFiles(
     if (!isManagedCopy(layout, marker)) {
       throw new Error(`uninstall: ${layout.link} is not an installer-managed copy`);
     }
+
     if (opts.dryRun) {
       console.log(`[dry-run] remove ${layout.link}`);
     } else {
@@ -244,6 +264,7 @@ export function uninstallFiles(
       rmSync(marker, { force: true });
     }
   }
+
   if (opts.purge) {
     if (opts.dryRun) {
       console.log(`[dry-run] remove ${layout.prefix}`);
@@ -279,6 +300,7 @@ export async function main(argv: string[] = Bun.argv.slice(2)): Promise<void> {
     console.log(`installed ${layout.binary}`);
     console.log(`command: ${layout.link}`);
   }
+
   console.log(`runtime data dir: ${dataDirHint(process.env)} (override with --data-dir)`);
 }
 

@@ -47,6 +47,14 @@ Resources: deterministic CPU fixtures in a unique `.tmp/ash-lfm25.*` directory; 
   legal eligibility, real VRAM/throughput/tolerances and whether the 8K cap is
   sufficient. A Q4_K_M filename does not prove every tensor is Q4_K_M.
 
+## Verified 2026-11-30 (L1 synthetic proof)
+
+- **[FACT]** L1 lives in the disconnected `crates/ash-backend/src/lfm2/` files `mod.rs`, `math.rs`, `spec.rs`, `shortconv.rs` and `gqa.rs`. No `mod` wiring, route, DTO, dependency or generated file was touched; no GGUF, tokenizer, sampler, device or state-runtime work is present. `Status: proposed` is unchanged.
+- **[FACT]** Strict admission checks dense `general.architecture=lfm2`, 16 layers (10 convolution / 6 GQA), width 1024, Q/K/V 1024/512/512, 16 query and 8 KV heads, head dim 64, FFN 4608, RMS eps `1e-5`, RoPE base `1e6`, `L_cache=3`, BOS 1 / EOS 7, `token_embd_norm`, the 8,192-token cap and f32 synthetic dtype. MoE, decision/ColBERT, SWA, non-causal attention, unsupported dtypes, head/shape/schedule mismatches and forbidden tensors refuse by named field.
+- **[FACT]** The reduced block proofs reuse landed `decoder_ops` (`rms_norm`, `qk_norm`, `rope`, `swiglu`, `short_conv`) for the pinned short-convolution equation and one GQA block with per-head Q/K norm, grouped causal KV, `wo`, residual and bias-free SwiGLU FFN. `ConvScratch` and `KvScratch` are caller-owned scratch, explicitly reserved for L2 replacement by the shared hybrid state runtime.
+- **[FACT]** An isolated `rustc --edition=2024 --test` harness passes 9/9 `lfm2_synthetic_decoder_*` tests (22/22 with inherited `decoder_ops` tests): token-by-token/chunk/full equivalence, zero-state reset, snapshot rollback, no future-token leakage, boundary tokens and independent f64 hand references. Exact commands, exit codes and counts are recorded in `.tmp/intercom/LANE-N5-lfm-l1-2026-11-30.md`.
+- **[PENDING]** The §Verification cargo commands were not run: the module is intentionally unwired, so `--features ash-llm` test names do not exist yet. L2/L3, real GGUF, license/provenance, greedy parity and family-readiness gates remain proposed and untouched.
+
 ## Dependencies
 
 - `TASK-ash-native-families-index.md` owns ordering and readiness vocabulary.
@@ -183,3 +191,5 @@ shared SWA/full-attention state and a separate reconsideration of its 24-layer
 7-convolution/17-GQA graph, `L_cache=7`, optional sandwich norms, head gate,
 mixed full/SWA RoPE and non-causal full-attention prompt pass. LFM3 Omni remains
 do-not-start until its text, SWA, modality, audio/codec and license gates pass.
+
+git issue: bf3c637

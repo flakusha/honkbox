@@ -28,6 +28,8 @@ mod downloads;
 #[allow(dead_code)]
 #[path = "../src/formats.rs"]
 mod formats;
+#[path = "../src/job_journal.rs"]
+mod job_journal;
 #[allow(dead_code)]
 #[path = "../src/jobs.rs"]
 mod jobs;
@@ -46,6 +48,9 @@ mod raster;
 #[allow(dead_code)] // this harness checks type bindings, not route handlers
 #[path = "../src/routes.rs"]
 mod routes;
+#[allow(dead_code)]
+#[path = "../src/salvo_support.rs"]
+mod salvo_support;
 #[allow(dead_code)]
 #[path = "../src/svg.rs"]
 mod svg;
@@ -162,7 +167,7 @@ fn catalog_loader_resolves_alias_and_slug() {
 
     // Raw registry slug: lookup must hit (load failure names the path).
     // (`expect_err` is unavailable — the Ok side isn't `Debug`.)
-    let Err(err) = loader("llm:m.gguf") else {
+    let Err(err) = loader("llm:m.gguf", None) else {
         panic!("fake weights must not load");
     };
     assert!(
@@ -171,7 +176,7 @@ fn catalog_loader_resolves_alias_and_slug() {
     );
 
     // The alias hits the same entry.
-    let Err(err) = loader("embed-0.6b") else {
+    let Err(err) = loader("embed-0.6b", None) else {
         panic!("fake weights must not load");
     };
     assert!(
@@ -180,7 +185,7 @@ fn catalog_loader_resolves_alias_and_slug() {
     );
 
     // Unknown values still miss the lookup entirely.
-    let Err(err) = loader("nope.gguf") else {
+    let Err(err) = loader("nope.gguf", None) else {
         panic!("unknown slug must not resolve");
     };
     assert!(matches!(err, swap::SwapError::UnknownSlug(_)), "{err}");

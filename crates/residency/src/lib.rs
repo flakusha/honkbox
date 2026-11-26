@@ -4,7 +4,7 @@
 //! The ledger models a fixed set of capacities (GPU slots, VRAM bytes, RAM
 //! bytes, CPU threads; a `0` budget leaves that dimension unmanaged) and a
 //! fixed [`ResourceKind`] vocabulary (`sd`, `llm`, `ocr`, `embed`, `rag`,
-//! `comfy`, `blender`, `3d`, `training`). Each kind carries a per-job [`Demand`] (GPU
+//! `comfy`, `blender`, `3d`, `training`, `cpu`). Each kind carries a per-job [`Demand`] (GPU
 //! slots + byte/thread estimates), a bounded admission-queue cap, and a
 //! queue TTL. Reservation happens BEFORE model load / external process
 //! start; a bounded per-kind queue absorbs bursts, `cancel` removes a queued
@@ -35,6 +35,10 @@ use std::fmt::Write as _;
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+mod memory_demand;
+
+pub use memory_demand::{DemandSource, MemoryDemand};
+
 /// Process-wide ledger shared by every server route in this process. Tests
 /// NEVER use this — build a [`Ledger::new`] instance per test instead (the
 /// global carries cross-test state; per-test instances keep suites
@@ -48,7 +52,7 @@ pub fn global() -> &'static Ledger {
 }
 
 /// The closed admission-kind vocabulary. The label set is fixed at compile
-/// time: every ledger metric grid is 9 kinds wide no matter how large the
+/// time: every ledger metric grid is 10 kinds wide no matter how large the
 /// model catalog grows, and no user-controlled string ever becomes a label.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ResourceKind {
@@ -66,17 +70,19 @@ pub enum ResourceKind {
     Comfy,
     /// Blender jobs (external process; reserved).
     Blender,
-    /// Generic 3D tooling (external process; reserved).
+    /// Generic 3D tooling (external process).
     ThreeD,
     /// Long LoRA/fine-tune jobs (external Python sidecar). Defers to any
     /// live work at admission; never blocks interactive or CPU-only kinds.
     Training,
+    /// CPU-only stages (image ops, future OpenSCAD): no GPU slot by default.
+    Cpu,
 }
 
 impl ResourceKind {
     /// Every kind, in the fixed label order used by [`Ledger::exposition`]
     /// and the per-kind settings arrays.
-    pub const ALL: [ResourceKind; 9] = [
+    pub const ALL: [ResourceKind; 10] = [
         ResourceKind::Sd,
         ResourceKind::Llm,
         ResourceKind::Ocr,
@@ -86,6 +92,7 @@ impl ResourceKind {
         ResourceKind::Blender,
         ResourceKind::ThreeD,
         ResourceKind::Training,
+        ResourceKind::Cpu,
     ];
 
     /// The fixed metric/config label for this kind (never user data).
@@ -101,10 +108,11 @@ impl ResourceKind {
             ResourceKind::Blender => "blender",
             ResourceKind::ThreeD => "3d",
             ResourceKind::Training => "training",
+            ResourceKind::Cpu => "cpu",
         }
     }
 
-    /// Slot in the fixed 9-wide arrays (`ALL` order).
+    /// Slot in the fixed 10-wide arrays (`ALL` order).
     const fn slot(self) -> usize {
         self as usize
     }
@@ -149,7 +157,7 @@ impl Demand {
     #[must_use]
     pub fn for_kind(kind: ResourceKind) -> Self {
         let gpu_slots = match kind {
-            ResourceKind::Rag => 0,
+            ResourceKind::Rag | ResourceKind::Cpu => 0,
             _ => 1,
         };
         Self {
@@ -225,13 +233,18 @@ impl Capacities {
     }
 }
 
-/// Currently committed (leased) demand totals.
-#[derive(Debug, Default, Clone, Copy)]
-struct Committed {
-    gpu_slots: u32,
-    vram_bytes: u64,
-    ram_bytes: u64,
-    cpu_threads: u32,
+/// Currently committed (leased) demand totals. Every value is a sum of
+/// admission-time ESTIMATES (`KindSettings::demand`), never a measurement.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Committed {
+    /// Shared GPU slots held by live leases.
+    pub gpu_slots: u32,
+    /// Estimated VRAM pinned by live leases.
+    pub vram_bytes: u64,
+    /// Estimated RAM pinned by live leases.
+    pub ram_bytes: u64,
+    /// CPU worker threads occupied by live leases.
+    pub cpu_threads: u32,
 }
 
 impl Committed {
@@ -280,8 +293,8 @@ pub struct LedgerConfig {
     /// Resource ceilings.
     pub capacities: Capacities,
     /// Per-kind settings, indexed by [`ResourceKind::ALL`] order
-    /// (sd, llm, ocr, embed, rag, comfy, blender, 3d, training).
-    pub kinds: [KindSettings; 9],
+    /// (sd, llm, ocr, embed, rag, comfy, blender, 3d, training, cpu).
+    pub kinds: [KindSettings; 10],
 }
 
 impl Default for LedgerConfig {
@@ -504,25 +517,26 @@ impl Drop for Ticket<'_> {
 struct Waiter {
     id: u64,
     enqueued_at: Instant,
+    demand: Demand,
 }
 
-/// Per-kind counters (fixed 9-wide grids; bounded labels only). Mutated
+/// Per-kind counters (fixed 10-wide grids; bounded labels only). Mutated
 /// only under the ledger lock, so gauges always agree with the queue/lease
 /// state any reader can observe.
 #[derive(Debug, Default)]
 struct Counters {
-    admissions: [u64; 9],
-    rejections_busy: [u64; 9],
-    rejections_queue_full: [u64; 9],
-    rejections_capacity: [u64; 9],
-    evictions: [u64; 9],
-    oom_near_misses: [u64; 9],
-    queue_depth: [u64; 9],
-    running: [u64; 9],
-    wait_ns: [u64; 9],
-    wait_count: [u64; 9],
-    hold_ns: [u64; 9],
-    hold_count: [u64; 9],
+    admissions: [u64; 10],
+    rejections_busy: [u64; 10],
+    rejections_queue_full: [u64; 10],
+    rejections_capacity: [u64; 10],
+    evictions: [u64; 10],
+    oom_near_misses: [u64; 10],
+    queue_depth: [u64; 10],
+    running: [u64; 10],
+    wait_ns: [u64; 10],
+    wait_count: [u64; 10],
+    hold_ns: [u64; 10],
+    hold_count: [u64; 10],
 }
 
 /// Read-only counter snapshot for one kind (test + readout surface).
@@ -561,13 +575,40 @@ struct Inner {
     config: LedgerConfig,
     committed: Committed,
     /// Per-kind FIFO queues (`ResourceKind::ALL` order).
-    queues: [VecDeque<Waiter>; 9],
+    queues: [VecDeque<Waiter>; 10],
     next_ticket: u64,
     /// When the last lease of a kind was released (`idle_for` hook source).
-    last_release: [Option<Instant>; 9],
+    last_release: [Option<Instant>; 10],
     counters: Counters,
+    /// Per-kind committed demand (`ResourceKind::ALL` order); always sums
+    /// to `committed` because both are updated under the same lock.
+    committed_by_kind: [Committed; 10],
 }
 
+/// Read-only resource snapshot: the configured capacities, the committed
+/// demand totals, and one committed row per kind — all read under one
+/// lock, so the rows and the aggregate always agree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResourceSnapshot {
+    /// Configured ceilings (`0` byte/thread budget = unmanaged).
+    pub capacities: Capacities,
+    /// Sum of every live lease's admission estimate.
+    pub committed: Committed,
+    /// `(kind, row)` per kind in [`ResourceKind::ALL`] order.
+    pub per_kind: [(ResourceKind, KindResourceSnapshot); 10],
+}
+
+/// Committed demand and admission state for one kind
+/// ([`ResourceSnapshot::per_kind`] row).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct KindResourceSnapshot {
+    /// Sum of this kind's live leases' admission estimates.
+    pub committed: Committed,
+    /// Waiters currently queued for the kind.
+    pub queue_depth: u64,
+    /// Leases currently held for the kind.
+    pub running: u64,
+}
 /// Snapshot of the ledger's admission-facing configuration (the values a
 /// capability document needs to report: shared slots, the queue TTL, and
 /// one row per kind's bounded queue length).
@@ -615,10 +656,11 @@ impl Ledger {
             inner: Mutex::new(Inner {
                 config,
                 committed: Committed::default(),
-                queues: [const { VecDeque::new() }; 9],
+                queues: [const { VecDeque::new() }; 10],
                 next_ticket: 0,
-                last_release: [const { None }; 9],
+                last_release: [const { None }; 10],
                 counters: Counters::default(),
+                committed_by_kind: std::array::from_fn(|_| Committed::default()),
             }),
         }
     }
@@ -666,8 +708,18 @@ impl Ledger {
     /// CAN win against a queued waiter's wake-up (best-effort ordering, as
     /// documented since REQ-6).
     pub fn try_acquire(&self, kind: ResourceKind) -> Result<Lease<'_>, AcquireError> {
+        let demand = lock(&self.inner).config.kinds[kind.slot()].demand;
+        self.try_acquire_with_demand(kind, demand)
+    }
+
+    /// Fast path with a caller-supplied demand (a load plan's measured
+    /// estimate instead of the kind's static configuration).
+    pub fn try_acquire_with_demand(
+        &self,
+        kind: ResourceKind,
+        demand: Demand,
+    ) -> Result<Lease<'_>, AcquireError> {
         let mut inner = lock(&self.inner);
-        let demand = inner.config.kinds[kind.slot()].demand;
         if inner.config.capacities.oversized(demand) {
             inner.counters.rejections_capacity[kind.slot()] += 1;
             return Err(AcquireError::Oversized {
@@ -682,7 +734,7 @@ impl Ledger {
             inner.counters.rejections_busy[kind.slot()] += 1;
             return Err(AcquireError::Busy);
         }
-        Ok(Self::grant(self, &mut inner, kind))
+        Ok(Self::grant(self, &mut inner, kind, demand))
     }
 
     /// Join the bounded admission queue for `kind`: `Ok(Ticket)` to poll
@@ -691,8 +743,18 @@ impl Ledger {
     /// `Retry-After`), [`EnqueueError::Oversized`] when the demand can
     /// never fit (503). The ticket's TTL is the kind's configured `ttl`.
     pub fn enqueue(&self, kind: ResourceKind) -> Result<Ticket<'_>, EnqueueError> {
+        let demand = lock(&self.inner).config.kinds[kind.slot()].demand;
+        self.enqueue_with_demand(kind, demand)
+    }
+
+    /// Queue with a caller-supplied demand; the waiter carries it through to
+    /// the grant so a queued load plan is not downgraded to the static demand.
+    pub fn enqueue_with_demand(
+        &self,
+        kind: ResourceKind,
+        demand: Demand,
+    ) -> Result<Ticket<'_>, EnqueueError> {
         let mut inner = lock(&self.inner);
-        let demand = inner.config.kinds[kind.slot()].demand;
         if inner.config.capacities.oversized(demand) {
             inner.counters.rejections_capacity[kind.slot()] += 1;
             return Err(EnqueueError::Oversized {
@@ -710,6 +772,7 @@ impl Ledger {
         inner.queues[kind.slot()].push_back(Waiter {
             id,
             enqueued_at: Instant::now(),
+            demand,
         });
         inner.counters.queue_depth[kind.slot()] =
             u64::try_from(inner.queues[kind.slot()].len()).unwrap_or(u64::MAX);
@@ -733,9 +796,14 @@ impl Ledger {
     /// Commit a grant under the lock (capacity already checked by the
     /// caller). `ledger` is passed explicitly so the lease can carry the
     /// outer reference (a `&mut Inner` cannot rebuild it).
-    fn grant<'a>(ledger: &'a Ledger, inner: &mut Inner, kind: ResourceKind) -> Lease<'a> {
-        let demand = inner.config.kinds[kind.slot()].demand;
+    fn grant<'a>(
+        ledger: &'a Ledger,
+        inner: &mut Inner,
+        kind: ResourceKind,
+        demand: Demand,
+    ) -> Lease<'a> {
         inner.committed.add(demand);
+        inner.committed_by_kind[kind.slot()].add(demand);
         inner.counters.admissions[kind.slot()] += 1;
         inner.counters.running[kind.slot()] += 1;
         let lease = Lease {
@@ -780,6 +848,7 @@ impl Ledger {
     fn release_lease(&self, kind: ResourceKind, demand: Demand, since: Instant) {
         let mut inner = lock(&self.inner);
         inner.committed.sub(demand);
+        inner.committed_by_kind[kind.slot()].sub(demand);
         inner.last_release[kind.slot()] = Some(Instant::now());
         let slot = kind.slot();
         inner.counters.running[slot] = inner.counters.running[slot].saturating_sub(1);
@@ -810,7 +879,7 @@ impl Ledger {
                 u64::try_from(inner.queues[slot].len()).unwrap_or(u64::MAX);
             return PollOutcome::Expired;
         }
-        let demand = inner.config.kinds[slot].demand;
+        let demand = inner.queues[slot][0].demand;
         if inner.config.capacities.exhausted(&inner.committed, demand)
             || Self::exclusive_conflict(&inner, kind)
         {
@@ -822,7 +891,7 @@ impl Ledger {
         inner.counters.wait_count[slot] += 1;
         let waited = u64::try_from(enqueued_at.elapsed().as_nanos()).unwrap_or(u64::MAX);
         inner.counters.wait_ns[slot] = inner.counters.wait_ns[slot].saturating_add(waited);
-        PollOutcome::Granted(Self::grant(self, &mut inner, kind))
+        PollOutcome::Granted(Self::grant(self, &mut inner, kind, demand))
     }
 
     /// Cancel a queued ticket: remove it before it can ever acquire.
@@ -950,8 +1019,32 @@ impl Ledger {
         }
     }
 
+    /// Read the resource snapshot — configured capacities, committed
+    /// totals, and per-kind committed rows — under one lock. Pure read:
+    /// it acquires no lease, reorders nothing, and touches no counter.
+    /// Committed values are sums of admission estimates, not measurements.
+    #[must_use]
+    pub fn resource_snapshot(&self) -> ResourceSnapshot {
+        let inner = lock(&self.inner);
+        ResourceSnapshot {
+            capacities: inner.config.capacities,
+            committed: inner.committed,
+            per_kind: ResourceKind::ALL.map(|kind| {
+                let slot = kind.slot();
+                (
+                    kind,
+                    KindResourceSnapshot {
+                        committed: inner.committed_by_kind[slot],
+                        queue_depth: inner.counters.queue_depth[slot],
+                        running: inner.counters.running[slot],
+                    },
+                )
+            }),
+        }
+    }
+
     /// Render the ledger's Prometheus text fragment (version 0.0.4): the
-    /// fixed 9-kind grids for gauges/counters plus queue-wait and lease-hold
+    /// fixed 10-kind grids for gauges/counters plus queue-wait and lease-hold
     /// summaries. Labels are the closed kind vocabulary and three fixed
     /// rejection reasons — never user data (asserted by the
     /// `metrics_labels_contain_no_user_data` test). Integer math only (the
@@ -1051,9 +1144,9 @@ fn push_family(out: &mut String, name: &str, help: &str, kind: &str) {
     let _ = write!(out, "# HELP {name} {help}\n# TYPE {name} {kind}\n");
 }
 
-/// Render one fixed 9-kind grid (one series per kind; unpopulated kinds
+/// Render one fixed 10-kind grid (one series per kind; unpopulated kinds
 /// render `0`).
-fn push_grid(out: &mut String, name: &str, help: &str, kind: &str, cells: &[u64; 9]) {
+fn push_grid(out: &mut String, name: &str, help: &str, kind: &str, cells: &[u64; 10]) {
     push_family(out, name, help, kind);
     for (label, cell) in ResourceKind::ALL.iter().zip(cells.iter()) {
         let _ = writeln!(out, "{name}{{kind=\"{}\"}} {cell}", label.label());
@@ -1062,7 +1155,7 @@ fn push_grid(out: &mut String, name: &str, help: &str, kind: &str, cells: &[u64;
 
 /// Render one per-kind summary (`_sum`/`_count`; integer nanosecond math,
 /// 9 fractional digits like the server's histograms).
-fn push_summary(out: &mut String, name: &str, help: &str, ns: &[u64; 9], count: &[u64; 9]) {
+fn push_summary(out: &mut String, name: &str, help: &str, ns: &[u64; 10], count: &[u64; 10]) {
     push_family(out, name, help, "summary");
     for (kind, (total, n)) in ResourceKind::ALL.iter().zip(ns.iter().zip(count.iter())) {
         let _ = writeln!(
@@ -1077,466 +1170,8 @@ fn push_summary(out: &mut String, name: &str, help: &str, ns: &[u64; 9], count: 
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// VRAM-budgeted config: 1 GPU slot, `vram` VRAM budget, 10% headroom.
-    fn vram_config(vram: u64, sd_vram: u64, llm_vram: u64) -> LedgerConfig {
-        let mut config = LedgerConfig::new();
-        config.capacities.vram_bytes = vram;
-        config.capacities.oom_headroom_bytes = vram / 10;
-        config.kind_mut(ResourceKind::Sd).demand.vram_bytes = sd_vram;
-        config.kind_mut(ResourceKind::Llm).demand.vram_bytes = llm_vram;
-        config
-    }
-
-    // ------------------------------------------------------------------
-    // Preserved legacy behavior (pre-ledger unit tests).
-    // ------------------------------------------------------------------
-
-    #[test]
-    fn second_reserve_fails_until_drop() {
-        let ledger = Ledger::new();
-        let lease = ledger.try_reserve().expect("first reserve");
-        assert_eq!(ledger.try_reserve().unwrap_err(), Busy);
-        drop(lease);
-        assert!(ledger.try_reserve().is_ok());
-    }
-
-    /// Updated for the ledger: the unconditional `Ledger::release()` is gone
-    /// (it cannot know WHICH lease's demand to free); explicit release is
-    /// now `Lease::release(self)`. Contract change disclosed in the ticket
-    /// report — no production caller ever used the old method.
-    #[test]
-    fn explicit_lease_release_frees_slot() {
-        let ledger = Ledger::new();
-        let lease = ledger.try_reserve().expect("first reserve");
-        assert!(ledger.is_busy());
-        lease.release();
-        assert!(!ledger.is_busy());
-        assert!(ledger.try_reserve().is_ok());
-    }
-
-    #[test]
-    fn holder_blocks_other_threads() {
-        let ledger = Ledger::new();
-        let _lease = ledger.try_reserve().expect("first reserve");
-        let blocked =
-            std::thread::scope(|s| s.spawn(|| ledger.try_reserve().is_err()).join().unwrap());
-        assert!(blocked);
-    }
-
-    /// The defaults preserve the pre-ledger topology exactly: `embed` (which
-    /// serves a GPU pipeline today) contends with an `sd` lease for the one
-    /// shared slot, and every budget stays unmanaged.
-    #[test]
-    fn default_config_preserves_single_slot_topology() {
-        let config = LedgerConfig::new();
-        assert_eq!(config.capacities.gpu_slots, 1);
-        assert_eq!(config.capacities.vram_bytes, 0);
-        assert_eq!(config.kind(ResourceKind::Embed).demand.gpu_slots, 1);
-        assert_eq!(config.kind(ResourceKind::Rag).demand.gpu_slots, 0);
-        assert_eq!(config.kind(ResourceKind::Sd).queue_cap, 1);
-        assert_eq!(config.kind(ResourceKind::Sd).ttl, Duration::ZERO);
-
-        let ledger = Ledger::with_config(config);
-        let lease = ledger.try_reserve().expect("sd holds the slot");
-        assert!(ledger.is_busy());
-        assert_eq!(
-            ledger.try_acquire(ResourceKind::Embed).unwrap_err(),
-            AcquireError::Busy
-        );
-        drop(lease);
-        assert!(ledger.try_acquire(ResourceKind::Embed).is_ok());
-    }
-
-    /// Kind labels round-trip and stay inside the fixed vocabulary.
-    #[test]
-    fn kind_labels_round_trip() {
-        for kind in ResourceKind::ALL {
-            assert_eq!(ResourceKind::from_label(kind.label()), Some(kind));
-        }
-        assert_eq!(ResourceKind::from_label("audio"), None);
-        assert_eq!(ResourceKind::from_label("sd"), Some(ResourceKind::Sd));
-        assert_eq!(ResourceKind::ThreeD.to_string(), "3d");
-        assert_eq!(ResourceKind::Training.to_string(), "training");
-    }
-
-    /// Training defers to live work, but never locks interactive or CPU-only
-    /// kinds out once it holds the box: only the training side is exclusive.
-    #[test]
-    fn training_defers_to_live_work() {
-        let mut config = LedgerConfig::new();
-        config.capacities.gpu_slots = 2;
-        let ledger = Ledger::with_config(config);
-        let chat = ledger.try_acquire(ResourceKind::Llm).expect("chat slot");
-        assert_eq!(
-            ledger.try_acquire(ResourceKind::Training).unwrap_err(),
-            AcquireError::Busy,
-            "training cannot start beside interactive work"
-        );
-        drop(chat);
-        let training = ledger
-            .try_acquire(ResourceKind::Training)
-            .expect("training slot");
-        assert!(
-            ledger.try_acquire(ResourceKind::Rag).is_ok(),
-            "CPU-only bucket must keep working during training"
-        );
-        assert!(
-            ledger.try_acquire(ResourceKind::Sd).is_ok(),
-            "interactive work stays authoritative even with a live training lease"
-        );
-        drop(training);
-    }
-
-    // ------------------------------------------------------------------
-    // Ticketed queues: cancel / TTL / bounded caps.
-    // ------------------------------------------------------------------
-
-    /// Acceptance: a queued job cancelled before admission NEVER acquires a
-    /// lease — even once the capacity it was waiting for frees up.
-    #[test]
-    fn queued_cancel_never_acquires() {
-        let ledger = Ledger::new();
-        let lease = ledger.try_reserve().expect("sd holds the slot");
-        let ticket = ledger.enqueue(ResourceKind::Llm).expect("cap 1 queue");
-        assert!(ticket.is_queued());
-        assert!(ticket.cancel());
-        // Idempotent: a second cancel is a no-op.
-        assert!(!ticket.cancel());
-        assert!(!ticket.is_queued());
-
-        drop(lease); // the waited-for capacity frees
-        assert!(matches!(ticket.poll(), PollOutcome::Cancelled));
-        // The slot is genuinely free for a fresh acquisition — the cancelled
-        // ticket did not silently take it. The fresh lease is HELD while the
-        // stats assert runs (a temporary would drop and free immediately).
-        let fresh = ledger.try_acquire(ResourceKind::Llm).expect("slot free");
-        assert_eq!(ledger.stats(ResourceKind::Llm).running, 1);
-        assert_eq!(ledger.stats(ResourceKind::Llm).admissions, 1);
-        assert_eq!(ledger.stats(ResourceKind::Llm).evictions, 0);
-        drop(fresh);
-    }
-
-    /// Acceptance: a RUNNING job's cancel releases its lease (the token
-    /// path drops the lease; RAII frees the demand), and a ticket cancelled
-    /// after admission is inert — capacity frees exactly once.
-    #[test]
-    fn running_cancel_releases() {
-        let ledger = Ledger::new();
-        let lease = ledger.try_acquire(ResourceKind::Llm).expect("running");
-        assert_eq!(ledger.stats(ResourceKind::Llm).running, 1);
-        assert!(ledger.is_busy());
-
-        // The ticket view of an ADMITTED job: once `poll` granted its lease,
-        // the ticket is inert — cancel reports false (the RUNNING job's
-        // cancel releases its LEASE, not the ticket).
-        let mut config = LedgerConfig::new();
-        config.kind_mut(ResourceKind::Llm).queue_cap = 2;
-        let other = Ledger::with_config(config);
-        let ticket = other.enqueue(ResourceKind::Llm).expect("queued");
-        let PollOutcome::Granted(admitted) = ticket.poll() else {
-            panic!("idle ledger must grant the queued head");
-        };
-        assert!(!ticket.is_queued());
-        assert!(!ticket.cancel(), "already-admitted job: nothing to cancel");
-        assert_eq!(other.stats(ResourceKind::Llm).running, 1);
-        drop(admitted); // the running job's cancel = lease drop → released
-        assert_eq!(other.stats(ResourceKind::Llm).running, 0);
-
-        // Cancelling the RUNNING job = dropping its lease.
-        drop(lease);
-        assert_eq!(ledger.stats(ResourceKind::Llm).running, 0);
-        assert!(!ledger.is_busy());
-        assert!(ledger.try_reserve().is_ok());
-    }
-
-    /// Acceptance: no queue grows past its configured cap — the overflow is
-    /// rejected with a `Retry-After` hint equal to the queue TTL.
-    #[test]
-    fn queue_cap_rejects_with_retry_after() {
-        let mut config = LedgerConfig::new();
-        config.kind_mut(ResourceKind::Sd).queue_cap = 2;
-        config.kind_mut(ResourceKind::Sd).ttl = Duration::from_secs(7);
-        let ledger = Ledger::with_config(config);
-
-        let lease = ledger.try_reserve().expect("slot busy for the test");
-        let first = ledger.enqueue(ResourceKind::Sd).expect("cap 2");
-        let second = ledger.enqueue(ResourceKind::Sd).expect("cap 2");
-        assert_eq!(
-            ledger.enqueue(ResourceKind::Sd).unwrap_err(),
-            EnqueueError::QueueFull {
-                retry_after: Duration::from_secs(7)
-            }
-        );
-        assert_eq!(ledger.stats(ResourceKind::Sd).rejections_queue_full, 1);
-        assert_eq!(ledger.stats(ResourceKind::Sd).queue_depth, 2);
-
-        drop(first);
-        drop(second);
-        assert!(
-            ledger.enqueue(ResourceKind::Sd).is_ok(),
-            "dropped tickets freed their queue slots"
-        );
-        drop(lease);
-    }
-
-    /// Acceptance: dropping the lease frees capacity on every path; the
-    /// hold-time metric records the run.
-    #[test]
-    fn lease_drop_frees_capacity() {
-        let ledger = Ledger::new();
-        {
-            let _lease = ledger.try_reserve().expect("first");
-            assert!(ledger.is_busy());
-            assert_eq!(ledger.stats(ResourceKind::Sd).running, 1);
-        }
-        assert!(!ledger.is_busy());
-        assert_eq!(ledger.stats(ResourceKind::Sd).running, 0);
-        {
-            let _lease = ledger.try_reserve().expect("second");
-        }
-        let stats = ledger.stats(ResourceKind::Sd);
-        assert_eq!(stats.admissions, 2);
-        assert_eq!(stats.hold_count, 2);
-        assert_eq!(stats.running, 0);
-    }
-
-    /// Acceptance: TTL eviction — a waiter past its bound is expired
-    /// (evicted), never granted afterwards; the sweep hook finds the same
-    /// class of tickets.
-    #[test]
-    fn ttl_eviction() {
-        let mut config = LedgerConfig::new();
-        config.kind_mut(ResourceKind::Sd).ttl = Duration::from_millis(40);
-        let ledger = Ledger::with_config(config);
-
-        let lease = ledger.try_reserve().expect("slot busy for the test");
-        let ticket = ledger.enqueue(ResourceKind::Sd).expect("queued");
-        assert!(matches!(ticket.poll(), PollOutcome::Waiting));
-        std::thread::sleep(Duration::from_millis(90));
-        assert!(matches!(ticket.poll(), PollOutcome::Expired));
-        assert!(!ticket.is_queued());
-        assert_eq!(ledger.stats(ResourceKind::Sd).evictions, 1);
-        assert_eq!(ledger.stats(ResourceKind::Sd).queue_depth, 0);
-
-        // The sweep hook expires the same class of tickets.
-        let ticket2 = ledger.enqueue(ResourceKind::Sd).expect("queued");
-        std::thread::sleep(Duration::from_millis(90));
-        assert_eq!(ledger.sweep_expired(), 1);
-        assert!(matches!(ticket2.poll(), PollOutcome::Cancelled));
-        assert_eq!(ledger.stats(ResourceKind::Sd).evictions, 2);
-
-        // An expired ticket never grabs the freed slot.
-        drop(lease);
-        assert!(matches!(ticket.poll(), PollOutcome::Cancelled));
-        assert!(ledger.try_reserve().is_ok());
-    }
-
-    /// FIFO within a kind: the queued head grants once capacity frees, the
-    /// queue-wait metric records the wait, and the next waiter never jumps
-    /// ahead.
-    #[test]
-    fn queued_waiter_grants_fifo_when_capacity_frees() {
-        let mut config = LedgerConfig::new();
-        config.kind_mut(ResourceKind::Sd).queue_cap = 2;
-        let ledger = Ledger::with_config(config);
-
-        let lease = ledger.try_reserve().expect("slot busy for the test");
-        let first = ledger.enqueue(ResourceKind::Sd).expect("queued");
-        let second = ledger.enqueue(ResourceKind::Sd).expect("queued");
-
-        assert!(matches!(first.poll(), PollOutcome::Waiting));
-        // The LATER waiter is refused a grant while the head waits (FIFO).
-        drop(lease);
-        let PollOutcome::Granted(granted) = first.poll() else {
-            panic!("head waiter must grant once capacity frees");
-        };
-        assert_eq!(granted.kind(), ResourceKind::Sd);
-        drop(granted);
-        // Now the second waiter is at the head and capacity is free again.
-        assert!(matches!(second.poll(), PollOutcome::Granted(_)));
-
-        let stats = ledger.stats(ResourceKind::Sd);
-        assert_eq!(stats.admissions, 3);
-        assert_eq!(stats.wait_count, 2);
-        assert_eq!(stats.queue_depth, 0);
-    }
-
-    /// The process-stop hook cancels every queued waiter in one call.
-    #[test]
-    fn cancel_all_frees_every_queue() {
-        let mut config = LedgerConfig::new();
-        config.kind_mut(ResourceKind::Sd).queue_cap = 2;
-        config.kind_mut(ResourceKind::Llm).queue_cap = 2;
-        let ledger = Ledger::with_config(config);
-        let lease = ledger.try_reserve().expect("slot busy for the test");
-        let sd = ledger.enqueue(ResourceKind::Sd).expect("queued");
-        let llm = ledger.enqueue(ResourceKind::Llm).expect("queued");
-        assert_eq!(ledger.cancel_all(), 2);
-        assert!(matches!(sd.poll(), PollOutcome::Cancelled));
-        assert!(matches!(llm.poll(), PollOutcome::Cancelled));
-        assert_eq!(ledger.stats(ResourceKind::Sd).queue_depth, 0);
-        assert_eq!(ledger.stats(ResourceKind::Llm).queue_depth, 0);
-        drop(lease);
-    }
-
-    /// The idle hook reads None while running/never-used, and the elapsed
-    /// idle time once the last lease releases.
-    #[test]
-    fn idle_for_tracks_release() {
-        let ledger = Ledger::new();
-        assert_eq!(ledger.idle_for(ResourceKind::Sd), None);
-        let lease = ledger.try_reserve().expect("running");
-        assert_eq!(ledger.idle_for(ResourceKind::Sd), None);
-        drop(lease);
-        let idle = ledger.idle_for(ResourceKind::Sd).expect("idle now");
-        assert!(idle < Duration::from_secs(1));
-    }
-
-    // ------------------------------------------------------------------
-    // VRAM awareness.
-    // ------------------------------------------------------------------
-
-    /// A demand that can never fit is a hard rejection EVEN when the box is
-    /// completely idle (the server maps this to a 503 — queueing cannot
-    /// help).
-    #[test]
-    fn oversized_demand_rejected_even_when_idle() {
-        let ledger = Ledger::with_config(vram_config(100, 10, 200));
-        let err = ledger.try_acquire(ResourceKind::Llm).unwrap_err();
-        assert_eq!(
-            err,
-            AcquireError::Oversized {
-                what: "vram budget"
-            }
-        );
-        assert_eq!(ledger.stats(ResourceKind::Llm).rejections_capacity, 1);
-        assert_eq!(
-            ledger.enqueue(ResourceKind::Llm).unwrap_err(),
-            EnqueueError::Oversized {
-                what: "vram budget"
-            }
-        );
-    }
-
-    /// Managed VRAM budgets gate admission: a fitting-but-tight admission
-    /// counts an OOM near miss; a second commitment that would exceed the
-    /// budget is refused until the first releases.
-    #[test]
-    fn vram_budget_gates_admission_and_counts_near_misses() {
-        let ledger = Ledger::with_config(vram_config(100, 95, 30));
-        // 95 of 100 with headroom 10: admitted, and a near miss (95 >= 90).
-        let lease = ledger.try_acquire(ResourceKind::Sd).expect("fits");
-        assert_eq!(ledger.stats(ResourceKind::Sd).oom_near_misses, 1);
-        // 95 + 30 > 100: transient refusal (the busy path).
-        assert_eq!(
-            ledger.try_acquire(ResourceKind::Llm).unwrap_err(),
-            AcquireError::Busy
-        );
-        drop(lease);
-        assert!(ledger.try_acquire(ResourceKind::Llm).is_ok());
-    }
-
-    // ------------------------------------------------------------------
-    // Metrics: bounded labels only, never user data.
-    // ------------------------------------------------------------------
-
-    /// Every label value the ledger can ever render is from the closed kind
-    /// vocabulary or the fixed reason set. The ledger API takes no strings
-    /// from requests at all, so this holds by construction — the test pins
-    /// it by exercising every counter family and parsing the exposition.
-    #[test]
-    fn metrics_labels_contain_no_user_data() {
-        const KINDS: [&str; 9] = [
-            "sd", "llm", "ocr", "embed", "rag", "comfy", "blender", "3d", "training",
-        ];
-        const REASONS: [&str; 3] = ["busy", "queue_full", "capacity"];
-
-        let mut config = vram_config(100, 95, 200);
-        config.kind_mut(ResourceKind::Sd).queue_cap = 1;
-        config.kind_mut(ResourceKind::Sd).ttl = Duration::from_millis(30);
-        let ledger = Ledger::with_config(config);
-
-        // Exercise every family: admissions, busy + queue_full + capacity
-        // rejections, evictions, near misses, gauges, both summaries.
-        let lease = ledger.try_acquire(ResourceKind::Sd).expect("fits");
-        assert_eq!(
-            ledger.try_acquire(ResourceKind::Sd).unwrap_err(),
-            AcquireError::Busy
-        );
-        let ticket = ledger.enqueue(ResourceKind::Sd).expect("queued");
-        std::thread::sleep(Duration::from_millis(60));
-        assert!(matches!(ticket.poll(), PollOutcome::Expired));
-        assert_eq!(
-            ledger.try_acquire(ResourceKind::Llm).unwrap_err(),
-            AcquireError::Oversized {
-                what: "vram budget"
-            }
-        );
-        drop(lease);
-        let again = ledger.try_acquire(ResourceKind::Sd).expect("fits");
-        drop(again);
-
-        let body = ledger.exposition();
-        let mut admissions = 0;
-        let mut near_misses = 0;
-        let mut evictions = 0;
-        let mut capacity_rejects = 0;
-        for line in body.lines() {
-            let Some((series, value)) = line.split_once(' ') else {
-                continue; // HELP/TYPE lines
-            };
-            if series.starts_with('#') || !series.contains('{') {
-                continue;
-            }
-            let labels = &series[series.find('{').expect("series has brace") + 1..series.len() - 1];
-            for pair in labels.split(',') {
-                let (key, val) = pair.split_once('=').expect("label k=v");
-                let val = val.trim_matches('"');
-                match key {
-                    "kind" => assert!(
-                        KINDS.contains(&val),
-                        "label value {val:?} is outside the kind vocabulary"
-                    ),
-                    "reason" => assert!(
-                        REASONS.contains(&val),
-                        "label value {val:?} is outside the reason set"
-                    ),
-                    other => panic!("unexpected label {other:?} in {series}"),
-                }
-            }
-            let name = &series[..series.find('{').expect("series has brace")];
-            // Summary `_sum` values are dotted seconds — skip their parse.
-            if value.contains('.') {
-                continue;
-            }
-            let value: u64 = value.parse().expect("numeric series value");
-            match name {
-                "honkbox_ledger_admissions_total" => admissions += value,
-                "honkbox_ledger_oom_near_misses_total" => near_misses += value,
-                "honkbox_ledger_queue_evictions_total" => evictions += value,
-                "honkbox_ledger_rejections_total" if labels.contains("capacity") => {
-                    capacity_rejects += value;
-                }
-                _ => {}
-            }
-        }
-        assert_eq!(admissions, 2, "one fast-path grant + one re-acquire");
-        assert_eq!(near_misses, 2, "both sd admissions land within headroom");
-        assert_eq!(evictions, 1, "the expired waiter");
-        assert_eq!(capacity_rejects, 1, "the oversized llm demand");
-        assert!(body.contains("# TYPE honkbox_ledger_queue_depth gauge"));
-        assert!(body.contains("honkbox_ledger_queue_depth{kind=\"sd\"} 0"));
-        assert!(body.contains("# TYPE honkbox_ledger_queue_wait_seconds summary"));
-        // The only queue touch in this flow expired before any grant, so the
-        // wait summary stays empty.
-        assert!(body.contains("honkbox_ledger_queue_wait_seconds_count{kind=\"sd\"} 0"));
-        assert!(body.contains("honkbox_ledger_lease_hold_seconds_sum{kind=\"sd\"} 0."));
-        assert!(body.ends_with('\n'));
-    }
-}
+#[path = "tests.rs"]
+mod tests;
 
 /// Property-style hardening for the ledger contract. proptest was judged
 /// too heavy for this deliberately dependency-free crate (its dev tree
@@ -1557,606 +1192,10 @@ mod tests {
 /// - the TTL sweep evicts EXACTLY the expired waiters — none missing, none
 ///   extra — and a still-fresh waiter keeps its queue slot.
 #[cfg(test)]
-mod property_tests {
-    use super::*;
+#[path = "property_tests.rs"]
+mod property_tests;
 
-    /// `usize` count in the gauge/counter domain (u64).
-    fn u64c(n: usize) -> u64 {
-        u64::try_from(n).unwrap_or(u64::MAX)
-    }
-
-    /// Slot in the fixed 9-wide arrays (the private `slot()` is not
-    /// reachable from a sibling test module).
-    fn slot_of(kind: ResourceKind) -> usize {
-        ResourceKind::ALL
-            .iter()
-            .position(|k| *k == kind)
-            .expect("kind is in ALL")
-    }
-
-    /// Tiny deterministic LCG (Knuth's MMIX constants). Fixed seeds keep
-    /// every failure reproducible from the seed alone.
-    struct Lcg(u64);
-
-    impl Lcg {
-        fn new(seed: u64) -> Self {
-            Self(seed ^ 0x5EED_1D5E_5EED_1D5E)
-        }
-
-        fn next_u64(&mut self) -> u64 {
-            self.0 = self
-                .0
-                .wrapping_mul(6_364_136_223_846_793_005)
-                .wrapping_add(1_442_695_040_888_963_407);
-            self.0
-        }
-
-        /// Uniform in `[0, bound)` (0 for a zero bound).
-        fn below(&mut self, bound: u64) -> u64 {
-            if bound == 0 {
-                0
-            } else {
-                self.next_u64() % bound
-            }
-        }
-
-        fn pick_kind(&mut self) -> ResourceKind {
-            let idx = self.index(ResourceKind::ALL.len());
-            ResourceKind::ALL[idx]
-        }
-
-        /// A live index into a collection of the given length.
-        fn index(&mut self, len: usize) -> usize {
-            usize::try_from(self.below(u64c(len))).unwrap_or(0)
-        }
-    }
-
-    /// The test-side mirror of the ledger: every invariant is checked
-    /// against this independently maintained model, never against another
-    /// ledger readout alone.
-    struct Mirror {
-        config: LedgerConfig,
-        /// Committed (gpu slots, vram, ram, cpu threads) sums.
-        committed: (u64, u64, u64, u64),
-        /// Index-parallel to the test's `leases` slot vector.
-        held: Vec<Option<(ResourceKind, Demand)>>,
-        /// `(tickets slot, kind)` of every live queued ticket, in enqueue
-        /// order (the FIFO reference).
-        queued: Vec<(usize, ResourceKind)>,
-        grants: [u64; 9],
-    }
-
-    impl Mirror {
-        fn new(config: LedgerConfig) -> Self {
-            Self {
-                config,
-                committed: (0, 0, 0, 0),
-                held: Vec::new(),
-                queued: Vec::new(),
-                grants: [0; 9],
-            }
-        }
-
-        fn demand_of(&self, kind: ResourceKind) -> Demand {
-            self.config.kind(kind).demand
-        }
-
-        fn grant(&mut self, kind: ResourceKind) {
-            let demand = self.demand_of(kind);
-            self.committed.0 += u64::from(demand.gpu_slots);
-            self.committed.1 += demand.vram_bytes;
-            self.committed.2 += demand.ram_bytes;
-            self.committed.3 += u64::from(demand.cpu_threads);
-            self.held.push(Some((kind, demand)));
-            self.grants[slot_of(kind)] += 1;
-        }
-
-        fn release(&mut self, demand: Demand) {
-            self.committed.0 -= u64::from(demand.gpu_slots);
-            self.committed.1 -= demand.vram_bytes;
-            self.committed.2 -= demand.ram_bytes;
-            self.committed.3 -= u64::from(demand.cpu_threads);
-        }
-
-        /// The invariants that must hold after EVERY ledger operation.
-        fn assert_invariants(&self, ledger: &Ledger, queue_grants: &[u64; 9]) {
-            let caps = self.config.capacities;
-            assert!(
-                self.committed.0 <= u64::from(caps.gpu_slots),
-                "gpu slots overcommitted: {} > {}",
-                self.committed.0,
-                caps.gpu_slots
-            );
-            if caps.vram_bytes > 0 {
-                assert!(
-                    self.committed.1 <= caps.vram_bytes,
-                    "vram overcommitted: {} > {}",
-                    self.committed.1,
-                    caps.vram_bytes
-                );
-            }
-            if caps.ram_bytes > 0 {
-                assert!(
-                    self.committed.2 <= caps.ram_bytes,
-                    "ram overcommitted: {} > {}",
-                    self.committed.2,
-                    caps.ram_bytes
-                );
-            }
-            if caps.cpu_threads > 0 {
-                assert!(
-                    self.committed.3 <= caps.cpu_threads,
-                    "cpu threads overcommitted: {} > {}",
-                    self.committed.3,
-                    caps.cpu_threads
-                );
-            }
-            assert_eq!(
-                ledger.is_busy(),
-                self.committed.0 >= u64::from(caps.gpu_slots),
-                "is_busy disagrees with the committed gpu slots"
-            );
-            for kind in ResourceKind::ALL {
-                let stats = ledger.stats(kind);
-                let slot = slot_of(kind);
-                let running = self
-                    .held
-                    .iter()
-                    .flatten()
-                    .filter(|(k, _)| *k == kind)
-                    .count();
-                assert_eq!(
-                    stats.running,
-                    u64c(running),
-                    "running gauge drifted from held leases for {kind}"
-                );
-                let queued = self.queued.iter().filter(|(_, k)| *k == kind).count();
-                assert_eq!(
-                    stats.queue_depth,
-                    u64c(queued),
-                    "queue_depth gauge drifted from live tickets for {kind}"
-                );
-                assert_eq!(
-                    stats.admissions, self.grants[slot],
-                    "admissions counter drifted for {kind}"
-                );
-                assert_eq!(
-                    stats.wait_count, queue_grants[slot],
-                    "queue-wait count drifted from poll grants for {kind}"
-                );
-                // Every granted lease releases exactly once (drop or
-                // explicit `release`): released == granted - still running.
-                assert_eq!(
-                    stats.hold_count,
-                    self.grants[slot] - u64c(running),
-                    "hold count drifted (double release or leak) for {kind}"
-                );
-            }
-        }
-    }
-
-    /// Random admit/queue/poll/cancel/release sequences never violate the
-    /// ledger contract (per-step mirror assertions; every ticket that
-    /// leaves the queue via cancel/drop is dead forever).
-    #[test]
-    #[allow(clippy::too_many_lines)] // one continuous invariant block per op
-    fn random_operation_sequences_preserve_the_ledger_contract() {
-        for seed in 0..48u64 {
-            let mut rng = Lcg::new(seed);
-            let mut config = LedgerConfig::new();
-            config.capacities.gpu_slots = u32::try_from(1 + rng.below(2)).unwrap_or(1);
-            config.capacities.vram_bytes = 4096 * rng.below(2);
-            config.capacities.ram_bytes = 4096 * rng.below(2);
-            config.capacities.cpu_threads = rng.below(3);
-            for kind in ResourceKind::ALL {
-                let settings = config.kind_mut(kind);
-                settings.queue_cap = 1 + rng.index(3);
-                settings.demand = Demand {
-                    gpu_slots: u32::try_from(rng.below(3)).unwrap_or(0),
-                    vram_bytes: 1024 * rng.below(4),
-                    ram_bytes: 2048 * rng.below(3),
-                    cpu_threads: u32::try_from(rng.below(3)).unwrap_or(0),
-                };
-            }
-            let ledger = Ledger::with_config(config.clone());
-            let mut mirror = Mirror::new(config);
-            let mut leases: Vec<Option<Lease<'_>>> = Vec::new();
-            let mut tickets: Vec<Option<Ticket<'_>>> = Vec::new();
-            let mut dead: Vec<usize> = Vec::new();
-            let mut queue_grants = [0u64; 9];
-
-            for _ in 0..40 {
-                match rng.below(7) {
-                    // Fast-path acquire.
-                    0 => {
-                        let kind = rng.pick_kind();
-                        if let Ok(lease) = ledger.try_acquire(kind) {
-                            mirror.grant(kind);
-                            leases.push(Some(lease));
-                        }
-                    }
-                    // Join the bounded queue (rejections change nothing).
-                    1 => {
-                        let kind = rng.pick_kind();
-                        if let Ok(ticket) = ledger.enqueue(kind) {
-                            tickets.push(Some(ticket));
-                            mirror.queued.push((tickets.len() - 1, kind));
-                        }
-                    }
-                    // Poll a queued ticket: grants are strictly FIFO.
-                    2 if !mirror.queued.is_empty() => {
-                        let idx = rng.index(mirror.queued.len());
-                        let (slot, kind) = mirror.queued[idx];
-                        match tickets[slot].as_ref().expect("live ticket").poll() {
-                            PollOutcome::Granted(lease) => {
-                                let head = mirror
-                                    .queued
-                                    .iter()
-                                    .find(|(_, k)| *k == kind)
-                                    .expect("granted ticket was queued");
-                                assert_eq!(
-                                    *head,
-                                    (slot, kind),
-                                    "queue grant out of turn for {kind}"
-                                );
-                                mirror.queued.remove(idx);
-                                mirror.grant(kind);
-                                queue_grants[slot_of(kind)] += 1;
-                                leases.push(Some(lease));
-                            }
-                            PollOutcome::Waiting => {}
-                            PollOutcome::Expired => {
-                                panic!("ttl is zero in this scenario; poll must not expire")
-                            }
-                            PollOutcome::Cancelled => {
-                                panic!("mirror says slot {slot} is queued; ledger disagrees")
-                            }
-                        }
-                    }
-                    // Explicit cancel: the ticket never acquires afterwards.
-                    3 if !mirror.queued.is_empty() => {
-                        let idx = rng.index(mirror.queued.len());
-                        let (slot, _) = mirror.queued[idx];
-                        let cancel = tickets[slot].as_ref().expect("live ticket").cancel();
-                        assert!(cancel, "cancel of a queued ticket must report true");
-                        mirror.queued.remove(idx);
-                        dead.push(slot);
-                        assert!(matches!(
-                            tickets[slot].as_ref().expect("live ticket").poll(),
-                            PollOutcome::Cancelled
-                        ));
-                    }
-                    // Drop a lease (RAII exit path).
-                    4 if leases.iter().any(Option::is_some) => {
-                        let idx = rng.index(leases.len());
-                        if let Some((_, demand)) = mirror.held[idx].take() {
-                            drop(leases[idx].take().expect("live lease"));
-                            mirror.release(demand);
-                        }
-                    }
-                    // Explicit release (the other exit path).
-                    5 if leases.iter().any(Option::is_some) => {
-                        let idx = rng.index(leases.len());
-                        if let Some((_, demand)) = mirror.held[idx].take() {
-                            leases[idx].take().expect("live lease").release();
-                            mirror.release(demand);
-                        }
-                    }
-                    // Drop a queued ticket (cancel-on-drop path).
-                    6 if !mirror.queued.is_empty() => {
-                        let idx = rng.index(mirror.queued.len());
-                        let (slot, _) = mirror.queued[idx];
-                        let ticket = tickets[slot].take().expect("live ticket");
-                        assert!(ticket.is_queued());
-                        drop(ticket);
-                        mirror.queued.remove(idx);
-                    }
-                    _ => {}
-                }
-                mirror.assert_invariants(&ledger, &queue_grants);
-            }
-
-            // Drain: every held lease exits (alternating drop / explicit
-            // release — both must free exactly once), every remaining
-            // ticket cancels on drop.
-            for (idx, lease_slot) in leases.iter_mut().enumerate() {
-                if let Some((_, demand)) = mirror.held[idx].take() {
-                    mirror.release(demand);
-                    let lease = lease_slot.take().expect("live lease");
-                    if idx % 2 == 0 {
-                        drop(lease);
-                    } else {
-                        lease.release();
-                    }
-                }
-            }
-            for (slot, ticket) in tickets.iter_mut().enumerate() {
-                // Cancelled tickets stay observable for the final poll.
-                if !dead.contains(&slot) {
-                    drop(ticket.take());
-                }
-            }
-            mirror.queued.clear();
-            mirror.assert_invariants(&ledger, &queue_grants);
-
-            for kind in ResourceKind::ALL {
-                let stats = ledger.stats(kind);
-                assert_eq!(stats.running, 0, "{kind} leaked a lease");
-                assert_eq!(stats.queue_depth, 0, "{kind} leaked a queued ticket");
-                assert_eq!(stats.evictions, 0, "no ttl is configured in this scenario");
-                assert_eq!(
-                    stats.hold_count, stats.admissions,
-                    "{kind}: every grant must release exactly once"
-                );
-                assert_eq!(
-                    stats.wait_count,
-                    queue_grants[slot_of(kind)],
-                    "{kind}: queue-wait observations must match poll grants"
-                );
-            }
-            assert!(!ledger.is_busy());
-            for slot in dead {
-                assert!(matches!(
-                    tickets[slot]
-                        .as_ref()
-                        .expect("cancelled ticket stays observable")
-                        .poll(),
-                    PollOutcome::Cancelled
-                ));
-            }
-
-            // The rendered exposition agrees with the counters (every 8th
-            // sequence, a cheap cross-check of the rendering path).
-            if seed % 8 == 0 {
-                let body = ledger.exposition();
-                for kind in ResourceKind::ALL {
-                    let stats = ledger.stats(kind);
-                    let k = kind.label();
-                    for (series, value) in [
-                        (
-                            format!("honkbox_ledger_queue_depth{{kind=\"{k}\"}}"),
-                            stats.queue_depth,
-                        ),
-                        (
-                            format!("honkbox_ledger_running{{kind=\"{k}\"}}"),
-                            stats.running,
-                        ),
-                        (
-                            format!("honkbox_ledger_admissions_total{{kind=\"{k}\"}}"),
-                            stats.admissions,
-                        ),
-                        (
-                            format!("honkbox_ledger_queue_evictions_total{{kind=\"{k}\"}}"),
-                            stats.evictions,
-                        ),
-                    ] {
-                        let line = format!("{series} {value}");
-                        assert!(body.contains(&line), "exposition missing {line:?}");
-                    }
-                }
-            }
-        }
-    }
-
-    /// Queue grants leave a kind's queue strictly in enqueue order: polls
-    /// in randomized order only ever grant the head, one grant per capacity
-    /// window, no matter how the waiter polls are interleaved.
-    #[test]
-    fn queue_grants_are_strictly_fifo_within_a_kind() {
-        let mut rng = Lcg::new(0xF10);
-        for n in 1..=6 {
-            let mut config = LedgerConfig::new();
-            config.kind_mut(ResourceKind::Sd).queue_cap = n;
-            let ledger = Ledger::with_config(config);
-            let holder = ledger.try_acquire(ResourceKind::Sd).expect("initial hold");
-            let tickets: Vec<Ticket<'_>> = (0..n)
-                .map(|_| ledger.enqueue(ResourceKind::Sd).expect("queued"))
-                .collect();
-
-            // While capacity is held, ANY poll order yields Waiting for all.
-            for _ in 0..(2 * n) {
-                let idx = rng.index(n);
-                assert!(matches!(tickets[idx].poll(), PollOutcome::Waiting));
-                assert!(tickets[idx].is_queued());
-            }
-
-            drop(holder);
-            // Grant rounds: exactly the head grants per round; later
-            // waiters never overtake.
-            let mut live: Vec<usize> = (0..n).collect();
-            let mut grant_order = Vec::new();
-            while !live.is_empty() {
-                let start = rng.index(live.len());
-                let mut granted = None;
-                for offset in 0..live.len() {
-                    let idx = live[(start + offset) % live.len()];
-                    match tickets[idx].poll() {
-                        PollOutcome::Granted(lease) => {
-                            assert!(granted.is_none(), "two grants in one capacity window");
-                            assert_eq!(idx, live[0], "a non-head waiter overtook the head");
-                            granted = Some(lease);
-                        }
-                        PollOutcome::Waiting => {}
-                        other => panic!("unexpected outcome {other:?} for waiter {idx}"),
-                    }
-                }
-                let lease = granted.expect("head must grant once capacity is free");
-                grant_order.push(live.remove(0));
-                drop(lease);
-                assert_eq!(
-                    ledger.stats(ResourceKind::Sd).queue_depth,
-                    u64c(live.len()),
-                    "queue depth must shrink by exactly one per grant"
-                );
-            }
-            assert_eq!(grant_order, (0..n).collect::<Vec<_>>());
-            let stats = ledger.stats(ResourceKind::Sd);
-            assert_eq!(stats.admissions, u64c(n + 1));
-            assert_eq!(stats.wait_count, u64c(n));
-            assert_eq!(stats.hold_count, u64c(n + 1));
-        }
-    }
-
-    /// REQ-6 best-effort ordering: the FAST path may barge past a queued
-    /// waiter when capacity is free — but the queue itself never grants out
-    /// of turn (asserted by `queue_grants_are_strictly_fifo_within_a_kind`).
-    #[test]
-    fn fast_path_may_barge_past_a_queued_waiter() {
-        let mut config = LedgerConfig::new();
-        config.kind_mut(ResourceKind::Sd).queue_cap = 2;
-        let ledger = Ledger::with_config(config);
-        let waiter = ledger.enqueue(ResourceKind::Sd).expect("queued");
-        let barger = ledger
-            .try_acquire(ResourceKind::Sd)
-            .expect("fast path barges");
-        assert!(matches!(waiter.poll(), PollOutcome::Waiting));
-        drop(barger);
-        let PollOutcome::Granted(lease) = waiter.poll() else {
-            panic!("the queued waiter grants once capacity frees");
-        };
-        assert_eq!(lease.kind(), ResourceKind::Sd);
-        drop(lease);
-    }
-
-    /// The TTL sweep evicts EXACTLY the expired waiters: none is left
-    /// queued past its bound, none still grants, and the freed capacity is
-    /// genuinely free.
-    #[test]
-    fn ttl_sweep_evicts_exactly_expired_waiters() {
-        for seed in 0..4u64 {
-            let mut rng = Lcg::new(seed);
-            let kind = rng.pick_kind();
-            let count = 1 + rng.index(4);
-            let mut config = LedgerConfig::new();
-            config.kind_mut(kind).ttl = Duration::from_millis(100);
-            config.kind_mut(kind).queue_cap = count;
-            let ledger = Ledger::with_config(config);
-            let holder = ledger.try_acquire(kind).expect("hold the slot");
-            let mut tickets = Vec::new();
-            for _ in 0..count {
-                tickets.push(ledger.enqueue(kind).expect("queued"));
-            }
-
-            // Nothing expired yet: the sweep is a no-op.
-            assert_eq!(ledger.sweep_expired(), 0);
-            assert_eq!(ledger.stats(kind).queue_depth, u64c(count));
-
-            std::thread::sleep(Duration::from_millis(160));
-            assert_eq!(ledger.sweep_expired(), count, "exactly the expired waiters");
-            let stats = ledger.stats(kind);
-            assert_eq!(stats.evictions, u64c(count));
-            assert_eq!(stats.queue_depth, 0);
-            assert_eq!(stats.admissions, 1, "no evicted waiter ever acquired");
-            for ticket in &tickets {
-                assert!(!ticket.is_queued());
-                assert!(matches!(ticket.poll(), PollOutcome::Cancelled));
-            }
-
-            drop(holder);
-            assert!(ledger.try_acquire(kind).is_ok(), "capacity genuinely free");
-        }
-    }
-
-    /// Expiry is per-waiter: a waiter that joined LATER survives a sweep
-    /// that evicts an older one, keeps its queue slot, and still grants at
-    /// the head afterwards.
-    #[test]
-    fn ttl_sweep_spares_fresh_waiters() {
-        let mut config = LedgerConfig::new();
-        config.kind_mut(ResourceKind::Llm).ttl = Duration::from_millis(250);
-        config.kind_mut(ResourceKind::Llm).queue_cap = 2;
-        let ledger = Ledger::with_config(config);
-        let holder = ledger.try_acquire(ResourceKind::Llm).expect("hold");
-        let stale = ledger.enqueue(ResourceKind::Llm).expect("queued");
-        std::thread::sleep(Duration::from_millis(150));
-        let fresh = ledger.enqueue(ResourceKind::Llm).expect("queued");
-        std::thread::sleep(Duration::from_millis(150));
-
-        assert_eq!(ledger.sweep_expired(), 1, "exactly the stale waiter");
-        assert!(matches!(stale.poll(), PollOutcome::Cancelled));
-        assert!(fresh.is_queued());
-        let stats = ledger.stats(ResourceKind::Llm);
-        assert_eq!(stats.evictions, 1);
-        assert_eq!(stats.queue_depth, 1);
-
-        drop(holder);
-        let PollOutcome::Granted(lease) = fresh.poll() else {
-            panic!("a fresh waiter still grants at the head after older ones were evicted");
-        };
-        drop(lease);
-        assert_eq!(ledger.stats(ResourceKind::Llm).wait_count, 1);
-    }
-
-    /// A demand that can never fit is rejected with `Oversized` naming the
-    /// binding dimension on BOTH paths (fast + queue), no matter how often
-    /// the caller retries, and never counts an admission.
-    #[test]
-    fn oversized_demand_is_never_admitted_on_any_path() {
-        for seed in 0..64u64 {
-            let mut rng = Lcg::new(seed);
-            let kind = rng.pick_kind();
-            let mut config = LedgerConfig::new();
-            config.capacities.gpu_slots = u32::try_from(1 + rng.below(2)).unwrap_or(1);
-            config.capacities.vram_bytes = 4096 * rng.below(2);
-            config.capacities.ram_bytes = 8192 * rng.below(2);
-            config.capacities.cpu_threads = 2 * rng.below(2);
-            let demand = Demand {
-                gpu_slots: u32::try_from(rng.below(3)).unwrap_or(0),
-                vram_bytes: 1024 * rng.below(5),
-                ram_bytes: 2048 * rng.below(5),
-                cpu_threads: u32::try_from(rng.below(3)).unwrap_or(0),
-            };
-            config.kind_mut(kind).demand = demand;
-            let caps = config.capacities;
-            let ledger = Ledger::with_config(config);
-
-            // Reference predicate: the binding dimension per the documented
-            // precedence (gpu slots, then vram, ram, cpu).
-            let gpu_over = u64::from(demand.gpu_slots) > u64::from(caps.gpu_slots);
-            let vram_over = caps.vram_bytes > 0 && demand.vram_bytes > caps.vram_bytes;
-            let ram_over = caps.ram_bytes > 0 && demand.ram_bytes > caps.ram_bytes;
-            let cpu_over = caps.cpu_threads > 0 && u64::from(demand.cpu_threads) > caps.cpu_threads;
-            let expected = if gpu_over {
-                "gpu slots"
-            } else if vram_over {
-                "vram budget"
-            } else if ram_over {
-                "ram budget"
-            } else if cpu_over {
-                "cpu threads"
-            } else {
-                ""
-            };
-
-            match ledger.try_acquire(kind) {
-                Err(AcquireError::Oversized { what }) => {
-                    assert_eq!(what, expected, "binding dimension for {demand:?}");
-                    assert!(matches!(
-                        ledger.enqueue(kind),
-                        Err(EnqueueError::Oversized { what }) if what == expected
-                    ));
-                    for _ in 0..3 {
-                        assert!(ledger.try_acquire(kind).is_err(), "never admitted on retry");
-                        assert!(matches!(
-                            ledger.enqueue(kind),
-                            Err(EnqueueError::Oversized { .. })
-                        ));
-                    }
-                    let stats = ledger.stats(kind);
-                    assert_eq!(stats.admissions, 0);
-                    assert_eq!(stats.running, 0);
-                    assert_eq!(
-                        stats.rejections_capacity, 8,
-                        "all fast-path and queue attempts count as capacity rejections"
-                    );
-                }
-                other => {
-                    assert!(
-                        expected.is_empty(),
-                        "oversized demand {demand:?} was admitted: {other:?}"
-                    );
-                }
-            }
-        }
-    }
-}
+/// `Ledger::resource_snapshot` contract (TASK-ledger-resource-snapshot).
+#[cfg(test)]
+#[path = "resource_snapshot_tests.rs"]
+mod resource_snapshot_tests;

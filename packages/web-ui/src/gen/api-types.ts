@@ -187,6 +187,42 @@ export type ChatRequest = {
    * `[swap] enabled = false`).
    */
   ttl_seconds?: bigint | null;
+  /**
+   * Additive Ollama-style residency override. Takes precedence over
+   * `ttl_seconds` when present; over-cap seconds are clamped, never a 400.
+   */
+  keep_alive?: string | number | null;
+  /**
+   * Per-request LLM feature knobs (TASK-llm-inference-feature-gating):
+   * each field is validated at admission against `GET /v1/capabilities`
+   * — an unknown knob or an above-capability value is a 400, never a
+   * silent clamp. `None` keeps the configured defaults.
+   */
+  features?: RequestFeatures | null;
+  /**
+   * Explicit K/V layout of a prefix the caller expects this pipeline to
+   * reuse. Absent = ordinary admission; present = exact identity+layout
+   * reuse, miss = ordinary admission, mismatch = 409.
+   */
+  prefix_layout?: PrefixLayoutSpec | null;
+};
+export type PrefixLayoutSpec = {
+  /**
+   * Cached prefix length in tokens.
+   */
+  prefix_tokens: number;
+  /**
+   * Number of cached transformer layers.
+   */
+  layers: number;
+  /**
+   * Per-layer K/V width.
+   */
+  kv_dim: number;
+  /**
+   * K/V element type: `"f16"` or `"q8_0"`. Unknown values are rejected.
+   */
+  quant: string;
 };
 export type ChatResponse = {
   /**
@@ -239,9 +275,13 @@ export type OpenAiChatRequest = {
   seed?: bigint | null;
   /**
    * Per-request residency advice; identical contract to
-   * [`ChatRequest::ttl_seconds`].
+   * `ChatRequest::ttl_seconds`.
    */
   ttl_seconds?: bigint | null;
+  /**
+   * Same additive override contract as `ChatRequest::keep_alive`.
+   */
+  keep_alive?: string | number | null;
   /**
    * `OpenAI` tool definitions (`REQ-3`). Non-empty arrays switch the
    * worker onto the tool-capable chat template: the model's tool-call
@@ -278,6 +318,11 @@ export type OpenAiChatRequest = {
    * disables). Wired when present.
    */
   top_k?: number | null;
+  /**
+   * Nucleus probability mass retained before temperature (`0 < top_p <= 1`).
+   * Wired when present; the attached llama-server backend rejects it locally.
+   */
+  top_p?: number | null;
   /**
    * Minimum probability for a token to be kept (llama.cpp `min_p`).
    * Wired when present.
@@ -321,6 +366,12 @@ export type OpenAiChatRequest = {
    * `dynatemp_range` is present.
    */
   dynatemp_exponent?: number | null;
+  /**
+   * Per-request LLM feature knobs — identical contract to the native
+   * `ChatRequest::features` (admission-validated against
+   * `/v1/capabilities`; unknown knob or above-capability value = 400).
+   */
+  features?: RequestFeatures | null;
 };
 export type FinishReason = "stop" | "length" | "tool_calls";
 export type OpenAiUsage = {
@@ -501,6 +552,11 @@ export type EmbeddingsRequest = {
    * `data[].index` one-to-one.
    */
   input: EmbeddingsInput;
+  /**
+   * Additive per-request residency override, same contract as
+   * `ChatRequest::keep_alive`.
+   */
+  keep_alive?: string | number | null;
 };
 export type EmbeddingsInput = string | Array<string>;
 export type EmbeddingsData = {
@@ -1002,7 +1058,7 @@ export type SynthesizeRequest = {
   sample_rate?: number | null;
   /**
    * Per-request residency budget for this model's swap entry, in seconds
-   * (NEW-8; same contract as [`ChatRequest::ttl_seconds`]). Over-cap
+   * (NEW-8; same contract as `ChatRequest::ttl_seconds`). Over-cap
    * values are clamped at the route; audio pipelines are startup-loaded
    * today, so the advice takes effect once per-kind swap lands.
    */
@@ -1062,7 +1118,15 @@ export type ModelKind =
   | "vae"
   | "stt"
   | "tts"
-  | "ocr";
+  | "ocr"
+  | "text-encoder"
+  | "tae"
+  | "vision-projector"
+  | "speculative-decoder"
+  | "upscaler"
+  | "control-lora"
+  | "ip-adapter"
+  | "unknown";
 export type ModelCapabilities = {
   /**
    * Chat-template conversation turns (an LLM pipeline can serve it).
@@ -1264,6 +1328,14 @@ export type ResidentModel = {
    */
   in_use: boolean;
   /**
+   * Effective idle-window budget in seconds; absent for pinned entries.
+   */
+  ttl_secs: bigint | null;
+  /**
+   * Last `keep_alive` override for this entry, echoed canonically.
+   */
+  requested_keep_alive: string | null;
+  /**
    * Estimated resident weight size in bytes, taken from the registry
    * scan's `bytes` for the slug (REQ-12). An **estimate** (on-disk
    * weight file size), never a measurement; absent when the catalog no
@@ -1307,6 +1379,40 @@ export type MemoryInfo = {
    * manager is off).
    */
   bytes_reserved: bigint | null;
+  /**
+   * Resident prefixes with verified identities and explicit K/V layouts.
+   */
+  prefix_layouts: Array<PrefixLayoutDiagnostic>;
+};
+export type PrefixLayoutDiagnostic = {
+  /**
+   * Verified identity key — never a bare slug or alias.
+   */
+  key: string;
+  /**
+   * Canonical registry slug the resident is booked under.
+   */
+  slug: string;
+  /**
+   * Cached prefix length in tokens.
+   */
+  prefix_tokens: number;
+  /**
+   * Cached layer count.
+   */
+  layers: number;
+  /**
+   * Per-layer K/V width.
+   */
+  kv_dim: number;
+  /**
+   * K/V element type (`"f16"` or `"q8_0"`).
+   */
+  quant: string;
+  /**
+   * Bytes of K/V per token implied by the layout.
+   */
+  bytes_per_token: bigint;
 };
 export type RunningModel = {
   /**
@@ -1476,6 +1582,17 @@ export type JobInfo = {
    * disappears with the live entry — this is not history or replay.
    */
   artifacts: Array<JobArtifactRef> | null;
+  /**
+   * Coarse lifecycle phase at snapshot time (additive). `running` and
+   * `cancel_requested` are derived from the cancel token at snapshot
+   * time; a marked token is a request, never proof of an early stop.
+   */
+  phase?: string | null;
+  /**
+   * Whether a cancel token was marked at snapshot time (additive).
+   * Independent of `interruptible` and of whether work stopped early.
+   */
+  cancelled_token?: boolean | null;
 };
 export type JobList = {
   /**
@@ -1833,6 +1950,20 @@ export type Capabilities = {
    */
   blender_limits: BlenderLimitsCapability | null;
   /**
+   * Enforced `OpenSCAD` prop-job bounds (`POST /v1/jobs/openscad`): output
+   * bytes, wall-clock timeouts, dimensions and cylinder resolution. The
+   * values are read from the route's own limits so the advertisement
+   * cannot drift from enforcement. Additive optional field per the API
+   * version policy above.
+   */
+  openscad_limits: OpenScadLimitsCapability | null;
+  /**
+   * Command-block registry surface: registered ids derived from the
+   * server-owned catalog, NOT a runtime-availability claim. Additive
+   * optional field per the version policy above.
+   */
+  command_blocks: CommandBlocksCapability | null;
+  /**
    * Where the generated `OpenAPI` document lives.
    */
   openapi: string;
@@ -1858,6 +1989,36 @@ export type BlenderLimitsCapability = {
    * Largest wall-clock bound a request may ask for, in seconds.
    */
   max_timeout_secs: bigint;
+};
+export type OpenScadLimitsCapability = {
+  /**
+   * Largest STL artifact set a job may produce, in bytes.
+   */
+  max_output_bytes: bigint;
+  /**
+   * Wall-clock bound applied when the request names no timeout, in seconds.
+   */
+  default_timeout_secs: bigint;
+  /**
+   * Largest wall-clock bound a request may ask for, in seconds.
+   */
+  max_timeout_secs: bigint;
+  /**
+   * Smallest box dimension or cylinder diameter/height, in millimetres.
+   */
+  min_dimension_mm: number;
+  /**
+   * Largest box dimension or cylinder diameter/height, in millimetres.
+   */
+  max_dimension_mm: number;
+  /**
+   * Smallest cylinder segment count.
+   */
+  min_segments: number;
+  /**
+   * Largest cylinder segment count.
+   */
+  max_segments: number;
 };
 export type LicenseCapability = {
   /**
@@ -1966,6 +2127,29 @@ export type FeatureFlags = {
    */
   events: boolean;
   /**
+   * `MoE` expert cache: `true` only when the build compiled the
+   * `llm-moe-cache` feature AND a `[llm]` `moe_cache_*` knob is set —
+   * the knobs are config-only (no request override); the worker refuses
+   * a configured cache loudly when the feature is compiled out.
+   */
+  moe_cache: boolean;
+  /**
+   * KV cache element types this server accepts on a chat request
+   * (`features.kv_cache_quant`), sorted, always containing `f16`. The
+   * quantized/`bf16` types appear only when the real llama.cpp pipeline
+   * backs the chat route; a request naming anything outside this list
+   * is the named `capability_unavailable` 400.
+   */
+  kv_quant: Array<string>;
+  /**
+   * Speculative decoding (`features.spec_decoding`). `enabled` mirrors
+   * the `llm-spec-decode` compile feature (FALSE until step 5 of
+   * TASK-llm-speculative-model-draft lands); `max_draft` is the
+   * advertised draft bound (`0` = none advertised → any requested
+   * depth above 0 is the named 400).
+   */
+  spec_decoding: SpecDecodingCapability;
+  /**
    * Silero VAD in the audio worker (compile feature `vad`).
    */
   vad: boolean;
@@ -1980,6 +2164,12 @@ export type FeatureFlags = {
    * 501 otherwise.
    */
   blender: boolean;
+  /**
+   * Typed `OpenSCAD` prop jobs (`POST /v1/jobs/openscad`). `true` only when
+   * a compatible `OpenSCAD` engine is installed and probed; the route
+   * answers a named 501 otherwise.
+   */
+  openscad: boolean;
   /**
    * Artifact delivery (artifact store routes). `true` exactly when the
    * artifact store (data dir) is present; without a resolved data dir
@@ -2015,6 +2205,48 @@ export type FeatureFlags = {
    * take a GPU slot themselves.
    */
   residency_control: boolean;
+};
+export type SpecDecodingCapability = {
+  /**
+   * `true` only when this build compiles the `llm-spec-decode` wiring.
+   * A request asking for spec decoding against `false` is the named
+   * `capability_unavailable` 400 — never a silently ignored knob.
+   */
+  enabled: boolean;
+  /**
+   * Advertised maximum draft depth; `0` = none advertised (any
+   * requested depth above 0 is a 400). Grows when step 5 measures and
+   * wires the draft sessions.
+   */
+  max_draft: number;
+};
+export type RequestFeatures = {
+  /**
+   * Speculative decoding request (draft sessions). Rejected with the
+   * named `capability_unavailable` 400 unless
+   * `capabilities.features.spec_decoding.enabled` is `true`.
+   */
+  spec_decoding?: SpecDecodingFeatures | null;
+  /**
+   * KV cache element type for this request (`f16`/`q8_0`/`q4_0`/`bf16`/
+   * `iq4_nl`). Must be one of the advertised
+   * `capabilities.features.kv_quant` types; the override replaces the
+   * configured default for this request (a resident built with another
+   * type is reloaded, never reused).
+   */
+  kv_cache_quant?: string | null;
+};
+export type SpecDecodingFeatures = {
+  /**
+   * Ask for speculative decoding on this request.
+   */
+  enabled: boolean;
+  /**
+   * Requested draft depth; must be `<=` the advertised
+   * `spec_decoding.max_draft` (`0` = none advertised → any `>0`
+   * is a 400). Absent = the server default.
+   */
+  max_draft?: number | null;
 };
 export type VisionFeature = {
   /**
@@ -2602,6 +2834,163 @@ export type BlenderJobCompletionProgress = {
    */
   event: string;
 };
+export type OpenScadProp = {
+  "kind": "box";
+  /**
+   * Width in millimetres.
+   */
+  width_mm: number;
+  /**
+   * Depth in millimetres.
+   */
+  depth_mm: number;
+  /**
+   * Height in millimetres.
+   */
+  height_mm: number;
+} | {
+  "kind": "cylinder";
+  /**
+   * Diameter in millimetres.
+   */
+  diameter_mm: number;
+  /**
+   * Height in millimetres.
+   */
+  height_mm: number;
+  /**
+   * Number of segments around the circumference.
+   */
+  segments: number;
+};
+export type OpenScadJobRequest = {
+  /**
+   * The manifest schema version the caller expects (currently `1`).
+   */
+  manifest: number;
+  /**
+   * The closed parametric prop to generate.
+   */
+  prop: OpenScadProp;
+  /**
+   * The exact engine version contract; checked before `OpenSCAD` starts.
+   */
+  engine: OpenScadEngine;
+  /**
+   * The output limits the caller expects. STL is the only v1 output.
+   */
+  output: OpenScadOutput;
+  /**
+   * The job's wall-clock bound in seconds. Omitted uses the advertised
+   * default; the process group is killed when it expires.
+   */
+  timeout_secs?: bigint | null;
+};
+export type OpenScadEngine = {
+  /**
+   * The exact `OpenSCAD` version the caller expects (e.g. `"2021.01"`).
+   */
+  openscad_version: string;
+};
+export type OpenScadOutput = {
+  /**
+   * The byte cap for the produced STL artifact.
+   */
+  max_bytes: bigint;
+};
+export type OpenScadJobAccepted = {
+  /**
+   * Registry job id (`job_<ulid>`); matches `GET /v1/jobs`, the
+   * `X-Job-Id` header and the cancel route while the job is live.
+   */
+  job_id: string;
+  /**
+   * The state at acceptance: always `"queued"`.
+   */
+  status: string;
+  /**
+   * Bundle id (ULID) under `<data_dir>/jobs/{bundle}/` — the manifest and
+   * STL artifact land there. Absent when bundles are disabled.
+   */
+  bundle?: string | null;
+};
+export type OpenScadJobCompletion = {
+  /**
+   * The manifest schema version (currently `1`).
+   */
+  manifest: number;
+  /**
+   * The `OpenSCAD` version that ran the job.
+   */
+  openscad_version: string;
+  /**
+   * The recipe version that ran the job (currently `"prop/v1"`).
+   */
+  recipe_version: string;
+  /**
+   * The sha256 of the generated recipe bytes that ran the job.
+   */
+  recipe_sha256: string;
+  /**
+   * The canonical job parameters, echoed back.
+   */
+  job: OpenScadJobCompletionJob;
+  /**
+   * The produced artifacts, in recipe order.
+   */
+  artifacts: Array<OpenScadJobCompletionArtifact>;
+  /**
+   * Non-fatal notes from the recipe.
+   */
+  warnings: Array<string>;
+  /**
+   * Geometry statistics computed from the produced STL.
+   */
+  stats: OpenScadJobCompletionStats;
+};
+export type OpenScadJobCompletionJob = {
+  /**
+   * The canonical prop that ran, without any executable recipe text.
+   */
+  prop: OpenScadProp;
+};
+export type OpenScadJobCompletionArtifact = {
+  /**
+   * The bundle file name (never a staging path).
+   */
+  name: string;
+  /**
+   * What it is (`"stl"` in v1).
+   */
+  kind: string;
+  /**
+   * Its size in bytes.
+   */
+  bytes: bigint;
+  /**
+   * Its sha256 (of the bundle bytes).
+   */
+  sha256: string;
+  /**
+   * Content-addressed id of the promoted artifact in the registry
+   * (`GET /v1/artifacts/{id}/bytes`).
+   */
+  artifact_id: string;
+};
+export type OpenScadJobCompletionStats = {
+  /**
+   * Number of triangles in the STL.
+   */
+  triangles: bigint;
+  /**
+   * Minimum mesh corner `[x, y, z]`, in millimetres.
+   */
+  min_mm: [number, number, number];
+  /**
+   * Maximum mesh corner `[x, y, z]`, in millimetres.
+   */
+  max_mm: [number, number, number];
+};
 export type NsfwCapability = {
   /**
    * `true` when NSFW classification is available in this build.
@@ -2679,6 +3068,76 @@ export type NsfwAnnotation = {
    */
   model_version: string;
 };
+export type ResourceAmounts = {
+  /**
+   * Shared GPU slots the ledger admits against.
+   */
+  gpu_slots: number;
+  /**
+   * VRAM budget in bytes; `null` = unmanaged.
+   */
+  vram_bytes: bigint | null;
+  /**
+   * RAM budget in bytes; `null` = unmanaged.
+   */
+  ram_bytes: bigint | null;
+  /**
+   * CPU thread budget; `null` = unmanaged.
+   */
+  cpu_threads: bigint | null;
+};
+export type CommittedResources = {
+  /**
+   * GPU slots held by live leases.
+   */
+  gpu_slots: bigint;
+  /**
+   * Estimated VRAM bytes pinned by live leases.
+   */
+  vram_bytes: bigint;
+  /**
+   * Estimated RAM bytes pinned by live leases.
+   */
+  ram_bytes: bigint;
+  /**
+   * CPU worker threads occupied by live leases.
+   */
+  cpu_threads: bigint;
+};
+export type LedgerKindResources = {
+  /**
+   * Fixed kind label (`sd`, `llm`, `ocr`, `embed`, `rag`, `comfy`,
+   * `blender`, `3d`, `training`) — the closed ledger vocabulary, never
+   * user data.
+   */
+  kind: string;
+  /**
+   * Estimated resources committed to this kind's live leases.
+   */
+  committed: CommittedResources;
+  /**
+   * Waiters currently queued for this kind.
+   */
+  queue_depth: bigint;
+  /**
+   * Leases currently held for this kind.
+   */
+  running: bigint;
+};
+export type LedgerResourceSnapshot = {
+  /**
+   * Configured ceilings.
+   */
+  capacities: ResourceAmounts;
+  /**
+   * Sum of every live lease's admission estimate.
+   */
+  committed: CommittedResources;
+  /**
+   * One row per kind, in the fixed ledger kind order.
+   */
+  per_kind: Array<LedgerKindResources>;
+};
 export type QueueJob = {
   /**
    * Public job id, when the ticket has one; absent for queued ledger
@@ -2723,6 +3182,12 @@ export type QueueSnapshot = {
    * Current queue wait bound in seconds.
    */
   queue_wait_secs: bigint;
+  /**
+   * Resource-ledger snapshot (configured vs committed, aggregate and per
+   * kind); committed values are sums of admission estimates, not
+   * measurements.
+   */
+  resources: LedgerResourceSnapshot;
 };
 export type RerankRequest = {
   /**
@@ -2836,6 +3301,88 @@ export type FizgigTrainStatus = {
    * Current stage: `latents`, `text`, `train`, `done` or `none`.
    */
   stage: string;
+  /**
+   * Bundle directory relative to the data dir, once artifacts land.
+   */
+  bundle?: string | null;
+  /**
+   * Bounded failure reason, when the run failed.
+   */
+  error?: string | null;
+};
+export type TrainProfile = "llm-sft" | "llm-dpo";
+export type TrainExport = "adapter" | "merged-gguf";
+export type TrainState = "queued" | "running" | "completed" | "failed" | "cancelled";
+export type TrainStage = "pending" | "train" | "merge" | "convert" | "smoke_eval" | "done";
+export type TrainRequest = {
+  /**
+   * Trainer profile; must be allowlisted by the operator.
+   */
+  trainer: TrainProfile;
+  /**
+   * Base model path or registry slug, confined to `HONKBOX_TRAIN_MODELS`.
+   */
+  base: string;
+  /**
+   * Dataset directory, confined to `HONKBOX_TRAIN_DATASETS`.
+   */
+  dataset_dir: string;
+  /**
+   * Output basename: 1..=64 ASCII letters, digits, `_` or `-`.
+   */
+  output_name: string;
+  /**
+   * Training epochs (1..=20).
+   */
+  epochs: number;
+  /**
+   * `LoRA` rank (1..=128).
+   */
+  rank: number;
+  /**
+   * Sequence length (512..=8192).
+   */
+  seq_len: number;
+  /**
+   * Finite learning rate in 1e-6..=1e-3.
+   */
+  learning_rate: number;
+  /**
+   * Deterministic seed; `0` when omitted.
+   */
+  seed: bigint;
+  /**
+   * Artifact to export.
+   */
+  export: TrainExport;
+  /**
+   * Run the smoke eval after export; `true` when omitted.
+   */
+  smoke_eval: boolean;
+};
+export type TrainAccepted = {
+  /**
+   * Id used by the status and cancel routes.
+   */
+  job_id: string;
+  /**
+   * Lifecycle state at acknowledgement, always `queued`.
+   */
+  state: TrainState;
+};
+export type TrainStatus = {
+  /**
+   * The job id from [`TrainAccepted`].
+   */
+  job_id: string;
+  /**
+   * Current lifecycle state.
+   */
+  state: TrainState;
+  /**
+   * Current stage; `pending` before the first child starts.
+   */
+  stage: TrainStage;
   /**
    * Bundle directory relative to the data dir, once artifacts land.
    */
@@ -3136,4 +3683,383 @@ export type GenerationRecordList = {
    * Whether more records follow this page.
    */
   has_more: boolean;
+};
+export type BlockPortType =
+  | "text"
+  | "number"
+  | "u64"
+  | "bool"
+  | "enum"
+  | "model"
+  | "artifact"
+  | "artifact_list";
+export type BlockVerificationState =
+  | "registered"
+  | "contract_validated"
+  | "conformance_recorded"
+  | "runtime_available"
+  | "runtime_verified";
+export type BlockValue = {
+  "kind": "text";
+  /**
+   * Bounded UTF-8 string.
+   */
+  value: string;
+} | {
+  "kind": "number";
+  /**
+   * Rejects NaN/±Infinity on deserialize.
+   */
+  value: number;
+} | {
+  "kind": "u64";
+  /**
+   * Integer value.
+   */
+  value: bigint;
+} | {
+  "kind": "bool";
+  /**
+   * Boolean value.
+   */
+  value: boolean;
+} | {
+  "kind": "enum";
+  /**
+   * One of the values declared by the port.
+   */
+  value: string;
+} | {
+  "kind": "model";
+  /**
+   * Registry slug; never a filesystem path.
+   */
+  slug: string;
+} | {
+  "kind": "artifact";
+  /**
+   * Content-addressed artifact id (64 lowercase hex chars).
+   */
+  artifact_id: string;
+} | {
+  "kind": "artifact_list";
+  /**
+   * Content-addressed artifact ids.
+   */
+  artifact_ids: Array<string>;
+};
+export type PortDescriptor = {
+  /**
+   * Stable within the descriptor (e.g. `prompt`, `model`, `artifacts`).
+   */
+  name: string;
+  /**
+   * The only wire shape this port accepts.
+   */
+  port_type: BlockPortType;
+  /**
+   * Whether stage admission must supply this input.
+   */
+  required: boolean;
+  /**
+   * Optional typed default; absent means no default is advertised.
+   */
+  default?: BlockValue | null;
+  /**
+   * Upper bound for `ArtifactList`/repeated values, when bounded.
+   */
+  max_items?: number | null;
+  /**
+   * Optional media annotation (e.g. `image/png`), never a decoder promise.
+   */
+  media?: string | null;
+};
+export type BlockEffect = "artifact_write" | "cpu_work" | "gpu_work";
+export type BlockLimits = {
+  /**
+   * Longest image edge, in pixels.
+   */
+  max_edge_px?: number | null;
+  /**
+   * Number of images produced per call.
+   */
+  max_outputs?: number | null;
+  /**
+   * Diffusion steps per image.
+   */
+  max_steps?: number | null;
+  /**
+   * Classifier-free guidance upper bound.
+   */
+  max_cfg?: number | null;
+  /**
+   * Total decoded pixels per image (edge × edge), when bounded.
+   */
+  max_total_pixels?: bigint | null;
+  /**
+   * Artifact ids emitted in one call.
+   */
+  max_artifacts?: number | null;
+};
+export type BlockVerification = {
+  /**
+   * Highest honestly reached state.
+   */
+  state: BlockVerificationState;
+  /**
+   * Machine-checkable evidence identifiers (empty when registered-only).
+   */
+  evidence?: Array<string>;
+};
+export type BlockDescriptor = {
+  /**
+   * Stable id (e.g. `image.generate`), unique per server catalog.
+   */
+  id: string;
+  /**
+   * Contract version (e.g. `1`); bump on any wire-shape change.
+   */
+  version: string;
+  /**
+   * Self-hash of the descriptor with this field zeroed.
+   */
+  sha256: string;
+  /**
+   * Short human title.
+   */
+  title: string;
+  /**
+   * Honest description naming the route whose contract this carries.
+   */
+  description: string;
+  /**
+   * Declared inputs.
+   */
+  inputs: Array<PortDescriptor>;
+  /**
+   * Declared outputs.
+   */
+  outputs: Array<PortDescriptor>;
+  /**
+   * Declared side effects.
+   */
+  effects: Array<BlockEffect>;
+  /**
+   * Referenced resource-profile id; the profile itself is not defined here.
+   */
+  resource_profile: string;
+  /**
+   * Backend/tool capability ids this block needs; never an availability claim.
+   */
+  requirements: Array<BlockRequirement>;
+  /**
+   * Whether a failed run may be retried under a new job id.
+   */
+  retryable: boolean;
+  /**
+   * Whether an in-flight run honours the cancel token.
+   */
+  cancellable: boolean;
+  /**
+   * Route-enforced limits.
+   */
+  limits: BlockLimits;
+  /**
+   * Honest verification state.
+   */
+  verification: BlockVerification;
+};
+export type BlockDescriptorList = {
+  /**
+   * Catalog schema version; bump on catalog-wide wire changes.
+   */
+  schema_version: number;
+  /**
+   * Registered descriptors.
+   */
+  blocks: Array<BlockDescriptor>;
+};
+export type BlockRequirement = "sd_pipeline" | "artifact_store" | "cpu_ops";
+export type BlockRef = {
+  /**
+   * Referenced block id.
+   */
+  id: string;
+  /**
+   * Exact block version; no implicit "latest" resolution.
+   */
+  version: string;
+};
+export type ScenarioDescriptor = {
+  /**
+   * Stable scenario id.
+   */
+  id: string;
+  /**
+   * Contract version.
+   */
+  version: string;
+  /**
+   * Self-hash with `sha256` zeroed (same rule as `BlockDescriptor`).
+   */
+  sha256: string;
+  /**
+   * Short human title.
+   */
+  title: string;
+  /**
+   * Honest description of the scenario's contract.
+   */
+  description: string;
+  /**
+   * Ordered, version-pinned block references.
+   */
+  blocks: Array<BlockRef>;
+  /**
+   * Typed scenario inputs.
+   */
+  slots: Array<PortDescriptor>;
+  /**
+   * Typed scenario outputs.
+   */
+  outputs: Array<PortDescriptor>;
+  /**
+   * Referenced resource-envelope id; not a reservation.
+   */
+  resource_envelope: string;
+  /**
+   * Honest verification state.
+   */
+  verification: BlockVerification;
+};
+export type ScenarioDescriptorList = {
+  /**
+   * Scenario catalog schema version.
+   */
+  schema_version: number;
+  /**
+   * Registered scenario descriptors, sorted by `(id, version)`.
+   */
+  scenarios: Array<ScenarioDescriptor>;
+};
+export type CommandBlocksCapability = {
+  /**
+   * Block catalog schema version.
+   */
+  schema_version: number;
+  /**
+   * Registered `id@version` strings in catalog order.
+   */
+  blocks: Array<string>;
+  /**
+   * Registered scenario `id@version` strings in catalog order.
+   */
+  scenarios: Array<string>;
+};
+export type CommandInput = { "data_uri": string; } | {
+  "artifact_id": {
+    /**
+     * Content-addressed artifact id from a prior run.
+     */
+    artifact_id: string;
+  };
+} | {
+  "stage": {
+    /**
+     * Zero-based index of the upstream stage.
+     */
+    stage: number;
+  };
+};
+export type CommandStage = {
+  /**
+   * Registered block id (for example `image.resize`).
+   */
+  block: string;
+  /**
+   * Exact catalog version — no implicit "latest" resolution.
+   */
+  version: string;
+  /**
+   * The op plus its params (see [`ImageOpCommand`]).
+   */
+  op: ImageOpCommand;
+  /**
+   * Exactly one input; later stages reference an earlier stage's output.
+   */
+  inputs: Array<CommandInput>;
+};
+export type CommandRequest = {
+  /**
+   * Caller-chosen idempotency key, `1..=128` characters.
+   */
+  request_id: string;
+  /**
+   * Two-stage linear plan, in execution order.
+   */
+  stages: Array<CommandStage>;
+  /**
+   * Free-form caller identity recorded in the durable claim, never read.
+   */
+  client?: string | null;
+};
+export type CommandStageResult = {
+  /**
+   * Zero-based stage index.
+   */
+  stage: number;
+  /**
+   * Block id executed by this stage.
+   */
+  block: string;
+  /**
+   * Exact catalog version executed.
+   */
+  version: string;
+  /**
+   * Content-addressed artifact id of the committed output.
+   */
+  artifact_id: string;
+  /**
+   * SHA-256 hex digest of the committed bytes.
+   */
+  sha256: string;
+  /**
+   * Committed output size in bytes.
+   */
+  size_bytes: bigint;
+};
+export type CommandResponse = {
+  /**
+   * Completion/acceptance time, Unix seconds.
+   */
+  created: bigint;
+  /**
+   * Registry job id (`job_<ulid>`); matches `X-Job-Id` and `/v1/jobs`.
+   */
+  job_id: string;
+  /**
+   * Effective idempotency key, verbatim.
+   */
+  request_id: string;
+  /**
+   * Canonical hash of the original command plan.
+   */
+  command_sha256: string;
+  /**
+   * Hash of the resolved plan (identical to `command_sha256` this slice).
+   */
+  plan_sha256: string;
+  /**
+   * `accepted` until execution settles, then `completed` or `failed`.
+   */
+  status: string;
+  /**
+   * Per-stage committed artifacts; present once execution completes.
+   */
+  stages?: Array<CommandStageResult> | null;
+  /**
+   * Named failure message; present only when `status` is `failed`.
+   */
+  error?: string | null;
 };

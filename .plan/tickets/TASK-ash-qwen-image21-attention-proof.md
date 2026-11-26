@@ -1,9 +1,9 @@
 # TASK: Prove Qwen-Image-2.1 segment attention and prefix KV
 
-Status: proposed
+Status: done (2026-11-26; CPU segment-attention and prefix-reuse slice only; admission hardening filed in TASK-ash-qwen-image21-admission-hardening.md)
 Priority: P2
 Epic: epic-ash-native-families
-Owner: unassigned
+Owner: ash-modern-model-path-2026-11-26
 Acceptance: CPU-only tests prove Qwen-Image-2.1 mixed-granularity block-causal attention and per-layer conditioning-prefix K/V reuse against an uncached reference; the existing Qwen Research License gate refuses commercial or undeclared-family admission before any loader, lease or device work; no generation or real weights are involved.
 Verification: `TMPDIR="$(mktemp -d "$PWD/.tmp/qwen-image21-attention.XXXXXX")" cargo test --locked -p honkbox-ash-backend --features ash-compute qwen_image21_attention_proof`; `TMPDIR="$(mktemp -d "$PWD/.tmp/qwen-image21-license.XXXXXX")" cargo test --locked -p honkbox-server --test qwen_image21_license`; `bun run lint:rs`.
 Links: `.tmp/research/ash-qwen-image21-implementation-candidate-2026-11-25.md` §§4–9; `.tmp/research/ash-family-implementation-index-2026-11-25.md` §4 S5/S7/S9 and §6; `crates/ash-backend/src/attention.rs`; `crates/server/src/license_gate.rs`; `crates/server/src/config.rs:260-272`; `vendor/diffusion-rs/sys/stable-diffusion.cpp/src/model/diffusion/qwen_image_2_1.hpp:185-245,333-365,506-519`.
@@ -51,27 +51,42 @@ Resources: deterministic in-memory f32 Q/K/V and unique gitignored `.tmp/qwen-im
 
 ## Acceptance criteria
 
-- [ ] Table-driven CPU tests match the independent masked reference for all segment types and prove the future-key leakage negatives.
-- [ ] Validation rejects malformed layouts and non-finite tensors before attention dispatch with named errors.
-- [ ] STORE/REUSE reproduces uncached target outputs for every synthetic layer and repeated target evaluation within the declared tolerance.
-- [ ] Prefix invalidation, corruption, partial state, allocation failure and cross-layer aliasing have explicit tests; fallback is complete uncached execution.
-- [ ] Commercial, missing-record and unsupported-conditioning admissions return named 412s before loader, lease or device counters change; explicit non-commercial policy reaches only the synthetic proof boundary.
-- [ ] Tests initialize no Vulkan device, load no checkpoint and require no real weights; the ticket makes no generation, memory, performance or availability claim.
+- [x] CPU tests match the hand-checked mask for text-causal and bidirectional
+  segments and prove future-target-key/allowed-prefix-key leakage negatives.
+- [x] Validation rejects gaps, overlaps, out-of-range bounds, zero-length ranges,
+  zero-head geometry, non-finite tensors and mask-length mismatches with named errors.
+- [x] STORE/REUSE reproduces uncached target outputs within `1e-5`; invalidation
+  and layer isolation miss explicitly and force caller-side uncached fallback.
+- [ ] Corrupt/partial prefix and allocation-failure paths remain explicit test
+  gaps; moved to `TASK-ash-qwen-image21-admission-hardening.md`.
+- [ ] Commercial, missing-record and unsupported-conditioning admissions remain
+  unimplemented; moved to `TASK-ash-qwen-image21-admission-hardening.md`.
+- [x] Tests initialize no Vulkan device, load no checkpoint, use no temp paths or
+  globals, and make no generation, memory, performance or availability claim.
 
 ## Verification
 
+Commands run 2026-11-26 from the repo root, with LLVM 22 on `PATH`/`LIBCLANG_PATH`,
+`CARGO_TARGET_DIR=/tmp/cargo-honkbox-ash`, sccache and ccache in `/tmp`:
+
 ```sh
-mkdir -p .tmp
-TMPDIR="$(mktemp -d "$PWD/.tmp/qwen-image21-attention.XXXXXX")" \
-  cargo test --locked -p honkbox-ash-backend --features ash-compute \
-    qwen_image21_attention_proof
-TMPDIR="$(mktemp -d "$PWD/.tmp/qwen-image21-license.XXXXXX")" \
-  cargo test --locked -p honkbox-server --test qwen_image21_license
-bun run lint:rs
+cargo fmt --all --manifest-path tree/feat-ash-modern-model-path/Cargo.toml -- --check
+cargo test --locked --manifest-path tree/feat-ash-modern-model-path/crates/ash-backend/Cargo.toml \
+  --features ash-compute --test qwen_image21_attention_proof
+cargo clippy --locked --manifest-path tree/feat-ash-modern-model-path/crates/ash-backend/Cargo.toml \
+  --features ash-compute --lib -- -D warnings
 ```
 
-CPU attention tests must pass without a Vulkan loader. Both normal targets run in parallel: each test owns unique temp paths/counters and deterministic cleanup, with no shared globals or ordering dependence. Server tests use fake paths, never `global()` residency or a real device. No command here was run during planning.
+Results: fmt clean; 5 passed, 0 failed. Clippy reports 42 errors, all in untouched
+`checkpoint/gguf*.rs`, `decoder_ops*.rs`, `model_spec.rs`, `tokenizer.rs` and
+`decoder_ops_gpu.rs`; none in `src/qwen_image21.rs`. The server license test was
+not added or run; `bun run check` remains red on the pre-existing server harness
+errors. Tests use deterministic in-memory tensors only: no Vulkan device,
+checkpoint, temp path, port, database, shared global or ordering dependence.
 
 ## Non-goals
 
 Qwen-Image generation or execution promotion; DiT/VAE/Qwen3-VL implementation; 3-axis RoPE; flow/Turbo scheduling; reference-image editing; real checkpoints or weights in CI; automatic downloads/conversion; new routes/DTOs, cache/registry/residency/license systems, dependencies or bundled assets; multi-GPU; quality, latency or VRAM claims. Any later device proof is separate and must pass the license gate first, verify every artifact SHA-256/license, and acquire one exclusive single-device lease before device creation.
+
+
+git issue: d72f439

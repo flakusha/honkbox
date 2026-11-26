@@ -32,3 +32,6 @@ Resources: deterministic CPU vectors and existing synthetic Ash tests; no checkp
 ## Non-goals
 
 Full SD1.5 parity, SD2/SDXL generation, VAE rescaling, performance work, model downloads or HTTP exposure.
+
+
+git issue: ee1daec

@@ -1,0 +1,67 @@
+# EPIC: llama.cpp Vulkan performance
+
+Status: proposed
+Priority: P1
+Owner: unassigned
+Research: `.tmp/research/llamacpp-forks-vulkan-approach-2026-12-02.md` (§1 ranked table, §3 Vulkan-build track, §4 own-side track),
+`.tmp/research/raw-fork-survey-2026-12-02.md`,
+`.tmp/research/raw-basinkv-obit-2026-12-02.md`,
+`.tmp/research/raw-atomic-beellama-2026-12-02.md`
+
+## Scope
+
+Turn the fork-survey research into a measured, gated performance lane on the
+vendored llama.cpp Vulkan build: a ceiling/soak bench harness first (the gate
+for everything else), then the vendor bump 0.11.0 → 0.12.0 with a layered
+patch process, then cheap config/wrapper wins (MoE expert cache, KV type
+widening, model-based speculative decode) and operator surfaces
+(capabilities honesty, feature gating). Every throughput number in the
+research is self-reported on CUDA/HIP/UMA hardware; honkbox has no Vulkan LLM
+baseline until step 1 runs (research §1, §5 item 9).
+
+## Ordered steps
+
+1. `TASK-llm-bench-harness.md` (P0) — ceiling roofline, interleaved
+   control/candidate bench, needle + full-KV soak, logits dump for the KLD
+   gate. Gate for all later steps.
+2. `TASK-vendor-llama-cpp-sys-bump-0.12.0.md` (P1) — bump the pin to 0.12.0
+   (29 upstream ggml-vulkan commits + CPU-share MoE cache + DFlash2);
+   `TASK-vendor-patch-stack-layering-kld-gate.md` (P1) is its process
+   companion: layered F0–F4 patch naming with a per-patch KLD + t/s gate.
+3. `TASK-llm-moe-cache-exposure.md` (P1) — safe wrapper builder for
+   `moe_cache_size` / CPU-share; llm-worker policy.
+4. `TASK-llm-kv-type-widening.md` (P2) — widen `KvQuant` behind measured KLD
+   + t/s from step 1.
+5. `TASK-llm-speculative-model-draft.md` (P2) — wire the wrapper
+   `MtpSession`/`Eagle3Session`; ngram spike stays the draftless path.
+6. `TASK-llm-prefix-kv-reuse.md` (P2, existing ticket, epic-llm-expansion) —
+   prefix/KV reuse; `TASK-llm-kv-spill-policy.md` already exists and is not
+   recreated here.
+7. Operator axis: `FEAT-llm-capabilities-surface.md` (P1) — surface enabled
+   features + measured ceilings in `/v1/capabilities` and the web UI;
+   `TASK-llm-inference-feature-gating.md` (P2) — design decision: cargo
+   features vs per-request `features` field.
+
+## Non-goals (research verdict rows 8–13)
+
+KVarN, TurboQuant (measured ppl failure, research [C]), MLA/mallard, bounded
+KV hot slab, NVMe expert streaming, NUMA split, two-GPU pipeline — all
+deferred until the bench harness shows a measured need. CUDA/HIP kernel text
+is never ported. No tooling change to `scripts/vendor-patches.ts` unless a
+gate step proves one needed.
+
+## Acceptance
+
+No performance claim is accepted without a number from the step-1 harness on
+the operator hardware: ceiling %, interleaved-control medians, needle pass
+rate, soak stability. Every vendor patch is independently revertible, KLD-gated
+against the unpatched build on a pinned tiny GGUF, and carries a provenance
+header + NOTICE entry. Feature advertisement never exceeds the measured truth
+(`/v1/capabilities`).
+
+## Verification
+
+Per-ticket commands first (`bun run test:server`, `cargo test --locked -p
+honkbox-llm-worker`, `bun run codegen:check`, `bun scripts/vendor-patches.ts
+sync --dry-run`, lavapipe build), then `bun run ci`. Real-GPU runs isolated
+to one selected device; no CI downloads; `.tmp/` scratch only.

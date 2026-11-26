@@ -1,0 +1,55 @@
+# Layer: F1 (plumbing — safe wrapper builder, no C++ change)
+# Upstream-PR: none (llama.cpp ships `moe_cache_cpu_share` in
+#   `llama_context_params` since #30966 / `--moe-cache-cpu-share`, but
+#   llama-cpp-rs 0.12.0 exposes only `with_moe_cache_size`; this adds the
+#   missing sibling builder in the crate's own chainable style).
+# Provenance: honkbox, against llama-cpp-4 0.12.0 (tarball sha256
+#   8f8a9e10a54b9075fa920b06f8677a3e2c5c0ac2b1fae4385551b0f65eef56e2,
+#   src/context/params/advanced.rs).
+# KLD: n/a — context-creation parameter plumbing only; no numeric surface
+#   unless the operator configures a share (then it is a placement policy,
+#   gated separately by the KLD harness).
+diff --git a/vendor/llama-cpp-4-0.12.0/src/context/params/advanced.rs b/vendor/llama-cpp-4-0.12.0/src/context/params/advanced.rs
+--- a/vendor/llama-cpp-4-0.12.0/src/context/params/advanced.rs
++++ b/vendor/llama-cpp-4-0.12.0/src/context/params/advanced.rs
+@@ -154,5 +154,40 @@
+     pub fn moe_cache_size(&self) -> usize {
+         self.context_params.moe_cache_size
+     }
++
++    /// Share of the `MoE` expert-cache misses computed on the CPU instead
++    /// of uploaded to the device, in `[0.0, 1.0]`. `0.0` (the default)
++    /// uploads every missed expert.
++    ///
++    /// Maps to `llama_context_params.moe_cache_cpu_share` (upstream
++    /// `--moe-cache-cpu-share`). Only meaningful together with a non-zero
++    /// [`with_moe_cache_size`](Self::with_moe_cache_size) budget.
++    ///
++    /// # Panics
++    ///
++    /// Panics when `share` is not in `[0.0, 1.0]`: the caller's config layer
++    /// validates the range, so an out-of-range value here is a programming
++    /// error, not a runtime condition.
++    ///
++    /// # Examples
++    ///
++    /// ```rust
++    /// use llama_cpp_4::context::params::LlamaContextParams;
++    /// let params = LlamaContextParams::default().with_moe_cache_cpu_share(0.5);
++    /// assert_eq!(params.moe_cache_cpu_share(), 0.5);
++    /// ```
++    #[must_use]
++    pub fn with_moe_cache_cpu_share(mut self, share: f32) -> Self {
++        assert!((0.0..=1.0).contains(&share), "moe_cache_cpu_share must be in [0.0, 1.0]");
++        self.context_params.moe_cache_cpu_share = share;
++        self
++    }
++
++    /// The configured `MoE` expert-cache CPU share. `0.0` = all misses
++    /// uploaded.
++    #[must_use]
++    pub fn moe_cache_cpu_share(&self) -> f32 {
++        self.context_params.moe_cache_cpu_share
++    }
+ 
+     /// Use a unified KV buffer across input sequences.

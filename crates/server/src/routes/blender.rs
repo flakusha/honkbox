@@ -17,26 +17,22 @@ use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
-use axum::{
-    Json,
-    extract::State,
-    http::{HeaderMap, StatusCode},
-    response::{IntoResponse, Response},
-};
 use honkbox_api_types::{
     BlenderJobAccepted, BlenderJobRequest, BlenderLimitsCapability, BlenderStage, OpenAiError,
 };
 use honkbox_external_tools::{AssetStage, MeshFormat, recipe_sha256};
+use salvo::http::{HeaderMap, StatusCode};
+use salvo::prelude::Response;
 use tokio::sync::OnceCell;
 
-use crate::determinism::canonical_hash;
+use crate::jobs::determinism::canonical_hash;
 
 use super::AppConfig;
 use super::blender_stages::{map_stage, mesh_format};
 use super::chat_prep::{admit_then_register, with_job_id};
 use super::external_tools::blender_engine;
 use super::middleware::consumer_id;
-use super::openai_constraints::openai_error_response;
+use super::openai_constraints::{json_response, openai_error_response};
 
 /// The largest mesh the route hands to Blender (bytes).
 pub const MAX_INPUT_BYTES: u64 = 512 * 1024 * 1024;
@@ -71,32 +67,53 @@ const DEFAULT_PREFIX: &str = "output";
 /// A named rejection: status, message, error code.
 pub(super) type Rejection = (StatusCode, String, &'static str);
 
-/// A settled Blender submission: the exact response the first attempt
-/// answered (202 body and `X-Job-Id` already stamped). Failures are marked
-/// so their entry can be forgotten and a genuine retry can run.
-#[derive(Clone)]
+/// A settled Blender submission. The outcome is owned, not a `Response`:
+/// a process-global dedup entry must be `Sync`, and a response is not.
+/// Replays render a fresh response from the stored outcome.
 struct BlenderSettled {
     succeeded: bool,
-    response: Response,
+    outcome: SettledOutcome,
 }
 
-impl From<Result<BlenderJobAccepted, Response>> for BlenderSettled {
-    fn from(result: Result<BlenderJobAccepted, Response>) -> Self {
+enum SettledOutcome {
+    Accepted(BlenderJobAccepted),
+    Rejected {
+        status: StatusCode,
+        message: String,
+        code: Option<&'static str>,
+    },
+}
+
+impl BlenderSettled {
+    fn response(&self) -> Response {
+        match &self.outcome {
+            SettledOutcome::Accepted(accepted) => with_job_id(
+                json_response(StatusCode::ACCEPTED, accepted.clone()),
+                &accepted.job_id,
+            ),
+            SettledOutcome::Rejected {
+                status,
+                message,
+                code,
+            } => openai_error_response(*status, message.clone(), *code),
+        }
+    }
+}
+
+impl From<Result<BlenderJobAccepted, Rejection>> for BlenderSettled {
+    fn from(result: Result<BlenderJobAccepted, Rejection>) -> Self {
         match result {
-            Ok(accepted) => {
-                let job_id = accepted.job_id.clone();
-                let response = with_job_id(
-                    (StatusCode::ACCEPTED, Json(accepted)).into_response(),
-                    &job_id,
-                );
-                Self {
-                    succeeded: true,
-                    response,
-                }
-            }
-            Err(response) => Self {
+            Ok(accepted) => Self {
+                succeeded: true,
+                outcome: SettledOutcome::Accepted(accepted),
+            },
+            Err((status, message, code)) => Self {
                 succeeded: false,
-                response,
+                outcome: SettledOutcome::Rejected {
+                    status,
+                    message,
+                    code: Some(code),
+                },
             },
         }
     }
@@ -235,16 +252,16 @@ pub(super) struct JobPlan {
     )
 )]
 pub(crate) async fn post_blender_job(
-    State(config): State<AppConfig>,
+    config: AppConfig,
     headers: HeaderMap,
-    body: Result<Json<BlenderJobRequest>, axum::extract::rejection::JsonRejection>,
+    body: Vec<u8>,
 ) -> Response {
-    let req = match body {
-        Ok(Json(req)) => req,
-        Err(rejection) => {
+    let req: BlenderJobRequest = match serde_json::from_slice(&body) {
+        Ok(req) => req,
+        Err(err) => {
             return openai_error_response(
                 StatusCode::BAD_REQUEST,
-                format!("invalid blender job request: {}", rejection.body_text()),
+                format!("invalid blender job request: {err}"),
                 Some("blender_request_invalid"),
             );
         }
@@ -268,8 +285,21 @@ pub(crate) async fn post_blender_job(
     };
     if let Some(key) = idempotency_key {
         let consumer = consumer_id(&headers);
-        let command_hash =
-            canonical_hash(&serde_json::to_value(&req).unwrap_or(serde_json::Value::Null));
+        // A request that cannot be encoded must NOT fall back to a shared
+        // hash (two unencodable requests would replay each other): fail the
+        // submission with a named 500 instead.
+        let canonical = match serde_json::to_value(&req) {
+            Ok(value) => value,
+            Err(err) => {
+                tracing::error!(error = %err, "cannot encode the blender request");
+                return openai_error_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "the request cannot be encoded for the idempotency ledger".to_owned(),
+                    Some("blender_request_unencodable"),
+                );
+            }
+        };
+        let command_hash = canonical_hash(&canonical);
         let reserved = {
             // std mutex, no await inside: reserve-or-conflict is decided here.
             let mut dedup = BLENDER_DEDUP
@@ -282,8 +312,7 @@ pub(crate) async fn post_blender_job(
                 return openai_error_response(
                     StatusCode::CONFLICT,
                     format!(
-                        "Idempotency-Key {:?} was already used with a different request — retries must resend the identical request; use a fresh key for different work",
-                        key
+                        "Idempotency-Key {key:?} was already used with a different request — retries must resend the identical request; use a fresh key for different work"
                     ),
                     Some("blender_idempotency_conflict"),
                 );
@@ -308,40 +337,39 @@ pub(crate) async fn post_blender_job(
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             dedup.forget(&consumer, &key);
         }
-        return settled.response.clone();
+        return settled.response();
     }
-    BlenderSettled::from(execute_blender_job(config, req).await).response
+    BlenderSettled::from(execute_blender_job(config, req).await).response()
 }
 
 /// Validate and execute one Blender job. Shared by fresh submissions and the
 /// single-flight replay path; conversion stamps the response envelope once.
-#[allow(clippy::result_large_err)] // axum Response is a fixed-size request-path type
 async fn execute_blender_job(
     config: AppConfig,
     req: BlenderJobRequest,
-) -> Result<BlenderJobAccepted, Response> {
+) -> Result<BlenderJobAccepted, Rejection> {
     let Some(data_dir) = config.data_dir.clone() else {
-        return openai_error_response(
+        return Err((
             StatusCode::SERVICE_UNAVAILABLE,
             "no data dir: the artifact store and the job bundles are disabled".to_string(),
-            Some("blender_storage_unavailable"),
-        );
+            "blender_storage_unavailable",
+        ));
     };
     let mut plan = match plan_job(&req, config.artifacts.clone()) {
         Ok(plan) => plan,
-        Err(rejection) => return rejection_response(rejection),
+        Err(rejection) => return Err(rejection),
     };
     let engine = match engine_gate(&req) {
         Ok(engine) => engine,
-        Err(response) => return response,
+        Err(rejection) => return Err(rejection),
     };
     if !process_groups_supported() {
-        return openai_error_response(
+        return Err((
             StatusCode::NOT_IMPLEMENTED,
             "blender jobs need a unix host: the process supervisor tears down the process group"
                 .to_string(),
-            Some("blender_unsupported_platform"),
-        );
+            "blender_unsupported_platform",
+        ));
     }
     // Admission first, registration second (the shared seam): a rejected
     // request never enters the registry.
@@ -354,7 +382,7 @@ async fn execute_blender_job(
     ) {
         Ok(pair) => pair,
         Err((status, message)) => {
-            return openai_error_response(status, message, Some("blender_busy"));
+            return Err((status, message, "blender_busy"));
         }
     };
     let job_id = guard.id().to_string();
@@ -362,14 +390,49 @@ async fn execute_blender_job(
     let bundle_id = ulid::Ulid::new().to_string();
     let bundle = data_dir.join("jobs").join(&bundle_id);
     if let Err(err) = std::fs::create_dir_all(&bundle) {
-        return openai_error_response(
+        return Err((
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("cannot create the job bundle: {err}"),
-            Some("blender_bundle_failed"),
-        );
+            "blender_bundle_failed",
+        ));
     }
     let token = guard.token().clone();
-    super::blender_exec::start(plan, bundle, engine.binary, token, lease, guard);
+    let journal_plan = serde_json::json!({
+        "input_id": plan.input_id,
+        "input_sha256": plan.input_id,
+        "format": plan.format,
+        "stages": plan.echo,
+        "prefix": plan.prefix,
+        "seed": plan.seed,
+        "timeout_secs": plan.timeout.as_secs(),
+        "max_output_bytes": plan.max_output_bytes,
+        "engine_version": engine.version,
+        "recipe_sha256": honkbox_external_tools::recipe_sha256(),
+        "code_version": env!("CARGO_PKG_VERSION"),
+    });
+    let plan_sha256 = crate::job_journal::hash_json(&journal_plan).map_err(|err| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            err,
+            "blender_journal_failed",
+        )
+    })?;
+    let journal = crate::job_journal::Journal::create(
+        &data_dir,
+        &job_id,
+        &bundle_id,
+        &plan_sha256,
+        &[("prepare", true), ("blender", true)],
+    )
+    .map_err(|err| {
+        let _ = std::fs::remove_dir_all(&bundle);
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            err,
+            "blender_journal_failed",
+        )
+    })?;
+    super::blender_exec::start(plan, bundle, engine.binary, token, lease, guard, journal);
     Ok(BlenderJobAccepted {
         job_id,
         status: "queued".to_string(),
@@ -380,23 +443,22 @@ async fn execute_blender_job(
 /// The engine gate: no Blender installed is a 501, a version or a recipe
 /// digest the caller did not expect is a 409. Both are checked BEFORE the
 /// process starts.
-#[allow(clippy::result_large_err)] // axum Response is a fixed-size request-path type
-fn engine_gate(req: &BlenderJobRequest) -> Result<super::external_tools::BlenderEngine, Response> {
+fn engine_gate(req: &BlenderJobRequest) -> Result<super::external_tools::BlenderEngine, Rejection> {
     let Some(engine) = blender_engine() else {
-        return Err(openai_error_response(
+        return Err((
             StatusCode::NOT_IMPLEMENTED,
             "no blender engine is installed".to_string(),
-            Some("blender_unavailable"),
+            "blender_unavailable",
         ));
     };
     if engine.version != req.engine.blender_version {
-        return Err(openai_error_response(
+        return Err((
             StatusCode::CONFLICT,
             format!(
                 "engine.blender_version {:?} does not match the installed blender {:?}",
                 req.engine.blender_version, engine.version
             ),
-            Some("blender_version_mismatch"),
+            "blender_version_mismatch",
         ));
     }
     // The recipe pin is optional: a caller that pins it gets a named 409
@@ -409,10 +471,10 @@ fn engine_gate(req: &BlenderJobRequest) -> Result<super::external_tools::Blender
     if let Some(expected) = req.engine.script_version.as_deref()
         && expected != recipe
     {
-        return Err(openai_error_response(
+        return Err((
             StatusCode::CONFLICT,
             format!("engine.script_version does not match the installed recipe ({recipe})"),
-            Some("blender_script_version_mismatch"),
+            "blender_script_version_mismatch",
         ));
     }
     Ok(engine)
@@ -538,260 +600,6 @@ fn is_safe_prefix(prefix: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
-/// The named rejection as an error response.
-fn rejection_response(rejection: Rejection) -> Response {
-    let (status, message, code) = rejection;
-    openai_error_response(status, message, Some(code))
-}
-
 #[cfg(test)]
-mod tests {
-    use honkbox_api_types::{
-        BlenderEngine, BlenderJobInput, BlenderJobParams, BlenderMeshFormat, BlenderOutput,
-    };
-
-    use super::*;
-
-    /// A request with the shape the route accepts. The mesh is NOT stored,
-    /// so every rejection below is one the route answers BEFORE it looks
-    /// at the store.
-    fn request() -> BlenderJobRequest {
-        BlenderJobRequest {
-            input: BlenderJobInput {
-                asset_id: "a".repeat(64),
-                format: BlenderMeshFormat::Glb,
-                sha256: "a".repeat(64),
-            },
-            stages: vec![BlenderStage::ExportGlb],
-            params: None,
-            engine: BlenderEngine {
-                blender_version: "4.5.15".to_owned(),
-                script_version: None,
-            },
-            output: BlenderOutput {
-                format: "glb".to_owned(),
-                max_bytes: 1024,
-            },
-            manifest: 1,
-        }
-    }
-
-    /// An empty store: nothing is stored, so every lookup misses.
-    fn store() -> crate::artifacts::Registry {
-        crate::artifacts::Registry::new(None, 1024)
-    }
-
-    /// The code of the named rejection the request earns.
-    fn code(req: &BlenderJobRequest) -> &'static str {
-        plan_job(req, Arc::new(store())).unwrap_err().2
-    }
-
-    #[test]
-    fn the_request_shape_is_checked_before_the_store() {
-        let mut req = request();
-        req.manifest = 2;
-        assert_eq!(code(&req), "blender_manifest_version");
-        let mut req = request();
-        req.output.format = "obj".to_owned();
-        assert_eq!(code(&req), "blender_output_format");
-        let mut req = request();
-        req.output.max_bytes = 0;
-        assert_eq!(code(&req), "blender_output_bytes");
-        let mut req = request();
-        req.stages.clear();
-        assert_eq!(code(&req), "blender_stages_empty");
-        let mut req = request();
-        req.input.sha256 = "c".repeat(64);
-        assert_eq!(code(&req), "blender_input_sha256_mismatch");
-        let mut req = request();
-        req.params = Some(BlenderJobParams {
-            seed: 0,
-            prefix: Some("../escape".to_owned()),
-            timeout_secs: Some(0),
-        });
-        assert_eq!(code(&req), "blender_timeout");
-    }
-
-    #[test]
-    fn an_unstored_mesh_is_a_404() {
-        assert_eq!(code(&request()), "blender_input_not_found");
-    }
-
-    fn accepted(job_id: &str) -> BlenderJobAccepted {
-        BlenderJobAccepted {
-            job_id: job_id.to_owned(),
-            status: "queued".to_owned(),
-            bundle: Some("bundle".to_owned()),
-        }
-    }
-
-    fn settled(accepted: BlenderJobAccepted) -> BlenderSettled {
-        BlenderSettled::from(Ok::<_, Response>(accepted))
-    }
-
-    #[test]
-    fn ledger_replays_the_first_response() {
-        let mut ledger = BlenderDedup::default();
-        let entry = match ledger.reserve("consumer", "key", "hash".to_owned()) {
-            BlenderReservation::Execute(entry) => entry,
-            _ => panic!("a fresh key must execute"),
-        };
-        assert!(entry.outcome.set(settled(accepted("job-1"))).is_ok());
-        match ledger.reserve("consumer", "key", "hash".to_owned()) {
-            BlenderReservation::Replay(entry) => {
-                let replayed = entry.outcome.get().expect("settled");
-                assert!(replayed.succeeded);
-                assert_eq!(replayed.response.status(), StatusCode::ACCEPTED);
-                assert_eq!(
-                    replayed
-                        .response
-                        .headers()
-                        .get("X-Job-Id")
-                        .unwrap()
-                        .to_str()
-                        .unwrap(),
-                    "job-1"
-                );
-            }
-            _ => panic!("same consumer, key and command must replay"),
-        }
-    }
-
-    #[test]
-    fn ledger_names_a_changed_command_as_a_conflict() {
-        let mut ledger = BlenderDedup::default();
-        assert!(matches!(
-            ledger.reserve("consumer", "key", "first".to_owned()),
-            BlenderReservation::Execute(_)
-        ));
-        assert!(matches!(
-            ledger.reserve("consumer", "key", "second".to_owned()),
-            BlenderReservation::Conflict
-        ));
-        assert!(matches!(
-            ledger.reserve("other", "key", "second".to_owned()),
-            BlenderReservation::Execute(_)
-        ));
-    }
-
-    #[test]
-    fn ledger_forgets_a_failed_attempt() {
-        let mut ledger = BlenderDedup::default();
-        let entry = match ledger.reserve("consumer", "key", "hash".to_owned()) {
-            BlenderReservation::Execute(entry) => entry,
-            _ => panic!("a fresh key must execute"),
-        };
-        let failed = BlenderSettled::from(Err(openai_error_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "boom".to_owned(),
-            None,
-        )));
-        assert!(!failed.succeeded);
-        assert!(entry.outcome.set(failed).is_ok());
-        ledger.forget("consumer", "key");
-        match ledger.reserve("consumer", "key", "hash".to_owned()) {
-            BlenderReservation::Execute(fresh) => {
-                assert!(fresh.outcome.get().is_none());
-            }
-            _ => panic!("a failed attempt must be retriable"),
-        }
-    }
-
-    /// Every outcome is settled before the cap overflows, so plain
-    /// oldest-first eviction applies: `key-0` is gone after 257 keys.
-    #[test]
-    fn ledger_evicts_oldest_at_256_entries() {
-        let mut ledger = BlenderDedup::default();
-        for i in 0..=BLENDER_DEDUP_MAX_ENTRIES {
-            let entry = match ledger.reserve("consumer", &format!("key-{i}"), "hash".to_owned()) {
-                BlenderReservation::Execute(entry) => entry,
-                _ => panic!("a fresh key must execute"),
-            };
-            assert!(
-                entry
-                    .outcome
-                    .set(settled(accepted(&format!("job-{i}"))))
-                    .is_ok()
-            );
-        }
-        assert_eq!(ledger.map.len(), BLENDER_DEDUP_MAX_ENTRIES);
-        assert!(matches!(
-            ledger.reserve("consumer", "key-0", "hash".to_owned()),
-            BlenderReservation::Execute(_)
-        ));
-    }
-
-    /// An in-flight entry is never evicted: with `key-0` still unsettled,
-    /// the cap overflow takes the oldest SETTLED entry (`key-1`) instead,
-    /// `key-0` survives, and replaying its key replays rather than
-    /// re-executes a submission that is in flight.
-    #[test]
-    fn ledger_keeps_unsettled_entries_and_evicts_the_next_settled_one() {
-        let mut ledger = BlenderDedup::default();
-        let in_flight = match ledger.reserve("consumer", "key-0", "hash".to_owned()) {
-            BlenderReservation::Execute(entry) => entry,
-            _ => panic!("a fresh key must execute"),
-        };
-        assert!(in_flight.outcome.get().is_none());
-        for i in 1..=BLENDER_DEDUP_MAX_ENTRIES {
-            let entry = match ledger.reserve("consumer", &format!("key-{i}"), "hash".to_owned()) {
-                BlenderReservation::Execute(entry) => entry,
-                _ => panic!("a fresh key must execute"),
-            };
-            assert!(
-                entry
-                    .outcome
-                    .set(settled(accepted(&format!("job-{i}"))))
-                    .is_ok()
-            );
-        }
-        let key0 = ("consumer".to_owned(), "key-0".to_owned());
-        let key1 = ("consumer".to_owned(), "key-1".to_owned());
-        assert!(ledger.map.contains_key(&key0), "in-flight key survives");
-        assert!(
-            !ledger.map.contains_key(&key1),
-            "oldest settled key evicted"
-        );
-        assert!(matches!(
-            ledger.reserve("consumer", "key-0", "hash".to_owned()),
-            BlenderReservation::Replay(_)
-        ));
-    }
-
-    /// N concurrent callers of one key share one entry: the first caller
-    /// holds `Execute`, and the outcome initializes exactly once no matter
-    /// how the runtime interleaves the tasks. Local ledger only — never the
-    /// process-global static.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn ledger_single_flights_concurrent_reserves() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-
-        let mut ledger = BlenderDedup::default();
-        let entry = match ledger.reserve("consumer", "key", "hash".to_owned()) {
-            BlenderReservation::Execute(entry) => entry,
-            _ => panic!("a fresh key must execute"),
-        };
-        let runs = Arc::new(AtomicUsize::new(0));
-        let mut tasks = Vec::new();
-        for _ in 0..8 {
-            let entry = Arc::clone(&entry);
-            let runs = Arc::clone(&runs);
-            tasks.push(tokio::spawn(async move {
-                entry
-                    .outcome
-                    .get_or_init(|| async {
-                        runs.fetch_add(1, Ordering::SeqCst);
-                        tokio::task::yield_now().await;
-                        settled(accepted("once"))
-                    })
-                    .await
-                    .response
-                    .status()
-            }));
-        }
-        for task in tasks {
-            assert_eq!(task.await.expect("task joins"), StatusCode::ACCEPTED);
-        }
-        assert_eq!(runs.load(Ordering::SeqCst), 1);
-    }
-}
+#[path = "blender/tests.rs"]
+mod tests;

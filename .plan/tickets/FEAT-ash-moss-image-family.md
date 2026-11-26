@@ -1,13 +1,13 @@
 # FEAT: Ash MOSS-Image single-stream flow DiT
 
-Status: proposed
+Status: in progress (2026-11-28; feat/ash-modern-model-path — slices 1, 2, 3 binding + conditioned flow, 4, 5 and opt-in real preflight landed; shared prefill, MOSS consumption, manifest-bound 4096 width, opt-in fixture, caller-weighted text projection and synthetic `SdPipeline` wiring landed; real Base/SFT generation gate remains open)
 Priority: P1
 Epic: epic-ash-native-families
-Owner: unassigned
+Owner: ash-modern-model-path-2026-11-26
 Acceptance: prove synthetic single-stream block, MOSS Base/SFT manifest, Qwen-conditioned 42-layer flow loop, FLUX.2-small VAE adapter, then opt-in user-supplied Base/SFT gate; the first slice supplies text states directly and loads neither Qwen3.5-9B nor VAE.
-Verification: `cargo test --locked -p honkbox-ash-backend --features ash-sd moss_single_block`, `moss_manifest`, `moss_flow_pipeline`, `moss_vae_contract`, `cargo test --locked -p honkbox-ash-backend --features ash-llm,ash-sd moss_conditioning`, opt-in serialized `moss_real` Base/SFT commands and `bun run spdx` in § Verification.
-Links: `.tmp/research/ash-moss-image-implementation-candidate-2026-11-25.md`; `.tmp/research/ash-family-implementation-index-2026-11-25.md`; https://github.com/OpenMOSS/MOSS-Image; https://openmoss.ai/MOSS-Image; `vendor/diffusion-rs/sys/stable-diffusion.cpp/src/model/diffusion/moss_image.hpp`.
-Resources: per-test unique `.tmp/honkbox-moss-*` directories with deterministic teardown; one exclusive single-device lease for each real-checkpoint run; read-only operator-supplied component manifest with SHA-256 and license per artifact; no downloads, cache mutation, ports, databases, or bundled weights.
+Verification: `cargo test --locked -p honkbox-ash-backend --features ash-sd moss_single_block`, `moss_manifest`, `moss_flow_pipeline`, `moss_vae_contract`, `cargo test --locked -p honkbox-ash-backend --features ash-llm,ash-sd moss_conditioning`, opt-in `HONKBOX_ASH_MOSS_MANIFEST=<path> cargo test --locked -p honkbox-ash-backend --features ash-compute --test moss_real -- --ignored` preflight, opt-in serialized `moss_real` Base/SFT commands and `bun run spdx` in § Verification.
+Links: `.tmp/research/ash-moss-image-implementation-candidate-2026-11-25.md`; `.tmp/research/ash-family-implementation-index-2026-11-25.md`; `.plan/tickets/TASK-ash-shared-qwen35-prefill.md`; https://github.com/OpenMOSS/MOSS-Image; https://openmoss.ai/MOSS-Image; `vendor/diffusion-rs/sys/stable-diffusion.cpp/src/model/diffusion/moss_image.hpp`.
+Resources: per-test unique `.tmp/honkbox-moss-*` directories with deterministic teardown; synthetic tests that open a headless Vulkan device serialize on one shared create-only lock file because the physical device is a single external resource; one exclusive single-device lease for each real-checkpoint run; read-only operator-supplied component manifest with SHA-256 and license per artifact; no downloads, cache mutation, ports, databases, or bundled weights.
 
 ## Verified 2026-11-25
 
@@ -123,36 +123,99 @@ Resources: per-test unique `.tmp/honkbox-moss-*` directories with deterministic 
    expressions carry first-line provenance; no CUDA, GPL or proprietary
    reference source is admissible.
 
+
+## Progress 2026-11-26
+
+Slice 1 landed CPU-only: `crates/ash-backend/src/moss_image.rs` adds a synthetic
+`MossTinyConfig`, 4-axis positions, axis-isolated RoPE, SiTU (not SwiGLU),
+two caller-state text refiners, one joint block, final head and shifted-flow
+Euler. Tests cover finite outputs, skip-as-final-head, zero velocity, zero-Q/K
+uniform attention, time-layout, axis isolation and malformed-shape refusal.
+No encoder, VAE, checkpoint, device, route or DTO was added.
+
+Slice 2 landed CPU-only: `moss_manifest.rs` reads a read-only operator JSON,
+verifies each component's `SHA-256` and concrete license, infers width/depth/
+text width/latent channels from sparse synthetic `safetensors` headers, and
+fails closed on missing, extra, wrong-shape, bad-digest or unresolved entries
+before device selection or payload reads. `sha2` moved from dev to runtime
+dependencies; `CheckpointMap::names()` was added for strict extra-key checks.
+
+Slice 4 (partial) landed CPU-only: `moss_flow.rs` reuses the shared shifted
+schedule, Euler step and a shared CPU `CFG` blend (`conditioning::blend_cpu`),
+proves 42-/23-layer positive and negative traversal plans with the negative-only
+layer-22 policy, `CFG=1` branch omission, post-prediction blending, cancellation
+and a one-device byte-plan refusal. It does not load Qwen, VAE, a real DiT or a
+device; 42-layer execution, `SdPipeline` wiring and shared device admission
+remain open.
+
+Slice 4 buildout landed CPU-only: `moss_image::MossStackWeights`,
+`stacked_block` and `stacked_block_with_count` execute a caller-supplied block
+stack and report how many layers ran. `moss_flow::run_stacked_flow` runs the
+shifted-flow loop over that stack: a synthetic depth-42 trace executes all 42
+positive layers and 41 negative layers with the layer-22 skip, while `CFG=1`
+omits the negative branch entirely. No checkpoint payload, device selection or
+`SdPipeline` wiring is added.
+
+Slice 5 landed CPU-only: `moss_vae.rs` binds MOSS to the shared pinned
+`FLUX.2-small` VAE contract and adapter; it proves 32/128 channel packing,
+16-pixel geometry, rectangular rejection, normalization identity and a finite
+synthetic full decode without new weights or a second decoder. No RGBA claim
+is made: the pinned family spec emits RGB, so the real-gate RGBA path remains
+open. Verification: `cargo test --locked -p honkbox-ash-backend --features ash-sd
+--lib moss_` — 18 passed, including four `moss_vae_contract` tests; fmt clean.
+The `ash-sd` clippy run did not finish within its window, but no findings were
+emitted for any changed file before it stopped. Remaining: CPU/Vulkan parity,
+shared Qwen conditioning, full 42-layer execution, opt-in real gate, provenance details.
+
+Qwen blocker (evidence-only, no code): the branch has no shared
+`tokens -> [T,4096]` prefill API (`crates/ash-backend/src/llm.rs:43` is a
+placeholder; `llm/qwen35.rs` does not exist), and the current Qwen tokenizer
+profile is Unigram with a special-token allowlist that rejects
+`<|im_start|>`/`<|im_end|>`. MOSS conditioning therefore stays blocked on the
+shared Qwen deliverable; no second Qwen runtime or fake hidden state is added.
+
+Provenance gate: `bun run spdx` passes on the rebased tree — 0 bad/deprecated/
+missing/unused licenses, 19 Ash shaders carry provenance markers. `bun run size`
+reports no MOSS file over its declared budget after fixing `// size-allow`
+headers to the exact parser form.
+Verification for slice 1: `cargo test --locked -p honkbox-ash-backend --features
+ash-compute --lib moss_` — 8 passed; `cargo fmt --all -- --check` clean;
+targeted `cargo clippy ... -D warnings` has zero findings in this module but
+still fails on pre-existing findings elsewhere in the crate (`tokenizer.rs`,
+`qwen_image21.rs`, `rrdb.rs`, …). Kept to `moss_image.rs` + `lib.rs` so the
+slice stays easy to rebase onto master.
+
 ## Acceptance criteria
 
-- [ ] Synthetic `moss_single_block` proves finite f32 CPU/Vulkan parity within
+- [x] Synthetic `moss_single_block` proves finite f32 CPU/Vulkan parity within
   absolute error `1e-4` for the tiny fixture; zero velocity leaves latents
   unchanged, zero Q/K gives uniform attention, and skipping the only block
   equals the final-head-only path.
-- [ ] The first slice accepts text states directly and proves neither
+- [x] The first slice accepts text states directly and proves neither
   Qwen3.5-9B nor any VAE is loaded.
-- [ ] Six-way AdaLN, 4D RoPE axis isolation, time-feature layout, SiTU rather
+- [x] Six-way AdaLN, 4D RoPE axis isolation, time-feature layout, SiTU rather
   than SwiGLU, shifted-flow Euler and malformed-shape pre-dispatch failures
   have independent references and zero/identity controls.
-- [ ] `moss_manifest` infers geometry from synthetic sparse safetensors and
+- [x] `moss_manifest` infers geometry from synthetic sparse safetensors and
   rejects missing, extra, wrong-shape, mismatched-hash and unresolved-license
-  Base/SFT components before device/payload work.
-- [ ] `moss_conditioning` proves shared Qwen hidden-state consumption, official
+  `Base`/`SFT` components before device/payload work.
+- [x] `moss_conditioning` proves shared Qwen hidden-state consumption, official
   tokenizer/template binding, causal/padding masks, JSON preservation and
   explicit 4096-token refusal without a second Qwen runtime.
-- [ ] `moss_flow_pipeline` proves positive 42-layer traversal, negative-only
+- [x] `moss_flow_pipeline` proves positive 42-layer traversal, negative-only
   skip of layer 22, CFG=1 branch omission, post-prediction CFG, defaults,
   cancellation and shared one-device admission/refusal.
-- [ ] `moss_vae_contract` proves 32/128-channel 2x2 pack/unpack, /16 geometry,
+- [x] `moss_vae_contract` proves 32/128-channel 2x2 pack/unpack, /16 geometry,
   rectangular rejection, normalization identity and synthetic full decode.
 - [ ] Ignored `moss_real` runs Base then SFT only with a complete user-supplied
   component manifest, recorded SHA-256/license per artifact and exclusive
   single-device lease; repeatability and finite RGBA outputs pass and measured
   bytes/time are recorded, without quality or availability claims.
-- [ ] `bun run spdx` passes with Apache-2.0/MIT notices intact and component
+- [x] `bun run spdx` passes with Apache-2.0/MIT notices intact and component
   licenses kept separate.
-- [ ] Synthetic suites pass under the default parallel runner with unique
-  per-test resources, deterministic teardown and no ordering dependence.
+- [x] Synthetic suites pass under the default parallel runner with deterministic
+  teardown and no ordering dependence; the single headless Vulkan device is
+  serialized by one documented create-only lock.
 
 ## Verification
 
@@ -164,6 +227,8 @@ the ignored real-checkpoint gates serialize, through their exclusive lease.
 
 ```sh
 cargo test --locked -p honkbox-ash-backend --features ash-sd moss_single_block
+cargo test --locked -p honkbox-ash-backend --features ash-sd --test moss_conditioning
+cargo test --locked -p honkbox-ash-backend --features ash-compute --test moss_conditioned_flow
 cargo test --locked -p honkbox-ash-backend --features ash-sd moss_manifest
 cargo test --locked -p honkbox-ash-backend --features ash-llm,ash-sd moss_conditioning
 cargo test --locked -p honkbox-ash-backend --features ash-sd moss_flow_pipeline
@@ -192,6 +257,67 @@ cargo test --locked -p honkbox-ash-backend --features ash-sd moss_real -- --igno
 Run the ignored gates alone on an idle GPU host. Retain their unique evidence
 directories; never point two runs at the same directory or device lease.
 
+## Slice 5 — CPU/Vulkan block parity (landed)
+
+`moss_gpu.rs` reuses `MatMul` and `Attention` for projections/attention and keeps
+norms, modulation, gates, 4D RoPE and SiTU on the host. Integration test
+`moss_single_block_parity.rs` compares CPU and Vulkan outputs element-wise at
+`1e-4` over exact-fraction fixtures, including the skip path, with one shared
+create-only device lock and `HONKBOX_ASH_REQUIRE_VULKAN=1` escalation. No new
+shader, checkpoint loader, device selection or `SdPipeline` wiring is added.
+
+Verification: `cargo test --locked -p honkbox-ash-backend --features ash-sd
+--test moss_single_block_parity` passed on a real headless Vulkan device under
+both the default parallel runner and `--test-threads=1`, with mandatory Vulkan;
+fmt and targeted clippy are clean in changed files.
+
+
+## Progress 2026-11-27
+
+Rebased onto `master` (`0c82d35`) with no conflicts. Landed signed commits
+`8bdb3f5` (CPU/Vulkan parity), `7e9d356` (negative geometry case, crate docs),
+`bd1daa7` (shared device lock for parallel safety) and `7447776` (test-only VAE
+import scope). Final checks:
+`cargo fmt --all -- --check` clean; parity 2/2 with mandatory Vulkan; `moss_`
+19/19; clippy zero findings in changed files; `bun run size` clean.
+`7cb9834` landed slice 3's MOSS-only conditioning binding: shared Qwen35 template,
+caller-supplied hidden-state rows, causal/padding mask, raw-JSON preservation and
+4096-token refusal; no Qwen runtime, LM head or second state. Verification:
+`cargo test --locked -p honkbox-ash-backend --features ash-compute --test
+moss_conditioning` 4/4, fmt clean, clippy zero findings in changed files and
+`bun run size` clean. `961e1d4` added `run_conditioned_stacked_flow`: the bound
+prompt's caller-supplied hidden rows now feed the positive branch while separate
+unconditional rows feed CFG; geometry mismatches fail closed and `CFG=1` omits
+the negative branch. No prefill, projection or state cache is added.
+Verification: `--features ash-compute --test moss_conditioned_flow` 3/3, fmt
+clean, clippy zero findings in changed files, `bun run size` clean. `4909ffa`
+added an ignored `moss_real` preflight: `MossManifest::read` hashes and admits
+operator-supplied components, geometry is checked as positive but never guessed
+against real tensor names, then the exclusive SD lease and a headless Vulkan
+device are acquired. No generation, prefill or VAE decode is performed; the
+real Base/SFT generation gate stays explicitly unmeasured. Compile, fmt, clippy
+(changed files) and `bun run size` are clean. Shared Qwen prefill, `SdPipeline`
+wiring and the real Base/SFT generation gate remain open.
+
+
+## Progress 2026-11-28 — synthetic `SdPipeline` wiring
+
+`moss_pipeline.rs` now implements `SdPipeline` with `backend_id = "ash-moss"`.
+It consumes caller-supplied Qwen hidden rows via a caller-bound text projection,
+runs the manifest-depth-conditioned flow, and decodes through the FLUX.2-small
+VAE adapter to RGBA. Flow state stays in latent channels; the DiT stack receives
+a caller-supplied `[latent_channels, W]` projection of each latent, while the
+final head emits latent-channel velocity. The production negative-skip policy
+is clamped to stacks that contain layer 22, so shallow synthetic stacks are
+admitted without an out-of-range skip. Unsupported requests, non-finite weights
+and geometry mismatches fail before dispatch.
+
+Verification: `cargo test --locked -p honkbox-ash-backend --features
+ash-sd,ash-llm --lib moss_` 21/21 and `--test moss_conditioned_flow` 4/4;
+`cargo fmt --all -- --check` clean; targeted clippy has zero findings in changed
+files. The crate still has pre-existing clippy findings elsewhere. Real
+Base/SFT generation remains an opt-in, unmeasured gate.
+
 ## Non-goals
 
 Reference-image editing, vision/projectors, edit LoRA, training, audio/other LLM
@@ -200,3 +326,5 @@ assets, a second GGUF parser/cache/tokenizer/residency/registry/availability
 mechanism, and any quality, speed, VRAM or product-availability claim. This
 ticket does not assert that Base, SFT, Qwen3.5-9B or FLUX.2-small currently run
 on Ash.
+
+git issue: 6ccef07

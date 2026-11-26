@@ -21,3 +21,6 @@ Resources: synthetic fixtures only; `HONKBOX_PARITY_MODEL` opt-in; no download i
 - [ ] SD1.5 recipe row runs green on stub; real-checkpoint row stays opt-in and unmeasured without a local asset.
 - [ ] Cross-mode byte comparison fails loudly with the mode names; same-mode stub comparison stays byte-identical.
 - [ ] No GPU, checkpoint download, or network in any test.
+
+
+git issue: 57e0697

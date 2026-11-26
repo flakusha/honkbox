@@ -27,6 +27,8 @@ mod downloads;
 #[allow(dead_code)]
 #[path = "../src/formats.rs"]
 mod formats;
+#[path = "../src/job_journal.rs"]
+mod job_journal;
 #[allow(dead_code)]
 #[path = "../src/jobs.rs"]
 mod jobs;
@@ -53,24 +55,40 @@ mod swap;
 #[path = "../src/texture_postprocess.rs"]
 mod texture_postprocess;
 
+#[allow(dead_code)]
+#[path = "../src/salvo_app.rs"]
+mod salvo_app;
+#[allow(dead_code)]
+#[path = "../src/salvo_middleware.rs"]
+mod salvo_middleware;
+#[allow(dead_code)]
+#[path = "../src/salvo_routes/mod.rs"]
+mod salvo_routes;
+#[allow(dead_code)]
+#[path = "../src/salvo_support.rs"]
+mod salvo_support;
+#[allow(dead_code)]
+#[path = "../src/salvo_version.rs"]
+mod salvo_version;
+
+#[path = "support/listener.rs"]
+mod listener;
+
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
-use axum::{
-    Router,
-    body::{Body, to_bytes},
-    http::{Request, StatusCode},
-};
 use honkbox_api_types::{ModelCatalog, ModelCatalogEntry, ModelKind};
 use honkbox_audio_worker::{StubStt, StubTts};
 use honkbox_llm_worker::{
     ChatRequest as WorkerChatRequest, ChatResponse, LlmError, LlmPipeline, StubLlm,
 };
-use tower::ServiceExt as _;
+use listener::TestServer;
+use reqwest::StatusCode;
 
-use routes::{AppConfig, AuthConfig, app};
+use honkbox_api_types::KeepAlive;
+use routes::{AppConfig, AuthConfig};
 use swap::{LlmLoader, SwapError, SwapManager, SwapSettings};
 
 /// Serializes the residency-slot tests: they share the process-global GPU
@@ -136,7 +154,7 @@ impl LlmPipeline for CountingLlm {
 fn counting_loader(probe: &Arc<Probe>, broken: &[&str]) -> LlmLoader {
     let broken: HashSet<String> = broken.iter().map(|slug| (*slug).to_owned()).collect();
     let probe = Arc::clone(probe);
-    Arc::new(move |slug: &str| {
+    Arc::new(move |slug: &str, _: Option<honkbox_llm_worker::KvQuant>| {
         if broken.contains(slug) {
             return Err(SwapError::Load(format!(
                 "intentional load failure for {slug:?}"
@@ -205,8 +223,8 @@ fn swap_app(
     ttl: Duration,
     max_loaded: usize,
     max_ttl: Duration,
-) -> Router {
-    app(AppConfig {
+) -> Arc<AppConfig> {
+    Arc::new(AppConfig {
         recognition: Arc::new(honkbox_recognition_worker::StubRecognition),
         auth: AuthConfig::default(),
         dev: false,
@@ -249,7 +267,7 @@ fn swap_app(
 }
 
 /// `POST /v1/chat` with `model` + optional `ttl_seconds`; status + body.
-async fn chat(app: Router, model: &str, ttl_seconds: Option<u64>) -> (StatusCode, String) {
+async fn chat(app: Arc<AppConfig>, model: &str, ttl_seconds: Option<u64>) -> (StatusCode, String) {
     let mut body = serde_json::json!({
         "model": model,
         "messages": [{"role": "user", "content": "hi"}]
@@ -257,20 +275,17 @@ async fn chat(app: Router, model: &str, ttl_seconds: Option<u64>) -> (StatusCode
     if let Some(ttl) = ttl_seconds {
         body["ttl_seconds"] = serde_json::json!(ttl);
     }
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/v1/chat")
-                .header("content-type", "application/json")
-                .body(Body::from(body.to_string()))
-                .unwrap(),
+    let server = TestServer::start(salvo_app::router(&app)).await;
+    let response = server
+        .request(
+            TestServer::client()
+                .post(server.url("/v1/chat"))
+                .json(&body),
         )
-        .await
-        .unwrap();
-    let status = response.status();
-    let bytes = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
-    (status, String::from_utf8(bytes.to_vec()).unwrap())
+        .await;
+    let result = (response.status, response.text());
+    server.shutdown().await;
+    result
 }
 
 /// Load-on-demand caches: the second request for the same slug reuses the
@@ -304,7 +319,10 @@ async fn load_on_demand_caches_across_requests() {
 async fn ttl_eviction_frees_idle_pipeline() {
     let probe = Arc::new(Probe::default());
     let mgr = manager(Duration::from_millis(150), 2, counting_loader(&probe, &[]));
-    let pipe = mgr.get("llm:a.gguf", None).await.unwrap();
+    let pipe = mgr
+        .get("llm:a.gguf", None, KeepAlive::Default)
+        .await
+        .unwrap();
     assert_eq!(probe.live.load(Ordering::Relaxed), 1);
     drop(pipe);
     std::thread::sleep(Duration::from_millis(300));
@@ -314,7 +332,10 @@ async fn ttl_eviction_frees_idle_pipeline() {
         0,
         "cache-held pipeline freed by the eviction"
     );
-    let pipe = mgr.get("llm:a.gguf", None).await.unwrap();
+    let pipe = mgr
+        .get("llm:a.gguf", None, KeepAlive::Default)
+        .await
+        .unwrap();
     assert_eq!(
         probe.loads.load(Ordering::Relaxed),
         2,
@@ -334,8 +355,14 @@ async fn ttl_eviction_frees_idle_pipeline() {
 async fn lru_evicts_beyond_max_loaded() {
     let probe = Arc::new(Probe::default());
     let mgr = manager(Duration::from_secs(3600), 1, counting_loader(&probe, &[]));
-    let a = mgr.get("llm:a.gguf", None).await.unwrap();
-    let b = mgr.get("llm:b.gguf", None).await.unwrap();
+    let a = mgr
+        .get("llm:a.gguf", None, KeepAlive::Default)
+        .await
+        .unwrap();
+    let b = mgr
+        .get("llm:b.gguf", None, KeepAlive::Default)
+        .await
+        .unwrap();
     assert_eq!(probe.loads.load(Ordering::Relaxed), 2);
     drop(a);
     drop(b);
@@ -344,7 +371,10 @@ async fn lru_evicts_beyond_max_loaded() {
         1,
         "only the replacement (b) stays resident"
     );
-    let a2 = mgr.get("llm:a.gguf", None).await.unwrap();
+    let a2 = mgr
+        .get("llm:a.gguf", None, KeepAlive::Default)
+        .await
+        .unwrap();
     assert_eq!(
         probe.loads.load(Ordering::Relaxed),
         3,
@@ -365,21 +395,36 @@ async fn lru_evicts_beyond_max_loaded() {
 async fn max_loaded_two_coresident_third_evicts_lru() {
     let probe = Arc::new(Probe::default());
     let mgr = manager(Duration::from_secs(3600), 2, counting_loader(&probe, &[]));
-    let a = mgr.get("llm:a.gguf", None).await.unwrap();
-    let b = mgr.get("llm:b.gguf", None).await.unwrap();
+    let a = mgr
+        .get("llm:a.gguf", None, KeepAlive::Default)
+        .await
+        .unwrap();
+    let b = mgr
+        .get("llm:b.gguf", None, KeepAlive::Default)
+        .await
+        .unwrap();
     assert_eq!(probe.loads.load(Ordering::Relaxed), 2);
     // Both stay resident: touching `a` again reuses (no reload).
     drop(b);
     drop(a);
-    let a2 = mgr.get("llm:a.gguf", None).await.unwrap();
-    let b2 = mgr.get("llm:b.gguf", None).await.unwrap();
+    let a2 = mgr
+        .get("llm:a.gguf", None, KeepAlive::Default)
+        .await
+        .unwrap();
+    let b2 = mgr
+        .get("llm:b.gguf", None, KeepAlive::Default)
+        .await
+        .unwrap();
     assert_eq!(
         probe.loads.load(Ordering::Relaxed),
         2,
         "co-residency: neither slug reloaded"
     );
     // The third load evicts the LRU entry (a); live stays at capacity.
-    let c = mgr.get("llm:c.gguf", None).await.unwrap();
+    let c = mgr
+        .get("llm:c.gguf", None, KeepAlive::Default)
+        .await
+        .unwrap();
     assert_eq!(probe.loads.load(Ordering::Relaxed), 3);
     drop(a2);
     drop(b2);
@@ -389,7 +434,10 @@ async fn max_loaded_two_coresident_third_evicts_lru() {
         2,
         "capacity 2: a evicted, b + c resident"
     );
-    let a3 = mgr.get("llm:a.gguf", None).await.unwrap();
+    let a3 = mgr
+        .get("llm:a.gguf", None, KeepAlive::Default)
+        .await
+        .unwrap();
     assert_eq!(
         probe.loads.load(Ordering::Relaxed),
         4,
@@ -405,7 +453,10 @@ async fn max_loaded_two_coresident_third_evicts_lru() {
 async fn ttl_zero_unloads_at_next_sweep() {
     let probe = Arc::new(Probe::default());
     let mgr = manager(Duration::from_secs(3600), 2, counting_loader(&probe, &[]));
-    let pipe = mgr.get("llm:a.gguf", Some(0)).await.unwrap();
+    let pipe = mgr
+        .get("llm:a.gguf", Some(0), KeepAlive::Default)
+        .await
+        .unwrap();
     drop(pipe);
     std::thread::sleep(Duration::from_millis(20));
     assert_eq!(
@@ -423,9 +474,15 @@ async fn ttl_zero_unloads_at_next_sweep() {
 async fn ttl_zero_cannot_shrink_a_live_window() {
     let probe = Arc::new(Probe::default());
     let mgr = manager(Duration::from_millis(100), 2, counting_loader(&probe, &[]));
-    let pipe = mgr.get("llm:a.gguf", None).await.unwrap(); // default 100ms budget
+    let pipe = mgr
+        .get("llm:a.gguf", None, KeepAlive::Default)
+        .await
+        .unwrap(); // default 100ms budget
     drop(pipe);
-    let pipe = mgr.get("llm:a.gguf", Some(0)).await.unwrap();
+    let pipe = mgr
+        .get("llm:a.gguf", Some(0), KeepAlive::Default)
+        .await
+        .unwrap();
     drop(pipe);
     std::thread::sleep(Duration::from_millis(50));
     assert_eq!(
@@ -447,7 +504,10 @@ async fn ttl_zero_cannot_shrink_a_live_window() {
 async fn ttl_override_extends_then_decays_back_to_default() {
     let probe = Arc::new(Probe::default());
     let mgr = manager(Duration::from_millis(100), 2, counting_loader(&probe, &[]));
-    let pipe = mgr.get("llm:a.gguf", Some(1)).await.unwrap();
+    let pipe = mgr
+        .get("llm:a.gguf", Some(1), KeepAlive::Default)
+        .await
+        .unwrap();
     drop(pipe);
     std::thread::sleep(Duration::from_millis(300)); // well past the default TTL
     mgr.evict_idle();
@@ -456,7 +516,10 @@ async fn ttl_override_extends_then_decays_back_to_default() {
         1,
         "the request override shields the entry past the default TTL"
     );
-    let pipe = mgr.get("llm:a.gguf", None).await.unwrap();
+    let pipe = mgr
+        .get("llm:a.gguf", None, KeepAlive::Default)
+        .await
+        .unwrap();
     drop(pipe);
     // ~700ms of override budget remains: a default-budget touch keeps it.
     std::thread::sleep(Duration::from_millis(300));
@@ -485,7 +548,10 @@ async fn ttl_above_manager_cap_is_capped() {
         ),
         counting_loader(&probe, &[]),
     );
-    let pipe = mgr.get("llm:a.gguf", Some(u64::MAX)).await.unwrap();
+    let pipe = mgr
+        .get("llm:a.gguf", Some(u64::MAX), KeepAlive::Default)
+        .await
+        .unwrap();
     drop(pipe);
     std::thread::sleep(Duration::from_millis(400));
     assert_eq!(
@@ -510,14 +576,20 @@ async fn pinned_slug_ignores_ttl_and_capacity_trims() {
         ),
         counting_loader(&probe, &[]),
     );
-    let pin = mgr.get("llm:pin.gguf", Some(0)).await.unwrap(); // advice ignored
+    let pin = mgr
+        .get("llm:pin.gguf", Some(0), KeepAlive::Default)
+        .await
+        .unwrap(); // advice ignored
     drop(pin);
     std::thread::sleep(Duration::from_millis(150));
     assert_eq!(mgr.evict_idle(), 0, "pinned entry never TTL-evicts");
     assert_eq!(probe.live.load(Ordering::Relaxed), 1);
     // Capacity `max_loaded = 1` (keep = 0): the pinned resident survives the
     // pre-load trim while the incoming load swaps in.
-    let other = mgr.get("llm:other.gguf", None).await.unwrap();
+    let other = mgr
+        .get("llm:other.gguf", None, KeepAlive::Default)
+        .await
+        .unwrap();
     drop(other);
     assert_eq!(
         probe.live.load(Ordering::Relaxed),
@@ -548,9 +620,15 @@ fn metric_value(body: &str, prefix: &str) -> u64 {
 async fn swap_events_emit_kind_metrics() {
     let probe = Arc::new(Probe::default());
     let mgr = manager(Duration::from_secs(3600), 1, counting_loader(&probe, &[]));
-    let pipe = mgr.get("llm:a.gguf", None).await.unwrap();
+    let pipe = mgr
+        .get("llm:a.gguf", None, KeepAlive::Default)
+        .await
+        .unwrap();
     drop(pipe);
-    let other = mgr.get("llm:b.gguf", Some(0)).await.unwrap(); // use-then-unload; LRU-evicts a
+    let other = mgr
+        .get("llm:b.gguf", Some(0), KeepAlive::Default)
+        .await
+        .unwrap(); // use-then-unload; LRU-evicts a
     drop(other);
     let body = metrics::exposition();
     assert!(
@@ -643,14 +721,14 @@ fn catalog_loader_rejects_unknown_and_non_llm_slugs() {
         ("stt:voice.bin", ModelKind::Stt),
     ]))));
     let loader = swap::catalog_llm_loader(Arc::clone(&catalog), swap::CachePolicy::default());
-    let Err(missing) = loader("llm:not-in-catalog.gguf") else {
+    let Err(missing) = loader("llm:not-in-catalog.gguf", None) else {
         panic!("unknown slug must not load");
     };
     assert!(
         matches!(missing, SwapError::UnknownSlug(_)),
         "unknown slug: {missing}"
     );
-    let Err(wrong_kind) = loader("stt:voice.bin") else {
+    let Err(wrong_kind) = loader("stt:voice.bin", None) else {
         panic!("non-LLM slug must not load");
     };
     assert!(
@@ -663,7 +741,7 @@ fn catalog_loader_rejects_unknown_and_non_llm_slugs() {
     );
     // A real LLM slug whose file cannot be opened is a load failure, not a
     // slug error (the catalog path here does not exist).
-    let Err(load_fail) = loader("llm:ok.gguf") else {
+    let Err(load_fail) = loader("llm:ok.gguf", None) else {
         panic!("a nonexistent path must not load");
     };
     assert!(
@@ -679,9 +757,13 @@ async fn seeded_pipeline_is_reused_then_evicted() {
     let probe = Arc::new(Probe::default());
     let loader = counting_loader(&probe, &[]);
     let mgr = manager(Duration::from_millis(150), 1, Arc::clone(&loader));
-    let boot = loader("llm:boot.gguf").unwrap();
-    mgr.seed("llm:boot.gguf", boot);
-    let pipe = mgr.get("llm:boot.gguf", None).await.unwrap();
+    let boot = loader("llm:boot.gguf", None).unwrap();
+    let identity = swap::stub_identity_resolver()("llm:boot.gguf", None).expect("stub identity");
+    mgr.seed(&identity, boot);
+    let pipe = mgr
+        .get("llm:boot.gguf", None, KeepAlive::Default)
+        .await
+        .unwrap();
     assert_eq!(
         probe.loads.load(Ordering::Relaxed),
         1,
@@ -691,7 +773,10 @@ async fn seeded_pipeline_is_reused_then_evicted() {
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(mgr.evict_idle(), 1, "seeded entry evicts like any other");
     assert_eq!(probe.live.load(Ordering::Relaxed), 0);
-    let _reload = mgr.get("llm:boot.gguf", None).await.unwrap();
+    let _reload = mgr
+        .get("llm:boot.gguf", None, KeepAlive::Default)
+        .await
+        .unwrap();
     assert_eq!(probe.loads.load(Ordering::Relaxed), 2, "reload on demand");
 }
 
@@ -710,7 +795,10 @@ async fn reaper_task_spawns_and_aborts_cleanly() {
         matches!(joined, Err(ref err) if err.is_cancelled()),
         "aborted reaper: {joined:?}"
     );
-    let pipe = mgr.get("llm:a.gguf", None).await.unwrap();
+    let pipe = mgr
+        .get("llm:a.gguf", None, KeepAlive::Default)
+        .await
+        .unwrap();
     drop(pipe);
     assert_eq!(
         probe.live.load(Ordering::Relaxed),
@@ -731,32 +819,26 @@ async fn chat_stream_resolves_through_swap_manager() {
         1,
         Duration::from_hours(24),
     );
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/v1/chat/stream")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    serde_json::json!({
-                        "model": "llm:fake.gguf",
-                        "messages": [{"role": "user", "content": "hi"}]
-                    })
-                    .to_string(),
-                ))
-                .unwrap(),
+    let server = TestServer::start(salvo_app::router(&app)).await;
+    let response = server
+        .request(
+            TestServer::client()
+                .post(server.url("/v1/chat/stream"))
+                .json(&serde_json::json!({
+                    "model": "llm:fake.gguf",
+                    "messages": [{"role": "user", "content": "hi"}]
+                })),
         )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let bytes = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
-    let body = String::from_utf8(bytes.to_vec()).unwrap();
+        .await;
+    assert_eq!(response.status, StatusCode::OK);
+    let body = response.text();
     assert!(
         body.contains("\"token\":\"hello \""),
         "streamed tokens: {body}"
     );
     assert!(body.contains("[DONE]"), "terminator present: {body}");
     assert_eq!(probe.loads.load(Ordering::Relaxed), 1);
+    server.shutdown().await;
 }
 
 /// Stub path unaffected: with no swap manager the static stub pipeline
@@ -764,7 +846,7 @@ async fn chat_stream_resolves_through_swap_manager() {
 #[tokio::test]
 async fn stub_path_unaffected_without_swap_manager() {
     let _slot_guard = SLOT_LOCK.lock().await;
-    let app = app(AppConfig {
+    let config = Arc::new(AppConfig {
         recognition: Arc::new(honkbox_recognition_worker::StubRecognition),
         auth: AuthConfig::default(),
         dev: false,
@@ -799,7 +881,7 @@ async fn stub_path_unaffected_without_swap_manager() {
             downloads::DownloadManager::new(None).expect("download manager"),
         ),
     });
-    let (status, body) = chat(app, "", None).await;
+    let (status, body) = chat(config, "", None).await;
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains("\"stub-llm\""), "stub reply: {body}");
 }

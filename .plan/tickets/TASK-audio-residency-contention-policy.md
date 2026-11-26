@@ -24,3 +24,6 @@ Coexistence observation from the Qwen3.x weight-family overlap across `Niko1221/
 - [ ] Contended STT/TTS/LLM ordering matches the documented policy in stub tests.
 - [ ] Queue depth and wait are observable in bounded metrics; no silent latency path remains.
 - [ ] No audio hardware, checkpoint, download, or new dependency in any test.
+
+
+git issue: c12daef

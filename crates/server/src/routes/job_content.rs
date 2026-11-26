@@ -2,8 +2,9 @@
 //! `GET /v1/jobs/{id}/content/{name}`.
 //!
 //! The only client-controlled inputs are a 26-character ULID and (for the
-//! single-file route) a name from the job's `manifest.json` (the manifest
-//! itself plus every `artifacts[].name`). Both are validated before a path is
+//! single-file route) a plain file name. `status.json` is always reachable;
+//! every other name must be the regular `manifest.json` or one of its
+//! `artifacts[].name`. Both are validated before a path is
 //! built, so no host path can enter a response or escape
 //! `<data_dir>/jobs/<id>/`. Bundle files are read at the top level only:
 //! nested directories (the recipe's `.staging` tree) and symlinks are
@@ -20,12 +21,8 @@ use std::fmt;
 use std::io::{Cursor, Read as _};
 use std::path::{Path, PathBuf};
 
-use axum::{
-    body::Body,
-    extract::{Path as AxumPath, Query, State},
-    http::{HeaderValue, StatusCode, header},
-    response::{IntoResponse, Response},
-};
+use salvo::http::{HeaderValue, ResBody, StatusCode, header};
+use salvo::prelude::Response;
 use tokio::io::AsyncReadExt as _;
 use tokio_util::io::ReaderStream;
 use zip::write::SimpleFileOptions;
@@ -44,6 +41,8 @@ const MAX_COMPRESSED_BYTES: u64 = 512 * 1024 * 1024;
 /// Bounded single-file download (same order of magnitude as the bundle cap).
 pub const MAX_CONTENT_BYTES: u64 = MAX_UNCOMPRESSED_BYTES;
 
+/// Maximum manifest bytes parsed to build the single-file allowlist.
+const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
 /// A manifest-listed name must be a plain file name: no separators, no parent
 /// traversal, no absolute path and a bounded length. `manifest.json` itself
 /// passes the same check.
@@ -67,6 +66,7 @@ pub(super) fn validate_content_name(name: &str) -> Result<(), JobContentError> {
 pub(super) fn content_type_for_name(name: &str) -> &'static str {
     match name.rsplit_once('.').map_or("", |(_, ext)| ext) {
         "glb" => "model/gltf-binary",
+        "stl" => "model/stl",
         "webp" => "image/webp",
         "png" => "image/png",
         "json" => "application/json",
@@ -74,26 +74,36 @@ pub(super) fn content_type_for_name(name: &str) -> &'static str {
     }
 }
 
+/// Read one bounded, regular manifest. Both publication checks and the
+/// single-file allowlist use this path so neither can allocate an oversized
+/// document or follow a symlink while building the list.
+fn read_manifest(dir: &Path) -> Option<serde_json::Value> {
+    let path = dir.join("manifest.json");
+    let meta = std::fs::symlink_metadata(&path).ok()?;
+    if !meta.is_file() || meta.len() > MAX_MANIFEST_BYTES {
+        return None;
+    }
+    let file = std::fs::File::open(&path).ok()?;
+    let mut bytes = Vec::new();
+    file.take(MAX_MANIFEST_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 > MAX_MANIFEST_BYTES {
+        return None;
+    }
+    serde_json::from_slice(&bytes).ok()
+}
 /// The closed allowlist for one bundle. The terminal record is ALWAYS
 /// reachable: a failed job has no manifest, but still owes a fetchable
 /// status. `manifest.json` and its named artifacts are added only when a
-/// regular manifest exists. Both the single-file route and the ZIP use this
-/// one builder, so neither can bypass the other's view of the bundle.
+/// regular manifest exists. The single-file route uses this builder; the
+/// ZIP keeps its historical flat top-level snapshot for manifest-less bundles.
 fn allowed_names(dir: &Path) -> Vec<(String, &'static str)> {
     let mut allowed = vec![
         ("status.json".to_owned(), "application/json"),
         ("manifest.json".to_owned(), "application/json"),
     ];
-    let manifest_path = dir.join("manifest.json");
-    // A symlink (or other non-regular file) is never followed to build the
-    // list: a manifest pointing outside the bundle must not widen it.
-    if !std::fs::symlink_metadata(&manifest_path).is_ok_and(|meta| meta.is_file()) {
-        return allowed;
-    }
-    let Ok(bytes) = std::fs::read(&manifest_path) else {
-        return allowed;
-    };
-    let Ok(manifest) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+    let Some(manifest) = read_manifest(dir) else {
         return allowed;
     };
     let Some(artifacts) = manifest
@@ -128,15 +138,11 @@ fn check_publication(dir: &Path, name: Option<&str>) -> Result<(), JobContentErr
     if matches!(name, Some("status.json" | "manifest.json")) {
         return Ok(());
     }
-    let manifest = dir.join("manifest.json");
-    let published = std::fs::symlink_metadata(&manifest).is_ok_and(|meta| meta.is_file())
-        && std::fs::read(&manifest).is_ok_and(|bytes| {
-            serde_json::from_slice::<serde_json::Value>(&bytes).is_ok_and(|value| {
-                value
-                    .get("artifacts")
-                    .is_some_and(serde_json::Value::is_array)
-            })
-        });
+    let published = read_manifest(dir).is_some_and(|value| {
+        value
+            .get("artifacts")
+            .is_some_and(serde_json::Value::is_array)
+    });
     if published {
         return Ok(());
     }
@@ -214,7 +220,7 @@ impl JobContentError {
         }
     }
 
-    fn into_response(self) -> Response {
+    fn response(&self) -> Response {
         let status = self.status();
         let code = self.code();
         let message = match &self {
@@ -282,6 +288,13 @@ fn resolve_content(
             return Err(JobContentError::NotFound);
         }
     }
+    // Without a regular manifest only the universal terminal record exists.
+    // Preserve the historical 404 for every other name in that state.
+    if name != "status.json"
+        && !std::fs::symlink_metadata(dir.join("manifest.json")).is_ok_and(|meta| meta.is_file())
+    {
+        return Err(JobContentError::NotFound);
+    }
     let allowed = allowed_names(dir);
     let Some((_, content_type)) = allowed
         .iter()
@@ -331,28 +344,30 @@ fn zip_options() -> SimpleFileOptions {
     )
 )]
 pub(crate) async fn get_job_bundle(
-    State(config): State<AppConfig>,
-    AxumPath(id): AxumPath<String>,
-    Query(signed): Query<signed_urls::SignedQuery>,
+    config: AppConfig,
+    id: String,
+    signed: signed_urls::SignedQuery,
 ) -> Response {
     let id = match validate_id(&id) {
         Ok(id) => id.to_owned(),
-        Err(err) => return err.into_response(),
+        Err(err) => return err.response(),
     };
     if let Err(err) = check_signed(&id, signed_urls::BUNDLE_CONTENT, &signed) {
-        return err.into_response();
+        return err.response();
     }
     let Some(dir) = job_dir(&config, &id) else {
-        return JobContentError::NotFound.into_response();
+        return JobContentError::NotFound.response();
     };
     let bytes = match tokio::task::spawn_blocking(move || build_zip(&dir)).await {
         Ok(Ok(bytes)) => bytes,
-        Ok(Err(err)) => return err.into_response(),
+        Ok(Err(err)) => return err.response(),
         Err(err) => {
-            return JobContentError::Storage(format!("bundle task failed: {err}")).into_response();
+            return JobContentError::Storage(format!("bundle task failed: {err}")).response();
         }
     };
-    let mut response = (StatusCode::OK, Body::from(bytes)).into_response();
+    let mut response = Response::new();
+    response.status_code(StatusCode::OK);
+    response.body = ResBody::from(bytes);
     let headers = response.headers_mut();
     headers.insert(
         header::CONTENT_TYPE,
@@ -376,13 +391,28 @@ fn build_zip(dir: &Path) -> Result<Vec<u8>, JobContentError> {
     check_publication(dir, None)?;
     let mut files = Vec::new();
     let mut total = 0u64;
-    // Same closed allowlist as the single-file route: unlisted files — and
-    // a stale manifest's artifacts — cannot ride along in the ZIP.
-    for (name, _) in allowed_names(dir) {
-        let path = dir.join(&name);
-        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+    // The ZIP is the historical flat snapshot of top-level regular files.
+    // Generation, image-op and OCR bundles have no manifest; requiring one
+    // here silently produced empty archives. Directories and symlinks remain
+    // excluded, and every admitted name still passes the plain-name check.
+    let entries = std::fs::read_dir(dir).map_err(|_| JobContentError::NotFound)?;
+    for entry in entries {
+        let entry = entry.map_err(|_| JobContentError::NotFound)?;
+        if !entry.file_type().is_ok_and(|kind| kind.is_file()) {
+            continue;
+        }
+        let Ok(name) = entry.file_name().into_string() else {
             continue;
         };
+        if validate_content_name(&name).is_err()
+            || name
+                .rsplit_once('.')
+                .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("part"))
+        {
+            continue;
+        }
+        let path = entry.path();
+        let meta = std::fs::symlink_metadata(&path).map_err(|_| JobContentError::NotFound)?;
         if !meta.is_file() {
             continue;
         }
@@ -427,7 +457,7 @@ fn build_zip(dir: &Path) -> Result<Vec<u8>, JobContentError> {
     path = "/v1/jobs/{id}/content/{name}",
     params(
         ("id" = String, Path, description = "26-character Crockford ULID of the job bundle"),
-        ("name" = String, Path, description = "A file listed in the job's manifest.json: manifest.json or any artifacts[].name"),
+        ("name" = String, Path, description = "status.json, manifest.json, or an artifacts[].name from the job manifest"),
         ("expires" = String, Query, description = "Unix expiry of a signed URL"),
         ("sig" = String, Query, description = "HMAC-SHA256 signature of this job/content tuple"),
         ("scope" = String, Query, description = "Scope bound into the signature")
@@ -441,36 +471,38 @@ fn build_zip(dir: &Path) -> Result<Vec<u8>, JobContentError> {
     )
 )]
 pub(crate) async fn get_job_content(
-    State(config): State<AppConfig>,
-    AxumPath((id, name)): AxumPath<(String, String)>,
-    Query(signed): Query<signed_urls::SignedQuery>,
+    config: AppConfig,
+    id: String,
+    name: String,
+    signed: signed_urls::SignedQuery,
 ) -> Response {
     let id = match validate_id(&id) {
         Ok(id) => id.to_owned(),
-        Err(err) => return err.into_response(),
+        Err(err) => return err.response(),
     };
     if let Err(err) = check_signed(&id, &name, &signed) {
-        return err.into_response();
+        return err.response();
     }
     let Some(dir) = job_dir(&config, &id) else {
-        return JobContentError::NotFound.into_response();
+        return JobContentError::NotFound.response();
     };
     // Name validation, the manifest allowlist and the symlink/size checks all
     // touch the filesystem: keep them off the async worker.
     let (path, content_type, len) =
         match tokio::task::spawn_blocking(move || resolve_content(&dir, &name)).await {
             Ok(Ok(resolved)) => resolved,
-            Ok(Err(err)) => return err.into_response(),
+            Ok(Err(err)) => return err.response(),
             Err(err) => {
-                return JobContentError::Storage(format!("content task failed: {err}"))
-                    .into_response();
+                return JobContentError::Storage(format!("content task failed: {err}")).response();
             }
         };
     let Ok(file) = tokio::fs::File::open(&path).await else {
-        return JobContentError::NotFound.into_response();
+        return JobContentError::NotFound.response();
     };
     let stream = ReaderStream::new(file.take(len));
-    let mut response = Response::new(Body::from_stream(stream));
+    let mut response = Response::new();
+    response.status_code(StatusCode::OK);
+    response.body = ResBody::stream(stream);
     let headers = response.headers_mut();
     if let Ok(value) = HeaderValue::from_str(content_type) {
         headers.insert(header::CONTENT_TYPE, value);
@@ -483,89 +515,5 @@ pub(crate) async fn get_job_content(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn manifest_names_are_plain_files_with_known_types() {
-        let too_long = "x".repeat(129);
-        for bad in [
-            "../outside",
-            "a/b",
-            "a\\b",
-            "/etc/passwd",
-            "C:\\x",
-            "a|b", // `|` is the HMAC field delimiter
-            "",
-            too_long.as_str(),
-        ] {
-            assert!(
-                validate_content_name(bad).is_err(),
-                "{bad:?} must be rejected"
-            );
-        }
-        for good in ["manifest.json", "custom.glb", "bake_01.webp", "map.png"] {
-            validate_content_name(good).expect("a plain name is admitted");
-        }
-        assert_eq!(content_type_for_name("custom.glb"), "model/gltf-binary");
-        assert_eq!(content_type_for_name("bake.webp"), "image/webp");
-        assert_eq!(content_type_for_name("map.png"), "image/png");
-        assert_eq!(content_type_for_name("manifest.json"), "application/json");
-        assert_eq!(
-            content_type_for_name("unknown.bin"),
-            "application/octet-stream"
-        );
-    }
-
-    /// A terminal ops bundle without a readable manifest is never published:
-    /// artifacts and the ZIP get one named 409, while status.json and the
-    /// manifest request keep their historical responses. A present manifest
-    /// leaves the success path unchanged.
-    #[test]
-    fn publication_incomplete_without_manifest_but_success_with_it() {
-        let dir = honkbox_external_tools::scratch_dir("job-content-publication").expect("test dir");
-        std::fs::write(dir.join("ops.json"), r#"{"outcome":"done"}"#).expect("terminal ops record");
-        assert!(matches!(
-            check_publication(&dir, Some("op_00.png")),
-            Err(JobContentError::PublicationIncomplete)
-        ));
-        assert!(matches!(
-            check_publication(&dir, None),
-            Err(JobContentError::PublicationIncomplete)
-        ));
-        assert!(check_publication(&dir, Some("status.json")).is_ok());
-        assert!(check_publication(&dir, Some("manifest.json")).is_ok());
-
-        std::fs::write(
-            dir.join("manifest.json"),
-            r#"{"manifest":1,"artifacts":[{"name":"op_00.png"}]}"#,
-        )
-        .expect("manifest");
-        std::fs::write(dir.join("op_00.png"), [0_u8; 4]).expect("artifact");
-        assert!(check_publication(&dir, Some("op_00.png")).is_ok());
-        assert!(check_publication(&dir, None).is_ok());
-        let (path, mime, len) =
-            resolve_content(&dir, "op_00.png").expect("manifest-listed artifact");
-        assert_eq!(path, dir.join("op_00.png"));
-        assert_eq!(mime, "image/png");
-        assert_eq!(len, 4);
-        assert!(build_zip(&dir).is_ok());
-
-        // A symlinked manifest is still refused as a link, never followed.
-        #[cfg(unix)]
-        {
-            std::fs::remove_file(dir.join("manifest.json")).expect("unlink manifest");
-            std::os::unix::fs::symlink("/etc/passwd", dir.join("manifest.json"))
-                .expect("symlink manifest");
-            assert!(matches!(
-                check_publication(&dir, Some("op_00.png")),
-                Err(JobContentError::PublicationIncomplete)
-            ));
-            assert!(matches!(
-                resolve_content(&dir, "manifest.json"),
-                Err(JobContentError::NotFound)
-            ));
-        }
-        std::fs::remove_dir_all(&dir).ok();
-    }
-}
+#[path = "job_content/tests.rs"]
+mod tests;

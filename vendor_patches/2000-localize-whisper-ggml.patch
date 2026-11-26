@@ -1,0 +1,168 @@
+--- a/vendor/whisper-rs-sys-0.15.0/build.rs
++++ b/vendor/whisper-rs-sys-0.15.0/build.rs
+@@ -303,21 +303,28 @@
+     add_link_search_path(&out.join("build")).unwrap();
+ 
+     println!("cargo:rustc-link-search=native={}", destination.display());
+-    if cfg!(feature = "intel-sycl") {
+-        println!("cargo:rustc-link-lib=whisper");
+-        println!("cargo:rustc-link-lib=ggml");
+-        println!("cargo:rustc-link-lib=ggml-base");
+-        println!("cargo:rustc-link-lib=ggml-cpu");
+-    } else {
+-        println!("cargo:rustc-link-lib=static=whisper");
+-        println!("cargo:rustc-link-lib=static=ggml");
+-        println!("cargo:rustc-link-lib=static=ggml-base");
+-        println!("cargo:rustc-link-lib=static=ggml-cpu");
++
++    #[cfg(target_os = "linux")]
++    localize_whisper_ggml(&destination, &out, cfg!(feature = "vulkan"));
++
++    #[cfg(not(target_os = "linux"))]
++    {
++        if cfg!(feature = "intel-sycl") {
++            println!("cargo:rustc-link-lib=whisper");
++            println!("cargo:rustc-link-lib=ggml");
++            println!("cargo:rustc-link-lib=ggml-base");
++            println!("cargo:rustc-link-lib=ggml-cpu");
++        } else {
++            println!("cargo:rustc-link-lib=static=whisper");
++            println!("cargo:rustc-link-lib=static=ggml");
++            println!("cargo:rustc-link-lib=static=ggml-base");
++            println!("cargo:rustc-link-lib=static=ggml-cpu");
++        }
+     }
+     if cfg!(target_os = "macos") || cfg!(feature = "openblas") {
+         println!("cargo:rustc-link-lib=static=ggml-blas");
+     }
+-    if cfg!(feature = "vulkan") {
++    if cfg!(feature = "vulkan") && !cfg!(target_os = "linux") {
+         if cfg!(feature = "intel-sycl") {
+             println!("cargo:rustc-link-lib=ggml-vulkan");
+         } else {
+@@ -393,3 +400,125 @@
+ 
+     Ok(None)
+ }
++
++// honkbox vendor patch: mirror 0007 (sd.cpp) for whisper.cpp's own ggml.
++// llama.cpp and whisper.cpp export ABI-incompatible ggml globals; localize
++// whisper's copies so one ggml reaches the final link. Linux/binutils only.
++#[cfg(target_os = "linux")]
++fn find_whisper_archive(root: &PathBuf, name: &str) -> Option<PathBuf> {
++    let wanted = format!("lib{name}.a");
++    let mut stack = vec![root.to_path_buf()];
++    while let Some(dir) = stack.pop() {
++        if let Ok(entries) = std::fs::read_dir(&dir) {
++            for entry in entries.flatten() {
++                let path = entry.path();
++                if path.is_dir() {
++                    stack.push(path);
++                } else if path.file_name().and_then(|n| n.to_str()) == Some(wanted.as_str()) {
++                    return Some(path);
++                }
++            }
++        }
++    }
++    None
++}
++
++#[cfg(target_os = "linux")]
++fn localize_whisper_ggml(destination: &PathBuf, out: &PathBuf, use_vulkan: bool) {
++    use std::process::Command;
++
++    let mut names = vec!["whisper", "ggml", "ggml-base", "ggml-cpu"];
++    if use_vulkan {
++        names.push("ggml-vulkan");
++    }
++    let roots = [
++        destination.join("lib64"),
++        destination.join("lib"),
++        destination.join("build"),
++        destination.to_path_buf(),
++        out.to_path_buf(),
++    ];
++    let mut archives = Vec::new();
++    for name in names {
++        let found = roots.iter().find_map(|root| find_whisper_archive(root, name));
++        match found {
++            Some(path) => archives.push(path),
++            None => println!(
++                "cargo:warning=honkbox[2000-localize-whisper-ggml]: lib{name}.a missing under {}; duplicate ggml symbols remain possible",
++                destination.display()
++            ),
++        }
++    }
++    let obj = out.join("honkbox-whisper-local.o");
++    let combined = out.join("libhonkbox-whisper-local.a");
++    let symbols = out.join("honkbox-whisper-localize.syms");
++    let mut ld = Command::new("ld");
++    ld.arg("-r").arg("-o").arg(&obj).arg("--whole-archive");
++    for archive in &archives {
++        ld.arg(archive);
++    }
++    assert!(
++        ld.arg("--no-whole-archive")
++            .status()
++            .expect("honkbox: ld -r failed to start")
++            .success(),
++        "honkbox: ld -r failed while localizing whisper.cpp ggml"
++    );
++    let listed = Command::new("nm")
++        .arg("-g")
++        .arg("--defined-only")
++        .arg("--format=posix")
++        .arg(&obj)
++        .output()
++        .expect("honkbox: nm failed to start");
++    assert!(listed.status.success(), "honkbox: nm failed");
++    let text = String::from_utf8(listed.stdout).expect("honkbox: nm emitted non-UTF8");
++    // Keep weak/COMDAT (W/V) and GNU-unique (u) globals plus the Rust FFI
++    // surface from the generated bindings; localize every other strong global.
++    let bindings = std::fs::read_to_string(out.join("bindings.rs"))
++        .expect("honkbox: cannot read whisper bindings.rs");
++    let ffi: std::collections::HashSet<&str> = bindings
++        .lines()
++        .filter_map(|line| line.trim().strip_prefix("pub fn "))
++        .filter_map(|rest| rest.split('(').next())
++        .map(str::trim)
++        .filter(|name| !name.starts_with("ggml_") && !name.starts_with("gguf_"))
++        .collect();
++    let local: Vec<&str> = text
++        .lines()
++        .filter_map(|line| {
++            let mut parts = line.split_whitespace();
++            let name = parts.next()?;
++            let kind = parts.next()?;
++            if matches!(kind, "W" | "V" | "u") || ffi.contains(name) {
++                None
++            } else {
++                Some(name)
++            }
++        })
++        .collect();
++    std::fs::write(&symbols, local.join("\n")).expect("honkbox: cannot write whisper symbol list");
++    assert!(
++        Command::new("objcopy")
++            .arg("--localize-symbols")
++            .arg(&symbols)
++            .arg(&obj)
++            .status()
++            .expect("honkbox: objcopy failed to start")
++            .success(),
++        "honkbox: objcopy failed while localizing whisper.cpp ggml"
++    );
++    let _ = std::fs::remove_file(&combined);
++    assert!(
++        Command::new("ar")
++            .arg("rcs")
++            .arg(&combined)
++            .arg(&obj)
++            .status()
++            .expect("honkbox: ar failed to start")
++            .success(),
++        "honkbox: ar failed while localizing whisper.cpp ggml"
++    );
++    println!("cargo:rustc-link-search=native={}", out.display());
++    println!("cargo:rustc-link-lib=static=honkbox-whisper-local");
++}

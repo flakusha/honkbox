@@ -136,3 +136,5 @@ Implementing any family or shared kernel; making Ash selectable; adding an HTTP
 surface or capability claim; duplicating model discovery/provenance/license
 systems; downloading or bundling weights; multi-GPU execution; benchmarks;
 quality claims; or treating accepted metadata as runnable support.
+
+git issue: 8f8a835

@@ -19,3 +19,6 @@ Resources: per-test fixture dirs; no shared image cache
 ## Acceptance detail
 
 - In-tree fixture set (`routes/tests_image_orientation.rs`): 3×2 asymmetric JPEG + spliced APP1 EXIF — orientations 1, 2 (flip-H), 3 (180°, full-image expectation), 4 (flip-V), 5 (transpose D(x,y)=S(y,x)), 6 (90° CW), 7 (transverse D(x,y)=S(W-1-y,H-1-x)), 8 (90° CCW), all with hand-written pixel expectations (never derived via `apply_orientation`); plus a no-EXIF unchanged case, a corrupt-EXIF best-effort case, and a lossless WebP orientation-6 case. Focused bin target: 11 passed, 0 failed.
+
+
+git issue: d7f9782

@@ -2,6 +2,8 @@
 
 use super::image_ops_exec::image_op_pre_admission_join_failure;
 use super::*;
+use salvo::http::StatusCode;
+use salvo::prelude::Response;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -105,8 +107,10 @@ fn admission_rejection_registers_no_job_and_has_no_job_header() {
     assert_eq!(error, rejection);
     assert!(registry.list().is_empty());
     assert!(events.try_recv().is_err(), "no job_registered on a 429");
-    let response: Response = (error.0, error.1).into_response();
-    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    let mut response = Response::new();
+    response.status_code(error.0);
+    response.render(error.1);
+    assert_eq!(response.status_code, Some(StatusCode::TOO_MANY_REQUESTS));
     assert!(response.headers().get(JOB_ID_HEADER).is_none());
 }
 

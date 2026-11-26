@@ -1,0 +1,36 @@
+// Provenance: Q8_0 block layout from pinned MIT llama.cpp ggml/include/ggml-common.h:251-256; decode equation from ggml/src/ggml-quants.c:556-570 (llama-cpp-sys-4 0.11.0). Written from first principles with checked Vulkan buffers.
+// License: AGPL-3.0-or-later via REUSE.toml (repo has no per-file SPDX headers).
+#version 450
+
+// One invocation per f32 value. Bytes are packed four per u32 word; non-finite
+// scales are refused on the host before dispatch.
+// ponytail: host-visible buffers and byte-wise unpacking; add a vectorised
+// block path when dequant throughput becomes the bottleneck.
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, binding = 0) readonly buffer Packed { uint words[]; };
+layout(std430, binding = 1) buffer Output { float result[]; };
+layout(std430, binding = 2) readonly buffer Params { uint elements; };
+layout(std430, binding = 3) readonly buffer Blocks { uint blocks; };
+
+uint byte_at(uint byte_index) {
+    uint word = words[byte_index >> 2u];
+    return (word >> ((byte_index & 3u) * 8u)) & 0xffu;
+}
+
+void main() {
+    uint index = gl_GlobalInvocationID.x;
+    if (index >= elements) {
+        return;
+    }
+    uint block = min(index / 32u, blocks - 1u);
+    uint base = block * 34u;
+    uint bits = byte_at(base) | (byte_at(base + 1u) << 8u);
+    float scale = unpackHalf2x16(bits).x;
+    uint raw = byte_at(base + 2u + index % 32u);
+    int quant = int(raw);
+    if (quant > 127) {
+        quant -= 256;
+    }
+    result[index] = float(quant) * scale;
+}

@@ -34,12 +34,13 @@
 use std::sync::{LazyLock, RwLock};
 use std::time::{Duration, Instant};
 
-use axum::http::{HeaderValue, StatusCode};
+use salvo::http::{HeaderValue, StatusCode};
 use tokio::sync::Notify;
 
 use crate::config::MAX_QUEUE_WAIT;
+use crate::jobs::{AdmissionOutcome, JobPhase};
 use crate::metrics::{self, BusyReason};
-use honkbox_residency::{AcquireError, EnqueueError, PollOutcome, ResourceKind};
+use honkbox_residency::{AcquireError, Demand, EnqueueError, PollOutcome, ResourceKind};
 
 /// Resolved `[server] queue_wait_secs`; `Duration::ZERO` disables queueing.
 static QUEUE_WAIT: LazyLock<RwLock<Duration>> = LazyLock::new(|| RwLock::new(Duration::ZERO));
@@ -88,33 +89,74 @@ pub(crate) fn retry_after_header_value() -> HeaderValue {
         .unwrap_or_else(|_| HeaderValue::from_static("1"))
 }
 
-/// Reserve capacity for `kind` through the ledger's admission queue. An
-/// idle slot is granted immediately (fast path, no queue touch); a busy
-/// slot enqueues the bounded per-kind ticket and polls it, then maps the
-/// outcome onto the 429 contract (`Err((StatusCode, message))`, the same
-/// shape the pre-ledger `acquire` handed its callers) with the
-/// busy-rejection metric reason recorded (`no_wait` / `queue_full` /
-/// `queue_timeout`). A never-fitting demand maps to the 503 hard-capacity
-/// contract instead.
+/// Reserve capacity for `kind` using its configured static demand. Existing
+/// callers keep the exact pre-demand behavior; see [`acquire_with_demand`].
 pub(crate) async fn acquire(kind: ResourceKind) -> Result<GpuLease, (StatusCode, String)> {
+    acquire_inner(kind, None).await
+}
+
+/// Demand-bearing admission for command stages. The exact `Demand` is used
+/// on the fast path and carried by the queued waiter through to the grant —
+/// no default substitution, no silent GPU fallback. A never-fitting demand
+/// maps to the 503 hard-capacity contract; transient contention keeps the
+/// existing bounded-queue/429 policy. A lease is returned only on grant
+/// (released exactly once by [`GpuLease::drop`]); every rejection path has no
+/// lease, and an abandoned ticket cancels its queue slot on drop.
+#[allow(dead_code)] // additive seam for command-stage callers
+pub(crate) async fn acquire_with_demand(
+    kind: ResourceKind,
+    demand: Demand,
+) -> Result<GpuLease, (StatusCode, String)> {
+    acquire_inner(kind, Some(demand)).await
+}
+
+/// Shared implementation. `None` keeps the kind-only wrappers byte-identical
+/// for existing callers; `Some` routes both the fast path and the queue
+/// through the demand-bearing ledger API.
+async fn acquire_inner(
+    kind: ResourceKind,
+    demand: Option<Demand>,
+) -> Result<GpuLease, (StatusCode, String)> {
     let ledger = honkbox_residency::global();
+    let try_acquire = || match demand {
+        Some(demand) => ledger.try_acquire_with_demand(kind, demand),
+        None => ledger.try_acquire(kind),
+    };
     // Fast path first, always: idle capacity never waits behind machinery.
-    match ledger.try_acquire(kind) {
-        Ok(lease) => return Ok(GpuLease::held(lease)),
-        Err(AcquireError::Oversized { what }) => return Err(hard_rejection(kind, what)),
+    match try_acquire() {
+        Ok(lease) => return Ok(acquired(AdmissionOutcome::AcquiredFast, lease)),
+        Err(AcquireError::Oversized { what }) => {
+            return Err(hard_rejection(
+                AdmissionOutcome::RejectedOversized,
+                kind,
+                what,
+            ));
+        }
         Err(AcquireError::Busy) => {}
     }
     let wait = queue_wait();
     if wait.is_zero() {
         // Queue disabled: the legacy immediate rejection (REQ-6 Option B).
-        return Err(busy_rejection(BusyReason::NoWait));
+        return Err(busy_rejection(AdmissionOutcome::RejectedNoWait));
     }
     // Claim a place in the kind's bounded queue; overflow is the 429
     // `queue_full` contract (the ledger counted the rejection).
-    let ticket = match ledger.enqueue(kind) {
+    let enqueue = || match demand {
+        Some(demand) => ledger.enqueue_with_demand(kind, demand),
+        None => ledger.enqueue(kind),
+    };
+    let ticket = match enqueue() {
         Ok(ticket) => ticket,
-        Err(EnqueueError::QueueFull { .. }) => return Err(busy_rejection(BusyReason::QueueFull)),
-        Err(EnqueueError::Oversized { what }) => return Err(hard_rejection(kind, what)),
+        Err(EnqueueError::QueueFull { .. }) => {
+            return Err(busy_rejection(AdmissionOutcome::RejectedQueueFull));
+        }
+        Err(EnqueueError::Oversized { what }) => {
+            return Err(hard_rejection(
+                AdmissionOutcome::RejectedOversized,
+                kind,
+                what,
+            ));
+        }
     };
     let deadline = Instant::now() + wait.min(MAX_QUEUE_WAIT);
     loop {
@@ -127,15 +169,18 @@ pub(crate) async fn acquire(kind: ResourceKind) -> Result<GpuLease, (StatusCode,
         // Poll first: the ledger owns the TTL, so an expired ticket is
         // counted as a ledger eviction AND returns the queue_timeout 429.
         match ticket.poll() {
-            PollOutcome::Granted(lease) => return Ok(GpuLease::held(lease)),
-            PollOutcome::Expired | PollOutcome::Cancelled => {
-                return Err(busy_rejection(BusyReason::QueueTimeout));
+            PollOutcome::Granted(lease) => {
+                return Ok(acquired(AdmissionOutcome::AcquiredAfterQueue, lease));
+            }
+            PollOutcome::Expired => return Err(busy_rejection(AdmissionOutcome::RejectedTimeout)),
+            PollOutcome::Cancelled => {
+                return Err(busy_rejection(AdmissionOutcome::CancelledQueued));
             }
             PollOutcome::Waiting => {}
         }
         let now = Instant::now();
         if now >= deadline {
-            return Err(busy_rejection(BusyReason::QueueTimeout));
+            return Err(busy_rejection(AdmissionOutcome::RejectedTimeout));
         }
         // Short backstop: a missed notify is retried in milliseconds, while
         // the deadline above keeps the overall wait bounded.
@@ -146,21 +191,39 @@ pub(crate) async fn acquire(kind: ResourceKind) -> Result<GpuLease, (StatusCode,
     }
 }
 
+/// Classify a granted admission once, then hand back the lease unchanged.
+fn acquired(outcome: AdmissionOutcome, lease: honkbox_residency::Lease<'static>) -> GpuLease {
+    debug_assert_eq!(outcome.status(), None);
+    debug_assert_eq!(outcome.job_phase(), JobPhase::Admitted);
+    GpuLease::held(lease)
+}
+
 /// Map a busy outcome onto the 429 contract: metric reason recorded, error
 /// message naming what happened (the legacy wording for `no_wait` so the
 /// disabled-queue path stays byte-identical with the pre-REQ-6 behavior).
-fn busy_rejection(reason: BusyReason) -> (StatusCode, String) {
+fn busy_rejection(outcome: AdmissionOutcome) -> (StatusCode, String) {
+    let reason = match outcome {
+        AdmissionOutcome::RejectedNoWait => BusyReason::NoWait,
+        AdmissionOutcome::RejectedQueueFull => BusyReason::QueueFull,
+        AdmissionOutcome::RejectedTimeout | AdmissionOutcome::CancelledQueued => {
+            BusyReason::QueueTimeout
+        }
+        other => unreachable!("non-busy admission outcome {other:?}"),
+    };
+    debug_assert_eq!(outcome.status(), Some(429));
+    debug_assert_eq!(outcome.job_phase(), JobPhase::Rejected);
     metrics::note_gpu_slot_busy(reason);
-    let message = match reason {
-        BusyReason::NoWait => honkbox_residency::Busy.to_string(),
-        BusyReason::QueueFull => {
+    let message = match outcome {
+        AdmissionOutcome::RejectedNoWait => honkbox_residency::Busy.to_string(),
+        AdmissionOutcome::RejectedQueueFull => {
             "gpu slot busy: another job is running and the admission queue is full; retry later"
                 .to_owned()
         }
-        BusyReason::QueueTimeout => format!(
+        AdmissionOutcome::RejectedTimeout | AdmissionOutcome::CancelledQueued => format!(
             "gpu slot busy: another job is running; gave up waiting after {}s",
             queue_wait().as_secs_f64()
         ),
+        other => unreachable!("non-busy admission outcome {other:?}"),
     };
     (StatusCode::TOO_MANY_REQUESTS, message)
 }
@@ -168,7 +231,14 @@ fn busy_rejection(reason: BusyReason) -> (StatusCode, String) {
 /// Map a never-fitting demand onto the hard-capacity contract: 503 (the
 /// ledger counted the rejection; this is a config/size error, not a
 /// rate-limit — see the module docs for the 429-vs-503 line).
-fn hard_rejection(kind: ResourceKind, what: &str) -> (StatusCode, String) {
+fn hard_rejection(
+    outcome: AdmissionOutcome,
+    kind: ResourceKind,
+    what: &str,
+) -> (StatusCode, String) {
+    debug_assert_eq!(outcome, AdmissionOutcome::RejectedOversized);
+    debug_assert_eq!(outcome.status(), Some(503));
+    debug_assert_eq!(outcome.job_phase(), JobPhase::Rejected);
     (
         StatusCode::SERVICE_UNAVAILABLE,
         format!(
@@ -204,52 +274,23 @@ impl Drop for GpuLease {
 }
 
 #[cfg(test)]
-mod tests {
+#[path = "admission/tests.rs"]
+mod tests;
+
+#[cfg(test)]
+mod demand_admission_tests {
     use super::*;
 
-    #[test]
-    fn oversized_maps_to_503_naming_the_dimension() {
-        let (status, message) = hard_rejection(ResourceKind::Sd, "gpu slots");
-        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-        assert!(message.contains("sd"));
-        assert!(message.contains("gpu slots"));
-        let (status, message) = hard_rejection(ResourceKind::Llm, "vram budget");
-        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-        assert!(message.contains("llm"));
-        assert!(message.contains("vram budget"));
-    }
-
-    #[test]
-    fn busy_rejection_keeps_the_legacy_wording() {
-        let (status, message) = busy_rejection(BusyReason::NoWait);
-        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
-        assert_eq!(message, honkbox_residency::Busy.to_string());
-        let (status, message) = busy_rejection(BusyReason::QueueFull);
-        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
-        assert!(message.contains("admission queue is full"), "{message}");
-        let (status, message) = busy_rejection(BusyReason::QueueTimeout);
-        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
-        assert!(message.contains("gave up waiting"), "{message}");
-    }
-
-    /// The deadline clamp keeps even an absurd bound representable.
-    #[test]
-    fn deadline_clamp_is_instant_safe() {
-        let wait = Duration::from_secs(u64::MAX).min(MAX_QUEUE_WAIT);
-        assert!(Instant::now().checked_add(wait).is_some());
-        assert!(NOTIFY_BACKSTOP < wait);
-    }
-
-    /// I7: `notify_waiters` reaches a `Notified` created before the call,
-    /// even before it is first polled — the property the wait loop relies
-    /// on when it creates the future ahead of `ticket.poll()`.
     #[tokio::test]
-    async fn notified_created_before_release_is_not_lost() {
-        let notified = LEDGER_NOTIFY.notified();
-        tokio::pin!(notified);
-        LEDGER_NOTIFY.notify_waiters();
-        tokio::time::timeout(Duration::from_secs(1), &mut notified)
+    async fn never_fitting_demand_maps_to_503_before_any_lease() {
+        let demand = Demand {
+            gpu_slots: 2,
+            ..Demand::default()
+        };
+        let (status, message) = acquire_with_demand(ResourceKind::Cpu, demand)
             .await
-            .expect("release woke the pre-created Notified");
+            .expect_err("oversized demand is refused before admission");
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(message.contains("gpu slots"), "{message}");
     }
 }

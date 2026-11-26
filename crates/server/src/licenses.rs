@@ -70,6 +70,14 @@ fn kind_name(kind: ModelKind) -> &'static str {
         ModelKind::Stt => "stt",
         ModelKind::Tts => "tts",
         ModelKind::Ocr => "ocr",
+        ModelKind::TextEncoder => "text-encoder",
+        ModelKind::Tae => "tae",
+        ModelKind::VisionProjector => "vision-projector",
+        ModelKind::SpeculativeDecoder => "speculative-decoder",
+        ModelKind::Upscaler => "upscaler",
+        ModelKind::ControlLora => "control-lora",
+        ModelKind::IpAdapter => "ip-adapter",
+        ModelKind::Unknown => "unknown",
     }
 }
 

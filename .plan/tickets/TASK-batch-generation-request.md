@@ -10,6 +10,7 @@ artifact, and partial failure reports which variants failed.
 Verification: `bun run test:server`, `bun run audit:gpu-slot`,
 `bun run codegen:check`; a test asserts N results, one lease and sheet bounds.
 Links: `.tmp/research/content-experience-gaps-2026-11-20.md` §5 G14,
+`.tmp/research/batch-grid-preset-contract-2026-11-26.md` §§2–4,
 `FEAT-blender-job-route.md` (turntable strip precedent).
 Resources: per-test temp dir; no fixed port.
 

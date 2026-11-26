@@ -42,6 +42,8 @@ mod downloads;
 #[allow(dead_code)]
 #[path = "../src/formats.rs"]
 mod formats;
+#[path = "../src/job_journal.rs"]
+mod job_journal;
 #[allow(dead_code)]
 #[path = "../src/jobs.rs"]
 mod jobs;
@@ -60,6 +62,21 @@ mod raster;
 #[path = "../src/routes.rs"]
 mod routes;
 #[allow(dead_code)]
+#[path = "../src/salvo_app.rs"]
+mod salvo_app;
+#[allow(dead_code)]
+#[path = "../src/salvo_middleware.rs"]
+mod salvo_middleware;
+#[allow(dead_code)]
+#[path = "../src/salvo_routes/mod.rs"]
+mod salvo_routes;
+#[allow(dead_code)]
+#[path = "../src/salvo_support.rs"]
+mod salvo_support;
+#[allow(dead_code)]
+#[path = "../src/salvo_version.rs"]
+mod salvo_version;
+#[allow(dead_code)]
 #[path = "../src/svg.rs"]
 mod svg;
 #[allow(dead_code)]
@@ -69,25 +86,24 @@ mod swap;
 #[path = "../src/texture_postprocess.rs"]
 mod texture_postprocess;
 
+#[path = "support/listener.rs"]
+mod listener;
+
 use std::io::Write as _;
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
-use axum::{
-    Router,
-    body::{Body, to_bytes},
-    http::{Request, StatusCode},
-};
 use base64::Engine as _;
 use honkbox_api_types::ModelCatalog;
 use honkbox_audio_worker::{StubStt, StubTts};
 use honkbox_llm_worker::StubLlm;
+use listener::TestServer;
+use reqwest::StatusCode;
+use reqwest::header::HeaderMap;
 use serde_json::{Value, json};
 use sha2::Digest as _;
-use tokio_stream::StreamExt as _;
-use tower::ServiceExt as _;
 
-use routes::{AppConfig, AuthConfig, app};
+use routes::{AppConfig, AuthConfig};
 
 /// Per-test data dir (the runner pattern from `edits.rs`): unique ULID
 /// suffix, deterministic teardown at the end of the test.
@@ -97,8 +113,8 @@ fn fresh_data_dir(tag: &str) -> std::path::PathBuf {
     dir
 }
 
-fn app_with(data_dir: Option<&std::path::PathBuf>) -> Router {
-    app(AppConfig {
+async fn app_with(data_dir: Option<&std::path::PathBuf>) -> TestServer {
+    let config = Arc::new(AppConfig {
         recognition: Arc::new(honkbox_recognition_worker::StubRecognition),
         auth: AuthConfig::default(),
         dev: false,
@@ -133,7 +149,8 @@ fn app_with(data_dir: Option<&std::path::PathBuf>) -> Router {
         vram_budget: None,
         model_entries: Vec::new(),
         downloads: Arc::new(downloads::DownloadManager::new(None).expect("download manager")),
-    })
+    });
+    TestServer::start(salvo_app::router(&config)).await
 }
 
 /// A real `width`×`height` opaque-white PNG via the in-tree encoder (the
@@ -179,53 +196,44 @@ static OP_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Submit one image-op request; returns (status, headers, parsed JSON).
 /// Takes `OP_LOCK`; a caller that already holds it uses `post_image_ops`.
-async fn image_ops(app: Router, body: Value) -> (StatusCode, axum::http::HeaderMap, Value) {
+async fn image_ops(server: &TestServer, body: Value) -> (StatusCode, HeaderMap, Value) {
     let _op = OP_LOCK.lock().await;
-    post_image_ops(app, body).await
+    post_image_ops(server, body).await
 }
 
 /// The raw image-op request; the caller owns `OP_LOCK`.
-async fn post_image_ops(app: Router, body: Value) -> (StatusCode, axum::http::HeaderMap, Value) {
-    post_image_ops_with_auth(app, body, None).await
+async fn post_image_ops(server: &TestServer, body: Value) -> (StatusCode, HeaderMap, Value) {
+    post_image_ops_with_auth(server, body, None).await
 }
 
 /// Same submission with an explicit `Authorization` value. The route digests
 /// this header into the dedup consumer even with bearer auth off, so a test
 /// can assert consumer isolation without provisioning credentials.
 async fn post_image_ops_with_auth(
-    app: Router,
+    server: &TestServer,
     body: Value,
     auth: Option<&str>,
-) -> (StatusCode, axum::http::HeaderMap, Value) {
-    let mut builder = Request::builder()
-        .method("POST")
-        .uri("/v1/image-ops")
-        .header("content-type", "application/json");
+) -> (StatusCode, HeaderMap, Value) {
+    let mut builder = TestServer::client()
+        .post(server.url("/v1/image-ops"))
+        .json(&body);
     if let Some(auth) = auth {
         builder = builder.header("authorization", auth);
     }
-    let response = app
-        .oneshot(builder.body(Body::from(body.to_string())).unwrap())
-        .await
-        .unwrap();
-    let status = response.status();
-    let headers = response.headers().clone();
-    let bytes = to_bytes(response.into_body(), 64 * 1024 * 1024)
-        .await
-        .unwrap();
-    let parsed =
-        serde_json::from_slice(&bytes).unwrap_or_else(|err| panic!("response not JSON: {err}"));
-    (status, headers, parsed)
+    let response = server.request(builder).await;
+    let parsed = serde_json::from_slice(&response.body)
+        .unwrap_or_else(|err| panic!("response not JSON: {err}"));
+    (response.status, response.headers, parsed)
 }
 
 /// Consumer-scoped submission (takes `OP_LOCK` like `image_ops`).
 async fn image_ops_with_auth(
-    app: Router,
+    server: &TestServer,
     body: Value,
     auth: &str,
-) -> (StatusCode, axum::http::HeaderMap, Value) {
+) -> (StatusCode, HeaderMap, Value) {
     let _op = OP_LOCK.lock().await;
-    post_image_ops_with_auth(app, body, Some(auth)).await
+    post_image_ops_with_auth(server, body, Some(auth)).await
 }
 
 fn resize_request(request_id: &str, width: u32, height: u32, inputs: &Value) -> Value {
@@ -283,7 +291,7 @@ fn sole_bundle(data_dir: &std::path::Path) -> std::path::PathBuf {
 async fn resize_produces_exact_dimensions_and_bundle() {
     let data_dir = fresh_data_dir("resize");
     let (status, headers, body) = image_ops(
-        app_with(Some(&data_dir)),
+        &app_with(Some(&data_dir)).await,
         resize_request("resize-bundle-1", 2, 3, &one_input(4, 4)),
     )
     .await;
@@ -352,14 +360,17 @@ async fn resize_produces_exact_dimensions_and_bundle() {
 /// byte-identical outputs (fixed resample + fixed encoders, no timestamps).
 #[tokio::test]
 async fn identical_commands_produce_identical_bytes() {
-    let app = app_with(None);
+    let app = app_with(None).await;
     let (_, _, first) = image_ops(
-        app.clone(),
+        &app,
         resize_request("determinism-a", 3, 3, &one_input(4, 4)),
     )
     .await;
-    let (_, _, second) =
-        image_ops(app, resize_request("determinism-b", 3, 3, &one_input(4, 4))).await;
+    let (_, _, second) = image_ops(
+        &app,
+        resize_request("determinism-b", 3, 3, &one_input(4, 4)),
+    )
+    .await;
     assert_eq!(
         first["outputs"][0]["sha256"],
         second["outputs"][0]["sha256"]
@@ -374,15 +385,15 @@ async fn identical_commands_produce_identical_bytes() {
 #[tokio::test]
 async fn idempotent_retry_replays_first_response() {
     let data_dir = fresh_data_dir("idem");
-    let app = app_with(Some(&data_dir));
+    let app = app_with(Some(&data_dir)).await;
     let request = resize_request("idem-1", 2, 2, &one_input(4, 4));
-    let (status, _, first) = image_ops(app.clone(), request.clone()).await;
+    let (status, _, first) = image_ops(&app, request.clone()).await;
     assert_eq!(status, StatusCode::OK, "{first}");
     // `client` is a label, not part of the command: relabelling a retry
     // still replays instead of conflicting.
     let mut relabeled = request.clone();
     relabeled["client"] = json!("plugin/1.0");
-    let (replay_status, _, replay) = image_ops(app, relabeled).await;
+    let (replay_status, _, replay) = image_ops(&app, relabeled).await;
     assert_eq!(replay_status, StatusCode::OK, "{replay}");
     assert_eq!(replay, first, "replay is byte-identical (parsed)");
     assert_eq!(replay["job_id"], first["job_id"], "same job id");
@@ -404,15 +415,12 @@ async fn idempotent_retry_replays_first_response() {
 #[tokio::test]
 async fn request_id_reuse_with_different_command_is_400() {
     let data_dir = fresh_data_dir("conflict");
-    let app = app_with(Some(&data_dir));
-    let (status, _, first) = image_ops(
-        app.clone(),
-        resize_request("conflict-1", 2, 2, &one_input(4, 4)),
-    )
-    .await;
+    let app = app_with(Some(&data_dir)).await;
+    let (status, _, first) =
+        image_ops(&app, resize_request("conflict-1", 2, 2, &one_input(4, 4))).await;
     assert_eq!(status, StatusCode::OK, "{first}");
     let (status, _, conflict) = image_ops(
-        app,
+        &app,
         json!({
             "command": "grayscale",
             "inputs": one_input(4, 4),
@@ -434,7 +442,7 @@ async fn request_id_reuse_with_different_command_is_400() {
 /// key like `request_id` is the same named rejection family).
 #[tokio::test]
 async fn unknown_fields_and_ops_are_named_400s() {
-    let app = app_with(None);
+    let app = app_with(None).await;
     let cases = [
         (
             json!({
@@ -470,7 +478,7 @@ async fn unknown_fields_and_ops_are_named_400s() {
         ),
     ];
     for (body, what) in cases {
-        let (status, _, parsed) = image_ops(app.clone(), body).await;
+        let (status, _, parsed) = image_ops(&app, body).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{what}: {parsed}");
         assert_eq!(
             parsed["error"]["code"], "invalid_image_op_request",
@@ -484,7 +492,7 @@ async fn unknown_fields_and_ops_are_named_400s() {
 /// rects, and bad JPEG quality values.
 #[tokio::test]
 async fn out_of_range_params_are_rejected_not_clamped() {
-    let app = app_with(None);
+    let app = app_with(None).await;
     let cases = [
         (
             json!({
@@ -548,7 +556,7 @@ async fn out_of_range_params_are_rejected_not_clamped() {
         ),
     ];
     for (body, what) in cases {
-        let (status, _, parsed) = image_ops(app.clone(), body).await;
+        let (status, _, parsed) = image_ops(&app, body).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{what}: {parsed}");
         let code = parsed["error"]["code"].as_str().unwrap_or_default();
         assert!(
@@ -569,9 +577,9 @@ async fn out_of_range_params_are_rejected_not_clamped() {
 /// never clamped to the image edge.
 #[tokio::test]
 async fn crop_out_of_bounds_is_400() {
-    let app = app_with(None);
+    let app = app_with(None).await;
     let (status, _, parsed) = image_ops(
-        app,
+        &app,
         json!({
             "command": {"crop": {"x": 3, "y": 0, "width": 2, "height": 4}},
             "inputs": one_input(4, 4),
@@ -594,10 +602,10 @@ async fn crop_out_of_bounds_is_400() {
 /// `format` re-encodes into the requested container (JPEG/WebP magic).
 #[tokio::test]
 async fn rotate_grayscale_and_format_ops_run() {
-    let app = app_with(None);
+    let app = app_with(None).await;
     // Rotate 90 on a 4x2 input → 2x4 output.
     let (status, _, body) = image_ops(
-        app.clone(),
+        &app,
         json!({
             "command": {"rotate": {"degrees": 90}},
             "inputs": one_input(4, 2),
@@ -611,7 +619,7 @@ async fn rotate_grayscale_and_format_ops_run() {
 
     // Grayscale still emits a valid PNG.
     let (status, _, body) = image_ops(
-        app.clone(),
+        &app,
         json!({
             "command": "grayscale",
             "inputs": one_input(4, 4),
@@ -624,7 +632,7 @@ async fn rotate_grayscale_and_format_ops_run() {
 
     // `format` with output_format=jpeg: JPEG magic, format field says jpeg.
     let (status, _, body) = image_ops(
-        app.clone(),
+        &app,
         json!({
             "command": "format",
             "inputs": one_input(4, 4),
@@ -643,7 +651,7 @@ async fn rotate_grayscale_and_format_ops_run() {
 
     // …and webp.
     let (status, _, body) = image_ops(
-        app,
+        &app,
         json!({
             "command": "format",
             "inputs": one_input(4, 4),
@@ -664,9 +672,9 @@ async fn rotate_grayscale_and_format_ops_run() {
 /// Batch: one output per input, in order; 9 inputs is a named 400.
 #[tokio::test]
 async fn batch_one_output_per_input_and_cap_enforced() {
-    let app = app_with(None);
+    let app = app_with(None).await;
     let (status, _, body) = image_ops(
-        app.clone(),
+        &app,
         resize_request(
             "batch-ok",
             2,
@@ -688,7 +696,7 @@ async fn batch_one_output_per_input_and_cap_enforced() {
     }
 
     let (status, _, body) = image_ops(
-        app,
+        &app,
         resize_request(
             "batch-over",
             2,
@@ -710,7 +718,7 @@ async fn batch_one_output_per_input_and_cap_enforced() {
 /// variants, and the empty batch.
 #[tokio::test]
 async fn malformed_inputs_are_named_400s() {
-    let app = app_with(None);
+    let app = app_with(None).await;
     let bad_inputs = [
         (json!([{"data_uri": "/etc/passwd"}]), "path, not a data URI"),
         (
@@ -733,8 +741,7 @@ async fn malformed_inputs_are_named_400s() {
         (json!([]), "empty batch"),
     ];
     for (inputs, what) in bad_inputs {
-        let (status, _, parsed) =
-            image_ops(app.clone(), resize_request("malformed", 2, 2, &inputs)).await;
+        let (status, _, parsed) = image_ops(&app, resize_request("malformed", 2, 2, &inputs)).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{what}: {parsed}");
         let code = parsed["error"]["code"].as_str().unwrap_or_default();
         assert!(
@@ -750,17 +757,14 @@ async fn malformed_inputs_are_named_400s() {
 #[tokio::test]
 async fn artifact_round_trip_and_unknown_bundle() {
     let data_dir = fresh_data_dir("artifact");
-    let app = app_with(Some(&data_dir));
-    let (status, _, first) = image_ops(
-        app.clone(),
-        resize_request("artifact-1", 3, 3, &one_input(4, 4)),
-    )
-    .await;
+    let app = app_with(Some(&data_dir)).await;
+    let (status, _, first) =
+        image_ops(&app, resize_request("artifact-1", 3, 3, &one_input(4, 4))).await;
     assert_eq!(status, StatusCode::OK, "{first}");
     let bundle = first["bundle"].as_str().unwrap().to_owned();
 
     let (status, _, second) = image_ops(
-        app.clone(),
+        &app,
         json!({
             "command": "grayscale",
             "inputs": [{"artifact": {"bundle": bundle, "index": 0}}],
@@ -788,7 +792,7 @@ async fn artifact_round_trip_and_unknown_bundle() {
         json!([{"artifact": {"bundle": bundle, "index": 0, "path": "../x"}}]),
     ] {
         let (status, _, parsed) = image_ops(
-            app.clone(),
+            &app,
             json!({
                 "command": "grayscale",
                 "inputs": bad,
@@ -813,7 +817,7 @@ async fn cancel_between_units_is_honored() {
     // request below runs lock-free because this test owns the lock.
     let _op = OP_LOCK.lock().await;
     let data_dir = fresh_data_dir("cancel");
-    let app = app_with(Some(&data_dir));
+    let app = Arc::new(app_with(Some(&data_dir)).await);
     // 8 × 512² resizes: a real processing window, still fast in CI.
     let request = resize_request(
         "cancel-1",
@@ -825,14 +829,17 @@ async fn cancel_between_units_is_honored() {
                 .collect::<Vec<_>>()
         ),
     );
-    let work = tokio::spawn(post_image_ops(app.clone(), request));
+    let work = {
+        let server = Arc::clone(&app);
+        tokio::spawn(async move { post_image_ops(&server, request).await })
+    };
     // Poll the registry for the live job; the batch is either caught
     // mid-flight or already completed — both accepted. The only
     // `image_ops` job that can be live is this test's own.
     let deadline = Instant::now() + Duration::from_secs(10);
     let mut cancelled_id: Option<String> = None;
     while Instant::now() < deadline {
-        let (_, _, jobs) = send_get(app.clone(), "/v1/jobs").await;
+        let (_, _, jobs) = send_get(&app, "/v1/jobs").await;
         for job in jobs["data"].as_array().cloned().unwrap_or_default() {
             if job["kind"] == "image_ops" {
                 assert_eq!(job["interruptible"], true, "cancel contract: {job}");
@@ -856,19 +863,10 @@ async fn cancel_between_units_is_honored() {
     let bundles_before = bundle_count(&data_dir);
     if let Some(id) = cancelled_id {
         let response = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri(format!("/v1/jobs/{id}/cancel"))
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        let cancel_body_bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
-        let cancel_json: Value = serde_json::from_slice(&cancel_body_bytes).unwrap();
+            .request(TestServer::client().post(app.url(&format!("/v1/jobs/{id}/cancel"))))
+            .await;
+        assert_eq!(response.status, StatusCode::OK);
+        let cancel_json: Value = serde_json::from_slice(&response.body).unwrap();
         assert_eq!(cancel_json["cancelled"], true, "{cancel_json}");
     }
     let (status, _, body) = work.await.expect("op task joins");
@@ -894,19 +892,11 @@ fn bundle_count(data_dir: &std::path::Path) -> usize {
 }
 
 /// GET helper (used for `/v1/jobs` polling and `/v1/capabilities`).
-async fn send_get(app: Router, uri: &str) -> (StatusCode, axum::http::HeaderMap, Value) {
-    let response = app
-        .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
-        .await
-        .unwrap();
-    let status = response.status();
-    let headers = response.headers().clone();
-    let bytes = to_bytes(response.into_body(), 16 * 1024 * 1024)
-        .await
-        .unwrap();
-    let parsed =
-        serde_json::from_slice(&bytes).unwrap_or_else(|err| panic!("response not JSON: {err}"));
-    (status, headers, parsed)
+async fn send_get(server: &TestServer, uri: &str) -> (StatusCode, HeaderMap, Value) {
+    let response = server.get(uri).await;
+    let parsed = serde_json::from_slice(&response.body)
+        .unwrap_or_else(|err| panic!("response not JSON: {err}"));
+    (response.status, response.headers, parsed)
 }
 
 /// Parse one complete SSE frame text into (event name, parsed JSON data);
@@ -927,27 +917,57 @@ fn parse_frame(frame: &str) -> Option<(String, Value)> {
     Some((event.unwrap_or_default(), parsed))
 }
 
-/// The next complete SSE frame (through its blank line).
-async fn next_frame(stream: &mut axum::body::BodyDataStream) -> (String, Value) {
-    let mut buffer = String::new();
-    loop {
-        let chunk = tokio::time::timeout(Duration::from_secs(5), stream.next())
+/// One streaming SSE subscription, owned and closed by this test.
+struct SseStream {
+    response: reqwest::Response,
+    buffer: String,
+}
+
+impl SseStream {
+    async fn open(server: &TestServer) -> Self {
+        let response = TestServer::client()
+            .get(server.url("/v1/events"))
+            .send()
             .await
-            .expect("sse frame within 5s")
-            .expect("stream alive")
-            .expect("frame bytes");
-        buffer.push_str(std::str::from_utf8(&chunk).expect("utf8"));
-        while let Some(pos) = buffer.find("\n\n") {
-            let frame: String = buffer.drain(..pos + 2).collect();
-            if let Some(parsed) = parse_frame(&frame) {
-                return parsed;
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        Self {
+            response,
+            buffer: String::new(),
+        }
+    }
+
+    async fn next(&mut self) -> String {
+        loop {
+            let chunk = tokio::time::timeout(Duration::from_secs(5), self.response.chunk())
+                .await
+                .expect("sse frame within 5s")
+                .expect("stream alive")
+                .expect("frame bytes");
+            self.buffer
+                .push_str(std::str::from_utf8(&chunk).expect("utf8"));
+            while let Some(pos) = self.buffer.find("\n\n") {
+                let frame: String = self.buffer.drain(..pos + 2).collect();
+                if !frame.trim().is_empty() {
+                    return frame;
+                }
             }
         }
     }
 }
 
+/// The next complete SSE frame (through its blank line).
+async fn next_frame(stream: &mut SseStream) -> (String, Value) {
+    loop {
+        let frame = stream.next().await;
+        if let Some(parsed) = parse_frame(&frame) {
+            return parsed;
+        }
+    }
+}
+
 /// Read frames until one matches (event name + job id).
-async fn frame_for(stream: &mut axum::body::BodyDataStream, event: &str, id: &str) -> Value {
+async fn frame_for(stream: &mut SseStream, event: &str, id: &str) -> Value {
     loop {
         let (name, data) = next_frame(stream).await;
         if name == event && data["id"].as_str() == Some(id) {
@@ -960,22 +980,11 @@ async fn frame_for(stream: &mut axum::body::BodyDataStream, event: &str, id: &st
 /// `job_finished` frames with `kind: "image_ops"` for the op job.
 #[tokio::test]
 async fn events_stream_carries_image_ops_lifecycle() {
-    let app = app_with(None);
-    let sse = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri("/v1/events")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(sse.status(), StatusCode::OK);
-    let mut stream = sse.into_body().into_data_stream();
+    let app = app_with(None).await;
+    let mut stream = SseStream::open(&app).await;
 
     let (status, headers, body) =
-        image_ops(app, resize_request("events-1", 2, 2, &one_input(4, 4))).await;
+        image_ops(&app, resize_request("events-1", 2, 2, &one_input(4, 4))).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let job_id = headers
         .get("x-job-id")
@@ -996,22 +1005,11 @@ async fn events_stream_carries_image_ops_lifecycle() {
 #[tokio::test]
 async fn exr_input_is_tonemapped_and_emits_map_and_preview() {
     let dir = fresh_data_dir("exr");
-    let app = app_with(Some(&dir));
-    let sse = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri("/v1/events")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(sse.status(), StatusCode::OK);
-    let mut stream = sse.into_body().into_data_stream();
+    let app = app_with(Some(&dir)).await;
+    let mut stream = SseStream::open(&app).await;
 
     let (status, headers, body) = image_ops(
-        app,
+        &app,
         json!({
             "command": "format",
             "inputs": [{"data_uri": exr_data_uri()}],
@@ -1057,7 +1055,7 @@ async fn exr_input_is_tonemapped_and_emits_map_and_preview() {
 /// editor discovers what it can call — no probing).
 #[tokio::test]
 async fn capabilities_list_supported_ops() {
-    let (_, _, doc) = send_get(app_with(None), "/v1/capabilities").await;
+    let (_, _, doc) = send_get(&app_with(None).await, "/v1/capabilities").await;
     assert_eq!(
         doc["image_ops"]["ops"],
         json!(["resize", "crop", "rotate", "grayscale", "format", "matting"]),
@@ -1130,9 +1128,8 @@ fn ora_data_uri(bytes: &[u8]) -> String {
 async fn svg_input_is_rasterized_deterministically() {
     let source = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4\" height=\"3\"><rect width=\"4\" height=\"3\" fill=\"#ff0000\"/></svg>";
     let inputs = json!([{ "data_uri": svg_data_uri(source) }]);
-    let app = app_with(None);
-    let (status, _, first) =
-        image_ops(app.clone(), resize_request("svg-ops-a", 8, 8, &inputs)).await;
+    let app = app_with(None).await;
+    let (status, _, first) = image_ops(&app, resize_request("svg-ops-a", 8, 8, &inputs)).await;
     assert_eq!(status, StatusCode::OK, "{first}");
     let (_, width, height) = decoded_png(&first["outputs"][0]);
     assert_eq!(
@@ -1141,7 +1138,7 @@ async fn svg_input_is_rasterized_deterministically() {
         "the SVG is rasterized, then resized"
     );
 
-    let (_, _, second) = image_ops(app, resize_request("svg-ops-b", 8, 8, &inputs)).await;
+    let (_, _, second) = image_ops(&app, resize_request("svg-ops-b", 8, 8, &inputs)).await;
     assert_eq!(
         first["outputs"][0]["sha256"], second["outputs"][0]["sha256"],
         "the same SVG always produces the same bytes"
@@ -1153,9 +1150,8 @@ async fn svg_input_is_rasterized_deterministically() {
 #[tokio::test]
 async fn ora_input_is_flattened_deterministically() {
     let inputs = json!([{ "data_uri": ora_data_uri(&ora_bytes((4, 3), (4, 3))) }]);
-    let app = app_with(None);
-    let (status, _, first) =
-        image_ops(app.clone(), resize_request("ora-ops-a", 8, 8, &inputs)).await;
+    let app = app_with(None).await;
+    let (status, _, first) = image_ops(&app, resize_request("ora-ops-a", 8, 8, &inputs)).await;
     assert_eq!(status, StatusCode::OK, "{first}");
     let (_, width, height) = decoded_png(&first["outputs"][0]);
     assert_eq!(
@@ -1164,7 +1160,7 @@ async fn ora_input_is_flattened_deterministically() {
         "the ORA is flattened, then resized"
     );
 
-    let (_, _, second) = image_ops(app, resize_request("ora-ops-b", 8, 8, &inputs)).await;
+    let (_, _, second) = image_ops(&app, resize_request("ora-ops-b", 8, 8, &inputs)).await;
     assert_eq!(
         first["outputs"][0]["sha256"], second["outputs"][0]["sha256"],
         "the same ORA always produces the same bytes"
@@ -1179,7 +1175,7 @@ async fn malicious_svg_is_rejected_before_a_job_is_admitted() {
     let inputs = json!([{ "data_uri": svg_data_uri(source) }]);
     let data_dir = fresh_data_dir("svg-bad");
     let (status, headers, body) = image_ops(
-        app_with(Some(&data_dir)),
+        &app_with(Some(&data_dir)).await,
         resize_request("svg-bad-1", 8, 8, &inputs),
     )
     .await;
@@ -1217,7 +1213,7 @@ async fn malicious_ora_is_rejected_before_a_job_is_admitted() {
     let inputs = json!([{ "data_uri": ora_data_uri(&bytes) }]);
     let data_dir = fresh_data_dir("ora-bad");
     let (status, headers, body) = image_ops(
-        app_with(Some(&data_dir)),
+        &app_with(Some(&data_dir)).await,
         resize_request("ora-bad-1", 8, 8, &inputs),
     )
     .await;
@@ -1267,9 +1263,9 @@ fn jpeg_data_uri(width: u32, height: u32) -> String {
 /// is admitted (pre-admission rejection, like the other input gates).
 #[tokio::test]
 async fn matting_with_non_png_input_is_named_400() {
-    let app = app_with(None);
+    let app = app_with(None).await;
     let (status, _, body) = image_ops(
-        app,
+        &app,
         json!({
             "command": "matting",
             "inputs": [{"data_uri": jpeg_data_uri(4, 4)}],
@@ -1286,9 +1282,9 @@ async fn matting_with_non_png_input_is_named_400() {
 /// cutout. Fires in request validation — no sidecar is contacted.
 #[tokio::test]
 async fn matting_with_non_png_output_is_named_400() {
-    let app = app_with(None);
+    let app = app_with(None).await;
     let (status, _, body) = image_ops(
-        app,
+        &app,
         json!({
             "command": "matting",
             "inputs": one_input(4, 4),
@@ -1307,9 +1303,9 @@ async fn matting_with_non_png_output_is_named_400() {
 /// in test environments and is never set here — no network.
 #[tokio::test]
 async fn matting_without_sidecar_is_501_matching_capabilities() {
-    let app = app_with(None);
+    let app = app_with(None).await;
     let (status, _, body) = image_ops(
-        app.clone(),
+        &app,
         json!({
             "command": "matting",
             "inputs": one_input(4, 4),
@@ -1319,7 +1315,7 @@ async fn matting_without_sidecar_is_501_matching_capabilities() {
     .await;
     assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{body}");
     assert_eq!(body["error"]["code"], "matting_unavailable");
-    let (_, _, doc) = send_get(app, "/v1/capabilities").await;
+    let (_, _, doc) = send_get(&app, "/v1/capabilities").await;
     assert_eq!(doc["image_ops"]["matting_available"], false, "{doc}");
 }
 
@@ -1329,18 +1325,16 @@ async fn matting_without_sidecar_is_501_matching_capabilities() {
 #[tokio::test]
 async fn dedup_is_scoped_by_authenticated_consumer() {
     let data_dir = fresh_data_dir("consumer-scope");
-    let app = app_with(Some(&data_dir));
+    let app = app_with(Some(&data_dir)).await;
     let request = resize_request("consumer-scope-1", 2, 2, &one_input(4, 4));
-    let (status, _, first) =
-        image_ops_with_auth(app.clone(), request.clone(), "Bearer alpha-key").await;
+    let (status, _, first) = image_ops_with_auth(&app, request.clone(), "Bearer alpha-key").await;
     assert_eq!(status, StatusCode::OK, "{first}");
-    let (status, _, replay) =
-        image_ops_with_auth(app.clone(), request.clone(), "Bearer alpha-key").await;
+    let (status, _, replay) = image_ops_with_auth(&app, request.clone(), "Bearer alpha-key").await;
     assert_eq!(status, StatusCode::OK, "{replay}");
     assert_eq!(replay, first, "same consumer replays byte-identically");
 
     let (status, _, conflict) = image_ops_with_auth(
-        app.clone(),
+        &app,
         json!({
             "command": "grayscale",
             "inputs": one_input(4, 4),
@@ -1355,7 +1349,7 @@ async fn dedup_is_scoped_by_authenticated_consumer() {
         "{conflict}"
     );
 
-    let (status, _, other) = image_ops_with_auth(app, request, "Bearer beta-key").await;
+    let (status, _, other) = image_ops_with_auth(&app, request, "Bearer beta-key").await;
     assert_eq!(status, StatusCode::OK, "{other}");
     assert_ne!(
         other["job_id"].as_str().unwrap(),
@@ -1380,9 +1374,9 @@ async fn dedup_is_scoped_by_authenticated_consumer() {
 #[tokio::test]
 async fn bundle_artifacts_resolve_after_restart() {
     let data_dir = fresh_data_dir("artifact-restart");
-    let app = app_with(Some(&data_dir));
+    let app = app_with(Some(&data_dir)).await;
     let (status, _, first) = image_ops(
-        app.clone(),
+        &app,
         resize_request("artifact-restart-1", 3, 3, &one_input(4, 4)),
     )
     .await;
@@ -1404,9 +1398,9 @@ async fn bundle_artifacts_resolve_after_restart() {
     // Rebuild the router over the same data dir: no in-memory reference to
     // the first execution survives.
     drop(app);
-    let app = app_with(Some(&data_dir));
+    let app = app_with(Some(&data_dir)).await;
     let (status, _, second) = image_ops(
-        app,
+        &app,
         json!({
             "command": "grayscale",
             "inputs": [{"artifact_id": {"artifact_id": &first_hash}}],
@@ -1464,7 +1458,7 @@ async fn bundle_write_failure_is_advisory_with_one_named_warning() {
     let path = std::env::temp_dir().join(format!("honkbox-ops-no-dir-{}", ulid::Ulid::new()));
     std::fs::write(&path, b"a file, not a directory").expect("blocking file");
     let (status, _, body) = image_ops(
-        app_with(Some(&path)),
+        &app_with(Some(&path)).await,
         resize_request("bundle-write-failure-1", 2, 2, &one_input(4, 4)),
     )
     .await;
@@ -1492,34 +1486,26 @@ async fn bundle_write_failure_is_advisory_with_one_named_warning() {
 #[tokio::test]
 async fn unknown_blender_stage_op_is_a_named_400() {
     let data_dir = fresh_data_dir("blender-unknown-op");
-    let response = app_with(Some(&data_dir))
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/v1/jobs/blender")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    json!({
-                        "stages": [{"op": "not_a_public_op"}],
-                        "input": {"asset_id": "a".repeat(64), "format": "glb", "sha256": "a".repeat(64)},
-                        "engine": {"blender_version": "4.5.15", "script_version": "a".repeat(64)},
-                        "output": {"format": "glb", "max_bytes": 1_048_576},
-                        "params": {"seed": 7},
-                        "manifest": 1,
-                    })
-                    .to_string(),
-                ))
-                .unwrap(),
+    let server = app_with(Some(&data_dir)).await;
+    let response = server
+        .post_json(
+            "/v1/jobs/blender",
+            &json!({
+                "stages": [{"op": "not_a_public_op"}],
+                "input": {"asset_id": "a".repeat(64), "format": "glb", "sha256": "a".repeat(64)},
+                "engine": {"blender_version": "4.5.15", "script_version": "a".repeat(64)},
+                "output": {"format": "glb", "max_bytes": 1_048_576},
+                "params": {"seed": 7},
+                "manifest": 1,
+            }),
         )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        .await;
+    assert_eq!(response.status, StatusCode::BAD_REQUEST);
     assert!(
-        response.headers().get("x-job-id").is_none(),
+        response.headers.get("x-job-id").is_none(),
         "no job is registered before the op vocabulary check"
     );
-    let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
-    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    let body: Value = serde_json::from_slice(&response.body).unwrap();
     assert_eq!(body["error"]["code"], "blender_request_invalid", "{body}");
     assert!(
         body["error"]["message"]

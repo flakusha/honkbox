@@ -34,3 +34,6 @@ Resources: normal CPU test process; parity remains ignored/opt-in and skips with
 ## Non-goals
 
 Implementing Ash server selection, changing backend numerics, downloading checkpoints, enabling parity by default or weakening existing gates.
+
+
+git issue: 17bcd94

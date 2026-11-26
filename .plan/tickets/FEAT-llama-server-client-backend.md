@@ -1,5 +1,9 @@
 # FEAT: Consume an attached llama-server through the LLM seam
 
+> **SUPERSEDED (2026-12-02):** Axum was retired in `debba50` / `5a3d8f8`;
+> the server now runs on Salvo. The axum-era wording below is retained as
+> history; construction happens inside the Salvo server's tokio runtime.
+
 Status: done (2026-11-22; isolated adapter tests + full server tests + workspace clippy green)
 Priority: P1
 Epic: epic-llm-expansion
@@ -16,8 +20,8 @@ Resources: no new Rust dependency without a dated `deny.toml` review.
 
 Transport: reqwest blocking client, constructed by `AttachedLlm::new`.
 reqwest 0.13 spawns its own current-thread runtime for blocking clients
-(`blocking/client.rs::ClientHandle::new`), so construction inside axum's
-runtime is safe and every `LlmPipeline` call stays sync. The upstream stream
+(`blocking/client.rs::ClientHandle::new`), so construction inside the Salvo
+server's tokio runtime is safe and every `LlmPipeline` call stays sync. The upstream stream
 is read with `BufReader::read_line` under a 1 MiB body cap; `abort` bumps a
 generation atomic and the reader drops, closing the upstream connection.
 

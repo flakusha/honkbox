@@ -1,13 +1,16 @@
-//! Multipart audio-upload helpers, extracted from `routes.rs`.
+//! Multipart audio-upload helpers and Salvo wire responses for this batch.
 //!
 //! The router registrations stay in `routes.rs`: the `OpenAPI` coverage gate
 //! scans that file for `.route()` calls. Only the multipart parsing helpers
 //! live here.
 
-use axum::{body::Bytes, extract::Multipart, http::StatusCode, response::Response};
+use honkbox_api_types::OpenAiError;
 use honkbox_audio_worker::decode_wav;
+use salvo::http::{HeaderName, HeaderValue, StatusCode, header};
+use salvo::prelude::{Request, Response};
+use serde::Serialize;
 
-use super::openai_constraints::openai_error_response;
+use super::AUDIO_BODY_LIMIT_BYTES;
 
 /// Decode an uploaded audio payload for the REQ-9 transcriptions route:
 /// the same formats the native `/v1/transcribe` accepts (`audio/wav`,
@@ -62,10 +65,106 @@ pub(super) fn decode_upload_audio(
     }
 }
 
+/// One parsed multipart part: wire name, part content type and raw bytes.
+pub(super) struct MultipartField {
+    pub(super) name: String,
+    pub(super) content_type: String,
+    pub(super) bytes: Vec<u8>,
+}
+
+fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack
+        .windows(needle.len())
+        .position(|part| part == needle)
+}
+
+/// Read a bounded multipart body and split it into parts. Unlike Salvo's
+/// high-level `FormData`, this keeps parts without a `filename` and their
+/// per-part `Content-Type` — the `OpenAI` audio wire shape uses both.
+pub(super) async fn multipart_fields(req: &mut Request) -> Result<Vec<MultipartField>, String> {
+    let raw = req
+        .payload_with_max_size(AUDIO_BODY_LIMIT_BYTES)
+        .await
+        .map_err(|err| format!("invalid multipart body: {err}"))?
+        .to_vec();
+    let content_type = req
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("");
+    if !content_type
+        .to_ascii_lowercase()
+        .starts_with("multipart/form-data")
+    {
+        return Err("invalid multipart body: expected multipart/form-data".to_owned());
+    }
+    let boundary = content_type
+        .split(';')
+        .map(str::trim)
+        .find_map(|part| part.strip_prefix("boundary="))
+        .map(|value| value.trim_matches('\"'))
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| "invalid multipart body: missing boundary".to_owned())?;
+    let marker = format!("--{boundary}").into_bytes();
+    let mut fields = Vec::new();
+    let mut cursor = 0;
+    while let Some(found) = find_bytes(&raw[cursor..], &marker) {
+        let start = cursor + found + marker.len();
+        if raw.get(start..start.saturating_add(2)) == Some(b"--") {
+            break; // closing delimiter
+        }
+        let Some(after) = raw.get(start..).and_then(|rest| {
+            if rest.starts_with(b"\r\n") {
+                Some(start + 2)
+            } else if rest.starts_with(b"\n") {
+                Some(start + 1)
+            } else {
+                None
+            }
+        }) else {
+            break;
+        };
+        let Some(head_len) = find_bytes(&raw[after..], b"\r\n\r\n") else {
+            break;
+        };
+        let heads = String::from_utf8_lossy(&raw[after..after + head_len]);
+        let data_start = after + head_len + 4;
+        let Some(next) = find_bytes(&raw[data_start..], &marker) else {
+            break;
+        };
+        let mut data_end = data_start + next;
+        if data_end >= 2 && &raw[data_end - 2..data_end] == b"\r\n" {
+            data_end -= 2;
+        }
+        let mut name = None;
+        let mut part_type = String::new();
+        for line in heads.lines() {
+            let (key, value) = line.split_once(':').unwrap_or((line, ""));
+            let value = value.trim();
+            if key.eq_ignore_ascii_case("content-disposition") {
+                if let Some(rest) = value.split_once("name=\"").map(|pair| pair.1) {
+                    name = rest.split('\"').next().map(str::to_owned);
+                }
+            } else if key.eq_ignore_ascii_case("content-type") {
+                value.clone_into(&mut part_type);
+            }
+        }
+        if let Some(name) = name {
+            fields.push(MultipartField {
+                name,
+                content_type: part_type,
+                bytes: raw[data_start..data_end].to_vec(),
+            });
+        }
+        cursor = data_start + next;
+    }
+    Ok(fields)
+}
+
 /// Collected multipart fields for `/v1/audio/transcriptions`.
 pub(super) struct TranscriptionUpload {
     /// `file` part: content type + bytes.
-    pub(super) file: Option<(String, Bytes)>,
+    pub(super) file: Option<(String, Vec<u8>)>,
     /// Optional server-default-overridable STT model.
     pub(super) model: Option<String>,
     /// Optional language hint.
@@ -79,10 +178,11 @@ pub(super) struct TranscriptionUpload {
 /// Collect the multipart fields. Unknown fields are ignored (`OpenAI`
 /// SDKs add `purpose` and friends). The boxed error is the ready-made
 /// `OpenAI` envelope response.
+#[allow(clippy::result_large_err)] // Salvo Response Err is the wire contract; boxing changes callers
 pub(super) async fn parse_transcription_upload(
-    mut multipart: Multipart,
+    fields: Vec<MultipartField>,
     sample_rate_query: Option<u32>,
-) -> Result<TranscriptionUpload, Box<Response>> {
+) -> Result<TranscriptionUpload, Response> {
     let mut upload = TranscriptionUpload {
         file: None,
         model: None,
@@ -90,26 +190,12 @@ pub(super) async fn parse_transcription_upload(
         response_format: None,
         sample_rate: sample_rate_query,
     };
-    while let Some(field) = multipart
-        .next_field()
-        .await
-        .map_err(|err| bad_multipart(format!("invalid multipart body: {err}")))?
-    {
-        let name = field.name().unwrap_or("").to_owned();
+    for field in fields {
+        let name = field.name;
         match name.as_str() {
-            "file" => {
-                let content_type = field.content_type().unwrap_or("").to_owned();
-                let bytes = field
-                    .bytes()
-                    .await
-                    .map_err(|err| bad_multipart(format!("unreadable file field: {err}")))?;
-                upload.file = Some((content_type, bytes));
-            }
+            "file" => upload.file = Some((field.content_type, field.bytes)),
             "model" | "language" | "response_format" | "sample_rate" => {
-                let text = field
-                    .text()
-                    .await
-                    .map_err(|err| bad_multipart(format!("unreadable {name} field: {err}")))?;
+                let text = String::from_utf8_lossy(&field.bytes).into_owned();
                 set_upload_field(&mut upload, name.as_str(), text)?;
             }
             _ => {}
@@ -119,11 +205,12 @@ pub(super) async fn parse_transcription_upload(
 }
 
 /// One non-file multipart field, with per-field validation.
+#[allow(clippy::result_large_err)] // Salvo Response Err is the wire contract; boxing changes callers
 pub(super) fn set_upload_field(
     upload: &mut TranscriptionUpload,
     name: &str,
     text: String,
-) -> Result<(), Box<Response>> {
+) -> Result<(), Response> {
     let value = (!text.trim().is_empty()).then_some(text);
     match name {
         "model" => upload.model = value,
@@ -150,14 +237,62 @@ pub(super) fn set_upload_field(
     Ok(())
 }
 
-/// Multipart parse failure → `OpenAI` 400 envelope. Deliberately boxed:
-/// the `Result` error variant must stay small (`result_large_err`),
-/// trading the `unnecessary_box_returns` nag.
-#[allow(clippy::unnecessary_box_returns)]
-pub(super) fn bad_multipart(message: String) -> Box<Response> {
-    Box::new(openai_error_response(
-        StatusCode::BAD_REQUEST,
-        message,
-        None,
-    ))
+/// Multipart parse failure → `OpenAI` 400 envelope.
+pub(super) fn bad_multipart(message: String) -> Response {
+    openai_error(StatusCode::BAD_REQUEST, message, None)
+}
+
+/// OpenAI-shaped error envelope: exact wire status, headers and body bytes.
+pub(super) fn openai_error(status: StatusCode, message: String, code: Option<&str>) -> Response {
+    let mut res = Response::new();
+    res.status_code = Some(status);
+    res.headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    res.body(
+        serde_json::to_vec(&OpenAiError::new(
+            status.as_u16(),
+            message,
+            code.map(str::to_owned),
+        ))
+        .expect("OpenAI error envelope is serializable"),
+    );
+    res
+}
+
+/// JSON body with the exact wire content type (no charset parameter).
+pub(super) fn json_response<T: Serialize>(status: StatusCode, value: &T) -> Response {
+    let mut res = Response::new();
+    res.status_code = Some(status);
+    res.headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    res.body(serde_json::to_vec(value).expect("response body is serializable"));
+    res
+}
+
+/// Raw bytes with an explicit content type (WAV/PCM/subtitles/plain errors).
+pub(super) fn bytes_response(
+    status: StatusCode,
+    content_type: &'static str,
+    bytes: Vec<u8>,
+) -> Response {
+    let mut res = Response::new();
+    res.status_code = Some(status);
+    res.headers
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    res.body(bytes);
+    res
+}
+
+/// `X-Job-Id` on a GPU-route response.
+pub(super) fn with_job_id(mut response: Response, job_id: &str) -> Response {
+    if let Ok(value) = HeaderValue::from_str(job_id) {
+        response
+            .headers
+            .insert(HeaderName::from_static("x-job-id"), value);
+    }
+    response
 }

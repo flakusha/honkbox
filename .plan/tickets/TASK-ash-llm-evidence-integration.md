@@ -109,3 +109,6 @@ Normal tests run in parallel: each owns unique temp paths and a test-local `Ledg
 ## Non-goals
 
 A new model family, sampler, response/prefix cache, identity database, residency ledger, registry or public evidence API; real weights in CI; automatic model download/conversion; bundled weights; multi-GPU; CPU-expert offload; cross-backend byte equality; kernel op-coverage ownership; public Ash selection/default/capability changes; quality, token/s, latency, VRAM-saving or availability claims.
+
+
+git issue: fd45cf7

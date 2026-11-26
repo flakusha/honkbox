@@ -1,6 +1,6 @@
 # TASK: Ash diffusion sampler default table
 
-Status: proposed
+Status: done (2026-11-29; branch `feat/next-llm-sd-cuts`)
 Priority: P2
 Epic: epic-ash-native-families
 Owner: unassigned
@@ -24,3 +24,11 @@ Resources: CPU-only synthetic fixtures; no GPU, no weights, no downloads
 Non-goals: `TASK-ash-sampling-contract.md` is an LLM-token sampling contract (temperature/top-p/top-k) and a false cognate — it is explicitly not the diffusion recipe table and is neither closed nor reused here.
 
 Licensing: neural-network weight/tokenizer license and inference-use applicability are the operator's responsibility; honkbox records digest/source and never clears, grants, or assumes a license. Table only; any operator-supplied weights stay gated on the operator's own license review.
+
+
+git issue: 2e4c464
+## Verification (2026-11-29)
+
+- `cargo check --locked -p honkbox-ash-backend --features ash-sd`: clean (no warnings after moving test-only imports into `#[cfg(test)]`).
+- `cargo test --locked -p honkbox-ash-backend --features ash-sd sampler_defaults`: 3/3 pass (SD1.5 row, no row for other families, named refusal for unlanded pairs).
+- Fixed module resolution by adding `#[path = "sampler_defaults.rs"]` on the `mod` declaration in `sd.rs`; removed `Eq` derive from the config row (contains `f32`).

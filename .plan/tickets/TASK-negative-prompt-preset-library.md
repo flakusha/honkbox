@@ -1,6 +1,8 @@
 # TASK: Versioned prompt/style preset library
 
-Status: Done
+Status: done
+
+Status evidence: in-ticket Verification Notes (2026-11-25); salvo_routes/presets.rs on master (reconciled 2026-11-29)
 **Scope:** Versioned negative-prompt/style preset library + X-Honkbox-Preset composition
 Priority: P2
 Epic: epic-llm-expansion

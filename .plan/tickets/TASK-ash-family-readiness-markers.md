@@ -1,6 +1,14 @@
 # TASK: Mark Ash family readiness without claiming availability
 
-Status: proposed
+Status: in_progress
+
+## Remaining
+
+- Dedicated `readiness_markers` server test target (`cargo test --locked -p honkbox-server
+  --features ash-sd readiness_markers`) — only the `readiness_marker` computation in
+  `crates/server/src/main.rs` is on master; no recorded gate run.
+
+Status evidence: readiness_marker present in crates/server/src/main.rs (reconciled 2026-11-29)
 Priority: P2
 Epic: epic-sd-native-backend
 Owner: unassigned
@@ -74,3 +82,6 @@ or real checkpoint is required.
 Making any family selectable; changing `experimental_ash_sd`; adding a JSON API
 or generated snapshot; full SD2/SDXL execution; deriving availability from
 header/key counts; inventing a global `ready` score.
+
+
+git issue: 60f2b08

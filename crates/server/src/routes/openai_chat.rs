@@ -5,27 +5,68 @@
 
 use std::sync::Arc;
 
-use axum::{
-    Json,
-    body::Bytes,
-    extract::State,
-    http::StatusCode,
-    response::{IntoResponse, Response},
-};
 use honkbox_api_types::{
     ChatContent, ChatMessage, ChatRole, FinishReason, FunctionCall, ModelCatalog,
     ModelCatalogEntry, OpenAiChatCompletion, OpenAiChatRequest, OpenAiChoice, OpenAiError,
     OpenAiUsage, ToolCall, ToolCallType,
 };
 use honkbox_llm_worker::{ChatRequest as WorkerChatRequest, LlmPipeline};
+use salvo::http::StatusCode;
+use salvo::prelude::Response;
 
 use super::AppConfig;
 use super::chat_prep::{
-    admit_then_register, clamp_ttl_seconds, completions_request_gates, with_job_id, worker_messages,
+    admit_then_register, completions_request_gates, with_job_id, worker_messages,
 };
-use super::openai_constraints::{llm_error_class, openai_error_response, resolve_constraints};
+use super::openai_constraints::{
+    json_response, llm_error_class, openai_error_param_response, openai_error_response,
+    resolve_constraints,
+};
 use super::openai_stream::{completions_stream, id_frame};
 use crate::catalog::license_gate::LicenseRefusal;
+use crate::swap::{advice_from, clamp_keep_alive};
+
+/// Admission journal for one OpenAI-compatible completion. The plan hashes
+/// the canonical request (turn digests, sampling knobs) without storing any
+/// prompt text.
+fn admit_journal(
+    config: &AppConfig,
+    job_id: &str,
+    served_id: &str,
+    req: &OpenAiChatRequest,
+) -> Option<crate::job_journal::Guard> {
+    let turns = serde_json::to_vec(&req.messages).unwrap_or_default();
+    let plan = serde_json::json!({
+        "kind": "chat",
+        "route": "openai",
+        "model": served_id,
+        "messages_sha256": crate::job_journal::hash_parts(&[&turns]),
+        "max_tokens": req.max_tokens,
+        "temperature": req.temperature,
+        "seed": req.seed,
+        "stream": false,
+        "code_version": env!("CARGO_PKG_VERSION"),
+    });
+    let hash = match crate::job_journal::hash_json(&plan) {
+        Ok(hash) => hash,
+        Err(err) => {
+            tracing::warn!(error = %err, "cannot hash chat journal plan");
+            return None;
+        }
+    };
+    match crate::job_journal::admit(
+        config.data_dir.as_deref(),
+        job_id,
+        &hash,
+        crate::job_journal::stages::CHAT,
+    ) {
+        Ok(guard) => guard,
+        Err(err) => {
+            tracing::warn!(error = %err, "cannot create chat job journal");
+            None
+        }
+    }
+}
 
 /// Owning catalog entry for a request `model` value (the alias `id` or the
 /// registry `slug`); [`super::resolve_model_slug`] reads the slug off it.
@@ -71,8 +112,8 @@ pub(super) fn usage_of(reply: &honkbox_llm_worker::ChatResponse) -> OpenAiUsage 
 /// `/v1/chat` — never an HTTP proxy. JSON body or `OpenAI` SSE
 /// (`stream: true`). Errors are `OpenAI` envelopes; statuses: 400 bad
 /// request, 404 unknown model, 429 busy (+`Retry-After` via the shared
-/// middleware), 500 inference failure. Undeclared request keys (`top_p`,
-/// `stop`, …) are accepted and ignored by serde.
+/// middleware), 500 inference failure. Undeclared request keys (`stop`, …)
+/// are accepted and ignored by serde.
 ///
 /// An omitted/empty `model` is a 400 naming the requirement — the native
 /// route's empty-means-server-default fallback stays native-only.
@@ -93,10 +134,7 @@ pub(super) fn usage_of(reply: &honkbox_llm_worker::ChatResponse) -> OpenAiUsage 
 // dispatch would break the REQ-6/NEW-3 ordering story (register, queue,
 // branch on the stream flag) across two functions.
 #[allow(clippy::too_many_lines)]
-pub(crate) async fn post_chat_completions(
-    State(config): State<AppConfig>,
-    body: Bytes,
-) -> Response {
+pub(crate) async fn post_chat_completions(config: AppConfig, body: Vec<u8>) -> Response {
     let req: OpenAiChatRequest = match serde_json::from_slice(&body) {
         Ok(req) => req,
         Err(err) => {
@@ -163,6 +201,94 @@ pub(crate) async fn post_chat_completions(
             );
         }
     };
+    // `features.*` admission (the named `OpenAI` 400 envelope, with the
+    // offending `param`): validated against the same derived advertisement
+    // `/v1/capabilities` serves — before the worker request is built, so
+    // the validated speculative knob rides it.
+    let validated = match super::chat_prep::validate_features(
+        req.features.as_ref(),
+        &super::capabilities::llm_feature_advertisement(&config),
+    ) {
+        Ok(validated) => validated,
+        Err((param, message)) => {
+            return openai_error_param_response(StatusCode::BAD_REQUEST, message, param);
+        }
+    };
+    let kv_override = validated.kv_override;
+    // Same swap path as `/v1/chat`: load-on-demand through the swap manager
+    // when active, else the startup pipeline. Unknown/non-LLM slugs are the
+    // route's 404; construction failures 500.
+    let (pipe, identity) = match &config.swap {
+        Some(swap) => {
+            // The verified identity (digest-memoized) keys the worker-side
+            // prefix/KV reuse store; same verification contract as the
+            // prefix-layout admission path.
+            let verified = match swap.resolve(&slug, kv_override).await {
+                Ok(identity) => Some(identity.key),
+                Err(crate::swap::SwapError::UnknownSlug(message)) => {
+                    return openai_error_response(StatusCode::NOT_FOUND, message, None);
+                }
+                Err(crate::swap::SwapError::Load(message)) => {
+                    return openai_error_response(StatusCode::INTERNAL_SERVER_ERROR, message, None);
+                }
+                Err(crate::swap::SwapError::Busy) => {
+                    return openai_error_response(
+                        StatusCode::TOO_MANY_REQUESTS,
+                        "gpu slot busy: another load or inference is running; retry later"
+                            .to_owned(),
+                        None,
+                    );
+                }
+                Err(crate::swap::SwapError::OverBudget(message)) => {
+                    return openai_error_response(StatusCode::SERVICE_UNAVAILABLE, message, None);
+                }
+            };
+            let pipe = match swap
+                .get_for(
+                    &slug,
+                    None,
+                    clamp_keep_alive(
+                        config.swap_max_ttl,
+                        advice_from(req.ttl_seconds, req.keep_alive.clone()),
+                    ),
+                    kv_override,
+                )
+                .await
+            {
+                Ok(pipe) => pipe,
+                Err(crate::swap::SwapError::UnknownSlug(message)) => {
+                    return openai_error_response(StatusCode::NOT_FOUND, message, None);
+                }
+                Err(crate::swap::SwapError::Load(message)) => {
+                    return openai_error_response(StatusCode::INTERNAL_SERVER_ERROR, message, None);
+                }
+                Err(crate::swap::SwapError::Busy) => {
+                    return openai_error_response(
+                        StatusCode::TOO_MANY_REQUESTS,
+                        "gpu slot busy: another load or inference is running; retry later"
+                            .to_owned(),
+                        None,
+                    );
+                }
+                Err(crate::swap::SwapError::OverBudget(message)) => {
+                    return openai_error_response(StatusCode::SERVICE_UNAVAILABLE, message, None);
+                }
+            };
+            (pipe, verified)
+        }
+        // No swap manager: the startup pipeline is already built with its
+        // configured KV type; a disagreeing override is an explicit 409.
+        None if kv_override.is_some() => {
+            return openai_error_param_response(
+                StatusCode::CONFLICT,
+                "features.kv_cache_quant requires the swap manager (no hot-swap of the \
+                 startup pipeline); enable [swap] or drop the override"
+                    .to_owned(),
+                "features.kv_cache_quant",
+            );
+        }
+        None => (config.llm.clone(), None),
+    };
     let worker_req = WorkerChatRequest {
         model: slug.clone(),
         messages: worker_messages,
@@ -175,29 +301,8 @@ pub(crate) async fn post_chat_completions(
         tools_json: constraints.tools_json,
         tool_choice_none: constraints.tool_choice_none,
         sampler: constraints.sampler,
-    };
-    // Same swap path as `/v1/chat`: load-on-demand through the swap manager
-    // when active, else the startup pipeline. Unknown/non-LLM slugs are the
-    // route's 404; construction failures 500.
-    let pipe = match &config.swap {
-        Some(swap) => {
-            match swap
-                .get(
-                    &slug,
-                    clamp_ttl_seconds(config.swap_max_ttl, req.ttl_seconds),
-                )
-                .await
-            {
-                Ok(pipe) => pipe,
-                Err(crate::swap::SwapError::UnknownSlug(message)) => {
-                    return openai_error_response(StatusCode::NOT_FOUND, message, None);
-                }
-                Err(crate::swap::SwapError::Load(message)) => {
-                    return openai_error_response(StatusCode::INTERNAL_SERVER_ERROR, message, None);
-                }
-            }
-        }
-        None => config.llm.clone(),
+        spec_decoding: validated.spec,
+        prefix_kv_identity: identity,
     };
     // NEW-3 + REQ-6: take the GPU slot ONCE through the admission queue for
     // either shape, then register the job (interruptible only on the
@@ -232,7 +337,17 @@ pub(crate) async fn post_chat_completions(
             req.max_tokens,
         )
     } else {
-        completions_json(lease, job, pipe, worker_req, &served_id, req.max_tokens).await
+        let journal = admit_journal(&config, job.id(), &served_id, &req);
+        completions_json(
+            lease,
+            job,
+            pipe,
+            worker_req,
+            &served_id,
+            req.max_tokens,
+            journal,
+        )
+        .await
     }
 }
 
@@ -245,7 +360,14 @@ pub(super) async fn completions_json(
     worker_req: WorkerChatRequest,
     served_id: &str,
     max_tokens: Option<u32>,
+    journal: Option<crate::job_journal::Guard>,
 ) -> Response {
+    let mut journal = journal;
+    if let Some(journal) = journal.as_mut()
+        && let Err(err) = journal.start(crate::job_journal::stages::INFER)
+    {
+        tracing::warn!(error = %err, "cannot start chat journal stage");
+    }
     let reply = tokio::task::spawn_blocking(move || {
         let _lease = lease;
         pipe.complete(&worker_req)
@@ -263,6 +385,7 @@ pub(super) async fn completions_json(
         }
     };
     let usage = usage_of(&reply);
+    let reply_text = reply.text.clone();
     let tool_calls = reply
         .tool_calls
         .iter()
@@ -288,25 +411,33 @@ pub(super) async fn completions_json(
         // Tool-call-only reply: `OpenAI` sends `content: null` there.
         ChatContent::default()
     };
+    if let Some(journal) = journal.as_mut()
+        && let Err(err) =
+            journal.succeed(crate::job_journal::stages::INFER, &[reply_text.as_bytes()])
+    {
+        tracing::warn!(error = %err, "cannot settle chat job journal");
+    }
     with_job_id(
-        Json(OpenAiChatCompletion {
-            id: format!("chatcmpl-{}", ulid::Ulid::new()),
-            object: "chat.completion".to_owned(),
-            created: epoch_secs(),
-            model: served_id.to_owned(),
-            choices: vec![OpenAiChoice {
-                index: 0,
-                message: ChatMessage {
-                    role: ChatRole::Assistant,
-                    content,
-                    tool_calls: (!tool_calls.is_empty()).then_some(tool_calls),
-                    tool_call_id: None,
-                },
-                finish_reason: finish,
-            }],
-            usage,
-        })
-        .into_response(),
+        json_response(
+            StatusCode::OK,
+            OpenAiChatCompletion {
+                id: format!("chatcmpl-{}", ulid::Ulid::new()),
+                object: "chat.completion".to_owned(),
+                created: epoch_secs(),
+                model: served_id.to_owned(),
+                choices: vec![OpenAiChoice {
+                    index: 0,
+                    message: ChatMessage {
+                        role: ChatRole::Assistant,
+                        content,
+                        tool_calls: (!tool_calls.is_empty()).then_some(tool_calls),
+                        tool_call_id: None,
+                    },
+                    finish_reason: finish,
+                }],
+                usage,
+            },
+        ),
         job.id(),
     )
 }

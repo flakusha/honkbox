@@ -2,7 +2,7 @@
 
 use honkbox_registry::{
     CatalogEntry, Confidence, CuratedIdentity, Db, FoundModel, IdentityStatus, ModelFileMetadata,
-    PROBE_VERSION, PROVENANCE_SCHEMA_VERSION, ProvenanceRecord, RootKind, evaluate,
+    ModelKind, PROBE_VERSION, PROVENANCE_SCHEMA_VERSION, ProvenanceRecord, RootKind, evaluate,
 };
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -84,6 +84,46 @@ fn found(root: RootKind, category: &str, slug: &str, path: PathBuf, bytes: u64) 
         path,
         slug: slug.into(),
         bytes,
+    }
+}
+
+#[test]
+fn curated_identity_matches_every_new_kind_wire_name() {
+    let scratch = Scratch::new("kind-wires");
+    let revision = "0123456789abcdef0123456789abcdef01234567";
+    let rel = format!("models--acme--widget/snapshots/{revision}/model.gguf");
+    let path = scratch.write(&rel, b"weights");
+    let mut entry = CatalogEntry::from(&found(
+        RootKind::Llm,
+        "acme/widget",
+        &format!("llm:{rel}"),
+        path,
+        7,
+    ));
+    let kinds = [
+        (ModelKind::TextEncoder, "text-encoder"),
+        (ModelKind::Tae, "tae"),
+        (ModelKind::VisionProjector, "vision-projector"),
+        (ModelKind::SpeculativeDecoder, "speculative-decoder"),
+        (ModelKind::Upscaler, "upscaler"),
+        (ModelKind::ControlLora, "control-lora"),
+        (ModelKind::IpAdapter, "ip-adapter"),
+        (ModelKind::Unknown, "unknown"),
+    ];
+    for (kind, wire) in kinds {
+        entry.kind = kind;
+        let curated = CuratedIdentity {
+            kind: wire.into(),
+            repo_id: "acme/widget".into(),
+            revision: revision.into(),
+            source_path: "model.gguf".into(),
+            digest: None,
+            name: None,
+            architecture: None,
+        };
+        let record = evaluate(&entry, &[curated], None, 1);
+        assert_eq!(record.identity_status, IdentityStatus::Identified, "{wire}");
+        assert_eq!(record.reason_code, "exact_identity_match", "{wire}");
     }
 }
 

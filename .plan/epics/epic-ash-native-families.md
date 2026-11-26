@@ -148,3 +148,6 @@ No family availability claims, full-family completion, quality/latency/VRAM
 benchmarks, model downloads or bundling, new dependencies, multi-GPU support,
 new HTTP surface, duplicate inspector/cache/registry/admission mechanism, or
 execution of deferred Krea 2, MiniMax H3, Inkling, or larger variants in this wave.
+
+
+git issue: bf8ee41

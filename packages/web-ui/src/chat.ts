@@ -1,4 +1,5 @@
 import type { ContentPart, OpenAiChatCompletion, OpenAiChunk } from "./gen/api-types";
+import { openaiErrorMessage } from "./util";
 
 export type Role = "user" | "assistant" | "system";
 // One conversation message as the UI holds it: text plus optional image
@@ -35,6 +36,7 @@ function wireMessage(message: ChatMessage): {
   if (images.length === 0) {
     return { role: message.role, content: message.content };
   }
+
   return {
     role: message.role,
     content: [
@@ -62,6 +64,7 @@ async function postChat(
     headers: { "content-type": "application/json" },
     body: chatBody(model, messages, params),
   });
+
   if (!res.ok) throw new Error(`chat ${res.status}`);
   const body = (await res.json()) as { text: string; };
   return body.text;
@@ -80,6 +83,7 @@ async function streamChat(
     headers: { "content-type": "application/json" },
     body: chatBody(model, messages, params),
   });
+
   if (!res.ok || !res.body) throw new Error(`stream ${res.status}`);
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
@@ -98,6 +102,7 @@ async function streamChat(
         event = line.slice(6).trim();
         continue;
       }
+
       if (!line.startsWith("data:")) continue;
       const data = line.slice(5).trim();
       const name = event;
@@ -113,17 +118,9 @@ async function streamChat(
       }
     }
   }
+
   if (!out) throw new Error("empty stream");
   return out;
-}
-
-// Surface the OpenAI error envelope's human message when one comes back.
-function openaiErrorMessage(body: unknown): string | null {
-  if (typeof body !== "object" || body === null) return null;
-  const error = (body as { error?: unknown; }).error;
-  if (typeof error !== "object" || error === null) return null;
-  const message = (error as { message?: unknown; }).message;
-  return typeof message === "string" ? message : null;
 }
 
 async function postChatOpenAI(
@@ -136,11 +133,14 @@ async function postChatOpenAI(
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ model, messages: messages.map(wireMessage), ...params }),
   });
+
   if (!res.ok) {
     const message = openaiErrorMessage(await res.json().catch(() => null))
       ?? `completions ${res.status}`;
+
     throw new Error(message);
   }
+
   const body = (await res.json()) as OpenAiChatCompletion;
   const text = body.choices[0]?.message.content ?? "";
   if (!text) throw new Error("empty completion");
@@ -161,11 +161,14 @@ async function streamChatOpenAI(
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ model, messages: messages.map(wireMessage), stream: true, ...params }),
   });
+
   if (!res.ok || !res.body) {
     const message = openaiErrorMessage(await res.json().catch(() => null))
       ?? `stream ${res.status}`;
+
     throw new Error(message);
   }
+
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
   let buf = "";
@@ -193,6 +196,7 @@ async function streamChatOpenAI(
       }
     }
   }
+
   if (!out) throw new Error("empty stream");
   return out;
 }
@@ -258,6 +262,7 @@ export function mountChatCore(host: HTMLElement, controls: ChatControls): ChatCo
         pendingImages.splice(index, 1);
         renderChips();
       });
+
       chip.append(thumb, remove);
       chips.append(chip);
     });
@@ -275,6 +280,7 @@ export function mountChatCore(host: HTMLElement, controls: ChatControls): ChatCo
           renderChips();
         }
       });
+
       reader.readAsDataURL(file);
     }
   }
@@ -284,9 +290,11 @@ export function mountChatCore(host: HTMLElement, controls: ChatControls): ChatCo
     addImageFiles(fileInput.files);
     fileInput.value = "";
   });
+
   form.addEventListener("dragover", (ev) => {
     if (!attach.hidden) ev.preventDefault();
   });
+
   form.addEventListener("drop", (ev) => {
     if (attach.hidden) return;
     ev.preventDefault();
@@ -296,6 +304,7 @@ export function mountChatCore(host: HTMLElement, controls: ChatControls): ChatCo
   function refreshAttach(): void {
     attach.hidden = controls.supportsVision?.() !== true;
   }
+
   refreshAttach();
 
   const input = el("input");
@@ -325,10 +334,12 @@ export function mountChatCore(host: HTMLElement, controls: ChatControls): ChatCo
     const append = (token: string): void => {
       reply.textContent += token;
     };
+
     const finish = (final: string): void => {
       history.push({ role: "assistant", content: final });
       reply.textContent = `assistant: ${final}`;
     };
+
     const openai = controls.useOpenAI?.() === true;
     const stream = openai ? streamChatOpenAI : streamChat;
     const post = openai ? postChatOpenAI : postChat;
@@ -338,6 +349,7 @@ export function mountChatCore(host: HTMLElement, controls: ChatControls): ChatCo
       });
     });
   });
+
   return { refreshAttach };
 }
 

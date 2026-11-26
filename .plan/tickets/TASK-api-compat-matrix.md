@@ -21,3 +21,6 @@ Resources: per-test tmp dirs; fixture JSON under `tests/fixtures/compat/`; port 
 - [ ] Each claimed matrix row has a fixture file proving wire behavior against the native route.
 - [ ] Every non-goal shim from §1 is listed as rejected in the ticket/test, not silently untested.
 - [ ] No licensing line needed (no weights/models involved).
+
+
+git issue: 2f24d4c

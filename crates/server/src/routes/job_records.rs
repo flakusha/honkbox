@@ -11,17 +11,13 @@ use std::fs;
 use std::io::Read as _;
 use std::path::Path;
 
-use axum::{
-    Json,
-    extract::{Path as AxumPath, Query, State},
-    http::StatusCode,
-    response::{IntoResponse, Response},
-};
 use honkbox_api_types::{GenerationRecord, GenerationRecordList};
+use salvo::http::StatusCode;
+use salvo::prelude::Response;
 
 use super::AppConfig;
 use super::job_content;
-use super::openai_constraints::openai_error_response;
+use super::openai_constraints::{json_response, openai_error_response};
 
 /// Page size when the client sends no `limit`.
 const DEFAULT_LIMIT: usize = 20;
@@ -38,7 +34,7 @@ fn default_limit() -> usize {
 }
 
 #[derive(Debug, serde::Deserialize)]
-pub(super) struct RecordQuery {
+pub(crate) struct RecordQuery {
     #[serde(default = "default_limit")]
     limit: usize,
     #[serde(default)]
@@ -159,19 +155,16 @@ fn storage_error(detail: &str) -> Response {
         (status = 500, description = "Storage failure")
     )
 )]
-pub(super) async fn get_job_records(
-    State(config): State<AppConfig>,
-    Query(query): Query<RecordQuery>,
-) -> Response {
+pub(crate) async fn get_job_records(config: AppConfig, query: RecordQuery) -> Response {
     if query.limit == 0 || query.limit > MAX_LIMIT {
         return bad_request("invalid_limit", "limit must be between 1 and 100");
     }
     let Some(root) = config.data_dir.map(|dir| dir.join("jobs")) else {
-        return Json(empty_page()).into_response();
+        return json_response(StatusCode::OK, empty_page());
     };
     match tokio::task::spawn_blocking(move || list_records(&root, query.limit, query.offset)).await
     {
-        Ok(Ok(page)) => Json(page).into_response(),
+        Ok(Ok(page)) => json_response(StatusCode::OK, page),
         Ok(Err(detail)) => storage_error(&detail),
         Err(_) => storage_error("blocking task failed"),
     }
@@ -188,10 +181,7 @@ pub(super) async fn get_job_records(
         (status = 404, description = "No finished bundle with that id")
     )
 )]
-pub(super) async fn get_job_record(
-    State(config): State<AppConfig>,
-    AxumPath(id): AxumPath<String>,
-) -> Response {
+pub(crate) async fn get_job_record(config: AppConfig, id: String) -> Response {
     if job_content::validate_id(&id).is_err() {
         return bad_request(
             "invalid_job_id",
@@ -203,7 +193,7 @@ pub(super) async fn get_job_record(
     };
     let dir = root.join(id);
     match tokio::task::spawn_blocking(move || read_record(&dir)).await {
-        Ok(Some(record)) => Json(record).into_response(),
+        Ok(Some(record)) => json_response(StatusCode::OK, record),
         _ => not_found(),
     }
 }

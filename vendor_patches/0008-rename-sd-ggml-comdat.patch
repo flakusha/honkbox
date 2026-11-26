@@ -1,0 +1,37 @@
+# Layer: F1 (plumbing — build.rs cxxflag COMDAT isolation, zero C++ source edit)
+# Upstream-PR: none (honkbox multi-ggml static-link isolation)
+# Provenance: honkbox, mirrors 2100-rename-whisper-vk-instance.patch for sd.cpp's
+#   vendored ggml so its weak COMDAT C++ types (`vk_instance_t`, `vk_device_struct`,
+#   `vk_matmul_pipeline2`, `ggml_backend_registry`, `ggml_backend_vk_context`,
+#   `gguf_read_emplace_helper`) cannot fold with llama-cpp-sys-4 0.12.0's
+#   incompatible layouts (which caused SIGABRT `malloc(): invalid size (unsorted)`
+#   in `honkbox logits` right after `ggml_vk_init()`).
+# KLD: n/a — link-time COMDAT isolation only, no numeric surface.
+diff --git a/vendor/diffusion-rs/sys/build.rs b/vendor/diffusion-rs/sys/build.rs
+--- a/vendor/diffusion-rs/sys/build.rs
++++ b/vendor/diffusion-rs/sys/build.rs
+@@ -188,6 +188,24 @@ fn main() {
+             println!("cargo:rustc-link-lib=vulkan");
+         }
+         config.define("SD_VULKAN", "ON");
++        // honkbox vendor patch: rename sd.cpp's ggml/gguf/vk C++ types at compile
++        // time so their weak COMDAT ctors/dtors/helpers cannot fold with
++        // llama-cpp-sys-4 0.12.0's incompatible layouts (heap corruption).
++        config.cxxflag("-Dvk_instance_t=honkbox_sd_vk_instance_t");
++        config.cxxflag("-Dvk_device_struct=honkbox_sd_vk_device_struct");
++        config.cxxflag("-Dvk_context_struct=honkbox_sd_vk_context_struct");
++        config.cxxflag("-Dvk_buffer_struct=honkbox_sd_vk_buffer_struct");
++        config.cxxflag("-Dvk_pipeline_struct=honkbox_sd_vk_pipeline_struct");
++        config.cxxflag("-Dvk_queue_handle_synchronized=honkbox_sd_vk_queue_handle_synchronized");
++        config.cxxflag("-Dvk_queue_handle_unsynchronized=honkbox_sd_vk_queue_handle_unsynchronized");
++        config.cxxflag("-Dvk_matmul_pipeline2=honkbox_sd_vk_matmul_pipeline2");
++        config.cxxflag("-Dggml_backend_registry=honkbox_sd_ggml_backend_registry");
++        config.cxxflag("-Dggml_backend_vk_context=honkbox_sd_ggml_backend_vk_context");
++        config.cxxflag("-Dgguf_read_emplace_helper=honkbox_sd_gguf_read_emplace_helper");
++        config.cxxflag("-Dgguf_reader=honkbox_sd_gguf_reader");
++        config.cxxflag("-Dgguf_writer=honkbox_sd_gguf_writer");
++        config.cxxflag("-Dgguf_kv=honkbox_sd_gguf_kv");
++        config.cxxflag("-Dgguf_tensor_info=honkbox_sd_gguf_tensor_info");
+     }
+ 
+     #[cfg(feature = "sycl")]

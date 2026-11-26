@@ -244,13 +244,19 @@ def stage_voxel_remesh(obj, op, warnings):
 
 
 def stage_quadriflow(obj, op, warnings):
-    """Quadriflow retopology, where the Blender build still has it."""
+    """Quadriflow retopology through Blender's QuadriFlow remesh operator."""
     try:
-        bpy.ops.object.quadriflow(target_faces=int(op.get("target_faces", 1000)))
-    except AttributeError:
-        # Blender 4.5 dropped the operator; the stage is skipped, not failed.
-        warnings.append("quadriflow is not in this Blender build; the stage was skipped")
-        return []
+        operator = bpy.ops.object.quadriflow_remesh
+    except AttributeError as exc:
+        raise RecipeError(
+            "Blender does not provide bpy.ops.object.quadriflow_remesh"
+        ) from exc
+    try:
+        outcome = operator(target_faces=int(op.get("target_faces", 1000)))
+    except Exception as exc:
+        raise RecipeError("quadriflow_remesh failed: %s" % exc) from exc
+    if "FINISHED" not in outcome:
+        raise RecipeError("quadriflow_remesh did not finish: %s" % outcome)
     warnings.append(BASE_MESH_WARNING)
     return []
 
@@ -437,18 +443,22 @@ def cancelled(job):
     return bool(path) and os.path.isfile(path)
 
 
-def write_result(result_path, artifacts, warnings, cancelled_now=False):
+def write_result(
+    result_path, artifacts, warnings, cancelled_now=False, failed_stage=None, error=None
+):
     """Write the result JSON the runner reads."""
+    payload = {
+        "artifacts": artifacts,
+        "warnings": warnings,
+        "cancelled": cancelled_now,
+        "blender_version": bpy.app.version_string,
+    }
+    if failed_stage is not None:
+        payload["failed_stage"] = failed_stage
+    if error is not None:
+        payload["error"] = error
     with open(result_path, "w", encoding="utf-8") as handle:
-        json.dump(
-            {
-                "artifacts": artifacts,
-                "warnings": warnings,
-                "cancelled": cancelled_now,
-                "blender_version": bpy.app.version_string,
-            },
-            handle,
-        )
+        json.dump(payload, handle)
 
 
 def main():
@@ -478,8 +488,21 @@ def main():
             progress(stage, event="cancelled")
             return
         progress(stage)
-        artifacts.extend(apply_stage(obj, op, job, artifacts, warnings))
+        try:
+            produced = apply_stage(obj, op, job, artifacts, warnings)
+        except Exception as exc:
+            error = str(exc) or exc.__class__.__name__
+            write_result(
+                result_path,
+                artifacts,
+                warnings,
+                failed_stage=stage,
+                error=error,
+            )
+            progress(stage, event="failed", message=error)
+            raise
         progress(stage, event="done")
+        artifacts.extend(produced)
 
     write_result(result_path, artifacts, warnings)
     progress("done", event="done")

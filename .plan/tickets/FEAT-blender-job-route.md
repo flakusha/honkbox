@@ -1,19 +1,28 @@
 # FEAT: Typed Blender job route
 
 Status: done
-Priority: P1
-Epic: epic-blender-assets
-Owner: main session
-Acceptance: `POST /v1/jobs/blender` admits a typed job with stages, params, engine version, output limits and a manifest; the mesh is a stored artifact id (64-hex sha256), `engine.scriptVersion` is optional; lifecycle runs through `/v1/jobs` and `/v1/events`; a fixture job writes `output.glb`, `manifest.json` and `output_turntable.webp` with cancel between stages.
-Verification: `cargo check --locked -p honkbox-server` (clean tree), `cargo test --locked -p honkbox-server`, `bun run codegen:check`, `cargo test --locked -p honkbox-external-tools -- --ignored`, headless fixture `bash .tmp/e2e-job.sh`.
-Links: `../loop-lore/.tmp/research/blender-fullcycle-production-editing-2026-11-18.md` §3.2; loop-lore `SOL-blender-job-boundary-and-contract.md`, `TASK-blender-headless-node-bridge.md`; `crates/server/src/jobs_registry.rs:78-111`; `crates/residency/src/lib.rs:54-100`; `TASK-process-supervisor.md`; `FEAT-blender-asset-preflight.md`.
-Resources: per-job temp dirs and assigned ports; one Blender process per job, killed in drop/finally; no shared patch cache.
+
+Status evidence: FIXED-FEAT-blender-job-route.md, commits f710cfa/8367b42 (reconciled 2026-11-29)
+**Priority:** P1
+**Effort:** Medium
+**Epic:** epic-blender-assets
+**Owner:** main session
+**Caveats:** TOCTOU, security, authorization, parallelism, lock/unlock lifecycle, partial failure, rollback, stale state, data races, idempotency, observability — validated by pre-admission checks, process-group teardown, atomic bundle rename, and lifecycle tests.
+**Summary:** Typed `POST /v1/jobs/blender` admitting a stored 64-hex artifact id, closed stages/params, pinned engine contract, bounded output, and durable lifecycle/events with a path-free manifest.
+**Context:** loop-lore consumes Blender assets through honkbox's typed job boundary; honkbox owns headless execution, supervision, and artifact publication.
+**Acceptance Criteria:**
+- [ ] Stored artifact id and optional `scriptVersion` accepted; no filesystem path.
+- [ ] Lifecycle runs through `/v1/jobs` and `/v1/events`; fixture writes `output.glb`, `manifest.json`, `output_turntable.webp`.
+- [ ] Cancel kills the supervised process group and releases the lease; oversized/wrong-sha input rejected pre-admission.
+**Verification:** `cargo check --locked -p honkbox-server` (clean tree), `cargo test --locked -p honkbox-server`, `bun run codegen:check`, `cargo test --locked -p honkbox-external-tools -- --ignored`, headless fixture `bash .tmp/e2e-job.sh`.
+**Links:** `../loop-lore/.tmp/research/blender-fullcycle-production-editing-2026-11-18.md` §3.2; loop-lore `SOL-blender-job-boundary-and-contract.md`, `TASK-blender-headless-node-bridge.md`, `TASK-mesh-qa-and-repair-chain.md` (named consumer: first production caller for local Blender steps, and the source of the no-silent-skip / no-success-on-failure rule); `crates/server/src/jobs_registry.rs:78-111`; `crates/residency/src/lib.rs:54-100`; `TASK-process-supervisor.md`; `FEAT-blender-asset-preflight.md`; `TASK-blender-bake-extended-maps.md`; `TASK-blender-retopology-and-optimization-adapter.md`.
+**Resources:** per-job temp dirs and assigned ports; one Blender process per job, killed in drop/finally; no shared patch cache.
 
 ## Change
 
 - Extend the closed `JobKind` vocabulary in `crates/server/src/jobs_registry.rs` with `blender`. Reserved `ResourceKind::{Blender,ThreeD}` admission rows alone do not admit jobs.
-- Add the typed DTO in `crates/api-types` (ts-rs + utoipa) and the route in `crates/server/src/routes.rs`: input `{assetId: <64-hex sha256>, format: glb|obj|ply}`, `stages` from a closed list, `params`, `engine {blenderVersion: "4.5.15", scriptVersion?: <sha>}`, `output {format: "glb", maxBytes}`, `manifest: 1` → `{jobId, status: "queued"}`.
-- Reuse `TASK-process-supervisor.md` for process lifecycle and `FEAT-blender-asset-preflight.md` for stage recipes. Every artifact write is `.part` + fsync + rename; cancel only between stages, never mid-bake.
+- Add the typed DTO in `crates/api-types` (ts-rs + utoipa) and the route in `crates/server/src/routes.rs`: input `{assetId: <64-hex sha256>, format: glb|obj|ply}`, `stages` from a closed list, `params`, `engine {blenderVersion: "4.5.15", scriptVersion?: <sha>}`, `output {format: "glb", maxBytes}`, `manifest: 1`, optional `requestId` → `{jobId, status: "queued", requestId?, bundle?}`.
+- Reuse `TASK-process-supervisor.md` for process lifecycle and `FEAT-blender-asset-preflight.md` for stage recipes. Every artifact write is `.part` + fsync + rename; cancel kills the supervised Blender process group immediately (supersedes the earlier stage-boundary marker design).
 - Emit lifecycle through the existing jobs/events surface; metrics use bounded `kind=blender` labels with no user IDs, paths or prompts; enforce poly-count and byte caps at the route.
 - Gate the route on `FeatureFlags`, not on reserved queue rows in `GET /v1/capabilities` (see `TASK-truthful-reserved-capability-rows.md`).
 - Pipeline stays local-first: an on-host/LAN Blender process. A hosted endpoint is a later BYO-key fallback, never the default.
@@ -21,6 +30,29 @@ Resources: per-job temp dirs and assigned ports; one Blender process per job, ki
 ## Acceptance detail
 
 A queued job reaches a terminal state with `output.glb`, `manifest.json` and `output_turntable.webp`; a cancelled job leaves no orphan process and releases its lease; oversized or wrong-sha input is rejected before the process starts. Automatic retopo/rig output is labelled base-mesh only.
+
+## Stage vocabulary and failure semantics (amended 2026-11-26)
+
+- The public stage list is `uv_unpack`, `uv_pack`, `voxel_remesh`,
+  `quadriflow`, `attach_texture`, `bake`, `export_glb`, `turntable`,
+  `thumbnail`; the public bake maps are `color`, `normal`, `roughness`,
+  `metallic`, `ao`, `height`. An unknown `op` is a named 400 at the route
+  (`routes/blender_stages.rs`).
+- The route publishes `manifest.json` only: `name`, `kind`, `bytes`,
+  `sha256`, `artifact_id` per artifact. The Godot-facing role/colorspace
+  record is `bake-manifest.json`, and no `crates/server` path builds it —
+  `build_bake_manifest`/`write_bake_manifest` are `external-tools` only. A
+  consumer therefore gets roles and colorspaces only when the route-side
+  sidecar lands (tracked in `TASK-blender-bake-extended-maps.md`).
+- A stage the engine cannot execute must fail closed: a named terminal
+  status, no success manifest, no success asset. The `quadriflow` stage now
+  calls `bpy.ops.object.quadriflow_remesh`; absence, failure or a non-`FINISHED`
+  result raises instead of degrading to a skipped-stage warning. The public
+  stage name remains `quadriflow`; see
+  `TASK-blender-retopology-and-optimization-adapter.md`.
+- Terminal records are the commit marker and the last write: `done` can
+  never outrun a complete manifest (`routes/blender_exec.rs`). Failed,
+  cancelled and timed-out runs publish no success asset and no manifest.
 
 ## Implementation (2026-11-19)
 
@@ -73,4 +105,3 @@ A queued job reaches a terminal state with `output.glb`, `manifest.json` and `ou
   -D warnings` — 0 errors. The bounded `honkbox_jobs_total` grid is covered
   by an inline test in `crates/server/src/metrics.rs`, and the route-side
   duplicate increment is gone (one count per admitted job).
-

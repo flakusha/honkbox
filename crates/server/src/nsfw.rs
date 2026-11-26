@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use honkbox_api_types::NsfwAnnotation;
 
-use axum::http::StatusCode;
+use salvo::http::StatusCode;
 
 // `routes.rs` already loads `supervisor.rs` as `routes::supervisor`; reuse it
 // instead of a second `#[path]` load (clippy::duplicate_mod in every harness).

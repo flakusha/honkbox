@@ -6,6 +6,8 @@
 
 #![cfg(feature = "ash-sd")]
 
+mod common;
+
 use honkbox_ash_backend::{
     checkpoint::CheckpointMap,
     device::VulkanDevice,
@@ -31,7 +33,7 @@ fn hex(bytes: &[u8]) -> String {
 fn sha256_file(path: &Path) -> io::Result<String> {
     let mut file = File::open(path)?;
     let mut hasher = Sha256::new();
-    let mut bytes = [0u8; 64 * 1024];
+    let mut bytes = vec![0u8; 64 * 1024];
     loop {
         let count = file.read(&mut bytes)?;
         if count == 0 {
@@ -53,8 +55,10 @@ fn sha256_f32s(values: &[f32]) -> String {
 fn required_path(name: &str) -> PathBuf {
     std::env::var_os(name)
         .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| panic!("upscaler spike requires {name}=<local safetensors>"))
+        .map_or_else(
+            || panic!("upscaler spike requires {name}=<local safetensors>"),
+            PathBuf::from,
+        )
 }
 
 #[test]
@@ -87,6 +91,7 @@ fn upscaler_spike() {
         .map(|i| f32::from(u16::try_from(i % 257).expect("0..257")) / 128.0 - 1.0)
         .collect::<Vec<_>>();
 
+    let _serial = common::sd_lease_guard();
     let _lease = global()
         .try_acquire(ResourceKind::Sd)
         .expect("upscaler spike requires the exclusive SD lease");

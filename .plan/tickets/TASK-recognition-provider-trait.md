@@ -1,8 +1,14 @@
 # TASK: Recognition provider trait and capability surface
 
-Status: landed (stage 1, 2026-11-18 — trait + stub + DTOs + `/v1/recognize` + `recognition`
-capabilities block + `RootKind::Ocr` deferred to TASK-ocr-ocrs-backend; route is synchronous
-until the OCR document pipeline lands)
+Status: done
+
+## Stages
+
+Stage 1 (2026-11-18) landed trait + stub + DTOs + `/v1/recognize` + the `recognition`
+capabilities block; `RootKind::Ocr` was deferred to TASK-ocr-ocrs-backend and the route stays
+synchronous until the OCR document pipeline lands (both follow-ups are done).
+
+Status evidence: commit 12892fe (recognition-worker crate, contract suite 76/76) (reconciled 2026-11-29)
 Priority: P1
 Epic: epic-full-ai-cycle
 Owner: recognition lane

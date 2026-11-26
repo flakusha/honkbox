@@ -5,13 +5,9 @@
 //! gate scans that file for `.route()` calls. Only the handler and its
 //! request validation live here.
 
-use axum::{
-    Json,
-    extract::State,
-    http::{HeaderMap, StatusCode},
-    response::{IntoResponse, Response},
-};
 use honkbox_api_types::{ImageOpCommand, ImageOpRequest, ImageOpResponse, OpenAiError};
+use salvo::http::{HeaderMap, StatusCode};
+use salvo::prelude::{Depot, Json, Request, Response};
 use sha2::{Digest as _, Sha256};
 
 use super::image_ops_dedup::{IMAGE_OP_DEDUP, ImageOpReservation};
@@ -22,6 +18,18 @@ use super::images_inputs::{parse_output_compression, parse_output_format};
 use super::middleware::consumer_id;
 use super::openai_constraints::openai_error_response;
 use super::{AppConfig, chat_prep::with_job_id};
+use crate::salvo_support::{config, json, respond};
+
+/// A JSON response with compact JSON body and `application/json` content type.
+fn json_response<T: serde::Serialize + Send>(value: T) -> Response {
+    let mut response = Response::default();
+    response.headers.insert(
+        salvo::http::header::CONTENT_TYPE,
+        salvo::http::HeaderValue::from_static("application/json"),
+    );
+    response.render(Json(value));
+    response
+}
 
 /// A named image-op rejection: status + message + error code — the shape
 /// the validators return and the handler turns into the envelope response
@@ -127,22 +135,10 @@ pub(super) fn validate_image_op_request(
     )
 )]
 pub(crate) async fn post_image_ops(
-    State(config): State<AppConfig>,
-    headers: HeaderMap,
-    body: Result<Json<ImageOpRequest>, axum::extract::rejection::JsonRejection>,
+    config: &AppConfig,
+    headers: &HeaderMap,
+    req: ImageOpRequest,
 ) -> Response {
-    let req = match body {
-        Ok(Json(req)) => req,
-        Err(rejection) => {
-            // deny_unknown_fields / malformed JSON / wrong types all land
-            // here as one named 400 carrying serde's specific message.
-            return openai_error_response(
-                StatusCode::BAD_REQUEST,
-                format!("invalid image-op request: {}", rejection.body_text()),
-                Some("invalid_image_op_request"),
-            );
-        }
-    };
     let (format, jpeg_quality) = match validate_image_op_request(&req) {
         Ok(validated) => validated,
         Err((status, message, code)) => {
@@ -161,7 +157,7 @@ pub(crate) async fn post_image_ops(
     let command_sha256: [u8; 32] =
         Sha256::digest(serde_json::to_vec(&canonical).unwrap_or_default()).into();
     // Identity comes from the shared scope layer: env name or bearer digest.
-    let consumer = consumer_id(&headers);
+    let consumer = consumer_id(headers);
     let reserved = {
         // std mutex, no await inside: reserve-or-conflict is decided here.
         let mut dedup = IMAGE_OP_DEDUP
@@ -218,7 +214,7 @@ pub(crate) async fn post_image_ops(
         }
     }
     let response = match &settled.response {
-        Ok(body) => Json(body.clone()).into_response(),
+        Ok(body) => json_response(body.clone()),
         Err((status, message, code)) => {
             openai_error_response(*status, message.clone(), code.as_deref())
         }
@@ -227,4 +223,32 @@ pub(crate) async fn post_image_ops(
         Some(job_id) => with_job_id(response, job_id),
         None => response,
     }
+}
+
+/// Salvo endpoint: parse once, then render the handler's Salvo response byte-for-byte.
+#[salvo::handler]
+pub(crate) async fn post_image_ops_endpoint(
+    req: &mut Request,
+    depot: &mut Depot,
+    res: &mut Response,
+) {
+    req.set_secure_max_size(2 * 1024 * 1024);
+    let config = config(depot);
+    let body = match json::<ImageOpRequest>(req).await {
+        Ok(body) => body,
+        Err(error) => {
+            // deny_unknown_fields / malformed JSON / wrong types all land
+            // here as one named 400 carrying serde's specific message.
+            let detail = error.detail.unwrap_or_default();
+            return respond(
+                res,
+                openai_error_response(
+                    StatusCode::BAD_REQUEST,
+                    format!("invalid image-op request: {detail}"),
+                    Some("invalid_image_op_request"),
+                ),
+            );
+        }
+    };
+    respond(res, post_image_ops(&config, req.headers(), body).await);
 }

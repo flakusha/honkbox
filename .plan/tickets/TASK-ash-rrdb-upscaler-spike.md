@@ -82,3 +82,6 @@ Full RRDBNet or model-zoo dispatch; nearest-resize production implementation;
 tiling, face restoration, training, `.pth`/pickle loading, image upscale API,
 catalog registration, automatic downloads, weight redistribution, benchmark
 or quality claims.
+
+
+git issue: 18c8f85

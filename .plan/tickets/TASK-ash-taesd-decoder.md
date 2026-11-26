@@ -24,3 +24,6 @@ TRACK-listing from the sd.cpp upstream survey (`leejet/stable-diffusion.cpp`, MI
 - [ ] TAESD synthetic decode matches its golden; SD1.5 path unchanged.
 - [ ] Flag off means zero behavior change.
 - [ ] No GPU, checkpoint, download, or bundled weights in any test.
+
+
+git issue: 5090dea

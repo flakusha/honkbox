@@ -8,9 +8,11 @@
 //! kernels (embedding, attention over KV cache, sampler) land slice by slice.
 
 use crate::device::VulkanDevice;
-use honkbox_llm_worker::{ChatRequest, ChatResponse, LlmError, LlmPipeline};
+use honkbox_llm_worker::{ChatRequest, ChatResponse, LlmError, LlmPipeline, RequestCancel};
 use std::sync::Arc;
 
+pub mod qwen35;
+pub mod sampling;
 pub mod state;
 
 /// Why the direct-Vulkan chat path cannot serve a request yet.
@@ -36,9 +38,10 @@ impl std::error::Error for NotYet {}
 /// so load-time failure is the honest classification, and it surfaces
 /// before any decode could run.
 ///
-/// Cancellation: no generation ever starts, so [`LlmPipeline::abort`] is the
-/// trait-default no-op and `complete_stream_cancellable` keeps the legacy
-/// forwarding behavior — there is no in-flight run to observe a token on.
+/// Cancellation: no generation ever starts. Request validation still runs at
+/// this boundary, and a pre-cancelled stream returns [`LlmError::Cancelled`]
+/// without invoking its sink. [`LlmPipeline::abort`] remains a no-op until a
+/// real generation loop exists.
 #[derive(Debug)]
 pub struct AshLlmPipeline {
     device: Arc<VulkanDevice>,
@@ -61,17 +64,32 @@ fn unimplemented() -> LlmError {
 }
 
 impl LlmPipeline for AshLlmPipeline {
-    fn complete(&self, _req: &ChatRequest) -> Result<ChatResponse, LlmError> {
+    fn complete(&self, req: &ChatRequest) -> Result<ChatResponse, LlmError> {
+        sampling::validate_request(req)?;
         Err(unimplemented())
     }
 
     fn complete_stream(
         &self,
-        _req: &ChatRequest,
+        req: &ChatRequest,
         _sink: &mut dyn FnMut(&str),
     ) -> Result<ChatResponse, LlmError> {
+        sampling::validate_request(req)?;
         // The sink is never invoked: failing before any token exists is the
         // same honest posture as `complete`.
+        Err(unimplemented())
+    }
+
+    fn complete_stream_cancellable(
+        &self,
+        req: &ChatRequest,
+        _sink: &mut dyn FnMut(&str),
+        cancel: &RequestCancel,
+    ) -> Result<ChatResponse, LlmError> {
+        if cancel.is_cancelled() {
+            return Err(LlmError::Cancelled);
+        }
+        sampling::validate_request(req)?;
         Err(unimplemented())
     }
 
@@ -88,111 +106,5 @@ const _: () = {
 };
 
 #[cfg(test)]
-mod tests {
-    use super::AshLlmPipeline;
-    use crate::VkError;
-    use crate::device::VulkanDevice;
-    use honkbox_llm_worker::{ChatMessage, ChatRequest, LlmError, LlmPipeline, RequestCancel};
-    use std::sync::Arc;
-
-    fn request() -> ChatRequest {
-        ChatRequest {
-            messages: vec![ChatMessage {
-                content: "hello".to_string(),
-                ..ChatMessage::default()
-            }],
-            ..ChatRequest::default()
-        }
-    }
-
-    #[test]
-    fn backend_id_is_ash_llm() {
-        let device = Arc::new(match VulkanDevice::headless() {
-            Ok(dev) => dev,
-            Err(VkError::Loader(_) | VkError::NoDevices | VkError::NoComputeQueue) => {
-                eprintln!("skipping: no usable Vulkan environment");
-                return;
-            }
-            Err(e) => panic!("device creation failed: {e}"),
-        });
-        assert_eq!(AshLlmPipeline::new(device).backend_id(), "ash-llm");
-    }
-
-    #[test]
-    fn complete_returns_named_unimplemented_error() {
-        let device = Arc::new(match VulkanDevice::headless() {
-            Ok(dev) => dev,
-            Err(VkError::Loader(_) | VkError::NoDevices | VkError::NoComputeQueue) => {
-                eprintln!("skipping: no usable Vulkan environment");
-                return;
-            }
-            Err(e) => panic!("device creation failed: {e}"),
-        });
-        let pipeline = AshLlmPipeline::new(device);
-        let err = pipeline
-            .complete(&request())
-            .expect_err("stub must not serve");
-        assert!(matches!(err, LlmError::Load(_)));
-        assert!(err.to_string().contains("not implemented"));
-        assert!(err.to_string().contains("no output is faked"));
-    }
-
-    #[test]
-    fn complete_stream_errors_without_emitting_tokens() {
-        let device = Arc::new(match VulkanDevice::headless() {
-            Ok(dev) => dev,
-            Err(VkError::Loader(_) | VkError::NoDevices | VkError::NoComputeQueue) => {
-                eprintln!("skipping: no usable Vulkan environment");
-                return;
-            }
-            Err(e) => panic!("device creation failed: {e}"),
-        });
-        let pipeline = AshLlmPipeline::new(device);
-        let mut tokens = Vec::new();
-        let result = pipeline.complete_stream(&request(), &mut |t| tokens.push(t.to_string()));
-        let err = result.expect_err("stub must not serve");
-        assert!(matches!(err, LlmError::Load(_)));
-        assert_eq!(
-            tokens,
-            Vec::<String>::new(),
-            "no token may be emitted before failure"
-        );
-    }
-
-    #[test]
-    fn cancellable_stream_keeps_legacy_path() {
-        let device = Arc::new(match VulkanDevice::headless() {
-            Ok(dev) => dev,
-            Err(VkError::Loader(_) | VkError::NoDevices | VkError::NoComputeQueue) => {
-                eprintln!("skipping: no usable Vulkan environment");
-                return;
-            }
-            Err(e) => panic!("device creation failed: {e}"),
-        });
-        let pipeline = AshLlmPipeline::new(device);
-        let cancel = RequestCancel::new();
-        let mut tokens = Vec::new();
-        let err = pipeline
-            .complete_stream_cancellable(&request(), &mut |t| tokens.push(t.to_string()), &cancel)
-            .expect_err("stub must not serve");
-        assert!(matches!(err, LlmError::Load(_)));
-        assert_eq!(tokens, Vec::<String>::new());
-    }
-
-    #[test]
-    fn pipeline_serves_on_a_real_device_when_present() {
-        // Device-in-a-box: construction + seam binding on a real (or
-        // lavapipe) device; skipped on loader-less machines.
-        match VulkanDevice::headless() {
-            Ok(dev) => {
-                let device = Arc::new(dev);
-                let pipeline = AshLlmPipeline::new(Arc::clone(&device));
-                assert_eq!(pipeline.device().info.name, device.info.name);
-            }
-            Err(VkError::Loader(_) | VkError::NoDevices | VkError::NoComputeQueue) => {
-                eprintln!("skipping: no usable Vulkan environment");
-            }
-            Err(e) => panic!("device creation failed: {e}"),
-        }
-    }
-}
+#[path = "llm/tests.rs"]
+mod tests;

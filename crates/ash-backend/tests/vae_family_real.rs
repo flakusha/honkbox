@@ -7,6 +7,8 @@
 
 #![cfg(feature = "ash-sd")]
 
+mod common;
+
 use honkbox_ash_backend::{
     checkpoint::CheckpointMap,
     device::VulkanDevice,
@@ -79,6 +81,7 @@ fn vae_family_real_header_evidence() {
     )
     .expect("synthetic encode shape");
 
+    let _serial = common::sd_lease_guard();
     let _lease = global()
         .try_acquire(ResourceKind::Sd)
         .expect("real VAE test requires the exclusive SD lease");

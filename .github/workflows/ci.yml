@@ -117,7 +117,7 @@ jobs:
         run: bun scripts/vendor-patches.ts sync
       - uses: dtolnay/rust-toolchain@stable
       - name: Install native build deps
-        run: sudo apt-get update && sudo apt-get install -y cmake clang libvulkan-dev glslang-tools spirv-headers
+        run: sudo apt-get update && sudo apt-get install -y cmake clang libvulkan-dev glslang-tools glslc spirv-headers
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Clippy (CPU-only)
@@ -146,7 +146,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Install native build deps (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y cmake clang libvulkan-dev glslang-tools spirv-headers
+        run: sudo apt-get update && sudo apt-get install -y cmake clang libvulkan-dev glslang-tools glslc spirv-headers
       - name: Install native build deps (Windows)
         if: runner.os == 'Windows'
         run: choco install cmake llvm -y
@@ -161,6 +161,8 @@ jobs:
       - name: Test (CPU-only)
         if: runner.os != 'Linux'
         run: cargo test --workspace --locked --no-default-features
+      - name: Test Vulkan-free server integrations
+        run: bun run test:no-vulkan
 
   lavapipe:
     name: Lavapipe (CPU Vulkan smoke)
@@ -180,10 +182,41 @@ jobs:
         run: bun scripts/vendor-patches.ts sync
       - uses: dtolnay/rust-toolchain@stable
       - name: Install Mesa Vulkan drivers
-        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers cmake clang libvulkan-dev glslang-tools spirv-headers
+        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers cmake clang libvulkan-dev glslang-tools glslc spirv-headers
+      - name: Select lavapipe ICD
+        run: echo "VK_ICD_FILENAMES=$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)" >> "$GITHUB_ENV"
+      - name: Test ash headless under lavapipe
+        run: |
+          set -o pipefail
+          cargo test --locked -p honkbox-ash-backend --features ash-compute --lib headless_init_smoke -- --nocapture 2>&1 | tee smoke.log
+          grep -qiE 'lavapipe|llvmpipe' smoke.log
       # Proves the GPU-optional path works where no GPU exists.
       - name: Test workspace under lavapipe
         run: cargo test --workspace --locked
+
+  default-link:
+    name: Default-feature link check
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      LLAMA_BUILD_SHARED_LIBS: "OFF"
+      CARGO_TARGET_DIR: /tmp/cargo-honkbox
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+      - name: Fetch vendored sources
+        run: bun scripts/vendor-patches.ts sync
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install native build deps
+        run: sudo apt-get update && sudo apt-get install -y cmake clang llvm libvulkan-dev glslang-tools glslc spirv-headers
+      - name: Set LIBCLANG_PATH
+        run: echo "LIBCLANG_PATH=$(llvm-config --libdir)" >> "$GITHUB_ENV"
+      - name: Check default-feature test-binary link
+        run: bun scripts/check-default-link.ts
 
   deny:
     name: cargo-deny
@@ -255,7 +288,7 @@ jobs:
         run: bun scripts/vendor-patches.ts sync
       - uses: dtolnay/rust-toolchain@stable
       - name: Install native build deps
-        run: sudo apt-get update && sudo apt-get install -y cmake clang libvulkan-dev glslang-tools spirv-headers
+        run: sudo apt-get update && sudo apt-get install -y cmake clang libvulkan-dev glslang-tools glslc spirv-headers
       - name: Check docs
         env:
           RUSTDOCFLAGS: "-D warnings"
@@ -276,7 +309,7 @@ jobs:
         run: bun scripts/vendor-patches.ts sync
       - uses: dtolnay/rust-toolchain@stable
       - name: Install native build deps
-        run: sudo apt-get update && sudo apt-get install -y cmake clang libvulkan-dev glslang-tools spirv-headers
+        run: sudo apt-get update && sudo apt-get install -y cmake clang libvulkan-dev glslang-tools glslc spirv-headers
       # Regenerates packages/web-ui/src/gen/ and fails on drift (git diff).
       # NOTE: the OpenAPI exporter builds honkbox-server, hence the native deps above.
       - name: Check generated OpenAPI + API types
@@ -313,7 +346,7 @@ jobs:
         run: bun scripts/vendor-patches.ts sync
       - uses: dtolnay/rust-toolchain@stable
       - name: Install native build deps
-        run: sudo apt-get update && sudo apt-get install -y cmake clang libvulkan-dev glslang-tools spirv-headers
+        run: sudo apt-get update && sudo apt-get install -y cmake clang libvulkan-dev glslang-tools glslc spirv-headers
       - name: Clippy (ash-compute)
         run: cargo clippy --locked -p honkbox-ash-backend --features ash-compute --all-targets -- -D warnings
       - name: Clippy (ash-sd)
@@ -327,7 +360,7 @@ jobs:
     name: Build release (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
-    needs: [fmt, lint-ts, typecheck, test-ts, clippy, ash, test-rs, lavapipe, deny, reuse, notice, doc, codegen]
+    needs: [fmt, lint-ts, typecheck, test-ts, clippy, ash, test-rs, lavapipe, default-link, deny, reuse, notice, doc, codegen]
     strategy:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
@@ -343,7 +376,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Install native build deps (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y cmake clang libvulkan-dev glslang-tools spirv-headers
+        run: sudo apt-get update && sudo apt-get install -y cmake clang libvulkan-dev glslang-tools glslc spirv-headers
       - name: Install native build deps (Windows)
         if: runner.os == 'Windows'
         run: choco install cmake llvm -y

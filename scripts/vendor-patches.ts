@@ -25,7 +25,16 @@
 // Network-free after the first fetch: a converged tree needs no network.
 // Usage: bun scripts/vendor-patches.ts sync [--dry-run]
 
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+
 import { join } from "node:path";
 
 const ROOT = join(import.meta.dir, "..");
@@ -34,6 +43,14 @@ const PATCHES_DIR = "vendor_patches";
 const VENDOR_DIR = "vendor";
 const TOP_NAME = "diffusion-rs";
 const NODE = "vendor";
+const GLSLC_LIMITER_SRC = "scripts/glslc-limit/glslc";
+const GLSLC_LIMITER_DIR = ".cargo/glslc-limit";
+
+// Git for Windows defaults to core.autocrlf=true: a fresh vendored checkout
+// would materialize CRLF source trees, whose context no longer matches the
+// LF bytes shipped in crates.io tarballs. Force LF at materialization only
+// (one-shot -c flags; nothing is persisted in the vendor scratch).
+const LF_GIT_CONFIG = ["-c", "core.autocrlf=false", "-c", "core.eol=lf"];
 
 // spawnSync env wants defined values; absent entries are simply inherited.
 const BASE_ENV = process.env as Record<string, string>;
@@ -70,18 +87,38 @@ interface GitResult {
   err: string;
 }
 
-function git(cwd: string, args: string[]): GitResult {
+function git(cwd: string, args: string[], stdin?: Buffer): GitResult {
   const proc = Bun.spawnSync(["git", ...args], {
     cwd,
     env: BASE_ENV,
     stdout: "pipe",
     stderr: "pipe",
+    ...(stdin === undefined ? {} : { stdin }),
   });
+
   return {
     rc: proc.exitCode,
     out: new TextDecoder().decode(proc.stdout).trim(),
     err: new TextDecoder().decode(proc.stderr).trim(),
   };
+}
+
+function gitLf(cwd: string, args: string[]): GitResult {
+  return git(cwd, [...LF_GIT_CONFIG, ...args]);
+}
+
+// A patch file checked out on Windows with core.autocrlf=true carries CRLF
+// context lines, which `git apply` matches literally against LF vendor bytes
+// and rejects (e.g. build.rs:3287). Feed git an LF-normalized copy on stdin:
+// byte-stable on every OS, no temp files, and --dry-run stays mutation-free.
+function applyPatch(file: string, flags: string[]): GitResult {
+  const full = file.startsWith("/") ? file : join(ROOT, file);
+  const bytes = readFileSync(full);
+  const lf = bytes.includes(0x0d)
+    ? Buffer.from(bytes.toString("binary").replace(/\r\n/g, "\n"), "binary")
+    : bytes;
+
+  return git(ROOT, ["apply", ...flags, "-"], lf);
 }
 
 function fail(message: string): never {
@@ -112,15 +149,18 @@ function parseNested(value: unknown, crateDirs: string[]): Nested[] {
         `${where}.path must start with one of: ${roots.map((r) => `${r}/`).join(", ")}`,
       );
     }
+
     if (typeof url !== "string" || url === "") throw new Error(`${where}.url must be a string`);
     if (typeof rev !== "string" || !isFullSha(rev)) {
       throw new Error(`${where}.rev must be a full commit SHA`);
     }
+
     if (
       prune !== undefined && (!Array.isArray(prune) || !prune.every((p) => typeof p === "string"))
     ) {
       throw new Error(`${where}.prune must be a list of strings`);
     }
+
     return { path, url, rev, prune: (prune as string[] | undefined) ?? [] };
   });
 }
@@ -136,15 +176,19 @@ function parseCrate(value: unknown): Crate[] {
     if (typeof version !== "string" || version === "") {
       throw new Error(`${where}.version must be a string`);
     }
+
     if (typeof sha256 !== "string" || !/^[0-9a-f]{64}$/.test(sha256)) {
       throw new Error(`${where}.sha256 must be a 64-hex checksum of the crates.io tarball`);
     }
+
     if (typeof dir !== "string" || dir === "" || dir.includes("..")) {
       throw new Error(`${where}.dir must be a safe path relative to vendor/`);
     }
+
     if (!Array.isArray(patches) || !patches.every((p: unknown) => typeof p === "string")) {
       throw new Error(`${where}.patches must be a list of strings`);
     }
+
     return { name, version, sha256, dir, patches: [...patches] };
   });
 }
@@ -156,13 +200,16 @@ function parseManifest(text: string): Manifest {
   } catch (error) {
     throw new Error(`manifest: cannot parse ${MANIFEST_NAME}`, { cause: error });
   }
+
   if (typeof data !== "object" || data === null || !("vendor" in data)) {
     throw new Error("manifest: missing [vendor] table");
   }
+
   const table: unknown = data.vendor;
   if (typeof table !== "object" || table === null) {
     throw new Error("manifest: [vendor] must be a table");
   }
+
   for (const key of Object.keys(table)) {
     if (
       key !== "url" && key !== "rev" && key !== "patches" && key !== "nested" && key !== "crate"
@@ -170,16 +217,20 @@ function parseManifest(text: string): Manifest {
       throw new Error(`manifest: unknown [vendor] key: ${key}`);
     }
   }
+
   const { url, rev, patches, nested, crate } = table as Record<string, unknown>;
   if (typeof url !== "string" || url === "") {
     throw new Error("manifest: [vendor].url must be a string");
   }
+
   if (typeof rev !== "string" || !isFullSha(rev)) {
     throw new Error("manifest: [vendor].rev must be a full commit SHA");
   }
+
   if (!Array.isArray(patches) || !patches.every((p: unknown) => typeof p === "string")) {
     throw new Error("manifest: [vendor].patches must be a list of strings");
   }
+
   const crates = parseCrate(crate);
   return {
     url,
@@ -192,7 +243,7 @@ function parseManifest(text: string): Manifest {
 
 function readLines(path: string): string[] {
   const full = path.startsWith("/") ? path : join(ROOT, path);
-  return readFileSync(full, "utf8").split("\n");
+  return readFileSync(full, "utf8").replace(/\r\n/g, "\n").split("\n");
 }
 
 // Repo-relative paths a patch stack touches, from its ---/+++ headers.
@@ -205,6 +256,7 @@ function patchTouched(path: string): string[] {
     if (line.startsWith("--- ")) touched.add(line.slice(4).replace(/^(a\/|b\/)/, "").trim());
     else if (line.startsWith("+++ ")) touched.add(line.slice(4).replace(/^(a\/|b\/)/, "").trim());
   }
+
   return [...touched];
 }
 
@@ -228,9 +280,11 @@ function dirtRefusal(repo: Repo, allowed: Set<string>): string | null {
     "--porcelain",
     "--ignore-submodules=all",
   ]);
+
   if (status.rc !== 0) {
     return `${repo.dir}: cannot read worktree status: ${status.err || status.out}`;
   }
+
   const bad: string[] = [];
   for (const line of status.out.split("\n")) {
     if (line === "") continue;
@@ -250,8 +304,10 @@ function dirtRefusal(repo: Repo, allowed: Set<string>): string | null {
     if (
       !repo.top && (code === " D" || code === "D ") && repo.prune.some((d) => p.startsWith(`${d}/`))
     ) continue;
+
     bad.push(p);
   }
+
   if (bad.length === 0) return null;
   const shown = bad.slice(0, 5).map((p) => JSON.stringify(p)).join(", ");
   const more = bad.length > 5 ? ` (+${bad.length - 5} more)` : "";
@@ -271,32 +327,37 @@ function ensureRepo(repo: Repo, dryRun: boolean): string {
   if (!existsSync(join(dir, ".git"))) {
     if (dryRun) return "would-fetch";
     mkdirSync(dir, { recursive: true });
-    let result = git(dir, ["init", "-q", "-b", "main"]);
+    let result = gitLf(dir, ["init", "-q", "-b", "main"]);
     if (result.rc !== 0) fail(`cannot init ${repo.dir}: ${result.err || result.out}`);
     result = git(dir, ["remote", "add", "origin", repo.url]);
     if (result.rc !== 0) {
       rmSync(dir, { recursive: true, force: true });
       fail(`cannot set origin for ${repo.dir}: ${result.err || result.out}`);
     }
-    result = git(dir, ["fetch", "--depth", "1", "origin", repo.rev]);
+
+    result = gitLf(dir, ["fetch", "--depth", "1", "origin", repo.rev]);
     if (result.rc !== 0) {
       rmSync(dir, { recursive: true, force: true });
       fail(
         `cannot fetch ${repo.url}@${repo.rev.slice(0, 12)} (network?): ${result.err || result.out}`,
       );
     }
-    result = git(dir, ["checkout", "-q", repo.rev]);
+
+    result = gitLf(dir, ["checkout", "-q", repo.rev]);
     if (result.rc !== 0) {
       rmSync(dir, { recursive: true, force: true });
       fail(`cannot check out ${repo.rev} in ${repo.dir}: ${result.err || result.out}`);
     }
+
     pruneRepo(repo);
     return "created";
   }
+
   const head = git(dir, ["rev-parse", "HEAD"]);
   if (head.rc !== 0 || head.out === "") {
     fail(`${repo.dir}: no HEAD (interrupted fetch?); rm -rf ${VENDOR_DIR}/ + sync to recover`);
   }
+
   if (head.out === repo.rev) return "same";
   if (dryRun) return "would-move";
   return "moved";
@@ -323,6 +384,7 @@ function ensureCrate(c: Crate, dryRun: boolean): string {
   if (existsSync(stamp) && readFileSync(stamp, "utf8").trim() === c.sha256) {
     return "same";
   }
+
   if (dryRun) return "would-fetch";
   rmSync(dir, { recursive: true, force: true });
   mkdirSync(dir, { recursive: true });
@@ -333,6 +395,7 @@ function ensureCrate(c: Crate, dryRun: boolean): string {
     stdout: "pipe",
     stderr: "pipe",
   });
+
   if (download.exitCode !== 0) {
     fail(
       `cannot download ${crateUrl(c)} (network?): ${
@@ -340,6 +403,7 @@ function ensureCrate(c: Crate, dryRun: boolean): string {
       }`,
     );
   }
+
   const hasher = new Bun.CryptoHasher("sha256");
   hasher.update(readFileSync(tmp));
   const digest = hasher.digest("hex");
@@ -347,6 +411,7 @@ function ensureCrate(c: Crate, dryRun: boolean): string {
     rmSync(tmp, { force: true });
     fail(`${c.name}-${c.version}.crate checksum mismatch: got ${digest}, want ${c.sha256}`);
   }
+
   const extract = join(ROOT, VENDOR_DIR, `.${c.name}-extract`);
   rmSync(extract, { recursive: true, force: true });
   mkdirSync(extract, { recursive: true });
@@ -356,6 +421,7 @@ function ensureCrate(c: Crate, dryRun: boolean): string {
     stdout: "pipe",
     stderr: "pipe",
   });
+
   if (untar.exitCode !== 0) {
     fail(
       `cannot extract ${c.name}-${c.version}.crate: ${
@@ -363,10 +429,12 @@ function ensureCrate(c: Crate, dryRun: boolean): string {
       }`,
     );
   }
+
   const inner = join(extract, `${c.name}-${c.version}`);
   if (!existsSync(join(inner, "Cargo.toml"))) {
     fail(`tarball ${c.name}-${c.version}.crate has no ${c.name}-${c.version}/Cargo.toml`);
   }
+
   rmSync(dir, { recursive: true, force: true });
   renameSync(inner, dir);
   rmSync(extract, { recursive: true, force: true });
@@ -396,27 +464,32 @@ function applyCratePatches(
     // A crate that would be fetched has no extracted tree yet, so its
     // patches are pending by definition (nothing to reverse-check).
     if (!willFetch) {
-      if (git(ROOT, ["apply", "--check", "--reverse", "--", file]).rc === 0) {
+      if (applyPatch(file, ["--check", "--reverse"]).rc === 0) {
         if (dryRun) console.log(`${NODE}: already applied: ${file}`);
         skipped++;
         continue;
       }
-      const check = git(ROOT, ["apply", "--check", "--", file]);
+
+      const check = applyPatch(file, ["--check"]);
       if (check.rc !== 0) {
         fail(`patch failed to apply: ${file}: ${check.err || check.out}`);
       }
     }
+
     if (dryRun) {
       console.log(`${NODE}: would apply: ${file}`);
       applied++;
       continue;
     }
-    const result = git(ROOT, ["apply", "--", file]);
+
+    const result = applyPatch(file, []);
     if (result.rc !== 0) {
       fail(`patch failed to apply: ${file}: ${result.err || result.out}`);
     }
+
     applied++;
   }
+
   return { applied, skipped };
 }
 
@@ -465,30 +538,36 @@ if (dryRun) {
       changes++;
       continue;
     }
+
     const head = git(dir, ["rev-parse", "HEAD"]);
     if (head.rc !== 0 || head.out === "") {
       fail(`${repo.dir}: no HEAD; rm -rf ${VENDOR_DIR}/ + sync to recover`);
     }
+
     if (head.out !== repo.rev) {
       console.log(
         `${NODE}: would move ${repo.dir} ${head.out.slice(0, 12)}..${repo.rev.slice(0, 12)}`,
       );
+
       changes++;
       continue;
     }
+
     const refusal = dirtRefusal(repo, allowed);
     if (refusal !== null) fail(refusal);
   }
+
   if (!existsSync(join(ROOT, repos[0]?.dir ?? "", ".git"))) {
     console.log(`${NODE}: would apply ${files.length} patch(es) after fetch`);
     process.exit(1);
   }
+
   const done = appliedPrefix();
   let pending = 0;
   for (const [i, file] of files.entries()) {
     if (i < done) {
       console.log(`${NODE}: already applied: ${file}`);
-    } else if (git(ROOT, ["apply", "--check", "--", file]).rc === 0) {
+    } else if (applyPatch(file, ["--check"]).rc === 0) {
       console.log(`${NODE}: would apply: ${file}`);
       pending++;
     } else {
@@ -505,14 +584,22 @@ if (dryRun) {
       console.log(
         `${NODE}: would fetch crate ${c.name}-${c.version} (+${c.patches.length} patch)`,
       );
+
       changes++;
     }
+
     pending += applyCratePatches(c, true, wouldFetch).applied;
   }
+
   if (changes > 0 || pending > 0) {
     console.log(`${NODE}: dry-run: sync would change the tree`);
     process.exit(1);
   }
+
+  if (glslcLimiterStale()) {
+    console.log(`${NODE}: would-stage glslc limiter at ${GLSLC_LIMITER_DIR}/glslc`);
+  }
+
   console.log(`${NODE}: dry-run: tree is converged`);
   process.exit(0);
 }
@@ -530,6 +617,7 @@ for (const c of crates) {
   if (state === "created") {
     console.log(`${NODE}: fetched crate ${c.name}-${c.version} -> ${c.dir}`);
   }
+
   const outcome = applyCratePatches(c, false);
   if (outcome.applied > 0 || outcome.skipped > 0) {
     console.log(
@@ -551,16 +639,19 @@ for (const repo of repos) {
         } refused: ${refusal}`,
       );
     }
-    const result = git(dir, ["fetch", "--depth", "1", "origin", repo.rev]);
+
+    const result = gitLf(dir, ["fetch", "--depth", "1", "origin", repo.rev]);
     if (result.rc !== 0) {
       fail(
         `cannot fetch ${repo.url}@${repo.rev.slice(0, 12)} (network?): ${result.err || result.out}`,
       );
     }
-    const checkout = git(dir, ["checkout", "-q", repo.rev]);
+
+    const checkout = gitLf(dir, ["checkout", "-q", repo.rev]);
     if (checkout.rc !== 0) {
       fail(`cannot check out ${repo.rev} in ${repo.dir}: ${checkout.err || checkout.out}`);
     }
+
     pruneRepo(repo);
     console.log(`${NODE}: moved ${repo.dir} to ${repo.rev.slice(0, 12)}`);
   } else if (state === "created") {
@@ -583,31 +674,77 @@ for (const repo of repos) {
 function appliedPrefix(): number {
   for (let i = files.length - 1; i >= 0; i--) {
     const file = files[i];
-    if (file !== undefined && git(ROOT, ["apply", "--check", "--reverse", "--", file]).rc === 0) {
+    if (file !== undefined && applyPatch(file, ["--check", "--reverse"]).rc === 0) {
       return i + 1;
     }
   }
+
   return 0;
 }
+
 const appliedThisRun: string[] = [];
 const skipped = appliedPrefix();
 for (const file of files.slice(skipped)) {
-  const check = git(ROOT, ["apply", "--check", "--", file]);
+  const check = applyPatch(file, ["--check"]);
   if (check.rc !== 0) {
     for (const done of [...appliedThisRun].reverse()) {
-      git(ROOT, ["apply", "--reverse", "--", done]);
+      applyPatch(done, ["--reverse"]);
     }
+
     fail(`patch failed to apply: ${file}: ${check.err || check.out}; stack reverted`);
   }
-  const result = git(ROOT, ["apply", "--", file]);
+
+  const result = applyPatch(file, []);
   if (result.rc !== 0) {
     for (const done of [...appliedThisRun].reverse()) {
-      git(ROOT, ["apply", "--reverse", "--", done]);
+      applyPatch(done, ["--reverse"]);
     }
+
     fail(`patch failed to apply: ${file}: ${result.err || result.out}; stack reverted`);
   }
+
   appliedThisRun.push(file);
 }
+
+// -- glslc limiter ------------------------------------------------------------
+// ggml's Vulkan backend runs one vulkan-shaders-gen process per .comp source
+// and each of those up to min(16, nproc) glslc children; a default-feature
+// build drives three ggml trees at once, which OOMs the host (AGENTS.md
+// "Vulkan shader builds"). .cargo/config.toml points CMAKE_PROGRAM_PATH at the
+// staged copy, so every tree -- including whisper-rs-sys from the registry,
+// which no patch reaches -- resolves glslc to the limiter when the build dir
+// is first configured. Staged, not tracked, and Linux only: CMake's
+// find_program also accepts an extension-less file on Windows, where the
+// POSIX shim cannot run.
+// Read-only: true when the staged copy is missing or differs from the source.
+function glslcLimiterStale(): boolean {
+  if (process.platform !== "linux") return false;
+  const target = join(ROOT, GLSLC_LIMITER_DIR, "glslc");
+  if (!existsSync(target)) return true;
+  return !readFileSync(target).equals(readFileSync(join(ROOT, GLSLC_LIMITER_SRC)));
+}
+
+function stageGlslcLimiter(): void {
+  if (!glslcLimiterStale()) return;
+  const dir = join(ROOT, GLSLC_LIMITER_DIR);
+  const target = join(dir, "glslc");
+  try {
+    const source = readFileSync(join(ROOT, GLSLC_LIMITER_SRC));
+    const staging = `${target}.${process.pid}.tmp`;
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(staging, source);
+    chmodSync(staging, 0o755);
+    renameSync(staging, target);
+    console.log(`${NODE}: staged glslc limiter at ${GLSLC_LIMITER_DIR}/glslc`);
+  } catch (error) {
+    fail(
+      `cannot stage the glslc limiter: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+}
+
+stageGlslcLimiter();
+
 console.log(
   `${NODE}: patches already applied (${skipped}), applied now (${appliedThisRun.length}), total ${files.length}`,
 );

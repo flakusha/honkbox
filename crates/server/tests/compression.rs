@@ -43,6 +43,8 @@ mod downloads;
 #[allow(dead_code)]
 #[path = "../src/formats.rs"]
 mod formats;
+#[path = "../src/job_journal.rs"]
+mod job_journal;
 #[allow(dead_code)]
 #[path = "../src/jobs.rs"]
 mod jobs;
@@ -70,25 +72,39 @@ mod swap;
 #[path = "../src/texture_postprocess.rs"]
 mod texture_postprocess;
 
+#[allow(dead_code)]
+#[path = "../src/salvo_app.rs"]
+mod salvo_app;
+#[allow(dead_code)]
+#[path = "../src/salvo_middleware.rs"]
+mod salvo_middleware;
+#[allow(dead_code)]
+#[path = "../src/salvo_routes/mod.rs"]
+mod salvo_routes;
+#[allow(dead_code)]
+#[path = "../src/salvo_support.rs"]
+mod salvo_support;
+#[allow(dead_code)]
+#[path = "../src/salvo_version.rs"]
+mod salvo_version;
+
+#[path = "support/listener.rs"]
+mod listener;
+
 use std::io::Read as _;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Condvar, LazyLock, Mutex, RwLock};
 use std::time::Duration;
 
-use axum::{
-    Router,
-    body::{Body, Bytes, to_bytes},
-    http::{Request, StatusCode},
-};
 use honkbox_api_types::{ModelCapabilities, ModelCatalog, ModelCatalogEntry, ModelKind};
 use honkbox_audio_worker::{StubStt, StubTts};
 use honkbox_llm_worker::StubLlm;
+use listener::TestServer;
+use routes::{AppConfig, AuthConfig};
+use salvo::http::{HeaderMap, StatusCode};
 use serde_json::{Value, json};
 use tokio_stream::StreamExt as _;
-use tower::ServiceExt as _;
-
-use routes::{AppConfig, AuthConfig, app};
 
 /// Serializes the process-global GPU slot across this binary's job-running
 /// tests (the ledger counts every kind against one shared slot).
@@ -179,8 +195,8 @@ fn catalog_with(entries: &[ModelCatalogEntry]) -> ModelCatalog {
     }
 }
 
-fn app_with(catalog: ModelCatalog, sd: Arc<dyn honkbox_sd_core::SdPipeline>) -> Router {
-    app(AppConfig {
+fn app_with(catalog: ModelCatalog, sd: Arc<dyn honkbox_sd_core::SdPipeline>) -> Arc<AppConfig> {
+    Arc::new(AppConfig {
         recognition: Arc::new(honkbox_recognition_worker::StubRecognition),
         auth: AuthConfig::default(),
         dev: false,
@@ -215,7 +231,7 @@ fn app_with(catalog: ModelCatalog, sd: Arc<dyn honkbox_sd_core::SdPipeline>) -> 
     })
 }
 
-fn plain_app() -> Router {
+fn plain_app() -> Arc<AppConfig> {
     app_with(
         catalog_with(&[llm_entry("llm:fake.gguf")]),
         Arc::new(honkbox_sd_core::StubPipeline),
@@ -224,23 +240,20 @@ fn plain_app() -> Router {
 
 /// Raw-body GET: (status, headers, body bytes).
 async fn get_bytes(
-    app: Router,
+    app: &Arc<AppConfig>,
     uri: &str,
     accept_encoding: Option<&str>,
-) -> (StatusCode, axum::http::HeaderMap, Bytes) {
-    let mut builder = Request::builder().uri(uri);
+) -> (StatusCode, HeaderMap, Vec<u8>) {
+    let server = TestServer::start(salvo_app::router(app)).await;
+    let mut request = TestServer::client().get(server.url(uri));
     if let Some(encoding) = accept_encoding {
-        builder = builder.header("accept-encoding", encoding);
+        request = request.header("accept-encoding", encoding);
     }
-    let response = app
-        .oneshot(builder.body(Body::empty()).unwrap())
-        .await
-        .unwrap();
-    let status = response.status();
-    let headers = response.headers().clone();
-    let bytes = to_bytes(response.into_body(), 16 * 1024 * 1024)
-        .await
-        .unwrap();
+    let response = server.request(request).await;
+    let status = response.status;
+    let headers = response.headers.clone();
+    let bytes = response.body;
+    server.shutdown().await;
     (status, headers, bytes)
 }
 
@@ -256,7 +269,7 @@ fn gunzip(bytes: &[u8]) -> Vec<u8> {
     out
 }
 
-fn header<'a>(headers: &'a axum::http::HeaderMap, name: &str) -> Option<&'a str> {
+fn header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers.get(name).and_then(|value| value.to_str().ok())
 }
 
@@ -265,17 +278,16 @@ fn header<'a>(headers: &'a axum::http::HeaderMap, name: &str) -> Option<&'a str>
 #[tokio::test]
 async fn gzip_roundtrips_byte_identical() {
     let app = plain_app();
-    let (status, headers, compressed) =
-        get_bytes(app.clone(), "/v1/openapi.json", Some("gzip")).await;
+    let (status, headers, compressed) = get_bytes(&app, "/v1/openapi.json", Some("gzip")).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         header(&headers, "content-encoding"),
         Some("gzip"),
         "negotiated gzip"
     );
-    let (_, _, plain) = get_bytes(app, "/v1/openapi.json", None).await;
+    let (_, _, plain) = get_bytes(&app, "/v1/openapi.json", None).await;
     let decompressed = gunzip(&compressed);
-    assert_eq!(decompressed, plain.to_vec(), "byte-identical bodies");
+    assert_eq!(decompressed, plain.clone(), "byte-identical bodies");
     assert!(
         compressed.len() < plain.len(),
         "gzip actually shrank the body"
@@ -286,7 +298,7 @@ async fn gzip_roundtrips_byte_identical() {
 /// this pins the negotiated header).
 #[tokio::test]
 async fn brotli_negotiates() {
-    let (_, headers, body) = get_bytes(plain_app(), "/v1/openapi.json", Some("br")).await;
+    let (_, headers, body) = get_bytes(&plain_app(), "/v1/openapi.json", Some("br")).await;
     assert_eq!(
         header(&headers, "content-encoding"),
         Some("br"),
@@ -298,7 +310,7 @@ async fn brotli_negotiates() {
 /// Below the 1 KiB floor: no compression (and no double-encode surprises).
 #[tokio::test]
 async fn small_body_not_compressed() {
-    let (status, headers, _body) = get_bytes(plain_app(), "/health", Some("gzip, br")).await;
+    let (status, headers, _body) = get_bytes(&plain_app(), "/health", Some("gzip, br")).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         header(&headers, "content-encoding"),
@@ -311,7 +323,7 @@ async fn small_body_not_compressed() {
 /// An encoding this build does not ship is ignored (no header, plain body).
 #[tokio::test]
 async fn unsupported_encoding_passthrough() {
-    let (_, headers, _) = get_bytes(plain_app(), "/v1/openapi.json", Some("zstd")).await;
+    let (_, headers, _) = get_bytes(&plain_app(), "/v1/openapi.json", Some("zstd")).await;
     assert_eq!(
         header(&headers, "content-encoding"),
         None,
@@ -333,16 +345,12 @@ async fn events_stream_excluded_and_unbuffered() {
             gate: Arc::clone(&gate),
         }),
     );
+    let server = TestServer::start(salvo_app::router(&app)).await;
     // Open the SSE stream FIRST (gzip requested).
-    let sse = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri("/v1/events")
-                .header("accept-encoding", "gzip")
-                .body(Body::empty())
-                .unwrap(),
-        )
+    let sse = TestServer::client()
+        .get(server.url("/v1/events"))
+        .header("accept-encoding", "gzip")
+        .send()
         .await
         .unwrap();
     assert_eq!(sse.status(), StatusCode::OK);
@@ -357,26 +365,20 @@ async fn events_stream_excluded_and_unbuffered() {
         None,
         "SSE is excluded from compression"
     );
-    let mut stream = sse.into_body().into_data_stream();
+    let mut stream: std::pin::Pin<
+        Box<dyn tokio_stream::Stream<Item = Result<bytes::Bytes, reqwest::Error>> + Send>,
+    > = Box::pin(sse.bytes_stream());
 
     // Fire a generation that parks mid-flight, then read its
     // `job_registered` frame BEFORE opening the gate.
-    let generation = tokio::spawn({
-        let app = app.clone();
-        async move {
-            app.oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/v1/images/generations")
-                    .header("content-type", "application/json")
-                    .body(Body::from(
-                        json!({"prompt": "a honk", "size": "64x64"}).to_string(),
-                    ))
-                    .unwrap(),
-            )
+    let generation_url = server.url("/v1/images/generations");
+    let generation = tokio::spawn(async move {
+        TestServer::client()
+            .post(generation_url)
+            .json(&json!({"prompt": "a honk", "size": "64x64"}))
+            .send()
             .await
             .unwrap()
-        }
     });
     let registered = frame_for_id(&mut stream, "job_registered", "images").await;
     assert!(
@@ -387,6 +389,7 @@ async fn events_stream_excluded_and_unbuffered() {
     gate.open();
     let response = generation.await.expect("generation joins");
     assert_eq!(response.status(), StatusCode::OK);
+    server.shutdown().await;
 }
 
 /// Parse one complete SSE frame text into (event name, parsed JSON data).
@@ -409,7 +412,13 @@ fn parse_frame(frame: &str) -> Option<(String, Value)> {
 /// binary's job family (other tests in this binary run concurrently
 /// against the SAME global registry, so name-only matching would race
 /// foreign jobs' frames).
-async fn frame_for_id(stream: &mut axum::body::BodyDataStream, event: &str, kind: &str) -> Value {
+async fn frame_for_id(
+    stream: &mut std::pin::Pin<
+        Box<dyn tokio_stream::Stream<Item = Result<bytes::Bytes, reqwest::Error>> + Send>,
+    >,
+    event: &str,
+    kind: &str,
+) -> Value {
     let mut buffer = String::new();
     loop {
         let chunk = tokio::time::timeout(Duration::from_secs(5), stream.next())
@@ -437,7 +446,7 @@ async fn frame_for_id(stream: &mut axum::body::BodyDataStream, event: &str, kind
 async fn chat_stream_excluded_from_compression() {
     let _slot = SLOT_LOCK.lock().await;
     let (status, headers, body) = raw_post(
-        plain_app(),
+        &plain_app(),
         "/v1/chat/completions",
         json!({
             "model": "llm:fake.gguf",
@@ -459,26 +468,23 @@ async fn chat_stream_excluded_from_compression() {
 
 /// Raw-body POST helper.
 async fn raw_post(
-    app: Router,
+    app: &Arc<AppConfig>,
     uri: &str,
     body: Value,
     accept_encoding: Option<&str>,
-) -> (StatusCode, axum::http::HeaderMap, Bytes) {
-    let mut builder = Request::builder()
-        .method("POST")
-        .uri(uri)
-        .header("content-type", "application/json");
+) -> (StatusCode, HeaderMap, Vec<u8>) {
+    let server = TestServer::start(salvo_app::router(app)).await;
+    let mut request = TestServer::client()
+        .post(server.url(uri))
+        .header("content-type", "application/json")
+        .json(&body);
     if let Some(encoding) = accept_encoding {
-        builder = builder.header("accept-encoding", encoding);
+        request = request.header("accept-encoding", encoding);
     }
-    let response = app
-        .oneshot(builder.body(Body::from(body.to_string())).unwrap())
-        .await
-        .unwrap();
-    let status = response.status();
-    let headers = response.headers().clone();
-    let bytes = to_bytes(response.into_body(), 16 * 1024 * 1024)
-        .await
-        .unwrap();
+    let response = server.request(request).await;
+    let status = response.status;
+    let headers = response.headers.clone();
+    let bytes = response.body;
+    server.shutdown().await;
     (status, headers, bytes)
 }

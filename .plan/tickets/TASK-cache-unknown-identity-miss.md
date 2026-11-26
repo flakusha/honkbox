@@ -1,0 +1,23 @@
+# TASK: Fail closed to a miss on unknown inline-image cache identity
+
+Status: implemented (verification bounded; see Verification)
+Priority: P0
+Epic: epic-llm-expansion
+Owner: n1-cacheid-good (lane N1 / D3)
+Acceptance: an inline generation response is replayed only when the checkpoint digest, all required tokenizer assets, and every LoRA adapter digest are known. A missing or changed required identity misses on lookup AND insert; no `"none"` sentinel is cacheable. Fully identified requests still replay byte-for-byte, and unrelated catalog discoveries do not invalidate entries. Public request shapes, `AppConfig`, and dependencies are unchanged.
+Verification:
+- `rustfmt --check --edition 2024 crates/server/src/request_cache.rs crates/server/src/routes/images_generate.rs crates/server/tests/cache_unknown_identity.rs` — clean (after one formatting pass on `images_generate.rs`).
+- `CARGO_TARGET_DIR=/tmp/cargo-stub cargo test --locked -p honkbox-server --test cache_unknown_identity -- --test-threads=1` — killed at the 300 s bound while compiling cold vendored dependencies (`aws-lc-rs`, `diffusion-rs-sys`, `whisper-rs-sys`, …); no test results or compiler diagnostics were produced. `CARGO_TARGET_DIR=/tmp/cargo-stub cargo check --locked --no-default-features -p honkbox-server --test cache_unknown_identity` likewise hit the 280 s inner bound mid-dependency-check. LSP CLI is unavailable in this workspace; static checks used `rustfmt --check` (parse), `ast_grep` presence checks, and source review. Full record: `.tmp/intercom/LANE-N1-cache-miss-2026-11-30.md`.
+Links: `.tmp/research/persistent-inference-cache-approach-2026-11-29.md` (section 2, "Blocking existing defect"), `.plan/tickets/TASK-image-response-cache-identity.md`, `crates/recognition-worker/src/lib.rs` (OCR key precedent).
+Resources: bounded fake deps only — counting `SdPipeline`, temp checkpoint/adapter/tokenizer files, in-process Salvo router; no GPU and no model downloads.
+
+## Change
+
+- `request_cache.rs`: `CacheKey::{Identified, Unknown}` plus `get_identified`/`put_identified` — one shared fail-closed seam, so an unknown identity cannot hit or insert.
+- `images_generate.rs`: `ash_tokenizer_digest` returns `Option<String>` (no `"none"` marker); the identity resolver requires real tokenizer content for `ash-sd` and uses `Embedded` for backends whose tokenizer is in the weights; verified LoRA adapter digests join the key; the whole-catalog hash is replaced by the resolved model entry's canonical hash; LoRA resolution/verification moved before lookup; lookup and insert route through the fail-closed seam.
+- `tests/cache_unknown_identity.rs`: route-level deterministic tests for missing model digest, missing tokenizer digest (and recovered identified replay), changed LoRA digest, missing LoRA digest, and unchanged fully identified replay.
+
+## Non-goals
+
+- Persistent cache store, ControlNet image digests, and `swap.rs` adoption of `StampDigestMemo` (other tickets).
+- Vendoring/repairing missing build dependencies or running the full workspace suite (outside this lane's bound).

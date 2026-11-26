@@ -1,0 +1,109 @@
+use super::*;
+
+fn req(kind: RecKind) -> RecognizeRequest {
+    RecognizeRequest {
+        kind,
+        image: vec![1, 2, 3],
+        language: None,
+        mode: None,
+        engine: None,
+    }
+}
+
+/// The stub is deterministic: two identical requests produce byte-equal
+/// outputs (client-visible replay shape for the future idempotency key).
+#[test]
+fn stub_output_is_deterministic() {
+    let a = StubRecognition.recognize(&req(RecKind::Barcode)).unwrap();
+    let b = StubRecognition.recognize(&req(RecKind::Barcode)).unwrap();
+    assert_eq!(a, b);
+    assert_eq!(a.pages.len(), 1);
+    assert_eq!(a.pages[0].text, STUB_BARCODE_TEXT);
+    assert_eq!(a.engine.id, "stub-recognition");
+}
+
+/// The stub honestly refuses kinds it does not serve, naming both the
+/// kind and the backend — the shape the route's 501 maps from.
+#[test]
+fn stub_refuses_unserved_kinds_by_name() {
+    let err = StubRecognition.recognize(&req(RecKind::Ocr)).unwrap_err();
+    match err {
+        RecError::Unsupported { kind, backend } => {
+            assert_eq!(kind, RecKind::Ocr);
+            assert_eq!(backend, "stub-recognition");
+        }
+        other => panic!("expected Unsupported, got {other:?}"),
+    }
+}
+
+/// Empty image is a named invalid input, never a success or a panic.
+#[test]
+fn stub_rejects_empty_image() {
+    let mut r = req(RecKind::Barcode);
+    r.image.clear();
+    assert!(matches!(
+        StubRecognition.recognize(&r),
+        Err(RecError::Invalid(_))
+    ));
+}
+
+/// The probe matches the compiled feature set and the stub's honesty:
+/// without the `barcode` feature the probe is false, yet the vocabulary
+/// still lists Barcode (a kind is wire surface, not availability).
+#[test]
+fn vocabulary_and_probe_stay_stable() {
+    assert_eq!(
+        RecKind::ALL,
+        &[RecKind::Barcode, RecKind::Ocr, RecKind::Face]
+    );
+    assert_eq!(RecKind::Barcode.as_str(), "barcode");
+    assert_eq!(RecKind::Ocr.as_str(), "ocr");
+    assert_eq!(RecKind::Face.as_str(), "face");
+    assert_eq!(BARCODE_COMPILED, cfg!(feature = "barcode"));
+    assert_eq!(StubRecognition.kinds(), &[RecKind::Barcode]);
+    assert!(!StubRecognition.serves(RecKind::Barcode));
+    assert_eq!(OCR_COMPILED, cfg!(feature = "ocr-ocrs"));
+    assert_eq!(FACE_COMPILED, cfg!(feature = "face"));
+}
+
+/// The ingest key covers the ticket's six inputs. A known version is
+/// tagged `v`, an unknown identity is tagged `?`, and no literal version
+/// string can collide with the unknown case.
+#[test]
+fn ocr_cache_key_inputs() {
+    let key = OcrCacheKey {
+        source_sha256: "abc123".to_owned(),
+        engine: OCR_CACHE_ENGINE,
+        model_version: Some("0.14.0".to_owned()),
+        language: Some("en-US".to_owned()),
+        dpi: Some(300),
+        mode: Some("full_page".to_owned()),
+    };
+    let rendered = key.as_key();
+    assert_eq!(
+        rendered,
+        "abc123\u{1f}ocrs\u{1f}v0.14.0\u{1f}en-US\u{1f}300\u{1f}full_page"
+    );
+    let mut other = key.clone();
+    other.mode = Some("layout_regions".to_owned());
+    assert_ne!(rendered, other.as_key());
+    other.mode = key.mode.clone();
+    other.dpi = None;
+    assert_ne!(rendered, other.as_key());
+
+    let mut unknown = key.clone();
+    unknown.model_version = None;
+    assert_ne!(rendered, unknown.as_key());
+    let mut literal_question_mark = unknown.clone();
+    literal_question_mark.model_version = Some("?".to_owned());
+    assert_ne!(unknown.as_key(), literal_question_mark.as_key());
+
+    assert_eq!(
+        key.as_persistent_key("9.8.7"),
+        format!("server\09.8.7\0{rendered}")
+    );
+    assert_ne!(
+        key.as_persistent_key("9.8.7"),
+        key.as_persistent_key("9.8.8")
+    );
+}

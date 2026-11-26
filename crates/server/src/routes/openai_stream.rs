@@ -1,14 +1,9 @@
 //! `OpenAI` SSE streaming translation: chunk framing, tool-call deltas,
 //! finish reasons and the `[DONE]` sentinel.
 
-use std::convert::Infallible;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use axum::response::{
-    IntoResponse, Response,
-    sse::{Event, Sse},
-};
 use honkbox_api_types::{
     ChatRole, DeltaFunction, DeltaToolCall, FinishReason, OpenAiChunk, OpenAiChunkChoice,
     OpenAiDelta, OpenAiError, ToolCallType,
@@ -16,11 +11,11 @@ use honkbox_api_types::{
 use honkbox_llm_worker::{
     ChatRequest as WorkerChatRequest, LlmPipeline, RequestCancel, ToolCallOut,
 };
+use salvo::prelude::Response;
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::UnboundedReceiverStream;
 
-use super::chat::{CancelOnDrop, free_gpu_lease, watch_job_cancel};
-use super::chat_prep::with_job_id;
+use super::chat::{CancelOnDrop, free_gpu_lease, sse_data, sse_response, watch_job_cancel};
 use super::openai_chat::{epoch_secs, finish_reason, usage_of};
 use super::openai_constraints::llm_error_class;
 
@@ -30,9 +25,9 @@ pub(super) fn id_frame() -> (String, u64) {
 }
 
 /// One SSE chunk frame (serialization never fails on these DTOs).
-pub(super) fn chunk_frame(frame: &OpenAiChunk) -> Event {
+pub(super) fn chunk_frame(frame: &OpenAiChunk) -> Result<String, std::io::Error> {
     let data = serde_json::to_string(frame).unwrap_or_else(|_| "{}".to_owned());
-    Event::default().data(data)
+    sse_data(data)
 }
 
 /// `OpenAI` SSE translation of `complete_stream` (REQ-1): role+first-token
@@ -56,7 +51,7 @@ pub(super) fn completions_stream(
     (id, created): (String, u64),
     max_tokens: Option<u32>,
 ) -> Response {
-    let (tx, rx) = mpsc::unbounded_channel::<Result<Event, Infallible>>();
+    let (tx, rx) = mpsc::unbounded_channel::<Result<String, std::io::Error>>();
     let cancelled = Arc::new(AtomicBool::new(false));
     let cancel = RequestCancel::new();
     // Normal end must not abort the shared pipeline when the body drops.
@@ -158,23 +153,21 @@ pub(super) fn completions_stream(
                     }],
                     usage: Some(usage),
                 };
-                let _ = tx.send(Ok(chunk_frame(&final_frame)));
+                let _ = tx.send(chunk_frame(&final_frame));
             }
             Err(err) => {
                 failed = true;
                 let (status, code, message) = llm_error_class(&err);
                 let body = OpenAiError::new(status.as_u16(), message, Some(code.to_owned()));
-                let _ = tx.send(Ok(
-                    Event::default().data(serde_json::to_string(&body).unwrap_or_default())
-                ));
+                let _ = tx.send(sse_data(serde_json::to_string(&body).unwrap_or_default()));
             }
         }
         if !failed {
-            let _ = tx.send(Ok(Event::default().data("[DONE]")));
+            let _ = tx.send(sse_data("[DONE]".to_owned()));
         }
     });
-    with_job_id(
-        Sse::new(CancelOnDrop {
+    sse_response(
+        CancelOnDrop {
             inner: UnboundedReceiverStream::new(rx),
             cancelled,
             done,
@@ -182,8 +175,7 @@ pub(super) fn completions_stream(
             cancel: body_cancel,
             job_cancel_watcher: Some(job_cancel_watcher),
             _worker: worker,
-        })
-        .into_response(),
+        },
         &job_id,
     )
 }
@@ -191,7 +183,7 @@ pub(super) fn completions_stream(
 /// Emit a buffered tools stream: a role marker frame, then the parsed
 /// calls as `delta.tool_calls` fragments with fresh per-response ids.
 pub(super) fn emit_tool_stream(
-    tx: &mpsc::UnboundedSender<Result<Event, Infallible>>,
+    tx: &mpsc::UnboundedSender<Result<String, std::io::Error>>,
     id: &str,
     created: u64,
     model: &str,
@@ -220,7 +212,7 @@ pub(super) fn emit_tool_stream(
 /// Emit buffered pieces as a plain content stream (the first piece carries
 /// the role marker).
 pub(super) fn emit_content_stream(
-    tx: &mpsc::UnboundedSender<Result<Event, Infallible>>,
+    tx: &mpsc::UnboundedSender<Result<String, std::io::Error>>,
     id: &str,
     created: u64,
     model: &str,
@@ -249,7 +241,7 @@ pub(super) fn emit_content_stream(
 /// cancels the generation.
 #[allow(clippy::needless_pass_by_ref_mut)] // `first` is mutated across calls
 pub(super) fn send_token_delta(
-    tx: &mpsc::UnboundedSender<Result<Event, Infallible>>,
+    tx: &mpsc::UnboundedSender<Result<String, std::io::Error>>,
     id: &str,
     created: u64,
     model: &str,
@@ -282,13 +274,13 @@ pub(super) fn send_token_delta(
         }],
         usage: None,
     };
-    tx.send(Ok(chunk_frame(&frame))).is_ok()
+    tx.send(chunk_frame(&frame)).is_ok()
 }
 
 /// Send one content/tool delta chunk (serialization never fails on these
 /// DTOs; a gone receiver just drops the frame post-completion).
 pub(super) fn send_delta(
-    tx: &mpsc::UnboundedSender<Result<Event, Infallible>>,
+    tx: &mpsc::UnboundedSender<Result<String, std::io::Error>>,
     id: &str,
     created: u64,
     model: &str,
@@ -306,7 +298,7 @@ pub(super) fn send_delta(
         }],
         usage: None,
     };
-    let _ = tx.send(Ok(chunk_frame(&frame)));
+    let _ = tx.send(chunk_frame(&frame));
 }
 
 /// Split an arguments JSON string into frame-sized pieces (char-boundary

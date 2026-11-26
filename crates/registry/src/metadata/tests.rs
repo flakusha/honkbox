@@ -1,0 +1,265 @@
+use super::*;
+
+/// Test-only single-probe shim: most probe tests assert metadata only.
+fn probe(path: &Path, ext: &str) -> Option<ModelFileMetadata> {
+    super::probe_with_tensors(path, ext, false).0
+}
+
+/// Per-test scratch file (tests run in parallel within one process).
+fn write_scratch(name: &str, bytes: &[u8]) -> std::path::PathBuf {
+    let path = std::env::temp_dir().join(format!("honkbox-meta-{}-{name}", std::process::id()));
+    std::fs::write(&path, bytes).expect("write scratch file");
+    path
+}
+
+/// Test-only GGUF metadata value.
+enum TestKv {
+    Str(&'static str),
+    U32(u32),
+    U64(u64),
+    StrArray(&'static [&'static str]),
+}
+
+/// Append one GGUF string: u64 length + bytes.
+fn push_str(out: &mut Vec<u8>, value: &str) {
+    out.extend_from_slice(&(value.len() as u64).to_le_bytes());
+    out.extend_from_slice(value.as_bytes());
+}
+
+/// GGUF fixture: magic, version 3, one tensor, then the given KVs.
+fn gguf_fixture(kvs: &[(&str, TestKv)]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(b"GGUF");
+    out.extend_from_slice(&3u32.to_le_bytes());
+    out.extend_from_slice(&1u64.to_le_bytes()); // tensor_count
+    out.extend_from_slice(&(kvs.len() as u64).to_le_bytes());
+    for (key, kv) in kvs {
+        push_str(&mut out, key);
+        match kv {
+            TestKv::Str(value) => {
+                out.extend_from_slice(&8u32.to_le_bytes()); // string
+                push_str(&mut out, value);
+            }
+            TestKv::U32(value) => {
+                out.extend_from_slice(&4u32.to_le_bytes()); // u32
+                out.extend_from_slice(&value.to_le_bytes());
+            }
+            TestKv::U64(value) => {
+                out.extend_from_slice(&10u32.to_le_bytes()); // u64
+                out.extend_from_slice(&value.to_le_bytes());
+            }
+            TestKv::StrArray(values) => {
+                out.extend_from_slice(&9u32.to_le_bytes()); // array
+                out.extend_from_slice(&8u32.to_le_bytes()); // of strings
+                out.extend_from_slice(&(values.len() as u64).to_le_bytes());
+                for value in *values {
+                    push_str(&mut out, value);
+                }
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn gguf_parses_name_arch_and_skips_arrays() {
+    let path = write_scratch(
+        "gguf-ok.gguf",
+        &gguf_fixture(&[
+            ("general.architecture", TestKv::Str("llama")),
+            ("tokenizer.ggml.tokens", TestKv::StrArray(&["<s>", "</s>"])),
+            ("general.name", TestKv::Str("TestModel")),
+            ("general.quantization_version", TestKv::U64(2)),
+        ]),
+    );
+    let metadata = probe(&path, "gguf");
+    std::fs::remove_file(&path).ok();
+    assert_eq!(
+        metadata,
+        Some(ModelFileMetadata::Gguf(GgufMetadata {
+            version: 3,
+            tensor_count: 1,
+            name: Some("TestModel".to_owned()),
+            architecture: Some("llama".to_owned()),
+            context_length: None,
+            general_type: None,
+        }))
+    );
+}
+
+#[test]
+fn gguf_captures_context_length_for_architecture() {
+    // Real-world shapes: `<arch>.context_length` is u32 for llama-family,
+    // u64 elsewhere; the architecture key pairs the value.
+    let path = write_scratch(
+        "gguf-ctx-u32.gguf",
+        &gguf_fixture(&[
+            ("general.architecture", TestKv::Str("qwen3")),
+            ("qwen3.context_length", TestKv::U32(40_960)),
+            ("qwen3.embedding_length", TestKv::U32(4096)),
+            ("general.name", TestKv::Str("Qwen3")),
+        ]),
+    );
+    let meta = gguf_meta(probe(&path, "gguf"));
+    std::fs::remove_file(&path).ok();
+    assert_eq!(meta.name.as_deref(), Some("Qwen3"));
+    assert_eq!(meta.architecture.as_deref(), Some("qwen3"));
+    assert_eq!(meta.context_length, Some(40_960));
+
+    let path = write_scratch(
+        "gguf-ctx-u64.gguf",
+        &gguf_fixture(&[
+            ("general.architecture", TestKv::Str("llama")),
+            ("llama.context_length", TestKv::U64(131_072)),
+        ]),
+    );
+    let meta = gguf_meta(probe(&path, "gguf"));
+    std::fs::remove_file(&path).ok();
+    assert_eq!(meta.context_length, Some(131_072));
+}
+
+/// Unwrap a probed GGUF summary (panics with the value on mismatch).
+fn gguf_meta(metadata: Option<ModelFileMetadata>) -> GgufMetadata {
+    match metadata {
+        Some(ModelFileMetadata::Gguf(meta)) => meta,
+        other => panic!("expected gguf metadata, got {other:?}"),
+    }
+}
+
+#[test]
+fn gguf_context_length_pairing_rules() {
+    // Architecture named after the candidate: mismatched prefixes unused.
+    let path = write_scratch(
+        "gguf-ctx-mismatch.gguf",
+        &gguf_fixture(&[
+            ("general.architecture", TestKv::Str("llama")),
+            ("bert.context_length", TestKv::U32(512)),
+        ]),
+    );
+    let meta = gguf_meta(probe(&path, "gguf"));
+    std::fs::remove_file(&path).ok();
+    assert_eq!(meta.context_length, None);
+
+    // No architecture: a single candidate is unambiguous, several are not.
+    let path = write_scratch(
+        "gguf-ctx-single.gguf",
+        &gguf_fixture(&[("bert.context_length", TestKv::U32(512))]),
+    );
+    let meta = gguf_meta(probe(&path, "gguf"));
+    std::fs::remove_file(&path).ok();
+    assert_eq!(meta.context_length, Some(512));
+
+    let path = write_scratch(
+        "gguf-ctx-ambiguous.gguf",
+        &gguf_fixture(&[
+            ("bert.context_length", TestKv::U32(512)),
+            ("gpt.context_length", TestKv::U32(1024)),
+        ]),
+    );
+    let meta = gguf_meta(probe(&path, "gguf"));
+    std::fs::remove_file(&path).ok();
+    assert_eq!(meta.context_length, None);
+}
+
+#[test]
+fn gguf_bad_magic_and_truncation_are_none() {
+    let mut bytes = gguf_fixture(&[("general.name", TestKv::Str("x"))]);
+    bytes[0] = b'X';
+    let path = write_scratch("gguf-magic.gguf", &bytes);
+    let metadata = probe(&path, "gguf");
+    std::fs::remove_file(&path).ok();
+    assert_eq!(metadata, None);
+
+    // Cut inside the prologue (tensor_count).
+    let bytes = gguf_fixture(&[]);
+    let path = write_scratch("gguf-trunc.gguf", &bytes[..9]);
+    let metadata = probe(&path, "gguf");
+    std::fs::remove_file(&path).ok();
+    assert_eq!(metadata, None);
+}
+
+#[test]
+fn safetensors_counts_tensors_and_dtypes() {
+    let header = br#"{"__metadata__":{"format":"pt","ss_base_model":"SDXL 1.0"},"emb":{"dtype":"F32","shape":[2,2],"data_offsets":[0,16]},"blk.0.w":{"dtype":"F16","shape":[2],"data_offsets":[16,20]},"blk.1.w":{"dtype":"F32","shape":[2],"data_offsets":[20,24]}}"#;
+    let mut bytes = (header.len() as u64).to_le_bytes().to_vec();
+    bytes.extend_from_slice(header);
+    let path = write_scratch("st-ok.safetensors", &bytes);
+    let metadata = probe(&path, "safetensors");
+    std::fs::remove_file(&path).ok();
+    assert_eq!(
+        metadata,
+        Some(ModelFileMetadata::Safetensors(SafetensorsMetadata {
+            tensor_count: 3,
+            dtypes: vec!["F16".to_owned(), "F32".to_owned()],
+            base_model: Some("sdxl".to_owned()),
+            identity_name: None,
+            identity_model_name: None,
+            identity_model_id: None,
+            raw_identity: Vec::new(),
+        }))
+    );
+}
+
+#[test]
+fn safetensors_unknown_base_model_tag_is_preserved() {
+    let header = br#"{"__metadata__":{"base_model":"flux-dev"},"w":{"dtype":"F16","shape":[1],"data_offsets":[0,2]}}"#;
+    let mut bytes = (header.len() as u64).to_le_bytes().to_vec();
+    bytes.extend_from_slice(header);
+    let path = write_scratch("st-unknown.safetensors", &bytes);
+    let metadata = probe(&path, "safetensors");
+    std::fs::remove_file(&path).ok();
+    assert_eq!(
+        metadata,
+        Some(ModelFileMetadata::Safetensors(SafetensorsMetadata {
+            tensor_count: 1,
+            dtypes: vec!["F16".to_owned()],
+            base_model: Some("flux-dev".to_owned()),
+            identity_name: None,
+            identity_model_name: None,
+            identity_model_id: None,
+            raw_identity: Vec::new(),
+        }))
+    );
+}
+
+#[test]
+fn safetensors_raw_identity_is_preserved_separately_from_base_model() {
+    let header = br#"{"__metadata__":{"general.name":"Weird Name","model_name":"ModelX","model_id":"org/repo","base_model":"SDXL 1.0"},"w":{"dtype":"F16","shape":[1],"data_offsets":[0,2]}}"#;
+    let mut bytes = (header.len() as u64).to_le_bytes().to_vec();
+    bytes.extend_from_slice(header);
+    let path = write_scratch("st-identity.safetensors", &bytes);
+    let metadata = probe(&path, "safetensors");
+    std::fs::remove_file(&path).ok();
+    let Some(ModelFileMetadata::Safetensors(meta)) = metadata else {
+        panic!("expected safetensors metadata, got {metadata:?}");
+    };
+    assert_eq!(meta.identity_name.as_deref(), Some("Weird Name"));
+    assert_eq!(meta.identity_model_name.as_deref(), Some("ModelX"));
+    assert_eq!(meta.identity_model_id.as_deref(), Some("org/repo"));
+    assert_eq!(meta.base_model.as_deref(), Some("sdxl"));
+    assert_eq!(
+        meta.raw_identity,
+        vec![
+            ("general.name".to_owned(), "Weird Name".to_owned()),
+            ("model_id".to_owned(), "org/repo".to_owned()),
+            ("model_name".to_owned(), "ModelX".to_owned()),
+        ]
+    );
+}
+
+#[test]
+fn safetensors_bad_prefix_is_none() {
+    // Zero length prefix (invalid) and one over the size cap.
+    for bad in [0u64, SAFETENSORS_MAX_HEADER + 1] {
+        let path = write_scratch("st-bad.safetensors", &bad.to_le_bytes());
+        let metadata = probe(&path, "safetensors");
+        std::fs::remove_file(&path).ok();
+        assert_eq!(metadata, None);
+    }
+}
+
+#[test]
+fn other_extensions_and_missing_files_are_none() {
+    assert_eq!(probe(Path::new("/nonexistent"), "ckpt"), None);
+    assert_eq!(probe(Path::new("/nonexistent"), "gguf"), None);
+}

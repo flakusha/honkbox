@@ -23,6 +23,8 @@ mod downloads;
 #[allow(dead_code)]
 #[path = "../src/formats.rs"]
 mod formats;
+#[path = "../src/job_journal.rs"]
+mod job_journal;
 #[allow(dead_code)]
 #[path = "../src/jobs.rs"]
 mod jobs;
@@ -51,19 +53,34 @@ mod texture_postprocess;
 #[path = "../src/swap.rs"]
 mod swap;
 
-use axum::{
-    Router,
-    body::{Body, to_bytes},
-    http::{Request, StatusCode},
-};
+#[allow(dead_code)]
+#[path = "../src/salvo_app.rs"]
+mod salvo_app;
+#[allow(dead_code)]
+#[path = "../src/salvo_middleware.rs"]
+mod salvo_middleware;
+#[allow(dead_code)]
+#[path = "../src/salvo_routes/mod.rs"]
+mod salvo_routes;
+#[allow(dead_code)]
+#[path = "../src/salvo_support.rs"]
+mod salvo_support;
+#[allow(dead_code)]
+#[path = "../src/salvo_version.rs"]
+mod salvo_version;
+
+#[path = "support/listener.rs"]
+mod listener;
+
 use honkbox_api_types::{ModelCatalog, ModelCatalogEntry, ModelKind};
 use honkbox_audio_worker::{StubStt, StubTts};
 use honkbox_llm_worker::StubLlm;
+use listener::TestServer;
+use reqwest::StatusCode;
 use serde_json::json;
 use std::sync::{Arc, LazyLock, RwLock};
-use tower::ServiceExt as _;
 
-use routes::{AppConfig, AuthConfig, app};
+use routes::{AppConfig, AuthConfig};
 
 /// Serializes GPU-slot-reserving tests within this binary (see `chat`).
 static SLOT_LOCK: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(|| tokio::sync::Mutex::new(()));
@@ -98,8 +115,11 @@ fn entry_with(id: &str, slug: &str) -> ModelCatalogEntry {
     }
 }
 
-fn test_app_with_roots(catalog: ModelCatalog, roots: honkbox_registry::ModelRoots) -> Router {
-    app(AppConfig {
+fn test_app_with_roots(
+    catalog: ModelCatalog,
+    roots: honkbox_registry::ModelRoots,
+) -> Arc<AppConfig> {
+    Arc::new(AppConfig {
         recognition: Arc::new(honkbox_recognition_worker::StubRecognition),
         auth: AuthConfig::default(),
         dev: false,
@@ -130,8 +150,8 @@ fn test_app_with_roots(catalog: ModelCatalog, roots: honkbox_registry::ModelRoot
     })
 }
 
-fn test_app(catalog: ModelCatalog, llm_model: Option<String>) -> Router {
-    app(AppConfig {
+fn test_app(catalog: ModelCatalog, llm_model: Option<String>) -> Arc<AppConfig> {
+    Arc::new(AppConfig {
         recognition: Arc::new(honkbox_recognition_worker::StubRecognition),
         auth: AuthConfig::default(),
         dev: false,
@@ -169,7 +189,7 @@ fn test_app(catalog: ModelCatalog, llm_model: Option<String>) -> Router {
 }
 
 /// `POST /v1/chat` with a JSON body carrying `model`; returns status + body.
-async fn chat(app: Router, model: &str) -> (StatusCode, String) {
+async fn chat(app: Arc<AppConfig>, model: &str) -> (StatusCode, String) {
     // The GPU slot is process-global; cargo runs this binary's tests in
     // parallel threads, so serialize every slot-reserving request here or
     // one chat test's reserve would 429 another's (resource contract: this
@@ -181,39 +201,31 @@ async fn chat(app: Router, model: &str) -> (StatusCode, String) {
         "messages": [{"role": "user", "content": "hi"}],
     })
     .to_string();
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/v1/chat")
+    let server = TestServer::start(salvo_app::router(&app)).await;
+    let response = server
+        .request(
+            TestServer::client()
+                .post(server.url("/v1/chat"))
                 .header("content-type", "application/json")
-                .body(Body::from(body))
-                .unwrap(),
+                .body(body),
         )
-        .await
-        .unwrap();
-    let status = response.status();
-    let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
-    (status, String::from_utf8_lossy(&bytes).into_owned())
+        .await;
+    let result = (response.status, response.text());
+    server.shutdown().await;
+    result
 }
 
 #[tokio::test]
 async fn models_list_shape() {
-    let response = test_app(catalog_with(&["llm:a.gguf"]), None)
-        .oneshot(
-            Request::builder()
-                .uri("/v1/models")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let body = to_bytes(response.into_body(), 4096).await.unwrap();
+    let config = test_app(catalog_with(&["llm:a.gguf"]), None);
+    let server = TestServer::start(salvo_app::router(&config)).await;
+    let response = server.get("/v1/models").await;
+    assert_eq!(response.status, StatusCode::OK);
     assert_eq!(
-        body.as_ref(),
+        response.body.as_slice(),
         br#"{"object":"list","data":[{"id":"llm:a.gguf","slug":"llm:a.gguf","kind":"llm","owned_by":"local","context_length":null,"max_output":null,"thinking":false,"tool_calling":false,"modalities":["text"],"modality":{"input":[],"output":[]},"capabilities":{"chat":true,"completion":true,"tool_calling":false,"vision":false,"embeddings":false},"category":"root","path":"/models/llm:a.gguf","bytes":1}]}"#
     );
+    server.shutdown().await;
 }
 
 /// REQ-2: an alias (`id` differing from the slug) and the raw registry slug
@@ -281,27 +293,22 @@ async fn configured_model_accepted_without_catalog() {
 async fn transcribe_validates_model_first() {
     // No content-type: model validation runs before the audio dispatch, so
     // an unknown slug is 400 (not 415).
-    let response = test_app(catalog_with(&["llm:a.gguf"]), None)
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/v1/transcribe?model=llm:nope.gguf")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let config = test_app(catalog_with(&["llm:a.gguf"]), None);
+    let server = TestServer::start(salvo_app::router(&config)).await;
+    let response = server
+        .request(TestServer::client().post(server.url("/v1/transcribe?model=llm:nope.gguf")))
+        .await;
+    assert_eq!(response.status, StatusCode::BAD_REQUEST);
     // The model gate runs BEFORE the route registers a job or takes the GPU
     // slot: a gated 400 carries no `X-Job-Id`, so the request never reached
     // the ledger and needs no slot lock (the GPU-slot audit requires that
     // pin).
     assert!(
-        response.headers().get("x-job-id").is_none(),
+        response.headers.get("x-job-id").is_none(),
         "a gated 400 must not reach the GPU slot"
     );
-    let body = to_bytes(response.into_body(), 4096).await.unwrap();
-    assert!(String::from_utf8_lossy(&body).contains("unknown model"));
+    assert!(response.text().contains("unknown model"));
+    server.shutdown().await;
 }
 
 #[tokio::test]
@@ -323,53 +330,27 @@ async fn refresh_rescans_roots_and_updates_snapshot() {
         },
     );
 
+    let server = TestServer::start(salvo_app::router(&app)).await;
     // Empty before: nothing on disk yet.
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri("/v1/models")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    let body = to_bytes(response.into_body(), 4096).await.unwrap();
-    assert_eq!(body.as_ref(), br#"{"object":"list","data":[]}"#);
+    let response = server.get("/v1/models").await;
+    assert_eq!(response.body.as_slice(), br#"{"object":"list","data":[]}"#);
 
     // A model file appears under the configured root.
     std::fs::write(llm.join("new-model.gguf"), b"x").expect("write model file");
 
     // Refresh re-scans and returns the fresh body.
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/v1/models/refresh")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let body = to_bytes(response.into_body(), 16 * 1024).await.unwrap();
-    let body = String::from_utf8_lossy(&body);
+    let response = server
+        .request(TestServer::client().post(server.url("/v1/models/refresh")))
+        .await;
+    assert_eq!(response.status, StatusCode::OK);
+    let body = response.text();
     assert!(body.contains("llm:new-model.gguf"), "refresh body: {body}");
 
     // GET now serves the refreshed snapshot, and the slug validates.
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri("/v1/models")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    let body = to_bytes(response.into_body(), 16 * 1024).await.unwrap();
-    assert!(String::from_utf8_lossy(&body).contains("llm:new-model.gguf"));
+    let response = server.get("/v1/models").await;
+    let body = response.text();
+    assert!(body.contains("llm:new-model.gguf"));
+    server.shutdown().await;
     let (status, _) = chat(app, "llm:new-model.gguf").await;
     assert_eq!(status, StatusCode::OK);
 
@@ -404,20 +385,12 @@ async fn refresh_picks_up_audio_roots() {
     std::fs::write(stt.join("whisper-base.bin"), b"x").expect("write stt model");
     std::fs::write(tts.join("kokoro.safetensors"), b"yy").expect("write tts model");
 
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/v1/models/refresh")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let body = to_bytes(response.into_body(), 16 * 1024).await.unwrap();
-    let body = String::from_utf8_lossy(&body);
+    let server = TestServer::start(salvo_app::router(&app)).await;
+    let response = server
+        .request(TestServer::client().post(server.url("/v1/models/refresh")))
+        .await;
+    assert_eq!(response.status, StatusCode::OK);
+    let body = response.text();
     assert!(
         body.contains("stt:whisper-base.bin"),
         "refresh body: {body}"
@@ -430,19 +403,10 @@ async fn refresh_picks_up_audio_roots() {
     assert!(body.contains("\"kind\":\"tts\""), "refresh body: {body}");
 
     // GET serves the refreshed snapshot with the audio entries.
-    let response = app
-        .oneshot(
-            Request::builder()
-                .uri("/v1/models")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    let body = to_bytes(response.into_body(), 16 * 1024).await.unwrap();
-    let body = String::from_utf8_lossy(&body);
+    let body = server.get("/v1/models").await.text();
     assert!(body.contains("stt:whisper-base.bin"));
     assert!(body.contains("tts:kokoro.safetensors"));
+    server.shutdown().await;
 
     std::fs::remove_dir_all(&base).ok();
 }
@@ -466,28 +430,21 @@ async fn refresh_is_idempotent_on_missing_roots() {
             ocr_dirs: Vec::new(),
         },
     );
+    let server = TestServer::start(salvo_app::router(&app)).await;
     for _ in 0..2 {
-        let response = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/v1/models/refresh")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        let body = to_bytes(response.into_body(), 4096).await.unwrap();
-        assert_eq!(body.as_ref(), br#"{"object":"list","data":[]}"#);
+        let response = server
+            .request(TestServer::client().post(server.url("/v1/models/refresh")))
+            .await;
+        assert_eq!(response.status, StatusCode::OK);
+        assert_eq!(response.body.as_slice(), br#"{"object":"list","data":[]}"#);
     }
+    server.shutdown().await;
 }
 
 /// A delete-test app: empty roots (the file being deleted is synthetic),
 /// optional swap manager for the residency guard.
-fn delete_app(catalog: ModelCatalog, swap: Option<Arc<swap::SwapManager>>) -> Router {
-    app(AppConfig {
+fn delete_app(catalog: ModelCatalog, swap: Option<Arc<swap::SwapManager>>) -> Arc<AppConfig> {
+    Arc::new(AppConfig {
         recognition: Arc::new(honkbox_recognition_worker::StubRecognition),
         auth: AuthConfig::default(),
         dev: false,
@@ -522,21 +479,15 @@ fn delete_app(catalog: ModelCatalog, swap: Option<Arc<swap::SwapManager>>) -> Ro
     })
 }
 
-/// `DELETE /v1/models/{slug}` against `app`; returns status + body text.
-async fn delete_model(app: Router, slug: &str) -> (StatusCode, String) {
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method("DELETE")
-                .uri(format!("/v1/models/{slug}"))
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    let status = response.status();
-    let bytes = to_bytes(response.into_body(), 16_384).await.unwrap();
-    (status, String::from_utf8_lossy(&bytes).into_owned())
+/// `DELETE /v1/models/{slug}` against the assembled router; status + body text.
+async fn delete_model(app: Arc<AppConfig>, slug: &str) -> (StatusCode, String) {
+    let server = TestServer::start(salvo_app::router(&app)).await;
+    let response = server
+        .request(TestServer::client().delete(server.url(&format!("/v1/models/{slug}"))))
+        .await;
+    let result = (response.status, response.text());
+    server.shutdown().await;
+    result
 }
 
 /// One resident-only swap manager (seeded with a stub pipeline, loader
@@ -550,12 +501,15 @@ fn seeded_swap(slug: &str) -> Arc<swap::SwapManager> {
             pinned: std::collections::HashSet::new(),
         },
         Arc::new(
-            |_: &str| -> Result<Arc<dyn honkbox_llm_worker::LlmPipeline>, swap::SwapError> {
+            |_: &str,
+             _: Option<honkbox_llm_worker::KvQuant>|
+             -> Result<Arc<dyn honkbox_llm_worker::LlmPipeline>, swap::SwapError> {
                 Err(swap::SwapError::Load("loader unused in test".to_owned()))
             },
         ),
     );
-    manager.seed(slug, Arc::new(StubLlm::default()));
+    let identity = swap::stub_identity_resolver()(slug, None).expect("stub identity");
+    manager.seed(&identity, Arc::new(StubLlm::default()));
     Arc::new(manager)
 }
 
@@ -587,20 +541,12 @@ async fn delete_removes_file_and_catalog_entry() {
 
     // Catalog entry dropped: the post-delete rescan over the empty roots
     // swapped the snapshot, so GET /v1/models no longer lists the slug.
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method("GET")
-                .uri("/v1/models")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let bytes = to_bytes(response.into_body(), 16_384).await.unwrap();
-    let list: serde_json::Value = serde_json::from_slice(&bytes).expect("catalog list");
+    let server = TestServer::start(salvo_app::router(&app)).await;
+    let response = server.get("/v1/models").await;
+    assert_eq!(response.status, StatusCode::OK);
+    let list: serde_json::Value = response.json().expect("catalog list");
     assert_eq!(list["data"].as_array().map(Vec::len), Some(0), "{list}");
+    server.shutdown().await;
 }
 
 /// Deleting an unknown slug is a 404 `OpenAI` envelope.

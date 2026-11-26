@@ -1,6 +1,8 @@
 # TASK: Operability surfaces for jobs and GC
 
-Status: Done
+Status: done
+
+Status evidence: FIXED-TASK-operability-surfaces.md (reconciled 2026-11-29)
 **Scope:** Operability surfaces: bounded route/GC metrics and status warnings
 Priority: P2
 Epic: epic-full-ai-cycle

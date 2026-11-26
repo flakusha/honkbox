@@ -3,9 +3,9 @@
 
 use std::time::Instant;
 
-use axum::http::StatusCode;
 use base64::Engine as _;
 use honkbox_api_types::{ImageOpCommand, ImageOpOutput, ImageOpRequest, ImageOpResponse};
+use salvo::http::StatusCode;
 
 use super::AppConfig;
 use super::chat_prep::admit_then_register;
@@ -300,6 +300,7 @@ pub(super) async fn execute_image_op(
             }
         }
     } else {
+        let job_id_for_blocking = job_id.clone();
         let work = tokio::task::spawn_blocking(move || {
             run_image_op_units(
                 &command,
@@ -308,7 +309,7 @@ pub(super) async fn execute_image_op(
                 jpeg_quality,
                 &token,
                 &artifacts,
-                &job_id,
+                &job_id_for_blocking,
             )
         })
         .await;
@@ -344,7 +345,7 @@ pub(super) async fn execute_image_op(
             .iter()
             .zip(promoted)
             .enumerate()
-            .map(|(i, (unit, info))| crate::jobs::OpsOutputRecord {
+            .map(|(i, (_unit, info))| crate::jobs::OpsOutputRecord {
                 file: format!("op_{i:02}.{}", format.extension()),
                 sha256: info.sha256,
                 artifact_id: info.id,

@@ -22,6 +22,8 @@ mod downloads;
 #[allow(dead_code)]
 #[path = "../src/formats.rs"]
 mod formats;
+#[path = "../src/job_journal.rs"]
+mod job_journal;
 #[allow(dead_code)]
 #[path = "../src/jobs.rs"]
 mod jobs;
@@ -49,18 +51,36 @@ mod swap;
 #[path = "../src/texture_postprocess.rs"]
 mod texture_postprocess;
 
+#[allow(dead_code)]
+#[path = "../src/salvo_app.rs"]
+mod salvo_app;
+#[allow(dead_code)]
+#[path = "../src/salvo_middleware.rs"]
+mod salvo_middleware;
+#[path = "../src/salvo_routes/mod.rs"]
+mod salvo_routes;
+#[allow(dead_code)]
+#[path = "../src/salvo_support.rs"]
+mod salvo_support;
+#[allow(dead_code)]
+#[path = "../src/salvo_version.rs"]
+mod salvo_version;
+
+#[path = "support/listener.rs"]
+mod listener;
+
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
-use axum::{Router, body::Body, http::Request, http::StatusCode};
 use honkbox_api_types::ModelCatalog;
 use honkbox_audio_worker::{StubStt, StubTts};
 use honkbox_llm_worker::StubLlm;
+use listener::TestServer;
+use reqwest::StatusCode;
 use serde_json::{Value, json};
-use tower::ServiceExt as _;
 
-use routes::{AppConfig, AuthConfig, app};
+use routes::{AppConfig, AuthConfig};
 
 const ID_A: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
 const ID_B: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
@@ -75,8 +95,8 @@ fn tmp_dir(name: &str) -> PathBuf {
     dir
 }
 
-fn app_with(data_dir: Option<PathBuf>) -> Router {
-    app(AppConfig {
+async fn app_with(data_dir: Option<PathBuf>) -> TestServer {
+    let config = Arc::new(AppConfig {
         auth: AuthConfig::default(),
         dev: false,
         web_dist_dir: "web-dist".into(),
@@ -111,7 +131,8 @@ fn app_with(data_dir: Option<PathBuf>) -> Router {
             data_dir,
             config::DEFAULT_ARTIFACT_MAX_BYTES,
         )),
-    })
+    });
+    TestServer::start(salvo_app::router(&config)).await
 }
 
 fn bundle(root: &Path, id: &str, prompt: &str, seed: u64, with_hash: bool) {
@@ -128,21 +149,9 @@ fn bundle(root: &Path, id: &str, prompt: &str, seed: u64, with_hash: bool) {
     std::fs::write(dir.join("final_00.json"), sidecar.to_string()).expect("sidecar");
 }
 
-async fn get(app: Router, uri: &str) -> (StatusCode, Vec<u8>) {
-    let response = app
-        .oneshot(
-            Request::builder()
-                .uri(uri)
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("response");
-    let status = response.status();
-    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
-        .await
-        .expect("body");
-    (status, body.to_vec())
+async fn get(server: &TestServer, uri: &str) -> (StatusCode, Vec<u8>) {
+    let response = server.get(uri).await;
+    (response.status, response.body)
 }
 
 fn json_body(body: &[u8]) -> Value {
@@ -162,9 +171,9 @@ async fn single_record_reads_sidecar_without_mutating_it() {
     bundle(&root, ID_A, "a cat", 42, true);
     let sidecar = root.join("jobs").join(ID_A).join("final_00.json");
     let before = std::fs::read(&sidecar).expect("sidecar bytes");
-    let app = app_with(Some(root.clone()));
+    let app = app_with(Some(root.clone())).await;
 
-    let (status, body) = get(app.clone(), &format!("/v1/jobs/records/{ID_A}")).await;
+    let (status, body) = get(&app, &format!("/v1/jobs/records/{ID_A}")).await;
     assert_eq!(status, StatusCode::OK);
     let record = json_body(&body);
     assert_eq!(record["id"], ID_A);
@@ -179,11 +188,11 @@ async fn single_record_reads_sidecar_without_mutating_it() {
     let text = String::from_utf8_lossy(&body);
     assert!(!text.contains(root.to_string_lossy().as_ref()));
 
-    let (status, body) = get(app.clone(), "/v1/jobs/records/01ARZ3NDEKTSV4RRFFQ69G5FAZ").await;
+    let (status, body) = get(&app, "/v1/jobs/records/01ARZ3NDEKTSV4RRFFQ69G5FAZ").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(error_code(&body), "generation_record_not_found");
 
-    let (status, body) = get(app.clone(), "/v1/jobs/records/not-a-ulid").await;
+    let (status, body) = get(&app, "/v1/jobs/records/not-a-ulid").await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(error_code(&body), "invalid_job_id");
 
@@ -197,9 +206,9 @@ async fn list_pages_newest_first_with_bounded_limits() {
     bundle(&root, ID_A, "first", 1, false);
     bundle(&root, ID_B, "second", 2, false);
     bundle(&root, ID_C, "third", 3, false);
-    let app = app_with(Some(root));
+    let app = app_with(Some(root)).await;
 
-    let (status, body) = get(app.clone(), "/v1/jobs/records").await;
+    let (status, body) = get(&app, "/v1/jobs/records").await;
     assert_eq!(status, StatusCode::OK);
     let page = json_body(&body);
     assert_eq!(page["object"], "list");
@@ -210,20 +219,20 @@ async fn list_pages_newest_first_with_bounded_limits() {
     assert!(page["data"][0]["model_sha256"].is_null());
     assert!(page["data"][0]["engine_version"].is_null());
 
-    let (_, body) = get(app.clone(), "/v1/jobs/records?limit=1").await;
+    let (_, body) = get(&app, "/v1/jobs/records?limit=1").await;
     let page = json_body(&body);
     assert_eq!(page["data"].as_array().map_or(0, Vec::len), 1);
     assert_eq!(page["data"][0]["id"], ID_C);
     assert_eq!(page["has_more"], true);
 
-    let (_, body) = get(app.clone(), "/v1/jobs/records?limit=2&offset=1").await;
+    let (_, body) = get(&app, "/v1/jobs/records?limit=2&offset=1").await;
     let page = json_body(&body);
     assert_eq!(page["data"][0]["id"], ID_B);
     assert_eq!(page["data"][1]["id"], ID_A);
     assert_eq!(page["has_more"], false);
 
     for uri in ["/v1/jobs/records?limit=0", "/v1/jobs/records?limit=101"] {
-        let (status, body) = get(app.clone(), uri).await;
+        let (status, body) = get(&app, uri).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}");
         assert_eq!(error_code(&body), "invalid_limit");
     }
@@ -241,9 +250,9 @@ async fn malformed_and_foreign_dirs_are_skipped() {
     #[cfg(unix)]
     std::os::unix::fs::symlink(dir.join(ID_A), dir.join("01ARZ3NDEKTSV4RRFFQ69G5FAZ"))
         .expect("symlink bundle");
-    let app = app_with(Some(root));
+    let app = app_with(Some(root)).await;
 
-    let (status, body) = get(app, "/v1/jobs/records").await;
+    let (status, body) = get(&app, "/v1/jobs/records").await;
     assert_eq!(status, StatusCode::OK);
     let page = json_body(&body);
     assert_eq!(page["data"].as_array().map_or(0, Vec::len), 1);
@@ -252,14 +261,14 @@ async fn malformed_and_foreign_dirs_are_skipped() {
 
 #[tokio::test]
 async fn no_data_dir_degrades_honestly() {
-    let app = app_with(None);
-    let (status, body) = get(app.clone(), "/v1/jobs/records").await;
+    let app = app_with(None).await;
+    let (status, body) = get(&app, "/v1/jobs/records").await;
     assert_eq!(status, StatusCode::OK);
     let page = json_body(&body);
     assert_eq!(page["data"].as_array().map_or(0, Vec::len), 0);
     assert_eq!(page["has_more"], false);
 
-    let (status, body) = get(app, &format!("/v1/jobs/records/{ID_A}")).await;
+    let (status, body) = get(&app, &format!("/v1/jobs/records/{ID_A}")).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(error_code(&body), "generation_record_not_found");
 }

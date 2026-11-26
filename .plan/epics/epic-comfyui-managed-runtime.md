@@ -114,5 +114,10 @@ HONKBOX_COMFY_LIVE=1 cargo test --locked -p honkbox-server \
 
 ## Non-goals
 
-ComfyUI installer/auto-install, runtime node/weight fetch, generic command DSL,
+ComfyUI installer/auto-install, runtime node/weight fetch, arbitrary command DSL,
 raw wire compatibility, a second GPU scheduler, managed app UI.
+
+Scope amendment (2026-11-27): a future `comfy.template.run` block may wrap
+`FEAT-comfyui-workflow-pipeline.md`. The command core owned by
+`epic-full-ai-cycle` does not gain upstream graph passthrough, custom-node
+loading, runtime installation, or a second scheduler.

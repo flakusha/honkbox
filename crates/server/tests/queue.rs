@@ -29,6 +29,8 @@ mod downloads;
 #[allow(dead_code)]
 #[path = "../src/formats.rs"]
 mod formats;
+#[path = "../src/job_journal.rs"]
+mod job_journal;
 #[allow(dead_code)]
 #[path = "../src/jobs.rs"]
 mod jobs;
@@ -52,6 +54,25 @@ mod svg;
 #[allow(dead_code)]
 #[path = "../src/swap.rs"]
 mod swap;
+
+#[allow(dead_code)]
+#[path = "../src/salvo_app.rs"]
+mod salvo_app;
+#[allow(dead_code)]
+#[path = "../src/salvo_middleware.rs"]
+mod salvo_middleware;
+#[allow(dead_code)]
+#[path = "../src/salvo_routes/mod.rs"]
+mod salvo_routes;
+#[allow(dead_code)]
+#[path = "../src/salvo_support.rs"]
+mod salvo_support;
+#[allow(dead_code)]
+#[path = "../src/salvo_version.rs"]
+mod salvo_version;
+
+#[path = "support/listener.rs"]
+mod listener;
 #[allow(dead_code)]
 #[path = "../src/texture_postprocess.rs"]
 mod texture_postprocess;
@@ -61,20 +82,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, LazyLock, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
-use axum::{
-    Router,
-    body::{Body, to_bytes},
-    http::{Request, StatusCode},
-};
 use honkbox_api_types::{ModelCapabilities, ModelCatalog, ModelCatalogEntry, ModelKind};
 use honkbox_audio_worker::{StubStt, StubTts};
 use honkbox_llm_worker::{
     ChatRequest as WorkerChatRequest, ChatResponse, LlmError, LlmPipeline, StubLlm,
 };
+use listener::TestServer;
+use reqwest::StatusCode;
+use reqwest::header::HeaderMap;
 use serde_json::{Value, json};
-use tower::ServiceExt as _;
 
-use routes::{AppConfig, AuthConfig, app};
+use routes::{AppConfig, AuthConfig};
 
 /// Serializes the process-global GPU slot (and the admission global this
 /// binary reconfigures) across the tests.
@@ -173,8 +191,8 @@ fn entry(id: &str) -> ModelCatalogEntry {
     }
 }
 
-fn app_with_llm(llm: Arc<dyn LlmPipeline>) -> Router {
-    app(AppConfig {
+fn app_with_llm(llm: Arc<dyn LlmPipeline>) -> Arc<AppConfig> {
+    Arc::new(AppConfig {
         recognition: Arc::new(honkbox_recognition_worker::StubRecognition),
         auth: AuthConfig::default(),
         dev: false,
@@ -213,22 +231,18 @@ fn app_with_llm(llm: Arc<dyn LlmPipeline>) -> Router {
 }
 
 /// `POST /v1/chat`; returns (status, headers, body text).
-async fn chat(app: Router, body: Value) -> (StatusCode, axum::http::HeaderMap, String) {
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/v1/chat")
-                .header("content-type", "application/json")
-                .body(Body::from(body.to_string()))
-                .unwrap(),
+async fn chat(app: Arc<AppConfig>, body: Value) -> (StatusCode, HeaderMap, String) {
+    let server = TestServer::start(salvo_app::router(&app)).await;
+    let response = server
+        .request(
+            TestServer::client()
+                .post(server.url("/v1/chat"))
+                .json(&body),
         )
-        .await
-        .unwrap();
-    let status = response.status();
-    let headers = response.headers().clone();
-    let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
-    (status, headers, String::from_utf8(bytes.to_vec()).unwrap())
+        .await;
+    let result = (response.status, response.headers.clone(), response.text());
+    server.shutdown().await;
+    result
 }
 
 fn chat_body() -> Value {
@@ -369,4 +383,110 @@ async fn idle_slot_takes_the_fast_path() {
     );
 
     admission::configure(Duration::ZERO);
+}
+
+/// `GET /v1/queue` carries the all-kind ledger snapshot: the existing
+/// fields are untouched, and `resources` reports configured vs committed
+/// (estimates) in aggregate and per kind — unmanaged budgets as `null`,
+/// committed zero as `0`. The `/metrics` exposition carries the same
+/// numbers as bounded `kind`/`reason` gauges.
+#[tokio::test]
+async fn queue_snapshot_reports_ledger_resources() {
+    let _slot = SLOT_LOCK.lock().await;
+    admission::configure(Duration::from_secs(10));
+    let mut ledger_config = honkbox_residency::LedgerConfig::new();
+    ledger_config.capacities.vram_bytes = 8_000;
+    ledger_config
+        .kind_mut(honkbox_residency::ResourceKind::Llm)
+        .demand
+        .vram_bytes = 2_000;
+    honkbox_residency::global().configure(ledger_config);
+
+    let gate = Arc::new(Gate::new());
+    let llm = Arc::new(ParkOnceLlm {
+        gate: Arc::clone(&gate),
+        parked: AtomicBool::new(false),
+    });
+    let app = app_with_llm(llm.clone());
+    let first = tokio::spawn(chat(app.clone(), chat_body()));
+    wait_parked(&llm.parked).await;
+    let second = tokio::spawn(chat(app.clone(), chat_body()));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let server = TestServer::start(salvo_app::router(&app)).await;
+    let response = server
+        .request(TestServer::client().get(server.url("/v1/queue")))
+        .await;
+    let doc: Value = response.json().expect("queue snapshot json");
+    server.shutdown().await;
+
+    // Pre-existing fields keep their shape and meaning.
+    assert_eq!(doc["gpu_slots"], 1);
+    assert_eq!(doc["queued"], 1);
+    assert_eq!(doc["queue_wait_secs"], 10);
+    assert!(doc["jobs"].is_array());
+
+    let resources = &doc["resources"];
+    assert_eq!(resources["capacities"]["gpu_slots"], 1);
+    assert_eq!(resources["capacities"]["vram_bytes"], 8_000);
+    assert!(resources["capacities"]["ram_bytes"].is_null());
+    assert!(resources["capacities"]["cpu_threads"].is_null());
+    assert_eq!(resources["committed"]["gpu_slots"], 1);
+    assert_eq!(resources["committed"]["vram_bytes"], 2_000);
+    assert_eq!(resources["committed"]["ram_bytes"], 0);
+    assert_eq!(resources["committed"]["cpu_threads"], 0);
+    let rows = resources["per_kind"].as_array().expect("per-kind rows");
+    assert_eq!(rows.len(), honkbox_residency::ResourceKind::ALL.len());
+    let row = |label: &str| {
+        rows.iter()
+            .find(|row| row["kind"] == label)
+            .unwrap_or_else(|| panic!("row for {label}"))
+    };
+    assert_eq!(row("llm")["committed"]["gpu_slots"], 1);
+    assert_eq!(row("llm")["committed"]["vram_bytes"], 2_000);
+    assert_eq!(row("llm")["queue_depth"], 1);
+    assert_eq!(row("llm")["running"], 1);
+    assert_eq!(row("sd")["committed"]["gpu_slots"], 0);
+    assert_eq!(row("sd")["queue_depth"], 0);
+    assert_eq!(row("sd")["running"], 0);
+
+    let body = metrics::exposition();
+    assert!(body.contains("honkbox_ledger_vram_bytes{kind=\"llm\",reason=\"committed\"} 2000"));
+    assert!(body.contains("honkbox_ledger_vram_bytes{kind=\"all\",reason=\"capacity\"} 8000"));
+    assert!(body.contains("honkbox_ledger_gpu_slots{kind=\"all\",reason=\"committed\"} 1"));
+    assert!(!body.contains("honkbox_ledger_ram_bytes{kind=\"all\",reason=\"capacity\"}"));
+
+    // Release: every lease frees exactly, so the committed totals return to 0.
+    gate.open();
+    for task in [first, second] {
+        let (status, _, _) = tokio::time::timeout(Duration::from_secs(5), task)
+            .await
+            .expect("request completes")
+            .unwrap();
+        assert_eq!(status, StatusCode::OK);
+    }
+    let server = TestServer::start(salvo_app::router(&app)).await;
+    let response = server
+        .request(TestServer::client().get(server.url("/v1/queue")))
+        .await;
+    let doc: Value = response.json().expect("idle queue snapshot json");
+    let idle_rows = doc["resources"]["per_kind"]
+        .as_array()
+        .expect("idle per-kind rows");
+    let idle_row = |label: &str| {
+        idle_rows
+            .iter()
+            .find(|row| row["kind"] == label)
+            .unwrap_or_else(|| panic!("idle row for {label}"))
+    };
+    server.shutdown().await;
+    assert_eq!(doc["queued"], 0);
+    assert_eq!(doc["resources"]["committed"]["gpu_slots"], 0);
+    assert_eq!(doc["resources"]["committed"]["vram_bytes"], 0);
+    assert_eq!(doc["resources"]["capacities"]["vram_bytes"], 8_000);
+    assert_eq!(idle_row("llm")["running"], 0);
+    assert_eq!(idle_row("llm")["queue_depth"], 0);
+
+    admission::configure(Duration::ZERO);
+    honkbox_residency::global().configure(honkbox_residency::LedgerConfig::new());
 }

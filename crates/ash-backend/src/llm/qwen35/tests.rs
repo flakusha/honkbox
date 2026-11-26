@@ -1,0 +1,917 @@
+use super::*;
+
+fn geometry() -> Qwen35Geometry {
+    Qwen35Geometry {
+        hidden: 16,
+        heads: 2,
+        kv_heads: 1,
+        head_dim: 8,
+        rotary_dim: 4,
+        theta: 10_000.0,
+        eps: 1e-5,
+        gdn_kernel: 3,
+        ffn_width: 32,
+        max_tokens: 8,
+    }
+}
+
+fn values(len: usize, seed: usize) -> Vec<f32> {
+    (0..len)
+        .map(|index| {
+            let phase = ((index + seed * 7) % 17) as f32 / 17.0;
+            (phase - 0.5) * 0.2
+        })
+        .collect()
+}
+
+fn assert_gdn_state_eq(actual: &Qwen35GdnState, expected: &Qwen35GdnState) {
+    assert_eq!(actual.tokens(), expected.tokens());
+    assert_eq!(actual.matrix_states(), expected.matrix_states());
+    assert_eq!(actual.convolution_history(), expected.convolution_history());
+}
+
+fn gdn_weights() -> Qwen35GdnWeights {
+    Qwen35GdnWeights {
+        qkv: values(16 * 48, 1),
+        conv: values(48 * 3, 2),
+        gate: values(16 * 16, 3),
+        beta: values(16 * 16, 4),
+        alpha: values(16 * 16, 5),
+        out: values(16 * 16, 6),
+    }
+}
+
+fn attention_weights() -> Qwen35AttentionWeights {
+    Qwen35AttentionWeights {
+        qkv: values(16 * 32, 7),
+        gate: values(16 * 16, 8),
+        q_norm: values(8, 9),
+        k_norm: values(8, 10),
+        out: values(16 * 16, 11),
+    }
+}
+
+#[test]
+fn qwen35_hybrid_layers_emit_finite_rows_and_states() {
+    let geometry = geometry();
+    let x = values(3 * geometry.hidden, 12);
+    let valid = [true, true, true];
+    let (gdn, state) = gdn_prefill(&x, &valid, &geometry, &gdn_weights()).expect("gdn");
+    assert_eq!(gdn.len(), x.len());
+    assert_eq!(state.matrix_states().len(), geometry.heads);
+    assert!(state.matrix_states().iter().all(|state| state.len() == 64));
+    assert!(gdn.iter().all(|value| value.is_finite()));
+    let attention =
+        gated_attention(&x, &valid, &geometry, &attention_weights()).expect("attention");
+    assert_eq!(attention.len(), x.len());
+    assert!(attention.iter().all(|value| value.is_finite()));
+}
+
+#[test]
+fn qwen35_gdn_output_is_causal() {
+    let geometry = geometry();
+    let x = values(4 * geometry.hidden, 13);
+    let weights = gdn_weights();
+    let all = [true, true, true, true];
+    let prefix = [true, true];
+    let (full, _) = gdn_prefill(&x, &all, &geometry, &weights).expect("full");
+    let (short, _) =
+        gdn_prefill(&x[..2 * geometry.hidden], &prefix, &geometry, &weights).expect("prefix");
+    assert_eq!(short, full[..short.len()]);
+}
+
+#[test]
+fn qwen35_gdn_decode_matches_prefill_at_context_boundaries() {
+    for len in [1, 2, 3, 4, 63, 64, 65] {
+        let geometry = Qwen35Geometry {
+            hidden: 4,
+            heads: 1,
+            kv_heads: 1,
+            head_dim: 4,
+            rotary_dim: 2,
+            theta: 10_000.0,
+            eps: 1e-5,
+            gdn_kernel: 4,
+            ffn_width: 8,
+            max_tokens: 65,
+        };
+        let weights = Qwen35GdnWeights {
+            qkv: values(4 * 12, 1),
+            conv: values(12 * 4, 2),
+            gate: values(4 * 4, 3),
+            beta: values(4 * 4, 4),
+            alpha: values(4 * 4, 5),
+            out: values(4 * 4, 6),
+        };
+        let x = values(len * geometry.hidden, 16 + len);
+        let valid = vec![true; len];
+        let cancel = RequestCancel::new();
+        let (full, expected) = gdn_prefill(&x, &valid, &geometry, &weights).expect("prefill");
+        let mut state = Qwen35GdnState::new(&geometry).expect("state");
+        for token in 0..len {
+            let start = token * geometry.hidden;
+            let row = gdn_decode(
+                &mut state,
+                &x[start..start + geometry.hidden],
+                true,
+                &geometry,
+                &weights,
+                &cancel,
+            )
+            .expect("decode");
+            assert_eq!(
+                row,
+                full[start..start + geometry.hidden],
+                "length {len}, token {token}"
+            );
+        }
+        assert_gdn_state_eq(&state, &expected);
+        if len == geometry.max_tokens {
+            assert!(
+                gdn_decode(
+                    &mut state,
+                    &vec![0.0; geometry.hidden],
+                    true,
+                    &geometry,
+                    &weights,
+                    &cancel,
+                )
+                .is_err()
+            );
+            assert_gdn_state_eq(&state, &expected);
+        }
+    }
+}
+
+#[test]
+fn qwen35_gdn_decode_masked_rows_match_prefill() {
+    let geometry = Qwen35Geometry {
+        hidden: 4,
+        heads: 1,
+        kv_heads: 1,
+        head_dim: 4,
+        rotary_dim: 2,
+        theta: 10_000.0,
+        eps: 1e-5,
+        gdn_kernel: 3,
+        ffn_width: 8,
+        max_tokens: 4,
+    };
+    let weights = Qwen35GdnWeights {
+        qkv: values(4 * 12, 1),
+        conv: values(12 * 3, 2),
+        gate: values(4 * 4, 3),
+        beta: values(4 * 4, 4),
+        alpha: values(4 * 4, 5),
+        out: values(4 * 4, 6),
+    };
+    let x = values(4 * geometry.hidden, 29);
+    let valid = [true, false, true, false];
+    let cancel = RequestCancel::new();
+    let (full, expected) = gdn_prefill(&x, &valid, &geometry, &weights).expect("prefill");
+    let mut state = Qwen35GdnState::new(&geometry).expect("state");
+    for token in 0..valid.len() {
+        let start = token * geometry.hidden;
+        let row = gdn_decode(
+            &mut state,
+            &x[start..start + geometry.hidden],
+            valid[token],
+            &geometry,
+            &weights,
+            &cancel,
+        )
+        .expect("decode");
+        assert_eq!(row, full[start..start + geometry.hidden], "token {token}");
+    }
+    assert_gdn_state_eq(&state, &expected);
+}
+
+#[test]
+fn qwen35_gdn_state_save_restore_rewind_clear_and_isolation() {
+    let geometry = geometry();
+    let weights = gdn_weights();
+    let x = values(4 * geometry.hidden, 33);
+    let cancel = RequestCancel::new();
+    let mut state = Qwen35GdnState::new(&geometry).expect("state");
+    let first = gdn_decode(
+        &mut state,
+        &x[..geometry.hidden],
+        true,
+        &geometry,
+        &weights,
+        &cancel,
+    )
+    .expect("first");
+    let snapshot = state.copy();
+    let snapshot_matrices = snapshot.matrix_states().to_vec();
+    let second = gdn_decode(
+        &mut state,
+        &x[geometry.hidden..2 * geometry.hidden],
+        true,
+        &geometry,
+        &weights,
+        &cancel,
+    )
+    .expect("second");
+
+    state = snapshot.clone();
+    assert_eq!(state.tokens(), 1);
+    let restored = gdn_decode(
+        &mut state,
+        &x[geometry.hidden..2 * geometry.hidden],
+        true,
+        &geometry,
+        &weights,
+        &cancel,
+    )
+    .expect("restored second");
+    assert_eq!(restored, second);
+    gdn_decode(
+        &mut state,
+        &x[2 * geometry.hidden..3 * geometry.hidden],
+        true,
+        &geometry,
+        &weights,
+        &cancel,
+    )
+    .expect("third");
+    assert_eq!(snapshot.tokens(), 1);
+    assert_eq!(snapshot.matrix_states(), snapshot_matrices);
+
+    state.rewind(1).expect("rewind");
+    let alternate = gdn_decode(
+        &mut state,
+        &x[2 * geometry.hidden..3 * geometry.hidden],
+        true,
+        &geometry,
+        &weights,
+        &cancel,
+    )
+    .expect("alternate");
+    let mut reference = Qwen35GdnState::new(&geometry).expect("reference");
+    gdn_decode(
+        &mut reference,
+        &x[..geometry.hidden],
+        true,
+        &geometry,
+        &weights,
+        &cancel,
+    )
+    .expect("reference first");
+    let expected = gdn_decode(
+        &mut reference,
+        &x[2 * geometry.hidden..3 * geometry.hidden],
+        true,
+        &geometry,
+        &weights,
+        &cancel,
+    )
+    .expect("reference alternate");
+    assert_eq!(alternate, expected);
+
+    state.clear();
+    assert!(state.is_empty());
+    assert!(
+        state
+            .matrix_states()
+            .iter()
+            .all(|matrix| matrix.iter().all(|&v| v == 0.0))
+    );
+    assert!(
+        state
+            .convolution_history()
+            .iter()
+            .all(|&value| value == 0.0)
+    );
+    assert_eq!(
+        gdn_decode(
+            &mut state,
+            &x[..geometry.hidden],
+            true,
+            &geometry,
+            &weights,
+            &cancel,
+        )
+        .expect("cleared first"),
+        first
+    );
+}
+
+#[test]
+fn qwen35_gdn_cancel_and_context_are_atomic() {
+    let mut geometry = geometry();
+    geometry.max_tokens = 2;
+    let weights = gdn_weights();
+    let x = values(3 * geometry.hidden, 34);
+    let mut state = Qwen35GdnState::new(&geometry).expect("state");
+    let cancelled = RequestCancel::new();
+    cancelled.cancel();
+    assert!(
+        gdn_decode(
+            &mut state,
+            &x[..geometry.hidden],
+            true,
+            &geometry,
+            &weights,
+            &cancelled,
+        )
+        .is_err()
+    );
+    assert!(state.is_empty());
+
+    let cancel = RequestCancel::new();
+    gdn_decode(
+        &mut state,
+        &x[..geometry.hidden],
+        true,
+        &geometry,
+        &weights,
+        &cancel,
+    )
+    .expect("first");
+    let checkpoint = state.copy();
+    assert!(
+        gdn_decode(
+            &mut state,
+            &x[geometry.hidden..2 * geometry.hidden],
+            true,
+            &geometry,
+            &weights,
+            &cancelled,
+        )
+        .is_err()
+    );
+    assert_gdn_state_eq(&state, &checkpoint);
+
+    gdn_decode(
+        &mut state,
+        &x[geometry.hidden..2 * geometry.hidden],
+        true,
+        &geometry,
+        &weights,
+        &cancel,
+    )
+    .expect("second");
+    let full = state.copy();
+    assert!(
+        gdn_decode(
+            &mut state,
+            &x[2 * geometry.hidden..],
+            true,
+            &geometry,
+            &weights,
+            &cancel,
+        )
+        .is_err()
+    );
+    assert_gdn_state_eq(&state, &full);
+}
+
+#[test]
+fn qwen35_gdn_rejects_bad_inputs_without_mutation() {
+    let geometry = geometry();
+    let weights = gdn_weights();
+    let x = values(2 * geometry.hidden, 35);
+    let cancel = RequestCancel::new();
+    let mut state = Qwen35GdnState::new(&geometry).expect("state");
+    gdn_decode(
+        &mut state,
+        &x[..geometry.hidden],
+        true,
+        &geometry,
+        &weights,
+        &cancel,
+    )
+    .expect("first");
+    let checkpoint = state.copy();
+
+    let error = gdn_decode(
+        &mut state,
+        &x[..geometry.hidden - 1],
+        true,
+        &geometry,
+        &weights,
+        &cancel,
+    )
+    .expect_err("bad row shape");
+    assert!(error.to_string().contains("x"));
+    assert_gdn_state_eq(&state, &checkpoint);
+
+    let mut nonfinite = x[..geometry.hidden].to_vec();
+    nonfinite[0] = f32::NAN;
+    let error = gdn_decode(&mut state, &nonfinite, true, &geometry, &weights, &cancel)
+        .expect_err("non-finite row");
+    assert!(error.to_string().contains("x"));
+    assert_gdn_state_eq(&state, &checkpoint);
+
+    let mut bad_weights = weights.clone();
+    bad_weights.qkv.pop();
+    let error = gdn_decode(
+        &mut state,
+        &x[..geometry.hidden],
+        true,
+        &geometry,
+        &bad_weights,
+        &cancel,
+    )
+    .expect_err("bad weights");
+    assert!(error.to_string().contains("qkv"));
+    assert_gdn_state_eq(&state, &checkpoint);
+
+    let mut bad_weights = weights.clone();
+    bad_weights.out[0] = f32::NAN;
+    assert!(
+        gdn_decode(
+            &mut state,
+            &x[..geometry.hidden],
+            true,
+            &geometry,
+            &bad_weights,
+            &cancel,
+        )
+        .is_err()
+    );
+    assert_gdn_state_eq(&state, &checkpoint);
+
+    let mut mismatched = geometry;
+    mismatched.gdn_kernel = 4;
+    let error = gdn_decode(
+        &mut state,
+        &x[..geometry.hidden],
+        true,
+        &mismatched,
+        &weights,
+        &cancel,
+    )
+    .expect_err("mismatched geometry");
+    assert!(error.to_string().contains("geometry"));
+    assert_gdn_state_eq(&state, &checkpoint);
+}
+
+#[test]
+fn qwen35_gdn_kernel_one_has_no_convolution_history() {
+    let mut geometry = geometry();
+    geometry.gdn_kernel = 1;
+    let mut weights = gdn_weights();
+    weights.conv = values(48, 36);
+    let x = values(3 * geometry.hidden, 37);
+    let valid = [true; 3];
+    let cancel = RequestCancel::new();
+    let (full, expected) = gdn_prefill(&x, &valid, &geometry, &weights).expect("prefill");
+    let mut state = Qwen35GdnState::new(&geometry).expect("state");
+    for token in 0..valid.len() {
+        let start = token * geometry.hidden;
+        assert_eq!(
+            gdn_decode(
+                &mut state,
+                &x[start..start + geometry.hidden],
+                true,
+                &geometry,
+                &weights,
+                &cancel,
+            )
+            .expect("decode"),
+            full[start..start + geometry.hidden]
+        );
+    }
+    assert_gdn_state_eq(&state, &expected);
+    assert!(state.convolution_history().is_empty());
+}
+
+#[test]
+fn qwen35_attention_mask_blocks_future_and_padding() {
+    let geometry = geometry();
+    let mut x = values(3 * geometry.hidden, 14);
+    let weights = attention_weights();
+    let valid = [true, true, false];
+    let masked = gated_attention(&x, &valid, &geometry, &weights).expect("masked");
+    let start = 2 * geometry.hidden;
+    x[start..].fill(99.0);
+    let changed = gated_attention(&x, &valid, &geometry, &weights).expect("changed");
+    assert_eq!(masked[..start], changed[..start]);
+    assert_ne!(masked[start..], changed[start..]);
+}
+
+#[test]
+fn qwen35_rejects_bad_geometry_and_lengths() {
+    let mut bad = geometry();
+    bad.heads = 3;
+    assert!(bad.validate().is_err());
+    let geometry = geometry();
+    let x = values(geometry.hidden, 15);
+    assert!(gdn_prefill(&x, &[true, true], &geometry, &gdn_weights()).is_err());
+    assert!(gated_attention(&x, &[true, true], &geometry, &attention_weights()).is_err());
+}
+
+fn dense_weights() -> Qwen35DenseWeights {
+    let geometry = geometry();
+    let hidden = geometry.hidden;
+    let ffn = geometry.ffn_width;
+    let mut layers = Vec::new();
+    for index in 0..4 {
+        let mut layer = Qwen35LayerWeights {
+            pre_norm: values(hidden, 20 + index),
+            ffn_norm: values(hidden, 30 + index),
+            gdn: None,
+            attention: None,
+            gate_up: values(hidden * 2 * ffn, 40 + index),
+            down: values(ffn * hidden, 50 + index),
+        };
+        if index == 3 {
+            layer.attention = Some(attention_weights());
+        } else {
+            layer.gdn = Some(gdn_weights());
+        }
+        layers.push(layer);
+    }
+    Qwen35DenseWeights {
+        embedding: values(8 * hidden, 60),
+        layers,
+        final_norm: values(hidden, 70),
+        output_head: None,
+    }
+}
+
+fn scalar_matmul(lhs: &[f32], rhs: &[f32], rows: usize, inner: usize, cols: usize) -> Vec<f32> {
+    let mut out = vec![0.0; rows * cols];
+    for row in 0..rows {
+        for col in 0..cols {
+            let mut sum = 0.0_f64;
+            for index in 0..inner {
+                sum += f64::from(lhs[row * inner + index]) * f64::from(rhs[index * cols + col]);
+            }
+            out[row * cols + col] = sum as f32;
+        }
+    }
+    out
+}
+
+fn scalar_rms(values: &[f32], gain: &[f32], width: usize, eps: f32) -> Vec<f32> {
+    let mut out = vec![0.0; values.len()];
+    for (row, dst) in values.chunks_exact(width).zip(out.chunks_exact_mut(width)) {
+        let sum_sq: f64 = row.iter().map(|&value| f64::from(value).powi(2)).sum();
+        let inv = (sum_sq / width as f64 + f64::from(eps)).sqrt().recip();
+        for (target, (&source, &scale)) in dst.iter_mut().zip(row.iter().zip(gain)) {
+            *target = (f64::from(source) * inv * f64::from(scale)) as f32;
+        }
+    }
+    out
+}
+
+fn scalar_dense_logits(
+    tokens: &[u32],
+    valid: &[bool],
+    geometry: &Qwen35Geometry,
+    weights: &Qwen35DenseWeights,
+) -> Vec<f32> {
+    let hidden = geometry.hidden;
+    let ffn = geometry.ffn_width;
+    let vocab = weights.embedding.len() / hidden;
+    let mut x = vec![0.0; tokens.len() * hidden];
+    for (row, &token) in tokens.iter().enumerate() {
+        let start = token as usize * hidden;
+        x[row * hidden..(row + 1) * hidden]
+            .copy_from_slice(&weights.embedding[start..start + hidden]);
+    }
+    for layer in &weights.layers {
+        let normed = scalar_rms(&x, &layer.pre_norm, hidden, geometry.eps);
+        let hybrid = if let Some(gdn) = &layer.gdn {
+            gdn_prefill(&normed, valid, geometry, gdn)
+                .expect("reference gdn")
+                .0
+        } else {
+            gated_attention(&normed, valid, geometry, layer.attention.as_ref().unwrap())
+                .expect("reference attention")
+        };
+        for (value, delta) in x.iter_mut().zip(&hybrid) {
+            *value += delta;
+        }
+        let normed = scalar_rms(&x, &layer.ffn_norm, hidden, geometry.eps);
+        let width = 2 * ffn;
+        let gate_up = scalar_matmul(&normed, &layer.gate_up, tokens.len(), hidden, width);
+        let mut activated = vec![0.0; tokens.len() * ffn];
+        for row in 0..tokens.len() {
+            for col in 0..ffn {
+                let gate = f64::from(gate_up[row * width + col]);
+                let up = f64::from(gate_up[row * width + ffn + col]);
+                activated[row * ffn + col] = (gate / (1.0 + (-gate).exp()) * up) as f32;
+            }
+        }
+        let down = scalar_matmul(&activated, &layer.down, tokens.len(), ffn, hidden);
+        for (value, delta) in x.iter_mut().zip(&down) {
+            *value += delta;
+        }
+    }
+    let normed = scalar_rms(&x, &weights.final_norm, hidden, geometry.eps);
+    let head = weights.output_head.as_deref().unwrap_or(&weights.embedding);
+    scalar_matmul(&normed, head, tokens.len(), hidden, vocab)
+}
+
+#[test]
+fn qwen35_dense_logits_match_scalar_reference() {
+    for untied in [false, true] {
+        let geometry = geometry();
+        let mut weights = dense_weights();
+        if untied {
+            weights.output_head = Some(values(weights.embedding.len(), 71));
+        }
+        let tokens = [1, 2, 3];
+        let valid = [true; 3];
+        let actual = logits(&tokens, &valid, &geometry, &weights).expect("logits");
+        let expected = scalar_dense_logits(&tokens, &valid, &geometry, &weights);
+        let vocab = weights.embedding.len() / geometry.hidden;
+        assert_eq!(actual.len(), tokens.len() * vocab);
+        assert!(actual.iter().all(|value| value.is_finite()));
+
+        let squared_error: f64 = actual
+            .iter()
+            .zip(&expected)
+            .map(|(&actual, &expected)| {
+                let delta = f64::from(actual) - f64::from(expected);
+                delta * delta
+            })
+            .sum();
+        let squared_reference: f64 = expected.iter().map(|&value| f64::from(value).powi(2)).sum();
+        let relative_l2 = (squared_error / squared_reference).sqrt();
+        let max_abs_error = actual
+            .iter()
+            .zip(&expected)
+            .map(|(&actual, &expected)| (f64::from(actual) - f64::from(expected)).abs())
+            .fold(0.0_f64, f64::max);
+        let max_abs_reference = expected
+            .iter()
+            .map(|&value| f64::from(value).abs())
+            .fold(0.0_f64, f64::max);
+        assert!(
+            relative_l2 <= 1e-4,
+            "relative L2 {relative_l2} exceeds tolerance (untied={untied})"
+        );
+        assert!(
+            max_abs_error <= 1e-3 * max_abs_reference.max(1.0),
+            "max absolute error {max_abs_error} exceeds tolerance (untied={untied})"
+        );
+        for row in 0..tokens.len() {
+            let mut actual_best = 0;
+            let mut expected_best = 0;
+            for token in 1..vocab {
+                if actual[row * vocab + token] > actual[row * vocab + actual_best] {
+                    actual_best = token;
+                }
+                if expected[row * vocab + token] > expected[row * vocab + expected_best] {
+                    expected_best = token;
+                }
+            }
+            assert_eq!(
+                actual_best, expected_best,
+                "top-1 row {row}, untied={untied}"
+            );
+        }
+    }
+}
+
+#[test]
+fn qwen35_logits_reject_bad_output_head() {
+    let geometry = geometry();
+    let tokens = [1];
+    let valid = [true];
+    let mut weights = dense_weights();
+    weights.output_head = Some(vec![0.0; weights.embedding.len() - 1]);
+    let error = logits(&tokens, &valid, &geometry, &weights).expect_err("bad head shape");
+    assert!(error.to_string().contains("output_head"));
+
+    weights.output_head = Some(values(weights.embedding.len(), 72));
+    weights.output_head.as_mut().unwrap()[0] = f32::NAN;
+    let error = logits(&tokens, &valid, &geometry, &weights).expect_err("non-finite head");
+    assert!(error.to_string().contains("output_head"));
+}
+
+#[test]
+fn qwen35_prefill_shape_and_finite() {
+    let geometry = geometry();
+    let rows = prefill(&[1, 2, 3], &[true; 3], &geometry, &dense_weights()).unwrap();
+    assert_eq!(rows.len(), 3 * geometry.hidden);
+    assert!(rows.iter().all(|value| value.is_finite()));
+}
+
+#[test]
+fn qwen35_prefill_is_causal() {
+    let geometry = geometry();
+    let full = prefill(&[1, 2, 3, 4], &[true; 4], &geometry, &dense_weights()).unwrap();
+    let prefix = prefill(&[1, 2], &[true; 2], &geometry, &dense_weights()).unwrap();
+    for (index, value) in prefix.iter().enumerate() {
+        assert!((value - full[index]).abs() < 1e-4);
+    }
+}
+
+#[test]
+fn qwen35_prefill_mask_blocks_padding() {
+    let geometry = geometry();
+    let base = prefill(&[1, 2, 3, 4], &[true; 4], &geometry, &dense_weights()).unwrap();
+    let masked = prefill(
+        &[1, 2, 5, 6],
+        &[true, true, false, false],
+        &geometry,
+        &dense_weights(),
+    )
+    .unwrap();
+    for index in 0..2 * geometry.hidden {
+        assert!((masked[index] - base[index]).abs() < 1e-4);
+    }
+}
+
+#[test]
+fn qwen35_prefill_rejects_bad_inputs() {
+    let geometry = geometry();
+    assert!(prefill(&[], &[], &geometry, &dense_weights()).is_err());
+    let too_many: Vec<u32> = (1..=9).collect();
+    assert!(prefill(&too_many, &[true; 9], &geometry, &dense_weights()).is_err());
+    assert!(prefill(&[99], &[true], &geometry, &dense_weights()).is_err());
+    let mut weights = dense_weights();
+    weights.layers[0].attention = Some(attention_weights());
+    assert!(prefill(&[1], &[true], &geometry, &weights).is_err());
+}
+
+#[test]
+fn qwen35_dense_full_chunk_and_token_decode_match() {
+    for untied in [false, true] {
+        let geometry = geometry();
+        let mut weights = dense_weights();
+        if untied {
+            weights.output_head = Some(values(weights.embedding.len(), 73));
+        }
+        let tokens = [1, 2, 3, 4];
+        let valid = [true; 4];
+        let full_hidden = prefill(&tokens, &valid, &geometry, &weights).expect("full hidden");
+        let full_logits = logits(&tokens, &valid, &geometry, &weights).expect("full logits");
+        let cancel = RequestCancel::new();
+
+        let mut token_state = Qwen35DenseState::new(&geometry, &weights).expect("token state");
+        let mut token_hidden = Vec::new();
+        for &token in &tokens {
+            token_hidden.extend(
+                token_state
+                    .decode_token(token, &geometry, &weights, &cancel)
+                    .expect("token decode"),
+            );
+        }
+
+        let mut chunk_state = Qwen35DenseState::new(&geometry, &weights).expect("chunk state");
+        let mut chunk_hidden = chunk_state
+            .decode_chunk(&tokens[..2], &valid[..2], &geometry, &weights, &cancel)
+            .expect("first chunk");
+        chunk_hidden.extend(
+            chunk_state
+                .decode_chunk(&tokens[2..], &valid[2..], &geometry, &weights, &cancel)
+                .expect("second chunk"),
+        );
+
+        assert_eq!(token_hidden, full_hidden, "untied={untied}");
+        assert_eq!(chunk_hidden, full_hidden, "untied={untied}");
+        assert_eq!(token_state.len(), tokens.len());
+        assert_eq!(chunk_state.len(), tokens.len());
+        assert_eq!(
+            project_logits(&token_hidden, &geometry, &weights).expect("token logits"),
+            full_logits,
+            "untied={untied}"
+        );
+        assert_eq!(
+            project_logits(&chunk_hidden, &geometry, &weights).expect("chunk logits"),
+            full_logits,
+            "untied={untied}"
+        );
+    }
+}
+
+#[test]
+fn qwen35_dense_state_copy_rewind_clear_and_isolation() {
+    let geometry = geometry();
+    let weights = dense_weights();
+    let cancel = RequestCancel::new();
+    let mut state = Qwen35DenseState::new(&geometry, &weights).expect("state");
+    let first = state
+        .decode_token(1, &geometry, &weights, &cancel)
+        .expect("first");
+    let snapshot = state.copy();
+    let second = state
+        .decode_token(2, &geometry, &weights, &cancel)
+        .expect("second");
+    let mut sibling = Qwen35DenseState::new(&geometry, &weights).expect("sibling");
+    sibling
+        .decode_token(5, &geometry, &weights, &cancel)
+        .expect("sibling token");
+    assert_eq!(snapshot.len(), 1);
+    assert_eq!(sibling.len(), 1);
+
+    state = snapshot.clone();
+    assert_eq!(state.len(), 1);
+    assert_eq!(
+        state
+            .decode_token(2, &geometry, &weights, &cancel)
+            .expect("restored second"),
+        second
+    );
+    state
+        .decode_token(3, &geometry, &weights, &cancel)
+        .expect("third");
+    assert_eq!(snapshot.len(), 1);
+    assert_eq!(sibling.len(), 1);
+
+    state.rewind(1).expect("rewind");
+    let alternate = state
+        .decode_token(2, &geometry, &weights, &cancel)
+        .expect("alternate");
+    let mut reference = snapshot.clone();
+    assert_eq!(
+        reference
+            .decode_token(2, &geometry, &weights, &cancel)
+            .expect("reference"),
+        alternate
+    );
+    state.clear();
+    assert!(state.is_empty());
+    assert_eq!(
+        state
+            .decode_token(1, &geometry, &weights, &cancel)
+            .expect("cleared first"),
+        first
+    );
+    assert_eq!(snapshot.len(), 1);
+    assert_eq!(sibling.len(), 1);
+}
+
+#[test]
+fn qwen35_dense_decode_validation_cancel_and_context_are_atomic() {
+    let mut geometry = geometry();
+    geometry.max_tokens = 3;
+    let weights = dense_weights();
+    let cancel = RequestCancel::new();
+    let mut state = Qwen35DenseState::new(&geometry, &weights).expect("state");
+    state
+        .decode_token(1, &geometry, &weights, &cancel)
+        .expect("first");
+    let mut checkpoint = state.copy();
+
+    let cancelled = RequestCancel::new();
+    cancelled.cancel();
+    assert!(
+        state
+            .decode_token(2, &geometry, &weights, &cancelled)
+            .is_err()
+    );
+    assert_eq!(state.len(), 1);
+    assert!(
+        state
+            .decode_chunk(&[2, 99], &[true, true], &geometry, &weights, &cancel)
+            .is_err()
+    );
+    assert_eq!(state.len(), 1);
+    assert!(
+        state
+            .decode_chunk(&[2], &[], &geometry, &weights, &cancel)
+            .is_err()
+    );
+    assert_eq!(state.len(), 1);
+
+    let mut mismatched = dense_weights();
+    mismatched.layers[3].attention = None;
+    mismatched.layers[3].gdn = Some(gdn_weights());
+    assert!(
+        state
+            .decode_chunk(&[2, 3], &[true, true], &geometry, &mismatched, &cancel)
+            .is_err()
+    );
+    assert_eq!(state.len(), 1);
+
+    let mut nonfinite = dense_weights();
+    nonfinite.layers[3].attention.as_mut().unwrap().out[0] = f32::NAN;
+    assert!(
+        state
+            .decode_token(2, &geometry, &nonfinite, &cancel)
+            .is_err()
+    );
+    assert_eq!(state.len(), 1);
+
+    let expected = checkpoint
+        .decode_token(2, &geometry, &weights, &cancel)
+        .expect("reference second");
+    assert_eq!(
+        state
+            .decode_token(2, &geometry, &weights, &cancel)
+            .expect("second"),
+        expected
+    );
+    state
+        .decode_token(3, &geometry, &weights, &cancel)
+        .expect("third");
+    assert_eq!(state.len(), geometry.max_tokens);
+    assert!(state.decode_token(4, &geometry, &weights, &cancel).is_err());
+    assert_eq!(state.len(), geometry.max_tokens);
+}
+#[test]
+fn qwen35_grouped_kv_head_mapping_matches_repeat_order() {
+    assert_eq!(kv_head_for(32, 8, 0), 0);
+    assert_eq!(kv_head_for(32, 8, 3), 0);
+    assert_eq!(kv_head_for(32, 8, 7), 1);
+    assert_eq!(kv_head_for(32, 8, 8), 2);
+    assert_eq!(kv_head_for(32, 8, 31), 7);
+}

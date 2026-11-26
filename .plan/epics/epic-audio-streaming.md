@@ -5,7 +5,8 @@ Priority: P1
 Owner: unassigned
 Research: `.tmp/research/media-masters-audio-video-2026-11-25.md`,
 `.tmp/research/media-audio-normalization-and-cleanup-2026-11-24.md`,
-`.tmp/research/next-tickets-implementation-plan-2026-11-22.md`
+`.tmp/research/next-tickets-implementation-plan-2026-11-22.md`,
+`.tmp/research/realtime-voice-pipeline-2026-11-26.md`
 
 ## Scope
 
@@ -39,6 +40,13 @@ any future processing must be opt-in and measured.
 - `TASK-audiocpp-streaming-stt.md` — proposed P3: pull-based audio.cpp streaming sessions behind the existing SSE contract.
 - `TASK-audiocpp-tts-provider.md` — proposed P2: verified eSpeak-free audio.cpp TTS family.
 - `TASK-audiocpp-vad-decision.md` — proposed P3: retain `ort` Silero or migrate to bundled audio.cpp Silero with identical feature semantics.
+
+- `TASK-voice-turn-detection.md` — proposed P1: silence + semantic-stop
+  composition over VAD/STT partials.
+- `TASK-voice-pipeline-admission.md` — proposed P1: joint STT+LLM+TTS demand
+  before first frame.
+- `TASK-voice-barge-in-contract.md` — proposed P1: stage-granular barge-in
+  cancel with backchannel policy.
 - `FEAT-media-master-and-derived-artifacts.md` — proposed P1 in `epic-output-formats`: durable PCM16/WAV master, derived final and deterministic audio metadata.
 
 ## Acceptance

@@ -26,16 +26,20 @@ function liveMarkdown(text: string): string {
         if (closing !== undefined && closing[0] === fence[0] && closing.length >= fence.length) {
           fence = undefined;
         }
+
         return blank(line);
       }
+
       const opening = /^(?: {0,3}>[ \t]?)* {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
       if (opening !== undefined) {
         fence = opening;
         return blank(line);
       }
+
       return /^(?: {4}|\t)/.test(line) ? blank(line) : line;
     })
     .join("\n");
+
   return withoutBlocks.replace(/<!--[\s\S]*?(?:-->|$)/g, blank);
 }
 
@@ -51,6 +55,7 @@ function codeRanges(text: string): Array<[number, number]> {
       open = undefined;
     }
   }
+
   return ranges;
 }
 
@@ -88,23 +93,28 @@ function readInline(text: string, open: number): InlineLink | undefined {
       i++;
       continue;
     }
+
     if (ch === "\n") return;
     if (quote !== "") {
       if (ch === quote) quote = "";
       continue;
     }
+
     if (angle) {
       if (ch === ">") angle = false;
       continue;
     }
+
     if (ch === "<" && text.slice(open + 1, i).trim() === "") {
       angle = true;
       continue;
     }
+
     if ((ch === "\"" || ch === "'") && /\s/.test(text[i - 1] ?? "")) {
       quote = ch;
       continue;
     }
+
     if (ch === "(") depth++;
     else if (ch === ")" && --depth === 0) return { inner: text.slice(open + 1, i), end: i };
   }
@@ -127,6 +137,7 @@ function nextInline(
     }
   }
 }
+
 function parseDestination(value: string): string | undefined {
   const input = value.trim();
   if (input === "") return "";
@@ -146,6 +157,7 @@ function parseDestination(value: string): string | undefined {
         end++;
         continue;
       }
+
       if (/\s/.test(ch)) break;
       if (ch === "(") depth++;
       else if (ch === ")") {
@@ -153,10 +165,12 @@ function parseDestination(value: string): string | undefined {
         depth--;
       }
     }
+
     if (depth !== 0) return;
     target = input.slice(0, end);
     rest = input.slice(end).trim();
   }
+
   if (rest !== "" && !/^(?:"[^"\n]*"|'[^'\n]*'|\([^()\n]*\))$/.test(rest)) return;
   return target.replace(/\\([!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~])/g, "$1");
 }
@@ -179,6 +193,7 @@ async function targetError(
   } catch {
     return `${file}:${line}: malformed percent-encoding in link ${target}`;
   }
+
   if (isAbsolute(decoded)) return;
   try {
     await stat(resolve(dirname(join(root, file)), decoded));
@@ -195,6 +210,7 @@ export async function checkDocsLinks(root: string): Promise<CheckResult> {
   for await (const entry of glob.scan({ cwd: root, onlyFiles: true })) {
     files.push(relative(root, resolve(root, entry)));
   }
+
   files.sort();
   const errors: string[] = [];
   for (const file of files) {
@@ -209,6 +225,7 @@ export async function checkDocsLinks(root: string): Promise<CheckResult> {
         errors.push(syntaxError(file, text, index, "malformed reference definition"));
         continue;
       }
+
       const key = labelKey(match[1]!);
       if (!definitions.has(key)) definitions.set(key, target);
       const error = await targetError(root, file, lineAt(text, index), target);
@@ -228,17 +245,21 @@ export async function checkDocsLinks(root: string): Promise<CheckResult> {
         referenceText = referenceText.slice(0, index)
           + blank(text.slice(index, open + 1))
           + referenceText.slice(open + 1);
+
         continue;
       }
+
       from = inline.end + 1;
       referenceText = referenceText.slice(0, index)
         + blank(text.slice(index, inline.end + 1))
         + referenceText.slice(inline.end + 1);
+
       const target = parseDestination(inline.inner);
       if (target === undefined) {
         errors.push(syntaxError(file, text, index, "malformed inline link"));
         continue;
       }
+
       const error = await targetError(root, file, lineAt(text, index), target);
       if (error !== undefined) errors.push(error);
     }
@@ -266,6 +287,7 @@ export async function checkDocsLinks(root: string): Promise<CheckResult> {
       errors.push(syntaxError(file, text, index, `unsupported HTML href ${target}`));
     }
   }
+
   return { files: files.length, errors };
 }
 

@@ -17,3 +17,6 @@ Resources: per-test fixture dirs; no shared image cache
 ## Acceptance detail
 
 - Policy recorded in the ticket and reflected in the sidecar/job record; no silent behavior change for existing callers without a major reason.
+
+
+git issue: f013a62

@@ -24,6 +24,8 @@ mod downloads;
 #[allow(dead_code)]
 #[path = "../src/formats.rs"]
 mod formats;
+#[path = "../src/job_journal.rs"]
+mod job_journal;
 #[allow(dead_code)]
 #[path = "../src/jobs.rs"]
 mod jobs;
@@ -51,23 +53,38 @@ mod swap;
 #[path = "../src/texture_postprocess.rs"]
 mod texture_postprocess;
 
+#[allow(dead_code)]
+#[path = "../src/salvo_app.rs"]
+mod salvo_app;
+#[allow(dead_code)]
+#[path = "../src/salvo_middleware.rs"]
+mod salvo_middleware;
+#[path = "../src/salvo_routes/mod.rs"]
+mod salvo_routes;
+#[allow(dead_code)]
+#[path = "../src/salvo_support.rs"]
+mod salvo_support;
+#[allow(dead_code)]
+#[path = "../src/salvo_version.rs"]
+mod salvo_version;
+
+#[path = "support/listener.rs"]
+mod listener;
+
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, SystemTime};
 
-use axum::{
-    Router,
-    body::Body,
-    http::{HeaderMap, Request, StatusCode, header},
-};
 use honkbox_api_types::ModelCatalog;
 use honkbox_audio_worker::{StubStt, StubTts};
 use honkbox_llm_worker::StubLlm;
+use listener::TestServer;
+use reqwest::StatusCode;
+use reqwest::header::{CONTENT_DISPOSITION, CONTENT_TYPE, HeaderMap};
 use serde_json::Value;
-use tower::ServiceExt as _;
 
-use routes::{AppConfig, AuthConfig, app};
+use routes::{AppConfig, AuthConfig};
 
 const ID_A: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
 const ID_B: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
@@ -81,8 +98,8 @@ fn tmp_dir(name: &str) -> PathBuf {
     dir
 }
 
-fn app_with(data_dir: Option<PathBuf>) -> Router {
-    app(AppConfig {
+async fn app_with(data_dir: Option<PathBuf>) -> TestServer {
+    let config = Arc::new(AppConfig {
         auth: AuthConfig::default(),
         dev: false,
         web_dist_dir: "web-dist".into(),
@@ -117,7 +134,8 @@ fn app_with(data_dir: Option<PathBuf>) -> Router {
             data_dir,
             crate::config::DEFAULT_ARTIFACT_MAX_BYTES,
         )),
-    })
+    });
+    TestServer::start(salvo_app::router(&config)).await
 }
 
 /// Create one job bundle with the given top-level files.
@@ -130,23 +148,10 @@ fn bundle(root: &Path, id: &str, files: &[(&str, &[u8])]) -> PathBuf {
     dir
 }
 
-/// GET a route on the router; no network, no fixed port.
-async fn get(app: Router, uri: &str) -> (StatusCode, HeaderMap, Vec<u8>) {
-    let response = app
-        .oneshot(
-            Request::builder()
-                .uri(uri)
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("response");
-    let status = response.status();
-    let headers = response.headers().clone();
-    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
-        .await
-        .expect("body");
-    (status, headers, body.to_vec())
+/// GET a route on the test server.
+async fn get(server: &TestServer, uri: &str) -> (StatusCode, HeaderMap, Vec<u8>) {
+    let response = server.get(uri).await;
+    (response.status, response.headers, response.body)
 }
 
 /// The named code from an `OpenAI` error envelope.
@@ -190,20 +195,20 @@ async fn zip_bytes_are_deterministic_across_runs() {
         .expect("set mtime");
 
     let (status, headers, first) = get(
-        app_with(Some(root_a.clone())),
+        &app_with(Some(root_a.clone())).await,
         &format!("/v1/jobs/{ID_A}/bundle.zip"),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(headers[header::CONTENT_TYPE], "application/zip");
+    assert_eq!(headers[CONTENT_TYPE], "application/zip");
     assert!(
-        headers[header::CONTENT_DISPOSITION]
+        headers[CONTENT_DISPOSITION]
             .to_str()
             .expect("disposition")
             .contains("job-bundle.zip")
     );
     let (status, _, second) = get(
-        app_with(Some(root_b.clone())),
+        &app_with(Some(root_b.clone())).await,
         &format!("/v1/jobs/{ID_B}/bundle.zip"),
     )
     .await;
@@ -242,22 +247,23 @@ async fn content_route_serves_only_allowlisted_names() {
             ("output.glb", b"glb"),
             ("output_turntable.webp", b"webp"),
             ("secret.txt", b"secret"),
+            ("status.json", br#"{"status":"done"}"#),
         ],
     );
-    let app = app_with(Some(root.clone()));
+    let app = app_with(Some(root.clone())).await;
     for (name, expected) in [
         ("manifest.json", manifest.as_slice()),
         ("output.glb", b"glb".as_slice()),
         ("output_turntable.webp", b"webp".as_slice()),
+        ("status.json", br#"{"status":"done"}"#.as_slice()),
     ] {
-        let (status, headers, body) =
-            get(app.clone(), &format!("/v1/jobs/{ID_A}/content/{name}")).await;
+        let (status, headers, body) = get(&app, &format!("/v1/jobs/{ID_A}/content/{name}")).await;
         assert_eq!(status, StatusCode::OK, "allowlisted {name}");
         assert_eq!(body, expected);
-        assert!(headers.contains_key(header::CONTENT_TYPE));
+        assert!(headers.contains_key(CONTENT_TYPE));
     }
     for name in ["secret.txt", "nested%2Fsecret.txt", "output.obj"] {
-        let (status, _, body) = get(app.clone(), &format!("/v1/jobs/{ID_A}/content/{name}")).await;
+        let (status, _, body) = get(&app, &format!("/v1/jobs/{ID_A}/content/{name}")).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "rejected {name}");
         assert_eq!(code(&body), "invalid_job_content_name");
         assert_no_host_path(&body, &root);
@@ -265,38 +271,41 @@ async fn content_route_serves_only_allowlisted_names() {
 }
 
 /// A failed job has no manifest: its terminal record is still fetchable,
-/// and the ZIP contains that record alone — no stale artifact rides along.
+/// and the ZIP stays a flat snapshot of the bundle directory.
 #[tokio::test]
-async fn failed_job_exposes_only_its_terminal_record() {
+async fn manifestless_zip_is_a_flat_snapshot() {
     let root = tmp_dir("failed-status");
     let status = br#"{"status":"failed","error":"boom"}"#;
     bundle(
         &root,
         ID_A,
-        &[("status.json", status), ("stale.glb", b"leftover")],
+        &[
+            ("status.json", status),
+            ("stale.glb", b"leftover"),
+            ("stale.glb.part", b"incomplete"),
+        ],
     );
-    let app = app_with(Some(root.clone()));
-    let (code, _, body) = get(app.clone(), &format!("/v1/jobs/{ID_A}/content/status.json")).await;
-    assert_eq!(code, StatusCode::OK);
+    let app = app_with(Some(root.clone())).await;
+    let (status_code, _, body) = get(&app, &format!("/v1/jobs/{ID_A}/content/status.json")).await;
+    assert_eq!(status_code, StatusCode::OK);
     assert_eq!(body, status.as_slice());
-    let (code, _, _) = get(
-        app.clone(),
-        &format!("/v1/jobs/{ID_A}/content/manifest.json"),
-    )
-    .await;
-    assert_eq!(code, StatusCode::NOT_FOUND);
-    let (code, _, body) = get(app, &format!("/v1/jobs/{ID_A}/bundle.zip")).await;
+    for name in ["manifest.json", "output.glb"] {
+        let (status, _, body) = get(&app, &format!("/v1/jobs/{ID_A}/content/{name}")).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "manifest-less {name}");
+        assert_eq!(code(&body), "job_content_not_found");
+    }
+    let (code, _, body) = get(&app, &format!("/v1/jobs/{ID_A}/bundle.zip")).await;
     assert_eq!(code, StatusCode::OK);
     assert_no_host_path(&body, &root);
     let mut archive = zip::ZipArchive::new(Cursor::new(body)).expect("zip archive");
     let names: Vec<String> = (0..archive.len())
         .map(|i| archive.by_index(i).expect("zip entry").name().to_owned())
         .collect();
-    assert_eq!(names, vec!["status.json"]);
+    assert_eq!(names, vec!["stale.glb", "status.json"]);
 }
 
-/// The ZIP uses the same closed allowlist as the single-file route: an
-/// unlisted file is invisible even though it sits in the bundle directory.
+/// The ZIP keeps its historical flat snapshot: a manifest-listed artifact
+/// and any sidecar files in the bundle travel together.
 #[tokio::test]
 async fn zip_never_includes_unlisted_files() {
     let root = tmp_dir("zip-allowlist");
@@ -313,7 +322,7 @@ async fn zip_never_includes_unlisted_files() {
         ],
     );
     let (status, _, body) = get(
-        app_with(Some(root.clone())),
+        &app_with(Some(root.clone())).await,
         &format!("/v1/jobs/{ID_A}/bundle.zip"),
     )
     .await;
@@ -323,19 +332,19 @@ async fn zip_never_includes_unlisted_files() {
     let names: Vec<String> = (0..archive.len())
         .map(|i| archive.by_index(i).expect("zip entry").name().to_owned())
         .collect();
-    assert_eq!(names, vec!["manifest.json", "output.glb"]);
+    assert_eq!(names, vec!["manifest.json", "output.glb", "secret.txt"]);
 }
 
 #[tokio::test]
 async fn invalid_ulid_is_a_named_400() {
     let root = tmp_dir("invalid-id");
-    let app = app_with(Some(root.clone()));
+    let app = app_with(Some(root.clone())).await;
     for uri in [
         "/v1/jobs/short/bundle.zip".to_owned(),
         format!("/v1/jobs/{}/bundle.zip", "x".repeat(27)),
         "/v1/jobs/not-a-ulid/content/manifest.json".to_owned(),
     ] {
-        let (status, _, body) = get(app.clone(), &uri).await;
+        let (status, _, body) = get(&app, &uri).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}");
         assert_eq!(code(&body), "invalid_job_id");
         assert_no_host_path(&body, &root);
@@ -347,22 +356,22 @@ async fn missing_job_and_missing_data_dir_are_404() {
     let root = tmp_dir("missing-job");
     // A different job exists in the same data dir: the miss is per-job.
     bundle(&root, ID_A, &[("manifest.json", b"{}")]);
-    let app = app_with(Some(root.clone()));
+    let app = app_with(Some(root.clone())).await;
     for uri in [
         format!("/v1/jobs/{ID_B}/bundle.zip"),
         format!("/v1/jobs/{ID_B}/content/manifest.json"),
     ] {
-        let (status, _, body) = get(app.clone(), &uri).await;
+        let (status, _, body) = get(&app, &uri).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
         assert_eq!(code(&body), "job_content_not_found");
         assert_no_host_path(&body, &root);
     }
-    let no_data = app_with(None);
+    let no_data = app_with(None).await;
     for uri in [
         format!("/v1/jobs/{ID_A}/bundle.zip"),
         format!("/v1/jobs/{ID_A}/content/manifest.json"),
     ] {
-        let (status, _, body) = get(no_data.clone(), &uri).await;
+        let (status, _, body) = get(&no_data, &uri).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
         assert_eq!(code(&body), "job_content_not_found");
     }
@@ -377,7 +386,7 @@ async fn missing_file_is_404() {
         &[("manifest.json", br#"{"artifacts":[{"name":"output.glb"}]}"#)],
     );
     let (status, _, body) = get(
-        app_with(Some(root.clone())),
+        &app_with(Some(root.clone())).await,
         &format!("/v1/jobs/{ID_A}/content/output.glb"),
     )
     .await;
@@ -400,12 +409,35 @@ async fn oversized_file_is_413() {
         .expect("set sparse length");
     drop(file);
     let (status, _, body) = get(
-        app_with(Some(root.clone())),
+        &app_with(Some(root.clone())).await,
         &format!("/v1/jobs/{ID_A}/content/output.glb"),
     )
     .await;
     assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
     assert_eq!(code(&body), "job_content_too_large");
+    assert_no_host_path(&body, &root);
+}
+
+#[tokio::test]
+async fn oversized_manifest_is_not_treated_as_published() {
+    let root = tmp_dir("oversized-manifest");
+    let mut manifest = br#"{"artifacts":[{"name":"output.glb"}]}"#.to_vec();
+    manifest.resize(1024 * 1024 + 1, b' ');
+    bundle(
+        &root,
+        ID_A,
+        &[
+            ("manifest.json", &manifest),
+            ("ops.json", br#"{"outcome":"done"}"#),
+        ],
+    );
+    let (status, _, body) = get(
+        &app_with(Some(root.clone())).await,
+        &format!("/v1/jobs/{ID_A}/bundle.zip"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(code(&body), "publication_incomplete");
     assert_no_host_path(&body, &root);
 }
 
@@ -419,7 +451,7 @@ async fn symlinked_content_name_is_404() {
     std::os::unix::fs::symlink(&secret, dir.join("manifest.json")).expect("symlink");
 
     let (status, _, body) = get(
-        app_with(Some(root.clone())),
+        &app_with(Some(root.clone())).await,
         &format!("/v1/jobs/{ID_A}/content/manifest.json"),
     )
     .await;

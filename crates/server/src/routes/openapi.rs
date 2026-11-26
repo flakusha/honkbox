@@ -6,35 +6,43 @@ use honkbox_api_types::{
     BlenderBakeMap, BlenderEngine, BlenderJobAccepted, BlenderJobCompletion,
     BlenderJobCompletionArtifact, BlenderJobCompletionInput, BlenderJobCompletionJob,
     BlenderJobCompletionProgress, BlenderJobInput, BlenderJobParams, BlenderJobRequest,
-    BlenderLimitsCapability, BlenderMeshFormat, BlenderOutput, BlenderStage, Capabilities,
-    CatalogEntry, CatalogList, CatalogLocal, ChatMessage, ChatRequest, ChatResponse, ChatRole,
-    ChatTool, CompressionRange, ControlNetFeature, DeltaFunction, DeltaToolCall, DownloadAccepted,
-    DownloadKind, DownloadList, DownloadRequest, DownloadState, DownloadStatus, EmbeddingsData,
-    EmbeddingsInput, EmbeddingsRequest, EmbeddingsResponse, EmbeddingsUsage, ExternalTool,
-    ExternalToolsCapability, FeatureFlags, FinishReason, FizgigTrainAccepted, FizgigTrainRequest,
-    FizgigTrainStatus, FormatLimits, Formats, FunctionCall, FunctionDefinition, GenerationRecord,
-    GenerationRecordList, GgufMetadata, Health, ImageArtifact, ImageB64, ImageOpArtifact,
-    ImageOpCommand, ImageOpCrop, ImageOpInput, ImageOpKind, ImageOpOutput, ImageOpRequest,
-    ImageOpResize, ImageOpResponse, ImageOpRotate, ImageOpsCapability, ImagesGenerationRequest,
-    ImagesGenerationResponse, ImagesHiresFix, ImagesLora, JobArtifactRef, JobCancelResult,
-    JobEvent, JobEventType, JobInfo, JobList, JsonSchemaSpec, LicenseCapability, LicenseSummaryRow,
-    MemoryCapacity, MemoryGpu, MemoryInfo, MeshExternalCapability, ModelCapabilities, ModelCatalog,
-    ModelCatalogEntry, ModelDeleteResult, ModelKind, ModelMetadata, ModelModalities, NamedFunction,
-    NsfwAnnotation, NsfwCapability, OcrEngineMeta, OcrIngestMode, OcrIngestRequest, OcrJobAccepted,
-    OcrPage, OcrRegion, OcrResult, OpenAiChatCompletion, OpenAiChatRequest, OpenAiChoice,
-    OpenAiChunk, OpenAiChunkChoice, OpenAiDelta, OpenAiError, OpenAiUsage, OutputFormatCapability,
-    Pill, QueueCapabilities, QueueJob, QueueKindCapacity, QueueSnapshot, RecKind,
-    RecognitionEngineMeta, RecognitionFeature, RecognitionPage, RecognitionRegion,
-    RecognizeRequest, RecognizeResult, RerankItem, RerankRequest, RerankResult, ResidentModel,
-    ResponseFormat, ResponseFormatType, RunningList, RunningModel, SafetensorsMetadata,
     ScopeCapability, ServerInfo, SignedUrlCapability, SpeechRequest, StorageCapability,
     SynthesizeRequest, TexturePostprocessCapability, ToolCall, ToolCallType, ToolCallingCapability,
     ToolChoiceSpec, ToolType, Transcript, TranscriptSegment, TranscriptionText,
     TranscriptionVerbose, UnloadAllResult, UnloadResult, Version, VisionFeature, Voice, VoiceList,
 };
 use honkbox_api_types::{
-    ComfyUiHistory, ComfyUiProgress, ComfyUiQueue, ComfyUiStatus, ManagedApp, ManagedAppList,
+    BlenderLimitsCapability, BlenderMeshFormat, BlenderOutput, BlenderStage, BlockDescriptor,
+    BlockDescriptorList, BlockEffect, BlockLimits, BlockPortType, BlockRef, BlockRequirement,
+    BlockValue, BlockVerification, BlockVerificationState, Capabilities, CatalogEntry, CatalogList,
+    CatalogLocal, ChatMessage, ChatRequest, ChatResponse, ChatRole, ChatTool, ComfyUiHistory,
+    ComfyUiProgress, ComfyUiQueue, ComfyUiStatus, CommandBlocksCapability, CommandInput,
+    CommandRequest, CommandResponse, CommandStage, CommandStageResult, CompressionRange,
+    ControlNetFeature, DeltaFunction, DeltaToolCall, DownloadAccepted, DownloadKind, DownloadList,
+    DownloadRequest, DownloadState, DownloadStatus, EmbeddingsData, EmbeddingsInput,
+    EmbeddingsRequest, EmbeddingsResponse, EmbeddingsUsage, ExternalTool, ExternalToolsCapability,
+    FeatureFlags, FinishReason, FizgigTrainAccepted, FizgigTrainRequest, FizgigTrainStatus,
+    FormatLimits, Formats, FunctionCall, FunctionDefinition, GenerationRecord,
+    GenerationRecordList, GgufMetadata, Health, ImageArtifact, ImageB64, ImageOpArtifact,
+    ImageOpCommand, ImageOpCrop, ImageOpInput, ImageOpKind, ImageOpOutput, ImageOpRequest,
+    ImageOpResize, ImageOpResponse, ImageOpRotate, ImageOpsCapability, ImagesGenerationRequest,
+    ImagesGenerationResponse, ImagesHiresFix, ImagesLora, JobArtifactRef, JobCancelResult,
+    JobEvent, JobEventType, JobInfo, JobList, JsonSchemaSpec, LicenseCapability, LicenseSummaryRow,
+    ManagedApp, ManagedAppList, MemoryCapacity, MemoryGpu, MemoryInfo, MeshExternalCapability,
+    ModelCapabilities, ModelCatalog, ModelCatalogEntry, ModelDeleteResult, ModelKind,
+    ModelMetadata, ModelModalities, NamedFunction, NsfwAnnotation, NsfwCapability, OcrEngineMeta,
+    OcrIngestMode, OcrIngestRequest, OcrJobAccepted, OcrPage, OcrRegion, OcrResult,
+    OpenAiChatCompletion, OpenAiChatRequest, OpenAiChoice, OpenAiChunk, OpenAiChunkChoice,
+    OpenAiDelta, OpenAiError, OpenAiUsage, OpenScadEngine, OpenScadJobAccepted,
+    OpenScadJobCompletion, OpenScadJobCompletionArtifact, OpenScadJobCompletionJob,
+    OpenScadJobCompletionStats, OpenScadJobRequest, OpenScadLimitsCapability, OpenScadOutput,
+    OpenScadProp, OutputFormatCapability, Pill, PortDescriptor, QueueCapabilities, QueueJob,
+    QueueKindCapacity, QueueSnapshot, RecKind, RecognitionEngineMeta, RecognitionFeature,
+    RecognitionPage, RecognitionRegion, RecognizeRequest, RecognizeResult, RerankItem,
+    RerankRequest, RerankResult, ResidentModel, ResponseFormat, ResponseFormatType, RunningList,
+    RunningModel, SafetensorsMetadata, ScenarioDescriptor, ScenarioDescriptorList,
 };
+use honkbox_api_types::{PrefixLayoutDiagnostic, PrefixLayoutSpec};
 use rust_embed::Embed;
 use utoipa::OpenApi;
 
@@ -58,14 +66,17 @@ pub struct EmbeddedUi;
         get_memory,
         openapi_json,
         metrics_endpoint,
-        get_status_warnings_axum,
+        get_status_warnings,
         post_chat,
         post_chat_stream,
         post_chat_completions,
         post_images_generations,
         post_images_edits,
         post_image_ops,
+        post_commands,
         post_blender_job,
+        post_comfyui_job,
+        post_openscad_job,
         post_texture_postprocess,
         post_shader_validate,
         post_transcribe,
@@ -116,13 +127,38 @@ pub struct EmbeddedUi;
         get_comfyui_status,
         get_comfyui_queue,
         get_comfyui_history,
-        get_comfyui_view
+        get_comfyui_view,
+        get_blocks,
+        get_block,
+        get_block_version,
+        get_scenarios,
+        get_scenario_version
     ),
     components(schemas(
+        BlockDescriptor,
+        BlockDescriptorList,
+        PortDescriptor,
+        BlockPortType,
+        BlockValue,
+        BlockEffect,
+        BlockLimits,
+        BlockVerification,
+        BlockVerificationState,
+        BlockRequirement,
+        BlockRef,
+        ScenarioDescriptor,
+        ScenarioDescriptorList,
+        CommandBlocksCapability,
+        CommandInput,
+        CommandStage,
+        CommandRequest,
+        CommandStageResult,
+        CommandResponse,
         Health,
         Version,
         Capabilities,
         BlenderLimitsCapability,
+        OpenScadLimitsCapability,
         ServerInfo,
         FeatureFlags,
         AudioCppCapabilities,
@@ -138,6 +174,7 @@ pub struct EmbeddedUi;
         QueueKindCapacity,
         ChatMessage,
         ChatRequest,
+        PrefixLayoutSpec,
         ChatResponse,
         ChatRole,
         Transcript,
@@ -163,6 +200,7 @@ pub struct EmbeddedUi;
         MemoryCapacity,
         MemoryGpu,
         MemoryInfo,
+        PrefixLayoutDiagnostic,
         RunningModel,
         RunningList,
         OpenAiChatRequest,
@@ -266,6 +304,15 @@ pub struct EmbeddedUi;
         BlenderJobCompletionInput,
         BlenderJobCompletionArtifact,
         BlenderJobCompletionProgress,
+        OpenScadJobRequest,
+        OpenScadProp,
+        OpenScadEngine,
+        OpenScadOutput,
+        OpenScadJobAccepted,
+        OpenScadJobCompletion,
+        OpenScadJobCompletionJob,
+        OpenScadJobCompletionArtifact,
+        OpenScadJobCompletionStats,
         NsfwCapability,
         NsfwAnnotation,
         MeshExternalCapability,
@@ -292,6 +339,46 @@ pub struct EmbeddedUi;
         ComfyUiQueue,
         ComfyUiProgress,
         ComfyUiHistory
-    ))
+    )),
+    modifiers(&ApiDoc),
 )]
 pub struct ApiDoc;
+
+impl utoipa::Modify for ApiDoc {
+    fn modify(&self, doc: &mut utoipa::openapi::OpenApi) {
+        let Some(components) = doc.components.as_mut() else {
+            return;
+        };
+        let Some(schema) = components.schemas.get_mut("JobInfo") else {
+            return;
+        };
+        let utoipa::openapi::RefOr::T(utoipa::openapi::Schema::Object(object)) = schema else {
+            return;
+        };
+        let nullable = |description: &'static str, base: utoipa::openapi::schema::Type| {
+            utoipa::openapi::ObjectBuilder::new()
+                .schema_type(
+                    [base, utoipa::openapi::schema::Type::Null]
+                        .into_iter()
+                        .collect::<utoipa::openapi::schema::SchemaType>(),
+                )
+                .description(Some(description))
+                .build()
+                .into()
+        };
+        object.properties.insert(
+            "phase".to_owned(),
+            nullable(
+                "Coarse lifecycle phase at snapshot time (additive). `running` and `cancel_requested` are derived from the cancel token at snapshot time; a marked token is a request, never proof of an early stop.",
+                utoipa::openapi::schema::Type::String,
+            ),
+        );
+        object.properties.insert(
+            "cancelled_token".to_owned(),
+            nullable(
+                "Whether a cancel token was marked at snapshot time (additive). Independent of `interruptible` and of whether work stopped early.",
+                utoipa::openapi::schema::Type::Boolean,
+            ),
+        );
+    }
+}
