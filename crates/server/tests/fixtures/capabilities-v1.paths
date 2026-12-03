@@ -20,11 +20,15 @@ features.events
 features.experimental_ash_sd
 features.fizgig
 features.jobs
+features.kv_quant
 features.lora
+features.moe_cache
 features.openscad
 features.python_sidecar
 features.rerank
 features.residency_control
+features.spec_decoding.enabled
+features.spec_decoding.max_draft
 features.texture_postprocess
 features.vad
 features.video

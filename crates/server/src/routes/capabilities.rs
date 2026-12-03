@@ -183,8 +183,9 @@ pub(crate) fn runtime_spec_decode_settings()
 }
 
 /// The pure `features.moe_cache` builder: compiled feature AND configured
-/// knobs (config-only; no request override). Split out so the bin unittests
-/// can pin the truth table without a live `AppConfig`.
+/// knobs (config-only; no request override), and only on a backend that owns
+/// a llama.cpp-style expert cache. Split out so the bin unittests can pin the
+/// truth table without a live `AppConfig`.
 #[must_use]
 pub(crate) fn moe_cache_feature(
     compiled: bool,
@@ -195,10 +196,25 @@ pub(crate) fn moe_cache_feature(
 
 /// Whether the real llama.cpp pipeline backs this build's chat routes: the
 /// static pipeline's backend id (`llama-cpp-vulkan` / `llama-cpp-cuda`) or
-/// an active swap manager (whose loader always builds `LlamaCppLlm`). Stub
-/// and attached backends advertise none of the KV-quant types beyond `f16`.
+/// an active swap manager (whose loader always builds `LlamaCppLlm`). Stub,
+/// attached and Ash backends advertise none of the llama.cpp-only features
+/// (`KV`-quant types beyond `f16`, speculative decoding, the expert cache).
 pub(crate) fn llama_cpp_serves_chat(config: &super::AppConfig) -> bool {
-    config.llm.backend_id().starts_with("llama-cpp") || config.swap.is_some()
+    llama_cpp_serves(config.llm.backend_id(), config.swap.is_some())
+}
+
+/// The pure backend predicate behind [`llama_cpp_serves_chat`]: a
+/// `llama-cpp*` static pipeline, or any static pipeline with an active swap
+/// manager (whose loader always builds `LlamaCppLlm`).
+#[must_use]
+pub(crate) fn llama_cpp_serves(backend_id: &str, swap_active: bool) -> bool {
+    backend_id.starts_with("llama-cpp") || swap_active
+}
+
+/// Whether the direct-Vulkan Ash LLM pipeline backs this build's chat routes
+/// (no llama.cpp swap manager overriding it).
+pub(crate) fn ash_llm_serves_chat(config: &super::AppConfig) -> bool {
+    config.llm.backend_id() == "ash-llm" && config.swap.is_none()
 }
 
 /// The pure `features.kv_quant` builder: `f16` is always advertised (the
@@ -240,9 +256,19 @@ pub(crate) fn llm_feature_advertisement(config: &super::AppConfig) -> LlmFeature
     // `[llm.spec_decode]` block. The bound is the configured `n_draft_max`
     // (the request `features.spec_decoding.max_draft` may only narrow it).
     let spec = runtime_spec_decode_settings();
-    let spec_configured = SPEC_DECODE_COMPILED && spec.is_some();
+    let llama = llama_cpp_serves_chat(config);
+    let ash = ash_llm_serves_chat(config);
+    // Speculative decoding is a llama.cpp compile/config fact: advertised
+    // only when the llama.cpp pipeline actually serves chat.
+    let spec_configured = SPEC_DECODE_COMPILED && spec.is_some() && llama;
     LlmFeatureAdvertisement {
-        kv_quant: kv_quant_types(llama_cpp_serves_chat(config)),
+        // Ash LLM does not expose KV-cache quantization knobs yet; advertise
+        // none so per-request `features.kv_cache_quant` fails closed with 400.
+        kv_quant: if ash {
+            Vec::new()
+        } else {
+            kv_quant_types(llama)
+        },
         spec_enabled: spec_configured,
         spec_max_draft: if spec_configured {
             spec.map_or(0, |s| s.n_draft_max)
@@ -289,6 +315,7 @@ pub(crate) fn capabilities_document(config: &super::AppConfig) -> Capabilities {
     // Derived at request time: the JWT arm counts when `[auth] jwt_*`
     // configures material, the env-key arm counts while its env var holds a
     // value — so rotation/unset flips `both` to `jwt` with no restart.
+    let ash_llm = ash_llm_serves_chat(config);
     let auth_mode = match config.auth.mode {
         super::AuthMode::None => "none",
         super::AuthMode::Bearer => match (env_key_usable(config), config.auth.jwt.enabled()) {
@@ -306,10 +333,12 @@ pub(crate) fn capabilities_document(config: &super::AppConfig) -> Capabilities {
         features: FeatureFlags {
             // Same compile probe the catalog's `capabilities.vision` uses
             // (routes' vision gate) and the named `vision_unsupported` 400
-            // backs — a text-only build reports `false` here.
+            // backs — a text-only build reports `false` here, and the Ash
+            // LLM backend advertises no vision support until its multimodal
+            // path lands.
             vision: VisionFeature {
-                built: honkbox_llm_worker::VISION_COMPILED,
-                models: vision_models,
+                built: honkbox_llm_worker::VISION_COMPILED && !ash_llm,
+                models: if ash_llm { 0 } else { vision_models },
             },
             controlnet: ControlNetFeature {
                 available: controlnet_available,
@@ -347,7 +376,7 @@ pub(crate) fn capabilities_document(config: &super::AppConfig) -> Capabilities {
             // `[llm] moe_cache_*` knob being set — config-only knobs, no
             // request override (TASK-llm-moe-cache-exposure).
             moe_cache: moe_cache_feature(
-                honkbox_llm_worker::MOE_CACHE_COMPILED,
+                honkbox_llm_worker::MOE_CACHE_COMPILED && llama_cpp_serves_chat(config),
                 runtime_moe_cache_settings(),
             ),
             // KV quantization types + speculative decoding: the SAME
@@ -433,7 +462,8 @@ pub(crate) fn capabilities_document(config: &super::AppConfig) -> Capabilities {
         // from the `ToolChoiceSpec` vocabulary consts — the same type the
         // `resolve_constraints` clamp is defined against — so the document
         // cannot drift from what `/v1/chat/completions` actually does.
-        tools: Some(ToolCallingCapability::chat_routes()),
+        // Omitted when the Ash LLM backend serves chat (no tool-calling yet).
+        tools: (!ash_llm).then(ToolCallingCapability::chat_routes),
         // Recognition honesty: the SAME `serves` predicate the route uses
         // for its named 501 drives both flags. A stub fallback therefore
         // advertises nothing, and `ocr` stays false until a real backend is
@@ -560,5 +590,20 @@ mod moe_cache_tests {
         assert_eq!(advert.spec_enabled, SPEC_DECODE_COMPILED);
         assert_eq!(advert.spec_max_draft, 0);
         assert!(advert.kv_quant.contains(&"f16"));
+    }
+
+    /// Every non-llama.cpp backend is excluded from the llama.cpp-only
+    /// feature set ([`kv_quant_types`] widening, speculative decoding, the
+    /// expert cache all key on this predicate): the stub, the attached
+    /// `llama-server`, and the `ash-llm` placeholder all report `false`.
+    #[test]
+    fn non_llama_backends_do_not_serve_llama_cpp_features() {
+        assert!(!llama_cpp_serves("stub-llm", false));
+        assert!(!llama_cpp_serves("llama-server-attached", false));
+        assert!(!llama_cpp_serves("ash-llm", false));
+        assert!(llama_cpp_serves("llama-cpp-vulkan", false));
+        assert!(llama_cpp_serves("llama-cpp-cuda", false));
+        // An active swap manager always loads llama.cpp.
+        assert!(llama_cpp_serves("stub-llm", true));
     }
 }

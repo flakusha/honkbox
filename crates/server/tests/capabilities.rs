@@ -1296,3 +1296,60 @@ async fn capabilities_key_paths_match_golden_fixture() {
         "\nactual contract paths:\n{actual}\n"
     );
 }
+
+/// Minimal `LlmPipeline` reporting `backend_id() == "ash-llm"` so the
+/// capabilities contract test can verify Ash LLM honesty without a GPU or
+/// the opt-in `ash-llm` feature.
+struct FakeAshLlm;
+
+impl honkbox_llm_worker::LlmPipeline for FakeAshLlm {
+    fn complete(
+        &self,
+        _req: &honkbox_llm_worker::ChatRequest,
+    ) -> Result<honkbox_llm_worker::ChatResponse, honkbox_llm_worker::LlmError> {
+        Err(honkbox_llm_worker::LlmError::Load(
+            "ash-llm placeholder".to_owned(),
+        ))
+    }
+
+    fn complete_stream(
+        &self,
+        _req: &honkbox_llm_worker::ChatRequest,
+        _sink: &mut dyn FnMut(&str),
+    ) -> Result<honkbox_llm_worker::ChatResponse, honkbox_llm_worker::LlmError> {
+        Err(honkbox_llm_worker::LlmError::Load(
+            "ash-llm placeholder".to_owned(),
+        ))
+    }
+
+    fn backend_id(&self) -> &'static str {
+        "ash-llm"
+    }
+}
+
+/// TASK-ash-llm-capabilities-honesty: when the Ash LLM backend serves chat,
+/// llama.cpp-only knobs (`spec_decoding`, `kv_quant`, `moe_cache`) plus
+/// unimplemented `vision` and `tools` surfaces report false/absent, and
+/// chat requests asking for those features fail closed with 400.
+#[tokio::test]
+async fn ash_llm_capabilities_are_honest() {
+    let _guard = SLOT_LOCK.lock().await;
+    let mut cfg = base_config(
+        catalog_with(&[llm_entry("llm:v.gguf", true)]),
+        Arc::new(honkbox_sd_core::StubPipeline),
+    );
+    cfg.llm = Arc::new(FakeAshLlm);
+    let app = Arc::new(cfg);
+
+    let doc = get_capabilities(&app).await;
+    assert_eq!(doc["features"]["spec_decoding"]["enabled"], false);
+    assert_eq!(doc["features"]["spec_decoding"]["max_draft"], 0);
+    assert_eq!(doc["features"]["kv_quant"], json!([]));
+    assert_eq!(doc["features"]["moe_cache"], false);
+    assert_eq!(doc["features"]["vision"]["built"], false);
+    assert_eq!(doc["features"]["vision"]["models"], 0);
+    assert!(
+        doc.get("tools").is_none(),
+        "Ash LLM must omit tool-calling capability until implemented: {doc}"
+    );
+}
