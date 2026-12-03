@@ -334,6 +334,7 @@ impl Registry {
     /// tool that hangs until the probe timeout must not serialize the other.
     /// The blocking chain runs on `spawn_blocking`, so it never occupies a
     /// runtime worker.
+    #[allow(clippy::too_many_lines)] // nine bounded probes in one join
     pub async fn reload(&mut self) {
         let blender = tokio::task::spawn_blocking({
             let config = self.config.clone();
