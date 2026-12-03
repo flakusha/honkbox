@@ -744,6 +744,7 @@ pub(crate) async fn post_images_edits(
             artifacts: (!artifacts.is_empty()).then_some(artifacts),
             bundle,
             job_id: (delivery == DeliveryMode::Artifact).then(|| job.id().to_owned()),
+            batch_failures: None,
         }),
         job.id(),
     )

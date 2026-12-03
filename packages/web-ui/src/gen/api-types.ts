@@ -623,6 +623,13 @@ export type ImagesGenerationRequest = {
    */
   n?: number | null;
   /**
+   * Bounded batch size (1-16): render this many seeded variants under one
+   * job and GPU lease, in one bundle with a contact-sheet artifact.
+   * Out-of-range values and an explicit `n` alongside `batch` are named
+   * 400s (never clamped). Omitted = the ordinary single-request `n` path.
+   */
+  batch?: number | null;
+  /**
    * Output encoding; only `"b64_json"` is supported.
    */
   response_format?: string | null;
@@ -782,6 +789,21 @@ export type ImageArtifact = {
    */
   job_id: string;
 };
+
+export type ImageVariantFailure = {
+  /**
+   * Zero-based variant index in the requested batch.
+   */
+  index: number;
+  /**
+   * Seed the variant would have used (`seed_base + index`).
+   */
+  seed: bigint;
+  /**
+   * Backend error, verbatim (no caller prompt or image bytes).
+   */
+  error: string;
+};
 export type ImagesGenerationResponse = {
   /**
    * Creation time, Unix seconds.
@@ -795,6 +817,11 @@ export type ImagesGenerationResponse = {
    * Advisory notes (`LoRA` license surfacing); omitted when empty.
    */
   warnings: Array<string> | null;
+  /**
+   * Failed batch variants; omitted on non-batch requests and when every
+   * variant rendered.
+   */
+  batch_failures: Array<ImageVariantFailure> | null;
   /**
    * Artifact-mode image descriptors; omitted for inline delivery.
    */

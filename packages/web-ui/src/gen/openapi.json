@@ -6844,13 +6844,49 @@
           }
         }
       },
+      "ImageVariantFailure": {
+        "type": "object",
+        "description": "One variant a batched generation could not render. Batch responses keep\nthe successful results and name every failed variant; the contact sheet\nmarks its empty cell.",
+        "required": [
+          "index",
+          "seed",
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "type": "string",
+            "description": "Backend error, verbatim (no caller prompt or image bytes)."
+          },
+          "index": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Zero-based variant index in the requested batch.",
+            "minimum": 0
+          },
+          "seed": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Seed the variant would have used (`seed_base + index`).",
+            "minimum": 0
+          }
+        }
+      },
       "ImagesGenerationRequest": {
         "type": "object",
-        "description": "`POST /v1/images/generations` request (REQ-10). `OpenAI` shape: `prompt`\nrequired; `model` optional (server default SD pipeline); `size` is\n`\"WxH\"` pixels (default `1024x1024`, longest edge capped by sd-core);\n`n` defaults to 1 and is clamped (never rejected) to 4;\n`response_format` currently only accepts `\"b64_json\"`.\n\nRecipe overrides (all optional; omitting every one is byte-identical to\nthe pre-passthrough fixed recipe: euler sampler, `normal`/discrete\nscheduler, CFG 7.0, server-chosen seed base):\n- `sampler`: one of the sd.cpp sampler names; an unknown name is a 400\n  naming it (accepted list comes from sd-core `SAMPLER_NAMES`).\n- `scheduler`: one of the sd.cpp scheduler names; unknown name = 400.\n- `cfg_scale`: classifier-free guidance scale in `[1.0, 30.0]`; outside\n  the range is a 400 (rejected, never silently clamped).\n- `negative_prompt`: text steered away from in CFG models.\n- `seed`: RNG base; per-image seed = `seed + i`. Omitted = the\n  server-chosen fixed base (deterministic, like today).\n- `loras`: per-request `LoRA` adapters (max 2; each `slug` resolves\n  against catalog entries of kind `lora` by slug or alias — unknown\n  names are a 400 naming the offender). `strength` is the adapter\n  multiplier, default 1.0, accepted range `[-2.0, 2.0]` (out of range\n  is a 400, never clamped). Weight licensing is the operator's\n  responsibility: honkbox never bundles `LoRA` weights, and the curated\n  catalog `license` is surfaced as a response warning when known — a\n  missing license means all-rights-reserved, i.e. local-only use\n  (ReviewedLicense-AGPL §2b/§2c). The high-noise adapter split is not\n  exposed; requests always apply adapters as standard `LoRA`s. Base-model\n  mismatch cannot be detected today (no base tags are recorded on scan\n  entries or `LoRA` files), so it is neither warned about nor rejected.\n\n**Named recipes and precedence**: `recipe` selects a curated bundle\n(sampler/scheduler/cfg/steps for a checkpoint family; names come from\nsd-core's supported enums and mirror the vendored stable-diffusion.cpp\npresets — e.g. `sd15`, `sdxl`, `sd35`, `turbo`, `lcm`, `flux-dev`,\n`flux-schnell`; an unknown name is a 400 listing every accepted value).\nExplicit per-field overrides ALWAYS win over the recipe defaults, which\nin turn win over the server defaults: request field > recipe > server\ndefault. Omitting `recipe` and every override field reproduces the\npre-recipe fixed recipe exactly (euler, discrete, CFG 7.0, 20 steps).\nThe applied recipe name — and which fields a recipe actually supplied —\nland verbatim in the job bundle sidecar.",
+        "description": "`POST /v1/images/generations` request (REQ-10). `OpenAI` shape: `prompt`\nrequired; `model` optional (server default SD pipeline); `size` is\n`\"WxH\"` pixels (default `1024x1024`, longest edge capped by sd-core);\n`n` defaults to 1 and is clamped (never rejected) to 4;\n`response_format` currently only accepts `\"b64_json\"`.\nA `batch` count requests that many seeded variants under ONE job/lease;\nthe count is bounded (1-16, named 400 outside) and every result lands in\none bundle with a bounded contact-sheet artifact. Failed variants are\nnamed in the response's `batch_failures`.\n\nRecipe overrides (all optional; omitting every one is byte-identical to\nthe pre-passthrough fixed recipe: euler sampler, `normal`/discrete\nscheduler, CFG 7.0, server-chosen seed base):\n- `sampler`: one of the sd.cpp sampler names; an unknown name is a 400\n  naming it (accepted list comes from sd-core `SAMPLER_NAMES`).\n- `scheduler`: one of the sd.cpp scheduler names; unknown name = 400.\n- `cfg_scale`: classifier-free guidance scale in `[1.0, 30.0]`; outside\n  the range is a 400 (rejected, never silently clamped).\n- `negative_prompt`: text steered away from in CFG models.\n- `seed`: RNG base; per-image seed = `seed + i`. Omitted = the\n  server-chosen fixed base (deterministic, like today).\n- `loras`: per-request `LoRA` adapters (max 2; each `slug` resolves\n  against catalog entries of kind `lora` by slug or alias — unknown\n  names are a 400 naming the offender). `strength` is the adapter\n  multiplier, default 1.0, accepted range `[-2.0, 2.0]` (out of range\n  is a 400, never clamped). Weight licensing is the operator's\n  responsibility: honkbox never bundles `LoRA` weights, and the curated\n  catalog `license` is surfaced as a response warning when known — a\n  missing license means all-rights-reserved, i.e. local-only use\n  (ReviewedLicense-AGPL §2b/§2c). The high-noise adapter split is not\n  exposed; requests always apply adapters as standard `LoRA`s. Base-model\n  mismatch cannot be detected today (no base tags are recorded on scan\n  entries or `LoRA` files), so it is neither warned about nor rejected.\n\n**Named recipes and precedence**: `recipe` selects a curated bundle\n(sampler/scheduler/cfg/steps for a checkpoint family; names come from\nsd-core's supported enums and mirror the vendored stable-diffusion.cpp\npresets — e.g. `sd15`, `sdxl`, `sd35`, `turbo`, `lcm`, `flux-dev`,\n`flux-schnell`; an unknown name is a 400 listing every accepted value).\nExplicit per-field overrides ALWAYS win over the recipe defaults, which\nin turn win over the server defaults: request field > recipe > server\ndefault. Omitting `recipe` and every override field reproduces the\npre-recipe fixed recipe exactly (euler, discrete, CFG 7.0, 20 steps).\nThe applied recipe name — and which fields a recipe actually supplied —\nland verbatim in the job bundle sidecar.",
         "required": [
           "prompt"
         ],
         "properties": {
+          "batch": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Bounded batch size (1-16): render this many seeded variants under one\njob and GPU lease, in one bundle with a contact-sheet artifact.\nOut-of-range values and an explicit `n` alongside `batch` are named\n400s (never clamped). Omitted = the ordinary single-request `n` path.",
+            "minimum": 0
+          },
           "cfg_scale": {
             "type": [
               "number",
@@ -7003,7 +7039,7 @@
       },
       "ImagesGenerationResponse": {
         "type": "object",
-        "description": "`POST /v1/images/generations` response: Unix `created` seconds plus one\n`data` entry per requested image (`n`). In artifact delivery mode\n(`X-Honkbox-Delivery: artifact`) `data` stays empty and `artifacts`\ncarries the images instead.",
+        "description": "`POST /v1/images/generations` response: Unix `created` seconds plus one\n`data` entry per requested image (`n`). In artifact delivery mode\n(`X-Honkbox-Delivery: artifact`) `data` stays empty and `artifacts`\ncarries the images instead. A batched response names failed variants in\n`batch_failures` and carries one bounded contact-sheet artifact.",
         "required": [
           "created",
           "data"
@@ -7018,6 +7054,16 @@
               "$ref": "#/components/schemas/ImageArtifact"
             },
             "description": "Artifact-mode image descriptors; omitted for inline delivery."
+          },
+          "batch_failures": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/ImageVariantFailure"
+            },
+            "description": "Failed batch variants; omitted on non-batch requests and when every\nvariant rendered."
           },
           "bundle": {
             "type": [

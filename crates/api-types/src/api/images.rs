@@ -7,6 +7,10 @@ use super::{Deserialize, Serialize, TS, ToSchema};
 /// `"WxH"` pixels (default `1024x1024`, longest edge capped by sd-core);
 /// `n` defaults to 1 and is clamped (never rejected) to 4;
 /// `response_format` currently only accepts `"b64_json"`.
+/// A `batch` count requests that many seeded variants under ONE job/lease;
+/// the count is bounded (1-16, named 400 outside) and every result lands in
+/// one bundle with a bounded contact-sheet artifact. Failed variants are
+/// named in the response's `batch_failures`.
 ///
 /// Recipe overrides (all optional; omitting every one is byte-identical to
 /// the pre-passthrough fixed recipe: euler sampler, `normal`/discrete
@@ -59,6 +63,12 @@ pub struct ImagesGenerationRequest {
     /// 400 — the same clamp-not-reject policy as `ttl_seconds`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub n: Option<u32>,
+    /// Bounded batch size (1-16): render this many seeded variants under one
+    /// job and GPU lease, in one bundle with a contact-sheet artifact.
+    /// Out-of-range values and an explicit `n` alongside `batch` are named
+    /// 400s (never clamped). Omitted = the ordinary single-request `n` path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch: Option<u32>,
     /// Output encoding; only `"b64_json"` is supported.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response_format: Option<String>,
@@ -191,6 +201,18 @@ pub struct ImageB64 {
     pub b64_json: String,
 }
 
+/// One variant a batched generation could not render. Batch responses keep
+/// the successful results and name every failed variant; the contact sheet
+/// marks its empty cell.
+#[derive(Debug, Clone, Serialize, TS, ToSchema)]
+pub struct ImageVariantFailure {
+    /// Zero-based variant index in the requested batch.
+    pub index: u32,
+    /// Seed the variant would have used (`seed_base + index`).
+    pub seed: u64,
+    /// Backend error, verbatim (no caller prompt or image bytes).
+    pub error: String,
+}
 /// One generated image delivered as a content-addressed artifact instead
 /// of inline base64 (`X-Honkbox-Delivery: artifact`). Additive DTO: inline
 /// responses never carry this field.
@@ -210,7 +232,8 @@ pub struct ImageArtifact {
 /// `POST /v1/images/generations` response: Unix `created` seconds plus one
 /// `data` entry per requested image (`n`). In artifact delivery mode
 /// (`X-Honkbox-Delivery: artifact`) `data` stays empty and `artifacts`
-/// carries the images instead.
+/// carries the images instead. A batched response names failed variants in
+/// `batch_failures` and carries one bounded contact-sheet artifact.
 #[derive(Debug, Clone, Serialize, TS, ToSchema)]
 pub struct ImagesGenerationResponse {
     /// Creation time, Unix seconds.
@@ -220,6 +243,10 @@ pub struct ImagesGenerationResponse {
     /// Advisory notes (`LoRA` license surfacing); omitted when empty.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub warnings: Option<Vec<String>>,
+    /// Failed batch variants; omitted on non-batch requests and when every
+    /// variant rendered.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub batch_failures: Option<Vec<ImageVariantFailure>>,
     /// Artifact-mode image descriptors; omitted for inline delivery.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub artifacts: Option<Vec<ImageArtifact>>,

@@ -11,14 +11,15 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use honkbox_api_types::{
-    ImageArtifact, ImageB64, ImagesGenerationRequest, ImagesGenerationResponse, OpenAiError,
+    ImageArtifact, ImageB64, ImageVariantFailure, ImagesGenerationRequest,
+    ImagesGenerationResponse, OpenAiError,
 };
 use salvo::http::{HeaderMap, ResBody, StatusCode};
 use salvo::prelude::{Depot, Json, Request, Response};
 
 use super::chat_prep::{admit_then_register, with_job_id};
 use super::images_controlnet::resolve_controlnet;
-use super::images_inputs::{DeliveryMode, resolve_loras, validate_images_request};
+use super::images_inputs::{DeliveryMode, resolve_loras, validate_batch, validate_images_request};
 use super::images_recipe::{base_model_of, resolve_sd_model};
 use super::request_cache::{CacheKey, RequestCache};
 use super::{AppConfig, epoch_secs, resolve_model_entry};
@@ -277,6 +278,54 @@ pub(super) fn write_generation_bundle_strict(
         .ok_or_else(|| "artifact delivery requires a configured data dir".to_owned())?;
     let dir = crate::jobs::write_bundle(data_dir, inputs, bytes, elapsed_ms)
         .map_err(|err| format!("job bundle write failed: {err}"))?;
+    Ok(dir.to_string_lossy().into_owned())
+}
+/// Contact-sheet geometry: 128px square thumbnails, at most four columns.
+/// With the batch cap of 16 the sheet never exceeds 512x512 pixels.
+const CONTACT_THUMB_PX: u32 = 128;
+const CONTACT_COLUMNS: u32 = 4;
+
+/// Tile successful variants into a bounded PNG; failed slots stay blank.
+/// Decoding reuses the workspace image crate — no second codec dependency.
+fn contact_sheet_png(images: &[(u32, &[u8])], count: u32) -> Result<Vec<u8>, String> {
+    let columns = count.min(CONTACT_COLUMNS);
+    let rows = count.div_ceil(columns);
+    let mut sheet = image::RgbaImage::new(columns * CONTACT_THUMB_PX, rows * CONTACT_THUMB_PX);
+    for pixel in sheet.pixels_mut() {
+        *pixel = image::Rgba([255, 255, 255, 255]);
+    }
+    for (index, bytes) in images {
+        let decoded = image::load_from_memory(bytes)
+            .map_err(|err| format!("cannot decode variant {index} for contact sheet: {err}"))?;
+        let thumb = decoded.thumbnail(CONTACT_THUMB_PX, CONTACT_THUMB_PX);
+        let x = i64::from((index % columns) * CONTACT_THUMB_PX);
+        let y = i64::from((index / columns) * CONTACT_THUMB_PX);
+        image::imageops::overlay(&mut sheet, &thumb, x, y);
+    }
+    let mut out = Vec::new();
+    let mut cursor = std::io::Cursor::new(&mut out);
+    image::DynamicImage::ImageRgba8(sheet)
+        .write_to(&mut cursor, image::ImageFormat::Png)
+        .map_err(|err| format!("cannot encode contact sheet: {err}"))?;
+    Ok(out)
+}
+
+/// Strict batch bundle write: every variant and its contact sheet share one
+/// job dir. A missing data dir fails artifact delivery loudly.
+fn write_batch_bundle_strict(
+    config: &AppConfig,
+    inputs: &[crate::jobs::BundleInputs],
+    images: &[Vec<u8>],
+    indices: &[u32],
+    sheet: &[u8],
+    elapsed_ms: u64,
+) -> Result<String, String> {
+    let data_dir = config
+        .data_dir
+        .as_ref()
+        .ok_or_else(|| "artifact delivery requires a configured data dir".to_owned())?;
+    let dir = crate::jobs::write_batch_bundle(data_dir, inputs, images, indices, sheet, elapsed_ms)
+        .map_err(|err| format!("job batch bundle write failed: {err}"))?;
     Ok(dir.to_string_lossy().into_owned())
 }
 
@@ -577,7 +626,7 @@ pub(crate) async fn post_images_generations(
     ) {
         return response;
     }
-    let (width, height, n, recipe, hires, format, compression, delivery) =
+    let (width, height, _n, recipe, hires, format, compression, delivery) =
         match validate_images_request(
             &req,
             headers
@@ -589,6 +638,15 @@ pub(crate) async fn post_images_generations(
                 return super::openai_error_response(StatusCode::BAD_REQUEST, message, Some(code));
             }
         };
+    // Batch is additive: one count field, one job, one lease. A named 400
+    // keeps it from silently overriding the clamp-only `n`.
+    let batch = match validate_batch(req.batch, req.n) {
+        Ok(batch) => batch,
+        Err((message, code)) => {
+            return super::openai_error_response(StatusCode::BAD_REQUEST, message, Some(code));
+        }
+    };
+    let batch_size = batch.unwrap_or(_n);
     if let Some(response) = reject_unhonored_conditioning(
         config.sd.backend_id(),
         req.loras.as_ref().is_some_and(|loras| !loras.is_empty()),
@@ -778,7 +836,7 @@ pub(crate) async fn post_images_generations(
         "model": slug.as_str(),
         "prompt_sha256": crate::job_journal::hash_parts(&[prompt.as_bytes()]),
         "size": format!("{width}x{height}"),
-        "n": n,
+        "n": batch_size,
         "seed_base": recipe.seed_base,
         "steps": recipe.steps,
         "sampler": recipe.sampler.name(),
@@ -830,10 +888,14 @@ pub(crate) async fn post_images_generations(
     {
         tracing::warn!(error = %err, "cannot commit image journal prepare");
     }
-    let mut images = Vec::with_capacity(n as usize);
-    let mut artifacts: Vec<ImageArtifact> = Vec::with_capacity(n as usize);
+    let mut images = Vec::with_capacity(batch_size as usize);
+    let mut artifacts: Vec<ImageArtifact> = Vec::with_capacity(batch_size as usize);
     let mut bundle: Option<String> = None;
-    let mut render_evidence: Vec<Vec<u8>> = Vec::with_capacity(n as usize);
+    let mut render_evidence: Vec<Vec<u8>> = Vec::with_capacity(batch_size as usize);
+    let mut bundle_records: Vec<crate::jobs::BundleInputs> = Vec::new();
+    let mut bundle_image_bytes: Vec<Vec<u8>> = Vec::new();
+    let mut success_indices: Vec<u32> = Vec::new();
+    let mut batch_failures: Vec<ImageVariantFailure> = Vec::new();
     let backend_id = pipeline.backend_id();
     // Provenance (TASK-determinism-contract): the verified digest sidecar
     // was resolved before cache lookup, so key and sidecar agree; locally
@@ -843,7 +905,7 @@ pub(crate) async fn post_images_generations(
     // fresh per image (created inside the loop). Reusing one flag would
     // let a cancel of image 1 be inherited by image 2 before it starts.
     let job_token = job.token().clone();
-    for i in 0..u64::from(n) {
+    for i in 0..u64::from(batch_size) {
         // Cooperative cancellation (NEW-3): the token is checked BETWEEN
         // images here — a cancel marked while an earlier image rendered is
         // refused before this one starts — and, through this image's fresh
@@ -856,7 +918,7 @@ pub(crate) async fn post_images_generations(
             return with_job_id(
                 super::openai_error_response(
                     StatusCode::CONFLICT,
-                    image_cancel_before_start(job.id(), i + 1, u64::from(n), i),
+                    image_cancel_before_start(job.id(), i + 1, u64::from(batch_size), i),
                     Some("job_cancelled"),
                 ),
                 job.id(),
@@ -943,13 +1005,21 @@ pub(crate) async fn post_images_generations(
                 return with_job_id(
                     super::openai_error_response(
                         StatusCode::CONFLICT,
-                        image_cancel_mid_generation(job.id(), i + 1, u64::from(n), i),
+                        image_cancel_mid_generation(job.id(), i + 1, u64::from(batch_size), i),
                         Some("job_cancelled"),
                     ),
                     job.id(),
                 );
             }
             Err(GenerationFailure::Failed(message)) => {
+                if batch.is_some() {
+                    batch_failures.push(ImageVariantFailure {
+                        index: u32::try_from(i).unwrap_or(u32::MAX),
+                        seed,
+                        error: message,
+                    });
+                    continue;
+                }
                 return super::openai_error_response(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     message,
@@ -1017,37 +1087,48 @@ pub(crate) async fn post_images_generations(
                 );
             }
         };
+        if batch.is_some() {
+            success_indices.push(u32::try_from(i).unwrap_or(u32::MAX));
+            bundle_records.push(bundle_inputs.clone());
+            bundle_image_bytes.push(bytes.clone());
+        }
         if journal.is_some() {
             render_evidence.push(bytes.clone());
         }
         let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         match delivery {
             DeliveryMode::Inline => {
-                write_generation_bundle(config, &bundle_inputs, &bytes, elapsed_ms);
+                // Batch writes ONE bundle after the loop; a plain request
+                // keeps its historical best-effort per-image bundle.
+                if batch.is_none() {
+                    write_generation_bundle(config, &bundle_inputs, &bytes, elapsed_ms);
+                }
             }
             DeliveryMode::Artifact => {
-                let dir = match write_generation_bundle_strict(
-                    config,
-                    &bundle_inputs,
-                    &bytes,
-                    elapsed_ms,
-                ) {
-                    Ok(dir) => dir,
-                    Err(message) => {
-                        return with_job_id(
-                            super::openai_error_response(
-                                StatusCode::INTERNAL_SERVER_ERROR,
-                                message,
-                                Some("bundle_write_failed"),
-                            ),
-                            job.id(),
-                        );
+                if batch.is_none() {
+                    let dir = match write_generation_bundle_strict(
+                        config,
+                        &bundle_inputs,
+                        &bytes,
+                        elapsed_ms,
+                    ) {
+                        Ok(dir) => dir,
+                        Err(message) => {
+                            return with_job_id(
+                                super::openai_error_response(
+                                    StatusCode::INTERNAL_SERVER_ERROR,
+                                    message,
+                                    Some("bundle_write_failed"),
+                                ),
+                                job.id(),
+                            );
+                        }
+                    };
+                    // One bundle dir per image; `bundle` names the first so the
+                    // field is a single stable handle for the request.
+                    if bundle.is_none() {
+                        bundle = Some(dir);
                     }
-                };
-                // One bundle dir per image; `bundle` names the first so the
-                // field is a single stable handle for the request.
-                if bundle.is_none() {
-                    bundle = Some(dir);
                 }
                 let info = match config.artifacts.put_bytes(&bytes, format.mime()) {
                     Ok(info) => info,
@@ -1062,7 +1143,11 @@ pub(crate) async fn post_images_generations(
                         );
                     }
                 };
-                let name = format!("final_00.{}", format.extension());
+                let name = if batch.is_some() {
+                    format!("final_{i:02}.{}", format.extension())
+                } else {
+                    format!("final_00.{}", format.extension())
+                };
                 crate::jobs_registry::global().emit_result(
                     job.id(),
                     &info.id,
@@ -1092,6 +1177,114 @@ pub(crate) async fn post_images_generations(
             });
         }
     }
+    // One batch = one bundle: every rendered variant, its sidecars and one
+    // bounded contact sheet. Failed slots stay blank in the sheet and are
+    // named in the response, so no variant disappears silently.
+    if let Some(count) = batch
+        && !bundle_records.is_empty()
+    {
+        let slots: Vec<(u32, &[u8])> = success_indices
+            .iter()
+            .zip(&bundle_image_bytes)
+            .map(|(index, bytes)| (*index, bytes.as_slice()))
+            .collect();
+        let sheet_png = match contact_sheet_png(&slots, count) {
+            Ok(sheet) => sheet,
+            Err(message) => {
+                return with_job_id(
+                    super::openai_error_response(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        message,
+                        Some("contact_sheet_failed"),
+                    ),
+                    job.id(),
+                );
+            }
+        };
+        let mut record = crate::jobs::image_metadata::generation_record(&bundle_records[0]);
+        record["artifact_role"] = serde_json::json!("contact_sheet");
+        record["variant_seeds"] = serde_json::json!(
+            bundle_records
+                .iter()
+                .map(|input| input.seed)
+                .collect::<Vec<_>>()
+        );
+        let sheet_bytes = match crate::jobs::image_metadata::embed_record(
+            &sheet_png,
+            honkbox_sd_core::OutputFormat::Png,
+            &record,
+        ) {
+            Ok(bytes) => bytes,
+            Err(message) => {
+                return with_job_id(
+                    super::openai_error_response(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        message,
+                        Some("metadata_write_failed"),
+                    ),
+                    job.id(),
+                );
+            }
+        };
+        let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        match write_batch_bundle_strict(
+            config,
+            &bundle_records,
+            &bundle_image_bytes,
+            &success_indices,
+            &sheet_bytes,
+            elapsed_ms,
+        ) {
+            Ok(dir) => bundle = Some(dir),
+            Err(err) if delivery == DeliveryMode::Inline => {
+                tracing::warn!(error = %err, "batch bundle write failed for HTTP generation");
+            }
+            Err(err) => {
+                return with_job_id(
+                    super::openai_error_response(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        err,
+                        Some("bundle_write_failed"),
+                    ),
+                    job.id(),
+                );
+            }
+        }
+        if delivery == DeliveryMode::Artifact && bundle.is_some() {
+            let info = match config.artifacts.put_bytes(&sheet_bytes, "image/png") {
+                Ok(info) => info,
+                Err(err) => {
+                    return with_job_id(
+                        super::openai_error_response(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            format!("artifact store failed: {err}"),
+                            Some("artifact_store_failed"),
+                        ),
+                        job.id(),
+                    );
+                }
+            };
+            let name = "contact_sheet.png";
+            crate::jobs_registry::global().emit_result(
+                job.id(),
+                &info.id,
+                &info.sha256,
+                info.size_bytes,
+                crate::jobs_registry::ArtifactFrameMeta {
+                    name,
+                    kind: "contact_sheet",
+                    index: count,
+                    primary: false,
+                },
+            );
+            artifacts.push(ImageArtifact {
+                artifact_id: info.id,
+                content_type: info.content_type,
+                size_bytes: info.size_bytes,
+                job_id: job.id().to_owned(),
+            });
+        }
+    }
     if let Some(journal) = journal.as_mut() {
         let parts: Vec<&[u8]> = render_evidence.iter().map(Vec::as_slice).collect();
         if let Err(err) = journal.succeed(crate::job_journal::stages::RENDER, &parts) {
@@ -1106,6 +1299,7 @@ pub(crate) async fn post_images_generations(
         artifacts: (!artifacts.is_empty()).then_some(artifacts),
         bundle,
         job_id: (delivery == DeliveryMode::Artifact).then(|| job.id().to_owned()),
+        batch_failures: batch.and_then(|_| (!batch_failures.is_empty()).then_some(batch_failures)),
     };
     if let (Some(cache), Ok(value)) = (cache.as_ref(), serde_json::to_value(&response)) {
         cache.cache.put_identified(cache_key, value);

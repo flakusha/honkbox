@@ -134,6 +134,7 @@ fn export_ts() {
         ImagesHiresFix::decl(&config),
         ImageB64::decl(&config),
         ImageArtifact::decl(&config),
+        ImageVariantFailure::decl(&config),
         ImagesGenerationResponse::decl(&config),
         TranscriptionText::decl(&config),
         TranscriptionVerbose::decl(&config),

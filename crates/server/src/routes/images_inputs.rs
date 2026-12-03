@@ -111,6 +111,34 @@ pub(super) type ValidatedImages = (
     Option<u8>,
     DeliveryMode,
 );
+/// Max variants in one batched generation. Above this cap the request is a
+/// named 400 — never clamped, because one job/lease pays for every variant.
+pub(super) const IMAGE_BATCH_MAX: u32 = 16;
+
+/// Validate the additive batch count against the clamp-only `n` field.
+/// `batch` replaces `n` (one count field, no silent precedence); failed
+/// variants are reported per variant rather than dropping silently.
+pub(super) fn validate_batch(
+    batch: Option<u32>,
+    n: Option<u32>,
+) -> Result<Option<u32>, (String, &'static str)> {
+    let Some(count) = batch else {
+        return Ok(None);
+    };
+    if n.is_some() {
+        return Err((
+            "batch cannot be combined with n: use one count field".to_owned(),
+            "batch_conflicts_with_n",
+        ));
+    }
+    if count == 0 || count > IMAGE_BATCH_MAX {
+        return Err((
+            format!("batch must be in [1, {IMAGE_BATCH_MAX}]; got {count}: rejected, not clamped"),
+            "invalid_batch",
+        ));
+    }
+    Ok(Some(count))
+}
 
 /// Parse the requested output container against the registry's compiled
 /// encoder rows (omitted = PNG). Unknown names are a named 400 listing the

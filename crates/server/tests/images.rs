@@ -136,6 +136,29 @@ impl honkbox_sd_core::SdPipeline for AshLikeSd {
     }
 }
 
+/// Stub variant that fails at one seed, to exercise partial batch failure.
+struct FailingSeedSd(u64);
+
+impl honkbox_sd_core::SdPipeline for FailingSeedSd {
+    fn generate(
+        &self,
+        req: &honkbox_sd_core::Txt2ImgRequest,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<honkbox_sd_core::GeneratedImage, honkbox_sd_core::SdError> {
+        if req.seed == self.0 {
+            return Err(honkbox_sd_core::SdError::Backend(format!(
+                "variant seed {} failed",
+                req.seed
+            )));
+        }
+        honkbox_sd_core::SdPipeline::generate(&honkbox_sd_core::StubPipeline, req, cancel)
+    }
+
+    fn backend_id(&self) -> &'static str {
+        "stub"
+    }
+}
+
 #[allow(clippy::needless_pass_by_value)] // mirrors the other test helpers' owned-argument style
 async fn app_with_sd(
     catalog: ModelCatalog,
@@ -189,6 +212,26 @@ async fn images(server: &TestServer, body: Value) -> (StatusCode, Value) {
     let text = response.text();
     let parsed = serde_json::from_str(&text)
         .unwrap_or_else(|err| panic!("response not JSON: {err}: {text}"));
+    (status, parsed)
+}
+
+/// Same JSON post with an explicit delivery header (batch needs the bundle).
+async fn images_with_delivery(
+    server: &TestServer,
+    body: &Value,
+    delivery: &str,
+) -> (StatusCode, Value) {
+    let response = server
+        .request(
+            TestServer::client()
+                .post(server.url("/v1/images/generations"))
+                .header("X-Honkbox-Delivery", delivery)
+                .json(body),
+        )
+        .await;
+    let status = response.status;
+    let parsed = serde_json::from_slice(&response.body)
+        .unwrap_or_else(|err| panic!("response not JSON: {err}"));
     (status, parsed)
 }
 
@@ -1258,4 +1301,135 @@ async fn default_output_format_unchanged_png() {
         &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]
     );
     assert_eq!(u32::from_be_bytes(bytes[16..20].try_into().unwrap()), 16);
+}
+
+/// One request, N seeded variants, one bundle and one bounded contact sheet.
+#[tokio::test]
+async fn batch_bundle_has_every_variant_and_bounded_sheet() {
+    let _slot = SLOT_LOCK.lock().await;
+    let data_dir = std::env::temp_dir().join(format!("honkbox-batch-{}", ulid::Ulid::new()));
+    std::fs::create_dir_all(&data_dir).unwrap();
+    let app = app_with(
+        catalog_with(&[sd_entry("comfy:f.safetensors")]),
+        Some(data_dir.clone()),
+    )
+    .await;
+    let (status, body) = images_with_delivery(
+        &app,
+        &json!({"prompt": "batch me", "batch": 4, "size": "32x32", "seed": 10}),
+        "artifact",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["batch_failures"].is_null(), "{body}");
+    let artifacts = body["artifacts"].as_array().expect("artifact descriptors");
+    assert_eq!(artifacts.len(), 5, "four variants plus sheet: {body}");
+    let job_id = body["job_id"].as_str().expect("one job id");
+    assert!(
+        artifacts
+            .iter()
+            .all(|artifact| artifact["job_id"] == job_id),
+        "all variants share one job/lease: {body}"
+    );
+    let bundle = std::path::PathBuf::from(body["bundle"].as_str().expect("bundle path"));
+    let mut jobs = std::fs::read_dir(data_dir.join("jobs")).expect("jobs dir");
+    assert!(jobs.next().is_some(), "one bundle dir");
+    assert!(jobs.next().is_none(), "one bundle for the whole batch");
+    for index in 0..4 {
+        let png = std::fs::read(bundle.join(format!("final_{index:02}.png"))).expect("variant png");
+        assert_eq!(&png[1..4], &b"PNG"[..], "variant {index} is a PNG");
+        let sidecar: Value = serde_json::from_str(
+            &std::fs::read_to_string(bundle.join(format!("final_{index:02}.json"))).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(sidecar["seed"], 10 + index, "variant {index} seed");
+    }
+    let sheet = image::load_from_memory(
+        &std::fs::read(bundle.join("contact_sheet.png")).expect("sheet png"),
+    )
+    .expect("decode contact sheet");
+    assert_eq!(
+        sheet.dimensions(),
+        (512, 128),
+        "4 columns x 128px thumbnails"
+    );
+    let sheet_record: Value =
+        serde_json::from_str(&std::fs::read_to_string(bundle.join("contact_sheet.json")).unwrap())
+            .unwrap();
+    assert_eq!(sheet_record["kind"], "contact_sheet");
+    assert_eq!(sheet_record["variants"].as_array().unwrap().len(), 4);
+    std::fs::remove_dir_all(&data_dir).ok();
+}
+
+/// A failed variant is named and its empty sheet cell stays honest; the
+/// other variants and the single bundle are unchanged.
+#[tokio::test]
+async fn batch_names_failed_variant_and_keeps_results() {
+    let _slot = SLOT_LOCK.lock().await;
+    let data_dir = std::env::temp_dir().join(format!("honkbox-batch-fail-{}", ulid::Ulid::new()));
+    std::fs::create_dir_all(&data_dir).unwrap();
+    let app = app_with_sd(
+        catalog_with(&[sd_entry("comfy:f.safetensors")]),
+        Some(data_dir.clone()),
+        Arc::new(FailingSeedSd(43)),
+    )
+    .await;
+    let (status, body) = images_with_delivery(
+        &app,
+        &json!({"prompt": "partial batch", "batch": 3, "size": "32x32", "seed": 42}),
+        "artifact",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let failures = body["batch_failures"].as_array().expect("named failures");
+    assert_eq!(failures.len(), 1, "{body}");
+    assert_eq!(failures[0]["index"], 1);
+    assert_eq!(failures[0]["seed"], 43);
+    assert!(
+        failures[0]["error"]
+            .as_str()
+            .unwrap()
+            .contains("variant seed 43 failed")
+    );
+    assert_eq!(
+        body["artifacts"].as_array().unwrap().len(),
+        3,
+        "two images plus sheet: {body}"
+    );
+    let bundle = std::path::PathBuf::from(body["bundle"].as_str().expect("bundle path"));
+    assert!(bundle.join("final_00.png").exists());
+    assert!(
+        !bundle.join("final_01.png").exists(),
+        "failed variant is not faked"
+    );
+    assert!(bundle.join("final_02.png").exists());
+    let sheet = image::load_from_memory(
+        &std::fs::read(bundle.join("contact_sheet.png")).expect("sheet png"),
+    )
+    .expect("decode contact sheet");
+    assert_eq!(
+        sheet.dimensions(),
+        (384, 128),
+        "3 columns x 128px thumbnails"
+    );
+    std::fs::remove_dir_all(&data_dir).ok();
+}
+
+/// The additive count is reject-not-clamp and never silently overrides `n`.
+#[tokio::test]
+async fn batch_count_is_bounded_and_conflicts_with_n() {
+    let _slot = SLOT_LOCK.lock().await;
+    let app = app_with(catalog_with(&[sd_entry("comfy:f.safetensors")]), None).await;
+    for (request, code) in [
+        (json!({"prompt": "x", "batch": 0}), "invalid_batch"),
+        (json!({"prompt": "x", "batch": 17}), "invalid_batch"),
+        (
+            json!({"prompt": "x", "batch": 2, "n": 2}),
+            "batch_conflicts_with_n",
+        ),
+    ] {
+        let (status, body) = images(&app, request.clone()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{request}: {body}");
+        assert_eq!(body["error"]["code"], code, "{body}");
+    }
 }

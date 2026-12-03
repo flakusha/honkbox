@@ -387,8 +387,30 @@ pub fn write_bundle_into(
     image_bytes: &[u8],
     elapsed_ms: u64,
 ) -> Result<(), String> {
+    write_bundle_variant(
+        dir,
+        inputs,
+        image_bytes,
+        elapsed_ms,
+        0,
+        image_metadata::MANIFEST_NAME,
+    )
+}
+
+/// One numbered variant in a job bundle. Index 0 keeps the historical
+/// `final_00.*` names; the manifest name is per-variant in batch mode so a
+/// later cell cannot overwrite an earlier cell's provenance.
+fn write_bundle_variant(
+    dir: &Path,
+    inputs: &BundleInputs,
+    image_bytes: &[u8],
+    elapsed_ms: u64,
+    index: usize,
+    manifest_name: &str,
+) -> Result<(), String> {
     let size = format!("{}x{}", inputs.width, inputs.height);
-    let art = format!("final_00.{}", inputs.format.extension());
+    let stem = format!("final_{index:02}");
+    let art = format!("{stem}.{}", inputs.format.extension());
     // Canonical input key (TASK-determinism-contract): the L0
     // reproducibility handle over everything recorded below. Two runs of
     // the same request carry the same value; volatile per-run state (ULID
@@ -432,20 +454,65 @@ pub fn write_bundle_into(
         let manifest = image_metadata::unsigned_manifest(inputs);
         write_atomic(
             dir,
-            image_metadata::MANIFEST_NAME,
+            manifest_name,
             serde_json::to_vec_pretty(&manifest)
-                .map_err(|e| format!("cannot encode {}: {e}", image_metadata::MANIFEST_NAME))?
+                .map_err(|e| format!("cannot encode {manifest_name}: {e}"))?
                 .as_slice(),
         )?;
     }
+    let sidecar_name = format!("{stem}.json");
     write_atomic(
         dir,
-        "final_00.json",
+        &sidecar_name,
         serde_json::to_string_pretty(&sidecar)
-            .map_err(|e| format!("cannot encode final_00.json: {e}"))?
+            .map_err(|e| format!("cannot encode {sidecar_name}: {e}"))?
             .as_bytes(),
     )?;
     Ok(())
+}
+
+/// Write one batch (N variants plus one bounded contact sheet) into a
+/// single job bundle. Variant `i` lands at `final_{i:02}.*`; the sheet is
+/// committed with a sidecar naming every variant (failed cells included).
+pub fn write_batch_bundle(
+    data_dir: &Path,
+    inputs: &[BundleInputs],
+    images: &[Vec<u8>],
+    indices: &[u32],
+    sheet: &[u8],
+    elapsed_ms: u64,
+) -> Result<PathBuf, String> {
+    let dir = data_dir.join("jobs").join(ulid::Ulid::new().to_string());
+    fs::create_dir_all(&dir)
+        .map_err(|e| format!("cannot create job dir {}: {e}", dir.display()))?;
+    for (position, ((input, bytes), index)) in inputs.iter().zip(images).zip(indices).enumerate() {
+        // Failed variants leave gaps: keep the original slot number in the
+        // filename so a cell stays attributable to its request position.
+        let slot = usize::try_from(*index).unwrap_or(position);
+        let manifest = format!("final_{slot:02}_c2pa_manifest.json");
+        write_bundle_variant(&dir, input, bytes, elapsed_ms, slot, &manifest)?;
+    }
+    if !sheet.is_empty() {
+        write_atomic(&dir, "contact_sheet.png", sheet)?;
+        let record = serde_json::json!({
+            "kind": "contact_sheet",
+            "variants": inputs.iter().zip(indices).map(|(input, index)| {
+                serde_json::json!({
+                    "index": index,
+                    "seed": input.seed,
+                    "artifact": format!("final_{index:02}.{}", input.format.extension()),
+                })
+            }).collect::<Vec<_>>(),
+        });
+        write_atomic(
+            &dir,
+            "contact_sheet.json",
+            serde_json::to_vec_pretty(&record)
+                .map_err(|e| format!("cannot encode contact_sheet.json: {e}"))?
+                .as_slice(),
+        )?;
+    }
+    Ok(dir)
 }
 
 /// One recorded input of an image-ops job bundle (sidecar record): where
