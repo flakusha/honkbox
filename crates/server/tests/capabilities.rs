@@ -987,7 +987,7 @@ async fn external_tool_routes_name_missing_tools() {
     let app = app_with(catalog_with(&[]));
     let (status, body) = get_json(&app, "/v1/external-tools").await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["tools"].as_array().unwrap().len(), 7);
+    assert_eq!(body["tools"].as_array().unwrap().len(), 8);
 
     let (status, body) = get_text(&app, "/v1/external-tools/blender").await;
     assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
