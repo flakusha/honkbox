@@ -79,7 +79,7 @@ audio.cpp vendor prune removes the `tests` directory that audio.cpp's
 CMakeLists references, so CMake configure fails on every OS, and ONNX Runtime
 ships no macOS or Windows distribution for these targets. Both are tracked as
 plan tickets (`BUG-audiocpp-vendor-prune-cmake-configure`,
-`BUG-ort-no-nonsinux-distribution`). A server configured to use those backends
+`BUG-ort-no-nonlinux-distribution`). A server configured to use those backends
 fails loudly at startup instead of degrading silently.
 
 ## Verifying a downloaded artifact

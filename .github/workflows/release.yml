@@ -134,7 +134,7 @@ jobs:
           # deliberately NOT used: audio.cpp's vendor prune breaks its CMake
           # configure on every OS (BUG-audiocpp-vendor-prune-cmake-configure)
           # and ONNX Runtime has no macOS/Windows distribution
-          # (BUG-ort-no-nonsinux-distribution) — so the shipped builds carry
+          # (BUG-ort-no-nonlinux-distribution) — so the shipped builds carry
           # no audio.cpp STT backend and no Silero VAD.
           # Linux ships the Vulkan build: the server's `vulkan` feature keeps
           # the sd-core / llm-worker / audio-worker Vulkan paths.
