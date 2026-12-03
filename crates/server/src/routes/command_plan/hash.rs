@@ -11,7 +11,7 @@ use honkbox_api_types::{
 use sha2::{Digest as _, Sha256};
 
 use super::facts::PlanFacts;
-use super::image_ops_dedup::sha256_hex;
+use crate::routes::image_ops_dedup::sha256_hex;
 
 /// SHA-256 over the canonical JSON of `value`.
 fn hash(value: &serde_json::Value) -> String {
