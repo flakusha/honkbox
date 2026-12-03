@@ -626,7 +626,7 @@ pub(crate) async fn post_images_generations(
     ) {
         return response;
     }
-    let (width, height, _n, recipe, hires, format, compression, delivery) =
+    let (width, height, n, recipe, hires, format, compression, delivery) =
         match validate_images_request(
             &req,
             headers
@@ -646,7 +646,7 @@ pub(crate) async fn post_images_generations(
             return super::openai_error_response(StatusCode::BAD_REQUEST, message, Some(code));
         }
     };
-    let batch_size = batch.unwrap_or(_n);
+    let batch_size = batch.unwrap_or(n);
     if let Some(response) = reject_unhonored_conditioning(
         config.sd.backend_id(),
         req.loras.as_ref().is_some_and(|loras| !loras.is_empty()),
