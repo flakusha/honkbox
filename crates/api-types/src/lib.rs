@@ -103,6 +103,16 @@ mod models;
 
 pub use models::*;
 
+#[path = "api/command_plan.rs"]
+mod command_plan;
+
+pub use command_plan::*;
+
+/// Wire-contract tests for the `POST /v1/commands/plan` DTOs.
+#[cfg(test)]
+#[path = "command_plan_tests.rs"]
+mod command_plan_tests;
+
 #[cfg(test)]
 #[path = "tests.rs"]
 mod tests;

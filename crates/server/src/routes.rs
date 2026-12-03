@@ -260,6 +260,9 @@ pub(super) mod image_ops_route;
 #[path = "routes/commands.rs"]
 pub(super) mod commands;
 
+#[path = "routes/command_plan.rs"]
+pub(super) mod command_plan;
+
 #[path = "routes/recognition.rs"]
 pub(super) mod recognition;
 
@@ -364,6 +367,8 @@ use self::chat_prep::{
     JOB_ID_HEADER, TranscribeQuery, admit_then_register, clamp_ttl_seconds,
     completions_request_gates, with_job_id, worker_messages,
 };
+#[allow(unused_imports)]
+use self::command_plan::__path_post_command_plan;
 #[allow(unused_imports)]
 use self::commands::{__path_post_commands, post_commands};
 #[allow(unused_imports)]

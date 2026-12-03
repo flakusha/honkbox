@@ -10,8 +10,9 @@ use serde::de::DeserializeOwned;
 use crate::routes::audio_upload::AudioTranscribeQuery;
 use crate::routes::job_records::RecordQuery;
 use crate::routes::{
-    apps, audio_upload, blender, commands, embeddings, image_ops_route, images_generate,
-    job_records, openscad, presets, recognition, rerank, shader_validate, texture_postprocess,
+    apps, audio_upload, blender, command_plan, commands, embeddings, image_ops_route,
+    images_generate, job_records, openscad, presets, recognition, rerank, shader_validate,
+    texture_postprocess,
 };
 use crate::salvo_support::{config, json, path, query, respond};
 
@@ -25,6 +26,7 @@ pub fn router() -> Router {
         .push(Router::with_path("/v1/embeddings").post(post_embeddings))
         .push(Router::with_path("/v1/image-ops").post(image_ops_route::post_image_ops_endpoint))
         .push(Router::with_path("/v1/commands").post(commands::post_commands_endpoint))
+        .push(Router::with_path("/v1/commands/plan").post(command_plan::post_command_plan_endpoint))
         .push(
             Router::with_path("/v1/images/generations")
                 .post(images_generate::post_images_generations_endpoint),

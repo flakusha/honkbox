@@ -168,7 +168,8 @@ fn is_lowercase_hex(value: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 /// Canonical JSON: object keys sorted by UTF-8 byte order, array order kept.
-fn canonical(value: &Value) -> Value {
+/// Shared with the command planner, whose hashes are taken over the same form.
+pub(crate) fn canonical(value: &Value) -> Value {
     match value {
         Value::Object(map) => {
             let mut keys: Vec<_> = map.keys().collect();
