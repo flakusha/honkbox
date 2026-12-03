@@ -789,7 +789,6 @@ export type ImageArtifact = {
    */
   job_id: string;
 };
-
 export type ImageVariantFailure = {
   /**
    * Zero-based variant index in the requested batch.
