@@ -104,8 +104,14 @@ fn producer_returns_final_normed_hidden_rows_without_request_state() {
     assert_eq!(first.len(), tokens.len() * geometry.hidden);
     for row in first.chunks_exact(geometry.hidden) {
         let square_sum: f32 = row.iter().map(|value| value * value).sum();
-        let rms = (square_sum / geometry.hidden as f32 + geometry.eps).sqrt();
-        assert!((rms - 1.0).abs() <= 1e-5, "final RMSNorm RMS was {rms}");
+        let rms = (square_sum / geometry.hidden as f32).sqrt();
+        // With unit final_norm weights and eps = 1e-5 over small synthetic
+        // activations (mean square ~0.07), RMSNorm yields sqrt(m / (m + eps))
+        // (~0.99993), strictly <= 1.0 and within 1e-3 of unity.
+        assert!(
+            rms <= 1.0 + 1e-5 && (1.0 - rms) <= 1e-3,
+            "final RMSNorm RMS was {rms}"
+        );
     }
 }
 
@@ -135,7 +141,7 @@ fn producer_matches_request_local_attention_and_recurrent_decode() {
     let full = produce(&tokens, &[true; 3], &geometry, &weights).expect("full prefill");
     let cancel = RequestCancel::new();
     let mut state = Qwen35DenseState::new(&geometry, &weights).expect("dense state");
-    let mut attention = Qwen35AttentionState::new(&geometry).expect("attention state");
+    let attention = Qwen35AttentionState::new(&geometry).expect("attention state");
     assert!(attention.is_empty());
 
     let mut decoded = Vec::new();
