@@ -21,6 +21,7 @@ mod attention;
 pub use attention::Qwen35AttentionState;
 mod decode;
 pub use decode::Qwen35DenseState;
+pub mod loader;
 mod output;
 pub use output::{logits, project_logits};
 

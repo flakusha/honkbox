@@ -136,11 +136,13 @@ pub fn make_llm(
                     eprintln!("error: --llm-model <slug> is required with --llm-backend ash");
                     std::process::exit(1);
                 });
-                let _path = resolve(slug);
+                let path = resolve(slug);
                 let device = Arc::new(crate::or_exit(
                     honkbox_ash_backend::device::VulkanDevice::headless(),
                 ));
-                Arc::new(honkbox_ash_backend::llm::AshLlmPipeline::new(device))
+                Arc::new(crate::or_exit(
+                    honkbox_ash_backend::llm::AshLlmPipeline::load(&path, device),
+                ))
             }
         }
     }

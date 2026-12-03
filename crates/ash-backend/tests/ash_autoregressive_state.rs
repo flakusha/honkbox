@@ -1,5 +1,12 @@
 //! CPU and opt-in Vulkan proofs for the request-local autoregressive state.
 #![cfg(feature = "ash-llm")]
+// Tiny deterministic fixtures: small integer indices cast to f32 and exact
+// float comparisons against hand-built reference values.
+#![allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::float_cmp
+)]
 
 use honkbox_ash_backend::{
     VkError,
@@ -247,9 +254,8 @@ fn autoregressive_state_cpu_masks() {
         vec![f32::NEG_INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY, 0.0]
     );
 
-    let kv = match state.plan().layer("attn").unwrap() {
-        LayerPlan::Kv(kv) => kv,
-        _ => unreachable!(),
+    let LayerPlan::Kv(kv) = state.plan().layer("attn").unwrap() else {
+        unreachable!()
     };
     assert!(
         build_mask(
@@ -373,9 +379,8 @@ fn autoregressive_state_cpu_byte_accounting() {
 #[test]
 #[ignore = "requires HONKBOX_ASH_TEST_DEVICE and an idle named Vulkan device"]
 fn autoregressive_state_cpu_named_vulkan_gqa_proof() {
-    let expected = match std::env::var("HONKBOX_ASH_TEST_DEVICE") {
-        Ok(name) => name,
-        Err(_) => return,
+    let Ok(expected) = std::env::var("HONKBOX_ASH_TEST_DEVICE") else {
+        return;
     };
     let device = match honkbox_ash_backend::device::VulkanDevice::headless() {
         Ok(device) => std::sync::Arc::new(device),

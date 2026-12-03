@@ -1,12 +1,12 @@
 # FEAT: Ash LLM end-to-end decode (Qwen3.5 prefill + greedy decode on device)
 
-Status: proposed
+Status: in progress
 Priority: P0
 Epic: epic-ash-llm-e2e
-Owner: unassigned
+Owner: finalize-ash-e2e
 Acceptance: `AshLlmPipeline` runs real Qwen3.5 prefill + token decode from loaded GGUF weights — `complete`/`complete_stream` finish a small chat request on-device without the placeholder error, `logits_topk` implemented, `abort` wired to the state runtime cancellation (currently a no-op); `backend_id()` stays `ash-llm`. Research action A2 — the actual Ash work of the epic.
 Verification: `cargo test -p honkbox-ash-backend --features ash-llm`; opt-in ignored 9B fixture per `FEAT-ash-qwen35-dense.md` (`--include-ignored`, `HONKBOX_ASH_QWEN35_MODEL`)
-Links: `.tmp/research/ash-e2e-testing-required-actions-2026-12-03.md` §1.1, §3 A2, §4 row 2; `crates/ash-backend/src/llm.rs:46` (placeholder `AshLlmPipeline`, every verb returns a named error); `crates/ash-backend/src/llm/qwen35.rs` + `qwen35/{attention,decode}`, `state/`, `sampling/` (real kernels); `crates/ash-backend/src/` stub dirs `gguf_reader_stub/`, `q4k_stub/`, `q4k_xl_stub/` (weight loading stub-only, only Q8_0 dequant real); `FEAT-ash-qwen35-dense.md:85` (unchecked 9B gate box); `TASK-ash-gguf-reader.md`, `TASK-ash-gguf-dequant.md`, `TASK-ash-gguf-q8_0-dequant.md`, `TASK-ash-llm-evidence-integration.md`
+Links: `.tmp/research/ash-e2e-testing-required-actions-2026-12-03.md` §1.1, §3 A2, §4 row 2; `crates/ash-backend/src/llm.rs` (placeholder `AshLlmPipeline`, every verb returns a named error); `crates/ash-backend/src/llm/qwen35.rs` + `qwen35/{attention,decode}`, `state/`, `sampling/` (real kernels); `crates/ash-backend/src/` stub dirs `gguf_reader_stub/`, `q4k_stub/`, `q4k_xl_stub/` (weight loading stub-only, only Q8_0 dequant real); `FEAT-ash-qwen35-dense.md:85` (unchecked 9B gate box); `TASK-ash-gguf-reader.md`, `TASK-ash-gguf-dequant.md`, `TASK-ash-gguf-q8_0-dequant.md`, `TASK-ash-llm-evidence-integration.md`
 Resources: GPU opt-in only via `--include-ignored`; local fixture via `HONKBOX_ASH_QWEN35_MODEL` (digest/license-verified manifest, exclusive device lease); lavapipe only for synthetic tests; no CI downloads
 
 ## Change
@@ -17,7 +17,74 @@ Resources: GPU opt-in only via `--include-ignored`; local fixture via `HONKBOX_A
 
 ## Acceptance criteria
 
-- [ ] `AshLlmPipeline::complete` finishes a small chat request on-device without the placeholder error.
-- [ ] `complete_stream` emits tokens incrementally; cancel mid-stream stops work via the state runtime (abort no longer a no-op).
-- [ ] `logits_topk` produces a dump matching the deterministic contract.
-- [ ] `backend_id()` remains `ash-llm`; `/v1/chat` flows unchanged at the `Arc<dyn LlmPipeline>` seam (`crates/server/src/backends.rs:99`).
+- [x] `AshLlmPipeline::complete` finishes a small chat request without the placeholder error (synthetic `qwen35` GGUF bundle; real-model leg blocked, see Outcome).
+- [x] `complete_stream` emits tokens incrementally; cancel mid-stream stops work via the state runtime (abort no longer a no-op).
+- [x] `logits_topk` produces a dump matching the deterministic contract.
+- [x] `backend_id()` remains `ash-llm`; `/v1/chat` flows unchanged at the `Arc<dyn LlmPipeline>` seam (`crates/server/src/backends.rs:99`).
+- [ ] The three criteria above hold for the real Qwen3.5-9B Q4_K_M artifact on-device at a usable tok/s (blocked; see Outcome).
+
+## Outcome
+
+Landed 2026-12-03 (decision: pipeline plumbing fully implemented; the real-model
+leg stays blocked):
+
+- `crates/ash-backend/src/llm/qwen35/loader.rs`: `qwen35::loader::load(path)` reads a
+  `general.architecture = "qwen35"` GGUF through the shared strict `GgufMap` reader,
+  derives `Qwen35Geometry` from `qwen35.*` metadata, materializes `Qwen35DenseWeights`
+  as f32 (GGUF `ne` order transposed into the reference's row-major `[in, out]`;
+  `ffn_gate` + `ffn_up` fused into `[hidden, 2 * ffn]`; every tensor carries the
+  GGUF `.weight` suffix and the untied `output.weight` becomes `[hidden, vocab]`),
+  and reads the tokenizer from
+  two string metadata keys `honkbox.ash.tokenizer` (Unigram asset JSON) and
+  `honkbox.ash.tokenizer_metadata`. Every rejection is a named `LlmError::Load`.
+- `crates/ash-backend/src/llm.rs`: `AshLlmPipeline::load(path, device)` replaces the
+  device-only placeholder. `complete`, `complete_stream` and
+  `complete_stream_cancellable` render the bundle chat template, prefill through
+  `Qwen35DenseState::decode_chunk`, decode with `decode_token`, sample with the
+  deterministic Ash sampler and stream decoded pieces; `logits_topk` emits the
+  dump contract (logit-descending, lower-id ties, greedy `sampled`, early EOG stop);
+  `abort()` bumps a generation counter that every in-flight request folds into its
+  checkpoint `RequestCancel`, so cancel and abort both return `LlmError::Cancelled`
+  and never a partial reply as `Ok`. `backend_id()` stays `ash-llm`.
+- `crates/server/src/backends.rs`: the `LlmBackend::Ash` arm now loads the resolved
+  GGUF instead of constructing the device-only placeholder.
+- `crates/ash-backend/tests/ash_llm_pipeline.rs`: generated synthetic bundle (hidden 8,
+  two heads, 3:1 rhythm, 17-token Unigram vocabulary, deterministic LCG weights) proves
+  stream/non-stream agreement and determinism, seeded reproducibility, dump-vs-`qwen35::logits`
+  agreement, cancel/abort at the next checkpoint, EOS stop, and the loader rejections
+  (missing tokenizer bundle, foreign architecture, Q6_K dtype).
+- `crates/ash-backend/src/llm/qwen35/output.rs`: a tied output head is now the
+  dot product with each `[vocab, hidden]` embedding row; it previously fed the
+  embedding table into the `[hidden, vocab]` matrix product, which is only
+  correct for a square vocabulary. The scalar reference in `qwen35/tests.rs`
+  follows the same rule.
+- Execution is the portable host-side Qwen3.5 reference math; the bound `VulkanDevice`
+  is where the kernel slices that replace it will run. No stub, no faked output.
+
+Real-model leg — exact blockers (operator decision 2026-12-03: do not build a
+CPU streaming f32 reference; the on-device tok/s acceptance is met once quantized
+GPU kernels land):
+
+1. **Q6_K decode unsupported.** The local Qwen3.5-9B Q4_K_M GGUF carries 22 Q6_K
+   tensors (dtype 14) including `output.weight` and every `ffn_down`;
+   `checkpoint::decode_gguf_tensor` admits F32/F16/BF16/Q8_0/Q4_K only →
+   `TASK-ash-gguf-dequant.md`.
+2. **The GDN reference cannot represent the real operator.** `Qwen35GdnWeights` is
+   `{qkv, conv, gate, beta, alpha, out}`; the real file has `ssm_a`, `ssm_dt.bias`,
+   `ssm_norm` and `ssm_alpha`/`ssm_beta` projections. The 9B gate of
+   `FEAT-ash-qwen35-dense.md` is unchecked (never validated on real weights) →
+   `FEAT-ash-qwen35-dense.md`.
+3. **No GGUF BPE reader.** The file tokenizer is `gpt2` BPE with pre = `qwen35`
+   (248320 tokens, 247587 merges stored as GGUF string arrays); `GgufMap` retains
+   only array lengths and `Tokenizer::qwen35` takes caller-supplied assets →
+   `TASK-ash-tokenizer-framework.md`, `TASK-ash-gguf-reader.md`.
+4. **f32 weights do not fit and quantized kernels do not exist.** 9B params as f32
+   is ~38 GB, above the 24 GB RX 7900 XTX and the ~20 GB available host RAM; the only
+   compute path is the CPU scalar reference, and quantized GPU matmul is a kernel-epic
+   dependency (`EPIC-ash-native-families.md`;
+   `.tmp/research/ash-performance-extras-2026-11-24.md` tiled GEMM / paged KV items,
+   `TASK-ash-vulkan-coopmat-baseline.md`).
+
+Next: land 1–4, then run `bun run test:ash:llm:parity`
+(`TASK-ash-llm-kld-parity.md`, `TASK-ash-llm-token-agreement.md`) and the
+`TASK-ash-llm-bench-soak.md` harness against `--llm-backend ash` on the 9B artifact.

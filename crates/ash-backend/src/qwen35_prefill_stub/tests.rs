@@ -1,3 +1,6 @@
+// Small synthetic widths cast to f32 for a unit-gain RMS estimate.
+#![allow(clippy::cast_precision_loss)]
+
 use super::*;
 use crate::llm::qwen35::{
     Qwen35AttentionState, Qwen35AttentionWeights, Qwen35DenseState, Qwen35GdnWeights,

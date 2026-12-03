@@ -394,14 +394,14 @@ fn qwen35_gdn_rejects_bad_inputs_without_mutation() {
         &cancel,
     )
     .expect_err("bad row shape");
-    assert!(error.to_string().contains("x"));
+    assert!(error.to_string().contains(": x "), "{}", error);
     assert_gdn_state_eq(&state, &checkpoint);
 
     let mut nonfinite = x[..geometry.hidden].to_vec();
     nonfinite[0] = f32::NAN;
     let error = gdn_decode(&mut state, &nonfinite, true, &geometry, &weights, &cancel)
         .expect_err("non-finite row");
-    assert!(error.to_string().contains("x"));
+    assert!(error.to_string().contains(": x "), "{}", error);
     assert_gdn_state_eq(&state, &checkpoint);
 
     let mut bad_weights = weights.clone();
@@ -603,8 +603,26 @@ fn scalar_dense_logits(
         }
     }
     let normed = scalar_rms(&x, &weights.final_norm, hidden, geometry.eps);
-    let head = weights.output_head.as_deref().unwrap_or(&weights.embedding);
-    scalar_matmul(&normed, head, tokens.len(), hidden, vocab)
+    // Untied head is `[hidden, vocab]`; a tied head is the `[vocab, hidden]`
+    // embedding table, so each logit is the dot product with one token row.
+    if let Some(head) = weights.output_head.as_deref() {
+        return scalar_matmul(&normed, head, tokens.len(), hidden, vocab);
+    }
+    {
+        {
+            let mut out = vec![0.0; tokens.len() * vocab];
+            for (row, hidden_row) in normed.chunks_exact(hidden).enumerate() {
+                for (token, embedding_row) in weights.embedding.chunks_exact(hidden).enumerate() {
+                    out[row * vocab + token] = hidden_row
+                        .iter()
+                        .zip(embedding_row)
+                        .map(|(value, weight)| value * weight)
+                        .sum();
+                }
+            }
+            out
+        }
+    }
 }
 
 #[test]

@@ -875,6 +875,11 @@ impl Tokenizer {
         self.profile
     }
 
+    /// ID of a declared special token (`bos`, `eos`, `unk` or a chat role marker).
+    pub fn special_id(&self, name: &str) -> Option<u32> {
+        self.specials.get(name).copied()
+    }
+
     /// Encode raw text; BOS/EOS are injected only under profile policy.
     /// Over-limit input returns [`TokenizerError::TooLong`], never truncation.
     pub fn encode(&self, text: &str, limit: usize) -> Result<Encoded, TokenizerError> {

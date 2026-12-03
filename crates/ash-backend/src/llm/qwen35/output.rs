@@ -20,6 +20,9 @@ pub fn logits(
 
 /// Project final normalized hidden rows into vocabulary logits.
 ///
+/// `output_head` is row-major `[hidden, vocab]`; `None` ties the projection to
+/// the `[vocab, hidden]` embedding table.
+///
 /// This shared projection serves both full prefill and token/chunk decode. No
 /// sampler or runtime state is involved.
 pub fn project_logits(
@@ -44,16 +47,32 @@ pub fn project_logits(
         ));
     }
     require_finite(hidden_rows, "hidden_rows")?;
-    let head = weights.output_head.as_deref().unwrap_or(&weights.embedding);
-    require_len(
-        head.len(),
-        area(vocab, hidden, "output_head")?,
-        "output_head",
-    )?;
-    require_finite(head, "output_head")?;
-
     let mut out = vec![0.0; area(rows, vocab, "logits")?];
-    matmul_rows(hidden_rows, head, &mut out, rows, hidden, vocab)?;
+    match weights.output_head.as_deref() {
+        Some(head) => {
+            require_len(
+                head.len(),
+                area(hidden, vocab, "output_head")?,
+                "output_head",
+            )?;
+            require_finite(head, "output_head")?;
+            matmul_rows(hidden_rows, head, &mut out, rows, hidden, vocab)?;
+        }
+        // Tied head: the embedding table is `[vocab, hidden]`, one row per
+        // token, so each logit is a dot product rather than a `[hidden, vocab]`
+        // matrix product.
+        None => {
+            for (row, hidden_row) in hidden_rows.chunks_exact(hidden).enumerate() {
+                for (token, embedding_row) in weights.embedding.chunks_exact(hidden).enumerate() {
+                    out[row * vocab + token] = hidden_row
+                        .iter()
+                        .zip(embedding_row)
+                        .map(|(value, weight)| value * weight)
+                        .sum();
+                }
+            }
+        }
+    }
     require_finite(&out, "logits")?;
     Ok(out)
 }

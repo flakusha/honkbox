@@ -1,96 +1,356 @@
-//! Placeholder direct-Vulkan LLM seam: real `LlmPipeline`, no inference yet.
+//! Direct-Vulkan Ash LLM seam over the dense Qwen3.5 reference.
 //!
-//! Unlike the deterministic `StubLlm` (which fakes replies for tests), this
-//! backend NEVER produces output: every verb returns a named
-//! [`honkbox_llm_worker::LlmError`] naming the missing capability. It exists
-//! so the server can construct and route the direct-Vulkan chat path end to
-//! end (device selection, residency, accounting) while the transformer
-//! kernels (embedding, attention over KV cache, sampler) land slice by slice.
+//! [`AshLlmPipeline`] is a real [`LlmPipeline`]: it loads a `qwen35` GGUF
+//! bundle through [`qwen35::loader`], renders the chat template with the
+//! bundle tokenizer, prefills and decodes through the portable Qwen3.5
+//! reference state, samples with the deterministic Ash sampler and streams
+//! decoded pieces. Execution is the host-side reference math; the bound
+//! [`VulkanDevice`] is where the kernel slices that replace it will run.
+//!
+//! Cancellation: every request runs on its own [`RequestCancel`] checkpointed
+//! before each prefill/decode step and around every sink call, so a cancelled
+//! stream returns [`LlmError::Cancelled`] and never a partial reply as `Ok`.
+//! [`LlmPipeline::abort`] bumps a generation counter that the next checkpoint
+//! of every in-flight request on this pipeline observes.
 
 use crate::device::VulkanDevice;
-use honkbox_llm_worker::{ChatRequest, ChatResponse, LlmError, LlmPipeline, RequestCancel};
+use crate::llm::qwen35::loader::{self, Qwen35Model, Qwen35Tokenizer};
+use crate::llm::qwen35::{Qwen35DenseState, project_logits};
+use crate::llm::sampling::{StopRules, TokenSampler, validate_request};
+use crate::tokenizer::{ChatMessage as TemplateMessage, ChatRole};
+use honkbox_llm_worker::{
+    ChatMessage, ChatRequest, ChatResponse, LlmError, LlmPipeline, LogitsDump, LogitsStep,
+    RequestCancel, Role,
+};
+use std::cell::Cell;
+use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
 
 pub mod qwen35;
 pub mod sampling;
 pub mod state;
 
-/// Why the direct-Vulkan chat path cannot serve a request yet.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct NotYet;
-
-impl std::fmt::Display for NotYet {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(
-            "direct-Vulkan chat is not implemented yet: transformer decode \
-             kernels land in later slices; no output is faked",
-        )
-    }
+/// Loaded model, tokenizer and EOS policy shared by every request.
+#[derive(Debug)]
+struct Runtime {
+    model: Qwen35Model,
+    tokenizer: Qwen35Tokenizer,
 }
 
-impl std::error::Error for NotYet {}
-
-/// Placeholder direct-Vulkan chat pipeline (backend id `ash-llm`).
-///
-/// Holds the selected execution device so later slices build kernels on it
-/// without re-plumbing the server seam. Every [`LlmPipeline`] verb fails
-/// with [`LlmError::Load`] wrapping [`NotYet`] — the pipeline has no model,
-/// so load-time failure is the honest classification, and it surfaces
-/// before any decode could run.
-///
-/// Cancellation: no generation ever starts. Request validation still runs at
-/// this boundary, and a pre-cancelled stream returns [`LlmError::Cancelled`]
-/// without invoking its sink. [`LlmPipeline::abort`] remains a no-op until a
-/// real generation loop exists.
+/// Direct-Vulkan chat pipeline (backend id `ash-llm`).
 #[derive(Debug)]
 pub struct AshLlmPipeline {
     device: Arc<VulkanDevice>,
+    runtime: Arc<Runtime>,
+    abort: Arc<AtomicU64>,
+}
+
+/// One request's cancellation: the caller's token plus the pipeline-level
+/// `abort` generation, folded into a single checkpoint flag.
+struct RunCancel {
+    abort: Arc<AtomicU64>,
+    generation: u64,
+    token: RequestCancel,
+}
+
+impl RunCancel {
+    fn new(abort: &Arc<AtomicU64>, caller: &RequestCancel) -> Self {
+        Self {
+            abort: Arc::clone(abort),
+            generation: abort.load(Ordering::Relaxed),
+            token: caller.clone(),
+        }
+    }
+
+    /// Fold a pipeline-level `abort` into this request's checkpoint flag.
+    fn observe(&self) {
+        if self.abort.load(Ordering::Relaxed) != self.generation {
+            self.token.cancel();
+        }
+    }
+
+    fn token(&self) -> &RequestCancel {
+        &self.token
+    }
+}
+
+fn decode_error(error: &crate::VkError) -> LlmError {
+    LlmError::Decode(error.to_string())
+}
+
+/// A failed step on a cancelled request is reported as `Cancelled`, never
+/// as a decode error.
+fn step_error(error: &crate::VkError, cancel: &RequestCancel) -> LlmError {
+    if cancel.is_cancelled() {
+        LlmError::Cancelled
+    } else {
+        decode_error(error)
+    }
+}
+
+fn last_row(rows: &[f32], hidden: usize) -> &[f32] {
+    &rows[rows.len() - hidden..]
+}
+
+fn context_limit(geometry: &crate::llm::qwen35::Qwen35Geometry) -> Result<u32, LlmError> {
+    u32::try_from(geometry.max_tokens)
+        .map_err(|_| LlmError::Context("context exceeds u32".to_owned()))
+}
+
+fn elapsed_ms(started: &Instant) -> u64 {
+    u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+fn chat_messages(messages: &[ChatMessage]) -> Result<Vec<TemplateMessage>, LlmError> {
+    messages
+        .iter()
+        .map(|message| {
+            let role = match message.role {
+                Role::System => ChatRole::System,
+                Role::User => ChatRole::User,
+                Role::Assistant => ChatRole::Assistant,
+                Role::Tool => {
+                    return Err(LlmError::InvalidRequest(
+                        "ash-llm does not support role=tool yet".to_owned(),
+                    ));
+                }
+            };
+            Ok(TemplateMessage {
+                role,
+                content: message.content.clone(),
+            })
+        })
+        .collect()
+}
+
+/// A fresh request-local decode state positioned after the prompt.
+struct Session {
+    state: Qwen35DenseState,
+    rows: Vec<f32>,
+    logits: Vec<f32>,
+}
+
+impl Session {
+    fn prefill(
+        runtime: &Runtime,
+        tokens: &[u32],
+        cancel: &RequestCancel,
+    ) -> Result<Self, LlmError> {
+        let geometry = &runtime.model.geometry;
+        let weights = &runtime.model.weights;
+        let mut state =
+            Qwen35DenseState::new(geometry, weights).map_err(|error| decode_error(&error))?;
+        let rows = state
+            .decode_chunk(tokens, &vec![true; tokens.len()], geometry, weights, cancel)
+            .map_err(|error| step_error(&error, cancel))?;
+        let logits = project_logits(last_row(&rows, geometry.hidden), geometry, weights)
+            .map_err(|error| decode_error(&error))?;
+        Ok(Self {
+            state,
+            rows,
+            logits,
+        })
+    }
+
+    fn advance(
+        &mut self,
+        token: u32,
+        runtime: &Runtime,
+        cancel: &RequestCancel,
+    ) -> Result<(), LlmError> {
+        let geometry = &runtime.model.geometry;
+        let weights = &runtime.model.weights;
+        self.rows = self
+            .state
+            .decode_token(token, geometry, weights, cancel)
+            .map_err(|error| step_error(&error, cancel))?;
+        self.logits =
+            project_logits(&self.rows, geometry, weights).map_err(|error| decode_error(&error))?;
+        Ok(())
+    }
 }
 
 impl AshLlmPipeline {
-    /// Bind the execution device.
-    pub fn new(device: Arc<VulkanDevice>) -> Self {
-        Self { device }
+    /// Load a `qwen35` GGUF bundle and bind the execution device.
+    ///
+    /// # Errors
+    ///
+    /// [`LlmError::Load`] for any loader rejection (see [`qwen35::loader::load`]).
+    pub fn load(path: &Path, device: Arc<VulkanDevice>) -> Result<Self, LlmError> {
+        let (model, tokenizer) = loader::load(path)?;
+        Ok(Self {
+            device,
+            runtime: Arc::new(Runtime { model, tokenizer }),
+            abort: Arc::new(AtomicU64::new(0)),
+        })
     }
 
-    /// The device this seam will execute on.
+    /// The device this seam is bound to.
     pub fn device(&self) -> &VulkanDevice {
         &self.device
     }
-}
 
-fn unimplemented() -> LlmError {
-    LlmError::Load(NotYet.to_string())
+    /// Vocabulary size of the loaded model.
+    pub fn vocab(&self) -> usize {
+        self.runtime.model.weights.embedding.len() / self.runtime.model.geometry.hidden
+    }
+
+    fn run(
+        &self,
+        req: &ChatRequest,
+        sink: Option<&mut dyn FnMut(&str)>,
+        cancel: &RequestCancel,
+    ) -> Result<ChatResponse, LlmError> {
+        let started = Instant::now();
+        if cancel.is_cancelled() {
+            return Err(LlmError::Cancelled);
+        }
+        validate_request(req)?;
+        let runtime = &self.runtime;
+        let geometry = &runtime.model.geometry;
+        let tokenizer = &runtime.tokenizer.tokenizer;
+        let messages = chat_messages(&req.messages)?;
+        let prompt = tokenizer
+            .apply_chat_template(&messages, geometry.max_tokens)
+            .map_err(|error| LlmError::ChatTemplate(error.to_string()))?;
+        let prompt_tokens = u32::try_from(prompt.ids.len())
+            .map_err(|_| LlmError::Context("prompt token count exceeds u32".to_owned()))?;
+        let mut sampler = TokenSampler::from_request(req)?;
+        let run_cancel = RunCancel::new(&self.abort, cancel);
+
+        let mut session = Session::prefill(runtime, &prompt.ids, run_cancel.token())?;
+        let pending = Cell::new(None);
+        let mut next_logits = |_step: u32| -> Result<Vec<f32>, LlmError> {
+            run_cancel.observe();
+            if let Some(token) = pending.take() {
+                session.advance(token, runtime, run_cancel.token())?;
+            }
+            Ok(session.logits.clone())
+        };
+        let decode = |token: u32| -> Result<String, LlmError> {
+            tokenizer
+                .decode(&[token])
+                .map_err(|error| LlmError::Decode(error.to_string()))
+        };
+        // The sampled token feeds the next step's decode, not this one's piece.
+        let rules = StopRules {
+            context_limit: context_limit(geometry)?,
+            eos: &runtime.tokenizer.eos,
+        };
+        let mut decode_then_hold = |token: u32| -> Result<String, LlmError> {
+            pending.set(Some(token));
+            decode(token)
+        };
+        let generated = sampler.generate(
+            prompt_tokens,
+            rules,
+            run_cancel.token(),
+            &mut next_logits,
+            &mut decode_then_hold,
+            sink,
+        )?;
+        Ok(ChatResponse {
+            backend_id: self.backend_id().to_owned(),
+            text: generated.text,
+            tokens: generated.tokens,
+            prompt_tokens,
+            tool_calls: Vec::new(),
+            millis: elapsed_ms(&started),
+        })
+    }
 }
 
 impl LlmPipeline for AshLlmPipeline {
     fn complete(&self, req: &ChatRequest) -> Result<ChatResponse, LlmError> {
-        sampling::validate_request(req)?;
-        Err(unimplemented())
+        self.run(req, None, &RequestCancel::new())
     }
 
     fn complete_stream(
         &self,
         req: &ChatRequest,
-        _sink: &mut dyn FnMut(&str),
+        sink: &mut dyn FnMut(&str),
     ) -> Result<ChatResponse, LlmError> {
-        sampling::validate_request(req)?;
-        // The sink is never invoked: failing before any token exists is the
-        // same honest posture as `complete`.
-        Err(unimplemented())
+        self.run(req, Some(sink), &RequestCancel::new())
     }
 
     fn complete_stream_cancellable(
         &self,
         req: &ChatRequest,
-        _sink: &mut dyn FnMut(&str),
+        sink: &mut dyn FnMut(&str),
         cancel: &RequestCancel,
     ) -> Result<ChatResponse, LlmError> {
-        if cancel.is_cancelled() {
-            return Err(LlmError::Cancelled);
+        self.run(req, Some(sink), cancel)
+    }
+
+    fn abort(&self) {
+        self.abort.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn logits_topk(
+        &self,
+        prompt: &str,
+        top_k: usize,
+        max_tokens: u32,
+    ) -> Result<LogitsDump, LlmError> {
+        if top_k == 0 {
+            return Err(LlmError::InvalidRequest(
+                "top_k must be at least 1".to_owned(),
+            ));
         }
-        sampling::validate_request(req)?;
-        Err(unimplemented())
+        let runtime = &self.runtime;
+        let geometry = &runtime.model.geometry;
+        let encoded = runtime
+            .tokenizer
+            .tokenizer
+            .encode(prompt, geometry.max_tokens)
+            .map_err(|error| LlmError::Tokenizer(error.to_string()))?;
+        if encoded.ids.is_empty() {
+            return Err(LlmError::InvalidRequest(
+                "prompt tokenized to zero tokens".to_owned(),
+            ));
+        }
+        let prompt_tokens = u32::try_from(encoded.ids.len())
+            .map_err(|_| LlmError::Context("prompt token count exceeds u32".to_owned()))?;
+        if encoded.ids.len() >= geometry.max_tokens {
+            return Err(LlmError::Context(format!(
+                "prompt ({} tokens) fills the context ({})",
+                encoded.ids.len(),
+                geometry.max_tokens
+            )));
+        }
+        let run_cancel = RunCancel::new(&self.abort, &RequestCancel::new());
+        let mut session = Session::prefill(runtime, &encoded.ids, run_cancel.token())?;
+        let n_vocab = u32::try_from(self.vocab())
+            .map_err(|_| LlmError::Decode("vocabulary exceeds u32".to_owned()))?;
+        let mut steps = Vec::new();
+        for _ in 0..max_tokens {
+            run_cancel.observe();
+            let mut ranked: Vec<(u32, f32)> = session
+                .logits
+                .iter()
+                .enumerate()
+                .map(|(id, &logit)| (u32::try_from(id).unwrap_or(u32::MAX), logit))
+                .collect();
+            ranked.sort_by(|left, right| right.1.total_cmp(&left.1).then(left.0.cmp(&right.0)));
+            ranked.truncate(top_k);
+            let sampled = ranked[0].0;
+            if runtime.tokenizer.eos.contains(&sampled) {
+                break;
+            }
+            steps.push(LogitsStep {
+                top_k: ranked,
+                sampled,
+            });
+            session.advance(sampled, runtime, run_cancel.token())?;
+        }
+        Ok(LogitsDump {
+            prompt_tokens,
+            n_vocab,
+            steps,
+            backend_id: self.backend_id().to_owned(),
+        })
     }
 
     fn backend_id(&self) -> &'static str {
@@ -98,13 +358,12 @@ impl LlmPipeline for AshLlmPipeline {
     }
 }
 
-// Pin the worker-seam thread-safety contract on the stub so it cannot
-// regress as fields grow (same posture as the STT/TTS seams in `stubs.rs`).
+// Pin the worker-seam thread-safety contract so it cannot regress as fields
+// grow (same posture as the STT/TTS seams in `stubs.rs`).
 const _: () = {
     const fn assert_send_sync<T: Send + Sync>() {}
     assert_send_sync::<AshLlmPipeline>();
 };
 
-#[cfg(test)]
-#[path = "llm/tests.rs"]
-mod tests;
+// Unit-level pipeline contracts live in `tests/ash_llm_pipeline.rs` over a
+// generated synthetic GGUF bundle.

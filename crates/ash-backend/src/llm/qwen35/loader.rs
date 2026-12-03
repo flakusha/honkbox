@@ -1,0 +1,341 @@
+//! GGUF loader for the dense Qwen3.5 reference.
+//!
+//! Reads one `general.architecture = "qwen35"` GGUF through the shared strict
+//! [`GgufMap`] reader, derives [`Qwen35Geometry`] from `<arch>.*` metadata and
+//! materializes [`Qwen35DenseWeights`] as f32. Two dimension-order rules apply:
+//! GGUF stores `ne` fastest-first, so a `[in, out]` projection is file-major
+//! `out`-rows and is transposed into the reference's row-major `[in, out]`;
+//! `token_embd`/`output` tables and `[channels, kernel]` convolutions already
+//! match the reference layout; the untied `output` head is transposed like
+//! every other `[in, out]` projection (`[hidden, vocab]` for `project_logits`).
+//!
+//! Tensor roles follow the reference operator set, not the llama.cpp `ssm_*`
+//! set: a GDN layer carries `ssm_qkv.weight`, `ssm_conv1d.weight`, `ssm_gate.weight`,
+//! `ssm_beta.weight`, `ssm_alpha.weight`, `ssm_out.weight`; an attention layer carries
+//! `attn_qkv.weight`, `attn_gate.weight`, `attn_q_norm.weight`, `attn_k_norm.weight`,
+//! `attn_out.weight`. Shared roles are `attn_norm`,
+//! `post_attention_norm`, `ffn_gate`, `ffn_up`, `ffn_down`, `token_embd`,
+//! `output_norm` and the optional untied `output`. `ffn_gate` + `ffn_up` are
+//! fused into the reference's `[hidden, 2 * ffn_width]` projection.
+//!
+//! The tokenizer is not derived from GGUF vocab/merges arrays (the `gpt2` BPE
+//! array reader is not implemented). A self-contained bundle instead stores the
+//! caller-supplied assets as two string metadata keys:
+//! `honkbox.ash.tokenizer` ([`UnigramAsset`] JSON) and
+//! `honkbox.ash.tokenizer_metadata` ([`TokenizerMetadata`] JSON).
+
+use crate::checkpoint::{GgufMap, GgufTensor, GgufValue, decode_gguf_tensor};
+use crate::llm::qwen35::{
+    Qwen35AttentionWeights, Qwen35DenseWeights, Qwen35GdnWeights, Qwen35Geometry,
+    Qwen35LayerWeights,
+};
+use crate::tokenizer::{Tokenizer, TokenizerMetadata, UnigramAsset};
+use honkbox_llm_worker::LlmError;
+use std::path::Path;
+
+/// Architecture this loader admits.
+pub const ARCHITECTURE: &str = "qwen35";
+/// Metadata key holding the tokenizer asset JSON.
+pub const TOKENIZER_ASSET_KEY: &str = "honkbox.ash.tokenizer";
+/// Metadata key holding the tokenizer metadata JSON.
+pub const TOKENIZER_METADATA_KEY: &str = "honkbox.ash.tokenizer_metadata";
+/// Largest `max_tokens` admitted; the reference state keeps exact per-token
+/// rewind snapshots, so a 262144-token native context is not a usable cap here.
+pub const MAX_CONTEXT_TOKENS: usize = 1 << 16;
+
+/// Geometry and f32 weights of one loaded dense Qwen3.5 reference.
+#[derive(Debug)]
+pub struct Qwen35Model {
+    /// Validated geometry.
+    pub geometry: Qwen35Geometry,
+    /// Validated f32 weights.
+    pub weights: Qwen35DenseWeights,
+}
+
+/// Tokenizer and its EOS id, read from the bundle's metadata keys.
+#[derive(Debug, Clone)]
+pub struct Qwen35Tokenizer {
+    /// Caller-supplied `qwen35` profile tokenizer.
+    pub tokenizer: Tokenizer,
+    /// Tokens that end generation; they are never emitted.
+    pub eos: Vec<u32>,
+}
+
+fn load_error(path: &Path, detail: impl std::fmt::Display) -> LlmError {
+    LlmError::Load(format!("ash-llm {}: {detail}", path.display()))
+}
+
+fn tensor<'a>(path: &Path, map: &'a GgufMap, name: &str) -> Result<&'a GgufTensor, LlmError> {
+    map.get(name)
+        .ok_or_else(|| load_error(path, format!("tensor '{name}' missing")))
+}
+
+fn expect_shape(path: &Path, tensor: &GgufTensor, shape: &[usize]) -> Result<(), LlmError> {
+    if tensor.shape == shape {
+        Ok(())
+    } else {
+        Err(load_error(
+            path,
+            format!(
+                "tensor '{}' has shape {:?}, expected {shape:?}",
+                tensor.name, tensor.shape
+            ),
+        ))
+    }
+}
+
+/// Decode one tensor to f32 in file (`ne`) order after an exact shape check.
+fn values(path: &Path, map: &GgufMap, name: &str, shape: &[usize]) -> Result<Vec<f32>, LlmError> {
+    let entry = tensor(path, map, name)?;
+    expect_shape(path, entry, shape)?;
+    let bytes = map
+        .read_tensor(path, name)
+        .map_err(|error| load_error(path, format!("tensor '{name}' read failed: {error}")))?;
+    decode_gguf_tensor(&bytes, entry)
+        .map_err(|error| load_error(path, format!("tensor '{name}' decode failed: {error}")))
+}
+
+/// `[in, out]` row-major projection: GGUF `ne = [in, out]` is `out`-major.
+fn matrix(
+    path: &Path,
+    map: &GgufMap,
+    name: &str,
+    input: usize,
+    output: usize,
+) -> Result<Vec<f32>, LlmError> {
+    let file = values(path, map, name, &[input, output])?;
+    let mut out = vec![0.0; file.len()];
+    for row in 0..output {
+        for column in 0..input {
+            out[column * output + row] = file[row * input + column];
+        }
+    }
+    Ok(out)
+}
+
+fn uint(map: &GgufMap, path: &Path, field: &str) -> Result<usize, LlmError> {
+    optional_uint(map, path, field)?.ok_or_else(|| missing(path, field))
+}
+
+fn optional_uint(map: &GgufMap, path: &Path, field: &str) -> Result<Option<usize>, LlmError> {
+    map.arch_u64(field)
+        .map_err(|error| load_error(path, error))?
+        .map(|value| {
+            usize::try_from(value).map_err(|_| load_error(path, format!("'{field}' exceeds usize")))
+        })
+        .transpose()
+}
+
+fn missing(path: &Path, field: &str) -> LlmError {
+    load_error(path, format!("metadata '{ARCHITECTURE}.{field}' missing"))
+}
+
+fn float(map: &GgufMap, path: &Path, field: &str) -> Result<f32, LlmError> {
+    let key = format!("{ARCHITECTURE}.{field}");
+    match map.get_metadata(&key) {
+        Some(GgufValue::Float32(value)) => Ok(*value),
+        Some(GgufValue::Float64(value)) => Ok(*value as f32),
+        Some(_) => Err(load_error(
+            path,
+            format!("metadata '{key}': expected float"),
+        )),
+        None => Err(load_error(path, format!("metadata '{key}' missing"))),
+    }
+}
+
+/// Read the bundle's tokenizer from its two metadata keys.
+pub fn read_tokenizer(map: &GgufMap) -> Result<Qwen35Tokenizer, LlmError> {
+    let string = |key: &str| -> Result<&str, LlmError> {
+        match map.get_metadata(key) {
+            Some(GgufValue::String(value)) => Ok(value),
+            Some(_) => Err(LlmError::Load(format!(
+                "ash-llm: metadata '{key}' must be a string"
+            ))),
+            None => Err(LlmError::Load(format!(
+                "ash-llm: no tokenizer in this GGUF ('{key}' missing); the GGUF BPE \
+                 vocab/merges array reader is not implemented, a self-contained bundle \
+                 must carry '{TOKENIZER_ASSET_KEY}' and '{TOKENIZER_METADATA_KEY}'"
+            ))),
+        }
+    };
+    let asset = UnigramAsset::from_json(string(TOKENIZER_ASSET_KEY)?)
+        .map_err(|error| LlmError::Load(format!("ash-llm: {error}")))?;
+    let metadata = TokenizerMetadata::from_json(string(TOKENIZER_METADATA_KEY)?)
+        .map_err(|error| LlmError::Load(format!("ash-llm: {error}")))?;
+    let tokenizer = Tokenizer::qwen35(asset, metadata)
+        .map_err(|error| LlmError::Load(format!("ash-llm: {error}")))?;
+    let eos = tokenizer.special_id("eos").ok_or_else(|| {
+        LlmError::Load("ash-llm: tokenizer metadata declares no 'eos'".to_owned())
+    })?;
+    Ok(Qwen35Tokenizer {
+        tokenizer,
+        eos: vec![eos],
+    })
+}
+
+/// `[in, out]` projection under `blk.<index>.<role>`.
+fn layer_matrix(
+    path: &Path,
+    map: &GgufMap,
+    index: usize,
+    role: &str,
+    input: usize,
+    output: usize,
+) -> Result<Vec<f32>, LlmError> {
+    matrix(path, map, &format!("blk.{index}.{role}"), input, output)
+}
+
+fn gdn_layer(
+    path: &Path,
+    map: &GgufMap,
+    index: usize,
+    geometry: &Qwen35Geometry,
+) -> Result<Qwen35GdnWeights, LlmError> {
+    let hidden = geometry.hidden;
+    let channels = 3 * hidden;
+    Ok(Qwen35GdnWeights {
+        qkv: layer_matrix(path, map, index, "ssm_qkv.weight", hidden, channels)?,
+        conv: values(
+            path,
+            map,
+            &format!("blk.{index}.ssm_conv1d.weight"),
+            &[geometry.gdn_kernel, channels],
+        )?,
+        gate: layer_matrix(path, map, index, "ssm_gate.weight", hidden, hidden)?,
+        beta: layer_matrix(path, map, index, "ssm_beta.weight", hidden, hidden)?,
+        alpha: layer_matrix(path, map, index, "ssm_alpha.weight", hidden, hidden)?,
+        out: layer_matrix(path, map, index, "ssm_out.weight", hidden, hidden)?,
+    })
+}
+
+fn attention_layer(
+    path: &Path,
+    map: &GgufMap,
+    index: usize,
+    geometry: &Qwen35Geometry,
+) -> Result<Qwen35AttentionWeights, LlmError> {
+    let hidden = geometry.hidden;
+    let kv_dim = geometry.kv_heads * geometry.head_dim;
+    let norm = |role: &str| {
+        values(
+            path,
+            map,
+            &format!("blk.{index}.{role}"),
+            &[geometry.head_dim],
+        )
+    };
+    Ok(Qwen35AttentionWeights {
+        qkv: layer_matrix(
+            path,
+            map,
+            index,
+            "attn_qkv.weight",
+            hidden,
+            hidden + 2 * kv_dim,
+        )?,
+        gate: layer_matrix(path, map, index, "attn_gate.weight", hidden, hidden)?,
+        q_norm: norm("attn_q_norm.weight")?,
+        k_norm: norm("attn_k_norm.weight")?,
+        out: layer_matrix(path, map, index, "attn_out.weight", hidden, hidden)?,
+    })
+}
+
+/// Fuse file-major `ffn_gate` and `ffn_up` into row-major `[hidden, 2 * ffn]`.
+fn fused_gate_up(
+    path: &Path,
+    map: &GgufMap,
+    index: usize,
+    geometry: &Qwen35Geometry,
+) -> Result<Vec<f32>, LlmError> {
+    let (hidden, ffn) = (geometry.hidden, geometry.ffn_width);
+    let read = |role: &str| values(path, map, &format!("blk.{index}.{role}"), &[hidden, ffn]);
+    let gate = read("ffn_gate.weight")?;
+    let up = read("ffn_up.weight")?;
+    let mut fused = vec![0.0; hidden * 2 * ffn];
+    for row in 0..ffn {
+        for column in 0..hidden {
+            let base = column * 2 * ffn;
+            fused[base + row] = gate[row * hidden + column];
+            fused[base + ffn + row] = up[row * hidden + column];
+        }
+    }
+    Ok(fused)
+}
+
+/// Load one dense Qwen3.5 reference GGUF.
+///
+/// # Errors
+///
+/// [`LlmError::Load`] names the first missing/mistyped/misshapen metadata
+/// field or tensor, any unsupported ggml dtype (the shared decoder admits
+/// F32/F16/BF16/Q8_0/Q4_K only), and an absent tokenizer bundle.
+pub fn load(path: &Path) -> Result<(Qwen35Model, Qwen35Tokenizer), LlmError> {
+    let map = GgufMap::read(path).map_err(|error| load_error(path, error))?;
+    if map.architecture() != ARCHITECTURE {
+        return Err(load_error(
+            path,
+            format!(
+                "architecture '{}' is not '{ARCHITECTURE}'",
+                map.architecture()
+            ),
+        ));
+    }
+    let hidden = uint(&map, path, "embedding_length")?;
+    let head_dim = uint(&map, path, "attention.key_length")?;
+    let geometry = Qwen35Geometry {
+        hidden,
+        heads: uint(&map, path, "attention.head_count")?,
+        kv_heads: uint(&map, path, "attention.head_count_kv")?,
+        head_dim,
+        rotary_dim: optional_uint(&map, path, "rope.dimension_count")?.unwrap_or(head_dim),
+        theta: float(&map, path, "rope.freq_base")?,
+        eps: float(&map, path, "attention.layer_norm_rms_epsilon")?,
+        gdn_kernel: uint(&map, path, "ssm.conv_kernel")?,
+        ffn_width: uint(&map, path, "feed_forward_length")?,
+        max_tokens: uint(&map, path, "context_length")?.min(MAX_CONTEXT_TOKENS),
+    };
+    geometry
+        .validate()
+        .map_err(|error| load_error(path, error))?;
+
+    let layers = uint(&map, path, "block_count")?;
+    let interval = optional_uint(&map, path, "full_attention_interval")?.unwrap_or(layers);
+    let vocab = tensor(path, &map, "token_embd.weight")?.shape[1];
+    let output_head = match map.get("output.weight") {
+        // `output.weight` is `ne = [hidden, vocab]` (file-major token rows);
+        // `project_logits` consumes `[hidden, vocab]`, hence the transpose.
+        Some(_) => Some(matrix(path, &map, "output.weight", hidden, vocab)?),
+        None => None,
+    };
+    let mut blocks = Vec::with_capacity(layers);
+    for index in 0..layers {
+        let attention = interval > 0 && (index + 1).is_multiple_of(interval);
+        let gain = |role: &str| values(path, &map, &format!("blk.{index}.{role}"), &[hidden]);
+        blocks.push(Qwen35LayerWeights {
+            pre_norm: gain("attn_norm.weight")?,
+            ffn_norm: gain("post_attention_norm.weight")?,
+            gdn: (!attention)
+                .then(|| gdn_layer(path, &map, index, &geometry))
+                .transpose()?,
+            attention: attention
+                .then(|| attention_layer(path, &map, index, &geometry))
+                .transpose()?,
+            gate_up: fused_gate_up(path, &map, index, &geometry)?,
+            down: layer_matrix(
+                path,
+                &map,
+                index,
+                "ffn_down.weight",
+                geometry.ffn_width,
+                hidden,
+            )?,
+        });
+    }
+    let weights = Qwen35DenseWeights {
+        embedding: values(path, &map, "token_embd.weight", &[hidden, vocab])?,
+        layers: blocks,
+        final_norm: values(path, &map, "output_norm.weight", &[hidden])?,
+        output_head,
+    };
+    Ok((Qwen35Model { geometry, weights }, read_tokenizer(&map)?))
+}
