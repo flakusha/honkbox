@@ -66,8 +66,9 @@ authored against:
 | `ChordLoadModel`, `ChordMaterialEstimation`, `ChordNormalToHeight` | `ubisoft/ComfyUI-Chord` `nodes.py` | `53296391fe2cf7f3f370a5c6536dcb2177221257` |
 
 A client pins a run by sending the digest as `template_sha256`; a mismatch
-with the installed template is a `409`. An offline test fails when the lock
-and the manifest disagree.
+with the installed template is a `409`. Editing the installed copy (for
+example `ckpt_name`) changes its digest, so clients pin what is installed. An
+offline test fails when the lock and the manifest disagree.
 
 ### Unverified
 

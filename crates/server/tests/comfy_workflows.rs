@@ -1119,3 +1119,105 @@ async fn mismatched_map_dimensions_never_publish_a_bundle() {
         "no manifest: never a published result"
     );
 }
+
+/// A real, decodable PNG: a live ComfyUI decodes the input, so a bare header
+/// is not enough.
+fn real_png(width: u32, height: u32) -> Vec<u8> {
+    let pixels = image::RgbImage::from_pixel(width, height, image::Rgb([128, 96, 64]));
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgb8(pixels)
+        .write_to(&mut out, image::ImageFormat::Png)
+        .expect("encode png");
+    out.into_inner()
+}
+
+/// Opt-in live run against a real ComfyUI: set `HONKBOX_COMFYUI_LIVE_URL`
+/// (loopback base URL) and `HONKBOX_COMFYUI_CHORD_CKPT` (the checkpoint file
+/// name the installed node pack lists). The shipped CHORD template is
+/// installed with that checkpoint and pinned by its installed digest. The
+/// billed Patina upstream is never driven from a test.
+#[tokio::test]
+#[ignore = "needs a live ComfyUI with the CHORD node pack; opt in with HONKBOX_COMFYUI_LIVE_URL"]
+async fn live_chord_map_set_passes_pbr_validation() {
+    let upstream = std::env::var("HONKBOX_COMFYUI_LIVE_URL").expect("HONKBOX_COMFYUI_LIVE_URL");
+    let ckpt = std::env::var("HONKBOX_COMFYUI_CHORD_CKPT").expect("HONKBOX_COMFYUI_CHORD_CKPT");
+    let parsed = reqwest::Url::parse(&upstream).expect("live base URL");
+    assert!(
+        matches!(parsed.host_str(), Some("127.0.0.1" | "localhost" | "[::1]")),
+        "the live upstream is loopback-only"
+    );
+    const MANIFEST: &[u8] = include_bytes!("../assets/comfy_workflows/templates.json");
+    let mut manifest: Value = serde_json::from_slice(MANIFEST).expect("curated manifest JSON");
+    let installed = {
+        let template = manifest
+            .get_mut("templates")
+            .and_then(Value::as_array_mut)
+            .expect("templates")
+            .iter_mut()
+            .find(|template| template["id"] == "texture-image-to-pbr")
+            .expect("texture-image-to-pbr");
+        template["api_graph"]["2"]["inputs"]["ckpt_name"] = json!(ckpt);
+        jobs::determinism::canonical_hash(&template["api_graph"])
+    };
+    let fixture = fixture_with_script(
+        "map-set-live",
+        0,
+        ObjectInfo::Present,
+        manifest,
+        Script::single(),
+    )
+    .await;
+    let source = real_png(64, 64);
+    fixture
+        .artifacts
+        .put_bytes(&source, "image/png")
+        .expect("source artifact");
+    let sha = jobs::determinism::sha256_hex(&source);
+    let body = serde_json::to_vec(&json!({
+        "template_id": "texture-image-to-pbr",
+        "template_version": "1",
+        "template_sha256": installed,
+        "slots": {"image": {"kind": "artifact", "value": {"sha256": sha}}}
+    }))
+    .expect("request JSON");
+    let live = routes::apps::ComfyWorkflowDeps {
+        upstream,
+        ..deps(&fixture)
+    };
+    let response = routes::apps::run_comfy_workflow(&live, &body).await;
+    let (status, text, _) = body_of(response);
+    assert_eq!(
+        status,
+        StatusCode::ACCEPTED,
+        "live map set accepted: {text}"
+    );
+    let accepted: Value = serde_json::from_str(&text).expect("accepted body");
+    assert_eq!(accepted["status"], "ready");
+    let bundle = fixture
+        .data_dir
+        .join("jobs")
+        .join(accepted["bundle"].as_str().expect("bundle id"));
+    let manifest: Value = serde_json::from_slice(
+        &std::fs::read(bundle.join("manifest.json")).expect("manifest last"),
+    )
+    .expect("manifest JSON");
+    assert_eq!(
+        manifest["pbr_map_set"]["missing_required_maps"],
+        json!(["ao"])
+    );
+    assert_eq!(manifest["pbr_map_set"]["bit_depth_unvalidated"], json!([]));
+    let rows = manifest["outputs"].as_array().expect("output rows");
+    assert_eq!(rows.len(), 5);
+    for row in rows {
+        assert!(
+            row["width"].as_u64().is_some_and(|width| width > 0),
+            "probed width: {row}"
+        );
+        let expected = if row["role"] == "albedo" {
+            "srgb"
+        } else {
+            "linear"
+        };
+        assert_eq!(row["colorspace"], expected);
+    }
+}
