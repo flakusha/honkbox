@@ -66,6 +66,7 @@ export function tokenAgreement(
   if (base.length === 0 || other.length === 0) {
     return { kind: "mismatch", reason: `empty sequence: ${base.length} vs ${other.length}` };
   }
+
   let first = -1;
   for (let index = 0; index < Math.min(base.length, other.length); index += 1) {
     if (base[index] !== other[index]) {
@@ -73,9 +74,11 @@ export function tokenAgreement(
       break;
     }
   }
+
   if (first === -1 && base.length === other.length) {
     return { kind: "exact", tokens: base.length };
   }
+
   const divergence = first === -1 ? Math.min(base.length, other.length) : first;
   return kld.pass
     ? { kind: "kld-bounded-drift", tokens: divergence, firstDivergence: divergence }
@@ -126,9 +129,11 @@ function runDump(args: string[]): Promise<Run> {
   child.stdout.on("data", (chunk: Buffer) => {
     stdout += chunk.toString();
   });
+
   child.stderr.on("data", (chunk: Buffer) => {
     stderr += chunk.toString();
   });
+
   child.on("error", reject);
   child.on("close", (exitCode) => resolve({ exitCode, stdout, stderr }));
   return promise;
@@ -153,6 +158,7 @@ function usage(): number {
     "usage: ash-parity.ts --model <file.gguf> [--prompt <file|text>] [--top-k K] "
       + "[--max-tokens N] [--max-kld K] [--min-covered C] [--out-dir D] [--bin <honkbox>]",
   );
+
   return 2;
 }
 
@@ -162,6 +168,7 @@ async function main(): Promise<number> {
     const index = argv.indexOf(flag);
     return index >= 0 ? argv[index + 1] : undefined;
   };
+
   const model = take("--model") ?? process.env.HONKBOX_ASH_QWEN35_MODEL;
   if (model === undefined) return usage();
   const prompt = take("--prompt") ?? process.env.HONKBOX_LLM_PARITY_PROMPT ?? DEFAULT_PROMPT;
@@ -171,6 +178,7 @@ async function main(): Promise<number> {
     maxKld: Number(take("--max-kld") ?? CALIBRATED_KLD_BOUND),
     minCovered: Number(take("--min-covered") ?? 0.95),
   };
+
   const outDir = take("--out-dir") ?? `${process.cwd()}/.tmp/ash-llm-parity`;
   const bin = take("--bin") ?? process.env.HONKBOX_BIN ?? "honkbox";
   await Bun.write(`${outDir}/.keep`, "");
@@ -189,19 +197,23 @@ async function main(): Promise<number> {
     console.error(`FAIL: llama.cpp baseline failed:\n${base.run.stderr}`);
     return 1;
   }
+
   const again = await dump("llama-cpp-b", "llama-cpp");
   if (again.run.exitCode !== 0) {
     console.error(`FAIL: llama.cpp calibration rerun failed:\n${again.run.stderr}`);
     return 1;
   }
+
   const byteIdentical = (await Bun.file(`${outDir}/llama-cpp-a.json`).text())
     === (await Bun.file(`${outDir}/llama-cpp-b.json`).text());
+
   const noise = byteIdentical ? 0 : kldGate(base.dump, again.dump, options).maxKld;
   console.log(
     `calibration: llama.cpp vs llama.cpp ${
       byteIdentical ? "byte-identical" : "NOT identical"
     }, noise KLD ${noise.toFixed(6)}`,
   );
+
   if (noise > options.maxKld) {
     console.error(`FAIL: measured noise ${noise.toFixed(6)} exceeds --max-kld ${options.maxKld}`);
     return 1;
@@ -213,8 +225,10 @@ async function main(): Promise<number> {
     console.error(
       `FAIL: Ash decode unavailable on this artifact/build:\n${ash.run.stderr.trim()}`,
     );
+
     return 1;
   }
+
   const kld = kldGate(base.dump, ash.dump, options);
   for (const step of kld.steps) {
     console.log(
@@ -223,11 +237,13 @@ async function main(): Promise<number> {
       } / ${step.coveredCandidate.toFixed(6)}`,
     );
   }
+
   console.log(
     `mean kld ${kld.meanKld.toFixed(6)}  max-step kld ${kld.maxKld.toFixed(6)}  min covered ${
       kld.minCovered.toFixed(6)
     }`,
   );
+
   for (const failure of kld.failures) console.error(`FAIL: ${failure}`);
   const tokens = tokenAgreement(base.dump, ash.dump, kld);
   const tokenLine = (() => {
@@ -240,6 +256,7 @@ async function main(): Promise<number> {
         return `token agreement: FAIL: ${tokens.reason}`;
     }
   })();
+
   console.log(tokenLine);
   const pass = kld.pass && tokens.kind !== "mismatch";
   console.log(pass ? "Ash parity gate: PASS" : "Ash parity gate: FAIL");
