@@ -252,6 +252,7 @@ fn provenance(slug: &str, probed_at: u64) -> crate::provenance::ProvenanceRecord
         confidence: crate::provenance::Confidence::Unknown,
         reason_code: "no_evidence".into(),
         evidence: vec!["hf_cache_path".into()],
+        conversion: None,
     }
 }
 

@@ -23,8 +23,8 @@ pub use db::{AliasRow, DB_ENV, Db, DbError, DbResult, EntryOverride, SCHEMA_VERS
 pub use metadata::probe_quant_label;
 pub use metadata::{GgufMetadata, ModelFileMetadata, SafetensorsMetadata};
 pub use provenance::{
-    Confidence, CuratedIdentity, IdentityStatus, PROBE_VERSION, PROVENANCE_SCHEMA_VERSION,
-    ProvenanceRecord, evaluate,
+    CONVERTER_REVISION_MISMATCH, Confidence, ConversionProvenance, CuratedIdentity, IdentityStatus,
+    PROBE_VERSION, PROVENANCE_SCHEMA_VERSION, ProvenanceRecord, evaluate, evaluate_converted,
 };
 mod presets;
 pub use presets::{

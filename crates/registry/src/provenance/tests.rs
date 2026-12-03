@@ -229,3 +229,46 @@ fn canonical_json_ignores_probed_at() {
     assert_eq!(first.canonical_json(), second.canonical_json());
     assert!(!first.canonical_json().contains("probed_at"));
 }
+
+fn conversion() -> ConversionProvenance {
+    ConversionProvenance {
+        converter_revision: REV.into(),
+        input_sha256: DIGEST.into(),
+        outtype: "bf16".into(),
+        imatrix_sha256: None,
+    }
+}
+
+#[test]
+fn converted_gguf_keeps_identity_and_attaches_conversion() {
+    let record = evaluate_converted(
+        &hf_entry(None),
+        &[curated(Some(DIGEST))],
+        Some(DIGEST),
+        3,
+        conversion(),
+    );
+    assert_eq!(record.file_sha256.as_deref(), Some(DIGEST));
+    let conversion = record.conversion.expect("conversion block");
+    assert_eq!(conversion.converter_revision, REV);
+    assert_eq!(conversion.input_sha256, DIGEST);
+    assert_eq!(conversion.outtype, "bf16");
+    assert_eq!(conversion.imatrix_sha256, None);
+}
+
+#[test]
+fn plain_record_omits_conversion_from_canonical_json() {
+    let record = evaluate(&hf_entry(None), &[], None, 7);
+    assert_eq!(record.conversion, None);
+    assert!(!record.canonical_json().contains("conversion"));
+}
+
+#[test]
+fn converter_revision_mismatch_has_named_error() {
+    let conversion = conversion();
+    assert_eq!(conversion.validate_converter_revision(REV), Ok(()));
+    assert_eq!(
+        conversion.validate_converter_revision("wrong"),
+        Err(CONVERTER_REVISION_MISMATCH),
+    );
+}

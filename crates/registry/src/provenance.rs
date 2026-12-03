@@ -15,6 +15,8 @@ use crate::{CatalogEntry, ModelKind};
 pub const PROVENANCE_SCHEMA_VERSION: u32 = 1;
 /// Version of the header/path probe logic that produced the record.
 pub const PROBE_VERSION: u32 = 1;
+/// Named error when an imported converter revision differs from the pin.
+pub const CONVERTER_REVISION_MISMATCH: &str = "converter_revision_mismatch";
 
 /// How much of a model's identity the local evidence establishes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -61,6 +63,30 @@ pub struct CuratedIdentity {
     pub architecture: Option<String>,
 }
 
+/// Operator conversion facts for a HF-to-GGUF export.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ConversionProvenance {
+    /// Full llama.cpp converter commit used for the export.
+    pub converter_revision: String,
+    /// SHA-256 of the sorted merged input tree.
+    pub input_sha256: String,
+    /// `--outtype` used for the exported GGUF.
+    pub outtype: String,
+    /// SHA-256 of the imatrix file, when one was applied.
+    pub imatrix_sha256: Option<String>,
+}
+
+impl ConversionProvenance {
+    /// Fail closed with a named error on a converter revision mismatch.
+    pub fn validate_converter_revision(&self, pinned_revision: &str) -> Result<(), &'static str> {
+        if self.converter_revision == pinned_revision {
+            Ok(())
+        } else {
+            Err(CONVERTER_REVISION_MISMATCH)
+        }
+    }
+}
+
 /// The complete offline provenance verdict for one catalog entry.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ProvenanceRecord {
@@ -99,6 +125,9 @@ pub struct ProvenanceRecord {
     pub reason_code: String,
     /// Sorted evidence tokens supporting the verdict.
     pub evidence: Vec<String>,
+    /// Operator conversion facts; output digest stays `file_sha256`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversion: Option<ConversionProvenance>,
 }
 
 impl ProvenanceRecord {
@@ -478,7 +507,22 @@ pub fn evaluate(
         confidence: verdict.1,
         reason_code: verdict.2.to_owned(),
         evidence: evidence.into_iter().map(str::to_owned).collect(),
+        conversion: None,
     }
+}
+
+/// Derive a verdict and attach the operator's converter facts.
+/// `verified_digest` remains the exported file's output digest.
+pub fn evaluate_converted(
+    entry: &CatalogEntry,
+    curated: &[CuratedIdentity],
+    verified_digest: Option<&str>,
+    probed_at: u64,
+    conversion: ConversionProvenance,
+) -> ProvenanceRecord {
+    let mut record = evaluate(entry, curated, verified_digest, probed_at);
+    record.conversion = Some(conversion);
+    record
 }
 
 #[cfg(test)]
