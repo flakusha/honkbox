@@ -168,3 +168,46 @@ fn feature_off_rejects_ash_and_hides_it() {
     assert!(message.contains("invalid value"), "{message}");
     assert!(!advertised_ash());
 }
+
+#[derive(Debug, Parser)]
+struct LlmSelection {
+    #[arg(long, value_enum)]
+    llm_backend: backends::LlmBackend,
+}
+
+#[test]
+fn llm_ash_backend_parses_and_tracks_compile_feature() {
+    let parsed = LlmSelection::try_parse_from(["honkbox", "--llm-backend", "ash"])
+        .expect("ash must parse in both feature-on and feature-off builds");
+    assert!(matches!(parsed.llm_backend, backends::LlmBackend::Ash));
+    assert_eq!(backends::ASH_LLM_COMPILED, cfg!(feature = "ash-llm"));
+}
+
+#[cfg(feature = "ash-llm")]
+#[test]
+fn llm_ash_feature_on_constructs_pipeline_when_vulkan_present() {
+    if honkbox_ash_backend::device::VulkanDevice::headless().is_err() {
+        return;
+    }
+    let resolve = |slug: &str| PathBuf::from("/models").join(slug);
+    let pipe = backends::make_llm(
+        backends::LlmBackend::Ash,
+        Some("llm:qwen35"),
+        None,
+        &resolve,
+        config::CacheConfig::default(),
+        None,
+        honkbox_llm_worker::MoeCacheSettings::default(),
+        None,
+        None,
+        false,
+    );
+    assert_eq!(pipe.backend_id(), "ash-llm");
+    let err = pipe
+        .logits_topk("hello", 8, 1)
+        .expect_err("placeholder AshLlmPipeline must return Unsupported for logits_topk");
+    assert!(
+        matches!(err, honkbox_llm_worker::LlmError::Unsupported(_)),
+        "expected LlmError::Unsupported, got {err:?}"
+    );
+}

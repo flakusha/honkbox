@@ -1082,7 +1082,7 @@ fn chat(args: ChatArgs, config: Option<PathBuf>, data_dir_flag: Option<PathBuf>)
     let vram_budget = cfg.vram_budget_bytes;
     let found = match llm_backend {
         LlmBackend::Stub | LlmBackend::Attached => Vec::new(),
-        LlmBackend::LlamaCpp => scan_models(cfg),
+        LlmBackend::LlamaCpp | LlmBackend::Ash => scan_models(cfg),
     };
     let resolve = |slug: &str| resolve_model(&found, slug);
     let pipe = backends::make_llm(

@@ -9,7 +9,12 @@ use std::sync::Arc;
 use honkbox_audio_worker::{KokoroTts, SttPipeline, StubStt, StubTts, TtsPipeline, WhisperStt};
 use honkbox_llm_worker::{LlamaCppLlm, LlmPipeline, StubLlm};
 
-/// `--llm-backend` values: instant stub or the real llama.cpp pipeline.
+/// `true` when this build compiles the Ash LLM constructor.
+#[allow(dead_code)]
+pub const ASH_LLM_COMPILED: bool = cfg!(feature = "ash-llm");
+
+/// `--llm-backend` values: instant stub, llama.cpp, attached `llama-server`,
+/// or the opt-in direct-Vulkan Ash LLM pipeline.
 #[derive(Debug, Clone, Copy, Default, clap::ValueEnum)]
 pub enum LlmBackend {
     /// Instant deterministic stub (no model, no GPU).
@@ -20,6 +25,10 @@ pub enum LlmBackend {
     /// Consume an already-running, health-proved `llama-server` over loopback.
     /// The endpoint comes from `[tools] llama_server_url`; no process is started.
     Attached,
+    /// Direct-Vulkan LLM via `honkbox-ash-backend` (opt-in `ash-llm` cargo
+    /// feature; loud exit-1 naming the absence when compiled out, mirroring
+    /// `SttBackend::AudioCpp`).
+    Ash,
 }
 
 /// `--stt-backend` values: instant stub or the real pipeline.
@@ -109,6 +118,30 @@ pub fn make_llm(
             Arc::new(crate::or_exit(crate::llm_attached::AttachedLlm::new(
                 url, model,
             )))
+        }
+        LlmBackend::Ash => {
+            #[cfg(not(feature = "ash-llm"))]
+            {
+                let _ = (model, resolve);
+                eprintln!(
+                    "error: --llm-backend ash requires the `ash-llm` cargo feature, \
+                     which is not compiled into this build; rebuild with \
+                     `cargo build --locked -p honkbox-server --features ash-llm`"
+                );
+                std::process::exit(1);
+            }
+            #[cfg(feature = "ash-llm")]
+            {
+                let slug = model.unwrap_or_else(|| {
+                    eprintln!("error: --llm-model <slug> is required with --llm-backend ash");
+                    std::process::exit(1);
+                });
+                let _path = resolve(slug);
+                let device = Arc::new(crate::or_exit(
+                    honkbox_ash_backend::device::VulkanDevice::headless(),
+                ));
+                Arc::new(honkbox_ash_backend::llm::AshLlmPipeline::new(device))
+            }
         }
     }
 }

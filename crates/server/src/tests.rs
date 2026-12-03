@@ -167,4 +167,23 @@ fn logits_cli_defaults_to_llama_cpp_and_accepts_llm_backend() {
         panic!("expected Command::Logits");
     };
     assert!(matches!(args.llm_backend, backends::LlmBackend::Stub));
+
+    let ash_cli = Cli::try_parse_from([
+        "honkbox",
+        "logits",
+        "--model",
+        "/tmp/m.gguf",
+        "--prompt",
+        "hi",
+        "--out",
+        "/tmp/out.json",
+        "--llm-backend",
+        "ash",
+    ])
+    .expect("parse ash logits");
+    let Command::Logits(args) = ash_cli.command else {
+        panic!("expected Command::Logits");
+    };
+    assert!(matches!(args.llm_backend, backends::LlmBackend::Ash));
+    assert_eq!(backends::ASH_LLM_COMPILED, cfg!(feature = "ash-llm"));
 }
