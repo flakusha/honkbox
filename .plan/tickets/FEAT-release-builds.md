@@ -1,11 +1,11 @@
 # FEAT: v1 release build matrix (per-OS artifacts, feature sets, CI publish)
 
-Status: proposed
+Status: in progress
 Priority: P1
 Epic: none
 Owner: unassigned
 Acceptance: three reproducible release artifacts (linux-x86_64 Vulkan, windows-x86_64 CPU, macos-aarch64 CPU) build from a clean checkout on GitHub-hosted runners, are published on a signed tag with SHA256 sums, and each artifact's `/v1/capabilities` reports exactly the capabilities its compiled feature set contains.
-Verification: `bun run check && bun run test`; `bun run codegen:check`; per-OS `cargo build --release --locked -p honkbox-server --features <set>` in a clean checkout; `sha256sum -c SHA256SUMS` on the downloaded artifacts; `honkbox --version` on the unpacked binary.
+Verification: `bun run check && bun run test`; `bun run codegen:check`; per-OS `cargo build --release --locked -p honkbox-server --features <set>` in a clean checkout; `sha256sum -c <archive>.sha256` on each downloaded artifact; `honkbox --version` on the unpacked binary.
 Links: `.tmp/research/ReviewedReleaseBuild.md` (audit: feature graph, build-complexity inventory, size/time budget, risk list, runbook); `crates/server/Cargo.toml:120-194` (feature → capability mapping); `.github/workflows/ci.yml:359-395` (current build matrix)
 Resources: no GPU; CI runners only; per-run cargo target dirs (not shared between OS lanes)
 
@@ -16,15 +16,15 @@ Resources: no GPU; CI runners only; per-run cargo target dirs (not shared betwee
   - `windows-x86_64` and `macos-aarch64`: `--no-default-features --features llm-vision,llm-moe-cache,barcode,ocr-ocrs` (CPU-only; the CI runner has no `glslc` for a Vulkan build and the Vulkan runtime is not guaranteed on the user's machine).
 - Keep `audio-cpp` and `audio-vad` out of the v1 feature sets: the vendored audio.cpp tree fails CMake generate (`tests/` pruned by `vendor.manifest.toml:108` vs `CMakeLists.txt:1407/1409/3622`), and `ort` has no prebuilt ONNX Runtime matching the empty feature set on Windows/macOS (`ort-sys-2.0.0-rc.15/build/download/dist.tsv`). Both drops flip compile-time capability flags; nothing is silently degraded.
 - Add a release workflow: tag-triggered build of the three rows above, packaging (`.tar.gz` for linux/macos, `.zip` for windows), SHA256 sums, GitHub Release upload. Signed tags are created and pushed by the user, never by CI.
-- Raise the release build timeout above the measured build time and keep the release target dir inside the 14 GB runner disk budget (`CARGO_INCREMENTAL=0`, per-OS lanes in parallel).
+- Raise the release build timeout: the matrix runs one lane per OS in parallel on separate runners (each runner has its own target dir), the build job prints `df -h` before the build, and the job timeout is 90 minutes.
 - Document the matrix + runbook in the repo docs and record the measured artifact sizes/build times back into `.tmp/research/ReviewedReleaseBuild.md`.
 
 ## Acceptance criteria
 
 - [ ] A clean checkout builds all three artifacts with the exact commands above on GitHub-hosted runners (no hand-fixes, no manual vendor edits).
 - [ ] Each artifact's `/v1/capabilities` matches its feature set: Linux reports Vulkan + vision + moe-cache + barcode + OCR; Windows/macOS report no Vulkan; no artifact advertises `features.vad` or `features.audio_cpp` in v1.
-- [ ] No build step needs a network fetch that is not cached in CI: the IPADIC dictionary download (`Lindera.dev`) and the ONNX Runtime dist (`cdn.pyke.io`) are cached or vendored in the runner cache.
-- [ ] `sha256sum -c SHA256SUMS` passes for every published artifact, and the unpacked binary runs `--version` on each OS.
+- [ ] OPEN: the IPADIC dictionary download (`Lindera.dev`, 12,907,073 B) is the ONE remaining build-time network fetch — it happens once per clean build and embeds ~15.05 MB of IPADIC into every artifact (via any-tts -> lindera -> lindera-ipadic, `crates/audio-worker/Cargo.toml:22`). It fails LOUDLY on error (no silent degradation) and is deliberately NOT cached via `LINDERA_DICTIONARIES_PATH`, because an empty dictionary directory silently yields an empty dictionary and Japanese tokenization would degrade silently. There is no ONNX Runtime dist fetch (`cdn.pyke.io`) at all: `ort` is out of every shipped feature set.
+- [ ] Every published archive is attached to the GitHub Release together with its own `<archive>.sha256` sidecar (there is no combined `SHA256SUMS` file), and `sha256sum -c <archive>.sha256` passes for each downloaded artifact; the unpacked binary runs `--version` on each OS.
 - [ ] The measured binary sizes and per-OS build minutes are written into `.tmp/research/ReviewedReleaseBuild.md` §3 (replacing the estimates).
 - [ ] A follow-up ticket exists for `audio-cpp` (audio.cpp `tests/` prune or a vendored `CMakeLists.txt` patch) and for `ort` on Windows/macOS (`lax-feature-matching` + shipping `DirectML.dll`, or building ONNX Runtime from source).
 

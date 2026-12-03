@@ -53,19 +53,34 @@ Exact build commands, as run by the workflow:
 
 ```sh
 # linux x86_64 (Vulkan)
-cargo build --release --locked -p honkbox-server --features release
+cargo build --release --locked -p honkbox-server --no-default-features --features vulkan,llm-vision,llm-moe-cache,barcode,ocr-ocrs
 
 # windows x86_64 (CPU-only)
-cargo build --release --locked -p honkbox-server --no-default-features --features release,llm-vision,llm-moe-cache,barcode
+cargo build --release --locked -p honkbox-server --no-default-features --features llm-vision,llm-moe-cache,barcode,ocr-ocrs
 
 # macos aarch64 (CPU-only)
-cargo build --release --locked -p honkbox-server --no-default-features --features release,llm-vision,llm-moe-cache,barcode
+cargo build --release --locked -p honkbox-server --no-default-features --features llm-vision,llm-moe-cache,barcode,ocr-ocrs
 ```
 
 Linux ships the Vulkan build; Windows and macOS stay CPU-only. Windows is the
 only target packaged as a `.zip`. The archive name pattern is
 `honkbox-<version>-<os>-<arch>.{tar.gz,zip}`, and every archive is published
 with a `.sha256` sidecar of the same name.
+
+### What the shipped binary contains
+
+Included: Vulkan (Linux only), vision chat (`llm-vision`), the MoE expert-cache
+knobs (`llm-moe-cache`), barcode/QR decode (`barcode`) and Latin OCR
+(`ocr-ocrs`).
+
+Not included: the audio.cpp STT backend and the Silero VAD (`audio-cpp` /
+`audio-vad`). The repo's `release` feature set cannot be built today: the
+audio.cpp vendor prune removes the `tests` directory that audio.cpp's
+CMakeLists references, so CMake configure fails on every OS, and ONNX Runtime
+ships no macOS or Windows distribution for these targets. Both are tracked as
+plan tickets (`BUG-audiocpp-vendor-prune-cmake-configure`,
+`BUG-ort-no-nonsinux-distribution`). A server configured to use those backends
+fails loudly at startup instead of degrading silently.
 
 ## Verifying a downloaded artifact
 
@@ -98,9 +113,9 @@ before tagging.
 
 ## Cost and time
 
-The build compiles llama.cpp, whisper.cpp, stable-diffusion.cpp, audio.cpp and
-ONNX Runtime from source on 4-core runners. Expect tens of minutes per OS, and
-a multi-GB target dir. Runner disk exhaustion is the usual failure mode; the
+The build compiles llama.cpp, whisper.cpp and stable-diffusion.cpp from source
+(plus the Rust workspace) on 4-core runners. Expect tens of minutes per OS, a
+multi-GB target dir, and runner disk exhaustion as the usual failure mode; the
 workflow prints `df -h` before the build for that reason.
 
 ## Troubleshooting
@@ -113,7 +128,7 @@ workflow prints `df -h` before the build for that reason.
 | Guard fails: "tag version != workspace version" | `Cargo.toml` version does not match the tag | bump `[workspace.package] version` and retag |
 | Build job times out | native build exceeded the 90-minute budget | rerun; if it persists, look at runner disk and CPU contention |
 | "no zip-capable tool found" | windows packaging found neither powershell, pwsh nor bsdtar | a runner image change; rerun, or install one of the three |
-| A native build fails | llama.cpp / whisper.cpp / sd.cpp / ONNX Runtime compile error | read the failing step log; the target dir is not cached, so a rerun is a clean build |
+| A native build fails | llama.cpp / whisper.cpp / sd.cpp compile error | read the failing step log; the target dir is not cached, so a rerun is a clean build |
 
 The `release` job never runs half-way: two runs for the same ref cannot race,
 because the workflow's concurrency group does not cancel in-progress runs.

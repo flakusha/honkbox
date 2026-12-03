@@ -130,32 +130,37 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Linux ships the Vulkan build: the server's default features already
-          # include `vulkan` (sd-core / llm-worker / audio-worker Vulkan paths).
+          # The `release` feature set (= ocr-ocrs + audio-vad + audio-cpp) is
+          # deliberately NOT used: audio.cpp's vendor prune breaks its CMake
+          # configure on every OS (BUG-audiocpp-vendor-prune-cmake-configure)
+          # and ONNX Runtime has no macOS/Windows distribution
+          # (BUG-ort-no-nonsinux-distribution) — so the shipped builds carry
+          # no audio.cpp STT backend and no Silero VAD.
+          # Linux ships the Vulkan build: the server's `vulkan` feature keeps
+          # the sd-core / llm-worker / audio-worker Vulkan paths.
           - platform: ubuntu-latest
             os: linux
             arch: x86_64
             binary: target/release/honkbox
             features: vulkan
-            build_command: cargo build --release --locked -p honkbox-server --features release
+            build_command: cargo build --release --locked -p honkbox-server --no-default-features --features vulkan,llm-vision,llm-moe-cache,barcode,ocr-ocrs
           # Windows and macOS stay CPU-only:
           #  * macOS has no Vulkan runtime in this pipeline, and
           #  * Windows keeps CPU-only so the release job never drags the
           #    Vulkan SDK / shader toolchain into the build.
-          # The CPU set keeps capability parity with the default set minus
-          # `vulkan` (release + llm-vision + llm-moe-cache + barcode).
+          # The CPU set is the server defaults minus `vulkan`, plus `ocr-ocrs`.
           - platform: windows-latest
             os: windows
             arch: x86_64
             binary: target/release/honkbox.exe
             features: cpu-only
-            build_command: cargo build --release --locked -p honkbox-server --no-default-features --features release,llm-vision,llm-moe-cache,barcode
+            build_command: cargo build --release --locked -p honkbox-server --no-default-features --features llm-vision,llm-moe-cache,barcode,ocr-ocrs
           - platform: macos-latest
             os: macos
             arch: aarch64
             binary: target/release/honkbox
             features: cpu-only
-            build_command: cargo build --release --locked -p honkbox-server --no-default-features --features release,llm-vision,llm-moe-cache,barcode
+            build_command: cargo build --release --locked -p honkbox-server --no-default-features --features llm-vision,llm-moe-cache,barcode,ocr-ocrs
     steps:
       - uses: actions/checkout@v4
         with:
