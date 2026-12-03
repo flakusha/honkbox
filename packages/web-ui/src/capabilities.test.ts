@@ -17,7 +17,7 @@ function fixture(): Capabilities {
       events: true,
       moe_cache: false,
       kv_quant: ["bf16", "f16", "iq4_nl", "q4_0", "q8_0"],
-      spec_decoding: { enabled: false, max_draft: 0 },
+      spec_decoding: { enabled: false, max_draft: 0, modes: [] },
       vad: false,
       experimental_ash_sd: false,
       blender: false,
@@ -129,4 +129,28 @@ test("capability lines render advertised tool fidelity from the DTO", () => {
     text: "tools.parallel_tool_calls: disabled — server reports tools.parallel_tool_calls = false",
     disabled: true,
   });
+});
+
+test("capability lines render the LLM feature section from generated types", () => {
+  const caps = fixture();
+  caps.features.spec_decoding.modes = ["mtp", "eagle3", "dflash"];
+  const lines = capabilityLines(caps).map((line) => line.text);
+  expect(lines).toContainEqual("features.kv_quant: bf16, f16, iq4_nl, q4_0, q8_0");
+  expect(lines).toContainEqual("features.spec_decoding.max_draft: 0");
+  expect(lines).toContainEqual("features.spec_decoding.modes: mtp, eagle3, dflash");
+
+  // Compiled-out flags stay visible as the server-reported `false`, and a
+  // build that wired no draft mechanism advertises none — never a guess.
+  caps.features.spec_decoding.modes = [];
+  const gated = capabilityLines(caps);
+  expect(gated.find((line) => line.text.startsWith("features.moe_cache:"))).toEqual({
+    text: "features.moe_cache: disabled — server reports features.moe_cache = false",
+    disabled: true,
+  });
+  expect(gated.find((line) => line.text.startsWith("features.spec_decoding.enabled:"))).toEqual({
+    text:
+      "features.spec_decoding.enabled: disabled — server reports features.spec_decoding.enabled = false",
+    disabled: true,
+  });
+  expect(gated.map((line) => line.text)).toContainEqual("features.spec_decoding.modes: (none)");
 });

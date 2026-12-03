@@ -275,11 +275,12 @@ pub struct FeatureFlags {
     /// backs the chat route; a request naming anything outside this list
     /// is the named `capability_unavailable` 400.
     pub kv_quant: Vec<String>,
-    /// Speculative decoding (`features.spec_decoding`). `enabled` mirrors
-    /// the `llm-spec-decode` compile feature (FALSE until step 5 of
-    /// TASK-llm-speculative-model-draft lands); `max_draft` is the
-    /// advertised draft bound (`0` = none advertised → any requested
-    /// depth above 0 is the named 400).
+    /// Speculative decoding (`features.spec_decoding`). `enabled` is
+    /// compiled-and-configured truth (the `llm-spec-decode` wiring compiled,
+    /// a `[llm.spec_decode]` block configured, the llama.cpp pipeline serving
+    /// chat); `max_draft` is the advertised draft bound (`0` = none
+    /// advertised → any requested depth above 0 is the named 400); `modes`
+    /// lists the draft mechanisms this build can wire.
     pub spec_decoding: SpecDecodingCapability,
     /// Silero VAD in the audio worker (compile feature `vad`).
     pub vad: bool,
@@ -320,7 +321,7 @@ pub struct FeatureFlags {
 }
 
 /// Speculative-decoding capability (`FeatureFlags::spec_decoding`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS, ToSchema)]
 pub struct SpecDecodingCapability {
     /// `true` only when this build compiles the `llm-spec-decode` wiring.
     /// A request asking for spec decoding against `false` is the named
@@ -330,6 +331,12 @@ pub struct SpecDecodingCapability {
     /// requested depth above 0 is a 400). Grows when step 5 measures and
     /// wires the draft sessions.
     pub max_draft: u32,
+    /// Draft mechanisms this build can wire, in wire-vocabulary order
+    /// (`mtp`, `eagle3`, `dflash`): exactly the draft sessions compiled by
+    /// the `llm-spec-decode` feature, advertised only while the llama.cpp
+    /// pipeline serves chat. Empty otherwise — a mode compiled out of the
+    /// build is never advertised.
+    pub modes: Vec<String>,
 }
 
 /// Vision chat capability (`FeatureFlags::vision`).

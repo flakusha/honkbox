@@ -1345,6 +1345,7 @@ async fn ash_llm_capabilities_are_honest() {
     let doc = get_capabilities(&app).await;
     assert_eq!(doc["features"]["spec_decoding"]["enabled"], false);
     assert_eq!(doc["features"]["spec_decoding"]["max_draft"], 0);
+    assert_eq!(doc["features"]["spec_decoding"]["modes"], json!([]));
     assert_eq!(doc["features"]["kv_quant"], json!([]));
     assert_eq!(doc["features"]["moe_cache"], false);
     assert_eq!(doc["features"]["vision"]["built"], false);

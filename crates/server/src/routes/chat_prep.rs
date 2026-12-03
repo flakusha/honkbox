@@ -512,6 +512,7 @@ mod feature_gate_tests {
             kv_quant: kv_quant.to_vec(),
             spec_enabled: spec,
             spec_max_draft: max_draft,
+            spec_modes: Vec::new(),
         }
     }
 

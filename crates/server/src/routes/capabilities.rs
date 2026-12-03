@@ -248,6 +248,25 @@ pub(crate) struct LlmFeatureAdvertisement {
     /// Advertised `features.spec_decoding.max_draft` (the configured
     /// `n_draft_max`; `0` = speculative decoding unavailable).
     pub spec_max_draft: u32,
+    /// Advertised `features.spec_decoding.modes` (see [`spec_decode_modes`]).
+    pub spec_modes: Vec<&'static str>,
+}
+
+/// The pure `features.spec_decoding.modes` builder: every draft mechanism
+/// the `llm-spec-decode` wiring constructs (`SpecType::ALL`, wire order),
+/// advertised only when that wiring is compiled AND the llama.cpp pipeline
+/// serves chat. A build without the feature, or one where another backend
+/// serves chat, advertises none.
+#[must_use]
+pub(crate) fn spec_decode_modes(compiled: bool, llama: bool) -> Vec<&'static str> {
+    if compiled && llama {
+        honkbox_llm_worker::SpecType::ALL
+            .into_iter()
+            .map(honkbox_llm_worker::SpecType::label)
+            .collect()
+    } else {
+        Vec::new()
+    }
 }
 
 /// Derive the advertisement for a config (see [`LlmFeatureAdvertisement`]).
@@ -261,6 +280,7 @@ pub(crate) fn llm_feature_advertisement(config: &super::AppConfig) -> LlmFeature
     // Speculative decoding is a llama.cpp compile/config fact: advertised
     // only when the llama.cpp pipeline actually serves chat.
     let spec_configured = SPEC_DECODE_COMPILED && spec.is_some() && llama;
+    let spec_modes = spec_decode_modes(SPEC_DECODE_COMPILED, llama);
     LlmFeatureAdvertisement {
         // Ash LLM does not expose KV-cache quantization knobs yet; advertise
         // none so per-request `features.kv_cache_quant` fails closed with 400.
@@ -275,6 +295,7 @@ pub(crate) fn llm_feature_advertisement(config: &super::AppConfig) -> LlmFeature
         } else {
             0
         },
+        spec_modes,
     }
 }
 
@@ -394,6 +415,7 @@ pub(crate) fn capabilities_document(config: &super::AppConfig) -> Capabilities {
                 SpecDecodingCapability {
                     enabled: advert.spec_enabled,
                     max_draft: advert.spec_max_draft,
+                    modes: advert.spec_modes.into_iter().map(str::to_owned).collect(),
                 }
             },
             vad: VAD_COMPILED,
@@ -586,10 +608,44 @@ mod moe_cache_tests {
             kv_quant: kv_quant_types(true),
             spec_enabled: SPEC_DECODE_COMPILED,
             spec_max_draft: 0,
+            spec_modes: spec_decode_modes(SPEC_DECODE_COMPILED, true),
         };
         assert_eq!(advert.spec_enabled, SPEC_DECODE_COMPILED);
         assert_eq!(advert.spec_max_draft, 0);
         assert!(advert.kv_quant.contains(&"f16"));
+        if SPEC_DECODE_COMPILED {
+            assert_eq!(advert.spec_modes, vec!["mtp", "eagle3", "dflash"]);
+        } else {
+            assert!(
+                advert.spec_modes.is_empty(),
+                "compiled out: no draft mode advertised"
+            );
+        }
+    }
+
+    /// Truth table for the advertised draft modes: every wired mechanism in
+    /// wire order only when the feature is compiled AND llama.cpp serves
+    /// chat; a compiled-out feature or another chat backend advertises none.
+    #[test]
+    fn spec_decoding_modes_advertise_only_wired_mechanisms() {
+        let wired = spec_decode_modes(true, true);
+        assert_eq!(
+            wired,
+            vec!["mtp", "eagle3", "dflash"],
+            "wire-vocabulary order"
+        );
+        assert!(
+            wired
+                .iter()
+                .all(|mode| honkbox_llm_worker::SpecType::parse(mode).is_some()),
+            "every advertised mode is a configured vocabulary word"
+        );
+        assert!(spec_decode_modes(false, true).is_empty(), "compiled out");
+        assert!(
+            spec_decode_modes(true, false).is_empty(),
+            "another backend serves chat"
+        );
+        assert!(spec_decode_modes(false, false).is_empty());
     }
 
     /// Every non-llama.cpp backend is excluded from the llama.cpp-only
