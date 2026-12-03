@@ -29,6 +29,8 @@ mod history;
 mod state;
 #[path = "apps/support.rs"]
 mod support;
+#[path = "apps/workflow_map_set.rs"]
+mod workflow_map_set;
 #[path = "apps/workflow_run.rs"]
 mod workflow_run;
 #[path = "apps/workflow_templates.rs"]

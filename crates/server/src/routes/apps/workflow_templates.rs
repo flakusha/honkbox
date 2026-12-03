@@ -1,6 +1,7 @@
 //! Bounded registry of operator-authored `ComfyUI` workflow templates.
 #[allow(clippy::wildcard_imports)] // split facade shares the parent route imports
 use super::*;
+use honkbox_external_tools::MapRole;
 use serde::Deserialize;
 use std::collections::BTreeSet;
 
@@ -81,6 +82,9 @@ struct WorkflowOutputFile {
     pub(crate) node: String,
     pub(crate) media_key: String,
     pub(crate) ext: String,
+    /// PBR map role of a map-set template's output.
+    #[serde(default)]
+    pub(crate) role: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -96,6 +100,7 @@ pub(crate) struct WorkflowOutput {
     pub(crate) node: String,
     pub(crate) media_key: String,
     pub(crate) ext: String,
+    pub(crate) role: Option<MapRole>,
 }
 
 #[derive(Debug, Clone)]
@@ -104,6 +109,7 @@ pub(crate) struct WorkflowTemplate {
     pub(crate) graph_sha256: String,
     pub(crate) slots: BTreeMap<String, WorkflowSlot>,
     pub(crate) outputs: Vec<WorkflowOutput>,
+    pub(crate) map_set: Option<Vec<MapRole>>,
     pub(crate) required: BTreeSet<String>,
 }
 
@@ -272,9 +278,16 @@ impl WorkflowTemplates {
             let mut outputs = Vec::new();
             let mut output_nodes = BTreeSet::new();
             for output in &item.outputs {
+                // A map-set template tags an output with its PBR role.
+                let role = output
+                    .role
+                    .as_deref()
+                    .map(super::workflow_map_set::role)
+                    .transpose()?;
                 if !nodes.contains_key(&output.node)
                     || !matches!(output.media_key.as_str(), "images" | "gifs")
                     || !matches!(output.ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif")
+                    || (role.is_some() && output.ext != "png")
                     || !output_nodes.insert(output.node.clone())
                 {
                     return Err(TemplateError::Invalid("invalid output declaration"));
@@ -283,8 +296,12 @@ impl WorkflowTemplates {
                     node: output.node.clone(),
                     media_key: output.media_key.clone(),
                     ext: output.ext.clone(),
+                    role,
                 });
             }
+            // Every output tagged, or none: the landed map-set rules hold at
+            // load, before any class preflight or run.
+            let map_set = super::workflow_map_set::map_set(&outputs)?;
             templates.insert(
                 key,
                 WorkflowTemplate {
@@ -292,6 +309,7 @@ impl WorkflowTemplates {
                     graph_sha256: crate::jobs::determinism::canonical_hash(&item.api_graph),
                     slots,
                     outputs,
+                    map_set,
                     required,
                 },
             );

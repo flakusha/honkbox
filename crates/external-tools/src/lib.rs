@@ -52,9 +52,10 @@ pub use scene_spec::{
     canonical_json, stage_seed, validate,
 };
 pub use texture_postprocess::{
-    ColorSpace, DEFAULT_TILE_SIZE, InputMap, MapRole, OiioTool, OrmPack, OutputMap,
-    PostprocessError, PostprocessJob, PostprocessManifest, probe as probe_texture_tools,
-    run as run_texture_postprocess, status as texture_tools_status,
+    ColorSpace, DEFAULT_TILE_SIZE, InputMap, MapRole, MapSetReport, OiioTool, OrmPack, OutputMap,
+    PostprocessError, PostprocessJob, PostprocessManifest, check_generated_map_set,
+    probe as probe_texture_tools, run as run_texture_postprocess, status as texture_tools_status,
+    validate_map_set,
 };
 
 /// Default `ComfyUI` base URL (loopback — honkbox is local-first).

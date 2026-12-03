@@ -203,7 +203,7 @@ fn head_end(buffer: &[u8]) -> Option<usize> {
 async fn serve_one(
     mut socket: tokio::net::TcpStream,
     requests: Arc<Mutex<Vec<String>>>,
-    output: Vec<u8>,
+    script: &Script,
     history_delay_ms: u64,
     catalog: ObjectInfo,
 ) {
@@ -280,9 +280,7 @@ async fn serve_one(
         let value = json!({
             id: {
                 "status": {"status_str": "success", "completed": true},
-                "outputs": {"12": {"images": [
-                    {"filename": "render.png", "subfolder": "", "type": "output"}
-                ]}}
+                "outputs": script.outputs
             }
         });
         http_response(
@@ -291,7 +289,14 @@ async fn serve_one(
             &serde_json::to_vec(&value).unwrap(),
         )
     } else if method == "GET" && path == "/view" {
-        http_response("200 OK", "image/png", &output)
+        let filename = target
+            .split_once('?')
+            .map_or("", |(_, query)| query)
+            .split('&')
+            .find_map(|pair| pair.strip_prefix("filename="))
+            .unwrap_or_default();
+        let bytes = script.views(filename);
+        http_response("200 OK", "image/png", &bytes)
     } else if method == "POST" && path == "/upload/image" {
         let text = String::from_utf8_lossy(&body);
         let name = text
@@ -314,6 +319,30 @@ async fn serve_one(
     let _ = socket.write_all(&response).await;
 }
 
+/// `/view` reply for one requested file name.
+type View = Arc<dyn Fn(&str) -> Vec<u8> + Send + Sync>;
+
+/// What the fake reports under `/history/{id}` and serves under `/view`.
+/// Map-set templates declare one output node per map and need distinct
+/// files, so the reply is scripted instead of one fixed body.
+#[derive(Clone)]
+struct Script {
+    outputs: Value,
+    views: View,
+}
+
+impl Script {
+    /// The first-slice fixture: one image under node `12`, one fixed body.
+    fn single() -> Self {
+        Self {
+            outputs: json!({"12": {"images": [
+                {"filename": "render.png", "subfolder": "", "type": "output"}
+            ]}}),
+            views: Arc::new(|_| b"known-output".to_vec()),
+        }
+    }
+}
+
 /// Loopback fake ComfyUI: one OS-assigned port, owned task, deterministic
 /// Drop. No bind-then-release, no detached infinite fixture thread.
 struct FakeComfy {
@@ -323,7 +352,7 @@ struct FakeComfy {
 }
 
 impl FakeComfy {
-    async fn start(output: Vec<u8>, history_delay_ms: u64, catalog: ObjectInfo) -> Self {
+    async fn start(script: Script, history_delay_ms: u64, catalog: ObjectInfo) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("fake comfy listener");
@@ -336,9 +365,9 @@ impl FakeComfy {
                     break;
                 };
                 let seen = seen.clone();
-                let output = output.clone();
+                let script = script.clone();
                 tokio::spawn(async move {
-                    serve_one(socket, seen, output, history_delay_ms, catalog).await;
+                    serve_one(socket, seen, &script, history_delay_ms, catalog).await;
                 });
             }
         });
@@ -389,6 +418,17 @@ async fn fixture_with_manifest(
     catalog: ObjectInfo,
     manifest: Value,
 ) -> Fixture {
+    fixture_with_script(name, history_delay_ms, catalog, manifest, Script::single()).await
+}
+
+/// A fixture whose fake answers `/history` and `/view` from `script`.
+async fn fixture_with_script(
+    name: &str,
+    history_delay_ms: u64,
+    catalog: ObjectInfo,
+    manifest: Value,
+    script: Script,
+) -> Fixture {
     let data_dir = tmp_dir(name);
     write_manifest(&data_dir, manifest);
     let config = app_config(Some(data_dir.clone()));
@@ -398,7 +438,7 @@ async fn fixture_with_manifest(
         .no_proxy()
         .build()
         .expect("http client");
-    let fake = FakeComfy::start(b"known-output".to_vec(), history_delay_ms, catalog).await;
+    let fake = FakeComfy::start(script, history_delay_ms, catalog).await;
     Fixture {
         config,
         registry: Registry::default(),
@@ -766,9 +806,9 @@ fn template_validation_is_deterministic_and_named() {
     assert!(format!("{error:?}").contains("MalformedClass"));
 }
 
-/// Operator-install curated manifest: offline parse, four id/version pairs,
-/// image-only outputs and `UNKNOWN` markers only where third-party nodes are
-/// still unverified.
+/// Operator-install curated manifest: offline parse, five id/version pairs,
+/// image-only outputs and an `UNKNOWN` marker only where a third-party node
+/// is still unverified.
 #[test]
 fn curated_manifest_shard_is_valid_offline() {
     const MANIFEST: &[u8] = include_bytes!("../assets/comfy_workflows/templates.json");
@@ -780,7 +820,8 @@ fn curated_manifest_shard_is_valid_offline() {
         ("ambient-loop", "1"),
         ("sfx-spot", "1"),
         ("image-to-pbr-marigold", "1"),
-        ("image-to-pbr-chord", "1"),
+        ("texture-tileable-pbr", "1"),
+        ("texture-image-to-pbr", "1"),
     ] {
         let template = registry
             .get(id, version)
@@ -804,8 +845,277 @@ fn curated_manifest_shard_is_valid_offline() {
         unknown,
         vec![
             "ambient-loop/UNKNOWN_MUSICGEN".to_owned(),
-            "image-to-pbr-chord/UNKNOWN_CHORD".to_owned(),
             "sfx-spot/UNKNOWN_MUSICGEN".to_owned(),
         ]
+    );
+}
+
+/// A structurally valid PNG header: signature, `IHDR` with its 13 data
+/// bytes and a zeroed CRC. Enough for a header probe; nothing decodes here.
+fn png_header(width: u32, height: u32, depth: u8) -> Vec<u8> {
+    let mut bytes = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13];
+    bytes.extend_from_slice(b"IHDR");
+    bytes.extend_from_slice(&width.to_be_bytes());
+    bytes.extend_from_slice(&height.to_be_bytes());
+    bytes.extend_from_slice(&[depth, 2, 0, 0, 0, 0, 0, 0, 0]);
+    bytes
+}
+
+/// The two curated texture templates are pinned map sets: the shipped lock
+/// names each template's canonical graph digest, every output carries a
+/// distinct PBR role, and both pass the landed map-set rules at load.
+#[test]
+fn texture_templates_are_pinned_map_sets() {
+    const MANIFEST: &[u8] = include_bytes!("../assets/comfy_workflows/templates.json");
+    const LOCK: &[u8] = include_bytes!("../assets/comfy_workflows/templates.lock.json");
+    let registry =
+        routes::apps::WorkflowTemplates::parse(MANIFEST).expect("curated manifest parses");
+    let lock: Value = serde_json::from_slice(LOCK).expect("lock JSON");
+    let mut pinned = Vec::new();
+    for entry in lock["templates"].as_array().expect("pinned templates") {
+        let id = entry["id"].as_str().expect("template id");
+        let template = registry
+            .get(id, entry["version"].as_str().expect("version"))
+            .unwrap_or_else(|| panic!("{id} is not shipped"));
+        assert_eq!(
+            template.graph_sha256(),
+            entry["graph_sha256"].as_str().expect("digest"),
+            "{id}: the lock digest is stale"
+        );
+        let roles: Vec<&str> = template
+            .map_set
+            .as_ref()
+            .unwrap_or_else(|| panic!("{id} is not a map set"))
+            .iter()
+            .copied()
+            .map(honkbox_external_tools::MapRole::as_str)
+            .collect();
+        assert_eq!(
+            roles,
+            ["albedo", "normal", "rough", "metal", "height"],
+            "{id} map roles"
+        );
+        pinned.push(id.to_owned());
+    }
+    pinned.sort();
+    assert_eq!(pinned, ["texture-image-to-pbr", "texture-tileable-pbr"]);
+}
+
+/// Map roles are a load-time contract: a role must be known, must cover
+/// every output, may not be listed twice, and a map output is always PNG.
+#[test]
+fn map_roles_must_be_known_complete_and_distinct() {
+    let mut unknown = template_manifest(Vec::new());
+    unknown["templates"][0]["outputs"] =
+        json!([{"node": "12", "media_key": "images", "ext": "png", "role": "specular"}]);
+    let error = routes::apps::WorkflowTemplates::parse(&serde_json::to_vec(&unknown).unwrap())
+        .expect_err("unknown role at load");
+    assert!(
+        format!("{error:?}").contains("unknown map role"),
+        "{error:?}"
+    );
+
+    let mut partial = template_manifest(Vec::new());
+    partial["templates"][0]["outputs"] = json!([
+        {"node": "12", "media_key": "images", "ext": "png", "role": "albedo"},
+        {"node": "9", "media_key": "images", "ext": "png"}
+    ]);
+    let error = routes::apps::WorkflowTemplates::parse(&serde_json::to_vec(&partial).unwrap())
+        .expect_err("partial tagging at load");
+    assert!(
+        format!("{error:?}").contains("map roles must cover every output"),
+        "{error:?}"
+    );
+
+    let mut duplicate = template_manifest(Vec::new());
+    duplicate["templates"][0]["outputs"] = json!([
+        {"node": "12", "media_key": "images", "ext": "png", "role": "albedo"},
+        {"node": "9", "media_key": "images", "ext": "png", "role": "albedo"}
+    ]);
+    let error = routes::apps::WorkflowTemplates::parse(&serde_json::to_vec(&duplicate).unwrap())
+        .expect_err("duplicate role at load");
+    assert!(
+        format!("{error:?}").contains("duplicate map role"),
+        "{error:?}"
+    );
+
+    let mut jpeg = template_manifest(Vec::new());
+    jpeg["templates"][0]["outputs"] = json!([
+        {"node": "12", "media_key": "images", "ext": "jpg", "role": "albedo"}
+    ]);
+    assert!(
+        routes::apps::WorkflowTemplates::parse(&serde_json::to_vec(&jpeg).unwrap()).is_err(),
+        "a map output is always PNG"
+    );
+}
+
+/// The shipped `texture-image-to-pbr` manifest against a fake that reports
+/// one PNG per declared map node (`4`, `5`, `6`, `7`, `9`), each served by
+/// `/view` under its own file name.
+async fn map_set_fixture(
+    name: &str,
+    view: impl Fn(&str) -> Vec<u8> + Send + Sync + 'static,
+) -> Fixture {
+    const MANIFEST: &[u8] = include_bytes!("../assets/comfy_workflows/templates.json");
+    let manifest: Value = serde_json::from_slice(MANIFEST).expect("curated manifest JSON");
+    let outputs: serde_json::Map<String, Value> = ["4", "5", "6", "7", "9"]
+        .into_iter()
+        .enumerate()
+        .map(|(index, node)| {
+            (
+                node.to_owned(),
+                json!({"images": [
+                    {"filename": format!("map{index}.png"), "subfolder": "", "type": "output"}
+                ]}),
+            )
+        })
+        .collect();
+    fixture_with_script(
+        name,
+        0,
+        ObjectInfo::Present,
+        manifest,
+        Script {
+            outputs: Value::Object(outputs),
+            views: Arc::new(view),
+        },
+    )
+    .await
+}
+
+/// The request for the CHORD map set: pinned to the shipped digest, driven
+/// by one uploaded image artifact.
+fn map_set_request(artifact: &[u8]) -> Vec<u8> {
+    const LOCK: &[u8] = include_bytes!("../assets/comfy_workflows/templates.lock.json");
+    let lock: Value = serde_json::from_slice(LOCK).expect("lock JSON");
+    let pin = lock["templates"]
+        .as_array()
+        .expect("pinned templates")
+        .iter()
+        .find(|entry| entry["id"] == "texture-image-to-pbr")
+        .expect("texture-image-to-pbr pin")["graph_sha256"]
+        .as_str()
+        .expect("digest")
+        .to_owned();
+    let sha = jobs::determinism::sha256_hex(artifact);
+    serde_json::to_vec(&json!({
+        "template_id": "texture-image-to-pbr",
+        "template_version": "1",
+        "template_sha256": pin,
+        "slots": {"image": {"kind": "artifact", "value": {"sha256": sha}}}
+    }))
+    .expect("request JSON")
+}
+
+/// A map-set template is held to the landed PBR rules before the manifest:
+/// every map is a PNG of one size, and the bundle records each map's role,
+/// colorspace, dimensions and hash plus the AO map neither node estimates.
+#[tokio::test]
+async fn map_set_outputs_pass_pbr_validation_into_the_bundle() {
+    let fixture = map_set_fixture("map-set-pass", |_| png_header(16, 16, 8)).await;
+    let source = png_header(16, 16, 8);
+    fixture
+        .artifacts
+        .put_bytes(&source, "image/png")
+        .expect("source artifact");
+    let body = map_set_request(&source);
+    let response = routes::apps::run_comfy_workflow(&deps(&fixture), &body).await;
+    let (status, text, _) = body_of(response);
+    assert_eq!(status, StatusCode::ACCEPTED, "map set accepted: {text}");
+    let accepted: Value = serde_json::from_str(&text).expect("accepted body");
+    assert_eq!(accepted["status"], "ready");
+    let bundle = fixture
+        .data_dir
+        .join("jobs")
+        .join(accepted["bundle"].as_str().expect("bundle id"));
+    let manifest: Value = serde_json::from_slice(
+        &std::fs::read(bundle.join("manifest.json")).expect("manifest last"),
+    )
+    .expect("manifest JSON");
+    assert_eq!(
+        manifest["pbr_map_set"]["missing_required_maps"],
+        json!(["ao"]),
+        "AO is not estimated: reported, never claimed"
+    );
+    assert_eq!(
+        manifest["pbr_map_set"]["bit_depth_unvalidated"],
+        json!([]),
+        "PNG depths were read from the headers"
+    );
+    let rows = manifest["outputs"].as_array().expect("output rows");
+    assert_eq!(rows.len(), 5);
+    let roles: Vec<&str> = rows
+        .iter()
+        .map(|row| row["role"].as_str().expect("tagged role"))
+        .collect();
+    assert_eq!(roles, ["albedo", "normal", "rough", "metal", "height"]);
+    for row in rows {
+        assert_eq!(row["width"], 16);
+        assert_eq!(row["height"], 16);
+        let expected = if row["role"] == "albedo" {
+            "srgb"
+        } else {
+            "linear"
+        };
+        assert_eq!(row["colorspace"], expected);
+        assert_eq!(row["sha256"].as_str().map(str::len), Some(64));
+    }
+    assert_eq!(
+        rows[0]["sha256"],
+        jobs::determinism::sha256_hex(&png_header(16, 16, 8)),
+        "per-map hash is the stored map's own digest"
+    );
+    let requests = fixture.fake.requests();
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.starts_with("POST /upload/image")),
+        "the image slot is uploaded"
+    );
+    for index in 0..5 {
+        assert!(
+            requests
+                .iter()
+                .any(|request| request.starts_with(&format!("GET /view?filename=map{index}.png"))),
+            "map {index} fetched"
+        );
+    }
+}
+
+/// A map series whose dimensions disagree fails with the named mismatch and
+/// publishes nothing: the files stay on disk but no manifest names them.
+#[tokio::test]
+async fn mismatched_map_dimensions_never_publish_a_bundle() {
+    let fixture = map_set_fixture("map-set-mismatch", |name| {
+        png_header(if name == "map1.png" { 32 } else { 16 }, 16, 8)
+    })
+    .await;
+    let source = png_header(16, 16, 8);
+    fixture
+        .artifacts
+        .put_bytes(&source, "image/png")
+        .expect("source artifact");
+    let body = map_set_request(&source);
+    let response = routes::apps::run_comfy_workflow(&deps(&fixture), &body).await;
+    let (status, text, _) = body_of(response);
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{text}");
+    let error: Value = serde_json::from_str(&text).expect("error envelope");
+    assert_eq!(error["error"]["code"], "pbr_map_set_mismatch");
+    assert!(
+        text.contains("normal map is 32x16 but albedo is 16x16"),
+        "{text}"
+    );
+    let bundles: Vec<_> = std::fs::read_dir(fixture.data_dir.join("jobs"))
+        .expect("bundle root")
+        .map(|entry| entry.expect("bundle entry").path())
+        .collect();
+    assert_eq!(bundles.len(), 1, "one bundle directory");
+    assert!(
+        bundles[0].join("comfy_5_0.png").is_file(),
+        "the maps stay on disk"
+    );
+    assert!(
+        !bundles[0].join("manifest.json").exists(),
+        "no manifest: never a published result"
     );
 }

@@ -10,7 +10,12 @@
     "VAEEncodeAudio",
     "PreviewAudio",
     "MarigoldV2PostProcess",
-    "UNKNOWN_CHORD"
+    "PatinaMaterialNode",
+    "LoadImage",
+    "ChordLoadModel",
+    "ChordMaterialEstimation",
+    "ChordNormalToHeight",
+    "SaveImage"
   ],
   "templates": [
     {
@@ -91,21 +96,118 @@
       "outputs": [{ "node": "1", "media_key": "images", "ext": "png" }]
     },
     {
-      "id": "image-to-pbr-chord",
+      "id": "texture-tileable-pbr",
       "version": "1",
-      "required_class_types": ["MarigoldV2PostProcess", "UNKNOWN_CHORD"],
+      "required_class_types": ["PatinaMaterialNode", "SaveImage"],
       "forbidden_class_types": [],
       "api_graph": {
         "1": {
-          "class_type": "MarigoldV2PostProcess",
-          "inputs": { "image": "operator-provided.png" }
+          "class_type": "PatinaMaterialNode",
+          "inputs": {
+            "prompt": "worn red brick wall",
+            "image_size": "1:1 (1024x1024)",
+            "basecolor": true,
+            "normal": true,
+            "roughness": true,
+            "metalness": true,
+            "height": true,
+            "upscale_factor": 0,
+            "seed": 42,
+            "tiling_mode": "both",
+            "num_inference_steps": 8,
+            "tile_size": 128,
+            "tile_stride": 64,
+            "strength": 0.6,
+            "prompt_expansion": false,
+            "safety_checker": false
+          }
         },
-        "2": { "class_type": "UNKNOWN_CHORD", "inputs": { "image": ["1", 0] } }
+        "2": {
+          "class_type": "SaveImage",
+          "inputs": { "images": ["1", 1], "filename_prefix": "honkbox_patina_basecolor" }
+        },
+        "3": {
+          "class_type": "SaveImage",
+          "inputs": { "images": ["1", 2], "filename_prefix": "honkbox_patina_normal" }
+        },
+        "4": {
+          "class_type": "SaveImage",
+          "inputs": { "images": ["1", 3], "filename_prefix": "honkbox_patina_roughness" }
+        },
+        "5": {
+          "class_type": "SaveImage",
+          "inputs": { "images": ["1", 4], "filename_prefix": "honkbox_patina_metalness" }
+        },
+        "6": {
+          "class_type": "SaveImage",
+          "inputs": { "images": ["1", 5], "filename_prefix": "honkbox_patina_height" }
+        }
+      },
+      "slots": [
+        { "name": "prompt", "node": "1", "input": "prompt", "kind": "text", "required": true },
+        { "name": "seed", "node": "1", "input": "seed", "kind": "u64", "required": false }
+      ],
+      "outputs": [
+        { "node": "2", "media_key": "images", "ext": "png", "role": "albedo" },
+        { "node": "3", "media_key": "images", "ext": "png", "role": "normal" },
+        { "node": "4", "media_key": "images", "ext": "png", "role": "rough" },
+        { "node": "5", "media_key": "images", "ext": "png", "role": "metal" },
+        { "node": "6", "media_key": "images", "ext": "png", "role": "height" }
+      ]
+    },
+    {
+      "id": "texture-image-to-pbr",
+      "version": "1",
+      "required_class_types": [
+        "LoadImage",
+        "ChordLoadModel",
+        "ChordMaterialEstimation",
+        "ChordNormalToHeight",
+        "SaveImage"
+      ],
+      "forbidden_class_types": [],
+      "api_graph": {
+        "1": { "class_type": "LoadImage", "inputs": { "image": "operator-provided.png" } },
+        "2": {
+          "class_type": "ChordLoadModel",
+          "inputs": { "ckpt_name": "operator-set-chord-checkpoint" }
+        },
+        "3": {
+          "class_type": "ChordMaterialEstimation",
+          "inputs": { "chord_model": ["2", 0], "image": ["1", 0] }
+        },
+        "4": {
+          "class_type": "SaveImage",
+          "inputs": { "images": ["3", 0], "filename_prefix": "honkbox_chord_basecolor" }
+        },
+        "5": {
+          "class_type": "SaveImage",
+          "inputs": { "images": ["3", 1], "filename_prefix": "honkbox_chord_normal" }
+        },
+        "6": {
+          "class_type": "SaveImage",
+          "inputs": { "images": ["3", 2], "filename_prefix": "honkbox_chord_roughness" }
+        },
+        "7": {
+          "class_type": "SaveImage",
+          "inputs": { "images": ["3", 3], "filename_prefix": "honkbox_chord_metalness" }
+        },
+        "8": { "class_type": "ChordNormalToHeight", "inputs": { "normal": ["3", 1] } },
+        "9": {
+          "class_type": "SaveImage",
+          "inputs": { "images": ["8", 0], "filename_prefix": "honkbox_chord_height" }
+        }
       },
       "slots": [
         { "name": "image", "node": "1", "input": "image", "kind": "artifact", "required": true }
       ],
-      "outputs": [{ "node": "2", "media_key": "images", "ext": "png" }]
+      "outputs": [
+        { "node": "4", "media_key": "images", "ext": "png", "role": "albedo" },
+        { "node": "5", "media_key": "images", "ext": "png", "role": "normal" },
+        { "node": "6", "media_key": "images", "ext": "png", "role": "rough" },
+        { "node": "7", "media_key": "images", "ext": "png", "role": "metal" },
+        { "node": "9", "media_key": "images", "ext": "png", "role": "height" }
+      ]
     }
   ]
 }

@@ -477,6 +477,7 @@ pub(crate) async fn run_comfy_workflow(deps: &ComfyWorkflowDeps<'_>, body: &[u8]
         .as_ref()
         .map(|root| root.join("jobs").join(&bundle_id));
     let mut manifest_rows = Vec::new();
+    let mut downloaded = Vec::new();
     let mut total: u64 = 0;
     for output in &template.outputs {
         let Some(items) = outputs
@@ -572,6 +573,7 @@ pub(crate) async fn run_comfy_workflow(deps: &ComfyWorkflowDeps<'_>, body: &[u8]
                 "artifact_id": info.id,
                 "size_bytes": bytes.len(),
             }));
+            downloaded.push(super::workflow_map_set::png_header(&bytes));
             deps.registry.emit_result(
                 &job_id,
                 &info.id,
@@ -586,9 +588,28 @@ pub(crate) async fn run_comfy_workflow(deps: &ComfyWorkflowDeps<'_>, body: &[u8]
             );
         }
     }
+
+    // A map-set template publishes only a series that passes the landed PBR
+    // rules; the manifest stays the last write either way.
+    let mut map_set = None;
+    if let Some(roles) = &template.map_set {
+        let report = match super::workflow_map_set::validate(roles, &downloaded) {
+            Ok(report) => report,
+            Err(reason) => {
+                return super::super::audio_multipart::openai_error(
+                    StatusCode::BAD_GATEWAY,
+                    reason,
+                    Some("pbr_map_set_mismatch"),
+                );
+            }
+        };
+        super::workflow_map_set::tag(&mut manifest_rows, roles, &downloaded);
+        map_set = Some(report);
+    }
+
     // Manifest last: a failed output never publishes a completed bundle.
     if let Some(dir) = &bundle_dir {
-        let manifest = serde_json::json!({
+        let mut manifest = serde_json::json!({
             "job_id": job_id,
             "bundle_id": bundle_id,
             "template_id": request.template_id,
@@ -603,6 +624,10 @@ pub(crate) async fn run_comfy_workflow(deps: &ComfyWorkflowDeps<'_>, body: &[u8]
                 .collect::<Vec<_>>(),
             "outputs": manifest_rows,
         });
+        if let Some(report) = &map_set {
+            manifest["pbr_map_set"] = super::workflow_map_set::record(report);
+        }
+
         let Ok(bytes) = serde_json::to_vec(&manifest) else {
             return text_response(
                 StatusCode::INTERNAL_SERVER_ERROR,

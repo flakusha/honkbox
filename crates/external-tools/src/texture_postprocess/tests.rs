@@ -494,3 +494,71 @@ fn an_unreported_bit_depth_is_recorded_as_unvalidated() {
     assert_eq!(manifest.oiiotool_version, "2.5.18");
     assert_eq!(manifest.maketx_version, "7.1.0");
 }
+
+/// The tool-free check keeps the landed rules for generated maps: dimensions
+/// and reported depths must agree, duplicates and bad colorspace claims are
+/// rejected, and the report names what was missing or never probed.
+#[test]
+fn generated_map_sets_follow_the_landed_rules() {
+    let scratch = Scratch::new("generated");
+    let dir = scratch.path();
+    let maps = vec![
+        input(MapRole::Albedo, dir),
+        input(MapRole::Normal, dir),
+        input(MapRole::Rough, dir),
+        input(MapRole::Metal, dir),
+    ];
+    let probe = || (64, 64, Some("8".to_string()));
+
+    let report = check_generated_map_set(&maps, &[probe(), probe(), probe(), probe()])
+        .expect("agreeing series");
+    assert_eq!(report.missing_required_maps, vec![MapRole::Ao]);
+    assert!(report.bit_depth_unvalidated.is_empty());
+
+    let report = check_generated_map_set(&maps, &[probe(), probe(), (64, 64, None), probe()])
+        .expect("an unreported depth is reported, not invented");
+    assert_eq!(report.bit_depth_unvalidated, vec![MapRole::Rough]);
+
+    let err = check_generated_map_set(
+        &maps,
+        &[probe(), (65, 64, Some("8".to_string())), probe(), probe()],
+    )
+    .expect_err("dimensions must agree");
+    assert!(matches!(err, PostprocessError::InvalidMapSet(_)), "{err:?}");
+    assert!(
+        err.to_string()
+            .contains("normal map is 65x64 but albedo is 64x64"),
+        "{err}"
+    );
+
+    let err = check_generated_map_set(
+        &maps,
+        &[probe(), probe(), (64, 64, Some("16".to_string())), probe()],
+    )
+    .expect_err("reported depths must agree");
+    assert!(
+        err.to_string()
+            .contains("rough bit depth 16 differs from albedo (8)"),
+        "{err}"
+    );
+
+    let err = check_generated_map_set(&maps, &[probe(), probe(), probe()])
+        .expect_err("one probe per map");
+    assert!(matches!(err, PostprocessError::InvalidJob(_)), "{err:?}");
+
+    let err = validate_map_set(&[input(MapRole::Albedo, dir), input(MapRole::Albedo, dir)])
+        .expect_err("a role cannot be listed twice");
+    assert!(
+        err.to_string().contains("duplicate map role: albedo"),
+        "{err}"
+    );
+
+    let mut claimed = input(MapRole::Normal, dir);
+    claimed.colorspace = Some(ColorSpace::Srgb);
+    let err = validate_map_set(&[claimed]).expect_err("a normal map is never sRGB");
+    assert!(
+        err.to_string()
+            .contains("normal map is tagged srgb but must be linear"),
+        "{err}"
+    );
+}

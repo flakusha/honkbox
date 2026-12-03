@@ -292,6 +292,43 @@ pub fn status(oiiotool: &Path, maketx: &Path, timeout: Duration) -> Status {
     }
 }
 
+/// The landed map-set verdict for maps a workflow generated: which required
+/// roles the set leaves out, and which roles' bit depth no probe asserted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MapSetReport {
+    /// Required PBR roles absent from the set (a partial set is allowed).
+    pub missing_required_maps: Vec<MapRole>,
+    /// Roles whose bit depth was not probed. Never claim a depth check
+    /// succeeded for these.
+    pub bit_depth_unvalidated: Vec<MapRole>,
+}
+
+/// Validate a generated map set against the same rules [`run`] enforces,
+/// without the OIIO toolchain: [`validate_map_set`], then dimensions and
+/// probed bit depths must agree. `probed` gives `(width, height, bit depth)`
+/// per map in order; an unreported depth is never claimed as checked.
+pub fn check_generated_map_set(
+    maps: &[InputMap],
+    probed: &[(u32, u32, Option<String>)],
+) -> Result<MapSetReport, PostprocessError> {
+    if maps.len() != probed.len() {
+        return Err(PostprocessError::InvalidJob(
+            "probe count differs from map count".to_string(),
+        ));
+    }
+    let missing_required_maps = validate_map_set(maps)?;
+    let series: Vec<(MapRole, u32, u32, Option<String>)> = maps
+        .iter()
+        .zip(probed)
+        .map(|(map, (width, height, depth))| (map.role, *width, *height, depth.clone()))
+        .collect();
+    let bit_depth_unvalidated = check_map_set(&series)?;
+    Ok(MapSetReport {
+        missing_required_maps,
+        bit_depth_unvalidated,
+    })
+}
+
 /// Run a post-process job.
 ///
 /// The job is validated before any process starts, then the toolchain is
@@ -311,7 +348,7 @@ pub fn run(
     let mut commands = Vec::new();
     let mut warnings = Vec::new();
 
-    let missing = missing_required_roles(job);
+    let missing = missing_required_roles(&job.maps);
 
     // Probe every input before writing anything: a mismatched set must not
     // leave half a map series in the bundle.
@@ -400,32 +437,50 @@ fn check_map_set(
     Ok(bit_depth_unvalidated)
 }
 
-/// Roles of the canonical PBR set a partial job leaves out.
-fn missing_required_roles(job: &PostprocessJob) -> Vec<MapRole> {
+/// Roles of the canonical PBR set a partial map set leaves out.
+fn missing_required_roles(maps: &[InputMap]) -> Vec<MapRole> {
     REQUIRED_MAP_ROLES
         .iter()
         .copied()
-        .filter(|role| !job.maps.iter().any(|map| map.role == *role))
+        .filter(|role| !maps.iter().any(|map| map.role == *role))
         .collect()
 }
 
-/// Reject jobs that cannot produce an honest sidecar before spawning anything.
-fn validate(job: &PostprocessJob) -> Result<(), PostprocessError> {
-    let bad = |reason: String| PostprocessError::InvalidJob(reason);
-    if job.maps.is_empty() {
-        return Err(bad("no maps to post-process".to_string()));
+/// The map-set rules that need neither a file nor the OIIO toolchain: a
+/// non-empty set, no role listed twice, and every explicit colorspace claim
+/// equal to its role's colorspace. Returns the required roles left out.
+pub fn validate_map_set(maps: &[InputMap]) -> Result<Vec<MapRole>, PostprocessError> {
+    if maps.is_empty() {
+        return Err(PostprocessError::InvalidJob(
+            "no maps to post-process".to_string(),
+        ));
     }
-    for (index, map) in job.maps.iter().enumerate() {
-        if job.maps[..index]
-            .iter()
-            .any(|earlier| earlier.role == map.role)
-        {
+    for (index, map) in maps.iter().enumerate() {
+        if maps[..index].iter().any(|earlier| earlier.role == map.role) {
             return Err(PostprocessError::InvalidMapSet(format!(
                 "duplicate map role: {}",
                 map.role
             )));
         }
+        let expected = map.role.colorspace();
+        if let Some(claimed) = map.colorspace
+            && claimed != expected
+        {
+            // Name only the role: the input path is host state and must
+            // never reach a client error body.
+            return Err(PostprocessError::InvalidJob(format!(
+                "{} map is tagged {claimed} but must be {expected}",
+                map.role,
+            )));
+        }
     }
+    Ok(missing_required_roles(maps))
+}
+
+/// Reject jobs that cannot produce an honest sidecar before spawning anything.
+fn validate(job: &PostprocessJob) -> Result<(), PostprocessError> {
+    let bad = |reason: String| PostprocessError::InvalidJob(reason);
+    validate_map_set(&job.maps)?;
     let tile = job.tile_size;
     if tile == 0 {
         return Err(bad("tile size must be greater than zero".to_string()));
@@ -436,17 +491,6 @@ fn validate(job: &PostprocessJob) -> Result<(), PostprocessError> {
         )));
     }
     for map in &job.maps {
-        let expected = map.role.colorspace();
-        if let Some(claimed) = map.colorspace
-            && claimed != expected
-        {
-            // Name only the role: the input path is host state and must
-            // never reach a client error body.
-            return Err(bad(format!(
-                "{} map is tagged {claimed} but must be {expected}",
-                map.role,
-            )));
-        }
         if !map.path.is_file() {
             return Err(bad(format!("{} input map not found", map.role)));
         }

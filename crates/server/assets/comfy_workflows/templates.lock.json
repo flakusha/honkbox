@@ -1,0 +1,30 @@
+{
+  "schema": "honkbox.comfy-templates-lock.v1",
+  "note": "Canonical graph digests (compact JSON, keys sorted by UTF-8 byte order, SHA-256) of the curated texture templates. A client pins a run by sending graph_sha256 as template_sha256; the server rejects a mismatch with 409.",
+  "templates": [
+    {
+      "id": "texture-tileable-pbr",
+      "version": "1",
+      "graph_sha256": "0bb35a85cecf42d40964b26cd76b71d2fe193ee2dc225ab5d7f899ac2b311bc2"
+    },
+    {
+      "id": "texture-image-to-pbr",
+      "version": "1",
+      "graph_sha256": "f0bf56291d9c5ce4b7260ba421bab3050543e775ebfb9b4007c55aa314c69e97"
+    }
+  ],
+  "sources": [
+    {
+      "class_types": ["PatinaMaterialNode"],
+      "repository": "https://github.com/Comfy-Org/ComfyUI",
+      "revision": "91cc89caa2201433513ee155d4fda955d7347733",
+      "path": "comfy_api_nodes/nodes_patina.py"
+    },
+    {
+      "class_types": ["ChordLoadModel", "ChordMaterialEstimation", "ChordNormalToHeight"],
+      "repository": "https://github.com/ubisoft/ComfyUI-Chord",
+      "revision": "53296391fe2cf7f3f370a5c6536dcb2177221257",
+      "path": "nodes.py"
+    }
+  ]
+}
