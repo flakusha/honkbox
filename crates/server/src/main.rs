@@ -5,6 +5,7 @@ mod admission;
 
 mod artifacts;
 mod backends;
+mod camera_path;
 mod catalog;
 mod config;
 mod container;
