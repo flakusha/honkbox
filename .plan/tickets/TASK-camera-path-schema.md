@@ -1,6 +1,7 @@
 # TASK: Camera-path preset schema + validator
 
-Status: proposed
+Status: In Progress
+**Scope:** camera-path preset-JSON contract + honkbox validator
 Priority: P2
 Epic: epic-3d-capture
 Owner: unassigned
