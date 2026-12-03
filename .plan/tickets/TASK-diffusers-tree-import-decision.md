@@ -1,13 +1,23 @@
 # TASK: Diffusers-tree import decision (support or named refusal)
 
-Status: proposed
+<!-- markdownlint-disable MD013 -->
+
+Status: done (2026-12-03; decision note `.tmp/research/diffusers-tree-import-decision-2026-12-03.md`)
 Priority: P3
 Epic: epic-llm-expansion
 Owner: unassigned
 Acceptance: a dated decision record states either support (split-GGUF grouping + multi-file staging + an external operator-run conversion recipe) or a named refusal (error + docs pointing at the single-file requirement); no implementation ships without an operator tree in hand.
 Verification: `bunx markdownlint-cli2` on the decision note; `giwt plan check-links`
-Links: `.tmp/research/llamacpp-remaining-surfaces-2026-12-03.md` §1 R10, `.tmp/research/inference-provider-tooling-gaps-2026-12-03.md` G5, `crates/registry/src/lib.rs:419-449`, `TASK-split-gguf-group-merge.md`, `FEAT-sd2-spec.md`
+Links: `.tmp/research/diffusers-tree-import-decision-2026-12-03.md`, `.tmp/research/llamacpp-remaining-surfaces-2026-12-03.md` §1 R10, `.tmp/research/inference-provider-tooling-gaps-2026-12-03.md` G5, `crates/registry/src/lib.rs:419-449`, `TASK-split-gguf-group-merge.md`, `FEAT-ash-sd2-spec.md`
 Resources: read-only decision note; no GPU, no model downloads, no tree fixture in CI
+
+## Decision (2026-12-03)
+
+Recorded in `.tmp/research/diffusers-tree-import-decision-2026-12-03.md`:
+named refusal by default with error class `DiffusersTreeNotSingleFile`, docs
+pointer `docs/guide/configuration.md` (model roots / checkpoint section), and
+re-entry only with an operator tree in hand. Support stays deferred; no
+implementation, vendored converter, or CI fixture in this ticket.
 
 ## Change
 
@@ -18,8 +28,8 @@ Resources: read-only decision note; no GPU, no model downloads, no tree fixture 
 
 ## Acceptance criteria
 
-- [ ] The decision note names the outcome, the evidence behind it, and the re-entry condition (an operator tree in hand).
-- [ ] If refused: the error is named and documented. If supported: the note links the grouping, staging, and recipe tickets it depends on.
-- [ ] No vendored converter, no new dependency, no CI fixture.
+- [x] The decision note names the outcome, the evidence behind it, and the re-entry condition (an operator tree in hand).
+- [x] If refused: the error is named and documented. If supported: the note links the grouping, staging, and recipe tickets it depends on.
+- [x] No vendored converter, no new dependency, no CI fixture.
 
 [UNKNOWN] Whether any operator will supply a diffusers tree — the decision is written to be revisited only when one does.
