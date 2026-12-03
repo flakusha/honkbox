@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, beforeEach, expect, jest, test } from "bun:test";
 import { mountProbe } from "./probe";
+import { formatEvidence } from "./probe-core";
 
 // Minimal DOM/timer/storage/fetch doubles: the panel is mounted, the
 // operator's deadline knob is read and the Cancel button is clicked - with
@@ -75,6 +76,14 @@ function buttonByText(node: FakeEl, text: string): FakeEl {
   return found;
 }
 
+// The evidence block: the panel's only <pre>.
+function evidenceBlock(node: FakeEl): FakeEl {
+  const found = collect(node, "pre")[0];
+  if (found === undefined) throw new Error("no evidence block");
+
+  return found;
+}
+
 // The deadline knob: the only number input of the panel.
 function numberInput(node: FakeEl): FakeEl {
   const found = collect(node, "input").find((input) => input.type === "number");
@@ -108,6 +117,25 @@ async function flush(ms = 0): Promise<void> {
   for (let i = 0; i < 20; i += 1) await Promise.resolve();
 }
 
+// The double's own contract: a browser fetch rejects with an AbortError when
+// the signal aborts. The panel never sees that rejection (the transport
+// settles on the signal itself), so the double is pinned on its own.
+function abortingFetch(signal?: AbortSignal): Promise<Response> {
+  return new Promise<Response>((_, reject) => {
+    const abort = (): void => {
+      reject(new DOMException("The operation was aborted.", "AbortError"));
+    };
+
+    if (signal === undefined) return;
+    if (signal.aborted) {
+      abort();
+      return;
+    }
+
+    signal.addEventListener("abort", abort, { once: true });
+  });
+}
+
 beforeAll(() => {
   globalThis.document = {
     createElement: (tag: string): HTMLElement => new FakeEl(tag) as unknown as HTMLElement,
@@ -121,25 +149,24 @@ beforeAll(() => {
   globalThis.fetch = ((input: string | URL | Request, init?: RequestInit) => {
     const signal = init?.signal ?? undefined;
     signals.push(signal);
-    if (String(input) === "/v1/openapi.json" && !hangs) {
+    const url = String(input);
+    if (!hangs && url === "/v1/openapi.json") {
       return Promise.resolve(Response.json(doc));
     }
 
-    // A browser fetch rejects with an AbortError when the signal aborts; a
-    // slow route otherwise never settles.
-    return new Promise<Response>((_, reject) => {
-      const abort = (): void => {
-        reject(new DOMException("The operation was aborted.", "AbortError"));
-      };
+    // A probe route answers with the server's own words, so the evidence
+    // block is exercised end to end.
+    if (!hangs && url === "/v1/ping") {
+      return Promise.resolve(
+        new Response("{\"ok\":true}", {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+      );
+    }
 
-      if (signal === undefined) return;
-      if (signal.aborted) {
-        abort();
-        return;
-      }
-
-      signal.addEventListener("abort", abort, { once: true });
-    });
+    // A slow route never settles on its own; the signal decides.
+    return abortingFetch(signal);
   }) as typeof fetch;
   jest.useFakeTimers();
 });
@@ -208,7 +235,9 @@ test("Cancel stops the running request and names it", async () => {
 
   const send = buttonByText(host, "Send");
   const cancel = buttonByText(host, "Cancel");
-  // Nothing is running yet, so there is nothing to cancel.
+  // Nothing is running yet, so there is nothing to cancel. The contract is
+  // "Cancel is enabled exactly while a request is in flight": this is the
+  // "nothing runs" half, and it fails if run() stops disabling the button.
   expect(cancel.disabled).toBe(true);
 
   const refresh = buttonByText(host, "Refresh routes");
@@ -218,6 +247,8 @@ test("Cancel stops the running request and names it", async () => {
   expect(send.disabled).toBe(true);
   // Only one request runs at a time.
   expect(refresh.disabled).toBe(true);
+  // The "in flight" half: Cancel is enabled while the request runs. This
+  // fails if run() stops enabling it.
   expect(cancel.disabled).toBe(false);
 
   cancel.click();
@@ -247,6 +278,7 @@ test("Cancel stops the document fetch while it starts up", async () => {
   await flush();
 
   const cancel = buttonByText(host, "Cancel");
+  // The startup document fetch is a request in flight, so Cancel is enabled.
   expect(cancel.disabled).toBe(false);
   cancel.click();
   await flush();
@@ -316,4 +348,64 @@ test("Cancel is inert when no request runs", async () => {
   expect(paragraphWith(host, "routes from").textContent).toContain(
     "routes from /v1/openapi.json",
   );
+});
+
+test("the DOM double rejects with an AbortError when its signal aborts", async () => {
+  const controller = new AbortController();
+  let settled: unknown = undefined;
+  let didSettle = false;
+  abortingFetch(controller.signal).then(
+    () => {
+      didSettle = true;
+    },
+    (err: unknown) => {
+      didSettle = true;
+      settled = err;
+    },
+  );
+
+  controller.abort();
+  await flush();
+
+  // The double rejects on the signal; it never hangs on an aborted one.
+  expect(didSettle).toBe(true);
+  expect(settled).toBeInstanceOf(DOMException);
+  expect((settled as DOMException).name).toBe("AbortError");
+});
+
+test("the evidence block shows the server's own words and nothing else", async () => {
+  const host = new FakeEl("div");
+  mountProbe(host as unknown as HTMLElement);
+  await flush();
+
+  buttonByText(host, "Send").click();
+  await flush();
+
+  // The server's answer, verbatim: no client-side sentence in front of it.
+  expect(evidenceBlock(host).textContent).toBe(
+    formatEvidence({
+      method: "GET",
+      path: "/v1/ping",
+      requestBody: "",
+      status: 200,
+      contentType: "application/json",
+      body: "{\"ok\":true}",
+      bodyBytes: 11,
+    }).join("\n"),
+  );
+});
+
+test("a committed timeout without an input event updates the note and is stored", async () => {
+  const host = new FakeEl("div");
+  mountProbe(host as unknown as HTMLElement);
+  await flush();
+
+  const input = numberInput(host);
+  input.value = "12";
+  // A programmatic value change fires "change" only.
+  input.emit("change");
+
+  const note = paragraphWith(host, "requests are aborted after").textContent;
+  expect(note).toContain("12 s");
+  expect(store.get(TIMEOUT_KEY)).toBe("12");
 });

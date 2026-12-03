@@ -1,6 +1,6 @@
 # FEAT: Generic Probe panel for backend route validation
 
-Status: done (2026-12-02, fe-impl)
+Status: done
 Priority: P0
 Epic: none
 Owner: unassigned
@@ -39,12 +39,13 @@ panel ("300 s", "30 s", "0.04 s").
 Verification: `bun test --isolate packages/web-ui`,
 `bun run typecheck`, `bun run lint`, `bun run lint:padding`, `bun run format`,
 `bun run size`.
-Links: "Frontend playground for backend feature validation - design (2026-12-01)"
-(`.tmp/research/frontend-playground-validation-design-2026-12-01.md`) §0,
-§3 (route table) and §6 (S1 design); `crates/server/src/routes/health.rs`
-(`GET /v1/openapi.json`), `crates/server/src/routes/openapi.rs` (utoipa
-document), `crates/server/src/salvo_app.rs` (router layout),
-`packages/web-ui/src/gen/openapi.json` (generated document shape).
+Links: `crates/server/src/routes/health.rs` (`GET /v1/openapi.json`),
+`crates/server/src/routes/openapi.rs` (utoipa document),
+`crates/server/src/salvo_app.rs` (router layout),
+`packages/web-ui/src/gen/openapi.json` (generated document shape). The panel's
+design note ("Frontend playground for backend feature validation - design",
+2026-12-01) was a local scratch document and was never committed, so it is
+not a repo artifact.
 Resources: none (browser-only surface; no server state, no ports, no
 databases).
 
@@ -90,8 +91,9 @@ databases).
 - Schema-driven form generation, binary previews, `httpJson` semantics
   changes, server changes, new dependencies.
 
-## Verification Notes (2026-12-01)
+## Verification Notes
 
+- Completed 2026-12-02 by fe-impl.
 - **[FACT]** the served document is the utoipa document
   (`crates/server/src/routes/health.rs` serves `ApiDoc::openapi()` at
   `GET /v1/openapi.json`), shaped as OpenAPI 3.1 with `paths` -> per-path
@@ -112,13 +114,14 @@ databases).
   that `POST /v1/chat/stream` was offered as probeable and could hang the
   panel forever - utoipa documents that route with a response description
   only, so the content-type signal missed it. The probe request now runs
-  under a 30 s deadline (`PROBE_TIMEOUT_MS` + `probeRequest`), a timeout is
-  reported as "aborted after 30 s - the client stopped waiting; the server may
-  still be working, and a stream never ends", and a documented SSE response
-  description also marks a route as not probeable. A multipart body is no
-  longer reported as "no required fields": the panel reads the required names
-  from any documented request content schema and otherwise shows the
-  documented body description.
+  under a 30 s deadline (`PROBE_TIMEOUT_MS` - the constant's name at that
+  time, renamed to `DEFAULT_PROBE_TIMEOUT_MS` later - plus `probeRequest`),
+  a timeout is reported as "aborted after 30 s - the client stopped waiting;
+  the server may still be working, and a stream never ends", and a documented
+  SSE response description also marks a route as not probeable. A multipart
+  body is no longer reported as "no required fields": the panel reads the
+  required names from any documented request content schema and otherwise
+  shows the documented body description.
 - **Fix note (2026-12-02, follow-up commit)**: a second adversarial review
   found four remaining problems, all fixed here. (1) The panel never said
   that requests are bounded: the deadline now appears in the panel itself and
@@ -207,14 +210,25 @@ databases).
   proven only for the probe call site: the document fetch has to take it too,
   so a Cancel during startup must end in "openapi document fetch cancelled by
   the operator". (4) Four panel behaviours were unproven and are now pinned:
-  the Cancel button starts disabled, "Refresh routes" is disabled while a
-  request runs and enabled again afterwards, the committed timeout is stored
-  as typed under `honkbox.probe.timeoutSeconds`, the standing note follows
-  the input live, and the deadline is read from the input, not from the
-  stored value.
+  the Cancel button is enabled exactly while a request is in flight (the
+  startup document fetch included) and disabled when nothing runs,
+  "Refresh routes" is disabled while a request runs and enabled again
+  afterwards, the committed timeout is stored as typed under
+  `honkbox.probe.timeoutSeconds`, the standing note follows the input live,
+  and the deadline is read from the input, not from the stored value. (The
+  panel's initial `cancel.disabled = true` line was dead code - `run()`
+  overwrote it in the same mount call - and was removed on 2026-12-03; see
+  `TASK-probe-panel-residual-gaps.md`.)
 - **[FACT]** gates green on 2026-12-02 after the seventh commit: `bun test
   --isolate packages/web-ui` (65 pass), `bun run typecheck`, `bun run lint`,
   `bun run lint:padding`, `bun run format`, `bun run size` (no probe file over
   budget), `bunx markdownlint-cli2 .plan/tickets/FEAT-frontend-probe-panel.md`,
   `giwt plan check-links`; effective lines: `probe.ts` 238,
   `probe-core.ts` 145, `probe-doc.ts` 155, `probe-http.ts` 71 (budget 250).
+- **[FACT]** 2026-12-03: the residual gaps of an adversarial review were
+  closed (the dead `cancel.disabled = true` init removed; the cancel and the
+  evidence contracts pinned by tests); see `TASK-probe-panel-residual-gaps.md`.
+  Gates green: `bun test --isolate packages/web-ui` (72 pass), `bun run
+  typecheck`, `bun run lint`, `bun run lint:padding`, `bun run format`,
+  `bun run size`; effective lines: `probe.ts` 237, `probe-core.ts` 145,
+  `probe-doc.ts` 155, `probe-http.ts` 71 (budget 250).

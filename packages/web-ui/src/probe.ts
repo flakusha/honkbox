@@ -72,8 +72,8 @@ export function mountProbe(host: HTMLElement): void {
   const timeoutLabel = el("label", "timeout (s) ");
   timeoutLabel.append(timeoutInput);
   const send = el("button", "Send");
+  // Cancel's enabled state is owned by run() (enabled while a request runs); no init here.
   const cancel = el("button", "Cancel");
-  cancel.disabled = true;
   const refresh = el("button", "Refresh routes");
   const output = el("pre");
   host.append(

@@ -445,22 +445,26 @@ test("probeRequest stops when the operator cancels the request", async () => {
   }
 });
 
+// The transport double's own contract: a browser fetch rejects with an
+// AbortError when the signal aborts.
+function abortingFetch(_input: string | URL | Request, init?: RequestInit): Promise<Response> {
+  return new Promise<Response>((_, reject) => {
+    const signal = init?.signal ?? null;
+    if (signal === null) return;
+
+    signal.addEventListener(
+      "abort",
+      () => {
+        reject(new DOMException("The operation was aborted.", "AbortError"));
+      },
+      { once: true },
+    );
+  });
+}
+
 test("probeRequest names the cancellation, not the abort error, when the fetch rejects on abort", async () => {
   const original = globalThis.fetch;
-  globalThis.fetch =
-    ((_input: string | URL | Request, init?: RequestInit) =>
-      new Promise<Response>((_, reject) => {
-        const signal = init?.signal ?? null;
-        if (signal === null) return;
-
-        signal.addEventListener(
-          "abort",
-          () => {
-            reject(new DOMException("The operation was aborted.", "AbortError"));
-          },
-          { once: true },
-        );
-      })) as unknown as typeof fetch;
+  globalThis.fetch = abortingFetch as unknown as typeof fetch;
   const controller = new AbortController();
   try {
     const pending = probeRequest(
@@ -475,6 +479,30 @@ test("probeRequest names the cancellation, not the abort error, when the fetch r
   } finally {
     globalThis.fetch = original;
   }
+});
+
+test("the transport double rejects with an AbortError when the signal aborts", async () => {
+  const controller = new AbortController();
+  let settled: unknown = undefined;
+  let didSettle = false;
+  abortingFetch("/v1/capabilities", { signal: controller.signal }).then(
+    () => {
+      didSettle = true;
+    },
+    (err: unknown) => {
+      didSettle = true;
+      settled = err;
+    },
+  );
+
+  controller.abort();
+  await Promise.resolve();
+  await Promise.resolve();
+
+  // The double rejects on the signal; it never hangs on an aborted one.
+  expect(didSettle).toBe(true);
+  expect(settled).toBeInstanceOf(DOMException);
+  expect((settled as DOMException).name).toBe("AbortError");
 });
 
 test("timeoutMessage names the route, the deadline and what it does not prove", () => {
