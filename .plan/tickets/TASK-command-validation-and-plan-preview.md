@@ -1,6 +1,6 @@
 # TASK: Command validation and deterministic plan preview
 
-Status: proposed
+Status: in-progress
 Priority: P0
 Epic: epic-full-ai-cycle
 Owner: unassigned
@@ -61,10 +61,10 @@ git issue: ff881bd
 
 ## Outcome
 
-UNVERIFIED - code and tests are written but were never built or run (operator order 2026-12-03: no cargo commands, no bun tests). Only `rustfmt --edition 2024` ran on the new files.
+written, UNVERIFIED - code and tests were never built or run (operator order 2026-12-03: no cargo commands, no bun tests). Only `rustfmt --edition 2024` ran on the new files. `Status` is `in-progress` and every acceptance box stays unticked until the finalization commands below pass.
 
 - Added `POST /v1/commands/plan`: `crates/server/src/routes/command_plan.rs` + `routes/command_plan/{validate,values,catalog,resolve,order,facts,hash,stages,tests}.rs`; DTOs in `crates/api-types/src/api/command_plan.rs` (+ `command_plan_tests.rs`); OpenAPI and router wiring; `command_blocks::canonical` is now shared.
 - Tests written, not run: `crates/server/tests/command_plan.rs` (5 integration tests), 8 inline planner tests, 4 DTO tests.
-- `bun run codegen` was NOT run (it needs cargo), so `packages/web-ui/src/gen/` is stale and `bun run codegen:check` fails until it is regenerated.
+- `bun run codegen` was NOT run (it needs cargo), so `packages/web-ui/src/gen/` is stale and `bun run codegen:check` fails until it is regenerated. Nothing under `packages/web-ui/src/gen/` was committed (`git show --stat cfab4e1` lists none): the generated directory is never hand-edited, and `bun run codegen` is owed at finalization.
 - Finalization must run, in order: `bun scripts/vendor-patches.ts sync`; `CARGO_TARGET_DIR=/tmp/cargo LIBCLANG_PATH=/usr/lib/llvm/23/lib64 flock /tmp/cargo/serialize.lock cargo test --locked -p honkbox-api-types command_plan`; the same wrapper with `cargo test --locked -p honkbox-server --test command_plan`, then `cargo test --locked -p honkbox-server command_plan`, then `cargo clippy --workspace --all-targets -- -D warnings`; `bun run codegen`; `bun run codegen:check`; `bun run check`.
-- `Status` stays `proposed` and the acceptance boxes stay unticked until those pass. Known open point: the scenario catalog is empty, so scenario planning is covered only by inline fixture-catalog tests.
+- Known open point: the scenario catalog is empty, so scenario planning is covered only by inline fixture-catalog tests.
