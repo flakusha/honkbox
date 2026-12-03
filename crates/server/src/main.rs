@@ -277,6 +277,9 @@ struct LogitsArgs {
     /// JSON dump destination (pretty-printed, object keys sorted).
     #[arg(long)]
     out: PathBuf,
+    /// Which pipeline computes the logits (`llama-cpp` by default).
+    #[arg(long, value_enum, default_value = "llama-cpp")]
+    llm_backend: LlmBackend,
 }
 /// `transcribe` flags: wav file in, transcript JSON out.
 #[derive(Debug, clap::Args)]
@@ -1138,9 +1141,10 @@ fn logits(args: LogitsArgs, config: Option<PathBuf>, data_dir_flag: Option<PathB
         top_k,
         max_tokens,
         out,
+        llm_backend,
     } = args;
     info!(
-        "honkbox logits model={} top_k={top_k} max_tokens={max_tokens}",
+        "honkbox logits model={} backend={llm_backend:?} top_k={top_k} max_tokens={max_tokens}",
         model.display()
     );
     // `--prompt` doubles as a file path (the KLD gate pins its prompt file);
@@ -1149,11 +1153,22 @@ fn logits(args: LogitsArgs, config: Option<PathBuf>, data_dir_flag: Option<PathB
         Ok(text) => text,
         Err(_) => prompt.clone(),
     };
-    // The shared llama.cpp construction helper (`LlamaCppLlm::load`); the
-    // CLI addresses the model by direct path, so no registry scan runs.
-    // Honor `[llm]` config/env knobs (KV cache quant, MoE, spec_decode) so
-    // `honkbox logits` can measure KLD across KV types and perf knobs.
-    let opts = crate::swap::llm_options(
+    // Reserve BEFORE the model loads; same fixed `llm` job kind as `chat`.
+    let _lease =
+        or_exit(honkbox_residency::global().try_acquire(honkbox_residency::ResourceKind::Llm));
+    // Construct through the shared `backends::make_llm` seam so every
+    // `--llm-backend` flows through the same constructor. The CLI addresses
+    // the model by direct path, so the resolver returns it verbatim without
+    // scanning the registry. Honor `[llm]` config/env knobs (KV cache quant,
+    // MoE, spec_decode) so `honkbox logits` can measure KLD across KV types
+    // and perf knobs.
+    let model_label = model.display().to_string();
+    let resolve = |_: &str| model.clone();
+    let pipe = backends::make_llm(
+        llm_backend,
+        Some(model_label.as_str()),
+        loaded.tools.llama_server_url.as_deref(),
+        &resolve,
         crate::config::CacheConfig::default(),
         None,
         loaded.llm.moe_settings(),
@@ -1161,12 +1176,6 @@ fn logits(args: LogitsArgs, config: Option<PathBuf>, data_dir_flag: Option<PathB
         loaded.llm.spec_decode.clone(),
         loaded.llm.prefix_kv_reuse,
     );
-    let pipe = or_exit(
-        honkbox_llm_worker::LlamaCppLlm::load(&model, &opts).map_err(|err| err.to_string()),
-    );
-    // Reserve BEFORE the model loads; same fixed `llm` job kind as `chat`.
-    let _lease =
-        or_exit(honkbox_residency::global().try_acquire(honkbox_residency::ResourceKind::Llm));
     let dump = or_exit(
         pipe.logits_topk(&prompt_text, top_k, max_tokens)
             .map_err(|err| err.to_string()),

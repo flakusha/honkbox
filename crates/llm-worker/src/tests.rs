@@ -346,3 +346,17 @@ fn kv_quant_labels_round_trip() {
     // before measurement).
     assert_eq!(KvQuant::default(), KvQuant::F16);
 }
+
+#[test]
+fn stub_logits_topk_returns_named_unsupported_error() {
+    let stub = StubLlm::default();
+    let pipe: &dyn LlmPipeline = &stub;
+    let err = pipe
+        .logits_topk("hello", 8, 1)
+        .expect_err("stub must not fake logits");
+    let LlmError::Unsupported(message) = &err else {
+        panic!("expected LlmError::Unsupported, got {err:?}");
+    };
+    assert!(message.contains("logits_topk"), "{message}");
+    assert!(message.contains("stub-llm"), "{message}");
+}

@@ -506,6 +506,9 @@ pub enum LlmError {
     Vision(String),
     /// Request is unusable (e.g. no messages).
     InvalidRequest(String),
+    /// Requested capability is not supported by this backend (e.g. raw
+    /// `logits_topk` on a backend that cannot expose vocabulary logits).
+    Unsupported(String),
     /// The caller cancelled this request (client disconnect or job cancel).
     /// Never a partial reply presented as a completed generation.
     Cancelled,
@@ -532,6 +535,7 @@ impl fmt::Display for LlmError {
             }
             Self::Cancelled => write!(f, "chat cancelled"),
             Self::InvalidRequest(e) => write!(f, "invalid request: {e}"),
+            Self::Unsupported(e) => write!(f, "unsupported: {e}"),
         }
     }
 }
@@ -613,7 +617,31 @@ pub trait LlmPipeline: Send + Sync {
         let _ = cancel;
         self.complete_stream(req, sink)
     }
-    /// Backend id (`stub-llm` | `llama-cpp-vulkan` | `llama-cpp-cuda`).
+    /// One greedy prefill + up to `max_tokens` greedy decode steps, recording
+    /// each step's top-k logits (ties break to the lower token id).
+    ///
+    /// The default implementation returns [`LlmError::Unsupported`] naming
+    /// this backend's id; backends that expose raw vocabulary logits
+    /// (currently [`LlamaCppLlm`]) override it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LlmError::Unsupported`] for backends without a logits path,
+    /// [`LlmError::InvalidRequest`] for `top_k == 0` or an empty prompt, and
+    /// [`LlmError::Tokenizer`] / [`LlmError::Context`] / [`LlmError::Decode`]
+    /// on inference failure.
+    fn logits_topk(
+        &self,
+        _prompt: &str,
+        _top_k: usize,
+        _max_tokens: u32,
+    ) -> Result<LogitsDump, LlmError> {
+        Err(LlmError::Unsupported(format!(
+            "logits_topk is not supported by backend `{}`",
+            self.backend_id()
+        )))
+    }
+    /// Backend id (`stub-llm` | `llama-cpp-vulkan` | `llama-cpp-cuda` | `ash-llm`).
     fn backend_id(&self) -> &'static str;
 }
 

@@ -1408,7 +1408,7 @@ impl LlamaCppLlm {
     }
 }
 
-/// One greedy decode step of a [`LlamaCppLlm::logits_topk`] dump.
+/// One greedy decode step of a [`LlmPipeline::logits_topk`] dump.
 #[derive(Debug, Clone)]
 pub struct LogitsStep {
     /// Top-k `(token id, logit)` pairs, logit-descending; ties break to the
@@ -1432,18 +1432,73 @@ pub struct LogitsDump {
     pub backend_id: String,
 }
 
-impl LlamaCppLlm {
-    /// One greedy prefill + up to `max_tokens` greedy decode steps, recording
-    /// each step's top-k logits. No sampler chain runs: the pick is the raw
-    /// argmax (ties break to the lower token id), so the dump is fully
-    /// deterministic for a fixed prompt/model — the KLD-gate input.
-    ///
-    /// # Errors
-    ///
-    /// Tokenization, context creation, or decode failures surface as the
-    /// usual [`LlmError`] variants; `top_k == 0` is an
-    /// [`LlmError::InvalidRequest`].
-    pub fn logits_topk(
+/// Fallback seed for unseeded requests: wall-clock seconds xor nanoseconds
+/// (same derivation as before request-controlled seeds existed).
+fn wallclock_seed() -> u32 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| {
+        u32::try_from(d.as_secs()).unwrap_or(u32::MAX) ^ d.subsec_nanos()
+    })
+}
+
+/// Parse a tool-constrained reply with the template's per-family parser
+/// (`REQ-3`). Returns the parsed calls plus the reply's plain content
+/// (reasoning-stripped). A parse failure is not an error: the model simply
+/// did not produce a recognizable tool-call envelope, so the raw text
+/// stands and no calls are reported.
+fn parse_tool_output(params: &ChatParams, text: &str) -> (Vec<ToolCallOut>, String) {
+    let Ok(message_json) = params.parse(text, false) else {
+        return (Vec::new(), text.to_owned());
+    };
+    let Ok(message) = serde_json::from_str::<serde_json::Value>(&message_json) else {
+        return (Vec::new(), text.to_owned());
+    };
+    let tool_calls = message
+        .get("tool_calls")
+        .and_then(serde_json::Value::as_array)
+        .map(|calls| {
+            calls
+                .iter()
+                .filter_map(|call| {
+                    let name = call
+                        .pointer("/function/name")
+                        .and_then(serde_json::Value::as_str)?;
+                    Some(ToolCallOut {
+                        name: name.to_owned(),
+                        arguments: call
+                            .pointer("/function/arguments")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or("{}")
+                            .to_owned(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let content = message
+        .get("content")
+        .and_then(serde_json::Value::as_str)
+        .map_or_else(|| text.to_owned(), str::to_owned);
+    (tool_calls, content)
+}
+
+impl LlmPipeline for LlamaCppLlm {
+    fn complete(&self, req: &ChatRequest) -> Result<ChatResponse, LlmError> {
+        self.run(req, None)
+    }
+
+    fn complete_stream(
+        &self,
+        req: &ChatRequest,
+        sink: &mut dyn FnMut(&str),
+    ) -> Result<ChatResponse, LlmError> {
+        self.run(req, Some(sink))
+    }
+
+    fn abort(&self) {
+        self.abort.abort();
+    }
+
+    fn logits_topk(
         &self,
         prompt: &str,
         top_k: usize,
@@ -1527,72 +1582,6 @@ impl LlamaCppLlm {
             steps,
             backend_id: self.backend_id().to_owned(),
         })
-    }
-}
-/// Fallback seed for unseeded requests: wall-clock seconds xor nanoseconds
-/// (same derivation as before request-controlled seeds existed).
-fn wallclock_seed() -> u32 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| {
-        u32::try_from(d.as_secs()).unwrap_or(u32::MAX) ^ d.subsec_nanos()
-    })
-}
-
-/// Parse a tool-constrained reply with the template's per-family parser
-/// (`REQ-3`). Returns the parsed calls plus the reply's plain content
-/// (reasoning-stripped). A parse failure is not an error: the model simply
-/// did not produce a recognizable tool-call envelope, so the raw text
-/// stands and no calls are reported.
-fn parse_tool_output(params: &ChatParams, text: &str) -> (Vec<ToolCallOut>, String) {
-    let Ok(message_json) = params.parse(text, false) else {
-        return (Vec::new(), text.to_owned());
-    };
-    let Ok(message) = serde_json::from_str::<serde_json::Value>(&message_json) else {
-        return (Vec::new(), text.to_owned());
-    };
-    let tool_calls = message
-        .get("tool_calls")
-        .and_then(serde_json::Value::as_array)
-        .map(|calls| {
-            calls
-                .iter()
-                .filter_map(|call| {
-                    let name = call
-                        .pointer("/function/name")
-                        .and_then(serde_json::Value::as_str)?;
-                    Some(ToolCallOut {
-                        name: name.to_owned(),
-                        arguments: call
-                            .pointer("/function/arguments")
-                            .and_then(serde_json::Value::as_str)
-                            .unwrap_or("{}")
-                            .to_owned(),
-                    })
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    let content = message
-        .get("content")
-        .and_then(serde_json::Value::as_str)
-        .map_or_else(|| text.to_owned(), str::to_owned);
-    (tool_calls, content)
-}
-
-impl LlmPipeline for LlamaCppLlm {
-    fn complete(&self, req: &ChatRequest) -> Result<ChatResponse, LlmError> {
-        self.run(req, None)
-    }
-
-    fn complete_stream(
-        &self,
-        req: &ChatRequest,
-        sink: &mut dyn FnMut(&str),
-    ) -> Result<ChatResponse, LlmError> {
-        self.run(req, Some(sink))
-    }
-
-    fn abort(&self) {
-        self.abort.abort();
     }
 
     fn backend_id(&self) -> &'static str {

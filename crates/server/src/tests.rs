@@ -131,3 +131,40 @@ async fn startup_seed_requires_unchanged_identity() {
         assert_eq!(manager.residency().is_empty(), changed);
     }
 }
+
+#[test]
+fn logits_cli_defaults_to_llama_cpp_and_accepts_llm_backend() {
+    let default_cli = Cli::try_parse_from([
+        "honkbox",
+        "logits",
+        "--model",
+        "/tmp/m.gguf",
+        "--prompt",
+        "hi",
+        "--out",
+        "/tmp/out.json",
+    ])
+    .expect("parse default logits");
+    let Command::Logits(args) = default_cli.command else {
+        panic!("expected Command::Logits");
+    };
+    assert!(matches!(args.llm_backend, backends::LlmBackend::LlamaCpp));
+
+    let stub_cli = Cli::try_parse_from([
+        "honkbox",
+        "logits",
+        "--model",
+        "/tmp/m.gguf",
+        "--prompt",
+        "hi",
+        "--out",
+        "/tmp/out.json",
+        "--llm-backend",
+        "stub",
+    ])
+    .expect("parse stub logits");
+    let Command::Logits(args) = stub_cli.command else {
+        panic!("expected Command::Logits");
+    };
+    assert!(matches!(args.llm_backend, backends::LlmBackend::Stub));
+}
