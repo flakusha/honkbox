@@ -266,6 +266,7 @@ pub(super) struct FileArtifacts {
 pub(super) struct FileTools {
     pub(super) blender_path: Option<String>,
     pub(super) openscad_path: Option<String>,
+    pub(super) materialmaker_path: Option<String>,
     pub(super) comfyui_url: Option<String>,
     pub(super) llama_server_url: Option<String>,
     pub(super) timeout_secs: Option<u64>,

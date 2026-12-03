@@ -107,6 +107,7 @@ fn probed_addons_and_operators_become_capabilities() {
         blender_path: Some(bin),
         comfyui_url: Some("http://127.0.0.1:1".to_string()),
         openscad_path: None,
+        materialmaker_path: None,
         llama_server_url: None,
         timeout: Duration::from_secs(5),
     };
@@ -144,6 +145,7 @@ fn the_local_blender_reports_addons_and_operators() {
         blender_path: Some(PathBuf::from("blender")),
         comfyui_url: Some("http://127.0.0.1:1".to_string()),
         openscad_path: None,
+        materialmaker_path: None,
         llama_server_url: None,
         timeout: Duration::from_secs(120),
     };

@@ -1,6 +1,6 @@
 # FEAT: Material Maker headless probe (3rd external engine)
 
-Status: proposed
+Status: in progress
 Priority: P2
 Epic: epic-external-tools
 Owner: unassigned

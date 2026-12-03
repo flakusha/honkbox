@@ -197,6 +197,7 @@ fn empty_config() -> Config {
     Config {
         blender_path: Some(PathBuf::from("/nonexistent/honkbox-blender")),
         openscad_path: Some(PathBuf::from("/nonexistent/honkbox-openscad")),
+        materialmaker_path: Some(PathBuf::from("/nonexistent/honkbox-materialmaker")),
         comfyui_url: Some("http://127.0.0.1:1".to_string()),
         llama_server_url: None,
         timeout: Duration::from_secs(2),
@@ -291,6 +292,7 @@ async fn the_tool_probes_run_concurrently() {
         blender_path: Some(bin),
         comfyui_url: Some(url),
         openscad_path: Some(PathBuf::from("/nonexistent/honkbox-openscad")),
+        materialmaker_path: Some(PathBuf::from("/nonexistent/honkbox-materialmaker")),
         llama_server_url: None,
         timeout: Duration::from_secs(30),
     };
@@ -556,4 +558,40 @@ async fn comfyui_with_empty_object_info_never_claims_workflow() {
         matches!(&status.unavailable, Some(Unavailable::ProbeFailed(reason)) if reason.contains("no workflow nodes")),
         "{status:?}"
     );
+}
+
+/// The export token is earned by a passing CLI probe, never by installation
+/// alone: a binary without the export flag stays unavailable with no caps.
+#[cfg(unix)]
+#[tokio::test]
+async fn materialmaker_export_requires_a_passing_probe() {
+    let exporting = write_fake_blender(
+        "materialmaker-export",
+        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"Material Maker 1.5\"; exit 0; fi\necho \"usage: material_maker --export-material --target blender -o OUT IN\"\n",
+    );
+    let registry = Registry::discover(Config {
+        materialmaker_path: Some(exporting),
+        ..empty_config()
+    })
+    .await;
+    let status = registry
+        .status(ToolId::MaterialMaker)
+        .expect("materialmaker status");
+    assert!(status.is_available(), "{status:?}");
+    assert_eq!(status.capabilities, [Capability::MaterialMakerExport]);
+
+    let no_export = write_fake_blender(
+        "materialmaker-no-export",
+        "#!/bin/sh\necho \"Material Maker 1.5\"\n",
+    );
+    let registry = Registry::discover(Config {
+        materialmaker_path: Some(no_export),
+        ..empty_config()
+    })
+    .await;
+    let status = registry
+        .status(ToolId::MaterialMaker)
+        .expect("materialmaker status");
+    assert!(!status.is_available(), "{status:?}");
+    assert!(status.capabilities.is_empty());
 }

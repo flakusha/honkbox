@@ -1,7 +1,7 @@
 //! External tool registry (`TASK-external-tool-registry`).
 //!
-//! Discovers the external engines honkbox can drive — the Blender CLI, a
-//! `ComfyUI` server and a user-installed `llama-server` — once, caches the
+//! Discovers the external engines honkbox can drive — the Blender CLI,
+//! `Material Maker`, a `ComfyUI` server and a `llama-server` — once, caches the
 //! result, and re-probes only on an explicit reload. Nothing here links an
 //! engine into the workspace and nothing here starts an engine: this crate
 //! only *discovers*.
@@ -73,6 +73,8 @@ pub enum ToolId {
     Blender,
     /// `ComfyUI`, driven through its HTTP API.
     ComfyUi,
+    /// Material Maker, driven headless through its CLI export.
+    MaterialMaker,
     /// The OIIO texture toolchain (`oiiotool` + `maketx`), driven as binaries.
     Oiio,
     /// The prebuilt `vk_gaussian_splatting` renderer (external binary).
@@ -90,9 +92,10 @@ pub enum ToolId {
 
 impl ToolId {
     /// Every tool the registry probes at discovery, in a stable order.
-    pub const ALL: [ToolId; 7] = [
+    pub const ALL: [ToolId; 8] = [
         ToolId::Blender,
         ToolId::ComfyUi,
+        ToolId::MaterialMaker,
         ToolId::SplatRenderer,
         ToolId::ShaderValidator,
         ToolId::Unirig,
@@ -105,6 +108,7 @@ impl ToolId {
         match self {
             Self::Blender => "blender",
             Self::ComfyUi => "comfyui",
+            Self::MaterialMaker => "materialmaker",
             Self::Oiio => "oiio",
             Self::SplatRenderer => "splat_renderer",
             Self::ShaderValidator => "shader_validator",
@@ -130,6 +134,8 @@ pub enum Capability {
     Cycles,
     /// Workflow execution.
     Workflow,
+    /// Headless `.ptex` export through the Material Maker CLI.
+    MaterialMakerExport,
     /// A probed add-on (`"addon:<id>"`).
     Addon(String),
     /// A probed operator that runs headless (`"op:<id>"`).
@@ -162,6 +168,7 @@ impl Capability {
             Self::Render => "render",
             Self::Cycles => "cycles",
             Self::Workflow => "workflow",
+            Self::MaterialMakerExport => "materialmaker/export",
             Self::Addon(id) | Self::Operator(id) | Self::Detail(id) => id.as_str(),
             Self::TexturePostprocess => "texture_postprocess",
             Self::SplatRender => "splat_render",
@@ -244,6 +251,8 @@ pub struct Config {
     pub blender_path: Option<PathBuf>,
     /// `ComfyUI` base URL (`None` → [`DEFAULT_COMFYUI_URL`]).
     pub comfyui_url: Option<String>,
+    /// Material Maker executable (`None` → resolved on `PATH`).
+    pub materialmaker_path: Option<PathBuf>,
     /// `OpenSCAD` executable (`None` → resolved on `PATH`).
     pub openscad_path: Option<PathBuf>,
     /// Optional `llama-server` base URL. `None` probes the binary only and
@@ -259,6 +268,7 @@ impl Default for Config {
         Self {
             blender_path: None,
             comfyui_url: None,
+            materialmaker_path: None,
             openscad_path: None,
             llama_server_url: None,
             timeout: Duration::from_secs(5),
@@ -330,6 +340,10 @@ impl Registry {
             move || probe_blender(&config)
         });
         let comfyui = probe_comfyui(&self.config, &self.client);
+        let materialmaker = tokio::task::spawn_blocking({
+            let config = self.config.clone();
+            move || probe_materialmaker(&config)
+        });
         let openscad = tokio::task::spawn_blocking({
             let config = self.config.clone();
             move || {
@@ -360,9 +374,20 @@ impl Registry {
         });
         let unirig =
             tokio::task::spawn_blocking(move || unirig::status(&unirig::binary(), timeout));
-        let (blender, comfyui, llama_server, llama_endpoint, vkgs, shader, unirig, openscad) = tokio::join!(
+        let (
             blender,
             comfyui,
+            materialmaker,
+            llama_server,
+            llama_endpoint,
+            vkgs,
+            shader,
+            unirig,
+            openscad,
+        ) = tokio::join!(
+            blender,
+            comfyui,
+            materialmaker,
             llama_server,
             llama_endpoint,
             vkgs,
@@ -380,6 +405,12 @@ impl Registry {
                 BlenderAddons::default(),
             ),
         };
+        let materialmaker_status = materialmaker.unwrap_or_else(|err| {
+            unavailable_status(
+                ToolId::MaterialMaker,
+                Unavailable::ProbeFailed(err.to_string()),
+            )
+        });
         let vkgs_status = vkgs.unwrap_or_else(|err| {
             unavailable_status(
                 ToolId::SplatRenderer,
@@ -407,6 +438,7 @@ impl Registry {
             statuses.push(match id {
                 ToolId::Blender => blender_status.clone(),
                 ToolId::ComfyUi => comfyui.clone(),
+                ToolId::MaterialMaker => materialmaker_status.clone(),
                 ToolId::SplatRenderer => vkgs_status.clone(),
                 ToolId::ShaderValidator => shader_status.clone(),
                 ToolId::Unirig => unirig_status.clone(),
@@ -544,6 +576,62 @@ fn probe_blender(config: &Config) -> (Status, BlenderAddons) {
             unavailable: None,
         },
         addons,
+    )
+}
+
+/// Ask the CLI whether its headless export entry point exists. A real export
+/// needs a `.ptex` graph, so the probe only checks the flag usage; an
+/// unknown-option answer proves the opposite and claims nothing.
+fn materialmaker_exports(
+    bin: &Path,
+    args: &[&str],
+    timeout: Duration,
+) -> Result<bool, Unavailable> {
+    let output = run_tool_output(bin, args, timeout)?;
+    let help = format!("{}\n{}", output.stdout, output.stderr).to_lowercase();
+    let rejected = [
+        "unknown option",
+        "unrecognized option",
+        "invalid option",
+        "no such option",
+    ]
+    .iter()
+    .any(|marker| help.contains(marker));
+    Ok(!rejected && help.contains("--export"))
+}
+
+/// Probe Material Maker: version first, then its `--export` entry point.
+fn probe_materialmaker(config: &Config) -> Status {
+    let bin = config
+        .materialmaker_path
+        .as_deref()
+        .unwrap_or_else(|| Path::new("materialmaker"));
+    let version = match probe_version(bin, config.timeout) {
+        Ok(version) => version,
+        Err(unavailable) => return unavailable_status(ToolId::MaterialMaker, unavailable),
+    };
+    // Upstream spells the flag `--export-material`; the ticket asks for
+    // `--export`. Either answer can prove the export surface, neither invents
+    // an export result.
+    let exported = match materialmaker_exports(bin, &["--export", "--help"], config.timeout) {
+        Ok(true) => true,
+        Ok(false) => {
+            match materialmaker_exports(bin, &["--export-material", "--help"], config.timeout) {
+                Ok(exported) => exported,
+                Err(unavailable) => return unavailable_status(ToolId::MaterialMaker, unavailable),
+            }
+        }
+        Err(unavailable) => return unavailable_status(ToolId::MaterialMaker, unavailable),
+    };
+    if !exported {
+        return unavailable_status(
+            ToolId::MaterialMaker,
+            Unavailable::ProbeFailed("--export: CLI does not offer headless export".to_owned()),
+        );
+    }
+    status_from_probe(
+        ToolId::MaterialMaker,
+        Ok((version, vec![Capability::MaterialMakerExport])),
     )
 }
 

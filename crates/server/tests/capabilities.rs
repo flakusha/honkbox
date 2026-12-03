@@ -823,6 +823,7 @@ async fn capabilities_report_external_tools_without_probing() {
         [
             "blender",
             "comfyui",
+            "materialmaker",
             "splat_renderer",
             "shader_validator",
             "unirig",
