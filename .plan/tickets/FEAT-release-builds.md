@@ -1,6 +1,6 @@
 # FEAT: v1 release build matrix (per-OS artifacts, feature sets, CI publish)
 
-Status: in progress
+Status: postponed
 Priority: P1
 Epic: none
 Owner: unassigned
@@ -33,3 +33,6 @@ Resources: no GPU; CI runners only; per-run cargo target dirs (not shared betwee
 - Audit evidence and the full risk list: `.tmp/research/ReviewedReleaseBuild.md`.
 - The three blocking defects found by the audit are *not* fixed by this ticket; they are
   tracked as follow-ups and the v1 artifacts are built around them.
+- Finalization is postponed by maintainer decision until the release-artifact
+  solution is settled; the branch and worktree are preserved as-is, and the
+  resumption path is `giwt finalize feat/release-builds` once the blockers are resolved.
