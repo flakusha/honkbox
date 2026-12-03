@@ -12,6 +12,7 @@ use std::time::{Duration, SystemTime};
 
 use tracing::{debug, warn};
 
+use self::ora_write::{OraWriteLimits, OraWriteResult, write_ora};
 use super::metrics::{GcReason, note_gc_reclaim};
 
 // Determinism machinery (TASK-determinism-contract) is registered here —
@@ -26,6 +27,8 @@ pub mod determinism;
 #[path = "image_metadata.rs"]
 pub mod image_metadata;
 
+#[path = "ora_write.rs"]
+pub mod ora_write;
 /// Internal classification of one admission attempt (TASK-scheduler-lifecycle-spec).
 ///
 /// Pure bookkeeping: every variant maps onto the status code and reason label
@@ -579,7 +582,8 @@ pub struct OpsBundleInputs {
 /// input/output hashes, `seed: null` — pixel ops are seedless, the null
 /// keeps the record shape uniform with generation bundles — tool version,
 /// attempts, outcome), `run.log`, and `manifest.json` LAST. A bundle whose
-/// manifest is missing is never a published result.
+/// manifest is missing is never a published result. `result.ora` and its
+/// `ora.json` sidecar are additive: the flat outputs keep their exact bytes.
 ///
 /// Blender-style publication record for an image-ops bundle: ordered artifact
 /// rows with the digests of the exact bytes committed above.
@@ -588,8 +592,9 @@ fn ops_manifest_record(
     outputs: &[OpsOutputRecord],
     tool: &serde_json::Value,
     elapsed_ms: u64,
+    ora: Option<&OraWriteResult>,
 ) -> serde_json::Value {
-    let artifacts = outputs
+    let mut artifacts = outputs
         .iter()
         .map(|record| {
             serde_json::json!({
@@ -601,6 +606,15 @@ fn ops_manifest_record(
             })
         })
         .collect::<Vec<_>>();
+    if let Some(ora) = ora {
+        artifacts.push(serde_json::json!({
+            "name": "result.ora",
+            "kind": "output",
+            "artifact_id": ora.sha256,
+            "sha256": ora.sha256,
+            "bytes": ora.bytes.len(),
+        }));
+    }
     serde_json::json!({
         "manifest": 1,
         "job_id": inputs.job_id,
@@ -618,6 +632,7 @@ fn ops_manifest_record(
     })
 }
 
+#[allow(clippy::too_many_lines)] // one linear write: artifacts, ORA, sidecars, manifest last
 pub fn write_ops_bundle(
     data_dir: &Path,
     inputs: &OpsBundleInputs,
@@ -634,6 +649,26 @@ pub fn write_ops_bundle(
             output_bytes.len()
         ));
     }
+    // The ORA is additive: build it BEFORE creating the job dir so a bad
+    // image or a breached cap leaves no partial artifact behind.
+    let ora = if output_bytes.is_empty() {
+        None
+    } else {
+        Some(
+            write_ora(output_bytes, &OraWriteLimits::default())
+                .map_err(|err| format!("cannot write result.ora: {err}"))?,
+        )
+    };
+    let ora_sidecar = ora.as_ref().map(|ora| {
+        serde_json::json!({
+            "file": "result.ora",
+            "sha256": ora.sha256,
+            "bytes": ora.bytes.len(),
+            "width": ora.width,
+            "height": ora.height,
+            "layers": &ora.layers,
+        })
+    });
     let dir = data_dir.join("jobs").join(ulid::Ulid::new().to_string());
     fs::create_dir_all(&dir)
         .map_err(|e| format!("cannot create job dir {}: {e}", dir.display()))?;
@@ -658,6 +693,7 @@ pub fn write_ops_bundle(
         "inputs": inputs.inputs,
         "annotations": inputs.annotations,
         "outputs": outputs,
+        "ora": ora_sidecar,
         "seed": serde_json::Value::Null,
         "tool": tool,
         "attempts": 1,
@@ -676,6 +712,9 @@ pub fn write_ops_bundle(
     for (record, bytes) in outputs.iter().zip(output_bytes) {
         write_atomic(&dir, &record.file, bytes)?;
     }
+    if let Some(ora) = &ora {
+        write_atomic(&dir, "result.ora", &ora.bytes)?;
+    }
     write_atomic(
         &dir,
         "command.json",
@@ -690,8 +729,17 @@ pub fn write_ops_bundle(
             .map_err(|e| format!("cannot encode ops.json: {e}"))?
             .as_bytes(),
     )?;
+    if let Some(sidecar) = &ora_sidecar {
+        write_atomic(
+            &dir,
+            "ora.json",
+            serde_json::to_string_pretty(sidecar)
+                .map_err(|e| format!("cannot encode ora.json: {e}"))?
+                .as_bytes(),
+        )?;
+    }
     write_atomic(&dir, "run.log", log.as_bytes())?;
-    let manifest = ops_manifest_record(inputs, outputs, &tool, elapsed_ms);
+    let manifest = ops_manifest_record(inputs, outputs, &tool, elapsed_ms, ora.as_ref());
     write_atomic(
         &dir,
         "manifest.json",

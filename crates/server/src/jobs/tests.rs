@@ -385,7 +385,8 @@ fn ops_bundle_rejects_output_byte_count_mismatch() {
             bytes: 2,
         },
     ];
-    let one: [&[u8]; 1] = [&[1u8, 2, 3]];
+    let first = png_solid(2, 2, [1, 2, 3, 255]);
+    let one: [&[u8]; 1] = [&first];
     let err = write_ops_bundle(&root, &bundle, &outputs, &one, 1)
         .expect_err("mismatched byte count rejected");
     assert!(err.contains("mismatch"), "{err}");
@@ -394,12 +395,53 @@ fn ops_bundle_rejects_output_byte_count_mismatch() {
         "no partial job dir on mismatch"
     );
 
-    let both: [&[u8]; 2] = [&[1u8], &[2u8]];
+    let second = png_solid(2, 2, [4, 5, 6, 255]);
+    let both: [&[u8]; 2] = [&first, &second];
     let dir = write_ops_bundle(&root, &bundle, &outputs, &both, 1).expect("matched bundle");
     let side: serde_json::Value =
         serde_json::from_slice(&fs::read(dir.join("ops.json")).expect("sidecar"))
             .expect("sidecar json");
     assert_eq!(side["outputs"].as_array().map_or(0, Vec::len), 2);
+    let layers = side["ora"]["layers"].as_array().expect("layer records");
+    assert_eq!(layers.len(), 2);
+    assert_eq!(layers[0]["name"], "layer_0000");
+    assert_eq!(layers[1]["src"], "data/layer_0001.png");
+    fs::remove_dir_all(&root).ok();
+}
+
+/// A small valid PNG for the ORA-bundle tests.
+fn png_solid(width: u32, height: u32, rgba: [u8; 4]) -> Vec<u8> {
+    let pixels = image::RgbaImage::from_pixel(width, height, image::Rgba(rgba));
+    let mut out = Vec::new();
+    image::DynamicImage::ImageRgba8(pixels)
+        .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+        .expect("fixture PNG");
+    out
+}
+
+/// A breached ORA cap or an undecodable output must leave NO partial bundle.
+#[test]
+fn ops_bundle_rejects_bad_ora_image_without_partial_artifacts() {
+    let root = fresh_root("ops-bad-ora");
+    let bundle = OpsBundleInputs {
+        op: "resize".to_string(),
+        command_sha256: "a".repeat(64),
+        request_id: "req-bad-ora".to_string(),
+        job_id: "01BADORA".to_string(),
+        client: None,
+        inputs: Vec::new(),
+        format: honkbox_sd_core::OutputFormat::Png,
+        annotations: Vec::new(),
+    };
+    let outputs = [OpsOutputRecord {
+        file: "op_00.png".to_string(),
+        sha256: "b".repeat(64),
+        artifact_id: "a".repeat(64),
+        bytes: 1,
+    }];
+    let bad: [&[u8]; 1] = [b"not an image"];
+    assert!(write_ops_bundle(&root, &bundle, &outputs, &bad, 1).is_err());
+    assert!(!root.join("jobs").exists(), "no partial job dir on bad ORA");
     fs::remove_dir_all(&root).ok();
 }
 
@@ -418,6 +460,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
 /// after every other bundle file (mtimes are non-decreasing in write
 /// order; equal timestamps still satisfy the check).
 #[test]
+#[allow(clippy::too_many_lines)] // ordered manifest, layer hashes and write-order chain
 fn ops_manifest_pins_ordered_artifact_hashes_and_is_last() {
     let root = fresh_root("ops-manifest");
     let inputs = OpsBundleInputs {
@@ -437,24 +480,30 @@ fn ops_manifest_pins_ordered_artifact_hashes_and_is_last() {
             value: serde_json::json!("debug"),
         }],
     };
-    let first: &[u8] = &[1, 2];
-    let second: &[u8] = &[3, 4, 5];
+    let first = png_solid(2, 2, [1, 2, 3, 255]);
+    let second = png_solid(2, 2, [4, 5, 6, 255]);
     let outputs = [
         OpsOutputRecord {
             file: "op_00.png".to_string(),
-            sha256: sha256_hex(first),
-            artifact_id: sha256_hex(first),
+            sha256: sha256_hex(&first),
+            artifact_id: sha256_hex(&first),
             bytes: first.len() as u64,
         },
         OpsOutputRecord {
             file: "op_01.png".to_string(),
-            sha256: sha256_hex(second),
-            artifact_id: sha256_hex(second),
+            sha256: sha256_hex(&second),
+            artifact_id: sha256_hex(&second),
             bytes: second.len() as u64,
         },
     ];
-    let dir =
-        write_ops_bundle(&root, &inputs, &outputs, &[first, second], 12).expect("matched bundle");
+    let dir = write_ops_bundle(
+        &root,
+        &inputs,
+        &outputs,
+        &[first.as_slice(), second.as_slice()],
+        12,
+    )
+    .expect("matched bundle");
     let manifest: serde_json::Value =
         serde_json::from_slice(&fs::read(dir.join("manifest.json")).expect("manifest"))
             .expect("manifest json");
@@ -471,8 +520,13 @@ fn ops_manifest_pins_ordered_artifact_hashes_and_is_last() {
     assert_eq!(manifest["annotations"][0]["name"], "source");
 
     let rows = manifest["artifacts"].as_array().expect("ordered artifacts");
-    assert_eq!(rows.len(), 2);
-    for (index, (row, bytes)) in rows.iter().zip([first, second]).enumerate() {
+    assert_eq!(rows.len(), 3);
+    for (index, (row, bytes)) in rows
+        .iter()
+        .take(2)
+        .zip([first.as_slice(), second.as_slice()])
+        .enumerate()
+    {
         let digest = sha256_hex(bytes);
         assert_eq!(row["name"], format!("op_{index:02}.png"));
         assert_eq!(row["kind"], "output");
@@ -486,6 +540,21 @@ fn ops_manifest_pins_ordered_artifact_hashes_and_is_last() {
         );
     }
 
+    let ora_row = &rows[2];
+    assert_eq!(ora_row["name"], "result.ora");
+    let ora_bytes = fs::read(dir.join("result.ora")).expect("ORA bundle");
+    assert_eq!(ora_row["sha256"], sha256_hex(&ora_bytes));
+    let ora_side: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.join("ora.json")).expect("ora sidecar"))
+            .expect("ora sidecar json");
+    let layers = ora_side["layers"].as_array().expect("layer records");
+    assert_eq!(layers.len(), 2);
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(ora_bytes)).expect("ORA archive");
+    let mut layer = archive.by_name("data/layer_0000.png").expect("layer entry");
+    let mut layer_bytes = Vec::new();
+    std::io::Read::read_to_end(&mut layer, &mut layer_bytes).expect("layer bytes");
+    assert_eq!(layers[0]["sha256"], sha256_hex(&layer_bytes));
+
     let modified = |name| {
         fs::metadata(dir.join(name))
             .expect("bundle file")
@@ -493,9 +562,11 @@ fn ops_manifest_pins_ordered_artifact_hashes_and_is_last() {
             .expect("mtime")
     };
     assert!(modified("op_01.png") >= modified("op_00.png"));
-    assert!(modified("command.json") >= modified("op_01.png"));
+    assert!(modified("result.ora") >= modified("op_01.png"));
+    assert!(modified("command.json") >= modified("result.ora"));
     assert!(modified("ops.json") >= modified("command.json"));
-    assert!(modified("run.log") >= modified("ops.json"));
+    assert!(modified("ora.json") >= modified("ops.json"));
+    assert!(modified("run.log") >= modified("ora.json"));
     assert!(modified("manifest.json") >= modified("run.log"));
     fs::remove_dir_all(&root).ok();
 }

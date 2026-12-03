@@ -69,6 +69,7 @@ pub(super) fn content_type_for_name(name: &str) -> &'static str {
         "stl" => "model/stl",
         "webp" => "image/webp",
         "png" => "image/png",
+        "ora" => "image/openraster",
         "json" => "application/json",
         _ => "application/octet-stream",
     }
