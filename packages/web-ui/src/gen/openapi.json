@@ -1211,6 +1211,94 @@
         }
       }
     },
+    "/v1/commands/plan": {
+      "post": {
+        "tags": [],
+        "operationId": "post_command_plan",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CommandPlanRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Deterministic plan preview",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommandPlan"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid command (named `code`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenAiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown block/scenario version, model, or artifact",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenAiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Digest pin mismatch",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenAiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Body exceeds 64 KiB",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenAiError"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "External stages requested",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenAiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Requirement unavailable or resource infeasible",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenAiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/content-urls": {
       "post": {
         "tags": [],
@@ -5217,6 +5305,565 @@
         ],
         "description": "One stage input of a linear command plan: a data URI, a promoted artifact\nid, or `stage:N` — the committed output artifact of an earlier stage."
       },
+      "CommandOptimization": {
+        "type": "string",
+        "description": "Optimization policy. Closed vocabulary: `exact` only.",
+        "enum": [
+          "exact"
+        ]
+      },
+      "CommandPlan": {
+        "type": "object",
+        "description": "The deterministic plan: what the command would execute, and why.",
+        "required": [
+          "schema_version",
+          "planner_version",
+          "command_sha256",
+          "plan_hash",
+          "resource_basis",
+          "inputs",
+          "blocks",
+          "stages",
+          "outputs",
+          "reasons"
+        ],
+        "properties": {
+          "blocks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CommandPlanDescriptor"
+            },
+            "description": "Blocks used, sorted by id then version."
+          },
+          "command_sha256": {
+            "type": "string",
+            "description": "SHA-256 over the canonical JSON of the request command."
+          },
+          "inputs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CommandPlanBoundInput"
+            },
+            "description": "Scenario slot bindings in slot-name order; empty for a step DAG."
+          },
+          "outputs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CommandPlanNamedOutput"
+            },
+            "description": "Command outputs sorted by name."
+          },
+          "plan_hash": {
+            "type": "string",
+            "description": "SHA-256 over the canonical JSON of the resolved plan."
+          },
+          "planner_version": {
+            "type": "string",
+            "description": "Planner algorithm version."
+          },
+          "reasons": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CommandPlanReason"
+            },
+            "description": "Explanations, sorted by code."
+          },
+          "resource_basis": {
+            "$ref": "#/components/schemas/ResourceBasis",
+            "description": "What feasibility was checked against."
+          },
+          "scenario": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CommandPlanDescriptor",
+                "description": "The invoked scenario; `None` for a step DAG."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "schema_version": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Response schema version, always `1`.",
+            "minimum": 0
+          },
+          "stages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CommandPlanStage"
+            },
+            "description": "Stages in execution order."
+          }
+        }
+      },
+      "CommandPlanBoundInput": {
+        "type": "object",
+        "description": "One planned input: the port and where it is fed from.",
+        "required": [
+          "port",
+          "source"
+        ],
+        "properties": {
+          "from": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CommandPlanSlot",
+                "description": "The producing slot; set only for `ref`."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "port": {
+            "type": "string",
+            "description": "Input port name."
+          },
+          "source": {
+            "$ref": "#/components/schemas/CommandPlanSource",
+            "description": "Kind of source."
+          }
+        }
+      },
+      "CommandPlanDescriptor": {
+        "type": "object",
+        "description": "One resolved block or scenario descriptor the plan uses.",
+        "required": [
+          "id",
+          "version",
+          "sha256",
+          "verification"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Descriptor id."
+          },
+          "sha256": {
+            "type": "string",
+            "description": "Registry digest."
+          },
+          "verification": {
+            "$ref": "#/components/schemas/BlockVerificationState",
+            "description": "Recorded verification evidence."
+          },
+          "version": {
+            "type": "string",
+            "description": "Resolved version."
+          }
+        }
+      },
+      "CommandPlanInput": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "A typed literal value.",
+            "required": [
+              "value",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "value"
+                ]
+              },
+              "value": {
+                "$ref": "#/components/schemas/BlockValue",
+                "description": "The literal."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "One declared output of another step in this command.",
+            "required": [
+              "step",
+              "port",
+              "kind"
+            ],
+            "properties": {
+              "index": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int32",
+                "description": "Required for `artifact_list` outputs, forbidden otherwise.",
+                "minimum": 0
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "ref"
+                ]
+              },
+              "port": {
+                "type": "string",
+                "description": "A declared output port of that step's block."
+              },
+              "step": {
+                "type": "string",
+                "description": "The producing step id."
+              }
+            }
+          }
+        ],
+        "description": "How one input port of a step is fed."
+      },
+      "CommandPlanNamedOutput": {
+        "type": "object",
+        "description": "One command output: a step output slot, or (scenario only) a slot the\nscenario descriptor declares.",
+        "required": [
+          "name",
+          "port_type"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Output name from the request (or the scenario descriptor)."
+          },
+          "port_type": {
+            "$ref": "#/components/schemas/BlockPortType",
+            "description": "Declared output port type."
+          },
+          "slot": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CommandPlanSlot",
+                "description": "The producing slot; `None` for a scenario-declared output, whose\nproducing block is not part of the scenario contract."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "CommandPlanOutput": {
+        "type": "object",
+        "description": "One command output: a declared output of a step.",
+        "required": [
+          "step",
+          "port"
+        ],
+        "properties": {
+          "index": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Required for `artifact_list` outputs, forbidden otherwise.",
+            "minimum": 0
+          },
+          "port": {
+            "type": "string",
+            "description": "A declared output port of that step's block."
+          },
+          "step": {
+            "type": "string",
+            "description": "The producing step id."
+          }
+        },
+        "additionalProperties": false
+      },
+      "CommandPlanPolicy": {
+        "type": "object",
+        "description": "Execution policy of a command; every field is validated, never clamped.",
+        "properties": {
+          "allow_external": {
+            "type": "boolean",
+            "description": "Whether external-tool stages may be planned; `true` is refused until\nan external policy exists."
+          },
+          "max_wall_secs": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Wall-time bound in seconds, `1..=3600`.",
+            "minimum": 0
+          },
+          "optimization": {
+            "$ref": "#/components/schemas/CommandOptimization",
+            "description": "Optimization policy."
+          },
+          "priority": {
+            "$ref": "#/components/schemas/CommandPriority",
+            "description": "Scheduling priority class."
+          }
+        },
+        "additionalProperties": false
+      },
+      "CommandPlanReason": {
+        "type": "object",
+        "description": "One planner explanation.",
+        "required": [
+          "code",
+          "detail"
+        ],
+        "properties": {
+          "code": {
+            "$ref": "#/components/schemas/CommandPlanReasonCode",
+            "description": "Stable machine-readable code."
+          },
+          "detail": {
+            "type": "string",
+            "description": "Human-readable explanation; never echoes request text."
+          }
+        }
+      },
+      "CommandPlanReasonCode": {
+        "type": "string",
+        "description": "Why the planner shaped the plan the way it did.",
+        "enum": [
+          "topological_order",
+          "defaults_materialized",
+          "exact_optimization",
+          "resource_basis_slot_only",
+          "blocks_registered_only",
+          "scenario_expanded"
+        ]
+      },
+      "CommandPlanRequest": {
+        "type": "object",
+        "description": "A `honkbox.command.v1` command to validate: either a bounded static DAG\nof block invocations (`steps`) or one registered scenario invocation -\nnever both. Every field is validated, never clamped.",
+        "required": [
+          "schema"
+        ],
+        "properties": {
+          "inputs": {
+            "type": "object",
+            "description": "Scenario slot values by slot name; must be empty for a step DAG.",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/BlockValue"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "outputs": {
+            "type": "object",
+            "description": "Declared command outputs by name; at least one for a step DAG, empty\nfor a scenario (its descriptor declares the outputs).",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/CommandPlanOutput"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "policy": {
+            "$ref": "#/components/schemas/CommandPlanPolicy",
+            "description": "Execution policy."
+          },
+          "scenario": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CommandPlanScenario",
+                "description": "Scenario invocation; mutually exclusive with `steps`."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "schema": {
+            "type": "string",
+            "description": "Must be `honkbox.command.v1`."
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CommandPlanStep"
+            },
+            "description": "Static DAG of block invocations, in authoring order (execution order\nis derived from the references)."
+          }
+        },
+        "additionalProperties": false
+      },
+      "CommandPlanScenario": {
+        "type": "object",
+        "description": "One registered scenario invocation.",
+        "required": [
+          "id",
+          "version"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Registered scenario id (for example `image.refine`)."
+          },
+          "sha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional digest pin for the exact scenario version."
+          },
+          "version": {
+            "type": "string",
+            "description": "Exact scenario version."
+          }
+        },
+        "additionalProperties": false
+      },
+      "CommandPlanSlot": {
+        "type": "object",
+        "description": "One output slot of a step.",
+        "required": [
+          "step",
+          "port"
+        ],
+        "properties": {
+          "index": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Set for `artifact_list` outputs.",
+            "minimum": 0
+          },
+          "port": {
+            "type": "string",
+            "description": "The declared output port."
+          },
+          "step": {
+            "type": "string",
+            "description": "The producing step id."
+          }
+        }
+      },
+      "CommandPlanSource": {
+        "type": "string",
+        "description": "Where a planned input comes from.",
+        "enum": [
+          "value",
+          "default",
+          "ref"
+        ]
+      },
+      "CommandPlanStage": {
+        "type": "object",
+        "description": "One execution stage of the plan.",
+        "required": [
+          "order",
+          "step",
+          "block",
+          "version",
+          "sha256",
+          "depends_on",
+          "inputs",
+          "runtime",
+          "backend",
+          "resource_kind",
+          "verification"
+        ],
+        "properties": {
+          "backend": {
+            "type": "string",
+            "description": "Resolved backend id for the runtime (`cpu`, or the configured SD\nbackend for `sd_pipeline`)."
+          },
+          "block": {
+            "type": "string",
+            "description": "Registered block id."
+          },
+          "depends_on": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Step ids this stage consumes, sorted."
+          },
+          "inputs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CommandPlanBoundInput"
+            },
+            "description": "Inputs in port-name order."
+          },
+          "order": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Zero-based position in execution order.",
+            "minimum": 0
+          },
+          "resource_kind": {
+            "type": "string",
+            "description": "Resource kind the stage holds (`cpu` or `sd`)."
+          },
+          "runtime": {
+            "$ref": "#/components/schemas/CommandRuntime",
+            "description": "Declared executor runtime."
+          },
+          "sha256": {
+            "type": "string",
+            "description": "Registry digest of that block version."
+          },
+          "step": {
+            "type": "string",
+            "description": "Step id."
+          },
+          "verification": {
+            "$ref": "#/components/schemas/BlockVerificationState",
+            "description": "Recorded verification evidence of the block."
+          },
+          "version": {
+            "type": "string",
+            "description": "Resolved block version."
+          }
+        }
+      },
+      "CommandPlanStep": {
+        "type": "object",
+        "description": "One block invocation in the static DAG.",
+        "required": [
+          "id",
+          "block",
+          "version"
+        ],
+        "properties": {
+          "block": {
+            "type": "string",
+            "description": "Registered block id (for example `image.resize`)."
+          },
+          "id": {
+            "type": "string",
+            "description": "Unique step id: `1..=64` bytes of `[a-z0-9_-]`."
+          },
+          "inputs": {
+            "type": "object",
+            "description": "Typed inputs by input port name.",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/CommandPlanInput"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "sha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional digest pin for the exact block version."
+          },
+          "version": {
+            "type": "string",
+            "description": "Exact block version - no implicit \"latest\" resolution."
+          }
+        },
+        "additionalProperties": false
+      },
+      "CommandPriority": {
+        "type": "string",
+        "description": "Scheduling priority class of the command.",
+        "enum": [
+          "background",
+          "interactive"
+        ]
+      },
       "CommandRequest": {
         "type": "object",
         "description": "`POST /v1/commands` request. The `Idempotency-Key` header, when present,\noverrides `request_id` as the dedupe key; neither reaches the command hash.",
@@ -5302,6 +5949,14 @@
             "description": "`accepted` until execution settles, then `completed` or `failed`."
           }
         }
+      },
+      "CommandRuntime": {
+        "type": "string",
+        "description": "Runtime an executor declares for a block.",
+        "enum": [
+          "cpu_ops",
+          "sd_pipeline"
+        ]
       },
       "CommandStage": {
         "type": "object",
@@ -5992,7 +6647,7 @@
           },
           "spec_decoding": {
             "$ref": "#/components/schemas/SpecDecodingCapability",
-            "description": "Speculative decoding (`features.spec_decoding`). `enabled` mirrors\nthe `llm-spec-decode` compile feature (FALSE until step 5 of\nTASK-llm-speculative-model-draft lands); `max_draft` is the\nadvertised draft bound (`0` = none advertised → any requested\ndepth above 0 is the named 400)."
+            "description": "Speculative decoding (`features.spec_decoding`). `enabled` is\ncompiled-and-configured truth (the `llm-spec-decode` wiring compiled,\na `[llm.spec_decode]` block configured, the llama.cpp pipeline serving\nchat); `max_draft` is the advertised draft bound (`0` = none\nadvertised → any requested depth above 0 is the named 400); `modes`\nlists the draft mechanisms this build can wire."
           },
           "texture_postprocess": {
             "type": "boolean",
@@ -10000,6 +10655,14 @@
           }
         }
       },
+      "ResourceBasis": {
+        "type": "string",
+        "description": "What the planner checked feasibility against.",
+        "enum": [
+          "slot_only",
+          "demand_profiles"
+        ]
+      },
       "ResponseFormat": {
         "type": "object",
         "description": "`OpenAI` `response_format` (`REQ-3`). `json_object` and `json_schema` are\n**enforced**: the schema (or a generic any-JSON grammar for\n`json_object`) is converted to GBNF and wired into the sampler chain, so\nthe model cannot emit a non-conforming string.",
@@ -10267,7 +10930,8 @@
         "description": "Speculative-decoding capability (`FeatureFlags::spec_decoding`).",
         "required": [
           "enabled",
-          "max_draft"
+          "max_draft",
+          "modes"
         ],
         "properties": {
           "enabled": {
@@ -10279,6 +10943,13 @@
             "format": "int32",
             "description": "Advertised maximum draft depth; `0` = none advertised (any\nrequested depth above 0 is a 400). Grows when step 5 measures and\nwires the draft sessions.",
             "minimum": 0
+          },
+          "modes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Draft mechanisms this build can wire, in wire-vocabulary order\n(`mtp`, `eagle3`, `dflash`): exactly the draft sessions compiled by\nthe `llm-spec-decode` feature, advertised only while the llama.cpp\npipeline serves chat. Empty otherwise — a mode compiled out of the\nbuild is never advertised."
           }
         }
       },

@@ -2168,11 +2168,12 @@ export type FeatureFlags = {
    */
   kv_quant: Array<string>;
   /**
-   * Speculative decoding (`features.spec_decoding`). `enabled` mirrors
-   * the `llm-spec-decode` compile feature (FALSE until step 5 of
-   * TASK-llm-speculative-model-draft lands); `max_draft` is the
-   * advertised draft bound (`0` = none advertised → any requested
-   * depth above 0 is the named 400).
+   * Speculative decoding (`features.spec_decoding`). `enabled` is
+   * compiled-and-configured truth (the `llm-spec-decode` wiring compiled,
+   * a `[llm.spec_decode]` block configured, the llama.cpp pipeline serving
+   * chat); `max_draft` is the advertised draft bound (`0` = none
+   * advertised → any requested depth above 0 is the named 400); `modes`
+   * lists the draft mechanisms this build can wire.
    */
   spec_decoding: SpecDecodingCapability;
   /**
@@ -2245,6 +2246,14 @@ export type SpecDecodingCapability = {
    * wires the draft sessions.
    */
   max_draft: number;
+  /**
+   * Draft mechanisms this build can wire, in wire-vocabulary order
+   * (`mtp`, `eagle3`, `dflash`): exactly the draft sessions compiled by
+   * the `llm-spec-decode` feature, advertised only while the llama.cpp
+   * pipeline serves chat. Empty otherwise — a mode compiled out of the
+   * build is never advertised.
+   */
+  modes: Array<string>;
 };
 export type RequestFeatures = {
   /**
@@ -4088,4 +4097,298 @@ export type CommandResponse = {
    * Named failure message; present only when `status` is `failed`.
    */
   error?: string | null;
+};
+export type CommandPlanRequest = {
+  /**
+   * Must be `honkbox.command.v1`.
+   */
+  schema: string;
+  /**
+   * Scenario invocation; mutually exclusive with `steps`.
+   */
+  scenario?: CommandPlanScenario | null;
+  /**
+   * Static DAG of block invocations, in authoring order (execution order
+   * is derived from the references).
+   */
+  steps?: Array<CommandPlanStep>;
+  /**
+   * Scenario slot values by slot name; must be empty for a step DAG.
+   */
+  inputs?: { [key in string]: BlockValue; };
+  /**
+   * Declared command outputs by name; at least one for a step DAG, empty
+   * for a scenario (its descriptor declares the outputs).
+   */
+  outputs?: { [key in string]: CommandPlanOutput; };
+  /**
+   * Execution policy.
+   */
+  policy: CommandPlanPolicy;
+};
+export type CommandPlanScenario = {
+  /**
+   * Registered scenario id (for example `image.refine`).
+   */
+  id: string;
+  /**
+   * Exact scenario version.
+   */
+  version: string;
+  /**
+   * Optional digest pin for the exact scenario version.
+   */
+  sha256?: string | null;
+};
+export type CommandPlanStep = {
+  /**
+   * Unique step id: `1..=64` bytes of `[a-z0-9_-]`.
+   */
+  id: string;
+  /**
+   * Registered block id (for example `image.resize`).
+   */
+  block: string;
+  /**
+   * Exact block version - no implicit "latest" resolution.
+   */
+  version: string;
+  /**
+   * Optional digest pin for the exact block version.
+   */
+  sha256?: string | null;
+  /**
+   * Typed inputs by input port name.
+   */
+  inputs?: { [key in string]: CommandPlanInput; };
+};
+export type CommandPlanInput = {
+  "kind": "value";
+  /**
+   * The literal.
+   */
+  value: BlockValue;
+} | {
+  "kind": "ref";
+  /**
+   * The producing step id.
+   */
+  step: string;
+  /**
+   * A declared output port of that step's block.
+   */
+  port: string;
+  /**
+   * Required for `artifact_list` outputs, forbidden otherwise.
+   */
+  index?: number | null;
+};
+export type CommandPlanOutput = {
+  /**
+   * The producing step id.
+   */
+  step: string;
+  /**
+   * A declared output port of that step's block.
+   */
+  port: string;
+  /**
+   * Required for `artifact_list` outputs, forbidden otherwise.
+   */
+  index?: number | null;
+};
+export type CommandPlanPolicy = {
+  /**
+   * Optimization policy.
+   */
+  optimization: CommandOptimization;
+  /**
+   * Whether external-tool stages may be planned; `true` is refused until
+   * an external policy exists.
+   */
+  allow_external: boolean;
+  /**
+   * Scheduling priority class.
+   */
+  priority: CommandPriority;
+  /**
+   * Wall-time bound in seconds, `1..=3600`.
+   */
+  max_wall_secs: number;
+};
+export type CommandOptimization = "exact";
+export type CommandPriority = "background" | "interactive";
+export type ResourceBasis = "slot_only" | "demand_profiles";
+export type CommandRuntime = "cpu_ops" | "sd_pipeline";
+export type CommandPlanReasonCode =
+  | "topological_order"
+  | "defaults_materialized"
+  | "exact_optimization"
+  | "resource_basis_slot_only"
+  | "blocks_registered_only"
+  | "scenario_expanded";
+export type CommandPlanReason = {
+  /**
+   * Stable machine-readable code.
+   */
+  code: CommandPlanReasonCode;
+  /**
+   * Human-readable explanation; never echoes request text.
+   */
+  detail: string;
+};
+export type CommandPlanSource = "value" | "default" | "ref";
+export type CommandPlanSlot = {
+  /**
+   * The producing step id.
+   */
+  step: string;
+  /**
+   * The declared output port.
+   */
+  port: string;
+  /**
+   * Set for `artifact_list` outputs.
+   */
+  index?: number | null;
+};
+export type CommandPlanBoundInput = {
+  /**
+   * Input port name.
+   */
+  port: string;
+  /**
+   * Kind of source.
+   */
+  source: CommandPlanSource;
+  /**
+   * The producing slot; set only for `ref`.
+   */
+  from?: CommandPlanSlot | null;
+};
+export type CommandPlanStage = {
+  /**
+   * Zero-based position in execution order.
+   */
+  order: number;
+  /**
+   * Step id.
+   */
+  step: string;
+  /**
+   * Registered block id.
+   */
+  block: string;
+  /**
+   * Resolved block version.
+   */
+  version: string;
+  /**
+   * Registry digest of that block version.
+   */
+  sha256: string;
+  /**
+   * Step ids this stage consumes, sorted.
+   */
+  depends_on: Array<string>;
+  /**
+   * Inputs in port-name order.
+   */
+  inputs: Array<CommandPlanBoundInput>;
+  /**
+   * Declared executor runtime.
+   */
+  runtime: CommandRuntime;
+  /**
+   * Resolved backend id for the runtime (`cpu`, or the configured SD
+   * backend for `sd_pipeline`).
+   */
+  backend: string;
+  /**
+   * Resource kind the stage holds (`cpu` or `sd`).
+   */
+  resource_kind: string;
+  /**
+   * Recorded verification evidence of the block.
+   */
+  verification: BlockVerificationState;
+};
+export type CommandPlanDescriptor = {
+  /**
+   * Descriptor id.
+   */
+  id: string;
+  /**
+   * Resolved version.
+   */
+  version: string;
+  /**
+   * Registry digest.
+   */
+  sha256: string;
+  /**
+   * Recorded verification evidence.
+   */
+  verification: BlockVerificationState;
+};
+export type CommandPlanNamedOutput = {
+  /**
+   * Output name from the request (or the scenario descriptor).
+   */
+  name: string;
+  /**
+   * Declared output port type.
+   */
+  port_type: BlockPortType;
+  /**
+   * The producing slot; `None` for a scenario-declared output, whose
+   * producing block is not part of the scenario contract.
+   */
+  slot?: CommandPlanSlot | null;
+};
+export type CommandPlan = {
+  /**
+   * Response schema version, always `1`.
+   */
+  schema_version: number;
+  /**
+   * Planner algorithm version.
+   */
+  planner_version: string;
+  /**
+   * SHA-256 over the canonical JSON of the request command.
+   */
+  command_sha256: string;
+  /**
+   * SHA-256 over the canonical JSON of the resolved plan.
+   */
+  plan_hash: string;
+  /**
+   * What feasibility was checked against.
+   */
+  resource_basis: ResourceBasis;
+  /**
+   * The invoked scenario; `None` for a step DAG.
+   */
+  scenario?: CommandPlanDescriptor | null;
+  /**
+   * Scenario slot bindings in slot-name order; empty for a step DAG.
+   */
+  inputs: Array<CommandPlanBoundInput>;
+  /**
+   * Blocks used, sorted by id then version.
+   */
+  blocks: Array<CommandPlanDescriptor>;
+  /**
+   * Stages in execution order.
+   */
+  stages: Array<CommandPlanStage>;
+  /**
+   * Command outputs sorted by name.
+   */
+  outputs: Array<CommandPlanNamedOutput>;
+  /**
+   * Explanations, sorted by code.
+   */
+  reasons: Array<CommandPlanReason>;
 };
