@@ -406,6 +406,69 @@ fn faults_at_each_promotion_step_never_publish_success() {
     }
 }
 
+/// Publication stays manifest/status last with the journal in the loop: no
+/// terminal record exists before the terminal step, the published manifest
+/// precedes the `done` record, and the journal settles `succeeded` only
+/// after both and as the last write.
+#[test]
+fn terminal_record_is_last_and_the_journal_settles_after_it() {
+    let fx = Fixture::new("terminal-last");
+    let bundle = fx.bundle.clone();
+    let staged = stage_outputs(&fx.root, &[("a.glb", &b"aaa"[..])]);
+    publish(
+        &fx.plan,
+        &fx.bundle,
+        Outcome::Done(manifest(staged)),
+        |step| {
+            if step != PublishStep::Terminal {
+                assert!(
+                    !bundle.join("status.json").exists(),
+                    "no terminal record before the terminal step: {step:?}"
+                );
+            }
+            Ok(())
+        },
+    )
+    .expect("publish bundle");
+    let modified = |name: &str| {
+        std::fs::metadata(bundle.join(name))
+            .expect("bundle file")
+            .modified()
+            .expect("mtime")
+    };
+    assert_eq!(read_json(&bundle.join("status.json"))["status"], "done");
+    assert!(modified("status.json") >= modified("manifest.json"));
+
+    let job_id = fx.guard.id().to_owned();
+    let mut journal = job_journal::Journal::create(
+        &fx.root,
+        &job_id,
+        "bundle",
+        &fx.plan.input_id,
+        &[("prepare", true), ("blender", false)],
+    )
+    .expect("journal");
+    let stage_hash = job_journal::hash_parts(&[b"evidence"]);
+    for stage in ["prepare", "blender"] {
+        journal.start_stage(stage).expect("start stage");
+        journal
+            .complete_stage(stage, &stage_hash, &[b"evidence"])
+            .expect("complete stage");
+    }
+    journal
+        .finish_published(&bundle)
+        .expect("the journal settles after the terminal record");
+    assert_eq!(journal.status(), job_journal::Status::Succeeded);
+    let record = fx.root.join("job-journal").join(format!("{job_id}.json"));
+    assert!(
+        std::fs::metadata(record)
+            .expect("journal record")
+            .modified()
+            .expect("mtime")
+            >= modified("status.json")
+    );
+}
+
 /// The cap applies to bytes actually staged, not only declared recipe sizes:
 /// a stale or incorrect manifest cannot overrun the output bound.
 #[test]

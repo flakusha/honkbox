@@ -101,6 +101,7 @@ fn durable_done_bundle_wins_over_a_running_journal() {
     let bundle = dir.0.join("jobs/bundle-1");
     std::fs::create_dir_all(&bundle).unwrap();
     std::fs::write(bundle.join("status.json"), br#"{"status":"done"}"#).unwrap();
+    std::fs::write(bundle.join("manifest.json"), br#"{"artifacts":[]}"#).unwrap();
     drop(journal);
 
     assert!(job_journal::reconcile(&dir.0).is_empty());
@@ -108,6 +109,97 @@ fn durable_done_bundle_wins_over_a_running_journal() {
         Journal::load(&dir.0, "job-1").unwrap().status(),
         Status::Succeeded
     );
+}
+
+/// A `done` status whose manifest never landed is partial output: restart
+/// never promotes it to success, and the journal keeps the diagnostic.
+#[test]
+fn done_status_without_a_published_manifest_is_never_success() {
+    let dir = TempDir::new();
+    let journal = create(&dir);
+    drop(journal);
+    let bundle = dir.0.join("jobs/bundle-1");
+    std::fs::create_dir_all(&bundle).unwrap();
+    std::fs::write(bundle.join("status.json"), br#"{"status":"done"}"#).unwrap();
+
+    assert!(job_journal::reconcile(&dir.0).is_empty());
+    let mut recovered = Journal::load(&dir.0, "job-1").unwrap();
+    assert_eq!(recovered.status(), Status::Failed);
+    let bytes = std::fs::read(dir.0.join("job-journal/job-1.json")).unwrap();
+    let record: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        record["diagnostic"],
+        "bundle status is done without a published manifest"
+    );
+    assert!(recovered.resume(&plan(), |_, _| Ok(())).is_ok());
+}
+
+/// The public terminal record wins over a running journal on restart: a
+/// durable `failed` or `cancelled` bundle is mirrored, never `interrupted`.
+#[test]
+fn restart_mirrors_a_durable_failed_or_cancelled_terminal_record() {
+    let dir = TempDir::new();
+    for (job_id, status, expected) in [
+        ("job-failed", "failed", Status::Failed),
+        ("job-cancelled", "cancelled", Status::Cancelled),
+    ] {
+        let journal = Journal::create(
+            &dir.0,
+            job_id,
+            job_id,
+            &plan(),
+            &[("prepare", true), ("blender", true)],
+        )
+        .unwrap();
+        drop(journal);
+        let bundle = dir.0.join("jobs").join(job_id);
+        std::fs::create_dir_all(&bundle).unwrap();
+        let status = format!(r#"{{"status":"{status}"}}"#);
+        std::fs::write(bundle.join("status.json"), status).unwrap();
+
+        assert!(job_journal::reconcile(&dir.0).is_empty());
+        assert_eq!(Journal::load(&dir.0, job_id).unwrap().status(), expected);
+    }
+}
+
+/// The journal settles `succeeded` strictly after the bundle's terminal
+/// publication: never before the manifest and the terminal record are both
+/// durable, and the journal write is the last one.
+#[test]
+fn journal_success_is_the_last_write_after_manifest_and_status() {
+    let dir = TempDir::new();
+    let mut journal = create(&dir);
+    commit_prepare(&mut journal);
+    journal.start_stage("blender").unwrap();
+    journal
+        .complete_stage("blender", &hash_parts(&[b"result"]), &[b"result"])
+        .unwrap();
+    let bundle = dir.0.join("jobs/bundle-1");
+    std::fs::create_dir_all(&bundle).unwrap();
+    let record = dir.0.join("job-journal/job-1.json");
+    let modified = |path: &std::path::Path| std::fs::metadata(path).unwrap().modified().unwrap();
+
+    assert!(
+        journal
+            .finish_published(&bundle)
+            .unwrap_err()
+            .contains("no published done terminal record")
+    );
+    assert_eq!(
+        Journal::load(&dir.0, "job-1").unwrap().status(),
+        Status::Running
+    );
+    std::fs::write(bundle.join("status.json"), br#"{"status":"done"}"#).unwrap();
+    assert!(journal.finish_published(&bundle).is_err());
+
+    std::fs::write(bundle.join("manifest.json"), br#"{"artifacts":[]}"#).unwrap();
+    let manifest_time = modified(&bundle.join("manifest.json"));
+    std::fs::write(bundle.join("status.json"), br#"{"status":"done"}"#).unwrap();
+    let status_time = modified(&bundle.join("status.json"));
+    journal.finish_published(&bundle).unwrap();
+    assert_eq!(journal.status(), Status::Succeeded);
+    assert!(manifest_time <= status_time);
+    assert!(modified(&record) >= status_time);
 }
 
 #[test]

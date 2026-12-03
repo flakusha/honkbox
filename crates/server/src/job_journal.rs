@@ -18,6 +18,11 @@ const DIAGNOSTIC_MAX_CHARS: usize = 512;
 const HEX: &[u8; 16] = b"0123456789abcdef";
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+#[path = "job_journal/terminal.rs"]
+mod terminal;
+
+pub use terminal::{Terminal, terminal_status};
+
 /// Canonical stage ids and plans. Every producer uses this one vocabulary;
 /// the landed Blender records already carry the same `prepare`/`blender` ids.
 pub mod stages {
@@ -261,7 +266,9 @@ impl Journal {
         self.write()
     }
 
-    /// Mark recovery metadata succeeded after the bundle terminal record is durable.
+    /// Mark recovery metadata succeeded. For a job with a bundle, prefer
+    /// [`Self::finish_published`], which proves the terminal publication
+    /// instead of trusting the caller's ordering.
     pub fn finish(&mut self) -> Result<(), String> {
         if self
             .record
@@ -274,6 +281,18 @@ impl Journal {
         self.record.status = Status::Succeeded;
         self.record.diagnostic = None;
         self.write()
+    }
+
+    /// Mark recovery metadata succeeded only once the bundle's terminal
+    /// publication is durable: publication writes the manifest and then the
+    /// terminal record, and this journal is settled strictly after both.
+    pub fn finish_published(&mut self, bundle: &Path) -> Result<(), String> {
+        if terminal_status(bundle) != Some(Terminal::Done) {
+            return Err(
+                "cannot finish: the bundle has no published done terminal record".to_owned(),
+            );
+        }
+        self.finish()
     }
 
     /// Verify a resume plan without mutating the journal. Re-dispatch is a
@@ -445,24 +464,39 @@ pub fn reconcile(data_dir: &Path) -> Vec<String> {
         if journal.status() != Status::Running {
             continue;
         }
-        if bundle_done(data_dir, &journal.record.bundle_id) {
-            journal.record.status = Status::Succeeded;
-            journal.record.external_state = ExternalState::Reaped;
-            journal.record.diagnostic = None;
-            if let Err(err) = journal.write() {
-                errors.push(err);
-            }
-            continue;
-        }
-        journal.record.status = Status::Interrupted;
-        if journal.record.external_state == ExternalState::Submitted {
-            journal.record.external_state = ExternalState::Unknown;
-        }
-        if let Err(err) = journal.write() {
+        let bundle = data_dir.join("jobs").join(&journal.record.bundle_id);
+        if let Err(err) = settle_after_bundle(&mut journal, terminal_status(&bundle)) {
             errors.push(err);
         }
     }
     errors
+}
+
+/// Settle a running journal from its bundle's durable terminal publication.
+/// The public record wins: a terminal status is mirrored, and only a
+/// published `done` is success. No terminal record means the process died
+/// mid-flight - `interrupted`, never a silent restart.
+fn settle_after_bundle(journal: &mut Journal, terminal: Option<Terminal>) -> Result<(), String> {
+    match terminal {
+        Some(Terminal::Done) => {
+            journal.record.status = Status::Succeeded;
+            journal.record.external_state = ExternalState::Reaped;
+            journal.record.diagnostic = None;
+            journal.write()
+        }
+        Some(Terminal::Failed) => journal.fail("bundle terminal status is failed"),
+        Some(Terminal::Unpublished) => {
+            journal.fail("bundle status is done without a published manifest")
+        }
+        Some(Terminal::Cancelled) => journal.cancel(),
+        None => {
+            journal.record.status = Status::Interrupted;
+            if journal.record.external_state == ExternalState::Submitted {
+                journal.record.external_state = ExternalState::Unknown;
+            }
+            journal.write()
+        }
+    }
 }
 
 /// Canonical JSON plan bytes and their digest, so a producer can record the
@@ -545,22 +579,6 @@ fn bounded(text: &str) -> Option<String> {
 
 fn journal_path(root: &Path, job_id: &str) -> PathBuf {
     root.join(format!("{job_id}.json"))
-}
-
-#[allow(dead_code, reason = "used by harness-only reconcile")]
-fn bundle_done(data_dir: &Path, bundle_id: &str) -> bool {
-    let Ok(bytes) = fs::read(data_dir.join("jobs").join(bundle_id).join("status.json")) else {
-        return false;
-    };
-    serde_json::from_slice::<serde_json::Value>(&bytes)
-        .ok()
-        .and_then(|value| {
-            value
-                .get("status")
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_owned)
-        })
-        .is_some_and(|status| status == "done")
 }
 
 fn write_record(root: &Path, record: &Record) -> Result<(), String> {

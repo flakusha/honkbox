@@ -52,3 +52,13 @@ No per-diffusion-step checkpointing, streaming LLM continuation, arbitrary
 external-engine state parsing, or replay of uncommitted output.
 
 git issue: a2895b6
+
+## Outcome
+
+UNVERIFIED - written without a build or test run (operator order 2026-12-03: no cargo commands); only `rustfmt --edition 2024` ran on the changed files. Extends the landed journal contract to close "terminal bundle publication remains manifest/status last"; that box stays unticked until the commands below pass.
+
+- `crates/server/src/job_journal/terminal.rs` (new): `terminal_status(bundle)` reads a bundle the way consumers do - `status.json` is authoritative, and `done` counts only while `manifest.json` is published (`Terminal::{Done, Failed, Cancelled, Unpublished}`).
+- `crates/server/src/job_journal.rs`: restart reconciliation settles a running journal from the bundle terminal publication: published `done` -> `succeeded`; `failed`/`cancelled` mirrored (the public record wins over `interrupted`); `done` without a manifest -> `failed` with diagnostic `bundle status is done without a published manifest`; no terminal record -> `interrupted` as before. `Journal::finish_published(bundle)` refuses `succeeded` until the manifest and the `done` record are both durable; `routes/blender_exec/run.rs` now settles through it after publication.
+- Tests written, not run: `crates/server/tests/inference_job_journal.rs` (+3: done-without-manifest, failed/cancelled mirror, journal-last ordering; the done-bundle test now writes a manifest), `crates/server/tests/blender_exec.rs` (+1: no terminal record before the terminal step, manifest precedes `done`, journal settles last), `crates/server/src/job_journal_stub.rs` (done-bundle test now writes a manifest; + done-without-manifest case).
+- Finalization must run, in order: `bun scripts/vendor-patches.ts sync`; with `CARGO_TARGET_DIR=/tmp/cargo LIBCLANG_PATH=/usr/lib/llvm/23/lib64 flock /tmp/cargo/serialize.lock`: `cargo test --locked -p honkbox-server --test inference_job_journal`, `cargo test --locked -p honkbox-server --test blender_exec`, `cargo test --locked -p honkbox-server --bin honkbox job_journal`, `cargo clippy --workspace --all-targets -- -D warnings`; then `bun run test:server`, `bun run lint:rs`.
+- Behavior change to watch at verification: a bundle whose `status.json` is `done` but whose `manifest.json` is missing is no longer reconciled to `succeeded`; a producer that publishes `done` without a manifest now surfaces as `failed`.

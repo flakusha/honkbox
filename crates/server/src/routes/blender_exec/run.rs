@@ -66,7 +66,7 @@ fn record_terminal(bundle: &Path, journal: &mut Journal) {
                 .and_then(serde_json::Value::as_str)
                 .ok_or_else(|| "terminal record has no status".to_owned())?;
             match status {
-                "done" => journal.finish(),
+                "done" => journal.finish_published(bundle),
                 "cancelled" => journal.cancel(),
                 _ => journal.fail(
                     record

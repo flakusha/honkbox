@@ -145,6 +145,12 @@ fn only_a_durable_done_bundle_overrides_orphan_recovery() {
     let bundle = dir.0.join("jobs/bundle-done");
     fs::create_dir_all(&bundle).unwrap();
     fs::write(bundle.join("status.json"), br#"{"status":"done"}"#).unwrap();
+    fs::write(bundle.join("manifest.json"), br#"{"artifacts":[]}"#).unwrap();
+    let unpublished = create(&dir, "job-unpublished", "bundle-unpublished");
+    drop(unpublished);
+    let bundle = dir.0.join("jobs/bundle-unpublished");
+    fs::create_dir_all(&bundle).unwrap();
+    fs::write(bundle.join("status.json"), br#"{"status":"done"}"#).unwrap();
 
     assert!(reconcile(&dir.0).is_empty());
     for job_id in ["job-running", "job-corrupt"] {
@@ -153,6 +159,11 @@ fn only_a_durable_done_bundle_overrides_orphan_recovery() {
             Status::Interrupted
         );
     }
+    assert_eq!(
+        Journal::load(&dir.0, "job-unpublished").unwrap().status(),
+        Status::Failed,
+        "a done status without its manifest is not a published result"
+    );
     assert_eq!(
         Journal::load(&dir.0, "job-done").unwrap().status(),
         Status::Succeeded
