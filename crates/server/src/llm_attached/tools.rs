@@ -1,4 +1,43 @@
-use super::{LlmError, Value, json, upstream};
+use super::{ChatRequest, LlmError, Value, json, upstream};
+
+/// Refuse tool calls naming a function outside the request tool catalog.
+/// `body` is shared by complete and stream, so neither can forward an
+/// unknown tool and present an upstream no-call reply as success.
+pub(super) fn validate_tool_calls(req: &ChatRequest, tools: &Value) -> Result<(), LlmError> {
+    let names: Vec<&str> = tools
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|tool| tool.get("function")?.get("name")?.as_str())
+        .collect();
+    for message in &req.messages {
+        for call in &message.tool_calls {
+            if !names.contains(&call.name.as_str()) {
+                return Err(LlmError::InvalidRequest(format!(
+                    "unknown tool `{}`: not in the request tool catalog",
+                    call.name
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Refuse a schema type llama.cpp cannot map instead of forwarding a
+/// constraint the upstream may drop and answer as unconstrained text.
+pub(super) fn validate_schema(schema: &Value) -> Result<(), LlmError> {
+    if let Some(kind) = schema.get("type").and_then(Value::as_str)
+        && !matches!(
+            kind,
+            "object" | "array" | "string" | "number" | "integer" | "boolean" | "null"
+        )
+    {
+        return Err(LlmError::InvalidRequest(format!(
+            "json_schema is not convertible: type `{kind}`"
+        )));
+    }
+    Ok(())
+}
 
 /// Accumulate one streamed tool-call delta into its indexed slot.
 pub(super) fn apply_tool_call(

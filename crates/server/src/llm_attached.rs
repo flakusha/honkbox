@@ -213,11 +213,13 @@ impl AttachedLlm {
         } else if let Some(schema) = &req.json_schema {
             let schema: Value = serde_json::from_str(schema)
                 .map_err(|err| LlmError::InvalidRequest(format!("invalid JSON schema: {err}")))?;
+            tools::validate_schema(&schema)?;
             body["response_format"] = json!({"type": "json_schema", "json_schema": schema});
         }
         if let Some(tools) = &req.tools_json {
             let tools: Value = serde_json::from_str(tools)
                 .map_err(|err| LlmError::InvalidRequest(format!("invalid tools JSON: {err}")))?;
+            tools::validate_tool_calls(req, &tools)?;
             body["tools"] = tools;
             if req.tool_choice_none {
                 body["tool_choice"] = json!("none");

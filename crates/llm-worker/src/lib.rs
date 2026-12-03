@@ -15,6 +15,7 @@ pub use load_plan::LlmLoadPlan;
 pub use prefix_kv::{PrefixKvConfig, PrefixKvStore};
 pub use spec_decode::{DraftDepth, SpecDecodeRequest, SpecDecodeSettings, SpecStats, SpecType};
 
+use llama_cpp_4::chat::json_schema_to_grammar;
 use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -690,6 +691,7 @@ impl LlmPipeline for StubLlm {
             Some(m) => format!("stub reply to: {}", m.content),
             None => "stub reply".to_string(),
         };
+        validate_tool_catalog(req)?;
         let tool = req
             .tools_json
             .as_deref()
@@ -701,10 +703,7 @@ impl LlmPipeline for StubLlm {
             // calls it and puts nothing next to the call.
             (String::new(), vec![ToolCallOut { name, arguments }])
         } else if constrained {
-            (
-                serde_json::json!({ "reply": base_text }).to_string(),
-                Vec::new(),
-            )
+            (stub_constrained_text(req, &base_text)?, Vec::new())
         } else {
             (base_text, Vec::new())
         };
@@ -755,6 +754,62 @@ impl LlmPipeline for StubLlm {
     fn backend_id(&self) -> &'static str {
         "stub-llm"
     }
+}
+
+/// Refuse a catalog miss before the stub can substitute its first tool.
+fn validate_tool_catalog(req: &ChatRequest) -> Result<(), LlmError> {
+    let Some(tools_json) = req.tools_json.as_deref() else {
+        return Ok(());
+    };
+    let tools: serde_json::Value = serde_json::from_str(tools_json)
+        .map_err(|err| LlmError::InvalidRequest(format!("invalid tools JSON: {err}")))?;
+    let names: Vec<&str> = tools
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|tool| tool.get("function")?.get("name")?.as_str())
+        .collect();
+    for message in &req.messages {
+        for call in &message.tool_calls {
+            if !names.contains(&call.name.as_str()) {
+                return Err(LlmError::InvalidRequest(format!(
+                    "unknown tool `{}`: not in the request tool catalog",
+                    call.name
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Deterministic JSON shaped by the requested schema, or a named refusal
+/// when llama.cpp cannot map it (the same conversion the native path uses).
+fn stub_constrained_text(req: &ChatRequest, base_text: &str) -> Result<String, LlmError> {
+    let generic = || serde_json::json!({ "reply": base_text }).to_string();
+    let Some(schema) = req.json_schema.as_deref() else {
+        return Ok(generic());
+    };
+    json_schema_to_grammar(schema, false).map_err(|err| {
+        LlmError::InvalidRequest(format!("json_schema is not convertible: {err:?}"))
+    })?;
+    let schema: serde_json::Value = serde_json::from_str(schema)
+        .map_err(|err| LlmError::InvalidRequest(format!("invalid JSON schema: {err}")))?;
+    let mut object = serde_json::Map::new();
+    if let Some(properties) = schema
+        .get("properties")
+        .and_then(serde_json::Value::as_object)
+    {
+        for (key, value) in properties {
+            object.insert(key.clone(), stub_property_value(value));
+        }
+    }
+    if object.is_empty() {
+        object.insert(
+            "reply".to_owned(),
+            serde_json::Value::String(base_text.to_owned()),
+        );
+    }
+    Ok(serde_json::Value::Object(object).to_string())
 }
 
 /// First tool of an `OpenAI` `tools` array JSON, as a deterministic

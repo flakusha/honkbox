@@ -360,3 +360,54 @@ fn stub_logits_topk_returns_named_unsupported_error() {
     assert!(message.contains("logits_topk"), "{message}");
     assert!(message.contains("stub-llm"), "{message}");
 }
+
+#[test]
+fn stub_json_schema_reply_conforms_to_schema() {
+    const SCHEMA: &str = r#"{"type":"object","properties":{"city":{"type":"string"},"temp":{"type":"number"}},"required":["city","temp"]}"#;
+    let llm = StubLlm::default();
+    let mut request = req();
+    request.json_schema = Some(SCHEMA.to_owned());
+    let reply = llm.complete(&request).expect("schema reply");
+    let value: serde_json::Value = serde_json::from_str(&reply.text).expect("schema-shaped JSON");
+    assert!(value["city"].is_string());
+    assert!(value["temp"].is_number());
+}
+
+#[test]
+fn stub_unknown_tool_is_named_refusal_not_first_tool() {
+    let llm = StubLlm::default();
+    let mut request = req();
+    request.tools_json = Some(TOOLS_JSON.to_owned());
+    request.messages.push(ChatMessage {
+        role: Role::Assistant,
+        tool_calls: vec![ToolCallSpec {
+            id: "c1".to_owned(),
+            name: "missing_tool".to_owned(),
+            arguments: "{}".to_owned(),
+        }],
+        ..ChatMessage::default()
+    });
+    let error = llm
+        .complete(&request)
+        .expect_err("unknown tool must be refused");
+    assert!(
+        matches!(&error, LlmError::InvalidRequest(message) if message.contains("missing_tool"))
+    );
+    let mut pieces = Vec::new();
+    let stream_error = llm
+        .complete_stream(&request, &mut |piece| pieces.push(piece.to_owned()))
+        .expect_err("stream must refuse too");
+    assert!(pieces.is_empty());
+    assert!(format!("{stream_error}").contains("missing_tool"));
+}
+
+#[test]
+fn stub_unmappable_schema_is_named_error() {
+    let llm = StubLlm::default();
+    let mut request = req();
+    request.json_schema = Some("not-json".to_owned());
+    let error = llm
+        .complete(&request)
+        .expect_err("unmappable schema must be refused");
+    assert!(matches!(&error, LlmError::InvalidRequest(message) if message.contains("json_schema")));
+}

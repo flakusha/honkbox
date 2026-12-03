@@ -1,5 +1,5 @@
 use super::*;
-use honkbox_llm_worker::ChatMessage;
+use honkbox_llm_worker::{ChatMessage, ToolCallSpec};
 use std::io::Write;
 use std::net::TcpListener;
 use std::sync::Arc;
@@ -353,4 +353,72 @@ fn malformed_constraints_are_named_400() {
         llm.body(&req, false),
         Err(LlmError::InvalidRequest(_))
     ));
+}
+
+const SCHEMA: &str = r#"{"type":"object","properties":{"city":{"type":"string"},"temp":{"type":"number"}},"required":["city","temp"]}"#;
+const SCHEMA_REPLY: &str = r#"{"choices":[{"message":{"role":"assistant","content":"{\"city\":\"Reykjavik\",\"temp\":4.5}"}}],"usage":{"prompt_tokens":5,"completion_tokens":9}}"#;
+
+#[test]
+fn attached_json_schema_reply_conforms_to_schema() {
+    let (url, server) = fake_server(SCHEMA_REPLY, false);
+    let llm = AttachedLlm::new(&url, Some("local")).expect("probe");
+    let request = ChatRequest {
+        messages: vec![ChatMessage {
+            content: "weather?".to_owned(),
+            ..ChatMessage::default()
+        }],
+        json_schema: Some(SCHEMA.to_owned()),
+        ..ChatRequest::default()
+    };
+    let reply = llm.complete(&request).expect("schema reply");
+    let value: serde_json::Value = serde_json::from_str(&reply.text).expect("schema-shaped JSON");
+    assert_eq!(value["city"], "Reykjavik");
+    assert!(value["temp"].is_number());
+    server.join().expect("server");
+}
+
+#[test]
+fn attached_unknown_tool_is_refused_before_upstream() {
+    let llm = offline();
+    let request = ChatRequest {
+        tools_json: Some(
+            r#"[{"type":"function","function":{"name":"lookup_weather"}}]"#.to_owned(),
+        ),
+        messages: vec![ChatMessage {
+            role: Role::Assistant,
+            tool_calls: vec![ToolCallSpec {
+                id: "c1".to_owned(),
+                name: "missing_tool".to_owned(),
+                arguments: "{}".to_owned(),
+            }],
+            ..ChatMessage::default()
+        }],
+        ..ChatRequest::default()
+    };
+    let error = llm
+        .complete(&request)
+        .expect_err("unknown tool must be refused");
+    assert!(
+        matches!(&error, LlmError::InvalidRequest(message) if message.contains("missing_tool"))
+    );
+    let stream_error = llm
+        .complete_stream(&request, &mut |_| {})
+        .expect_err("stream must refuse too");
+    assert!(format!("{stream_error}").contains("missing_tool"));
+}
+
+#[test]
+fn attached_unmappable_schema_is_named_error() {
+    let llm = offline();
+    let request = ChatRequest {
+        json_schema: Some(r#"{"type":"unmappable"}"#.to_owned()),
+        ..ChatRequest::default()
+    };
+    let error = llm
+        .complete(&request)
+        .expect_err("unmappable schema must be refused");
+    assert!(
+        matches!(&error, LlmError::InvalidRequest(message) if message.contains("unmappable")),
+        "{error}"
+    );
 }
