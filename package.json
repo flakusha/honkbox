@@ -25,6 +25,7 @@
     "build:server:lto": "bun scripts/cargo.ts build --profile release-lto --locked -p honkbox-server --features release",
     "build:rs": "bun scripts/cargo.ts build --workspace --locked",
     "build:release": "bun scripts/cargo.ts build --release --locked -p honkbox-server --features release",
+    "package:release": "bun scripts/package-release.ts",
     "build:lto": "bun run build:vendor && bun run build:web && bun run build:server:lto",
     "pgo:clean": "bun scripts/pgo.ts clean",
     "pgo:gen": "bun scripts/pgo.ts gen",

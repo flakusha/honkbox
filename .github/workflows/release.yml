@@ -1,0 +1,319 @@
+# honkbox release workflow.
+#
+# Build + package + publish a GitHub Release for a `v*` tag.
+#
+# The user creates and pushes SIGNED tags themselves; nothing here verifies
+# GPG signatures (no keys are involved in this workflow). The guards below
+# only check the tag's SHAPE, its ANCESTRY and the VERSION.
+#
+# The build lines are copied from .github/workflows/ci.yml (the `build` job and
+# the per-OS native-dep steps of `test-rs`), so a release binary is produced
+# exactly like CI produces it. Do not "improve" them here.
+#
+# Pins: BUN_VERSION below; Rust comes from rust-toolchain.toml (1.99.0), so the
+# dtolnay action takes NO `toolchain:` input — same as CI.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to release (empty = the ref this workflow was dispatched on)"
+        required: false
+        default: ""
+        type: string
+      dry_run:
+        description: "Build + package + upload artifacts, but do not create a GitHub Release"
+        required: false
+        default: true
+        type: boolean
+
+# A release must never be cancelled half-way: two runs for the same ref would
+# race for the same artifacts and the same release.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  BUN_VERSION: "1.4.4"
+  # Reproducible timestamps for the build and for the archives.
+  TZ: UTC
+  LC_ALL: C
+
+jobs:
+  guard:
+    name: Verify release tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      version: ${{ steps.tag.outputs.version }}
+      sha: ${{ steps.tag.outputs.sha }}
+      source_date_epoch: ${{ steps.tag.outputs.source_date_epoch }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Full history: the ancestry guard needs the default branch, and an
+          # annotated tag is an object that must be fetched (not just a commit).
+          fetch-depth: 0
+          ref: ${{ inputs.tag || github.ref }}
+      - name: Guard the tag
+        id: tag
+        env:
+          REQUESTED_TAG: ${{ inputs.tag }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+
+          TAG="${REQUESTED_TAG:-$GITHUB_REF_NAME}"
+          DEFAULT_BRANCH="${DEFAULT_BRANCH:-master}"
+
+          # 1. shape: vX.Y.Z with an optional -prerelease suffix
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::'$TAG' is not a vX.Y.Z release tag"
+            exit 1
+          fi
+
+          # 2. ANNOTATED tag: `git cat-file -t` prints "tag" for an annotated
+          #    tag and "commit" for a lightweight one.
+          OBJECT_TYPE="$(git cat-file -t "$TAG")"
+          if [[ "$OBJECT_TYPE" != "tag" ]]; then
+            echo "::error::'$TAG' is a $OBJECT_TYPE tag; releases require an ANNOTATED tag"
+            exit 1
+          fi
+          SHA="$(git rev-parse "$TAG^{commit}")"
+
+          # 3. the tagged commit must already be on the default branch
+          git fetch --no-tags origin "+refs/heads/${DEFAULT_BRANCH}:refs/remotes/origin/${DEFAULT_BRANCH}"
+          if ! git merge-base --is-ancestor "$SHA" "origin/${DEFAULT_BRANCH}"; then
+            echo "::error::'$SHA' ($TAG) is not an ancestor of origin/${DEFAULT_BRANCH}"
+            exit 1
+          fi
+
+          # 4. the tag version must equal [workspace.package] version
+          WORKSPACE_VERSION="$(sed -n '/^\[workspace\.package\]/,/^\[/p' Cargo.toml | grep -m1 '^version' | cut -d'"' -f2 || true)"
+          if [[ -z "$WORKSPACE_VERSION" ]]; then
+            echo "::error::could not read [workspace.package] version from Cargo.toml"
+            exit 1
+          fi
+          if [[ "${TAG#v}" != "$WORKSPACE_VERSION" ]]; then
+            echo "::error::tag version '${TAG#v}' != workspace version '$WORKSPACE_VERSION'"
+            exit 1
+          fi
+
+          {
+            echo "tag=$TAG"
+            echo "version=$WORKSPACE_VERSION"
+            echo "sha=$SHA"
+            echo "source_date_epoch=$(git log -1 --format=%ct "$SHA")"
+          } >> "$GITHUB_OUTPUT"
+          echo "Guarded $TAG ($SHA) -> $WORKSPACE_VERSION on $DEFAULT_BRANCH"
+
+  build:
+    name: Build release (${{ matrix.os }}-${{ matrix.arch }})
+    needs: guard
+    runs-on: ${{ matrix.platform }}
+    # A release build compiles llama.cpp + whisper.cpp + sd.cpp + audio.cpp +
+    # ONNX Runtime from scratch on 4-core runners: a timeout would fail the
+    # release, while idle minutes only cost on failure.
+    timeout-minutes: 90
+    env:
+      # The tagged commit's timestamp: keeps the build and the archives
+      # reproducible.
+      SOURCE_DATE_EPOCH: ${{ needs.guard.outputs.source_date_epoch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Linux ships the Vulkan build: the server's default features already
+          # include `vulkan` (sd-core / llm-worker / audio-worker Vulkan paths).
+          - platform: ubuntu-latest
+            os: linux
+            arch: x86_64
+            binary: target/release/honkbox
+            features: vulkan
+            build_command: cargo build --release --locked -p honkbox-server --features release
+          # Windows and macOS stay CPU-only:
+          #  * macOS has no Vulkan runtime in this pipeline, and
+          #  * Windows keeps CPU-only so the release job never drags the
+          #    Vulkan SDK / shader toolchain into the build.
+          # The CPU set keeps capability parity with the default set minus
+          # `vulkan` (release + llm-vision + llm-moe-cache + barcode).
+          - platform: windows-latest
+            os: windows
+            arch: x86_64
+            binary: target/release/honkbox.exe
+            features: cpu-only
+            build_command: cargo build --release --locked -p honkbox-server --no-default-features --features release,llm-vision,llm-moe-cache,barcode
+          - platform: macos-latest
+            os: macos
+            arch: aarch64
+            binary: target/release/honkbox
+            features: cpu-only
+            build_command: cargo build --release --locked -p honkbox-server --no-default-features --features release,llm-vision,llm-moe-cache,barcode
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ needs.guard.outputs.tag }}
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+      - name: Fetch vendored sources
+        run: bun scripts/vendor-patches.ts sync
+      - uses: dtolnay/rust-toolchain@stable
+      # Cargo's download cache only. The target dir is NOT cached: a release
+      # must be a clean build. Keyed by the lockfile, so a dependency bump
+      # invalidates the cache.
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            cargo-${{ runner.os }}-
+      - name: Install native build deps (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y cmake clang libvulkan-dev glslang-tools glslc spirv-headers
+      - name: Install native build deps (Windows)
+        if: runner.os == 'Windows'
+        run: choco install cmake llvm -y
+      - name: Install native build deps (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install cmake llvm
+          echo "LIBCLANG_PATH=$(brew --prefix llvm)/lib" >> "$GITHUB_ENV"
+      # The server embeds the web assets (rust-embed), so the frontend MUST be
+      # built BEFORE the release binary.
+      - name: Build frontend + vendor
+        run: bun run build:vendor && bun run build:web
+      # Second, authoritative version check: cargo's own manifest resolution
+      # must agree with the [workspace.package] version the guard compared the
+      # tag against (the guard reads the TOML without a Rust toolchain).
+      - name: Verify tag version against the workspace manifest
+        run: |
+          set -euo pipefail
+          MANIFEST_VERSION="$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "honkbox-server") | .version')"
+          if [[ "$MANIFEST_VERSION" != "${{ needs.guard.outputs.version }}" ]]; then
+            echo "::error::workspace version $MANIFEST_VERSION != tag version ${{ needs.guard.outputs.version }}"
+            exit 1
+          fi
+      # Runner disk exhaustion is the #1 failure mode of a native cmake build
+      # (llama.cpp / whisper.cpp / sd.cpp / audio.cpp). Print it before the
+      # build; never delete the preinstalled toolchains.
+      - name: Disk space
+        shell: bash
+        run: df -h
+      # `shell: bash` (Git Bash on Windows) so the exact command string is
+      # identical on all three platforms -- the comma in --features must stay
+      # one argument. No CMAKE_BUILD_PARALLEL_LEVEL: the repo's glslc
+      # concurrency limiter (.cargo/glslc-limit) already caps shader builds.
+      - name: Build release binary
+        shell: bash
+        run: ${{ matrix.build_command }}
+      - name: Package release archive
+        shell: bash
+        run: bun scripts/package-release.ts --os ${{ matrix.os }} --arch ${{ matrix.arch }} --version ${{ needs.guard.outputs.version }} --binary ${{ matrix.binary }} --out dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: honkbox-release-${{ matrix.os }}-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: [guard, build]
+    # dry_run (default true for workflow_dispatch) builds, packages and
+    # uploads the artifacts but never creates or updates a release. A push
+    # event has no inputs, so dry_run is unset and the release is published.
+    if: ${{ !inputs.dry_run }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.guard.outputs.tag }}
+      VERSION: ${{ needs.guard.outputs.version }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ needs.guard.outputs.tag }}
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: honkbox-release-*
+          path: dist
+          merge-multiple: true
+      - name: Build release notes
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          {
+            echo "honkbox ${VERSION} release artifacts."
+            echo
+            echo "| Archive | OS | Arch | Checksum |"
+            echo "| --- | --- | --- | --- |"
+            for archive in dist/honkbox-*.tar.gz dist/honkbox-*.zip; do
+              name="$(basename "$archive")"
+              stem="${name%.tar.gz}"
+              stem="${stem%.zip}"
+              arch="${stem##*-}"
+              os="${stem%-*}"
+              os="${os##*-}"
+              echo "| \`${name}\` | ${os} | ${arch} | [\`${name}.sha256\`](${name}.sha256) |"
+            done
+            echo
+            echo "Verify every archive against its checksum file:"
+            echo
+            echo '```sh'
+            for archive in dist/honkbox-*.tar.gz dist/honkbox-*.zip; do
+              echo "sha256sum -c $(basename "$archive").sha256"
+            done
+            echo '```'
+          } > release-notes.md
+      - name: Create GitHub Release
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          assets=(dist/honkbox-*.tar.gz dist/honkbox-*.zip dist/honkbox-*.sha256)
+          if [[ ${#assets[@]} -eq 0 ]]; then
+            echo "::error::no release assets found in dist/"
+            exit 1
+          fi
+          prerelease=()
+          if [[ "$TAG" == *-* ]]; then
+            prerelease=(--prerelease)
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            # Re-run for a tag that already has a release: refresh the assets
+            # instead of failing ("a release with the same tag name already
+            # exists"). The body is rewritten with the artifact table.
+            gh release upload "$TAG" "${assets[@]}" --clobber
+            gh release edit "$TAG" --notes-file release-notes.md
+          else
+            # --generate-notes and --notes-file are NOT mutually exclusive: gh
+            # only rejects --notes-from-tag together with them (cli/cli
+            # pkg/cmd/release/create/create.go). gh sends our body AND
+            # generate_release_notes, and the API prepends our body to the
+            # generated notes.
+            gh release create "$TAG" "${assets[@]}" \
+              --title "$TAG" \
+              --generate-notes \
+              --notes-file release-notes.md \
+              --verify-tag \
+              "${prerelease[@]}"
+          fi
