@@ -15,3 +15,11 @@ Resources: per-test tmp dirs
 - Verify weights per-model before pinning.
 - No license-gating in app scope; operator/company responsibility.
 - Consumption target is loop-lore soundscape, not a route.
+
+
+## Note (2026-12-03)
+
+Manifest shard landed (`crates/server/assets/comfy_workflows/templates.json`,
+companion README and offline parse test). Weight pinning and live validation
+remain unverified; status stays proposed/in_progress. Acceptance is not
+claimed.

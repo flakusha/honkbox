@@ -24,3 +24,11 @@ Resources: per-test prompt IDs and temp output dirs; no shared ComfyUI queue sta
 - Both templates produce sets passing `TASK-material-map-validation.md` rules
   (required maps, matching dimensions, colorspace tags, recorded hashes).
 - Unit tests mock ComfyUI HTTP; the live run is `ignored`, opt-in only.
+
+
+## Note (2026-12-03)
+
+Manifest shard landed (`crates/server/assets/comfy_workflows/templates.json`,
+companion README and offline parse test). Weight pinning and live/PBR
+validation remain unverified; status stays proposed/in_progress. Acceptance is
+not claimed.

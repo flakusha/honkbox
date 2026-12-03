@@ -1,0 +1,111 @@
+{
+  "class_types": [
+    "TextEncodeAceStepAudio1.5",
+    "EmptyAceStep1.5LatentAudio",
+    "ConditioningStableAudio",
+    "VAEDecodeAudio",
+    "SaveAudioAdvanced",
+    "UNKNOWN_MUSICGEN",
+    "LoadAudio",
+    "VAEEncodeAudio",
+    "PreviewAudio",
+    "MarigoldV2PostProcess",
+    "UNKNOWN_CHORD"
+  ],
+  "templates": [
+    {
+      "id": "ambient-loop",
+      "version": "1",
+      "required_class_types": [
+        "TextEncodeAceStepAudio1.5",
+        "EmptyAceStep1.5LatentAudio",
+        "ConditioningStableAudio",
+        "VAEDecodeAudio",
+        "SaveAudioAdvanced",
+        "UNKNOWN_MUSICGEN"
+      ],
+      "forbidden_class_types": [],
+      "api_graph": {
+        "1": { "class_type": "TextEncodeAceStepAudio1.5", "inputs": { "text": "ambient pad" } },
+        "2": { "class_type": "EmptyAceStep1.5LatentAudio", "inputs": { "duration": 30 } },
+        "3": {
+          "class_type": "ConditioningStableAudio",
+          "inputs": { "conditioning": ["1", 0], "seconds": 30 }
+        },
+        "4": { "class_type": "VAEDecodeAudio", "inputs": { "samples": ["2", 0], "vae": ["2", 1] } },
+        "5": {
+          "class_type": "SaveAudioAdvanced",
+          "inputs": { "audio": ["4", 0], "filename_prefix": "honkbox_ambient" }
+        },
+        "6": { "class_type": "UNKNOWN_MUSICGEN", "inputs": { "prompt": ["1", 0] } }
+      },
+      "slots": [
+        { "name": "prompt", "node": "1", "input": "text", "kind": "text", "required": true },
+        { "name": "duration", "node": "2", "input": "duration", "kind": "u64", "required": false }
+      ],
+      "outputs": [{ "node": "6", "media_key": "images", "ext": "png" }]
+    },
+    {
+      "id": "sfx-spot",
+      "version": "1",
+      "required_class_types": [
+        "LoadAudio",
+        "VAEEncodeAudio",
+        "TextEncodeAceStepAudio1.5",
+        "EmptyAceStep1.5LatentAudio",
+        "VAEDecodeAudio",
+        "PreviewAudio",
+        "UNKNOWN_MUSICGEN"
+      ],
+      "forbidden_class_types": [],
+      "api_graph": {
+        "1": { "class_type": "LoadAudio", "inputs": { "audio": "sfx-source.wav" } },
+        "2": { "class_type": "VAEEncodeAudio", "inputs": { "audio": ["1", 0], "vae": ["1", 1] } },
+        "3": { "class_type": "TextEncodeAceStepAudio1.5", "inputs": { "text": "sfx stinger" } },
+        "4": { "class_type": "EmptyAceStep1.5LatentAudio", "inputs": { "duration": 2 } },
+        "5": { "class_type": "VAEDecodeAudio", "inputs": { "samples": ["4", 0], "vae": ["2", 1] } },
+        "6": { "class_type": "PreviewAudio", "inputs": { "audio": ["5", 0] } },
+        "7": { "class_type": "UNKNOWN_MUSICGEN", "inputs": { "prompt": ["3", 0] } }
+      },
+      "slots": [
+        { "name": "source", "node": "1", "input": "audio", "kind": "artifact", "required": true },
+        { "name": "prompt", "node": "3", "input": "text", "kind": "text", "required": false },
+        { "name": "duration", "node": "4", "input": "duration", "kind": "u64", "required": false }
+      ],
+      "outputs": [{ "node": "7", "media_key": "images", "ext": "png" }]
+    },
+    {
+      "id": "image-to-pbr-marigold",
+      "version": "1",
+      "required_class_types": ["MarigoldV2PostProcess"],
+      "forbidden_class_types": [],
+      "api_graph": {
+        "1": {
+          "class_type": "MarigoldV2PostProcess",
+          "inputs": { "image": "operator-provided.png" }
+        }
+      },
+      "slots": [
+        { "name": "image", "node": "1", "input": "image", "kind": "artifact", "required": true }
+      ],
+      "outputs": [{ "node": "1", "media_key": "images", "ext": "png" }]
+    },
+    {
+      "id": "image-to-pbr-chord",
+      "version": "1",
+      "required_class_types": ["MarigoldV2PostProcess", "UNKNOWN_CHORD"],
+      "forbidden_class_types": [],
+      "api_graph": {
+        "1": {
+          "class_type": "MarigoldV2PostProcess",
+          "inputs": { "image": "operator-provided.png" }
+        },
+        "2": { "class_type": "UNKNOWN_CHORD", "inputs": { "image": ["1", 0] } }
+      },
+      "slots": [
+        { "name": "image", "node": "1", "input": "image", "kind": "artifact", "required": true }
+      ],
+      "outputs": [{ "node": "2", "media_key": "images", "ext": "png" }]
+    }
+  ]
+}

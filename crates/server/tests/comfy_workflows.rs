@@ -765,3 +765,47 @@ fn template_validation_is_deterministic_and_named() {
         .expect_err("empty class_type at load");
     assert!(format!("{error:?}").contains("MalformedClass"));
 }
+
+/// Operator-install curated manifest: offline parse, four id/version pairs,
+/// image-only outputs and `UNKNOWN` markers only where third-party nodes are
+/// still unverified.
+#[test]
+fn curated_manifest_shard_is_valid_offline() {
+    const MANIFEST: &[u8] = include_bytes!("../assets/comfy_workflows/templates.json");
+    let registry =
+        routes::apps::WorkflowTemplates::parse(MANIFEST).expect("curated manifest parses");
+
+    let mut unknown = Vec::new();
+    for (id, version) in [
+        ("ambient-loop", "1"),
+        ("sfx-spot", "1"),
+        ("image-to-pbr-marigold", "1"),
+        ("image-to-pbr-chord", "1"),
+    ] {
+        let template = registry
+            .get(id, version)
+            .unwrap_or_else(|| panic!("missing curated template {id}/{version}"));
+        assert!(
+            !template.outputs.is_empty(),
+            "{id}/{version} has no outputs"
+        );
+        for output in &template.outputs {
+            assert_eq!(output.media_key, "images", "{id}/{version} output");
+            assert_eq!(output.ext, "png", "{id}/{version} output");
+        }
+        for class in &template.required {
+            if class.starts_with("UNKNOWN_") {
+                unknown.push(format!("{id}/{class}"));
+            }
+        }
+    }
+    unknown.sort();
+    assert_eq!(
+        unknown,
+        vec![
+            "ambient-loop/UNKNOWN_MUSICGEN".to_owned(),
+            "image-to-pbr-chord/UNKNOWN_CHORD".to_owned(),
+            "sfx-spot/UNKNOWN_MUSICGEN".to_owned(),
+        ]
+    );
+}
