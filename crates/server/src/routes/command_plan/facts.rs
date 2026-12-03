@@ -72,7 +72,7 @@ impl PlanStore for AppConfig {
     }
 
     fn model_known(&self, model: &str) -> bool {
-        super::ui::validate_model(
+        crate::routes::ui::validate_model(
             Some(model),
             self.sd_model.as_deref(),
             &self.catalog_snapshot(),
@@ -210,7 +210,7 @@ fn check_literal(
 ) -> Result<(), Rejection> {
     match (port.port_type, value) {
         (BlockPortType::Text, BlockValue::Text { value }) => match port.name.as_str() {
-            "prompt" => super::images_inputs::validate_prompt_safety(value)
+            "prompt" => crate::routes::images_inputs::validate_prompt_safety(value)
                 .map_err(|(message, code)| (StatusCode::BAD_REQUEST, message, code)),
             "size" => block.map_or(Ok(()), |block| check_pixels(block, value)),
             _ => Ok(()),

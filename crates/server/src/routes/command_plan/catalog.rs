@@ -24,12 +24,13 @@ impl Catalog {
     /// The server-owned block and scenario registries.
     pub(crate) fn production() -> Self {
         Self {
-            blocks: &crate::command_blocks::BLOCKS,
-            scenarios: &crate::command_blocks::SCENARIOS,
+            blocks: &crate::routes::command_blocks::BLOCKS,
+            scenarios: &crate::routes::command_blocks::SCENARIOS,
         }
     }
 
     /// A fixture catalog.
+    #[cfg(test)]
     pub(super) fn new(
         blocks: &'static [BlockDescriptor],
         scenarios: &'static [ScenarioDescriptor],

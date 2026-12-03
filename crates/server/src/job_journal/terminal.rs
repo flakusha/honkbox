@@ -31,7 +31,7 @@ pub fn terminal_status(bundle: &Path) -> Option<Terminal> {
     let published = std::fs::read(bundle.join("manifest.json"))
         .ok()
         .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-        .is_some_and(serde_json::Value::is_object);
+        .is_some_and(|value| value.is_object());
     match status.as_str() {
         "done" if published => Some(Terminal::Done),
         "done" => Some(Terminal::Unpublished),

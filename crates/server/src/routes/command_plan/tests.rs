@@ -91,7 +91,7 @@ fn parse(body: Value) -> CommandPlanRequest {
 }
 
 fn plan(request: &CommandPlanRequest) -> Result<CommandPlan, Rejection> {
-    let catalog = Catalog::new(&crate::command_blocks::BLOCKS, &SCENARIOS);
+    let catalog = Catalog::new(&crate::routes::command_blocks::BLOCKS, &SCENARIOS);
     plan_with(request, &catalog, &FakeStore, &facts())
 }
 
@@ -360,7 +360,7 @@ fn dag_literals_are_checked_against_the_facts() {
 
 #[test]
 fn feasibility_and_requirements_follow_the_facts() {
-    let catalog = Catalog::new(&crate::command_blocks::BLOCKS, &SCENARIOS);
+    let catalog = Catalog::new(&crate::routes::command_blocks::BLOCKS, &SCENARIOS);
     let mut zero_slots = facts();
     zero_slots.gpu_slots = 0;
     let gpu = parse(generate(

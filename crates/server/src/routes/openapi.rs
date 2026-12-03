@@ -219,6 +219,7 @@ pub struct EmbeddedUi;
         Voice,
         VoiceList,
         ResidentModel,
+        ResourceBasis,
         MemoryCapacity,
         MemoryGpu,
         MemoryInfo,

@@ -16,9 +16,9 @@ use honkbox_api_types::{
 use salvo::http::{ParseError, StatusCode};
 use salvo::prelude::{Depot, Request, Response};
 
+use self::validate::bad;
 use super::AppConfig;
 use super::openai_constraints::{json_response, openai_error_response};
-use super::validate::bad;
 use crate::salvo_support::{config, respond};
 
 #[path = "command_plan/catalog.rs"]

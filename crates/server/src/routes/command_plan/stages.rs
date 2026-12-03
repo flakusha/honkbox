@@ -9,10 +9,11 @@ use honkbox_api_types::{
     CommandPlanSlot, CommandPlanSource, CommandPlanStage, ResourceBasis,
 };
 
+use super::catalog::ResolvedScenario;
 use super::facts::{PlanFacts, backend, resource_kind, runtime};
 use super::hash::{command_hash, finish};
 use super::order::Ordered;
-use super::resolve::{Binding, ResolvedScenario};
+use super::resolve::Binding;
 
 /// The hash-bearing skeleton both plan kinds share.
 fn skeleton(request: &CommandPlanRequest) -> CommandPlan {

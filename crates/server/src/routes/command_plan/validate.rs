@@ -17,7 +17,7 @@ pub(super) fn bad(code: &'static str, message: impl Into<String>) -> Rejection {
 }
 
 /// A command-wide bound was exceeded.
-fn bounds(message: impl Into<String>) -> Rejection {
+pub(super) fn bounds(message: impl Into<String>) -> Rejection {
     bad("command_plan_bounds", message)
 }
 

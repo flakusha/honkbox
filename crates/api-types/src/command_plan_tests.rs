@@ -3,7 +3,8 @@
 //! client depends on.
 
 use serde_json::{Value, json};
-use utoipa::ToSchema;
+use ts_rs::TS;
+use utoipa::{PartialSchema, ToSchema};
 
 use super::{
     COMMAND_PLAN_SCHEMA, CommandOptimization, CommandPlanBoundInput, CommandPlanInput,
@@ -127,7 +128,7 @@ fn command_plan_omitted_fields_are_optional_in_ts() {
         "scenario must be optional in TS: {request}"
     );
     assert!(
-        request.contains("inputs: { [key: string]: BlockValue }"),
+        request.contains("inputs?: { [key in string]: BlockValue }"),
         "inputs must be a string-keyed map in TS: {request}"
     );
     let bound = CommandPlanBoundInput::decl(&config);
@@ -139,7 +140,7 @@ fn command_plan_omitted_fields_are_optional_in_ts() {
 
 #[test]
 fn command_plan_openapi_schemas_typed_unions() {
-    let request = serde_json::to_value(<CommandPlanRequest as ToSchema>::schema())
+    let request = serde_json::to_value(<CommandPlanRequest as PartialSchema>::schema())
         .expect("request schema serializes");
     assert_eq!(request["type"], "object");
     assert_eq!(request["properties"]["schema"]["type"], "string");
@@ -147,12 +148,12 @@ fn command_plan_openapi_schemas_typed_unions() {
         request["properties"]["policy"]["$ref"],
         "#/components/schemas/CommandPlanPolicy"
     );
-    let input = serde_json::to_value(<CommandPlanInput as ToSchema>::schema())
+    let input = serde_json::to_value(<CommandPlanInput as PartialSchema>::schema())
         .expect("input schema serializes");
-    let text = input.to_string();
-    assert!(text.contains("CommandPlanInput"), "union is named: {text}");
+    assert_eq!(<CommandPlanInput as ToSchema>::name(), "CommandPlanInput");
     assert!(
-        text.contains("\"value\"") && text.contains("\"step\""),
-        "{text}"
+        input["oneOf"][0]["properties"]["value"].is_object()
+            && input["oneOf"][1]["properties"]["step"].is_object(),
+        "{input}"
     );
 }

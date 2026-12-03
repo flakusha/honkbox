@@ -16,7 +16,7 @@ use crate::routes::image_ops_dedup::sha256_hex;
 /// SHA-256 over the canonical JSON of `value`.
 fn hash(value: &serde_json::Value) -> String {
     sha256_hex(&Sha256::digest(
-        serde_json::to_vec(&crate::command_blocks::canonical(value))
+        serde_json::to_vec(&crate::routes::command_blocks::canonical(value))
             .expect("canonical JSON serializes"),
     ))
 }
