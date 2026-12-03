@@ -9,6 +9,7 @@
 //! headers yield `None` (or a partially-filled summary once the prologue
 //! parsed) — probing never fails a scan.
 
+use std::collections::BTreeMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
@@ -32,6 +33,51 @@ pub struct GgufMetadata {
     /// omits it, so previously probed files serialize byte-identically.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub general_type: Option<String>,
+    /// `general.file_type` KV (llama.cpp weight quant number); `None` when
+    /// absent or unreadable. Older GGUFs predate this key, so it is never
+    /// required and is omitted from serialization when absent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file_type: Option<u64>,
+    /// `general.quantization_version` KV; `None` when absent, with the same
+    /// byte-identical omission rule as `file_type`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quantization_version: Option<u32>,
+}
+
+impl GgufMetadata {
+    /// Canonical llama.cpp weight quant label from `general.file_type`.
+    /// `None` for absent keys or numbers outside the known llama.cpp file
+    /// types — never a guess from the file name.
+    #[must_use]
+    pub fn quant_label(&self) -> Option<&'static str> {
+        match self.file_type? {
+            0 => Some("F32"),
+            1 => Some("F16"),
+            2 => Some("Q4_0"),
+            3 => Some("Q4_1"),
+            7 => Some("Q8_0"),
+            8 => Some("Q5_0"),
+            9 => Some("Q5_1"),
+            10 => Some("Q2_K"),
+            11 => Some("Q3_K_S"),
+            12 => Some("Q3_K_M"),
+            13 => Some("Q3_K_L"),
+            14 => Some("Q4_K_S"),
+            15 => Some("Q4_K_M"),
+            16 => Some("Q5_K_S"),
+            17 => Some("Q5_K_M"),
+            18 => Some("Q6_K"),
+            19 => Some("Q8_K"),
+            _ => None,
+        }
+    }
+}
+
+/// Probe the GGUF quant identity from a model path with one header read.
+/// `None` for non-GGUF paths, absent `general.file_type`, or unknown numbers.
+#[must_use]
+pub fn probe_quant_label(path: &Path) -> Option<&str> {
+    probe_gguf(path)?.quant_label()
 }
 
 /// Safetensors header summary.
@@ -41,6 +87,9 @@ pub struct SafetensorsMetadata {
     pub tensor_count: u64,
     /// Unique dtype names, sorted (`F32`, `F16`, `BF16`, …).
     pub dtypes: Vec<String>,
+    /// Per-dtype tensor counts, sorted by dtype — derived from the header,
+    /// never from the file name.
+    pub dtype_counts: Vec<(String, u64)>,
     /// Base-model tag from the safetensors `__metadata__` header, normalized
     /// to `sd15`/`sdxl`/`sd3` when recognized; raw text when unknown.
     pub base_model: Option<String>,
@@ -188,6 +237,8 @@ fn probe_gguf(path: &Path) -> Option<GgufMetadata> {
     let mut name: Option<String> = None;
     let mut architecture: Option<String> = None;
     let mut general_type: Option<String> = None;
+    let mut file_type: Option<u64> = None;
+    let mut quantization_version: Option<u64> = None;
     // `<arch>.context_length` candidates: the architecture key usually
     // precedes its arch-specific keys, but the pairing is only decided after
     // the walk, so collect (prefix, value) and resolve below.
@@ -221,7 +272,24 @@ fn probe_gguf(path: &Path) -> Option<GgufMetadata> {
             "general.type" if general_type.is_none() => Some(&mut general_type),
             _ => None,
         };
-        if value_type == 8 {
+        let wanted_int = match key.as_str() {
+            "general.file_type" if file_type.is_none() => Some(&mut file_type),
+            "general.quantization_version" if quantization_version.is_none() => {
+                Some(&mut quantization_version)
+            }
+            _ => None,
+        };
+        if let Some(slot) = wanted_int {
+            let value = match value_type {
+                4 => read_u32(&mut file).map(u64::from),
+                10 => read_u64(&mut file),
+                _ => None,
+            };
+            match value {
+                Some(value) => *slot = Some(value),
+                None => break,
+            }
+        } else if value_type == 8 {
             if let Some(slot) = wanted {
                 match read_gguf_string(&mut file) {
                     Some(value) => *slot = Some(value),
@@ -246,6 +314,8 @@ fn probe_gguf(path: &Path) -> Option<GgufMetadata> {
         architecture,
         context_length,
         general_type,
+        file_type,
+        quantization_version: quantization_version.and_then(|value| u32::try_from(value).ok()),
     })
 }
 
@@ -296,7 +366,7 @@ fn summarize_safetensors(
     with_tensors: bool,
 ) -> (SafetensorsMetadata, Vec<String>) {
     let mut tensor_count = 0u64;
-    let mut dtypes: Vec<String> = Vec::new();
+    let mut dtype_counts: BTreeMap<String, u64> = BTreeMap::new();
     let mut tensors: Vec<String> = Vec::new();
     for (key, entry) in header {
         if key == "__metadata__" {
@@ -306,14 +376,13 @@ fn summarize_safetensors(
             continue;
         };
         tensor_count += 1;
-        if !dtypes.iter().any(|d| d == dtype) {
-            dtypes.push(dtype.to_owned());
-        }
+        *dtype_counts.entry(dtype.to_owned()).or_insert(0) += 1;
         if with_tensors {
             tensors.push(key.clone());
         }
     }
-    dtypes.sort_unstable();
+    let dtypes: Vec<String> = dtype_counts.keys().cloned().collect();
+    let dtype_counts: Vec<(String, u64)> = dtype_counts.into_iter().collect();
     let meta = header
         .get("__metadata__")
         .and_then(serde_json::Value::as_object);
@@ -354,6 +423,7 @@ fn summarize_safetensors(
         SafetensorsMetadata {
             tensor_count,
             dtypes,
+            dtype_counts,
             base_model,
             identity_name,
             identity_model_name,

@@ -1134,7 +1134,9 @@ pub fn catalog_llm_loader(
         let path = std::path::PathBuf::from(&entry.path);
         // Admit the concrete load BEFORE touching the model file; the lease
         // is held across the load and dropped on every return path.
-        let plan = LlmLoadPlan::new(path.clone(), opts.clone());
+        // Header-derived quant identity; absent/unknown stays unknown, never guessed.
+        let quant = honkbox_registry::probe_quant_label(&path);
+        let plan = LlmLoadPlan::new(path.clone(), opts.clone()).with_quant(quant);
         let lease = match plan.admit(honkbox_residency::global()) {
             Ok(lease) => lease,
             Err(AcquireError::Oversized { what }) => {

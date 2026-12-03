@@ -83,7 +83,78 @@ fn gguf_parses_name_arch_and_skips_arrays() {
             architecture: Some("llama".to_owned()),
             context_length: None,
             general_type: None,
+            file_type: None,
+            quantization_version: Some(2),
         }))
+    );
+}
+
+#[test]
+fn gguf_file_type_15_reports_q4_k_m_identity() {
+    let path = write_scratch(
+        "gguf-q4km.gguf",
+        &gguf_fixture(&[
+            ("general.architecture", TestKv::Str("llama")),
+            ("general.file_type", TestKv::U32(15)),
+            ("general.quantization_version", TestKv::U32(2)),
+        ]),
+    );
+    let meta = gguf_meta(probe(&path, "gguf"));
+    std::fs::remove_file(&path).ok();
+    assert_eq!(meta.file_type, Some(15));
+    assert_eq!(meta.quant_label(), Some("Q4_K_M"));
+    assert_eq!(meta.quantization_version, Some(2));
+
+    // An unknown file type stays unknown; the filename never supplies a label.
+    let path = write_scratch(
+        "gguf-q4km-unknown.gguf",
+        &gguf_fixture(&[("general.file_type", TestKv::U32(999))]),
+    );
+    let meta = gguf_meta(probe(&path, "gguf"));
+    std::fs::remove_file(&path).ok();
+    assert_eq!(meta.file_type, Some(999));
+    assert_eq!(meta.quant_label(), None);
+}
+
+#[test]
+fn gguf_quant_probe_reports_unknown_without_identity() {
+    let absent = write_scratch(
+        "gguf-probe-absent.gguf",
+        &gguf_fixture(&[("general.name", TestKv::Str("x"))]),
+    );
+    assert_eq!(probe_quant_label(&absent), None);
+    std::fs::remove_file(absent).ok();
+
+    let unknown = write_scratch(
+        "gguf-probe-unknown.gguf",
+        &gguf_fixture(&[("general.file_type", TestKv::U32(999))]),
+    );
+    assert_eq!(probe_quant_label(&unknown), None);
+    std::fs::remove_file(unknown).ok();
+
+    let known = write_scratch(
+        "gguf-probe-known.gguf",
+        &gguf_fixture(&[("general.file_type", TestKv::U32(15))]),
+    );
+    assert_eq!(probe_quant_label(&known), Some("Q4_K_M"));
+    std::fs::remove_file(known).ok();
+}
+
+#[test]
+fn gguf_absent_quant_fields_serialize_byte_identically() {
+    let meta = GgufMetadata {
+        version: 3,
+        tensor_count: 1,
+        name: None,
+        architecture: None,
+        context_length: None,
+        general_type: None,
+        file_type: None,
+        quantization_version: None,
+    };
+    assert_eq!(
+        serde_json::to_string(&meta).expect("serialize gguf metadata"),
+        r#"{"version":3,"tensor_count":1,"name":null,"architecture":null,"context_length":null}"#
     );
 }
 
@@ -191,12 +262,31 @@ fn safetensors_counts_tensors_and_dtypes() {
         Some(ModelFileMetadata::Safetensors(SafetensorsMetadata {
             tensor_count: 3,
             dtypes: vec!["F16".to_owned(), "F32".to_owned()],
+            dtype_counts: vec![("F16".to_owned(), 1), ("F32".to_owned(), 2)],
             base_model: Some("sdxl".to_owned()),
             identity_name: None,
             identity_model_name: None,
             identity_model_id: None,
             raw_identity: Vec::new(),
         }))
+    );
+}
+
+#[test]
+fn safetensors_dtype_distribution_comes_from_header_not_filename() {
+    let header = br#"{"w1":{"dtype":"F16","shape":[1],"data_offsets":[0,2]},"w2":{"dtype":"Q8_0","shape":[1],"data_offsets":[2,4]},"w3":{"dtype":"F16","shape":[1],"data_offsets":[4,6]}}"#;
+    let mut bytes = (header.len() as u64).to_le_bytes().to_vec();
+    bytes.extend_from_slice(header);
+    let path = write_scratch("misleading-f32-only.safetensors", &bytes);
+    let metadata = probe(&path, "safetensors");
+    std::fs::remove_file(&path).ok();
+    let Some(ModelFileMetadata::Safetensors(meta)) = metadata else {
+        panic!("expected safetensors metadata, got {metadata:?}");
+    };
+    assert_eq!(meta.dtypes, vec!["F16".to_owned(), "Q8_0".to_owned()]);
+    assert_eq!(
+        meta.dtype_counts,
+        vec![("F16".to_owned(), 2), ("Q8_0".to_owned(), 1)]
     );
 }
 
@@ -213,6 +303,7 @@ fn safetensors_unknown_base_model_tag_is_preserved() {
         Some(ModelFileMetadata::Safetensors(SafetensorsMetadata {
             tensor_count: 1,
             dtypes: vec!["F16".to_owned()],
+            dtype_counts: vec![("F16".to_owned(), 1)],
             base_model: Some("flux-dev".to_owned()),
             identity_name: None,
             identity_model_name: None,

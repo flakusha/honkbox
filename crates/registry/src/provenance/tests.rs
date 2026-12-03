@@ -24,6 +24,8 @@ fn gguf(name: &str, arch: &str) -> ModelFileMetadata {
         architecture: Some(arch.to_owned()),
         context_length: None,
         general_type: None,
+        file_type: None,
+        quantization_version: None,
     })
 }
 
@@ -31,6 +33,7 @@ fn safetensors(name: Option<&str>, base: Option<&str>) -> ModelFileMetadata {
     ModelFileMetadata::Safetensors(SafetensorsMetadata {
         tensor_count: 1,
         dtypes: vec!["F16".to_owned()],
+        dtype_counts: vec![("F16".to_owned(), 1)],
         base_model: base.map(str::to_owned),
         identity_name: name.map(str::to_owned),
         identity_model_name: None,

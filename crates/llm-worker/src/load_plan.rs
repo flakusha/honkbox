@@ -27,6 +27,8 @@ fn file_bytes(path: Option<&Path>) -> u64 {
 pub struct LlmLoadPlan {
     model_path: PathBuf,
     options: LlmOptions,
+    /// Header-derived weight quant identity; `None` stays unknown, never guessed.
+    quant: Option<String>,
 }
 
 impl LlmLoadPlan {
@@ -36,7 +38,21 @@ impl LlmLoadPlan {
         Self {
             model_path: model_path.into(),
             options,
+            quant: None,
         }
+    }
+
+    /// Attach probed quant identity; absent metadata leaves it unknown.
+    #[must_use]
+    pub fn with_quant(mut self, quant: Option<&str>) -> Self {
+        self.quant = quant.map(str::to_owned);
+        self
+    }
+
+    /// The probed quant label (e.g. `Q4_K_M`), or `None` when unknown.
+    #[must_use]
+    pub fn quant(&self) -> Option<&str> {
+        self.quant.as_deref()
     }
 
     /// The conservative memory reservation for this load.

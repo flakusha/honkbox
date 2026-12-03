@@ -15,6 +15,18 @@ fn model_file(bytes: usize) -> std::path::PathBuf {
 }
 
 #[test]
+fn load_plan_keeps_quant_unknown_unless_probed_identity_is_supplied() {
+    let path = model_file(16);
+    let unknown = LlmLoadPlan::new(path.clone(), crate::LlmOptions::default());
+    assert_eq!(unknown.quant(), None);
+
+    let known =
+        LlmLoadPlan::new(path.clone(), crate::LlmOptions::default()).with_quant(Some("Q4_K_M"));
+    assert_eq!(known.quant(), Some("Q4_K_M"));
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
 fn over_budget_plan_is_refused_before_a_load_can_start() {
     let path = model_file(400);
     let options = crate::LlmOptions {
