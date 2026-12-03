@@ -43,9 +43,13 @@ fn accept(preset: &str) -> crate::camera_path::ValidatedPath {
 #[test]
 fn a_valid_preset_validates_with_its_provenance() {
     let path = accept(&valid());
-    assert_eq!(path.fps, 30.0);
+    assert!((path.fps - 30.0).abs() < 1e-9, "fps was {}", path.fps);
     assert_eq!(path.keyframes.len(), 2);
-    assert_eq!(path.duration_seconds, 2.5);
+    assert!(
+        (path.duration_seconds - 2.5).abs() < 1e-9,
+        "duration was {}",
+        path.duration_seconds
+    );
     // The frame count DERIVES from the timing: floor(2.5 * 30) + 1.
     assert_eq!(path.total_frames, 76);
     assert_eq!(path.sha256.len(), 64);
@@ -251,9 +255,10 @@ fn a_malformed_document_is_rejected_by_name() {
 
 #[test]
 fn a_missing_magic_is_rejected_by_name() {
-    let err = reject(
-        r#"{"version":1,"fps":30,"keyframes":[{"time":0.0,"position":[0.0,0.0,0.0],"lookat":[0.0,0.0,1.0]}]}"#,
-    );
+    let err = reject(&format!(
+        r#"{{"version":1,"fps":30,"keyframes":{}}}"#,
+        with_keyframe(&keyframe())
+    ));
     assert_eq!(err.code(), "camera_path_missing_field");
     assert!(err.detail().contains("magic"), "{}", err.detail());
 }

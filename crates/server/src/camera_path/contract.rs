@@ -298,8 +298,14 @@ fn parse_keyframe(frame: &RawMap, index: usize) -> Result<Keyframe, PathReject> 
             limit: MAX_TIME_SECONDS,
         });
     }
-    let position = vector(frame.get("position"), &format!("{scope}.position"))?;
-    let lookat = vector(frame.get("lookat"), &format!("{scope}.lookat"))?;
+    let position = vector(
+        frame.get("position").map(AsRef::as_ref),
+        &format!("{scope}.position"),
+    )?;
+    let lookat = vector(
+        frame.get("lookat").map(AsRef::as_ref),
+        &format!("{scope}.lookat"),
+    )?;
     Ok(Keyframe {
         time_seconds: time,
         position,
@@ -308,10 +314,12 @@ fn parse_keyframe(frame: &RawMap, index: usize) -> Result<Keyframe, PathReject> 
 }
 
 /// Read a required field.
-fn required<'a>(map: &'a RawMap, key: &str, name: &str) -> Result<&'a Box<RawValue>, PathReject> {
-    map.get(key).ok_or_else(|| PathReject::MissingField {
-        field: name.to_owned(),
-    })
+fn required<'a>(map: &'a RawMap, key: &str, name: &str) -> Result<&'a RawValue, PathReject> {
+    map.get(key)
+        .map(AsRef::as_ref)
+        .ok_or_else(|| PathReject::MissingField {
+            field: name.to_owned(),
+        })
 }
 
 /// Read a finite number from its raw JSON text.
@@ -338,7 +346,7 @@ fn number(raw: &RawValue, field: &str) -> Result<f64, PathReject> {
 }
 
 /// Read a three-coordinate vector with every coordinate in bounds.
-fn vector(raw: Option<&Box<RawValue>>, field: &str) -> Result<[f64; 3], PathReject> {
+fn vector(raw: Option<&RawValue>, field: &str) -> Result<[f64; 3], PathReject> {
     let raw = raw.ok_or_else(|| PathReject::MissingField {
         field: field.to_owned(),
     })?;
@@ -354,7 +362,7 @@ fn vector(raw: Option<&Box<RawValue>>, field: &str) -> Result<[f64; 3], PathReje
     let mut out = [0.0_f64; 3];
     for (index, item) in items.iter().enumerate() {
         let name = format!("{field}[{index}]");
-        let value = number(item, &name)?;
+        let value = number(item.as_ref(), &name)?;
         if value.abs() > MAX_COORDINATE {
             return Err(PathReject::OutOfBounds {
                 field: name,
