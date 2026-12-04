@@ -11,6 +11,7 @@ mod config;
 mod container;
 mod downloads;
 mod formats;
+mod gguf_merge_cli;
 mod job_journal;
 #[cfg(test)]
 mod job_journal_stub;
@@ -109,6 +110,9 @@ enum Command {
     Quantize(llama_cli::QuantizeArgs),
     /// Offline LoRA→GGUF merge via the vendored `llama-export-lora` binary.
     ExportLora(llama_cli::ExportLoraArgs),
+    /// Merge split GGUF parts (`*-00001-of-000NN.gguf`) via the vendored
+    /// `llama-gguf-split --merge`; output lands beside the parts.
+    GgufMerge(gguf_merge_cli::GgufMergeArgs),
     /// Transcribe a wav file; prints `Transcript` JSON.
     Transcribe(TranscribeArgs),
     /// Synthesize text to wav; writes `--out`, prints a JSON summary.
@@ -451,6 +455,7 @@ async fn main() {
         Command::Logits(args) => logits(args, config, data_dir),
         Command::Quantize(args) => or_exit(llama_cli::quantize(args)),
         Command::ExportLora(args) => or_exit(llama_cli::export_lora(args)),
+        Command::GgufMerge(args) => or_exit(gguf_merge_cli::gguf_merge(args)),
         Command::Transcribe(args) => transcribe(args, config, data_dir),
         Command::Synthesize(args) => synthesize(args, config, data_dir),
         Command::JobJournalResume {

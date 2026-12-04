@@ -30,4 +30,7 @@ written, UNVERIFIED (no build/test by operator order).
 - Added `crates/registry/src/split_gguf.rs` (`parse_split_gguf_filename`, `group_split_gguf`, `merge_output_path`, `run_gguf_merge`, `GroupedModelEntry`, `SplitGgufComponent`, `SplitGgufError`) and re-exported from `crates/registry/src/lib.rs`.
 - Added unit tests covering 3-part grouping + incomplete-set fallback to ungrouped, lone-part handling, rejection of non-llama.cpp `.part1of3` conventions, and part-1 requirement for `merge_output_path`.
 - Finalization commands: `cargo test --locked -p honkbox-registry`, `bun run test:registry`, `bun run lint:rs`.
-- Known risks: uncompiled/unrun under no-cargo operator order; CLI subcommand `honkbox gguf-merge` wiring into `crates/server/src/main.rs` can delegate directly to `honkbox_registry::run_gguf_merge`.
+- Wired `honkbox gguf-merge <first-part>` as a real clap subcommand (`Command::GgufMerge` in `crates/server/src/main.rs`) delegating to the vendored `llama-gguf-split --merge` via `crates/server/src/gguf_merge_cli.rs` (`--binary` override, stdout/stderr passthrough, non-zero exit on error, merged-file re-probe printed as a JSON summary).
+- Added `honkbox_registry::probe_tensor_count` (`crates/registry/src/metadata.rs`) for the merged-file union tensor-count re-probe.
+- Tests: always-run shim tests (`merge_tool_args_passes_only_first_part_and_output`, `non_first_part_is_refused_before_spawn`, `missing_first_part_is_a_named_error`, `shim_merge_passes_stdout_through_and_reprobes_union_tensor_count`, `nonzero_tool_status_is_a_named_error`) and the opt-in `real_binary_merges_split_fixtures_into_union_tensor_count` (`#[ignore]`, `HONKBOX_GGUF_SPLIT_BIN`).
+- Known risks: uncompiled/unrun under no-cargo operator order.

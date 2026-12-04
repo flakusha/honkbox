@@ -80,6 +80,14 @@ pub fn probe_quant_label(path: &Path) -> Option<&str> {
     probe_gguf(path)?.quant_label()
 }
 
+/// Tensor count recorded in a GGUF header (`TASK-split-gguf-group-merge`: the
+/// merged file re-probes with the union tensor count). `None` for non-GGUF
+/// paths or unreadable headers.
+#[must_use]
+pub fn probe_tensor_count(path: &Path) -> Option<u64> {
+    probe_gguf(path).map(|meta| meta.tensor_count)
+}
+
 /// Probe one weight file's container header (GGUF or safetensors) from its
 /// own extension, without the classifier's tensor-name view. `None` for other
 /// containers and for absent or invalid headers: the catalog probe's own
