@@ -439,6 +439,7 @@ pub(super) fn image_cancel_mid_generation(
 /// the running sd.cpp generation through `sd_cancel_generation`. The bridge
 /// waits for the worker to return, then re-checks the token so a backend
 /// that ignores the flag cannot answer 200 after a cancel.
+#[allow(dead_code)] // used by sibling route modules, not by every harness
 pub(super) async fn generate_image_bytes(
     pipeline: std::sync::Arc<dyn honkbox_sd_core::SdPipeline>,
     txt2img: honkbox_sd_core::Txt2ImgRequest,

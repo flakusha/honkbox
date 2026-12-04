@@ -421,6 +421,7 @@ fn pack_license_rows(bundle_dir: &Path) -> Vec<serde_json::Value> {
 }
 
 /// Write the bundle files into an existing `dir` (split out for tests).
+#[allow(dead_code)] // test seam; harnesses compile without it
 pub fn write_bundle_into(
     dir: &Path,
     inputs: &BundleInputs,
@@ -1034,6 +1035,7 @@ fn build_ops_media_manifest(
     }
 }
 
+#[allow(dead_code)] // called by other crates; harnesses compile without it
 pub fn write_ops_bundle(
     data_dir: &Path,
     inputs: &OpsBundleInputs,
