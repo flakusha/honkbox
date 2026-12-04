@@ -86,6 +86,10 @@ use serde_json::{Value, json};
 
 use routes::{AppConfig, AuthConfig};
 
+/// A well-formed but unregistered artifact id: plan requests must name it
+/// and get a 404, never a malformed-id rejection.
+const ARTIFACT: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+
 fn fresh_data_dir(tag: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("honkbox-plan-{tag}-{}", ulid::Ulid::new()));
     std::fs::create_dir_all(&dir).expect("create data dir");
