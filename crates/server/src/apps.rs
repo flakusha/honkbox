@@ -575,7 +575,7 @@ fn resolve(entry: &Arc<Mutex<Entry>>, data_dir: Option<&Path>) -> Result<Resolve
     };
     let mut args = script_args;
     let (health, endpoint) = if is_llama {
-        if config.host == "unix" {
+        let health_and_endpoint = if config.host == "unix" {
             #[cfg(unix)]
             {
                 let dir = data_dir
@@ -622,7 +622,15 @@ fn resolve(entry: &Arc<Mutex<Entry>>, data_dir: Option<&Path>) -> Result<Resolve
             ]);
             let url = format!("http://{}:{}", config.host, port);
             (Health::Tcp(url.clone(), "/health"), url)
+        };
+        if let Some(model_path) = config.model.as_deref()
+            && let llama_cache::CacheConfigOutcome::Configured {
+                args: cache_args, ..
+            } = llama_cache::configure_cache_args(&program, model_path, data_dir, None)
+        {
+            args.extend(cache_args);
         }
+        health_and_endpoint
     } else {
         // ComfyUI has no unix-socket mode: force loopback TCP. No tools/agent
         // flags exist here, and no node graph comes from an HTTP request.
@@ -930,3 +938,6 @@ fn unix_health(path: &Path) -> Result<bool, String> {
 #[cfg(test)]
 #[path = "apps/manager_tests.rs"]
 mod manager_tests;
+
+#[path = "apps/llama_cache.rs"]
+pub mod llama_cache;
