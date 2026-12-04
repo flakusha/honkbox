@@ -481,6 +481,13 @@ pub(crate) fn capabilities_document(config: &super::AppConfig) -> Capabilities {
         // Only backends implementing the tokenizer seam advertise it: the
         // route is mounted for every build, but an Ash/Attached chat backend
         // must not claim an exact tokenizer it cannot serve.
+        // Managed llama-server prompt cache: the launch-time feature
+        // detection verdict, never a config echo (absent until first start).
+        llama_prompt_cache: super::apps::cache_status_dto(
+            super::apps::manager()
+                .and_then(|manager| manager.status("llama_server"))
+                .and_then(|status| status.prompt_cache),
+        ),
         tokenize: Some(TokenizeCapability {
             enabled: config.llm.backend_id() == "stub-llm"
                 || config.llm.backend_id().starts_with("llama-cpp"),

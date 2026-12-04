@@ -43,6 +43,7 @@ default-on cache, or quality claim without a local workload.
 
 ## Outcome
 
+// hint: Structural and logic conflict. Both design and behavior differ.
 2026-12-05: opt-in `--cache-disk` seam landed. `disk_prompt_cache` defaults off; the flag is passed only after a fake-fixture `--version`/`--help` probe confirms the exact allowlisted flag, with a 16-hex path-free generation label under `<data_dir>/cache/llama-server/<generation>/` (0700). Unsupported or unverified binaries launch with no unknown flag. Counters are bounded seam decisions (`enabled=2`, `restart_restore=1`, `unsupported=1`, `error=0`), never engine hit rates or paths. `cargo test --locked -p honkbox-server --test managed_llama_cache` 333/333; `bun run test:server`, `bun run lint:rs` and `bun run check` all exit 0. Evidence: `.tmp/intercom/FIXED-MVP4-5-2026-12-04.md`. No engine-state parser, quality claim, GPU/model download, network or new route.
 
 git issue: 497c25e

@@ -24,6 +24,25 @@ pub struct ManagedApp {
     /// Capped failure reason (including a stderr tail), absent when healthy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Persistent prompt-cache outcome of the latest start (llama-server only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_cache: Option<LlamaCacheStatus>,
+}
+
+/// Feature-detected managed llama-server prompt cache
+/// (`TASK-managed-llama-server-persistent-cache`). Labels only: no path,
+/// prompt, key, or model identity.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS, ToSchema)]
+pub struct LlamaCacheStatus {
+    /// `"configured"` (allowlisted flag passed, private bounded directory)
+    /// or `"unsupported"` (named no-op, unchanged launch).
+    pub state: String,
+    /// The allowlisted engine flag passed, when configured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flag: Option<String>,
+    /// Named no-op reason, when unsupported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 /// Declared managed apps and their live state (`GET /v1/apps`).

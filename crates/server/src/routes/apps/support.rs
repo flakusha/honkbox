@@ -1,7 +1,17 @@
 //! Shared response, auth and validation helpers for the apps surface.
 #[allow(clippy::wildcard_imports)] // split facade shares the parent route imports
 use super::*;
-use honkbox_api_types::ManagedApp;
+use honkbox_api_types::{LlamaCacheStatus, ManagedApp};
+
+/// Label-only DTO of one launch's prompt-cache outcome (shared by the app
+/// status and the capabilities document).
+pub(crate) fn cache_status_dto(report: Option<llama_cache::CacheReport>) -> Option<LlamaCacheStatus> {
+    report.map(|report| LlamaCacheStatus {
+        state: report.state.to_owned(),
+        flag: report.flag.map(str::to_owned),
+        reason: report.reason.map(str::to_owned),
+    })
+}
 
 pub(crate) fn app_dto(status: AppStatus) -> ManagedApp {
     ManagedApp {
@@ -12,6 +22,7 @@ pub(crate) fn app_dto(status: AppStatus) -> ManagedApp {
         endpoint: status.endpoint,
         version: status.version,
         error: status.error,
+        prompt_cache: cache_status_dto(status.prompt_cache),
     }
 }
 

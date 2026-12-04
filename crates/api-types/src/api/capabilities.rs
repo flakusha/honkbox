@@ -63,6 +63,11 @@ pub struct Capabilities {
     /// today) — additive optional field per the version policy above.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub image_ops: Option<ImageOpsCapability>,
+    /// Managed llama-server persistent prompt cache (additive optional field):
+    /// present only once the app has been started at least once, because the
+    /// flag is verified against the deployed binary at launch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub llama_prompt_cache: Option<LlamaCacheStatus>,
     /// Chat tool-calling fidelity of the `OpenAI` chat surface (REQ-3):
     /// which `tool_choice` values are honored vs clamped, and whether
     /// `parallel_tool_calls` is honored. Present whenever the chat routes

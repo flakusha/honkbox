@@ -105,6 +105,8 @@ pub struct AppStatus {
     pub endpoint: Option<String>,
     pub version: Option<String>,
     pub error: Option<String>,
+    /// Persistent prompt-cache outcome of the latest start.
+    pub prompt_cache: Option<llama_cache::CacheReport>,
 }
 
 /// Where readiness is probed. Each app has its own route: llama-server serves
@@ -129,6 +131,8 @@ struct Resolved {
     /// `ComfyUI`'s pinned version file, when the launch mode uses an operator
     /// checkout. The venv python's `--version` would report Python, not SD.
     version_file: Option<PathBuf>,
+    /// Persistent prompt-cache outcome of this launch (feature-detected).
+    cache: llama_cache::CacheReport,
 }
 
 /// Mutable per-app record. The `Child` itself lives in the supervisor task so
@@ -141,6 +145,8 @@ struct Entry {
     version: Option<String>,
     error: Option<String>,
     endpoint: Option<String>,
+    /// Prompt-cache outcome of the latest start (additive status field).
+    prompt_cache: Option<llama_cache::CacheReport>,
     pid: Option<u32>,
     token: Option<CancellationToken>,
 }
@@ -189,6 +195,7 @@ impl Manager {
                     version: None,
                     error: None,
                     endpoint: None,
+                    prompt_cache: None,
                     pid: None,
                     token: None,
                 })),
@@ -239,6 +246,7 @@ impl Manager {
             endpoint: entry.endpoint.clone(),
             version: entry.version.clone(),
             error: entry.error.clone(),
+            prompt_cache: entry.prompt_cache,
         })
     }
 
@@ -332,6 +340,7 @@ impl Manager {
                 state.version = version;
                 state.error = None;
                 state.endpoint = Some(resolved.endpoint.clone());
+                state.prompt_cache = Some(resolved.cache);
                 state.pid = Some(child.id());
                 state.token = Some(token.clone());
             }
@@ -623,13 +632,6 @@ fn resolve(entry: &Arc<Mutex<Entry>>, data_dir: Option<&Path>) -> Result<Resolve
             let url = format!("http://{}:{}", config.host, port);
             (Health::Tcp(url.clone(), "/health"), url)
         };
-        if let Some(model_path) = config.model.as_deref()
-            && let llama_cache::CacheConfigOutcome::Configured {
-                args: cache_args, ..
-            } = llama_cache::configure_cache_args(&program, model_path, data_dir, None)
-        {
-            args.extend(cache_args);
-        }
         health_and_endpoint
     } else {
         // ComfyUI has no unix-socket mode: force loopback TCP. No tools/agent
@@ -644,7 +646,11 @@ fn resolve(entry: &Arc<Mutex<Entry>>, data_dir: Option<&Path>) -> Result<Resolve
         let url = format!("http://{}:{}", config.host, port);
         (Health::Tcp(url.clone(), "/queue"), url)
     };
+    let (cache, cache_args) =
+        llama_cache::launch_cache(&program, config.model.as_deref(), data_dir);
+    args.extend(cache_args);
     Ok(Resolved {
+        cache,
         program,
         args,
         cwd,

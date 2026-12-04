@@ -27,33 +27,41 @@ use honkbox_api_types::{
     ImageOpOutput, ImageOpRequest, ImageOpResize, ImageOpResponse, ImageOpRotate,
     ImageOpsCapability, ImagesGenerationRequest, ImagesGenerationResponse, ImagesHiresFix,
     ImagesLora, JobArtifactRef, JobCancelResult, JobEvent, JobEventType, JobInfo, JobList,
-    JsonSchemaSpec, LicenseCapability, LicenseSummaryRow, ManagedApp, ManagedAppList,
-    MemoryCapacity, MemoryGpu, MemoryInfo, MeshExternalCapability, ModelCapabilities, ModelCatalog,
-    ModelCatalogEntry, ModelDeleteResult, ModelKind, ModelMetadata, ModelModalities, NamedFunction,
-    NsfwAnnotation, NsfwCapability, OcrEngineMeta, OcrIngestMode, OcrIngestRequest, OcrJobAccepted,
-    OcrPage, OcrRegion, OcrResult, OpenAiChatCompletion, OpenAiChatRequest, OpenAiChoice,
-    OpenAiChunk, OpenAiChunkChoice, OpenAiDelta, OpenAiError, OpenAiUsage, OpenScadEngine,
-    OpenScadJobAccepted, OpenScadJobCompletion, OpenScadJobCompletionArtifact,
-    OpenScadJobCompletionJob, OpenScadJobCompletionStats, OpenScadJobRequest,
-    OpenScadLimitsCapability, OpenScadOutput, OpenScadProp, OutputFormatCapability, Pill,
     PortDescriptor, PrefixLayoutDiagnostic, PrefixLayoutSpec, QueueCapabilities, QueueJob,
     ScopeCapability, ServerInfo, SignedUrlCapability, SpeakerTurn, SpeechRequest,
     StorageCapability, SynthesizeRequest, TexturePostprocessCapability, TokenizeCapability,
     TokenizeRequest, TokenizeResponse, ToolCall, ToolCallType, ToolCallingCapability,
     ToolChoiceSpec, ToolType, Transcript, TranscriptSegment, TranscriptionText,
     TranscriptionVerbose, UnloadAllResult, UnloadResult, Version, VisionFeature, Voice, VoiceList,
-    RecognizeRequest, RecognizeResult, RerankItem, RerankRequest, RerankResult, ResidentModel,
     ImageCaptionResponse, ImageOpArtifact, ImageOpCommand, ImageOpCrop, ImageOpInput, ImageOpKind,
-    SafetensorsMetadata, ScenarioDescriptor, ScenarioDescriptorList,
-    PortDescriptor, QueueCapabilities, QueueJob, QueueKindCapacity, QueueSnapshot, RecKind,
     GenerationRecordList, GgufMetadata, Health, ImageArtifact, ImageB64, ImageCaptionRequest,
-    RecognitionEngineMeta, RecognitionFeature, RecognitionPage, RecognitionRegion,
-    ResourceBasis, ResponseFormat, ResponseFormatType, RunningList, RunningModel,
+    OpenAiChatCompletion, OpenAiChatRequest, OpenAiChoice, OpenAiChunk, OpenAiChunkChoice,
+    ModelMetadata, ModelModalities, NamedFunction, NsfwAnnotation, NsfwCapability, OcrEngineMeta,
+    JsonSchemaSpec, LicenseCapability, LicenseSummaryRow, LlamaCacheStatus, ManagedApp,
+    RecognitionPage, RecognitionRegion, RecognizeRequest, RecognizeResult, RerankItem,
+    OpenAiDelta, OpenAiError, OpenAiUsage, OpenScadEngine, OpenScadJobAccepted,
+    OpenScadProp, OutputFormatCapability, Pill, PortDescriptor, QueueCapabilities, QueueJob,
+    ModelCapabilities, ModelCatalog, ModelCatalogEntry, ModelDeleteResult, ModelKind,
+    RunningList, RunningModel, SafetensorsMetadata, ScenarioDescriptor, ScenarioDescriptorList,
+    RerankRequest, RerankResult, ResidentModel, ResourceBasis, ResponseFormat, ResponseFormatType,
+    OpenScadJobCompletion, OpenScadJobCompletionArtifact, OpenScadJobCompletionJob,
+    OpenScadJobCompletionStats, OpenScadJobRequest, OpenScadLimitsCapability, OpenScadOutput,
+    ManagedAppList, MemoryCapacity, MemoryGpu, MemoryInfo, MeshExternalCapability,
+    OcrIngestMode, OcrIngestRequest, OcrJobAccepted, OcrPage, OcrRegion, OcrResult,
+    QueueKindCapacity, QueueSnapshot, RecKind, RecognitionEngineMeta, RecognitionFeature,
 };
 use rust_embed::Embed;
 use utoipa::OpenApi;
 
 
+// The derive consumes every handler's generated `__path_*` symbol.
+#[allow(clippy::wildcard_imports)]
+};
+
+
+// The derive consumes every handler's generated `__path_*` symbol.
+#[allow(clippy::wildcard_imports)]
+};
 // The derive consumes every handler's generated `__path_*` symbol.
 #[allow(clippy::wildcard_imports)]
 };
@@ -385,6 +393,7 @@ pub struct EmbeddedUi;
         super::texture_postprocess::TexturePostprocessArtifact,
         super::texture_postprocess::TexturePostprocessResult,
         ManagedApp,
+        LlamaCacheStatus,
         ManagedAppList,
         ComfyUiStatus,
         ComfyUiQueue,

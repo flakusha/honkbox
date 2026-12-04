@@ -63,6 +63,61 @@ pub enum CacheConfigOutcome {
     Unsupported { reason: &'static str },
 }
 
+/// Feature-detected prompt-cache outcome of one managed launch (additive
+/// status + capabilities field). Labels only: never a path, prompt, or key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CacheReport {
+    /// `"configured"` or `"unsupported"`.
+    pub state: &'static str,
+    /// The allowlisted flag passed, when configured.
+    pub flag: Option<&'static str>,
+    /// Named no-op reason, when unsupported.
+    pub reason: Option<&'static str>,
+}
+
+impl From<&CacheConfigOutcome> for CacheReport {
+    fn from(outcome: &CacheConfigOutcome) -> Self {
+        match outcome {
+            CacheConfigOutcome::Configured { flag, .. } => Self {
+                state: "configured",
+                flag: Some(flag.as_flag()),
+                reason: None,
+            },
+            CacheConfigOutcome::Unsupported { reason } => Self {
+                state: "unsupported",
+                flag: None,
+                reason: Some(reason),
+            },
+        }
+    }
+}
+
+/// Launch-time seam: feature-detect the binary and return the report plus the
+/// argv to append (empty unless verified). No model means a named no-op.
+#[must_use]
+pub fn launch_cache(
+    program: &Path,
+    model: Option<&Path>,
+    data_dir: Option<&Path>,
+) -> (CacheReport, Vec<String>) {
+    let Some(model) = model else {
+        return (
+            CacheReport {
+                state: "unsupported",
+                flag: None,
+                reason: Some("no_model"),
+            },
+            Vec::new(),
+        );
+    };
+    let outcome = configure_cache_args(program, model, data_dir, None);
+    let args = match &outcome {
+        CacheConfigOutcome::Configured { args, .. } => args.clone(),
+        CacheConfigOutcome::Unsupported { .. } => Vec::new(),
+    };
+    (CacheReport::from(&outcome), args)
+}
+
 /// Bounded engine-owned cache counters (zero prompt, key, or model-slug labels).
 ///
 /// Restart restores are tracked separately from warm in-process reuse.
