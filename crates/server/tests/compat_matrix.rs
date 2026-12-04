@@ -361,7 +361,13 @@ fn select<'a>(root: &'a Value, pointer: &str, out: &mut Vec<&'a Value>) {
         for node in current {
             match node {
                 Value::Object(map) => next.extend(map.get(&key)),
-                Value::Array(items) if segment == "*" => next.extend(items),
+                Value::Array(items) => {
+                    if segment == "*" {
+                        next.extend(items);
+                    } else if let Ok(index) = key.parse::<usize>() {
+                        next.extend(items.get(index));
+                    }
+                }
                 _ => {}
             }
         }

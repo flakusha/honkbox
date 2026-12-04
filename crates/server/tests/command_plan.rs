@@ -136,7 +136,11 @@ async fn app_with(data_dir: &std::path::Path) -> TestServer {
     TestServer::start(salvo_app::router(&config)).await
 }
 
+static PLAN_LOCK: std::sync::LazyLock<tokio::sync::Mutex<()>> =
+    std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
+
 async fn post(server: &TestServer, body: Value) -> (StatusCode, Value) {
+    let _guard = PLAN_LOCK.lock().await;
     let builder = TestServer::client()
         .post(server.url("/v1/commands/plan"))
         .json(&body);
