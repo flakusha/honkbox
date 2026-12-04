@@ -15,6 +15,8 @@ mod vad;
 // `VAD_COMPILED`).
 #[cfg(feature = "audio-cpp")]
 mod audiocpp;
+#[cfg(feature = "audio-cpp")]
+mod audiocpp_tts;
 
 #[cfg(feature = "audio-cpp")]
 pub use audiocpp::{AudioCppStt, BACKEND_ID as AUDIOCPP_BACKEND_ID};
@@ -30,6 +32,8 @@ pub use audiocpp_diar::{
     unavailable_message as audiocpp_diar_unavailable_message,
 };
 
+#[cfg(feature = "audio-cpp")]
+pub use audiocpp_tts::{AudioCppTts, BACKEND_ID as AUDIOCPP_TTS_BACKEND_ID};
 pub use stft_stub::{
     SYNTHESIS_NORMALIZATION, StftConfig, StftError, StftFrame, analyze, causal_conv1d, synthesize,
 };
@@ -69,8 +73,22 @@ pub const AUDIOCPP_STT_FAMILIES: &[&str] =
         &[]
     };
 
-/// TTS families compiled into THIS build: none — `make_tts` has no
-/// audio.cpp arm, so the list stays empty with every audio.cpp feature on.
+/// Default audio.cpp TTS family (eSpeak-free).
+pub const AUDIOCPP_DEFAULT_TTS_FAMILY: &str = "moss_tts_nano";
+
+/// eSpeak-dependent audio.cpp TTS families explicitly denied in honkbox.
+pub const AUDIOCPP_ESPEAK_DENIED_TTS_FAMILIES: &[&str] =
+    &["kokoro_tts", "sanotts", "inflect_v2", "piper_tts"];
+
+/// Returns `true` when `family` is an eSpeak-dependent TTS family that honkbox
+/// refuses to load.
+#[must_use]
+pub fn is_espeak_denied_tts_family(family: &str) -> bool {
+    AUDIOCPP_ESPEAK_DENIED_TTS_FAMILIES.contains(&family)
+}
+
+/// TTS families compiled into THIS build (empty unless an eSpeak-free TTS loader
+/// feature is compiled alongside `audio-cpp`).
 pub const AUDIOCPP_TTS_FAMILIES: &[&str] = &[];
 
 use flacenc::error::Verify as _;

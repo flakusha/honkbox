@@ -174,6 +174,9 @@ struct ServeArgs {
     /// Synthesis backend (`stub` needs no model/GPU).
     #[arg(long, value_enum, default_value = "stub")]
     tts_backend: TtsBackend,
+    /// audio.cpp TTS family for `--tts-backend audio-cpp` (eSpeak-free set only).
+    #[arg(long, default_value = "moss_tts_nano")]
+    tts_audiocpp_family: String,
     /// Registry slug for the chat model (file backends only).
     #[arg(long)]
     llm_model: Option<String>,
@@ -331,6 +334,9 @@ struct SynthesizeArgs {
     /// Which pipeline synthesizes (`stub` needs no model/GPU).
     #[arg(long, value_enum, default_value = "stub")]
     tts_backend: TtsBackend,
+    /// audio.cpp TTS family for `--tts-backend audio-cpp` (eSpeak-free set only).
+    #[arg(long, default_value = "moss_tts_nano")]
+    tts_audiocpp_family: String,
     /// Output sample rate hint (backend may keep its native rate).
     #[arg(long)]
     sample_rate: Option<u32>,
@@ -820,7 +826,12 @@ async fn serve(args: ServeArgs, config: Option<PathBuf>, data_dir_flag: Option<P
         Some(stt_audiocpp_family.as_str()),
         &resolve,
     );
-    let tts = backends::make_tts(tts_backend, tts_model.as_deref(), &resolve);
+    let tts = backends::make_tts(
+        tts_backend,
+        tts_model.as_deref(),
+        Some(tts_audiocpp_family.as_str()),
+        &resolve,
+    );
     let sd = backends::make_sd(sd_backend, sd_model.as_deref(), &resolve, None);
     let swap = build_swap_manager(
         &swap_cfg,
@@ -1316,15 +1327,21 @@ fn synthesize(args: SynthesizeArgs, config: Option<PathBuf>, data_dir_flag: Opti
         voice,
         out,
         tts_backend,
+        tts_audiocpp_family,
         sample_rate,
     } = args;
     info!("honkbox synthesize model={model} backend={tts_backend:?}");
     let found = match tts_backend {
         TtsBackend::Stub => Vec::new(),
-        TtsBackend::Kokoro => scan_models(cfg),
+        TtsBackend::Kokoro | TtsBackend::AudioCpp => scan_models(cfg),
     };
     let resolve = |slug: &str| resolve_model(&found, slug);
-    let pipe = backends::make_tts(tts_backend, Some(model.as_str()), &resolve);
+    let pipe = backends::make_tts(
+        tts_backend,
+        Some(model.as_str()),
+        Some(tts_audiocpp_family.as_str()),
+        &resolve,
+    );
     let started = std::time::Instant::now();
     // Audio pipelines share the `llm` admission bucket (see the transcribe
     // CLI comment above); fast path only, a busy slot exits loudly.

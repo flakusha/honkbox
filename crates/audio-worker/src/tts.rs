@@ -142,7 +142,7 @@ impl KokoroTts {
 }
 
 #[allow(clippy::cast_possible_truncation)] // input clamped to [-1.0, 1.0] first
-fn f32_to_i16(samples: &[f32]) -> Vec<i16> {
+pub(crate) fn f32_to_i16(samples: &[f32]) -> Vec<i16> {
     samples
         .iter()
         .map(|s| (s.clamp(-1.0, 1.0) * f32::from(i16::MAX)) as i16)

@@ -54,6 +54,8 @@ pub enum TtsBackend {
     Stub,
     /// Real synthesis via kokoro on a registry voice/model file.
     Kokoro,
+    /// audio.cpp engine (`audio-cpp` feature, eSpeak-free families only).
+    AudioCpp,
 }
 
 /// Chat pipeline: stub, file backend via `resolve` slug→path, or an attached
@@ -270,8 +272,10 @@ pub fn make_stt(
 pub fn make_tts(
     backend: TtsBackend,
     model: Option<&str>,
+    family: Option<&str>,
     resolve: &dyn Fn(&str) -> std::path::PathBuf,
 ) -> Arc<dyn TtsPipeline> {
+    let family = family.unwrap_or(honkbox_audio_worker::AUDIOCPP_DEFAULT_TTS_FAMILY);
     match backend {
         TtsBackend::Stub => Arc::new(StubTts),
         TtsBackend::Kokoro => {
@@ -281,6 +285,30 @@ pub fn make_tts(
             });
             let path = resolve(slug);
             Arc::new(crate::or_exit(KokoroTts::load(&path)))
+        }
+        TtsBackend::AudioCpp => {
+            #[cfg(not(feature = "audio-cpp"))]
+            {
+                let _ = (model, resolve);
+                eprintln!(
+                    "error: --tts-backend audio-cpp requires the `audio-cpp` cargo feature, \
+                     which is not compiled into this build (family `{family}` requested); \
+                     rebuild with `cargo build -p honkbox-server --features audio-cpp` \
+                     after `bun scripts/vendor-patches.ts sync`"
+                );
+                std::process::exit(1);
+            }
+            #[cfg(feature = "audio-cpp")]
+            {
+                let slug = model.unwrap_or_else(|| {
+                    eprintln!("error: --tts-model <slug> is required with --tts-backend audio-cpp");
+                    std::process::exit(1);
+                });
+                let path = resolve(slug);
+                Arc::new(crate::or_exit(honkbox_audio_worker::AudioCppTts::load(
+                    &path, family,
+                )))
+            }
         }
     }
 }

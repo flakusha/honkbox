@@ -1,6 +1,6 @@
 # TASK: audio.cpp TTS provider
 
-Status: proposed
+Status: in-progress
 Priority: P2
 Epic: epic-audio-streaming
 Owner: unassigned
@@ -29,3 +29,13 @@ Resources: per-test temp WAV fixtures; one local eSpeak-free TTS GGUF (no CI dow
 Output is mono PCM16 via the existing f32→i16 clamp path; sample rate honors
 `SynthesizeRequest` via the existing resampler; error paths (missing slug,
 unsupported family, generation failure) surface as named `TtsError` variants.
+
+## Outcome
+
+written, UNVERIFIED (no build/test by operator order).
+
+- Added `crates/audio-worker/src/audiocpp_tts.rs` (`AudioCppTts` implementing `TtsPipeline` behind `#[cfg(feature = "audio-cpp")]`, rejecting eSpeak-dependent families `kokoro_tts`, `sanotts`, `inflect_v2`, `piper_tts` with `TtsError::Format`).
+- Exported `AUDIOCPP_DEFAULT_TTS_FAMILY`, `AUDIOCPP_ESPEAK_DENIED_TTS_FAMILIES`, `is_espeak_denied_tts_family`, and feature-gated `AudioCppTts` from `crates/audio-worker/src/lib.rs`.
+- Added `TtsBackend::AudioCpp` in `crates/server/src/backends.rs` and `--tts-audiocpp-family` wiring in `crates/server/src/main.rs`.
+- Finalization commands: `cargo test --locked -p honkbox-audio-worker`, `cargo test --locked -p honkbox-server`, `bun run test:server`, `bun run codegen:check`.
+- Known risks: uncompiled/unrun under no-cargo operator order; `audio_cpp` crate's `Request::with_text` / `opts::VOICE` / `response.audio` field names should be verified against the vendored `audio-cpp` 0.9.0 crate when compiling with `--features audio-cpp`.
