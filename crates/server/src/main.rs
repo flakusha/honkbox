@@ -6,8 +6,6 @@ mod admission;
 mod artifacts;
 mod backends;
 mod camera_path;
-#[allow(dead_code)] // additive bundle alt-text sidecar seam
-mod caption_sidecar;
 mod catalog;
 mod config;
 mod container;

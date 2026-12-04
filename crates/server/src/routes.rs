@@ -272,6 +272,11 @@ mod image_ops_exec;
 mod image_ops_settle;
 
 #[path = "routes/image_ops_route.rs"]
+#[path = "../caption_sidecar.rs"]
+pub(crate) mod caption_sidecar;
+#[path = "routes/image_caption.rs"]
+pub(super) mod image_caption;
+pub(crate) use self::image_caption::{__path_post_image_caption, post_image_caption};
 pub(super) mod image_ops_route;
 
 #[path = "routes/commands.rs"]

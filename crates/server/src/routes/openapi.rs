@@ -37,18 +37,26 @@ use honkbox_api_types::{
     OpenScadJobCompletionJob, OpenScadJobCompletionStats, OpenScadJobRequest,
     OpenScadLimitsCapability, OpenScadOutput, OpenScadProp, OutputFormatCapability, Pill,
     PortDescriptor, PrefixLayoutDiagnostic, PrefixLayoutSpec, QueueCapabilities, QueueJob,
-    QueueKindCapacity, QueueSnapshot, RecKind, RecognitionEngineMeta, RecognitionFeature,
-    RecognitionPage, RecognitionRegion, RecognizeRequest, RecognizeResult, RerankItem,
-    RerankRequest, RerankResult, ResidentModel, ResourceBasis, ResponseFormat, ResponseFormatType,
-    RunningList, RunningModel, SafetensorsMetadata, ScenarioDescriptor, ScenarioDescriptorList,
     ScopeCapability, ServerInfo, SignedUrlCapability, SpeakerTurn, SpeechRequest,
     StorageCapability, SynthesizeRequest, TexturePostprocessCapability, TokenizeCapability,
     TokenizeRequest, TokenizeResponse, ToolCall, ToolCallType, ToolCallingCapability,
     ToolChoiceSpec, ToolType, Transcript, TranscriptSegment, TranscriptionText,
     TranscriptionVerbose, UnloadAllResult, UnloadResult, Version, VisionFeature, Voice, VoiceList,
+    RecognizeRequest, RecognizeResult, RerankItem, RerankRequest, RerankResult, ResidentModel,
+    ImageCaptionResponse, ImageOpArtifact, ImageOpCommand, ImageOpCrop, ImageOpInput, ImageOpKind,
+    SafetensorsMetadata, ScenarioDescriptor, ScenarioDescriptorList,
+    PortDescriptor, QueueCapabilities, QueueJob, QueueKindCapacity, QueueSnapshot, RecKind,
+    GenerationRecordList, GgufMetadata, Health, ImageArtifact, ImageB64, ImageCaptionRequest,
+    RecognitionEngineMeta, RecognitionFeature, RecognitionPage, RecognitionRegion,
+    ResourceBasis, ResponseFormat, ResponseFormatType, RunningList, RunningModel,
 };
 use rust_embed::Embed;
 use utoipa::OpenApi;
+
+
+// The derive consumes every handler's generated `__path_*` symbol.
+#[allow(clippy::wildcard_imports)]
+};
 
 /// Compile-time UI bundle (release always embeds; dev serves from disk instead).
 #[derive(Embed)]
@@ -76,6 +84,7 @@ pub struct EmbeddedUi;
         post_chat_completions,
         post_images_generations,
         post_images_edits,
+        post_image_caption,
         post_image_ops,
         post_commands,
         post_command_plan,
@@ -287,6 +296,8 @@ pub struct EmbeddedUi;
         ImageOpArtifact,
         ImageOpRequest,
         ImageOpOutput,
+        ImageCaptionRequest,
+        ImageCaptionResponse,
         ImageOpResponse,
         ImageOpIdempotencyConflict,
         ImageOpsCapability,

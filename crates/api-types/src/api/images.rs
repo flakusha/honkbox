@@ -623,6 +623,41 @@ pub struct ImageOpsCapability {
     pub matting_available: bool,
 }
 
+/// `POST /v1/images/caption` request (`TASK-caption-alt-text-sidecar`): describe
+/// an image and persist a bounded alt-text `caption.json` sidecar into a job
+/// bundle without altering existing bundle consumers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ImageCaptionRequest {
+    /// Base64-encoded image bytes (raw base64 or `data:<mime>;base64,<data>`).
+    pub image_b64: String,
+    /// Optional prompt hint for caption context.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_hint: Option<String>,
+    /// Optional existing job bundle id; when omitted a fresh ULID is allocated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_id: Option<String>,
+}
+
+/// `POST /v1/images/caption` response (`TASK-caption-alt-text-sidecar`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
+pub struct ImageCaptionResponse {
+    /// Job bundle id where `caption.json` was written (or allocated).
+    pub job_id: String,
+    /// Sidecar schema version.
+    pub schema_version: u32,
+    /// Bounded, single-line alt-text description.
+    pub description: String,
+    /// Captioner backend identifier.
+    pub backend_id: String,
+    /// `true` when the raw caption exceeded the character cap and was truncated.
+    pub truncated: bool,
+    /// Lowercase hex SHA-256 of the decoded image bytes.
+    pub image_sha256: String,
+    /// `true` when `caption.json` was persisted under `data_dir/jobs/job_id/`.
+    pub sidecar_written: bool,
+}
+
 #[cfg(test)]
 mod grid_sweep_tests {
     use super::{GridAxisKind, GridAxisValue, GridSweepAxis, ImagesGenerationRequest};

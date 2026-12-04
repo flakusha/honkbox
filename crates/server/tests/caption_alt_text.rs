@@ -1,7 +1,75 @@
 //! Contract tests for caption/alt-text sidecar output (`TASK-caption-alt-text-sidecar`).
 
-#[path = "../src/caption_sidecar.rs"]
-mod caption_sidecar;
+#[allow(dead_code)]
+#[path = "../src/admission.rs"]
+mod admission;
+#[allow(dead_code)]
+#[path = "../src/artifacts.rs"]
+mod artifacts;
+#[allow(dead_code)]
+#[path = "../src/catalog.rs"]
+mod catalog;
+#[allow(dead_code)]
+#[path = "../src/config.rs"]
+mod config;
+#[allow(dead_code)]
+#[path = "../src/container.rs"]
+mod container;
+#[allow(dead_code)]
+#[path = "../src/downloads.rs"]
+mod downloads;
+#[allow(dead_code)]
+#[path = "../src/formats.rs"]
+mod formats;
+#[allow(dead_code)]
+#[path = "../src/job_journal.rs"]
+mod job_journal;
+#[allow(dead_code)]
+#[path = "../src/jobs.rs"]
+mod jobs;
+#[allow(dead_code)]
+#[path = "../src/jobs_registry.rs"]
+mod jobs_registry;
+#[path = "support/listener.rs"]
+mod listener;
+#[allow(dead_code)]
+#[path = "../src/metrics.rs"]
+mod metrics;
+#[allow(dead_code)]
+#[path = "../src/ora.rs"]
+mod ora;
+#[allow(dead_code)]
+#[path = "../src/raster.rs"]
+mod raster;
+#[allow(dead_code)]
+#[path = "../src/routes.rs"]
+mod routes;
+#[allow(dead_code)]
+#[path = "../src/salvo_app.rs"]
+mod salvo_app;
+#[allow(dead_code)]
+#[path = "../src/salvo_middleware.rs"]
+mod salvo_middleware;
+#[allow(dead_code)]
+#[path = "../src/salvo_routes/mod.rs"]
+mod salvo_routes;
+#[allow(dead_code)]
+#[path = "../src/salvo_support.rs"]
+mod salvo_support;
+#[allow(dead_code)]
+#[path = "../src/salvo_version.rs"]
+mod salvo_version;
+#[allow(dead_code)]
+#[path = "../src/svg.rs"]
+mod svg;
+#[allow(dead_code)]
+#[path = "../src/swap.rs"]
+mod swap;
+#[allow(dead_code)]
+#[path = "../src/texture_postprocess.rs"]
+mod texture_postprocess;
+
+use routes::caption_sidecar;
 
 use std::fs;
 use std::path::PathBuf;
@@ -92,4 +160,103 @@ fn empty_image_and_empty_description_are_rejected() {
     );
 
     let _ = fs::remove_dir_all(&bundle);
+}
+
+fn test_app(data_dir: PathBuf) -> routes::AppConfig {
+    use honkbox_api_types::ModelCatalog;
+    use honkbox_audio_worker::{StubStt, StubTts};
+    use honkbox_llm_worker::StubLlm;
+    use routes::{AppConfig, AuthConfig};
+    use std::sync::{Arc, RwLock};
+
+    AppConfig {
+        recognition: Arc::new(honkbox_recognition_worker::StubRecognition),
+        auth: AuthConfig::default(),
+        dev: false,
+        web_dist_dir: "web-dist".into(),
+        catalog: Arc::new(RwLock::new(Arc::new(ModelCatalog {
+            object: "list".to_owned(),
+            data: Vec::new(),
+        }))),
+        roots: honkbox_registry::ModelRoots {
+            llm_dirs: Vec::new(),
+            comfyui_dirs: Vec::new(),
+            stt_dirs: Vec::new(),
+            tts_dirs: Vec::new(),
+            ocr_dirs: Vec::new(),
+        },
+        llm_model: None,
+        stt_model: None,
+        tts_model: None,
+        llm: Arc::new(StubLlm::default()),
+        stt: Arc::new(StubStt),
+        tts: Arc::new(StubTts),
+        sd: Arc::new(honkbox_sd_core::StubPipeline),
+        sd_model: None,
+        swap: None,
+        embed: Arc::new(swap::stub_embed_cache()),
+        swap_max_ttl: std::time::Duration::from_hours(24),
+        data_dir: Some(data_dir),
+        artifacts: Arc::new(artifacts::Registry::new(
+            None,
+            config::DEFAULT_ARTIFACT_MAX_BYTES,
+        )),
+        vram_budget: None,
+        model_entries: Vec::new(),
+        downloads: Arc::new(downloads::DownloadManager::new(None).expect("download manager")),
+    }
+}
+
+#[tokio::test]
+async fn post_images_caption_http_writes_sidecar_and_rejects_bad_input() {
+    use base64::Engine as _;
+    use honkbox_api_types::ImageCaptionResponse;
+    use listener::TestServer;
+    use reqwest::StatusCode;
+    use std::sync::Arc;
+
+    let data_dir = unique_temp_dir("http");
+    let server = TestServer::start(salvo_app::router(&Arc::new(test_app(data_dir.clone())))).await;
+
+    let b64 = base64::engine::general_purpose::STANDARD.encode(b"fake-png-bytes");
+    let ok = server
+        .post_json(
+            "/v1/images/caption",
+            &serde_json::json!({
+                "image_b64": b64,
+                "prompt_hint": "lighthouse at dusk",
+                "job_id": "job-caption-1",
+            }),
+        )
+        .await;
+    assert_eq!(ok.status, StatusCode::OK);
+    let parsed: ImageCaptionResponse = ok.json().expect("parse ImageCaptionResponse");
+    assert_eq!(parsed.job_id, "job-caption-1");
+    assert_eq!(parsed.backend_id, "stub-captioner");
+    assert!(parsed.sidecar_written);
+    assert!(parsed.description.contains("lighthouse at dusk"));
+
+    let sidecar = read_caption_sidecar(&data_dir.join("jobs").join("job-caption-1"))
+        .expect("caption.json persisted");
+    assert_eq!(sidecar.description, parsed.description);
+
+    let bad = server
+        .post_json(
+            "/v1/images/caption",
+            &serde_json::json!({ "image_b64": "!!!not-base64!!!" }),
+        )
+        .await;
+    assert_eq!(bad.status, StatusCode::BAD_REQUEST);
+    assert!(bad.text().contains("invalid_caption_request"));
+
+    let bad_id = server
+        .post_json(
+            "/v1/images/caption",
+            &serde_json::json!({ "image_b64": b64, "job_id": "../escape" }),
+        )
+        .await;
+    assert_eq!(bad_id.status, StatusCode::BAD_REQUEST);
+    assert!(bad_id.text().contains("invalid_job_id"));
+
+    let _ = fs::remove_dir_all(&data_dir);
 }
