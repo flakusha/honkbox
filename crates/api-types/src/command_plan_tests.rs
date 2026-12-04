@@ -41,30 +41,32 @@ fn parse(value: Value) -> Result<CommandPlanRequest, serde_json::Error> {
 
 /// Every edit must be a rejection: the request is closed to unknown fields
 /// and open vocabularies at every level.
-fn edits() -> Vec<(&'static str, fn(&mut Value))> {
+type Edit = (&'static str, fn(&mut Value));
+
+fn edits() -> Vec<Edit> {
     vec![
         ("unknown field", |value| value["extra"] = json!(1)),
         ("open optimization", |value| {
-            value["policy"]["optimization"] = json!("best_effort")
+            value["policy"]["optimization"] = json!("best_effort");
         }),
         ("open priority", |value| {
-            value["policy"]["priority"] = json!("urgent")
+            value["policy"]["priority"] = json!("urgent");
         }),
         ("open input kind", |value| {
-            value["steps"][1]["inputs"]["image"] = json!({"kind": "pipe", "step": "gen"})
+            value["steps"][1]["inputs"]["image"] = json!({"kind": "pipe", "step": "gen"});
         }),
         ("unknown value kind", |value| {
-            value["steps"][0]["inputs"]["prompt"]["value"] = json!({"kind": "json", "value": {}})
+            value["steps"][0]["inputs"]["prompt"]["value"] = json!({"kind": "json", "value": {}});
         }),
         ("malformed artifact id", |value| {
             value["steps"][1]["inputs"]["image"] =
                 json!({"kind": "value", "value": {"kind": "artifact", "artifact_id": "abc"}});
         }),
         ("extra ref field", |value| {
-            value["steps"][1]["inputs"]["image"]["extra"] = json!(1)
+            value["steps"][1]["inputs"]["image"]["extra"] = json!(1);
         }),
         ("negative count", |value| {
-            value["steps"][1]["inputs"]["width"]["value"]["value"] = json!(-1)
+            value["steps"][1]["inputs"]["width"]["value"]["value"] = json!(-1);
         }),
     ]
 }
