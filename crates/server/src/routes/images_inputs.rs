@@ -48,17 +48,7 @@ const MINORS_FACING_PHRASES: &[&str] = &[
 /// work. Shared by `/v1/images/generations` (through
 /// [`validate_images_request`]) and `/v1/images/edits`.
 pub(super) fn validate_prompt_safety(prompt: &str) -> Result<(), (String, &'static str)> {
-    let lower = prompt.to_ascii_lowercase();
-    let bytes = lower.as_bytes();
-    let blocked = MINORS_FACING_PHRASES.iter().any(|phrase| {
-        lower.match_indices(phrase).any(|(start, _)| {
-            let end = start + phrase.len();
-            let before = start == 0 || !is_word_byte(bytes[start - 1]);
-            let after = end == bytes.len() || !is_word_byte(bytes[end]);
-            before && after
-        })
-    });
-    if blocked {
+    if minors_match(prompt).is_some() {
         return Err((
             "prompt refused: minors-facing content is not supported".to_owned(),
             "minors_facing_prompt_refused",
@@ -67,6 +57,20 @@ pub(super) fn validate_prompt_safety(prompt: &str) -> Result<(), (String, &'stat
     Ok(())
 }
 
+/// The first tripwire phrase `prompt` contains as a whole-word phrase, if
+/// any (the matched rule a policy-decision record names).
+pub(super) fn minors_match(prompt: &str) -> Option<&'static str> {
+    let lower = prompt.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    MINORS_FACING_PHRASES.iter().copied().find(|phrase| {
+        lower.match_indices(phrase).any(|(start, _)| {
+            let end = start + phrase.len();
+            let before = start == 0 || !is_word_byte(bytes[start - 1]);
+            let after = end == bytes.len() || !is_word_byte(bytes[end]);
+            before && after
+        })
+    })
+}
 fn is_word_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_'
 }

@@ -160,12 +160,8 @@ pub(crate) async fn post_recognize(
     // opt-in + local-only gate follows. Both are 403s — the kind exists in
     // the vocabulary, this deployment refuses it.
     if kind == WorkerRecKind::Face {
-        if req.consent != Some(true) {
-            return openai_error(
-                StatusCode::FORBIDDEN,
-                "face detection requires an explicit per-subject consent assertion (consent: true); see GET /v1/capabilities recognition".to_owned(),
-                Some("face_consent_required"),
-            );
+        if let Some(response) = super::safety::face_decision(&config, req.consent == Some(true)) {
+            return response;
         }
         if !face_serving(&config) {
             return openai_error(

@@ -58,6 +58,12 @@ impl NsfwFacts {
         }
     }
 
+    /// Whether a classifier is configured and the surface is on (the
+    /// `capabilities.nsfw.available` row value at decision time).
+    fn available(&self) -> bool {
+        self.enabled && self.classifier_bin.is_some()
+    }
+
     /// `off` suppresses classification even when the surface is enabled.
     fn classifies(&self) -> bool {
         self.enabled && self.policy != "off"
@@ -76,8 +82,11 @@ pub(crate) enum Decision {
     Skipped,
     /// Classified and allowed through.
     Allowed(NsfwAnnotation),
-    /// Refused by policy `block` before any bundle write.
-    Blocked,
+    /// Refused by policy `block` before any bundle write; carries the score.
+    Blocked {
+        /// The score that reached the threshold.
+        score: f64,
+    },
 }
 
 #[derive(serde::Deserialize)]
@@ -88,7 +97,12 @@ struct ClassifierOutput {
 
 /// Classify one image. `Err` is the reason for a named 501.
 pub(crate) fn classify(bytes: &[u8], extension: &str) -> Result<Decision, String> {
-    let facts = NsfwFacts::current();
+    classify_with(&NsfwFacts::current(), bytes, extension)
+}
+
+/// [`classify`] over facts the caller already snapshotted, so one decision
+/// record pins the exact facts it was judged under.
+fn classify_with(facts: &NsfwFacts, bytes: &[u8], extension: &str) -> Result<Decision, String> {
     if !facts.classifies() {
         return Ok(Decision::Skipped);
     }
@@ -103,7 +117,9 @@ pub(crate) fn classify(bytes: &[u8], extension: &str) -> Result<Decision, String
         ));
     }
     if facts.blocks(output.score) {
-        return Ok(Decision::Blocked);
+        return Ok(Decision::Blocked {
+            score: output.score,
+        });
     }
     Ok(Decision::Allowed(NsfwAnnotation {
         score: output.score,
@@ -112,28 +128,91 @@ pub(crate) fn classify(bytes: &[u8], extension: &str) -> Result<Decision, String
     }))
 }
 
-/// The single decision path for BOTH image routes: classify once, then
-/// return the annotations to record or a named refusal. Keeping the policy
-/// match here means generations and edits cannot diverge, and no decision
-/// can be silently dropped by one route.
-pub(crate) fn classify_for_image(
-    bytes: &[u8],
-    extension: &str,
-) -> Result<Vec<NsfwAnnotation>, (StatusCode, String, &'static str)> {
-    match classify(bytes, extension) {
-        Ok(Decision::Skipped) => Ok(Vec::new()),
-        Ok(Decision::Allowed(annotation)) => Ok(vec![annotation]),
-        Ok(Decision::Blocked) => Err((
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "image blocked by the configured NSFW policy".to_owned(),
-            "nsfw_blocked",
-        )),
-        Err(message) => Err((
-            StatusCode::NOT_IMPLEMENTED,
-            message,
-            "nsfw_classifier_unavailable",
-        )),
+/// The facts one NSFW decision was judged under: the `capabilities.nsfw`
+/// row at decision time plus the score the classifier produced.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct NsfwGateRecord {
+    /// A classifier is configured and the surface is on.
+    pub available: bool,
+    /// Policy knob in force (`block` | `flag` | `off`).
+    pub policy: String,
+    /// Threshold the score was judged against.
+    pub threshold: f64,
+    /// Classifier model version pin.
+    pub model_version: String,
+    /// The classifier score, when one was produced.
+    pub score: Option<f64>,
+}
+
+/// Why an image was refused.
+#[derive(Debug)]
+pub(crate) enum JudgedRefusal {
+    /// Policy `block` refused the rendered image.
+    Blocked,
+    /// The classifier could not run (a named 501 upstream).
+    Unavailable(String),
+}
+
+impl JudgedRefusal {
+    /// The `(status, message, code)` both image routes answer with.
+    pub(crate) fn response(self) -> (StatusCode, String, &'static str) {
+        match self {
+            Self::Blocked => (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "image blocked by the configured NSFW policy".to_owned(),
+                "nsfw_blocked",
+            ),
+            Self::Unavailable(message) => (
+                StatusCode::NOT_IMPLEMENTED,
+                message,
+                "nsfw_classifier_unavailable",
+            ),
+        }
     }
+}
+
+/// One classified image: the gate facts, the annotations to record, and the
+/// refusal (if any).
+#[derive(Debug)]
+pub(crate) struct JudgedImage {
+    /// Facts the decision was judged under.
+    pub gate: NsfwGateRecord,
+    /// Annotations to record (one when classified, none otherwise).
+    pub annotations: Vec<NsfwAnnotation>,
+    /// Why the image is refused, when it is.
+    pub refusal: Option<JudgedRefusal>,
+}
+
+/// The single decision path for BOTH image routes: classify once, then
+/// return the annotations to record and the gate facts, or the named
+/// refusal. Keeping the policy match here means generations and edits
+/// cannot diverge, and no decision can be silently dropped by one route.
+pub(crate) fn classify_for_image(bytes: &[u8], extension: &str) -> JudgedImage {
+    let facts = NsfwFacts::current();
+    let mut judged = JudgedImage {
+        gate: NsfwGateRecord {
+            available: facts.available(),
+            policy: facts.policy.clone(),
+            threshold: facts.threshold,
+            model_version: facts.model_version.clone(),
+            score: None,
+        },
+        annotations: Vec::new(),
+        refusal: None,
+    };
+    match classify_with(&facts, bytes, extension) {
+        Ok(Decision::Skipped) => {}
+        Ok(Decision::Allowed(annotation)) => {
+            judged.gate.score = Some(annotation.score);
+            judged.annotations.push(annotation);
+        }
+        Ok(Decision::Blocked { score }) => {
+            judged.gate.score = Some(score);
+            judged.refusal = Some(JudgedRefusal::Blocked);
+        }
+        Err(message) => judged.refusal = Some(JudgedRefusal::Unavailable(message)),
+    }
+    judged
 }
 
 /// The named `nsfw` annotation recorded in a bundle's sidecar.

@@ -173,6 +173,8 @@ pub const DEFAULT_GC_TTL: Duration = Duration::from_hours(7 * 24);
 /// `[jobs] gc_max_bytes` / `HONKBOX_GC_MAX_BYTES`).
 pub const DEFAULT_GC_MAX_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 
+#[path = "jobs/policy_decisions.rs"]
+pub(crate) mod policy_decisions;
 /// Bundle inputs: everything the sidecar records.
 #[derive(Debug, Clone)]
 pub struct BundleInputs {
@@ -314,6 +316,7 @@ pub fn write_bundle(
         image_bytes,
         elapsed_ms,
         &BundleMediaMeta::default(),
+        None,
     )
 }
 
@@ -325,11 +328,25 @@ pub fn write_bundle_with_media(
     image_bytes: &[u8],
     elapsed_ms: u64,
     media: &BundleMediaMeta<'_>,
+    policy: Option<&mut policy_decisions::PolicyDecisionLog>,
 ) -> Result<PathBuf, String> {
     let dir = data_dir.join("jobs").join(ulid::Ulid::new().to_string());
     fs::create_dir_all(&dir)
         .map_err(|e| format!("cannot create job dir {}: {e}", dir.display()))?;
-    write_bundle_into_with_media(&dir, inputs, image_bytes, elapsed_ms, media)?;
+    if let Some(log) = policy.as_deref_mut()
+        && !log.is_empty()
+    {
+        log.flush(&dir)?;
+    }
+    let pointer = policy.as_ref().and_then(|log| log.pointer());
+    write_bundle_into_with_media(
+        &dir,
+        inputs,
+        image_bytes,
+        elapsed_ms,
+        media,
+        pointer.as_ref(),
+    )?;
     Ok(dir)
 }
 
@@ -438,6 +455,7 @@ pub fn write_bundle_into(
         image_bytes,
         elapsed_ms,
         &BundleMediaMeta::default(),
+        None,
     )
 }
 
@@ -449,6 +467,7 @@ pub fn write_bundle_into_with_media(
     image_bytes: &[u8],
     elapsed_ms: u64,
     media: &BundleMediaMeta<'_>,
+    policy: Option<&policy_decisions::PolicyPointer>,
 ) -> Result<(), String> {
     let master_bytes = if inputs.format == honkbox_sd_core::OutputFormat::Jpeg {
         media.master_png
@@ -475,6 +494,7 @@ pub fn write_bundle_into_with_media(
         0,
         image_metadata::MANIFEST_NAME,
         None,
+        policy,
     )?;
     let manifest = build_image_media_manifest(inputs, image_bytes, master_bytes, media);
     let manifest_bytes = manifest.to_canonical_bytes()?;
@@ -651,6 +671,7 @@ fn write_bundle_variant(
     index: usize,
     manifest_name: &str,
     grid_cell: Option<&serde_json::Value>,
+    policy: Option<&policy_decisions::PolicyPointer>,
 ) -> Result<(), String> {
     let size = format!("{}x{}", inputs.width, inputs.height);
     let stem = format!("final_{index:02}");
@@ -687,6 +708,7 @@ fn write_bundle_variant(
         "recipe": inputs.recipe,
         "hires": inputs.hires,
         "annotations": inputs.annotations,
+        "policy_decisions": policy,
         "inputs_sha256": inputs_sha256,
         "elapsed_ms": elapsed_ms,
     });
@@ -698,7 +720,17 @@ fn write_bundle_variant(
     // never a sidecar that makes a half-written bundle look complete.
     write_atomic(dir, &art, image_bytes)?;
     if !image_bytes.is_empty() {
-        let manifest = image_metadata::unsigned_manifest(inputs);
+        let mut manifest = image_metadata::unsigned_manifest(inputs);
+        if let Some(pointer) = policy
+            && let Some(assertions) = manifest
+                .get_mut("assertions")
+                .and_then(serde_json::Value::as_array_mut)
+        {
+            assertions.push(serde_json::json!({
+                "label": "honkbox.policy_decisions",
+                "data": pointer,
+            }));
+        }
         write_atomic(
             dir,
             manifest_name,
@@ -731,7 +763,7 @@ pub fn write_batch_bundle(
     elapsed_ms: u64,
 ) -> Result<PathBuf, String> {
     write_batch_bundle_with_meta(
-        data_dir, inputs, images, indices, sheet, elapsed_ms, None, None,
+        data_dir, inputs, images, indices, sheet, elapsed_ms, None, None, None,
     )
 }
 
@@ -748,6 +780,7 @@ pub fn write_batch_bundle_with_meta(
     elapsed_ms: u64,
     cell_extras: Option<&[serde_json::Value]>,
     sheet_grid_meta: Option<&serde_json::Value>,
+    policy: Option<&policy_decisions::PolicyPointer>,
 ) -> Result<PathBuf, String> {
     let dir = data_dir.join("jobs").join(ulid::Ulid::new().to_string());
     fs::create_dir_all(&dir)
@@ -758,7 +791,7 @@ pub fn write_batch_bundle_with_meta(
         let slot = usize::try_from(*index).unwrap_or(position);
         let manifest = format!("final_{slot:02}_c2pa_manifest.json");
         let cell_extra = cell_extras.and_then(|extras| extras.get(position));
-        write_bundle_variant(&dir, input, bytes, elapsed_ms, slot, &manifest, cell_extra)?;
+        write_bundle_variant(&dir, input, bytes, elapsed_ms, slot, &manifest, cell_extra, policy)?;
     }
     if !sheet.is_empty() {
         write_atomic(&dir, "contact_sheet.png", sheet)?;

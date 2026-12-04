@@ -257,13 +257,19 @@ pub(super) fn write_generation_bundle_with_media(
     bytes: &[u8],
     elapsed_ms: u64,
     media: &crate::jobs::BundleMediaMeta<'_>,
+    policy: &mut crate::jobs::policy_decisions::PolicyDecisionLog,
 ) {
     let Some(data_dir) = &config.data_dir else {
         return;
     };
-    if let Err(err) =
-        crate::jobs::write_bundle_with_media(data_dir, inputs, bytes, elapsed_ms, media)
-    {
+    if let Err(err) = crate::jobs::write_bundle_with_media(
+        data_dir,
+        inputs,
+        bytes,
+        elapsed_ms,
+        media,
+        Some(policy),
+    ) {
         tracing::warn!(error = %err, "job bundle write failed for HTTP generation");
     }
 }
@@ -276,13 +282,21 @@ pub(super) fn write_generation_bundle_strict_with_media(
     bytes: &[u8],
     elapsed_ms: u64,
     media: &crate::jobs::BundleMediaMeta<'_>,
+    policy: &mut crate::jobs::policy_decisions::PolicyDecisionLog,
 ) -> Result<String, String> {
     let data_dir = config
         .data_dir
         .as_ref()
         .ok_or_else(|| "artifact delivery requires a configured data dir".to_owned())?;
-    let dir = crate::jobs::write_bundle_with_media(data_dir, inputs, bytes, elapsed_ms, media)
-        .map_err(|err| format!("job bundle write failed: {err}"))?;
+    let dir = crate::jobs::write_bundle_with_media(
+        data_dir,
+        inputs,
+        bytes,
+        elapsed_ms,
+        media,
+        Some(policy),
+    )
+    .map_err(|err| format!("job bundle write failed: {err}"))?;
     Ok(dir.to_string_lossy().into_owned())
 }
 /// Contact-sheet geometry: 128px square thumbnails, at most four columns.
@@ -327,11 +341,13 @@ fn write_batch_bundle_strict(
     elapsed_ms: u64,
     cell_extras: Option<&[serde_json::Value]>,
     sheet_grid_meta: Option<&serde_json::Value>,
+    policy: &mut crate::jobs::policy_decisions::PolicyDecisionLog,
 ) -> Result<String, String> {
     let data_dir = config
         .data_dir
         .as_ref()
         .ok_or_else(|| "artifact delivery requires a configured data dir".to_owned())?;
+    let pointer = policy.pointer();
     let dir = crate::jobs::write_batch_bundle_with_meta(
         data_dir,
         inputs,
@@ -341,8 +357,11 @@ fn write_batch_bundle_strict(
         elapsed_ms,
         cell_extras,
         sheet_grid_meta,
+        pointer.as_ref(),
     )
     .map_err(|err| format!("job batch bundle write failed: {err}"))?;
+    crate::jobs::policy_decisions::attach_to_bundle(&dir, policy)
+        .map_err(|err| format!("job batch policy trail write failed: {err}"))?;
     Ok(dir.to_string_lossy().into_owned())
 }
 
@@ -654,6 +673,9 @@ pub(crate) async fn post_images_generations(
         ) {
             Ok(valid) => valid,
             Err((message, code)) => {
+                if code == "minors_facing_prompt_refused" {
+                    return super::safety::minors_refusal(config, &req.prompt);
+                }
                 return super::openai_error_response(StatusCode::BAD_REQUEST, message, Some(code));
             }
         };
@@ -883,6 +905,10 @@ pub(crate) async fn post_images_generations(
         Ok(pair) => pair,
         Err((status, message)) => return super::openai_error_response(status, message, None),
     };
+    // Safety audit trail (TASK-safety-audit-trail): the prompt decision was
+    // taken above; it is recorded under the job id now that the job exists.
+    let mut policy = crate::jobs::policy_decisions::PolicyDecisionLog::new(job.id().to_owned());
+    let _ = super::safety::minors_decision(&mut policy, &prompt);
     let journal_plan = serde_json::json!({
         "kind": "images",
         "model": slug.as_str(),
@@ -1093,15 +1119,16 @@ pub(crate) async fn post_images_generations(
                 );
             }
         };
-        let annotations = match super::nsfw::classify_for_image(&bytes, format.extension()) {
-            Ok(annotations) => annotations,
-            Err((status, message, code)) => {
-                return with_job_id(
-                    super::openai_error_response(status, message, Some(code)),
-                    job.id(),
-                );
-            }
-        };
+        let annotations =
+            match super::safety::nsfw_decision(config, &mut policy, &bytes, format.extension()) {
+                Ok(annotations) => annotations,
+                Err((status, message, code)) => {
+                    return with_job_id(
+                        super::openai_error_response(status, message, Some(code)),
+                        job.id(),
+                    );
+                }
+            };
         let bundle_annotations = annotations
             .iter()
             .map(super::nsfw::bundle_annotation)
@@ -1185,6 +1212,7 @@ pub(crate) async fn post_images_generations(
                         &bytes,
                         elapsed_ms,
                         &media,
+                        &mut policy,
                     );
                 }
             }
@@ -1242,6 +1270,7 @@ pub(crate) async fn post_images_generations(
                         &bytes,
                         elapsed_ms,
                         &media,
+                        &mut policy,
                     ) {
                         Ok(dir) => dir,
                         Err(message) => {
@@ -1371,6 +1400,7 @@ pub(crate) async fn post_images_generations(
             elapsed_ms,
             cell_extras_slice,
             grid_sheet_meta.as_ref(),
+            &mut policy,
         ) {
             Ok(dir) => bundle = Some(dir),
             Err(err) if delivery == DeliveryMode::Inline => {

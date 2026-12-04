@@ -327,6 +327,9 @@ pub(crate) async fn post_images_edits(
     if let Some(prompt) = edit.prompt.as_deref()
         && let Err((message, code)) = validate_prompt_safety(prompt)
     {
+        if code == "minors_facing_prompt_refused" {
+            return super::safety::minors_refusal(config, prompt);
+        }
         return openai_error_response(StatusCode::BAD_REQUEST, message, Some(code));
     }
     let Some((_, image_bytes)) = edit.image else {
@@ -543,6 +546,10 @@ pub(crate) async fn post_images_edits(
         Ok(pair) => pair,
         Err((status, message)) => return openai_error_response(status, message, None),
     };
+    // Safety audit trail (TASK-safety-audit-trail): record the prompt
+    // decision under the job id now that the job exists.
+    let mut policy = crate::jobs::policy_decisions::PolicyDecisionLog::new(job.id().to_owned());
+    let _ = super::safety::minors_decision(&mut policy, &prompt);
     // Stage the inputs as scratch PNGs (the vendor reads images from
     // paths); both are removed after the generation, on every path below.
     let token = std::time::SystemTime::now()
@@ -648,12 +655,13 @@ pub(crate) async fn post_images_edits(
             );
         }
     };
-    let annotations = match super::nsfw::classify_for_image(&bytes, format.extension()) {
-        Ok(annotations) => annotations,
-        Err((status, message, code)) => {
-            return with_job_id(openai_error_response(status, message, Some(code)), job.id());
-        }
-    };
+    let annotations =
+        match super::safety::nsfw_decision(config, &mut policy, &bytes, format.extension()) {
+            Ok(annotations) => annotations,
+            Err((status, message, code)) => {
+                return with_job_id(openai_error_response(status, message, Some(code)), job.id());
+            }
+        };
     let bundle_annotations = annotations
         .iter()
         .map(super::nsfw::bundle_annotation)
@@ -709,7 +717,14 @@ pub(crate) async fn post_images_edits(
                 init_image_sha256: Some(init_image_sha256.as_str()),
                 ..crate::jobs::BundleMediaMeta::default()
             };
-            write_generation_bundle_with_media(config, &bundle_inputs, &bytes, elapsed_ms, &media);
+            write_generation_bundle_with_media(
+                config,
+                &bundle_inputs,
+                &bytes,
+                elapsed_ms,
+                &media,
+                &mut policy,
+            );
             data.push(ImageB64 {
                 b64_json: base64::engine::general_purpose::STANDARD.encode(&bytes),
             });
@@ -767,6 +782,7 @@ pub(crate) async fn post_images_edits(
                 &bytes,
                 elapsed_ms,
                 &media,
+                &mut policy,
             ) {
                 Ok(dir) => dir,
                 Err(message) => {

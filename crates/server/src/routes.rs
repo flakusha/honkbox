@@ -305,6 +305,9 @@ pub(crate) mod panorama;
 
 #[path = "routes/voice_admission.rs"]
 pub(crate) mod voice_admission;
+
+#[path = "routes/safety.rs"]
+pub(crate) mod safety;
 #[path = "routes/vlm_ocr.rs"]
 pub(super) mod vlm_ocr;
 
