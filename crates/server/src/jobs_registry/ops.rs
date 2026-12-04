@@ -23,6 +23,18 @@ impl Registry {
         model: Option<String>,
         interruptible: bool,
     ) -> JobGuard {
+        self.register_on_device(kind, model, interruptible, None)
+    }
+
+    /// Register one job together with the GPU device label chosen by the
+    /// residency ledger (e.g. `Some("gpu:0")`, or `None` for CPU-only jobs).
+    pub(crate) fn register_on_device(
+        &self,
+        kind: JobKind,
+        model: Option<String>,
+        interruptible: bool,
+        device: Option<String>,
+    ) -> JobGuard {
         let id = format!("job_{}", ulid::Ulid::new());
         let token = CancellationToken::new();
         let started_at_ms = now_ms();
@@ -60,6 +72,7 @@ impl Registry {
             seq: assigned,
             interruptible,
             artifacts: Vec::new(),
+            device,
         };
         self.entries
             .lock()
@@ -124,6 +137,7 @@ impl Registry {
                     artifacts: (!entry.artifacts.is_empty()).then(|| entry.artifacts.clone()),
                     phase: Some(JobPhase::snapshot(cancelled_token).label().to_owned()),
                     cancelled_token: Some(cancelled_token),
+                    device: entry.device.clone(),
                 }
             })
             .collect()

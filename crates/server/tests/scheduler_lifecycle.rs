@@ -161,10 +161,12 @@ fn job_info_additive_fields_are_wire_compatible() {
         artifacts: None,
         phase: None,
         cancelled_token: None,
+        device: None,
     };
     let old = serde_json::to_value(base).expect("serialize");
     assert_eq!(old.get("phase"), None);
     assert_eq!(old.get("cancelled_token"), None);
+    assert_eq!(old.get("device"), None);
     assert_eq!(old["id"], "job_01ARZ3NDEKTSV4RRFFQ69G5FAZ");
 
     let with_phase = JobInfo {
@@ -176,9 +178,43 @@ fn job_info_additive_fields_are_wire_compatible() {
         artifacts: None,
         phase: Some("cancel_requested".to_owned()),
         cancelled_token: Some(true),
+        device: Some("gpu:0".to_owned()),
     };
     let value = serde_json::to_value(with_phase).expect("serialize");
     assert_eq!(value["phase"], "cancel_requested");
     assert_eq!(value["cancelled_token"], true);
+    assert_eq!(value["device"], "gpu:0");
     assert_eq!(value["id"], old["id"], "no existing field renamed");
+}
+
+/// Single-device GPU leases report the chosen device id on `JobInfo`, while
+/// CPU-only jobs omit `device` (`TASK-multi-gpu-device-axis`).
+#[test]
+fn job_registry_surfaces_picked_gpu_device_on_snapshot() {
+    let ledger = honkbox_residency::Ledger::new();
+    let registry = jobs_registry::Registry::default();
+
+    let gpu_lease = ledger
+        .try_acquire(honkbox_residency::ResourceKind::Sd)
+        .expect("default gpu:0 lease");
+    let _gpu_job = registry.register_on_device(
+        jobs_registry::JobKind::Images,
+        Some("comfy:demo.safetensors".to_owned()),
+        true,
+        gpu_lease.device_name().map(str::to_owned),
+    );
+    let cpu_lease = ledger
+        .try_acquire(honkbox_residency::ResourceKind::Cpu)
+        .expect("cpu-only lease");
+    let _cpu_job = registry.register_on_device(
+        jobs_registry::JobKind::ImageOps,
+        None,
+        true,
+        cpu_lease.device_name().map(str::to_owned),
+    );
+
+    let listed = registry.list();
+    assert_eq!(listed.len(), 2);
+    assert_eq!(listed[0].device.as_deref(), Some("gpu:0"));
+    assert_eq!(listed[1].device, None);
 }

@@ -467,6 +467,7 @@ pub(crate) fn capabilities_document(config: &super::AppConfig) -> Capabilities {
                     reserved: admitting_route(kind).is_none(),
                 })
                 .collect(),
+            devices: (!ledger.devices.is_empty()).then_some(ledger.devices),
         },
         openapi: "/v1/openapi.json".to_owned(),
         models: "/v1/models".to_owned(),

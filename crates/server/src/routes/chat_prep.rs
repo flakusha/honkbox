@@ -193,7 +193,8 @@ pub(super) fn admit_then_register(
     interruptible: bool,
 ) -> Result<(crate::admission::GpuLease, crate::jobs_registry::JobGuard), (StatusCode, String)> {
     let lease = acquired?;
-    let job = registry.register(kind, model, interruptible);
+    let device = lease.device_name().map(str::to_owned);
+    let job = registry.register_on_device(kind, model, interruptible, device);
     Ok((lease, job))
 }
 

@@ -35,8 +35,10 @@ use std::fmt::Write as _;
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+mod device;
 mod memory_demand;
 
+pub use device::{DeviceAffinity, DeviceDemand, DeviceId, DeviceSlot, DeviceSlotSnapshot};
 pub use memory_demand::{DemandSource, MemoryDemand};
 
 /// Process-wide ledger shared by every server route in this process. Tests
@@ -164,6 +166,13 @@ impl Demand {
             gpu_slots,
             ..Self::default()
         }
+    }
+
+    /// Attach a [`DeviceAffinity`] preference without breaking [`Demand`]'s
+    /// plain struct-literal ergonomics.
+    #[must_use]
+    pub const fn with_affinity(self, affinity: DeviceAffinity) -> DeviceDemand {
+        DeviceDemand::new(self, affinity)
     }
 }
 
@@ -425,6 +434,9 @@ pub struct Lease<'a> {
     ledger: &'a Ledger,
     kind: ResourceKind,
     demand: Demand,
+    device_id: Option<DeviceId>,
+    device_name: Option<String>,
+    exclusive: bool,
     since: Instant,
 }
 
@@ -435,6 +447,20 @@ impl Lease<'_> {
         self.kind
     }
 
+    /// Device id assigned to this lease (`Some` when `demand.gpu_slots > 0`,
+    /// `None` for CPU-only leases).
+    #[must_use]
+    pub fn device_id(&self) -> Option<DeviceId> {
+        self.device_id
+    }
+
+    /// Human/API device label assigned to this lease (e.g. `"gpu:0"`),
+    /// `None` for CPU-only leases.
+    #[must_use]
+    pub fn device_name(&self) -> Option<&str> {
+        self.device_name.as_deref()
+    }
+
     /// Free the reservation NOW, consuming the lease (the explicit form of
     /// dropping it; the body is `Drop`, so consuming keeps double-release
     /// impossible by construction).
@@ -443,8 +469,13 @@ impl Lease<'_> {
 
 impl Drop for Lease<'_> {
     fn drop(&mut self) {
-        self.ledger
-            .release_lease(self.kind, self.demand, self.since);
+        self.ledger.release_lease(
+            self.kind,
+            self.demand,
+            self.device_id,
+            self.exclusive,
+            self.since,
+        );
     }
 }
 
@@ -518,6 +549,7 @@ struct Waiter {
     id: u64,
     enqueued_at: Instant,
     demand: Demand,
+    affinity: DeviceAffinity,
 }
 
 /// Per-kind counters (fixed 10-wide grids; bounded labels only). Mutated
@@ -583,6 +615,9 @@ struct Inner {
     /// Per-kind committed demand (`ResourceKind::ALL` order); always sums
     /// to `committed` because both are updated under the same lock.
     committed_by_kind: [Committed; 10],
+    /// Per-device slot/VRAM occupancy (single default `gpu:0` unless an
+    /// explicit multi-GPU inventory was injected).
+    devices: Vec<device::DeviceState>,
 }
 
 /// Read-only resource snapshot: the configured capacities, the committed
@@ -620,6 +655,8 @@ pub struct LedgerAdmission {
     pub queue_ttl: Duration,
     /// `(kind, queue_cap)` per kind, in [`ResourceKind::ALL`] order.
     pub queue_caps: Vec<(ResourceKind, usize)>,
+    /// Configured GPU device labels in inventory order (e.g. `["gpu:0"]`).
+    pub devices: Vec<String>,
 }
 
 /// Capability/VRAM-aware resource ledger with per-kind bounded admission
@@ -652,6 +689,7 @@ impl Ledger {
     /// A ledger with an explicit configuration (tests, serve startup).
     #[must_use]
     pub fn with_config(config: LedgerConfig) -> Self {
+        let devices = Self::default_devices(&config.capacities);
         Self {
             inner: Mutex::new(Inner {
                 config,
@@ -661,15 +699,80 @@ impl Ledger {
                 last_release: [const { None }; 10],
                 counters: Counters::default(),
                 committed_by_kind: std::array::from_fn(|_| Committed::default()),
+                devices,
             }),
         }
+    }
+
+    /// A ledger initialized with an explicit GPU device inventory (multi-GPU
+    /// admission and injected-inventory tests). An empty device list falls back
+    /// to the default single-device inventory matching `config.capacities`.
+    #[must_use]
+    pub fn with_devices(mut config: LedgerConfig, devices: Vec<DeviceSlot>) -> Self {
+        let states = if devices.is_empty() {
+            Self::default_devices(&config.capacities)
+        } else {
+            config.capacities.gpu_slots = devices
+                .iter()
+                .fold(0u32, |acc, dev| acc.saturating_add(dev.gpu_slots));
+            devices.into_iter().map(device::DeviceState::new).collect()
+        };
+        Self {
+            inner: Mutex::new(Inner {
+                config,
+                committed: Committed::default(),
+                queues: [const { VecDeque::new() }; 10],
+                next_ticket: 0,
+                last_release: [const { None }; 10],
+                counters: Counters::default(),
+                committed_by_kind: std::array::from_fn(|_| Committed::default()),
+                devices: states,
+            }),
+        }
+    }
+
+    fn default_devices(caps: &Capacities) -> Vec<device::DeviceState> {
+        vec![device::DeviceState::new(DeviceSlot::with_capacity(
+            DeviceId::new(0),
+            "gpu:0",
+            caps.gpu_slots,
+            caps.vram_bytes,
+        ))]
     }
 
     /// Install a resolved configuration. Serve startup calls this once
     /// before the router accepts traffic; mid-traffic swaps are not
     /// supported (already-queued tickets keep their original bounds).
     pub fn configure(&self, config: LedgerConfig) {
-        lock(&self.inner).config = config;
+        let mut inner = lock(&self.inner);
+        if inner.devices.len() <= 1 {
+            inner.devices = Self::default_devices(&config.capacities);
+        }
+        inner.config = config;
+    }
+
+    /// Install an explicit GPU device inventory (updates `capacities.gpu_slots`
+    /// to match the sum of configured device slots).
+    pub fn configure_devices(&self, devices: Vec<DeviceSlot>) {
+        let mut inner = lock(&self.inner);
+        if devices.is_empty() {
+            inner.devices = Self::default_devices(&inner.config.capacities);
+        } else {
+            inner.config.capacities.gpu_slots = devices
+                .iter()
+                .fold(0u32, |acc, dev| acc.saturating_add(dev.gpu_slots));
+            inner.devices = devices.into_iter().map(device::DeviceState::new).collect();
+        }
+    }
+
+    /// Read-only snapshot of every configured GPU device and its current occupancy.
+    #[must_use]
+    pub fn devices(&self) -> Vec<DeviceSlotSnapshot> {
+        lock(&self.inner)
+            .devices
+            .iter()
+            .map(device::DeviceState::snapshot)
+            .collect()
     }
 
     // ------------------------------------------------------------------
@@ -719,22 +822,42 @@ impl Ledger {
         kind: ResourceKind,
         demand: Demand,
     ) -> Result<Lease<'_>, AcquireError> {
+        self.try_acquire_on(kind, DeviceDemand::from(demand))
+    }
+
+    /// Device-aware fast path: honors [`DeviceAffinity`] across the ledger's
+    /// configured device inventory and never assigns two mutually exclusive
+    /// GPU jobs to the same device.
+    pub fn try_acquire_on(
+        &self,
+        kind: ResourceKind,
+        request: DeviceDemand,
+    ) -> Result<Lease<'_>, AcquireError> {
         let mut inner = lock(&self.inner);
-        if inner.config.capacities.oversized(demand) {
+        if let Some(what) = Self::oversized_request(&inner, request) {
             inner.counters.rejections_capacity[kind.slot()] += 1;
-            return Err(AcquireError::Oversized {
-                what: Self::oversized_what(&inner.config, demand),
-            });
+            return Err(AcquireError::Oversized { what });
         }
         if Self::exclusive_conflict(&inner, kind) {
             inner.counters.rejections_busy[kind.slot()] += 1;
             return Err(AcquireError::Busy);
         }
-        if inner.config.capacities.exhausted(&inner.committed, demand) {
+        if inner
+            .config
+            .capacities
+            .exhausted(&inner.committed, request.demand)
+        {
             inner.counters.rejections_busy[kind.slot()] += 1;
             return Err(AcquireError::Busy);
         }
-        Ok(Self::grant(self, &mut inner, kind, demand))
+        let picked = match Self::pick_device(&inner, kind, request) {
+            Ok(picked) => picked,
+            Err(()) => {
+                inner.counters.rejections_busy[kind.slot()] += 1;
+                return Err(AcquireError::Busy);
+            }
+        };
+        Ok(Self::grant(self, &mut inner, kind, request.demand, picked))
     }
 
     /// Join the bounded admission queue for `kind`: `Ok(Ticket)` to poll
@@ -754,12 +877,20 @@ impl Ledger {
         kind: ResourceKind,
         demand: Demand,
     ) -> Result<Ticket<'_>, EnqueueError> {
+        self.enqueue_on(kind, DeviceDemand::from(demand))
+    }
+
+    /// Queue with a caller-supplied demand and [`DeviceAffinity`]; the waiter
+    /// carries both through to the grant.
+    pub fn enqueue_on(
+        &self,
+        kind: ResourceKind,
+        request: DeviceDemand,
+    ) -> Result<Ticket<'_>, EnqueueError> {
         let mut inner = lock(&self.inner);
-        if inner.config.capacities.oversized(demand) {
+        if let Some(what) = Self::oversized_request(&inner, request) {
             inner.counters.rejections_capacity[kind.slot()] += 1;
-            return Err(EnqueueError::Oversized {
-                what: Self::oversized_what(&inner.config, demand),
-            });
+            return Err(EnqueueError::Oversized { what });
         }
         let queue_cap = inner.config.kinds[kind.slot()].queue_cap;
         let retry_after = inner.config.kinds[kind.slot()].ttl;
@@ -772,7 +903,8 @@ impl Ledger {
         inner.queues[kind.slot()].push_back(Waiter {
             id,
             enqueued_at: Instant::now(),
-            demand,
+            demand: request.demand,
+            affinity: request.affinity,
         });
         inner.counters.queue_depth[kind.slot()] =
             u64::try_from(inner.queues[kind.slot()].len()).unwrap_or(u64::MAX);
@@ -783,13 +915,103 @@ impl Ledger {
         })
     }
 
-    /// One-way deferral: an exclusive kind (long training) refuses to start
-    /// while ANY lease is live, so interactive work always keeps the box.
-    /// Running interactive work is NOT blocked by training — with one slot
-    /// capacity already handles that, and CPU-only kinds must keep working.
-    /// The running counters are per-kind and updated under the same lock.
+    /// Check whether `request` can ever fit global capacities and the targeted
+    /// device affinity.
+    fn oversized_request(inner: &Inner, request: DeviceDemand) -> Option<&'static str> {
+        let demand = request.demand;
+        if inner.config.capacities.oversized(demand) {
+            return Some(Self::oversized_what(&inner.config, demand));
+        }
+        if demand.gpu_slots == 0 {
+            return None;
+        }
+        match request.affinity {
+            DeviceAffinity::Only(target) => {
+                let Some(dev) = inner.devices.iter().find(|d| d.slot.id == target) else {
+                    return Some("device affinity");
+                };
+                if !dev.fits_capacity(demand) {
+                    return Some(
+                        if u64::from(demand.gpu_slots) > u64::from(dev.slot.gpu_slots) {
+                            "gpu slots"
+                        } else {
+                            "vram budget"
+                        },
+                    );
+                }
+            }
+            DeviceAffinity::Any | DeviceAffinity::Prefer(_) => {
+                if !inner.devices.iter().any(|d| d.fits_capacity(demand)) {
+                    return Some("gpu slots");
+                }
+            }
+        }
+        None
+    }
+
+    /// Pick one device index from `inner.devices` matching `request.affinity`
+    /// that can admit `request.demand` right now. Returns `Ok(None)` for
+    /// CPU-only requests (`gpu_slots == 0`), `Ok(Some(idx))` when a GPU device
+    /// is selected, or `Err(())` when matching devices are transiently busy.
+    fn pick_device(
+        inner: &Inner,
+        kind: ResourceKind,
+        request: DeviceDemand,
+    ) -> Result<Option<usize>, ()> {
+        if request.demand.gpu_slots == 0 {
+            return Ok(None);
+        }
+        let exclusive = inner.config.kinds[kind.slot()].exclusive;
+        let multi_device = inner.devices.len() > 1;
+        match request.affinity {
+            DeviceAffinity::Only(target) => inner
+                .devices
+                .iter()
+                .position(|d| {
+                    d.slot.id == target && d.can_admit(request.demand, exclusive, multi_device)
+                })
+                .map(Some)
+                .ok_or(()),
+            DeviceAffinity::Prefer(target) => {
+                if let Some(idx) = inner.devices.iter().position(|d| {
+                    d.slot.id == target && d.can_admit(request.demand, exclusive, multi_device)
+                }) {
+                    return Ok(Some(idx));
+                }
+                Self::pick_least_loaded_device(inner, request.demand, exclusive, multi_device)
+                    .map(Some)
+                    .ok_or(())
+            }
+            DeviceAffinity::Any => {
+                Self::pick_least_loaded_device(inner, request.demand, exclusive, multi_device)
+                    .map(Some)
+                    .ok_or(())
+            }
+        }
+    }
+
+    fn pick_least_loaded_device(
+        inner: &Inner,
+        demand: Demand,
+        exclusive: bool,
+        multi_device: bool,
+    ) -> Option<usize> {
+        inner
+            .devices
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| d.can_admit(demand, exclusive, multi_device))
+            .min_by_key(|(idx, d)| (d.committed_gpu_slots, *idx))
+            .map(|(idx, _)| idx)
+    }
+
+    /// One-way deferral: on the default single-device ledger, an exclusive kind
+    /// (long training) refuses to start while ANY lease is live, so interactive
+    /// work always keeps the box. On a multi-device ledger, per-device
+    /// exclusivity in [`pick_device`] isolates exclusive jobs onto idle GPUs.
     fn exclusive_conflict(inner: &Inner, kind: ResourceKind) -> bool {
-        inner.config.kinds[kind.slot()].exclusive
+        inner.devices.len() <= 1
+            && inner.config.kinds[kind.slot()].exclusive
             && inner.counters.running.iter().any(|&running| running > 0)
     }
 
@@ -801,7 +1023,21 @@ impl Ledger {
         inner: &mut Inner,
         kind: ResourceKind,
         demand: Demand,
+        device_idx: Option<usize>,
     ) -> Lease<'a> {
+        let exclusive = inner.config.kinds[kind.slot()].exclusive;
+        let (device_id, device_name) = if let Some(idx) = device_idx {
+            let dev = &mut inner.devices[idx];
+            dev.committed_gpu_slots += demand.gpu_slots;
+            dev.committed_vram_bytes += demand.vram_bytes;
+            dev.running_leases += 1;
+            if exclusive {
+                dev.exclusive_held = true;
+            }
+            (Some(dev.slot.id), Some(dev.slot.name.clone()))
+        } else {
+            (None, None)
+        };
         inner.committed.add(demand);
         inner.committed_by_kind[kind.slot()].add(demand);
         inner.counters.admissions[kind.slot()] += 1;
@@ -810,6 +1046,9 @@ impl Ledger {
             ledger,
             kind,
             demand,
+            device_id,
+            device_name,
+            exclusive,
             since: Instant::now(),
         };
         Self::note_vram_pressure(inner, kind);
@@ -845,8 +1084,25 @@ impl Ledger {
     }
 
     /// Release one lease's demand (from `Lease::drop`) + hold-time metric.
-    fn release_lease(&self, kind: ResourceKind, demand: Demand, since: Instant) {
+    fn release_lease(
+        &self,
+        kind: ResourceKind,
+        demand: Demand,
+        device_id: Option<DeviceId>,
+        exclusive: bool,
+        since: Instant,
+    ) {
         let mut inner = lock(&self.inner);
+        if let Some(id) = device_id
+            && let Some(dev) = inner.devices.iter_mut().find(|d| d.slot.id == id)
+        {
+            dev.committed_gpu_slots = dev.committed_gpu_slots.saturating_sub(demand.gpu_slots);
+            dev.committed_vram_bytes = dev.committed_vram_bytes.saturating_sub(demand.vram_bytes);
+            dev.running_leases = dev.running_leases.saturating_sub(1);
+            if exclusive {
+                dev.exclusive_held = false;
+            }
+        }
         inner.committed.sub(demand);
         inner.committed_by_kind[kind.slot()].sub(demand);
         inner.last_release[kind.slot()] = Some(Instant::now());
@@ -879,19 +1135,26 @@ impl Ledger {
                 u64::try_from(inner.queues[slot].len()).unwrap_or(u64::MAX);
             return PollOutcome::Expired;
         }
-        let demand = inner.queues[slot][0].demand;
-        if inner.config.capacities.exhausted(&inner.committed, demand)
+        let request =
+            DeviceDemand::new(inner.queues[slot][0].demand, inner.queues[slot][0].affinity);
+        if inner
+            .config
+            .capacities
+            .exhausted(&inner.committed, request.demand)
             || Self::exclusive_conflict(&inner, kind)
         {
             return PollOutcome::Waiting;
         }
+        let Ok(picked) = Self::pick_device(&inner, kind, request) else {
+            return PollOutcome::Waiting;
+        };
         inner.queues[slot].pop_front();
         inner.counters.queue_depth[slot] =
             u64::try_from(inner.queues[slot].len()).unwrap_or(u64::MAX);
         inner.counters.wait_count[slot] += 1;
         let waited = u64::try_from(enqueued_at.elapsed().as_nanos()).unwrap_or(u64::MAX);
         inner.counters.wait_ns[slot] = inner.counters.wait_ns[slot].saturating_add(waited);
-        PollOutcome::Granted(Self::grant(self, &mut inner, kind, demand))
+        PollOutcome::Granted(Self::grant(self, &mut inner, kind, request.demand, picked))
     }
 
     /// Cancel a queued ticket: remove it before it can ever acquire.
@@ -1016,6 +1279,7 @@ impl Ledger {
                 .iter()
                 .map(|kind| (*kind, inner.config.kinds[kind.slot()].queue_cap))
                 .collect(),
+            devices: inner.devices.iter().map(|d| d.slot.name.clone()).collect(),
         }
     }
 
@@ -1199,3 +1463,8 @@ mod property_tests;
 #[cfg(test)]
 #[path = "resource_snapshot_tests.rs"]
 mod resource_snapshot_tests;
+
+/// Multi-GPU device-axis & affinity contract (`TASK-multi-gpu-device-axis`).
+#[cfg(test)]
+#[path = "device_tests.rs"]
+mod device_tests;

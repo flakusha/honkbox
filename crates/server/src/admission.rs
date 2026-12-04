@@ -40,7 +40,9 @@ use tokio::sync::Notify;
 use crate::config::MAX_QUEUE_WAIT;
 use crate::jobs::{AdmissionOutcome, JobPhase};
 use crate::metrics::{self, BusyReason};
-use honkbox_residency::{AcquireError, Demand, EnqueueError, PollOutcome, ResourceKind};
+use honkbox_residency::{
+    AcquireError, Demand, DeviceDemand, DeviceId, EnqueueError, PollOutcome, ResourceKind,
+};
 
 /// Resolved `[server] queue_wait_secs`; `Duration::ZERO` disables queueing.
 static QUEUE_WAIT: LazyLock<RwLock<Duration>> = LazyLock::new(|| RwLock::new(Duration::ZERO));
@@ -107,6 +109,15 @@ pub(crate) async fn acquire_with_demand(
     kind: ResourceKind,
     demand: Demand,
 ) -> Result<GpuLease, (StatusCode, String)> {
+    acquire_inner(kind, Some(DeviceDemand::from(demand)))
+        .await
+        .map(|(lease, _)| lease)
+}
+
+pub(crate) async fn acquire_on(
+    kind: ResourceKind,
+    demand: DeviceDemand,
+) -> Result<GpuLease, (StatusCode, String)> {
     acquire_inner(kind, Some(demand))
         .await
         .map(|(lease, _)| lease)
@@ -119,19 +130,19 @@ pub(crate) async fn acquire_with_demand_outcome(
     kind: ResourceKind,
     demand: Demand,
 ) -> Result<(GpuLease, AdmissionOutcome), (StatusCode, String)> {
-    acquire_inner(kind, Some(demand)).await
+    acquire_inner(kind, Some(DeviceDemand::from(demand))).await
 }
 
 /// Shared implementation. `None` keeps the kind-only wrappers byte-identical
 /// for existing callers; `Some` routes both the fast path and the queue
-/// through the demand-bearing ledger API.
+/// through the device/demand-bearing ledger API.
 async fn acquire_inner(
     kind: ResourceKind,
-    demand: Option<Demand>,
+    demand: Option<DeviceDemand>,
 ) -> Result<(GpuLease, AdmissionOutcome), (StatusCode, String)> {
     let ledger = honkbox_residency::global();
     let try_acquire = || match demand {
-        Some(demand) => ledger.try_acquire_with_demand(kind, demand),
+        Some(demand) => ledger.try_acquire_on(kind, demand),
         None => ledger.try_acquire(kind),
     };
     // Fast path first, always: idle capacity never waits behind machinery.
@@ -157,7 +168,7 @@ async fn acquire_inner(
     // Claim a place in the kind's bounded queue; overflow is the 429
     // `queue_full` contract (the ledger counted the rejection).
     let enqueue = || match demand {
-        Some(demand) => ledger.enqueue_with_demand(kind, demand),
+        Some(demand) => ledger.enqueue_on(kind, demand),
         None => ledger.enqueue(kind),
     };
     let ticket = match enqueue() {
@@ -278,6 +289,25 @@ pub(crate) struct GpuLease {
 impl GpuLease {
     fn held(lease: honkbox_residency::Lease<'static>) -> Self {
         Self { inner: Some(lease) }
+    }
+
+    /// Device id selected by the residency ledger for this lease (`None` for
+    /// CPU-only leases).
+    #[allow(dead_code)]
+    #[must_use]
+    pub(crate) fn device_id(&self) -> Option<DeviceId> {
+        self.inner
+            .as_ref()
+            .and_then(honkbox_residency::Lease::device_id)
+    }
+
+    /// Device label selected by the residency ledger (e.g. `"gpu:0"`), `None`
+    /// for CPU-only leases.
+    #[must_use]
+    pub(crate) fn device_name(&self) -> Option<&str> {
+        self.inner
+            .as_ref()
+            .and_then(honkbox_residency::Lease::device_name)
     }
 }
 

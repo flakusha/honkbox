@@ -447,6 +447,10 @@ pub struct QueueCapabilities {
     /// One row per admission kind (fixed vocabulary), with its bounded
     /// queue length and TTL — a client can size its own retry cadence.
     pub kinds: Vec<QueueKindCapacity>,
+    /// Configured GPU device ids exposed by the residency ledger (e.g.
+    /// `["gpu:0"]`); additive field, omitted when empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub devices: Option<Vec<String>>,
 }
 
 /// Per-kind admission queue row (`QueueCapabilities::kinds`).

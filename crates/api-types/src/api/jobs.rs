@@ -62,6 +62,10 @@ pub struct JobInfo {
     /// Independent of `interruptible` and of whether work stopped early.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cancelled_token: Option<bool>,
+    /// GPU device id picked by the residency ledger for this job (e.g. `"gpu:0"`),
+    /// absent for CPU-only jobs that hold no GPU slot (additive).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
 }
 
 /// `GET /v1/jobs` response: OpenAI-style list envelope over in-flight GPU

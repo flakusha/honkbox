@@ -114,6 +114,9 @@ pub(super) struct JobEntry {
     pub(super) interruptible: bool,
     /// Artifact identities emitted so far (bounded, emission order).
     pub(super) artifacts: Vec<JobArtifactRef>,
+    /// GPU device id selected by the residency ledger (e.g. `"gpu:0"`),
+    /// `None` for CPU-only jobs.
+    pub(super) device: Option<String>,
 }
 
 impl JobEntry {
