@@ -71,6 +71,7 @@ mod swap;
 mod texture_postprocess;
 
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, LazyLock, RwLock};
 use std::time::Duration;
 
@@ -78,7 +79,7 @@ use honkbox_api_types::{BitExactVersionPin, DeterminismProfile, ModelCatalog, Mo
 use honkbox_audio_worker::{StubStt, StubTts};
 use honkbox_llm_worker::StubLlm;
 use honkbox_sd_core::{
-    OutputFormat, RawImage, SD_CPP_BACKEND_ID, SdError, SdPipeline, Txt2ImgRequest,
+    GeneratedImage, OutputFormat, SD_CPP_BACKEND_ID, SdError, SdPipeline, Txt2ImgRequest,
 };
 use jobs::{BundleInputs, OpsBundleInputs, OpsInputRecord, OpsOutputRecord, determinism};
 use listener::TestServer;
@@ -99,7 +100,11 @@ impl SdPipeline for FakeGpuSd {
         SD_CPP_BACKEND_ID
     }
 
-    fn generate(&self, _req: &Txt2ImgRequest) -> Result<RawImage, SdError> {
+    fn generate(
+        &self,
+        _req: &Txt2ImgRequest,
+        _cancel: &AtomicBool,
+    ) -> Result<GeneratedImage, SdError> {
         Err(SdError::Backend("fake gpu backend does not execute".into()))
     }
 }
