@@ -394,7 +394,7 @@ use self::images_edit::{__path_post_images_edits, post_images_edits};
 use self::images_generate::{
     __path_post_images_generations, GenerateFailure, IMAGE_SEED_BASE, IMAGE_STEPS,
     generate_image_bytes, image_cancel_before_start, image_cancel_mid_generation,
-    image_scheduler_name, new_image_cancel_flag, post_images_generations, write_generation_bundle,
+    image_scheduler_name, new_image_cancel_flag, post_images_generations,
 };
 #[allow(unused_imports)]
 use self::images_inputs::{

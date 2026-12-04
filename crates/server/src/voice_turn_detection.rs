@@ -308,11 +308,6 @@ impl VoiceTurnDetector {
         matches!(self.state, DetectorState::InTurn { .. })
     }
 
-    /// Clear any active turn and hangover timers without resetting the replay stream.
-    pub fn reset(&mut self) {
-        self.state = DetectorState::Idle;
-    }
-
     /// Ingest one ordered STT partial transcript.
     pub fn ingest_partial(&mut self, partial: SttPartial) -> Result<(), TurnDetectorError> {
         if let Some(last) = self.last_partial_seq
