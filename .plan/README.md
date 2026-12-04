@@ -23,8 +23,14 @@ behavior is defined by repository code; ticket status is a claim to verify.
 | `interconnect.md` | Generated epic/ticket/path relationship index |
 | `code-map.json` | Generated code-to-plan ownership map |
 
-Generated artifacts are owned by their generators: gitignored, regenerated
-locally with `giwt sync` / `giwt plan`, and never committed or hand-edited.
+Generated artifacts are owned by the honkbox plan-index generator
+(`scripts/plan-index.ts`): gitignored, regenerated atomically from one input
+snapshot with `bun run plan:index`, checked with `bun run plan:index:check`,
+and never committed or hand-edited. `bun run plan:code-map <path>` queries the
+derived `crates/` / `packages/` / `scripts/` / `vendor_patches/` ownership map.
+Any missing, stale, or partially written artifact fails `plan:index:check`
+(exit 1); staging failures roll back temp files and leave the previous complete
+artifact set intact.
 
 ## Categories
 
@@ -70,6 +76,10 @@ Research: <evidence references>
 
 ## Validation
 
+- `bun run plan:index` (regenerate all seven gitignored `.plan/` index artifacts atomically)
+- `bun run plan:index:check` (byte-identical freshness gate; fails on missing or stale output)
+- `bun run plan:index:validate` (validate plain headers, canonical statuses, and epic bindings)
+- `bun run plan:code-map <path>` (query owning tickets/epics for real repo paths, e.g. `crates/server/src/swap.rs`)
 - `giwt plan check-links`
 - `bun run audit:plan-refs`
 - `bunx markdownlint-cli2 <changed .plan markdown files>`
