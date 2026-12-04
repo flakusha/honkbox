@@ -25,6 +25,12 @@ Licensing: neural-network weight/tokenizer license and inference-use applicabili
 
 ## Outcome
 
+- Scan wiring: `honkbox_registry::catalog` (the catalog path over `scan_roots`) now runs `group_split_gguf`, so a complete `*-00001-of-000NN.gguf` set under an LLM root probes as ONE `CatalogEntry` (`path` = part 1, `bytes` = sum of parts) with `components[]` (`SplitGgufComponent { path, slug, bytes, part_index, part_total }`, omitted when empty). Incomplete sets and lone parts stay one entry per file. Grouping is restricted to LLM roots; ComfyUI files are untouched.
+- No `ModelProvenance.components[]` type exists in this codebase (checked `crates/registry` and `crates/api-types`), so `CatalogEntry.components` is the shape.
+- Test: `catalog_groups_complete_split_gguf_sets` in `crates/registry/src/tests.rs` (existing harness): three header-only parts to one entry, three ordered components, summed bytes, header still probed; removing one part gives two ungrouped entries.
+- Clean cutover: `honkbox_registry::run_gguf_merge` and `SplitGgufError::MergeFailed` deleted; `crates/server/src/gguf_merge_cli.rs` is the only merge implementation.
+- Still unmet / risks: uncompiled/unrun under no-cargo order; the SERVER does not use `registry::catalog` - `routes/catalog.rs::refresh_catalog` calls `scan_roots` and maps `CatalogEntry::from` per file, so `/v1/models` and slug resolution still list every part separately and carry no `components`; the real-binary merge leg stays `#[ignore]` opt-in.
+
 written, UNVERIFIED (no build/test by operator order).
 
 - Added `crates/registry/src/split_gguf.rs` (`parse_split_gguf_filename`, `group_split_gguf`, `merge_output_path`, `run_gguf_merge`, `GroupedModelEntry`, `SplitGgufComponent`, `SplitGgufError`) and re-exported from `crates/registry/src/lib.rs`.

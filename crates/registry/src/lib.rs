@@ -24,9 +24,7 @@ pub use db::env_db_path as registry_db_path;
 pub use db::{AliasRow, DB_ENV, Db, DbError, DbResult, EntryOverride, SCHEMA_VERSION};
 pub use metadata::probe_model_file;
 pub use metadata::probe_quant_label;
-pub use metadata::{
-    GgufMetadata, ModelFileMetadata, SafetensorsMetadata, probe_tensor_count,
-};
+pub use metadata::{GgufMetadata, ModelFileMetadata, SafetensorsMetadata, probe_tensor_count};
 pub use provenance::{
     CONVERTER_REVISION_MISMATCH, Confidence, ConversionProvenance, CuratedIdentity, IdentityStatus,
     PROBE_VERSION, PROVENANCE_SCHEMA_VERSION, ProvenanceRecord, evaluate, evaluate_converted,
@@ -38,7 +36,7 @@ pub use presets::{
 };
 pub use split_gguf::{
     GroupedModelEntry, SplitGgufComponent, SplitGgufError, SplitGgufPart, group_split_gguf,
-    merge_output_path, parse_split_gguf_filename, run_gguf_merge,
+    merge_output_path, parse_split_gguf_filename,
 };
 
 /// Which kind of root a model file was found under.
@@ -198,6 +196,11 @@ pub struct CatalogEntry {
     /// Optional header-derived metadata (GGUF / safetensors), probed at
     /// catalog-build time; `None` for other extensions or unreadable headers.
     pub metadata: Option<ModelFileMetadata>,
+    /// Split-GGUF parts (`*-00001-of-000NN.gguf`) this entry groups: empty for
+    /// a normal single file, `1..=total` in order for a complete set (the
+    /// entry then IS the set: `path` is part 1, `bytes` the sum of all parts).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub components: Vec<split_gguf::SplitGgufComponent>,
 }
 
 /// Reads a few KB of header per file (GGUF/safetensors probing, see
@@ -216,6 +219,7 @@ impl From<&FoundModel> for CatalogEntry {
             path: m.path.clone(),
             bytes: m.bytes,
             metadata,
+            components: Vec::new(),
         }
     }
 }
@@ -584,9 +588,22 @@ pub fn scan_roots(roots: &ModelRoots) -> Vec<FoundModel> {
 /// Scan all configured roots into the unified model catalog (sorted by slug;
 /// see `scan_roots` for walk semantics). Missing roots yield empty results,
 /// never an error.
+///
+/// Complete llama.cpp split-GGUF sets under an LLM root probe as ONE entry
+/// whose `components` list every part (`group_split_gguf`); incomplete sets and
+/// lone parts stay one entry per file.
 #[must_use]
 pub fn catalog(roots: &ModelRoots) -> Vec<CatalogEntry> {
-    scan_roots(roots).iter().map(CatalogEntry::from).collect()
+    let mut out: Vec<CatalogEntry> = group_split_gguf(scan_roots(roots))
+        .into_iter()
+        .map(|group| {
+            let mut entry = CatalogEntry::from(&group.primary);
+            entry.components = group.components;
+            entry
+        })
+        .collect();
+    out.sort_by(|a, b| a.slug.cmp(&b.slug));
+    out
 }
 
 /// Handle one directory entry: push subdirs onto the stack, push model files

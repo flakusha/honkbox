@@ -30,6 +30,7 @@ fn tmp_entry(
         path,
         bytes: 64,
         metadata: None,
+        components: Vec::new(),
     }
 }
 

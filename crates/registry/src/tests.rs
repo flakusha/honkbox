@@ -61,6 +61,68 @@ fn scan_tmp_tree() {
     assert_eq!(found[0].bytes, 3);
 }
 
+/// Complete split-GGUF sets under an LLM root probe as one catalog entry with
+/// one component per part; removing a part reverts the remainder to ungrouped
+/// per-file entries (`TASK-split-gguf-group-merge`).
+#[test]
+fn catalog_groups_complete_split_gguf_sets() {
+    let base = std::env::temp_dir().join(format!("honkbox-split-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let llm = base.join("llm");
+    std::fs::create_dir_all(&llm).unwrap();
+    let mut header = b"GGUF".to_vec();
+    header.extend_from_slice(&3u32.to_le_bytes());
+    header.extend_from_slice(&2u64.to_le_bytes());
+    header.extend_from_slice(&0u64.to_le_bytes());
+    let names = [
+        "family-7b-q4-00001-of-00003.gguf",
+        "family-7b-q4-00002-of-00003.gguf",
+        "family-7b-q4-00003-of-00003.gguf",
+    ];
+    for (n, name) in names.iter().enumerate() {
+        std::fs::write(llm.join(name), &header[..header.len() - n]).unwrap();
+    }
+    let roots = ModelRoots {
+        llm_dirs: vec![llm.clone()],
+        comfyui_dirs: Vec::new(),
+        stt_dirs: Vec::new(),
+        tts_dirs: Vec::new(),
+        ocr_dirs: Vec::new(),
+    };
+    let grouped = catalog(&roots);
+    std::fs::remove_file(llm.join(names[1])).unwrap();
+    let ungrouped = catalog(&roots);
+    // Cleanup before asserting: no debris even when an assert fails.
+    std::fs::remove_dir_all(&base).unwrap();
+
+    assert_eq!(grouped.len(), 1);
+    let entry = &grouped[0];
+    assert_eq!(entry.slug, "llm:family-7b-q4-00001-of-00003.gguf");
+    assert_eq!(usize::try_from(entry.bytes).unwrap(), header.len() * 3 - 3);
+    assert_eq!(entry.components.len(), 3);
+    let ModelFileMetadata::Gguf(meta) = entry.metadata.as_ref().expect("header probed") else {
+        panic!("grouped entry must probe as GGUF");
+    };
+    assert_eq!(meta.tensor_count, 2);
+    for (pos, component) in entry.components.iter().enumerate() {
+        assert_eq!(usize::try_from(component.part_index).unwrap(), pos + 1);
+        assert_eq!(component.part_total, 3);
+        assert_eq!(component.slug, format!("llm:{}", names[pos]));
+        assert!(component.path.ends_with(names[pos]));
+    }
+
+    assert_eq!(ungrouped.len(), 2);
+    for entry in &ungrouped {
+        assert!(
+            entry.components.is_empty(),
+            "{} must be ungrouped",
+            entry.slug
+        );
+    }
+    assert_eq!(ungrouped[0].slug, "llm:family-7b-q4-00001-of-00003.gguf");
+    assert_eq!(ungrouped[1].slug, "llm:family-7b-q4-00003-of-00003.gguf");
+}
+
 #[test]
 fn catalog_maps_kinds() {
     let base = std::env::temp_dir().join(format!("honkbox-catalog-test-{}", std::process::id()));

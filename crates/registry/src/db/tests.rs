@@ -23,6 +23,7 @@ fn entry(slug: &str, kind: ModelKind, path: &str, bytes: u64) -> CatalogEntry {
         path: path.into(),
         bytes,
         metadata: None,
+        components: Vec::new(),
     }
 }
 

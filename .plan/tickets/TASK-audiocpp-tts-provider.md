@@ -32,6 +32,9 @@ unsupported family, generation failure) surface as named `TtsError` variants.
 
 ## Outcome
 
+- Still unmet: `AUDIOCPP_TTS_FAMILIES` is empty, so `/v1/capabilities` advertises no audio.cpp TTS family and the acceptance criterion "at least one verified eSpeak-free family" is OPEN - no family has been verified against the vendored engine (no cargo, no model). The eSpeak-free family names used here (`moss_tts_nano`, `pockettts`) are unconfirmed pending the spike.
+- Still unmet: no synthesis round-trip test (no local family GGUF); `/v1/audio/speech` end-to end unverified.
+
 written, UNVERIFIED (no build/test by operator order).
 
 - Added `crates/audio-worker/src/audiocpp_tts.rs` (`AudioCppTts` implementing `TtsPipeline` behind `#[cfg(feature = "audio-cpp")]`, rejecting eSpeak-dependent families `kokoro_tts`, `sanotts`, `inflect_v2`, `piper_tts` with `TtsError::Format`).

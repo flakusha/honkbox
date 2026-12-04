@@ -330,6 +330,7 @@ impl Db {
                 path: PathBuf::from(path),
                 bytes: u64::try_from(bytes.max(0)).unwrap_or(0),
                 metadata: None,
+                components: Vec::new(),
             });
         }
         Ok(out)

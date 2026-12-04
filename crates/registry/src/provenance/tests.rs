@@ -13,6 +13,7 @@ fn entry(path: &str, kind: ModelKind, metadata: Option<ModelFileMetadata>) -> Ca
         path: std::path::PathBuf::from(path),
         bytes: 42,
         metadata,
+        components: Vec::new(),
     }
 }
 

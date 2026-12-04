@@ -30,6 +30,8 @@ git issue: c12daef
 
 ## Outcome
 
+- Still unmet: `AudioContentionPolicy` is a module with tests only - no STT/TTS/LLM route or caller uses it, and its `exposition()` is not mounted into `/metrics`. Queue ordering is proven only in the in-module tests.
+
 written, UNVERIFIED (no build/test by operator order).
 
 - Added `crates/residency/src/audio_contention.rs` (`AudioWorkload`, `AudioContentionPolicy`, `ContentionOutcome`, `ContentionWaiter`, `WorkloadContentionStats`, bounded Prometheus `exposition()`) with a single `mod`/`pub use` re-export in `crates/residency/src/lib.rs`.

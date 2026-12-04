@@ -9,7 +9,6 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 
 use crate::FoundModel;
 
@@ -20,8 +19,6 @@ pub enum SplitGgufError {
     UnsupportedConvention(String),
     /// Merge was invoked on a path that is not part 1 (`-00001-of-NNNNN.gguf`).
     NotFirstPart(String),
-    /// Delegated `llama-gguf-split --merge` process failed to spawn or exited non-zero.
-    MergeFailed(String),
 }
 
 impl fmt::Display for SplitGgufError {
@@ -35,7 +32,6 @@ impl fmt::Display for SplitGgufError {
                 f,
                 "gguf-merge requires the first split part (`-00001-of-000NN.gguf`), got `{name}`"
             ),
-            Self::MergeFailed(msg) => write!(f, "gguf-merge failed: {msg}"),
         }
     }
 }
@@ -142,7 +138,9 @@ pub fn group_split_gguf(models: Vec<FoundModel>) -> Vec<GroupedModelEntry> {
             .file_name()
             .and_then(|s| s.to_str())
             .unwrap_or_default();
-        if let Ok(Some(part)) = parse_split_gguf_filename(file_name) {
+        if model.root == crate::RootKind::Llm
+            && let Ok(Some(part)) = parse_split_gguf_filename(file_name)
+        {
             let parent = model
                 .path
                 .parent()
@@ -218,31 +216,6 @@ pub fn merge_output_path(first_part: &Path) -> Result<PathBuf, SplitGgufError> {
         }
         _ => Err(SplitGgufError::NotFirstPart(file_name.to_owned())),
     }
-}
-
-/// Delegate `gguf-merge` to the vendored `llama-gguf-split --merge` binary,
-/// passing stdout/stderr through and writing the merged file beside `first_part`.
-///
-/// # Errors
-/// Returns [`SplitGgufError`] if `first_part` is invalid or the merge process fails.
-pub fn run_gguf_merge(binary: &Path, first_part: &Path) -> Result<PathBuf, SplitGgufError> {
-    let output = merge_output_path(first_part)?;
-    let status = Command::new(binary)
-        .arg("--merge")
-        .arg(first_part)
-        .arg(&output)
-        .stdin(Stdio::null())
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit())
-        .status()
-        .map_err(|e| SplitGgufError::MergeFailed(format!("spawn {}: {e}", binary.display())))?;
-    if !status.success() {
-        return Err(SplitGgufError::MergeFailed(format!(
-            "{} exited with {status}",
-            binary.display()
-        )));
-    }
-    Ok(output)
 }
 
 #[cfg(test)]

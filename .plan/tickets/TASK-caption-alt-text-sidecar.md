@@ -26,6 +26,8 @@ Perceptual hashing, consumer asset DB schema, model-assisted caption training.
 
 ## Outcome
 
+- Still unmet: the captioner is the offline stub only - no VLM-backed implementation exists behind the `Captioner` seam, so "describe an image through the existing VLM route" is not satisfied by a real model. `caption.json` is a standalone sidecar in the job dir, not a field of the generation bundle record/status DTO; the route path is not in the `metrics.rs` route table (counts as `other`).
+
 written, UNVERIFIED (no build/test by operator order).
 
 - Added `crates/server/src/caption_sidecar.rs` (`Captioner` trait, offline `StubCaptioner`, `bound_description` capping at 512 chars, atomic `write_caption_sidecar`, additive `read_caption_sidecar`) and declared it in `crates/server/src/main.rs`.
