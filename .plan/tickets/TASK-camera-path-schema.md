@@ -1,7 +1,13 @@
 # TASK: Camera-path preset schema + validator
 
-Status: In Progress
+Status: done (2026-12-03)
 **Scope:** camera-path preset-JSON contract + honkbox validator
+
+Status evidence: preset-JSON contract and honkbox validator landed on master as
+`39cc6b1` (contract + validator, magic check and named rejects) and `9aea6b8`
+(clippy pedantic cleanup); ticket scope commit `d5b0551`. The vkgs
+`--loadCameraPresets` round-trip remains UNKNOWN — vkgs is not installed here
+(see Still unverified).
 Priority: P2
 Epic: epic-3d-capture
 Owner: unassigned

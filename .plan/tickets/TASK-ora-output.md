@@ -1,14 +1,12 @@
 # TASK: OpenRaster output
 
-Status: in_progress
+Status: done (2026-12-03, ora-nonllm)
 
-## Remaining
-
-- ORA write/output path: editor jobs emitting `result.ora` (zip with `stack.xml`, relative
-  paths, PNG layers) — only the ORA **read** path (TASK-svg-ora-support) is on master
-  (`routes/ora.rs`, `read_ora`/`flatten_ora` in `image_ops_exec.rs`).
-
-Status evidence: ORA read path on master (reconciled 2026-11-29)
+Status evidence: deterministic ORA write path landed on master as `6a53abb`
+(ora-nonllm, 2026-12-03): editor jobs emit `result.ora` with sorted zip entries,
+`stack.xml`, relative PNG layers and per-layer digests alongside the flat output.
+The ORA read path was already on master (`routes/ora.rs`, `read_ora`/`flatten_ora`
+in `image_ops_exec.rs`).
 Priority: P2
 Epic: epic-editor-integration
 Owner: unassigned
