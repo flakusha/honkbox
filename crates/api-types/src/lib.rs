@@ -95,6 +95,11 @@ mod panorama;
 pub use panorama::*;
 mod apps;
 
+#[path = "api/voice.rs"]
+mod voice;
+
+pub use voice::*;
+
 pub use apps::*;
 
 #[path = "api/chat.rs"]
