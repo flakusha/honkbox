@@ -113,9 +113,6 @@ struct Fixture {
     cases: Vec<Case>,
     #[serde(default)]
     rejected: Vec<Rejection>,
-    /// Documented decisions; not asserted.
-    #[serde(default)]
-    notes: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -443,7 +440,7 @@ fn check_json(expect: &Expect, root: &Value, label: &str) -> Result<(), String> 
     }
     for (pointer, len) in &expect.array_len {
         let got = selected(root, pointer);
-        let actual = got.first().and_then(Value::as_array).map(Vec::len);
+        let actual = got.first().and_then(|value| value.as_array()).map(Vec::len);
         if got.len() != 1 || actual != Some(*len) {
             return Err(format!(
                 "{label}: {pointer} has length {actual:?}, fixture claims {len}"

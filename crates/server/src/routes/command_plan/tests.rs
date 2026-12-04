@@ -95,6 +95,7 @@ fn plan(request: &CommandPlanRequest) -> Result<CommandPlan, Rejection> {
     plan_with(request, &catalog, &FakeStore, &facts())
 }
 
+#[allow(clippy::needless_pass_by_value)]
 fn scenario_body(inputs: Value) -> Value {
     json!({
         "schema": "honkbox.command.v1",
@@ -103,10 +104,12 @@ fn scenario_body(inputs: Value) -> Value {
     })
 }
 
+#[allow(clippy::needless_pass_by_value)]
 fn step_value(value: Value) -> Value {
     json!({"kind": "value", "value": value})
 }
 
+#[allow(clippy::needless_pass_by_value)]
 fn resize(id: &str, image: Value) -> Value {
     json!({
         "id": id,
@@ -150,6 +153,7 @@ fn stage_ids(plan: &CommandPlan) -> Vec<&str> {
         .collect()
 }
 
+#[allow(clippy::needless_pass_by_value)]
 fn generate(inputs: Value) -> Value {
     json!({
         "schema": "honkbox.command.v1",

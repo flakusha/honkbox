@@ -84,7 +84,7 @@ pub(crate) async fn post_command_plan_endpoint(
     let config = config(depot);
     let body = match req.payload_with_max_size(COMMAND_PLAN_MAX_BODY_BYTES).await {
         Ok(bytes) => bytes.to_vec(),
-        Err(error) if matches!(error, ParseError::PayloadTooLarge) => {
+        Err(ParseError::PayloadTooLarge) => {
             return respond(
                 res,
                 openai_error_response(
@@ -136,7 +136,7 @@ pub(super) fn plan_with(
         facts::check_capabilities(
             &scenario.blocks,
             &scenario.literals(),
-            &request.policy,
+            request.policy,
             facts,
             store,
         )?;
@@ -151,7 +151,7 @@ pub(super) fn plan_with(
     for step in &ordered.steps {
         literals.extend(step.literals());
     }
-    facts::check_capabilities(&blocks, &literals, &request.policy, facts, store)?;
+    facts::check_capabilities(&blocks, &literals, request.policy, facts, store)?;
     facts::check_feasibility(&blocks, facts)?;
     Ok(stages::plan_dag(request, &ordered, facts))
 }

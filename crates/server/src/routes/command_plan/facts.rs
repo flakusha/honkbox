@@ -143,7 +143,7 @@ fn check_pixels(block: &BlockDescriptor, value: &str) -> Result<(), Rejection> {
 fn check_count(
     block: &BlockDescriptor,
     port: &PortDescriptor,
-    value: &u64,
+    value: u64,
 ) -> Result<(), Rejection> {
     let bound = match port.name.as_str() {
         "n" => block.limits.max_outputs,
@@ -152,7 +152,7 @@ fn check_count(
         _ => None,
     };
     match bound {
-        Some(bound) if *value == 0 || *value > u64::from(bound) => Err(limit(format!(
+        Some(bound) if value == 0 || value > u64::from(bound) => Err(limit(format!(
             "port {:?} must be in [1, {bound}] for {}; got {value}",
             port.name, block.id
         ))),
@@ -160,9 +160,9 @@ fn check_count(
     }
 }
 
-fn check_cfg(block: &BlockDescriptor, value: &f64) -> Result<(), Rejection> {
+fn check_cfg(block: &BlockDescriptor, value: f64) -> Result<(), Rejection> {
     let max = block.limits.max_cfg.unwrap_or(f64::INFINITY);
-    if *value < 1.0 || *value > max {
+    if value < 1.0 || value > max {
         Err(limit(format!(
             "port \"cfg_scale\" must be in [1.0, {max}] for {}; got {value}",
             block.id
@@ -216,10 +216,10 @@ fn check_literal(
             _ => Ok(()),
         },
         (BlockPortType::U64, BlockValue::U64 { value }) => {
-            block.map_or(Ok(()), |block| check_count(block, port, value))
+            block.map_or(Ok(()), |block| check_count(block, port, *value))
         }
         (BlockPortType::Number, BlockValue::Number { value }) if port.name == "cfg_scale" => {
-            block.map_or(Ok(()), |block| check_cfg(block, value))
+            block.map_or(Ok(()), |block| check_cfg(block, *value))
         }
         (BlockPortType::Enum, BlockValue::Enum { value }) if port.name == "output_format" => {
             check_format(facts, value)
@@ -258,7 +258,7 @@ fn check_pixel_total(block: &BlockDescriptor, literals: &[Literal<'_>]) -> Resul
 pub(super) fn check_capabilities(
     blocks: &[&'static BlockDescriptor],
     literals: &[Literal<'_>],
-    policy: &CommandPlanPolicy,
+    policy: CommandPlanPolicy,
     facts: &PlanFacts,
     store: &dyn PlanStore,
 ) -> Result<(), Rejection> {

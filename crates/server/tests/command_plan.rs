@@ -180,6 +180,7 @@ fn number(value: u64) -> Value {
 
 /// `image.generate` -> `image.resize`, authored resize-first; `image` feeds
 /// the resize step (a ref to the generated artifacts by default).
+#[allow(clippy::needless_pass_by_value)]
 fn chain(image: Value) -> Value {
     json!({
         "schema": "honkbox.command.v1",
@@ -204,6 +205,7 @@ fn chain(image: Value) -> Value {
     })
 }
 
+#[allow(clippy::needless_pass_by_value)]
 fn generate(inputs: Value) -> Value {
     json!({
         "schema": "honkbox.command.v1",
@@ -291,10 +293,12 @@ fn prompt() -> Value {
     json!({"kind": "text", "value": "a cube"})
 }
 
+#[allow(clippy::needless_pass_by_value)]
 fn step_value(value: Value) -> Value {
     json!({"kind": "value", "value": value})
 }
 
+#[allow(clippy::needless_pass_by_value)]
 fn generate_with(extra: Value) -> Value {
     let mut inputs = json!({});
     if let Some(extra) = extra.as_object() {
