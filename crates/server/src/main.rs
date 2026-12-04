@@ -16,6 +16,7 @@ mod job_journal;
 mod job_journal_stub;
 mod jobs;
 mod jobs_registry;
+mod llama_cli;
 mod llm_attached;
 mod logging;
 mod metrics;
@@ -102,6 +103,10 @@ enum Command {
     /// Dump deterministic greedy top-k logits for a fixed prompt (the KLD
     /// gate's input; needs a GGUF file path, no registry involvement).
     Logits(LogitsArgs),
+    /// Offline GGUF quantization via the vendored `llama-quantize` binary.
+    Quantize(llama_cli::QuantizeArgs),
+    /// Offline LoRA→GGUF merge via the vendored `llama-export-lora` binary.
+    ExportLora(llama_cli::ExportLoraArgs),
     /// Transcribe a wav file; prints `Transcript` JSON.
     Transcribe(TranscribeArgs),
     /// Synthesize text to wav; writes `--out`, prints a JSON summary.
@@ -436,6 +441,8 @@ async fn main() {
         Command::Generate(args) => generate(args, config, data_dir),
         Command::Chat(args) => chat(args, config, data_dir),
         Command::Logits(args) => logits(args, config, data_dir),
+        Command::Quantize(args) => or_exit(llama_cli::quantize(args)),
+        Command::ExportLora(args) => or_exit(llama_cli::export_lora(args)),
         Command::Transcribe(args) => transcribe(args, config, data_dir),
         Command::Synthesize(args) => synthesize(args, config, data_dir),
         Command::JobJournalResume {

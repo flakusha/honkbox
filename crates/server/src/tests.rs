@@ -187,3 +187,63 @@ fn logits_cli_defaults_to_llama_cpp_and_accepts_llm_backend() {
     assert!(matches!(args.llm_backend, backends::LlmBackend::Ash));
     assert_eq!(backends::ASH_LLM_COMPILED, cfg!(feature = "ash-llm"));
 }
+
+/// The quantize CLI exposes the upstream flag vocabulary and refuses an
+/// incomplete invocation before any subprocess work.
+#[test]
+fn quantize_cli_help_and_validation() {
+    let help =
+        Cli::try_parse_from(["honkbox", "quantize", "--help"]).expect_err("help is displayed");
+    let text = help.to_string();
+    for flag in [
+        "--imatrix",
+        "--allow-requantize",
+        "--tensor-type",
+        "--keep-split",
+        "--override-kv",
+        "--leave-output-tensor",
+        "--pure",
+    ] {
+        assert!(text.contains(flag), "missing {flag} in help: {text}");
+    }
+    assert!(Cli::try_parse_from(["honkbox", "quantize", "--imatrix", "i.dat"]).is_err());
+    let parsed = Cli::try_parse_from([
+        "honkbox",
+        "quantize",
+        "in.gguf",
+        "out.gguf",
+        "Q4_K_M",
+        "--imatrix",
+        "i.dat",
+        "--tensor-type",
+        "attn=Q8_0",
+        "--pure",
+    ])
+    .expect("parse quantize");
+    assert!(matches!(parsed.command, Command::Quantize(_)));
+}
+
+/// export-lora accepts both short and long forms, requires an adapter, and
+/// stays a conversion-only subcommand (no runtime flags).
+#[test]
+fn export_lora_cli_help_and_validation() {
+    let help =
+        Cli::try_parse_from(["honkbox", "export-lora", "--help"]).expect_err("help is displayed");
+    let text = help.to_string();
+    for flag in ["--model", "--lora", "--lora-scaled", "--output"] {
+        assert!(text.contains(flag), "missing {flag} in help: {text}");
+    }
+    assert!(Cli::try_parse_from(["honkbox", "export-lora", "-m", "base.gguf"]).is_err());
+    let parsed = Cli::try_parse_from([
+        "honkbox",
+        "export-lora",
+        "-m",
+        "base.gguf",
+        "--lora-scaled",
+        "adapter.gguf:0.5",
+        "-o",
+        "merged.gguf",
+    ])
+    .expect("parse export-lora");
+    assert!(matches!(parsed.command, Command::ExportLora(_)));
+}

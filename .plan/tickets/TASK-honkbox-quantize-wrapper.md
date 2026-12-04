@@ -1,6 +1,6 @@
 # TASK: Offline honkbox quantize wrapper with imatrix delegation
 
-Status: proposed
+Status: done (2026-12-04; feat/llama-cli-wrappers-2026-12-03)
 Priority: P3
 Epic: epic-llm-expansion
 Owner: unassigned
@@ -17,9 +17,24 @@ Resources: operator-supplied model + calibration corpus paths; no CI model bytes
 
 ## Acceptance criteria
 
-- [ ] Wrapper passes flags and stdout through byte-identically on a tiny fixture (passthrough, no re-computation).
-- [ ] Already-quantized input without the flag fails with a named error before any subprocess spawn; no HTTP surface, no bundled corpus.
+- [x] Wrapper passes flags and stdout through byte-identically on a tiny fixture (passthrough, no re-computation).
+- [x] Already-quantized input without the flag fails with a named error before any subprocess spawn; no HTTP surface, no bundled corpus.
 
 [UNKNOWN] Whether `llama-cpp-sys-4` 0.11.0 exposes a library entry point (likely binary-only → subprocess).
 
 Licensing: neural-network weight/tokenizer license and inference-use applicability are the operator's responsibility; honkbox records digest/source and never clears, grants, or assumes a license. Conversion never erases the base-model license.
+
+## Evidence
+
+- `crates/server/src/llama_cli.rs`: `quantize` delegates to `llama-quantize`
+  (`--binary` override, otherwise `PATH`), passes `--imatrix`,
+  `--allow-requantize`, `--tensor-type`, `--keep-split`, `--override-kv`,
+  `--leave-output-tensor`, `--pure` in fixed order, and copies child stdout
+  bytes verbatim. No HTTP, Rust port, or bundled corpus.
+- Requantize guard calls the landed `honkbox_registry::probe_quant_label`
+  before spawning and returns the named error `already quantized to <label>:
+  pass --allow-requantize to requantize` for the same requested type.
+- Fixture-only shim tests assert exact argv and stdout bytes, the pre-spawn
+  guard (no marker file created), and both help/validation paths.
+  `cargo test --locked -p honkbox-server --bin honkbox quantize`: 3 passed.
+- Docs: `docs/guide/llm-conversion.md` (imatrix → quantize → KLD honesty gate).
