@@ -53,14 +53,17 @@ function parseArgs(argv: string[]): CliArgs {
       console.log(
         "Usage: bun scripts/plan-index.ts [--check | --validate | --find <path>] [--root <dir>]",
       );
+
       process.exit(0);
     } else {
       throw new Error(`unknown argument: ${arg}`);
     }
   }
+
   if (mode === "find" && !findPath) {
     throw new Error("--find requires a repository path (e.g. crates/server/src/swap.rs)");
   }
+
   return { mode, root, findPath };
 }
 
@@ -75,6 +78,7 @@ function main(): void {
       console.error(`${result.path}: not referenced by any .plan ticket or epic`);
       process.exit(1);
     }
+
     console.log(JSON.stringify(result, null, 2));
     return;
   }
@@ -85,11 +89,14 @@ function main(): void {
       for (const issue of issues) {
         console.error(`${issue.file}: ${issue.message}`);
       }
+
       process.exit(1);
     }
+
     console.log(
       `ok: validated ${snapshot.epics.length} epics and ${snapshot.tickets.length} tickets`,
     );
+
     return;
   }
 
@@ -100,12 +107,15 @@ function main(): void {
       for (const item of stale) {
         console.error(`stale plan artifact: ${item}`);
       }
+
       console.error("Run `bun run plan:index` to regenerate.");
       process.exit(1);
     }
+
     console.log(
       `ok: ${artifacts.length} plan artifacts fresh (${snapshot.epics.length} epics, ${snapshot.tickets.length} tickets)`,
     );
+
     return;
   }
 

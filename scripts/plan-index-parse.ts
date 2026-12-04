@@ -85,10 +85,12 @@ export function parsePlainHeaders(markdown: string): Record<string, string> {
       activeKey = null;
       continue;
     }
+
     const match = /^(?:\*\*([A-Za-z][A-Za-z -]{1,24}):\*\*|([A-Za-z][A-Za-z -]{1,24}):)\s*(.*)$/
       .exec(
         trimmed,
       );
+
     if (match) {
       const key = (match[1] ?? match[2] ?? "").trim().toLowerCase();
       if (Object.hasOwn(HEADER_KEYS, key)) {
@@ -97,10 +99,12 @@ export function parsePlainHeaders(markdown: string): Record<string, string> {
         continue;
       }
     }
+
     if (activeKey !== null) {
       headers[activeKey] = headers[activeKey] ? `${headers[activeKey]} ${trimmed}` : trimmed;
     }
   }
+
   return headers;
 }
 
@@ -114,6 +118,7 @@ export function extractRepoPaths(markdown: string): string[] {
       found.add(withoutRange);
     }
   }
+
   return [...found].sort(asciiCompare);
 }
 
@@ -123,6 +128,7 @@ function extractRefs(markdown: string, pattern: RegExp): string[] {
     const name = match[1];
     if (name) found.add(name);
   }
+
   return [...found].sort(asciiCompare);
 }
 
@@ -130,6 +136,7 @@ function parseTitle(markdown: string, fallback: string): string {
   for (const line of markdown.replace(/\r\n/g, "\n").split("\n")) {
     if (line.startsWith("# ")) return line.slice(2).trim();
   }
+
   return fallback;
 }
 
@@ -158,6 +165,7 @@ export function readPlanSnapshot(repoRoot: string): PlanSnapshot {
       .filter((f) => f.startsWith("epic-") && f.endsWith(".md"))
       .sort(asciiCompare)
     : [];
+
   const ticketFiles = existsSync(ticketsDir)
     ? readdirSync(ticketsDir)
       .filter((f) => f.endsWith(".md") && ticketKindFromFile(f) !== null)
@@ -229,6 +237,7 @@ export function validateSnapshot(snapshot: PlanSnapshot): PlanValidationIssue[] 
       });
     }
   }
+
   for (const ticket of snapshot.tickets) {
     if (ticket.status === "other") {
       issues.push({
@@ -236,6 +245,7 @@ export function validateSnapshot(snapshot: PlanSnapshot): PlanValidationIssue[] 
         message: `unrecognized canonical status from ${JSON.stringify(ticket.statusRaw)}`,
       });
     }
+
     if (ticket.epic !== "none" && !epicIds.has(ticket.epic)) {
       issues.push({
         file: ticket.relPath,
@@ -243,5 +253,6 @@ export function validateSnapshot(snapshot: PlanSnapshot): PlanValidationIssue[] 
       });
     }
   }
+
   return issues;
 }

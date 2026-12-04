@@ -9,6 +9,7 @@ import {
   unlinkSync,
   writeSync,
 } from "node:fs";
+
 import { dirname, join, resolve } from "node:path";
 import {
   asciiCompare,
@@ -31,6 +32,7 @@ function countByStatus(docs: PlanDoc[]): Record<CanonicalStatus, number> {
     postponed: 0,
     other: 0,
   };
+
   for (const doc of docs) counts[doc.status]++;
   return counts;
 }
@@ -45,14 +47,18 @@ export function buildCodeMap(
       entry = { tickets: new Set(), epics: new Set() };
       map.set(repoPath, entry);
     }
+
     entry[kind].add(id);
   };
+
   for (const epic of snapshot.epics) {
     for (const p of epic.paths) record(p, "epics", epic.id);
   }
+
   for (const ticket of snapshot.tickets) {
     for (const p of ticket.paths) record(p, "tickets", ticket.id);
   }
+
   const sortedKeys = [...map.keys()].sort(asciiCompare);
   const out: Record<string, { tickets: string[]; epics: string[]; }> = {};
   for (const key of sortedKeys) {
@@ -62,6 +68,7 @@ export function buildCodeMap(
       epics: [...entry.epics].sort(asciiCompare),
     };
   }
+
   return out;
 }
 
@@ -72,6 +79,7 @@ export function buildPlanArtifacts(snapshot: PlanSnapshot): GeneratedArtifact[] 
     list.push(ticket);
     epicTicketCounts.set(ticket.epic, list);
   }
+
   const epicStatusCounts = countByStatus(snapshot.epics);
   const ticketStatusCounts = countByStatus(snapshot.tickets);
   const codeMap = buildCodeMap(snapshot);
@@ -236,11 +244,13 @@ export function checkArtifacts(repoRoot: string, artifacts: GeneratedArtifact[])
       stale.push(`${artifact.relPath} (missing)`);
       continue;
     }
+
     const existing = readFileSync(dest, "utf8");
     if (existing !== artifact.content) {
       stale.push(`${artifact.relPath} (stale)`);
     }
   }
+
   return stale;
 }
 
@@ -256,6 +266,7 @@ export function writeArtifactsAtomically(
       if (failOnRelPath !== undefined && artifact.relPath === failOnRelPath) {
         throw new Error(`simulated staging interruption at ${artifact.relPath}`);
       }
+
       const finalPath = join(root, artifact.relPath);
       mkdirSync(dirname(finalPath), { recursive: true });
       const tmpPath = `${finalPath}.part.${process.pid}`;
@@ -266,8 +277,10 @@ export function writeArtifactsAtomically(
       } finally {
         closeSync(fd);
       }
+
       staged.push({ tmpPath, finalPath });
     }
+
     for (const entry of staged) {
       renameSync(entry.tmpPath, entry.finalPath);
     }
@@ -279,6 +292,7 @@ export function writeArtifactsAtomically(
         // best-effort cleanup of staged temp file
       }
     }
+
     throw err;
   }
 }
