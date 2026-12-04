@@ -1,6 +1,6 @@
 # TASK: ComfyUI custom-node capability gating and operator policy note
 
-Status: proposed
+Status: in-progress
 Priority: P0
 Epic: epic-comfyui-managed-runtime
 Owner: unassigned
@@ -160,5 +160,23 @@ HONKBOX_COMFY_LIVE=1 cargo test --locked -p honkbox-server \
   --test comfy_workflows -- --ignored --nocapture
 ```
 
+
+## Outcome
+
+Status: written, UNVERIFIED (no build/test by operator order).
+
+- Enforced fail-closed `runtime_policy: { auto_install: false, runtime_fetch: false }` in `crates/server/src/routes/apps/workflow_templates.rs` (`RuntimePolicyFile`, `TemplateError::DisallowedRuntimePolicy`), rejecting omitted or non-false values at manifest load before any upstream request.
+- Added `"runtime_policy": { "auto_install": false, "runtime_fetch": false }` to the curated operator-install manifest `crates/server/assets/comfy_workflows/templates.json` (graph hashes in `templates.lock.json` are unaffected because `graph_sha256` hashes `api_graph` only).
+- Expanded `crates/server/tests/comfy_workflows.rs` with partial missing-class lookup (`ObjectInfo::Missing("KSampler")`), wrong-key faulty catalog (`ObjectInfo::WrongKey`), request-log forbidden-path assertions (`pip`/`git`/`manager`/`install`/`registry`/`download`/`fetch`), `runtime_policy_and_slot_kinds_fail_closed_at_load`, and `disallowed_runtime_policy_is_rejected_before_upstream`.
+- Expanded the operator policy note in `docs/guide/operations.md` with the HTTP-vs-operator evidence table, manifest pinning (`url`/`ref`/`extras`/`patches`), `WAS_BLOCK_AUTO_INSTALL` + `custom_nodes_deps.py audit`, default-deny whitelist, pre-staged weights / `extra_model_paths.yaml` / ControlFoley & HunyuanVideoFoley fetch disablement, LTX-2.x & MiniMax H3 license/territory/revenue gates, blocked-egress smoke audit, and non-verifiable boundary statement.
+- Finalization commands to run:
+  - `cargo test --locked -p honkbox-server --test comfy_workflows`
+  - `cargo test --locked -p honkbox-server --test apps`
+  - `cargo clippy --workspace --all-targets -- -D warnings`
+  - `bun run codegen:check`
+  - `bun run check`
+- Known risks:
+  - All Rust edits and tests are uncompiled/unrun under operator no-cargo order; verify `comfy_workflows` and `apps` test targets at finalization.
+  - Existing custom operator `templates.json` files deployed outside this repo must now include `"runtime_policy": { "auto_install": false, "runtime_fetch": false }` (fail-closed by ticket contract).
 
 git issue: 6a93639

@@ -31,6 +31,7 @@ pub(crate) const COMFY_PREFLIGHT_TIMEOUT_SECS: u64 = 2;
 pub(crate) enum TemplateError {
     AbsentClass(String),
     ForbiddenClass(String),
+    DisallowedRuntimePolicy,
     MalformedClass,
     Invalid(&'static str),
 }
@@ -40,15 +41,29 @@ impl TemplateError {
         match self {
             Self::AbsentClass(class) => format!("class_type {class} is absent"),
             Self::ForbiddenClass(class) => format!("class_type {class} is forbidden"),
+            Self::DisallowedRuntimePolicy => {
+                "runtime_policy requires auto_install=false and runtime_fetch=false".to_owned()
+            }
             Self::MalformedClass => "malformed class_type".to_owned(),
             Self::Invalid(what) => format!("invalid template: {what}"),
         }
     }
 }
 
+/// Operator assertion recorded in the template manifest. Both flags must be
+/// `false`; honkbox rejects any other values at load, without claiming HTTP can
+/// prove what a third-party Python node does at runtime.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RuntimePolicyFile {
+    auto_install: bool,
+    runtime_fetch: bool,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct WorkflowFile {
+    runtime_policy: RuntimePolicyFile,
     class_types: Vec<String>,
     templates: Vec<WorkflowTemplateFile>,
 }
@@ -141,6 +156,9 @@ impl WorkflowTemplates {
         }
         let file: WorkflowFile = serde_json::from_slice(bytes)
             .map_err(|_| TemplateError::Invalid("malformed manifest"))?;
+        if file.runtime_policy.auto_install || file.runtime_policy.runtime_fetch {
+            return Err(TemplateError::DisallowedRuntimePolicy);
+        }
         if file.class_types.is_empty() || file.class_types.len() > COMFY_MAX_CLASSES {
             return Err(TemplateError::Invalid("class_type count"));
         }

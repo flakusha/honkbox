@@ -125,6 +125,10 @@ fn app_config(data_dir: Option<PathBuf>) -> AppConfig {
 /// operator-enumerated and must be disjoint from the required graph classes.
 fn template_manifest(forbidden: Vec<&str>) -> Value {
     json!({
+        "runtime_policy": {
+            "auto_install": false,
+            "runtime_fetch": false
+        },
         "class_types": ["CLIPTextEncode", "KSampler", "SaveImage"],
         "templates": [{
             "id": "txt2img-basic",
@@ -170,16 +174,19 @@ fn job_request() -> Value {
     })
 }
 
-/// Fake `/object_info/{class}` catalog response. `Empty` models both an
-/// honest missing class and a whole empty catalog.
+/// Fake `/object_info/{class}` catalog response. `Missing` models a partial
+/// catalog where one class is absent (`{}`), while `Empty` models a whole
+/// empty catalog.
 #[derive(Clone, Copy)]
 enum ObjectInfo {
     Present,
+    Missing(&'static str),
     Empty,
     HttpError,
     Truncated,
     WrongType,
     WrongValue,
+    WrongKey,
 }
 
 fn http_response(status: &str, content_type: &str, body: &[u8]) -> Vec<u8> {
@@ -262,6 +269,14 @@ async fn serve_one(
                 "application/json",
                 &serde_json::to_vec(&json!({ (class): {"input": {}} })).unwrap(),
             ),
+            ObjectInfo::Missing(absent) if class == absent => {
+                http_response("200 OK", "application/json", b"{}")
+            }
+            ObjectInfo::Missing(_) => http_response(
+                "200 OK",
+                "application/json",
+                &serde_json::to_vec(&json!({ (class): {"input": {}} })).unwrap(),
+            ),
             ObjectInfo::Empty => http_response("200 OK", "application/json", b"{}"),
             ObjectInfo::HttpError => {
                 http_response("500 Internal Server Error", "text/plain", b"bad catalog")
@@ -273,6 +288,11 @@ async fn serve_one(
             ObjectInfo::WrongValue => {
                 http_response("200 OK", "application/json", br#"{"CLIPTextEncode": null}"#)
             }
+            ObjectInfo::WrongKey => http_response(
+                "200 OK",
+                "application/json",
+                br#"{"OtherClass": {"input": {}}}"#,
+            ),
         }
     } else if method == "GET" && path.starts_with("/history/") {
         tokio::time::sleep(Duration::from_millis(history_delay_ms)).await;
@@ -526,6 +546,16 @@ async fn accepted_template_completes() {
             .iter()
             .any(|request| request.starts_with("POST /queue"))
     );
+    for forbidden_path in [
+        "pip", "git", "manager", "install", "registry", "download", "fetch",
+    ] {
+        assert!(
+            !requests
+                .iter()
+                .any(|request| request.to_ascii_lowercase().contains(forbidden_path)),
+            "request log must never hit {forbidden_path}: {requests:?}"
+        );
+    }
 
     let sha = jobs::determinism::sha256_hex(b"known-output");
     assert!(
@@ -582,24 +612,24 @@ async fn accepted_template_completes() {
     );
 }
 
-/// Honest absence: `{}` from a targeted lookup names the class in a 501
-/// before `/prompt`, with no job and no bundle.
-async fn assert_honest_absence(name: &str) {
-    let fixture = fixture(name, 0, ObjectInfo::Empty).await;
+/// Honest absence: `{}` from a targeted lookup names the missing class in a
+/// 501 before `/prompt`, with no job and no bundle.
+async fn assert_honest_absence(name: &str, catalog: ObjectInfo, expected_class: &str) {
+    let fixture = fixture(name, 0, catalog).await;
     let body = serde_json::to_vec(&job_request()).unwrap();
     let response = routes::apps::run_comfy_workflow(&deps(&fixture), &body).await;
     let (status, text, job_id) = body_of(response);
     assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
     assert!(
-        text.contains("CLIPTextEncode"),
-        "501 must name the absent class: {text}"
+        text.contains(expected_class),
+        "501 must name the absent class {expected_class}: {text}"
     );
     assert!(job_id.is_empty(), "rejected request has no X-Job-Id");
     let requests = fixture.fake.requests();
     assert!(
         requests
             .iter()
-            .any(|request| request.starts_with("GET /object_info/CLIPTextEncode"))
+            .any(|request| request.starts_with(&format!("GET /object_info/{expected_class}")))
     );
     assert!(
         !requests
@@ -612,12 +642,12 @@ async fn assert_honest_absence(name: &str) {
 
 #[tokio::test]
 async fn absent_class_is_named_501_before_prompt() {
-    assert_honest_absence("absent-class").await;
+    assert_honest_absence("absent-class", ObjectInfo::Missing("KSampler"), "KSampler").await;
 }
 
 #[tokio::test]
 async fn empty_catalog_is_named_501_before_prompt() {
-    assert_honest_absence("empty-catalog").await;
+    assert_honest_absence("empty-catalog", ObjectInfo::Empty, "CLIPTextEncode").await;
 }
 
 /// Faulty catalogs (non-200, truncated JSON, wrong type/value) are 502, not
@@ -651,6 +681,7 @@ async fn faulty_catalogs_are_502_before_prompt() {
         ("truncated-json", ObjectInfo::Truncated),
         ("wrong-type", ObjectInfo::WrongType),
         ("wrong-value-type", ObjectInfo::WrongValue),
+        ("wrong-key", ObjectInfo::WrongKey),
     ] {
         assert_faulty_catalog(name, catalog).await;
     }
@@ -804,6 +835,67 @@ fn template_validation_is_deterministic_and_named() {
     let error = routes::apps::WorkflowTemplates::parse(&serde_json::to_vec(&empty_class).unwrap())
         .expect_err("empty class_type at load");
     assert!(format!("{error:?}").contains("MalformedClass"));
+}
+
+/// Runtime policy must assert `auto_install: false` and `runtime_fetch: false`,
+/// and slot schemas must reject URL/path kinds before any template can load.
+#[test]
+fn runtime_policy_and_slot_kinds_fail_closed_at_load() {
+    let mut missing_policy = template_manifest(Vec::new());
+    missing_policy
+        .as_object_mut()
+        .expect("manifest object")
+        .remove("runtime_policy");
+    let error =
+        routes::apps::WorkflowTemplates::parse(&serde_json::to_vec(&missing_policy).unwrap())
+            .expect_err("missing runtime_policy must fail load");
+    assert!(format!("{error:?}").contains("Invalid"), "{error:?}");
+
+    for (auto_install, runtime_fetch) in [(true, false), (false, true), (true, true)] {
+        let mut manifest = template_manifest(Vec::new());
+        manifest["runtime_policy"] = json!({
+            "auto_install": auto_install,
+            "runtime_fetch": runtime_fetch
+        });
+        let error = routes::apps::WorkflowTemplates::parse(&serde_json::to_vec(&manifest).unwrap())
+            .expect_err("non-false runtime_policy must fail load");
+        assert!(
+            format!("{error:?}").contains("DisallowedRuntimePolicy"),
+            "{error:?}"
+        );
+    }
+
+    for disallowed_kind in ["url", "path"] {
+        let mut manifest = template_manifest(Vec::new());
+        manifest["templates"][0]["slots"][0]["kind"] = json!(disallowed_kind);
+        let error = routes::apps::WorkflowTemplates::parse(&serde_json::to_vec(&manifest).unwrap())
+            .expect_err("url/path slot kinds must fail load");
+        assert!(
+            format!("{error:?}").contains("unknown slot kind"),
+            "{error:?}"
+        );
+    }
+}
+
+/// Runtime policy rejection happens before any upstream call or job creation.
+#[tokio::test]
+async fn disallowed_runtime_policy_is_rejected_before_upstream() {
+    let mut manifest = template_manifest(Vec::new());
+    manifest["runtime_policy"]["runtime_fetch"] = json!(true);
+    let fixture = fixture_with_manifest("bad-policy", 0, ObjectInfo::Present, manifest).await;
+    let body = serde_json::to_vec(&job_request()).unwrap();
+    let response = routes::apps::run_comfy_workflow(&deps(&fixture), &body).await;
+    let (status, text, job_id) = body_of(response);
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(
+        text.contains("runtime_policy"),
+        "error names runtime_policy: {text}"
+    );
+    assert!(job_id.is_empty());
+    assert!(
+        fixture.fake.requests().is_empty(),
+        "no upstream request when runtime_policy fails closed"
+    );
 }
 
 /// Operator-install curated manifest: offline parse, five id/version pairs,

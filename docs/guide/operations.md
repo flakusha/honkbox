@@ -112,14 +112,52 @@ Managed ComfyUI runs an operator-owned checkout: `.venv/bin/python main.py` (`in
 
 ### Custom nodes: what HTTP can and cannot prove
 
-Workflow templates are operator-authored: `required_class_types` must equal the
-graph's `class_type` set and `forbidden_class_types` are operator-enumerated.
+Workflow templates are operator-authored immutable manifests under
+`<data_dir>/comfy_workflows/templates.json`. Every manifest must declare
+`runtime_policy: { "auto_install": false, "runtime_fetch": false }` (an
+operator assertion, not remotely provable behavior; any other value is rejected
+at template load), `required_class_types` equal to the graph's complete
+`class_type` set, and operator-enumerated `forbidden_class_types` disjoint from
+`required_class_types`. Workflow slot schemas accept only typed scalars and
+existing honkbox artifact IDs — never URLs or file paths.
+
 Before `/prompt`, honkbox makes one bounded `GET /object_info/{class}` per
-required class; this proves a class exists with a schema now, not a pack's ref,
-version, digest, approval or provenance. `/system_stats` reports ComfyUI
-version/devices and `/extensions` lists JS asset directories — neither is pack
-identity. The operator owns manifest refs/extras/patches, immutable pins,
-signed policy, default-deny node whitelist and `custom_nodes_deps.py audit`;
-`WAS_BLOCK_AUTO_INSTALL` and disabled runtime fetch belong in that checkout,
-with nodes and weights pre-staged before launch. honkbox never runs
-pip/git/Manager/download paths and records class visibility only.
+required class (501 naming the missing class on `{}`, 502 on non-200 or
+malformed JSON). The coarse external-tools `Workflow` capability is unchanged,
+and bundle manifests record class visibility only — never pack provenance.
+
+| Evidence | Honest meaning |
+| --- | --- |
+| `GET /system_stats` | ComfyUI version/devices, not pack identity |
+| `GET /object_info/{class}` | Class exists now with that input schema |
+| `GET /extensions` | JS asset directories, not pack provenance |
+| Operator manifest/audit | Declared refs, patches, digests and policy, not HTTP proof |
+| Live egress audit | Observed no fetch during that smoke run, not a permanent guarantee |
+
+Operator-owned supply-chain and runtime policy (outside honkbox; honkbox never
+runs `pip`, `git`, ComfyUI-Manager, registry installs, or generic URL
+downloads):
+
+- **Pinned packs**: track operator manifest fields `url`, `ref`, `extras`, and
+  `patches` with immutable refs and recorded digests, and review source before
+  updating.
+- **Governance & audit**: set `WAS_BLOCK_AUTO_INSTALL` and enforce signed
+  governance policy via `custom_nodes_deps.py audit`; audit failures block
+  promotion.
+- **Node whitelist**: maintain a default-deny node whitelist and explicitly
+  review any class absent from policy (`/object_info` cannot supply this
+  decision).
+- **Pre-staged weights & no runtime fetch**: disable runtime auto-fetch for
+  packs that otherwise pull control/video helpers (including
+  ControlFoley/HunyuanVideoFoley paths), pre-stage weights and embeddings
+  before ComfyUI launch, and point `extra_model_paths.yaml` at operator-owned
+  weight directories.
+- **Weight license/territory/revenue gate**: record license clearance before
+  admitting weights (for example, LTX-2.x uses the Community License amended
+  2026-11-11 with a $10M commercial threshold; MiniMax H3 excludes
+  EU/UK/South Korea/USA and requires authorization above $20M annual revenue).
+- **Blocked-egress smoke**: run live smoke tests with network egress blocked
+  and retain a sanitized audit showing no Manager, install, download, or fetch
+  endpoint was requested during the run.
+- **Non-verifiable boundary**: HTTP probes cannot prove hidden network behavior
+  or pack authenticity; never treat class visibility as pack provenance.

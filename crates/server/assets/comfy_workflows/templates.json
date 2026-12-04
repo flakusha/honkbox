@@ -1,4 +1,8 @@
 {
+  "runtime_policy": {
+    "auto_install": false,
+    "runtime_fetch": false
+  },
   "class_types": [
     "TextEncodeAceStepAudio1.5",
     "EmptyAceStep1.5LatentAudio",
