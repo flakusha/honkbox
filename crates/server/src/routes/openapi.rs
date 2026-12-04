@@ -6,137 +6,48 @@ use honkbox_api_types::{
     BlenderBakeMap, BlenderEngine, BlenderJobAccepted, BlenderJobCompletion,
     BlenderJobCompletionArtifact, BlenderJobCompletionInput, BlenderJobCompletionJob,
     BlenderJobCompletionProgress, BlenderJobInput, BlenderJobParams, BlenderJobRequest,
+    BlenderLimitsCapability, BlenderMeshFormat, BlenderOutput, BlenderStage, BlockAvailability,
+    BlockDescriptor, BlockDescriptorList, BlockEffect, BlockLimits, BlockPortType, BlockRef,
+    BlockRequirement, BlockValue, BlockVerification, BlockVerificationState, Capabilities,
+    CatalogEntry, CatalogList, CatalogLocal, ChatMessage, ChatRequest, ChatResponse, ChatRole,
+    ChatTool, ComfyUiHistory, ComfyUiProgress, ComfyUiQueue, ComfyUiStatus,
+    CommandBlocksCapability, CommandInput, CommandOptimization, CommandPlan, CommandPlanBoundInput,
+    CommandPlanDescriptor, CommandPlanInput, CommandPlanNamedOutput, CommandPlanOutput,
+    CommandPlanPolicy, CommandPlanReason, CommandPlanReasonCode, CommandPlanRequest,
+    CommandPlanScenario, CommandPlanSlot, CommandPlanSource, CommandPlanStage, CommandPriority,
+    CommandRequest, CommandResponse, CommandRuntime, CommandStage, CommandStageRecord,
+    CommandStageResult, CompressionRange, ControlNetFeature, DeltaFunction, DeltaToolCall,
+    DownloadAccepted, DownloadKind, DownloadList, DownloadRequest, DownloadState, DownloadStatus,
+    EmbeddingsData, EmbeddingsInput, EmbeddingsRequest, EmbeddingsResponse, EmbeddingsUsage,
+    ExternalTool, ExternalToolsCapability, FeatureFlags, FinishReason, FizgigTrainAccepted,
+    FizgigTrainRequest, FizgigTrainStatus, FormatLimits, Formats, FunctionCall, FunctionDefinition,
+    GenerationRecord, GenerationRecordList, GgufMetadata, GridAxisKind, GridAxisValue,
+    GridSweepAxis, Health, ImageArtifact, ImageB64, ImageOpArtifact, ImageOpCommand, ImageOpCrop,
+    ImageOpInput, ImageOpKind, ImageOpOutput, ImageOpRequest, ImageOpResize, ImageOpResponse,
+    ImageOpRotate, ImageOpsCapability, ImagesGenerationRequest, ImagesGenerationResponse,
+    ImagesHiresFix, ImagesLora, JobArtifactRef, JobCancelResult, JobEvent, JobEventType, JobInfo,
+    JobList, JsonSchemaSpec, LicenseCapability, LicenseSummaryRow, ManagedApp, ManagedAppList,
+    MemoryCapacity, MemoryGpu, MemoryInfo, MeshExternalCapability, ModelCapabilities, ModelCatalog,
+    ModelCatalogEntry, ModelDeleteResult, ModelKind, ModelMetadata, ModelModalities, NamedFunction,
+    NsfwAnnotation, NsfwCapability, OcrEngineMeta, OcrIngestMode, OcrIngestRequest, OcrJobAccepted,
+    OcrPage, OcrRegion, OcrResult, OpenAiChatCompletion, OpenAiChatRequest, OpenAiChoice,
+    OpenAiChunk, OpenAiChunkChoice, OpenAiDelta, OpenAiError, OpenAiUsage, OpenScadEngine,
+    OpenScadJobAccepted, OpenScadJobCompletion, OpenScadJobCompletionArtifact,
+    OpenScadJobCompletionJob, OpenScadJobCompletionStats, OpenScadJobRequest,
+    OpenScadLimitsCapability, OpenScadOutput, OpenScadProp, OutputFormatCapability, Pill,
+    PortDescriptor, PrefixLayoutDiagnostic, PrefixLayoutSpec, QueueCapabilities, QueueJob,
+    QueueKindCapacity, QueueSnapshot, RecKind, RecognitionEngineMeta, RecognitionFeature,
+    RecognitionPage, RecognitionRegion, RecognizeRequest, RecognizeResult, RerankItem,
+    RerankRequest, RerankResult, ResidentModel, ResourceBasis, ResponseFormat, ResponseFormatType,
+    RunningList, RunningModel, SafetensorsMetadata, ScenarioDescriptor, ScenarioDescriptorList,
     ScopeCapability, ServerInfo, SignedUrlCapability, SpeechRequest, StorageCapability,
     SynthesizeRequest, TexturePostprocessCapability, TokenizeCapability, TokenizeRequest,
     TokenizeResponse, ToolCall, ToolCallType, ToolCallingCapability, ToolChoiceSpec, ToolType,
     Transcript, TranscriptSegment, TranscriptionText, TranscriptionVerbose, UnloadAllResult,
     UnloadResult, Version, VisionFeature, Voice, VoiceList,
-    BlockRequirement, BlockValue, BlockVerification, BlockVerificationState, Capabilities,
-    CommandPlanScenario, CommandPlanSlot, CommandPlanSource, CommandPlanStage, CommandPriority,
-    CatalogEntry, CatalogList, CatalogLocal, ChatMessage, ChatRequest, ChatResponse, ChatRole,
-    CommandBlocksCapability, CommandInput, CommandOptimization, CommandPlan, CommandPlanBoundInput,
-    BlockDescriptor, BlockDescriptorList, BlockEffect, BlockLimits, BlockPortType, BlockRef,
-    BlenderLimitsCapability, BlenderMeshFormat, BlenderOutput, BlenderStage, BlockAvailability,
-    ChatTool, ComfyUiHistory, ComfyUiProgress, ComfyUiQueue, ComfyUiStatus,
-    CommandPlanPolicy, CommandPlanReason, CommandPlanReasonCode, CommandPlanRequest,
-    CommandPlanDescriptor, CommandPlanInput, CommandPlanNamedOutput, CommandPlanOutput,
-    CommandStageResult, CompressionRange, ControlNetFeature, DeltaFunction, DeltaToolCall,
-    ImageOpArtifact, ImageOpCommand, ImageOpCrop, ImageOpInput, ImageOpKind, ImageOpOutput,
-    FizgigTrainRequest, FizgigTrainStatus, FormatLimits, Formats, FunctionCall, FunctionDefinition,
-    EmbeddingsData, EmbeddingsInput, EmbeddingsRequest, EmbeddingsResponse, EmbeddingsUsage,
-    GenerationRecord, GenerationRecordList, GgufMetadata, Health, ImageArtifact, ImageB64,
-    ExternalTool, ExternalToolsCapability, FeatureFlags, FinishReason, FizgigTrainAccepted,
-    OcrEngineMeta, OcrIngestMode, OcrIngestRequest, OcrJobAccepted, OcrPage, OcrRegion, OcrResult,
-    LicenseSummaryRow, ManagedApp, ManagedAppList, MemoryCapacity, MemoryGpu, MemoryInfo,
-    CommandRequest, CommandResponse, CommandRuntime, CommandStage, CommandStageRecord,
-    ImageOpRequest, ImageOpResize, ImageOpResponse, ImageOpRotate, ImageOpsCapability,
-    JobCancelResult, JobEvent, JobEventType, JobInfo, JobList, JsonSchemaSpec, LicenseCapability,
-    ImagesGenerationRequest, ImagesGenerationResponse, ImagesHiresFix, ImagesLora, JobArtifactRef,
-    MeshExternalCapability, ModelCapabilities, ModelCatalog, ModelCatalogEntry, ModelDeleteResult,
-    DownloadAccepted, DownloadKind, DownloadList, DownloadRequest, DownloadState, DownloadStatus,
-    ModelKind, ModelMetadata, ModelModalities, NamedFunction, NsfwAnnotation, NsfwCapability,
-    RecognitionEngineMeta, RecognitionFeature, RecognitionPage, RecognitionRegion,
-    ImagesLora, JobArtifactRef, JobCancelResult, JobEvent, JobEventType, JobInfo, JobList,
-    MemoryCapacity, MemoryGpu, MemoryInfo, MeshExternalCapability, ModelCapabilities, ModelCatalog,
-    OpenScadJobCompletionJob, OpenScadJobCompletionStats, OpenScadJobRequest,
-    OpenScadLimitsCapability, OpenScadOutput, OpenScadProp, OutputFormatCapability, Pill,
-    ImageOpsCapability, ImagesGenerationRequest, ImagesGenerationResponse, ImagesHiresFix,
-    PortDescriptor, QueueCapabilities, QueueJob, QueueKindCapacity, QueueSnapshot, RecKind,
-    GenerationRecordList, GgufMetadata, GridAxisKind, GridAxisValue, GridSweepAxis, Health,
-    ResourceBasis, ResponseFormat, ResponseFormatType, RunningList, RunningModel,
-    JsonSchemaSpec, LicenseCapability, LicenseSummaryRow, ManagedApp, ManagedAppList,
-    ImageArtifact, ImageB64, ImageOpArtifact, ImageOpCommand, ImageOpCrop, ImageOpInput,
-    OpenScadJobAccepted, OpenScadJobCompletion, OpenScadJobCompletionArtifact,
-    NsfwAnnotation, NsfwCapability, OcrEngineMeta, OcrIngestMode, OcrIngestRequest, OcrJobAccepted,
-    SafetensorsMetadata, ScenarioDescriptor, ScenarioDescriptorList,
-    OpenAiChunk, OpenAiChunkChoice, OpenAiDelta, OpenAiError, OpenAiUsage, OpenScadEngine,
-    ImageOpKind, ImageOpOutput, ImageOpRequest, ImageOpResize, ImageOpResponse, ImageOpRotate,
-    RecognizeRequest, RecognizeResult, RerankItem, RerankRequest, RerankResult, ResidentModel,
-    ModelCatalogEntry, ModelDeleteResult, ModelKind, ModelMetadata, ModelModalities, NamedFunction,
-    OcrPage, OcrRegion, OcrResult, OpenAiChatCompletion, OpenAiChatRequest, OpenAiChoice,
 };
-use honkbox_api_types::{
-    BlockRequirement, BlockValue, BlockVerification, BlockVerificationState, Capabilities,
-    CatalogEntry, CatalogList, CatalogLocal, ChatMessage, ChatRequest, ChatResponse, ChatRole,
-    CommandPlanDescriptor, CommandPlanInput, CommandPlanNamedOutput, CommandPlanOutput,
-    ChatTool, ComfyUiHistory, ComfyUiProgress, ComfyUiQueue, ComfyUiStatus,
-    BlenderLimitsCapability, BlenderMeshFormat, BlenderOutput, BlenderStage, BlockAvailability,
-    CommandPlanScenario, CommandPlanSlot, CommandPlanSource, CommandPlanStage, CommandPriority,
-    CommandPlanPolicy, CommandPlanReason, CommandPlanReasonCode, CommandPlanRequest,
-    CommandBlocksCapability, CommandInput, CommandOptimization, CommandPlan, CommandPlanBoundInput,
-    BlockDescriptor, BlockDescriptorList, BlockEffect, BlockLimits, BlockPortType, BlockRef,
-    CommandRequest, CommandResponse, CommandRuntime, CommandStage, CommandStageRecord,
-    FizgigTrainRequest, FizgigTrainStatus, FormatLimits, Formats, FunctionCall, FunctionDefinition,
-    ImageOpRequest, ImageOpResize, ImageOpResponse, ImageOpRotate, ImageOpsCapability,
-    ImageOpArtifact, ImageOpCommand, ImageOpCrop, ImageOpInput, ImageOpKind, ImageOpOutput,
-    JobCancelResult, JobEvent, JobEventType, JobInfo, JobList, JsonSchemaSpec, LicenseCapability,
-    DownloadAccepted, DownloadKind, DownloadList, DownloadRequest, DownloadState, DownloadStatus,
-    CommandStageResult, CompressionRange, ControlNetFeature, DeltaFunction, DeltaToolCall,
-    EmbeddingsData, EmbeddingsInput, EmbeddingsRequest, EmbeddingsResponse, EmbeddingsUsage,
-    LicenseSummaryRow, ManagedApp, ManagedAppList, MemoryCapacity, MemoryGpu, MemoryInfo,
-    OcrEngineMeta, OcrIngestMode, OcrIngestRequest, OcrJobAccepted, OcrPage, OcrRegion, OcrResult,
-    GenerationRecord, GenerationRecordList, GgufMetadata, Health, ImageArtifact, ImageB64,
-    MeshExternalCapability, ModelCapabilities, ModelCatalog, ModelCatalogEntry, ModelDeleteResult,
-    ExternalTool, ExternalToolsCapability, FeatureFlags, FinishReason, FizgigTrainAccepted,
-    ImagesGenerationRequest, ImagesGenerationResponse, ImagesHiresFix, ImagesLora, JobArtifactRef,
-    ModelKind, ModelMetadata, ModelModalities, NamedFunction, NsfwAnnotation, NsfwCapability,
-    JsonSchemaSpec, LicenseCapability, LicenseSummaryRow, ManagedApp, ManagedAppList,
-    OpenScadJobCompletionJob, OpenScadJobCompletionStats, OpenScadJobRequest,
-    RecognizeRequest, RecognizeResult, RerankItem, RerankRequest, RerankResult, ResidentModel,
-    NsfwAnnotation, NsfwCapability, OcrEngineMeta, OcrIngestMode, OcrIngestRequest, OcrJobAccepted,
-    ImagesLora, JobArtifactRef, JobCancelResult, JobEvent, JobEventType, JobInfo, JobList,
-    MemoryCapacity, MemoryGpu, MemoryInfo, MeshExternalCapability, ModelCapabilities, ModelCatalog,
-    ResourceBasis, ResponseFormat, ResponseFormatType, RunningList, RunningModel,
-    RecognitionEngineMeta, RecognitionFeature, RecognitionPage, RecognitionRegion,
-    ImageArtifact, ImageB64, ImageOpArtifact, ImageOpCommand, ImageOpCrop, ImageOpInput,
-    OpenScadLimitsCapability, OpenScadOutput, OpenScadProp, OutputFormatCapability, Pill,
-    ImageOpsCapability, ImagesGenerationRequest, ImagesGenerationResponse, ImagesHiresFix,
-    OpenScadJobAccepted, OpenScadJobCompletion, OpenScadJobCompletionArtifact,
-    ImageOpKind, ImageOpOutput, ImageOpRequest, ImageOpResize, ImageOpResponse, ImageOpRotate,
-    GenerationRecordList, GgufMetadata, GridAxisKind, GridAxisValue, GridSweepAxis, Health,
-    ModelCatalogEntry, ModelDeleteResult, ModelKind, ModelMetadata, ModelModalities, NamedFunction,
-    OcrPage, OcrRegion, OcrResult, OpenAiChatCompletion, OpenAiChatRequest, OpenAiChoice,
-    OpenAiChunk, OpenAiChunkChoice, OpenAiDelta, OpenAiError, OpenAiUsage, OpenScadEngine,
-    SafetensorsMetadata, ScenarioDescriptor, ScenarioDescriptorList,
-    PortDescriptor, QueueCapabilities, QueueJob, QueueKindCapacity, QueueSnapshot, RecKind,
-};
-use honkbox_api_types::{PrefixLayoutDiagnostic, PrefixLayoutSpec};
 use rust_embed::Embed;
 use utoipa::OpenApi;
-
-
-// The derive consumes every handler's generated `__path_*` symbol.
-#[allow(clippy::wildcard_imports)]
-};
-};
-
-
-// The derive consumes every handler's generated `__path_*` symbol.
-#[allow(clippy::wildcard_imports)]
-};
-};
-// The derive consumes every handler's generated `__path_*` symbol.
-#[allow(clippy::wildcard_imports)]
-};
-};
-
-
-// The derive consumes every handler's generated `__path_*` symbol.
-#[allow(clippy::wildcard_imports)]
-};
-};
-// The derive consumes every handler's generated `__path_*` symbol.
-#[allow(clippy::wildcard_imports)]
-};
-};
-// The derive consumes every handler's generated `__path_*` symbol.
-#[allow(clippy::wildcard_imports)]
-};
-};
-// The derive consumes every handler's generated `__path_*` symbol.
-#[allow(clippy::wildcard_imports)]
-};
-};
 
 /// Compile-time UI bundle (release always embeds; dev serves from disk instead).
 #[derive(Embed)]

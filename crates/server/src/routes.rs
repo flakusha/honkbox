@@ -269,10 +269,10 @@ pub(super) mod image_ops_route;
 #[path = "routes/commands.rs"]
 pub(crate) mod commands;
 
-#[path = "routes/commands_exec.rs"]
-pub(crate) mod commands_exec;
 #[path = "routes/command_plan.rs"]
 pub(super) mod command_plan;
+#[path = "routes/commands_exec.rs"]
+pub(crate) mod commands_exec;
 
 #[path = "routes/recognition.rs"]
 pub(super) mod recognition;

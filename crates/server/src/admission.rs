@@ -114,15 +114,6 @@ pub(crate) async fn acquire_with_demand(
         .map(|(lease, _)| lease)
 }
 
-pub(crate) async fn acquire_on(
-    kind: ResourceKind,
-    demand: DeviceDemand,
-) -> Result<GpuLease, (StatusCode, String)> {
-    acquire_inner(kind, Some(demand))
-        .await
-        .map(|(lease, _)| lease)
-}
-
 /// Demand-bearing admission returning both the RAII lease and the exact
 /// [`AdmissionOutcome`] (`AcquiredFast` or `AcquiredAfterQueue`) for stage
 /// records.

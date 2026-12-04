@@ -453,6 +453,21 @@ pub(super) async fn generate_image_bytes(
         .map(|pair| pair.final_bytes)
 }
 
+/// Typed byte variant for command stages: keeps named conditioning failures typed.
+#[allow(dead_code)]
+pub(super) async fn generate_image_bytes_typed(
+    pipeline: std::sync::Arc<dyn honkbox_sd_core::SdPipeline>,
+    txt2img: honkbox_sd_core::Txt2ImgRequest,
+    format: honkbox_sd_core::OutputFormat,
+    compression: Option<u8>,
+    cancel: Arc<AtomicBool>,
+    token: tokio_util::sync::CancellationToken,
+) -> Result<Vec<u8>, GenerationFailure> {
+    generate_image_pair_typed(pipeline, txt2img, format, compression, cancel, token)
+        .await
+        .map(|pair| pair.final_bytes)
+}
+
 /// Edit-route helper: returns both the requested final and (for lossy JPEG)
 /// the lossless PNG master encoded from the same borrowed RGBA8 buffer.
 pub(super) async fn generate_image_pair(
