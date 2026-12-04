@@ -210,12 +210,14 @@ async fn post_images(server: &TestServer, body: &Value, delivery: &str) -> (Stat
         )
         .await;
     let status = response.status;
+    // Framework-level DTO rejections may be plain text; keep the raw body so
+    // status assertions stay useful without assuming an error envelope.
     let parsed = serde_json::from_slice(&response.body)
-        .unwrap_or_else(|err| panic!("response not JSON: {err}"));
+        .unwrap_or_else(|_| json!({ "raw": String::from_utf8_lossy(&response.body) }));
     (status, parsed)
 }
 
-/// Extract the embedded `honkbox_generation_record` PNG `tEXt` chunk JSON.
+/// Extract the embedded `honkbox_generation_record` PNG text chunk JSON.
 fn read_png_generation_record(png: &[u8]) -> Option<Value> {
     if png.len() < 8 || &png[..8] != b"\x89PNG\r\n\x1a\n" {
         return None;
@@ -230,10 +232,11 @@ fn read_png_generation_record(png: &[u8]) -> Option<Value> {
         if next > png.len() {
             return None;
         }
-        if kind == b"tEXt" {
+        if kind == b"tEXt" || kind == b"iTXt" {
             let payload = &png[data_start..data_end];
             if let Some(rest) = payload.strip_prefix(b"honkbox_generation_record\0") {
-                return serde_json::from_slice(rest).ok();
+                let json = rest.strip_prefix(b"\0\0\0\0").unwrap_or(rest);
+                return serde_json::from_slice(json).ok();
             }
         }
         cursor = next;
@@ -274,15 +277,15 @@ async fn grid_sweep_renders_labeled_sheet_with_canonical_cell_hashes_and_presets
     let data = TempDirGuard::new("honkbox-grid-sweep");
     write_preset_manifest(data.path());
 
-    // Write a model file with a verified sha256 sidecar so model_sha256 is pinned.
+    // Write a model file with a verified digest sidecar so model_sha256 is pinned.
     let model_path = data.path().join("model_a.safetensors");
     std::fs::write(&model_path, b"stub-model").expect("write model");
     let model_sha = "a".repeat(64);
     std::fs::write(
-        format!("{}.sha256", model_path.display()),
-        format!("{model_sha}  model_a.safetensors\n"),
+        format!("{}.sha256.json", model_path.display()),
+        format!(r#"{{"sha256":"{model_sha}"}}"#),
     )
-    .expect("write sha256 sidecar");
+    .expect("write digest sidecar");
 
     let app = app_with_sd(
         catalog_with(&[sd_entry_with_path(
