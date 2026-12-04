@@ -245,6 +245,7 @@ fn entry(
         path: format!("/models/{slug}"),
         bytes: 1,
         metadata: None,
+        components: Vec::new(),
     }
 }
 

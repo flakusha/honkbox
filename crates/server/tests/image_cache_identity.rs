@@ -116,6 +116,7 @@ fn sd_entry(id: &str, path: &std::path::Path) -> ModelCatalogEntry {
         path: path.display().to_string(),
         bytes: path.metadata().map_or(1, |m| m.len()),
         metadata: None,
+        components: Vec::new(),
     }
 }
 

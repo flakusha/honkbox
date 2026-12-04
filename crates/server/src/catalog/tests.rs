@@ -24,6 +24,7 @@ fn snapshot_entry(kind: ModelKind, path: &str, bytes: u64) -> ModelCatalogEntry 
         path: path.to_owned(),
         bytes,
         metadata: None,
+        components: Vec::new(),
     }
 }
 

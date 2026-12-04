@@ -73,7 +73,9 @@ fn scan_hit(slug: &str, path: &str) -> honkbox_registry::FoundModel {
         path: std::path::PathBuf::from(path),
         slug: slug.to_owned(),
         bytes: 1,
+        components: Vec::new(),
     }
+    components: Vec::new(),
 }
 
 /// One `[[models.entry]]` declaration.
@@ -160,6 +162,7 @@ fn catalog_loader_resolves_alias_and_slug() {
                 path: "/nonexistent/m.gguf".to_owned(),
                 bytes: 1,
                 metadata: None,
+                components: Vec::new(),
             }],
         },
     )));

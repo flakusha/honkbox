@@ -8,8 +8,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use honkbox_api_types::{
-    GgufMetadata, ModelCapabilities, ModelCatalog, ModelCatalogEntry, ModelKind, ModelMetadata,
-    ModelModalities, SafetensorsMetadata,
+    GgufMetadata, ModelCapabilities, ModelCatalog, ModelCatalogEntry, ModelComponent, ModelKind,
+    ModelMetadata, ModelModalities, SafetensorsMetadata,
 };
 use tokio::sync::Notify;
 
@@ -243,6 +243,17 @@ pub(super) fn catalog_entry(
         path: entry.path.display().to_string(),
         bytes: entry.bytes,
         metadata: entry.metadata.map(catalog_metadata),
+        components: entry
+            .components
+            .into_iter()
+            .map(|c| ModelComponent {
+                path: c.path.display().to_string(),
+                slug: c.slug,
+                bytes: c.bytes,
+                part_index: c.part_index,
+                part_total: c.part_total,
+            })
+            .collect(),
     }
 }
 

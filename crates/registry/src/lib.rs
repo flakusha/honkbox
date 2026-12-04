@@ -86,6 +86,11 @@ pub struct FoundModel {
     pub slug: String,
     /// File size in bytes.
     pub bytes: u64,
+    /// Split-GGUF parts (`*-00001-of-000NN.gguf`) this entry groups: empty for
+    /// a normal single file, `1..=total` in order for a complete set (in which
+    /// case `path` is part 1 and `bytes` is the sum across parts).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub components: Vec<split_gguf::SplitGgufComponent>,
 }
 
 impl serde::Serialize for RootKind {
@@ -219,7 +224,7 @@ impl From<&FoundModel> for CatalogEntry {
             path: m.path.clone(),
             bytes: m.bytes,
             metadata,
-            components: Vec::new(),
+            components: m.components.clone(),
         }
     }
 }
@@ -581,6 +586,14 @@ pub fn scan_roots(roots: &ModelRoots) -> Vec<FoundModel> {
     for dir in &roots.ocr_dirs {
         scan_one(dir, RootKind::Ocr, &mut visited, &mut out);
     }
+    let mut out: Vec<FoundModel> = group_split_gguf(out)
+        .into_iter()
+        .map(|group| {
+            let mut primary = group.primary;
+            primary.components = group.components;
+            primary
+        })
+        .collect();
     out.sort_by(|a, b| a.slug.cmp(&b.slug));
     out
 }
@@ -594,16 +607,7 @@ pub fn scan_roots(roots: &ModelRoots) -> Vec<FoundModel> {
 /// lone parts stay one entry per file.
 #[must_use]
 pub fn catalog(roots: &ModelRoots) -> Vec<CatalogEntry> {
-    let mut out: Vec<CatalogEntry> = group_split_gguf(scan_roots(roots))
-        .into_iter()
-        .map(|group| {
-            let mut entry = CatalogEntry::from(&group.primary);
-            entry.components = group.components;
-            entry
-        })
-        .collect();
-    out.sort_by(|a, b| a.slug.cmp(&b.slug));
-    out
+    scan_roots(roots).iter().map(CatalogEntry::from).collect()
 }
 
 /// Handle one directory entry: push subdirs onto the stack, push model files
@@ -654,6 +658,7 @@ fn visit(
         path,
         slug,
         bytes,
+        components: Vec::new(),
     });
 }
 

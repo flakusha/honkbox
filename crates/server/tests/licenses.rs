@@ -104,6 +104,7 @@ fn inline_catalog() -> ModelCatalog {
             path: format!("/models/{}", row.file),
             bytes: 1,
             metadata: None,
+            components: Vec::new(),
         })
         .collect();
     ModelCatalog {

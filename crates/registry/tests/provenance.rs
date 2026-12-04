@@ -84,6 +84,7 @@ fn found(root: RootKind, category: &str, slug: &str, path: PathBuf, bytes: u64) 
         path,
         slug: slug.into(),
         bytes,
+        components: Vec::new(),
     }
 }
 

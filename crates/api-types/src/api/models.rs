@@ -202,6 +202,25 @@ pub struct ModelCatalogEntry {
     /// no probeable header or the header is invalid.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub metadata: Option<ModelMetadata>,
+    /// Per-part components for a grouped split-GGUF set
+    /// (`*-00001-of-000NN.gguf`); absent for single-file models.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub components: Vec<ModelComponent>,
+}
+
+/// One part of a grouped multi-file model (`TASK-split-gguf-group-merge`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS, ToSchema)]
+pub struct ModelComponent {
+    /// Absolute path to this part on disk.
+    pub path: String,
+    /// Registry slug of this individual part.
+    pub slug: String,
+    /// Size of this part in bytes.
+    pub bytes: u64,
+    /// 1-based part index (`1..=part_total`).
+    pub part_index: u32,
+    /// Total number of parts in the split set.
+    pub part_total: u32,
 }
 
 /// Model catalog: OpenAI-style list envelope (`GET /v1/models`).

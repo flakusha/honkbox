@@ -213,6 +213,7 @@ fn catalog_with(entries: &[(&str, ModelKind)]) -> ModelCatalog {
                 path: "/dev/null-fake-weights".to_owned(),
                 bytes: 1,
                 metadata: None,
+                components: Vec::new(),
             })
             .collect(),
     }

@@ -29,7 +29,9 @@ Licensing: neural-network weight/tokenizer license and inference-use applicabili
 - No `ModelProvenance.components[]` type exists in this codebase (checked `crates/registry` and `crates/api-types`), so `CatalogEntry.components` is the shape.
 - Test: `catalog_groups_complete_split_gguf_sets` in `crates/registry/src/tests.rs` (existing harness): three header-only parts to one entry, three ordered components, summed bytes, header still probed; removing one part gives two ungrouped entries.
 - Clean cutover: `honkbox_registry::run_gguf_merge` and `SplitGgufError::MergeFailed` deleted; `crates/server/src/gguf_merge_cli.rs` is the only merge implementation.
-- Still unmet / risks: uncompiled/unrun under no-cargo order; the SERVER does not use `registry::catalog` - `routes/catalog.rs::refresh_catalog` calls `scan_roots` and maps `CatalogEntry::from` per file, so `/v1/models` and slug resolution still list every part separately and carry no `components`; the real-binary merge leg stays `#[ignore]` opt-in.
+- Server + DTO wiring: `scan_roots` itself now groups complete LLM split-GGUF sets (`FoundModel.components`), so `routes/catalog.rs::refresh_catalog`, `routes/bindings.rs::build_catalog` (`models show --json`), and CLI `resolve_model` all see ONE grouped entry whose `path` is part 1 and `bytes` is the sum. Added additive `ModelComponent` and `ModelCatalogEntry.components` (`#[serde(default, skip_serializing_if = "Vec::is_empty")]`) in `crates/api-types/src/api/models.rs`, registered in `routes/openapi.rs`, projected in `routes/catalog.rs::catalog_entry`, and updated all struct literals.
+- Server test: `split_gguf_probes_as_one_v1_models_entry_with_three_components` in `crates/server/tests/models.rs`.
+- Still unmet / risks: uncompiled/unrun under no-cargo order; SQLite offline-fallback cache (`Db::load_entries`) does not persist `components` columns (rebuilds empty on offline fallback); TS codegen (`packages/web-ui/src/gen/`) owed at finalization; the real-binary merge leg stays `#[ignore]` opt-in.
 
 written, UNVERIFIED (no build/test by operator order).
 

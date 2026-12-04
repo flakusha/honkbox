@@ -108,6 +108,7 @@ fn sd_entry(id: &str) -> ModelCatalogEntry {
         path: format!("/models/{id}"),
         bytes: 1,
         metadata: None,
+        components: Vec::new(),
     }
 }
 
@@ -456,6 +457,7 @@ async fn unknown_model_is_404_envelope() {
         capabilities: ModelCapabilities::for_kind(ModelKind::Llm),
         modalities: vec!["text".to_owned()],
         ..sd_entry("llm:fake.gguf")
+        components: Vec::new(),
     });
     let app = app_with(catalog, None).await;
     for model in ["nope", "llm:fake.gguf"] {
@@ -711,6 +713,7 @@ fn lora_entry(id: &str, path: &str) -> ModelCatalogEntry {
         category: "loras".to_owned(),
         path: path.to_owned(),
         ..sd_entry(id)
+        components: Vec::new(),
     }
 }
 

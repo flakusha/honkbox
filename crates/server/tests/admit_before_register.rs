@@ -382,6 +382,7 @@ fn catalog_entry(id: &str) -> ModelCatalogEntry {
         path: format!("/models/{id}"),
         bytes: 1,
         metadata: None,
+        components: Vec::new(),
     }
 }
 

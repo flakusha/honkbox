@@ -356,6 +356,7 @@ fn license_catalog() -> honkbox_api_types::ModelCatalog {
                 path: row.file.clone(),
                 bytes: 0,
                 metadata: None,
+                components: Vec::new(),
             })
             .collect(),
     }

@@ -95,6 +95,66 @@ fn catalog_with(slugs: &[&str]) -> ModelCatalog {
 
 /// One fake LLM entry: served `id` (alias or slug) plus its registry slug.
 #[allow(clippy::too_many_arguments)]
+/// Three-part split GGUF under a temp LLM root surfaces as ONE `/v1/models`
+/// row with three ordered components, summed bytes, part-1 path, and a working
+/// slug lookup (`TASK-split-gguf-group-merge`).
+#[tokio::test]
+async fn split_gguf_probes_as_one_v1_models_entry_with_three_components() {
+    let base =
+        std::env::temp_dir().join(format!("honkbox-server-split-gguf-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let llm = base.join("llm");
+    std::fs::create_dir_all(&llm).expect("temp llm dir");
+    let mut header = b"GGUF".to_vec();
+    header.extend_from_slice(&3u32.to_le_bytes());
+    header.extend_from_slice(&2u64.to_le_bytes());
+    header.extend_from_slice(&0u64.to_le_bytes());
+    let names = [
+        "family-7b-q4-00001-of-00003.gguf",
+        "family-7b-q4-00002-of-00003.gguf",
+        "family-7b-q4-00003-of-00003.gguf",
+    ];
+    for (i, name) in names.iter().enumerate() {
+        std::fs::write(llm.join(name), &header[..header.len() - i]).expect("write part");
+    }
+    let roots = honkbox_registry::ModelRoots {
+        llm_dirs: vec![llm.clone()],
+        comfyui_dirs: Vec::new(),
+        stt_dirs: Vec::new(),
+        tts_dirs: Vec::new(),
+        ocr_dirs: Vec::new(),
+    };
+    let found = honkbox_registry::scan_roots(&roots);
+    let catalog = routes::refresh_catalog(&found, None, &[]).expect("refresh_catalog");
+    let app = test_app_with_roots(catalog, roots);
+    let server = TestServer::start(salvo_app::router(&app)).await;
+
+    let res = server.get("/v1/models").await;
+    assert_eq!(res.status, StatusCode::OK);
+    let body: serde_json::Value = res.json().expect("json");
+    let data = body["data"].as_array().expect("data array");
+    assert_eq!(data.len(), 1, "3 parts must group into 1 row: {body}");
+    let row = &data[0];
+    let slug = "llm:family-7b-q4-00001-of-00003.gguf";
+    assert_eq!(row["slug"], slug);
+    assert_eq!(row["bytes"], header.len() * 3 - 3);
+    let path = row["path"].as_str().expect("path");
+    assert!(path.ends_with(names[0]), "part 1 is the load path: {path}");
+    let components = row["components"].as_array().expect("components array");
+    assert_eq!(components.len(), 3);
+    for (idx, comp) in components.iter().enumerate() {
+        assert_eq!(comp["part_index"], idx + 1);
+        assert_eq!(comp["part_total"], 3);
+        assert_eq!(comp["slug"], format!("llm:{}", names[idx]));
+    }
+    assert_eq!(
+        routes::resolve_model_slug(slug, &app.catalog.read().unwrap()),
+        Some(slug)
+    );
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 fn entry_with(id: &str, slug: &str) -> ModelCatalogEntry {
     ModelCatalogEntry {
         modality: honkbox_api_types::ModelModalities::empty(),
@@ -112,6 +172,7 @@ fn entry_with(id: &str, slug: &str) -> ModelCatalogEntry {
         path: format!("/models/{slug}"),
         bytes: 1,
         metadata: None,
+        components: Vec::new(),
     }
 }
 

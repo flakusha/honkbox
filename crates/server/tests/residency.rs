@@ -193,6 +193,7 @@ fn entry(id: &str, slug: &str, kind: ModelKind) -> ModelCatalogEntry {
         path: "/dev/null-fake-weights".to_owned(),
         bytes: 1,
         metadata: None,
+        components: Vec::new(),
     }
 }
 

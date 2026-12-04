@@ -14,7 +14,9 @@ pub(super) fn scan_hit(slug: &str, path: &str) -> honkbox_registry::FoundModel {
         path: PathBuf::from(path),
         slug: slug.to_owned(),
         bytes: 1,
+        components: Vec::new(),
     }
+    components: Vec::new(),
 }
 
 /// One `[[models.entry]]` declaration.

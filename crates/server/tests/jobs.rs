@@ -768,7 +768,9 @@ fn controlnet_entry() -> honkbox_api_types::ModelCatalogEntry {
         path: "/models/controlnet/c.safetensors".to_owned(),
         bytes: 100,
         metadata: None,
+        components: Vec::new(),
     }
+    components: Vec::new(),
 }
 
 /// Every rejection path of the controlnet pair is a precise 400, checked

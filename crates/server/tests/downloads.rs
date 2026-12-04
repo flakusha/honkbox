@@ -1242,6 +1242,7 @@ async fn catalog_route_merges_snapshot_and_budget() {
                 .to_string(),
             bytes: 1_000_000, // est 1_350_000 <= budget 2_000_000 → ok
             metadata: None,
+            components: Vec::new(),
         }],
     };
     *config.catalog.write().expect("catalog lock") = std::sync::Arc::new(snapshot);

@@ -110,6 +110,7 @@ fn sd_entry(id: &str) -> ModelCatalogEntry {
         path: format!("/models/{id}"),
         bytes: 1,
         metadata: None,
+        components: Vec::new(),
     }
 }
 
@@ -822,6 +823,7 @@ fn lora_entry(id: &str, path: &str) -> ModelCatalogEntry {
         category: "loras".to_owned(),
         path: path.to_owned(),
         ..sd_entry(id)
+        components: Vec::new(),
     }
 }
 

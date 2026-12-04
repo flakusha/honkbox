@@ -69,6 +69,7 @@ fn entry(
         path: path.display().to_string(),
         bytes: fs::metadata(path).map_or(1, |m| m.len()),
         metadata: None,
+        components: Vec::new(),
     }
 }
 

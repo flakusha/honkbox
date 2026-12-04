@@ -135,6 +135,7 @@ fn llm_entry(id: &str, vision: bool) -> ModelCatalogEntry {
         path: format!("/models/{id}"),
         bytes: 1,
         metadata: None,
+        components: Vec::new(),
     }
 }
 
@@ -159,6 +160,7 @@ fn sd_entry(id: &str) -> ModelCatalogEntry {
         path: format!("/models/{id}"),
         bytes: 1,
         metadata: None,
+        components: Vec::new(),
     }
 }
 
@@ -183,6 +185,7 @@ fn controlnet_entry(id: &str) -> ModelCatalogEntry {
         path: format!("/models/{id}"),
         bytes: 1,
         metadata: None,
+        components: Vec::new(),
     }
 }
 

@@ -112,6 +112,7 @@ fn cache_policy_resolves_a_request_to_its_slug() {
             path: "/models/a.gguf".to_owned(),
             bytes: 1,
             metadata: None,
+            components: Vec::new(),
         }],
     };
     assert_eq!(policy.for_request(&catalog, "alpha").n_ctx, Some(4096));

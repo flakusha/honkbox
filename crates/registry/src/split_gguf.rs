@@ -230,6 +230,7 @@ mod tests {
             path: dir.join(name),
             slug: format!("llm:{name}"),
             bytes,
+            components: Vec::new(),
         }
     }
 

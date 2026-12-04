@@ -36,19 +36,19 @@ use honkbox_api_types::{
     ImageCaptionResponse, ImageOpArtifact, ImageOpCommand, ImageOpCrop, ImageOpInput, ImageOpKind,
     GenerationRecordList, GgufMetadata, Health, ImageArtifact, ImageB64, ImageCaptionRequest,
     OpenAiChatCompletion, OpenAiChatRequest, OpenAiChoice, OpenAiChunk, OpenAiChunkChoice,
-    ModelMetadata, ModelModalities, NamedFunction, NsfwAnnotation, NsfwCapability, OcrEngineMeta,
     JsonSchemaSpec, LicenseCapability, LicenseSummaryRow, LlamaCacheStatus, ManagedApp,
     RecognitionPage, RecognitionRegion, RecognizeRequest, RecognizeResult, RerankItem,
     OpenAiDelta, OpenAiError, OpenAiUsage, OpenScadEngine, OpenScadJobAccepted,
     OpenScadProp, OutputFormatCapability, Pill, PortDescriptor, QueueCapabilities, QueueJob,
-    ModelCapabilities, ModelCatalog, ModelCatalogEntry, ModelDeleteResult, ModelKind,
     RunningList, RunningModel, SafetensorsMetadata, ScenarioDescriptor, ScenarioDescriptorList,
     RerankRequest, RerankResult, ResidentModel, ResourceBasis, ResponseFormat, ResponseFormatType,
     OpenScadJobCompletion, OpenScadJobCompletionArtifact, OpenScadJobCompletionJob,
     OpenScadJobCompletionStats, OpenScadJobRequest, OpenScadLimitsCapability, OpenScadOutput,
     ManagedAppList, MemoryCapacity, MemoryGpu, MemoryInfo, MeshExternalCapability,
-    OcrIngestMode, OcrIngestRequest, OcrJobAccepted, OcrPage, OcrRegion, OcrResult,
     QueueKindCapacity, QueueSnapshot, RecKind, RecognitionEngineMeta, RecognitionFeature,
+    ModelKind, ModelMetadata, ModelModalities, NamedFunction, NsfwAnnotation, NsfwCapability,
+    ModelCapabilities, ModelCatalog, ModelCatalogEntry, ModelComponent, ModelDeleteResult,
+    OcrEngineMeta, OcrIngestMode, OcrIngestRequest, OcrJobAccepted, OcrPage, OcrRegion, OcrResult,
 };
 use rust_embed::Embed;
 use utoipa::OpenApi;
@@ -59,6 +59,20 @@ use utoipa::OpenApi;
 };
 
 
+// The derive consumes every handler's generated `__path_*` symbol.
+#[allow(clippy::wildcard_imports)]
+};
+// The derive consumes every handler's generated `__path_*` symbol.
+#[allow(clippy::wildcard_imports)]
+};
+
+
+// The derive consumes every handler's generated `__path_*` symbol.
+#[allow(clippy::wildcard_imports)]
+};
+// The derive consumes every handler's generated `__path_*` symbol.
+#[allow(clippy::wildcard_imports)]
+};
 // The derive consumes every handler's generated `__path_*` symbol.
 #[allow(clippy::wildcard_imports)]
 };
@@ -241,6 +255,7 @@ pub struct EmbeddedUi;
         SafetensorsMetadata,
         ModelMetadata,
         ModelCatalogEntry,
+        ModelComponent,
         ModelModalities,
         ModelCatalog,
         UnloadResult,
