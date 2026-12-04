@@ -216,6 +216,8 @@ mod images_inputs;
 #[path = "routes/images_controlnet.rs"]
 mod images_controlnet;
 
+#[path = "routes/grid_sweep.rs"]
+mod grid_sweep;
 #[path = "routes/images_generate.rs"]
 pub(super) mod images_generate;
 

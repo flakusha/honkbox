@@ -469,6 +469,7 @@ pub fn write_bundle_into_with_media(
         elapsed_ms,
         0,
         image_metadata::MANIFEST_NAME,
+        None,
     )?;
     let manifest = build_image_media_manifest(inputs, image_bytes, master_bytes, media);
     let manifest_bytes = manifest.to_canonical_bytes()?;
@@ -644,6 +645,7 @@ fn write_bundle_variant(
     elapsed_ms: u64,
     index: usize,
     manifest_name: &str,
+    grid_cell: Option<&serde_json::Value>,
 ) -> Result<(), String> {
     let size = format!("{}x{}", inputs.width, inputs.height);
     let stem = format!("final_{index:02}");
@@ -655,7 +657,7 @@ fn write_bundle_variant(
     let inputs_sha256 = determinism::bundle_record_hash(inputs);
     let model_license = model_license_record(&inputs.model_slug);
     let pack_licenses = pack_license_rows(dir);
-    let sidecar = serde_json::json!({
+    let mut sidecar = serde_json::json!({
         "prompt": inputs.prompt,
         "seed": inputs.seed,
         "steps": inputs.steps,
@@ -683,6 +685,9 @@ fn write_bundle_variant(
         "inputs_sha256": inputs_sha256,
         "elapsed_ms": elapsed_ms,
     });
+    if let Some(cell) = grid_cell {
+        sidecar["grid_cell"] = cell.clone();
+    }
     // F5: commit the artifact and provenance manifest BEFORE the sidecar.
     // A crash mid-bundle then leaves at most orphan files (swept by GC),
     // never a sidecar that makes a half-written bundle look complete.
@@ -719,6 +724,25 @@ pub fn write_batch_bundle(
     sheet: &[u8],
     elapsed_ms: u64,
 ) -> Result<PathBuf, String> {
+    write_batch_bundle_with_meta(
+        data_dir, inputs, images, indices, sheet, elapsed_ms, None, None,
+    )
+}
+
+/// Write one batch or grid sweep (N variants plus one bounded contact sheet)
+/// into a single job bundle, attaching optional per-cell `grid_cell` and
+/// sheet-level `grid_sweep` provenance records to their sidecars.
+#[allow(clippy::too_many_arguments)]
+pub fn write_batch_bundle_with_meta(
+    data_dir: &Path,
+    inputs: &[BundleInputs],
+    images: &[Vec<u8>],
+    indices: &[u32],
+    sheet: &[u8],
+    elapsed_ms: u64,
+    cell_extras: Option<&[serde_json::Value]>,
+    sheet_grid_meta: Option<&serde_json::Value>,
+) -> Result<PathBuf, String> {
     let dir = data_dir.join("jobs").join(ulid::Ulid::new().to_string());
     fs::create_dir_all(&dir)
         .map_err(|e| format!("cannot create job dir {}: {e}", dir.display()))?;
@@ -727,11 +751,12 @@ pub fn write_batch_bundle(
         // filename so a cell stays attributable to its request position.
         let slot = usize::try_from(*index).unwrap_or(position);
         let manifest = format!("final_{slot:02}_c2pa_manifest.json");
-        write_bundle_variant(&dir, input, bytes, elapsed_ms, slot, &manifest)?;
+        let cell_extra = cell_extras.and_then(|extras| extras.get(position));
+        write_bundle_variant(&dir, input, bytes, elapsed_ms, slot, &manifest, cell_extra)?;
     }
     if !sheet.is_empty() {
         write_atomic(&dir, "contact_sheet.png", sheet)?;
-        let record = serde_json::json!({
+        let mut record = serde_json::json!({
             "kind": "contact_sheet",
             "variants": inputs.iter().zip(indices).map(|(input, index)| {
                 serde_json::json!({
@@ -741,6 +766,9 @@ pub fn write_batch_bundle(
                 })
             }).collect::<Vec<_>>(),
         });
+        if let Some(grid) = sheet_grid_meta {
+            record["grid_sweep"] = grid.clone();
+        }
         write_atomic(
             &dir,
             "contact_sheet.json",

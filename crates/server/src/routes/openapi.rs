@@ -35,17 +35,27 @@ use honkbox_api_types::{
     MeshExternalCapability, ModelCapabilities, ModelCatalog, ModelCatalogEntry, ModelDeleteResult,
     DownloadAccepted, DownloadKind, DownloadList, DownloadRequest, DownloadState, DownloadStatus,
     ModelKind, ModelMetadata, ModelModalities, NamedFunction, NsfwAnnotation, NsfwCapability,
+    RecognitionEngineMeta, RecognitionFeature, RecognitionPage, RecognitionRegion,
+    ImagesLora, JobArtifactRef, JobCancelResult, JobEvent, JobEventType, JobInfo, JobList,
+    MemoryCapacity, MemoryGpu, MemoryInfo, MeshExternalCapability, ModelCapabilities, ModelCatalog,
+    OpenScadJobCompletionJob, OpenScadJobCompletionStats, OpenScadJobRequest,
+    OpenScadLimitsCapability, OpenScadOutput, OpenScadProp, OutputFormatCapability, Pill,
+    ImageOpsCapability, ImagesGenerationRequest, ImagesGenerationResponse, ImagesHiresFix,
+    PortDescriptor, QueueCapabilities, QueueJob, QueueKindCapacity, QueueSnapshot, RecKind,
+    GenerationRecordList, GgufMetadata, GridAxisKind, GridAxisValue, GridSweepAxis, Health,
+    ResourceBasis, ResponseFormat, ResponseFormatType, RunningList, RunningModel,
+    JsonSchemaSpec, LicenseCapability, LicenseSummaryRow, ManagedApp, ManagedAppList,
+    ImageArtifact, ImageB64, ImageOpArtifact, ImageOpCommand, ImageOpCrop, ImageOpInput,
+    OpenScadJobAccepted, OpenScadJobCompletion, OpenScadJobCompletionArtifact,
+    NsfwAnnotation, NsfwCapability, OcrEngineMeta, OcrIngestMode, OcrIngestRequest, OcrJobAccepted,
+    SafetensorsMetadata, ScenarioDescriptor, ScenarioDescriptorList,
+    OpenAiChunk, OpenAiChunkChoice, OpenAiDelta, OpenAiError, OpenAiUsage, OpenScadEngine,
+    ImageOpKind, ImageOpOutput, ImageOpRequest, ImageOpResize, ImageOpResponse, ImageOpRotate,
+    RecognizeRequest, RecognizeResult, RerankItem, RerankRequest, RerankResult, ResidentModel,
+    ModelCatalogEntry, ModelDeleteResult, ModelKind, ModelMetadata, ModelModalities, NamedFunction,
+    OcrPage, OcrRegion, OcrResult, OpenAiChatCompletion, OpenAiChatRequest, OpenAiChoice,
 };
 use honkbox_api_types::{
-    OpenAiChatCompletion, OpenAiChatRequest, OpenAiChoice, OpenAiChunk, OpenAiChunkChoice,
-    OpenAiDelta, OpenAiError, OpenAiUsage, OpenScadEngine, OpenScadJobAccepted,
-    OpenScadJobCompletion, OpenScadJobCompletionArtifact, OpenScadJobCompletionJob,
-    OpenScadJobCompletionStats, OpenScadJobRequest, OpenScadLimitsCapability, OpenScadOutput,
-    OpenScadProp, OutputFormatCapability, Pill, PortDescriptor, QueueCapabilities, QueueJob,
-    QueueKindCapacity, QueueSnapshot, RecKind, RecognitionEngineMeta, RecognitionFeature,
-    RecognitionPage, RecognitionRegion, RecognizeRequest, RecognizeResult, RerankItem,
-    RerankRequest, RerankResult, ResidentModel, ResourceBasis, ResponseFormat, ResponseFormatType,
-    RunningList, RunningModel, SafetensorsMetadata, ScenarioDescriptor, ScenarioDescriptorList,
     BlockRequirement, BlockValue, BlockVerification, BlockVerificationState, Capabilities,
     CatalogEntry, CatalogList, CatalogLocal, ChatMessage, ChatRequest, ChatResponse, ChatRole,
     CommandPlanDescriptor, CommandPlanInput, CommandPlanNamedOutput, CommandPlanOutput,
@@ -70,6 +80,25 @@ use honkbox_api_types::{
     ExternalTool, ExternalToolsCapability, FeatureFlags, FinishReason, FizgigTrainAccepted,
     ImagesGenerationRequest, ImagesGenerationResponse, ImagesHiresFix, ImagesLora, JobArtifactRef,
     ModelKind, ModelMetadata, ModelModalities, NamedFunction, NsfwAnnotation, NsfwCapability,
+    JsonSchemaSpec, LicenseCapability, LicenseSummaryRow, ManagedApp, ManagedAppList,
+    OpenScadJobCompletionJob, OpenScadJobCompletionStats, OpenScadJobRequest,
+    RecognizeRequest, RecognizeResult, RerankItem, RerankRequest, RerankResult, ResidentModel,
+    NsfwAnnotation, NsfwCapability, OcrEngineMeta, OcrIngestMode, OcrIngestRequest, OcrJobAccepted,
+    ImagesLora, JobArtifactRef, JobCancelResult, JobEvent, JobEventType, JobInfo, JobList,
+    MemoryCapacity, MemoryGpu, MemoryInfo, MeshExternalCapability, ModelCapabilities, ModelCatalog,
+    ResourceBasis, ResponseFormat, ResponseFormatType, RunningList, RunningModel,
+    RecognitionEngineMeta, RecognitionFeature, RecognitionPage, RecognitionRegion,
+    ImageArtifact, ImageB64, ImageOpArtifact, ImageOpCommand, ImageOpCrop, ImageOpInput,
+    OpenScadLimitsCapability, OpenScadOutput, OpenScadProp, OutputFormatCapability, Pill,
+    ImageOpsCapability, ImagesGenerationRequest, ImagesGenerationResponse, ImagesHiresFix,
+    OpenScadJobAccepted, OpenScadJobCompletion, OpenScadJobCompletionArtifact,
+    ImageOpKind, ImageOpOutput, ImageOpRequest, ImageOpResize, ImageOpResponse, ImageOpRotate,
+    GenerationRecordList, GgufMetadata, GridAxisKind, GridAxisValue, GridSweepAxis, Health,
+    ModelCatalogEntry, ModelDeleteResult, ModelKind, ModelMetadata, ModelModalities, NamedFunction,
+    OcrPage, OcrRegion, OcrResult, OpenAiChatCompletion, OpenAiChatRequest, OpenAiChoice,
+    OpenAiChunk, OpenAiChunkChoice, OpenAiDelta, OpenAiError, OpenAiUsage, OpenScadEngine,
+    SafetensorsMetadata, ScenarioDescriptor, ScenarioDescriptorList,
+    PortDescriptor, QueueCapabilities, QueueJob, QueueKindCapacity, QueueSnapshot, RecKind,
 };
 use honkbox_api_types::{PrefixLayoutDiagnostic, PrefixLayoutSpec};
 use rust_embed::Embed;
@@ -82,6 +111,24 @@ use utoipa::OpenApi;
 };
 
 
+// The derive consumes every handler's generated `__path_*` symbol.
+#[allow(clippy::wildcard_imports)]
+};
+};
+// The derive consumes every handler's generated `__path_*` symbol.
+#[allow(clippy::wildcard_imports)]
+};
+};
+
+
+// The derive consumes every handler's generated `__path_*` symbol.
+#[allow(clippy::wildcard_imports)]
+};
+};
+// The derive consumes every handler's generated `__path_*` symbol.
+#[allow(clippy::wildcard_imports)]
+};
+};
 // The derive consumes every handler's generated `__path_*` symbol.
 #[allow(clippy::wildcard_imports)]
 };
@@ -306,6 +353,9 @@ pub struct EmbeddedUi;
         EmbeddingsUsage,
         EmbeddingsResponse,
         ImagesGenerationRequest,
+        GridAxisKind,
+        GridAxisValue,
+        GridSweepAxis,
         ImagesLora,
         ImagesHiresFix,
         ImageB64,

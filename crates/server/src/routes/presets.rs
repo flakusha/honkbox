@@ -115,6 +115,19 @@ pub(crate) async fn get_preset(config: AppConfig, id: String) -> Response {
 /// `X-Honkbox-Preset` is a routing header (H1): prompt text stays in the
 /// body. No new client format and no GPU slot are involved.
 #[allow(clippy::result_large_err)] // the rendered Salvo Response is the request-path error type
+pub(super) fn lookup_preset(config: &AppConfig, id: &str) -> Result<Preset, Response> {
+    let loaded = manifest(config).map_err(|err| manifest_error_response(&err))?;
+    let Some(preset) = loaded.presets.into_iter().find(|preset| preset.id == id) else {
+        return Err(super::openai_error_response(
+            StatusCode::BAD_REQUEST,
+            format!("unknown preset id {id:?}"),
+            Some("unknown_preset"),
+        ));
+    };
+    Ok(preset)
+}
+
+#[allow(clippy::result_large_err)] // the rendered Salvo Response is the request-path error type
 pub(super) fn apply_preset(
     config: &AppConfig,
     preset_id: Option<&str>,
@@ -123,52 +136,59 @@ pub(super) fn apply_preset(
     let Some(id) = preset_id else {
         return Ok(());
     };
-    let loaded = manifest(config).map_err(|err| manifest_error_response(&err))?;
-    let Some(preset) = loaded.presets.iter().find(|preset| preset.id == id) else {
-        return Err(super::openai_error_response(
-            StatusCode::BAD_REQUEST,
-            format!("unknown preset id {id:?}"),
-            Some("unknown_preset"),
-        ));
-    };
-    compose(req, preset);
+    let preset = lookup_preset(config, id)?;
+    compose(req, &preset);
     Ok(())
 }
 
-/// Append preset text deterministically: caller text first, preset text
-/// second; explicit caller text is never discarded.
-fn compose(req: &mut ImagesGenerationRequest, preset: &Preset) {
-    let prompt = req.prompt.trim();
-    if let Some(style) = preset
+/// Append preset text deterministically to raw prompt/negative strings:
+/// caller text first, preset text second; explicit caller text is never
+/// discarded.
+#[must_use]
+pub(super) fn compose_prompt(
+    prompt: &str,
+    negative_prompt: Option<&str>,
+    preset: &Preset,
+) -> (String, Option<String>) {
+    let trimmed_prompt = prompt.trim();
+    let next_prompt = if let Some(style) = preset
         .style_prompt
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        req.prompt = if prompt.is_empty() {
+        if trimmed_prompt.is_empty() {
             style.to_owned()
         } else {
-            format!("{prompt}, {style}")
-        };
+            format!("{trimmed_prompt}, {style}")
+        }
     } else {
-        req.prompt = prompt.to_owned();
-    }
-    if let Some(negative) = preset
+        trimmed_prompt.to_owned()
+    };
+    let next_negative = if let Some(negative) = preset
         .negative_prompt
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        let existing = req
-            .negative_prompt
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-        req.negative_prompt = Some(match existing {
+        let existing = negative_prompt.map(str::trim).filter(|s| !s.is_empty());
+        Some(match existing {
             Some(existing) => format!("{existing}, {negative}"),
             None => negative.to_owned(),
-        });
-    }
+        })
+    } else {
+        negative_prompt.map(str::to_owned)
+    };
+    (next_prompt, next_negative)
+}
+
+/// Append preset text deterministically: caller text first, preset text
+/// second; explicit caller text is never discarded.
+fn compose(req: &mut ImagesGenerationRequest, preset: &Preset) {
+    let (prompt, negative_prompt) =
+        compose_prompt(&req.prompt, req.negative_prompt.as_deref(), preset);
+    req.prompt = prompt;
+    req.negative_prompt = negative_prompt;
 }
 
 #[cfg(test)]

@@ -315,6 +315,7 @@ fn contact_sheet_png(images: &[(u32, &[u8])], count: u32) -> Result<Vec<u8>, Str
 
 /// Strict batch bundle write: every variant and its contact sheet share one
 /// job dir. A missing data dir fails artifact delivery loudly.
+#[allow(clippy::too_many_arguments)]
 fn write_batch_bundle_strict(
     config: &AppConfig,
     inputs: &[crate::jobs::BundleInputs],
@@ -322,13 +323,24 @@ fn write_batch_bundle_strict(
     indices: &[u32],
     sheet: &[u8],
     elapsed_ms: u64,
+    cell_extras: Option<&[serde_json::Value]>,
+    sheet_grid_meta: Option<&serde_json::Value>,
 ) -> Result<String, String> {
     let data_dir = config
         .data_dir
         .as_ref()
         .ok_or_else(|| "artifact delivery requires a configured data dir".to_owned())?;
-    let dir = crate::jobs::write_batch_bundle(data_dir, inputs, images, indices, sheet, elapsed_ms)
-        .map_err(|err| format!("job batch bundle write failed: {err}"))?;
+    let dir = crate::jobs::write_batch_bundle_with_meta(
+        data_dir,
+        inputs,
+        images,
+        indices,
+        sheet,
+        elapsed_ms,
+        cell_extras,
+        sheet_grid_meta,
+    )
+    .map_err(|err| format!("job batch bundle write failed: {err}"))?;
     Ok(dir.to_string_lossy().into_owned())
 }
 
@@ -645,7 +657,8 @@ pub(crate) async fn post_images_generations(
         return response;
     }
     let catalog = config.catalog_snapshot();
-    let cache = matches!(delivery, DeliveryMode::Inline).then(|| scoped_generation_cache(config));
+    let cache = (matches!(delivery, DeliveryMode::Inline) && req.grid_axes.is_none())
+        .then(|| scoped_generation_cache(config));
     let backend_id = config.sd.backend_id();
     // Provenance digests travel with the cache key: a refresh of the verified
     // checkpoint bytes, the caller-supplied ash tokenizer assets, or any LoRA
@@ -801,6 +814,23 @@ pub(crate) async fn post_images_generations(
             Some(refusal.code()),
         );
     }
+    let grid_plan = match super::grid_sweep::plan_grid_sweep(
+        config,
+        &req,
+        &catalog,
+        &recipe,
+        &slug,
+        model_sha256.as_deref(),
+        width,
+        height,
+    ) {
+        Ok(plan) => plan,
+        Err(response) => return response,
+    };
+    let multi_mode = batch.is_some() || grid_plan.is_some();
+    let total_slots = grid_plan
+        .as_ref()
+        .map_or(batch_size, super::grid_sweep::GridSweepPlan::cell_count);
     let pipeline = Arc::clone(&config.sd);
     let prompt = req.prompt;
     let started = Instant::now();
@@ -825,7 +855,7 @@ pub(crate) async fn post_images_generations(
         "model": slug.as_str(),
         "prompt_sha256": crate::job_journal::hash_parts(&[prompt.as_bytes()]),
         "size": format!("{width}x{height}"),
-        "n": batch_size,
+        "n": total_slots,
         "seed_base": recipe.seed_base,
         "steps": recipe.steps,
         "sampler": recipe.sampler.name(),
@@ -877,12 +907,13 @@ pub(crate) async fn post_images_generations(
     {
         tracing::warn!(error = %err, "cannot commit image journal prepare");
     }
-    let mut images = Vec::with_capacity(batch_size as usize);
-    let mut artifacts: Vec<ImageArtifact> = Vec::with_capacity(batch_size as usize);
+    let mut images = Vec::with_capacity(total_slots as usize);
+    let mut artifacts: Vec<ImageArtifact> = Vec::with_capacity(total_slots as usize);
     let mut bundle: Option<String> = None;
-    let mut render_evidence: Vec<Vec<u8>> = Vec::with_capacity(batch_size as usize);
+    let mut render_evidence: Vec<Vec<u8>> = Vec::with_capacity(total_slots as usize);
     let mut bundle_records: Vec<crate::jobs::BundleInputs> = Vec::new();
     let mut bundle_image_bytes: Vec<Vec<u8>> = Vec::new();
+    let mut grid_cell_extras: Vec<serde_json::Value> = Vec::new();
     let mut success_indices: Vec<u32> = Vec::new();
     let mut batch_failures: Vec<ImageVariantFailure> = Vec::new();
     let backend_id = pipeline.backend_id();
@@ -894,7 +925,7 @@ pub(crate) async fn post_images_generations(
     // fresh per image (created inside the loop). Reusing one flag would
     // let a cancel of image 1 be inherited by image 2 before it starts.
     let job_token = job.token().clone();
-    for i in 0..u64::from(batch_size) {
+    for i in 0..u64::from(total_slots) {
         // Cooperative cancellation (NEW-3): the token is checked BETWEEN
         // images here — a cancel marked while an earlier image rendered is
         // refused before this one starts — and, through this image's fresh
@@ -907,7 +938,7 @@ pub(crate) async fn post_images_generations(
             return with_job_id(
                 super::openai_error_response(
                     StatusCode::CONFLICT,
-                    image_cancel_before_start(job.id(), i + 1, u64::from(batch_size), i),
+                    image_cancel_before_start(job.id(), i + 1, u64::from(total_slots), i),
                     Some("job_cancelled"),
                 ),
                 job.id(),
@@ -916,22 +947,34 @@ pub(crate) async fn post_images_generations(
         // Fresh engine-stop flag for THIS image only; the token above is
         // the state shared across the batch.
         let cancel = new_image_cancel_flag();
+        let cell = grid_plan
+            .as_ref()
+            .and_then(|plan| plan.cells.get(usize::try_from(i).unwrap_or(usize::MAX)));
+        let cell_prompt = cell.map_or(prompt.as_str(), |c| c.prompt.as_str());
+        let cell_negative = cell.map_or(recipe.negative_prompt.as_ref(), |c| {
+            c.negative_prompt.as_ref()
+        });
+        let cell_sampler = cell.map_or(recipe.sampler, |c| c.sampler);
+        let cell_steps = cell.map_or(recipe.steps, |c| c.steps);
+        let cell_cfg = cell.map_or(recipe.cfg_scale, |c| c.cfg_scale);
+        let cell_slug = cell.map_or(slug.as_str(), |c| c.model_slug.as_str());
+        let cell_model_sha256 = cell.map_or(model_sha256.as_ref(), |c| c.model_sha256.as_ref());
         // Per-image seeds keep n>1 outputs distinct while staying
         // deterministic per request (explicit seed base when given).
-        let seed = recipe.seed_base.wrapping_add(i);
+        let seed = cell.map_or_else(|| recipe.seed_base.wrapping_add(i), |c| c.seed);
         let txt2img = honkbox_sd_core::Txt2ImgRequest {
             seed,
-            steps: recipe.steps,
-            prompt: prompt.clone(),
+            steps: cell_steps,
+            prompt: cell_prompt.to_owned(),
             width,
             height,
-            model_slug: slug.clone(),
+            model_slug: cell_slug.to_owned(),
             clip: None,
             vae: None,
-            sampler: Some(recipe.sampler),
+            sampler: Some(cell_sampler),
             scheduler: Some(recipe.scheduler),
-            cfg_scale: Some(recipe.cfg_scale),
-            negative_prompt: recipe.negative_prompt.clone(),
+            cfg_scale: Some(cell_cfg),
+            negative_prompt: cell_negative.cloned(),
             loras: (!pipeline_loras.is_empty()).then(|| pipeline_loras.clone()),
             init_image: None,
             mask_image: None,
@@ -994,18 +1037,19 @@ pub(crate) async fn post_images_generations(
                 return with_job_id(
                     super::openai_error_response(
                         StatusCode::CONFLICT,
-                        image_cancel_mid_generation(job.id(), i + 1, u64::from(batch_size), i),
+                        image_cancel_mid_generation(job.id(), i + 1, u64::from(total_slots), i),
                         Some("job_cancelled"),
                     ),
                     job.id(),
                 );
             }
             Err(GenerationFailure::Failed(message)) => {
-                if batch.is_some() {
+                if multi_mode {
                     batch_failures.push(ImageVariantFailure {
                         index: u32::try_from(i).unwrap_or(u32::MAX),
                         seed,
                         error: message,
+                        cell_name: cell.map(|c| c.label.clone()),
                     });
                     continue;
                 }
@@ -1030,21 +1074,21 @@ pub(crate) async fn post_images_generations(
             .map(super::nsfw::bundle_annotation)
             .collect();
         let bundle_inputs = crate::jobs::BundleInputs {
-            model_slug: slug.clone(),
-            prompt: prompt.clone(),
+            model_slug: cell_slug.to_owned(),
+            prompt: cell_prompt.to_owned(),
             seed,
-            steps: recipe.steps,
+            steps: cell_steps,
             width,
             height,
             format,
             backend_id,
-            model_sha256: model_sha256.clone(),
+            model_sha256: cell_model_sha256.cloned(),
             engine_version,
-            sampler: recipe.sampler.name().to_string(),
+            sampler: cell_sampler.name().to_string(),
             executed_kernel,
             scheduler: image_scheduler_name(recipe.scheduler),
-            cfg_scale: recipe.cfg_scale,
-            negative_prompt: recipe.negative_prompt.clone(),
+            cfg_scale: cell_cfg,
+            negative_prompt: cell_negative.cloned(),
             loras: lora_records.clone(),
             strength: None,
             mask_mode: None,
@@ -1062,7 +1106,11 @@ pub(crate) async fn post_images_generations(
             }),
             annotations: bundle_annotations,
         };
-        let record = crate::jobs::image_metadata::generation_record(&bundle_inputs);
+        let mut record = crate::jobs::image_metadata::generation_record(&bundle_inputs);
+        let cell_extra = cell.map(super::grid_sweep::cell_metadata);
+        if let Some(extra) = cell_extra.as_ref() {
+            record["grid_cell"] = extra.clone();
+        }
         let bytes = match crate::jobs::image_metadata::embed_record(&bytes, format, &record) {
             Ok(bytes) => bytes,
             Err(message) => {
@@ -1076,10 +1124,13 @@ pub(crate) async fn post_images_generations(
                 );
             }
         };
-        if batch.is_some() {
+        if multi_mode {
             success_indices.push(u32::try_from(i).unwrap_or(u32::MAX));
             bundle_records.push(bundle_inputs.clone());
             bundle_image_bytes.push(bytes.clone());
+            if let Some(extra) = cell_extra {
+                grid_cell_extras.push(extra);
+            }
         }
         if journal.is_some() {
             render_evidence.push(bytes.clone());
@@ -1089,7 +1140,7 @@ pub(crate) async fn post_images_generations(
             DeliveryMode::Inline => {
                 // Batch writes ONE bundle after the loop; a plain request
                 // keeps its historical best-effort per-image bundle.
-                if batch.is_none() {
+                if !multi_mode {
                     let media = crate::jobs::BundleMediaMeta {
                         master_png: master_png.as_deref(),
                         jpeg_quality: compression,
@@ -1105,7 +1156,7 @@ pub(crate) async fn post_images_generations(
                 }
             }
             DeliveryMode::Artifact => {
-                if batch.is_none() && config.data_dir.is_none() {
+                if !multi_mode && config.data_dir.is_none() {
                     return with_job_id(
                         super::openai_error_response(
                             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1144,7 +1195,7 @@ pub(crate) async fn post_images_generations(
                     },
                     None => None,
                 };
-                if batch.is_none() {
+                if !multi_mode {
                     let media = crate::jobs::BundleMediaMeta {
                         master_png: master_png.as_deref(),
                         final_artifact_id: Some(info.id.as_str()),
@@ -1177,7 +1228,7 @@ pub(crate) async fn post_images_generations(
                         bundle = Some(dir);
                     }
                 }
-                let name = if batch.is_some() {
+                let name = if multi_mode {
                     format!("final_{i:02}.{}", format.extension())
                 } else {
                     format!("final_00.{}", format.extension())
@@ -1214,9 +1265,8 @@ pub(crate) async fn post_images_generations(
     // One batch = one bundle: every rendered variant, its sidecars and one
     // bounded contact sheet. Failed slots stay blank in the sheet and are
     // named in the response, so no variant disappears silently.
-    if let Some(count) = batch
-        && !bundle_records.is_empty()
-    {
+    if multi_mode && !bundle_records.is_empty() {
+        let count = total_slots;
         let slots: Vec<(u32, &[u8])> = success_indices
             .iter()
             .zip(&bundle_image_bytes)
@@ -1235,6 +1285,19 @@ pub(crate) async fn post_images_generations(
                 );
             }
         };
+        let succeeded_artifacts: std::collections::BTreeMap<u32, String> = success_indices
+            .iter()
+            .zip(&bundle_records)
+            .map(|(index, input)| {
+                (
+                    *index,
+                    format!("final_{index:02}.{}", input.format.extension()),
+                )
+            })
+            .collect();
+        let grid_sheet_meta = grid_plan.as_ref().map(|plan| {
+            super::grid_sweep::sheet_metadata(plan, &succeeded_artifacts, &batch_failures)
+        });
         let mut record = crate::jobs::image_metadata::generation_record(&bundle_records[0]);
         record["artifact_role"] = serde_json::json!("contact_sheet");
         record["variant_seeds"] = serde_json::json!(
@@ -1243,6 +1306,9 @@ pub(crate) async fn post_images_generations(
                 .map(|input| input.seed)
                 .collect::<Vec<_>>()
         );
+        if let Some(grid_meta) = grid_sheet_meta.as_ref() {
+            record["grid_sweep"] = grid_meta.clone();
+        }
         let sheet_bytes = match crate::jobs::image_metadata::embed_record(
             &sheet_png,
             honkbox_sd_core::OutputFormat::Png,
@@ -1261,6 +1327,8 @@ pub(crate) async fn post_images_generations(
             }
         };
         let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let cell_extras_slice =
+            (!grid_cell_extras.is_empty()).then_some(grid_cell_extras.as_slice());
         match write_batch_bundle_strict(
             config,
             &bundle_records,
@@ -1268,6 +1336,8 @@ pub(crate) async fn post_images_generations(
             &success_indices,
             &sheet_bytes,
             elapsed_ms,
+            cell_extras_slice,
+            grid_sheet_meta.as_ref(),
         ) {
             Ok(dir) => bundle = Some(dir),
             Err(err) if delivery == DeliveryMode::Inline => {
@@ -1333,7 +1403,9 @@ pub(crate) async fn post_images_generations(
         artifacts: (!artifacts.is_empty()).then_some(artifacts),
         bundle,
         job_id: (delivery == DeliveryMode::Artifact).then(|| job.id().to_owned()),
-        batch_failures: batch.and_then(|_| (!batch_failures.is_empty()).then_some(batch_failures)),
+        batch_failures: multi_mode
+            .then(|| (!batch_failures.is_empty()).then_some(batch_failures))
+            .flatten(),
     };
     if let (Some(cache), Ok(value)) = (cache.as_ref(), serde_json::to_value(&response)) {
         cache.cache.put_identified(cache_key, value);

@@ -69,6 +69,14 @@ pub struct ImagesGenerationRequest {
     /// 400s (never clamped). Omitted = the ordinary single-request `n` path.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub batch: Option<u32>,
+    /// Ordered grid-sweep axes (`TASK-grid-sweep-axes`): Cartesian product of
+    /// closed parameter axes (`sampler`, `steps`, `cfg`, `seed`, `model`,
+    /// `preset`, `prompt`), bounded to at most 16 total cells. Cannot be
+    /// combined with `batch` or `n`; unknown axes, non-finite numbers, empty
+    /// value lists, duplicate axes, and oversized sweeps are rejected with a
+    /// 400 before admission.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grid_axes: Option<Vec<GridSweepAxis>>,
     /// Output encoding; only `"b64_json"` is supported.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response_format: Option<String>,
@@ -161,6 +169,68 @@ pub struct ImagesGenerationRequest {
     pub control_type: Option<String>,
 }
 
+/// Closed parameter-axis vocabulary for grid sweeps (`TASK-grid-sweep-axes`).
+/// Raw/unsafe axes such as `path`, `url`, `command`, `code`, or `raw_json` are
+/// rejected at deserialization (400).
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, TS, ToSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum GridAxisKind {
+    /// Sampler name (sd.cpp name, e.g. `"euler"`, `"dpm++2m"`).
+    Sampler,
+    /// Diffusion step count in `[1, 100]`.
+    Steps,
+    /// Classifier-free guidance scale in `[1.0, 30.0]`.
+    Cfg,
+    /// Explicit RNG seed.
+    Seed,
+    /// SD catalog model slug or alias.
+    Model,
+    /// Operator prompt/style preset id resolved server-side per cell.
+    Preset,
+    /// Explicit prompt text override for the cell.
+    Prompt,
+}
+
+impl GridAxisKind {
+    /// Wire name of this axis.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Sampler => "sampler",
+            Self::Steps => "steps",
+            Self::Cfg => "cfg",
+            Self::Seed => "seed",
+            Self::Model => "model",
+            Self::Preset => "preset",
+            Self::Prompt => "prompt",
+        }
+    }
+}
+
+/// One typed value entry on a [`GridSweepAxis`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, ToSchema)]
+#[serde(untagged)]
+pub enum GridAxisValue {
+    /// Unsigned integer value (`steps` or `seed`; also accepted for `cfg`).
+    Int(u64),
+    /// Floating-point value (`cfg`).
+    Float(f64),
+    /// String value (`sampler`, `model`, `preset`, `prompt`).
+    Text(String),
+}
+
+/// One ordered axis declaration in [`ImagesGenerationRequest::grid_axes`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GridSweepAxis {
+    /// Closed axis name (`sampler|steps|cfg|seed|model|preset|prompt`).
+    pub axis: GridAxisKind,
+    /// Ordered non-empty list of values to sweep along this axis.
+    pub values: Vec<GridAxisValue>,
+}
+
 /// One per-request `LoRA` adapter on [`ImagesGenerationRequest::loras`].
 #[derive(Debug, Clone, Serialize, Deserialize, TS, ToSchema)]
 pub struct ImagesLora {
@@ -212,6 +282,10 @@ pub struct ImageVariantFailure {
     pub seed: u64,
     /// Backend error, verbatim (no caller prompt or image bytes).
     pub error: String,
+    /// Human-readable cell label when the request was a grid sweep (omitted
+    /// on plain `batch` requests).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cell_name: Option<String>,
 }
 /// One generated image delivered as a content-addressed artifact instead
 /// of inline base64 (`X-Honkbox-Delivery: artifact`). Additive DTO: inline
@@ -509,4 +583,73 @@ pub struct ImageOpsCapability {
     /// (local providers are the fallback when `false`/absent).
     #[serde(default)]
     pub matting_available: bool,
+}
+
+#[cfg(test)]
+mod grid_sweep_tests {
+    use super::{GridAxisKind, GridAxisValue, GridSweepAxis, ImagesGenerationRequest};
+
+    #[test]
+    fn closed_axis_vocabulary_round_trips() {
+        let payload = serde_json::json!({
+            "prompt": "a red fox",
+            "grid_axes": [
+                { "axis": "sampler", "values": ["euler", "dpm++2m"] },
+                { "axis": "steps", "values": [10, 20] },
+                { "axis": "cfg", "values": [5.5, 7] },
+                { "axis": "seed", "values": [42, 43] },
+                { "axis": "model", "values": ["comfy:a.safetensors"] },
+                { "axis": "preset", "values": ["cinematic"] },
+                { "axis": "prompt", "values": ["sunset"] }
+            ]
+        });
+        let req: ImagesGenerationRequest =
+            serde_json::from_value(payload).expect("valid grid sweep request");
+        let axes = req.grid_axes.expect("grid_axes present");
+        assert_eq!(axes.len(), 7);
+        assert_eq!(axes[0].axis, GridAxisKind::Sampler);
+        assert_eq!(axes[1].axis, GridAxisKind::Steps);
+        assert_eq!(axes[2].axis, GridAxisKind::Cfg);
+        assert_eq!(
+            axes[2].values,
+            vec![GridAxisValue::Float(5.5), GridAxisValue::Int(7)]
+        );
+        assert_eq!(axes[3].axis, GridAxisKind::Seed);
+        assert_eq!(axes[4].axis, GridAxisKind::Model);
+        assert_eq!(axes[5].axis, GridAxisKind::Preset);
+        assert_eq!(axes[6].axis, GridAxisKind::Prompt);
+    }
+
+    #[test]
+    fn rejects_unknown_and_raw_axis_names() {
+        for forbidden in ["path", "url", "command", "code", "raw_json", "scheduler"] {
+            let raw = serde_json::json!({
+                "axis": forbidden,
+                "values": ["x"]
+            });
+            assert!(
+                serde_json::from_value::<GridSweepAxis>(raw).is_err(),
+                "axis {forbidden:?} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_unknown_fields_on_axis_declaration() {
+        let raw = serde_json::json!({
+            "axis": "steps",
+            "values": [10],
+            "extra": true
+        });
+        assert!(serde_json::from_value::<GridSweepAxis>(raw).is_err());
+    }
+
+    #[test]
+    fn existing_request_without_grid_axes_stays_compatible() {
+        let req: ImagesGenerationRequest =
+            serde_json::from_value(serde_json::json!({ "prompt": "a fox", "batch": 4 }))
+                .expect("plain batch request");
+        assert!(req.grid_axes.is_none());
+        assert_eq!(req.batch, Some(4));
+    }
 }
