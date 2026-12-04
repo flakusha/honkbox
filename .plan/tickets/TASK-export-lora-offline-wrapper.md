@@ -1,6 +1,6 @@
 # TASK: Offline honkbox export-lora wrapper (conversion only)
 
-Status: proposed
+Status: done (2026-12-04; feat/llama-cli-wrappers-2026-12-03)
 Priority: P3
 Epic: epic-llm-expansion
 Owner: unassigned
@@ -17,10 +17,26 @@ Resources: operator-supplied base GGUF and adapter paths; no CI model bytes, no 
 
 ## Acceptance criteria
 
-- [ ] The wrapper passes flags and stdout through byte-identically on a tiny fixture (passthrough, no re-computation).
-- [ ] The merged file re-probes as an ordinary GGUF entry; no runtime apply path, no HTTP surface, no bundled adapters.
-- [ ] No new dependency; the vendored binary is the only implementation.
+- [x] The wrapper passes flags and stdout through byte-identically on a tiny fixture (passthrough, no re-computation).
+- [x] The merged file re-probes as an ordinary GGUF entry; no runtime apply path, no HTTP surface, no bundled adapters.
+- [x] No new dependency; the vendored binary is the only implementation.
 
 [UNKNOWN] Whether `llama-cpp-sys-4` 0.12.0 exposes a library entry point (likely binary-only, so subprocess).
 
 Licensing: neural-network weight/tokenizer license and inference-use applicability are the operator's responsibility; honkbox records digest/source and never clears, grants, or assumes a license. Merging an adapter never erases the base-model license.
+
+## Evidence
+
+- `crates/server/src/llama_cli.rs`: `export_lora` delegates to
+  `llama-export-lora` (`--binary` override, otherwise `PATH`), forwards
+  `-m`/`--model`, `--lora`, `--lora-scaled FNAME:SCALE` and `-o`/`--output`,
+  and copies child stdout bytes verbatim. Conversion only: no runtime apply,
+  adapter load, HTTP surface, bundled adapter, or new dependency.
+- Clap validation requires a model and at least one of `--lora` /
+  `--lora-scaled`; help/validation tests cover both forms.
+- Fixture-only shim test asserts exact argv/stdout bytes and re-probes the
+  shim-written GGUF with `honkbox_registry::probe_quant_label`. Rust test
+  names use underscores: `cargo test --locked -p honkbox-server --bin honkbox
+  export_lora` runs 2 passed; the ticket-suggested `export-lora` spelling
+  also exits 0 but matches 0 tests (no hyphen in Rust identifiers).
+- Docs: `docs/guide/llm-conversion.md` (conversion-only boundary).
