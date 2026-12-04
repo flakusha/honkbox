@@ -1,6 +1,6 @@
 # TASK: Lease safety fuzz
 
-Status: in_progress
+Status: in-progress
 Priority: P2
 Epic: epic-full-ai-cycle
 Owner: unassigned
@@ -24,3 +24,12 @@ Resources: per-test ledger instances; no global slot reused across tests; port 0
 
 
 git issue: ef5d1d6
+
+## Outcome
+
+written, UNVERIFIED (no build/test by operator order).
+
+- Added `crates/residency/tests/lease_fuzz.rs` (zero new dependencies, in-crate 64-bit LCG) covering deterministic F1-F8 sequences (immediate drop, pre-admission cancel, TTL timeout + `evicted` increment, exact demand release, panic unwind drop, `Oversized`, `QueueFull` + `Retry-After` with FIFO order preserved, idempotent double-cancel) and F9 randomized interleave across 64 seeds × 128 operations asserting exact baseline return.
+- Fixed `PollOutcome::Granted` / `Ticket<'a>::poll` signatures in `crates/residency/src/audio_contention.rs`.
+- Finalization commands: `cargo test --locked -p honkbox-residency --test lease_fuzz`, `cargo test --locked -p honkbox-residency`, `bun run audit:gpu-slot`.
+- Known risks: uncompiled/unrun under no-cargo operator order.

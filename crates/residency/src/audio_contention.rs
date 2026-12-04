@@ -62,13 +62,13 @@ pub enum ContentionOutcome<'a> {
     /// Acquired immediately with zero queue wait.
     Acquired(Lease<'a>),
     /// Enqueued behind an active lease; caller must poll until admitted.
-    Queued(ContentionWaiter),
+    Queued(ContentionWaiter<'a>),
 }
 
 /// Queued waiter carrying its [`Ticket`], workload label, and enqueue timestamp.
 #[derive(Debug)]
-pub struct ContentionWaiter {
-    pub ticket: Ticket,
+pub struct ContentionWaiter<'a> {
+    pub ticket: Ticket<'a>,
     pub workload: AudioWorkload,
     enqueued_at: Instant,
 }
@@ -119,9 +119,9 @@ impl AudioContentionPolicy {
 
     /// Poll a queued waiter. When admitted, records wait duration in microseconds.
     #[must_use]
-    pub fn poll<'a>(&self, ledger: &'a Ledger, waiter: &ContentionWaiter) -> PollOutcome<'a> {
-        let outcome = ledger.poll(&waiter.ticket);
-        if matches!(outcome, PollOutcome::Acquired(_)) {
+    pub fn poll<'a>(&self, waiter: &ContentionWaiter<'a>) -> PollOutcome<'a> {
+        let outcome = waiter.ticket.poll();
+        if matches!(outcome, PollOutcome::Granted(_)) {
             let idx = waiter.workload.index();
             let micros =
                 u64::try_from(waiter.enqueued_at.elapsed().as_micros()).unwrap_or(u64::MAX);
@@ -226,31 +226,22 @@ mod tests {
         assert_eq!(AudioContentionPolicy::queue_depth(&ledger), 2);
 
         // While LLM holds the slot, neither waiter is admitted.
-        assert!(matches!(
-            policy.poll(&ledger, &stt_waiter),
-            PollOutcome::Waiting { .. }
-        ));
-        assert!(matches!(
-            policy.poll(&ledger, &tts_waiter),
-            PollOutcome::Waiting { .. }
-        ));
+        assert!(matches!(policy.poll(&stt_waiter), PollOutcome::Waiting));
+        assert!(matches!(policy.poll(&tts_waiter), PollOutcome::Waiting));
 
         // Release LLM -> FIFO head (STT) acquires, TTS still waits.
         drop(llm_lease);
-        assert!(matches!(
-            policy.poll(&ledger, &tts_waiter),
-            PollOutcome::Waiting { .. }
-        ));
-        let stt_lease = match policy.poll(&ledger, &stt_waiter) {
-            PollOutcome::Acquired(lease) => lease,
+        assert!(matches!(policy.poll(&tts_waiter), PollOutcome::Waiting));
+        let stt_lease = match policy.poll(&stt_waiter) {
+            PollOutcome::Granted(lease) => lease,
             other => panic!("expected STT acquisition, got {other:?}"),
         };
         assert_eq!(AudioContentionPolicy::queue_depth(&ledger), 1);
 
         // Release STT -> TTS acquires.
         drop(stt_lease);
-        let tts_lease = match policy.poll(&ledger, &tts_waiter) {
-            PollOutcome::Acquired(lease) => lease,
+        let tts_lease = match policy.poll(&tts_waiter) {
+            PollOutcome::Granted(lease) => lease,
             other => panic!("expected TTS acquisition, got {other:?}"),
         };
         assert_eq!(AudioContentionPolicy::queue_depth(&ledger), 0);
@@ -283,8 +274,8 @@ mod tests {
         );
 
         drop(stt_lease);
-        let llm_lease = match policy.poll(&ledger, &llm_waiter) {
-            PollOutcome::Acquired(lease) => lease,
+        let llm_lease = match policy.poll(&llm_waiter) {
+            PollOutcome::Granted(lease) => lease,
             other => panic!("expected LLM acquisition, got {other:?}"),
         };
         drop(llm_lease);
