@@ -13,10 +13,13 @@ use super::image_ops_limits::{
 };
 use super::image_ops_params::{decode_data_uri, read_artifact};
 
-/// One processed unit: the encoded output bytes and their digest.
+/// One processed unit: the encoded output bytes, their digest, and optional
+/// lossless PNG master (present when the requested final is lossy JPEG).
 pub(super) struct ImageOpUnitOutput {
     pub(super) bytes: Vec<u8>,
     pub(super) sha256: String,
+    pub(super) master_png: Option<Vec<u8>>,
+    pub(super) is_exr_input: bool,
 }
 
 /// A failed image-op batch. The whole batch fails fast on the first bad
@@ -514,12 +517,13 @@ pub(super) fn run_image_op_units(
             height: rgba.height(),
             rgba: rgba.into_raw(),
         };
-        let bytes = honkbox_sd_core::encode_image_with_quality(
-            generated,
+        let encoded = honkbox_sd_core::encode_image_with_master(
+            &generated,
             format,
             jpeg_quality.unwrap_or(honkbox_sd_core::DEFAULT_JPEG_QUALITY),
         )
         .map_err(|e| ImageOpWorkError::Failed(format!("output encode failed: {e}")))?;
+        let bytes = encoded.final_bytes;
         records.push(crate::jobs::OpsInputRecord {
             source: admitted.source.clone(),
             sha256: admitted.sha256.clone(),
@@ -528,6 +532,8 @@ pub(super) fn run_image_op_units(
         outputs.push(ImageOpUnitOutput {
             sha256: sha256_hex(&bytes),
             bytes,
+            master_png: encoded.master_png,
+            is_exr_input: admitted.row.name == "exr",
         });
         if let Some(preview) = exr_preview {
             emit_exr_artifacts(artifacts, job_id, i, &admitted.raw, &preview);

@@ -247,36 +247,39 @@ pub(super) fn reject_unhonored_conditioning(
         Some("conditioning_unsupported"),
     ))
 }
-/// Write one HTTP generation's job bundle (best-effort: a bundle-write
-/// failure never fails an otherwise successful generation).
-pub(super) fn write_generation_bundle(
+/// Write one HTTP generation's job bundle with optional lossless PNG master
+/// (best-effort: a bundle-write failure never fails an otherwise successful generation).
+pub(super) fn write_generation_bundle_with_media(
     config: &AppConfig,
     inputs: &crate::jobs::BundleInputs,
     bytes: &[u8],
     elapsed_ms: u64,
+    media: &crate::jobs::BundleMediaMeta<'_>,
 ) {
     let Some(data_dir) = &config.data_dir else {
         return;
     };
-    if let Err(err) = crate::jobs::write_bundle(data_dir, inputs, bytes, elapsed_ms) {
+    if let Err(err) =
+        crate::jobs::write_bundle_with_media(data_dir, inputs, bytes, elapsed_ms, media)
+    {
         tracing::warn!(error = %err, "job bundle write failed for HTTP generation");
     }
 }
 
-/// Artifact-mode bundle write: a missing data dir or a failed write fails
-/// the request loudly (the inline path above stays best-effort warn-only).
-/// Returns the bundle directory for the `bundle` response field.
-pub(super) fn write_generation_bundle_strict(
+/// Artifact-mode bundle write with optional lossless PNG master and artifact
+/// ids: a missing data dir or failed write fails the request loudly.
+pub(super) fn write_generation_bundle_strict_with_media(
     config: &AppConfig,
     inputs: &crate::jobs::BundleInputs,
     bytes: &[u8],
     elapsed_ms: u64,
+    media: &crate::jobs::BundleMediaMeta<'_>,
 ) -> Result<String, String> {
     let data_dir = config
         .data_dir
         .as_ref()
         .ok_or_else(|| "artifact delivery requires a configured data dir".to_owned())?;
-    let dir = crate::jobs::write_bundle(data_dir, inputs, bytes, elapsed_ms)
+    let dir = crate::jobs::write_bundle_with_media(data_dir, inputs, bytes, elapsed_ms, media)
         .map_err(|err| format!("job bundle write failed: {err}"))?;
     Ok(dir.to_string_lossy().into_owned())
 }
@@ -432,29 +435,41 @@ pub(super) async fn generate_image_bytes(
     cancel: Arc<AtomicBool>,
     token: tokio_util::sync::CancellationToken,
 ) -> Result<Vec<u8>, GenerateFailure> {
-    generate_image_bytes_typed(pipeline, txt2img, format, compression, cancel, token)
+    generate_image_pair(pipeline, txt2img, format, compression, cancel, token)
+        .await
+        .map(|pair| pair.final_bytes)
+}
+
+/// Edit-route helper: returns both the requested final and (for lossy JPEG)
+/// the lossless PNG master encoded from the same borrowed RGBA8 buffer.
+pub(super) async fn generate_image_pair(
+    pipeline: std::sync::Arc<dyn honkbox_sd_core::SdPipeline>,
+    txt2img: honkbox_sd_core::Txt2ImgRequest,
+    format: honkbox_sd_core::OutputFormat,
+    compression: Option<u8>,
+    cancel: Arc<AtomicBool>,
+    token: tokio_util::sync::CancellationToken,
+) -> Result<honkbox_sd_core::EncodedImagePair, GenerateFailure> {
+    generate_image_pair_typed(pipeline, txt2img, format, compression, cancel, token)
         .await
         .map_err(GenerationFailure::into_generate_failure)
 }
 
 /// Typed variant for the generation route: a named conditioning refusal must
 /// reach the route as 501, not collapse into `GenerateFailure::Failed`.
-pub(super) async fn generate_image_bytes_typed(
+pub(super) async fn generate_image_pair_typed(
     pipeline: std::sync::Arc<dyn honkbox_sd_core::SdPipeline>,
     txt2img: honkbox_sd_core::Txt2ImgRequest,
     format: honkbox_sd_core::OutputFormat,
     compression: Option<u8>,
     cancel: Arc<AtomicBool>,
     token: tokio_util::sync::CancellationToken,
-) -> Result<Vec<u8>, GenerationFailure> {
-    generate_image_bytes_inner(pipeline, txt2img, format, compression, cancel, token, None).await
+) -> Result<honkbox_sd_core::EncodedImagePair, GenerationFailure> {
+    generate_image_pair_inner(pipeline, txt2img, format, compression, cancel, token, None).await
 }
 
-#[allow(dead_code)] // used by the binary; standalone route-module test crates need not call it
-/// Artifact-mode variant: pipeline steps feed the job's `job_progress` SSE
-/// frames. `generate_with_progress` defaults to `generate`, so the encoded
-/// bytes are unchanged; only the callback is new.
-pub(super) async fn generate_image_bytes_with_progress(
+/// Artifact-mode variant of [`generate_image_pair_typed`].
+pub(super) async fn generate_image_pair_with_progress_typed(
     pipeline: std::sync::Arc<dyn honkbox_sd_core::SdPipeline>,
     txt2img: honkbox_sd_core::Txt2ImgRequest,
     format: honkbox_sd_core::OutputFormat,
@@ -462,31 +477,8 @@ pub(super) async fn generate_image_bytes_with_progress(
     cancel: Arc<AtomicBool>,
     token: tokio_util::sync::CancellationToken,
     job_id: &str,
-) -> Result<Vec<u8>, GenerateFailure> {
-    generate_image_bytes_with_progress_typed(
-        pipeline,
-        txt2img,
-        format,
-        compression,
-        cancel,
-        token,
-        job_id,
-    )
-    .await
-    .map_err(GenerationFailure::into_generate_failure)
-}
-
-/// Artifact-mode variant of [`generate_image_bytes_typed`].
-pub(super) async fn generate_image_bytes_with_progress_typed(
-    pipeline: std::sync::Arc<dyn honkbox_sd_core::SdPipeline>,
-    txt2img: honkbox_sd_core::Txt2ImgRequest,
-    format: honkbox_sd_core::OutputFormat,
-    compression: Option<u8>,
-    cancel: Arc<AtomicBool>,
-    token: tokio_util::sync::CancellationToken,
-    job_id: &str,
-) -> Result<Vec<u8>, GenerationFailure> {
-    generate_image_bytes_inner(
+) -> Result<honkbox_sd_core::EncodedImagePair, GenerationFailure> {
+    generate_image_pair_inner(
         pipeline,
         txt2img,
         format,
@@ -498,7 +490,7 @@ pub(super) async fn generate_image_bytes_with_progress_typed(
     .await
 }
 
-async fn generate_image_bytes_inner(
+async fn generate_image_pair_inner(
     pipeline: std::sync::Arc<dyn honkbox_sd_core::SdPipeline>,
     txt2img: honkbox_sd_core::Txt2ImgRequest,
     format: honkbox_sd_core::OutputFormat,
@@ -506,7 +498,7 @@ async fn generate_image_bytes_inner(
     cancel: Arc<AtomicBool>,
     token: tokio_util::sync::CancellationToken,
     progress_job_id: Option<String>,
-) -> Result<Vec<u8>, GenerationFailure> {
+) -> Result<honkbox_sd_core::EncodedImagePair, GenerationFailure> {
     let worker_cancel = Arc::clone(&cancel);
     let mut worker = tokio::task::spawn_blocking(move || {
         let to_failure = GenerationFailure::from_sd_error;
@@ -520,12 +512,9 @@ async fn generate_image_bytes_inner(
                 .generate(&txt2img, &worker_cancel)
                 .map_err(to_failure)?,
         };
-        match compression {
-            Some(q) => honkbox_sd_core::encode_image_with_quality(img, format, q)
-                .map_err(|err| GenerationFailure::Failed(err.to_string())),
-            None => honkbox_sd_core::encode_image(img, format)
-                .map_err(|err| GenerationFailure::Failed(err.to_string())),
-        }
+        let quality = compression.unwrap_or(honkbox_sd_core::DEFAULT_JPEG_QUALITY);
+        honkbox_sd_core::encode_image_with_master(&img, format, quality)
+            .map_err(|err| GenerationFailure::Failed(err.to_string()))
     });
     let join_failure = |err: tokio::task::JoinError| {
         GenerationFailure::Failed(format!("generation task failed: {err}"))
@@ -956,7 +945,7 @@ pub(crate) async fn post_images_generations(
         let executed_kernel = pipeline.executed_kernel_for(&txt2img).map(str::to_owned);
         let generated = match delivery {
             DeliveryMode::Inline => {
-                generate_image_bytes_typed(
+                generate_image_pair_typed(
                     Arc::clone(&pipeline),
                     txt2img,
                     format,
@@ -967,7 +956,7 @@ pub(crate) async fn post_images_generations(
                 .await
             }
             DeliveryMode::Artifact => {
-                generate_image_bytes_with_progress_typed(
+                generate_image_pair_with_progress_typed(
                     Arc::clone(&pipeline),
                     txt2img,
                     format,
@@ -979,8 +968,8 @@ pub(crate) async fn post_images_generations(
                 .await
             }
         };
-        let bytes = match generated {
-            Ok(bytes) => bytes,
+        let (bytes, master_png) = match generated {
+            Ok(pair) => (pair.final_bytes, pair.master_png),
             Err(GenerationFailure::UnsupportedConditioning(field)) => {
                 return with_job_id(
                     super::openai_error_response(
@@ -1101,16 +1090,74 @@ pub(crate) async fn post_images_generations(
                 // Batch writes ONE bundle after the loop; a plain request
                 // keeps its historical best-effort per-image bundle.
                 if batch.is_none() {
-                    write_generation_bundle(config, &bundle_inputs, &bytes, elapsed_ms);
-                }
-            }
-            DeliveryMode::Artifact => {
-                if batch.is_none() {
-                    let dir = match write_generation_bundle_strict(
+                    let media = crate::jobs::BundleMediaMeta {
+                        master_png: master_png.as_deref(),
+                        jpeg_quality: compression,
+                        ..crate::jobs::BundleMediaMeta::default()
+                    };
+                    write_generation_bundle_with_media(
                         config,
                         &bundle_inputs,
                         &bytes,
                         elapsed_ms,
+                        &media,
+                    );
+                }
+            }
+            DeliveryMode::Artifact => {
+                if batch.is_none() && config.data_dir.is_none() {
+                    return with_job_id(
+                        super::openai_error_response(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "artifact delivery requires a configured data dir".to_owned(),
+                            Some("bundle_write_failed"),
+                        ),
+                        job.id(),
+                    );
+                }
+                let info = match config.artifacts.put_bytes(&bytes, format.mime()) {
+                    Ok(info) => info,
+                    Err(err) => {
+                        return with_job_id(
+                            super::openai_error_response(
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                format!("artifact store failed: {err}"),
+                                Some("artifact_store_failed"),
+                            ),
+                            job.id(),
+                        );
+                    }
+                };
+                let master_info = match master_png.as_deref() {
+                    Some(png) => match config.artifacts.put_bytes(png, "image/png") {
+                        Ok(master_info) => Some(master_info),
+                        Err(err) => {
+                            return with_job_id(
+                                super::openai_error_response(
+                                    StatusCode::INTERNAL_SERVER_ERROR,
+                                    format!("artifact store failed: {err}"),
+                                    Some("artifact_store_failed"),
+                                ),
+                                job.id(),
+                            );
+                        }
+                    },
+                    None => None,
+                };
+                if batch.is_none() {
+                    let media = crate::jobs::BundleMediaMeta {
+                        master_png: master_png.as_deref(),
+                        final_artifact_id: Some(info.id.as_str()),
+                        master_artifact_id: master_info.as_ref().map(|m| m.id.as_str()),
+                        jpeg_quality: compression,
+                        init_image_sha256: None,
+                    };
+                    let dir = match write_generation_bundle_strict_with_media(
+                        config,
+                        &bundle_inputs,
+                        &bytes,
+                        elapsed_ms,
+                        &media,
                     ) {
                         Ok(dir) => dir,
                         Err(message) => {
@@ -1130,19 +1177,6 @@ pub(crate) async fn post_images_generations(
                         bundle = Some(dir);
                     }
                 }
-                let info = match config.artifacts.put_bytes(&bytes, format.mime()) {
-                    Ok(info) => info,
-                    Err(err) => {
-                        return with_job_id(
-                            super::openai_error_response(
-                                StatusCode::INTERNAL_SERVER_ERROR,
-                                format!("artifact store failed: {err}"),
-                                Some("artifact_store_failed"),
-                            ),
-                            job.id(),
-                        );
-                    }
-                };
                 let name = if batch.is_some() {
                     format!("final_{i:02}.{}", format.extension())
                 } else {

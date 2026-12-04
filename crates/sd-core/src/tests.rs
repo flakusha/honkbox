@@ -507,3 +507,40 @@ fn jpeg_quality_knob_changes_bytes_and_default_matches_90() {
     let png_b = encode_image_with_quality(img.clone(), OutputFormat::Png, 90).expect("encode");
     assert_eq!(png_a, png_b);
 }
+
+#[test]
+fn encode_image_with_master_borrows_rgba_and_only_splits_lossy_jpeg() {
+    let img = StubPipeline
+        .generate(&req(99, 16, 16), &AtomicBool::new(false))
+        .expect("gen");
+    let rgba_ptr = img.rgba.as_ptr();
+    let png_pair = encode_image_with_master(&img, OutputFormat::Png, 90).expect("png pair");
+    assert!(png_pair.master_png.is_none());
+    assert_eq!(img.rgba.as_ptr(), rgba_ptr);
+    assert_eq!(
+        png_pair.final_bytes,
+        encode_image_ref(&img, OutputFormat::Png, 90).expect("png ref")
+    );
+
+    let webp_pair = encode_image_with_master(&img, OutputFormat::Webp, 90).expect("webp pair");
+    assert!(webp_pair.master_png.is_none());
+    assert_eq!(
+        webp_pair.final_bytes,
+        encode_image_ref(&img, OutputFormat::Webp, 90).expect("webp ref")
+    );
+
+    let jpeg_pair = encode_image_with_master(&img, OutputFormat::Jpeg, 82).expect("jpeg pair");
+    let master = jpeg_pair
+        .master_png
+        .expect("jpeg final must emit a lossless PNG master");
+    assert_eq!(
+        jpeg_pair.final_bytes,
+        encode_image_ref(&img, OutputFormat::Jpeg, 82).expect("jpeg ref")
+    );
+    let decoded = image::load_from_memory(&master)
+        .expect("decode png master")
+        .to_rgba8();
+    assert_eq!(decoded.width(), img.width);
+    assert_eq!(decoded.height(), img.height);
+    assert_eq!(decoded.into_raw(), img.rgba);
+}

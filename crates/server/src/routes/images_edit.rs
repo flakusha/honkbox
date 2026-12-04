@@ -19,8 +19,8 @@ use salvo::prelude::{Depot, Json, Request, Response};
 
 use super::chat_prep::{admit_then_register, with_job_id};
 use super::images_generate::{
-    GenerateFailure, generate_image_bytes, image_scheduler_name, write_generation_bundle,
-    write_generation_bundle_strict,
+    GenerateFailure, generate_image_pair, image_scheduler_name,
+    write_generation_bundle_strict_with_media, write_generation_bundle_with_media,
 };
 use super::images_inputs::{
     DeliveryMode, parse_output_format, resolve_loras, validate_prompt_safety,
@@ -559,8 +559,9 @@ pub(crate) async fn post_images_edits(
     let model_sha256 = resolve_model_entry(&slug, &catalog)
         .and_then(|entry| crate::downloads::artifact_sha256(std::path::Path::new(&entry.path)));
     let engine_version = honkbox_sd_core::engine_version_for(backend_id);
+    let init_image_sha256 = crate::jobs::media_manifest::sha256_hex(&image_bytes);
     let started = Instant::now();
-    let generated = generate_image_bytes(
+    let generated = generate_image_pair(
         pipeline,
         honkbox_sd_core::Txt2ImgRequest {
             prompt: prompt.clone(),
@@ -603,8 +604,8 @@ pub(crate) async fn post_images_edits(
     if staged_mask {
         let _ = std::fs::remove_file(&mask_path);
     }
-    let bytes = match generated {
-        Ok(bytes) => bytes,
+    let (bytes, master_png) = match generated {
+        Ok(pair) => (pair.final_bytes, pair.master_png),
         Err(failure) => {
             // `Cancelled` cannot happen with a never-set flag; the arm
             // keeps the match exhaustive without inventing a success.
@@ -677,26 +678,28 @@ pub(crate) async fn post_images_edits(
     let mut bundle = None;
     match delivery {
         DeliveryMode::Inline => {
-            write_generation_bundle(config, &bundle_inputs, &bytes, elapsed_ms);
+            let media = crate::jobs::BundleMediaMeta {
+                master_png: master_png.as_deref(),
+                jpeg_quality: compression,
+                init_image_sha256: Some(init_image_sha256.as_str()),
+                ..crate::jobs::BundleMediaMeta::default()
+            };
+            write_generation_bundle_with_media(config, &bundle_inputs, &bytes, elapsed_ms, &media);
             data.push(ImageB64 {
                 b64_json: base64::engine::general_purpose::STANDARD.encode(&bytes),
             });
         }
         DeliveryMode::Artifact => {
-            let dir =
-                match write_generation_bundle_strict(config, &bundle_inputs, &bytes, elapsed_ms) {
-                    Ok(dir) => dir,
-                    Err(message) => {
-                        return with_job_id(
-                            openai_error_response(
-                                StatusCode::INTERNAL_SERVER_ERROR,
-                                message,
-                                Some("bundle_write_failed"),
-                            ),
-                            job.id(),
-                        );
-                    }
-                };
+            if config.data_dir.is_none() {
+                return with_job_id(
+                    openai_error_response(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "artifact delivery requires a configured data dir".to_owned(),
+                        Some("bundle_write_failed"),
+                    ),
+                    job.id(),
+                );
+            }
             let info = match config.artifacts.put_bytes(&bytes, format.mime()) {
                 Ok(info) => info,
                 Err(err) => {
@@ -705,6 +708,48 @@ pub(crate) async fn post_images_edits(
                             StatusCode::INTERNAL_SERVER_ERROR,
                             format!("artifact store failed: {err}"),
                             Some("artifact_store_failed"),
+                        ),
+                        job.id(),
+                    );
+                }
+            };
+            let master_info = match master_png.as_deref() {
+                Some(png) => match config.artifacts.put_bytes(png, "image/png") {
+                    Ok(master_info) => Some(master_info),
+                    Err(err) => {
+                        return with_job_id(
+                            openai_error_response(
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                format!("artifact store failed: {err}"),
+                                Some("artifact_store_failed"),
+                            ),
+                            job.id(),
+                        );
+                    }
+                },
+                None => None,
+            };
+            let media = crate::jobs::BundleMediaMeta {
+                master_png: master_png.as_deref(),
+                final_artifact_id: Some(info.id.as_str()),
+                master_artifact_id: master_info.as_ref().map(|m| m.id.as_str()),
+                jpeg_quality: compression,
+                init_image_sha256: Some(init_image_sha256.as_str()),
+            };
+            let dir = match write_generation_bundle_strict_with_media(
+                config,
+                &bundle_inputs,
+                &bytes,
+                elapsed_ms,
+                &media,
+            ) {
+                Ok(dir) => dir,
+                Err(message) => {
+                    return with_job_id(
+                        openai_error_response(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            message,
+                            Some("bundle_write_failed"),
                         ),
                         job.id(),
                     );

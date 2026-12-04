@@ -16,7 +16,7 @@ use salvo::http::{HeaderMap, StatusCode, header};
 use salvo::prelude::Response;
 use serde::Deserialize;
 
-use super::audio_multipart::{bytes_response, json_response, with_job_id};
+use super::audio_multipart::{bytes_response, json_response, with_bundle_id, with_job_id};
 use super::chat_prep::{admit_then_register, clamp_ttl_seconds};
 // The multipart helpers now live in `audio_multipart`; re-exported so the
 // sibling `audio_transcriptions` routes keep a single import path.
@@ -159,7 +159,7 @@ pub(super) fn status_from(code: u16) -> StatusCode {
     path = "/v1/synthesize",
     request_body = SynthesizeRequest,
     responses(
-        (status = 200, description = "WAV audio"),
+        (status = 200, description = "WAV audio; includes optional additive X-Bundle-Id header when a durable bundle was written"),
         (status = 400, description = "Unknown model slug; blank `text`; `text` over the 4096-character cap (`text_too_long`)"),
         (status = 429, description = "GPU slot busy"),
         (status = 500, description = "Synthesis failed")
@@ -174,6 +174,7 @@ pub(crate) async fn post_synthesize(config: AppConfig, req: SynthesizeRequest) -
     }
 }
 
+#[allow(clippy::too_many_lines)]
 async fn synthesize(
     config: AppConfig,
     req: SynthesizeRequest,
@@ -200,11 +201,20 @@ async fn synthesize(
     validate_model(Some(&req.model), config.tts_model.as_deref(), &catalog)
         .map_err(|msg| (StatusCode::BAD_REQUEST, msg))?;
     let _ttl = clamp_ttl_seconds(config.swap_max_ttl, req.ttl_seconds);
+    let input_text = req.text;
+    let model_slug = req.model;
+    let voice = req.voice;
+    let requested_sample_rate = req.sample_rate;
+    let model_sha256 = (!model_slug.is_empty())
+        .then(|| super::resolve_model_entry(&model_slug, &catalog))
+        .flatten()
+        .and_then(|entry| crate::downloads::artifact_sha256(std::path::Path::new(&entry.path)));
+    let backend_id = config.tts.backend_id();
     let worker_req = WorkerSynthRequest {
-        model: req.model.clone(),
-        text: req.text,
-        voice: req.voice,
-        sample_rate: req.sample_rate,
+        model: model_slug.clone(),
+        text: input_text.clone(),
+        voice: voice.clone(),
+        sample_rate: requested_sample_rate,
     };
     // Admission first, registration second: a rejected request never enters
     // the registry and carries no job id. Audio uses the `llm` bucket; one
@@ -219,10 +229,52 @@ async fn synthesize(
     .map_err(|(code, message)| (status_from(code.as_u16()), message))?;
     let audio = run_synthesis(config.tts.clone(), worker_req, lease).await?;
     let wav = encode_wav(audio.sample_rate, &audio.pcm16);
-    Ok(with_job_id(
-        bytes_response(StatusCode::OK, "audio/wav", wav),
-        job.id(),
-    ))
+    let bundle_written = if let Some(data_dir) = config.data_dir.clone() {
+        let bundle_job_id = job.id().to_owned();
+        let spec = crate::jobs::media_manifest::SpeechBundleSpec {
+            input_text,
+            model: model_slug,
+            model_sha256,
+            voice,
+            backend_id,
+            requested_sample_rate,
+            resampled_from_rate: None,
+            actual_sample_rate: audio.sample_rate,
+            final_format: "wav",
+            final_extension: "wav",
+            final_lossless: true,
+        };
+        match tokio::task::spawn_blocking(move || {
+            crate::jobs::media_manifest::write_speech_bundle(
+                &data_dir,
+                &bundle_job_id,
+                &spec,
+                &audio.pcm16,
+                None,
+                super::job_content::MAX_CONTENT_BYTES,
+            )
+        })
+        .await
+        {
+            Ok(Ok(_)) => true,
+            Ok(Err(err)) => {
+                tracing::warn!(%err, job_id = %job.id(), "synthesize bundle write failed; omitting X-Bundle-Id");
+                false
+            }
+            Err(err) => {
+                tracing::warn!(%err, job_id = %job.id(), "synthesize bundle task failed; omitting X-Bundle-Id");
+                false
+            }
+        }
+    } else {
+        false
+    };
+    let response = with_job_id(bytes_response(StatusCode::OK, "audio/wav", wav), job.id());
+    Ok(if bundle_written {
+        with_bundle_id(response, job.id())
+    } else {
+        response
+    })
 }
 
 /// Shared STT execution (native `/v1/transcribe` and REQ-9

@@ -71,6 +71,10 @@ pub(super) fn content_type_for_name(name: &str) -> &'static str {
         "png" => "image/png",
         "jpg" | "jpeg" => "image/jpeg",
         "ora" => "image/openraster",
+        "wav" => "audio/wav",
+        "pcm" => "audio/pcm-s16le",
+        "flac" => "audio/flac",
+        "ogg" | "opus" => "audio/ogg",
         "json" => "application/json",
         _ => "application/octet-stream",
     }

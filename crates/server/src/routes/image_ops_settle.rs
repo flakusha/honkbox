@@ -174,6 +174,8 @@ async fn run_matting_sidecar(
         outputs.push(ImageOpUnitOutput {
             sha256: sha256_hex(&bytes),
             bytes,
+            master_png: None,
+            is_exr_input: false,
         });
     }
     Ok((outputs, records))
@@ -341,6 +343,25 @@ pub(super) async fn execute_image_op(
                 return None;
             }
         };
+        let promoted_masters = units
+            .iter()
+            .map(|unit| match unit.master_png.as_deref() {
+                Some(png) => config
+                    .artifacts
+                    .put_bytes(png, "image/png")
+                    .map(|info| Some(info.id))
+                    .map_err(|err| format!("master artifact promotion failed: {err}")),
+                None => Ok(None),
+            })
+            .collect::<Result<Vec<_>, _>>();
+        let promoted_masters = match promoted_masters {
+            Ok(ids) => ids,
+            Err(err) => {
+                tracing::warn!(%err, "image-ops master promotion failed; inline fallback");
+                warnings.push(BUNDLE_WRITE_WARNING.to_owned());
+                return None;
+            }
+        };
         let output_records: Vec<crate::jobs::OpsOutputRecord> = units
             .iter()
             .zip(promoted)
@@ -350,6 +371,15 @@ pub(super) async fn execute_image_op(
                 sha256: info.sha256,
                 artifact_id: info.id,
                 bytes: info.size_bytes,
+            })
+            .collect();
+        let master_records: Vec<crate::jobs::OpsMasterRecord<'_>> = units
+            .iter()
+            .zip(&promoted_masters)
+            .map(|(unit, master_id)| crate::jobs::OpsMasterRecord {
+                png_bytes: unit.master_png.as_deref(),
+                artifact_id: master_id.as_deref(),
+                is_exr_input: unit.is_exr_input,
             })
             .collect();
         let byte_refs: Vec<&[u8]> = units.iter().map(|unit| unit.bytes.as_slice()).collect();
@@ -364,11 +394,13 @@ pub(super) async fn execute_image_op(
             format,
             annotations: source_annotations,
         };
-        let written = crate::jobs::write_ops_bundle(
+        let written = crate::jobs::write_ops_bundle_with_masters(
             data_dir,
             &ops_inputs,
             &output_records,
             &byte_refs,
+            &master_records,
+            jpeg_quality,
             elapsed_ms,
         )
         .and_then(|dir| {

@@ -11,7 +11,7 @@ use honkbox_audio_worker::{
 use salvo::http::StatusCode;
 use salvo::prelude::Response;
 
-use super::audio_multipart::{bytes_response, openai_error, with_job_id};
+use super::audio_multipart::{bytes_response, openai_error, with_bundle_id, with_job_id};
 use super::audio_upload::run_synthesis;
 use super::chat_prep::admit_then_register;
 use super::{AppConfig, SPEECH_INPUT_MAX_CHARS, validate_model};
@@ -83,15 +83,16 @@ fn parse_speech_request(req: &SpeechRequest) -> Result<SpeechFormat, SpeechReque
     path = "/v1/audio/speech",
     request_body = SpeechRequest,
     responses(
-        (status = 200, description = "WAV audio (RIFF container)", content_type = "audio/wav"),
-        (status = 200, description = "Raw s16le mono PCM (pcm response_format; no container)", content_type = "audio/pcm-s16le"),
-        (status = 200, description = "Lossless FLAC (flac response_format)", content_type = "audio/flac"),
-        (status = 200, description = "Ogg-encapsulated Opus, gapless (opus response_format)", content_type = "audio/ogg"),
+        (status = 200, description = "WAV audio (RIFF container); includes optional additive X-Bundle-Id header when a durable bundle was written", content_type = "audio/wav"),
+        (status = 200, description = "Raw s16le mono PCM (pcm response_format; no container); includes optional additive X-Bundle-Id header when a durable bundle was written", content_type = "audio/pcm-s16le"),
+        (status = 200, description = "Lossless FLAC (flac response_format); includes optional additive X-Bundle-Id header when a durable bundle was written", content_type = "audio/flac"),
+        (status = 200, description = "Ogg-encapsulated Opus, gapless (opus response_format); includes optional additive X-Bundle-Id header when a durable bundle was written", content_type = "audio/ogg"),
         (status = 400, description = "Empty input, oversized input (over 4096 characters), unknown model, or unsupported response_format", body = OpenAiError),
         (status = 429, description = "GPU slot busy", body = OpenAiError),
         (status = 500, description = "Synthesis or audio encoding failed", body = OpenAiError)
     )
 )]
+#[allow(clippy::too_many_lines)]
 pub(crate) async fn post_audio_speech(config: AppConfig, req: SpeechRequest) -> Response {
     let format = match parse_speech_request(&req) {
         Ok(format) => format,
@@ -105,10 +106,18 @@ pub(crate) async fn post_audio_speech(config: AppConfig, req: SpeechRequest) -> 
     {
         return openai_error(StatusCode::BAD_REQUEST, message, None);
     }
+    let input_text = req.input;
+    let model_slug = req.model.unwrap_or_default();
+    let voice = req.voice;
+    let model_sha256 = (!model_slug.is_empty())
+        .then(|| super::resolve_model_entry(&model_slug, &catalog))
+        .flatten()
+        .and_then(|entry| crate::downloads::artifact_sha256(std::path::Path::new(&entry.path)));
+    let backend_id = config.tts.backend_id();
     let worker_req = WorkerSynthRequest {
-        model: req.model.unwrap_or_default(),
-        text: req.input,
-        voice: req.voice,
+        model: model_slug.clone(),
+        text: input_text.clone(),
+        voice: voice.clone(),
         sample_rate: None,
     };
     // Admission first, registration second: a 429/503 carries no job id and
@@ -135,35 +144,71 @@ pub(crate) async fn post_audio_speech(config: AppConfig, req: SpeechRequest) -> 
         Ok(audio) => audio,
         Err((code, message)) => return openai_error(code, message, None),
     };
-    if format == SpeechFormat::Pcm {
-        // Raw s16le: the exact samples the wav path wraps, header omitted.
-        let mut raw = Vec::with_capacity(audio.pcm16.len() * 2);
-        for sample in &audio.pcm16 {
-            raw.extend_from_slice(&sample.to_le_bytes());
-        }
-        return with_job_id(
-            bytes_response(StatusCode::OK, "audio/pcm-s16le", raw),
-            job.id(),
-        );
-    }
-    if format == SpeechFormat::Wav {
-        let wav = encode_wav(audio.sample_rate, &audio.pcm16);
-        return with_job_id(bytes_response(StatusCode::OK, "audio/wav", wav), job.id());
-    }
-    // FLAC/Opus are CPU-bound encodes: off the async executor, same
-    // spawn_blocking discipline as synthesis. The encoder input is the
-    // worker's PCM16, so stub and Kokoro (24 kHz native) share the path.
-    let (mime, bytes) = match tokio::task::spawn_blocking(move || match format {
-        SpeechFormat::Flac => {
-            encode_flac(audio.sample_rate, &audio.pcm16).map(|bytes| ("audio/flac", bytes))
-        }
-        SpeechFormat::Opus => {
-            encode_opus(audio.sample_rate, &audio.pcm16).map(|bytes| ("audio/ogg", bytes))
-        }
-        SpeechFormat::Wav | SpeechFormat::Pcm => unreachable!("handled above"),
+    let data_dir = config.data_dir.clone();
+    let bundle_job_id = job.id().to_owned();
+    let (final_format, final_extension, final_lossless) = match format {
+        SpeechFormat::Wav => ("wav", "wav", true),
+        SpeechFormat::Pcm => ("pcm", "pcm", true),
+        SpeechFormat::Flac => ("flac", "flac", true),
+        SpeechFormat::Opus => ("opus", "ogg", false),
+    };
+    let spec = crate::jobs::media_manifest::SpeechBundleSpec {
+        input_text,
+        model: model_slug,
+        model_sha256,
+        voice,
+        backend_id,
+        requested_sample_rate: None,
+        resampled_from_rate: None,
+        actual_sample_rate: audio.sample_rate,
+        final_format,
+        final_extension,
+        final_lossless,
+    };
+    // Encode and best-effort durable bundle write on the blocking pool with
+    // zero extra PCM16 or WAV Vec clones.
+    let outcome = tokio::task::spawn_blocking(move || {
+        let (mime, bytes, derived) = match format {
+            SpeechFormat::Pcm => {
+                let mut raw = Vec::with_capacity(audio.pcm16.len() * 2);
+                for sample in &audio.pcm16 {
+                    raw.extend_from_slice(&sample.to_le_bytes());
+                }
+                ("audio/pcm-s16le", raw, true)
+            }
+            SpeechFormat::Wav => ("audio/wav", encode_wav(audio.sample_rate, &audio.pcm16), false),
+            SpeechFormat::Flac => {
+                let flac = encode_flac(audio.sample_rate, &audio.pcm16)?;
+                ("audio/flac", flac, true)
+            }
+            SpeechFormat::Opus => {
+                let opus = encode_opus(audio.sample_rate, &audio.pcm16)?;
+                ("audio/ogg", opus, true)
+            }
+        };
+        let bundle_written = if let Some(dir) = data_dir {
+            let derived_slice = derived.then_some(bytes.as_slice());
+            match crate::jobs::media_manifest::write_speech_bundle(
+                &dir,
+                &bundle_job_id,
+                &spec,
+                &audio.pcm16,
+                derived_slice,
+                super::job_content::MAX_CONTENT_BYTES,
+            ) {
+                Ok(_) => true,
+                Err(err) => {
+                    tracing::warn!(%err, job_id = %bundle_job_id, "speech bundle write failed; omitting X-Bundle-Id");
+                    false
+                }
+            }
+        } else {
+            false
+        };
+        Ok::<_, honkbox_audio_worker::EncodeError>((mime, bytes, bundle_written))
     })
-    .await
-    {
+    .await;
+    let (mime, bytes, bundle_written) = match outcome {
         Err(err) => {
             return openai_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -178,7 +223,12 @@ pub(crate) async fn post_audio_speech(config: AppConfig, req: SpeechRequest) -> 
                 None,
             );
         }
-        Ok(Ok((mime, bytes))) => (mime, bytes),
+        Ok(Ok(triple)) => triple,
     };
-    with_job_id(bytes_response(StatusCode::OK, mime, bytes), job.id())
+    let response = with_job_id(bytes_response(StatusCode::OK, mime, bytes), job.id());
+    if bundle_written {
+        with_bundle_id(response, job.id())
+    } else {
+        response
+    }
 }

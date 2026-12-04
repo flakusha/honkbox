@@ -1,9 +1,9 @@
 # FEAT: Lossless media masters and derived final artifacts
 
-Status: proposed
+Status: in-progress
 Priority: P1
 Epic: epic-output-formats
-Owner: unassigned
+Owner: surfaces-lane
 Acceptance: durable image and speech job bundles preserve the exact worker master, name every derived final in a deterministic `manifest.json`, record source hashes and actual transforms/tool/color/audio metadata, and never apply enhancement or normalization implicitly.
 Verification: `cargo test --locked -p honkbox-sd-core`, `cargo test --locked -p honkbox-server --test images --test edits --test image_ops --test audio --test job_content`, `bun run codegen:check`, `bun run check`
 Links: `.tmp/research/media-masters-audio-video-2026-11-25.md`, `FEAT-image-output-formats.md`, `FEAT-audio-output-formats.md`, `FEAT-job-bundle-zip.md`, `TASK-job-result-artifact-selection-metadata.md`, `FEAT-comfy-video-audio-templates.md`, `epic-audio-streaming.md`
@@ -196,3 +196,13 @@ bun run check
 ```
 
 git issue: cca71b5
+
+## Outcome
+
+written, UNVERIFIED (no build/test by operator order).
+
+- Added `encode_image_ref` and `encode_image_with_master` (`EncodedImagePair`) in `crates/sd-core/src/lib.rs` to encode the requested final and (for lossy JPEG) a lossless PNG master directly from one borrowed RGBA8 buffer without cloning pixels or decoding the final.
+- Added `crates/server/src/media_manifest.rs` implementing deterministic `honkbox.media-manifest/1` serialization (no ULID, timestamp, elapsed time, host path, or raw data-URI payload), filename/cap validation, streaming `write_wav_master_streaming`, and `write_speech_bundle`.
+- Wired image generations, image edits, image ops, `/v1/audio/speech`, `/v1/synthesize`, and `job_content` MIME mapping: masters/outputs are written before sidecars and `manifest.json` LAST; artifact delivery promotes final + master ids and publishes the manifest BEFORE emitting `job_result`; speech routes return additive `X-Bundle-Id` only when durable persistence succeeds.
+- Finalization commands owed: `cargo test --locked -p honkbox-sd-core`, `cargo test --locked -p honkbox-server --bin honkbox jobs`, `cargo test --locked -p honkbox-server --test images --test edits --test image_ops --test audio --test job_content`, `bun run codegen:check`, `bun run check`.
+- Known risks: all code and tests are formatted with `rustfmt --edition 2024` only and are UNRUN; batch generation `write_batch_bundle` still keeps per-variant sidecars (full batch manifest integration is covered with `TASK-grid-sweep-axes`); `images_generate.rs` and `jobs.rs` gained new helpers that should be checked against clippy pedantic and file-size budgets at finalization.

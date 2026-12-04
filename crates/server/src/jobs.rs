@@ -29,6 +29,9 @@ pub mod image_metadata;
 
 #[path = "ora_write.rs"]
 pub mod ora_write;
+
+#[path = "media_manifest.rs"]
+pub mod media_manifest;
 /// Internal classification of one admission attempt (TASK-scheduler-lifecycle-spec).
 ///
 /// Pure bookkeeping: every variant maps onto the status code and reason label
@@ -279,6 +282,22 @@ pub fn parse_size(raw: &str) -> Result<(u32, u32), String> {
     Ok((width, height))
 }
 
+/// Optional lossless master and content-addressed provenance for an image
+/// generation/edit bundle (FEAT-media-master-and-derived-artifacts).
+#[derive(Debug, Default, Clone, Copy)]
+pub struct BundleMediaMeta<'a> {
+    /// Separate lossless PNG master bytes when the requested final is lossy (JPEG).
+    pub master_png: Option<&'a [u8]>,
+    /// Promoted content-addressed artifact id of the requested final, if any.
+    pub final_artifact_id: Option<&'a str>,
+    /// Promoted content-addressed artifact id of the separate PNG master, if any.
+    pub master_artifact_id: Option<&'a str>,
+    /// Effective JPEG quality when `inputs.format == OutputFormat::Jpeg`.
+    pub jpeg_quality: Option<u8>,
+    /// SHA-256 hex digest of an edit init image (`None` for txt2img).
+    pub init_image_sha256: Option<&'a str>,
+}
+
 /// Write a full job bundle under `<data_dir>/jobs/{ulid}/`; returns the job dir.
 pub fn write_bundle(
     data_dir: &Path,
@@ -286,10 +305,28 @@ pub fn write_bundle(
     image_bytes: &[u8],
     elapsed_ms: u64,
 ) -> Result<PathBuf, String> {
+    write_bundle_with_media(
+        data_dir,
+        inputs,
+        image_bytes,
+        elapsed_ms,
+        &BundleMediaMeta::default(),
+    )
+}
+
+/// Write a full job bundle with optional separate lossless master and
+/// deterministic `honkbox.media-manifest/1` published LAST.
+pub fn write_bundle_with_media(
+    data_dir: &Path,
+    inputs: &BundleInputs,
+    image_bytes: &[u8],
+    elapsed_ms: u64,
+    media: &BundleMediaMeta<'_>,
+) -> Result<PathBuf, String> {
     let dir = data_dir.join("jobs").join(ulid::Ulid::new().to_string());
     fs::create_dir_all(&dir)
         .map_err(|e| format!("cannot create job dir {}: {e}", dir.display()))?;
-    write_bundle_into(&dir, inputs, image_bytes, elapsed_ms)?;
+    write_bundle_into_with_media(&dir, inputs, image_bytes, elapsed_ms, media)?;
     Ok(dir)
 }
 
@@ -390,6 +427,41 @@ pub fn write_bundle_into(
     image_bytes: &[u8],
     elapsed_ms: u64,
 ) -> Result<(), String> {
+    write_bundle_into_with_media(
+        dir,
+        inputs,
+        image_bytes,
+        elapsed_ms,
+        &BundleMediaMeta::default(),
+    )
+}
+
+/// Write an image generation/edit bundle into an existing `dir`, preserving
+/// any separate lossless PNG master before publishing `manifest.json` LAST.
+pub fn write_bundle_into_with_media(
+    dir: &Path,
+    inputs: &BundleInputs,
+    image_bytes: &[u8],
+    elapsed_ms: u64,
+    media: &BundleMediaMeta<'_>,
+) -> Result<(), String> {
+    let master_bytes = if inputs.format == honkbox_sd_core::OutputFormat::Jpeg {
+        media.master_png
+    } else {
+        None
+    };
+    let total_bytes = (image_bytes.len() as u64)
+        .checked_add(master_bytes.map_or(0u64, |b| b.len() as u64))
+        .ok_or_else(|| "image bundle byte total overflow".to_owned())?;
+    if total_bytes > media_manifest::MAX_BUNDLE_BYTES {
+        return Err(format!(
+            "image bundle ({total_bytes} bytes) exceeds cap of {} bytes — rejected, not truncated",
+            media_manifest::MAX_BUNDLE_BYTES
+        ));
+    }
+    if let Some(png) = master_bytes {
+        write_atomic(dir, "master_00.png", png)?;
+    }
     write_bundle_variant(
         dir,
         inputs,
@@ -397,7 +469,169 @@ pub fn write_bundle_into(
         elapsed_ms,
         0,
         image_metadata::MANIFEST_NAME,
-    )
+    )?;
+    let manifest = build_image_media_manifest(inputs, image_bytes, master_bytes, media);
+    let manifest_bytes = manifest.to_canonical_bytes()?;
+    write_atomic(dir, "manifest.json", &manifest_bytes)?;
+    Ok(())
+}
+
+#[allow(clippy::too_many_lines)]
+fn build_image_media_manifest(
+    inputs: &BundleInputs,
+    image_bytes: &[u8],
+    master_png: Option<&[u8]>,
+    media: &BundleMediaMeta<'_>,
+) -> media_manifest::MediaManifest {
+    use media_manifest::{
+        ArtifactRole, DerivedFrom, MEDIA_MANIFEST_SCHEMA, ManifestArtifact, ManifestColor,
+        ManifestSource, ManifestTool, ManifestTransform, MediaManifest, sha256_hex,
+    };
+    let final_name = format!("final_00.{}", inputs.format.extension());
+    let mut artifacts = Vec::new();
+    let mut transforms = Vec::new();
+    if !image_bytes.is_empty() {
+        let final_sha = sha256_hex(image_bytes);
+        if let Some(png) = master_png {
+            let master_sha = sha256_hex(png);
+            artifacts.push(ManifestArtifact {
+                name: "master_00.png".to_owned(),
+                role: ArtifactRole::Master,
+                kind: "image".to_owned(),
+                format: "png".to_owned(),
+                bytes: png.len() as u64,
+                sha256: master_sha.clone(),
+                artifact_id: media.master_artifact_id.map(str::to_owned),
+                derived_from: None,
+                lossless: true,
+            });
+            artifacts.push(ManifestArtifact {
+                name: final_name,
+                role: ArtifactRole::DerivedFinal,
+                kind: "image".to_owned(),
+                format: inputs.format.name().to_owned(),
+                bytes: image_bytes.len() as u64,
+                sha256: final_sha,
+                artifact_id: media.final_artifact_id.map(str::to_owned),
+                derived_from: Some(DerivedFrom {
+                    name: "master_00.png".to_owned(),
+                    sha256: master_sha,
+                }),
+                lossless: false,
+            });
+            let mut params = std::collections::BTreeMap::new();
+            params.insert("format".to_owned(), serde_json::json!(inputs.format.name()));
+            params.insert(
+                "quality".to_owned(),
+                serde_json::json!(
+                    media
+                        .jpeg_quality
+                        .unwrap_or(honkbox_sd_core::DEFAULT_JPEG_QUALITY)
+                ),
+            );
+            params.insert("lossless".to_owned(), serde_json::json!(false));
+            transforms.push(ManifestTransform {
+                op: "encode_container".to_owned(),
+                tool: "honkbox-sd-core".to_owned(),
+                tool_version: env!("CARGO_PKG_VERSION").to_owned(),
+                params,
+            });
+        } else {
+            let lossless = inputs.format != honkbox_sd_core::OutputFormat::Jpeg;
+            let shared_id = media.final_artifact_id.map(str::to_owned);
+            artifacts.push(ManifestArtifact {
+                name: final_name.clone(),
+                role: ArtifactRole::Master,
+                kind: "image".to_owned(),
+                format: inputs.format.name().to_owned(),
+                bytes: image_bytes.len() as u64,
+                sha256: final_sha.clone(),
+                artifact_id: shared_id.clone(),
+                derived_from: None,
+                lossless,
+            });
+            artifacts.push(ManifestArtifact {
+                name: final_name,
+                role: ArtifactRole::DerivedFinal,
+                kind: "image".to_owned(),
+                format: inputs.format.name().to_owned(),
+                bytes: image_bytes.len() as u64,
+                sha256: final_sha,
+                artifact_id: shared_id,
+                derived_from: None,
+                lossless,
+            });
+            if inputs.format == honkbox_sd_core::OutputFormat::Webp {
+                let mut params = std::collections::BTreeMap::new();
+                params.insert("format".to_owned(), serde_json::json!("webp"));
+                params.insert("lossless".to_owned(), serde_json::json!(true));
+                transforms.push(ManifestTransform {
+                    op: "encode_container".to_owned(),
+                    tool: "honkbox-sd-core".to_owned(),
+                    tool_version: env!("CARGO_PKG_VERSION").to_owned(),
+                    params,
+                });
+            }
+        }
+    }
+    let mut sources = vec![
+        ManifestSource {
+            kind: "prompt".to_owned(),
+            name: "prompt".to_owned(),
+            sha256: Some(sha256_hex(inputs.prompt.as_bytes())),
+            artifact_id: None,
+        },
+        ManifestSource {
+            kind: "model".to_owned(),
+            name: inputs.model_slug.clone(),
+            sha256: inputs.model_sha256.clone(),
+            artifact_id: None,
+        },
+    ];
+    if let Some(init_sha) = media.init_image_sha256 {
+        sources.push(ManifestSource {
+            kind: "init_image".to_owned(),
+            name: "init_image".to_owned(),
+            sha256: Some(init_sha.to_owned()),
+            artifact_id: None,
+        });
+    }
+    if let Some(mask_sha) = &inputs.mask_sha256 {
+        sources.push(ManifestSource {
+            kind: "mask_image".to_owned(),
+            name: "mask_image".to_owned(),
+            sha256: Some(mask_sha.clone()),
+            artifact_id: None,
+        });
+    }
+    let alpha = if inputs.format == honkbox_sd_core::OutputFormat::Jpeg {
+        "opaque_flattened"
+    } else {
+        "straight"
+    };
+    MediaManifest {
+        schema: MEDIA_MANIFEST_SCHEMA.to_owned(),
+        artifacts,
+        sources,
+        transforms,
+        tool: ManifestTool {
+            honkbox_version: env!("CARGO_PKG_VERSION").to_owned(),
+            backend_id: inputs.backend_id.to_owned(),
+            engine_version: inputs.engine_version.map(str::to_owned),
+            encoder: "honkbox-sd-core".to_owned(),
+        },
+        color: Some(ManifestColor {
+            pixel_encoding: "rgba8".to_owned(),
+            alpha: alpha.to_owned(),
+            hdr: false,
+            scene_linear: false,
+            transfer_function: None,
+            icc_sha256: None,
+        }),
+        audio: None,
+        measurements: Vec::new(),
+        processing: Vec::new(),
+    }
 }
 
 /// One numbered variant in a job bundle. Index 0 keeps the historical
@@ -585,59 +819,218 @@ pub struct OpsBundleInputs {
 /// manifest is missing is never a published result. `result.ora` and its
 /// `ora.json` sidecar are additive: the flat outputs keep their exact bytes.
 ///
-/// Blender-style publication record for an image-ops bundle: ordered artifact
-/// rows with the digests of the exact bytes committed above.
-fn ops_manifest_record(
-    inputs: &OpsBundleInputs,
-    outputs: &[OpsOutputRecord],
-    tool: &serde_json::Value,
-    elapsed_ms: u64,
-    ora: Option<&OraWriteResult>,
-) -> serde_json::Value {
-    let mut artifacts = outputs
-        .iter()
-        .map(|record| {
-            serde_json::json!({
-                "name": record.file,
-                "kind": "output",
-                "artifact_id": record.artifact_id,
-                "sha256": record.sha256,
-                "bytes": record.bytes,
-            })
-        })
-        .collect::<Vec<_>>();
-    if let Some(ora) = ora {
-        artifacts.push(serde_json::json!({
-            "name": "result.ora",
-            "kind": "output",
-            "artifact_id": ora.sha256,
-            "sha256": ora.sha256,
-            "bytes": ora.bytes.len(),
-        }));
-    }
-    serde_json::json!({
-        "manifest": 1,
-        "job_id": inputs.job_id,
-        "request_id": inputs.request_id,
-        "command_sha256": inputs.command_sha256,
-        "op": inputs.op,
-        "op_version": env!("CARGO_PKG_VERSION"),
-        "tool": tool,
-        "inputs": inputs.inputs,
-        "annotations": inputs.annotations,
-        "artifacts": artifacts,
-        "warnings": [],
-        "outcome": "done",
-        "elapsed_ms": elapsed_ms,
-    })
+/// Optional per-unit lossless PNG master for an image-ops bundle.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct OpsMasterRecord<'a> {
+    /// Separate lossless PNG master bytes when the requested final is lossy (JPEG).
+    pub png_bytes: Option<&'a [u8]>,
+    /// Content-addressed artifact id of the promoted master PNG, if any.
+    pub artifact_id: Option<&'a str>,
+    /// True when the input unit came from an EXR tonemapped preview.
+    pub is_exr_input: bool,
 }
 
-#[allow(clippy::too_many_lines)] // one linear write: artifacts, ORA, sidecars, manifest last
+#[allow(clippy::too_many_lines)]
+fn build_ops_media_manifest(
+    inputs: &OpsBundleInputs,
+    outputs: &[OpsOutputRecord],
+    masters: &[OpsMasterRecord<'_>],
+    jpeg_quality: Option<u8>,
+    ora: Option<&OraWriteResult>,
+) -> media_manifest::MediaManifest {
+    use media_manifest::{
+        ArtifactRole, DerivedFrom, MEDIA_MANIFEST_SCHEMA, ManifestArtifact, ManifestColor,
+        ManifestSource, ManifestTool, ManifestTransform, MediaManifest, sha256_hex,
+    };
+    let mut artifacts = Vec::new();
+    let mut any_exr = false;
+    for (index, record) in outputs.iter().enumerate() {
+        let master = masters.get(index).copied().unwrap_or_default();
+        if master.is_exr_input {
+            any_exr = true;
+        }
+        if inputs.format == honkbox_sd_core::OutputFormat::Jpeg
+            && let Some(png) = master.png_bytes
+        {
+            let master_name = format!("master_{index:02}.png");
+            let master_sha = sha256_hex(png);
+            artifacts.push(ManifestArtifact {
+                name: master_name.clone(),
+                role: ArtifactRole::Master,
+                kind: "image".to_owned(),
+                format: "png".to_owned(),
+                bytes: png.len() as u64,
+                sha256: master_sha.clone(),
+                artifact_id: master.artifact_id.map(str::to_owned),
+                derived_from: None,
+                lossless: true,
+            });
+            artifacts.push(ManifestArtifact {
+                name: record.file.clone(),
+                role: ArtifactRole::DerivedFinal,
+                kind: "image".to_owned(),
+                format: inputs.format.name().to_owned(),
+                bytes: record.bytes,
+                sha256: record.sha256.clone(),
+                artifact_id: Some(record.artifact_id.clone()),
+                derived_from: Some(DerivedFrom {
+                    name: master_name,
+                    sha256: master_sha,
+                }),
+                lossless: false,
+            });
+        } else {
+            let lossless = inputs.format != honkbox_sd_core::OutputFormat::Jpeg;
+            artifacts.push(ManifestArtifact {
+                name: record.file.clone(),
+                role: ArtifactRole::Master,
+                kind: "image".to_owned(),
+                format: inputs.format.name().to_owned(),
+                bytes: record.bytes,
+                sha256: record.sha256.clone(),
+                artifact_id: Some(record.artifact_id.clone()),
+                derived_from: None,
+                lossless,
+            });
+            artifacts.push(ManifestArtifact {
+                name: record.file.clone(),
+                role: ArtifactRole::DerivedFinal,
+                kind: "image".to_owned(),
+                format: inputs.format.name().to_owned(),
+                bytes: record.bytes,
+                sha256: record.sha256.clone(),
+                artifact_id: Some(record.artifact_id.clone()),
+                derived_from: None,
+                lossless,
+            });
+        }
+    }
+    if let Some(ora) = ora {
+        artifacts.push(ManifestArtifact {
+            name: "result.ora".to_owned(),
+            role: ArtifactRole::DerivedFinal,
+            kind: "archive".to_owned(),
+            format: "ora".to_owned(),
+            bytes: ora.bytes.len() as u64,
+            sha256: ora.sha256.clone(),
+            artifact_id: Some(ora.sha256.clone()),
+            derived_from: None,
+            lossless: true,
+        });
+    }
+    let sources = inputs
+        .inputs
+        .iter()
+        .map(|record| ManifestSource {
+            kind: "input_image".to_owned(),
+            name: record.source.clone(),
+            sha256: Some(record.sha256.clone()),
+            artifact_id: record.artifact_id.clone(),
+        })
+        .collect();
+    let mut transforms = Vec::new();
+    if any_exr {
+        let mut params = std::collections::BTreeMap::new();
+        params.insert("hdr_master".to_owned(), serde_json::json!(false));
+        transforms.push(ManifestTransform {
+            op: "exr_tonemap_preview".to_owned(),
+            tool: "honkbox-image-ops".to_owned(),
+            tool_version: env!("CARGO_PKG_VERSION").to_owned(),
+            params,
+        });
+    }
+    let mut op_params = std::collections::BTreeMap::new();
+    op_params.insert(
+        "command_sha256".to_owned(),
+        serde_json::json!(inputs.command_sha256),
+    );
+    transforms.push(ManifestTransform {
+        op: inputs.op.clone(),
+        tool: "honkbox-image-ops".to_owned(),
+        tool_version: env!("CARGO_PKG_VERSION").to_owned(),
+        params: op_params,
+    });
+    if inputs.format == honkbox_sd_core::OutputFormat::Jpeg {
+        let mut params = std::collections::BTreeMap::new();
+        params.insert("format".to_owned(), serde_json::json!("jpeg"));
+        params.insert(
+            "quality".to_owned(),
+            serde_json::json!(jpeg_quality.unwrap_or(honkbox_sd_core::DEFAULT_JPEG_QUALITY)),
+        );
+        params.insert("lossless".to_owned(), serde_json::json!(false));
+        transforms.push(ManifestTransform {
+            op: "encode_container".to_owned(),
+            tool: "honkbox-sd-core".to_owned(),
+            tool_version: env!("CARGO_PKG_VERSION").to_owned(),
+            params,
+        });
+    } else if inputs.format == honkbox_sd_core::OutputFormat::Webp {
+        let mut params = std::collections::BTreeMap::new();
+        params.insert("format".to_owned(), serde_json::json!("webp"));
+        params.insert("lossless".to_owned(), serde_json::json!(true));
+        transforms.push(ManifestTransform {
+            op: "encode_container".to_owned(),
+            tool: "honkbox-sd-core".to_owned(),
+            tool_version: env!("CARGO_PKG_VERSION").to_owned(),
+            params,
+        });
+    }
+    let alpha = if inputs.format == honkbox_sd_core::OutputFormat::Jpeg {
+        "opaque_flattened"
+    } else {
+        "straight"
+    };
+    MediaManifest {
+        schema: MEDIA_MANIFEST_SCHEMA.to_owned(),
+        artifacts,
+        sources,
+        transforms,
+        tool: ManifestTool {
+            honkbox_version: env!("CARGO_PKG_VERSION").to_owned(),
+            backend_id: "honkbox-image-ops".to_owned(),
+            engine_version: Some("image-rs".to_owned()),
+            encoder: "honkbox-sd-core".to_owned(),
+        },
+        color: Some(ManifestColor {
+            pixel_encoding: "rgba8".to_owned(),
+            alpha: alpha.to_owned(),
+            hdr: false,
+            scene_linear: false,
+            transfer_function: None,
+            icc_sha256: None,
+        }),
+        audio: None,
+        measurements: Vec::new(),
+        processing: Vec::new(),
+    }
+}
+
 pub fn write_ops_bundle(
     data_dir: &Path,
     inputs: &OpsBundleInputs,
     outputs: &[OpsOutputRecord],
     output_bytes: &[&[u8]],
+    elapsed_ms: u64,
+) -> Result<PathBuf, String> {
+    write_ops_bundle_with_masters(
+        data_dir,
+        inputs,
+        outputs,
+        output_bytes,
+        &[],
+        None,
+        elapsed_ms,
+    )
+}
+
+#[allow(clippy::too_many_lines)] // one linear write: masters, outputs, ORA, sidecars, manifest last
+pub fn write_ops_bundle_with_masters(
+    data_dir: &Path,
+    inputs: &OpsBundleInputs,
+    outputs: &[OpsOutputRecord],
+    output_bytes: &[&[u8]],
+    masters: &[OpsMasterRecord<'_>],
+    jpeg_quality: Option<u8>,
     elapsed_ms: u64,
 ) -> Result<PathBuf, String> {
     // F4: never let ops.json claim outputs that were not written. Check
@@ -659,6 +1052,8 @@ pub fn write_ops_bundle(
                 .map_err(|err| format!("cannot write result.ora: {err}"))?,
         )
     };
+    let manifest = build_ops_media_manifest(inputs, outputs, masters, jpeg_quality, ora.as_ref());
+    let manifest_bytes = manifest.to_canonical_bytes()?;
     let ora_sidecar = ora.as_ref().map(|ora| {
         serde_json::json!({
             "file": "result.ora",
@@ -707,8 +1102,14 @@ pub fn write_ops_bundle(
         inputs.format.name(),
         inputs.client,
     );
-    // Artifacts first, sidecars after; the manifest is the LAST write so a
-    // partial bundle never looks published (same convention as Blender).
+    // Artifacts first (masters + finals + ORA), sidecars after; manifest LAST.
+    if inputs.format == honkbox_sd_core::OutputFormat::Jpeg {
+        for (index, master) in masters.iter().enumerate() {
+            if let Some(png) = master.png_bytes {
+                write_atomic(&dir, &format!("master_{index:02}.png"), png)?;
+            }
+        }
+    }
     for (record, bytes) in outputs.iter().zip(output_bytes) {
         write_atomic(&dir, &record.file, bytes)?;
     }
@@ -739,14 +1140,7 @@ pub fn write_ops_bundle(
         )?;
     }
     write_atomic(&dir, "run.log", log.as_bytes())?;
-    let manifest = ops_manifest_record(inputs, outputs, &tool, elapsed_ms, ora.as_ref());
-    write_atomic(
-        &dir,
-        "manifest.json",
-        serde_json::to_string_pretty(&manifest)
-            .map_err(|e| format!("cannot encode manifest.json: {e}"))?
-            .as_bytes(),
-    )?;
+    write_atomic(&dir, "manifest.json", &manifest_bytes)?;
     Ok(dir)
 }
 

@@ -6,8 +6,9 @@
 //! Callers swap the constructor, never the call sites.
 
 use std::fmt;
-use std::io::Cursor;
 use std::path::PathBuf;
+
+use image::ImageEncoder as _;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
@@ -1106,40 +1107,59 @@ pub fn encode_image(img: GeneratedImage, format: OutputFormat) -> Result<Vec<u8>
     encode_image_with_quality(img, format, DEFAULT_JPEG_QUALITY)
 }
 
-/// [`encode_image`] with an explicit JPEG quality (`0-100`; ignored for PNG
-/// and the lossless WebP encoder).
-pub fn encode_image_with_quality(
-    img: GeneratedImage,
+/// Requested final container bytes plus an optional lossless PNG master.
+///
+/// PNG and lossless WebP finals already preserve the worker's exact RGBA8
+/// pixels, so `master_png` is `None`. Lossy JPEG finals produce a separate
+/// lossless PNG master encoded from the same borrowed RGBA8 buffer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EncodedImagePair {
+    /// Requested final output container bytes.
+    pub final_bytes: Vec<u8>,
+    /// Lossless PNG master when `format` is lossy (`Some` for JPEG, `None` for PNG/WebP).
+    pub master_png: Option<Vec<u8>>,
+}
+
+/// Encode a borrowed RGBA8 image into the requested container without cloning
+/// or taking ownership of the RGBA8 buffer.
+pub fn encode_image_ref(
+    img: &GeneratedImage,
     format: OutputFormat,
     jpeg_quality: u8,
 ) -> Result<Vec<u8>, SdError> {
-    let buf: image::ImageBuffer<image::Rgba<u8>, Vec<u8>> =
-        image::ImageBuffer::from_raw(img.width, img.height, img.rgba)
-            .ok_or_else(|| SdError::Encode("bad pixel buffer length".to_string()))?;
+    let expected = (img.width as usize)
+        .checked_mul(img.height as usize)
+        .and_then(|px| px.checked_mul(4))
+        .ok_or_else(|| SdError::Encode("pixel dimensions overflow".to_string()))?;
+    if img.rgba.len() != expected {
+        return Err(SdError::Encode("bad pixel buffer length".to_string()));
+    }
     let mut out = Vec::new();
     match format {
-        // Byte settings unchanged from the original `encode_png`.
         OutputFormat::Png => {
-            image::DynamicImage::ImageRgba8(buf)
-                .write_to(&mut Cursor::new(&mut out), image::ImageFormat::Png)
+            image::codecs::png::PngEncoder::new(&mut out)
+                .write_image(
+                    &img.rgba,
+                    img.width,
+                    img.height,
+                    image::ExtendedColorType::Rgba8,
+                )
                 .map_err(|e| SdError::Encode(e.to_string()))?;
         }
         OutputFormat::Jpeg => {
-            let rgb = image::DynamicImage::ImageRgba8(buf).to_rgb8();
+            let mut rgb = Vec::with_capacity((img.width as usize) * (img.height as usize) * 3);
+            for px in img.rgba.chunks_exact(4) {
+                rgb.extend_from_slice(&px[..3]);
+            }
             let mut enc =
                 image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, jpeg_quality);
-            enc.encode(
-                rgb.as_raw(),
-                img.width,
-                img.height,
-                image::ExtendedColorType::Rgb8,
-            )
-            .map_err(|e| SdError::Encode(e.to_string()))?;
+            enc.encode(&rgb, img.width, img.height, image::ExtendedColorType::Rgb8)
+                .map_err(|e| SdError::Encode(e.to_string()))?;
         }
         OutputFormat::Webp => {
             image::codecs::webp::WebPEncoder::new_lossless(&mut out)
                 .encode(
-                    &buf.into_raw(),
+                    &img.rgba,
                     img.width,
                     img.height,
                     image::ExtendedColorType::Rgba8,
@@ -1148,6 +1168,39 @@ pub fn encode_image_with_quality(
         }
     }
     Ok(out)
+}
+
+/// Encode the requested final and (for lossy JPEG) a lossless PNG master from
+/// one borrowed [`GeneratedImage`] without cloning its RGBA8 buffer.
+pub fn encode_image_with_master(
+    img: &GeneratedImage,
+    format: OutputFormat,
+    jpeg_quality: u8,
+) -> Result<EncodedImagePair, SdError> {
+    let final_bytes = encode_image_ref(img, format, jpeg_quality)?;
+    let master_png = if format == OutputFormat::Jpeg {
+        Some(encode_image_ref(
+            img,
+            OutputFormat::Png,
+            DEFAULT_JPEG_QUALITY,
+        )?)
+    } else {
+        None
+    };
+    Ok(EncodedImagePair {
+        final_bytes,
+        master_png,
+    })
+}
+
+/// [`encode_image`] with an explicit JPEG quality (`0-100`; ignored for PNG
+/// and the lossless WebP encoder).
+pub fn encode_image_with_quality(
+    img: GeneratedImage,
+    format: OutputFormat,
+    jpeg_quality: u8,
+) -> Result<Vec<u8>, SdError> {
+    encode_image_ref(&img, format, jpeg_quality)
 }
 
 /// `splitmix64`: cheap per-pixel hash, no tables, no deps.

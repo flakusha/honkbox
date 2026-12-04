@@ -203,7 +203,13 @@ fn bundle_layout_exact() {
     names.sort();
     assert_eq!(
         names,
-        ["c2pa_manifest.json", "final_00.json", "final_00.png"].map(std::ffi::OsString::from)
+        [
+            "c2pa_manifest.json",
+            "final_00.json",
+            "final_00.png",
+            "manifest.json"
+        ]
+        .map(std::ffi::OsString::from)
     );
     assert_ne!(
         fs::read(dir.join("final_00.png")).expect("artifact"),
@@ -507,40 +513,52 @@ fn ops_manifest_pins_ordered_artifact_hashes_and_is_last() {
     let manifest: serde_json::Value =
         serde_json::from_slice(&fs::read(dir.join("manifest.json")).expect("manifest"))
             .expect("manifest json");
-    assert_eq!(manifest["manifest"], 1);
-    assert_eq!(manifest["job_id"], "01OPJOB");
-    assert_eq!(manifest["request_id"], "req-manifest");
-    assert_eq!(manifest["command_sha256"], "a".repeat(64));
-    assert_eq!(manifest["op"], "resize");
-    assert_eq!(manifest["outcome"], "done");
-    assert_eq!(manifest["elapsed_ms"], 12);
-    assert_eq!(manifest["warnings"].as_array().map_or(0, Vec::len), 0);
-    assert_eq!(manifest["tool"]["name"], "honkbox-image-ops");
-    assert_eq!(manifest["inputs"][0]["sha256"], "d".repeat(64));
-    assert_eq!(manifest["annotations"][0]["name"], "source");
+    assert_eq!(manifest["schema"], media_manifest::MEDIA_MANIFEST_SCHEMA);
+    assert!(manifest.get("job_id").is_none(), "no volatile job_id");
+    assert!(
+        manifest.get("elapsed_ms").is_none(),
+        "no volatile elapsed_ms"
+    );
+    assert_eq!(manifest["tool"]["backend_id"], "honkbox-image-ops");
+    assert_eq!(manifest["sources"][0]["sha256"], "d".repeat(64));
+    assert_eq!(manifest["transforms"][0]["op"], "resize");
+    assert_eq!(
+        manifest["transforms"][0]["params"]["command_sha256"],
+        "a".repeat(64)
+    );
+    assert_eq!(manifest["color"]["pixel_encoding"], "rgba8");
+    assert_eq!(manifest["color"]["hdr"], false);
+    assert_eq!(manifest["color"]["scene_linear"], false);
+    assert!(manifest["audio"].is_null());
+    assert_eq!(manifest["measurements"].as_array().map_or(1, Vec::len), 0);
+    assert_eq!(manifest["processing"].as_array().map_or(1, Vec::len), 0);
 
     let rows = manifest["artifacts"].as_array().expect("ordered artifacts");
-    assert_eq!(rows.len(), 3);
-    for (index, (row, bytes)) in rows
-        .iter()
-        .take(2)
-        .zip([first.as_slice(), second.as_slice()])
+    assert_eq!(rows.len(), 5);
+    for (index, bytes) in [first.as_slice(), second.as_slice()]
+        .into_iter()
         .enumerate()
     {
         let digest = sha256_hex(bytes);
-        assert_eq!(row["name"], format!("op_{index:02}.png"));
-        assert_eq!(row["kind"], "output");
-        assert_eq!(row["sha256"], digest);
-        assert_eq!(row["artifact_id"], digest);
-        assert_eq!(row["bytes"], bytes.len() as u64);
-        let name = row["name"].as_str().expect("artifact name");
+        let master = &rows[index * 2];
+        let derived = &rows[index * 2 + 1];
+        assert_eq!(master["name"], format!("op_{index:02}.png"));
+        assert_eq!(master["role"], "master");
+        assert_eq!(master["lossless"], true);
+        assert_eq!(master["sha256"], digest);
+        assert_eq!(master["artifact_id"], digest);
+        assert_eq!(master["bytes"], bytes.len() as u64);
+        assert_eq!(derived["name"], format!("op_{index:02}.png"));
+        assert_eq!(derived["role"], "derived_final");
+        assert_eq!(derived["lossless"], true);
+        let name = master["name"].as_str().expect("artifact name");
         assert_eq!(
             fs::read(dir.join(name)).expect("artifact bytes").as_slice(),
             bytes
         );
     }
 
-    let ora_row = &rows[2];
+    let ora_row = &rows[4];
     assert_eq!(ora_row["name"], "result.ora");
     let ora_bytes = fs::read(dir.join("result.ora")).expect("ORA bundle");
     assert_eq!(ora_row["sha256"], sha256_hex(&ora_bytes));
@@ -568,5 +586,153 @@ fn ops_manifest_pins_ordered_artifact_hashes_and_is_last() {
     assert!(modified("ora.json") >= modified("ops.json"));
     assert!(modified("run.log") >= modified("ora.json"));
     assert!(modified("manifest.json") >= modified("run.log"));
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn jpeg_bundle_preserves_png_master_and_manifest_is_deterministic() {
+    let dir_a = scratch_dir("jobs-jpeg-master-a").expect("dir a");
+    let dir_b = scratch_dir("jobs-jpeg-master-b").expect("dir b");
+    let mut bundle_inputs = inputs();
+    bundle_inputs.format = honkbox_sd_core::OutputFormat::Jpeg;
+    let master_png = b"\x89PNG\r\n\x1a\nmaster-bytes";
+    let final_jpg = b"\xff\xd8\xffjpeg-final";
+    let meta = BundleMediaMeta {
+        master_png: Some(master_png),
+        final_artifact_id: Some("final-art-id"),
+        master_artifact_id: Some("master-art-id"),
+        jpeg_quality: Some(85),
+        init_image_sha256: None,
+    };
+    write_bundle_into_with_media(&dir_a, &bundle_inputs, final_jpg, 10, &meta).expect("bundle a");
+    write_bundle_into_with_media(&dir_b, &bundle_inputs, final_jpg, 999, &meta).expect("bundle b");
+
+    let manifest_a = fs::read(dir_a.join("manifest.json")).expect("manifest a");
+    let manifest_b = fs::read(dir_b.join("manifest.json")).expect("manifest b");
+    assert_eq!(manifest_a, manifest_b, "manifest must omit volatile fields");
+
+    let doc: serde_json::Value = serde_json::from_slice(&manifest_a).expect("json");
+    assert_eq!(doc["schema"], media_manifest::MEDIA_MANIFEST_SCHEMA);
+    let artifacts = doc["artifacts"].as_array().expect("artifacts");
+    assert_eq!(artifacts.len(), 2);
+    assert_eq!(artifacts[0]["name"], "master_00.png");
+    assert_eq!(artifacts[0]["role"], "master");
+    assert_eq!(artifacts[0]["lossless"], true);
+    assert_eq!(artifacts[0]["artifact_id"], "master-art-id");
+    assert_eq!(
+        artifacts[0]["sha256"],
+        media_manifest::sha256_hex(master_png)
+    );
+    assert_eq!(artifacts[1]["name"], "final_00.jpg");
+    assert_eq!(artifacts[1]["role"], "derived_final");
+    assert_eq!(artifacts[1]["lossless"], false);
+    assert_eq!(artifacts[1]["artifact_id"], "final-art-id");
+    assert_eq!(artifacts[1]["derived_from"]["name"], "master_00.png");
+    assert_eq!(
+        artifacts[1]["derived_from"]["sha256"],
+        artifacts[0]["sha256"]
+    );
+    assert_eq!(doc["transforms"][0]["params"]["quality"], 85);
+    assert_eq!(
+        fs::read(dir_a.join("master_00.png")).expect("master"),
+        master_png
+    );
+    assert_eq!(
+        fs::read(dir_a.join("final_00.jpg")).expect("final"),
+        final_jpg
+    );
+
+    fs::remove_dir_all(&dir_a).ok();
+    fs::remove_dir_all(&dir_b).ok();
+}
+
+#[test]
+fn speech_bundle_streams_wav_master_records_derived_final_and_rejects_over_cap() {
+    let root = scratch_dir("jobs-speech-bundle").expect("root");
+    let pcm: Vec<i16> = (0..160i16).map(|i| i.wrapping_mul(17)).collect();
+    let expected_wav = honkbox_audio_worker::encode_wav(24_000, &pcm);
+    let spec_wav = media_manifest::SpeechBundleSpec {
+        input_text: "hello world".to_owned(),
+        model: "tts:kokoro".to_owned(),
+        model_sha256: None,
+        voice: Some("af_heart".to_owned()),
+        backend_id: "stub-tts",
+        requested_sample_rate: Some(24_000),
+        resampled_from_rate: None,
+        actual_sample_rate: 24_000,
+        final_format: "wav",
+        final_extension: "wav",
+        final_lossless: true,
+    };
+    let wav_dir = media_manifest::write_speech_bundle(
+        &root,
+        "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+        &spec_wav,
+        &pcm,
+        None,
+        media_manifest::MAX_BUNDLE_BYTES,
+    )
+    .expect("wav speech bundle");
+    assert_eq!(
+        fs::read(wav_dir.join("master_00.wav")).expect("streamed wav"),
+        expected_wav
+    );
+    assert!(
+        !wav_dir.join("final_00.wav").exists(),
+        "wav must not duplicate master"
+    );
+    let wav_manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(wav_dir.join("manifest.json")).expect("manifest"))
+            .expect("json");
+    assert_eq!(
+        wav_manifest["schema"],
+        media_manifest::MEDIA_MANIFEST_SCHEMA
+    );
+    assert_eq!(wav_manifest["audio"]["channel_layout"], "mono");
+    assert_eq!(wav_manifest["audio"]["sample_rate"], 24_000);
+    assert_eq!(wav_manifest["audio"]["sample_count"], 160);
+    assert!(
+        wav_manifest["transforms"]
+            .as_array()
+            .expect("transforms")
+            .is_empty()
+    );
+    assert!(wav_manifest["sources"][1]["sha256"].is_null());
+
+    let spec_opus = media_manifest::SpeechBundleSpec {
+        final_format: "opus",
+        final_extension: "ogg",
+        final_lossless: false,
+        ..spec_wav.clone()
+    };
+    let opus_dir = media_manifest::write_speech_bundle(
+        &root,
+        "01ARZ3NDEKTSV4RRFFQ69G5FAW",
+        &spec_opus,
+        &pcm,
+        Some(b"OggS-fake-opus"),
+        media_manifest::MAX_BUNDLE_BYTES,
+    )
+    .expect("opus speech bundle");
+    let opus_manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(opus_dir.join("manifest.json")).expect("manifest"))
+            .expect("json");
+    assert_eq!(opus_manifest["artifacts"][1]["name"], "final_00.ogg");
+    assert_eq!(opus_manifest["artifacts"][1]["lossless"], false);
+    assert_eq!(
+        opus_manifest["artifacts"][1]["derived_from"]["name"],
+        "master_00.wav"
+    );
+
+    let err = media_manifest::write_speech_bundle(
+        &root,
+        "01ARZ3NDEKTSV4RRFFQ69G5FAX",
+        &spec_wav,
+        &pcm,
+        None,
+        64,
+    )
+    .expect_err("over-cap speech bundle must fail honestly");
+    assert!(err.contains("exceeds cap"), "{err}");
     fs::remove_dir_all(&root).ok();
 }

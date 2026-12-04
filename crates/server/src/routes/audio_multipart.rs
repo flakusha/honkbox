@@ -296,3 +296,14 @@ pub(super) fn with_job_id(mut response: Response, job_id: &str) -> Response {
     }
     response
 }
+
+/// Additive `X-Bundle-Id` on a speech/synthesis response when a durable bundle
+/// was published under `<data_dir>/jobs/<id>/`.
+pub(super) fn with_bundle_id(mut response: Response, bundle_id: &str) -> Response {
+    if let Ok(value) = HeaderValue::from_str(bundle_id) {
+        response
+            .headers
+            .insert(HeaderName::from_static("x-bundle-id"), value);
+    }
+    response
+}
