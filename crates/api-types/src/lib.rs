@@ -113,6 +113,11 @@ mod determinism;
 
 pub use determinism::*;
 
+#[path = "api/replay.rs"]
+mod replay;
+
+pub use replay::*;
+
 #[path = "api/chat.rs"]
 mod chat;
 

@@ -135,10 +135,15 @@ pub(super) mod job_content;
 #[path = "routes/job_records.rs"]
 pub(crate) mod job_records;
 
+#[path = "routes/job_replay.rs"]
+pub(crate) mod job_replay;
+
 #[allow(unused_imports)] // used by .route() and the OpenApi derive's generated types
 use self::job_records::{
     __path_get_job_record, __path_get_job_records, get_job_record, get_job_records,
 };
+#[allow(unused_imports)] // used by the OpenApi derive's generated path type
+use self::job_replay::{__path_post_job_replay, post_job_replay};
 
 #[path = "routes/texture_postprocess.rs"]
 pub(super) mod texture_postprocess;

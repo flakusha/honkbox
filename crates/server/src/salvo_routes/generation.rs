@@ -2,7 +2,6 @@
 //! in the route modules; this file only adapts request parts and renders the
 //! handlers' Salvo responses byte-for-byte.
 
-use honkbox_api_types::{RecognizeRequest, SynthesizeRequest};
 use salvo::http::{ResBody, StatusCode};
 use salvo::prelude::*;
 use serde::de::DeserializeOwned;
@@ -13,8 +12,20 @@ use crate::routes::{
     apps, audio_upload, blender, command_plan, commands, embeddings, image_caption,
     image_ops_route, images_generate, job_records, openscad, presets, rag, recognition, rerank,
     shader_validate, texture_postprocess, tokenize,
+    texture_postprocess,
+    job_records, job_replay, openscad, presets, recognition, rerank, shader_validate,
 };
 use crate::salvo_support::{config, json, path, query, respond};
+
+
+//! Salvo endpoints for the text/image generation family. Handler logic lives
+//! in the route modules; this file only adapts request parts and renders the
+//! handlers' Salvo responses byte-for-byte.
+};
+//! Salvo endpoints for the text/image generation family. Handler logic lives
+//! in the route modules; this file only adapts request parts and renders the
+//! handlers' Salvo responses byte-for-byte.
+};
 
 /// Route table for this batch.
 /// Route table for this batch.
@@ -51,6 +62,7 @@ pub fn router() -> Router {
         .push(Router::with_path("/v1/presets/{id}").get(get_preset))
         .push(Router::with_path("/v1/jobs/records").get(get_job_records))
         .push(Router::with_path("/v1/jobs/records/{id}").get(get_job_record))
+        .push(Router::with_path("/v1/jobs/{id}/replay").post(post_job_replay))
 }
 
 /// Owned body bytes: salvo's 64 KiB default would truncate uploads that the
@@ -221,6 +233,21 @@ async fn get_job_record(req: &mut Request, depot: &mut Depot, res: &mut Response
     respond(res, job_records::get_job_record(config(depot), id).await);
 }
 
+#[salvo::handler]
+async fn post_job_replay(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    let id = match path::<String>(req, "id") {
+        Ok(id) => id,
+        Err(error) => return bad_request(res, error),
+    };
+    let body = match json_body::<JobReplayRequest>(req).await {
+        Ok(body) => body,
+        Err(error) => return bad_request(res, error),
+    };
+    respond(
+        res,
+        job_replay::post_job_replay(config(depot), id, body).await,
+    );
+}
 #[salvo::handler]
 async fn post_tokenize_endpoint(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     let body = match raw_body(req).await {

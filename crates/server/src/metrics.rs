@@ -42,7 +42,7 @@ use honkbox_residency::{Capacities, Committed, ResourceSnapshot};
 /// Known route labels (bounded cardinality); parameterized control routes
 /// collapse to their template, everything else counts under `"other"` so
 /// arbitrary fallback paths cannot explode the series set.
-const ROUTES: [&str; 42] = [
+const ROUTES: [&str; 43] = [
     "/health",
     "/api/version",
     "/v1/openapi.json",
@@ -85,6 +85,7 @@ const ROUTES: [&str; 42] = [
     "/v1/jobs/{id}/content/{name}",
     "/v1/jobs/records",
     "/v1/jobs/records/{id}",
+    "/v1/jobs/{id}/replay",
 ];
 
 /// Status codes tracked verbatim; any other code counts under `"other"`.
@@ -437,6 +438,12 @@ pub(crate) fn route_label(path: &str) -> &'static str {
                 .is_some_and(|id| !id.is_empty() && !id.contains('/'))
             {
                 Some("/v1/jobs/{id}/bundle.zip")
+            } else if path
+                .strip_prefix("/v1/jobs/")
+                .and_then(|rest| rest.strip_suffix("/replay"))
+                .is_some_and(|id| !id.is_empty() && !id.contains('/'))
+            {
+                Some("/v1/jobs/{id}/replay")
             } else if path
                 .strip_prefix("/v1/jobs/")
                 .and_then(|rest| rest.strip_suffix("/content/"))
