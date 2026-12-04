@@ -1,6 +1,6 @@
 # TASK: Demand-bearing command stage admission
 
-Status: proposed
+Status: in-progress
 Priority: P0
 Epic: epic-full-ai-cycle
 Owner: unassigned
@@ -53,5 +53,28 @@ Each test owns a local `Ledger`, unique demand/profile ids, fake loader counters
 - Automatic approximate rewrites or quality fallback.
 
 
+
+## Outcome
+
+written, UNVERIFIED (no build/test by operator order).
+
+Implemented demand-bearing command stage admission on top of master's C4 residency slice:
+- `crates/residency/src/memory_demand.rs`: added `MemoryDemand::with_offloaded_bytes` (moves offloaded weights/KV from VRAM to RAM without double-counting) and `MemoryDemand::to_stage_demand` (maps GPU vs CPU-only stages cleanly) plus inline `demand_admission_*` unit tests verifying offloaded conservation and queued-demand stability across static-default reconfiguration.
+- `crates/server/src/stage_admission.rs`: added `BlockResourceProfile` consuming `honkbox_residency::MemoryDemand` directly (no rival memory schema), canonical SHA-256 profile digesting, `resolve_stage_profile` for `sd.gpu.v1`, `image.cpu.v1`, and `comfy.managed.v1` (reusing the managed ComfyUI lifetime permit without double-acquiring `ResourceKind::Comfy`), hand-rolled `StageAdmissionError` coordinating with `crate::jobs::AdmissionOutcome`/`JobPhase`, RAII `StageLease`, `admit_stage`, and structural admit-before-load gate `run_admitted_stage`.
+- `crates/server/src/admission.rs`: added `acquire_with_demand_outcome` while keeping kind-only `acquire` and `acquire_with_demand` byte-identical.
+- `crates/server/src/routes/commands.rs` & `crates/server/src/routes/commands_exec.rs`: resolved per-stage `BlockResourceProfile` before admission, wired `POST /v1/commands` through `admission::acquire_with_demand_outcome`, and recorded `profile_sha256` and exact `admission_outcome` in `CommandStageRecord`.
+- `crates/server/tests/command_stage_admission.rs`: added protocol tests covering 503 before fake loader (`calls == 0`), 429 busy/timeout, exact release across success/error/drop/timeout, CPU `gpu_slots=0`, offloaded byte conservation, and managed ComfyUI lifetime-lease reuse.
+
+Finalization commands:
+- `cargo test --locked -p honkbox-residency demand_admission`
+- `cargo test --locked -p honkbox-server --test command_stage_admission`
+- `cargo test --locked -p honkbox-server --test command_execution`
+- `cargo test --locked -p honkbox-server --test admit_before_register`
+- `cargo clippy --workspace --all-targets -- -D warnings`
+- `bun run codegen:check`
+
+Known risks:
+- Code and tests are UNRUN; `crates/server/tests/command_stage_admission.rs` now `#[path]`-includes `routes.rs` (matching `tests/blocks.rs`) to test `routes::stage_admission` directly — verify all required sibling `#[path]` modules are present at compile time.
+- `POST /v1/commands` resolves per-stage profiles and acquires peak demand as one coarse P0 command lease; per-stage lease handoff for branching DAGs remains outside P0.
 
 git issue: 3c14d44

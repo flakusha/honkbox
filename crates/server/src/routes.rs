@@ -29,6 +29,8 @@ use self::apps::{
 pub(crate) use self::apps::Manager as ManagedAppManager;
 #[path = "command_blocks.rs"]
 pub(crate) mod command_blocks;
+#[path = "stage_admission.rs"]
+pub(crate) mod stage_admission;
 #[allow(unused_imports)] // main.rs installs the managed app manager at startup
 pub(crate) use self::apps::install_manager;
 #[cfg(test)]

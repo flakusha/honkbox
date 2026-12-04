@@ -8,7 +8,7 @@
 //! the job copy under `<data_dir>/jobs/{job_id}/command.json`, so a retry
 //! replays from disk and no 202 precedes durability.
 
-// size-allow: 960
+// size-allow: 1050
 
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
@@ -22,7 +22,7 @@ use honkbox_api_types::{
     CommandPlanScenario, CommandRequest, CommandResponse, CommandStage, ImageOpCommand,
     ImageOpResize, OpenAiError,
 };
-use honkbox_residency::ResourceKind;
+use honkbox_residency::{Demand, ResourceKind};
 use salvo::http::{HeaderMap, StatusCode};
 use salvo::prelude::{Depot, Json, Request, Response};
 use serde::{Deserialize, Serialize};
@@ -37,6 +37,7 @@ use super::commands_exec::{
 use super::image_ops_dedup::sha256_hex;
 use super::middleware::consumer_id;
 use super::openai_constraints::openai_error_response;
+use super::stage_admission;
 use super::{
     AppConfig,
     chat_prep::{admit_then_register, with_job_id},
@@ -281,6 +282,26 @@ fn validate_chain_input(
     Ok(())
 }
 
+fn stage_dimensions(stage: &CommandStage) -> (u32, u32) {
+    if let Some(ImageOpCommand::Resize(ImageOpResize { width, height })) = &stage.op {
+        return (*width, *height);
+    }
+    if let (Some(BlockValue::U64 { value: w }), Some(BlockValue::U64 { value: h })) =
+        (stage.params.get("width"), stage.params.get("height"))
+    {
+        return (
+            u32::try_from(*w).unwrap_or(1024),
+            u32::try_from(*h).unwrap_or(1024),
+        );
+    }
+    if let Some(BlockValue::Text { value }) = stage.params.get("size")
+        && let Ok((w, h)) = parse_size(value)
+    {
+        return (w, h);
+    }
+    (512, 512)
+}
+
 fn resolve_linear_stages(
     command_sha256: String,
     scenario: Option<ResolvedScenarioRef>,
@@ -295,6 +316,7 @@ fn resolve_linear_stages(
     let mut resolved_stages = Vec::with_capacity(stages.len());
     let mut has_gpu = false;
     let mut has_cpu = false;
+    let mut peak_demand = Demand::default();
     for (index, stage) in stages.iter().enumerate() {
         let Some(block) = command_blocks::by_version(&stage.block, &stage.version) else {
             return Err(bad(
@@ -318,6 +340,20 @@ fn resolve_linear_stages(
             ));
         }
         validate_stage_params(index, block, stage)?;
+        let (w, h) = stage_dimensions(stage);
+        let profile = stage_admission::resolve_stage_profile(&block.resource_profile, w, h)
+            .map_err(|err| {
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    err.to_string(),
+                    Some("unknown_resource_profile"),
+                )
+            })?;
+        let stage_demand = profile.demand();
+        peak_demand.gpu_slots = peak_demand.gpu_slots.max(stage_demand.gpu_slots);
+        peak_demand.vram_bytes = peak_demand.vram_bytes.max(stage_demand.vram_bytes);
+        peak_demand.ram_bytes = peak_demand.ram_bytes.max(stage_demand.ram_bytes);
+        peak_demand.cpu_threads = peak_demand.cpu_threads.max(stage_demand.cpu_threads);
         let kind = block_resource_kind(block);
         if kind == ResourceKind::Sd {
             has_gpu = true;
@@ -332,6 +368,7 @@ fn resolve_linear_stages(
             version: block.version.clone(),
             block_sha256: block.sha256.clone(),
             resource_profile: block.resource_profile.clone(),
+            profile_sha256: profile.sha256,
             resource_kind: kind,
             op: stage.op.clone(),
             params: stage.params.clone(),
@@ -361,6 +398,7 @@ fn resolve_linear_stages(
         stages: resolved_stages,
         warnings,
         lease_kind,
+        demand: peak_demand,
     })
 }
 
@@ -840,16 +878,31 @@ pub(crate) async fn post_commands(
             Some("command_idempotency_conflict"),
         ),
         Reservation::Execute => {
+            let (admission_res, admission_outcome) =
+                match crate::admission::acquire_with_demand_outcome(
+                    resolved.lease_kind,
+                    resolved.demand,
+                )
+                .await
+                {
+                    Ok((lease, outcome)) => (Ok(lease), outcome),
+                    Err(err) => (Err(err), AdmissionOutcome::RejectedNoWait),
+                };
             let (lease, job) = match admit_then_register(
                 jobs_registry::global(),
-                crate::admission::acquire(resolved.lease_kind).await,
+                admission_res,
                 JobKind::Command,
                 config.sd_model.clone(),
                 true,
             ) {
                 Ok(pair) => pair,
                 Err((status, message)) => {
-                    return openai_error_response(status, message, Some("commands_busy"));
+                    let code = if status == StatusCode::SERVICE_UNAVAILABLE {
+                        "commands_capacity_exceeded"
+                    } else {
+                        "commands_busy"
+                    };
+                    return openai_error_response(status, message, Some(code));
                 }
             };
             let job_id = job.id().to_owned();
@@ -905,7 +958,7 @@ pub(crate) async fn post_commands(
                     &job,
                     &bundle_id,
                     &bundle_dir,
-                    AdmissionOutcome::AcquiredFast,
+                    admission_outcome,
                 )
                 .await;
                 let mut final_response = recorded.response;

@@ -144,6 +144,40 @@ impl MemoryDemand {
         }
     }
 
+    /// Shift offloaded weight and KV bytes out of VRAM and into host RAM so
+    /// offloaded bytes are NEVER counted simultaneously in both VRAM and RAM.
+    #[must_use]
+    pub fn with_offloaded_bytes(mut self, offloaded_weights: u64, offloaded_kv: u64) -> Self {
+        let moved_weights = offloaded_weights.min(self.weights_bytes);
+        let moved_kv = offloaded_kv.min(self.kv_bytes);
+        self.weights_bytes -= moved_weights;
+        self.kv_bytes -= moved_kv;
+        self.ram_bytes = self
+            .ram_bytes
+            .saturating_add(moved_weights)
+            .saturating_add(moved_kv);
+        self
+    }
+
+    /// Conservative mapping onto [`Demand`] for a command stage with explicit
+    /// slot/thread counts. When `gpu_slots == 0` (CPU-only stages), every
+    /// byte lands once in RAM with `vram_bytes == 0`; when `gpu_slots > 0`,
+    /// device components land in VRAM and `ram_bytes` lands in RAM without
+    /// double-counting.
+    #[must_use]
+    pub fn to_stage_demand(&self, gpu_slots: u32, cpu_threads: u32) -> Demand {
+        if gpu_slots == 0 {
+            self.to_cpu_demand(cpu_threads)
+        } else {
+            Demand {
+                gpu_slots,
+                vram_bytes: self.vram_total_bytes(),
+                ram_bytes: self.ram_total_bytes(),
+                cpu_threads,
+            }
+        }
+    }
+
     /// Mirror of the authoritative context clamp: `clamp_n_ctx` in
     /// llm-worker bounds the planned KV cache by the VRAM budget, so this
     /// helper reduces `kv_bytes` ONLY (saturating at 0) to mirror its byte
@@ -227,6 +261,80 @@ mod demand_admission_tests {
         drop(lease);
         assert_eq!(ledger.resource_snapshot().committed.ram_bytes, 0);
         drop(gpu);
+    }
+
+    #[test]
+    fn demand_admission_offloaded_bytes_are_never_double_counted() {
+        let base = MemoryDemand {
+            weights_bytes: 1_000,
+            projector_bytes: 200,
+            kv_bytes: 500,
+            scratch_bytes: 100,
+            ram_bytes: 50,
+            headroom_bytes: 150,
+            measured: false,
+            source: DemandSource::Estimated,
+        };
+        let total_before = base.vram_total_bytes() + base.ram_total_bytes();
+        let offloaded = base.with_offloaded_bytes(400, 200);
+        let demand = offloaded.to_stage_demand(1, 2);
+        assert_eq!(demand.gpu_slots, 1);
+        assert_eq!(demand.cpu_threads, 2);
+        assert_eq!(demand.vram_bytes, 1_350);
+        assert_eq!(demand.ram_bytes, 650);
+        assert_eq!(
+            demand.vram_bytes + demand.ram_bytes,
+            total_before,
+            "offloaded weights/KV must move from VRAM to RAM without double-counting"
+        );
+    }
+
+    #[test]
+    fn demand_admission_queued_demand_survives_default_reconfiguration() {
+        let mut config = LedgerConfig::new();
+        config.capacities.cpu_threads = 4;
+        config.capacities.ram_bytes = 1_000;
+        let ledger = Ledger::with_config(config.clone());
+        let held = ledger
+            .try_acquire_with_demand(
+                ResourceKind::Cpu,
+                Demand {
+                    gpu_slots: 0,
+                    vram_bytes: 0,
+                    ram_bytes: 700,
+                    cpu_threads: 2,
+                },
+            )
+            .expect("first cpu lease");
+        let exact = Demand {
+            gpu_slots: 0,
+            vram_bytes: 0,
+            ram_bytes: 600,
+            cpu_threads: 3,
+        };
+        let ticket = ledger
+            .enqueue_with_demand(ResourceKind::Cpu, exact)
+            .expect("queued exact demand");
+        // Reconfigure static kind defaults while waiter is queued: must NOT
+        // overwrite the validated demand carried by `ticket`.
+        config.kind_mut(ResourceKind::Cpu).demand = Demand {
+            gpu_slots: 0,
+            vram_bytes: 0,
+            ram_bytes: 10,
+            cpu_threads: 1,
+        };
+        ledger.configure(config);
+        drop(held);
+        match ticket.poll() {
+            PollOutcome::Granted(lease) => {
+                let snap = ledger.resource_snapshot();
+                assert_eq!(snap.committed.ram_bytes, 600);
+                assert_eq!(snap.committed.cpu_threads, 3);
+                drop(lease);
+            }
+            other => panic!("expected grant, got {other:?}"),
+        }
+        assert_eq!(ledger.resource_snapshot().committed, Committed::default());
     }
 
     #[test]

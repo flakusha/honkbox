@@ -92,7 +92,7 @@ pub(crate) fn retry_after_header_value() -> HeaderValue {
 /// Reserve capacity for `kind` using its configured static demand. Existing
 /// callers keep the exact pre-demand behavior; see [`acquire_with_demand`].
 pub(crate) async fn acquire(kind: ResourceKind) -> Result<GpuLease, (StatusCode, String)> {
-    acquire_inner(kind, None).await
+    acquire_inner(kind, None).await.map(|(lease, _)| lease)
 }
 
 /// Demand-bearing admission for command stages. The exact `Demand` is used
@@ -102,11 +102,23 @@ pub(crate) async fn acquire(kind: ResourceKind) -> Result<GpuLease, (StatusCode,
 /// existing bounded-queue/429 policy. A lease is returned only on grant
 /// (released exactly once by [`GpuLease::drop`]); every rejection path has no
 /// lease, and an abandoned ticket cancels its queue slot on drop.
-#[allow(dead_code)] // additive seam for command-stage callers
+#[allow(dead_code)] // convenience wrapper for callers that ignore AdmissionOutcome
 pub(crate) async fn acquire_with_demand(
     kind: ResourceKind,
     demand: Demand,
 ) -> Result<GpuLease, (StatusCode, String)> {
+    acquire_inner(kind, Some(demand))
+        .await
+        .map(|(lease, _)| lease)
+}
+
+/// Demand-bearing admission returning both the RAII lease and the exact
+/// [`AdmissionOutcome`] (`AcquiredFast` or `AcquiredAfterQueue`) for stage
+/// records.
+pub(crate) async fn acquire_with_demand_outcome(
+    kind: ResourceKind,
+    demand: Demand,
+) -> Result<(GpuLease, AdmissionOutcome), (StatusCode, String)> {
     acquire_inner(kind, Some(demand)).await
 }
 
@@ -116,7 +128,7 @@ pub(crate) async fn acquire_with_demand(
 async fn acquire_inner(
     kind: ResourceKind,
     demand: Option<Demand>,
-) -> Result<GpuLease, (StatusCode, String)> {
+) -> Result<(GpuLease, AdmissionOutcome), (StatusCode, String)> {
     let ledger = honkbox_residency::global();
     let try_acquire = || match demand {
         Some(demand) => ledger.try_acquire_with_demand(kind, demand),
@@ -124,7 +136,10 @@ async fn acquire_inner(
     };
     // Fast path first, always: idle capacity never waits behind machinery.
     match try_acquire() {
-        Ok(lease) => return Ok(acquired(AdmissionOutcome::AcquiredFast, lease)),
+        Ok(lease) => {
+            let outcome = AdmissionOutcome::AcquiredFast;
+            return Ok((acquired(outcome, lease), outcome));
+        }
         Err(AcquireError::Oversized { what }) => {
             return Err(hard_rejection(
                 AdmissionOutcome::RejectedOversized,
@@ -170,7 +185,8 @@ async fn acquire_inner(
         // counted as a ledger eviction AND returns the queue_timeout 429.
         match ticket.poll() {
             PollOutcome::Granted(lease) => {
-                return Ok(acquired(AdmissionOutcome::AcquiredAfterQueue, lease));
+                let outcome = AdmissionOutcome::AcquiredAfterQueue;
+                return Ok((acquired(outcome, lease), outcome));
             }
             PollOutcome::Expired => return Err(busy_rejection(AdmissionOutcome::RejectedTimeout)),
             PollOutcome::Cancelled => {

@@ -39,6 +39,7 @@ pub(crate) struct ResolvedStage {
     pub(crate) version: String,
     pub(crate) block_sha256: String,
     pub(crate) resource_profile: String,
+    pub(crate) profile_sha256: String,
     pub(crate) resource_kind: ResourceKind,
     pub(crate) op: Option<ImageOpCommand>,
     pub(crate) params: BTreeMap<String, BlockValue>,
@@ -62,6 +63,8 @@ pub(crate) struct ResolvedCommand {
     pub(crate) stages: Vec<ResolvedStage>,
     pub(crate) warnings: Vec<String>,
     pub(crate) lease_kind: ResourceKind,
+    #[serde(skip)]
+    pub(crate) demand: honkbox_residency::Demand,
 }
 
 /// Injectable execution dependencies so protocol tests use local `Registry`,
@@ -675,7 +678,7 @@ pub(crate) async fn execute_command(
                     cancel_boundary: cancel_boundary(&stage.block).to_owned(),
                     resource_kind: stage.resource_kind.label().to_owned(),
                     resource_profile: stage.resource_profile.clone(),
-                    profile_sha256: None,
+                    profile_sha256: Some(stage.profile_sha256.clone()),
                     admission_outcome: Some(admission_outcome.reason().to_owned()),
                     release_reason: Some("completed".to_owned()),
                     backend_id: output.backend_id,
@@ -800,7 +803,7 @@ fn cancelled_record(
         cancel_boundary: cancel_boundary(&stage.block).to_owned(),
         resource_kind: stage.resource_kind.label().to_owned(),
         resource_profile: stage.resource_profile.clone(),
-        profile_sha256: None,
+        profile_sha256: Some(stage.profile_sha256.clone()),
         admission_outcome: Some(admission_outcome.reason().to_owned()),
         release_reason: Some("cancelled".to_owned()),
         backend_id: "none".to_owned(),
@@ -836,7 +839,7 @@ fn failed_record(
         cancel_boundary: cancel_boundary(&stage.block).to_owned(),
         resource_kind: stage.resource_kind.label().to_owned(),
         resource_profile: stage.resource_profile.clone(),
-        profile_sha256: None,
+        profile_sha256: Some(stage.profile_sha256.clone()),
         admission_outcome: Some(admission_outcome.reason().to_owned()),
         release_reason: Some("failed".to_owned()),
         backend_id: backend_id.to_owned(),
