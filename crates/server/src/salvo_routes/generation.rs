@@ -12,17 +12,11 @@ use crate::routes::job_records::RecordQuery;
 use crate::routes::{
     apps, audio_upload, blender, command_plan, commands, embeddings, image_ops_route,
     images_generate, job_records, openscad, presets, recognition, rerank, shader_validate,
-    texture_postprocess,
-    tokenize,
+    texture_postprocess, tokenize,
 };
 use crate::salvo_support::{config, json, path, query, respond};
 
-
-//! Salvo endpoints for the text/image generation family. Handler logic lives
-//! in the route modules; this file only adapts request parts and renders the
-//! handlers' Salvo responses byte-for-byte.
-};
-
+/// Route table for this batch.
 /// Route table for this batch.
 pub fn router() -> Router {
     Router::new()

@@ -202,6 +202,9 @@ pub(super) mod embeddings;
 
 #[path = "routes/tokenize.rs"]
 pub(super) mod tokenize;
+
+#[allow(unused_imports)]
+use self::tokenize::{__path_post_tokenize, post_tokenize};
 #[path = "routes/images_recipe.rs"]
 mod images_recipe;
 

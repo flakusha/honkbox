@@ -4104,43 +4104,6 @@ export type CommandResponse = {
    */
   error?: string | null;
 };
-
-export type TokenizeRequest = {
-  /**
-   * Catalog slug/alias of the resident chat model.
-   */
-  model: string;
-  /**
-   * Raw text to tokenize (no chat template applied).
-   */
-  prompt?: string | null;
-  /**
-   * Conversation turns to render with the model's chat template.
-   */
-  messages?: Array<ChatMessage> | null;
-};
-
-export type TokenizeResponse = {
-  /**
-   * Token ids from the model tokenizer, BOS included where applicable.
-   */
-  tokens: Array<number>;
-  /**
-   * Number of token ids (never inferred from a word count).
-   */
-  count: number;
-};
-
-export type TokenizeCapability = {
-  /**
-   * Whether the configured chat backend implements the tokenizer seam.
-   */
-  enabled: boolean;
-  /**
-   * Route path served when `enabled`.
-   */
-  path: string;
-};
 export type CommandPlanRequest = {
   /**
    * Must be `honkbox.command.v1`.
@@ -4434,4 +4397,38 @@ export type CommandPlan = {
    * Explanations, sorted by code.
    */
   reasons: Array<CommandPlanReason>;
+};
+export type TokenizeRequest = {
+  /**
+   * Catalog slug/alias of the resident chat model.
+   */
+  model: string;
+  /**
+   * Raw text to tokenize (no chat template applied).
+   */
+  prompt?: string | null;
+  /**
+   * Conversation turns to render with the model's chat template.
+   */
+  messages?: Array<ChatMessage> | null;
+};
+export type TokenizeResponse = {
+  /**
+   * Token ids from the model tokenizer, BOS included where applicable.
+   */
+  tokens: Array<number>;
+  /**
+   * Number of token ids (never inferred from a word count).
+   */
+  count: number;
+};
+export type TokenizeCapability = {
+  /**
+   * Whether the configured chat backend implements the tokenizer seam.
+   */
+  enabled: boolean;
+  /**
+   * Route path served when `enabled`.
+   */
+  path: string;
 };
