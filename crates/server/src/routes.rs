@@ -299,6 +299,9 @@ pub(super) mod recognition;
 
 #[path = "routes/ocr_ingest.rs"]
 pub(crate) mod ocr_ingest;
+
+#[path = "routes/panorama.rs"]
+pub(crate) mod panorama;
 #[path = "routes/vlm_ocr.rs"]
 pub(super) mod vlm_ocr;
 
@@ -452,6 +455,9 @@ use self::openai_stream::{
 };
 #[allow(unused_imports)] // pinned by in-file tests
 use self::recognition::{__path_post_recognize, post_recognize, recognition_501_message};
+
+#[allow(unused_imports)] // used by the Salvo mount and the OpenApi derive's generated types
+use self::panorama::{__path_post_location_panorama, post_location_panorama};
 #[allow(unused_imports)] // handler + generated __path symbol are used by the OpenApi derive
 use self::systemone::{__path_post_systemone, post_systemone};
 #[cfg(test)]

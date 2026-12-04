@@ -79,7 +79,11 @@ pub(crate) enum JobKind {
     /// completion (see `video_jobs` for the exact policy).
     #[allow(dead_code)]
     // first constructor lands with the video routes (FEAT-video-i2v-frames)
+    /// Location panorama (`POST /v1/jobs/location-panorama`): one SD frame
+    /// plus a CPU projection; the registry token is bridged into the
+    /// pipeline's cancel flag (engine abort mid-sampling on sd-cpp).
     Video,
+    LocationPanorama,
 }
 
 impl JobKind {
@@ -99,6 +103,7 @@ impl JobKind {
             Self::ComfyUiWorkflow => "comfy_workflow",
             Self::Command => "command",
             Self::Video => "video",
+            Self::LocationPanorama => "location_panorama",
         }
     }
 }

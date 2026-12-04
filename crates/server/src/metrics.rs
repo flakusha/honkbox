@@ -159,6 +159,7 @@ const JOB_KIND_LABELS: [&str; 13] = [
     "comfy_workflow",
     "command",
     "video",
+    "location_panorama",
 ];
 
 /// Load reasons (`request` = load-on-demand, `preload` = startup seed,

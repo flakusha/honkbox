@@ -50,9 +50,18 @@ use honkbox_api_types::{
     ToolCallingCapability, ToolChoiceSpec, ToolType, Transcript, TranscriptSegment,
     TranscriptionText, TranscriptionVerbose, UnloadAllResult, UnloadResult, Version, VisionFeature,
     VlmOcrProfile, Voice, VoiceList,
+    LocationPanoramaAccepted, LocationPanoramaManifest, LocationPanoramaRequest,
 };
 use rust_embed::Embed;
 use utoipa::OpenApi;
+
+
+// The derive consumes every handler's generated `__path_*` symbol.
+#[allow(clippy::wildcard_imports)]
+};
+// The derive consumes every handler's generated `__path_*` symbol.
+#[allow(clippy::wildcard_imports)]
+};
 
 /// Compile-time UI bundle (release always embeds; dev serves from disk instead).
 #[derive(Embed)]
@@ -117,6 +126,7 @@ pub struct EmbeddedUi;
         post_tokenize,
         post_recognize,
         post_ocr_ingest,
+        post_location_panorama,
         get_external_tools,
         get_external_tool,
         post_external_tools_reload,
@@ -327,6 +337,9 @@ pub struct EmbeddedUi;
         OcrRegion,
         OcrPage,
         OcrResult,
+        LocationPanoramaRequest,
+        LocationPanoramaAccepted,
+        LocationPanoramaManifest,
         OcrJobAccepted,
         JobArtifactRef,
         JobInfo,

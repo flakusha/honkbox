@@ -7,7 +7,9 @@ use honkbox_api_types::SpeechRequest;
 use salvo::prelude::*;
 
 use crate::catalog::asset_packs::FetchRequest;
-use crate::routes::{asset_packs, audio_speech, audio_voices, external_tools, fizgig, ocr_ingest};
+use crate::routes::{
+    asset_packs, audio_speech, audio_voices, external_tools, fizgig, ocr_ingest, panorama,
+};
 use crate::salvo_support::{config, json, path, query};
 
 /// Route table for this batch. Static paths precede `/{id}` so a POST to
@@ -23,6 +25,7 @@ pub fn router() -> Router {
         .push(Router::with_path("/v1/asset-packs/fetch").post(post_asset_pack_fetch))
         .push(Router::with_path("/v1/audio/speech").post(post_audio_speech))
         .push(Router::with_path("/v1/audio/voices").get(get_audio_voices))
+        .push(Router::with_path("/v1/jobs/location-panorama").post(post_location_panorama))
         .push(Router::with_path("/v1/ocr/ingest").post(post_ocr_ingest))
 }
 
@@ -120,6 +123,15 @@ async fn post_audio_speech(req: &mut Request, depot: &mut Depot, res: &mut Respo
 #[salvo::handler]
 async fn get_audio_voices(_req: &mut Request, depot: &mut Depot, res: &mut Response) {
     *res = audio_voices::get_audio_voices(config(depot)).await;
+}
+
+#[salvo::handler]
+async fn post_location_panorama(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    let body = req
+        .parse_json_with_max_size(64 * 1024)
+        .await
+        .map_err(|err| err.to_string());
+    *res = panorama::post_location_panorama(config(depot), body).await;
 }
 
 #[salvo::handler]

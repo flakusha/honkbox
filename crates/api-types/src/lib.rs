@@ -89,6 +89,10 @@ mod inference;
 pub use inference::*;
 
 #[path = "api/apps.rs"]
+#[path = "api/panorama.rs"]
+mod panorama;
+
+pub use panorama::*;
 mod apps;
 
 pub use apps::*;

@@ -72,6 +72,7 @@ const EXPECTED_JOB_KINDS: [&str; 13] = [
     "comfy_workflow",
     "command",
     "video",
+    "location_panorama",
 ];
 
 #[test]
