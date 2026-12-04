@@ -62,6 +62,7 @@ openscad_limits.max_segments
 openscad_limits.max_timeout_secs
 openscad_limits.min_dimension_mm
 openscad_limits.min_segments
+queue.devices
 queue.gpu_slots
 queue.kinds
 queue.queue_wait_secs
