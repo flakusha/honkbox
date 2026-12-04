@@ -850,12 +850,9 @@ impl Ledger {
             inner.counters.rejections_busy[kind.slot()] += 1;
             return Err(AcquireError::Busy);
         }
-        let picked = match Self::pick_device(&inner, kind, request) {
-            Ok(picked) => picked,
-            Err(()) => {
-                inner.counters.rejections_busy[kind.slot()] += 1;
-                return Err(AcquireError::Busy);
-            }
+        let Ok(picked) = Self::pick_device(&inner, kind, request) else {
+            inner.counters.rejections_busy[kind.slot()] += 1;
+            return Err(AcquireError::Busy);
         };
         Ok(Self::grant(self, &mut inner, kind, request.demand, picked))
     }
