@@ -56,6 +56,57 @@ where
     }
 }
 
+/// Optional finite-number deserializer: rejects NaN/±Infinity on optional limits.
+fn deserialize_opt_finite_f64<'de, D>(deserializer: D) -> Result<Option<f64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<f64>::deserialize(deserializer)?;
+    match value {
+        Some(v) if !v.is_finite() => Err(serde::de::Error::custom("non-finite number")),
+        other => Ok(other),
+    }
+}
+
+/// Bounded UTF-8 text deserializer (max 4096 Unicode scalar values).
+fn deserialize_bounded_text<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = String::deserialize(deserializer)?;
+    if value.chars().count() <= 4096 {
+        Ok(value)
+    } else {
+        Err(serde::de::Error::custom("text value exceeds 4096 chars"))
+    }
+}
+
+/// Closed-set enum value deserializer: non-empty, <= 128 bytes, no control chars.
+fn deserialize_enum_value<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = String::deserialize(deserializer)?;
+    if !value.is_empty() && value.len() <= 128 && value.chars().all(|ch| !ch.is_control()) {
+        Ok(value)
+    } else {
+        Err(serde::de::Error::custom("malformed enum value"))
+    }
+}
+
+/// Lowercase 64-hex SHA-256 deserializer for immutable descriptor digests.
+fn deserialize_lower_sha256<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = String::deserialize(deserializer)?;
+    if valid_artifact_id(&value) {
+        Ok(value)
+    } else {
+        Err(serde::de::Error::custom("malformed lowercase sha256"))
+    }
+}
+
 /// Artifact ids are content-addressed: exactly 64 lowercase hex chars.
 fn valid_artifact_id(value: &str) -> bool {
     value.len() == 64
@@ -110,7 +161,8 @@ where
 pub enum BlockValue {
     /// Text value.
     Text {
-        /// Bounded UTF-8 string.
+        /// Bounded UTF-8 string (<= 4096 chars).
+        #[serde(deserialize_with = "deserialize_bounded_text")]
         value: String,
     },
     /// Finite number value.
@@ -132,6 +184,7 @@ pub enum BlockValue {
     /// Closed-set enum value.
     Enum {
         /// One of the values declared by the port.
+        #[serde(deserialize_with = "deserialize_enum_value")]
         value: String,
     },
     /// Model reference.
@@ -152,6 +205,23 @@ pub enum BlockValue {
         #[serde(deserialize_with = "deserialize_artifact_ids")]
         artifact_ids: Vec<String>,
     },
+}
+
+impl BlockValue {
+    /// Closed port type corresponding to this tagged value.
+    #[must_use]
+    pub const fn port_type(&self) -> BlockPortType {
+        match self {
+            Self::Text { .. } => BlockPortType::Text,
+            Self::Number { .. } => BlockPortType::Number,
+            Self::U64 { .. } => BlockPortType::U64,
+            Self::Bool { .. } => BlockPortType::Bool,
+            Self::Enum { .. } => BlockPortType::Enum,
+            Self::Model { .. } => BlockPortType::Model,
+            Self::Artifact { .. } => BlockPortType::Artifact,
+            Self::ArtifactList { .. } => BlockPortType::ArtifactList,
+        }
+    }
 }
 
 /// One declared block input or output. Ports are closed to unknown fields;
@@ -205,7 +275,11 @@ pub struct BlockLimits {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_steps: Option<u32>,
     /// Classifier-free guidance upper bound.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_finite_f64"
+    )]
     pub max_cfg: Option<f64>,
     /// Total decoded pixels per image (edge × edge), when bounded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -268,6 +342,22 @@ pub enum BlockRequirement {
     CpuOps,
 }
 
+/// Live runtime availability of a block or scenario in this process, reported
+/// separately from recorded verification evidence so that "requirements
+/// present" is never confused with "runtime verified".
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BlockAvailability {
+    /// Whether every declared requirement is currently satisfied by this server.
+    pub available: bool,
+    /// Honest availability state (`runtime_available` when requirements hold,
+    /// `registered` otherwise — never `runtime_verified`).
+    pub state: BlockVerificationState,
+    /// Requirement ids missing in the current process (empty when available).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing_requirements: Vec<BlockRequirement>,
+}
+
 /// One immutable command-block contract. `sha256` is SHA-256 over the
 /// canonical JSON of this same descriptor with `sha256` set to `""`; consumers
 /// recompute it by zeroing the field, never by hashing the received digest.
@@ -278,7 +368,8 @@ pub struct BlockDescriptor {
     pub id: String,
     /// Contract version (e.g. `1`); bump on any wire-shape change.
     pub version: String,
-    /// Self-hash of the descriptor with this field zeroed.
+    /// Self-hash of the descriptor with this field zeroed (64 lowercase hex).
+    #[serde(deserialize_with = "deserialize_lower_sha256")]
     pub sha256: String,
     /// Short human title.
     pub title: String,
@@ -303,6 +394,10 @@ pub struct BlockDescriptor {
     /// Honest verification state.
     #[serde(deserialize_with = "deserialize_verification")]
     pub verification: BlockVerification,
+    /// Live runtime availability, computed at request time and excluded from
+    /// `sha256` so the contract digest stays immutable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub availability: Option<BlockAvailability>,
 }
 
 /// `GET /v1/blocks` envelope. Blocks are sorted by `(id, version)` so the
@@ -335,7 +430,8 @@ pub struct ScenarioDescriptor {
     pub id: String,
     /// Contract version.
     pub version: String,
-    /// Self-hash with `sha256` zeroed (same rule as `BlockDescriptor`).
+    /// Self-hash with `sha256` zeroed (64 lowercase hex, same rule as `BlockDescriptor`).
+    #[serde(deserialize_with = "deserialize_lower_sha256")]
     pub sha256: String,
     /// Short human title.
     pub title: String,
@@ -352,6 +448,10 @@ pub struct ScenarioDescriptor {
     /// Honest verification state.
     #[serde(deserialize_with = "deserialize_verification")]
     pub verification: BlockVerification,
+    /// Live runtime availability, computed at request time and excluded from
+    /// `sha256` so the contract digest stays immutable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub availability: Option<BlockAvailability>,
 }
 
 /// `GET /v1/scenarios` envelope. Empty until a scenario executor and its

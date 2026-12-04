@@ -294,6 +294,7 @@ fn export_ts() {
         BlockEffect::decl(&config),
         BlockLimits::decl(&config),
         BlockVerification::decl(&config),
+        BlockAvailability::decl(&config),
         BlockDescriptor::decl(&config),
         BlockDescriptorList::decl(&config),
         BlockRequirement::decl(&config),
@@ -455,6 +456,24 @@ fn command_blocks_values_are_closed_and_finite() {
         serde_json::from_str::<BlockValue>(r#"{"kind":"artifact","artifact_id":"a"}"#).is_err()
     );
     assert!(serde_json::from_str::<BlockValue>(r#"{"kind":"model","slug":""}"#).is_err());
+    assert!(
+        serde_json::from_value::<BlockValue>(serde_json::json!({
+            "kind": "text",
+            "value": "x".repeat(4097),
+        }))
+        .is_err(),
+        "over-long text must fail closed"
+    );
+    assert!(serde_json::from_str::<BlockValue>(r#"{"kind":"enum","value":""}"#).is_err());
+    assert!(serde_json::from_str::<BlockValue>(r#"{"kind":"enum","value":"bad\nval"}"#).is_err());
+    assert!(
+        serde_json::from_value::<BlockLimits>(serde_json::json!({
+            "max_cfg": f64::NAN,
+        }))
+        .is_err(),
+        "non-finite limit must fail closed"
+    );
+    assert_eq!(BlockValue::U64 { value: 7 }.port_type(), BlockPortType::U64);
 }
 
 #[test]
@@ -480,12 +499,35 @@ fn command_blocks_scenarios_fail_closed() {
     let mut unknown = base.clone();
     unknown["extra"] = serde_json::json!(1);
     assert!(serde_json::from_value::<ScenarioDescriptor>(unknown).is_err());
+    let mut bad_hash = base.clone();
+    bad_hash["sha256"] = serde_json::json!("ABCDEF");
+    assert!(
+        serde_json::from_value::<ScenarioDescriptor>(bad_hash).is_err(),
+        "non-lowercase-hex sha256 must fail closed"
+    );
     let mut runtime_claim = base;
     runtime_claim["verification"] =
         serde_json::json!({"state": "runtime_verified", "evidence": []});
     assert!(
         serde_json::from_value::<ScenarioDescriptor>(runtime_claim).is_err(),
         "runtime state without evidence must fail closed"
+    );
+    let avail: BlockAvailability = serde_json::from_value(serde_json::json!({
+        "available": false,
+        "state": "registered",
+        "missing_requirements": ["artifact_store"],
+    }))
+    .expect("valid availability");
+    assert!(!avail.available);
+    assert_eq!(
+        avail.missing_requirements,
+        [BlockRequirement::ArtifactStore]
+    );
+    assert!(
+        serde_json::from_str::<BlockAvailability>(
+            r#"{"available":true,"state":"runtime_available","extra":1}"#
+        )
+        .is_err()
     );
 }
 

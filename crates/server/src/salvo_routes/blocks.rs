@@ -16,12 +16,13 @@ pub fn router() -> Router {
 }
 
 #[salvo::handler]
-async fn get_blocks(_req: &mut Request, _depot: &mut Depot, res: &mut Response) {
-    *res = blocks::get_blocks().await;
+async fn get_blocks(_req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    let cfg = crate::salvo_support::config(depot);
+    *res = blocks::get_blocks(&cfg).await;
 }
 
 #[salvo::handler]
-async fn get_block(req: &mut Request, _depot: &mut Depot, res: &mut Response) {
+async fn get_block(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     let id = match crate::salvo_support::path::<String>(req, "id") {
         Ok(id) => id,
         Err(err) => {
@@ -29,35 +30,12 @@ async fn get_block(req: &mut Request, _depot: &mut Depot, res: &mut Response) {
             return;
         }
     };
-    *res = blocks::get_block(id).await;
+    let cfg = crate::salvo_support::config(depot);
+    *res = blocks::get_block(&cfg, id).await;
 }
 
 #[salvo::handler]
-async fn get_block_version(req: &mut Request, _depot: &mut Depot, res: &mut Response) {
-    let id = match crate::salvo_support::path::<String>(req, "id") {
-        Ok(id) => id,
-        Err(err) => {
-            res.render(err);
-            return;
-        }
-    };
-    let version = match crate::salvo_support::path::<String>(req, "version") {
-        Ok(version) => version,
-        Err(err) => {
-            res.render(err);
-            return;
-        }
-    };
-    *res = blocks::get_block_version(id, version).await;
-}
-
-#[salvo::handler]
-async fn get_scenarios(_req: &mut Request, _depot: &mut Depot, res: &mut Response) {
-    *res = blocks::get_scenarios().await;
-}
-
-#[salvo::handler]
-async fn get_scenario_version(req: &mut Request, _depot: &mut Depot, res: &mut Response) {
+async fn get_block_version(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     let id = match crate::salvo_support::path::<String>(req, "id") {
         Ok(id) => id,
         Err(err) => {
@@ -72,5 +50,32 @@ async fn get_scenario_version(req: &mut Request, _depot: &mut Depot, res: &mut R
             return;
         }
     };
-    *res = blocks::get_scenario_version(id, version).await;
+    let cfg = crate::salvo_support::config(depot);
+    *res = blocks::get_block_version(&cfg, id, version).await;
+}
+
+#[salvo::handler]
+async fn get_scenarios(_req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    let cfg = crate::salvo_support::config(depot);
+    *res = blocks::get_scenarios(&cfg).await;
+}
+
+#[salvo::handler]
+async fn get_scenario_version(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    let id = match crate::salvo_support::path::<String>(req, "id") {
+        Ok(id) => id,
+        Err(err) => {
+            res.render(err);
+            return;
+        }
+    };
+    let version = match crate::salvo_support::path::<String>(req, "version") {
+        Ok(version) => version,
+        Err(err) => {
+            res.render(err);
+            return;
+        }
+    };
+    let cfg = crate::salvo_support::config(depot);
+    *res = blocks::get_scenario_version(&cfg, id, version).await;
 }

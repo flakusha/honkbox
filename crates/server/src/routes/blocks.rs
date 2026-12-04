@@ -8,14 +8,40 @@ use honkbox_api_types::{
 use salvo::http::StatusCode;
 use salvo::prelude::Response;
 
+use super::AppConfig;
 use super::command_blocks;
 use super::openai_constraints::json_response;
 
+fn with_block_availability(block: &BlockDescriptor, has_data_dir: bool) -> BlockDescriptor {
+    let mut out = block.clone();
+    out.availability = Some(command_blocks::evaluate_block_availability(
+        block,
+        has_data_dir,
+    ));
+    out
+}
+
+fn with_scenario_availability(
+    scenario: &ScenarioDescriptor,
+    has_data_dir: bool,
+) -> ScenarioDescriptor {
+    let mut out = scenario.clone();
+    out.availability = Some(command_blocks::evaluate_scenario_availability(
+        scenario,
+        &command_blocks::BLOCKS,
+        has_data_dir,
+    ));
+    out
+}
+
 /// Envelope for the catalog (schema version + sorted descriptors).
-fn catalog() -> BlockDescriptorList {
+fn catalog(has_data_dir: bool) -> BlockDescriptorList {
     BlockDescriptorList {
         schema_version: command_blocks::SCHEMA_VERSION,
-        blocks: command_blocks::BLOCKS.clone(),
+        blocks: command_blocks::BLOCKS
+            .iter()
+            .map(|block| with_block_availability(block, has_data_dir))
+            .collect(),
     }
 }
 
@@ -27,8 +53,8 @@ fn catalog() -> BlockDescriptorList {
         (status = 200, description = "Versioned command-block descriptors", body = BlockDescriptorList),
     )
 )]
-pub(crate) async fn get_blocks() -> Response {
-    json_response(StatusCode::OK, catalog())
+pub(crate) async fn get_blocks(config: &AppConfig) -> Response {
+    json_response(StatusCode::OK, catalog(config.data_dir.is_some()))
 }
 
 /// `GET /v1/blocks/{id}`: one descriptor by stable id. Unknown ids are a
@@ -42,9 +68,12 @@ pub(crate) async fn get_blocks() -> Response {
         (status = 400, description = "Unknown block id", body = String),
     )
 )]
-pub(crate) async fn get_block(id: String) -> Response {
+pub(crate) async fn get_block(config: &AppConfig, id: String) -> Response {
     match command_blocks::by_id(&id) {
-        Some(block) => json_response(StatusCode::OK, block),
+        Some(block) => json_response(
+            StatusCode::OK,
+            with_block_availability(block, config.data_dir.is_some()),
+        ),
         None => super::openai_error_response(
             StatusCode::BAD_REQUEST,
             format!("unknown block id {id:?}"),
@@ -67,9 +96,12 @@ pub(crate) async fn get_block(id: String) -> Response {
         (status = 400, description = "Unknown block id or version", body = String),
     )
 )]
-pub(crate) async fn get_block_version(id: String, version: String) -> Response {
+pub(crate) async fn get_block_version(config: &AppConfig, id: String, version: String) -> Response {
     match command_blocks::by_version(&id, &version) {
-        Some(block) => json_response(StatusCode::OK, block),
+        Some(block) => json_response(
+            StatusCode::OK,
+            with_block_availability(block, config.data_dir.is_some()),
+        ),
         None => super::openai_error_response(
             StatusCode::BAD_REQUEST,
             format!("unknown block version {id:?}@{version:?}"),
@@ -87,13 +119,19 @@ pub(crate) async fn get_block_version(id: String, version: String) -> Response {
         (status = 200, description = "Versioned scenario descriptors", body = ScenarioDescriptorList),
     )
 )]
-pub(crate) async fn get_scenarios() -> Response {
-    json_response(StatusCode::OK, command_blocks::scenarios())
+pub(crate) async fn get_scenarios(config: &AppConfig) -> Response {
+    let has_data_dir = config.data_dir.is_some();
+    let mut list = command_blocks::scenarios();
+    list.scenarios = list
+        .scenarios
+        .iter()
+        .map(|scenario| with_scenario_availability(scenario, has_data_dir))
+        .collect();
+    json_response(StatusCode::OK, list)
 }
 
-/// `GET /v1/scenarios/{id}/{version}`: exact scenario contract. The catalog
-/// is empty today, so every id/version is a named 400 — never a fabricated
-/// scenario synthesized from blocks.
+/// `GET /v1/scenarios/{id}/{version}`: exact scenario contract. An unknown
+/// version is a named 400 — never a fabricated scenario synthesized from blocks.
 #[utoipa::path(
     get,
     path = "/v1/scenarios/{id}/{version}",
@@ -106,9 +144,16 @@ pub(crate) async fn get_scenarios() -> Response {
         (status = 400, description = "Unknown scenario id or version", body = String),
     )
 )]
-pub(crate) async fn get_scenario_version(id: String, version: String) -> Response {
+pub(crate) async fn get_scenario_version(
+    config: &AppConfig,
+    id: String,
+    version: String,
+) -> Response {
     match command_blocks::by_scenario_version(&id, &version) {
-        Some(scenario) => json_response(StatusCode::OK, scenario),
+        Some(scenario) => json_response(
+            StatusCode::OK,
+            with_scenario_availability(scenario, config.data_dir.is_some()),
+        ),
         None => super::openai_error_response(
             StatusCode::BAD_REQUEST,
             format!("unknown scenario version {id:?}@{version:?}"),

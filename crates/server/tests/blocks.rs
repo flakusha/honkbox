@@ -69,7 +69,8 @@ mod texture_postprocess;
 mod listener;
 
 use honkbox_api_types::{
-    BlockDescriptorList, BlockVerificationState, ModelCatalog, ScenarioDescriptorList,
+    BlockDescriptorList, BlockRequirement, BlockVerificationState, ModelCatalog,
+    ScenarioDescriptorList,
 };
 use honkbox_audio_worker::{StubStt, StubTts};
 use honkbox_llm_worker::StubLlm;
@@ -205,11 +206,62 @@ async fn capability_ids_come_from_the_registry() {
 }
 
 #[tokio::test]
+async fn availability_is_reported_separately_from_verification_evidence() {
+    let (status, offline_body) = get("/v1/blocks").await;
+    assert_eq!(status, StatusCode::OK);
+    let offline: BlockDescriptorList =
+        serde_json::from_str(&offline_body).expect("offline catalog body");
+    for block in &offline.blocks {
+        let avail = block.availability.as_ref().expect("availability reported");
+        assert!(!avail.available, "{} needs artifact store", block.id);
+        assert_eq!(avail.state, BlockVerificationState::Registered);
+        assert_eq!(
+            avail.missing_requirements,
+            [BlockRequirement::ArtifactStore]
+        );
+        assert_eq!(block.verification.state, BlockVerificationState::Registered);
+    }
+
+    let data_dir = std::env::temp_dir().join(format!("honkbox-blocks-{}", ulid::Ulid::new()));
+    std::fs::create_dir_all(&data_dir).expect("create temp data dir");
+    let mut online_cfg = test_app();
+    online_cfg.data_dir = Some(data_dir.clone());
+    let server = TestServer::start(salvo_app::router(&Arc::new(online_cfg))).await;
+    let response = server.get("/v1/blocks").await;
+    assert_eq!(response.status, StatusCode::OK);
+    let online: BlockDescriptorList =
+        serde_json::from_str(&response.text()).expect("online catalog body");
+    server.shutdown().await;
+    let _ = std::fs::remove_dir_all(&data_dir);
+
+    for (off, on) in offline.blocks.iter().zip(online.blocks.iter()) {
+        assert_eq!(
+            off.sha256, on.sha256,
+            "contract hash must be invariant to runtime availability"
+        );
+        let avail = on.availability.as_ref().expect("online availability");
+        assert!(avail.available, "{} available with data_dir", on.id);
+        assert_eq!(avail.state, BlockVerificationState::RuntimeAvailable);
+        assert!(avail.missing_requirements.is_empty());
+        assert_eq!(
+            on.verification.state,
+            BlockVerificationState::Registered,
+            "available requirements must never promote recorded evidence to runtime_verified"
+        );
+    }
+}
+
+#[tokio::test]
 async fn registry_routes_are_read_only() {
     let server = TestServer::start(salvo_app::router(&Arc::new(test_app()))).await;
-    let response = server
-        .request(TestServer::client().post(server.url("/v1/blocks")))
-        .await;
-    assert_eq!(response.status, StatusCode::METHOD_NOT_ALLOWED);
+    for request in [
+        TestServer::client().post(server.url("/v1/blocks")),
+        TestServer::client().put(server.url("/v1/blocks/image.resize/1")),
+        TestServer::client().delete(server.url("/v1/blocks/image.resize/1")),
+        TestServer::client().post(server.url("/v1/scenarios")),
+    ] {
+        let response = server.request(request).await;
+        assert_eq!(response.status, StatusCode::METHOD_NOT_ALLOWED);
+    }
     server.shutdown().await;
 }

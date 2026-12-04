@@ -11,23 +11,23 @@ use honkbox_api_types::{
     TokenizeResponse, ToolCall, ToolCallType, ToolCallingCapability, ToolChoiceSpec, ToolType,
     Transcript, TranscriptSegment, TranscriptionText, TranscriptionVerbose, UnloadAllResult,
     UnloadResult, Version, VisionFeature, Voice, VoiceList,
+    ExternalToolsCapability, FeatureFlags, FinishReason, FizgigTrainAccepted, FizgigTrainRequest,
+    BlockRequirement, BlockValue, BlockVerification, BlockVerificationState, Capabilities,
+    DownloadKind, DownloadList, DownloadRequest, DownloadState, DownloadStatus, EmbeddingsData,
+    CommandPlanScenario, CommandPlanSlot, CommandPlanSource, CommandPlanStage, CommandPriority,
+    CatalogEntry, CatalogList, CatalogLocal, ChatMessage, ChatRequest, ChatResponse, ChatRole,
+    CommandBlocksCapability, CommandInput, CommandOptimization, CommandPlan, CommandPlanBoundInput,
+    FizgigTrainStatus, FormatLimits, Formats, FunctionCall, FunctionDefinition, GenerationRecord,
+    CommandRequest, CommandResponse, CommandRuntime, CommandStage, CommandStageResult,
+    BlockDescriptor, BlockDescriptorList, BlockEffect, BlockLimits, BlockPortType, BlockRef,
+    EmbeddingsInput, EmbeddingsRequest, EmbeddingsResponse, EmbeddingsUsage, ExternalTool,
+    BlenderLimitsCapability, BlenderMeshFormat, BlenderOutput, BlenderStage, BlockAvailability,
+    ChatTool, ComfyUiHistory, ComfyUiProgress, ComfyUiQueue, ComfyUiStatus,
+    CompressionRange, ControlNetFeature, DeltaFunction, DeltaToolCall, DownloadAccepted,
+    CommandPlanPolicy, CommandPlanReason, CommandPlanReasonCode, CommandPlanRequest,
+    CommandPlanDescriptor, CommandPlanInput, CommandPlanNamedOutput, CommandPlanOutput,
 };
 use honkbox_api_types::{
-    BlenderLimitsCapability, BlenderMeshFormat, BlenderOutput, BlenderStage, BlockDescriptor,
-    BlockDescriptorList, BlockEffect, BlockLimits, BlockPortType, BlockRef, BlockRequirement,
-    BlockValue, BlockVerification, BlockVerificationState, Capabilities, CatalogEntry, CatalogList,
-    CatalogLocal, ChatMessage, ChatRequest, ChatResponse, ChatRole, ChatTool, ComfyUiHistory,
-    ComfyUiProgress, ComfyUiQueue, ComfyUiStatus, CommandBlocksCapability, CommandInput,
-    CommandOptimization, CommandPlan, CommandPlanBoundInput, CommandPlanDescriptor,
-    CommandPlanInput, CommandPlanNamedOutput, CommandPlanOutput, CommandPlanPolicy,
-    CommandPlanReason, CommandPlanReasonCode, CommandPlanRequest, CommandPlanScenario,
-    CommandPlanSlot, CommandPlanSource, CommandPlanStage, CommandPriority, CommandRequest,
-    CommandResponse, CommandRuntime, CommandStage, CommandStageResult, CompressionRange,
-    ControlNetFeature, DeltaFunction, DeltaToolCall, DownloadAccepted, DownloadKind, DownloadList,
-    DownloadRequest, DownloadState, DownloadStatus, EmbeddingsData, EmbeddingsInput,
-    EmbeddingsRequest, EmbeddingsResponse, EmbeddingsUsage, ExternalTool, ExternalToolsCapability,
-    FeatureFlags, FinishReason, FizgigTrainAccepted, FizgigTrainRequest, FizgigTrainStatus,
-    FormatLimits, Formats, FunctionCall, FunctionDefinition, GenerationRecord,
     GenerationRecordList, GgufMetadata, Health, ImageArtifact, ImageB64, ImageOpArtifact,
     ImageOpCommand, ImageOpCrop, ImageOpInput, ImageOpKind, ImageOpOutput, ImageOpRequest,
     ImageOpResize, ImageOpResponse, ImageOpRotate, ImageOpsCapability, ImagesGenerationRequest,
@@ -46,10 +46,31 @@ use honkbox_api_types::{
     RecognitionPage, RecognitionRegion, RecognizeRequest, RecognizeResult, RerankItem,
     RerankRequest, RerankResult, ResidentModel, ResourceBasis, ResponseFormat, ResponseFormatType,
     RunningList, RunningModel, SafetensorsMetadata, ScenarioDescriptor, ScenarioDescriptorList,
+    BlockRequirement, BlockValue, BlockVerification, BlockVerificationState, Capabilities,
+    CatalogEntry, CatalogList, CatalogLocal, ChatMessage, ChatRequest, ChatResponse, ChatRole,
+    CommandPlanDescriptor, CommandPlanInput, CommandPlanNamedOutput, CommandPlanOutput,
+    CompressionRange, ControlNetFeature, DeltaFunction, DeltaToolCall, DownloadAccepted,
+    ChatTool, ComfyUiHistory, ComfyUiProgress, ComfyUiQueue, ComfyUiStatus,
+    BlenderLimitsCapability, BlenderMeshFormat, BlenderOutput, BlenderStage, BlockAvailability,
+    CommandPlanScenario, CommandPlanSlot, CommandPlanSource, CommandPlanStage, CommandPriority,
+    CommandRequest, CommandResponse, CommandRuntime, CommandStage, CommandStageResult,
+    ExternalToolsCapability, FeatureFlags, FinishReason, FizgigTrainAccepted, FizgigTrainRequest,
+    EmbeddingsInput, EmbeddingsRequest, EmbeddingsResponse, EmbeddingsUsage, ExternalTool,
+    CommandPlanPolicy, CommandPlanReason, CommandPlanReasonCode, CommandPlanRequest,
+    DownloadKind, DownloadList, DownloadRequest, DownloadState, DownloadStatus, EmbeddingsData,
+    CommandBlocksCapability, CommandInput, CommandOptimization, CommandPlan, CommandPlanBoundInput,
+    BlockDescriptor, BlockDescriptorList, BlockEffect, BlockLimits, BlockPortType, BlockRef,
+    FizgigTrainStatus, FormatLimits, Formats, FunctionCall, FunctionDefinition, GenerationRecord,
 };
 use honkbox_api_types::{PrefixLayoutDiagnostic, PrefixLayoutSpec};
 use rust_embed::Embed;
 use utoipa::OpenApi;
+
+
+// The derive consumes every handler's generated `__path_*` symbol.
+#[allow(clippy::wildcard_imports)]
+};
+};
 
 /// Compile-time UI bundle (release always embeds; dev serves from disk instead).
 #[derive(Embed)]
@@ -154,6 +175,7 @@ pub struct EmbeddedUi;
         BlockValue,
         BlockEffect,
         BlockLimits,
+        BlockAvailability,
         BlockVerification,
         BlockVerificationState,
         BlockRequirement,

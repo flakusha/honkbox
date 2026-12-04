@@ -61,6 +61,7 @@ static SCENARIOS: LazyLock<Vec<ScenarioDescriptor>> = LazyLock::new(|| {
             state: BlockVerificationState::Registered,
             evidence: Vec::new(),
         },
+        availability: None,
     }]
 });
 

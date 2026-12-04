@@ -1,6 +1,6 @@
 # FEAT: Versioned command block and scenario registry
 
-Status: In Progress
+Status: in-progress
 **Scope:** FEAT-command-block-registry: versioned read-only block/scenario descriptors
 Priority: P0
 Epic: epic-full-ai-cycle
@@ -40,13 +40,13 @@ Resources: per-test descriptor/artifact roots; local registry; no GPU, model, ex
 
 ## Acceptance criteria
 
-- [x] Unknown block/scenario versions, duplicate ids with different digests, unknown fields, non-finite numbers, and malformed artifact/model refs fail closed.
-- [x] Descriptor order and canonical hashes are stable across map/vector construction order where order is not semantic.
-- [x] Initial image descriptors match the actual route-enforced limits and supported operations; no aspirational upscale/edit capability is advertised.
-- [x] Capability flags and catalog entries agree with mounted handlers and probed runtimes.
-- [x] OpenAPI/TypeScript round-trip preserves closed tagged values and rejects unknown variants.
-- [x] Tests prove a descriptor without evidence cannot render as runtime-verified.
-- [x] No consumer can upload, replace, enable, or execute a block through these read-only routes.
+- [ ] Unknown block/scenario versions, duplicate ids with different digests, unknown fields, non-finite numbers, and malformed artifact/model refs fail closed.
+- [ ] Descriptor order and canonical hashes are stable across map/vector construction order where order is not semantic.
+- [ ] Initial image descriptors match the actual route-enforced limits and supported operations; no aspirational upscale/edit capability is advertised.
+- [ ] Capability flags and catalog entries agree with mounted handlers and probed runtimes.
+- [ ] OpenAPI/TypeScript round-trip preserves closed tagged values and rejects unknown variants.
+- [ ] Tests prove a descriptor without evidence cannot render as runtime-verified.
+- [ ] No consumer can upload, replace, enable, or execute a block through these read-only routes.
 
 ## Parallel/resource contract
 
@@ -60,5 +60,26 @@ Each test owns a unique temp descriptor root and local registry. Tests do not to
 - Claims of numerical parity, measured memory, or live-runtime verification without fixtures.
 
 
+
+## Outcome
+
+written, UNVERIFIED (no build/test by operator order).
+
+Completed remaining registry gaps on top of master's initial block catalog:
+- `crates/api-types/src/api/blocks.rs`: bounded text/enum deserializers, finite optional `max_cfg`, lowercase 64-hex `sha256` validation, `BlockValue::port_type()`, and additive `BlockAvailability` reported separately from `BlockVerification`.
+- `crates/server/src/command_blocks/registry.rs` & `crates/server/src/command_blocks.rs`: immutable `BlockRegistry` with hand-rolled `RegistryError`, non-semantic `effects`/`requirements` canonicalization before hashing, duplicate-key conflicting-digest rejection, port default type checks, scenario block-ref validation, and `evaluate_block_availability` / `evaluate_scenario_availability` (excluding `availability` from canonical `sha256`).
+- `crates/server/src/routes/blocks.rs`, `crates/server/src/salvo_routes/blocks.rs`, `crates/server/src/routes/openapi.rs`: live availability attached per request without altering recorded `verification` or `sha256`; `BlockAvailability` added to OpenAPI schemas and `ts-rs` export tests.
+- Tests added in `crates/api-types/src/tests.rs`, `crates/server/src/command_blocks/tests.rs`, and `crates/server/tests/blocks.rs`.
+
+Finalization commands:
+- `cargo test --locked -p honkbox-api-types command_blocks`
+- `cargo test --locked -p honkbox-server --test blocks`
+- `cargo test --locked -p honkbox-server --test command_plan`
+- `cargo clippy --workspace --all-targets -- -D warnings`
+- `bun run codegen` and `bun run codegen:check`
+
+Known risks:
+- Code and tests are UNRUN; `packages/web-ui/src/gen/` requires `bun run codegen` at finalization for `BlockAvailability` and the optional `availability` field on `BlockDescriptor`/`ScenarioDescriptor`.
+- `BlockDescriptor::sha256` changes for `image.generate@1` and `image.edit@1` because `requirements` is now canonically sorted (`artifact_store`, `sd_pipeline`); any external pinned digest must recompute from canonical JSON.
 
 git issue: 46ad19d
