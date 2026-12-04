@@ -1104,7 +1104,7 @@ pub const DEFAULT_JPEG_QUALITY: u8 = 90;
 /// JPEG uses [`DEFAULT_JPEG_QUALITY`]; WebP is lossless-only in `image` 0.25
 /// (no quality knob).
 pub fn encode_image(img: GeneratedImage, format: OutputFormat) -> Result<Vec<u8>, SdError> {
-    encode_image_with_quality(img, format, DEFAULT_JPEG_QUALITY)
+    encode_image_with_quality(&img, format, DEFAULT_JPEG_QUALITY)
 }
 
 /// Requested final container bytes plus an optional lossless PNG master.
@@ -1148,7 +1148,7 @@ pub fn encode_image_ref(
         }
         OutputFormat::Jpeg => {
             let mut rgb = Vec::with_capacity((img.width as usize) * (img.height as usize) * 3);
-            for px in img.rgba.chunks_exact(4) {
+            for px in img.rgba.as_chunks::<4>().0 {
                 rgb.extend_from_slice(&px[..3]);
             }
             let mut enc =
@@ -1196,11 +1196,11 @@ pub fn encode_image_with_master(
 /// [`encode_image`] with an explicit JPEG quality (`0-100`; ignored for PNG
 /// and the lossless WebP encoder).
 pub fn encode_image_with_quality(
-    img: GeneratedImage,
+    img: &GeneratedImage,
     format: OutputFormat,
     jpeg_quality: u8,
 ) -> Result<Vec<u8>, SdError> {
-    encode_image_ref(&img, format, jpeg_quality)
+    encode_image_ref(img, format, jpeg_quality)
 }
 
 /// `splitmix64`: cheap per-pixel hash, no tables, no deps.

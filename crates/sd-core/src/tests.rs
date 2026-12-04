@@ -498,13 +498,13 @@ fn jpeg_quality_knob_changes_bytes_and_default_matches_90() {
         .generate(&req(42, 16, 16), &AtomicBool::new(false))
         .expect("gen");
     let default_bytes = encode_image(img.clone(), OutputFormat::Jpeg).expect("encode");
-    let q90 = encode_image_with_quality(img.clone(), OutputFormat::Jpeg, 90).expect("encode");
+    let q90 = encode_image_with_quality(&img, OutputFormat::Jpeg, 90).expect("encode");
     assert_eq!(default_bytes, q90, "default = quality 90");
-    let q10 = encode_image_with_quality(img.clone(), OutputFormat::Jpeg, 10).expect("encode");
+    let q10 = encode_image_with_quality(&img, OutputFormat::Jpeg, 10).expect("encode");
     assert_ne!(default_bytes, q10, "quality changes JPEG bytes");
     // The knob is a JPEG-only control: PNG/WebP bytes are unaffected.
-    let png_a = encode_image_with_quality(img.clone(), OutputFormat::Png, 10).expect("encode");
-    let png_b = encode_image_with_quality(img.clone(), OutputFormat::Png, 90).expect("encode");
+    let png_a = encode_image_with_quality(&img, OutputFormat::Png, 10).expect("encode");
+    let png_b = encode_image_with_quality(&img, OutputFormat::Png, 90).expect("encode");
     assert_eq!(png_a, png_b);
 }
 
