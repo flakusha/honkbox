@@ -504,7 +504,7 @@ async fn failed_stage_releases_lease_and_yields_publication_incomplete() {
 
 #[tokio::test]
 async fn cancel_before_between_and_in_stage_produce_distinct_honest_outcomes() {
-    for (tag, mode) in [("before", 0u8), ("between", 1u8), ("in-stage", 2u8)] {
+    for (tag, mode) in [("before", 0u8), ("after-call", 1u8), ("in-stage", 2u8)] {
         let data_dir = fresh_data_dir(&format!("cancel-{tag}"));
         let cfg = app_config(&data_dir);
         let req: CommandRequest =
@@ -549,7 +549,7 @@ async fn cancel_before_between_and_in_stage_produce_distinct_honest_outcomes() {
         assert_eq!(outcome.status, "cancelled", "mode={tag}");
         let expected = match mode {
             0 => "cancelled_before_start",
-            1 => "cancelled_in_stage", // token is cancelled inside stage 0's generation
+            // Modes 1 and 2 both cancel the token inside a stage's generation.
             _ => "cancelled_in_stage",
         };
         assert_eq!(outcome.outcome, expected, "mode={tag}");
