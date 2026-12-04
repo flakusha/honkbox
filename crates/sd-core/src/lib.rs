@@ -1099,10 +1099,13 @@ impl OutputFormat {
 /// JPEG quality used when the caller does not override it.
 pub const DEFAULT_JPEG_QUALITY: u8 = 90;
 
-/// Encode an image in the requested container; consumes the image.
+/// Encode an image in the requested container.
 ///
+/// Takes ownership at the public boundary; the encoder borrows the pixel
+/// buffer, so callers keep one canonical render result per invocation.
 /// JPEG uses [`DEFAULT_JPEG_QUALITY`]; WebP is lossless-only in `image` 0.25
 /// (no quality knob).
+#[allow(clippy::needless_pass_by_value)] // stable public API: one render, one call
 pub fn encode_image(img: GeneratedImage, format: OutputFormat) -> Result<Vec<u8>, SdError> {
     encode_image_with_quality(&img, format, DEFAULT_JPEG_QUALITY)
 }
