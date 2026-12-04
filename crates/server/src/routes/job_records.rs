@@ -67,6 +67,9 @@ fn read_record(dir: &Path) -> Option<GenerationRecord> {
         model_sha256: sidecar["model_sha256"].as_str().map(str::to_owned),
         engine_version: sidecar["engine_version"].as_str().map(str::to_owned),
         inputs_sha256: sidecar.get("inputs_sha256")?.as_str()?.to_owned(),
+        determinism_profile: sidecar
+            .get("determinism_profile")
+            .and_then(|value| serde_json::from_value(value.clone()).ok()),
     })
 }
 

@@ -5,13 +5,12 @@
 //! document builder live here.
 
 use honkbox_api_types::{
-    RealtimeTransport, RecognitionFeature, ServerInfo, SpecDecodingCapability, StorageCapability,
-    TokenizeCapability, ToolCallingCapability, VisionFeature,
-    CompressionRange, ControlNetFeature, FeatureFlags, FormatLimits, Formats, ImageOpKind,
     AudioCppCapabilities, AuthCapabilities, CancelCheckpointsCapability, Capabilities,
-    ImageOpsCapability, LicenseCapability, LicenseSummaryRow, ModelKind, OutputFormatCapability,
-    QueueCapabilities, QueueKindCapacity, RecognitionFeature, ServerInfo, SpecDecodingCapability,
-    StorageCapability, ToolCallingCapability, VisionFeature,
+    CompressionRange, ControlNetFeature, DeterminismCapability, FeatureFlags, FormatLimits,
+    Formats, ImageOpKind, ImageOpsCapability, LicenseCapability, LicenseSummaryRow, ModelKind,
+    OutputFormatCapability, QueueCapabilities, QueueKindCapacity, RealtimeTransport,
+    RecognitionFeature, ServerInfo, SpecDecodingCapability, StorageCapability, TokenizeCapability,
+    ToolCallingCapability, VisionFeature,
 };
 use honkbox_audio_worker::{
     AUDIOCPP_COMPILED, AUDIOCPP_DIAR_FAMILIES, AUDIOCPP_STT_FAMILIES, AUDIOCPP_TTS_FAMILIES,
@@ -22,29 +21,6 @@ use std::sync::OnceLock;
 
 use salvo::http::StatusCode;
 use salvo::prelude::*;
-
-
-//! Capability-contract route, extracted from `routes.rs`.
-//!
-//! The router registration stays in `routes.rs`: the `OpenAPI` coverage gate
-//! scans that file for `.route()` calls. Only the handler and the capability
-//! document builder live here.
-};
-};
-//! Capability-contract route, extracted from `routes.rs`.
-//!
-//! The router registration stays in `routes.rs`: the `OpenAPI` coverage gate
-//! scans that file for `.route()` calls. Only the handler and the capability
-//! document builder live here.
-};
-};
-//! Capability-contract route, extracted from `routes.rs`.
-//!
-//! The router registration stays in `routes.rs`: the `OpenAPI` coverage gate
-//! scans that file for `.route()` calls. Only the handler and the capability
-//! document builder live here.
-};
-};
 
 /// Whether the Ash Stable Diffusion backend is compiled in.
 ///
@@ -638,6 +614,18 @@ pub(crate) fn capabilities_document(config: &super::AppConfig) -> Capabilities {
                 .map(|kind| kind.checkpoint_row())
                 .collect(),
             note: "Cancellation is cooperative: a cancel mark alone never implies an interruption; only interruptible kinds stop at their published checkpoint.".to_owned(),
+        }),
+        // Reproducibility profile per active backend (TASK-determinism-profile).
+        determinism: Some(DeterminismCapability {
+            backends: vec![
+                crate::jobs::determinism::backend_entry(
+                    "sd",
+                    config.sd.backend_id(),
+                    honkbox_sd_core::engine_version_for(config.sd.backend_id()).map(str::to_owned),
+                ),
+                crate::jobs::determinism::backend_entry("llm", config.llm.backend_id(), None),
+                crate::jobs::determinism::backend_entry("image_ops", "image-rs", None),
+            ],
         }),
     }
 }

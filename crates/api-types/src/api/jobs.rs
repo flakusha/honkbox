@@ -1,6 +1,6 @@
 //! DTOs split out of the crate root; re-exported there for a flat API.
 
-use super::{Deserialize, NsfwAnnotation, Serialize, TS, ToSchema};
+use super::{Deserialize, DeterminismProfile, NsfwAnnotation, Serialize, TS, ToSchema};
 
 /// One artifact emitted by a job, as reported by both `job_result` frames
 /// and the live `GET /v1/jobs` snapshot. The five fields are the selection
@@ -99,6 +99,10 @@ pub struct GenerationRecord {
     pub engine_version: Option<String>,
     /// Canonical input hash from the bundle sidecar.
     pub inputs_sha256: String,
+    /// Reproducibility profile recorded for the bundle (`seeded`, `contract`,
+    /// etc.). Absent on historical sidecars written before this field landed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub determinism_profile: Option<DeterminismProfile>,
 }
 
 /// `GET /v1/jobs/records` page of persisted generation records.

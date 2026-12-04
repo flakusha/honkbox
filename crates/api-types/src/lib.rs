@@ -108,6 +108,11 @@ mod cancel;
 
 pub use cancel::*;
 
+#[path = "api/determinism.rs"]
+mod determinism;
+
+pub use determinism::*;
+
 #[path = "api/chat.rs"]
 mod chat;
 

@@ -4,11 +4,18 @@ use super::{
     CommandBlocksCapability, ExternalToolsCapability, ImageOpsCapability, LlamaCacheStatus,
     RealtimeTransport, RecognitionFeature, Serialize, TS, ToSchema, TokenizeCapability,
     ToolCallingCapability,
-    CancelCheckpointsCapability, CommandBlocksCapability, ExternalToolsCapability,
     ImageOpsCapability, RecognitionFeature, Serialize, TS, ToSchema, TokenizeCapability,
+    ExternalToolsCapability, ImageOpsCapability, RecognitionFeature, Serialize, TS, ToSchema,
+    CancelCheckpointsCapability, CommandBlocksCapability, DeterminismCapability,
 };
 
 
+//! DTOs split out of the crate root; re-exported there for a flat API.
+};
+
+
+//! DTOs split out of the crate root; re-exported there for a flat API.
+};
 //! DTOs split out of the crate root; re-exported there for a flat API.
 };
 
@@ -175,6 +182,9 @@ pub struct Capabilities {
     /// optional field per the version policy above.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cancel_checkpoints: Option<CancelCheckpointsCapability>,
+    /// Reproducibility profiles per active backend (`TASK-determinism-profile-surface`): honest `seeded`/`contract` reporting, deterministic-kernel availability and slowdown, and pinned-version gate for `bitexact`. Additive optional field per the version policy above.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub determinism: Option<DeterminismCapability>,
     /// Where the generated `OpenAPI` document lives.
     pub openapi: String,
     /// Where the model catalog lives.

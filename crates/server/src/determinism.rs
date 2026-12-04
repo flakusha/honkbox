@@ -57,6 +57,7 @@
 // this allow once the last item gains a caller.
 #![allow(dead_code)]
 
+use honkbox_api_types::{BackendDeterminismEntry, BitExactVersionPin, DeterminismProfile};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -199,6 +200,7 @@ pub fn bundle_record(inputs: &BundleInputs) -> Value {
         "record_version": BUNDLE_RECORD_VERSION,
         "code_version": env!("CARGO_PKG_VERSION"),
         "backend_id": inputs.backend_id,
+        "determinism_profile": profile_for_sd_backend(inputs.backend_id).label(),
         "model": inputs.model_slug,
         "model_sha256": inputs.model_sha256,
         "engine_version": inputs.engine_version,
@@ -327,4 +329,53 @@ pub fn sort_score_desc_id_asc<T>(
             .total_cmp(&score(a))
             .then_with(|| id(a).cmp(&id(b)))
     });
+}
+
+/// Whether `bitexact` is reachable for a backend: requires BOTH a pinned
+/// engine version AND a pinned driver version, PLUS deterministic kernels.
+/// Without all three, `bitexact` is unreachable and never claimed.
+#[must_use]
+pub fn bitexact_reachable(pin: &BitExactVersionPin, deterministic_kernels_available: bool) -> bool {
+    deterministic_kernels_available && pin.engine_version.is_some() && pin.driver.is_some()
+}
+
+/// Active reproducibility profile for an SD backend id. Stub is certified
+/// `seeded`; GPU backends default to best-effort `seeded` and never default
+/// to `bitexact`.
+#[must_use]
+pub fn profile_for_sd_backend(_backend_id: &str) -> DeterminismProfile {
+    DeterminismProfile::Seeded
+}
+
+/// Capability row for one configured backend.
+#[must_use]
+pub fn backend_entry(
+    subsystem: &str,
+    backend_id: &str,
+    engine_version: Option<String>,
+) -> BackendDeterminismEntry {
+    let is_stub = backend_id == "stub";
+    let is_ops = subsystem == "image_ops";
+    let (profile, certified, kernels_available, kernels_slower) = if is_ops {
+        (DeterminismProfile::Contract, true, true, false)
+    } else if is_stub {
+        (DeterminismProfile::Seeded, true, true, false)
+    } else {
+        (DeterminismProfile::Seeded, false, false, true)
+    };
+    let pin = BitExactVersionPin {
+        engine_version,
+        driver: None,
+    };
+    let reachable = bitexact_reachable(&pin, kernels_available);
+    BackendDeterminismEntry {
+        subsystem: subsystem.to_owned(),
+        backend_id: backend_id.to_owned(),
+        determinism_profile: profile,
+        certified,
+        deterministic_kernels_available: kernels_available,
+        deterministic_kernels_slower: kernels_slower,
+        bitexact_reachable: reachable,
+        pinned_versions_required_for_bitexact: pin,
+    }
 }

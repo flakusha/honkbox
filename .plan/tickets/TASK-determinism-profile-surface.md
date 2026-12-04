@@ -1,9 +1,9 @@
 # TASK: Determinism profile surface
 
-Status: proposed
+Status: in-progress
 Priority: P2
 Epic: epic-capabilities-contract
-Owner: unassigned
+Owner: p1-lane
 Acceptance: additive determinism profile field on capabilities and job records with stub vs GPU values differing
 Verification: `cargo test --locked -p honkbox-server --test determinism_profile`
 Links: `.tmp/research/determinism-extended-fields-2026-11-25.md`, `TASK-determinism-contract.md`, `crates/api-types`, `crates/server/src/determinism.rs`
@@ -25,3 +25,48 @@ Neural-network weight/tokenizer license and inference-use applicability are the 
 
 
 git issue: f7a6b95
+
+## Outcome
+
+written, UNVERIFIED (no build/test by operator order).
+
+- Added additive `DeterminismProfile` (`contract` | `seeded` | `bitexact` |
+  `nondeterministic`), `BitExactVersionPin`, `BackendDeterminismEntry`, and
+  `DeterminismCapability` in `crates/api-types/src/api/determinism.rs`, exposed
+  as `Capabilities::determinism` and `GenerationRecord::determinism_profile`,
+  and registered in `crates/server/src/routes/openapi.rs`.
+- Extended `crates/server/src/determinism.rs` with `profile_for_sd_backend`,
+  `bitexact_reachable` (requires pinned engine + driver versions AND
+  deterministic kernels), and `backend_entry` (stub reports certified `seeded`
+  with `deterministic_kernels_available=true, slower=false`; GPU reports
+  uncertified best-effort `seeded` with `deterministic_kernels_available=false,
+  slower=true` and `driver: null` keeping `bitexact_reachable=false`; seedless
+  `image_ops` reports certified `contract`).
+- Recorded `determinism_profile` in `bundle_record`, generation sidecars
+  (`final_00.json`, read by `GET /v1/jobs/records/{id}`), and image-ops
+  sidecars (`ops.json`, paired with `seed: null`).
+- Updated `packages/web-ui/src/capabilities.test.ts` with `determinism: null`;
+  `packages/web-ui/src/gen/` was NOT hand-edited (codegen owed at finalization).
+- Added `crates/server/tests/determinism_profile.rs` covering stub vs GPU
+  entries, stub `seeded` and ops `contract`+`seed:null` bundles, record
+  surfacing, and `bitexact` unreachability without pinned versions.
+
+Finalization commands (run once cargo/codegen are permitted):
+
+- `bun run codegen`
+- `cargo test --locked -p honkbox-api-types`
+- `cargo test --locked -p honkbox-server --test determinism_profile`
+- `cargo test --locked -p honkbox-server --test determinism`
+- `cargo test --locked -p honkbox-server --test job_records`
+- `cargo test --locked -p honkbox-server --test capabilities`
+- `cargo clippy --locked -p honkbox-api-types -p honkbox-server --all-targets -- -D warnings`
+- `bun run codegen:check && bun run test`
+
+Known risks:
+
+- Adding `determinism_profile` to `bundle_record` changes `inputs_sha256`
+  hashes for newly generated bundles; check whether any golden hash fixture
+  in `tests/determinism.rs` pins an exact `bundle_record_hash` constant.
+- `packages/web-ui/src/capabilities.test.ts` depends on `bun run codegen`
+  updating `src/gen/api-types.ts`.
+

@@ -50,9 +50,23 @@ use honkbox_api_types::{
     TokenizeRequest, TokenizeResponse, ToolCall, ToolCallType, ToolCallingCapability, ToolChoiceSpec,
     ToolType, Transcript, TranscriptSegment, TranscriptionText, TranscriptionVerbose,
     UnloadAllResult, UnloadResult, Version, VisionFeature, VlmOcrProfile, Voice, VoiceList,
+    BlenderOutput, BlenderStage, BlockDescriptor, BlockDescriptorList, BlockEffect, BlockLimits,
+    BlockVerificationState, CancelCheckpointClass, CancelCheckpointRow,
+    ComfyUiProgress, ComfyUiQueue, ComfyUiStatus, CommandBlocksCapability, CommandInput,
+    BackendDeterminismEntry, BitExactVersionPin, BlenderLimitsCapability, BlenderMeshFormat,
+    BlockPortType, BlockRef, BlockRequirement, BlockValue, BlockVerification,
+    CancelCheckpointsCapability, CancelDisposition, Capabilities, CatalogEntry, CatalogList,
+    CatalogLocal, ChatMessage, ChatRequest, ChatResponse, ChatRole, ChatTool, ComfyUiHistory,
+    CommandRequest, CommandResponse, CommandStage, CommandStageResult, CompressionRange,
+    ControlNetFeature, DeltaFunction, DeltaToolCall, DeterminismCapability, DeterminismProfile,
 };
 use rust_embed::Embed;
 use utoipa::OpenApi;
+
+
+// The derive consumes every handler's generated `__path_*` symbol.
+#[allow(clippy::wildcard_imports)]
+};
 
 
 /// Compile-time UI bundle (release always embeds; dev serves from disk instead).
@@ -205,6 +219,10 @@ pub struct EmbeddedUi;
         CancelCheckpointRow,
         CancelCheckpointClass,
         CancelDisposition,
+        DeterminismCapability,
+        BackendDeterminismEntry,
+        BitExactVersionPin,
+        DeterminismProfile,
         BlenderLimitsCapability,
         OpenScadLimitsCapability,
         ServerInfo,

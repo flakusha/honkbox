@@ -70,6 +70,7 @@ function fixture(): Capabilities {
     command_blocks: null,
     tokenize: null,
     cancel_checkpoints: null,
+    determinism: null,
     openapi: "/v1/openapi.json",
     models: "/v1/models",
   };
