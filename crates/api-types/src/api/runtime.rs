@@ -184,8 +184,27 @@ pub struct MemoryInfo {
     /// VRAM budget readout; `null` when unmanaged (no swap manager).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub budget: Option<MemoryBudget>,
+    /// Live voice-turn holds (additive): the STT + LLM + TTS demand each
+    /// admitted realtime voice turn keeps between utterances. Empty when no
+    /// voice turn is admitted.
+    #[serde(default)]
+    pub voice_holds: Vec<VoiceHold>,
 }
 
+/// One live voice-turn hold (`GET /v1/memory` `voice_holds`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS, ToSchema)]
+pub struct VoiceHold {
+    /// Hold registry id.
+    pub id: u64,
+    /// Held admission kinds, in admission order (e.g. `["rag", "llm", "rag"]`).
+    pub kinds: Vec<String>,
+    /// Summed byte estimates held (VRAM + RAM); `0` when unmanaged.
+    pub bytes: u64,
+    /// Idle window the hold survives without activity, in seconds.
+    pub idle_hold_secs: u64,
+    /// Seconds since the turn was admitted.
+    pub held_secs: u64,
+}
 /// One llama-swap-compat running entry (`GET /running`). The envelope key
 /// `running` and this entry's `model` key are load-bearing: loop-lore's
 /// `readRunningModels` reads only `running[].model` and classifies any

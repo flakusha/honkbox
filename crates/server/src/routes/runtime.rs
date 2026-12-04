@@ -180,6 +180,8 @@ fn with_drain(mut response: Response, state: DrainState) -> Response {
 )]
 pub(crate) async fn get_memory(config: AppConfig) -> Response {
     let catalog = config.catalog_snapshot();
+pub(crate) async fn get_memory(config: AppConfig) -> Response {
+    let catalog = config.catalog_snapshot();
     let (mut resident, capacity) = match &config.swap {
         Some(swap) => {
             let entries = swap.residency();
@@ -295,6 +297,10 @@ pub(crate) async fn get_memory(config: AppConfig) -> Response {
             bytes_reserved,
             prefix_layouts,
             budget,
+            voice_holds: super::voice_admission::voice_holds(),
+        },
+    )
+}
         },
     )
 }

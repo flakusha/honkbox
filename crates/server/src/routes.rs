@@ -302,6 +302,9 @@ pub(crate) mod ocr_ingest;
 
 #[path = "routes/panorama.rs"]
 pub(crate) mod panorama;
+
+#[path = "routes/voice_admission.rs"]
+pub(crate) mod voice_admission;
 #[path = "routes/vlm_ocr.rs"]
 pub(super) mod vlm_ocr;
 

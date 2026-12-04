@@ -44,24 +44,16 @@ use honkbox_api_types::{
     RerankRequest, RerankResult, ResidentModel, ResourceBasis, ResponseFormat, ResponseFormatType,
     RunningList, RunningModel, SafetensorsMetadata, ScenarioDescriptor, ScenarioDescriptorList,
     ScopeCapability, ServerInfo, SignedUrlCapability, SpeakerTurn, SpeechRequest,
+    LocationPanoramaAccepted, LocationPanoramaManifest, LocationPanoramaRequest,
     StorageCapability, SynthesizeRequest, SystemOneAnswer, SystemOneQuestion, SystemOneRequest,
     SystemOneResponse, SystemOneState, SystemOneUsage, TexturePostprocessCapability,
     TokenizeCapability, TokenizeRequest, TokenizeResponse, ToolCall, ToolCallType,
     ToolCallingCapability, ToolChoiceSpec, ToolType, Transcript, TranscriptSegment,
     TranscriptionText, TranscriptionVerbose, UnloadAllResult, UnloadResult, Version, VisionFeature,
     VlmOcrProfile, Voice, VoiceList,
-    LocationPanoramaAccepted, LocationPanoramaManifest, LocationPanoramaRequest,
 };
 use rust_embed::Embed;
 use utoipa::OpenApi;
-
-
-// The derive consumes every handler's generated `__path_*` symbol.
-#[allow(clippy::wildcard_imports)]
-};
-// The derive consumes every handler's generated `__path_*` symbol.
-#[allow(clippy::wildcard_imports)]
-};
 
 /// Compile-time UI bundle (release always embeds; dev serves from disk instead).
 #[derive(Embed)]
@@ -264,6 +256,7 @@ pub struct EmbeddedUi;
         MemoryGpu,
         MemoryInfo,
         PrefixLayoutDiagnostic,
+        VoiceHold,
         RunningModel,
         RunningList,
         OpenAiChatRequest,

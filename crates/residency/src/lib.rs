@@ -37,8 +37,7 @@ use std::time::{Duration, Instant};
 
 mod device;
 mod memory_demand;
-
-// hint: Structural and logic conflict. Both design and behavior differ.
+mod multi_lease;
 pub use audio_contention::{
     AudioContentionPolicy, AudioWorkload, ContentionOutcome, ContentionWaiter,
     WorkloadContentionStats,
