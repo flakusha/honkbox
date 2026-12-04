@@ -385,6 +385,7 @@ fn build_cell(
 }
 
 #[allow(clippy::result_large_err)]
+#[allow(clippy::too_many_lines)] // flat closed-axis dispatch; splitting hides validation order
 fn resolve_axis_value(
     config: &AppConfig,
     catalog: &ModelCatalog,
@@ -437,7 +438,7 @@ fn resolve_axis_value(
         GridAxisKind::Cfg => {
             let cfg_f64 = match raw {
                 GridAxisValue::Float(v) => *v,
-                GridAxisValue::Int(v) => u16::try_from(*v).map(f64::from).unwrap_or(f64::INFINITY),
+                GridAxisValue::Int(v) => u16::try_from(*v).map_or(f64::INFINITY, f64::from),
                 GridAxisValue::Text(_) => {
                     return Err(bad_request(
                         "grid axis \"cfg\" requires finite numeric values".to_owned(),

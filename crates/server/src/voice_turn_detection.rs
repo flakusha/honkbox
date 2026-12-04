@@ -309,6 +309,7 @@ impl VoiceTurnDetector {
     }
 
     /// Ingest one ordered STT partial transcript.
+    #[allow(clippy::needless_pass_by_value)] // stream seam hands over one owned partial
     pub fn ingest_partial(&mut self, partial: SttPartial) -> Result<(), TurnDetectorError> {
         if let Some(last) = self.last_partial_seq
             && partial.seq <= last
@@ -374,6 +375,7 @@ impl VoiceTurnDetector {
         }
     }
 
+    #[allow(clippy::unnecessary_wraps)] // keeps speech and silence arms symmetric at the caller
     fn handle_speech(
         &mut self,
         duration_ms: u32,

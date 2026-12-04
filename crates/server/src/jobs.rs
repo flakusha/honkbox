@@ -716,6 +716,7 @@ fn write_bundle_variant(
 /// Write one batch (N variants plus one bounded contact sheet) into a
 /// single job bundle. Variant `i` lands at `final_{i:02}.*`; the sheet is
 /// committed with a sidecar naming every variant (failed cells included).
+#[allow(dead_code)] // called by other crates; harnesses may compile without it
 pub fn write_batch_bundle(
     data_dir: &Path,
     inputs: &[BundleInputs],
