@@ -1,0 +1,52 @@
+{
+  "row": "models-list",
+  "endpoint": "GET /v1/models",
+  "claimed": "registry slugs, one per catalog entry; no detail objects",
+  "cases": [
+    {
+      "name": "slug list",
+      "request": { "method": "GET", "path": "/v1/models" },
+      "expect": {
+        "status": 200,
+        "content_type_prefix": "application/json",
+        "equals": { "/object": "list", "/data/*/owned_by": "local" },
+        "array_len": { "/data": 5 },
+        "registry_slugs": ["/data/*/slug"],
+        "includes": {
+          "/data/*/slug": [
+            "llm:fake.gguf",
+            "llm:embed.gguf",
+            "llm:stt-fake.gguf",
+            "llm:tts-fake.gguf",
+            "comfy:checkpoints/fake.safetensors"
+          ]
+        },
+        "absent": ["/data/*/digest", "/data/*/details", "/data/*/modelfile"]
+      }
+    }
+  ],
+  "rejected": [
+    {
+      "shim": "Ollama POST /api/show",
+      "request": { "method": "POST", "path": "/api/show", "json": { "name": "llm:fake.gguf" } },
+      "expect": { "status": 404 }
+    },
+    {
+      "shim": "Ollama GET /api/ps",
+      "request": { "method": "GET", "path": "/api/ps" },
+      "expect": { "status": 404 }
+    },
+    {
+      "shim": "Modelfile round-trip POST /api/create",
+      "request": {
+        "method": "POST",
+        "path": "/api/create",
+        "json": { "model": "x", "from": "llm:fake.gguf" }
+      },
+      "expect": { "status": 404 }
+    }
+  ],
+  "notes": [
+    "The research row (2026-11-25) said 'registry slugs + digests only'. GET /v1/models carries no digest field today (ModelCatalogEntry has none), so this row claims slugs only; digest advertisement stays unclaimed."
+  ]
+}

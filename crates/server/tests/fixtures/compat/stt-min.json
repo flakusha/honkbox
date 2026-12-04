@@ -1,0 +1,37 @@
+{
+  "row": "stt",
+  "endpoint": "POST /v1/audio/transcriptions",
+  "claimed": "whole-upload transcription with the language hint only; plain json shape",
+  "cases": [
+    {
+      "name": "whole wav upload, json",
+      "request": {
+        "method": "POST",
+        "path": "/v1/audio/transcriptions",
+        "multipart": {
+          "fields": { "language": "en", "model": "llm:stt-fake.gguf" },
+          "file_field": "file",
+          "file_name": "clip.wav",
+          "file_content_type": "audio/wav"
+        }
+      },
+      "expect": {
+        "status": 200,
+        "content_type_prefix": "application/json",
+        "equals": { "/text": "stub transcription" },
+        "absent": ["/segments"]
+      }
+    }
+  ],
+  "rejected": [
+    {
+      "shim": "whisper.cpp server POST /inference: not served (the static UI fallback answers; no API handler)",
+      "request": { "method": "POST", "path": "/inference", "json": { "audio": "x" } },
+      "expect": { "status": 200, "content_type_prefix": "text/html" }
+    },
+    {
+      "shim": "KoboldCpp XTTS/Parler streaming-voice params and realtime diarization: listed, unclaimed",
+      "listed_only": true
+    }
+  ]
+}

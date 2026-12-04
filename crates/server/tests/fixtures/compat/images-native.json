@@ -1,0 +1,47 @@
+{
+  "row": "images-native",
+  "endpoint": "POST /v1/images/generations",
+  "claimed": "the native image route as shipped: OpenAI-images request/response shape with inline b64_json PNGs only",
+  "cases": [
+    {
+      "name": "txt2img, inline png",
+      "request": {
+        "method": "POST",
+        "path": "/v1/images/generations",
+        "json": {
+          "model": "comfy:checkpoints/fake.safetensors",
+          "prompt": "a red panda wearing a hat",
+          "size": "64x64",
+          "response_format": "b64_json"
+        }
+      },
+      "expect": {
+        "status": 200,
+        "content_type_prefix": "application/json",
+        "array_len": { "/data": 1 },
+        "prefix": { "/data/0/b64_json": "iVBORw0KGgo" },
+        "positive": ["/created"]
+      }
+    }
+  ],
+  "rejected": [
+    {
+      "shim": "A1111 POST /sdapi/v1/txt2img: not served (the static UI fallback answers; no API handler)",
+      "request": { "method": "POST", "path": "/sdapi/v1/txt2img", "json": { "prompt": "hi" } },
+      "expect": { "status": 200, "content_type_prefix": "text/html" }
+    },
+    {
+      "shim": "ComfyUI POST /prompt passthrough: not served (the static UI fallback answers; no API handler)",
+      "request": { "method": "POST", "path": "/prompt", "json": { "prompt": "hi" } },
+      "expect": { "status": 200, "content_type_prefix": "text/html" }
+    },
+    {
+      "shim": "ComfyUI /prompt under the managed namespace: router 404 (that namespace is start/stop plus a read surface only)",
+      "request": { "method": "POST", "path": "/comfyui/prompt", "json": { "prompt": "hi" } },
+      "expect": { "status": 404 }
+    }
+  ],
+  "notes": [
+    "The research row (2026-11-25) said 'SD txt2img native DTO only; no OpenAI image schema'. REQ-10 later shipped the OpenAI-images shape, so this fixture pins the shipped wire and claims nothing beyond it."
+  ]
+}

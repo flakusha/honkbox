@@ -1,0 +1,42 @@
+{
+  "row": "embeddings",
+  "endpoint": "POST /v1/embeddings",
+  "claimed": "single input string against an embeddings-capable model",
+  "cases": [
+    {
+      "name": "single string input",
+      "request": {
+        "method": "POST",
+        "path": "/v1/embeddings",
+        "json": { "model": "llm:embed.gguf", "input": "hello embeddings" }
+      },
+      "expect": {
+        "status": 200,
+        "content_type_prefix": "application/json",
+        "equals": {
+          "/object": "list",
+          "/model": "llm:embed.gguf",
+          "/data/0/object": "embedding",
+          "/data/0/index": 0,
+          "/usage/prompt_tokens": 2,
+          "/usage/total_tokens": 2
+        },
+        "array_len": { "/data": 1 },
+        "non_empty_array": ["/data/0/embedding"]
+      }
+    }
+  ],
+  "rejected": [
+    {
+      "shim": "LocalAI rerank-as-embedding: listed, unclaimed (rerank is its own native route)",
+      "listed_only": true
+    },
+    {
+      "shim": "variable-encoding (`encoding_format`) shims: listed, unclaimed",
+      "listed_only": true
+    }
+  ],
+  "notes": [
+    "Batch input is served natively today (`batch_preserves_order_and_index`); this row deliberately claims only the single-input subset."
+  ]
+}

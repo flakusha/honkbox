@@ -1,0 +1,115 @@
+{
+  "row": "chat-completions",
+  "endpoint": "POST /v1/chat/completions",
+  "claimed": "Ollama-style messages + model + stream core; nothing else is honored as compat",
+  "cases": [
+    {
+      "name": "json completion core",
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "json": {
+          "model": "llm:fake.gguf",
+          "messages": [{ "role": "user", "content": "hi" }],
+          "stream": false
+        }
+      },
+      "expect": {
+        "status": 200,
+        "content_type_prefix": "application/json",
+        "equals": {
+          "/object": "chat.completion",
+          "/model": "llm:fake.gguf",
+          "/choices/0/index": 0,
+          "/choices/0/message/role": "assistant",
+          "/choices/0/message/content": "stub reply to: hi",
+          "/choices/0/finish_reason": "stop",
+          "/usage/prompt_tokens": 0
+        },
+        "prefix": { "/id": "chatcmpl-" },
+        "array_len": { "/choices": 1 },
+        "positive": ["/usage/completion_tokens", "/usage/total_tokens"]
+      }
+    },
+    {
+      "name": "stream core",
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "json": {
+          "model": "llm:fake.gguf",
+          "messages": [{ "role": "user", "content": "hi" }],
+          "stream": true
+        }
+      },
+      "expect": {
+        "status": 200,
+        "content_type_prefix": "text/event-stream",
+        "body_suffix": "data: [DONE]\n\n"
+      }
+    }
+  ],
+  "rejected": [
+    {
+      "shim": "legacy `functions` tool-call API (KoboldCpp full OpenAI surface): sent, not honored; the plain completion comes back",
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "json": {
+          "model": "llm:fake.gguf",
+          "messages": [{ "role": "user", "content": "hi" }],
+          "functions": [{ "name": "lookup", "parameters": { "type": "object" } }]
+        }
+      },
+      "expect": {
+        "status": 200,
+        "equals": {
+          "/choices/0/finish_reason": "stop",
+          "/choices/0/message/content": "stub reply to: hi"
+        }
+      }
+    },
+    {
+      "shim": "Jan cloud-provider fields: tolerated, never read",
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "json": {
+          "model": "llm:fake.gguf",
+          "messages": [{ "role": "user", "content": "hi" }],
+          "provider": "cloud"
+        }
+      },
+      "expect": {
+        "status": 200,
+        "equals": { "/choices/0/message/content": "stub reply to: hi" }
+      }
+    },
+    {
+      "shim": "KoboldAI POST /api/v1/generate",
+      "request": { "method": "POST", "path": "/api/v1/generate", "json": { "prompt": "hi" } },
+      "expect": { "status": 404 }
+    },
+    {
+      "shim": "Ollama native POST /api/chat",
+      "request": {
+        "method": "POST",
+        "path": "/api/chat",
+        "json": { "model": "llm:fake.gguf", "messages": [{ "role": "user", "content": "hi" }] }
+      },
+      "expect": { "status": 404 }
+    },
+    {
+      "shim": "Ollama native GET /api/tags",
+      "request": { "method": "GET", "path": "/api/tags" },
+      "expect": { "status": 404 }
+    },
+    {
+      "shim": "`logit_bias` and `response_format` variant shims: listed, unclaimed (no stub-observable wire effect)",
+      "listed_only": true
+    }
+  ],
+  "notes": [
+    "`options.keep_alive` / `keep_alive` TTL grammar stays an operator decision (seconds vs duration-string): unclaimed here, not pinned by any case."
+  ]
+}

@@ -1,6 +1,6 @@
 # TASK: API compat decision matrix
 
-Status: proposed
+Status: in-progress
 Priority: P2
 Epic: epic-capabilities-contract
 Owner: unassigned
@@ -16,6 +16,16 @@ Resources: per-test tmp dirs; fixture JSON under `tests/fixtures/compat/`; port 
 - Keep `keep_alive` TTL duration grammar as [UNKNOWN] operator decision (seconds vs duration-string).
 - Explicit non-goals (reject): broad KoboldAI/Ollama/A1111/ComfyUI/Whisper/XTTS all-at-once shims; `functions`/`response_format`/`logit_bias` variants; batch/variable-encoding embeddings; streaming-voice/diarization params; full `voice+speed` matrix; A1111 `/sdapi/v1/*` and ComfyUI `/prompt` passthrough claimed as compat; Ollama `show`/`ps` detail and Modelfile round-trip.
 
+## Rejected shims (explicit non-goals, per row)
+
+- chat-completions: legacy `functions` tool API and Jan cloud-provider fields (sent, ignored: probed); KoboldAI `/api/v1/generate`, Ollama `/api/chat`, `/api/tags` (404: probed); `response_format` / `logit_bias` variants (listed).
+- embeddings: LocalAI rerank-as-embedding and variable-encoding shims (listed). Batch input is served natively today, outside this row.
+- stt: whisper.cpp server `POST /inference` (UI fallback, no API handler: probed); XTTS/Parler streaming-voice params and realtime diarization (listed).
+- tts: unsupported container is a named 400 (probed); XTTS `POST /tts_to_audio` (UI fallback: probed); `voice+speed` matrix and multi-speaker/Dia params (listed).
+- images-native: A1111 `/sdapi/v1/txt2img` and ComfyUI `/prompt` (UI fallback: probed); `/comfyui/prompt` (router 404: probed).
+- models-list: Ollama `/api/show`, `/api/ps`, `/api/create` (404: probed).
+- Broad KoboldAI/Ollama/A1111/ComfyUI/Whisper/XTTS all-at-once shim: rejected outright; `keep_alive` TTL grammar stays an operator decision.
+
 ## Acceptance criteria
 
 - [ ] Each claimed matrix row has a fixture file proving wire behavior against the native route.
@@ -24,3 +34,37 @@ Resources: per-test tmp dirs; fixture JSON under `tests/fixtures/compat/`; port 
 
 
 git issue: 2f24d4c
+
+## Outcome
+
+Written, UNVERIFIED — operator order 2026-12-03/04: no cargo or bun test
+command ran in this lane, so the harness was never compiled or run. Only
+`rustfmt --edition 2024` (harness) and `bunx dprint fmt` (fixtures) ran.
+
+- `crates/server/tests/compat_matrix.rs`: one app (stub workers, five-entry
+catalog, no data dir) serves every row. Fixture documents are parsed with
+  serde; `expect` supports status, content-type prefix, raw body
+  prefix/suffix, and RFC 6901 JSON pointers (a `*` segment fans out over an
+  array) for equals / string-prefix / positive / registry-slug / exact-set /
+  array-length / non-empty-array / absent rules. All mismatches are
+  collected so one run reports the whole matrix.
+- `claimed_rows_pass_their_fixtures`: every `cases` entry is sent to the
+  native route (JSON and multipart bodies) and must match.
+- `rejected_shims_are_listed_and_not_served`: every fixture must list at
+  least one rejected shim; each entry carrying a probe is sent and must
+  answer as written (404, the static UI fallback, or the named 400), and an
+  entry with neither a probe nor `listed_only: true` panics.
+- Fixtures under `crates/server/tests/fixtures/compat/`: the six named in
+  the Change list. Each carries `notes` for decisions where the research row
+  and the shipped wire differ (images: OpenAI-images shape shipped with
+  REQ-10; models: no digest field on `GET /v1/models`, so slugs only;
+  embeddings: single-input subset claimed).
+- GPU-slot requests are serialized on a binary-local `SLOT_LOCK`; no shared
+  state, port 0 per `TestServer`, no model, GPU or network.
+
+Finalization must run, in order: `cargo test --locked -p honkbox-server
+--test compat_matrix`; `bun run audit:job-journal` (the harness includes
+`job_journal.rs` once); `cargo clippy --workspace --all-targets -- -D
+warnings`; `cargo fmt --all -- --check`.
+
+`Status` stays `in-progress` and the boxes stay unticked until those pass.
