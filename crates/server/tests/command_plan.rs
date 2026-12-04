@@ -197,7 +197,10 @@ fn chain(image: Value) -> Value {
                 "inputs": {"prompt": {"kind": "value", "value": {"kind": "text", "value": "a cube"}}},
             },
         ],
-        "outputs": {"out": {"step": "cut", "port": "artifacts", "index": 0}},
+        "outputs": {
+            "out": {"step": "cut", "port": "artifacts", "index": 0},
+            "out_gen": {"step": "gen", "port": "artifacts", "index": 0},
+        },
     })
 }
 
@@ -288,9 +291,18 @@ fn prompt() -> Value {
     json!({"kind": "text", "value": "a cube"})
 }
 
+fn step_value(value: Value) -> Value {
+    json!({"kind": "value", "value": value})
+}
+
 fn generate_with(extra: Value) -> Value {
-    let mut inputs = extra;
-    inputs["prompt"] = prompt();
+    let mut inputs = json!({});
+    if let Some(extra) = extra.as_object() {
+        for (key, value) in extra {
+            inputs[key] = step_value(value.clone());
+        }
+    }
+    inputs["prompt"] = step_value(prompt());
     generate(inputs)
 }
 
@@ -378,13 +390,19 @@ async fn registry_and_semantics_rejections_are_named() {
     let data_dir = fresh_data_dir("semantics");
     let server = app_with(&data_dir).await;
     let bad = StatusCode::BAD_REQUEST;
-    let artifact = json!({"kind": "value", "value": {"kind": "artifact", "artifact_id": ARTIFACT}});
+    let stored = upload(
+        &server,
+        "image/png",
+        &encode(8, 8, honkbox_sd_core::OutputFormat::Png),
+    )
+    .await;
+    let artifact = json!({"kind": "value", "value": {"kind": "artifact", "artifact_id": stored}});
     let mut unknown_version = chain(artifact.clone());
     unknown_version["steps"][1]["version"] = json!("2");
     let mut bad_pin = chain(artifact.clone());
     bad_pin["steps"][1]["sha256"] = json!("0".repeat(64));
     let mut unknown_port = chain(artifact.clone());
-    unknown_port["steps"][1]["inputs"]["nope"] = prompt();
+    unknown_port["steps"][1]["inputs"]["nope"] = step_value(prompt());
     let mut wrong_type = chain(artifact.clone());
     wrong_type["steps"][1]["inputs"]["prompt"] =
         json!({"kind": "value", "value": {"kind": "u64", "value": 1}});

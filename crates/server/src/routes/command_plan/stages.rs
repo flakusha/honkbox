@@ -161,6 +161,8 @@ pub(super) fn plan_dag(
         .collect();
     plan.blocks
         .sort_by(|a, b| (&a.id, &a.version).cmp(&(&b.id, &b.version)));
+    plan.blocks
+        .dedup_by(|a, b| a.id == b.id && a.version == b.version && a.sha256 == b.sha256);
     plan.outputs = request
         .outputs
         .iter()

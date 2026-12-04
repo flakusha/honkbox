@@ -5,7 +5,8 @@
 use std::collections::BTreeMap;
 
 use honkbox_api_types::{
-    BlockDescriptor, BlockValue, CommandPlanInput, CommandPlanRequest, PortDescriptor,
+    BlockDescriptor, BlockPortType, BlockValue, CommandPlanInput, CommandPlanRequest,
+    PortDescriptor,
 };
 
 use super::Rejection;
@@ -102,7 +103,11 @@ fn resolve_input<'a>(
                         target_block.id
                     ))
                 })?;
-            if output_port.port_type != port.port_type {
+            // An indexed ref selects one artifact from an artifact_list output.
+            let indexed_list = output_port.port_type == BlockPortType::ArtifactList
+                && port.port_type == BlockPortType::Artifact
+                && index.is_some();
+            if output_port.port_type != port.port_type && !indexed_list {
                 return Err(bad(
                     "command_input_type_mismatch",
                     format!(
@@ -222,9 +227,14 @@ fn check_outputs(
             if feeding[step.id] {
                 continue;
             }
-            let feeds_output = step.inputs.values().any(
-                |binding| matches!(binding, Binding::Ref { step: from, .. } if feeding[*from]),
-            );
+            // A step feeds an output when a step already feeding an output
+            // references it; consuming a feeding step does not make this one live.
+            let feeds_output = steps.iter().any(|other| {
+                feeding[other.id]
+                    && other.inputs.values().any(|binding| {
+                        matches!(binding, Binding::Ref { step: from, .. } if *from == step.id)
+                    })
+            });
             if feeds_output {
                 feeding.insert(step.id, true);
                 changed = true;

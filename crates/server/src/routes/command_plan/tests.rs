@@ -103,6 +103,10 @@ fn scenario_body(inputs: Value) -> Value {
     })
 }
 
+fn step_value(value: Value) -> Value {
+    json!({"kind": "value", "value": value})
+}
+
 fn resize(id: &str, image: Value) -> Value {
     json!({
         "id": id,
@@ -209,12 +213,12 @@ fn scenario_omitted_optional_slot_takes_the_default() {
 fn scenario_rejections_are_named() {
     let bad = scenario_body;
     assert_rejected(
-        json!({"scenario": {"id": "image.refine", "version": "2"}, "inputs": {}}),
+        json!({"schema": "honkbox.command.v1", "scenario": {"id": "image.refine", "version": "2"}, "inputs": {}}),
         StatusCode::NOT_FOUND,
         "unknown_scenario_version",
     );
     assert_rejected(
-        json!({"scenario": {"id": "image.refine", "version": "1", "sha256": "0".repeat(64)}, "inputs": {}}),
+        json!({"schema": "honkbox.command.v1", "scenario": {"id": "image.refine", "version": "1", "sha256": "0".repeat(64)}, "inputs": {}}),
         StatusCode::CONFLICT,
         "command_scenario_digest_mismatch",
     );
@@ -240,8 +244,14 @@ fn scenario_rejections_are_named() {
 #[test]
 fn dag_order_is_topological_and_authoring_order_free() {
     let ids = |order: [&str; 3]| order.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>();
-    let forward = plan(&parse(chain(&ids(["a", "b", "c"])))).expect("forward plans");
-    let shuffled = plan(&parse(chain(&ids(["c", "a", "b"])))).expect("shuffled plans");
+    let body = chain(&ids(["a", "b", "c"]));
+    let forward = plan(&parse(body.clone())).expect("forward plans");
+    let mut shuffled_body = body;
+    shuffled_body["steps"]
+        .as_array_mut()
+        .expect("steps")
+        .reverse();
+    let shuffled = plan(&parse(shuffled_body)).expect("shuffled plans");
     assert_eq!(forward, shuffled);
     assert_eq!(stage_ids(&forward), ["a", "b", "c"]);
     assert_eq!(forward.stages[0].order, 0);
@@ -312,8 +322,13 @@ fn dag_cycles_depth_and_dead_steps_are_named_rejections() {
 fn dag_literals_are_checked_against_the_facts() {
     let prompt = json!({"kind": "text", "value": "a cube"});
     let with = |extra: Value| {
-        let mut inputs = extra;
-        inputs["prompt"] = prompt.clone();
+        let mut inputs = json!({});
+        if let Some(extra) = extra.as_object() {
+            for (key, value) in extra {
+                inputs[key] = step_value(value.clone());
+            }
+        }
+        inputs["prompt"] = step_value(prompt.clone());
         inputs
     };
     assert_rejected(
@@ -363,9 +378,9 @@ fn feasibility_and_requirements_follow_the_facts() {
     let catalog = Catalog::new(&crate::routes::command_blocks::BLOCKS, &SCENARIOS);
     let mut zero_slots = facts();
     zero_slots.gpu_slots = 0;
-    let gpu = parse(generate(
-        json!({"prompt": {"kind": "text", "value": "a cube"}}),
-    ));
+    let gpu = parse(generate(json!({
+        "prompt": step_value(json!({"kind": "text", "value": "a cube"})),
+    })));
     let error = plan_with(&gpu, &catalog, &FakeStore, &zero_slots).expect_err("infeasible");
     assert_eq!(
         (error.0, error.2),
@@ -386,7 +401,9 @@ fn feasibility_and_requirements_follow_the_facts() {
             "artifact_store_unavailable"
         )
     );
-    let mut external = generate(json!({"prompt": {"kind": "text", "value": "a cube"}}));
+    let mut external = generate(json!({
+        "prompt": step_value(json!({"kind": "text", "value": "a cube"})),
+    }));
     external["policy"] = json!({"allow_external": true});
     assert_rejected(
         external,
