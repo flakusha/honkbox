@@ -3106,7 +3106,7 @@
     "/v1/scenarios/{id}/{version}": {
       "get": {
         "tags": [],
-        "summary": "`GET /v1/scenarios/{id}/{version}`: exact scenario contract. The catalog\nis empty today, so every id/version is a named 400 — never a fabricated\nscenario synthesized from blocks.",
+        "summary": "`GET /v1/scenarios/{id}/{version}`: exact scenario contract. An unknown\nversion is a named 400 — never a fabricated scenario synthesized from blocks.",
         "operationId": "get_scenario_version",
         "parameters": [
           {
@@ -4187,6 +4187,32 @@
         ],
         "description": "One stage of a Blender job, in execution order, as a tagged record\n(`{ \"op\": \"uv_unpack\", \"margin\": … }`). The vocabulary is closed: these\n`snake_case` `op` tags are the only wire names — internal Rust variant\nnames and array/tuple shapes are never part of this contract. An\nunknown `op` is rejected as a named 400 at the route."
       },
+      "BlockAvailability": {
+        "type": "object",
+        "description": "Live runtime availability of a block or scenario in this process, reported\nseparately from recorded verification evidence so that \"requirements\npresent\" is never confused with \"runtime verified\".",
+        "required": [
+          "available",
+          "state"
+        ],
+        "properties": {
+          "available": {
+            "type": "boolean",
+            "description": "Whether every declared requirement is currently satisfied by this server."
+          },
+          "missing_requirements": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BlockRequirement"
+            },
+            "description": "Requirement ids missing in the current process (empty when available)."
+          },
+          "state": {
+            "$ref": "#/components/schemas/BlockVerificationState",
+            "description": "Honest availability state (`runtime_available` when requirements hold,\n`registered` otherwise — never `runtime_verified`)."
+          }
+        },
+        "additionalProperties": false
+      },
       "BlockDescriptor": {
         "type": "object",
         "description": "One immutable command-block contract. `sha256` is SHA-256 over the\ncanonical JSON of this same descriptor with `sha256` set to `\"\"`; consumers\nrecompute it by zeroing the field, never by hashing the received digest.",
@@ -4207,6 +4233,17 @@
           "verification"
         ],
         "properties": {
+          "availability": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/BlockAvailability",
+                "description": "Live runtime availability, computed at request time and excluded from\n`sha256` so the contract digest stays immutable."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "cancellable": {
             "type": "boolean",
             "description": "Whether an in-flight run honours the cancel token."
@@ -4261,7 +4298,7 @@
           },
           "sha256": {
             "type": "string",
-            "description": "Self-hash of the descriptor with this field zeroed."
+            "description": "Self-hash of the descriptor with this field zeroed (64 lowercase hex)."
           },
           "title": {
             "type": "string",
@@ -4431,7 +4468,7 @@
               },
               "value": {
                 "type": "string",
-                "description": "Bounded UTF-8 string."
+                "description": "Bounded UTF-8 string (<= 4096 chars)."
               }
             }
           },
@@ -5926,11 +5963,7 @@
       },
       "CommandRequest": {
         "type": "object",
-        "description": "`POST /v1/commands` request. The `Idempotency-Key` header, when present,\noverrides `request_id` as the dedupe key; neither reaches the command hash.",
-        "required": [
-          "request_id",
-          "stages"
-        ],
+        "description": "`POST /v1/commands` request. The `Idempotency-Key` header, when present,\noverrides `request_id` as the dedupe key; neither reaches the command hash.\nSupply exactly one of `stages`, `scenario`, or `plan` (`honkbox.command.v1`).",
         "properties": {
           "client": {
             "type": [
@@ -5939,16 +5972,48 @@
             ],
             "description": "Free-form caller identity recorded in the durable claim, never read."
           },
+          "inputs": {
+            "type": "object",
+            "description": "Typed scenario slot values (valid only when `scenario` is set).",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/BlockValue"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "plan": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CommandPlanRequest",
+                "description": "Validated `honkbox.command.v1` linear command plan request."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "request_id": {
             "type": "string",
-            "description": "Caller-chosen idempotency key, `1..=128` characters."
+            "description": "Caller-chosen idempotency key, `1..=128` characters (optional when\n`Idempotency-Key` header is supplied)."
+          },
+          "scenario": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CommandPlanScenario",
+                "description": "Registered scenario invocation (for example `image.refine@1`)."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "stages": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/CommandStage"
             },
-            "description": "Two-stage linear plan, in execution order."
+            "description": "Linear chain of stages in execution order."
           }
         },
         "additionalProperties": false
@@ -5965,6 +6030,13 @@
           "status"
         ],
         "properties": {
+          "bundle": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Bundle ULID directory under `<data_dir>/jobs/<bundle>/` for `/v1/jobs/{bundle}/content/...`."
+          },
           "command_sha256": {
             "type": "string",
             "description": "Canonical hash of the original command plan."
@@ -5980,7 +6052,7 @@
               "string",
               "null"
             ],
-            "description": "Named failure message; present only when `status` is `failed`."
+            "description": "Named failure message; present only when `status` is `failed` or `cancelled`."
           },
           "job_id": {
             "type": "string",
@@ -5988,11 +6060,21 @@
           },
           "plan_sha256": {
             "type": "string",
-            "description": "Hash of the resolved plan (identical to `command_sha256` this slice)."
+            "description": "Hash of the resolved plan."
           },
           "request_id": {
             "type": "string",
             "description": "Effective idempotency key, verbatim."
+          },
+          "stage_records": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/CommandStageRecord"
+            },
+            "description": "Per-stage execution records; present once execution settles."
           },
           "stages": {
             "type": [
@@ -6006,7 +6088,14 @@
           },
           "status": {
             "type": "string",
-            "description": "`accepted` until execution settles, then `completed` or `failed`."
+            "description": "`accepted` until execution settles, then `completed`, `failed`, or `cancelled`."
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Honest scheduling/execution warnings (for example P0 scheduling ceiling)."
           }
         }
       },
@@ -6020,28 +6109,57 @@
       },
       "CommandStage": {
         "type": "object",
-        "description": "One stage of a linear command plan. `block`/`version` resolve in the\nserver-owned command-block catalog; `op` is the bounded image op applied\nto exactly one `inputs` entry in this slice.",
+        "description": "One stage of a linear command plan. `block`/`version` resolve in the\nserver-owned command-block catalog (`image.generate`, `image.resize`,\n`image.edit`). Parameters ride in typed `params` (or `op` for resize).",
         "required": [
           "block",
-          "version",
-          "op",
-          "inputs"
+          "version"
         ],
         "properties": {
           "block": {
             "type": "string",
-            "description": "Registered block id (for example `image.resize`)."
+            "description": "Registered block id (for example `image.generate`, `image.resize`, `image.edit`)."
+          },
+          "id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional stable step id (defaults to `stage_<index>`)."
           },
           "inputs": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/CommandInput"
             },
-            "description": "Exactly one input; later stages reference an earlier stage's output."
+            "description": "Upstream artifact/stage inputs (empty for `image.generate`, one for resize/edit)."
           },
           "op": {
-            "$ref": "#/components/schemas/ImageOpCommand",
-            "description": "The op plus its params (see [`ImageOpCommand`])."
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ImageOpCommand",
+                "description": "Bounded image op for `image.resize` stages (alternative to `params`)."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "params": {
+            "type": "object",
+            "description": "Closed typed block port values (prompt, size, width, height, seed, etc.).",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/BlockValue"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "sha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional canonical SHA-256 digest pin for the block descriptor."
           },
           "version": {
             "type": "string",
@@ -6049,6 +6167,158 @@
           }
         },
         "additionalProperties": false
+      },
+      "CommandStageRecord": {
+        "type": "object",
+        "description": "Durable per-stage execution record written into `status.json` and\n`manifest.json` (path-free).",
+        "required": [
+          "stage",
+          "step_id",
+          "block",
+          "version",
+          "block_sha256",
+          "attempt",
+          "phase",
+          "interruptible",
+          "cancel_boundary",
+          "resource_kind",
+          "resource_profile",
+          "backend_id",
+          "cache_status",
+          "rewrite_status",
+          "duration_ms"
+        ],
+        "properties": {
+          "admission_outcome": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Admission outcome reason (`acquired_fast`, `acquired_after_queue`, etc.)."
+          },
+          "attempt": {
+            "type": "integer",
+            "format": "int32",
+            "description": "One-based execution attempt counter.",
+            "minimum": 0
+          },
+          "backend_id": {
+            "type": "string",
+            "description": "Resolved backend id (`stub`, `sd-cpp`, `cpu`)."
+          },
+          "block": {
+            "type": "string",
+            "description": "Block id executed by this stage."
+          },
+          "block_sha256": {
+            "type": "string",
+            "description": "Canonical SHA-256 digest of the registered block descriptor."
+          },
+          "cache_status": {
+            "type": "string",
+            "description": "Cache status (`bypass` or `miss`)."
+          },
+          "cancel_boundary": {
+            "type": "string",
+            "description": "Honest cancel granularity (`mid_stage_cooperative` or `between_units`)."
+          },
+          "duration_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Stage wall-clock duration in milliseconds.",
+            "minimum": 0
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Human-readable error message, when failed or cancelled."
+          },
+          "error_code": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Machine-readable error code, when failed or cancelled."
+          },
+          "input_artifact_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Committed upstream artifact ids consumed by this stage."
+          },
+          "interruptible": {
+            "type": "boolean",
+            "description": "Whether this stage honors cooperative cancellation."
+          },
+          "model_sha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Verified model digest, when known."
+          },
+          "model_slug": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Resolved model slug, when applicable."
+          },
+          "output_artifact_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Committed artifact ids emitted by this stage."
+          },
+          "phase": {
+            "type": "string",
+            "description": "Terminal or current stage phase (`completed`, `failed`, `cancelled`, `skipped`)."
+          },
+          "profile_sha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Canonical digest of the resolved resource profile, when demand-bearing admission ran."
+          },
+          "release_reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the stage lease was released (`completed`, `failed`, `cancelled`, `dropped`)."
+          },
+          "resource_kind": {
+            "type": "string",
+            "description": "Admission resource kind label (`sd` or `cpu`)."
+          },
+          "resource_profile": {
+            "type": "string",
+            "description": "Resource profile id from the block descriptor."
+          },
+          "rewrite_status": {
+            "type": "string",
+            "description": "Rewrite status (`exact_unmodified`)."
+          },
+          "stage": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Zero-based stage index in plan order.",
+            "minimum": 0
+          },
+          "step_id": {
+            "type": "string",
+            "description": "Origin step id."
+          },
+          "version": {
+            "type": "string",
+            "description": "Exact catalog version executed."
+          }
+        }
       },
       "CommandStageResult": {
         "type": "object",
@@ -8031,6 +8301,22 @@
             ],
             "format": "int64",
             "description": "Artifact byte length (`job_result` only).",
+            "minimum": 0
+          },
+          "stage_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Stable step id of the active stage within a command job (additive)."
+          },
+          "stage_index": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Zero-based stage index within a multi-stage command job (additive).",
             "minimum": 0
           },
           "started_at_ms": {
@@ -10850,6 +11136,17 @@
           "verification"
         ],
         "properties": {
+          "availability": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/BlockAvailability",
+                "description": "Live runtime availability, computed at request time and excluded from\n`sha256` so the contract digest stays immutable."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "blocks": {
             "type": "array",
             "items": {
@@ -10878,7 +11175,7 @@
           },
           "sha256": {
             "type": "string",
-            "description": "Self-hash with `sha256` zeroed (same rule as `BlockDescriptor`)."
+            "description": "Self-hash with `sha256` zeroed (64 lowercase hex, same rule as `BlockDescriptor`)."
           },
           "slots": {
             "type": "array",

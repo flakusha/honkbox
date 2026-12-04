@@ -1736,6 +1736,14 @@ export type JobEvent = {
    * ran. Absent when no annotation was produced.
    */
   annotations: Array<NsfwAnnotation> | null;
+  /**
+   * Zero-based stage index within a multi-stage command job (additive).
+   */
+  stage_index?: number | null;
+  /**
+   * Stable step id of the active stage within a command job (additive).
+   */
+  stage_id?: string | null;
 };
 export type Pill = "ok" | "slow" | "fail";
 export type CatalogLocal = {
@@ -3743,7 +3751,7 @@ export type BlockVerificationState =
 export type BlockValue = {
   "kind": "text";
   /**
-   * Bounded UTF-8 string.
+   * Bounded UTF-8 string (<= 4096 chars).
    */
   value: string;
 } | {
@@ -3852,6 +3860,22 @@ export type BlockVerification = {
    */
   evidence?: Array<string>;
 };
+
+export type BlockAvailability = {
+  /**
+   * Whether every declared requirement is currently satisfied by this server.
+   */
+  available: boolean;
+  /**
+   * Honest availability state (`runtime_available` when requirements hold,
+   * `registered` otherwise — never `runtime_verified`).
+   */
+  state: BlockVerificationState;
+  /**
+   * Requirement ids missing in the current process (empty when available).
+   */
+  missing_requirements?: Array<BlockRequirement>;
+};
 export type BlockDescriptor = {
   /**
    * Stable id (e.g. `image.generate`), unique per server catalog.
@@ -3862,7 +3886,7 @@ export type BlockDescriptor = {
    */
   version: string;
   /**
-   * Self-hash of the descriptor with this field zeroed.
+   * Self-hash of the descriptor with this field zeroed (64 lowercase hex).
    */
   sha256: string;
   /**
@@ -3909,6 +3933,11 @@ export type BlockDescriptor = {
    * Honest verification state.
    */
   verification: BlockVerification;
+  /**
+   * Live runtime availability, computed at request time and excluded from
+   * `sha256` so the contract digest stays immutable.
+   */
+  availability?: BlockAvailability | null;
 };
 export type BlockDescriptorList = {
   /**
@@ -3941,7 +3970,7 @@ export type ScenarioDescriptor = {
    */
   version: string;
   /**
-   * Self-hash with `sha256` zeroed (same rule as `BlockDescriptor`).
+   * Self-hash with `sha256` zeroed (64 lowercase hex, same rule as `BlockDescriptor`).
    */
   sha256: string;
   /**
@@ -3972,6 +4001,11 @@ export type ScenarioDescriptor = {
    * Honest verification state.
    */
   verification: BlockVerification;
+  /**
+   * Live runtime availability, computed at request time and excluded from
+   * `sha256` so the contract digest stays immutable.
+   */
+  availability?: BlockAvailability | null;
 };
 export type ScenarioDescriptorList = {
   /**
@@ -4014,7 +4048,11 @@ export type CommandInput = { "data_uri": string; } | {
 };
 export type CommandStage = {
   /**
-   * Registered block id (for example `image.resize`).
+   * Optional stable step id (defaults to `stage_<index>`).
+   */
+  id?: string | null;
+  /**
+   * Registered block id (for example `image.generate`, `image.resize`, `image.edit`).
    */
   block: string;
   /**
@@ -4022,23 +4060,44 @@ export type CommandStage = {
    */
   version: string;
   /**
-   * The op plus its params (see [`ImageOpCommand`]).
+   * Optional canonical SHA-256 digest pin for the block descriptor.
    */
-  op: ImageOpCommand;
+  sha256?: string | null;
   /**
-   * Exactly one input; later stages reference an earlier stage's output.
+   * Bounded image op for `image.resize` stages (alternative to `params`).
    */
-  inputs: Array<CommandInput>;
+  op?: ImageOpCommand | null;
+  /**
+   * Closed typed block port values (prompt, size, width, height, seed, etc.).
+   */
+  params?: { [key in string]: BlockValue; };
+  /**
+   * Upstream artifact/stage inputs (empty for `image.generate`, one for resize/edit).
+   */
+  inputs?: Array<CommandInput>;
 };
 export type CommandRequest = {
   /**
-   * Caller-chosen idempotency key, `1..=128` characters.
+   * Caller-chosen idempotency key, `1..=128` characters (optional when
+   * `Idempotency-Key` header is supplied).
    */
   request_id: string;
   /**
-   * Two-stage linear plan, in execution order.
+   * Linear chain of stages in execution order.
    */
-  stages: Array<CommandStage>;
+  stages?: Array<CommandStage>;
+  /**
+   * Registered scenario invocation (for example `image.refine@1`).
+   */
+  scenario?: CommandPlanScenario | null;
+  /**
+   * Typed scenario slot values (valid only when `scenario` is set).
+   */
+  inputs?: { [key in string]: BlockValue; };
+  /**
+   * Validated `honkbox.command.v1` linear command plan request.
+   */
+  plan?: CommandPlanRequest | null;
   /**
    * Free-form caller identity recorded in the durable claim, never read.
    */
@@ -4070,6 +4129,105 @@ export type CommandStageResult = {
    */
   size_bytes: bigint;
 };
+
+export type CommandStageRecord = {
+  /**
+   * Zero-based stage index in plan order.
+   */
+  stage: number;
+  /**
+   * Origin step id.
+   */
+  step_id: string;
+  /**
+   * Block id executed by this stage.
+   */
+  block: string;
+  /**
+   * Exact catalog version executed.
+   */
+  version: string;
+  /**
+   * Canonical SHA-256 digest of the registered block descriptor.
+   */
+  block_sha256: string;
+  /**
+   * One-based execution attempt counter.
+   */
+  attempt: number;
+  /**
+   * Terminal or current stage phase (`completed`, `failed`, `cancelled`, `skipped`).
+   */
+  phase: string;
+  /**
+   * Whether this stage honors cooperative cancellation.
+   */
+  interruptible: boolean;
+  /**
+   * Honest cancel granularity (`mid_stage_cooperative` or `between_units`).
+   */
+  cancel_boundary: string;
+  /**
+   * Admission resource kind label (`sd` or `cpu`).
+   */
+  resource_kind: string;
+  /**
+   * Resource profile id from the block descriptor.
+   */
+  resource_profile: string;
+  /**
+   * Canonical digest of the resolved resource profile, when demand-bearing admission ran.
+   */
+  profile_sha256?: string | null;
+  /**
+   * Admission outcome reason (`acquired_fast`, `acquired_after_queue`, etc.).
+   */
+  admission_outcome?: string | null;
+  /**
+   * Why the stage lease was released (`completed`, `failed`, `cancelled`, `dropped`).
+   */
+  release_reason?: string | null;
+  /**
+   * Resolved backend id (`stub`, `sd-cpp`, `cpu`).
+   */
+  backend_id: string;
+  /**
+   * Resolved model slug, when applicable.
+   */
+  model_slug?: string | null;
+  /**
+   * Verified model digest, when known.
+   */
+  model_sha256?: string | null;
+  /**
+   * Cache status (`bypass` or `miss`).
+   */
+  cache_status: string;
+  /**
+   * Rewrite status (`exact_unmodified`).
+   */
+  rewrite_status: string;
+  /**
+   * Committed upstream artifact ids consumed by this stage.
+   */
+  input_artifact_ids?: Array<string>;
+  /**
+   * Committed artifact ids emitted by this stage.
+   */
+  output_artifact_ids?: Array<string>;
+  /**
+   * Stage wall-clock duration in milliseconds.
+   */
+  duration_ms: bigint;
+  /**
+   * Machine-readable error code, when failed or cancelled.
+   */
+  error_code?: string | null;
+  /**
+   * Human-readable error message, when failed or cancelled.
+   */
+  error?: string | null;
+};
 export type CommandResponse = {
   /**
    * Completion/acceptance time, Unix seconds.
@@ -4080,6 +4238,10 @@ export type CommandResponse = {
    */
   job_id: string;
   /**
+   * Bundle ULID directory under `<data_dir>/jobs/<bundle>/` for `/v1/jobs/{bundle}/content/...`.
+   */
+  bundle?: string | null;
+  /**
    * Effective idempotency key, verbatim.
    */
   request_id: string;
@@ -4088,11 +4250,11 @@ export type CommandResponse = {
    */
   command_sha256: string;
   /**
-   * Hash of the resolved plan (identical to `command_sha256` this slice).
+   * Hash of the resolved plan.
    */
   plan_sha256: string;
   /**
-   * `accepted` until execution settles, then `completed` or `failed`.
+   * `accepted` until execution settles, then `completed`, `failed`, or `cancelled`.
    */
   status: string;
   /**
@@ -4100,7 +4262,15 @@ export type CommandResponse = {
    */
   stages?: Array<CommandStageResult> | null;
   /**
-   * Named failure message; present only when `status` is `failed`.
+   * Per-stage execution records; present once execution settles.
+   */
+  stage_records?: Array<CommandStageRecord> | null;
+  /**
+   * Honest scheduling/execution warnings (for example P0 scheduling ceiling).
+   */
+  warnings?: Array<string>;
+  /**
+   * Named failure message; present only when `status` is `failed` or `cancelled`.
    */
   error?: string | null;
 };
