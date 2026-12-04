@@ -17,6 +17,8 @@ use std::path::{Path, PathBuf};
 pub mod db;
 mod metadata;
 pub mod provenance;
+pub mod split_gguf;
+// hint: Structural and logic conflict. Both design and behavior differ.
 
 pub use db::env_db_path as registry_db_path;
 pub use db::{AliasRow, DB_ENV, Db, DbError, DbResult, EntryOverride, SCHEMA_VERSION};
@@ -31,6 +33,10 @@ mod presets;
 pub use presets::{
     PRESET_MANIFEST_REL, PRESET_SCHEMA_VERSION, Preset, PresetLoadError, PresetManifest,
     empty_preset_manifest, load_presets, preset_manifest_path,
+};
+pub use split_gguf::{
+    GroupedModelEntry, SplitGgufComponent, SplitGgufError, SplitGgufPart, group_split_gguf,
+    merge_output_path, parse_split_gguf_filename, run_gguf_merge,
 };
 
 /// Which kind of root a model file was found under.
