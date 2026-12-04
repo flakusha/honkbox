@@ -241,6 +241,30 @@ export type ChatResponse = {
    * Wall-clock time in milliseconds.
    */
   millis: bigint;
+  /**
+   * Prompt prefill time in milliseconds (includes vision projector eval when present).
+   */
+  prefill_ms: bigint;
+  /**
+   * Token decode loop time in milliseconds (includes sampling).
+   */
+  decode_ms: bigint;
+  /**
+   * Cumulative sampler time in milliseconds (subset of `decode_ms`).
+   */
+  sampler_ms: bigint;
+  /**
+   * Multimodal projector evaluation time in milliseconds (omitted on text-only requests).
+   */
+  projector_ms?: bigint | null;
+  /**
+   * Speculative tokens drafted during this request (`0` when speculative decoding is off).
+   */
+  drafted: number;
+  /**
+   * Speculative tokens accepted during this request (`0` when speculative decoding is off).
+   */
+  accepted: number;
 };
 export type OpenAiChatRequest = {
   /**
@@ -630,6 +654,15 @@ export type ImagesGenerationRequest = {
    */
   batch?: number | null;
   /**
+   * Ordered grid-sweep axes (`TASK-grid-sweep-axes`): Cartesian product of
+   * closed parameter axes (`sampler`, `steps`, `cfg`, `seed`, `model`,
+   * `preset`, `prompt`), bounded to at most 16 total cells. Cannot be
+   * combined with `batch` or `n`; unknown axes, non-finite numbers, empty
+   * value lists, duplicate axes, and oversized sweeps are rejected with a
+   * 400 before admission.
+   */
+  grid_axes?: Array<GridSweepAxis> | null;
+  /**
    * Output encoding; only `"b64_json"` is supported.
    */
   response_format?: string | null;
@@ -736,6 +769,19 @@ export type ImagesGenerationRequest = {
    */
   control_type?: string | null;
 };
+export type GridAxisKind = "sampler" | "steps" | "cfg" | "seed" | "model" | "preset" | "prompt";
+export type GridAxisValue = bigint | number | string;
+
+export type GridSweepAxis = {
+  /**
+   * Closed axis name (`sampler|steps|cfg|seed|model|preset|prompt`).
+   */
+  axis: GridAxisKind;
+  /**
+   * Ordered non-empty list of values to sweep along this axis.
+   */
+  values: Array<GridAxisValue>;
+};
 export type ImagesLora = {
   /**
    * Catalog slug or alias of a `lora`-kind entry (e.g.
@@ -802,6 +848,11 @@ export type ImageVariantFailure = {
    * Backend error, verbatim (no caller prompt or image bytes).
    */
   error: string;
+  /**
+   * Human-readable cell label when the request was a grid sweep (omitted
+   * on plain `batch` requests).
+   */
+  cell_name?: string | null;
 };
 export type ImagesGenerationResponse = {
   /**
@@ -1619,6 +1670,11 @@ export type JobInfo = {
    * Independent of `interruptible` and of whether work stopped early.
    */
   cancelled_token?: boolean | null;
+  /**
+   * GPU device id picked by the residency ledger for this job (e.g. `"gpu:0"`),
+   * absent for CPU-only jobs that hold no GPU slot (additive).
+   */
+  device?: string | null;
 };
 export type JobList = {
   /**
@@ -2411,6 +2467,11 @@ export type QueueCapabilities = {
    * queue length and TTL — a client can size its own retry cadence.
    */
   kinds: Array<QueueKindCapacity>;
+  /**
+   * Configured GPU device ids exposed by the residency ledger (e.g.
+   * `["gpu:0"]`); additive field, omitted when empty.
+   */
+  devices?: Array<string> | null;
 };
 export type QueueKindCapacity = {
   /**
