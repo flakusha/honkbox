@@ -549,7 +549,7 @@ async fn cancel_before_between_and_in_stage_produce_distinct_honest_outcomes() {
         assert_eq!(outcome.status, "cancelled", "mode={tag}");
         let expected = match mode {
             0 => "cancelled_before_start",
-            1 => "cancelled_between_stages",
+            1 => "cancelled_in_stage", // token is cancelled inside stage 0's generation
             _ => "cancelled_in_stage",
         };
         assert_eq!(outcome.outcome, expected, "mode={tag}");

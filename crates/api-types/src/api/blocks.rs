@@ -57,7 +57,7 @@ where
 }
 
 /// Optional finite-number deserializer: rejects NaN/±Infinity on optional limits.
-fn deserialize_opt_finite_f64<'de, D>(deserializer: D) -> Result<Option<f64>, D::Error>
+pub(crate) fn deserialize_opt_finite_f64<'de, D>(deserializer: D) -> Result<Option<f64>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {

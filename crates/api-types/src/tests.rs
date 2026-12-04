@@ -467,10 +467,11 @@ fn command_blocks_values_are_closed_and_finite() {
     );
     assert!(serde_json::from_str::<BlockValue>(r#"{"kind":"enum","value":""}"#).is_err());
     assert!(serde_json::from_str::<BlockValue>(r#"{"kind":"enum","value":"bad\nval"}"#).is_err());
+    // serde_json encodes NaN as null, so feed the deserializer directly.
     assert!(
-        serde_json::from_value::<BlockLimits>(serde_json::json!({
-            "max_cfg": f64::NAN,
-        }))
+        crate::blocks::deserialize_opt_finite_f64(serde::de::value::F64Deserializer::<
+            serde::de::value::Error,
+        >::new(f64::NAN))
         .is_err(),
         "non-finite limit must fail closed"
     );

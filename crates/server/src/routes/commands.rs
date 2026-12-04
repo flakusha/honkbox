@@ -68,6 +68,7 @@ struct Accepted {
     response: CommandResponse,
 }
 
+#[allow(clippy::large_enum_variant)]
 enum Reservation {
     Execute,
     Replay(CommandResponse),
@@ -314,8 +315,8 @@ fn resolve_linear_stages(
         ));
     }
     let mut resolved_stages = Vec::with_capacity(stages.len());
-    let mut has_gpu = false;
-    let mut has_cpu = false;
+    let mut gpu_stage_seen = false;
+    let mut non_gpu_stage_seen = false;
     let mut peak_demand = Demand::default();
     for (index, stage) in stages.iter().enumerate() {
         let Some(block) = command_blocks::by_version(&stage.block, &stage.version) else {
@@ -356,9 +357,9 @@ fn resolve_linear_stages(
         peak_demand.cpu_threads = peak_demand.cpu_threads.max(stage_demand.cpu_threads);
         let kind = block_resource_kind(block);
         if kind == ResourceKind::Sd {
-            has_gpu = true;
+            gpu_stage_seen = true;
         } else {
-            has_cpu = true;
+            non_gpu_stage_seen = true;
         }
         let step_id = stage.id.clone().unwrap_or_else(|| format!("stage_{index}"));
         resolved_stages.push(ResolvedStage {
@@ -375,13 +376,13 @@ fn resolve_linear_stages(
             inputs: stage.inputs.clone(),
         });
     }
-    let lease_kind = if has_gpu {
+    let lease_kind = if gpu_stage_seen {
         ResourceKind::Sd
     } else {
         ResourceKind::Cpu
     };
     let mut warnings = Vec::new();
-    if has_gpu && has_cpu {
+    if gpu_stage_seen && non_gpu_stage_seen {
         warnings.push(
             "p0_scheduling_ceiling: ResourceKind::Sd lease held across CPU image.resize stage"
                 .to_owned(),
@@ -402,6 +403,7 @@ fn resolve_linear_stages(
     })
 }
 
+#[allow(clippy::too_many_lines)]
 fn expand_scenario(
     command_sha256: String,
     scenario_req: &CommandPlanScenario,

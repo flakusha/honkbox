@@ -315,7 +315,7 @@ async fn serve_one(
             .split('&')
             .find_map(|pair| pair.strip_prefix("filename="))
             .unwrap_or_default();
-        let bytes = script.views(filename);
+        let bytes = (script.views)(filename);
         http_response("200 OK", "image/png", &bytes)
     } else if method == "POST" && path == "/upload/image" {
         let text = String::from_utf8_lossy(&body);

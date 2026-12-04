@@ -333,12 +333,12 @@ impl StageLease<'_> {
 /// resolved [`BlockResourceProfile`]. Never-fitting demand returns 503 before
 /// any work starts; transient busy demand respects `wait` and returns 429 on
 /// queue full or timeout.
-#[allow(dead_code)] // exercised by command_stage_admission protocol tests
-pub(crate) fn admit_stage<'a>(
-    ledger: &'a Ledger,
+#[allow(dead_code, clippy::too_many_lines)] // exercised by command_stage_admission protocol tests
+pub(crate) fn admit_stage(
+    ledger: &Ledger,
     profile: BlockResourceProfile,
     wait: Duration,
-) -> Result<StageLease<'a>, StageAdmissionError> {
+) -> Result<StageLease<'_>, StageAdmissionError> {
     if profile.reuse_managed_permit {
         return Ok(StageLease {
             _lease: None,

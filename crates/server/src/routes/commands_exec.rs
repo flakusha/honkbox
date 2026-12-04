@@ -40,6 +40,7 @@ pub(crate) struct ResolvedStage {
     pub(crate) block_sha256: String,
     pub(crate) resource_profile: String,
     pub(crate) profile_sha256: String,
+    #[serde(skip)]
     pub(crate) resource_kind: ResourceKind,
     pub(crate) op: Option<ImageOpCommand>,
     pub(crate) params: BTreeMap<String, BlockValue>,
@@ -62,6 +63,7 @@ pub(crate) struct ResolvedCommand {
     pub(crate) scenario: Option<ResolvedScenarioRef>,
     pub(crate) stages: Vec<ResolvedStage>,
     pub(crate) warnings: Vec<String>,
+    #[serde(skip)]
     pub(crate) lease_kind: ResourceKind,
     #[serde(skip)]
     pub(crate) demand: honkbox_residency::Demand,
@@ -398,6 +400,7 @@ fn map_op_error(err: ImageOpWorkError) -> StageError {
     }
 }
 
+#[allow(clippy::too_many_lines)]
 async fn run_edit_stage(
     deps: &CommandExecDeps<'_>,
     stage: &ResolvedStage,

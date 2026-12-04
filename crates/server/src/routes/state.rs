@@ -106,7 +106,7 @@ pub struct AppConfig {
 
 impl AppConfig {
     /// Current catalog snapshot: a cheap `Arc` clone under a short read lock.
-    pub(super) fn catalog_snapshot(&self) -> Arc<ModelCatalog> {
+    pub(crate) fn catalog_snapshot(&self) -> Arc<ModelCatalog> {
         self.catalog
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
