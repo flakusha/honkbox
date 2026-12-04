@@ -173,15 +173,27 @@ async fn exact_version_route_rejects_unknown_versions() {
 }
 
 #[tokio::test]
-async fn scenarios_route_is_empty_until_an_executor_exists() {
+async fn scenarios_route_exposes_image_refine_and_rejects_unknown_versions() {
     let (status, body) = get("/v1/scenarios").await;
     assert_eq!(status, StatusCode::OK);
     let list: ScenarioDescriptorList =
         serde_json::from_str(&body).expect("valid scenario catalog body");
     assert_eq!(list.schema_version, 1);
-    assert!(list.scenarios.is_empty());
+    let ids: Vec<&str> = list.scenarios.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(ids, ["image.refine"]);
+    assert_eq!(list.scenarios[0].version, "1");
+    assert_eq!(
+        list.scenarios[0].verification.state,
+        BlockVerificationState::Registered
+    );
 
     let (status, body) = get("/v1/scenarios/image.refine/1").await;
+    assert_eq!(status, StatusCode::OK);
+    let value: serde_json::Value = serde_json::from_str(&body).expect("valid scenario body");
+    assert_eq!(value["id"], "image.refine");
+    assert_eq!(value["version"], "1");
+
+    let (status, body) = get("/v1/scenarios/image.refine/2").await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     let value: serde_json::Value = serde_json::from_str(&body).expect("valid error body");
     assert_eq!(value["error"]["code"], "unknown_scenario_version");
@@ -197,12 +209,14 @@ async fn capability_ids_come_from_the_registry() {
         .expect("block ids array");
     let ids: Vec<&str> = blocks.iter().map(|id| id.as_str().unwrap_or("")).collect();
     assert_eq!(ids, ["image.edit@1", "image.generate@1", "image.resize@1"]);
-    assert_eq!(
-        value["command_blocks"]["scenarios"]
-            .as_array()
-            .map(Vec::len),
-        Some(0)
-    );
+    let scenarios = value["command_blocks"]["scenarios"]
+        .as_array()
+        .expect("scenario ids array");
+    let scenario_ids: Vec<&str> = scenarios
+        .iter()
+        .map(|id| id.as_str().unwrap_or(""))
+        .collect();
+    assert_eq!(scenario_ids, ["image.refine@1"]);
 }
 
 #[tokio::test]

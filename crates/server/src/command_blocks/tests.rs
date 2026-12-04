@@ -168,7 +168,8 @@ fn capability_is_derived_from_registered_catalogs() {
         capability.blocks,
         ["image.edit@1", "image.generate@1", "image.resize@1"]
     );
-    assert!(capability.scenarios.is_empty());
-    assert!(scenarios().scenarios.is_empty());
+    assert_eq!(capability.scenarios, ["image.refine@1"]);
+    assert_eq!(scenarios().scenarios.len(), 1);
+    assert_eq!(scenarios().scenarios[0].id, "image.refine");
     assert!(by_version("image.generate", "2").is_none());
 }

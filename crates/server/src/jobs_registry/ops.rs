@@ -48,6 +48,8 @@ impl Registry {
             artifact_index: None,
             artifact_primary: None,
             annotations: None,
+            stage_index: None,
+            stage_id: None,
         });
         let entry = JobEntry {
             id: id.clone(),
@@ -163,6 +165,35 @@ impl Registry {
         self.bus.publish(event);
     }
 
+    /// Emit a `job_progress` event tagged with a command stage id and index.
+    #[allow(dead_code)] // exercised by command executor and protocol tests
+    pub(crate) fn emit_stage_progress(
+        &self,
+        id: &str,
+        stage_id: &str,
+        stage_index: u32,
+        step: u32,
+        total_steps: u32,
+    ) {
+        let mut event = {
+            let entries = self
+                .entries
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(entry) = entries.get(id) else {
+                return;
+            };
+            entry.to_event(JobEventType::Progress, false)
+        };
+        event.step = Some(step);
+        event.total_steps = Some(total_steps);
+        event.pct = (total_steps > 0)
+            .then(|| ((f64::from(step) / f64::from(total_steps)) * 100.0).clamp(0.0, 100.0));
+        event.stage_index = Some(stage_index);
+        event.stage_id = Some(stage_id.to_owned());
+        self.bus.publish(event);
+    }
+
     /// Emit a `job_result` event for a live job: one produced artifact,
     /// identified by its content hash and its producer's own selection
     /// metadata. The bounded snapshot gets the same identity so a dropped
@@ -202,6 +233,50 @@ impl Registry {
         event.artifact_kind = Some(artifact.kind);
         event.artifact_index = Some(artifact.index);
         event.artifact_primary = Some(artifact.primary);
+        self.bus.publish(event);
+    }
+
+    /// Emit a `job_result` event tagged with a command stage id and index.
+    #[allow(dead_code, clippy::too_many_arguments)]
+    pub(crate) fn emit_stage_result(
+        &self,
+        id: &str,
+        stage_id: &str,
+        stage_index: u32,
+        artifact_id: &str,
+        sha256: &str,
+        size_bytes: u64,
+        meta: ArtifactFrameMeta<'_>,
+    ) {
+        let artifact = JobArtifactRef {
+            artifact_id: artifact_id.to_owned(),
+            name: meta.name.to_owned(),
+            kind: meta.kind.to_owned(),
+            index: meta.index,
+            primary: meta.primary,
+        };
+        let mut event = {
+            let mut entries = self
+                .entries
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(entry) = entries.get_mut(id) else {
+                return;
+            };
+            if entry.artifacts.len() < MAX_ARTIFACT_REFS {
+                entry.artifacts.push(artifact.clone());
+            }
+            entry.to_event(JobEventType::Result, false)
+        };
+        event.artifact_id = Some(artifact.artifact_id);
+        event.sha256 = Some(sha256.to_owned());
+        event.size_bytes = Some(size_bytes);
+        event.artifact_name = Some(artifact.name);
+        event.artifact_kind = Some(artifact.kind);
+        event.artifact_index = Some(artifact.index);
+        event.artifact_primary = Some(artifact.primary);
+        event.stage_index = Some(stage_index);
+        event.stage_id = Some(stage_id.to_owned());
         self.bus.publish(event);
     }
 

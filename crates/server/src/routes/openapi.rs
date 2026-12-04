@@ -11,32 +11,32 @@ use honkbox_api_types::{
     TokenizeResponse, ToolCall, ToolCallType, ToolCallingCapability, ToolChoiceSpec, ToolType,
     Transcript, TranscriptSegment, TranscriptionText, TranscriptionVerbose, UnloadAllResult,
     UnloadResult, Version, VisionFeature, Voice, VoiceList,
-    ExternalToolsCapability, FeatureFlags, FinishReason, FizgigTrainAccepted, FizgigTrainRequest,
     BlockRequirement, BlockValue, BlockVerification, BlockVerificationState, Capabilities,
-    DownloadKind, DownloadList, DownloadRequest, DownloadState, DownloadStatus, EmbeddingsData,
     CommandPlanScenario, CommandPlanSlot, CommandPlanSource, CommandPlanStage, CommandPriority,
     CatalogEntry, CatalogList, CatalogLocal, ChatMessage, ChatRequest, ChatResponse, ChatRole,
     CommandBlocksCapability, CommandInput, CommandOptimization, CommandPlan, CommandPlanBoundInput,
-    FizgigTrainStatus, FormatLimits, Formats, FunctionCall, FunctionDefinition, GenerationRecord,
-    CommandRequest, CommandResponse, CommandRuntime, CommandStage, CommandStageResult,
     BlockDescriptor, BlockDescriptorList, BlockEffect, BlockLimits, BlockPortType, BlockRef,
-    EmbeddingsInput, EmbeddingsRequest, EmbeddingsResponse, EmbeddingsUsage, ExternalTool,
     BlenderLimitsCapability, BlenderMeshFormat, BlenderOutput, BlenderStage, BlockAvailability,
     ChatTool, ComfyUiHistory, ComfyUiProgress, ComfyUiQueue, ComfyUiStatus,
-    CompressionRange, ControlNetFeature, DeltaFunction, DeltaToolCall, DownloadAccepted,
     CommandPlanPolicy, CommandPlanReason, CommandPlanReasonCode, CommandPlanRequest,
     CommandPlanDescriptor, CommandPlanInput, CommandPlanNamedOutput, CommandPlanOutput,
+    CommandStageResult, CompressionRange, ControlNetFeature, DeltaFunction, DeltaToolCall,
+    ImageOpArtifact, ImageOpCommand, ImageOpCrop, ImageOpInput, ImageOpKind, ImageOpOutput,
+    FizgigTrainRequest, FizgigTrainStatus, FormatLimits, Formats, FunctionCall, FunctionDefinition,
+    EmbeddingsData, EmbeddingsInput, EmbeddingsRequest, EmbeddingsResponse, EmbeddingsUsage,
+    GenerationRecord, GenerationRecordList, GgufMetadata, Health, ImageArtifact, ImageB64,
+    ExternalTool, ExternalToolsCapability, FeatureFlags, FinishReason, FizgigTrainAccepted,
+    OcrEngineMeta, OcrIngestMode, OcrIngestRequest, OcrJobAccepted, OcrPage, OcrRegion, OcrResult,
+    LicenseSummaryRow, ManagedApp, ManagedAppList, MemoryCapacity, MemoryGpu, MemoryInfo,
+    CommandRequest, CommandResponse, CommandRuntime, CommandStage, CommandStageRecord,
+    ImageOpRequest, ImageOpResize, ImageOpResponse, ImageOpRotate, ImageOpsCapability,
+    JobCancelResult, JobEvent, JobEventType, JobInfo, JobList, JsonSchemaSpec, LicenseCapability,
+    ImagesGenerationRequest, ImagesGenerationResponse, ImagesHiresFix, ImagesLora, JobArtifactRef,
+    MeshExternalCapability, ModelCapabilities, ModelCatalog, ModelCatalogEntry, ModelDeleteResult,
+    DownloadAccepted, DownloadKind, DownloadList, DownloadRequest, DownloadState, DownloadStatus,
+    ModelKind, ModelMetadata, ModelModalities, NamedFunction, NsfwAnnotation, NsfwCapability,
 };
 use honkbox_api_types::{
-    GenerationRecordList, GgufMetadata, Health, ImageArtifact, ImageB64, ImageOpArtifact,
-    ImageOpCommand, ImageOpCrop, ImageOpInput, ImageOpKind, ImageOpOutput, ImageOpRequest,
-    ImageOpResize, ImageOpResponse, ImageOpRotate, ImageOpsCapability, ImagesGenerationRequest,
-    ImagesGenerationResponse, ImagesHiresFix, ImagesLora, JobArtifactRef, JobCancelResult,
-    JobEvent, JobEventType, JobInfo, JobList, JsonSchemaSpec, LicenseCapability, LicenseSummaryRow,
-    ManagedApp, ManagedAppList, MemoryCapacity, MemoryGpu, MemoryInfo, MeshExternalCapability,
-    ModelCapabilities, ModelCatalog, ModelCatalogEntry, ModelDeleteResult, ModelKind,
-    ModelMetadata, ModelModalities, NamedFunction, NsfwAnnotation, NsfwCapability, OcrEngineMeta,
-    OcrIngestMode, OcrIngestRequest, OcrJobAccepted, OcrPage, OcrRegion, OcrResult,
     OpenAiChatCompletion, OpenAiChatRequest, OpenAiChoice, OpenAiChunk, OpenAiChunkChoice,
     OpenAiDelta, OpenAiError, OpenAiUsage, OpenScadEngine, OpenScadJobAccepted,
     OpenScadJobCompletion, OpenScadJobCompletionArtifact, OpenScadJobCompletionJob,
@@ -49,24 +49,43 @@ use honkbox_api_types::{
     BlockRequirement, BlockValue, BlockVerification, BlockVerificationState, Capabilities,
     CatalogEntry, CatalogList, CatalogLocal, ChatMessage, ChatRequest, ChatResponse, ChatRole,
     CommandPlanDescriptor, CommandPlanInput, CommandPlanNamedOutput, CommandPlanOutput,
-    CompressionRange, ControlNetFeature, DeltaFunction, DeltaToolCall, DownloadAccepted,
     ChatTool, ComfyUiHistory, ComfyUiProgress, ComfyUiQueue, ComfyUiStatus,
     BlenderLimitsCapability, BlenderMeshFormat, BlenderOutput, BlenderStage, BlockAvailability,
     CommandPlanScenario, CommandPlanSlot, CommandPlanSource, CommandPlanStage, CommandPriority,
-    CommandRequest, CommandResponse, CommandRuntime, CommandStage, CommandStageResult,
-    ExternalToolsCapability, FeatureFlags, FinishReason, FizgigTrainAccepted, FizgigTrainRequest,
-    EmbeddingsInput, EmbeddingsRequest, EmbeddingsResponse, EmbeddingsUsage, ExternalTool,
     CommandPlanPolicy, CommandPlanReason, CommandPlanReasonCode, CommandPlanRequest,
-    DownloadKind, DownloadList, DownloadRequest, DownloadState, DownloadStatus, EmbeddingsData,
     CommandBlocksCapability, CommandInput, CommandOptimization, CommandPlan, CommandPlanBoundInput,
     BlockDescriptor, BlockDescriptorList, BlockEffect, BlockLimits, BlockPortType, BlockRef,
-    FizgigTrainStatus, FormatLimits, Formats, FunctionCall, FunctionDefinition, GenerationRecord,
+    CommandRequest, CommandResponse, CommandRuntime, CommandStage, CommandStageRecord,
+    FizgigTrainRequest, FizgigTrainStatus, FormatLimits, Formats, FunctionCall, FunctionDefinition,
+    ImageOpRequest, ImageOpResize, ImageOpResponse, ImageOpRotate, ImageOpsCapability,
+    ImageOpArtifact, ImageOpCommand, ImageOpCrop, ImageOpInput, ImageOpKind, ImageOpOutput,
+    JobCancelResult, JobEvent, JobEventType, JobInfo, JobList, JsonSchemaSpec, LicenseCapability,
+    DownloadAccepted, DownloadKind, DownloadList, DownloadRequest, DownloadState, DownloadStatus,
+    CommandStageResult, CompressionRange, ControlNetFeature, DeltaFunction, DeltaToolCall,
+    EmbeddingsData, EmbeddingsInput, EmbeddingsRequest, EmbeddingsResponse, EmbeddingsUsage,
+    LicenseSummaryRow, ManagedApp, ManagedAppList, MemoryCapacity, MemoryGpu, MemoryInfo,
+    OcrEngineMeta, OcrIngestMode, OcrIngestRequest, OcrJobAccepted, OcrPage, OcrRegion, OcrResult,
+    GenerationRecord, GenerationRecordList, GgufMetadata, Health, ImageArtifact, ImageB64,
+    MeshExternalCapability, ModelCapabilities, ModelCatalog, ModelCatalogEntry, ModelDeleteResult,
+    ExternalTool, ExternalToolsCapability, FeatureFlags, FinishReason, FizgigTrainAccepted,
+    ImagesGenerationRequest, ImagesGenerationResponse, ImagesHiresFix, ImagesLora, JobArtifactRef,
+    ModelKind, ModelMetadata, ModelModalities, NamedFunction, NsfwAnnotation, NsfwCapability,
 };
 use honkbox_api_types::{PrefixLayoutDiagnostic, PrefixLayoutSpec};
 use rust_embed::Embed;
 use utoipa::OpenApi;
 
 
+// The derive consumes every handler's generated `__path_*` symbol.
+#[allow(clippy::wildcard_imports)]
+};
+};
+
+
+// The derive consumes every handler's generated `__path_*` symbol.
+#[allow(clippy::wildcard_imports)]
+};
+};
 // The derive consumes every handler's generated `__path_*` symbol.
 #[allow(clippy::wildcard_imports)]
 };
@@ -204,6 +223,7 @@ pub struct EmbeddedUi;
         CommandRequest,
         CommandStage,
         CommandStageResult,
+        CommandStageRecord,
         CommandResponse,
         Health,
         Version,

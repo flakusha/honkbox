@@ -306,6 +306,7 @@ fn export_ts() {
         CommandStage::decl(&config),
         CommandRequest::decl(&config),
         CommandStageResult::decl(&config),
+        CommandStageRecord::decl(&config),
         CommandResponse::decl(&config),
         CommandPlanRequest::decl(&config),
         CommandPlanScenario::decl(&config),

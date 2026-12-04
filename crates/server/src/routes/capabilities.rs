@@ -81,6 +81,9 @@ pub const ADMITTING_ROUTES: &[(&str, &str)] = &[
     // Long Fizgig training runs take the dedicated exclusive lease; this
     // route is their only admission point.
     ("training", "/v1/fizgig/train"),
+    // Linear command plans (`POST /v1/commands`) admit CPU-only chains on
+    // `ResourceKind::Cpu` (0 GPU slots) and GPU chains on `ResourceKind::Sd`.
+    ("cpu", "/v1/commands"),
 ];
 
 /// The route that admits a job of `kind`, if any (see [`ADMITTING_ROUTES`]).

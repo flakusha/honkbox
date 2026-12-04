@@ -236,4 +236,10 @@ pub struct JobEvent {
     /// ran. Absent when no annotation was produced.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub annotations: Option<Vec<NsfwAnnotation>>,
+    /// Zero-based stage index within a multi-stage command job (additive).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage_index: Option<u32>,
+    /// Stable step id of the active stage within a command job (additive).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage_id: Option<String>,
 }

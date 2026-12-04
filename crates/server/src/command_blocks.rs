@@ -10,8 +10,8 @@ mod registry;
 use std::sync::LazyLock;
 
 use honkbox_api_types::{
-    BlockDescriptor, BlockEffect, BlockLimits, BlockPortType, BlockRequirement, BlockValue,
-    BlockVerification, BlockVerificationState, CommandBlocksCapability, PortDescriptor,
+    BlockDescriptor, BlockEffect, BlockLimits, BlockPortType, BlockRef, BlockRequirement,
+    BlockValue, BlockVerification, BlockVerificationState, CommandBlocksCapability, PortDescriptor,
     ScenarioDescriptor, ScenarioDescriptorList,
 };
 
@@ -27,7 +27,7 @@ pub(super) const SCENARIO_SCHEMA_VERSION: u32 = 1;
 static REGISTRY: LazyLock<BlockRegistry> = LazyLock::new(|| {
     BlockRegistry::from_descriptors(
         vec![generate_block(), edit_block(), resize_block()],
-        Vec::new(),
+        vec![refine_scenario()],
     )
     .expect("built-in command-block registry must be valid")
 });
@@ -277,6 +277,61 @@ fn resize_block() -> BlockDescriptor {
             max_cfg: None,
         },
     )
+}
+
+/// Linear three-stage scenario: `image.generate@1 -> image.resize@1 -> image.edit@1`.
+/// Registered with honest `Registered` verification until its conformance test runs.
+fn refine_scenario() -> ScenarioDescriptor {
+    ScenarioDescriptor {
+        id: "image.refine".to_owned(),
+        version: "1".to_owned(),
+        sha256: String::new(),
+        title: "Generate, resize, and refine image".to_owned(),
+        description: "Linear chain: image.generate@1 -> image.resize@1 -> image.edit@1".to_owned(),
+        blocks: vec![
+            BlockRef {
+                id: "image.generate".to_owned(),
+                version: "1".to_owned(),
+            },
+            BlockRef {
+                id: "image.resize".to_owned(),
+                version: "1".to_owned(),
+            },
+            BlockRef {
+                id: "image.edit".to_owned(),
+                version: "1".to_owned(),
+            },
+        ],
+        slots: vec![
+            port("prompt", BlockPortType::Text, true),
+            port("edit_prompt", BlockPortType::Text, false),
+            port("model", BlockPortType::Model, false),
+            with_default(
+                port("size", BlockPortType::Text, false),
+                BlockValue::Text {
+                    value: "512x512".to_owned(),
+                },
+            ),
+            port("width", BlockPortType::U64, true),
+            port("height", BlockPortType::U64, true),
+            port("seed", BlockPortType::U64, false),
+            port("steps", BlockPortType::U64, false),
+            port("cfg_scale", BlockPortType::Number, false),
+            with_default(
+                port("output_format", BlockPortType::Enum, false),
+                BlockValue::Enum {
+                    value: "png".to_owned(),
+                },
+            ),
+        ],
+        outputs: vec![with_items(
+            port("artifacts", BlockPortType::ArtifactList, true),
+            4,
+        )],
+        resource_envelope: "sd.gpu.v1".to_owned(),
+        verification: registered(),
+        availability: None,
+    }
 }
 
 #[cfg(test)]

@@ -141,6 +141,8 @@ impl JobEntry {
             artifact_index: None,
             artifact_primary: None,
             annotations: None,
+            stage_index: None,
+            stage_id: None,
         }
     }
 }

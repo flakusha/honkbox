@@ -108,6 +108,16 @@ pub(crate) async fn post_command_plan_endpoint(
     respond(res, post_command_plan(&config, body).await);
 }
 
+/// Plan an already-parsed `CommandPlanRequest` against the live config and
+/// server registry (shared by `POST /v1/commands`).
+pub(crate) fn plan_request(
+    config: &AppConfig,
+    request: &CommandPlanRequest,
+) -> Result<CommandPlan, Rejection> {
+    let facts = PlanFacts::capture(config);
+    plan_with(request, &catalog::Catalog::production(), config, &facts)
+}
+
 /// Plan a request body against the server registry and the captured facts.
 pub(crate) fn plan(
     config: &AppConfig,

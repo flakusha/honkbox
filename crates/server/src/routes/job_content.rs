@@ -69,6 +69,7 @@ pub(super) fn content_type_for_name(name: &str) -> &'static str {
         "stl" => "model/stl",
         "webp" => "image/webp",
         "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
         "ora" => "image/openraster",
         "json" => "application/json",
         _ => "application/octet-stream",
@@ -147,11 +148,15 @@ fn check_publication(dir: &Path, name: Option<&str>) -> Result<(), JobContentErr
     if published {
         return Ok(());
     }
-    let terminal = std::fs::read(dir.join("ops.json"))
+    let ops_terminal = std::fs::read(dir.join("ops.json"))
         .ok()
         .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
         .is_some_and(|ops| ops.get("outcome").is_some_and(serde_json::Value::is_string));
-    if terminal {
+    // A command bundle always writes `command.json` before returning 202 and
+    // writes `manifest.json` last on success; a missing/invalid manifest is
+    // never implicit success.
+    let command_bundle = dir.join("command.json").is_file();
+    if ops_terminal || command_bundle {
         Err(JobContentError::PublicationIncomplete)
     } else {
         Ok(())

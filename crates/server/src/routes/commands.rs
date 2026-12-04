@@ -8,6 +8,9 @@
 //! the job copy under `<data_dir>/jobs/{job_id}/command.json`, so a retry
 //! replays from disk and no 202 precedes durability.
 
+// size-allow: 960
+
+use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -15,39 +18,45 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use honkbox_api_types::{
-    CommandInput, CommandRequest, CommandResponse, CommandStageResult, ImageOpCommand,
-    ImageOpInput, OpenAiError,
+    BlockDescriptor, BlockEffect, BlockValue, CommandInput, CommandPlanInput, CommandPlanRequest,
+    CommandPlanScenario, CommandRequest, CommandResponse, CommandStage, ImageOpCommand,
+    ImageOpResize, OpenAiError,
 };
+use honkbox_residency::ResourceKind;
 use salvo::http::{HeaderMap, StatusCode};
 use salvo::prelude::{Depot, Json, Request, Response};
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use sha2::{Digest as _, Sha256};
 
 use super::command_blocks;
+use super::command_plan;
+use super::commands_exec::{
+    CommandExecDeps, ResolvedCommand, ResolvedScenarioRef, ResolvedStage, execute_command,
+};
 use super::image_ops_dedup::sha256_hex;
-use super::image_ops_exec::{ImageOpWorkError, admit_op_inputs, run_image_op_units};
 use super::middleware::consumer_id;
 use super::openai_constraints::openai_error_response;
 use super::{
     AppConfig,
     chat_prep::{admit_then_register, with_job_id},
 };
-use crate::jobs;
-use crate::jobs_registry::{self, ArtifactFrameMeta, JobGuard, JobKind, Registry};
+use crate::jobs::{self, AdmissionOutcome, parse_size};
+use crate::jobs_registry::{self, JobKind};
 use crate::salvo_support::{config, json, respond};
 
 const MAX_KEY_CHARS: usize = 128;
-const STAGES: usize = 2;
+const MAX_LINEAR_STAGES: usize = 8;
 const CLAIM_WAIT_MS: u64 = 500;
 
-type Rejection = (StatusCode, String, Option<&'static str>);
+pub(crate) type Rejection = (StatusCode, String, Option<&'static str>);
 
-/// The durable claim: canonical command hash plus the original request (the
-/// resolved plan is the request's stage list). `create_new` on `request.json`
-/// makes exactly one submitter the owner of a consumer + key.
+/// Durable idempotency claim. `create_new` on `request.json` gives exactly one
+/// submitter ownership of a `(consumer, key)` pair.
 #[derive(Debug, Serialize, Deserialize)]
 struct Claim {
     command_sha256: String,
+    plan_sha256: String,
     request: CommandRequest,
 }
 
@@ -70,81 +79,520 @@ fn now_secs() -> u64 {
         .map_or(0, |elapsed| elapsed.as_secs())
 }
 
-/// Reject-not-clamp validation: exactly two registered, executable stages,
-/// one input each, with stage 1 consuming stage 0's committed artifact.
-fn validate(req: &CommandRequest) -> Result<(), Rejection> {
-    if req.request_id.is_empty() || req.request_id.len() > MAX_KEY_CHARS {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            format!("request_id must be 1..={MAX_KEY_CHARS} characters"),
-            Some("invalid_command_request"),
-        ));
+fn bad(code: &'static str, message: impl Into<String>) -> Rejection {
+    (StatusCode::BAD_REQUEST, message.into(), Some(code))
+}
+
+fn canonical_digest(value: &serde_json::Value) -> String {
+    let bytes = serde_json::to_vec(&command_blocks::canonical(value)).unwrap_or_default();
+    sha256_hex(&Sha256::digest(bytes))
+}
+
+/// Canonical command hash: the executable command payload only (`request_id`,
+/// `Idempotency-Key`, and `client` never affect the digest).
+fn canonical_command_hash(req: &CommandRequest) -> String {
+    canonical_digest(&json!({
+        "stages": &req.stages,
+        "scenario": &req.scenario,
+        "inputs": &req.inputs,
+        "plan": &req.plan,
+    }))
+}
+
+fn block_resource_kind(block: &BlockDescriptor) -> ResourceKind {
+    if block.effects.contains(&BlockEffect::GpuWork) {
+        ResourceKind::Sd
+    } else {
+        ResourceKind::Cpu
     }
-    if req.stages.len() != STAGES {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            "a linear command needs exactly two stages; branching is unsupported until the DAG scheduler lands"
-                .to_owned(),
-            Some("unsupported_command_shape"),
-        ));
+}
+
+#[allow(clippy::too_many_lines)]
+fn validate_stage_params(
+    index: usize,
+    block: &BlockDescriptor,
+    stage: &CommandStage,
+) -> Result<(), Rejection> {
+    match block.id.as_str() {
+        "image.generate" => {
+            if index != 0 || !stage.inputs.is_empty() {
+                return Err(bad(
+                    "unsupported_command_shape",
+                    "image.generate must be the first stage with no upstream inputs",
+                ));
+            }
+            match stage.params.get("prompt") {
+                Some(BlockValue::Text { value }) if !value.trim().is_empty() => {}
+                _ => {
+                    return Err(bad(
+                        "invalid_command_request",
+                        format!("stage {index} image.generate requires non-empty text prompt"),
+                    ));
+                }
+            }
+            if let Some(BlockValue::Text { value }) = stage.params.get("size") {
+                let (w, h) = parse_size(value)
+                    .map_err(|err| bad("command_limit_exceeded", format!("size: {err}")))?;
+                let max = block.limits.max_edge_px.unwrap_or(2048);
+                if w > max || h > max {
+                    return Err(bad(
+                        "command_limit_exceeded",
+                        format!("stage {index} size {w}x{h} exceeds {max}px"),
+                    ));
+                }
+            }
+            if let Some(BlockValue::U64 { value }) = stage.params.get("steps") {
+                let max = u64::from(block.limits.max_steps.unwrap_or(100));
+                if *value == 0 || *value > max {
+                    return Err(bad(
+                        "command_limit_exceeded",
+                        format!("stage {index} steps {value} out of 1..={max}"),
+                    ));
+                }
+            }
+            if let Some(BlockValue::Number { value }) = stage.params.get("cfg_scale") {
+                let max = block.limits.max_cfg.unwrap_or(30.0);
+                if *value < 1.0 || *value > max {
+                    return Err(bad(
+                        "command_limit_exceeded",
+                        format!("stage {index} cfg_scale {value} out of 1.0..={max}"),
+                    ));
+                }
+            }
+            Ok(())
+        }
+        "image.resize" => {
+            if stage.inputs.len() != 1 {
+                return Err(bad(
+                    "unsupported_command_shape",
+                    format!("stage {index} image.resize must have exactly one input"),
+                ));
+            }
+            validate_chain_input(index, &stage.inputs[0], true)?;
+            let (w, h) = if let Some(op) = &stage.op {
+                match op {
+                    ImageOpCommand::Resize(ImageOpResize { width, height }) => {
+                        (u64::from(*width), u64::from(*height))
+                    }
+                    _ => {
+                        return Err(bad(
+                            "unsupported_command_stage",
+                            format!("stage {index} image.resize only accepts resize op"),
+                        ));
+                    }
+                }
+            } else {
+                let w = match stage.params.get("width") {
+                    Some(BlockValue::U64 { value }) => *value,
+                    _ => {
+                        return Err(bad(
+                            "invalid_command_request",
+                            format!("stage {index} image.resize requires width"),
+                        ));
+                    }
+                };
+                let h = match stage.params.get("height") {
+                    Some(BlockValue::U64 { value }) => *value,
+                    _ => {
+                        return Err(bad(
+                            "invalid_command_request",
+                            format!("stage {index} image.resize requires height"),
+                        ));
+                    }
+                };
+                (w, h)
+            };
+            let max_edge = u64::from(block.limits.max_edge_px.unwrap_or(8192));
+            let max_pixels = block.limits.max_total_pixels.unwrap_or(16_777_216);
+            if w == 0 || h == 0 || w > max_edge || h > max_edge || w.saturating_mul(h) > max_pixels
+            {
+                return Err(bad(
+                    "command_limit_exceeded",
+                    format!("stage {index} resize {w}x{h} exceeds bounds"),
+                ));
+            }
+            Ok(())
+        }
+        "image.edit" => {
+            if stage.inputs.len() != 1 {
+                return Err(bad(
+                    "unsupported_command_shape",
+                    format!("stage {index} image.edit must have exactly one input"),
+                ));
+            }
+            validate_chain_input(index, &stage.inputs[0], false)?;
+            match stage.params.get("prompt") {
+                Some(BlockValue::Text { value }) if !value.trim().is_empty() => {}
+                _ => {
+                    return Err(bad(
+                        "invalid_command_request",
+                        format!("stage {index} image.edit requires non-empty text prompt"),
+                    ));
+                }
+            }
+            if let Some(BlockValue::Text { value }) = stage.params.get("size") {
+                let (w, h) = parse_size(value)
+                    .map_err(|err| bad("command_limit_exceeded", format!("size: {err}")))?;
+                let max = block.limits.max_edge_px.unwrap_or(2048);
+                if w > max || h > max {
+                    return Err(bad(
+                        "command_limit_exceeded",
+                        format!("stage {index} edit size {w}x{h} exceeds {max}px"),
+                    ));
+                }
+            }
+            Ok(())
+        }
+        other => Err(bad(
+            "unsupported_command_stage",
+            format!("stage {index} block {other:?} is not executable in linear commands"),
+        )),
     }
-    for (index, stage) in req.stages.iter().enumerate() {
-        if command_blocks::by_version(&stage.block, &stage.version).is_none() {
-            return Err((
-                StatusCode::BAD_REQUEST,
-                format!(
-                    "stage {index} block {:?}@{} is not registered",
-                    stage.block, stage.version
-                ),
-                Some("unknown_command_block"),
+}
+
+fn validate_chain_input(
+    index: usize,
+    input: &CommandInput,
+    allow_data_uri: bool,
+) -> Result<(), Rejection> {
+    if index == 0 {
+        let valid = match input {
+            CommandInput::ArtifactId { .. } => true,
+            CommandInput::DataUri(_) => allow_data_uri,
+            CommandInput::Stage { .. } => false,
+        };
+        if !valid {
+            return Err(bad(
+                "unsupported_command_shape",
+                "stage 0 must consume a committed artifact id or allowed inline input",
             ));
         }
-        // ponytail: only the CPU resize unit is wired; generation/edit need a
-        // generation seam + command lease and land in a later slice.
-        if !matches!(stage.op, ImageOpCommand::Resize(_)) {
-            return Err((
-                StatusCode::BAD_REQUEST,
-                format!("stage {index}: only image.resize is executable in this slice"),
-                Some("unsupported_command_stage"),
-            ));
-        }
-        if stage.inputs.len() != 1 {
-            return Err((
-                StatusCode::BAD_REQUEST,
-                format!("stage {index} must have exactly one input"),
-                Some("unsupported_command_shape"),
-            ));
-        }
+        return Ok(());
     }
-    if !matches!(
-        req.stages[0].inputs[0],
-        CommandInput::DataUri(_) | CommandInput::ArtifactId { .. }
-    ) {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            "stage 0 must start from a data URI or a stored artifact id".to_owned(),
-            Some("unsupported_command_shape"),
-        ));
-    }
-    if !matches!(req.stages[1].inputs[0], CommandInput::Stage { stage: 0 }) {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            "stage 1 must consume stage 0's committed output (inputs[0] = {\"stage\":{\"stage\":0}})"
-                .to_owned(),
-            Some("unsupported_command_shape"),
+    let expected = u32::try_from(index - 1).unwrap_or(u32::MAX);
+    if !matches!(input, CommandInput::Stage { stage } if *stage == expected) {
+        return Err(bad(
+            "unsupported_command_shape",
+            format!(
+                "linear stage {index} must consume stage {expected}'s committed output; branching is unsupported until the DAG scheduler lands"
+            ),
         ));
     }
     Ok(())
 }
 
-/// Canonical command hash: the plan only. `request_id`, the `Idempotency-Key`
-/// header, and the self-declared client label never change the hash, so a
-/// retry with a fresh label still replays the first execution.
-fn canonical_hash(req: &CommandRequest) -> String {
-    let canonical = serde_json::json!({ "stages": &req.stages });
-    sha256_hex(&Sha256::digest(
-        serde_json::to_vec(&canonical).unwrap_or_default(),
-    ))
+fn resolve_linear_stages(
+    command_sha256: String,
+    scenario: Option<ResolvedScenarioRef>,
+    stages: &[CommandStage],
+) -> Result<ResolvedCommand, Rejection> {
+    if stages.is_empty() || stages.len() > MAX_LINEAR_STAGES {
+        return Err(bad(
+            "unsupported_command_shape",
+            format!("linear command must have 1..={MAX_LINEAR_STAGES} stages"),
+        ));
+    }
+    let mut resolved_stages = Vec::with_capacity(stages.len());
+    let mut has_gpu = false;
+    let mut has_cpu = false;
+    for (index, stage) in stages.iter().enumerate() {
+        let Some(block) = command_blocks::by_version(&stage.block, &stage.version) else {
+            return Err(bad(
+                "unknown_command_block",
+                format!(
+                    "stage {index} block {:?}@{} is not registered",
+                    stage.block, stage.version
+                ),
+            ));
+        };
+        if let Some(pin) = stage.sha256.as_deref()
+            && pin != block.sha256
+        {
+            return Err((
+                StatusCode::CONFLICT,
+                format!(
+                    "stage {index} digest pin does not match {}@{}",
+                    block.id, block.version
+                ),
+                Some("command_block_digest_mismatch"),
+            ));
+        }
+        validate_stage_params(index, block, stage)?;
+        let kind = block_resource_kind(block);
+        if kind == ResourceKind::Sd {
+            has_gpu = true;
+        } else {
+            has_cpu = true;
+        }
+        let step_id = stage.id.clone().unwrap_or_else(|| format!("stage_{index}"));
+        resolved_stages.push(ResolvedStage {
+            index: u32::try_from(index).unwrap_or(u32::MAX),
+            step_id,
+            block: block.id.clone(),
+            version: block.version.clone(),
+            block_sha256: block.sha256.clone(),
+            resource_profile: block.resource_profile.clone(),
+            resource_kind: kind,
+            op: stage.op.clone(),
+            params: stage.params.clone(),
+            inputs: stage.inputs.clone(),
+        });
+    }
+    let lease_kind = if has_gpu {
+        ResourceKind::Sd
+    } else {
+        ResourceKind::Cpu
+    };
+    let mut warnings = Vec::new();
+    if has_gpu && has_cpu {
+        warnings.push(
+            "p0_scheduling_ceiling: ResourceKind::Sd lease held across CPU image.resize stage"
+                .to_owned(),
+        );
+    }
+    let plan_sha256 = canonical_digest(&json!({
+        "scenario": &scenario,
+        "stages": &resolved_stages,
+    }));
+    Ok(ResolvedCommand {
+        command_sha256,
+        plan_sha256,
+        scenario,
+        stages: resolved_stages,
+        warnings,
+        lease_kind,
+    })
+}
+
+fn expand_scenario(
+    command_sha256: String,
+    scenario_req: &CommandPlanScenario,
+    inputs: &BTreeMap<String, BlockValue>,
+) -> Result<ResolvedCommand, Rejection> {
+    let Some(descriptor) =
+        command_blocks::by_scenario_version(&scenario_req.id, &scenario_req.version)
+    else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            format!(
+                "scenario {}@{} is not registered",
+                scenario_req.id, scenario_req.version
+            ),
+            Some("unknown_scenario_version"),
+        ));
+    };
+    if let Some(pin) = scenario_req.sha256.as_deref()
+        && pin != descriptor.sha256
+    {
+        return Err((
+            StatusCode::CONFLICT,
+            format!(
+                "scenario {}@{} digest pin mismatch",
+                descriptor.id, descriptor.version
+            ),
+            Some("command_scenario_digest_mismatch"),
+        ));
+    }
+    if descriptor.id != "image.refine" || descriptor.version != "1" {
+        return Err(bad(
+            "unsupported_command_stage",
+            format!(
+                "scenario {}@{} has no linear executor",
+                descriptor.id, descriptor.version
+            ),
+        ));
+    }
+    let prompt = inputs.get("prompt").cloned().ok_or_else(|| {
+        bad(
+            "command_required_input_missing",
+            "scenario image.refine@1 requires prompt",
+        )
+    })?;
+    let width = inputs.get("width").cloned().ok_or_else(|| {
+        bad(
+            "command_required_input_missing",
+            "scenario image.refine@1 requires width",
+        )
+    })?;
+    let height = inputs.get("height").cloned().ok_or_else(|| {
+        bad(
+            "command_required_input_missing",
+            "scenario image.refine@1 requires height",
+        )
+    })?;
+    let edit_prompt = inputs
+        .get("edit_prompt")
+        .cloned()
+        .unwrap_or_else(|| prompt.clone());
+    let mut gen_params = BTreeMap::new();
+    gen_params.insert("prompt".to_owned(), prompt);
+    for key in [
+        "model",
+        "size",
+        "seed",
+        "steps",
+        "cfg_scale",
+        "output_format",
+    ] {
+        if let Some(val) = inputs.get(key) {
+            gen_params.insert(key.to_owned(), val.clone());
+        }
+    }
+    let mut resize_params = BTreeMap::new();
+    resize_params.insert("width".to_owned(), width);
+    resize_params.insert("height".to_owned(), height);
+    if let Some(val) = inputs.get("output_format") {
+        resize_params.insert("output_format".to_owned(), val.clone());
+    }
+    let mut edit_params = BTreeMap::new();
+    edit_params.insert("prompt".to_owned(), edit_prompt);
+    for key in ["model", "seed", "output_format"] {
+        if let Some(val) = inputs.get(key) {
+            edit_params.insert(key.to_owned(), val.clone());
+        }
+    }
+    let stages = vec![
+        CommandStage {
+            id: Some("generate".to_owned()),
+            block: "image.generate".to_owned(),
+            version: "1".to_owned(),
+            sha256: None,
+            op: None,
+            params: gen_params,
+            inputs: Vec::new(),
+        },
+        CommandStage {
+            id: Some("resize".to_owned()),
+            block: "image.resize".to_owned(),
+            version: "1".to_owned(),
+            sha256: None,
+            op: None,
+            params: resize_params,
+            inputs: vec![CommandInput::Stage { stage: 0 }],
+        },
+        CommandStage {
+            id: Some("edit".to_owned()),
+            block: "image.edit".to_owned(),
+            version: "1".to_owned(),
+            sha256: None,
+            op: None,
+            params: edit_params,
+            inputs: vec![CommandInput::Stage { stage: 1 }],
+        },
+    ];
+    resolve_linear_stages(
+        command_sha256,
+        Some(ResolvedScenarioRef {
+            id: descriptor.id.clone(),
+            version: descriptor.version.clone(),
+            sha256: descriptor.sha256.clone(),
+        }),
+        &stages,
+    )
+}
+
+fn resolve_from_plan(
+    config: &AppConfig,
+    command_sha256: String,
+    plan_req: &CommandPlanRequest,
+) -> Result<ResolvedCommand, Rejection> {
+    let planned = command_plan::plan_request(config, plan_req)
+        .map_err(|(status, msg, code)| (status, msg, Some(code)))?;
+    if let Some(sc) = &plan_req.scenario {
+        return expand_scenario(command_sha256, sc, &plan_req.inputs);
+    }
+    for (idx, stage) in planned.stages.iter().enumerate() {
+        if idx == 0 {
+            if !stage.depends_on.is_empty() {
+                return Err(bad(
+                    "unsupported_command_shape",
+                    "first stage cannot depend on another stage",
+                ));
+            }
+        } else {
+            let prev = &planned.stages[idx - 1].step;
+            if stage.depends_on.len() != 1 || stage.depends_on[0] != *prev {
+                return Err(bad(
+                    "unsupported_command_shape",
+                    "branching or non-linear DAGs are unsupported until the DAG scheduler lands",
+                ));
+            }
+        }
+    }
+    let mut stages = Vec::with_capacity(planned.stages.len());
+    for (idx, planned_stage) in planned.stages.iter().enumerate() {
+        let step = plan_req
+            .steps
+            .iter()
+            .find(|s| s.id == planned_stage.step)
+            .ok_or_else(|| {
+                bad(
+                    "invalid_command_request",
+                    "planned step missing from request",
+                )
+            })?;
+        let mut params = BTreeMap::new();
+        let mut inputs = Vec::new();
+        for (port, input) in &step.inputs {
+            match input {
+                CommandPlanInput::Value { value } => {
+                    if port == "image" {
+                        if let BlockValue::Artifact { artifact_id } = value {
+                            inputs.push(CommandInput::ArtifactId {
+                                artifact_id: artifact_id.clone(),
+                            });
+                        }
+                    } else {
+                        params.insert(port.clone(), value.clone());
+                    }
+                }
+                CommandPlanInput::Ref { .. } => {
+                    let prev = u32::try_from(idx.saturating_sub(1)).unwrap_or(0);
+                    inputs.push(CommandInput::Stage { stage: prev });
+                }
+            }
+        }
+        stages.push(CommandStage {
+            id: Some(step.id.clone()),
+            block: step.block.clone(),
+            version: step.version.clone(),
+            sha256: step.sha256.clone(),
+            op: None,
+            params,
+            inputs,
+        });
+    }
+    resolve_linear_stages(command_sha256, None, &stages)
+}
+
+/// Validate and resolve a `CommandRequest` into an immutable linear command.
+pub(crate) fn resolve_request(
+    config: &AppConfig,
+    req: &CommandRequest,
+) -> Result<ResolvedCommand, Rejection> {
+    let mode_count = usize::from(!req.stages.is_empty())
+        + usize::from(req.scenario.is_some())
+        + usize::from(req.plan.is_some());
+    if mode_count != 1 {
+        return Err(bad(
+            "unsupported_command_shape",
+            "supply exactly one of `stages`, `scenario`, or `plan`",
+        ));
+    }
+    if req.scenario.is_none() && !req.inputs.is_empty() {
+        return Err(bad(
+            "invalid_command_request",
+            "`inputs` is only valid with `scenario`",
+        ));
+    }
+    let command_sha256 = canonical_command_hash(req);
+    if let Some(plan_req) = &req.plan {
+        resolve_from_plan(config, command_sha256, plan_req)
+    } else if let Some(scenario) = &req.scenario {
+        expand_scenario(command_sha256, scenario, &req.inputs)
+    } else {
+        resolve_linear_stages(command_sha256, None, &req.stages)
+    }
 }
 
 fn json_response<T: Serialize + Send>(value: T) -> Response {
@@ -235,17 +683,67 @@ fn reserve(dir: &Path, claim: &Claim) -> Result<Reservation, Rejection> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn persist_accepted(
-    data_dir: &Path,
-    dir: &Path,
+    bundle_dir: &Path,
+    claim_dir: &Path,
     job_id: &str,
+    bundle_id: &str,
     claim: &Claim,
+    resolved: &ResolvedCommand,
     accepted: &Accepted,
 ) -> Result<(), Rejection> {
-    let claim_bytes = serde_json::to_vec(claim).map_err(|error| {
+    fs::create_dir_all(bundle_dir).map_err(|error| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
-            format!("cannot encode command plan: {error}"),
+            format!("cannot create command bundle dir: {error}"),
+            None,
+        )
+    })?;
+    let command_doc = json!({
+        "schema": "honkbox.command.record.v1",
+        "job_id": job_id,
+        "bundle": bundle_id,
+        "command_sha256": resolved.command_sha256,
+        "plan_sha256": resolved.plan_sha256,
+        "original_command": claim.request,
+        "resolved_plan": resolved,
+    });
+    let command_bytes = serde_json::to_vec_pretty(&command_doc).map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("cannot encode command record: {error}"),
+            None,
+        )
+    })?;
+    jobs::write_atomic(bundle_dir, "command.json", &command_bytes).map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("cannot persist command plan: {error}"),
+            None,
+        )
+    })?;
+    let initial_status = json!({
+        "schema": "honkbox.command.status.v1",
+        "job_id": job_id,
+        "bundle": bundle_id,
+        "command_sha256": resolved.command_sha256,
+        "plan_sha256": resolved.plan_sha256,
+        "status": "accepted",
+        "outcome": serde_json::Value::Null,
+        "warnings": resolved.warnings,
+    });
+    let status_bytes = serde_json::to_vec_pretty(&initial_status).map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("cannot encode command status: {error}"),
+            None,
+        )
+    })?;
+    jobs::write_atomic(bundle_dir, "status.json", &status_bytes).map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("cannot persist command status: {error}"),
             None,
         )
     })?;
@@ -256,137 +754,13 @@ fn persist_accepted(
             None,
         )
     })?;
-    jobs::write_atomic(dir, "response.json", &accepted_bytes).map_err(|error| {
+    jobs::write_atomic(claim_dir, "response.json", &accepted_bytes).map_err(|error| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("cannot persist command response: {error}"),
             None,
         )
-    })?;
-    let job_dir = data_dir.join("jobs").join(job_id);
-    fs::create_dir_all(&job_dir).map_err(|error| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("cannot create command job dir: {error}"),
-            None,
-        )
-    })?;
-    jobs::write_atomic(&job_dir, "command.json", &claim_bytes).map_err(|error| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("cannot persist command plan: {error}"),
-            None,
-        )
     })
-}
-
-fn work_error_message(error: ImageOpWorkError) -> String {
-    match error {
-        ImageOpWorkError::Cancelled { completed } => {
-            format!("command cancelled after {completed} unit(s)")
-        }
-        ImageOpWorkError::Bad { message, .. } | ImageOpWorkError::Failed(message) => message,
-    }
-}
-
-/// Execute the two stages in plan order, promoting each output before the
-/// dependent stage admits it. `registry` is injected so tests use a local
-/// registry instead of the process-global one.
-#[allow(
-    clippy::cast_possible_truncation,
-    reason = "validate() fixes two stages with one input each; indices fit u32"
-)]
-async fn execute_plan(
-    registry: &Registry,
-    artifacts: &Arc<crate::artifacts::Registry>,
-    data_dir: Option<&Path>,
-    req: &CommandRequest,
-    job: &JobGuard,
-) -> Result<Vec<CommandStageResult>, String> {
-    let token = job.token().clone();
-    let job_id = job.id().to_owned();
-    let format = honkbox_sd_core::OutputFormat::Png;
-    let mut upstream: Option<String> = None;
-    let mut results = Vec::with_capacity(req.stages.len());
-    for (index, stage) in req.stages.iter().enumerate() {
-        if token.is_cancelled() {
-            return Err(format!("job {job_id} cancelled before stage {index}"));
-        }
-        registry.emit_progress(job.id(), index as u32, req.stages.len() as u32);
-        let mut inputs = Vec::with_capacity(stage.inputs.len());
-        for input in &stage.inputs {
-            inputs.push(match input {
-                CommandInput::DataUri(uri) => ImageOpInput::DataUri(uri.clone()),
-                CommandInput::ArtifactId { artifact_id } => ImageOpInput::ArtifactId {
-                    artifact_id: artifact_id.clone(),
-                },
-                CommandInput::Stage { stage } => {
-                    let id = upstream.as_ref().ok_or_else(|| {
-                        format!("stage {index} references missing upstream stage {stage}")
-                    })?;
-                    ImageOpInput::ArtifactId {
-                        artifact_id: id.clone(),
-                    }
-                }
-            });
-        }
-        let admitted = tokio::task::spawn_blocking({
-            let inputs = inputs.clone();
-            let artifacts = Arc::clone(artifacts);
-            let data_dir = data_dir.map(ToOwned::to_owned);
-            move || admit_op_inputs(&inputs, data_dir.as_deref(), &artifacts)
-        })
-        .await
-        .map_err(|error| format!("stage {index} admission worker failed: {error}"))?
-        .map_err(work_error_message)?;
-        let (units, _) = tokio::task::spawn_blocking({
-            let command = stage.op.clone();
-            let token = token.clone();
-            let artifacts = Arc::clone(artifacts);
-            let job_id = job_id.clone();
-            move || {
-                run_image_op_units(
-                    &command, &admitted, format, None, &token, &artifacts, &job_id,
-                )
-            }
-        })
-        .await
-        .map_err(|error| format!("stage {index} execution worker failed: {error}"))?
-        .map_err(work_error_message)?;
-        let mut first = None;
-        for (output_index, unit) in units.into_iter().enumerate() {
-            let info = artifacts
-                .put_bytes(&unit.bytes, format.mime())
-                .map_err(|error| format!("stage {index} artifact promotion failed: {error}"))?;
-            let name = format!("command_{index:02}_{output_index:02}");
-            registry.emit_result(
-                job.id(),
-                &info.id,
-                &info.sha256,
-                info.size_bytes,
-                ArtifactFrameMeta {
-                    name: &name,
-                    kind: "output",
-                    index: (index * 8 + output_index) as u32,
-                    primary: output_index == 0,
-                },
-            );
-            if first.is_none() {
-                first = Some(CommandStageResult {
-                    stage: index as u32,
-                    block: stage.block.clone(),
-                    version: stage.version.clone(),
-                    artifact_id: info.id,
-                    sha256: info.sha256,
-                    size_bytes: info.size_bytes,
-                });
-            }
-        }
-        let result = first.ok_or_else(|| format!("stage {index} produced no output"))?;
-        upstream = Some(result.artifact_id.clone());
-        results.push(result);
-    }
-    Ok(results)
 }
 
 /// Effective idempotency key: the `Idempotency-Key` header when present,
@@ -426,11 +800,12 @@ pub(crate) async fn post_commands(
     headers: &HeaderMap,
     req: CommandRequest,
 ) -> Response {
-    if let Err((status, message, code)) = validate(&req) {
-        return openai_error_response(status, message, code);
-    }
     let key = match request_key(headers, &req) {
         Ok(key) => key,
+        Err((status, message, code)) => return openai_error_response(status, message, code),
+    };
+    let resolved = match resolve_request(config, &req) {
+        Ok(resolved) => resolved,
         Err((status, message, code)) => return openai_error_response(status, message, code),
     };
     let Some(data_dir) = config.data_dir.clone() else {
@@ -440,9 +815,9 @@ pub(crate) async fn post_commands(
             Some("commands_unavailable"),
         );
     };
-    let command_sha256 = canonical_hash(&req);
     let claim = Claim {
-        command_sha256: command_sha256.clone(),
+        command_sha256: resolved.command_sha256.clone(),
+        plan_sha256: resolved.plan_sha256.clone(),
         request: req.clone(),
     };
     let dir = match claim_dir(&data_dir, &consumer_id(headers), &key) {
@@ -467,9 +842,9 @@ pub(crate) async fn post_commands(
         Reservation::Execute => {
             let (lease, job) = match admit_then_register(
                 jobs_registry::global(),
-                crate::admission::acquire(honkbox_residency::ResourceKind::Cpu).await,
+                crate::admission::acquire(resolved.lease_kind).await,
                 JobKind::Command,
-                None,
+                config.sd_model.clone(),
                 true,
             ) {
                 Ok(pair) => pair,
@@ -478,52 +853,74 @@ pub(crate) async fn post_commands(
                 }
             };
             let job_id = job.id().to_owned();
+            let bundle_id = job_id
+                .strip_prefix("job_")
+                .map_or_else(|| ulid::Ulid::new().to_string(), ToOwned::to_owned);
+            let bundle_dir = data_dir.join("jobs").join(&bundle_id);
             let accepted = CommandResponse {
                 created: now_secs(),
                 job_id: job_id.clone(),
+                bundle: Some(bundle_id.clone()),
                 request_id: key.clone(),
-                command_sha256: command_sha256.clone(),
-                plan_sha256: command_sha256,
+                command_sha256: resolved.command_sha256.clone(),
+                plan_sha256: resolved.plan_sha256.clone(),
                 status: "accepted".to_owned(),
                 stages: None,
+                stage_records: None,
+                warnings: resolved.warnings.clone(),
                 error: None,
             };
             let durable = Accepted {
                 command_sha256: claim.command_sha256.clone(),
                 response: accepted.clone(),
             };
-            if let Err((status, message, code)) =
-                persist_accepted(&data_dir, &dir, &job_id, &claim, &durable)
-            {
+            if let Err((status, message, code)) = persist_accepted(
+                &bundle_dir,
+                &dir,
+                &job_id,
+                &bundle_id,
+                &claim,
+                &resolved,
+                &durable,
+            ) {
                 drop(job);
                 return openai_error_response(status, message, code);
             }
             let cfg = config.clone();
-            let cmd = req.clone();
             let recorded = durable;
             let response_dir = dir.clone();
             tokio::spawn(async move {
-                let _lease = lease; // hold the CPU admission slot until the plan finishes
-                let outcome = execute_plan(
-                    jobs_registry::global(),
-                    &cfg.artifacts,
-                    cfg.data_dir.as_deref(),
-                    &cmd,
+                let _lease = lease;
+                let deps = CommandExecDeps {
+                    registry: jobs_registry::global(),
+                    artifacts: &cfg.artifacts,
+                    sd: Arc::clone(&cfg.sd),
+                    data_dir: cfg.data_dir.as_deref(),
+                    sd_model: cfg.sd_model.clone(),
+                    catalog: cfg.catalog_snapshot(),
+                };
+                let exec = execute_command(
+                    &deps,
+                    &resolved,
                     &job,
+                    &bundle_id,
+                    &bundle_dir,
+                    AdmissionOutcome::AcquiredFast,
                 )
                 .await;
                 let mut final_response = recorded.response;
-                match outcome {
-                    Ok(stages) => {
-                        "completed".clone_into(&mut final_response.status);
-                        final_response.stages = Some(stages);
-                    }
-                    Err(message) => {
-                        "failed".clone_into(&mut final_response.status);
-                        final_response.error = Some(message);
-                    }
+                final_response.status = exec.status;
+                if !exec.stages.is_empty() {
+                    final_response.stages = Some(exec.stages);
                 }
-                if let Ok(bytes) = serde_json::to_vec(&final_response) {
+                final_response.stage_records = Some(exec.stage_records);
+                final_response.warnings = exec.warnings;
+                final_response.error = exec.error;
+                let settled = Accepted {
+                    command_sha256: recorded.command_sha256,
+                    response: final_response,
+                };
+                if let Ok(bytes) = serde_json::to_vec(&settled) {
                     let _ = jobs::write_atomic(&response_dir, "response.json", &bytes);
                 }
             });

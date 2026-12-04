@@ -436,7 +436,7 @@ async fn registry_and_semantics_rejections_are_named() {
             "command_block_digest_mismatch",
         ),
         (
-            json!({"schema": "honkbox.command.v1", "scenario": {"id": "image.refine", "version": "1"}}),
+            json!({"schema": "honkbox.command.v1", "scenario": {"id": "image.refine", "version": "2"}}),
             StatusCode::NOT_FOUND,
             "unknown_scenario_version",
         ),

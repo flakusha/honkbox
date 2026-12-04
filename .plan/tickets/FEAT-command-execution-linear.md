@@ -1,6 +1,6 @@
 # FEAT: Linear block-command execution
 
-Status: proposed
+Status: in-progress
 Priority: P0
 Epic: epic-full-ai-cycle
 Owner: unassigned
@@ -56,5 +56,30 @@ Protocol tests construct local `Registry::default()` and `Ledger::new()` and pas
 - Automatic crash resume or exactly-once external side effects.
 
 
+
+## Outcome
+
+written, UNVERIFIED (no build/test by operator order).
+
+Implemented full linear command execution on top of master's initial C3 slice and command planner:
+- `crates/api-types/src/api/commands.rs`, `crates/api-types/src/api/jobs.rs`, `crates/api-types/src/tests.rs`, `crates/server/src/routes/openapi.rs`: extended `CommandRequest` / `CommandStage` / `CommandResponse` for linear `image.generate` / `image.resize` / `image.edit` chains, `image.refine@1` scenario invocations, and linear `CommandPlanRequest` inputs; added `CommandStageRecord` and additive `JobEvent::{stage_index, stage_id}`.
+- `crates/server/src/routes/commands.rs` & `crates/server/src/routes/commands_exec.rs`: linear validation (branching rejected with `unsupported_command_shape`), durable persistence of `command.json` + initial `status.json` under `<data_dir>/jobs/<bundle>/` and `response.json` before 202, coarse `ResourceKind::Sd` lease for GPU chains (with honest P0 scheduling-ceiling warning when held across CPU resize) or `ResourceKind::Cpu` for CPU-only chains, sequential execution via `generate_image_bytes_typed` and `run_image_op_units`, atomic stage artifact commit, stage-tagged `job_progress`/`job_result` events, honest 3-way cancellation (`cancelled_before_start`, `cancelled_between_stages`, `cancelled_in_stage`), path-free `manifest.json` written last on success only, and fixed post-settlement idempotency replay envelope (`Accepted`).
+- `crates/server/src/routes/job_content.rs`: command bundles (`command.json` without a valid `manifest.json`) yield HTTP 409 `publication_incomplete` while keeping `status.json` readable.
+- `crates/server/src/metrics.rs`, `crates/server/src/routes/capabilities.rs`, `crates/server/src/command_blocks.rs`: wired `command` into `JOB_KIND_LABELS`, added `("cpu", "/v1/commands")` to `ADMITTING_ROUTES`, and registered `image.refine@1` scenario descriptor.
+- Tests updated/added in `crates/server/tests/command_execution.rs`, `crates/server/tests/blocks.rs`, `crates/server/tests/command_plan.rs`, `crates/server/src/command_blocks/tests.rs`, and `crates/server/src/metrics/tests.rs`.
+
+Finalization commands:
+- `cargo test --locked -p honkbox-api-types`
+- `cargo test --locked -p honkbox-server --test command_execution`
+- `cargo test --locked -p honkbox-server --test blocks`
+- `cargo test --locked -p honkbox-server --test command_plan`
+- `cargo test --locked -p honkbox-server --test job_content`
+- `cargo test --locked -p honkbox-server --test capabilities`
+- `cargo clippy --workspace --all-targets -- -D warnings`
+- `bun run codegen` and `bun run codegen:check`
+
+Known risks:
+- Code and tests are UNRUN; `packages/web-ui/src/gen/` requires `bun run codegen` at finalization for `CommandStageRecord` and additive fields on `CommandRequest`/`CommandStage`/`CommandResponse`/`JobEvent`.
+- `image.refine@1` stays `verification.state = registered` (honest) until its stub conformance test runs at finalization.
 
 git issue: 99b738b
