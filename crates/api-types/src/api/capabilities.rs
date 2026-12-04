@@ -4,6 +4,12 @@ use super::{
     CommandBlocksCapability, ExternalToolsCapability, ImageOpsCapability, LlamaCacheStatus,
     RealtimeTransport, RecognitionFeature, Serialize, TS, ToSchema, TokenizeCapability,
     ToolCallingCapability,
+    CancelCheckpointsCapability, CommandBlocksCapability, ExternalToolsCapability,
+    ImageOpsCapability, RecognitionFeature, Serialize, TS, ToSchema, TokenizeCapability,
+};
+
+
+//! DTOs split out of the crate root; re-exported there for a flat API.
 };
 
 /// Wire-contract version of the HTTP API (surfaced as `api_version` on
@@ -45,24 +51,30 @@ pub struct Capabilities {
     /// Wire-contract version (`"v1"`); see the version policy above.
     pub api_version: String,
     /// Server identity (name + crate version).
+
     pub server: ServerInfo,
     /// Feature flags derived from compile features, runtime config, and the
     /// live catalog.
+
     pub features: FeatureFlags,
     /// Image containers accepted on ingest and producible on output, with
     /// the size/quality limits the server actually enforces.
+
     pub formats: Formats,
     /// Auth mode in effect (`"none"` or `"bearer"`); the key VALUE is never
     /// exposed.
+
     pub auth: AuthCapabilities,
     /// Resource-ledger admission knobs a client needs to plan retries:
     /// per-kind queue caps, the queue wait bound, and the `Retry-After`
     /// hint the server's 429s carry.
+
     pub queue: QueueCapabilities,
     /// CPU image-ops surface (`POST /v1/image-ops`): the supported op
     /// vocabulary. Present whenever the ops route is compiled (always
     /// today) — additive optional field per the version policy above.
     #[serde(skip_serializing_if = "Option::is_none")]
+
     pub image_ops: Option<ImageOpsCapability>,
     /// Managed llama-server persistent prompt cache (additive optional field):
     /// present only once the app has been started at least once, because the
@@ -75,49 +87,59 @@ pub struct Capabilities {
     /// are mounted (always today) — additive optional field per the
     /// version policy above.
     #[serde(skip_serializing_if = "Option::is_none")]
+
     pub tools: Option<ToolCallingCapability>,
     /// Recognition surface (`POST /v1/recognize`): probe-driven flags per
     /// kind. Present whenever the recognize route is mounted (always
     /// today) — additive optional field per the version policy above.
     #[serde(skip_serializing_if = "Option::is_none")]
+
     pub recognition: Option<RecognitionFeature>,
     /// Externally discovered engines (`GET /v1/external-tools`): versions,
     /// probed capabilities and honest availability reasons. Additive optional
     /// field per the version policy above.
     #[serde(skip_serializing_if = "Option::is_none")]
+
     pub external_tools: Option<ExternalToolsCapability>,
     /// Local storage surface: whether a data dir is configured, so a client
     /// can probe artifact delivery before using it. Additive optional field
     /// per the version policy above.
     #[serde(skip_serializing_if = "Option::is_none")]
+
     pub storage: Option<StorageCapability>,
     /// Texture post-processing surface (`oiiotool`/`maketx`): whether the
     /// server can run texture conversion passes, and which tool versions
     /// are present. Additive optional field per the version policy above.
     #[serde(skip_serializing_if = "Option::is_none")]
+
     pub texture_postprocess: Option<TexturePostprocessCapability>,
     /// NSFW classification surface: the policy in effect, the model
     /// version, and the score threshold. Additive optional field per the
     /// version policy above.
     #[serde(skip_serializing_if = "Option::is_none")]
+
     pub nsfw: Option<NsfwCapability>,
     /// External mesh surface: what is enabled, which upstreams and models
     /// are known, and how fresh the observation is. Additive optional field
     /// per the version policy above.
     #[serde(skip_serializing_if = "Option::is_none")]
+
     pub mesh: Option<MeshExternalCapability>,
     /// Signed-URL delivery surface: whether signed URLs are enabled and
     /// their time-to-live. Additive optional field per the version policy
     /// above.
     #[serde(skip_serializing_if = "Option::is_none")]
+
     pub signed_urls: Option<SignedUrlCapability>,
     /// Scope surface: whether scoped credentials are enabled and which
     /// scopes exist. Additive optional field per the version policy above.
     #[serde(skip_serializing_if = "Option::is_none")]
+
     pub scopes: Option<ScopeCapability>,
     /// Machine-readable model/asset license records from the live curated
     /// catalog. Additive optional field per the version policy above.
     #[serde(skip_serializing_if = "Option::is_none")]
+
     pub licenses: Option<LicenseCapability>,
     /// Enforced Blender job bounds (`POST /v1/jobs/blender`): the input-byte
     /// cap, the output-byte cap and the wall-clock timeout bounds the route
@@ -125,6 +147,7 @@ pub struct Capabilities {
     /// cannot drift from the enforcement. Additive optional field per the
     /// version policy above.
     #[serde(skip_serializing_if = "Option::is_none")]
+
     pub blender_limits: Option<BlenderLimitsCapability>,
     /// Enforced `OpenSCAD` prop-job bounds (`POST /v1/jobs/openscad`): output
     /// bytes, wall-clock timeouts, dimensions and cylinder resolution. The
@@ -132,18 +155,26 @@ pub struct Capabilities {
     /// cannot drift from enforcement. Additive optional field per the API
     /// version policy above.
     #[serde(skip_serializing_if = "Option::is_none")]
+
     pub openscad_limits: Option<OpenScadLimitsCapability>,
     /// Command-block registry surface: registered ids derived from the
     /// server-owned catalog, NOT a runtime-availability claim. Additive
     /// optional field per the version policy above.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub command_blocks: Option<CommandBlocksCapability>,
 
+    pub command_blocks: Option<CommandBlocksCapability>,
     /// Tokenize route advertisement (`POST /v1/tokenize`): whether the
     /// configured chat backend implements the tokenizer seam. Additive
     /// optional field per the version policy above.
     #[serde(skip_serializing_if = "Option::is_none")]
+
     pub tokenize: Option<TokenizeCapability>,
+    /// Cancel checkpoint taxonomy (`TASK-cancel-checkpoint-taxonomy`): one
+    /// row per job kind naming where a cancel mark can stop it, whether
+    /// `interruptible` is true, and the resulting disposition. Additive
+    /// optional field per the version policy above.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cancel_checkpoints: Option<CancelCheckpointsCapability>,
     /// Where the generated `OpenAPI` document lives.
     pub openapi: String,
     /// Where the model catalog lives.

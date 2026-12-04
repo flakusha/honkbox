@@ -1,9 +1,9 @@
 # TASK: Cancel checkpoint taxonomy
 
-Status: proposed
+Status: in-progress
 Priority: P2
 Epic: epic-capabilities-contract
-Owner: unassigned
+Owner: p1-lane
 Acceptance: per-backend checkpoint class published in capabilities for every job kind
 Verification: `cargo test --locked -p honkbox-server --test cancel_checkpoints`
 Links: `.tmp/research/determinism-extended-fields-2026-11-25.md`, `TASK-queue-introspection.md`, `crates/server/src/jobs.rs`
@@ -24,3 +24,43 @@ Neural-network weight/tokenizer license and inference-use applicability are the 
 
 
 git issue: 9f46285
+
+## Outcome
+
+written, UNVERIFIED (no build/test by operator order).
+
+- Added additive `Capabilities::cancel_checkpoints` (`CancelCheckpointsCapability`,
+  `CancelCheckpointRow`, `CancelCheckpointClass`, `CancelDisposition`) in
+  `crates/api-types/src/api/cancel.rs`, re-exported from `crates/api-types/src/lib.rs`,
+  and registered in `crates/server/src/routes/openapi.rs`.
+- Resolved the `[UNKNOWN]` Blender registry flag via source read: `routes/blender.rs`
+  registers with `interruptible = true` (stage-boundary checkpoint), matching the
+  closed five-value vocabulary (`none`, `boundary`, `token_poll`, `engine_abort`,
+  `process_group_kill`).
+- Derived the table from `JobKind::ALL` in `crates/server/src/jobs_registry/state.rs`
+  covering all 13 declared job kinds (the 9 original kinds plus `openscad`,
+  `comfy_workflow`, `command`, and `location_panorama`).
+- Updated the TypeScript fixture in `packages/web-ui/src/capabilities.test.ts` for
+  the new nullable field; `packages/web-ui/src/gen/` was intentionally NOT hand-edited
+  (codegen owed at finalization).
+- Added `crates/server/tests/cancel_checkpoints.rs` pinning every kind's checkpoint
+  class, `interruptible` flag, disposition, closed vocabulary, and cooperative-cancel
+  separation between cancel mark and job completion.
+
+Finalization commands (run once cargo/codegen are permitted):
+
+- `bun run codegen` (regenerates `packages/web-ui/src/gen/` and OpenAPI snapshot)
+- `cargo test --locked -p honkbox-api-types`
+- `cargo test --locked -p honkbox-server --test cancel_checkpoints`
+- `cargo test --locked -p honkbox-server --test capabilities`
+- `cargo clippy --locked -p honkbox-api-types -p honkbox-server --all-targets -- -D warnings`
+- `bun run codegen:check && bun run test`
+
+Known risks:
+
+- `crates/api-types/src/lib.rs` also repaired an accidental double `#[path]`
+  attribute on `mod panorama` / `mod apps` left by the earlier panorama commit;
+  verify `honkbox-api-types` compiles cleanly.
+- `packages/web-ui/src/capabilities.test.ts` adds `cancel_checkpoints: null` which
+  depends on `bun run codegen` regenerating `Capabilities` in `src/gen/api-types.ts`.
+

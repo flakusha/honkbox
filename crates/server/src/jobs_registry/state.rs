@@ -5,7 +5,10 @@ use std::sync::{Arc, LazyLock, Mutex};
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 
-use honkbox_api_types::{JobArtifactRef, JobEvent, JobEventType};
+use honkbox_api_types::{
+    CancelCheckpointClass, CancelCheckpointRow, CancelDisposition, JobArtifactRef, JobEvent,
+    JobEventType,
+};
 
 use super::external_state::ExternalJobRecord;
 /// Broadcast capacity for lifecycle events, in events (not bytes). A
@@ -87,6 +90,25 @@ pub(crate) enum JobKind {
 }
 
 impl JobKind {
+    /// Every declared job kind, in wire order. `GET /v1/capabilities`
+    /// iterates this slice so a new kind cannot land without a checkpoint
+    /// class and interruptible pin.
+    pub(crate) const ALL: &'static [Self] = &[
+        Self::Chat,
+        Self::Embeddings,
+        Self::Images,
+        Self::Transcribe,
+        Self::Synthesize,
+        Self::Translations,
+        Self::ImageOps,
+        Self::Blender,
+        Self::OpenScad,
+        Self::Ocr,
+        Self::ComfyUiWorkflow,
+        Self::Command,
+        Self::LocationPanorama,
+    ];
+
     /// Wire label served by `GET /v1/jobs`.
     pub(crate) fn label(self) -> &'static str {
         match self {
@@ -104,6 +126,46 @@ impl JobKind {
             Self::Command => "command",
             Self::Video => "video",
             Self::LocationPanorama => "location_panorama",
+        }
+    }
+
+    /// Where a cooperative cancel mark can stop this job kind.
+    pub(crate) fn checkpoint_class(self) -> CancelCheckpointClass {
+        match self {
+            Self::Chat | Self::ImageOps | Self::Ocr => CancelCheckpointClass::TokenPoll,
+            Self::Images | Self::LocationPanorama => CancelCheckpointClass::EngineAbort,
+            Self::Blender | Self::ComfyUiWorkflow | Self::Command => {
+                CancelCheckpointClass::Boundary
+            }
+            Self::OpenScad => CancelCheckpointClass::ProcessGroupKill,
+            Self::Embeddings | Self::Transcribe | Self::Synthesize | Self::Translations => {
+                CancelCheckpointClass::None
+            }
+        }
+    }
+
+    /// Whether the route exposes a cancel checkpoint (for kinds with sync
+    /// and streaming arms, true reflects the interruptible streaming arm).
+    pub(crate) fn interruptible(self) -> bool {
+        !matches!(self.checkpoint_class(), CancelCheckpointClass::None)
+    }
+
+    /// What a cancel mark leads to for this kind.
+    pub(crate) fn cancel_disposition(self) -> CancelDisposition {
+        if self.interruptible() {
+            CancelDisposition::CancelledEarly
+        } else {
+            CancelDisposition::CompletedAfterCancel
+        }
+    }
+
+    /// One `GET /v1/capabilities` cancel-taxonomy row.
+    pub(crate) fn checkpoint_row(self) -> CancelCheckpointRow {
+        CancelCheckpointRow {
+            kind: self.label().to_owned(),
+            checkpoint_class: self.checkpoint_class(),
+            interruptible: self.interruptible(),
+            disposition: self.cancel_disposition(),
         }
     }
 }

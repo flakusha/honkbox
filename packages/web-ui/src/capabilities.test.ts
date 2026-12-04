@@ -69,6 +69,7 @@ function fixture(): Capabilities {
     openscad_limits: null,
     command_blocks: null,
     tokenize: null,
+    cancel_checkpoints: null,
     openapi: "/v1/openapi.json",
     models: "/v1/models",
   };

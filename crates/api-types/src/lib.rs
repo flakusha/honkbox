@@ -89,18 +89,24 @@ mod inference;
 pub use inference::*;
 
 #[path = "api/apps.rs"]
+mod apps;
+
+pub use apps::*;
+
 #[path = "api/panorama.rs"]
 mod panorama;
 
 pub use panorama::*;
-mod apps;
 
 #[path = "api/voice.rs"]
 mod voice;
 
 pub use voice::*;
 
-pub use apps::*;
+#[path = "api/cancel.rs"]
+mod cancel;
+
+pub use cancel::*;
 
 #[path = "api/chat.rs"]
 mod chat;

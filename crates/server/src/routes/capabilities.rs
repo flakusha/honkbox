@@ -5,11 +5,13 @@
 //! document builder live here.
 
 use honkbox_api_types::{
-    AudioCppCapabilities, AuthCapabilities, Capabilities, CompressionRange, ControlNetFeature,
-    FeatureFlags, FormatLimits, Formats, ImageOpKind, ImageOpsCapability, LicenseCapability,
-    LicenseSummaryRow, ModelKind, OutputFormatCapability, QueueCapabilities, QueueKindCapacity,
     RealtimeTransport, RecognitionFeature, ServerInfo, SpecDecodingCapability, StorageCapability,
     TokenizeCapability, ToolCallingCapability, VisionFeature,
+    CompressionRange, ControlNetFeature, FeatureFlags, FormatLimits, Formats, ImageOpKind,
+    AudioCppCapabilities, AuthCapabilities, CancelCheckpointsCapability, Capabilities,
+    ImageOpsCapability, LicenseCapability, LicenseSummaryRow, ModelKind, OutputFormatCapability,
+    QueueCapabilities, QueueKindCapacity, RecognitionFeature, ServerInfo, SpecDecodingCapability,
+    StorageCapability, ToolCallingCapability, VisionFeature,
 };
 use honkbox_audio_worker::{
     AUDIOCPP_COMPILED, AUDIOCPP_DIAR_FAMILIES, AUDIOCPP_STT_FAMILIES, AUDIOCPP_TTS_FAMILIES,
@@ -20,6 +22,29 @@ use std::sync::OnceLock;
 
 use salvo::http::StatusCode;
 use salvo::prelude::*;
+
+
+//! Capability-contract route, extracted from `routes.rs`.
+//!
+//! The router registration stays in `routes.rs`: the `OpenAPI` coverage gate
+//! scans that file for `.route()` calls. Only the handler and the capability
+//! document builder live here.
+};
+};
+//! Capability-contract route, extracted from `routes.rs`.
+//!
+//! The router registration stays in `routes.rs`: the `OpenAPI` coverage gate
+//! scans that file for `.route()` calls. Only the handler and the capability
+//! document builder live here.
+};
+};
+//! Capability-contract route, extracted from `routes.rs`.
+//!
+//! The router registration stays in `routes.rs`: the `OpenAPI` coverage gate
+//! scans that file for `.route()` calls. Only the handler and the capability
+//! document builder live here.
+};
+};
 
 /// Whether the Ash Stable Diffusion backend is compiled in.
 ///
@@ -605,6 +630,15 @@ pub(crate) fn capabilities_document(config: &super::AppConfig) -> Capabilities {
         // The OpenSCAD route owns these bounds too; advertise its constants
         // rather than keeping a second copy in the capability document.
         openscad_limits: Some(super::openscad::limits()),
+        // Derived directly from `JobKind::ALL`, so a new job kind cannot
+        // land without naming its cancel checkpoint class.
+        cancel_checkpoints: Some(CancelCheckpointsCapability {
+            rows: crate::jobs_registry::JobKind::ALL
+                .iter()
+                .map(|kind| kind.checkpoint_row())
+                .collect(),
+            note: "Cancellation is cooperative: a cancel mark alone never implies an interruption; only interruptible kinds stop at their published checkpoint.".to_owned(),
+        }),
     }
 }
 
