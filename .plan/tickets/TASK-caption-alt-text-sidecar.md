@@ -1,6 +1,6 @@
 # TASK: Caption/alt-text output for generated images
 
-Status: proposed
+Status: in-progress
 Priority: P2
 Epic: epic-full-ai-cycle
 Owner: unassigned
@@ -23,3 +23,12 @@ Resources: per-test temp dir; no fixed port.
 ## Non-goals
 
 Perceptual hashing, consumer asset DB schema, model-assisted caption training.
+
+## Outcome
+
+written, UNVERIFIED (no build/test by operator order).
+
+- Added `crates/server/src/caption_sidecar.rs` (`Captioner` trait, offline `StubCaptioner`, `bound_description` capping at 512 chars, atomic `write_caption_sidecar`, additive `read_caption_sidecar`) and declared it in `crates/server/src/main.rs`.
+- Added `crates/server/tests/caption_alt_text.rs` covering atomic sidecar write/read, truncation bounds, and empty-input rejections.
+- Finalization commands: `cargo test --locked -p honkbox-server --test caption_alt_text`, `bun run test:server`, `bun run codegen:check`, `bun run lint:rs`.
+- Known risks: uncompiled/unrun under no-cargo operator order; HTTP route/DTO wiring over the existing VLM route remains additive when wired.
