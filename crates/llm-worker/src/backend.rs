@@ -4,7 +4,7 @@
 use super::spec_decode::{SpecDecodeRequest, SpecDecodeSettings};
 use super::{
     AbortState, ChatRequest, ChatResponse, KvQuant, LlmError, LlmOptions, LlmPipeline, Role,
-    ToolCallOut, clamp_n_ctx, kv_cache_bytes_per_token, kv_spill,
+    TokenizeRequest, TokenizeResult, ToolCallOut, clamp_n_ctx, kv_cache_bytes_per_token, kv_spill,
     kv_spill::SpillFile,
     prefix_kv,
     speculative::{DraftOutcome, SpeculativeHook, Token as SpecToken},
@@ -808,6 +808,15 @@ impl LlamaCppLlm {
             .map_err(|e| LlmError::ChatTemplate(format!("{e:?}")))
     }
 
+    /// The one llama.cpp tokenizer call behind the `n_ctx` guard, prompt
+    /// planner, logits probe, and `/v1/tokenize` seam. BOS is always added,
+    /// matching the existing chat prefill path exactly.
+    fn tokenize_text(&self, text: &str) -> Result<Vec<LlamaToken>, LlmError> {
+        self.model
+            .str_to_token(text, AddBos::Always)
+            .map_err(|e| LlmError::Tokenizer(format!("{e:?}")))
+    }
+
     /// Worker messages as the OpenAI-shaped JSON array the chat-tools
     /// template layer consumes (`REQ-3`): tool roles, assistant `tool_calls`
     /// and `tool_call_id` round-trip here; empty content on an
@@ -903,10 +912,7 @@ impl LlamaCppLlm {
             })
             .transpose()?;
         let prompt = self.render(req)?;
-        let tokens = self
-            .model
-            .str_to_token(&prompt, AddBos::Always)
-            .map_err(|e| LlmError::Tokenizer(format!("{e:?}")))?;
+        let tokens = self.tokenize_text(&prompt)?;
         Ok(PromptPlan {
             prompt,
             tokens,
@@ -1509,10 +1515,7 @@ impl LlmPipeline for LlamaCppLlm {
                 "top_k must be at least 1".to_owned(),
             ));
         }
-        let tokens = self
-            .model
-            .str_to_token(prompt, AddBos::Always)
-            .map_err(|e| LlmError::Tokenizer(format!("{e:?}")))?;
+        let tokens = self.tokenize_text(prompt)?;
         if tokens.is_empty() {
             return Err(LlmError::InvalidRequest(
                 "prompt tokenized to zero tokens".to_owned(),
@@ -1584,6 +1587,43 @@ impl LlmPipeline for LlamaCppLlm {
         })
     }
 
+    fn tokenize(&self, request: &TokenizeRequest) -> Result<TokenizeResult, LlmError> {
+        let text = match (&request.prompt, request.messages.is_empty()) {
+            (Some(prompt), true) => prompt.clone(),
+            (None, false) => self.render(&ChatRequest {
+                model: request.model.clone(),
+                messages: request.messages.clone(),
+                ..ChatRequest::default()
+            })?,
+            _ => {
+                return Err(LlmError::InvalidRequest(
+                    "provide exactly one of `prompt` or `messages`".to_owned(),
+                ));
+            }
+        };
+        let tokens = self.tokenize_text(&text)?;
+        if tokens.is_empty() {
+            return Err(LlmError::InvalidRequest(
+                "prompt tokenized to zero tokens".to_owned(),
+            ));
+        }
+        if u64::try_from(tokens.len()).unwrap_or(u64::MAX) >= u64::from(self.opts.n_ctx) {
+            return Err(LlmError::Context(format!(
+                "prompt ({} tokens) fills n_ctx ({})",
+                tokens.len(),
+                self.opts.n_ctx
+            )));
+        }
+        let ids = tokens
+            .iter()
+            .map(|&token| {
+                u32::try_from(token.0)
+                    .map_err(|_| LlmError::Decode(format!("negative token id {}", token.0)))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let count = u32::try_from(ids.len()).unwrap_or(u32::MAX);
+        Ok(TokenizeResult { tokens: ids, count })
+    }
     fn backend_id(&self) -> &'static str {
         if cfg!(feature = "llm-cuda") {
             "llama-cpp-cuda"

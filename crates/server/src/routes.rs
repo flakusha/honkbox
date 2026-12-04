@@ -200,6 +200,8 @@ mod openai_constraints;
 #[path = "routes/embeddings.rs"]
 pub(super) mod embeddings;
 
+#[path = "routes/tokenize.rs"]
+pub(super) mod tokenize;
 #[path = "routes/images_recipe.rs"]
 mod images_recipe;
 

@@ -411,3 +411,43 @@ fn stub_unmappable_schema_is_named_error() {
         .expect_err("unmappable schema must be refused");
     assert!(matches!(&error, LlmError::InvalidRequest(message) if message.contains("json_schema")));
 }
+
+/// The tokenize seam never runs a sampler or touches KV: the stub's ids are
+/// byte ids and the oversize guard mirrors the real backend's `n_ctx` refusal.
+#[test]
+fn stub_tokenize_seam_is_deterministic_and_guarded() {
+    let llm = StubLlm::default();
+    let request = TokenizeRequest {
+        model: "stub".to_owned(),
+        prompt: Some("a b".to_owned()),
+        messages: Vec::new(),
+    };
+    let first = llm.tokenize(&request).expect("tokenize");
+    let second = llm.tokenize(&request).expect("tokenize again");
+    assert_eq!(first, second);
+    assert_eq!(first.tokens, vec![97, 32, 98]);
+    assert_eq!(first.count, 3);
+
+    let empty = TokenizeRequest {
+        prompt: Some(String::new()),
+        ..request.clone()
+    };
+    assert!(matches!(
+        llm.tokenize(&empty),
+        Err(LlmError::InvalidRequest(_))
+    ));
+    let both = TokenizeRequest {
+        prompt: Some("a".to_owned()),
+        messages: vec![ChatMessage::default()],
+        ..request.clone()
+    };
+    assert!(matches!(
+        llm.tokenize(&both),
+        Err(LlmError::InvalidRequest(_))
+    ));
+    let oversize = TokenizeRequest {
+        prompt: Some("x".repeat(STUB_TOKENIZE_LIMIT as usize + 1)),
+        ..request
+    };
+    assert!(matches!(llm.tokenize(&oversize), Err(LlmError::Context(_))));
+}

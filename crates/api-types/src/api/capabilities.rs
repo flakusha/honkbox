@@ -2,7 +2,7 @@
 
 use super::{
     CommandBlocksCapability, ExternalToolsCapability, ImageOpsCapability, RecognitionFeature,
-    Serialize, TS, ToSchema, ToolCallingCapability,
+    Serialize, TS, ToSchema, TokenizeCapability, ToolCallingCapability,
 };
 
 /// Wire-contract version of the HTTP API (surfaced as `api_version` on
@@ -132,6 +132,12 @@ pub struct Capabilities {
     /// optional field per the version policy above.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub command_blocks: Option<CommandBlocksCapability>,
+
+    /// Tokenize route advertisement (`POST /v1/tokenize`): whether the
+    /// configured chat backend implements the tokenizer seam. Additive
+    /// optional field per the version policy above.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tokenize: Option<TokenizeCapability>,
     /// Where the generated `OpenAPI` document lives.
     pub openapi: String,
     /// Where the model catalog lives.

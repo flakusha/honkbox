@@ -325,6 +325,9 @@ fn export_ts() {
         CommandPlanDescriptor::decl(&config),
         CommandPlanNamedOutput::decl(&config),
         CommandPlan::decl(&config),
+        TokenizeRequest::decl(&config),
+        TokenizeResponse::decl(&config),
+        TokenizeCapability::decl(&config),
     ] {
         out.push_str(&exported(decl));
         out.push('\n');
@@ -484,4 +487,17 @@ fn command_blocks_scenarios_fail_closed() {
         serde_json::from_value::<ScenarioDescriptor>(runtime_claim).is_err(),
         "runtime state without evidence must fail closed"
     );
+}
+
+/// Generated TS for the tokenize response pins the wire contract: token ids
+/// are numbers and `count` mirrors their length.
+#[test]
+fn tokenize_ts_contract() {
+    let config = ts_rs::Config::new();
+    let response = TokenizeResponse::decl(&config);
+    assert!(response.contains("tokens: Array<number>"), "{response}");
+    assert!(response.contains("count: number"), "{response}");
+    let capability = TokenizeCapability::decl(&config);
+    assert!(capability.contains("enabled: boolean"), "{capability}");
+    assert!(capability.contains("path: string"), "{capability}");
 }

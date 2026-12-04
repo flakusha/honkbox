@@ -58,6 +58,7 @@ function fixture(): Capabilities {
     blender_limits: null,
     openscad_limits: null,
     command_blocks: null,
+    tokenize: null,
     openapi: "/v1/openapi.json",
     models: "/v1/models",
   };

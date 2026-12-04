@@ -3326,6 +3326,55 @@
         }
       }
     },
+    "/v1/tokenize": {
+      "post": {
+        "tags": [],
+        "summary": "`POST /v1/tokenize` (FEAT-tokenize-count-endpoint).",
+        "operationId": "post_tokenize",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TokenizeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Exact token ids and count",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokenizeResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Empty, oversize, or malformed prompt",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenAiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Tokenizer backend failure",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenAiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/transcribe": {
       "post": {
         "tags": [],
@@ -4750,6 +4799,17 @@
               {
                 "$ref": "#/components/schemas/TexturePostprocessCapability",
                 "description": "Texture post-processing surface (`oiiotool`/`maketx`): whether the\nserver can run texture conversion passes, and which tool versions\nare present. Additive optional field per the version policy above."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "tokenize": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TokenizeCapability",
+                "description": "Tokenize route advertisement (`POST /v1/tokenize`): whether the\nconfigured chat backend implements the tokenizer seam. Additive\noptional field per the version policy above."
               },
               {
                 "type": "null"
@@ -11183,6 +11243,79 @@
             "type": "string"
           },
           "manifest": {}
+        }
+      },
+      "TokenizeCapability": {
+        "type": "object",
+        "description": "Advertisement for `POST /v1/tokenize` on `GET /v1/capabilities`.",
+        "required": [
+          "enabled",
+          "path"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "Whether the configured chat backend implements the tokenizer seam."
+          },
+          "path": {
+            "type": "string",
+            "description": "Route path served when `enabled`."
+          }
+        }
+      },
+      "TokenizeRequest": {
+        "type": "object",
+        "description": "Prompt to tokenize against the resident chat model. Exactly one of\n`prompt` and `messages` must be present.",
+        "required": [
+          "model"
+        ],
+        "properties": {
+          "messages": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/ChatMessage"
+            },
+            "description": "Conversation turns to render with the model's chat template."
+          },
+          "model": {
+            "type": "string",
+            "description": "Catalog slug/alias of the resident chat model."
+          },
+          "prompt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Raw text to tokenize (no chat template applied)."
+          }
+        }
+      },
+      "TokenizeResponse": {
+        "type": "object",
+        "description": "Exact token ids and count for [`TokenizeRequest`].",
+        "required": [
+          "tokens",
+          "count"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Number of token ids (never inferred from a word count).",
+            "minimum": 0
+          },
+          "tokens": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "description": "Token ids from the model tokenizer, BOS included where applicable."
+          }
         }
       },
       "ToolCall": {

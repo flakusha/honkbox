@@ -13,8 +13,15 @@ use crate::routes::{
     apps, audio_upload, blender, command_plan, commands, embeddings, image_ops_route,
     images_generate, job_records, openscad, presets, recognition, rerank, shader_validate,
     texture_postprocess,
+    tokenize,
 };
 use crate::salvo_support::{config, json, path, query, respond};
+
+
+//! Salvo endpoints for the text/image generation family. Handler logic lives
+//! in the route modules; this file only adapts request parts and renders the
+//! handlers' Salvo responses byte-for-byte.
+};
 
 /// Route table for this batch.
 pub fn router() -> Router {
@@ -24,6 +31,7 @@ pub fn router() -> Router {
         .push(Router::with_path("/v1/rerank").post(post_rerank))
         .push(Router::with_path("/v1/rerank/").post(post_rerank_slash))
         .push(Router::with_path("/v1/embeddings").post(post_embeddings))
+        .push(Router::with_path("/v1/tokenize").post(post_tokenize_endpoint))
         .push(Router::with_path("/v1/image-ops").post(image_ops_route::post_image_ops_endpoint))
         .push(Router::with_path("/v1/commands").post(commands::post_commands_endpoint))
         .push(Router::with_path("/v1/commands/plan").post(command_plan::post_command_plan_endpoint))
@@ -209,4 +217,13 @@ async fn get_job_record(req: &mut Request, depot: &mut Depot, res: &mut Response
         Err(error) => return bad_request(res, error),
     };
     respond(res, job_records::get_job_record(config(depot), id).await);
+}
+
+#[salvo::handler]
+async fn post_tokenize_endpoint(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    let body = match raw_body(req).await {
+        Ok(body) => body,
+        Err(error) => return bad_request(res, error),
+    };
+    respond(res, tokenize::post_tokenize(config(depot), body).await);
 }

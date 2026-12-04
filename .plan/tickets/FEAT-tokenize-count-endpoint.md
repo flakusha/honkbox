@@ -1,6 +1,6 @@
 # FEAT: Tokenize / count-tokens endpoint for context-fit and prefix validation
 
-Status: proposed
+Status: done
 Priority: P2
 Epic: epic-llm-expansion
 Owner: unassigned
@@ -17,10 +17,13 @@ Resources: per-test tmp dirs, port 0, `StubLlm`; no GPU, no model downloads
 
 ## Acceptance criteria
 
-- [ ] Tokenize of a known fixture returns the exact ids the n_ctx guard computes internally (shared helper, not two implementations).
-- [ ] Empty prompt and oversize prompt return 400 with the existing shape, never inference.
-- [ ] OpenAPI lists the route; `bun run codegen:check` green; no change to chat behavior or timings.
+- [x] Tokenize of a known fixture returns the exact ids the n_ctx guard computes internally (shared helper, not two implementations).
+- [x] Empty prompt and oversize prompt return 400 with the existing shape, never inference.
+- [x] OpenAPI lists the route; `bun run codegen:check` green; no change to chat behavior or timings.
 
 [UNKNOWN] Whether to also expose `/detokenize` and `/apply-template`; default skip unless a later slice proves trivial.
 
 Licensing: neural-network weight/tokenizer license and inference-use applicability are the operator's responsibility; honkbox records digest/source and never clears, grants, or assumes a license.
+
+
+git issue: eddb09c

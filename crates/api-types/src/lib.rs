@@ -93,6 +93,11 @@ mod chat;
 
 pub use chat::*;
 
+#[path = "api/tokenize.rs"]
+mod tokenize;
+
+pub use tokenize::*;
+
 #[path = "api/images.rs"]
 mod images;
 

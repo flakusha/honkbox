@@ -8,7 +8,7 @@ use honkbox_api_types::{
     AudioCppCapabilities, AuthCapabilities, Capabilities, CompressionRange, ControlNetFeature,
     FeatureFlags, FormatLimits, Formats, ImageOpKind, ImageOpsCapability, LicenseCapability,
     LicenseSummaryRow, ModelKind, OutputFormatCapability, QueueCapabilities, QueueKindCapacity,
-    RecognitionFeature, ServerInfo, SpecDecodingCapability, StorageCapability,
+    RecognitionFeature, ServerInfo, SpecDecodingCapability, StorageCapability, TokenizeCapability,
     ToolCallingCapability, VisionFeature,
 };
 use honkbox_audio_worker::{
@@ -467,6 +467,15 @@ pub(crate) fn capabilities_document(config: &super::AppConfig) -> Capabilities {
         },
         openapi: "/v1/openapi.json".to_owned(),
         models: "/v1/models".to_owned(),
+
+        // Only backends implementing the tokenizer seam advertise it: the
+        // route is mounted for every build, but an Ash/Attached chat backend
+        // must not claim an exact tokenizer it cannot serve.
+        tokenize: Some(TokenizeCapability {
+            enabled: config.llm.backend_id() == "stub-llm"
+                || config.llm.backend_id().starts_with("llama-cpp"),
+            path: "/v1/tokenize".to_owned(),
+        }),
         image_ops: Some(ImageOpsCapability {
             // The closed vocabulary, derived from the enum itself (never a
             // prose copy — add an op to `ImageOpKind` and this follows).

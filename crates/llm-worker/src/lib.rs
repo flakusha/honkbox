@@ -226,6 +226,31 @@ pub struct ChatResponse {
     pub millis: u64,
 }
 
+/// Input to the shared tokenizer seam. `prompt` and `messages` are mutually
+/// exclusive; a message list is rendered with the model chat template on the
+/// real backend and joined deterministically on the stub.
+#[derive(Debug, Clone, Default)]
+pub struct TokenizeRequest {
+    /// Model id (informational, like [`ChatRequest::model`]).
+    pub model: String,
+    /// Raw text to tokenize without a chat template.
+    pub prompt: Option<String>,
+    /// Conversation turns to render before tokenizing.
+    pub messages: Vec<ChatMessage>,
+}
+
+/// Exact token ids from the model tokenizer, with no inference or sampling.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TokenizeResult {
+    /// Token ids, BOS included where the model policy requires it.
+    pub tokens: Vec<u32>,
+    /// Number of token ids.
+    pub count: u32,
+}
+
+/// Deterministic over-size ceiling used by [`StubLlm`] for the tokenize seam.
+pub const STUB_TOKENIZE_LIMIT: u32 = 4096;
+
 /// One parsed tool call on a worker reply (`REQ-3`). The server assigns
 /// the `OpenAI` response `id`; the parser does not surface one.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -642,6 +667,16 @@ pub trait LlmPipeline: Send + Sync {
             self.backend_id()
         )))
     }
+
+    /// Exact token ids for one prompt, from the SAME tokenizer call the
+    /// `n_ctx` guard uses. No inference, sampler, or KV state is touched.
+    /// Backends without a tokenizer seam report [`LlmError::Unsupported`].
+    fn tokenize(&self, _request: &TokenizeRequest) -> Result<TokenizeResult, LlmError> {
+        Err(LlmError::Unsupported(format!(
+            "tokenize is not supported by backend `{}`",
+            self.backend_id()
+        )))
+    }
     /// Backend id (`stub-llm` | `llama-cpp-vulkan` | `llama-cpp-cuda` | `ash-llm`).
     fn backend_id(&self) -> &'static str;
 }
@@ -682,6 +717,23 @@ impl AbortState {
 #[derive(Debug, Default, Clone)]
 pub struct StubLlm {
     abort: Arc<AbortState>,
+}
+
+/// Text the stub tokenizes: raw prompt, or message contents joined by
+/// newlines. Exactly one input shape is accepted.
+fn stub_tokenize_text(request: &TokenizeRequest) -> Result<String, LlmError> {
+    match (&request.prompt, request.messages.is_empty()) {
+        (Some(prompt), true) => Ok(prompt.clone()),
+        (None, false) => Ok(request
+            .messages
+            .iter()
+            .map(|message| message.content.as_str())
+            .collect::<Vec<_>>()
+            .join("\n")),
+        _ => Err(LlmError::InvalidRequest(
+            "provide exactly one of `prompt` or `messages`".to_owned(),
+        )),
+    }
 }
 
 impl LlmPipeline for StubLlm {
@@ -751,6 +803,28 @@ impl LlmPipeline for StubLlm {
         self.abort.abort();
     }
 
+    fn tokenize(&self, request: &TokenizeRequest) -> Result<TokenizeResult, LlmError> {
+        let text = stub_tokenize_text(request)?;
+        let tokens = text
+            .as_bytes()
+            .iter()
+            .map(|byte| u32::from(*byte))
+            .collect::<Vec<_>>();
+        if tokens.is_empty() {
+            return Err(LlmError::InvalidRequest(
+                "prompt tokenized to zero tokens".to_owned(),
+            ));
+        }
+        if u64::try_from(tokens.len()).unwrap_or(u64::MAX) > u64::from(STUB_TOKENIZE_LIMIT) {
+            return Err(LlmError::Context(format!(
+                "prompt ({} tokens) exceeds stub tokenize limit ({})",
+                tokens.len(),
+                STUB_TOKENIZE_LIMIT
+            )));
+        }
+        let count = u32::try_from(tokens.len()).unwrap_or(u32::MAX);
+        Ok(TokenizeResult { tokens, count })
+    }
     fn backend_id(&self) -> &'static str {
         "stub-llm"
     }

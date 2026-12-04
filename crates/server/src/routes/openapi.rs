@@ -7,9 +7,10 @@ use honkbox_api_types::{
     BlenderJobCompletionArtifact, BlenderJobCompletionInput, BlenderJobCompletionJob,
     BlenderJobCompletionProgress, BlenderJobInput, BlenderJobParams, BlenderJobRequest,
     ScopeCapability, ServerInfo, SignedUrlCapability, SpeechRequest, StorageCapability,
-    SynthesizeRequest, TexturePostprocessCapability, ToolCall, ToolCallType, ToolCallingCapability,
-    ToolChoiceSpec, ToolType, Transcript, TranscriptSegment, TranscriptionText,
-    TranscriptionVerbose, UnloadAllResult, UnloadResult, Version, VisionFeature, Voice, VoiceList,
+    SynthesizeRequest, TexturePostprocessCapability, TokenizeCapability, TokenizeRequest,
+    UnloadResult, Version, VisionFeature, Voice, VoiceList,
+    Transcript, TranscriptSegment, TranscriptionText, TranscriptionVerbose, UnloadAllResult,
+    TokenizeResponse, ToolCall, ToolCallType, ToolCallingCapability, ToolChoiceSpec, ToolType,
 };
 use honkbox_api_types::{
     BlenderLimitsCapability, BlenderMeshFormat, BlenderOutput, BlenderStage, BlockDescriptor,
@@ -45,10 +46,20 @@ use honkbox_api_types::{
     RecognitionPage, RecognitionRegion, RecognizeRequest, RecognizeResult, RerankItem,
     RerankRequest, RerankResult, ResidentModel, ResourceBasis, ResponseFormat, ResponseFormatType,
     RunningList, RunningModel, SafetensorsMetadata, ScenarioDescriptor, ScenarioDescriptorList,
+    SynthesizeRequest, TexturePostprocessCapability, TokenizeCapability, TokenizeRequest,
+    Transcript, TranscriptSegment, TranscriptionText, TranscriptionVerbose, UnloadAllResult,
+    TokenizeResponse, ToolCall, ToolCallType, ToolCallingCapability, ToolChoiceSpec, ToolType,
+    UnloadResult, Version, VisionFeature, Voice, VoiceList,
 };
 use honkbox_api_types::{PrefixLayoutDiagnostic, PrefixLayoutSpec};
 use rust_embed::Embed;
 use utoipa::OpenApi;
+
+
+// The derive consumes every handler's generated `__path_*` symbol.
+#[allow(clippy::wildcard_imports)]
+};
+};
 
 /// Compile-time UI bundle (release always embeds; dev serves from disk instead).
 #[derive(Embed)]
@@ -105,6 +116,8 @@ pub struct EmbeddedUi;
         post_unload_all,
         post_unload_one,
         post_embeddings,
+
+        post_tokenize,
         post_recognize,
         post_ocr_ingest,
         get_external_tools,
@@ -140,6 +153,10 @@ pub struct EmbeddedUi;
         get_scenario_version
     ),
     components(schemas(
+
+        TokenizeCapability,
+        TokenizeRequest,
+        TokenizeResponse,
         BlockDescriptor,
         BlockDescriptorList,
         PortDescriptor,

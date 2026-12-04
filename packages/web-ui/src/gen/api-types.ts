@@ -1990,6 +1990,12 @@ export type Capabilities = {
    */
   command_blocks: CommandBlocksCapability | null;
   /**
+   * Tokenize route advertisement (`POST /v1/tokenize`): whether the
+   * configured chat backend implements the tokenizer seam. Additive
+   * optional field per the version policy above.
+   */
+  tokenize: TokenizeCapability | null;
+  /**
    * Where the generated `OpenAPI` document lives.
    */
   openapi: string;
@@ -4097,6 +4103,43 @@ export type CommandResponse = {
    * Named failure message; present only when `status` is `failed`.
    */
   error?: string | null;
+};
+
+export type TokenizeRequest = {
+  /**
+   * Catalog slug/alias of the resident chat model.
+   */
+  model: string;
+  /**
+   * Raw text to tokenize (no chat template applied).
+   */
+  prompt?: string | null;
+  /**
+   * Conversation turns to render with the model's chat template.
+   */
+  messages?: Array<ChatMessage> | null;
+};
+
+export type TokenizeResponse = {
+  /**
+   * Token ids from the model tokenizer, BOS included where applicable.
+   */
+  tokens: Array<number>;
+  /**
+   * Number of token ids (never inferred from a word count).
+   */
+  count: number;
+};
+
+export type TokenizeCapability = {
+  /**
+   * Whether the configured chat backend implements the tokenizer seam.
+   */
+  enabled: boolean;
+  /**
+   * Route path served when `enabled`.
+   */
+  path: string;
 };
 export type CommandPlanRequest = {
   /**
