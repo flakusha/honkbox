@@ -2,10 +2,10 @@ import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { readPlanSnapshot } from "./plan-index-parse.ts";
-import { buildPlanArtifacts, writeArtifactsAtomically } from "./plan-index-render.ts";
+import { canonicalizeStatus, readPlanSnapshot } from "./plan-index-parse";
+import { buildPlanArtifacts, writeArtifactsAtomically } from "./plan-index-render";
 
-// Exercises `scripts/plan-index.ts` and `scripts/plan-index-lib.ts` against
+// Exercises `scripts/plan-index.ts`, its parser and its renderer against
 // disposable fixture trees under `.tmp/` (no shared cache, index, or worktree).
 
 const SCRIPT = join(import.meta.dir, "plan-index.ts");
@@ -91,7 +91,9 @@ test("regenerates all seven artifacts with exact counts, suffixes, and crates/ p
     const matrix = readFileSync(join(root, ".plan", "feature-matrix.md"), "utf8");
     expect(matrix).toContain("| Epics | 2 | 1 | 1 | 0 | 0 | 0 | 0 |");
     expect(matrix).toContain("| Tickets | 2 | 1 | 0 | 1 | 0 | 0 | 0 |");
-    expect(matrix).toContain("| `TASK-swap-cache.md` | TASK | `epic-llm-expansion` | P0 | done | done (2026-11-25) |");
+    expect(matrix).toContain(
+      "| `TASK-swap-cache.md` | TASK | `epic-llm-expansion` | P0 | done | done (2026-11-25) |",
+    );
 
     const codeMap = JSON.parse(readFileSync(join(root, ".plan", "code-map.json"), "utf8"));
     expect(codeMap.paths["crates/server/src/swap.rs"]).toEqual({
@@ -143,12 +145,17 @@ test("interrupted atomic write leaves previous complete artifact set intact", ()
     const prevEpics = readFileSync(join(root, ".plan", "epics-index.md"), "utf8");
 
     const updated = initial.map((a) => ({ ...a, content: `${a.content}\n<!-- v2 -->\n` }));
-    expect(() =>
-      writeArtifactsAtomically(root, updated, ".plan/code-map.json")
-    ).toThrow("simulated staging interruption");
+    expect(() => writeArtifactsAtomically(root, updated, ".plan/code-map.json")).toThrow(
+      "simulated staging interruption",
+    );
 
     // Previous complete artifact set must remain untouched on disk.
     expect(readFileSync(join(root, ".plan", "epics-index.md"), "utf8")).toBe(prevEpics);
     expect(runCli(["--check", "--root", root]).code).toBe(0);
   });
+});
+
+test("canonicalizes underscore and implemented status spellings", () => {
+  expect(canonicalizeStatus("in_progress")).toBe("in-progress");
+  expect(canonicalizeStatus("implemented (verification bounded; see Verification)")).toBe("done");
 });

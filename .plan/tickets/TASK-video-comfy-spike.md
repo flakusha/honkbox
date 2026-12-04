@@ -2,7 +2,7 @@
 
 Status: proposed
 Priority: P2
-Epic: epic-video-pipeline
+Epic: epic-video-support
 Owner: unassigned
 Acceptance: a short clip renders via ComfyUI Wan 2.1 1.3B T2V template; frames + sidecar land in job bundle; VRAM tier documented.
 Verification: `cargo test --locked -p honkbox-server`

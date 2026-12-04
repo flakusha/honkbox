@@ -2,7 +2,7 @@
 
 Status: proposed
 Priority: P3
-Epic: epic-assets
+Epic: epic-blender-assets
 Owner: unassigned
 Acceptance: curl + sha verified CC0 texture/HDRI seed packs land via jobs-bundle pattern; manifest records source + license.
 Verification: `cargo test --locked -p honkbox-server`

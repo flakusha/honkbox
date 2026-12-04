@@ -2,7 +2,7 @@
 
 Status: proposed
 Priority: P2
-Epic: epic-frontend-playground
+Epic: epic-capabilities-contract
 Owner: unassigned
 Acceptance: a web-ui playground route exercises backend/API endpoints (image gen, 3D, LLM, audio) with live status, inputs, and artifact previews; capabilities advertised via `/v1/capabilities`.
 Verification: `bun run test` (web-ui) + `bun run codegen:check`

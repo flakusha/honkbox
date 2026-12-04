@@ -2,7 +2,7 @@
 
 Status: proposed
 Priority: P3
-Epic: epic-texture-pipeline
+Epic: epic-vector-materials
 Owner: unassigned
 Acceptance: a single image yields normal/roughness/metal/AO maps through ComfyUI nodes; maps packaged via OIIO.
 Verification: `cargo test --locked -p honkbox-server`

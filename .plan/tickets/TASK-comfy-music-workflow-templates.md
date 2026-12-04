@@ -2,7 +2,7 @@
 
 Status: proposed
 Priority: P3
-Epic: epic-audio-pipeline
+Epic: epic-audio-streaming
 Owner: unassigned
 Acceptance: pinned Stable Audio Open / MusicGen templates for ambient loops + SFX; manifest-hash + validation shape; consumption target loop-lore soundscape.
 Verification: `cargo test --locked -p honkbox-server`

@@ -64,8 +64,8 @@ export function asciiCompare(a: string, b: string): number {
 }
 
 export function canonicalizeStatus(raw: string): CanonicalStatus {
-  const norm = raw.trim().toLowerCase();
-  if (/^(done|closed|complete|completed|landed)\b/.test(norm)) return "done";
+  const norm = raw.trim().toLowerCase().replace(/_/g, " ");
+  if (/^(done|closed|complete|completed|landed|implemented)\b/.test(norm)) return "done";
   if (/^(in[- ]progress|active|wip)\b/.test(norm)) return "in-progress";
   if (/^blocked\b/.test(norm)) return "blocked";
   if (/^(postponed|deferred|wontfix|parked)\b/.test(norm)) return "postponed";
@@ -85,9 +85,10 @@ export function parsePlainHeaders(markdown: string): Record<string, string> {
       activeKey = null;
       continue;
     }
-    const match = /^(?:\*\*([A-Za-z][A-Za-z -]{1,24}):\*\*|([A-Za-z][A-Za-z -]{1,24}):)\s*(.*)$/.exec(
-      trimmed,
-    );
+    const match = /^(?:\*\*([A-Za-z][A-Za-z -]{1,24}):\*\*|([A-Za-z][A-Za-z -]{1,24}):)\s*(.*)$/
+      .exec(
+        trimmed,
+      );
     if (match) {
       const key = (match[1] ?? match[2] ?? "").trim().toLowerCase();
       if (Object.hasOwn(HEADER_KEYS, key)) {

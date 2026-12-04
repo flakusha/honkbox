@@ -15,13 +15,13 @@
 //   bun scripts/plan-index.ts --find <path> [--root <dir>]# query owning tickets/epics
 
 import { resolve } from "node:path";
-import { readPlanSnapshot, validateSnapshot } from "./plan-index-parse.ts";
+import { readPlanSnapshot, validateSnapshot } from "./plan-index-parse";
 import {
   buildPlanArtifacts,
   checkArtifacts,
   findCodeOwners,
   writeArtifactsAtomically,
-} from "./plan-index-render.ts";
+} from "./plan-index-render";
 
 interface CliArgs {
   mode: "write" | "check" | "validate" | "find";
@@ -111,7 +111,9 @@ function main(): void {
 
   writeArtifactsAtomically(args.root, artifacts);
   console.log(
-    `generated ${artifacts.length} plan artifacts (${snapshot.epics.length} epics, ${snapshot.tickets.length} tickets, sha256=${snapshot.inputDigest.slice(0, 12)})`,
+    `generated ${artifacts.length} plan artifacts (${snapshot.epics.length} epics, ${snapshot.tickets.length} tickets, sha256=${
+      snapshot.inputDigest.slice(0, 12)
+    })`,
   );
 }
 

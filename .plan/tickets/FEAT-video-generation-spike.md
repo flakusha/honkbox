@@ -2,7 +2,7 @@
 
 Status: proposed
 Priority: P3
-Epic: epic-video-pipeline
+Epic: epic-video-support
 Owner: unassigned
 Acceptance: a short clip renders through ComfyUI video nodes + ffmpeg packaging; manifest records model rev/seed/frames.
 Verification: `cargo test --locked -p honkbox-server`
