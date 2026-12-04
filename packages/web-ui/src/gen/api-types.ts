@@ -771,7 +771,6 @@ export type ImagesGenerationRequest = {
 };
 export type GridAxisKind = "sampler" | "steps" | "cfg" | "seed" | "model" | "preset" | "prompt";
 export type GridAxisValue = bigint | number | string;
-
 export type GridSweepAxis = {
   /**
    * Closed axis name (`sampler|steps|cfg|seed|model|preset|prompt`).
@@ -3921,7 +3920,6 @@ export type BlockVerification = {
    */
   evidence?: Array<string>;
 };
-
 export type BlockAvailability = {
   /**
    * Whether every declared requirement is currently satisfied by this server.
@@ -4190,7 +4188,6 @@ export type CommandStageResult = {
    */
   size_bytes: bigint;
 };
-
 export type CommandStageRecord = {
   /**
    * Zero-based stage index in plan order.
