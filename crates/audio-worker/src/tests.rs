@@ -240,3 +240,37 @@ fn resample_adversarial_inputs_stay_finite_and_bounded() {
         assert!(peak(&out) <= 1.1, "overshoot: {}", peak(&out));
     }
 }
+
+#[test]
+fn vad_frame_decision_validates_bounds_and_threshold() {
+    let speech = VadFrameDecision {
+        seq: 1,
+        offset_ms: 0,
+        duration_ms: 32,
+        speech_prob: 0.75,
+    };
+    assert!(speech.validate().is_ok());
+    assert!(speech.is_speech(VAD_SPEECH_THRESHOLD));
+    assert!(!speech.is_speech(0.8));
+
+    for bad in [
+        VadFrameDecision {
+            duration_ms: 0,
+            ..speech
+        },
+        VadFrameDecision {
+            speech_prob: f32::NAN,
+            ..speech
+        },
+        VadFrameDecision {
+            speech_prob: -0.01,
+            ..speech
+        },
+        VadFrameDecision {
+            speech_prob: 1.01,
+            ..speech
+        },
+    ] {
+        assert!(bad.validate().is_err(), "{bad:?} should fail validation");
+    }
+}

@@ -108,6 +108,49 @@ audio_error!(SttError, "Speech-to-text failure.");
 audio_error!(TtsError, "Text-to-speech failure.");
 audio_error!(VadError, "Voice-activity-detection failure.");
 
+/// Default Silero VAD speech probability threshold (shared with feature-off
+/// turn-detection callers so threshold semantics cannot drift).
+pub const VAD_SPEECH_THRESHOLD: f32 = 0.5;
+
+/// Portable per-frame VAD decision consumed by turn detection.
+/// Compiled unconditionally (no `ort` dependency) so turn-detection composition
+/// works with both Silero VAD and deterministic stub fixtures.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VadFrameDecision {
+    /// Monotonic frame sequence number.
+    pub seq: u64,
+    /// Audio stream offset in milliseconds.
+    pub offset_ms: u64,
+    /// Frame duration in milliseconds (must be non-zero).
+    pub duration_ms: u32,
+    /// Speech probability in `[0.0, 1.0]`.
+    pub speech_prob: f32,
+}
+
+impl VadFrameDecision {
+    /// Validate probability finiteness/range and positive frame duration.
+    pub fn validate(&self) -> Result<(), VadError> {
+        if self.duration_ms == 0 {
+            return Err(VadError::Format(
+                "vad frame duration must be non-zero".into(),
+            ));
+        }
+        if !self.speech_prob.is_finite() || !(0.0..=1.0).contains(&self.speech_prob) {
+            return Err(VadError::Format(format!(
+                "vad speech_prob {} must be finite in [0.0, 1.0]",
+                self.speech_prob
+            )));
+        }
+        Ok(())
+    }
+
+    /// True when this frame meets or exceeds `threshold`.
+    #[must_use]
+    pub fn is_speech(&self, threshold: f32) -> bool {
+        self.speech_prob.is_finite() && self.speech_prob >= threshold
+    }
+}
+
 /// STT request: `model` selects the backend weights, `sample_rate` travels
 /// separately on [`SttPipeline::transcribe`].
 #[derive(Debug, Clone, PartialEq, Eq)]
