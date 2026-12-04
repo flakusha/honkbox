@@ -443,6 +443,12 @@ fn reply(
         prompt_tokens: count("prompt_tokens"),
         tool_calls: tools,
         millis: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        prefill_ms: 0,
+        decode_ms: 0,
+        sampler_ms: 0,
+        projector_ms: None,
+        drafted: 0,
+        accepted: 0,
     })
 }
 

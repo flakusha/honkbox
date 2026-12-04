@@ -1,9 +1,9 @@
 # TASK: Split LLM chat timings into prefill / decode / sampler / projector phases
 
-Status: proposed
+Status: in-progress
 Priority: P1
 Epic: epic-llm-expansion
-Owner: unassigned
+Owner: surfaces-lane
 Acceptance: `ChatResponse` carries additive per-phase timings (`prefill_ms`, `decode_ms`, `sampler_ms`, `projector_ms`) plus speculative `drafted`/`accepted` counts; existing `millis`/`tokens`/`prompt_tokens` unchanged; unit tests prove phase sums reconcile with wall time.
 Verification: `cargo test --locked -p honkbox-llm-worker`, `cargo test --locked -p honkbox-server --bin honkbox chat`, `bun run codegen:check`
 Links: `.tmp/research/llamacpp-inference-stats-validation-wiring-2026-12-03.md` W1–W5, `vendor/llama-cpp-sys-4-0.11.0/llama.cpp/include/llama.h:1685-1712`, `crates/llm-worker/src/backend.rs:482-592`, `crates/api-types/src/api/chat_native.rs:151-162`
@@ -26,3 +26,13 @@ Resources: `StubLlm` only; no GPU, no model downloads
 [UNKNOWN] Whether the safe wrapper exposes `llama_perf_context`/`llama_perf_sampler`; checked during implementation, wrapper patch only on need.
 
 Licensing: neural-network weight/tokenizer license and inference-use applicability are the operator's responsibility; honkbox records digest/source and never clears, grants, or assumes a license.
+
+## Outcome
+
+written, UNVERIFIED (no build/test by operator order).
+
+- `honkbox_llm_worker::ChatResponse` and `honkbox_api_types::ChatResponse` now carry additive `prefill_ms`, `decode_ms`, `sampler_ms`, `projector_ms: Option<u64>`, `drafted`, and `accepted` fields; `millis`, `tokens`, and `prompt_tokens` are unchanged.
+- `LlamaCppLlm::run`, `LlamaCppLlm::run_speculative`, `LlamaCppLlm::eval_images`, `StubLlm`, and `AshLlmPipeline` populate per-phase timings; `LlamaCppLlm` surfaces `SpeculativeHook` and `SpecStats` `drafted`/`accepted` counts; `POST /v1/chat` and the `honkbox chat` CLI forward all fields.
+- `llama_perf_context` assessment: `vendor/llama-cpp-4-0.12.0` (`src/context.rs:1039`, `src/context/perf.rs`, `src/sampling.rs:1138`) already exposes safe `LlamaContext::timings() -> PerfContextData` (including `n_reused`, `n_reallocs_same`, `n_reallocs_diff`) and `LlamaSampler::perf_data()`; no wrapper patch is needed for this ticket (wall-clock `Instant` phase timers stay portable across `LlamaCppLlm`, `StubLlm`, and `AshLlmPipeline`, and realloc/reuse counters remain optional future work).
+- Finalization commands owed: `cargo test --locked -p honkbox-llm-worker`, `cargo test --locked -p honkbox-api-types`, `cargo test --locked -p honkbox-server --bin honkbox chat`, `bun run codegen`, `bun run codegen:check`, `bun run check`.
+- Known risks: `packages/web-ui/src/gen/` regeneration is deferred to finalization (no codegen run in this lane); all new Rust code and tests were formatted with `rustfmt --edition 2024` only and have not been compiled or executed.

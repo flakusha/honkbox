@@ -126,6 +126,7 @@ fn canned_response() -> ChatResponse {
         prompt_tokens: 0,
         tool_calls: Vec::new(),
         millis: 0,
+        ..ChatResponse::default()
     }
 }
 

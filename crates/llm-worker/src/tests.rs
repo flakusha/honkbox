@@ -412,6 +412,72 @@ fn stub_unmappable_schema_is_named_error() {
     assert!(matches!(&error, LlmError::InvalidRequest(message) if message.contains("json_schema")));
 }
 
+#[test]
+fn stub_text_only_phase_timings_reconcile_with_wall_time() {
+    let llm = StubLlm::default();
+    let resp = llm.complete(&req()).expect("stub text reply");
+    assert!(
+        resp.prefill_ms.saturating_add(resp.decode_ms) <= resp.millis,
+        "phase sum {} + {} exceeded wall millis {}",
+        resp.prefill_ms,
+        resp.decode_ms,
+        resp.millis
+    );
+    assert!(resp.sampler_ms <= resp.decode_ms);
+    assert_eq!(resp.projector_ms, None);
+    assert_eq!(resp.drafted, 0);
+    assert_eq!(resp.accepted, 0);
+
+    let stream = llm
+        .complete_stream(&req(), &mut |_| {})
+        .expect("stub stream reply");
+    assert!(stream.prefill_ms.saturating_add(stream.decode_ms) <= stream.millis);
+    assert!(stream.sampler_ms <= stream.decode_ms);
+    assert_eq!(stream.projector_ms, None);
+    assert_eq!(stream.drafted, 0);
+    assert_eq!(stream.accepted, 0);
+}
+
+#[test]
+fn stub_vision_request_reports_nonzero_projector_ms() {
+    let llm = StubLlm::default();
+    let mut request = req();
+    request.messages[0]
+        .images
+        .push(ChatImage::new(vec![1, 2, 3, 4]));
+    let resp = llm.complete(&request).expect("stub vision reply");
+    let projector_ms = resp
+        .projector_ms
+        .expect("vision request must report projector_ms");
+    assert!(projector_ms > 0);
+    assert!(projector_ms <= resp.prefill_ms);
+    assert!(resp.prefill_ms.saturating_add(resp.decode_ms) <= resp.millis);
+    assert!(resp.sampler_ms <= resp.decode_ms);
+    assert_eq!(resp.drafted, 0);
+    assert_eq!(resp.accepted, 0);
+}
+
+#[test]
+fn speculative_hook_verification_counts_drafted_and_accepted() {
+    fn noop(_: &speculative::DraftOutcome) {}
+
+    let config = speculative::SpeculativeConfig {
+        table: speculative::NgramConfig {
+            n: 2,
+            max_history: 16,
+        },
+        k: 2,
+    };
+    let mut hook = speculative::SpeculativeHook::new(config, noop).expect("hook");
+    for token in [10u32, 20, 30, 40, 10, 20] {
+        hook.observe(token);
+    }
+    let outcome = hook.verify(&[30, 99]).expect("verify window");
+    assert_eq!(outcome.drafted.len(), 2);
+    assert_eq!(outcome.accepted.len(), 1);
+    assert!(outcome.accepted.len() <= outcome.drafted.len());
+}
+
 /// The tokenize seam never runs a sampler or touches KV: the stub's ids are
 /// byte ids and the oversize guard mirrors the real backend's `n_ctx` refusal.
 #[test]

@@ -220,7 +220,9 @@ impl AshLlmPipeline {
         let mut sampler = TokenSampler::from_request(req)?;
         let run_cancel = RunCancel::new(&self.abort, cancel);
 
+        let prefill_start = Instant::now();
         let mut session = Session::prefill(runtime, &prompt.ids, run_cancel.token())?;
+        let prefill_ms = elapsed_ms(&prefill_start);
         let pending = Cell::new(None);
         let mut next_logits = |_step: u32| -> Result<Vec<f32>, LlmError> {
             run_cancel.observe();
@@ -243,6 +245,7 @@ impl AshLlmPipeline {
             pending.set(Some(token));
             decode(token)
         };
+        let decode_start = Instant::now();
         let generated = sampler.generate(
             prompt_tokens,
             rules,
@@ -251,13 +254,21 @@ impl AshLlmPipeline {
             &mut decode_then_hold,
             sink,
         )?;
+        let decode_ms = elapsed_ms(&decode_start);
+        let millis = elapsed_ms(&started).max(prefill_ms.saturating_add(decode_ms));
         Ok(ChatResponse {
             backend_id: self.backend_id().to_owned(),
             text: generated.text,
             tokens: generated.tokens,
             prompt_tokens,
             tool_calls: Vec::new(),
-            millis: elapsed_ms(&started),
+            millis,
+            prefill_ms,
+            decode_ms,
+            sampler_ms: 0,
+            projector_ms: None,
+            drafted: 0,
+            accepted: 0,
         })
     }
 }

@@ -252,4 +252,64 @@ pub struct ChatResponse {
     pub tokens: u32,
     /// Wall-clock time in milliseconds.
     pub millis: u64,
+    /// Prompt prefill time in milliseconds (includes vision projector eval when present).
+    #[serde(default)]
+    pub prefill_ms: u64,
+    /// Token decode loop time in milliseconds (includes sampling).
+    #[serde(default)]
+    pub decode_ms: u64,
+    /// Cumulative sampler time in milliseconds (subset of `decode_ms`).
+    #[serde(default)]
+    pub sampler_ms: u64,
+    /// Multimodal projector evaluation time in milliseconds (omitted on text-only requests).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub projector_ms: Option<u64>,
+    /// Speculative tokens drafted during this request (`0` when speculative decoding is off).
+    #[serde(default)]
+    pub drafted: u32,
+    /// Speculative tokens accepted during this request (`0` when speculative decoding is off).
+    #[serde(default)]
+    pub accepted: u32,
+}
+
+#[cfg(test)]
+mod response_timing_tests {
+    use super::*;
+
+    #[test]
+    fn chat_response_timings_are_additive_and_omit_absent_projector() {
+        let legacy: ChatResponse =
+            serde_json::from_str(r#"{"backend_id":"stub-llm","text":"ok","tokens":1,"millis":12}"#)
+                .expect("legacy payload deserializes with zeroed timing defaults");
+        assert_eq!(legacy.millis, 12);
+        assert_eq!(legacy.prefill_ms, 0);
+        assert_eq!(legacy.decode_ms, 0);
+        assert_eq!(legacy.sampler_ms, 0);
+        assert_eq!(legacy.projector_ms, None);
+        assert_eq!(legacy.drafted, 0);
+        assert_eq!(legacy.accepted, 0);
+
+        let serialized = serde_json::to_value(&legacy).expect("serialize text-only response");
+        assert!(
+            serialized.get("projector_ms").is_none(),
+            "text-only response should omit projector_ms: {serialized}"
+        );
+
+        let vision = ChatResponse {
+            projector_ms: Some(7),
+            prefill_ms: 9,
+            decode_ms: 3,
+            sampler_ms: 1,
+            drafted: 4,
+            accepted: 3,
+            ..legacy
+        };
+        let vision_json = serde_json::to_value(&vision).expect("serialize vision response");
+        assert_eq!(vision_json["projector_ms"], 7);
+        assert_eq!(vision_json["prefill_ms"], 9);
+        assert_eq!(vision_json["decode_ms"], 3);
+        assert_eq!(vision_json["sampler_ms"], 1);
+        assert_eq!(vision_json["drafted"], 4);
+        assert_eq!(vision_json["accepted"], 3);
+    }
 }

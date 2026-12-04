@@ -207,7 +207,7 @@ pub struct SamplerParams {
 }
 
 /// Chat completion response.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct ChatResponse {
     /// Which backend produced this (`stub-llm` | `llama-cpp-vulkan` | `llama-cpp-cuda`).
     pub backend_id: String,
@@ -224,6 +224,22 @@ pub struct ChatResponse {
     pub tool_calls: Vec<ToolCallOut>,
     /// Wall-clock time in milliseconds.
     pub millis: u64,
+    /// Prompt prefill time in milliseconds (includes vision projector eval when present).
+    pub prefill_ms: u64,
+    /// Token decode loop time in milliseconds (includes sampling).
+    pub decode_ms: u64,
+    /// Cumulative sampler time in milliseconds (subset of `decode_ms`).
+    pub sampler_ms: u64,
+    /// Multimodal projector evaluation time in milliseconds (`None` on text-only requests).
+    pub projector_ms: Option<u64>,
+    /// Speculative tokens drafted during this request (`0` when speculative decoding is off).
+    pub drafted: u32,
+    /// Speculative tokens accepted during this request (`0` when speculative decoding is off).
+    pub accepted: u32,
+}
+
+pub(crate) fn duration_ms(elapsed: std::time::Duration) -> u64 {
+    u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
 }
 
 /// Input to the shared tokenizer seam. `prompt` and `messages` are mutually
@@ -739,17 +755,27 @@ fn stub_tokenize_text(request: &TokenizeRequest) -> Result<String, LlmError> {
 impl LlmPipeline for StubLlm {
     fn complete(&self, req: &ChatRequest) -> Result<ChatResponse, LlmError> {
         let start = Instant::now();
+        let prefill_start = Instant::now();
         let base_text = match req.messages.last() {
             Some(m) => format!("stub reply to: {}", m.content),
             None => "stub reply".to_string(),
         };
         validate_tool_catalog(req)?;
+        let projector_ms = if req.messages.iter().any(|m| !m.images.is_empty()) {
+            let projector_start = Instant::now();
+            Some(duration_ms(projector_start.elapsed()).max(1))
+        } else {
+            None
+        };
+        let prefill_ms = duration_ms(prefill_start.elapsed()).max(projector_ms.unwrap_or(0));
+        let decode_start = Instant::now();
         let tool = req
             .tools_json
             .as_deref()
             .and_then(stub_first_tool)
             .filter(|_| !req.tool_choice_none);
         let constrained = req.json_object || req.json_schema.is_some() || req.grammar.is_some();
+        let sampler_start = Instant::now();
         let (text, tool_calls) = if let Some((name, arguments)) = tool {
             // A tool is on the table and not suppressed: the stub always
             // calls it and puts nothing next to the call.
@@ -759,12 +785,22 @@ impl LlmPipeline for StubLlm {
         } else {
             (base_text, Vec::new())
         };
+        let sampler_elapsed = sampler_start.elapsed();
+        let decode_ms = duration_ms(decode_start.elapsed());
+        let sampler_ms = duration_ms(sampler_elapsed).min(decode_ms);
+        let millis = duration_ms(start.elapsed()).max(prefill_ms.saturating_add(decode_ms));
         Ok(ChatResponse {
             backend_id: self.backend_id().to_string(),
             tokens: u32::try_from(text.split_whitespace().count()).unwrap_or(u32::MAX),
             prompt_tokens: 0,
             tool_calls,
-            millis: u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
+            millis,
+            prefill_ms,
+            decode_ms,
+            sampler_ms,
+            projector_ms,
+            drafted: 0,
+            accepted: 0,
             text,
         })
     }
@@ -774,8 +810,10 @@ impl LlmPipeline for StubLlm {
         req: &ChatRequest,
         sink: &mut dyn FnMut(&str),
     ) -> Result<ChatResponse, LlmError> {
+        let start = Instant::now();
         let generation = self.abort.begin();
         let resp = self.complete(req)?;
+        let stream_decode_start = Instant::now();
         // Token-by-word stream so an abort is observable between pieces.
         // Tool-call replies stream nothing (the route frames the parsed
         // call); the response still carries the parsed calls.
@@ -789,12 +827,24 @@ impl LlmPipeline for StubLlm {
             text.push_str(word);
             tokens += 1;
         }
+        let decode_ms = resp
+            .decode_ms
+            .saturating_add(duration_ms(stream_decode_start.elapsed()));
+        let millis = duration_ms(start.elapsed())
+            .max(resp.millis)
+            .max(resp.prefill_ms.saturating_add(decode_ms));
         Ok(ChatResponse {
             backend_id: resp.backend_id,
             tokens,
             prompt_tokens: resp.prompt_tokens,
             tool_calls: resp.tool_calls,
-            millis: resp.millis,
+            millis,
+            prefill_ms: resp.prefill_ms,
+            decode_ms,
+            sampler_ms: resp.sampler_ms.min(decode_ms),
+            projector_ms: resp.projector_ms,
+            drafted: resp.drafted,
+            accepted: resp.accepted,
             text,
         })
     }

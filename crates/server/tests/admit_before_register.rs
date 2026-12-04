@@ -340,6 +340,7 @@ impl LlmPipeline for ParkOnceLlm {
             prompt_tokens: 0,
             tool_calls: Vec::new(),
             millis: 0,
+            ..ChatResponse::default()
         })
     }
 
@@ -355,6 +356,7 @@ impl LlmPipeline for ParkOnceLlm {
             prompt_tokens: 0,
             tool_calls: Vec::new(),
             millis: 0,
+            ..ChatResponse::default()
         })
     }
 
@@ -550,6 +552,7 @@ impl LlmPipeline for LabelledLlm {
             prompt_tokens: 0,
             tool_calls: Vec::new(),
             millis: 0,
+            ..ChatResponse::default()
         })
     }
     fn complete_stream(

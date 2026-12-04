@@ -177,17 +177,24 @@ pub(crate) async fn post_chat(
         tracing::warn!(error = %err, "cannot settle chat job journal");
     }
     Ok(with_job_id(
-        json_response(
-            StatusCode::OK,
-            ChatResponse {
-                backend_id: reply.backend_id,
-                text: reply.text,
-                tokens: reply.tokens,
-                millis: reply.millis,
-            },
-        ),
+        json_response(StatusCode::OK, chat_response_dto(reply)),
         job.id(),
     ))
+}
+
+pub(super) fn chat_response_dto(reply: honkbox_llm_worker::ChatResponse) -> ChatResponse {
+    ChatResponse {
+        backend_id: reply.backend_id,
+        text: reply.text,
+        tokens: reply.tokens,
+        millis: reply.millis,
+        prefill_ms: reply.prefill_ms,
+        decode_ms: reply.decode_ms,
+        sampler_ms: reply.sampler_ms,
+        projector_ms: reply.projector_ms,
+        drafted: reply.drafted,
+        accepted: reply.accepted,
+    }
 }
 
 /// Drop the GPU residency lease immediately (the disconnect path): the slot

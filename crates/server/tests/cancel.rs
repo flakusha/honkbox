@@ -138,6 +138,7 @@ impl LlmPipeline for GatedLlm {
             prompt_tokens: 0,
             tool_calls: Vec::new(),
             millis: 0,
+            ..ChatResponse::default()
         })
     }
 
@@ -159,6 +160,7 @@ impl LlmPipeline for GatedLlm {
             prompt_tokens: 0,
             tool_calls: Vec::new(),
             millis: 0,
+            ..ChatResponse::default()
         })
     }
 
@@ -192,6 +194,7 @@ impl LlmPipeline for AbortGateLlm {
             prompt_tokens: 0,
             tool_calls: Vec::new(),
             millis: 0,
+            ..ChatResponse::default()
         })
     }
 
@@ -216,6 +219,7 @@ impl LlmPipeline for AbortGateLlm {
                 prompt_tokens: 0,
                 tool_calls: Vec::new(),
                 millis: 0,
+                ..ChatResponse::default()
             });
         }
         sink("two");
@@ -227,6 +231,7 @@ impl LlmPipeline for AbortGateLlm {
             prompt_tokens: 0,
             tool_calls: Vec::new(),
             millis: 0,
+            ..ChatResponse::default()
         })
     }
 

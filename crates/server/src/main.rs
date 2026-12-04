@@ -1127,6 +1127,12 @@ fn chat(args: ChatArgs, config: Option<PathBuf>, data_dir_flag: Option<PathBuf>)
             text: reply.text,
             tokens: reply.tokens,
             millis: reply.millis,
+            prefill_ms: reply.prefill_ms,
+            decode_ms: reply.decode_ms,
+            sampler_ms: reply.sampler_ms,
+            projector_ms: reply.projector_ms,
+            drafted: reply.drafted,
+            accepted: reply.accepted,
         })
         .expect("serialize chat response")
     );

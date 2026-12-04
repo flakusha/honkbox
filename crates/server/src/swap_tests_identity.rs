@@ -155,6 +155,7 @@ impl LlmPipeline for TestPipe {
             tool_calls: Vec::new(),
             millis: 0,
             text: String::new(),
+            ..ChatResponse::default()
         })
     }
 
