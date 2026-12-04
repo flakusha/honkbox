@@ -24,3 +24,6 @@ not be advertised as proven. Do not mark done until that probe passes.
 - Capability tokens `materialmaker/export` etc. only after passing probe.
 - GPL tools remain subprocess-only; Material Maker is MIT and license-clean.
 - honkbox is an inference provider; tool licensing is operator/company responsibility.
+
+
+git issue: 9d26eb5
