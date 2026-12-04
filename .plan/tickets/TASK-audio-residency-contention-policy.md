@@ -1,6 +1,6 @@
 # TASK: Audio/LLM residency slot-contention policy
 
-Status: proposed
+Status: in-progress
 Priority: P2
 Epic: epic-audio-streaming
 Owner: unassigned
@@ -27,3 +27,12 @@ Coexistence observation from the Qwen3.x weight-family overlap across `Niko1221/
 
 
 git issue: c12daef
+
+## Outcome
+
+written, UNVERIFIED (no build/test by operator order).
+
+- Added `crates/residency/src/audio_contention.rs` (`AudioWorkload`, `AudioContentionPolicy`, `ContentionOutcome`, `ContentionWaiter`, `WorkloadContentionStats`, bounded Prometheus `exposition()`) with a single `mod`/`pub use` re-export in `crates/residency/src/lib.rs`.
+- Added stub-free unit tests in `audio_contention.rs` covering STT/TTS queuing behind LLM in FIFO order, LLM queuing behind active audio lease, and bounded metrics exposition.
+- Finalization commands: `cargo test --locked -p honkbox-residency`, `cargo test --locked -p honkbox-audio-worker`, `cargo test --locked -p honkbox-server`.
+- Known risks: uncompiled/unrun under no-cargo operator order; `crates/residency/src/lib.rs` touch was kept to a single module/re-export block to minimize merge friction with sibling lanes.

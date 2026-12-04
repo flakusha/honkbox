@@ -38,7 +38,12 @@ use std::time::{Duration, Instant};
 mod device;
 mod memory_demand;
 
+// hint: Structural and logic conflict. Both design and behavior differ.
 pub use device::{DeviceAffinity, DeviceDemand, DeviceId, DeviceSlot, DeviceSlotSnapshot};
+pub use audio_contention::{
+    AudioContentionPolicy, AudioWorkload, ContentionOutcome, ContentionWaiter,
+    WorkloadContentionStats,
+};
 pub use memory_demand::{DemandSource, MemoryDemand};
 
 /// Process-wide ledger shared by every server route in this process. Tests
@@ -1465,3 +1470,5 @@ mod resource_snapshot_tests;
 #[cfg(test)]
 #[path = "device_tests.rs"]
 mod device_tests;
+
+mod audio_contention;
