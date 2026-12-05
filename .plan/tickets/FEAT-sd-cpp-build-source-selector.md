@@ -2,7 +2,7 @@
 
 Status: done (2026-12-06; reconciled on master 63f9cce9)
 Priority: P2
-Epic: epic-native-build-sources
+Epic: epic-sd-native-backend
 Owner: unassigned
 Acceptance: one build-script env var `HONKBOX_SD_LINK_SOURCE` selects `unset`/`vendor` (default, exactly today's vendored CMake build), `pinned:<absolute-dir>`, or `system:<absolute-prefix>`; the two external modes require a strict identity manifest (source revs, ABI-affecting patch hashes, target triple, static/shared kind, per-library SHA-256, exported ABI sentinel, public-header hash, backend flags) and fail with named errors on any missing or mismatched field, with no silent fallback, no Cargo feature, no lockfile change, no package download and no dlopen. On a valid manifest the script emits real link directives for the declared libraries and stops before CMake/C++ compilation. Patch is applied only through `vendor_patches/` plus `vendor.manifest.toml`; never by editing `vendor/` tracked files.
 Verification: `git apply --check` of the new patch against a pristine patched vendor `build.rs`; `rustfmt --check` of that patched copy; negative fixtures for missing path, malformed manifest, wrong rev/patch hash/header hash/sentinel, wrong target and wrong backend flags, each exiting before any compiler or cmake process starts; `cargo check --locked -p diffusion-rs-sys` with the selector unset in the default cargo target dir. No full `bun run check`, CI or benchmark.

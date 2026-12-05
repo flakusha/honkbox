@@ -2,7 +2,7 @@
 
 Status: in progress
 Priority: P2
-Epic: epic-native-build-sources
+Epic: epic-sd-native-backend
 Owner: unassigned
 Acceptance: narrow verification of `HONKBOX_SD_LINK_SOURCE` proves (a) the new vendor patch applies cleanly in manifest order to a pristine patched vendor tree, (b) invalid/missing identity fails with the named error before any C++ compilation or cmake configure, (c) the default selector leaves the crate's build path unchanged, and (d) any external-library mode is explicitly recorded as outside the Cargo graph so attribution and the duplicate-ggml link gate are not silently bypassed. No model, download, GPU, benchmark, full `bun run check`, or CI rerun.
 - (OPEN GAP) The four required gates are not recorded here with verbatim commands and exit codes: `git apply --check`, `rustfmt --check`, the six negative fixtures, and `cargo check --locked -p diffusion-rs-sys`. No exit-code table was left in this ticket by the 2026-12-05 lane.
