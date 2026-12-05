@@ -7,7 +7,7 @@
 #   and .tmp/research/llama-cpp-sys-system-lib-feasibility-2026-12-05.md.
 # KLD: n/a - build-script input selection only; no numeric or shader surface.
 diff --git a/vendor/llama-cpp-sys-4-0.12.0/build.rs b/vendor/llama-cpp-sys-4-0.12.0/build.rs
-index fb46b9f6..b5b14891 100644
+index fb46b9f6..cf854edb 100644
 --- a/vendor/llama-cpp-sys-4-0.12.0/build.rs
 +++ b/vendor/llama-cpp-sys-4-0.12.0/build.rs
 @@ -9,6 +9,10 @@ use std::{env, fs};
@@ -39,7 +39,7 @@ index fb46b9f6..b5b14891 100644
      println!("cargo:rerun-if-env-changed=LLAMA_PREBUILT_SHARED");
      println!("cargo:rerun-if-env-changed=LLAMA_PREBUILT_TAG");
      println!("cargo:rerun-if-env-changed=LLAMA_PREBUILT_REPO");
-@@ -2881,33 +2889,58 @@ fn main() {
+@@ -2881,33 +2889,68 @@ fn main() {
      // Expected layout is flexible; files may be in <dir>, <dir>/lib,
      // <dir>/lib64, or <dir>/bin.
  
@@ -101,6 +101,16 @@ index fb46b9f6..b5b14891 100644
 +        link_source::LinkMode::Prebuilt { dir, .. } => Some(dir.clone()),
      };
  
++    // honkbox 1200: for validated prebuilt libraries only, force a reference
++    // to the patched ABI sentinel so an unpatched libllama fails at link time.
++    // `vendor` mode emits nothing here.
++    if !link_mode.is_vendor() {
++        println!(
++            "cargo:rustc-link-arg={}",
++            link_source::abi_link_arg(&target)
++        );
++    }
++
      // Try prebuilt path (explicit LLAMA_PREBUILT_DIR or `prebuilt` feature download).
      if let Some(prebuilt_dir) = prebuilt_dir {
          if prebuilt_dir.exists() {
@@ -119,7 +129,7 @@ index fb46b9f6..b5b14891 100644
  
              debug_log!("Using prebuilt llama libs from {}", prebuilt_dir.display());
  
-@@ -3017,6 +3050,13 @@ fn main() {
+@@ -3017,6 +3060,13 @@ fn main() {
              return;
          }
  
@@ -133,12 +143,12 @@ index fb46b9f6..b5b14891 100644
          if env::var("LLAMA_PREBUILT_DIR").is_ok() {
              panic!(
                  "LLAMA_PREBUILT_DIR was set to '{}' but that path does not exist",
-diff --git a/tree/feat-llama-cpp-sys-link-source-tickets-2026-12-05/.tmp/vendor-verify/work/vendor/llama-cpp-sys-4-0.12.0/src/link_source.rs b/vendor/llama-cpp-sys-4-0.12.0/src/link_source.rs
+diff --git a/vendor/llama-cpp-sys-4-0.12.0/src/link_source.rs b/vendor/llama-cpp-sys-4-0.12.0/src/link_source.rs
 new file mode 100644
-index 00000000..2516362d
+index 00000000..4d65263d
 --- /dev/null
 +++ b/vendor/llama-cpp-sys-4-0.12.0/src/link_source.rs
-@@ -0,0 +1,525 @@
+@@ -0,0 +1,554 @@
 +//! honkbox vendor patch 1200: fail-closed link-source identity validation.
 +//!
 +//! Dependency-free (std only) and compiled into `build.rs` through
@@ -207,6 +217,19 @@ index 00000000..2516362d
 +            LinkMode::Vendor => fallback,
 +            LinkMode::Prebuilt { shared, .. } => *shared,
 +        }
++    }
++}
++
++/// Link-time guard for prebuilt modes: force the patched ABI sentinel to be
++/// present in the final link so an unpatched library fails to link.
++/// `vendor` mode never calls this.
++pub fn abi_link_arg(target: &str) -> &'static str {
++    if target.contains("windows-msvc") {
++        "/INCLUDE:llama_cpp_rs_decode_hooks_abi_v1"
++    } else if target.contains("apple") {
++        "-Wl,-u,_llama_cpp_rs_decode_hooks_abi_v1"
++    } else {
++        "-Wl,--undefined=llama_cpp_rs_decode_hooks_abi_v1"
 +    }
 +}
 +
@@ -585,6 +608,22 @@ index 00000000..2516362d
 +        let mut text = lines.join("\n") + "\n";
 +        mutate(&mut text);
 +        fs::write(dir.join(MANIFEST_NAME), text).unwrap();
++    }
++
++    #[test]
++    fn abi_link_directive_is_emitted_for_prebuilt_modes() {
++        assert_eq!(
++            abi_link_arg("x86_64-unknown-linux-gnu"),
++            "-Wl,--undefined=llama_cpp_rs_decode_hooks_abi_v1"
++        );
++        assert_eq!(
++            abi_link_arg("aarch64-apple-darwin"),
++            "-Wl,-u,_llama_cpp_rs_decode_hooks_abi_v1"
++        );
++        assert_eq!(
++            abi_link_arg("x86_64-pc-windows-msvc"),
++            "/INCLUDE:llama_cpp_rs_decode_hooks_abi_v1"
++        );
 +    }
 +
 +    #[test]
