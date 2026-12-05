@@ -291,7 +291,7 @@ async fn gimp_plugin_flow_against_the_stub() {
 }
 
 /// The Krita extension's HTTP flow against the stub, plus the stale-result
-/// refusal: the same `request_id` with a different command is a named 400.
+/// refusal: the same `request_id` with a different command is a named 409.
 #[tokio::test]
 async fn krita_plugin_flow_against_the_stub() {
     let data_dir = fresh_data_dir("krita");
@@ -313,11 +313,8 @@ async fn krita_plugin_flow_against_the_stub() {
         "client": "krita-honkbox/1.0",
     });
     let (status, body) = post_plugin_flow(&app, conflict).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    assert_eq!(
-        body["error"]["code"], "image_op_request_id_conflict",
-        "{body}"
-    );
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], "idempotency-conflict", "{body}");
 }
 
 /// An unknown op from an editor is a 400, never a silent substitution.
