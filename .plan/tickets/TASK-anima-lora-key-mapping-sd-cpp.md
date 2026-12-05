@@ -1,0 +1,24 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later-->
+<!-- SPDX-FileCopyrightText: 2026 honkbox contributors (formerly sd-rip)-->
+
+# TASK: Anima LoRA key mapping (sd.cpp)
+
+**Status:** Not Started
+**Priority:** high
+**Effort:** Medium
+**Epic:** epic-ash-native-families
+**Caveats:** TOCTOU, security, authorization, parallelism, lock/unlock lifecycle, partial failure, rollback, stale state, data races, idempotency, observability
+
+**Summary:**
+
+Implement Anima LoRA key normalization using invokeai conversion maps (Kohya/Diffusers), llm_adapter prefix, base blocks.N.*. Caveats: TOCTOU, security, authorization, parallelism, lock/unlock lifecycle, partial failure, rollback, stale state, data races, idempotency, observability.
+
+**Context:**
+
+(fill in before starting: why this change, constraints, alternatives considered.)
+
+**Acceptance Criteria:**
+
+- [ ] Implementation complete
+- [ ] Tests passing
+- [ ] Documentation updated

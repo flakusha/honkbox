@@ -1,0 +1,23 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later-->
+<!-- SPDX-FileCopyrightText: 2026 honkbox contributors (formerly sd-rip)-->
+
+# TASK: upscale-license-manifest
+
+**Status:** Not Started
+**Priority:** low
+**Effort:** Medium
+**Caveats:** TOCTOU, security, authorization, parallelism, lock/unlock lifecycle, partial failure, rollback, stale state, data races, idempotency, observability
+
+**Summary:**
+
+Add upscaler license manifest rows: license records key on (kind, file name) via record_for_entry/record_for_slug (crates/server/src/licenses.rs:88-128, kind_name 62-82); each new weight row needs a manifest license entry with BSD-3-Clause attribution for RealESRGAN_x4plus and anime_6B, else weights serve local-only-with-warning. Ground: upscale-models-2026-12-04.md sections 4-5, upscale-claim-check-2026-12-04.md sections 1,3 seam 3. Caveats: TOCTOU, security, authorization, parallelism, lock/unlock lifecycle, partial failure, rollback, stale state, data races, idempotency, observability.
+
+**Context:**
+
+(fill in before starting: why this change, constraints, alternatives considered.)
+
+**Acceptance Criteria:**
+
+- [ ] Implementation complete
+- [ ] Tests passing
+- [ ] Documentation updated
