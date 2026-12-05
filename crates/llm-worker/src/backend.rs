@@ -346,8 +346,8 @@ impl LlamaCppLlm {
         let mut depth = super::spec_decode::DraftDepth::new(settings.n_draft_max);
         let mut step = LlamaBatch::new(1, 1);
         // The logits slot of the last decoded batch the next sample reads
-        // (0 on the prefill; the last accepted slot after a verify batch).
-        let mut sample_idx = 0i32;
+        // (last prompt token on the prefill; the last accepted slot after a verify batch).
+        let mut sample_idx = i32::try_from(prompt_len.saturating_sub(1)).unwrap_or(i32::MAX);
         let decode_start = Instant::now();
         let mut sampler_elapsed = Duration::ZERO;
         while generated < max_tokens {
@@ -1323,6 +1323,9 @@ impl LlamaCppLlm {
         let mut step = LlamaBatch::new(1, 1);
         let decode_start = Instant::now();
         let mut sampler_elapsed = Duration::ZERO;
+        // Prefill marks only the last prompt token for logits; later
+        // single-token decodes expose their logits at row 0.
+        let mut sample_idx = i32::try_from(prompt_len.saturating_sub(1)).unwrap_or(i32::MAX);
         while generated < max_tokens {
             // Abort checkpoint: the per-token decode returns to this loop, so
             // checking here stops generation one token after `abort` fires —
@@ -1334,7 +1337,7 @@ impl LlamaCppLlm {
                 break;
             }
             let sample_start = Instant::now();
-            let tok = sampler.sample(&ctx, 0);
+            let tok = sampler.sample(&ctx, sample_idx);
             sampler_elapsed = sampler_elapsed.saturating_add(sample_start.elapsed());
             if self.model.is_eog_token(tok) {
                 break;
@@ -1359,6 +1362,7 @@ impl LlamaCppLlm {
             pos += 1;
             ctx.decode(&mut step)
                 .map_err(|e| LlmError::Decode(format!("{e:?}")))?;
+            sample_idx = 0;
         }
         let decode_ms = duration_ms(decode_start.elapsed());
         let sampler_ms = duration_ms(sampler_elapsed).min(decode_ms);
