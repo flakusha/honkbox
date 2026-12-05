@@ -1,3 +1,4 @@
+#![allow(dead_code, unused_imports)]
 //! Versioned engine-agnostic export bundles (`FEAT-game-engine-export-bundles`).
 //!
 //! honkbox emits bundles (GLB + PBR maps + splat payloads + `manifest.json`)
@@ -228,9 +229,7 @@ fn gate_glb(bytes: &[u8]) -> Result<(), String> {
     if bytes[16..20] != *b"JSON" {
         return Err("the first glb chunk must be JSON".to_owned());
     }
-    let end = 20usize
-        .checked_add(usize::try_from(chunk_len).unwrap_or(usize::MAX))
-        .unwrap_or(usize::MAX);
+    let end = 20usize.saturating_add(usize::try_from(chunk_len).unwrap_or(usize::MAX));
     if end > bytes.len() {
         return Err("the json chunk overruns the container".to_owned());
     }
@@ -303,6 +302,7 @@ pub fn verify_bundle(dir: &Path) -> Result<EngineBundleReport, BundleError> {
 /// beside the bundle directory — before the manifest verification itself.
 /// Missing project files and bundle failures keep their own names; no engine
 /// binary runs here (the live import is the opt-in `#[ignore]` test).
+#[allow(dead_code)]
 pub fn check_import_layout(
     project_dir: &Path,
     bundle_dir_name: &str,
@@ -333,7 +333,7 @@ mod tests {
     /// Minimal valid GLB: 12-byte header + one space-padded JSON chunk.
     fn minimal_glb() -> Vec<u8> {
         let mut chunk = br#"{"asset":{"version":"2.0"}}"#.to_vec();
-        while chunk.len() % 4 != 0 {
+        while !chunk.len().is_multiple_of(4) {
             chunk.push(b' ');
         }
         let total = u32::try_from(12 + 8 + chunk.len()).expect("tiny fixture");
@@ -472,7 +472,7 @@ mod tests {
             verify_bundle(&dir),
             Err(BundleError::DeniedExtension { .. })
         ));
-        let (manifest, glb, albedo) = sample_bundle(
+        let (manifest, _glb, _albedo) = sample_bundle(
             EngineBundleProfile::Godot,
             vec!["KHR_draco_mesh_compression".to_owned()],
         );

@@ -84,6 +84,7 @@ fn importer_script_validates_checksums_before_instantiating() {
 
 #[test]
 fn sample_bundle_parses_and_verifies_byte_true() {
+    use base64::Engine as _;
     let manifest: EngineBundleManifest =
         serde_json::from_slice(SAMPLE_MANIFEST).expect("sample manifest parses");
     assert_eq!(manifest.schema_version, ENGINE_BUNDLE_SCHEMA_VERSION);
@@ -95,7 +96,6 @@ fn sample_bundle_parses_and_verifies_byte_true() {
     assert!(manifest.splats.is_empty());
     // The base64 GLB decodes to the manifest's hashed bytes (text-safe
     // storage, byte-true fixture).
-    use base64::Engine as _;
     let encoded = str::from_utf8(SAMPLE_GLB_B64).expect("b64 is UTF-8").trim();
     let glb = base64::engine::general_purpose::STANDARD
         .decode(encoded)

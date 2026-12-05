@@ -768,6 +768,22 @@ export type ImagesGenerationRequest = {
    * Only meaningful with `controlnet` + `control_image`.
    */
   control_type?: string | null;
+  /**
+   * Optional standalone VAE slug (alias or catalog slug, resolved like
+   * the CLI `--vae` path: kind-agnostic, license-gated); passed into
+   * `Txt2ImgRequest.vae`. Omitted = the checkpoint's own VAE. Unknown
+   * slugs are a 404 naming the slug; backends that cannot apply a VAE
+   * override answer a named 501 (`vae_clip_unsupported`), never a silent
+   * ignore.
+   */
+  vae?: string | null;
+  /**
+   * Optional text-encoder slug (alias or catalog slug, resolved like the
+   * CLI `--clip` path: kind-agnostic, license-gated); passed into
+   * `Txt2ImgRequest.clip`. Omitted = the checkpoint's bundled
+   * encoders. Same 404/501 contract as `vae`.
+   */
+  clip?: string | null;
 };
 export type GridAxisKind = "sampler" | "steps" | "cfg" | "seed" | "model" | "preset" | "prompt";
 export type GridAxisValue = bigint | number | string;
@@ -2278,6 +2294,13 @@ export type FeatureFlags = {
    */
   lora: boolean;
   /**
+   * Per-request `vae`/`clip` split-component files on image generations
+   * AND edits. `true` only when the configured SD pipeline applies them
+   * (the sd-cpp backend); otherwise valid slugs get the named 501
+   * (`vae_clip_unsupported`) and this flag is `false`.
+   */
+  vae_clip: boolean;
+  /**
    * Video generation. Always `false` today — there is no video job
    * class; a client must not probe for video routes.
    */
@@ -3177,6 +3200,115 @@ export type OpenScadJobCompletionStats = {
    * Maximum mesh corner `[x, y, z]`, in millimetres.
    */
   max_mm: [number, number, number];
+};
+export type EngineBundleProfile = "godot" | "bevy" | "web";
+export type EngineBundleFile = {
+  /**
+   * Bundle-relative file name (never a path); `manifest.json` itself is
+   * never listed.
+   */
+  name: string;
+  /**
+   * Lowercase hex SHA-256 of the file bytes.
+   */
+  sha256: string;
+};
+export type EngineBundleGlb = {
+  /**
+   * Bundle-relative GLB file name (never a path).
+   */
+  name: string;
+  /**
+   * Lowercase hex SHA-256 of the GLB bytes.
+   */
+  sha256: string;
+  /**
+   * `extensionsUsed` vocabulary of the GLB (exact extension names, e.g.
+   * `"KHR_materials_clearcoat"`); the verifier denies profile-forbidden
+   * entries by name.
+   */
+  extensions: Array<string>;
+};
+export type EngineTextureRole =
+  | "albedo"
+  | "normal"
+  | "roughness"
+  | "metalness"
+  | "ao"
+  | "height"
+  | "orm"
+  | "emissive";
+export type EngineTextureColorspace = "srgb" | "linear";
+export type EngineBundleTexture = {
+  /**
+   * Bundle-relative file name (never a path).
+   */
+  name: string;
+  /**
+   * Lowercase hex SHA-256 of the file bytes.
+   */
+  sha256: string;
+  /**
+   * Map role (selects the importer slot).
+   */
+  role: EngineTextureRole;
+  /**
+   * Map colorspace (selects the importer decode).
+   */
+  colorspace: EngineTextureColorspace;
+  /**
+   * Map width in pixels.
+   */
+  width: number;
+  /**
+   * Map height in pixels.
+   */
+  height: number;
+};
+export type EngineBundleManifest = {
+  /**
+   * Manifest schema version ([`ENGINE_BUNDLE_SCHEMA_VERSION`]).
+   */
+  schema_version: number;
+  /**
+   * Engine target profile (selects the extension allowlist).
+   */
+  profile: EngineBundleProfile;
+  /**
+   * The bundle's glTF payload.
+   */
+  glb: EngineBundleGlb;
+  /**
+   * PBR texture maps (may be empty for untextured meshes).
+   */
+  textures: Array<EngineBundleTexture>;
+  /**
+   * Splat payloads (must be empty for the Bevy profile).
+   */
+  splats: Array<EngineBundleFile>;
+  /**
+   * Producing honkbox version (`CARGO_PKG_VERSION` at write time).
+   */
+  honkbox_version: string;
+  /**
+   * Producing tool and version (e.g. `"blender:4.2"`, `"oiiotool:3.0"`,
+   * `"honkbox-synthetic:1"` for test fixtures).
+   */
+  producer: string;
+};
+export type EngineBundleReport = {
+  /**
+   * Manifest schema version that verified.
+   */
+  schema_version: number;
+  /**
+   * Engine target profile that verified.
+   */
+  profile: EngineBundleProfile;
+  /**
+   * Files re-hashed from disk (GLB + textures + splats).
+   */
+  files_checked: bigint;
 };
 export type NsfwCapability = {
   /**

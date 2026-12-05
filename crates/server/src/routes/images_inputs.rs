@@ -403,6 +403,7 @@ pub(super) fn resolve_loras(
 /// pipelines without a split-component branch (everything but sd-cpp) get
 /// the named 501 — a render without the requested files would misrepresent
 /// the output.
+#[allow(clippy::type_complexity)]
 pub(super) fn resolve_vae_clip(
     vae: Option<&str>,
     clip: Option<&str>,

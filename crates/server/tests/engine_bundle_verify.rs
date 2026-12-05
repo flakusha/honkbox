@@ -44,7 +44,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
 /// Minimal valid GLB: 12-byte header + one space-padded JSON chunk.
 fn minimal_glb() -> Vec<u8> {
     let mut chunk = br#"{"asset":{"version":"2.0"}}"#.to_vec();
-    while chunk.len() % 4 != 0 {
+    while !chunk.len().is_multiple_of(4) {
         chunk.push(b' ');
     }
     let total = u32::try_from(12 + 8 + chunk.len()).expect("tiny fixture");

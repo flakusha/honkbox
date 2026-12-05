@@ -748,6 +748,7 @@ fn vae_entry(id: &str) -> ModelCatalogEntry {
 /// would consume, strips them, then renders stub pixels (the double proves
 /// HTTP plumbing, not vendor sampling).
 struct FakeSdCpp {
+    #[allow(clippy::type_complexity)]
     seen: Arc<Mutex<Vec<(Option<PathBuf>, Option<PathBuf>)>>>,
 }
 

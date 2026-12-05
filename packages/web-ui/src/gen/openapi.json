@@ -7141,6 +7141,7 @@
           "vision",
           "controlnet",
           "lora",
+          "vae_clip",
           "video",
           "decisions",
           "audio_cpp",
@@ -7239,6 +7240,10 @@
           "vad": {
             "type": "boolean",
             "description": "Silero VAD in the audio worker (compile feature `vad`)."
+          },
+          "vae_clip": {
+            "type": "boolean",
+            "description": "Per-request `vae`/`clip` split-component files on image generations\nAND edits. `true` only when the configured SD pipeline applies them\n(the sd-cpp backend); otherwise valid slugs get the named 501\n(`vae_clip_unsupported`) and this flag is `false`."
           },
           "video": {
             "type": "boolean",
@@ -8295,6 +8300,13 @@
             "format": "float",
             "description": "Classifier-free guidance scale; accepted range `[1.0, 30.0]`, values\noutside it are rejected with a 400 (never silently clamped)."
           },
+          "clip": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional text-encoder slug (alias or catalog slug, resolved like the\nCLI `--clip` path: kind-agnostic, license-gated); passed into\n`Txt2ImgRequest.clip`. Omitted = the checkpoint's bundled\nencoders. Same 404/501 contract as `vae`."
+          },
           "control_image": {
             "type": [
               "string",
@@ -8444,6 +8456,13 @@
             "format": "int32",
             "description": "Diffusion steps override; accepted range `[1, 100]`, outside it is a\n400 (rejected, never clamped). Omitted = the recipe default, else the\nserver default of 20.",
             "minimum": 0
+          },
+          "vae": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional standalone VAE slug (alias or catalog slug, resolved like\nthe CLI `--vae` path: kind-agnostic, license-gated); passed into\n`Txt2ImgRequest.vae`. Omitted = the checkpoint's own VAE. Unknown\nslugs are a 404 naming the slug; backends that cannot apply a VAE\noverride answer a named 501 (`vae_clip_unsupported`), never a silent\nignore."
           }
         }
       },
