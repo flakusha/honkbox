@@ -67,6 +67,13 @@ written, UNVERIFIED (no build/test by operator order).
   `HONKBOX_COMFYUI_MODELS_DIR`.
 - Docs: `docs/guide/operations.md` ("Template weight pinning") and the
   assets `README.md`.
+- Follow-up `bb9abef65`: a loader input whose name starts with
+  `operator-set-` is a documented placeholder. Its template loads unprobed
+  and unpinned with an explicit `placeholder` state, so the curated
+  manifest loads while the other templates pin as usual; a run of that
+  template is refused with `PlaceholderWeight` naming the node and input
+  to set. Without this, the shipped `operator-set-chord-checkpoint` made
+  every template in the curated manifest fail to load.
 
 Finalization commands:
 
