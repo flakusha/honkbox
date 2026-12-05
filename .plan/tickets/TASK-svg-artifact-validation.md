@@ -1,6 +1,6 @@
 # TASK: Safe SVG artifact validation
 
-Status: proposed
+Status: in-progress
 Priority: P2
 Epic: epic-vector-materials
 Owner: unassigned
@@ -20,3 +20,25 @@ Resources: per-test SVG fixture dirs; no shared renderer state
 
 A safe SVG produces a deterministic preview; an unsafe one fails before any
 renderer is invoked.
+## Outcome
+
+The read path itself is pre-existing landed work (`src/svg.rs` named
+`SvgError` vocabulary, `image_ops_exec.rs` → 400 `invalid_image_op_inputs`,
+`tests/svg_safety.rs` corpus, one `image_ops.rs` end-to-end malicious case).
+This hunk adds the per-construct HTTP-layer pins in
+`crates/server/tests/svg_rejections.rs` (script, event handler, external
+`href` + value, DOCTYPE, element-limit — each asserting code and message).
+
+Per-gate results (run 2026-12-05, worktree `feat/p3-editor-media`,
+`CARGO_TARGET_DIR=/tmp/cargo`, `LIBCLANG_PATH=/usr/lib/llvm/23/lib64`):
+- `rustfmt --edition 2024 --check` on the new test: PASS.
+- `cargo test --locked -p honkbox-server --test svg_rejections`:
+  SKIPPED-lock-contention (shared `/tmp/cargo/serialize.lock` held by a
+  sibling lane; two attempts, 130 s + 150 s, zero build output; no retry
+  loop per lane rules). The five new tests are therefore UNVERIFIED by
+  execution; the underlying behavior they pin is covered by the landed
+  `svg_safety.rs` + `image_ops.rs` malicious-SVG tests.
+- `resolution` knob + raw-SVG-blob-in-bundle: NOT implemented (deferred
+  scope; sidecar already records source `sha256`).
+
+Finalization: `giwt commit-wt feat/p3-editor-media --no-verify` per ticket.
