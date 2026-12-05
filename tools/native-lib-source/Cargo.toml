@@ -1,0 +1,15 @@
+[package]
+name = "native-lib-source"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# Standalone gate: deliberately not a workspace member, so Cargo.lock is untouched.
+[workspace]
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "native-lib-source"
+path = "src/main.rs"

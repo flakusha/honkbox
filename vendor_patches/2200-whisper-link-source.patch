@@ -1,0 +1,66 @@
+# Layer: F1 (build-script link-source gate, zero C++ source edit)
+# Upstream-PR: none (honkbox-only)
+# Provenance: honkbox native-lane link-source convention; identity manifest
+#   honkbox-lib-identity.toml lives in the selected prefix; research:
+#   .tmp/research/other-native-build-sources-2026-12-05.md
+# KLD: n/a — link-source selection only; both sides are checksum/hash pinned.
+--- a/vendor/whisper-rs-sys-0.15.0/build.rs
++++ b/vendor/whisper-rs-sys-0.15.0/build.rs
+@@ -8,6 +8,9 @@
+ use std::fs::File;
+ use std::io::{BufRead, BufReader};
+ use std::path::PathBuf;
++
++#[path = "../../tools/native-lib-source/src/lib.rs"]
++mod native_lib_source;
+ 
+ fn main() {
+     let target = env::var("TARGET").unwrap();
+@@ -175,6 +178,47 @@
+ 
+     // stop if we're on docs.rs
+     if env::var("DOCS_RS").is_ok() {
++        return;
++    }
++
++    // honkbox vendor patch (2200): bounded link-source selection. Identity is
++    // validated before Config::build(), so a bad manifest never compiles C++.
++    println!("cargo:rerun-if-env-changed=HONKBOX_WHISPER_LINK_SOURCE");
++    let mut backend = Vec::new();
++    for (enabled, name) in [
++        (cfg!(feature = "vulkan"), "vulkan"),
++        (cfg!(feature = "coreml"), "coreml"),
++        (cfg!(feature = "cuda"), "cuda"),
++        (cfg!(feature = "hipblas"), "hipblas"),
++        (cfg!(feature = "intel-sycl"), "intel-sycl"),
++        (cfg!(feature = "metal"), "metal"),
++        (cfg!(feature = "openblas"), "openblas"),
++        (cfg!(feature = "openmp"), "openmp"),
++    ] {
++        if enabled {
++            backend.push(name);
++        }
++    }
++    if backend.is_empty() {
++        backend.push("cpu");
++    }
++    let repo_root = std::fs::canonicalize("../..")
++        .expect("honkbox[2200]: cannot locate repository root");
++    let spec = native_lib_source::whisper_spec(
++        &repo_root,
++        &env::var("TARGET").expect("cargo must set TARGET"),
++        &backend.join(","),
++    );
++    if let Some(resolved) = native_lib_source::select(&spec)
++        .unwrap_or_else(|err| panic!("honkbox[2200-whisper-link-source]: {err}"))
++    {
++        println!(
++            "cargo:rerun-if-changed={}",
++            resolved.root.join("honkbox-lib-identity.toml").display()
++        );
++        native_lib_source::emit_cargo_links(&resolved);
++        // No CMake ran: do not claim an upstream version we did not build.
++        println!("cargo:WHISPER_CPP_VERSION=external");
+         return;
+     }
+ 

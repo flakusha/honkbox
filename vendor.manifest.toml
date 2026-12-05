@@ -100,7 +100,7 @@ name = "whisper-rs-sys"
 version = "0.15.0"
 sha256 = "6986c0fe081241d391f09b9a071fbcbb59720c3563628c3c829057cf69f2a56f"
 dir = "whisper-rs-sys-0.15.0"
-patches = ["2000-localize-whisper-ggml.patch", "2100-rename-whisper-vk-instance.patch", "2101-rename-whisper-ggml-comdat.patch"]
+patches = ["2000-localize-whisper-ggml.patch", "2100-rename-whisper-vk-instance.patch", "2101-rename-whisper-ggml-comdat.patch", "2200-whisper-link-source.patch"]
 [[vendor.nested]]
 path = "audio-cpp-sys-0.9.0/audio.cpp"
 url = "https://github.com/0xShug0/audio.cpp"
