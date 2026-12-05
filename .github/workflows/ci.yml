@@ -267,9 +267,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Install cargo-about
         run: cargo install cargo-about --locked --version 0.9.3 --features cli
-      # Fails on any dependency license outside about.toml `accepted`.
-      - name: Generate NOTICE
-        run: cargo about generate about.hbs -o NOTICE
+      # Regenerates NOTICE (fails on licenses outside about.toml `accepted`) and diffs it.
+      - name: Check NOTICE
+        run: bun run notice:check
 
   doc:
     name: Rustdoc

@@ -8227,8 +8227,8 @@ DEALINGS IN THE SOFTWARE.
 ================================================================================
 MIT License (MIT)
 ================================================================================
-- llama-cpp-sys-4 0.11.0 (MIT OR Apache-2.0) https://github.com/eugenehp/llama-cpp-rs
-- llama-cpp-4 0.11.0 (MIT OR Apache-2.0) https://github.com/eugenehp/llama-cpp-rs
+- llama-cpp-4 0.12.0 (MIT OR Apache-2.0) https://github.com/eugenehp/llama-cpp-rs
+- llama-cpp-sys-4 0.12.0 (MIT OR Apache-2.0) https://github.com/eugenehp/llama-cpp-rs
 
 Copyright (c) Eugene Hauptmann
 
@@ -10129,7 +10129,7 @@ MIT License (MIT)
 ================================================================================
 - diffusion-rs 0.1.20 (MIT) https://github.com/newfla/diffusion-rs
 - diffusion-rs-sys 0.1.20 (MIT) https://github.com/newfla/diffusion-rs
-- llama-cpp-sys-4 0.11.0 (MIT OR Apache-2.0) https://github.com/eugenehp/llama-cpp-rs
+- llama-cpp-sys-4 0.12.0 (MIT OR Apache-2.0) https://github.com/eugenehp/llama-cpp-rs
 
 MIT License
 
