@@ -85,7 +85,7 @@ use listener::TestServer;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 
-use routes::{AppConfig, AuthConfig};
+use routes::{AppConfig, AuthConfig, AuthMode, set_env_var};
 
 /// The job registry is process-global across this binary's parallel tests.
 static OP_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -100,9 +100,14 @@ fn fresh_data_dir(tag: &str) -> PathBuf {
 }
 
 async fn app_with(data_dir: Option<&PathBuf>) -> TestServer {
+    app_with_auth(data_dir, AuthConfig::default()).await
+}
+
+/// The same server with an explicit auth block (the bearer-on tests).
+async fn app_with_auth(data_dir: Option<&PathBuf>, auth: AuthConfig) -> TestServer {
     let config = Arc::new(AppConfig {
         recognition: Arc::new(honkbox_recognition_worker::StubRecognition),
-        auth: AuthConfig::default(),
+        auth,
         dev: false,
         web_dist_dir: "web-dist".into(),
         catalog: Arc::new(RwLock::new(Arc::new(ModelCatalog {
@@ -352,5 +357,104 @@ async fn multi_artifact_ingest_is_manifest_last() {
         .expect("decode output");
     assert_eq!(published.body, expected, "published bytes changed");
 
+    std::fs::remove_dir_all(&data_dir).ok();
+}
+
+/// The idempotency attempt is opaque but bounded: `1..=128` characters of
+/// `[A-Za-z0-9_-]` and nothing else (reject, never repair). The bound is on
+/// bytes, so a multi-byte character is outside the alphabet too, and the
+/// 128-character cap is inclusive.
+#[tokio::test]
+async fn request_id_outside_the_alphabet_is_a_named_400() {
+    let _op = OP_LOCK.lock().await;
+    let data_dir = fresh_data_dir("request-id-alphabet");
+    let app = app_with(Some(&data_dir)).await;
+    let submit = |request_id: String| {
+        json!({
+            "command": "grayscale",
+            "inputs": [{"data_uri": png_data_uri(4, 4)}],
+            "request_id": request_id,
+        })
+    };
+    let mut rejected = [
+        "has space",
+        "slash/inside",
+        "dot.separated",
+        "ünïcode",
+        "line\nbreak",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    rejected.push(String::new());
+    rejected.push("a".repeat(129));
+    for request_id in rejected {
+        let (status, body) = post(&app, submit(request_id.clone()), None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{request_id:?}: {body}");
+        assert_eq!(
+            body["error"]["code"], "invalid_image_op_request_id",
+            "{body}"
+        );
+    }
+    // The refused 129-character id cut to the cap is a valid attempt.
+    let (status, body) = post(&app, submit("a".repeat(128)), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    std::fs::remove_dir_all(&data_dir).ok();
+}
+
+/// Auth refusals happen BEFORE the ledger: a request the bearer layer
+/// refuses (missing or unknown credential) leaves no entry behind. That is
+/// observable only through trust rotation (the key is read per request):
+/// once the refused credential becomes the trusted key, the very attempt
+/// id the refused requests carried still executes a different command
+/// instead of conflicting, and only then does the ledger answer for it.
+#[tokio::test]
+async fn auth_refusal_leaves_no_ledger_entry() {
+    const KEY_ENV: &str = "HONKBOX_TEST_IMAGE_OPS_ROTATION_KEY";
+    let _op = OP_LOCK.lock().await;
+    set_env_var(KEY_ENV, Some("key-one"));
+    let data_dir = fresh_data_dir("auth-before-ledger");
+    let app = app_with_auth(
+        Some(&data_dir),
+        AuthConfig {
+            mode: AuthMode::Bearer,
+            api_key_env: KEY_ENV.to_owned(),
+            jwt: crate::config::JwtConfig::default(),
+        },
+    )
+    .await;
+    let attempt = |op: Value| {
+        json!({
+            "command": op,
+            "inputs": [{"data_uri": png_data_uri(4, 4)}],
+            "request_id": "rotated-attempt-1",
+        })
+    };
+    let resize = attempt(json!({"resize": {"width": 2, "height": 2}}));
+    let grayscale = attempt(json!("grayscale"));
+
+    // Refused twice under one attempt id: no credential, then an unknown
+    // one. Neither may reserve anything.
+    let (status, body) = post(&app, resize.clone(), None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    assert_eq!(body["error"]["code"], "invalid_api_key", "{body}");
+    let (status, body) = post(&app, resize.clone(), Some("Bearer key-two")).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    assert_eq!(body["error"]["code"], "invalid_api_key", "{body}");
+
+    // Rotate: `key-two` is now the trusted key. Had the refused request
+    // reached the ledger under its consumer digest, this different command
+    // under the same attempt id would answer 409.
+    set_env_var(KEY_ENV, Some("key-two"));
+    let (status, executed) = post(&app, grayscale, Some("Bearer key-two")).await;
+    assert_eq!(status, StatusCode::OK, "{executed}");
+    // The ledger is not merely asleep: from here the key answers normally.
+    let (status, conflict) = post(&app, resize, Some("Bearer key-two")).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{conflict}");
+    assert_eq!(
+        conflict["error"]["code"], "idempotency-conflict",
+        "{conflict}"
+    );
+
+    set_env_var(KEY_ENV, None);
     std::fs::remove_dir_all(&data_dir).ok();
 }

@@ -78,3 +78,61 @@ pub(crate) async fn image_op_identity(
     let verdict = bearer_verdict(config, &Method::POST, IMAGE_OPS_PATH, provided).await;
     identity_for(provided, scope_map, verdict)
 }
+
+#[cfg(test)]
+mod tests {
+    use salvo::http::StatusCode;
+
+    use super::super::super::image_ops_dedup::sha256_hex;
+    use super::super::set_env_var;
+    use super::*;
+
+    /// A scoped registry key is identified by its env NAME, never by the
+    /// credential, and its grant is the scope the route requires.
+    #[test]
+    fn scoped_key_identity_is_the_env_name_with_the_write_grant() {
+        let name = "HONKBOX_TEST_IDENTITY_SCOPED_KEY";
+        set_env_var(name, Some("scoped-secret"));
+        let scope_map = vec![(name.to_owned(), vec!["write".to_owned()])];
+        let identity = identity_for(Some("scoped-secret"), &scope_map, BearerVerdict::Trusted)
+            .expect("a trusted verdict issues an identity");
+        assert_eq!(
+            identity,
+            ImageOpIdentity {
+                consumer: name.to_owned(),
+                grant: "write".to_owned(),
+            }
+        );
+        set_env_var(name, None);
+    }
+
+    /// A credential outside the scope registry is identified by the sha256
+    /// of the credential (never the credential itself); no credential at
+    /// all is the one anonymous consumer.
+    #[test]
+    fn unregistered_credentials_are_identified_by_digest() {
+        let legacy = identity_for(Some("legacy-key"), &[], BearerVerdict::Trusted)
+            .expect("a trusted verdict issues an identity");
+        assert_eq!(legacy.consumer, sha256_hex(b"legacy-key"));
+        assert_eq!(legacy.grant, "write");
+        let anonymous = identity_for(None, &[], BearerVerdict::Open)
+            .expect("an open deployment issues an identity");
+        assert_eq!(anonymous.consumer, sha256_hex(b"anonymous"));
+        assert_ne!(anonymous.consumer, legacy.consumer);
+    }
+
+    /// A refused verdict issues no identity, and the refusal is the bearer
+    /// layer's own status: 401 for an unknown credential, 403 for a missing
+    /// grant.
+    #[test]
+    fn refused_verdicts_issue_no_identity() {
+        let unknown = identity_for(Some("any-key"), &[], BearerVerdict::Unknown);
+        assert_eq!(unknown, Err(IdentityRefusal::Unknown));
+        let forbidden = identity_for(Some("any-key"), &[], BearerVerdict::Forbidden("write"));
+        assert_eq!(forbidden, Err(IdentityRefusal::Forbidden("write")));
+        let response = IdentityRefusal::Unknown.response();
+        assert_eq!(response.status_code, Some(StatusCode::UNAUTHORIZED));
+        let response = IdentityRefusal::Forbidden("write").response();
+        assert_eq!(response.status_code, Some(StatusCode::FORBIDDEN));
+    }
+}
