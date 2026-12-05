@@ -173,7 +173,7 @@
     "id": "sdxl-base-fp16",
     "repo": "stabilityai/stable-diffusion-xl-base-1.0",
     "file": "sd_xl_base_1.0.safetensors",
-    "license_url": "https://huggingface.co/stabilityai/stable-diffusion-xl-base-1.0/blob/main/LICENSE",
+    "license_url": "https://huggingface.co/stabilityai/stable-diffusion-xl-base-1.0/blob/main/LICENSE.md",
     "territory": null,
     "commercial_terms": "commercial",
     "gated": false,
@@ -193,7 +193,7 @@
     "license_url": "https://spdx.org/licenses/Apache-2.0.html",
     "territory": null,
     "commercial_terms": "commercial",
-    "gated": false,
+    "gated": true,
     "source_url": "https://huggingface.co/black-forest-labs/FLUX.1-schnell",
     "sha256": null,
     "attribution_text": null,
@@ -201,7 +201,7 @@
     "quant": "bf16",
     "license": "apache-2.0",
     "verified_date": "2026-11",
-    "notes": "4-step distilled flux; big single-file transformer."
+    "notes": "4-step distilled flux; big single-file transformer. HF repo is gated (click-through) and needs an accepted token; verified 2026-12-05."
   },
   {
     "id": "whisper-base",
