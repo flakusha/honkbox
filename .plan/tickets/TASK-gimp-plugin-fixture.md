@@ -1,6 +1,6 @@
 # TASK: GIMP 3 Python plugin fixture
 
-Status: proposed
+Status: in-progress
 Priority: P2
 Epic: epic-editor-integration
 Owner: unassigned
@@ -20,3 +20,25 @@ Resources: throwaway GIMP profile and image per test; no shared PDB instance
 
 Cancel in GIMP propagates to the honkbox job; the plugin shows named errors for
 unknown ops and auth failure.
+## Outcome
+
+Fixture `crates/server/assets/gimp-plugin/honkbox_gimp.py` (GIMP 3
+`ImageProcedure` + `Gegl.init`, bounded resize, bearer auth, digest-verified
+PNG return, cancel path) plus contract tests in
+`crates/server/tests/editor_plugins.rs` (fixture wire-token pins, live stub
+flow, unknown-op 400; live-GIMP path `#[ignore]`).
+
+Per-gate results (run 2026-12-05, worktree `feat/p3-editor-media`,
+`CARGO_TARGET_DIR=/tmp/cargo`, `LIBCLANG_PATH=/usr/lib/llvm/23/lib64`):
+- `python3 -m py_compile` on the fixture: PASS.
+- `rustfmt --edition 2024 --check` on the test: PASS.
+- `cargo test --locked -p honkbox-server --test editor_plugins`: PASS
+  (331 passed, 0 failed, 1 ignored `live_gimp_inserts_a_layer`; includes
+  `gimp_fixture_pins_the_wire_contract`,
+  `gimp_plugin_flow_against_the_stub`, `unknown_editor_op_is_a_named_400`).
+- Cancel propagation: covered by the existing `image_ops.rs` cancel test;
+  the plug-in cancel path is source-pinned only here.
+- Live GIMP insertion: UNVERIFIED (no GIMP 3 binary locally or in CI;
+  opt-in `#[ignore]` test skips without `HONKBOX_LIVE_GIMP=1`).
+
+Finalization: `giwt commit-wt feat/p3-editor-media --no-verify` per ticket.
