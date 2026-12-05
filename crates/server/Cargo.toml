@@ -195,6 +195,10 @@ ocr-ocrs = ["honkbox-recognition-worker/ocr-ocrs"]
 # build, so dev builds stay fast. ONE release command:
 # `bun run install:local` (build:release carries `--features release`).
 release = ["ocr-ocrs", "audio-vad", "audio-cpp"]
+# Native video generation seam (TASK-video-ffi-spike / FEAT-video-i2v-frames):
+# compiles the weight-loading FFI path in sd-core. Default-off: the CPU
+# frame path needs no weights, and no route constructs a video job yet.
+video = ["honkbox-sd-core/video"]
 # Test-only marker: gates the two server integration targets whose
 # default-vulkan binaries SIGSEGV at exit on colliding ggml weak statics.
 # Empty and non-default: production Vulkan behavior is unchanged.

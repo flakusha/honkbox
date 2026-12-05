@@ -32,6 +32,9 @@ pub mod ora_write;
 
 #[path = "media_manifest.rs"]
 pub mod media_manifest;
+
+#[path = "jobs/video_frames.rs"]
+pub mod video_frames;
 /// Internal classification of one admission attempt (TASK-scheduler-lifecycle-spec).
 ///
 /// Pure bookkeeping: every variant maps onto the status code and reason label

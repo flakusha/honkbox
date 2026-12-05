@@ -1,9 +1,9 @@
 # FEAT: Image-to-video PNG frame sequence
 
-Status: proposed
+Status: in-progress
 Priority: P2
 Epic: epic-video-support
-Owner: unassigned
+Owner: video-lane
 Acceptance: a generated job PNG can be used as the init image and produces a deterministic PNG frame sequence plus sidecar in the job bundle; no muxing yet.
 Verification: `bun run test:server`, `bun run test:core`, `bun run lint:rs`
 Links: `.tmp/research/ReviewedSupport-Video.md` rollout step 4
