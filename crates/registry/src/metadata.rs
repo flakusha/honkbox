@@ -80,6 +80,20 @@ pub fn probe_quant_label(path: &Path) -> Option<&str> {
     probe_gguf(path)?.quant_label()
 }
 
+/// Probe one weight file's container header (GGUF or safetensors) from its
+/// own extension, without the classifier's tensor-name view. `None` for other
+/// containers and for absent or invalid headers: the catalog probe's own
+/// leniency, for callers that only record what the header says.
+#[must_use]
+pub fn probe_model_file(path: &Path) -> Option<ModelFileMetadata> {
+    let ext = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    probe_with_tensors(path, &ext, false).0
+}
+
 /// Safetensors header summary.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct SafetensorsMetadata {

@@ -20,6 +20,7 @@ pub mod provenance;
 
 pub use db::env_db_path as registry_db_path;
 pub use db::{AliasRow, DB_ENV, Db, DbError, DbResult, EntryOverride, SCHEMA_VERSION};
+pub use metadata::probe_model_file;
 pub use metadata::probe_quant_label;
 pub use metadata::{GgufMetadata, ModelFileMetadata, SafetensorsMetadata};
 pub use provenance::{

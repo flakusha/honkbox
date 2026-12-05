@@ -8,11 +8,16 @@ supply compatible ComfyUI nodes and weights.
 Templates (all version `1`): `ambient-loop`, `sfx-spot`,
 `image-to-pbr-marigold`, `texture-tileable-pbr`, `texture-image-to-pbr`.
 
-## Unverified weight pins
+## Weight pins
 
-Upstream blueprints reference ACE-Step, Stable Audio, Marigold and CHORD
-weights, but no revision or sha256 has been verified for any of them. This
-manifest pins no weights; do not treat these graphs as reproducible builds.
+No weight file ships here and no real file name is written in the graphs.
+A loader node's weight is pinned when the installed manifest is loaded: the
+name is resolved under the staged `[models].comfyui_dir(s)` roots, probed and
+recorded in `<data_dir>/comfy_workflows/weights.lock.json`, and a swapped
+file fails the load with the mismatch named (`docs/guide/operations.md`,
+"Template weight pinning"). For `texture-image-to-pbr` that is
+`ChordLoadModel.ckpt_name` under `checkpoints/`. A loader class that names a
+weight honkbox has not enumerated is refused at load.
 
 ## `UNKNOWN` marker policy
 

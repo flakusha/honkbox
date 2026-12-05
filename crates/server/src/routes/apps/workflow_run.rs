@@ -318,6 +318,16 @@ async fn preflight_classes(
     Ok(())
 }
 
+/// Template load on the blocking pool: the first pin of a template streams
+/// its whole weight files through SHA-256.
+async fn load_templates(config: &AppConfig) -> Result<Arc<WorkflowTemplates>, TemplateError> {
+    let data_dir = config.data_dir.clone();
+    let roots = config.roots.clone();
+    tokio::task::spawn_blocking(move || WorkflowTemplates::load(data_dir.as_deref(), &roots))
+        .await
+        .unwrap_or_else(|_| Err(TemplateError::Invalid("template load failed")))
+}
+
 /// The typed execution seam. Every rejection before registration leaves no
 /// job, no bundle and no `/prompt` call; every failure after registration is
 /// an honest terminal job state (the guard drops on every return path).
@@ -330,7 +340,7 @@ pub(crate) async fn run_comfy_workflow(deps: &ComfyWorkflowDeps<'_>, body: &[u8]
             "comfyui request too large".to_owned(),
         );
     }
-    let templates = match WorkflowTemplates::load(deps.config.data_dir.as_deref()) {
+    let templates = match load_templates(deps.config).await {
         Ok(templates) => templates,
         Err(error) => return text_response(StatusCode::INTERNAL_SERVER_ERROR, error.message()),
     };
@@ -615,6 +625,7 @@ pub(crate) async fn run_comfy_workflow(deps: &ComfyWorkflowDeps<'_>, body: &[u8]
             "template_id": request.template_id,
             "template_version": request.template_version,
             "graph_sha256": template.graph_sha256,
+            "weights": template.pins,
             "prompt_id": prompt_id,
             "client_id": client_id,
             "class_visibility": template

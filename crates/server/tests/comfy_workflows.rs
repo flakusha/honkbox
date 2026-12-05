@@ -1224,8 +1224,10 @@ fn real_png(width: u32, height: u32) -> Vec<u8> {
 }
 
 /// Opt-in live run against a real ComfyUI: set `HONKBOX_COMFYUI_LIVE_URL`
-/// (loopback base URL) and `HONKBOX_COMFYUI_CHORD_CKPT` (the checkpoint file
-/// name the installed node pack lists). The shipped CHORD template is
+/// (loopback base URL), `HONKBOX_COMFYUI_CHORD_CKPT` (the checkpoint file
+/// name the installed node pack lists) and `HONKBOX_COMFYUI_MODELS_DIR` (that
+/// instance's `models` directory, where the checkpoint is staged and pinned).
+/// The shipped CHORD template is
 /// installed with that checkpoint and pinned by its installed digest. The
 /// billed Patina upstream is never driven from a test.
 #[tokio::test]
@@ -1251,7 +1253,7 @@ async fn live_chord_map_set_passes_pbr_validation() {
         template["api_graph"]["2"]["inputs"]["ckpt_name"] = json!(ckpt);
         jobs::determinism::canonical_hash(&template["api_graph"])
     };
-    let fixture = fixture_with_script(
+    let mut fixture = fixture_with_script(
         "map-set-live",
         0,
         ObjectInfo::Present,
@@ -1259,6 +1261,10 @@ async fn live_chord_map_set_passes_pbr_validation() {
         Script::single(),
     )
     .await;
+    // `ChordLoadModel.ckpt_name` is pinned against the live model store.
+    fixture.config.roots.comfyui_dirs = vec![PathBuf::from(
+        std::env::var("HONKBOX_COMFYUI_MODELS_DIR").expect("HONKBOX_COMFYUI_MODELS_DIR"),
+    )];
     let source = real_png(64, 64);
     fixture
         .artifacts
@@ -1311,5 +1317,563 @@ async fn live_chord_map_set_passes_pbr_validation() {
             "linear"
         };
         assert_eq!(row["colorspace"], expected);
+    }
+}
+
+// ── Template weight pinning (TASK-comfy-template-weight-pinning) ─────────
+
+/// A real, tiny safetensors file: the 8-byte length prefix, a one-tensor
+/// JSON header and its payload. Enough for a header probe; nothing loads it.
+fn safetensors_fixture(name: &str, payload: &[u8]) -> Vec<u8> {
+    let header = json!({
+        "weight": {"dtype": "F32", "shape": [1], "data_offsets": [0, payload.len()]},
+        "__metadata__": {"general.name": name}
+    });
+    let text = header.to_string();
+    let mut bytes = (text.len() as u64).to_le_bytes().to_vec();
+    bytes.extend_from_slice(text.as_bytes());
+    bytes.extend_from_slice(payload);
+    bytes
+}
+
+/// Stage weight files under one `ComfyUI` base folder.
+fn stage(root: &PathBuf, files: &[(&str, &[u8])]) {
+    for &(relative, bytes) in files {
+        let path = root.join(relative);
+        std::fs::create_dir_all(path.parent().expect("parent dir")).expect("staged folder");
+        std::fs::write(&path, bytes).expect("stage weight");
+    }
+}
+
+/// The staged folder as the operator's only `ComfyUI` model root.
+fn staged_roots(stage: &PathBuf) -> honkbox_registry::ModelRoots {
+    honkbox_registry::ModelRoots {
+        llm_dirs: Vec::new(),
+        comfyui_dirs: vec![stage.clone()],
+        stt_dirs: Vec::new(),
+        tts_dirs: Vec::new(),
+        ocr_dirs: Vec::new(),
+    }
+}
+
+/// Every weight `loader_manifest` can name, staged under one root. Returns
+/// the root and the checkpoint bytes (a real safetensors header).
+fn staged_store(name: &str) -> (PathBuf, Vec<u8>) {
+    let root = tmp_dir(&format!("{name}-stage"));
+    let checkpoint = safetensors_fixture("fixture-checkpoint", b"checkpoint-weights");
+    stage(
+        &root,
+        &[
+            ("checkpoints/fixture-checkpoint.safetensors", &checkpoint),
+            (
+                "checkpoints/fixture-second.safetensors",
+                b"second-checkpoint-bytes",
+            ),
+            (
+                "diffusion_models/fixture-unet.safetensors",
+                &safetensors_fixture("fixture-unet", b"unet-weights"),
+            ),
+            ("text_encoders/fixture-clip.safetensors", b"clip-weights"),
+            ("vae/fixture-vae.safetensors", b"vae-weights"),
+            ("loras/fixture-lora.safetensors", b"lora-weights"),
+        ],
+    );
+    (root, checkpoint)
+}
+
+/// A template over the five named loader classes: one staged checkpoint,
+/// UNet, CLIP, VAE and LoRA, sampled into the fake's single image output.
+fn loader_manifest(ckpt: &str) -> Value {
+    let classes = [
+        "CheckpointLoaderSimple",
+        "UNETLoader",
+        "CLIPLoader",
+        "VAELoader",
+        "LoraLoader",
+        "CLIPTextEncode",
+        "EmptyLatentImage",
+        "KSampler",
+        "VAEDecode",
+        "SaveImage",
+    ];
+    json!({
+        "runtime_policy": {
+            "auto_install": false,
+            "runtime_fetch": false
+        },
+        "class_types": classes,
+        "templates": [{
+            "id": "txt2img-loaders",
+            "version": "1",
+            "required_class_types": classes,
+            "forbidden_class_types": [],
+            "api_graph": {
+                "1": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": ckpt}},
+                "2": {"class_type": "UNETLoader", "inputs": {
+                    "unet_name": "unet/fixture-unet.safetensors", "weight_dtype": "default"
+                }},
+                "3": {"class_type": "CLIPLoader", "inputs": {
+                    "clip_name": "fixture-clip.safetensors", "type": "stable_diffusion"
+                }},
+                "4": {"class_type": "VAELoader", "inputs": {"vae_name": "fixture-vae.safetensors"}},
+                "5": {"class_type": "LoraLoader", "inputs": {
+                    "model": ["2", 0], "clip": ["3", 0], "lora_name": "fixture-lora.safetensors",
+                    "strength_model": 1.0, "strength_clip": 1.0
+                }},
+                "6": {"class_type": "CLIPTextEncode", "inputs": {
+                    "text": "a lighthouse", "clip": ["5", 1]
+                }},
+                "7": {"class_type": "EmptyLatentImage", "inputs": {
+                    "width": 64, "height": 64, "batch_size": 1
+                }},
+                "8": {"class_type": "KSampler", "inputs": {
+                    "model": ["5", 0], "positive": ["6", 0], "negative": ["6", 0],
+                    "latent_image": ["7", 0], "seed": 0, "steps": 1, "cfg": 1.0,
+                    "sampler_name": "euler", "scheduler": "normal", "denoise": 1.0
+                }},
+                "9": {"class_type": "VAEDecode", "inputs": {"samples": ["8", 0], "vae": ["4", 0]}},
+                "12": {"class_type": "SaveImage", "inputs": {
+                    "images": ["9", 0], "filename_prefix": "honkbox_fixture"
+                }}
+            },
+            "slots": [
+                {"name": "prompt", "node": "6", "input": "text", "kind": "text", "required": true},
+                {"name": "seed", "node": "8", "input": "seed", "kind": "u64", "required": true}
+            ],
+            "outputs": [{"node": "12", "media_key": "images", "ext": "png"}]
+        }]
+    })
+}
+
+fn loader_request() -> Vec<u8> {
+    serde_json::to_vec(&json!({
+        "template_id": "txt2img-loaders",
+        "template_version": "1",
+        "slots": {
+            "prompt": {"kind": "text", "value": "a lighthouse"},
+            "seed": {"kind": "u64", "value": 42}
+        }
+    }))
+    .unwrap()
+}
+
+/// `(node, slug, sha256, bytes)` of one probed weight, as a manifest row.
+fn pin_row(node: &str, slug: &str, bytes: &[u8]) -> (String, String, String, u64) {
+    (
+        node.to_owned(),
+        slug.to_owned(),
+        jobs::determinism::sha256_hex(bytes),
+        bytes.len() as u64,
+    )
+}
+
+/// A template's pins in graph node order.
+fn pin_rows(template: &routes::apps::WorkflowTemplate) -> Vec<(String, String, String, u64)> {
+    template
+        .pins
+        .iter()
+        .map(|pin| {
+            (
+                pin.node.clone(),
+                pin.slug.clone(),
+                pin.sha256.clone(),
+                pin.bytes,
+            )
+        })
+        .collect()
+}
+
+/// The pins a template should hold for `staged_store`: the five named loader
+/// classes in node order, each under the folder upstream registers first.
+fn expected_rows(checkpoint: &[u8]) -> Vec<(String, String, String, u64)> {
+    vec![
+        pin_row(
+            "1",
+            "comfy:checkpoints/fixture-checkpoint.safetensors",
+            checkpoint,
+        ),
+        pin_row(
+            "2",
+            "comfy:diffusion_models/fixture-unet.safetensors",
+            &safetensors_fixture("fixture-unet", b"unet-weights"),
+        ),
+        pin_row(
+            "3",
+            "comfy:text_encoders/fixture-clip.safetensors",
+            b"clip-weights",
+        ),
+        pin_row("4", "comfy:vae/fixture-vae.safetensors", b"vae-weights"),
+        pin_row("5", "comfy:loras/fixture-lora.safetensors", b"lora-weights"),
+    ]
+}
+
+/// The pin record honkbox wrote beside the templates.
+fn written_lock(data_dir: &PathBuf) -> Value {
+    let path = data_dir.join("comfy_workflows").join("weights.lock.json");
+    serde_json::from_slice(&std::fs::read(path).expect("pin record")).expect("lock JSON")
+}
+
+/// A fixture template loads with a complete node → digest map: every
+/// enumerated loader resolves against the staged roots, is probed, and is
+/// recorded with its registry slug and the digest of its bytes.
+#[test]
+fn loader_weights_are_pinned_at_load() {
+    let data_dir = tmp_dir("weight-pin-load");
+    let (stage_dir, checkpoint) = staged_store("weight-pin-load");
+    write_manifest(
+        &data_dir,
+        loader_manifest("checkpoints/fixture-checkpoint.safetensors"),
+    );
+    let roots = staged_roots(&stage_dir);
+    let templates =
+        routes::apps::WorkflowTemplates::load(Some(&data_dir), &roots).expect("pinned load");
+    let template = templates.get("txt2img-loaders", "1").expect("template");
+    assert_eq!(pin_rows(template), expected_rows(&checkpoint));
+    assert_eq!(template.pins.len(), template.weights.len());
+    let probe = honkbox_registry::probe_model_file(
+        &stage_dir.join("checkpoints/fixture-checkpoint.safetensors"),
+    )
+    .expect("safetensors header");
+    assert_eq!(template.pins[0].header, Some(probe), "header probed once");
+    assert_eq!(
+        template.pins[4].header, None,
+        "no header for unprobed bytes"
+    );
+
+    // The first pin is recorded with the graph it belongs to.
+    let lock = written_lock(&data_dir);
+    assert_eq!(lock["schema"], "honkbox.comfy-weight-pins.v1");
+    assert_eq!(lock["templates"][0]["id"], "txt2img-loaders");
+    assert_eq!(
+        lock["templates"][0]["graph_sha256"],
+        template.graph_sha256()
+    );
+    let recorded: Vec<&str> = lock["templates"][0]["weights"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .map(|row| row["sha256"].as_str().expect("digest"))
+        .collect();
+    let probed: Vec<&str> = template
+        .pins
+        .iter()
+        .map(|pin| pin.sha256.as_str())
+        .collect();
+    assert_eq!(recorded, probed);
+}
+
+/// Swapping one weight file makes reload fail with the digest mismatch
+/// named, before any upstream call or job, and the swap is never adopted.
+#[tokio::test]
+async fn swapped_weight_fails_reload_with_the_digest_mismatch_named() {
+    let (stage_dir, checkpoint) = staged_store("weight-swap");
+    let mut fixture = fixture_with_manifest(
+        "weight-swap",
+        0,
+        ObjectInfo::Present,
+        loader_manifest("checkpoints/fixture-checkpoint.safetensors"),
+    )
+    .await;
+    fixture.config.roots.comfyui_dirs = vec![stage_dir.clone()];
+    let roots = staged_roots(&stage_dir);
+    let first = routes::apps::WorkflowTemplates::load(Some(&fixture.data_dir), &roots)
+        .expect("first load pins");
+    assert_eq!(
+        pin_rows(first.get("txt2img-loaders", "1").expect("template")),
+        expected_rows(&checkpoint)
+    );
+
+    let swapped = b"other-bytes-of-another-length";
+    std::fs::write(
+        stage_dir.join("checkpoints/fixture-checkpoint.safetensors"),
+        swapped,
+    )
+    .expect("swap the weight");
+    let error = routes::apps::WorkflowTemplates::load(Some(&fixture.data_dir), &roots)
+        .expect_err("a swapped weight never loads");
+    assert_eq!(
+        error,
+        routes::apps::TemplateError::WeightDigestMismatch {
+            node: "1".to_owned(),
+            slug: "comfy:checkpoints/fixture-checkpoint.safetensors".to_owned(),
+            locked: jobs::determinism::sha256_hex(&checkpoint),
+            found: jobs::determinism::sha256_hex(swapped),
+        }
+    );
+    assert!(
+        error.message().contains(
+            "weight digest mismatch: node 1 comfy:checkpoints/fixture-checkpoint.safetensors"
+        ),
+        "{}",
+        error.message()
+    );
+
+    let body = loader_request();
+    let response = routes::apps::run_comfy_workflow(&deps(&fixture), &body).await;
+    let (status, text, job_id) = body_of(response);
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+    assert!(
+        text.contains("weight digest mismatch: node 1"),
+        "the route names the mismatch: {text}"
+    );
+    assert!(job_id.is_empty(), "no job for an unpinnable template");
+    assert!(
+        fixture.fake.requests().is_empty(),
+        "no upstream call before the pins hold"
+    );
+    assert!(fixture.registry.list().is_empty());
+    assert_eq!(
+        written_lock(&fixture.data_dir)["templates"][0]["weights"][0]["sha256"],
+        jobs::determinism::sha256_hex(&checkpoint),
+        "the record keeps the first digest"
+    );
+}
+
+/// Job manifests cite the pinned digests: node, input, registry slug, size
+/// and container header, and never a host path.
+#[tokio::test]
+async fn job_manifest_cites_pinned_weights() {
+    let (stage_dir, checkpoint) = staged_store("weight-manifest");
+    let mut fixture = fixture_with_manifest(
+        "weight-manifest",
+        0,
+        ObjectInfo::Present,
+        loader_manifest("checkpoints/fixture-checkpoint.safetensors"),
+    )
+    .await;
+    fixture.config.roots.comfyui_dirs = vec![stage_dir.clone()];
+    let response = routes::apps::run_comfy_workflow(&deps(&fixture), &loader_request()).await;
+    let (status, text, _) = body_of(response);
+    assert_eq!(status, StatusCode::ACCEPTED, "{text}");
+    let accepted: Value = serde_json::from_str(&text).expect("accepted body");
+    assert_eq!(accepted["status"], "ready");
+    let path = fixture
+        .data_dir
+        .join("jobs")
+        .join(accepted["bundle"].as_str().expect("bundle id"))
+        .join("manifest.json");
+    let raw = std::fs::read_to_string(&path).expect("manifest last");
+    let manifest: Value = serde_json::from_str(&raw).expect("manifest JSON");
+    let weights = manifest["weights"].as_array().expect("pinned weights");
+    assert_eq!(weights.len(), 5);
+    let expected = expected_rows(&checkpoint);
+    assert_eq!(weights.len(), expected.len());
+    for (row, expected) in weights.iter().zip(&expected) {
+        assert_eq!(row["node"], expected.0);
+        assert_eq!(row["slug"], expected.1);
+        assert_eq!(row["sha256"], expected.2);
+        assert_eq!(row["bytes"], expected.3);
+    }
+    assert_eq!(weights[0]["input"], "ckpt_name");
+    assert_eq!(weights[0]["header"]["format"], "safetensors");
+    assert_eq!(weights[0]["header"]["identity_name"], "fixture-checkpoint");
+    assert_eq!(
+        weights[4]["header"],
+        Value::Null,
+        "unprobed bytes stay null"
+    );
+    for row in weights {
+        assert!(row.get("path").is_none(), "no host path in a manifest row");
+        assert_eq!(row.as_object().expect("row").keys().count(), 6);
+    }
+    assert!(
+        !raw.contains(&stage_dir.display().to_string()),
+        "no staged root in the manifest: {raw}"
+    );
+    assert_eq!(
+        manifest["graph_sha256"],
+        written_lock(&fixture.data_dir)["templates"][0]["graph_sha256"],
+        "the manifest's weights belong to the graph it cites"
+    );
+}
+
+/// A class named like a loader that honkbox has not enumerated is refused
+/// by name at load: it would otherwise load its weights unpinned.
+#[tokio::test]
+async fn unenumerated_loader_classes_are_refused_by_name() {
+    for (name, class) in [
+        ("unknown-loader", "UpscaleModelLoader"),
+        ("diffusers-loader", "DiffusersLoader"),
+        ("load-model", "PackLoadModel"),
+    ] {
+        let mut manifest = loader_manifest("checkpoints/fixture-checkpoint.safetensors");
+        manifest["class_types"]
+            .as_array_mut()
+            .expect("classes")
+            .push(json!(class));
+        let template = &mut manifest["templates"][0];
+        template["required_class_types"]
+            .as_array_mut()
+            .expect("required")
+            .push(json!(class));
+        template["api_graph"]["20"] = json!({
+            "class_type": class,
+            "inputs": {"model_name": "fixture.pth", "model_path": "tree"}
+        });
+        let fixture = fixture_with_manifest(name, 0, ObjectInfo::Present, manifest).await;
+        let response = routes::apps::run_comfy_workflow(&deps(&fixture), &loader_request()).await;
+        let (status, text, job_id) = body_of(response);
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{class}: {text}");
+        assert!(
+            text.contains(&format!(
+                "loader class {class} is not enumerated for weight pinning"
+            )),
+            "{class} is named: {text}"
+        );
+        assert!(job_id.is_empty());
+        assert!(fixture.fake.requests().is_empty(), "no upstream call");
+    }
+}
+
+/// A weight no root holds is a named miss; a weight name that could leave
+/// the staged folder, or a loader input fed by a link, never parses.
+#[test]
+fn unstaged_and_unsafe_weights_fail_closed() {
+    let data_dir = tmp_dir("weight-missing");
+    write_manifest(&data_dir, loader_manifest("checkpoints/absent.safetensors"));
+    let stage_dir = tmp_dir("weight-missing-stage");
+    stage(&stage_dir, &[("checkpoints/other.safetensors", b"other")]);
+    let error = routes::apps::WorkflowTemplates::load(Some(&data_dir), &staged_roots(&stage_dir))
+        .expect_err("unstaged weight");
+    assert_eq!(
+        error,
+        routes::apps::TemplateError::WeightMissing {
+            node: "1".to_owned(),
+            input: "ckpt_name".to_owned(),
+            slug: "comfy:checkpoints/absent.safetensors".to_owned(),
+        }
+    );
+    assert!(
+        error.message().starts_with(
+            "weight not staged: node 1 input ckpt_name names comfy:checkpoints/absent.safetensors"
+        ),
+        "{}",
+        error.message()
+    );
+    assert!(
+        !data_dir.join("comfy_workflows/weights.lock.json").exists(),
+        "a failing template writes no pin record"
+    );
+
+    for name in [
+        "../escape.safetensors",
+        "/absolute.safetensors",
+        "a\\b.safetensors",
+        "",
+    ] {
+        let error = routes::apps::WorkflowTemplates::parse(
+            &serde_json::to_vec(&loader_manifest(name)).unwrap(),
+        )
+        .expect_err("unsafe weight name");
+        assert!(
+            format!("{error:?}").contains("loader input must name a staged file"),
+            "{name:?}: {error:?}"
+        );
+    }
+    let mut linked = loader_manifest("checkpoints/fixture-checkpoint.safetensors");
+    linked["templates"][0]["api_graph"]["1"]["inputs"]["ckpt_name"] = json!(["8", 0]);
+    let error = routes::apps::WorkflowTemplates::parse(&serde_json::to_vec(&linked).unwrap())
+        .expect_err("a link never names a staged file");
+    assert!(
+        format!("{error:?}").contains("loader input must name a staged file"),
+        "{error:?}"
+    );
+}
+
+/// Slots still cannot choose models: a slot that targets a loader's weight
+/// input is refused at parse, whatever its kind.
+#[test]
+fn slots_cannot_target_pinned_weight_inputs() {
+    for kind in ["text", "u64", "bool", "artifact"] {
+        let mut manifest = loader_manifest("checkpoints/fixture-checkpoint.safetensors");
+        manifest["templates"][0]["slots"]
+            .as_array_mut()
+            .expect("slots")
+            .push(json!({
+                "name": "ckpt", "node": "1", "input": "ckpt_name", "kind": kind
+            }));
+        let error = routes::apps::WorkflowTemplates::parse(&serde_json::to_vec(&manifest).unwrap())
+            .expect_err("a slot on a weight input");
+        assert!(
+            format!("{error:?}").contains("slot targets a pinned weight input"),
+            "{kind}: {error:?}"
+        );
+    }
+}
+
+/// Unchanged inputs reuse the loaded registry; an edited graph is a new pin
+/// set under the same id and version and is recorded as such.
+#[test]
+fn edited_graph_is_pinned_afresh_while_unchanged_inputs_are_reused() {
+    let data_dir = tmp_dir("weight-edit");
+    let (stage_dir, _checkpoint) = staged_store("weight-edit");
+    write_manifest(
+        &data_dir,
+        loader_manifest("checkpoints/fixture-checkpoint.safetensors"),
+    );
+    let roots = staged_roots(&stage_dir);
+    let first = routes::apps::WorkflowTemplates::load(Some(&data_dir), &roots).expect("pinned");
+    let again = routes::apps::WorkflowTemplates::load(Some(&data_dir), &roots).expect("cached");
+    assert!(
+        Arc::ptr_eq(&first, &again),
+        "nothing changed: the same registry is served"
+    );
+    let before = written_lock(&data_dir);
+
+    write_manifest(
+        &data_dir,
+        loader_manifest("checkpoints/fixture-second.safetensors"),
+    );
+    let edited = routes::apps::WorkflowTemplates::load(Some(&data_dir), &roots).expect("re-pinned");
+    assert!(!Arc::ptr_eq(&first, &edited), "an edited manifest reloads");
+    let template = edited.get("txt2img-loaders", "1").expect("template");
+    assert_eq!(
+        template.pins[0].slug,
+        "comfy:checkpoints/fixture-second.safetensors"
+    );
+    assert_eq!(
+        template.pins[0].sha256,
+        jobs::determinism::sha256_hex(b"second-checkpoint-bytes")
+    );
+    let after = written_lock(&data_dir);
+    assert_ne!(
+        after["templates"][0]["graph_sha256"],
+        before["templates"][0]["graph_sha256"]
+    );
+    assert_eq!(
+        after["templates"][0]["weights"][0]["slug"],
+        "comfy:checkpoints/fixture-second.safetensors"
+    );
+    assert_eq!(
+        pin_rows(template)[1..],
+        pin_rows(first.get("txt2img-loaders", "1").expect("template"))[1..],
+        "the untouched weights pin identically"
+    );
+}
+
+/// A pin record that cannot be read as honkbox's own is an error, never a
+/// fresh start: re-pinning past a damaged record would adopt any bytes.
+#[test]
+fn malformed_pin_record_never_restarts_pinning() {
+    let data_dir = tmp_dir("weight-lock");
+    let (stage_dir, _checkpoint) = staged_store("weight-lock");
+    write_manifest(
+        &data_dir,
+        loader_manifest("checkpoints/fixture-checkpoint.safetensors"),
+    );
+    let roots = staged_roots(&stage_dir);
+    let lock = data_dir.join("comfy_workflows").join("weights.lock.json");
+    for &(bytes, reason) in &[
+        (&b"{not json"[..], "malformed"),
+        (&b"{\"schema\":\"other.v1\",\"templates\":[]}"[..], "schema"),
+    ] {
+        std::fs::write(&lock, bytes).expect("damage the pin record");
+        let error = routes::apps::WorkflowTemplates::load(Some(&data_dir), &roots)
+            .expect_err("a damaged pin record never loads");
+        assert_eq!(
+            error,
+            routes::apps::TemplateError::Invalid(reason),
+            "{bytes:?}"
+        );
     }
 }

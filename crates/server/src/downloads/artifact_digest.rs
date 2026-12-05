@@ -326,10 +326,9 @@ impl FileIdentity {
 /// process may reuse a sidecar that describes the file; every later
 /// change of version falls through to a full hash and never back to the
 /// sidecar, which may still describe the previous bytes (a same-stamp
-/// replacement, or a refresh that could not be written). `swap.rs`'s
-/// per-resolver memos are the same pattern and should adopt this shared
-/// helper later (recorded in `TASK-image-response-cache-identity`; not done
-/// here — `swap.rs` is sibling-owned).
+/// replacement, or a refresh that could not be written). `swap.rs` keeps
+/// its own per-resolver memos of the same shape; they are not migrated
+/// here.
 #[derive(Debug, Default)]
 pub struct StampDigestMemo {
     entries: Mutex<HashMap<PathBuf, (FileVersion, String)>>,
@@ -365,6 +364,31 @@ impl StampDigestMemo {
         } else {
             sidecar_or_hash(path, &version.stamp)?
         };
+        self.lock()
+            .insert(path.to_path_buf(), (version, digest.clone()));
+        Ok(digest)
+    }
+
+    /// Like [`Self::verified`], but a memo miss always streams the file: no
+    /// sidecar is consulted or written, and the whole file version is
+    /// re-checked afterwards. For pins that must be a digest of the bytes on
+    /// disk now, whatever a sidecar claims.
+    ///
+    /// # Errors
+    ///
+    /// [`ArtifactDigestError::Io`] when the file cannot be stamped, read or
+    /// hashed, and [`ArtifactDigestError::ChangedDuringHash`] when the file
+    /// changed while it was being hashed.
+    pub fn verified_from_bytes(&self, path: &Path) -> Result<String, ArtifactDigestError> {
+        let version =
+            FileVersion::of(path).map_err(|err| ArtifactDigestError::Io(err.to_string()))?;
+        if let Some((_, digest)) = self.lock().get(path).filter(|(seen, _)| *seen == version) {
+            return Ok(digest.clone());
+        }
+        let digest = hex_lower(&hash_file(path, &version.stamp)?);
+        if FileVersion::of(path).ok().as_ref() != Some(&version) {
+            return Err(ArtifactDigestError::ChangedDuringHash);
+        }
         self.lock()
             .insert(path.to_path_buf(), (version, digest.clone()));
         Ok(digest)

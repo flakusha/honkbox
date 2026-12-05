@@ -136,6 +136,39 @@ fn local_sidecar_is_invisible_to_artifact_sha256() {
     assert_eq!(verified_artifact_sha256(&target).expect("again"), digest);
 }
 
+/// A pin digest is a digest of the bytes on disk: no sidecar is consulted
+/// or written, and a replaced file is re-hashed.
+#[test]
+fn verified_from_bytes_ignores_sidecars_and_follows_replacement() {
+    let dir = scratch_dir("pin-digest");
+    let target = dir.join("model.gguf");
+    write_model(&target, b"weights-v1");
+    // A publisher-style sidecar claiming other bytes must not win.
+    write_artifact_meta(&target, "0".repeat(64).as_str());
+    let memo = StampDigestMemo::new();
+    assert_eq!(
+        memo.verified_from_bytes(&target).expect("digest"),
+        digest_of(b"weights-v1")
+    );
+    assert_eq!(read_sidecar(&target)["sha256"], "0".repeat(64));
+
+    write_model(&target, b"weights-v2");
+    fs::File::options()
+        .write(true)
+        .open(&target)
+        .expect("reopen")
+        .set_modified(SystemTime::now() + Duration::from_secs(3600))
+        .expect("mtime bumped");
+    assert_eq!(
+        memo.verified_from_bytes(&target).expect("re-hashed"),
+        digest_of(b"weights-v2")
+    );
+    assert_eq!(
+        memo.verified_from_bytes(&target).expect("memoized"),
+        digest_of(b"weights-v2")
+    );
+}
+
 #[test]
 fn download_commit_sidecar_round_trips() {
     let dir = scratch_dir("commit");

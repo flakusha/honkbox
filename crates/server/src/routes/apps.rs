@@ -35,6 +35,8 @@ mod workflow_map_set;
 mod workflow_run;
 #[path = "apps/workflow_templates.rs"]
 mod workflow_templates;
+#[path = "apps/workflow_weights.rs"]
+mod workflow_weights;
 
 pub(crate) use self::history::*;
 pub(crate) use self::state::*;

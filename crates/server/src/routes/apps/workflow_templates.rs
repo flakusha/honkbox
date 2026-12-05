@@ -3,7 +3,8 @@
 use super::*;
 use honkbox_external_tools::MapRole;
 use serde::Deserialize;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
+use std::sync::{Arc, LazyLock, Mutex};
 
 // ── ComfyUI workflow pipeline (first slice) ──────────────────────────────
 // Templates are operator-authored immutable files under
@@ -33,6 +34,27 @@ pub(crate) enum TemplateError {
     ForbiddenClass(String),
     DisallowedRuntimePolicy,
     MalformedClass,
+    /// A class named like a weight loader that is not enumerated for pinning.
+    UnknownLoader(String),
+    /// A loader input names no single staged file under any `comfyui_dirs` root.
+    WeightMissing {
+        node: String,
+        input: String,
+        slug: String,
+    },
+    /// A pinned weight is other bytes than the ones its template was first
+    /// pinned to.
+    WeightDigestMismatch {
+        node: String,
+        slug: String,
+        locked: String,
+        found: String,
+    },
+    /// A staged weight could not be read, or changed while it was hashed.
+    WeightUnreadable {
+        node: String,
+        input: String,
+    },
     Invalid(&'static str),
 }
 
@@ -45,6 +67,25 @@ impl TemplateError {
                 "runtime_policy requires auto_install=false and runtime_fetch=false".to_owned()
             }
             Self::MalformedClass => "malformed class_type".to_owned(),
+            Self::UnknownLoader(class) => {
+                format!("loader class {class} is not enumerated for weight pinning")
+            }
+            Self::WeightMissing { node, input, slug } => format!(
+                "weight not staged: node {node} input {input} names {slug}, which no comfyui root holds as one file"
+            ),
+            Self::WeightDigestMismatch {
+                node,
+                slug,
+                locked,
+                found,
+            } => {
+                format!(
+                    "weight digest mismatch: node {node} {slug} was pinned {locked}, found {found}"
+                )
+            }
+            Self::WeightUnreadable { node, input } => {
+                format!("weight unreadable: node {node} input {input}")
+            }
             Self::Invalid(what) => format!("invalid template: {what}"),
         }
     }
@@ -126,6 +167,11 @@ pub(crate) struct WorkflowTemplate {
     pub(crate) outputs: Vec<WorkflowOutput>,
     pub(crate) map_set: Option<Vec<MapRole>>,
     pub(crate) required: BTreeSet<String>,
+    /// Weight inputs of the graph's loader nodes, as declared.
+    pub(crate) weights: Vec<super::workflow_weights::WeightRef>,
+    /// Those weights resolved against the staged roots and probed: complete
+    /// after [`WorkflowTemplates::load`], empty after an offline `parse`.
+    pub(crate) pins: Vec<super::workflow_weights::WeightPin>,
 }
 
 impl WorkflowTemplate {
@@ -219,6 +265,7 @@ impl WorkflowTemplates {
                 .as_object()
                 .ok_or(TemplateError::Invalid("graph is not an object"))?;
             let mut classes = BTreeSet::new();
+            let mut weights = Vec::new();
             for (node_id, node) in nodes {
                 if !safe_component(node_id) || node_id.len() > 128 {
                     return Err(TemplateError::Invalid("invalid node id"));
@@ -239,6 +286,7 @@ impl WorkflowTemplates {
                     .get("inputs")
                     .and_then(serde_json::Value::as_object)
                     .ok_or(TemplateError::Invalid("missing inputs"))?;
+                weights.extend(super::workflow_weights::declared(node_id, class, inputs)?);
                 for link in inputs.values().filter_map(serde_json::Value::as_array) {
                     if link.len() == 2 {
                         let target = link[0].as_str().unwrap_or_default();
@@ -282,6 +330,13 @@ impl WorkflowTemplates {
                     || !targets.insert((slot.node.clone(), slot.input.clone()))
                 {
                     return Err(TemplateError::Invalid("slot target absent or duplicated"));
+                }
+                // Slots still cannot choose models: no slot reaches a weight.
+                if weights
+                    .iter()
+                    .any(|weight| weight.node == slot.node && weight.input == slot.input)
+                {
+                    return Err(TemplateError::Invalid("slot targets a pinned weight input"));
                 }
                 slots.insert(
                     slot.name.clone(),
@@ -329,23 +384,90 @@ impl WorkflowTemplates {
                     outputs,
                     map_set,
                     required,
+                    weights,
+                    pins: Vec::new(),
                 },
             );
         }
         Ok(Self { templates })
     }
 
-    pub(crate) fn load(data_dir: Option<&Path>) -> Result<Self, TemplateError> {
+    /// Read, parse and pin the operator's templates against the staged
+    /// `comfyui_dirs` roots. A registry is reused while the manifest, the
+    /// roots and every pinned weight are unchanged; anything else reloads,
+    /// and a swapped weight then fails against the pin record.
+    pub(crate) fn load(
+        data_dir: Option<&Path>,
+        roots: &honkbox_registry::ModelRoots,
+    ) -> Result<Arc<Self>, TemplateError> {
         let Some(root) = data_dir else {
-            return Ok(Self::default());
+            return Ok(Arc::new(Self::default()));
         };
-        let path = root.join("comfy_workflows").join("templates.json");
+        let dir = root.join("comfy_workflows");
+        let path = dir.join("templates.json");
+        let version = crate::downloads::FileVersion::of(&path)
+            .map_err(|_| TemplateError::Invalid("templates.json missing"))?;
+        let mut cache = LOADED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(loaded) = cache
+            .get(&dir)
+            .filter(|loaded| loaded.holds(&version, &roots.comfyui_dirs))
+        {
+            return Ok(Arc::clone(&loaded.templates));
+        }
         let bytes =
             std::fs::read(&path).map_err(|_| TemplateError::Invalid("templates.json missing"))?;
-        Self::parse(&bytes)
+        let mut parsed = Self::parse(&bytes)?;
+        super::workflow_weights::pin(&mut parsed.templates, &dir, &roots.comfyui_dirs)?;
+        let templates = Arc::new(parsed);
+        cache.insert(
+            dir,
+            Loaded {
+                manifest: version,
+                roots: roots.comfyui_dirs.clone(),
+                weights: templates
+                    .templates
+                    .values()
+                    .flat_map(|template| {
+                        template
+                            .pins
+                            .iter()
+                            .map(|pin| (pin.path.clone(), pin.version))
+                    })
+                    .collect(),
+                templates: Arc::clone(&templates),
+            },
+        );
+        Ok(templates)
     }
 
     pub(crate) fn get(&self, id: &str, version: &str) -> Option<&WorkflowTemplate> {
         self.templates.get(&(id.to_owned(), version.to_owned()))
     }
 }
+
+/// One loaded registry with everything a later load must see unchanged to
+/// reuse it. A swapped weight has a new file version, so it never serves
+/// from the cache.
+struct Loaded {
+    manifest: crate::downloads::FileVersion,
+    roots: Vec<PathBuf>,
+    weights: Vec<(PathBuf, crate::downloads::FileVersion)>,
+    templates: Arc<WorkflowTemplates>,
+}
+
+impl Loaded {
+    fn holds(&self, manifest: &crate::downloads::FileVersion, roots: &[PathBuf]) -> bool {
+        self.manifest == manifest
+            && self.roots == roots
+            && self.weights.iter().all(|(path, version)| {
+                crate::downloads::FileVersion::of(path).is_ok_and(|now| now == *version)
+            })
+    }
+}
+
+/// The registries loaded in this process, keyed by template directory: a
+/// server has one, a test harness one per data dir.
+static LOADED: LazyLock<Mutex<HashMap<PathBuf, Loaded>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));

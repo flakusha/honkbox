@@ -141,6 +141,25 @@ fn gguf_quant_probe_reports_unknown_without_identity() {
 }
 
 #[test]
+fn model_file_probe_reads_the_container_from_the_extension() {
+    let header = br#"{"weight":{"dtype":"F32","shape":[1],"data_offsets":[0,4]}}"#;
+    let mut bytes = (header.len() as u64).to_le_bytes().to_vec();
+    bytes.extend_from_slice(header);
+    bytes.extend_from_slice(&[0, 0, 0, 0]);
+    let safetensors = write_scratch("probe-file.safetensors", &bytes);
+    assert_eq!(
+        probe_model_file(&safetensors),
+        probe(&safetensors, "safetensors")
+    );
+    std::fs::remove_file(safetensors).ok();
+
+    // The same bytes under a container honkbox does not read stay unknown.
+    let checkpoint = write_scratch("probe-file.ckpt", &bytes);
+    assert_eq!(probe_model_file(&checkpoint), None);
+    std::fs::remove_file(checkpoint).ok();
+}
+
+#[test]
 fn gguf_absent_quant_fields_serialize_byte_identically() {
     let meta = GgufMetadata {
         version: 3,

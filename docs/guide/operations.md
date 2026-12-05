@@ -161,3 +161,37 @@ downloads):
   endpoint was requested during the run.
 - **Non-verifiable boundary**: HTTP probes cannot prove hidden network behavior
   or pack authenticity; never treat class visibility as pack provenance.
+
+### Template weight pinning
+
+A template's loader nodes name weights by their `ComfyUI` model-folder path
+(`checkpoints/<file>.safetensors`). At template load honkbox resolves each
+such name against the staged `[models].comfyui_dir(s)` roots — the folders the
+model catalog scans — probes the container header and the SHA-256 once per
+file version, and keeps a `(node, input) → slug + digest` map on the template.
+The request takes no part in it: a slot that targets a loader's weight input
+is refused when the template is parsed, so slots still cannot choose models.
+
+The first load that pins a template writes
+`<data_dir>/comfy_workflows/weights.lock.json`. A later load that finds other
+bytes under the same graph digest fails closed with `weight digest mismatch`,
+naming the node, the slug and both digests, before any upstream call or job;
+the new bytes are never adopted. To accept a deliberately replaced weight,
+delete that template's entry from the pin record and load again. Editing the
+graph itself (another file name, another node) is a new pin set under a new
+graph digest: a client that pinned the old digest already gets a 409.
+
+Loader classes are enumerated: the core `nodes.py` loaders at the revision
+cited in `crates/server/src/routes/apps/workflow_weights.rs`, plus
+`ChordLoadModel`. Any other class whose name contains `Loader` or `LoadModel`
+is refused by name at load — it would otherwise load weights honkbox cannot
+see. A loader input that names no single staged file (a `diffusers` directory
+tree, a TAESD pair, a name no root holds) fails the load with the slug named.
+
+Limits, stated: the digest is checked per load, not at the moment `ComfyUI`
+opens the file; a same-length replacement written within the filesystem's
+timestamp granularity of the previous version is not noticed until the next
+process start; and a weight swapped by someone who also edits `templates.json`
+is a template edit, not a mismatch. `GET /object_info` still proves nothing
+about weights: the pins are honkbox's own record of what was on disk when the
+template loaded.
