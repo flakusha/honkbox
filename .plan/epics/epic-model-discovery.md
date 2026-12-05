@@ -1,5 +1,7 @@
 # EPIC: model discovery and hardware fit
 
+<!-- markdownlint-disable MD013 -->
+
 Status: proposed
 Priority: P2
 Owner: unassigned
