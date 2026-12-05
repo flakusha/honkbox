@@ -24,6 +24,7 @@ mod logging;
 mod metrics;
 mod model_formats;
 mod ora;
+mod perplexity;
 #[allow(dead_code)] // persistence seam; the chat route admission stays on the prefix-layout cut
 mod prompt_kv;
 #[allow(dead_code)] // explicit family seam; no HTTP route is added by this slice
@@ -107,6 +108,10 @@ enum Command {
     /// Dump deterministic greedy top-k logits for a fixed prompt (the KLD
     /// gate's input; needs a GGUF file path, no registry involvement).
     Logits(LogitsArgs),
+    /// Score dumped-logits fixtures into a perplexity/KLD scoreboard row
+    /// (offline default), or delegate to the vendored `llama-perplexity`
+    /// tool (passthrough, no re-computation).
+    Perplexity(llama_cli::PerplexityArgs),
     /// Offline GGUF quantization via the vendored `llama-quantize` binary.
     Quantize(llama_cli::QuantizeArgs),
     /// Offline LoRA→GGUF merge via the vendored `llama-export-lora` binary.
@@ -454,6 +459,7 @@ async fn main() {
         Command::Generate(args) => generate(args, config, data_dir),
         Command::Chat(args) => chat(args, config, data_dir),
         Command::Logits(args) => logits(args, config, data_dir),
+        Command::Perplexity(args) => or_exit(llama_cli::perplexity(args)),
         Command::Quantize(args) => or_exit(llama_cli::quantize(args)),
         Command::ExportLora(args) => or_exit(llama_cli::export_lora(args)),
         Command::GgufMerge(args) => or_exit(gguf_merge_cli::gguf_merge(args)),

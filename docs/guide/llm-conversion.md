@@ -23,6 +23,36 @@ supplies all files and either puts the built tool (`llama-quantize` or
    scoreboard. The artifact is only as honest as that measured delta; the
    wrapper makes no quality claim.
 
+## Perplexity/KLD scoreboard
+
+`honkbox perplexity --from-logits FIXTURE.jsonl --label MODEL --quant
+Q4_K_M --scoreboard scoreboard.jsonl` scores one dumped-logits fixture
+(one JSON object per line: `step`, `correct` token id, `base` and
+`candidate` `[[id, logit], ...]` lists over the same token ids) and
+prints one JSONL row with mean PPL ± σ, KLD ± σ, ΔPPL, mean/RMS Δp
+and same-top-p. The row appends to the scoreboard file, so quant rows
+accumulate into the same table the upstream perplexity README shows
+for LLaMA-3-8B. No model loads: the default path is pure computation
+over operator-supplied dumps.
+
+Build the pair from two `honkbox logits` runs on the same prompt
+(`--out` JSON) plus the true next-token ids (see
+`fixture_from_dumps` in `crates/server/src/perplexity.rs`). Dumps
+carry top-k only: a correct id outside every top-k is an honest
+`perplexity_missing_correct` error, never a silent PPL. Passing
+`--from-dumps BASE.json CAND.json --tokens IDS.txt` (one id per line)
+pairs the dumps inside the subcommand instead of hand-writing the
+fixture; `--from-logits` and `--from-dumps` together are rejected.
+Keep KLD base
+dumps operator-local — 11–37 GiB at LLaMA-2/3 scale; only tiny
+fixtures belong in CI. Without `--from-logits` the subcommand passes
+the mirrored upstream flags (`--kl-divergence`,
+`--kl-divergence-base`, `--show-statistics`, `--no-ppl`,
+`--output-frequency`, `--save-frequency`, `--in-file`, `--nextn`,
+plus `--model`/`--prompt`/`--ctx-size`/`--batch-size`) through to the
+vendored `llama-perplexity` binary byte-for-byte, with stdout
+reproduced exactly and no re-computation.
+
 ## LoRA export is conversion only
 
 `honkbox export-lora -m BASE.gguf --lora ADAPTER.gguf -o MERGED.gguf`

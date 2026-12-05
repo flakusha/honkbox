@@ -188,3 +188,230 @@ fn nonzero_child_status_is_a_named_error() {
     assert!(err.contains("exited with"), "{err}");
     assert!(stdout.is_empty());
 }
+/// Two-step symmetric logits fixture (hand-computed stats live with the
+/// scorer; the CLI test only pins plumbing, not arithmetic).
+const TINY_JSONL: &str = concat!(
+    "{\"step\":0,\"correct\":1,\"base\":[[0,0.0],[1,0.0]],\"candidate\":[[0,0.0],[1,0.6931471805599453]]}\n",
+    "{\"step\":1,\"correct\":0,\"base\":[[0,0.0],[1,0.0]],\"candidate\":[[0,0.6931471805599453],[1,0.0]]}\n",
+);
+
+fn offline_args(jsonl: PathBuf, scoreboard: PathBuf) -> PerplexityArgs {
+    PerplexityArgs {
+        from_logits: Some(jsonl),
+        from_dumps: None,
+        tokens: None,
+        label: Some("tiny".to_owned()),
+        quant: Some("Q4_K_M".to_owned()),
+        size_bytes: Some(1000),
+        scoreboard: Some(scoreboard),
+        model: None,
+        prompt: None,
+        ctx_size: None,
+        batch_size: None,
+        kl_divergence: false,
+        kl_divergence_base: None,
+        show_statistics: false,
+        no_ppl: false,
+        output_frequency: None,
+        save_frequency: None,
+        in_file: None,
+        nextn: None,
+        extra: Vec::new(),
+        binary: None,
+    }
+}
+
+#[test]
+fn perplexity_passes_mirrored_flags_and_stdout_byte_identically() {
+    let fixture = Fixture::new();
+    let model = fixture.path("model.gguf");
+    gguf(&model, 0);
+    let base = fixture.path("base.json");
+    let matrix = fixture.path("imatrix.dat");
+    let shim = fixture.shim("llama-perplexity", ECHO_ARGV);
+
+    let mut stdout = Vec::new();
+    perplexity_to(
+        PerplexityArgs {
+            from_logits: None,
+            from_dumps: None,
+            tokens: None,
+            label: None,
+            quant: None,
+            size_bytes: None,
+            scoreboard: None,
+            model: Some(model.clone()),
+            prompt: None,
+            ctx_size: Some(512),
+            batch_size: Some(128),
+            kl_divergence: true,
+            kl_divergence_base: Some(base.clone()),
+            show_statistics: true,
+            no_ppl: true,
+            output_frequency: Some(10),
+            save_frequency: Some(20),
+            in_file: Some(matrix.clone()),
+            nextn: Some(4),
+            extra: vec![OsString::from("--extra"), OsString::from("1")],
+            binary: Some(shim),
+        },
+        &mut stdout,
+    )
+    .expect("delegation");
+    assert_eq!(
+        stdout,
+        format!(
+            "ARG:--model\nARG:{}\nARG:--ctx-size\nARG:512\nARG:--batch-size\nARG:128\nARG:--kl-divergence\nARG:--kl-divergence-base\nARG:{}\nARG:--show-statistics\nARG:--no-ppl\nARG:--output-frequency\nARG:10\nARG:--save-frequency\nARG:20\nARG:--in-file\nARG:{}\nARG:--nextn\nARG:4\nARG:--extra\nARG:1\nstdout-payload\n",
+            model.display(),
+            base.display(),
+            matrix.display()
+        )
+        .as_bytes()
+    );
+}
+
+#[test]
+fn perplexity_offline_scores_fixture_and_appends_scoreboard() {
+    let fixture = Fixture::new();
+    let jsonl = fixture.path("tiny.jsonl");
+    fs::write(&jsonl, TINY_JSONL).expect("fixture");
+    let scoreboard = fixture.path("scoreboard.jsonl");
+
+    let mut stdout = Vec::new();
+    perplexity_to(offline_args(jsonl, scoreboard.clone()), &mut stdout).expect("offline scoring");
+    let printed = String::from_utf8(stdout).expect("utf8 row");
+    let row: serde_json::Value = serde_json::from_str(printed.trim()).expect("row parses");
+    assert_eq!(row["model"], "tiny");
+    assert_eq!(row["quant"], "Q4_K_M");
+    assert_eq!(row["size_bytes"], serde_json::json!(1000));
+    assert_eq!(row["steps"], serde_json::json!(2));
+    assert!((row["ppl_mean"].as_f64().expect("ppl") - 1.5).abs() < 1e-12);
+    let stored = fs::read_to_string(&scoreboard).expect("scoreboard written");
+    assert_eq!(stored.trim(), printed.trim(), "appended row matches stdout");
+}
+/// Live gate: the real vendored tool on a real GGUF (`HONKBOX_LIVE_GGUF`).
+/// Ignored by default: needs the binary on `PATH` and a model file.
+#[test]
+#[ignore = "needs HONKBOX_LIVE_GGUF + vendored llama-perplexity"]
+fn live_perplexity_passthrough_smoke() {
+    let model = std::env::var("HONKBOX_LIVE_GGUF").expect("live model path");
+    let fixture = Fixture::new();
+    let mut stdout = Vec::new();
+    perplexity_to(
+        PerplexityArgs {
+            from_logits: None,
+            from_dumps: None,
+            tokens: None,
+            label: None,
+            quant: None,
+            size_bytes: None,
+            scoreboard: None,
+            model: Some(PathBuf::from(model)),
+            prompt: None,
+            ctx_size: Some(32),
+            batch_size: None,
+            kl_divergence: false,
+            kl_divergence_base: None,
+            show_statistics: true,
+            no_ppl: false,
+            output_frequency: None,
+            save_frequency: None,
+            in_file: None,
+            nextn: None,
+            extra: Vec::new(),
+            binary: None,
+        },
+        &mut stdout,
+    )
+    .expect("live perplexity runs");
+    assert!(!stdout.is_empty(), "vendored tool prints statistics");
+}
+#[test]
+fn perplexity_from_dumps_pairs_and_scores() {
+    let fixture = Fixture::new();
+    let base = fixture.path("base.json");
+    let candidate = fixture.path("cand.json");
+    let tokens = fixture.path("tokens.txt");
+    let dump = "{\"steps\":[{\"logits\":[[0,0.0],[1,0.0]]}]}";
+    fs::write(&base, dump).expect("base dump");
+    fs::write(&candidate, dump).expect("candidate dump");
+    fs::write(&tokens, "1\n").expect("token ids");
+    let scoreboard = fixture.path("scoreboard.jsonl");
+
+    let mut stdout = Vec::new();
+    perplexity_to(
+        PerplexityArgs {
+            from_logits: None,
+            from_dumps: Some(vec![base, candidate]),
+            tokens: Some(tokens),
+            label: Some("paired".to_owned()),
+            quant: None,
+            size_bytes: None,
+            scoreboard: Some(scoreboard.clone()),
+            model: None,
+            prompt: None,
+            ctx_size: None,
+            batch_size: None,
+            kl_divergence: false,
+            kl_divergence_base: None,
+            show_statistics: false,
+            no_ppl: false,
+            output_frequency: None,
+            save_frequency: None,
+            in_file: None,
+            nextn: None,
+            extra: Vec::new(),
+            binary: None,
+        },
+        &mut stdout,
+    )
+    .expect("pair scoring");
+    let printed = String::from_utf8(stdout).expect("utf8 row");
+    let row: serde_json::Value = serde_json::from_str(printed.trim()).expect("row parses");
+    assert_eq!(row["model"], "paired");
+    assert_eq!(row["quant"], "unknown");
+    assert_eq!(row["size_bytes"], serde_json::json!(0));
+    assert_eq!(row["steps"], serde_json::json!(1));
+    assert!((row["ppl_mean"].as_f64().expect("ppl") - 2.0).abs() < 1e-12);
+    let stored = fs::read_to_string(&scoreboard).expect("scoreboard written");
+    assert_eq!(stored.trim(), printed.trim());
+}
+
+#[test]
+fn perplexity_rejects_two_offline_sources() {
+    let fixture = Fixture::new();
+    let jsonl = fixture.path("tiny.jsonl");
+    fs::write(&jsonl, TINY_JSONL).expect("fixture");
+    let mut stdout = Vec::new();
+    let err = perplexity_to(
+        PerplexityArgs {
+            from_logits: Some(jsonl),
+            from_dumps: Some(vec![PathBuf::from("a"), PathBuf::from("b")]),
+            tokens: None,
+            label: None,
+            quant: None,
+            size_bytes: None,
+            scoreboard: None,
+            model: None,
+            prompt: None,
+            ctx_size: None,
+            batch_size: None,
+            kl_divergence: false,
+            kl_divergence_base: None,
+            show_statistics: false,
+            no_ppl: false,
+            output_frequency: None,
+            save_frequency: None,
+            in_file: None,
+            nextn: None,
+            extra: Vec::new(),
+            binary: None,
+        },
+        &mut stdout,
+    )
+    .expect_err("both sources rejected");
+    assert_eq!(
+        err,
+        "perplexity_one_source: pass --from-logits or --from-dumps, not both"
+    );
+}
