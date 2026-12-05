@@ -643,6 +643,8 @@ async fn serve(args: ServeArgs, config: Option<PathBuf>, data_dir_flag: Option<P
     let loaded = or_exit(config::load(config, data_dir_flag));
     // License gates read one immutable `[licenses]` snapshot for the process.
     config::install_licenses(loaded.licenses.clone());
+    // Remote-image gates read one immutable `[vision]` snapshot the same way.
+    config::install_vision(loaded.vision.clone());
     // Command-block catalog conflicts and unbounded fields fail startup,
     // before any HTTP route can serve an ambiguous descriptor.
     routes::command_blocks::validate_registry();

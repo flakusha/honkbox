@@ -59,8 +59,21 @@ pub(super) struct FileConfig {
     /// defaults (upstream llama.cpp behavior).
     #[serde(default)]
     pub(super) llm: super::llm::FileLlm,
+    /// `[vision]` keys (opt-in remote image URLs); absent table keeps the
+    /// default (`data:`-only, no fetching).
+    #[serde(default)]
+    pub(super) vision: FileVision,
 }
 
+/// `[vision]` keys; each missing key keeps its default (fetching off,
+/// empty allowlist).
+#[derive(Debug, Default, serde::Deserialize)]
+pub(super) struct FileVision {
+    #[serde(default)]
+    pub(super) remote_image_urls: Option<bool>,
+    #[serde(default)]
+    pub(super) remote_image_allowlist: Option<Vec<String>>,
+}
 /// `[licenses]` keys: `enforce` (opt into curated refusals), `territory`
 /// (declared jurisdiction) and `commercial` (false opts a research pipeline
 /// out of the NC refusal when `enforce` is on).

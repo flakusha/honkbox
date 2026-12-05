@@ -151,6 +151,8 @@ mod staging;
 mod swap;
 #[path = "config/util.rs"]
 mod util;
+#[path = "config/vision.rs"]
+mod vision;
 
 #[allow(unused_imports)] // consumed by the lib crate, not by every #[path] harness
 pub use apps::*;
@@ -166,6 +168,8 @@ pub use models::*;
 pub use python::*;
 pub use safety::*;
 pub use swap::*;
+#[allow(unused_imports)] // consumed by the lib crate, not by every #[path] harness
+pub use vision::*;
 
 // Private imports keep the pre-cut `super::*` helper names available to the
 // unchanged inline test module.

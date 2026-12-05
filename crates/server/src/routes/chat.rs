@@ -99,12 +99,24 @@ pub(crate) async fn post_chat(
     // REQ-8 parity with `/v1/chat/completions`: image content is gated on
     // model vision capability (sibling mmproj or operator override) and
     // `data:` URI payloads — a plain-text 400 on the native route, never a
-    // silently flattened image.
-    if let Some((message, _)) =
-        vision_rejection(super::resolve_model_entry(&slug, &catalog), &req.messages)
-    {
+    // silently flattened image. With `[vision] remote_image_urls`, `http(s)`
+    // URLs pass the gate; the fetch below authorizes and downloads them.
+    if let Some((message, _)) = vision_rejection(
+        super::resolve_model_entry(&slug, &catalog),
+        &req.messages,
+        crate::config::vision().remote_image_urls,
+    ) {
         return Err((StatusCode::BAD_REQUEST, message));
     }
+    // Opt-in remote images: allowlisted `http(s)` URLs become `data:` URIs
+    // in `req.messages`, so the admission journal hashes turns embedding the
+    // fetched bytes (the job sidecar record) with no journal change.
+    let mut req = req;
+    req.messages = super::remote_images::fetch_chat_images(
+        crate::config::vision(),
+        std::mem::take(&mut req.messages),
+    )
+    .await?;
     let prefix_layout = req
         .prefix_layout
         .as_ref()
@@ -336,14 +348,20 @@ pub(crate) async fn post_chat_stream(
     {
         return Err((StatusCode::BAD_REQUEST, chat_unsupported_message(&slug)));
     }
-    // REQ-8 parity with `/v1/chat/completions`: image content is gated on
-    // model vision capability and `data:` URI payloads (plain-text 400 on
-    // the native route).
-    if let Some((message, _)) =
-        vision_rejection(super::resolve_model_entry(&slug, &catalog), &req.messages)
-    {
+    // REQ-8 parity with `/v1/chat/completions` (see `post_chat`).
+    if let Some((message, _)) = vision_rejection(
+        super::resolve_model_entry(&slug, &catalog),
+        &req.messages,
+        crate::config::vision().remote_image_urls,
+    ) {
         return Err((StatusCode::BAD_REQUEST, message));
     }
+    let mut req = req;
+    req.messages = super::remote_images::fetch_chat_images(
+        crate::config::vision(),
+        std::mem::take(&mut req.messages),
+    )
+    .await?;
     let prefix_layout = req
         .prefix_layout
         .as_ref()

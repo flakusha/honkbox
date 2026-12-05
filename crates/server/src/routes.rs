@@ -201,6 +201,8 @@ pub(super) mod systemone;
 #[path = "routes/chat.rs"]
 pub(super) mod chat;
 
+#[path = "routes/remote_images.rs"]
+pub(super) mod remote_images;
 #[path = "routes/openai_constraints.rs"]
 mod openai_constraints;
 

@@ -221,13 +221,17 @@ pub(super) fn image_data_rejection(url: &str) -> Option<String> {
 
 /// Vision gate over chat requests (all three chat routes): images in the
 /// conversation need (a) a vision-capable model and (b) `data:` URI
-/// payloads. `entry` is the resolved catalog entry (`None` — e.g. the raw
-/// startup-configured model — is treated as not vision-capable). `None`
-/// passes; `Some((message, code))` is the 400 payload (`code` names the
-/// error on the `OpenAI` surface). The worker re-gates (defense in depth).
+/// payloads — or, when `[vision] remote_image_urls` is on, an `http(s)`
+/// URL the fetch step authorizes and downloads (see
+/// [`super::remote_images`]). `entry` is the resolved catalog entry
+/// (`None` — e.g. the raw startup-configured model — is treated as not
+/// vision-capable). `None` passes; `Some((message, code))` is the 400
+/// payload (`code` names the error on the `OpenAI` surface). The worker
+/// re-gates (defense in depth).
 pub(super) fn vision_rejection(
     entry: Option<&ModelCatalogEntry>,
     messages: &[ChatMessage],
+    remote_enabled: bool,
 ) -> Option<(String, &'static str)> {
     if !messages.iter().any(|message| message.content.has_image) {
         return None;
@@ -238,12 +242,25 @@ pub(super) fn vision_rejection(
     }
     for message in messages {
         for image in &message.content.images {
-            if let Some(rejection) = image_data_rejection(&image.url) {
+            if let Some(rejection) = image_url_allowed(&image.url, remote_enabled) {
                 return Some((rejection, "image_url_unsupported"));
             }
         }
     }
     None
+}
+
+/// One image URL through the gate: `data:` always passes; `http(s)` passes
+/// only so the fetch step can authorize and download it; anything else is
+/// the rejection.
+fn image_url_allowed(url: &str, remote_enabled: bool) -> Option<String> {
+    if url.starts_with("data:") {
+        return None;
+    }
+    if remote_enabled && (url.starts_with("http://") || url.starts_with("https://")) {
+        return None;
+    }
+    image_data_rejection(url)
 }
 
 /// Chat-capability gate (completions surface): a catalog entry advertising
@@ -268,17 +285,19 @@ pub(super) fn chat_capable_gate(entry: &ModelCatalogEntry) -> Option<Response> {
 /// completion); chat-capability (a projector file or operator-declared
 /// non-chat weights) is refused by name for the same reason; REQ-8 — an
 /// `image_url` content part is gated on model vision capability and
-/// `data:` URI payloads, an explicit 400 `OpenAI` envelope either way.
-/// `Some(response)` is the ready-made rejection.
+/// `data:` URI payloads (or allowlisted `http(s)` URLs when
+/// `[vision] remote_image_urls` is on), an explicit 400 `OpenAI` envelope
+/// either way. `Some(response)` is the ready-made rejection.
 pub(super) fn completions_request_gates(
     entry: &ModelCatalogEntry,
     model: &str,
     messages: &[ChatMessage],
+    remote_enabled: bool,
 ) -> Option<Response> {
     embeddings_model_gate(entry, model)
         .or_else(|| chat_capable_gate(entry))
         .or_else(|| {
-            vision_rejection(Some(entry), messages).map(|(message, code)| {
+            vision_rejection(Some(entry), messages, remote_enabled).map(|(message, code)| {
                 openai_error_response(StatusCode::BAD_REQUEST, message, Some(code))
             })
         })

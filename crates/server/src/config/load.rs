@@ -18,6 +18,7 @@ use super::roots::{
 use super::safety::{NsfwConfig, resolve_nsfw};
 use super::staging::{FileStages, stage_config_file};
 use super::swap::swap_settings;
+use super::vision::{VisionConfig, resolve_vision};
 
 /// Load result: model/job/swap/server config plus the final data dir (after
 /// the `[core] data_dir` refinement).
@@ -54,6 +55,8 @@ pub struct LoadedConfig {
     /// `[llm]` settings (TASK-llm-moe-cache-exposure): the `MoE` expert-cache
     /// knobs, config-only (no request override).
     pub llm: LlmSettings,
+    /// `[vision]` opt-in remote-image settings (file-only, default off).
+    pub vision: VisionConfig,
     /// Final data dir; `None` only when no absolute base can be derived.
     pub data_dir: Option<PathBuf>,
     /// Non-fatal config notices (invalid values that kept a previous stage):
@@ -117,6 +120,7 @@ pub fn load(
         python: file_python,
         licenses: file_licenses,
         llm: file_llm,
+        vision: file_vision,
     } = stage_config_file(
         path.as_deref(),
         &mut staged,
@@ -265,6 +269,7 @@ pub fn load(
     let mesh = mesh::MeshConfig::resolve(&file_mesh)?;
     let tools = resolve_tools(file_tools);
     let apps = managed_apps_config(file_apps)?;
+    let vision = resolve_vision(&file_vision);
     Ok(LoadedConfig {
         models,
         auth,
@@ -279,6 +284,7 @@ pub fn load(
         python,
         licenses,
         llm,
+        vision,
         data_dir,
         warnings,
     })

@@ -364,6 +364,10 @@ pub(crate) fn capabilities_document(config: &super::AppConfig) -> Capabilities {
             vision: VisionFeature {
                 built: honkbox_llm_worker::VISION_COMPILED && !ash_llm,
                 models: if ash_llm { 0 } else { vision_models },
+                // The fetch posture mirrors the route gate predicate: the
+                // flag never promises answers the gate refuses (a
+                // vision-less model 400s before any fetch).
+                remote_urls: crate::config::vision().remote_image_urls,
             },
             controlnet: ControlNetFeature {
                 available: controlnet_available,

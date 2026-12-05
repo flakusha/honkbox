@@ -453,6 +453,9 @@ async fn vision_feature_agrees_with_compile_and_catalog() {
         honkbox_llm_worker::VISION_COMPILED
     );
     assert_eq!(doc["features"]["vision"]["models"], 1);
+    // Default-off: no test installs `[vision]`, so the flag stays `false`
+    // (the global is never published in this binary).
+    assert_eq!(doc["features"]["vision"]["remote_urls"], false);
     let (_, models) = get_json(&app, "/v1/models").await;
     assert_eq!(models["data"][0]["capabilities"]["vision"], true);
 
@@ -496,6 +499,7 @@ async fn vision_chat_gate_agrees_with_document() {
         doc["features"]["vision"]["built"],
         honkbox_llm_worker::VISION_COMPILED
     );
+    assert_eq!(doc["features"]["vision"]["remote_urls"], false);
     let (status, bytes) = post_json(&app, "/v1/chat", &request("llm:v.gguf")).await;
     assert_eq!(
         status,

@@ -6,7 +6,7 @@ use super::auth::FileScope;
 use super::entries::parse_entries;
 use super::file::{
     FileConfig, FileCore, FileJobs, FileLedger, FileLicenses, FileNsfw, FilePython, FileSwap,
-    FileTools,
+    FileTools, FileVision,
 };
 use super::mesh;
 use super::models::{CacheConfig, ModelEntryConfig};
@@ -54,6 +54,8 @@ pub(super) struct FileStages {
     pub(super) licenses: FileLicenses,
     /// `[llm]` keys (TASK-llm-moe-cache-exposure), resolved in `load`.
     pub(super) llm: super::llm::FileLlm,
+    /// `[vision]` keys (opt-in remote image URLs), resolved in `load`.
+    pub(super) vision: FileVision,
     /// `[auth] signed_url_secret_env` raw value (a NAME only).
     pub(super) signed_url_secret_env: Option<String>,
     /// `[auth] signed_url_ttl_secs` raw value.
@@ -148,6 +150,7 @@ pub(super) fn stage_config_file(
     out.python = file.python;
     out.licenses = file.licenses;
     out.llm = file.llm;
+    out.vision = file.vision;
     out.signed_url_secret_env = file.auth.signed_url_secret_env;
     out.signed_url_ttl_secs = file.auth.signed_url_ttl_secs;
     out.scopes = file.auth.scopes;

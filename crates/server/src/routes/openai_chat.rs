@@ -179,9 +179,23 @@ pub(crate) async fn post_chat_completions(config: AppConfig, body: Vec<u8>) -> R
         );
     }
     // REQ-4 + REQ-8 request gates (see [`completions_request_gates`]).
-    if let Some(response) = completions_request_gates(entry, model, &req.messages) {
+    if let Some(response) = completions_request_gates(
+        entry,
+        model,
+        &req.messages,
+        crate::config::vision().remote_image_urls,
+    ) {
         return response;
     }
+    // Opt-in remote images (same rewrite as the native routes; the envelope
+    // carries the named `image_url_*` code).
+    let mut req = req;
+    let messages = std::mem::take(&mut req.messages);
+    req.messages =
+        match super::remote_images::fetch_remote_images(crate::config::vision(), &messages).await {
+            Ok(fetched) => fetched,
+            Err(err) => return openai_error_response(err.status, err.message, Some(err.code)),
+        };
     // `REQ-3` request surface: resolve tools + output constraints + sampler
     // knobs into the worker protocol (clamps and 400s are inside; nothing
     // is silently dropped).

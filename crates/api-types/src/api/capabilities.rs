@@ -372,6 +372,11 @@ pub struct VisionFeature {
     /// Catalog entries currently advertising `capabilities.vision` (what
     /// `/v1/models` serves and the web UI's model picker consumes).
     pub models: u64,
+    /// Opt-in remote image URLs (`[vision] remote_image_urls`): `true`
+    /// exactly when the chat routes fetch allowlisted `http(s)` image URLs
+    /// (default off — `data:`-only). The vision gate still applies, so a
+    /// vision-less model 400s before any fetch is attempted.
+    pub remote_urls: bool,
 }
 
 /// `ControlNet` capability (`FeatureFlags::controlnet`).
