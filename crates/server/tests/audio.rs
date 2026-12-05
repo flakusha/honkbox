@@ -994,6 +994,7 @@ async fn voices_for_kokoro_backend_are_all_synthesizable() {
 #[cfg(not(feature = "audio-cpp-diarization"))]
 #[tokio::test]
 async fn diarize_without_the_family_is_a_named_501() {
+    let _slot = SLOT_LOCK.lock().await;
     let upload = Part {
         name: "file",
         filename: Some("two-speakers.wav"),
@@ -1025,6 +1026,7 @@ async fn diarize_without_the_family_is_a_named_501() {
 #[cfg(feature = "audio-cpp-diarization")]
 #[tokio::test]
 async fn diarize_without_a_model_path_is_a_named_503() {
+    let _slot = SLOT_LOCK.lock().await;
     if std::env::var_os("HONKBOX_AUDIOCPP_DIAR_MODEL").is_some() {
         return;
     }
@@ -1056,6 +1058,7 @@ async fn diarize_without_a_model_path_is_a_named_503() {
 #[tokio::test]
 #[ignore = "needs a local Sortformer GGUF and a two-speaker WAV"]
 async fn live_diarize_returns_speaker_spans() {
+    let _slot = SLOT_LOCK.lock().await;
     let wav = std::fs::read(
         std::env::var_os("HONKBOX_AUDIOCPP_DIAR_WAV").expect("HONKBOX_AUDIOCPP_DIAR_WAV"),
     )
