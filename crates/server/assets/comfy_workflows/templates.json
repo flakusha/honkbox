@@ -4,15 +4,13 @@
     "runtime_fetch": false
   },
   "class_types": [
-    "TextEncodeAceStepAudio1.5",
-    "EmptyAceStep1.5LatentAudio",
-    "ConditioningStableAudio",
+    "CheckpointLoaderSimple",
+    "CLIPLoader",
+    "CLIPTextEncode",
+    "EmptyLatentAudio",
+    "KSampler",
     "VAEDecodeAudio",
     "SaveAudioAdvanced",
-    "UNKNOWN_MUSICGEN",
-    "LoadAudio",
-    "VAEEncodeAudio",
-    "PreviewAudio",
     "MarigoldV2PostProcess",
     "PatinaMaterialNode",
     "LoadImage",
@@ -26,62 +24,63 @@
       "id": "ambient-loop",
       "version": "1",
       "required_class_types": [
-        "TextEncodeAceStepAudio1.5",
-        "EmptyAceStep1.5LatentAudio",
-        "ConditioningStableAudio",
+        "CheckpointLoaderSimple",
+        "CLIPLoader",
+        "CLIPTextEncode",
+        "EmptyLatentAudio",
+        "KSampler",
         "VAEDecodeAudio",
-        "SaveAudioAdvanced",
-        "UNKNOWN_MUSICGEN"
+        "SaveAudioAdvanced"
       ],
       "forbidden_class_types": [],
       "api_graph": {
-        "1": { "class_type": "TextEncodeAceStepAudio1.5", "inputs": { "text": "ambient pad" } },
-        "2": { "class_type": "EmptyAceStep1.5LatentAudio", "inputs": { "duration": 30 } },
-        "3": {
-          "class_type": "ConditioningStableAudio",
-          "inputs": { "conditioning": ["1", 0], "seconds": 30 }
-        },
-        "4": { "class_type": "VAEDecodeAudio", "inputs": { "samples": ["2", 0], "vae": ["2", 1] } },
-        "5": {
-          "class_type": "SaveAudioAdvanced",
-          "inputs": { "audio": ["4", 0], "filename_prefix": "honkbox_ambient" }
-        },
-        "6": { "class_type": "UNKNOWN_MUSICGEN", "inputs": { "prompt": ["1", 0] } }
+        "1": { "class_type": "CheckpointLoaderSimple", "inputs": { "ckpt_name": "operator-set-stable-audio-open" } },
+        "2": { "class_type": "CLIPLoader", "inputs": { "clip_name": "operator-set-stable-audio-t5", "type": "stable_audio", "device": "default" } },
+        "3": { "class_type": "CLIPTextEncode", "inputs": { "text": "ambient pad", "clip": ["2", 0] } },
+        "4": { "class_type": "CLIPTextEncode", "inputs": { "text": "", "clip": ["2", 0] } },
+        "5": { "class_type": "EmptyLatentAudio", "inputs": { "seconds": 47.6, "batch_size": 1 } },
+        "6": { "class_type": "KSampler", "inputs": { "model": ["1", 0], "seed": 0, "steps": 50, "cfg": 4.98, "sampler_name": "dpmpp_3m_sde_gpu", "scheduler": "exponential", "positive": ["3", 0], "negative": ["4", 0], "latent_image": ["5", 0], "denoise": 1.0 } },
+        "7": { "class_type": "VAEDecodeAudio", "inputs": { "samples": ["6", 0], "vae": ["1", 2] } },
+        "8": { "class_type": "SaveAudioAdvanced", "inputs": { "audio": ["7", 0], "filename_prefix": "honkbox_ambient", "format": "flac" } }
       },
       "slots": [
-        { "name": "prompt", "node": "1", "input": "text", "kind": "text", "required": true },
-        { "name": "duration", "node": "2", "input": "duration", "kind": "u64", "required": false }
+        { "name": "prompt", "node": "3", "input": "text", "kind": "text", "required": true },
+        { "name": "negative", "node": "4", "input": "text", "kind": "text", "required": false },
+        { "name": "seed", "node": "6", "input": "seed", "kind": "u64", "required": false },
+        { "name": "seconds", "node": "5", "input": "seconds", "kind": "u64", "required": false }
       ],
-      "outputs": [{ "node": "6", "media_key": "images", "ext": "png" }]
+      "outputs": [{ "node": "8", "media_key": "audio", "ext": "flac" }]
     },
     {
       "id": "sfx-spot",
       "version": "1",
       "required_class_types": [
-        "LoadAudio",
-        "VAEEncodeAudio",
-        "TextEncodeAceStepAudio1.5",
-        "EmptyAceStep1.5LatentAudio",
+        "CheckpointLoaderSimple",
+        "CLIPLoader",
+        "CLIPTextEncode",
+        "EmptyLatentAudio",
+        "KSampler",
         "VAEDecodeAudio",
-        "PreviewAudio",
-        "UNKNOWN_MUSICGEN"
+        "SaveAudioAdvanced"
       ],
       "forbidden_class_types": [],
       "api_graph": {
-        "1": { "class_type": "LoadAudio", "inputs": { "audio": "sfx-source.wav" } },
-        "2": { "class_type": "VAEEncodeAudio", "inputs": { "audio": ["1", 0], "vae": ["1", 1] } },
-        "3": { "class_type": "TextEncodeAceStepAudio1.5", "inputs": { "text": "sfx stinger" } },
-        "4": { "class_type": "EmptyAceStep1.5LatentAudio", "inputs": { "duration": 2 } },
-        "5": { "class_type": "VAEDecodeAudio", "inputs": { "samples": ["4", 0], "vae": ["2", 1] } },
-        "6": { "class_type": "PreviewAudio", "inputs": { "audio": ["5", 0] } },
-        "7": { "class_type": "UNKNOWN_MUSICGEN", "inputs": { "prompt": ["3", 0] } }
+        "1": { "class_type": "CheckpointLoaderSimple", "inputs": { "ckpt_name": "operator-set-stable-audio-open" } },
+        "2": { "class_type": "CLIPLoader", "inputs": { "clip_name": "operator-set-stable-audio-t5", "type": "stable_audio", "device": "default" } },
+        "3": { "class_type": "CLIPTextEncode", "inputs": { "text": "sfx stinger", "clip": ["2", 0] } },
+        "4": { "class_type": "CLIPTextEncode", "inputs": { "text": "", "clip": ["2", 0] } },
+        "5": { "class_type": "EmptyLatentAudio", "inputs": { "seconds": 4.0, "batch_size": 1 } },
+        "6": { "class_type": "KSampler", "inputs": { "model": ["1", 0], "seed": 0, "steps": 50, "cfg": 4.98, "sampler_name": "dpmpp_3m_sde_gpu", "scheduler": "exponential", "positive": ["3", 0], "negative": ["4", 0], "latent_image": ["5", 0], "denoise": 1.0 } },
+        "7": { "class_type": "VAEDecodeAudio", "inputs": { "samples": ["6", 0], "vae": ["1", 2] } },
+        "8": { "class_type": "SaveAudioAdvanced", "inputs": { "audio": ["7", 0], "filename_prefix": "honkbox_sfx", "format": "flac" } }
       },
       "slots": [
-        { "name": "source", "node": "1", "input": "audio", "kind": "artifact", "required": true },
-        { "name": "prompt", "node": "3", "input": "text", "kind": "text", "required": false },
-        { "name": "duration", "node": "4", "input": "duration", "kind": "u64", "required": false }
+        { "name": "prompt", "node": "3", "input": "text", "kind": "text", "required": true },
+        { "name": "negative", "node": "4", "input": "text", "kind": "text", "required": false },
+        { "name": "seed", "node": "6", "input": "seed", "kind": "u64", "required": false },
+        { "name": "seconds", "node": "5", "input": "seconds", "kind": "u64", "required": false }
       ],
-      "outputs": [{ "node": "7", "media_key": "images", "ext": "png" }]
+      "outputs": [{ "node": "8", "media_key": "audio", "ext": "flac" }]
     },
     {
       "id": "image-to-pbr-marigold",

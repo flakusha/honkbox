@@ -923,8 +923,16 @@ fn curated_manifest_shard_is_valid_offline() {
             "{id}/{version} has no outputs"
         );
         for output in &template.outputs {
-            assert_eq!(output.media_key, "images", "{id}/{version} output");
-            assert_eq!(output.ext, "png", "{id}/{version} output");
+            let audio = id == "ambient-loop" || id == "sfx-spot";
+            assert_eq!(
+                (output.media_key.as_str(), output.ext.as_str()),
+                if audio {
+                    ("audio", "flac")
+                } else {
+                    ("images", "png")
+                },
+                "{id}/{version} output"
+            );
         }
         for class in &template.required {
             if class.starts_with("UNKNOWN_") {
@@ -932,13 +940,9 @@ fn curated_manifest_shard_is_valid_offline() {
             }
         }
     }
-    unknown.sort();
-    assert_eq!(
-        unknown,
-        vec![
-            "ambient-loop/UNKNOWN_MUSICGEN".to_owned(),
-            "sfx-spot/UNKNOWN_MUSICGEN".to_owned(),
-        ]
+    assert!(
+        unknown.is_empty(),
+        "no placeholder class names ship: {unknown:?}"
     );
 }
 
@@ -1049,7 +1053,21 @@ async fn map_set_fixture(
     view: impl Fn(&str) -> Vec<u8> + Send + Sync + 'static,
 ) -> Fixture {
     const MANIFEST: &[u8] = include_bytes!("../assets/comfy_workflows/templates.json");
-    let manifest: Value = serde_json::from_slice(MANIFEST).expect("curated manifest JSON");
+    let mut manifest: Value = serde_json::from_slice(MANIFEST).expect("curated manifest JSON");
+    // The shipped checkpoint name is a placeholder: stage a fixture weight
+    // and name it, so the CHORD template pins instead of staying open.
+    let checkpoint = safetensors_fixture("fixture-chord", b"chord-weights");
+    let stage_dir = tmp_dir(&format!("{name}-stage"));
+    stage(
+        &stage_dir,
+        &[("checkpoints/fixture-chord.safetensors", &checkpoint)],
+    );
+    for template in manifest["templates"].as_array_mut().expect("templates") {
+        if template["id"] == "texture-image-to-pbr" {
+            template["api_graph"]["2"]["inputs"]["ckpt_name"] =
+                json!("checkpoints/fixture-chord.safetensors");
+        }
+    }
     let outputs: serde_json::Map<String, Value> = ["4", "5", "6", "7", "9"]
         .into_iter()
         .enumerate()
@@ -1062,7 +1080,7 @@ async fn map_set_fixture(
             )
         })
         .collect();
-    fixture_with_script(
+    let mut fixture = fixture_with_script(
         name,
         0,
         ObjectInfo::Present,
@@ -1072,22 +1090,21 @@ async fn map_set_fixture(
             views: Arc::new(view),
         },
     )
-    .await
+    .await;
+    fixture.config.roots.comfyui_dirs = vec![stage_dir];
+    fixture
 }
 
 /// The request for the CHORD map set: pinned to the shipped digest, driven
 /// by one uploaded image artifact.
-fn map_set_request(artifact: &[u8]) -> Vec<u8> {
-    const LOCK: &[u8] = include_bytes!("../assets/comfy_workflows/templates.lock.json");
-    let lock: Value = serde_json::from_slice(LOCK).expect("lock JSON");
-    let pin = lock["templates"]
-        .as_array()
-        .expect("pinned templates")
-        .iter()
-        .find(|entry| entry["id"] == "texture-image-to-pbr")
-        .expect("texture-image-to-pbr pin")["graph_sha256"]
-        .as_str()
-        .expect("digest")
+fn map_set_request(fixture: &Fixture, artifact: &[u8]) -> Vec<u8> {
+    let templates =
+        routes::apps::WorkflowTemplates::load(Some(&fixture.data_dir), &fixture.config.roots)
+            .expect("pinned CHORD template");
+    let pin = templates
+        .get("texture-image-to-pbr", "1")
+        .expect("texture-image-to-pbr")
+        .graph_sha256()
         .to_owned();
     let sha = jobs::determinism::sha256_hex(artifact);
     serde_json::to_vec(&json!({
@@ -1110,7 +1127,7 @@ async fn map_set_outputs_pass_pbr_validation_into_the_bundle() {
         .artifacts
         .put_bytes(&source, "image/png")
         .expect("source artifact");
-    let body = map_set_request(&source);
+    let body = map_set_request(&fixture, &source);
     let response = routes::apps::run_comfy_workflow(&deps(&fixture), &body).await;
     let (status, text, _) = body_of(response);
     assert_eq!(status, StatusCode::ACCEPTED, "map set accepted: {text}");
@@ -1187,7 +1204,7 @@ async fn mismatched_map_dimensions_never_publish_a_bundle() {
         .artifacts
         .put_bytes(&source, "image/png")
         .expect("source artifact");
-    let body = map_set_request(&source);
+    let body = map_set_request(&fixture, &source);
     let response = routes::apps::run_comfy_workflow(&deps(&fixture), &body).await;
     let (status, text, _) = body_of(response);
     assert_eq!(status, StatusCode::BAD_GATEWAY, "{text}");
@@ -1934,5 +1951,143 @@ fn malformed_pin_record_never_restarts_pinning() {
             routes::apps::TemplateError::Invalid(reason),
             "{bytes:?}"
         );
+    }
+}
+
+/// The shipped audio template with its two placeholders replaced by staged
+/// fixture weights, and a fake that reports one audio file for node `8`.
+async fn audio_fixture(name: &str, bytes: &[u8]) -> Fixture {
+    const MANIFEST: &[u8] = include_bytes!("../assets/comfy_workflows/templates.json");
+    let mut manifest: Value = serde_json::from_slice(MANIFEST).expect("curated manifest JSON");
+    let checkpoint = safetensors_fixture("fixture-stable-audio", b"stable-audio-bytes");
+    let encoder = safetensors_fixture("fixture-t5", b"t5-bytes");
+    let stage_dir = tmp_dir(&format!("{name}-stage"));
+    stage(
+        &stage_dir,
+        &[
+            ("checkpoints/fixture-stable-audio.safetensors", &checkpoint),
+            ("text_encoders/fixture-t5.safetensors", &encoder),
+        ],
+    );
+    for template in manifest["templates"].as_array_mut().expect("templates") {
+        if template["id"] == "sfx-spot" {
+            template["api_graph"]["1"]["inputs"]["ckpt_name"] =
+                json!("checkpoints/fixture-stable-audio.safetensors");
+            template["api_graph"]["2"]["inputs"]["clip_name"] = json!("fixture-t5.safetensors");
+        }
+    }
+    let audio = Arc::new(bytes.to_vec());
+    let mut fixture = fixture_with_script(
+        name,
+        0,
+        ObjectInfo::Present,
+        manifest,
+        Script {
+            outputs: Value::Object(
+                [(
+                    "8".to_owned(),
+                    json!({"audio": [
+                        {"filename": "clip.flac", "subfolder": "", "type": "output"}
+                    ]}),
+                )]
+                .into_iter()
+                .collect(),
+            ),
+            views: Arc::new(move |_| (*audio).clone()),
+        },
+    )
+    .await;
+    fixture.config.roots.comfyui_dirs = vec![stage_dir];
+    fixture
+}
+fn sfx_request(seconds: u64) -> Vec<u8> {
+    serde_json::to_vec(&json!({
+        "template_id": "sfx-spot",
+        "template_version": "1",
+        "slots": {
+            "prompt": {"kind": "text", "value": "glass shattering"},
+            "seconds": {"kind": "u64", "value": seconds}
+        }
+    }))
+    .unwrap()
+}
+
+/// An audio template pins both weights and lands a FLAC in the bundle with
+/// the audio media key and content type.
+#[tokio::test]
+async fn audio_output_is_pinned_stored_and_recorded() {
+    let mut flac = b"fLaC".to_vec();
+    flac.extend_from_slice(&[0x00, 0x00, 0x00, 0x22]);
+    let fixture = audio_fixture("audio-pass", &flac).await;
+    let response = routes::apps::run_comfy_workflow(&deps(&fixture), &sfx_request(6)).await;
+    let (status, text, _) = body_of(response);
+    assert_eq!(status, StatusCode::ACCEPTED, "{text}");
+    let bundle = fixture
+        .data_dir
+        .join("jobs")
+        .join(accepted["bundle"].as_str().expect("bundle id"));
+    assert_eq!(
+        std::fs::read(bundle.join("comfy_8_0.flac")).expect("audio in bundle"),
+        flac
+    );
+    let manifest: Value = serde_json::from_slice(
+        &std::fs::read(bundle.join("manifest.json")).expect("manifest last"),
+    )
+    .expect("manifest JSON");
+    assert_eq!(manifest["outputs"][0]["media_key"], "audio");
+    let slugs: Vec<&str> = manifest["weights"]
+        .as_array()
+        .expect("pins")
+        .iter()
+        .map(|row| row["slug"].as_str().expect("slug"))
+        .collect();
+    assert_eq!(
+        slugs,
+        [
+            "comfy:checkpoints/fixture-stable-audio.safetensors",
+            "comfy:text_encoders/fixture-t5.safetensors"
+        ]
+    );
+    let sha = manifest["outputs"][0]["sha256"].as_str().expect("digest");
+    assert!(
+        fixture.artifacts.stored_blob(sha).is_some(),
+        "artifact stored"
+    );
+}
+
+/// Bytes without their container magic are never published as audio.
+#[tokio::test]
+async fn audio_without_container_magic_never_publishes() {
+    let fixture = audio_fixture("audio-bad-magic", b"<html>error</html>").await;
+    let response = routes::apps::run_comfy_workflow(&deps(&fixture), &sfx_request(4)).await;
+    let (status, text, _) = body_of(response);
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{text}");
+    assert_eq!(text, "invalid audio output");
+    assert!(
+        std::fs::read_dir(fixture.data_dir.join("jobs")).is_ok_and(|entries| entries.count() <= 1)
+    );
+    assert!(
+        fixture.registry.list().is_empty(),
+        "nothing is recorded as an artifact"
+    );
+}
+
+/// Only lossless audio declared under the audio media key parses.
+#[test]
+fn audio_outputs_are_lossless_audio_only() {
+    for (media_key, ext, ok) in [
+        ("audio", "flac", true),
+        ("audio", "wav", true),
+        ("audio", "mp3", false),
+        ("audio", "png", false),
+        ("images", "flac", false),
+        ("video", "flac", false),
+    ] {
+        let mut manifest = template_manifest(Vec::new());
+        manifest["templates"][0]["outputs"] =
+            json!([{ "node": "12", "media_key": media_key, "ext": ext }]);
+        let parsed =
+            routes::apps::WorkflowTemplates::parse(&serde_json::to_vec(&manifest).unwrap());
+        assert_eq!(parsed.is_ok(), ok, "{media_key}/{ext}: {parsed:?}");
     }
 }

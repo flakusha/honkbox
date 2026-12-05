@@ -15,21 +15,50 @@ A loader node's weight is pinned when the installed manifest is loaded: the
 name is resolved under the staged `[models].comfyui_dir(s)` roots, probed and
 recorded in `<data_dir>/comfy_workflows/weights.lock.json`, and a swapped
 file fails the load with the mismatch named (`docs/guide/operations.md`,
-"Template weight pinning"). For `texture-image-to-pbr` that is
-`ChordLoadModel.ckpt_name` under `checkpoints/`. A loader class that names a
-weight honkbox has not enumerated is refused at load.
+"Template weight pinning"). A loader class that names a weight honkbox has
+not enumerated is refused at load.
 
-## `UNKNOWN` marker policy
+Shipped graphs name no weight: each loader input starts with
+`operator-set-`, a documented placeholder. Such a template loads unprobed and
+unpinned, so one template never blocks the others, and a run is refused with
+the node and input to set. Set the input to the staged file's model-folder
+name in the installed copy and load again: the file is then probed and its
+SHA-256 recorded — the first pin is the operator's verification of the bytes
+(`templates.lock.json` pins graphs, not weights).
 
-`UNKNOWN_MUSICGEN` is an explicit placeholder for a third-party node class
-whose upstream name could not be verified. It appears in `class_types` and
-as a node `class_type` value solely to keep the manifest structurally
-parseable. It is expected to fail class preflight until an operator supplies
-a real node; never guess a class name in its place.
+## Audio templates (Stable Audio Open 1.0)
 
-`images`/`png` output declarations on audio templates are placeholders
-constrained by the current output validator. They are not a claim that audio
-nodes emit images; no audio `media_key` is advertised here.
+`ambient-loop` and `sfx-spot` are the same text-to-audio graph with different
+defaults: `CheckpointLoaderSimple` → `CLIPLoader` (type `stable_audio`) → two
+`CLIPTextEncode` → `EmptyLatentAudio` → `KSampler` (50 steps, cfg 4.98,
+`dpmpp_3m_sde_gpu`, `exponential`) → `VAEDecodeAudio` → `SaveAudioAdvanced`
+(FLAC). It follows the official template
+`Comfy-Org/workflow_templates` `templates/audio_stable_audio_example.json` at
+`332f91f2ffd7a22f69fe3fd253d3c9244e905d83`; all seven classes are ComfyUI
+core at the revision cited under **Pins**.
+
+- Slots: `prompt` (required), `negative`, `seed`, `seconds` (all optional).
+  `seconds` writes `EmptyLatentAudio.seconds`; upstream rounds it to the
+  latent length.
+- Outputs are declared `media_key: "audio"` with `ext: "flac"` or `"wav"`.
+  Each downloaded file must carry its container magic (`fLaC`, or `RIFF`…`WAVE`);
+  anything else fails the job with `invalid audio output`. MP3 and Opus are
+  not accepted.
+- To set up, set `CheckpointLoaderSimple.ckpt_name` and `CLIPLoader.clip_name`
+  in the installed copy. The weights the official template names:
+  `stable-audio-open-1.0.safetensors` from `Comfy-Org/stable-audio-open-1.0`
+  at `3eb100708b423cf59fc5bf2a152f5cc1e7718062` (4853889016 bytes, licence
+  `other` on the repository) under `checkpoints/`, and `t5-base.safetensors`
+  from `ComfyUI-Wiki/t5-base` at `3b4fe6ab1442ee7c2325de799d52608b74d287cd`
+  (891646390 bytes, Apache-2.0) under `text_encoders/`. honkbox publishes no
+  digest for either: the operator verifies the download against the source
+  before the first pin.
+- License and inference-use terms for each weight are the operator's
+  responsibility; honkbox records a digest and grants nothing.
+- MusicGen is not shipped. ComfyUI core has no MusicGen nodes at the cited
+  revision, and the third-party pack `ebrinz/ComfyUI-MusicGen-HF` fetches
+  `facebook/musicgen-*` from HuggingFace at run time, which contradicts the
+  manifest's `runtime_fetch: false` and names no single staged file to pin.
 
 ## Texture map-set templates
 

@@ -261,6 +261,16 @@ async fn get_comfy_view(client: &reqwest::Client, url: reqwest::Url) -> Result<V
     Ok(bytes.to_vec())
 }
 
+/// An audio output must carry its container magic: `/view` answering an
+/// error page under an audio name is never stored as audio.
+fn audio_container_ok(ext: &str, bytes: &[u8]) -> bool {
+    match ext {
+        "flac" => bytes.starts_with(b"fLaC"),
+        "wav" => bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WAVE"),
+        _ => true,
+    }
+}
+
 /// Bounded targeted catalog read. `{}` is honest absence (501); a wrong
 /// shape/type or non-200 is a faulty catalog (502). Only visibility crosses
 /// this boundary — no pack version, ref, digest, approval or provenance.

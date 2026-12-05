@@ -11,6 +11,16 @@
       "id": "texture-image-to-pbr",
       "version": "1",
       "graph_sha256": "f0bf56291d9c5ce4b7260ba421bab3050543e775ebfb9b4007c55aa314c69e97"
+    },
+    {
+      "id": "ambient-loop",
+      "version": "1",
+      "graph_sha256": "d6ced86b0319c6e9b442460ec4710bd620e0cd0fbf01fed4400560bba08bccb4"
+    },
+    {
+      "id": "sfx-spot",
+      "version": "1",
+      "graph_sha256": "95abaf910695f8f5e2c2567e750f10465e5e695683495bc289aa9dd114dcdaa3"
     }
   ],
   "sources": [
@@ -25,6 +35,24 @@
       "repository": "https://github.com/ubisoft/ComfyUI-Chord",
       "revision": "53296391fe2cf7f3f370a5c6536dcb2177221257",
       "path": "nodes.py"
+    },
+    {
+      "class_types": ["CheckpointLoaderSimple", "CLIPTextEncode", "KSampler"],
+      "repository": "https://github.com/Comfy-Org/ComfyUI",
+      "revision": "91cc89caa2201433513ee155d4fda955d7347733",
+      "path": "nodes.py"
+    },
+    {
+      "class_types": ["CLIPLoader", "EmptyLatentAudio", "VAEDecodeAudio", "SaveAudioAdvanced"],
+      "repository": "https://github.com/Comfy-Org/ComfyUI",
+      "revision": "91cc89caa2201433513ee155d4fda955d7347733",
+      "path": "comfy_extras/nodes_audio.py"
+    },
+    {
+      "templates": ["ambient-loop", "sfx-spot"],
+      "repository": "https://github.com/Comfy-Org/workflow_templates",
+      "revision": "332f91f2ffd7a22f69fe3fd253d3c9244e905d83",
+      "path": "templates/audio_stable_audio_example.json"
     }
   ]
 }

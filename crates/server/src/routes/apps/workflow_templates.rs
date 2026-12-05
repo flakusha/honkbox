@@ -370,8 +370,10 @@ impl WorkflowTemplates {
                     .map(super::workflow_map_set::role)
                     .transpose()?;
                 if !nodes.contains_key(&output.node)
-                    || !matches!(output.media_key.as_str(), "images" | "gifs")
-                    || !matches!(output.ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif")
+                    || !matches!(output.media_key.as_str(), "images" | "gifs" | "audio")
+                    || !(matches!(output.ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif")
+                        || (output.media_key == "audio"
+                            && matches!(output.ext.as_str(), "flac" | "wav")))
                     || (role.is_some() && output.ext != "png")
                     || !output_nodes.insert(output.node.clone())
                 {
