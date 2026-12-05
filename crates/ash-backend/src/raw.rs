@@ -111,6 +111,26 @@ pub fn physical_device_storage_features(
     unsafe { instance.get_physical_device_features2(physical_device, &mut features2) };
 }
 
+/// Device UUID of `physical_device` (core 1.1
+/// `VkPhysicalDeviceIDProperties`). `None` on a 1.0 device or when the
+/// driver reports an all-zero UUID: no persisted cache may be keyed on it.
+pub fn physical_device_uuid(
+    instance: &Instance,
+    physical_device: vk::PhysicalDevice,
+    api_version: u32,
+) -> Option<[u8; 16]> {
+    if api_version < vk::API_VERSION_1_1 {
+        return None;
+    }
+    let mut id = vk::PhysicalDeviceIDProperties::default();
+    let mut properties = vk::PhysicalDeviceProperties2::default().push_next(&mut id);
+    // SAFETY: `physical_device` was enumerated from this live `instance`;
+    // `properties` chains only the caller-owned `id`, alive across the call.
+    // Pure query.
+    unsafe { instance.get_physical_device_properties2(physical_device, &mut properties) };
+    (id.device_uuid != [0u8; 16]).then_some(id.device_uuid)
+}
+
 /// Subgroup properties of `physical_device`, queried via the core 1.1
 /// `vkGetPhysicalDeviceProperties2` with the subgroup struct chained into
 /// `p_next`; the driver fills `subgroup`.
@@ -221,11 +241,22 @@ pub fn destroy_pipeline_layout(device: &Device, layout: vk::PipelineLayout) {
     unsafe { device.destroy_pipeline_layout(layout, None) };
 }
 
-/// Create the single compute pipeline from `module` and `layout`.
+/// Create the single compute pipeline from `module` and `layout`, without
+/// a cache.
 pub fn create_compute_pipeline(
     device: &Device,
     module: vk::ShaderModule,
     layout: vk::PipelineLayout,
+) -> Result<vk::Pipeline, VkError> {
+    create_compute_pipeline_from(device, module, layout, vk::PipelineCache::null())
+}
+
+/// Create the single compute pipeline against `cache` (null for none).
+pub fn create_compute_pipeline_from(
+    device: &Device,
+    module: vk::ShaderModule,
+    layout: vk::PipelineLayout,
+    cache: vk::PipelineCache,
 ) -> Result<vk::Pipeline, VkError> {
     let stage = vk::PipelineShaderStageCreateInfo::default()
         .stage(vk::ShaderStageFlags::COMPUTE)
@@ -237,19 +268,44 @@ pub fn create_compute_pipeline(
     // SAFETY: `module` and `layout` are live caller-owned handles; the
     // one-element create info is alive for the call. Exactly one pipeline is
     // requested, so the success branch always has element 0.
-    unsafe {
-        device.create_compute_pipelines(
-            vk::PipelineCache::null(),
-            std::slice::from_ref(&info),
-            None,
-        )
+    unsafe { device.create_compute_pipelines(cache, std::slice::from_ref(&info), None) }
+        .map(|mut pipelines| {
+            pipelines
+                .pop()
+                .expect("one pipeline was requested and creation succeeded")
+        })
+        .map_err(|(_, res)| VkError::device("vkCreateComputePipelines", res))
+}
+
+/// Create a pipeline cache, seeded with `initial` bytes from a previous run
+/// of the same driver. The driver validates the data; a refusal is reported
+/// so the caller can retry with an empty cache.
+pub fn create_pipeline_cache(
+    device: &Device,
+    initial: Option<&[u8]>,
+) -> Result<vk::PipelineCache, VkError> {
+    let mut info = vk::PipelineCacheCreateInfo::default();
+    if let Some(bytes) = initial {
+        info = info.initial_data(bytes);
     }
-    .map(|mut pipelines| {
-        pipelines
-            .pop()
-            .expect("one pipeline was requested and creation succeeded")
-    })
-    .map_err(|(_, res)| VkError::device("vkCreateComputePipelines", res))
+    // SAFETY: `info` borrows `initial`, a caller-owned slice alive for the
+    // call; the driver copies what it keeps. The handle is caller-owned.
+    unsafe { device.create_pipeline_cache(&info, None) }
+        .map_err(|res| VkError::device("vkCreatePipelineCache", res))
+}
+
+/// The driver's serialized cache, for a later run.
+pub fn pipeline_cache_data(device: &Device, cache: vk::PipelineCache) -> Result<Vec<u8>, VkError> {
+    // SAFETY: `cache` is a live caller-owned handle; the returned bytes are
+    // copied out by ash before the call returns.
+    unsafe { device.get_pipeline_cache_data(cache) }
+        .map_err(|res| VkError::device("vkGetPipelineCacheData", res))
+}
+
+/// Destroy a pipeline cache after its pipelines are gone.
+pub fn destroy_pipeline_cache(device: &Device, cache: vk::PipelineCache) {
+    // SAFETY: caller owns `cache`.
+    unsafe { device.destroy_pipeline_cache(cache, None) };
 }
 
 /// Destroy a compute pipeline.

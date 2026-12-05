@@ -188,8 +188,15 @@ impl Kernel {
                 return Err(e);
             }
         };
-        let pipeline = match raw::create_compute_pipeline(device.logical(), module, pipeline_layout)
-        {
+        let cache = device.pipeline_cache();
+        let seeded = device.pipeline_cache_seeded();
+        let created = crate::pipeline_cache::timed(
+            crate::pipeline_cache::kernel_name(words),
+            words.len(),
+            seeded,
+            || raw::create_compute_pipeline_from(device.logical(), module, pipeline_layout, cache),
+        );
+        let pipeline = match created {
             Ok(pipeline) => pipeline,
             Err(e) => {
                 raw::destroy_pipeline_layout(device.logical(), pipeline_layout);
@@ -231,6 +238,7 @@ impl Kernel {
                 return Err(e);
             }
         };
+        device.persist_pipeline_cache();
         Ok(Self {
             dispatch_lock: Mutex::new(()),
             device,

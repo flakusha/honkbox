@@ -194,6 +194,15 @@ without a probe or a pin record, and every other template in the manifest is
 pinned as usual; a run of that template is refused with the node and input to
 set. Set the input to a staged file and load again to pin it.
 
+### Ash pipeline cache
+
+With an `ash-*` backend enabled, every Vulkan pipeline creation is logged
+with its kernel name and wall-clock time. The driver's pipeline cache is
+kept under `<data_dir>/ash/pipeline-cache/<device-uuid>` and reloaded on the
+next start of the same driver; delete that directory to start cold. A
+driver without a device UUID, a damaged or foreign file, or a refused cache
+only means pipelines compile at run time as before.
+
 Limits, stated: the digest is checked per load, not at the moment `ComfyUI`
 opens the file; a same-length replacement written within the filesystem's
 timestamp granularity of the previous version is not noticed until the next

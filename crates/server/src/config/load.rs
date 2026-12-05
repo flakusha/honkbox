@@ -76,6 +76,17 @@ pub fn load(
         std::env::var_os("HOME"),
     );
     let path = config_path.or_else(|| located.as_ref().map(|d| d.join("honkbox.toml")));
+    // Ash pipelines persist their Vulkan pipeline cache under the data dir,
+    // keyed by driver UUID (`honkbox_ash_backend::pipeline_cache`).
+    #[cfg(any(
+        feature = "ash-sd",
+        feature = "ash-llm",
+        feature = "ash-stt",
+        feature = "ash-tts"
+    ))]
+    if let Some(dir) = &located {
+        honkbox_ash_backend::pipeline_cache::set_directory(dir.join("ash").join("pipeline-cache"));
+    }
     let mut staged = RootStages::defaults();
     let mut stt_from_file = false;
     let mut tts_from_file = false;

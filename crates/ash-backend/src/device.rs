@@ -357,6 +357,14 @@ pub struct VulkanDevice {
     /// extension/feature/shape needed by the baseline shader.
     #[cfg(feature = "coopmat")]
     pub coopmat: Option<crate::coopmat::CoopMatCaps>,
+    /// Driver identity the persisted pipeline cache is keyed by. `None`
+    /// when the driver reports no device UUID: nothing persists then.
+    pub(crate) cache_identity: Option<crate::pipeline_cache::CacheIdentity>,
+    /// The device-wide Vulkan pipeline cache, seeded from the data dir.
+    /// `None` when the driver refuses one: pipelines then compile uncached.
+    pub(crate) pipeline_cache: Option<vk::PipelineCache>,
+    /// Whether the cache was seeded from a persisted blob.
+    pub(crate) pipeline_cache_seeded: bool,
 }
 
 impl std::fmt::Debug for VulkanDevice {
@@ -408,6 +416,29 @@ impl VulkanDevice {
         };
         #[cfg(not(feature = "coopmat"))]
         let (device, queue) = raw::create_logical_device(&instance, info.handle, queue_family)?;
+        // Seed the pipeline cache. An unknown driver, an absent or foreign
+        // file and a driver that refuses the data all leave an empty cache:
+        // every pipeline is still created, only uncached.
+        let cache_identity =
+            raw::physical_device_uuid(&instance, info.handle, info.properties.api_version).map(
+                |uuid| crate::pipeline_cache::CacheIdentity {
+                    uuid,
+                    vendor_id: info.vendor_id,
+                    device_id: info.device_id,
+                    driver_version: info.properties.driver_version,
+                    api_version: info.properties.api_version,
+                },
+            );
+        let seeded = cache_identity.as_ref().and_then(|identity| {
+            crate::pipeline_cache::directory()
+                .and_then(|dir| crate::pipeline_cache::load(dir, identity))
+        });
+        let was_seeded = seeded.is_some();
+        let (pipeline_cache, pipeline_cache_seeded) =
+            match raw::create_pipeline_cache(&device, seeded.as_deref()) {
+                Ok(cache) => (Some(cache), was_seeded),
+                Err(_) => (raw::create_pipeline_cache(&device, None).ok(), false),
+            };
         Ok(Self {
             entry,
             instance,
@@ -418,6 +449,9 @@ impl VulkanDevice {
             info,
             #[cfg(feature = "coopmat")]
             coopmat,
+            cache_identity,
+            pipeline_cache,
+            pipeline_cache_seeded,
         })
     }
 
@@ -451,12 +485,44 @@ impl VulkanDevice {
     pub fn dispatch_plan(&self, workgroups: [u32; 3], storage_range: u64) -> Option<DispatchPlan> {
         self.info.bound_dispatch(workgroups, storage_range)
     }
+
+    /// The cache every pipeline of this device is created against (a null
+    /// handle when the driver refused one).
+    pub(crate) fn pipeline_cache(&self) -> vk::PipelineCache {
+        self.pipeline_cache.unwrap_or(vk::PipelineCache::null())
+    }
+
+    /// Whether pipelines are created against persisted bytes.
+    pub(crate) fn pipeline_cache_seeded(&self) -> bool {
+        self.pipeline_cache_seeded
+    }
+
+    /// Write the cache for a later run of the same driver. Best effort: an
+    /// unknown driver, an unset directory or a failed write changes nothing.
+    pub(crate) fn persist_pipeline_cache(&self) {
+        let (Some(cache), Some(identity), Some(dir)) = (
+            self.pipeline_cache,
+            self.cache_identity.as_ref(),
+            crate::pipeline_cache::directory(),
+        ) else {
+            return;
+        };
+        if let Ok(blob) = raw::pipeline_cache_data(&self.device, cache)
+            && !blob.is_empty()
+        {
+            let _ = crate::pipeline_cache::store(dir, identity, &blob);
+        }
+    }
 }
 
 impl Drop for VulkanDevice {
     fn drop(&mut self) {
         // Child-first destruction: the logical device must die before the
         // instance; the loader (`entry`) drops last via normal field drop.
+        self.persist_pipeline_cache();
+        if let Some(cache) = self.pipeline_cache {
+            raw::destroy_pipeline_cache(&self.device, cache);
+        }
         raw::destroy_device(&self.device);
         raw::destroy_instance(&self.instance);
     }
