@@ -193,11 +193,6 @@ impl VoiceTurn {
         true
     }
 
-    /// TTS playback finished on its own.
-    pub(crate) fn tts_finished(&mut self) {
-        self.playback = Playback::Idle;
-    }
-
     /// End the turn (disconnect, timeout or failure): every still-running
     /// stage is cancelled by name with `turn_ended`. Returns those stages.
     pub(crate) fn end(&mut self, sink: &BoundedEventSink) -> Vec<VoiceStage> {
