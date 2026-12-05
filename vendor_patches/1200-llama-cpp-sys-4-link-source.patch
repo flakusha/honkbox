@@ -1,0 +1,666 @@
+# Layer: F1 (plumbing - build-script link-source selection; zero C++ change)
+# Upstream-PR: none (honkbox-only build-script patch)
+# Provenance: honkbox 2026-12-05; written against llama-cpp-sys-4 0.12.0
+#   (llama.cpp 1c2adc75f / b12388), on top of
+#   1000-llama-cpp-sys-4-vendor-hash-link.patch. Identity values and code
+#   anchors come from .tmp/research/llama-cpp-sys-linkage-options-2026-12-05.md
+#   and .tmp/research/llama-cpp-sys-system-lib-feasibility-2026-12-05.md.
+# KLD: n/a - build-script input selection only; no numeric or shader surface.
+diff --git a/vendor/llama-cpp-sys-4-0.12.0/build.rs b/vendor/llama-cpp-sys-4-0.12.0/build.rs
+index fb46b9f6..b5b14891 100644
+--- a/vendor/llama-cpp-sys-4-0.12.0/build.rs
++++ b/vendor/llama-cpp-sys-4-0.12.0/build.rs
+@@ -9,6 +9,10 @@ use std::{env, fs};
+ #[cfg(feature = "prebuilt")]
+ mod prebuilt_download;
+ 
++// honkbox vendor patch 1200: dependency-free link-source identity validation.
++#[path = "src/link_source.rs"]
++mod link_source;
++
+ macro_rules! debug_log {
+     ($($arg:tt)*) => {
+         if std::env::var("BUILD_DEBUG").is_ok() {
+@@ -1968,6 +1972,9 @@ fn find_libgomp_lib_dir() -> Option<String> {
+     None
+ }
+ 
++#[allow(dead_code)]
++// honkbox 1200: kept for upstream parity; honkbox modes validate identity
++// before resolving a prebuilt directory and never take this download path.
+ fn resolve_prebuilt_directory(target: &str, use_shared_libs: bool) -> Option<PathBuf> {
+     if let Ok(raw) = env::var("LLAMA_PREBUILT_DIR") {
+         if !raw.is_empty() {
+@@ -2848,6 +2855,7 @@ fn main() {
+ 
+     println!("cargo:rerun-if-changed=wrapper.h");
+     println!("cargo:rerun-if-env-changed=LLAMA_PREBUILT_DIR");
++    println!("cargo:rerun-if-env-changed=HONKBOX_LLAMA_LINK_SOURCE");
+     println!("cargo:rerun-if-env-changed=LLAMA_PREBUILT_SHARED");
+     println!("cargo:rerun-if-env-changed=LLAMA_PREBUILT_TAG");
+     println!("cargo:rerun-if-env-changed=LLAMA_PREBUILT_REPO");
+@@ -2881,33 +2889,58 @@ fn main() {
+     // Expected layout is flexible; files may be in <dir>, <dir>/lib,
+     // <dir>/lib64, or <dir>/bin.
+ 
+-    // A prebuilt archive is safe only when it contains the same patched
+-    // native implementation as the headers and shim compiled in this build.
+-    // Existing 0.4.2 archives do not carry a patch identity, so fail closed
+-    // for explicit paths and make the convenience feature use the verified
+-    // source build while exact patches are active.
+-    let prebuilt_dir = if staged_any {
+-        if let Ok(path) = env::var("LLAMA_PREBUILT_DIR") {
+-            panic!(
+-                "LLAMA_PREBUILT_DIR='{path}' cannot be verified against the active llama.cpp patches; use the source build"
+-            );
+-        }
+-        if cfg!(feature = "prebuilt") {
+-            debug_log!(
+-                "The active llama.cpp patches have no prebuilt identity envelope; falling back to the verified source build"
+-            );
++    // honkbox vendor patch 1200: `HONKBOX_LLAMA_LINK_SOURCE` selects the
++    // native library source. `vendor` keeps today's source build and its
++    // staged-patch guard; pinned:/system: proceed only with a verified
++    // identity manifest, never with a silent fallback.
++    let link_mode = link_source::from_env(
++        &target,
++        link_source::Features {
++            vulkan: cfg!(feature = "vulkan"),
++            mtmd: cfg!(feature = "mtmd"),
++            rpc: cfg!(feature = "rpc"),
++            openmp: cfg!(feature = "openmp"),
++        },
++    )
++    .unwrap_or_else(|error| panic!("{error}"));
++    println!(
++        "cargo:warning=llama-cpp-sys-4[link-source]: mode={} identity={}",
++        if link_mode.is_vendor() {
++            "vendor"
++        } else {
++            "prebuilt"
++        },
++        link_mode.identity()
++    );
++    let prebuilt_dir = match &link_mode {
++        link_source::LinkMode::Vendor => {
++            if let Ok(path) = env::var("LLAMA_PREBUILT_DIR") {
++                panic!(
++                    "LLAMA_PREBUILT_DIR='{path}' cannot be verified against the active llama.cpp patches; use the source build"
++                );
++            }
++            if cfg!(feature = "prebuilt") {
++                debug_log!(
++                    "The active llama.cpp patches have no prebuilt identity envelope; falling back to the verified source build"
++                );
++            }
++            None
+         }
+-        None
+-    } else {
+-        resolve_prebuilt_directory(&target, build_shared_libs)
++        link_source::LinkMode::Prebuilt { dir, .. } => Some(dir.clone()),
+     };
+ 
+     // Try prebuilt path (explicit LLAMA_PREBUILT_DIR or `prebuilt` feature download).
+     if let Some(prebuilt_dir) = prebuilt_dir {
+         if prebuilt_dir.exists() {
+-            let use_shared_libs = env::var("LLAMA_PREBUILT_SHARED")
+-                .map(|v| v == "1" || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("on"))
+-                .unwrap_or(build_shared_libs);
++            let use_shared_libs = if link_mode.is_vendor() {
++                env::var("LLAMA_PREBUILT_SHARED")
++                    .map(|v| {
++                        v == "1" || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("on")
++                    })
++                    .unwrap_or(build_shared_libs)
++            } else {
++                link_mode.use_shared_libs(build_shared_libs)
++            };
+ 
+             debug_log!("Using prebuilt llama libs from {}", prebuilt_dir.display());
+ 
+@@ -3017,6 +3050,13 @@ fn main() {
+             return;
+         }
+ 
++        if !link_mode.is_vendor() {
++            panic!(
++                "HONKBOX_LLAMA_LINK_SOURCE: prebuilt directory '{}' does not exist",
++                prebuilt_dir.display()
++            );
++        }
++
+         if env::var("LLAMA_PREBUILT_DIR").is_ok() {
+             panic!(
+                 "LLAMA_PREBUILT_DIR was set to '{}' but that path does not exist",
+diff --git a/tree/feat-llama-cpp-sys-link-source-tickets-2026-12-05/.tmp/vendor-verify/work/vendor/llama-cpp-sys-4-0.12.0/src/link_source.rs b/vendor/llama-cpp-sys-4-0.12.0/src/link_source.rs
+new file mode 100644
+index 00000000..2516362d
+--- /dev/null
++++ b/vendor/llama-cpp-sys-4-0.12.0/src/link_source.rs
+@@ -0,0 +1,525 @@
++//! honkbox vendor patch 1200: fail-closed link-source identity validation.
++//!
++//! Dependency-free (std only) and compiled into `build.rs` through
++//! `#[path = "src/link_source.rs"] mod link_source;`. No Cargo feature and no
++//! lockfile change: the only input is `HONKBOX_LLAMA_LINK_SOURCE`.
++
++use std::collections::BTreeMap;
++use std::fs;
++use std::path::{Path, PathBuf};
++
++pub const ABI_SENTINEL: &str = "llama_cpp_rs_decode_hooks_abi_v1";
++const SOURCE_REV: &str = "1c2adc75f6";
++const VERSION: &str = "1.0.0-dev";
++const PATCH_0003: &str = "ac1ee50db25ac20e897987984c5bf86daa833b221bbc16448cc297c62966effc";
++const PATCH_0004: &str = "7b9458bb538ed63184498b21bbfcdad62d8fab7945ee5924d5bf177a116f6718";
++const PATCH_0005: &str = "9dde3a7e3760e2177caa6bc722a437f05eec87412b6bc6a351be584022fd5953";
++const MANIFEST_NAME: &str = "link-source.manifest";
++const SCALAR_KEYS: &[&str] = &[
++    "schema_version",
++    "source_rev",
++    "version",
++    "patch_0003_sha256",
++    "patch_0004_sha256",
++    "patch_0005_sha256",
++    "target_triple",
++    "library_kind",
++    "abi_sentinel",
++    "GGML_VULKAN",
++    "mtmd",
++    "rpc",
++    "openmp",
++];
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct Features {
++    pub vulkan: bool,
++    pub mtmd: bool,
++    pub rpc: bool,
++    pub openmp: bool,
++}
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub enum LinkMode {
++    Vendor,
++    Prebuilt {
++        dir: PathBuf,
++        identity: String,
++        shared: bool,
++    },
++}
++
++impl LinkMode {
++    pub fn is_vendor(&self) -> bool {
++        matches!(self, LinkMode::Vendor)
++    }
++
++    pub fn identity(&self) -> &str {
++        match self {
++            LinkMode::Vendor => "pinned-vendor-tree",
++            LinkMode::Prebuilt { identity, .. } => identity,
++        }
++    }
++
++    pub fn use_shared_libs(&self, fallback: bool) -> bool {
++        match self {
++            LinkMode::Vendor => fallback,
++            LinkMode::Prebuilt { shared, .. } => *shared,
++        }
++    }
++}
++
++/// Read the honkbox-only environment variable. Unset/`vendor` is the existing
++/// source build; every other value must prove an identity before it is used.
++pub fn from_env(target: &str, features: Features) -> Result<LinkMode, String> {
++    let raw = std::env::var("HONKBOX_LLAMA_LINK_SOURCE").ok();
++    from_value(raw.as_deref(), target, features)
++}
++
++pub fn from_value(raw: Option<&str>, target: &str, features: Features) -> Result<LinkMode, String> {
++    let raw = raw.unwrap_or("");
++    if raw.is_empty() || raw == "vendor" {
++        return Ok(LinkMode::Vendor);
++    }
++    let (kind, path) = raw.split_once(':').ok_or_else(|| {
++        format!("HONKBOX_LLAMA_LINK_SOURCE: unknown value '{raw}' (expected vendor, pinned:<absolute-dir>, system:<absolute-prefix>)")
++    })?;
++    if kind != "pinned" && kind != "system" {
++        return Err(format!(
++            "HONKBOX_LLAMA_LINK_SOURCE: unknown mode '{kind}' in '{raw}' (expected pinned or system)"
++        ));
++    }
++    let dir = PathBuf::from(path);
++    if !dir.is_absolute() {
++        return Err(format!(
++            "HONKBOX_LLAMA_LINK_SOURCE: path must be absolute: '{path}'"
++        ));
++    }
++    if !dir.is_dir() {
++        return Err(format!(
++            "HONKBOX_LLAMA_LINK_SOURCE: directory does not exist: {}",
++            dir.display()
++        ));
++    }
++    let manifest_path = dir.join(MANIFEST_NAME);
++    let text = fs::read_to_string(&manifest_path).map_err(|error| {
++        format!(
++            "HONKBOX_LLAMA_LINK_SOURCE: cannot read {}: {error}",
++            manifest_path.display()
++        )
++    })?;
++    let parsed = parse_manifest(&text)?;
++    let shared = validate(&parsed, &dir, target, features)?;
++    let digest = &sha256_hex(text.as_bytes())[..12];
++    Ok(LinkMode::Prebuilt {
++        dir,
++        identity: format!("{kind}/{SOURCE_REV}/{target}/{digest}"),
++        shared,
++    })
++}
++
++type Manifest = BTreeMap<String, Vec<String>>;
++
++fn parse_manifest(text: &str) -> Result<Manifest, String> {
++    let mut map: Manifest = BTreeMap::new();
++    for (index, line) in text.lines().enumerate() {
++        let line = line.trim();
++        if line.is_empty() || line.starts_with('#') {
++            continue;
++        }
++        let (key, value) = line.split_once('=').ok_or_else(|| {
++            format!(
++                "HONKBOX_LLAMA_LINK_SOURCE: manifest line {} is not key=value",
++                index + 1
++            )
++        })?;
++        let key = key.trim();
++        let value = value.trim();
++        if key != "asset" && !SCALAR_KEYS.contains(&key) {
++            return Err(format!(
++                "HONKBOX_LLAMA_LINK_SOURCE: unknown manifest key '{key}'"
++            ));
++        }
++        if key != "asset" && map.contains_key(key) {
++            return Err(format!(
++                "HONKBOX_LLAMA_LINK_SOURCE: duplicate manifest key '{key}'"
++            ));
++        }
++        if value.is_empty() {
++            return Err(format!(
++                "HONKBOX_LLAMA_LINK_SOURCE: empty value for manifest key '{key}'"
++            ));
++        }
++        map.entry(key.to_owned())
++            .or_default()
++            .push(value.to_owned());
++    }
++    Ok(map)
++}
++
++fn scalar<'a>(manifest: &'a Manifest, key: &str) -> Result<&'a str, String> {
++    let values = manifest
++        .get(key)
++        .ok_or_else(|| format!("HONKBOX_LLAMA_LINK_SOURCE: missing manifest key '{key}'"))?;
++    Ok(values[0].as_str())
++}
++
++fn expect(manifest: &Manifest, key: &str, expected: &str) -> Result<(), String> {
++    let actual = scalar(manifest, key)?;
++    if actual != expected {
++        return Err(format!(
++            "HONKBOX_LLAMA_LINK_SOURCE: {key} mismatch: expected '{expected}', got '{actual}'"
++        ));
++    }
++    Ok(())
++}
++
++fn flag(manifest: &Manifest, key: &str, wanted: bool) -> Result<(), String> {
++    let actual = scalar(manifest, key)?;
++    let parsed = match actual {
++        "0" => false,
++        "1" => true,
++        _ => {
++            return Err(format!(
++                "HONKBOX_LLAMA_LINK_SOURCE: {key} must be 0 or 1, got '{actual}'"
++            ))
++        }
++    };
++    if parsed != wanted {
++        return Err(format!(
++            "HONKBOX_LLAMA_LINK_SOURCE: {key}={parsed} does not match requested feature ({wanted})"
++        ));
++    }
++    Ok(())
++}
++
++/// Validate the manifest against the pinned source identity and the requested
++/// features. Returns `true` when the prebuilt set is shared.
++fn validate(
++    manifest: &Manifest,
++    dir: &Path,
++    target: &str,
++    features: Features,
++) -> Result<bool, String> {
++    expect(manifest, "schema_version", "1")?;
++    expect(manifest, "source_rev", SOURCE_REV)?;
++    expect(manifest, "version", VERSION)?;
++    expect(manifest, "patch_0003_sha256", PATCH_0003)?;
++    expect(manifest, "patch_0004_sha256", PATCH_0004)?;
++    expect(manifest, "patch_0005_sha256", PATCH_0005)?;
++    expect(manifest, "target_triple", target)?;
++    expect(manifest, "abi_sentinel", ABI_SENTINEL)?;
++    flag(manifest, "GGML_VULKAN", features.vulkan)?;
++    flag(manifest, "mtmd", features.mtmd)?;
++    flag(manifest, "rpc", features.rpc)?;
++    flag(manifest, "openmp", features.openmp)?;
++
++    let shared = match scalar(manifest, "library_kind")? {
++        "static" => false,
++        "shared" => true,
++        other => {
++            return Err(format!(
++                "HONKBOX_LLAMA_LINK_SOURCE: library_kind must be static or shared, got '{other}'"
++            ))
++        }
++    };
++
++    let mut declared: BTreeMap<String, String> = BTreeMap::new();
++    for entry in manifest.get("asset").map(Vec::as_slice).unwrap_or(&[]) {
++        let (name, hash) = entry.split_once(':').ok_or_else(|| {
++            format!("HONKBOX_LLAMA_LINK_SOURCE: asset entry must be name:sha256, got '{entry}'")
++        })?;
++        if !is_sha256(hash) || declared.insert(name.to_owned(), hash.to_owned()).is_some() {
++            return Err(format!(
++                "HONKBOX_LLAMA_LINK_SOURCE: invalid or duplicate asset entry '{entry}'"
++            ));
++        }
++    }
++
++    let mut required = vec!["llama", "llama-common", "ggml", "ggml-base", "ggml-cpu"];
++    if features.mtmd {
++        required.extend(["mtmd", "vendor-hash"]);
++    }
++    if features.vulkan {
++        required.push("ggml-vulkan");
++    }
++    if features.rpc {
++        required.push("ggml-rpc");
++    }
++
++    for stem in required {
++        let candidates = asset_names(stem, shared, target);
++        let found = candidates.iter().find_map(|name| {
++            declared
++                .get(name)
++                .map(|hash| (name.as_str(), hash.as_str()))
++        });
++        let (name, hash) = found.ok_or_else(|| {
++            format!("HONKBOX_LLAMA_LINK_SOURCE: required asset for '{stem}' is not declared")
++        })?;
++        let path = find_asset(dir, name).ok_or_else(|| {
++            format!(
++                "HONKBOX_LLAMA_LINK_SOURCE: declared asset '{name}' is missing under {}",
++                dir.display()
++            )
++        })?;
++        let bytes = fs::read(&path).map_err(|error| {
++            format!(
++                "HONKBOX_LLAMA_LINK_SOURCE: cannot read {}: {error}",
++                path.display()
++            )
++        })?;
++        let actual = sha256_hex(&bytes);
++        if actual != hash {
++            return Err(format!(
++                "HONKBOX_LLAMA_LINK_SOURCE: checksum mismatch for '{name}' (expected {hash}, got {actual})"
++            ));
++        }
++    }
++    Ok(shared)
++}
++
++fn is_sha256(value: &str) -> bool {
++    value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())
++}
++
++fn asset_names(stem: &str, shared: bool, target: &str) -> Vec<String> {
++    let mut names = Vec::new();
++    if target.contains("windows") {
++        names.push(format!("{stem}.lib"));
++        if shared {
++            names.push(format!("{stem}.dll"));
++        }
++    } else if target.contains("apple") {
++        names.push(if shared {
++            format!("lib{stem}.dylib")
++        } else {
++            format!("lib{stem}.a")
++        });
++    } else if shared {
++        names.push(format!("lib{stem}.so"));
++    } else {
++        names.push(format!("lib{stem}.a"));
++    }
++    names
++}
++
++fn find_asset(dir: &Path, name: &str) -> Option<PathBuf> {
++    let mut candidates = vec![dir.to_path_buf()];
++    candidates.extend([dir.join("lib"), dir.join("lib64"), dir.join("bin")]);
++    candidates
++        .into_iter()
++        .map(|candidate| candidate.join(name))
++        .find(|candidate| candidate.is_file())
++}
++
++/// Minimal SHA-256 over bytes; no crate dependency, no external tool.
++fn sha256_hex(bytes: &[u8]) -> String {
++    const K: [u32; 64] = [
++        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
++        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
++        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
++        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
++        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
++        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
++        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
++        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
++        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
++        0xc67178f2,
++    ];
++    let mut state = [
++        0x6a09e667u32,
++        0xbb67ae85,
++        0x3c6ef372,
++        0xa54ff53a,
++        0x510e527f,
++        0x9b05688c,
++        0x1f83d9ab,
++        0x5be0cd19,
++    ];
++    let mut message = bytes.to_vec();
++    let bit_length = (message.len() as u64).saturating_mul(8);
++    message.push(0x80);
++    while message.len() % 64 != 56 {
++        message.push(0);
++    }
++    message.extend_from_slice(&bit_length.to_be_bytes());
++    for chunk in message.chunks_exact(64) {
++        let mut words = [0u32; 64];
++        for (index, word) in words[..16].iter_mut().enumerate() {
++            let at = index * 4;
++            *word = u32::from_be_bytes([chunk[at], chunk[at + 1], chunk[at + 2], chunk[at + 3]]);
++        }
++        for index in 16..64 {
++            let s0 = words[index - 15].rotate_right(7)
++                ^ words[index - 15].rotate_right(18)
++                ^ (words[index - 15] >> 3);
++            let s1 = words[index - 2].rotate_right(17)
++                ^ words[index - 2].rotate_right(19)
++                ^ (words[index - 2] >> 10);
++            words[index] = words[index - 16]
++                .wrapping_add(s0)
++                .wrapping_add(words[index - 7])
++                .wrapping_add(s1);
++        }
++        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = state;
++        for (index, word) in words.iter().enumerate() {
++            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
++            let choice = (e & f) ^ ((!e) & g);
++            let temp1 = h
++                .wrapping_add(s1)
++                .wrapping_add(choice)
++                .wrapping_add(K[index])
++                .wrapping_add(*word);
++            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
++            let majority = (a & b) ^ (a & c) ^ (b & c);
++            let temp2 = s0.wrapping_add(majority);
++            h = g;
++            g = f;
++            f = e;
++            e = d.wrapping_add(temp1);
++            d = c;
++            c = b;
++            b = a;
++            a = temp1.wrapping_add(temp2);
++        }
++        state = [
++            state[0].wrapping_add(a),
++            state[1].wrapping_add(b),
++            state[2].wrapping_add(c),
++            state[3].wrapping_add(d),
++            state[4].wrapping_add(e),
++            state[5].wrapping_add(f),
++            state[6].wrapping_add(g),
++            state[7].wrapping_add(h),
++        ];
++    }
++    state.iter().map(|word| format!("{word:08x}")).collect()
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    const NO_FEATURES: Features = Features {
++        vulkan: false,
++        mtmd: false,
++        rpc: false,
++        openmp: false,
++    };
++
++    fn fixture(tag: &str) -> PathBuf {
++        let dir =
++            std::env::temp_dir().join(format!("honkbox-link-source-{tag}-{}", std::process::id()));
++        let _ = fs::remove_dir_all(&dir);
++        fs::create_dir_all(&dir).unwrap();
++        dir
++    }
++
++    fn write_fixture(dir: &Path, mutate: impl FnOnce(&mut String)) {
++        let mut lines = vec![
++            "# fixture manifest".to_owned(),
++            "schema_version=1".to_owned(),
++            format!("source_rev={SOURCE_REV}"),
++            format!("version={VERSION}"),
++            format!("patch_0003_sha256={PATCH_0003}"),
++            format!("patch_0004_sha256={PATCH_0004}"),
++            format!("patch_0005_sha256={PATCH_0005}"),
++            "target_triple=x86_64-unknown-linux-gnu".to_owned(),
++            "library_kind=static".to_owned(),
++            format!("abi_sentinel={ABI_SENTINEL}"),
++            "GGML_VULKAN=0".to_owned(),
++            "mtmd=0".to_owned(),
++            "rpc=0".to_owned(),
++            "openmp=0".to_owned(),
++        ];
++        for stem in ["llama", "llama-common", "ggml", "ggml-base", "ggml-cpu"] {
++            let name = format!("lib{stem}.a");
++            fs::write(dir.join(&name), format!("fixture-{stem}")).unwrap();
++            lines.push(format!(
++                "asset={name}:{}",
++                sha256_hex(format!("fixture-{stem}").as_bytes())
++            ));
++        }
++        let mut text = lines.join("\n") + "\n";
++        mutate(&mut text);
++        fs::write(dir.join(MANIFEST_NAME), text).unwrap();
++    }
++
++    #[test]
++    fn unset_and_vendor_are_no_change() {
++        assert_eq!(
++            from_value(None, "x86_64-unknown-linux-gnu", NO_FEATURES),
++            Ok(LinkMode::Vendor)
++        );
++        assert_eq!(
++            from_value(Some("vendor"), "x86_64-unknown-linux-gnu", NO_FEATURES),
++            Ok(LinkMode::Vendor)
++        );
++    }
++
++    #[test]
++    fn relative_path_is_rejected() {
++        let error = from_value(
++            Some("pinned:relative/dir"),
++            "x86_64-unknown-linux-gnu",
++            NO_FEATURES,
++        )
++        .unwrap_err();
++        assert!(error.contains("path must be absolute"), "{error}");
++    }
++
++    #[test]
++    fn missing_directory_is_rejected() {
++        let dir = fixture("missing");
++        let missing = dir.join("absent");
++        let raw = format!("pinned:{}", missing.display());
++        let error = from_value(Some(&raw), "x86_64-unknown-linux-gnu", NO_FEATURES).unwrap_err();
++        assert!(error.contains("directory does not exist"), "{error}");
++    }
++
++    #[test]
++    fn wrong_and_missing_abi_sentinel_are_rejected() {
++        let dir = fixture("sentinel");
++        write_fixture(&dir, |text| {
++            *text = text.replace(ABI_SENTINEL, "wrong_sentinel")
++        });
++        let raw = format!("pinned:{}", dir.display());
++        let error = from_value(Some(&raw), "x86_64-unknown-linux-gnu", NO_FEATURES).unwrap_err();
++        assert!(error.contains("abi_sentinel mismatch"), "{error}");
++
++        write_fixture(&dir, |text| {
++            *text = text
++                .lines()
++                .filter(|line| !line.starts_with("abi_sentinel="))
++                .collect::<Vec<_>>()
++                .join("\n")
++                + "\n";
++        });
++        let error = from_value(Some(&raw), "x86_64-unknown-linux-gnu", NO_FEATURES).unwrap_err();
++        assert!(
++            error.contains("missing manifest key 'abi_sentinel'"),
++            "{error}"
++        );
++    }
++
++    #[test]
++    fn altered_patch_hash_is_rejected() {
++        let dir = fixture("patch-hash");
++        write_fixture(&dir, |text| {
++            *text = text.replace(PATCH_0004, &"0".repeat(64));
++        });
++        let raw = format!("pinned:{}", dir.display());
++        let error = from_value(Some(&raw), "x86_64-unknown-linux-gnu", NO_FEATURES).unwrap_err();
++        assert!(error.contains("patch_0004_sha256 mismatch"), "{error}");
++    }
++
++    #[test]
++    fn valid_fixture_is_accepted() {
++        let dir = fixture("valid");
++        write_fixture(&dir, |_| {});
++        let raw = format!("pinned:{}", dir.display());
++        let mode = from_value(Some(&raw), "x86_64-unknown-linux-gnu", NO_FEATURES).unwrap();
++        assert!(matches!(mode, LinkMode::Prebuilt { shared: false, .. }));
++    }
++}

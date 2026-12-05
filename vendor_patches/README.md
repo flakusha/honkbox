@@ -58,8 +58,9 @@ diff follows):
 4. Ceiling-harness t/s before/after (`scripts/llm-bench/`), plus a provenance
    header on every added shader and a NOTICE entry.
 
-Current llama.cpp stack: `1000-llama-cpp-sys-4-vendor-hash-link.patch` —
-**F1** (a `build.rs` link directive, zero C++ change).
+Current llama.cpp stack: `1000-llama-cpp-sys-4-vendor-hash-link.patch` and
+`1200-llama-cpp-sys-4-link-source.patch` (build-script `HONKBOX_LLAMA_LINK_SOURCE`
+identity validation) — both **F1** (build.rs plumbing, no C/C++ source edit).
 
 ## Move the base (bump a rev)
 

@@ -54,14 +54,14 @@ patches = ["0000-sd-cpp-5dcfa79-ffi-port.patch", "0001-no-free-of-null-context.p
 # directive (build-tree search + `static=vendor-hash`), the same pattern as
 # the crate's own `llama-common-base` special case.
 #
-# Patch-stack layering (vendor_patches/README.md): 1000 is F1 (plumbing,
-# build.rs link directive only).
+# Patch-stack layering (vendor_patches/README.md): 1000 and 1200 are F1
+# (plumbing — build.rs link directive and link-source validation).
 [[vendor.crate]]
 name = "llama-cpp-sys-4"
 version = "0.12.0"
 sha256 = "c682290d4dc7eeda1d446ffdd4cf471a830dc0ac16493972abe13e5b74b604a7"
 dir = "llama-cpp-sys-4-0.12.0"
-patches = ["1000-llama-cpp-sys-4-vendor-hash-link.patch"]
+patches = ["1000-llama-cpp-sys-4-vendor-hash-link.patch", "1200-llama-cpp-sys-4-link-source.patch"]
 
 # audio-cpp-sys 0.9.0's build script (`ensure_audio_src`) clones UNPINNED
 # upstream `main` when the audio.cpp tree is absent (crates.io tarballs carry
