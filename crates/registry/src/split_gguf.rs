@@ -41,18 +41,26 @@ impl std::error::Error for SplitGgufError {}
 /// Parsed llama.cpp split-GGUF filename components.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SplitGgufPart {
+    /// Shared filename stem before the `-NNNNN-of-MMMMM` suffix.
     pub stem: String,
+    /// One-based part index.
     pub index: u32,
+    /// Total parts in the set.
     pub total: u32,
 }
 
 /// One part component belonging to a grouped split-GGUF entry.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct SplitGgufComponent {
+    /// Filesystem path of this part.
     pub path: PathBuf,
+    /// Registry slug derived from this part file.
     pub slug: String,
+    /// Size of this part in bytes.
     pub bytes: u64,
+    /// One-based index of this part.
     pub part_index: u32,
+    /// Total parts in the set.
     pub part_total: u32,
 }
 
@@ -63,7 +71,9 @@ pub struct SplitGgufComponent {
 /// part sizes) and `components` listing every part in `1..=total` order.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct GroupedModelEntry {
+    /// Part 1 probe result, with `bytes` summed over all parts.
     pub primary: FoundModel,
+    /// Ordered parts, empty for an ungrouped entry.
     pub components: Vec<SplitGgufComponent>,
 }
 

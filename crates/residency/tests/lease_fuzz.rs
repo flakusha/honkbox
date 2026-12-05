@@ -42,8 +42,8 @@ fn test_config() -> LedgerConfig {
     cfg.capacities.vram_bytes = 1024;
     cfg.capacities.ram_bytes = 2048;
     cfg.capacities.cpu_threads = 4;
-    cfg.kind_mut(ResourceKind::Llm).max_queue = 2;
-    cfg.kind_mut(ResourceKind::Llm).queue_ttl = Duration::from_millis(20);
+    cfg.kind_mut(ResourceKind::Llm).queue_cap = 2;
+    cfg.kind_mut(ResourceKind::Llm).ttl = Duration::from_millis(20);
     cfg
 }
 
@@ -92,13 +92,16 @@ fn f1_through_f8_deterministic_sequences_return_to_baseline() {
     let blocker = ledger
         .try_acquire_with_demand(ResourceKind::Sd, BLOCK)
         .expect("F3 blocker");
-    let before_evicted = ledger.stats(ResourceKind::Llm).evicted;
+    let before_evicted = ledger.stats(ResourceKind::Llm).evictions;
     let ticket = ledger
         .enqueue_with_demand(ResourceKind::Llm, D1)
         .expect("F3 enqueue");
     std::thread::sleep(Duration::from_millis(30));
     assert!(matches!(ticket.poll(), PollOutcome::Expired));
-    assert_eq!(ledger.stats(ResourceKind::Llm).evicted, before_evicted + 1);
+    assert_eq!(
+        ledger.stats(ResourceKind::Llm).evictions,
+        before_evicted + 1
+    );
     drop(ticket);
     drop(blocker);
     assert_baseline(&ledger);

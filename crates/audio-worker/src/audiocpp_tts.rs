@@ -8,8 +8,9 @@
 use std::path::Path;
 use std::sync::Mutex;
 
-use audio_cpp::options::request as opts;
-use audio_cpp::{Model, ModelFamily, Registry, Request, TaskKind};
+use audio_cpp::{
+    Backend, Model, ModelFamily, Registry, Request, RunMode, TaskKind, VoiceCondition,
+};
 
 use super::{
     AUDIOCPP_ESPEAK_DENIED_TTS_FAMILIES, SynthesizeRequest, SynthesizedAudio, TtsError,
@@ -107,36 +108,43 @@ impl TtsPipeline for AudioCppTts {
         if req.sample_rate == Some(0) {
             return Err(TtsError::Format("sample rate must be non-zero".into()));
         }
-        let mut request = Request::new(TaskKind::Tts).with_text(&req.text);
+        let mut request = Request::tts(req.text.as_str());
         if let Some(voice) = req.voice.as_deref() {
-            request = request.with_option(opts::VOICE, voice);
+            request = request.voice(VoiceCondition::cached(voice));
         }
-        let response = self
+        let model = self
             .model
             .lock()
-            .map_err(|_| TtsError::Inference("audio.cpp TTS mutex poisoned".into()))?
-            .run(&request)
+            .map_err(|e| TtsError::Inference(format!("model mutex poisoned: {e}")))?;
+        let session = model
+            .create_task_session(TaskKind::Tts, RunMode::Offline, Backend::Cpu, 0, 4, None)
+            .map_err(|e| TtsError::Inference(format!("session create failed: {e}")))?;
+        let result = session
+            .run_offline(request)
             .map_err(|e| TtsError::Inference(format!("audio.cpp TTS failed: {e}")))?;
-        let audio = response
-            .audio
+        let audio = result
+            .audio_output
             .ok_or_else(|| TtsError::Inference("audio.cpp TTS returned no audio".into()))?;
+        let samples = audio
+            .samples
+            .as_ref()
+            .ok_or_else(|| TtsError::Inference("audio.cpp TTS returned no samples".into()))?;
         let native = u32::try_from(audio.sample_rate)
             .ok()
             .filter(|&r| r > 0)
             .ok_or_else(|| {
                 TtsError::Inference("audio.cpp TTS returned invalid sample rate".into())
             })?;
-        if audio.samples.is_empty() {
+        if samples.is_empty() {
             return Err(TtsError::Inference(
                 "audio.cpp TTS returned empty samples".into(),
             ));
         }
         let (pcm16, sample_rate) = match req.sample_rate {
-            Some(want) if want != native && (want % native == 0 || native % want == 0) => (
-                f32_to_i16(&resample_f32(&audio.samples, native, want)),
-                want,
-            ),
-            _ => (f32_to_i16(&audio.samples), native),
+            Some(want) if want != native && (want % native == 0 || native % want == 0) => {
+                (f32_to_i16(&resample_f32(samples, native, want)), want)
+            }
+            _ => (f32_to_i16(samples), native),
         };
         Ok(SynthesizedAudio { sample_rate, pcm16 })
     }

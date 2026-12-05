@@ -770,7 +770,6 @@ fn controlnet_entry() -> honkbox_api_types::ModelCatalogEntry {
         metadata: None,
         components: Vec::new(),
     }
-    components: Vec::new(),
 }
 
 /// Every rejection path of the controlnet pair is a precise 400, checked

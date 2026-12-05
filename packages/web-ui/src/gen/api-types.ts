@@ -1361,6 +1361,11 @@ export type ModelCatalogEntry = {
    * no probeable header or the header is invalid.
    */
   metadata: ModelMetadata | null;
+  /**
+   * Per-part components for a grouped split-GGUF set
+   * (`*-00001-of-000NN.gguf`); absent for single-file models.
+   */
+  components?: Array<ModelComponent>;
 };
 export type ModelCatalog = {
   /**
@@ -1996,6 +2001,12 @@ export type Capabilities = {
    * today) — additive optional field per the version policy above.
    */
   image_ops: ImageOpsCapability | null;
+  /**
+   * Managed llama-server persistent prompt cache (additive optional field):
+   * present only once the app has been started at least once, because the
+   * flag is verified against the deployed binary at launch.
+   */
+  llama_prompt_cache?: LlamaCacheStatus | null;
   /**
    * Chat tool-calling fidelity of the `OpenAI` chat surface (REQ-3):
    * which `tool_choice` values are honored vs clamped, and whether
@@ -3699,6 +3710,10 @@ export type ManagedApp = {
    * Capped failure reason (including a stderr tail), absent when healthy.
    */
   error?: string | null;
+  /**
+   * Persistent prompt-cache outcome of the latest start (llama-server only).
+   */
+  prompt_cache?: LlamaCacheStatus | null;
 };
 export type ManagedAppList = {
   /**

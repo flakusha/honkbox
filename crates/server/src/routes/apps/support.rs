@@ -5,7 +5,9 @@ use honkbox_api_types::{LlamaCacheStatus, ManagedApp};
 
 /// Label-only DTO of one launch's prompt-cache outcome (shared by the app
 /// status and the capabilities document).
-pub(crate) fn cache_status_dto(report: Option<llama_cache::CacheReport>) -> Option<LlamaCacheStatus> {
+pub(crate) fn cache_status_dto(
+    report: Option<llama_cache::CacheReport>,
+) -> Option<LlamaCacheStatus> {
     report.map(|report| LlamaCacheStatus {
         state: report.state.to_owned(),
         flag: report.flag.map(str::to_owned),

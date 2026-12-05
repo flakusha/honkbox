@@ -823,7 +823,6 @@ fn lora_entry(id: &str, path: &str) -> ModelCatalogEntry {
         category: "loras".to_owned(),
         path: path.to_owned(),
         ..sd_entry(id)
-        components: Vec::new(),
     }
 }
 

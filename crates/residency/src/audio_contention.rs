@@ -19,8 +19,11 @@ use crate::{EnqueueError, Lease, Ledger, PollOutcome, ResourceKind, Ticket};
 /// Closed 3-element workload vocabulary for bounded contention metrics.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AudioWorkload {
+    /// Shared LLM slot.
     Llm,
+    /// Speech-to-text worker.
     Stt,
+    /// Text-to-speech worker.
     Tts,
 }
 
@@ -50,9 +53,13 @@ impl AudioWorkload {
 /// Snapshot of one workload's contention counters.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct WorkloadContentionStats {
+    /// Turns admitted without queueing.
     pub admitted_immediate: u64,
+    /// Turns that entered the bounded queue.
     pub queued_total: u64,
+    /// Queued turns eventually admitted.
     pub admitted_after_wait: u64,
+    /// Bounded sum of queue wait in microseconds.
     pub wait_micros_total: u64,
 }
 
@@ -68,7 +75,9 @@ pub enum ContentionOutcome<'a> {
 /// Queued waiter carrying its [`Ticket`], workload label, and enqueue timestamp.
 #[derive(Debug)]
 pub struct ContentionWaiter<'a> {
+    /// Queued ledger ticket, cancelled on drop.
     pub ticket: Ticket<'a>,
+    /// Workload whose metric bucket the wait belongs to.
     pub workload: AudioWorkload,
     enqueued_at: Instant,
 }
@@ -133,7 +142,7 @@ impl AudioContentionPolicy {
 
     /// Current FIFO queue depth on the shared LLM/audio residency bucket.
     #[must_use]
-    pub fn queue_depth(ledger: &Ledger) -> usize {
+    pub fn queue_depth(ledger: &Ledger) -> u64 {
         ledger.stats(ResourceKind::Llm).queue_depth
     }
 
@@ -204,7 +213,9 @@ mod tests {
 
     #[test]
     fn stt_and_tts_queue_behind_active_llm_lease_in_fifo_order() {
-        let ledger = Ledger::new();
+        let mut cfg = crate::LedgerConfig::new();
+        cfg.kind_mut(ResourceKind::Llm).queue_cap = 2;
+        let ledger = Ledger::with_config(cfg);
         let policy = AudioContentionPolicy::new();
 
         let llm_lease = match policy.acquire_or_enqueue(&ledger, AudioWorkload::Llm) {
