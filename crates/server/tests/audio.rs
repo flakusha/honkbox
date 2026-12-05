@@ -1075,11 +1075,18 @@ async fn live_diarize_returns_speaker_spans() {
             .body(body),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&bytes));
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
     let doc: Value = serde_json::from_slice(&bytes).expect("diarization json");
     let turns = doc["turns"].as_array().expect("turns");
     assert!(
-        doc["speakers"].as_array().is_some_and(|speakers| speakers.len() >= 2),
+        doc["speakers"]
+            .as_array()
+            .is_some_and(|speakers| speakers.len() >= 2),
         "{doc}"
     );
     let mut previous: Vec<(String, u64)> = Vec::new();
@@ -1122,7 +1129,6 @@ async fn openapi_documents_audio_and_delete_routes() {
         "/v1/audio/translations",
         "/v1/audio/diarize",
         "/v1/jobs",
-
         "/v1/jobs/{id}/cancel",
         "/v1/models/{slug}",
     ] {

@@ -474,7 +474,7 @@ struct Loaded {
 
 impl Loaded {
     fn holds(&self, manifest: &crate::downloads::FileVersion, roots: &[PathBuf]) -> bool {
-        self.manifest == manifest
+        self.manifest == *manifest
             && self.roots == roots
             && self.weights.iter().all(|(path, version)| {
                 crate::downloads::FileVersion::of(path).is_ok_and(|now| now == *version)

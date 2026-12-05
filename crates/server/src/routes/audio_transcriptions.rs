@@ -44,7 +44,6 @@ pub struct AudioSampleRateQuery {
 /// Parse the bounded multipart body into the shared upload shape.
 #[allow(clippy::result_large_err)] // Salvo Response Err is the wire contract; boxing changes callers
 pub(super) async fn transcription_upload(
-
     req: &mut Request,
     sample_rate: Option<u32>,
 ) -> Result<TranscriptionUpload, Response> {

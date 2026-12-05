@@ -322,11 +322,11 @@ pub mod moss_pipeline;
 pub mod moss_vae;
 #[cfg(feature = "ash-compute")]
 pub mod norm;
+#[cfg(feature = "ash-compute")]
+pub mod pipeline_cache;
 #[cfg(feature = "ash-sd")]
 pub mod prompt;
 pub mod qwen_image21;
-#[cfg(feature = "ash-compute")]
-pub mod pipeline_cache;
 #[cfg(feature = "ash-compute")]
 pub mod raw;
 #[cfg(feature = "ash-compute")]

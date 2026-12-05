@@ -1087,7 +1087,6 @@ async fn audio_cpp_feature_off_snapshot_is_honest() {
     assert_eq!(
         doc["features"]["audio_cpp"],
         json!({"built": false, "stt_families": [], "tts_families": [], "diarization": []})
-
     );
 }
 
@@ -1127,7 +1126,6 @@ async fn audio_cpp_feature_on_snapshot_is_honest() {
     );
     assert_eq!(doc["features"]["audio_cpp"]["tts_families"], json!([]));
 }
-
 
 /// Drift guard for either feature set: the wire document reads the worker's
 /// own compile tables, never a hand-written copy.

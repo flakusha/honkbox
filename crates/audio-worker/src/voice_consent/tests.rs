@@ -14,7 +14,7 @@ fn record(sha: &str) -> ConsentRecord {
     }
 }
 
-fn reference<'a>(source: ReferenceSource, sha: &'a str) -> VoiceReference<'a> {
+fn reference(source: ReferenceSource, sha: &str) -> VoiceReference<'_> {
     VoiceReference {
         source,
         subject: "speaker-7",

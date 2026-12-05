@@ -11,6 +11,7 @@
 use std::fmt;
 
 /// Backend id reported in every [`Diarization`].
+#[allow(dead_code)] // used by the feature-gated `compiled` module and in tests
 pub const BACKEND_ID: &str = "audiocpp-diar";
 
 /// The one diarization family this module loads (Sortformer v2.1).
@@ -26,7 +27,7 @@ pub const COMPILED: bool = cfg!(all(
 pub const DIAR_FAMILIES: &[&str] = if COMPILED { &[FAMILY] } else { &[] };
 
 /// One speaker's continuous stretch: `[start_ms, end_ms)`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SpeakerSpan {
     /// Upstream speaker label (e.g. `"speaker_0"`).
     pub speaker: String,
@@ -91,6 +92,7 @@ pub fn unavailable_message() -> String {
 }
 
 /// Milliseconds for `samples` at `rate` Hz (saturating).
+#[allow(dead_code)] // used by the feature-gated `compiled` module and in tests
 fn to_ms(samples: i64, rate: u32) -> u64 {
     if samples <= 0 || rate == 0 {
         return 0;
@@ -104,6 +106,7 @@ fn to_ms(samples: i64, rate: u32) -> u64 {
 /// inverted or empty spans are dropped, spans are sorted by start time, and
 /// a speaker's overlapping spans are cut back so no speaker speaks twice at
 /// one instant (the later span keeps only its non-overlapping tail).
+#[allow(dead_code)] // used by the feature-gated `compiled` module and in tests
 fn normalise(raw: Vec<(String, i64, i64, f32)>, rate: u32) -> Vec<SpeakerSpan> {
     let mut spans: Vec<SpeakerSpan> = raw
         .into_iter()
@@ -125,7 +128,7 @@ fn normalise(raw: Vec<(String, i64, i64, f32)>, rate: u32) -> Vec<SpeakerSpan> {
             .then_with(|| a.end_ms.cmp(&b.end_ms))
     });
     let mut open: Vec<(String, u64)> = Vec::new();
-    spans.retain(|span| {
+    spans.retain_mut(|span| {
         let Some((_, until)) = open.iter_mut().find(|(who, _)| *who == span.speaker) else {
             open.push((span.speaker.clone(), span.end_ms));
             return true;
@@ -149,12 +152,18 @@ fn normalise(raw: Vec<(String, i64, i64, f32)>, rate: u32) -> Vec<SpeakerSpan> {
 /// The model is loaded once from `HONKBOX_AUDIOCPP_DIAR_MODEL` (path to a
 /// `sortformer_diar_v2` GGUF). Builds without the family answer the named
 /// [`DiarizationError::Unsupported`] — never an empty span list.
-pub fn diarize(pcm16: &[i16], sample_rate: u32) -> Result<Diarization, DiarizationError> {
+#[cfg(not(all(feature = "audio-cpp", feature = "audio-cpp-sortformer-diar-v2")))]
+pub fn diarize(pcm16: &[i16], _sample_rate: u32) -> Result<Diarization, DiarizationError> {
     if pcm16.is_empty() {
         return Err(DiarizationError::Empty);
     }
-    if !COMPILED {
-        return Err(DiarizationError::Unsupported(unavailable_message()));
+    Err(DiarizationError::Unsupported(unavailable_message()))
+}
+
+#[cfg(all(feature = "audio-cpp", feature = "audio-cpp-sortformer-diar-v2"))]
+pub fn diarize(pcm16: &[i16], sample_rate: u32) -> Result<Diarization, DiarizationError> {
+    if pcm16.is_empty() {
+        return Err(DiarizationError::Empty);
     }
     compiled::run(pcm16, sample_rate)
 }

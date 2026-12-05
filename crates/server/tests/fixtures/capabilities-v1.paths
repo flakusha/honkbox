@@ -10,10 +10,9 @@ command_blocks.schema_version
 external_tools.tools
 features.artifact_delivery
 features.audio_cpp.built
+features.audio_cpp.diarization
 features.audio_cpp.stt_families
 features.audio_cpp.tts_families
-features.audio_cpp.diarization
-
 features.blender
 features.controlnet.available
 features.controlnet.models

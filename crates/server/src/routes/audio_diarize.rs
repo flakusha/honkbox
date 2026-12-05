@@ -15,7 +15,6 @@ use salvo::prelude::{Request, Response};
 use super::AppConfig;
 use super::audio_multipart::{decode_upload_audio, json_response, openai_error, with_job_id};
 use super::audio_transcriptions::{AudioSampleRateQuery, transcription_upload};
-use super::audio_upload::run_diarization;
 use super::chat_prep::admit_then_register;
 
 /// `POST /v1/audio/diarize`: the audio.cpp Sortformer family labels who

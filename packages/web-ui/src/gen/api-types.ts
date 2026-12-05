@@ -2185,6 +2185,10 @@ export type AudioCppCapabilities = {
    * Text-to-speech families compiled in (empty: no audio.cpp TTS exists).
    */
   tts_families: Array<string>;
+  /**
+   * Speaker-diarization families compiled in (empty when the family is not built).
+   */
+  diarization: Array<string>;
 };
 export type FeatureFlags = {
   /**

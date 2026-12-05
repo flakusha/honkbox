@@ -639,6 +639,99 @@
         }
       }
     },
+    "/v1/audio/diarize": {
+      "post": {
+        "tags": [],
+        "summary": "`POST /v1/audio/diarize`: the audio.cpp Sortformer family labels who\nspeaks when. Builds without the family answer a named 501 — never an\nempty span list; a build with the family but no model path answers a\nnamed 503. One blocking engine call under the shared audio admission\nbucket, recorded as a transcribe job.",
+        "operationId": "post_audio_diarize",
+        "parameters": [
+          {
+            "name": "sample_rate",
+            "in": "query",
+            "description": "Input sample rate in Hz (audio/pcm-s16le uploads only)",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "multipart/form-data: file, sample_rate?",
+          "content": {
+            "text/plain": {
+              "schema": {
+                "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Speaker turns over the upload",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Diarization"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Missing file, bad audio, a field this route does not take, or missing sample_rate",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenAiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Unsupported audio content type",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenAiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "GPU slot busy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenAiError"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Diarization family not compiled into this build",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenAiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Diarization model not configured or failed to load",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenAiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/audio/speech": {
       "post": {
         "tags": [],
@@ -3544,12 +3637,20 @@
         "required": [
           "built",
           "stt_families",
-          "tts_families"
+          "tts_families",
+          "diarization"
         ],
         "properties": {
           "built": {
             "type": "boolean",
             "description": "The audio.cpp engine is compiled into this binary."
+          },
+          "diarization": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Speaker-diarization families compiled in (empty when the family is not built)."
           },
           "stt_families": {
             "type": "array",
@@ -6581,6 +6682,49 @@
                 "type": "null"
               }
             ]
+          }
+        }
+      },
+      "Diarization": {
+        "type": "object",
+        "description": "`POST /v1/audio/diarize` response (TASK-audiocpp-diarization): who\nspeaks when, over the whole upload. Turns are ordered by start time and\nnever overlap for one speaker.",
+        "required": [
+          "backend_id",
+          "duration_ms",
+          "millis",
+          "speakers",
+          "turns"
+        ],
+        "properties": {
+          "backend_id": {
+            "type": "string",
+            "description": "Worker backend id (`\"audiocpp-diar:sortformer_diar_v2\"`)."
+          },
+          "duration_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Length of the upload in milliseconds.",
+            "minimum": 0
+          },
+          "millis": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Wall-clock inference time in milliseconds.",
+            "minimum": 0
+          },
+          "speakers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Distinct speaker labels, in order of first speech."
+          },
+          "turns": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SpeakerTurn"
+            },
+            "description": "Speech spans over the upload."
           }
         }
       },
@@ -11406,6 +11550,39 @@
             "type": "integer",
             "format": "int64",
             "description": "Signature time-to-live in seconds.",
+            "minimum": 0
+          }
+        }
+      },
+      "SpeakerTurn": {
+        "type": "object",
+        "description": "One speaker's continuous stretch in a [`Diarization`].",
+        "required": [
+          "speaker",
+          "start_ms",
+          "end_ms",
+          "confidence"
+        ],
+        "properties": {
+          "confidence": {
+            "type": "number",
+            "format": "float",
+            "description": "Upstream confidence, `0.0..=1.0`."
+          },
+          "end_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Turn end (exclusive) in milliseconds.",
+            "minimum": 0
+          },
+          "speaker": {
+            "type": "string",
+            "description": "Speaker label (e.g. `\"speaker_0\"`)."
+          },
+          "start_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Turn start in milliseconds from the start of the upload.",
             "minimum": 0
           }
         }

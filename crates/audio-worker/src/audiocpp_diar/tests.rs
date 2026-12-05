@@ -56,7 +56,7 @@ fn bad_spans_are_dropped_and_confidence_is_clamped() {
     );
     assert_eq!(turns.len(), 1);
     assert_eq!(turns[0].speaker, "speaker_2");
-    assert_eq!(turns[0].confidence, 1.0);
+    assert!((turns[0].confidence - 1.0).abs() <= f32::EPSILON);
 }
 
 #[test]
@@ -74,7 +74,9 @@ fn empty_audio_is_rejected_before_any_model_load() {
 #[cfg(not(all(feature = "audio-cpp", feature = "audio-cpp-sortformer-diar-v2")))]
 #[test]
 fn a_build_without_the_family_answers_the_named_refusal() {
-    assert!(!COMPILED);
+    const {
+        assert!(!COMPILED);
+    }
     assert!(DIAR_FAMILIES.is_empty());
     let err = diarize(&[0, 0, 0], 16_000).expect_err("uncompiled family must fail");
     let DiarizationError::Unsupported(message) = err else {
