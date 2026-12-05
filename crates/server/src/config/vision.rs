@@ -1,3 +1,4 @@
+#![allow(clippy::derivable_impls)]
 //! Opt-in remote image URLs for vision chat (`[vision]`).
 //!
 //! Default off: without `[vision] remote_image_urls = true` the chat routes

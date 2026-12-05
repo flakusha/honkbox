@@ -196,15 +196,15 @@ pub(super) use self::ui::{fallback, resolve_model_slug, validate_model};
 #[path = "routes/chat_prep.rs"]
 pub(super) mod chat_prep;
 
-#[path = "routes/systemone.rs"]
-pub(super) mod systemone;
 #[path = "routes/chat.rs"]
 pub(super) mod chat;
+#[path = "routes/systemone.rs"]
+pub(super) mod systemone;
 
-#[path = "routes/remote_images.rs"]
-pub(super) mod remote_images;
 #[path = "routes/openai_constraints.rs"]
 mod openai_constraints;
+#[path = "routes/remote_images.rs"]
+pub(super) mod remote_images;
 
 #[path = "routes/embeddings.rs"]
 pub(super) mod embeddings;

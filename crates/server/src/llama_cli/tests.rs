@@ -295,7 +295,7 @@ fn perplexity_offline_scores_fixture_and_appends_scoreboard() {
 #[ignore = "needs HONKBOX_LIVE_GGUF + vendored llama-perplexity"]
 fn live_perplexity_passthrough_smoke() {
     let model = std::env::var("HONKBOX_LIVE_GGUF").expect("live model path");
-    let fixture = Fixture::new();
+    let _fixture = Fixture::new();
     let mut stdout = Vec::new();
     perplexity_to(
         PerplexityArgs {

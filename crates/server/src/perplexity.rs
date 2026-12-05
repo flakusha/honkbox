@@ -1,3 +1,4 @@
+#![allow(dead_code, clippy::cast_lossless, clippy::needless_borrow)]
 //! Offline perplexity / KLD scoreboard over dumped-logits JSONL fixtures.
 //!
 //! No model load, no GPU, no network: the default `honkbox perplexity` path
@@ -579,7 +580,7 @@ mod tests {
     /// same prompt plus the true next-token ids (one per line), scored
     /// through the real pipeline. Needs a built model + dumps on disk.
     #[test]
-    #[ignore]
+    #[ignore = "requires a real llama-server binary"]
     fn live_pair_scores_through_real_dumps() {
         let base_path =
             std::env::var("HONKBOX_PERPLEXITY_BASE").expect("set HONKBOX_PERPLEXITY_BASE");

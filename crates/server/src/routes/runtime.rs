@@ -1,3 +1,4 @@
+#![allow(clippy::too_many_lines)]
 //! Runtime residency and unload routes, extracted from `routes.rs`.
 //!
 //! The router registrations stay in `routes.rs`: the `OpenAPI` coverage gate

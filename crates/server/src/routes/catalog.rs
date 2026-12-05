@@ -1,3 +1,4 @@
+#![allow(clippy::ref_option)]
 //! Catalog refresh routes, extracted from `routes.rs`.
 //!
 //! The router registrations stay in `routes.rs`: the `OpenAPI` coverage gate

@@ -2,12 +2,8 @@
 
 use super::{
     CommandBlocksCapability, ExternalToolsCapability, ImageOpsCapability, LlamaCacheStatus,
-    RecognitionFeature, Serialize, TS, ToSchema, TokenizeCapability, ToolCallingCapability,
-    CommandBlocksCapability, ExternalToolsCapability, ImageOpsCapability, RealtimeTransport,
-};
-
-
-//! DTOs split out of the crate root; re-exported there for a flat API.
+    RealtimeTransport, RecognitionFeature, Serialize, TS, ToSchema, TokenizeCapability,
+    ToolCallingCapability,
 };
 
 /// Wire-contract version of the HTTP API (surfaced as `api_version` on

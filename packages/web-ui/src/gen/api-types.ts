@@ -1454,6 +1454,14 @@ export type UnloadAllResult = {
    */
   reason: string;
 };
+export type DemandSource = "estimated" | "clamped" | "measured";
+export type EvictionReason =
+  | "expired"
+  | "lru"
+  | "bytes_pressure"
+  | "kv_only"
+  | "explicit"
+  | "conflict";
 export type ResidentModel = {
   /**
    * Owning registry slug.
@@ -1502,6 +1510,69 @@ export type ResidentModel = {
    * longer holds the slug (e.g. a re-scan removed it while resident).
    */
   bytes: bigint | null;
+  /**
+   * Estimated weights bytes: the demand read of the same registry
+   * figure as `bytes`. `null` means unknown; `0` keeps its existing
+   * unmanaged meaning.
+   */
+  weights_bytes: bigint | null;
+  /**
+   * Projector (mmproj) bytes; always `null` today — no projector byte
+   * figure flows into the swap entry.
+   */
+  projector_bytes: bigint | null;
+  /**
+   * Current KV reservation; always `null` today — KV is request-local
+   * until prefix reuse lands.
+   */
+  kv_bytes: bigint | null;
+  /**
+   * Conservative scratch/headroom component; always `null` today —
+   * scratch gates admission, it is not a resident property.
+   */
+  scratch_bytes: bigint | null;
+  /**
+   * Host-RAM component; always `null` today (no offload accounting).
+   */
+  ram_bytes: bigint | null;
+  /**
+   * Server-computed sum of the present components; clients never
+   * re-sum (future components fold in without breaking them).
+   */
+  total_bytes: bigint | null;
+  /**
+   * `false` until a measurement harness exists; estimates are labeled
+   * by `demand_source`, never by this flag alone.
+   */
+  measured: boolean;
+  /**
+   * How the figures were produced; `null` when no demand data exists.
+   */
+  demand_source: DemandSource | null;
+  /**
+   * Last eviction transition for this entry; `null` while resident (no
+   * transition yet in the current residency span).
+   */
+  eviction_reason: EvictionReason | null;
+};
+export type MemoryBudget = {
+  /**
+   * Configured VRAM budget bytes; `null` when no budget is configured.
+   */
+  vram_budget_bytes: bigint | null;
+  /**
+   * Sum of resident `total_bytes` (estimates; see `measured` flags).
+   */
+  vram_committed_bytes: bigint;
+  /**
+   * Budget minus committed (saturating); `null` without a budget.
+   */
+  vram_headroom_bytes: bigint | null;
+  /**
+   * Ledger pressure counter, newly surfaced: admissions that landed
+   * within the OOM headroom of a managed budget.
+   */
+  oom_near_misses: bigint;
 };
 export type MemoryCapacity = {
   /**
@@ -1543,6 +1614,10 @@ export type MemoryInfo = {
    * Resident prefixes with verified identities and explicit K/V layouts.
    */
   prefix_layouts: Array<PrefixLayoutDiagnostic>;
+  /**
+   * VRAM budget readout; `null` when unmanaged (no swap manager).
+   */
+  budget: MemoryBudget | null;
 };
 export type PrefixLayoutDiagnostic = {
   /**
@@ -1591,6 +1666,42 @@ export type RunningModel = {
    * `[swap].pin` member.
    */
   pinned: boolean;
+  /**
+   * Estimated weights bytes (registry on-disk size); `null` unknown.
+   */
+  weights_bytes: bigint | null;
+  /**
+   * Projector bytes; always `null` today.
+   */
+  projector_bytes: bigint | null;
+  /**
+   * Current KV reservation; always `null` today.
+   */
+  kv_bytes: bigint | null;
+  /**
+   * Scratch/headroom component; always `null` today.
+   */
+  scratch_bytes: bigint | null;
+  /**
+   * Host-RAM component; always `null` today.
+   */
+  ram_bytes: bigint | null;
+  /**
+   * Server-computed sum of the present components.
+   */
+  total_bytes: bigint | null;
+  /**
+   * `false` until a measurement harness exists.
+   */
+  measured: boolean;
+  /**
+   * How the figures were produced; `null` when no demand data exists.
+   */
+  demand_source: DemandSource | null;
+  /**
+   * Last eviction transition; `null` while resident.
+   */
+  eviction_reason: EvictionReason | null;
 };
 export type RunningList = {
   /**
@@ -1883,6 +1994,53 @@ export type JobEvent = {
    * Stable step id of the active stage within a command job (additive).
    */
   stage_id?: string | null;
+};
+export type DroppedFrameType = "events_dropped";
+export type EventsDropped = {
+  /**
+   * Always [`DroppedFrameType::EventsDropped`].
+   */
+  event: DroppedFrameType;
+  /**
+   * Skipped event count (replay gap or lagged-behind count).
+   */
+  skipped: bigint;
+};
+export type ChatTokenDelta = {
+  /**
+   * Token text for this step (a word piece, not a whole reply).
+   */
+  token: string;
+};
+export type ChatStreamError = {
+  /**
+   * `chat failed: …` cause (or `cancelled` on the cancel path).
+   */
+  error: string;
+};
+export type RealtimeTransport = {
+  /**
+   * `true`: SSE streams (`GET /v1/events`, `POST /v1/chat/stream`).
+   */
+  sse: boolean;
+  /**
+   * `true`: WebSocket chat (`GET /v1/chat/websocket`).
+   */
+  websocket: boolean;
+  /**
+   * `true` when a WebTransport endpoint serves these envelopes (always
+   * `false` in v1 — no WT route exists yet).
+   */
+  webtransport: boolean;
+  /**
+   * `true` when frames may carry binary payloads (always `false` in
+   * v1 — text JSON only, a non-goal of this contract).
+   */
+  binary_frames: boolean;
+  /**
+   * `true` when datagrams may carry envelopes (always `false` in v1).
+   */
+  datagrams: boolean;
 };
 export type Pill = "ok" | "slow" | "fail";
 export type CatalogLocal = {
@@ -2323,6 +2481,11 @@ export type FeatureFlags = {
    */
   events: boolean;
   /**
+   * Realtime envelope transports (`GET /v1/events`, chat stream, chat
+   * WebSocket): which carriers serve the documented envelope set.
+   */
+  realtime: RealtimeTransport;
+  /**
    * `MoE` expert cache: `true` only when the build compiled the
    * `llm-moe-cache` feature AND a `[llm]` `moe_cache_*` knob is set —
    * the knobs are config-only (no request override); the worker refuses
@@ -2470,6 +2633,111 @@ export type VisionFeature = {
    * `/v1/models` serves and the web UI's model picker consumes).
    */
   models: bigint;
+  /**
+   * Opt-in remote image URLs (`[vision] remote_image_urls`): `true`
+   * exactly when the chat routes fetch allowlisted `http(s)` image URLs
+   * (default off — `data:`-only). The vision gate still applies, so a
+   * vision-less model 400s before any fetch is attempted.
+   */
+  remote_urls: boolean;
+};
+export type SystemOneState = string | { [key in string]: JsonValue; } | Array<ChatMessage>;
+export type SystemOneQuestion = {
+  "type": "choice";
+  /**
+   * What is being decided.
+   */
+  instructions: string;
+  /**
+   * Option id → criterion text (`2..=255` entries).
+   */
+  criteria: { [key in string]: string; };
+} | {
+  "type": "score";
+  /**
+   * What is being scored.
+   */
+  instructions: string;
+  /**
+   * Level → description (`2..=255` entries).
+   */
+  levels: { [key in string]: string; };
+} | {
+  "type": "noul";
+  /**
+   * When abstention is the honest answer.
+   */
+  instructions: string;
+};
+export type SystemOneRequest = {
+  /**
+   * Registry slug/alias or startup model; absent keeps the configured
+   * model. Unknown values are the route's 400, unchanged from chat.
+   */
+  model?: string | null;
+  /**
+   * Shared context for every question.
+   */
+  state: SystemOneState;
+  /**
+   * Caller-chosen id → question (at least one; ids echo in the answers).
+   */
+  questions: { [key in string]: SystemOneQuestion; };
+};
+export type SystemOneAnswer = {
+  "type": "choice";
+  /**
+   * Winning option id.
+   */
+  choice: string;
+  /**
+   * Option id → probability (sums to 1).
+   */
+  probabilities: { [key in string]: number; };
+  /**
+   * Top probability (mirrors the winning entry).
+   */
+  confidence: number;
+} | {
+  "type": "score";
+  /**
+   * Winning level.
+   */
+  score: string;
+  /**
+   * Confidence in the winning level.
+   */
+  confidence: number;
+} | {
+  "type": "noul";
+  /**
+   * `true` = declined to answer.
+   */
+  abstain: boolean;
+  /**
+   * Confidence in the abstention call.
+   */
+  confidence: number;
+};
+export type SystemOneUsage = {
+  /**
+   * Tokens read (0 on the stub: no tokenizer runs there).
+   */
+  input_tokens: bigint;
+  /**
+   * Always 0: decisions consume, they never generate.
+   */
+  output_tokens: bigint;
+};
+export type SystemOneResponse = {
+  /**
+   * Question id → answer (exactly the request's ids).
+   */
+  answers: { [key in string]: SystemOneAnswer; };
+  /**
+   * Consumption accounting (`output_tokens` is always 0).
+   */
+  usage: SystemOneUsage;
 };
 export type ControlNetFeature = {
   /**

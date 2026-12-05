@@ -1,3 +1,10 @@
+#![allow(
+    clippy::too_many_lines,
+    clippy::uninlined_format_args,
+    clippy::needless_pass_by_value,
+    clippy::items_after_statements,
+    clippy::format_push_string
+)]
 //! Opt-in remote image URLs for vision chat (`[vision] remote_image_urls`).
 //!
 //! Default off: without the flag the chat gates keep rejecting non-`data:`
@@ -221,7 +228,7 @@ fn host_allowed(host: &str, resolved: Option<IpAddr>, entries: &[AllowEntry]) ->
     }
     // Rebinding guard: a name resolving into a denied range is refused
     // unless a covering IP/CIDR entry explicitly allows that range.
-    if resolved.is_some_and(ip_denied) && !net_match {
+    if resolved.is_some_and(|ip| ip_denied(&ip)) && !net_match {
         return false;
     }
     true

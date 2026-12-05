@@ -98,7 +98,7 @@ fn settings(ttl: Duration, max_loaded: usize) -> SwapSettings {
         llm_ttl: ttl,
         llm_max_loaded: max_loaded,
         max_ttl: Duration::from_hours(24),
-        pinned: Vec::new(),
+        pinned: std::collections::HashSet::new(),
     }
 }
 
@@ -119,6 +119,7 @@ fn entry(id: &str, slug: &str, bytes: u64) -> ModelCatalogEntry {
         path: "/dev/null-fake-weights".to_owned(),
         bytes,
         metadata: None,
+        components: Vec::new(),
     }
 }
 

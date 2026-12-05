@@ -1,3 +1,4 @@
+#![allow(clippy::manual_let_else)]
 //! Offline model conversion CLIs (`TASK-honkbox-quantize-wrapper`,
 //! `TASK-export-lora-offline-wrapper`).
 //!

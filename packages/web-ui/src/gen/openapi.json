@@ -3409,6 +3409,41 @@
         }
       }
     },
+    "/v1/systemone": {
+      "post": {
+        "tags": [],
+        "summary": "`POST /v1/systemone`: typed decisions, zero generated text.",
+        "operationId": "post_systemone",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SystemOneRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Typed decisions, zero generated text",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SystemOneResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request (shape, unknown model, video/unknown parts)"
+          },
+          "501": {
+            "description": "Decisions unavailable for this model or deployment"
+          }
+        }
+      }
+    },
     "/v1/texture-postprocess": {
       "post": {
         "tags": [],
@@ -6755,6 +6790,15 @@
           }
         }
       },
+      "DemandSource": {
+        "type": "string",
+        "description": "How the per-entry byte figures were produced: the estimator, the\nestimator clamped by a budget, or a post-load measurement.",
+        "enum": [
+          "estimated",
+          "clamped",
+          "measured"
+        ]
+      },
       "Diarization": {
         "type": "object",
         "description": "`POST /v1/audio/diarize` response (TASK-audiocpp-diarization): who\nspeaks when, over the whole upload. Turns are ordered by start time and\nnever overlap for one speaker.",
@@ -7070,6 +7114,18 @@
           }
         }
       },
+      "EvictionReason": {
+        "type": "string",
+        "description": "Why an entry last transitioned. Only `Explicit` has a producer today\n(the unload routes' `\"explicit\"` reason); the rest are reserved for\nthe byte-cap trim, the KV-only drop, and the evict-on-conflict paths,\nwhich must surface this same vocabulary when they land.",
+        "enum": [
+          "expired",
+          "lru",
+          "bytes_pressure",
+          "kv_only",
+          "explicit",
+          "conflict"
+        ]
+      },
       "ExternalTool": {
         "type": "object",
         "description": "One externally discovered engine (TASK-external-tool-registry). Every\nfield is derived from the startup/reload probe; nothing is user-supplied.",
@@ -7147,6 +7203,7 @@
           "audio_cpp",
           "jobs",
           "events",
+          "realtime",
           "moe_cache",
           "kv_quant",
           "spec_decoding",
@@ -7220,6 +7277,10 @@
           "python_sidecar": {
             "type": "boolean",
             "description": "Python sidecar surface: whether a Python worker sidecar is\navailable to this build."
+          },
+          "realtime": {
+            "$ref": "#/components/schemas/RealtimeTransport",
+            "description": "Realtime envelope transports (`GET /v1/events`, chat stream, chat\nWebSocket): which carriers serve the documented envelope set."
           },
           "rerank": {
             "type": "boolean",
@@ -9149,6 +9210,46 @@
           }
         }
       },
+      "MemoryBudget": {
+        "type": "object",
+        "description": "VRAM budget readout (`MemoryInfo::budget`); `null` when unmanaged (no\nswap manager). Reports headroom, never sets policy.",
+        "required": [
+          "vram_committed_bytes",
+          "oom_near_misses"
+        ],
+        "properties": {
+          "oom_near_misses": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Ledger pressure counter, newly surfaced: admissions that landed\nwithin the OOM headroom of a managed budget.",
+            "minimum": 0
+          },
+          "vram_budget_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Configured VRAM budget bytes; `null` when no budget is configured.",
+            "minimum": 0
+          },
+          "vram_committed_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Sum of resident `total_bytes` (estimates; see `measured` flags).",
+            "minimum": 0
+          },
+          "vram_headroom_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Budget minus committed (saturating); `null` without a budget.",
+            "minimum": 0
+          }
+        }
+      },
       "MemoryCapacity": {
         "type": "object",
         "description": "Configured warm-pipeline capacity (`GET /v1/memory`).",
@@ -9194,6 +9295,17 @@
           "prefix_layouts"
         ],
         "properties": {
+          "budget": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/MemoryBudget",
+                "description": "VRAM budget readout; `null` when unmanaged (no swap manager)."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "bytes_reserved": {
             "type": [
               "integer",
@@ -11035,6 +11147,39 @@
           }
         }
       },
+      "RealtimeTransport": {
+        "type": "object",
+        "description": "Transport capability flags: what this server's realtime surface can do.\nText JSON only in v1 (no binary/audio payload design); WebTransport\nfalls out of the same envelopes later.",
+        "required": [
+          "sse",
+          "websocket",
+          "webtransport",
+          "binary_frames",
+          "datagrams"
+        ],
+        "properties": {
+          "binary_frames": {
+            "type": "boolean",
+            "description": "`true` when frames may carry binary payloads (always `false` in\nv1 — text JSON only, a non-goal of this contract)."
+          },
+          "datagrams": {
+            "type": "boolean",
+            "description": "`true` when datagrams may carry envelopes (always `false` in v1)."
+          },
+          "sse": {
+            "type": "boolean",
+            "description": "`true`: SSE streams (`GET /v1/events`, `POST /v1/chat/stream`)."
+          },
+          "websocket": {
+            "type": "boolean",
+            "description": "`true`: WebSocket chat (`GET /v1/chat/websocket`)."
+          },
+          "webtransport": {
+            "type": "boolean",
+            "description": "`true` when a WebTransport endpoint serves these envelopes (always\n`false` in v1 — no WT route exists yet)."
+          }
+        }
+      },
       "RecKind": {
         "type": "string",
         "description": "Recognition surface kind (`POST /v1/recognize`, recognition tickets).\nSnake-case wire names are the worker crate's `RecKind::as_str` spellings.",
@@ -11450,7 +11595,8 @@
           "kind",
           "loaded_at",
           "pinned",
-          "in_use"
+          "in_use",
+          "measured"
         ],
         "properties": {
           "alias": {
@@ -11469,6 +11615,28 @@
             "description": "Estimated resident weight size in bytes, taken from the registry\nscan's `bytes` for the slug (REQ-12). An **estimate** (on-disk\nweight file size), never a measurement; absent when the catalog no\nlonger holds the slug (e.g. a re-scan removed it while resident).",
             "minimum": 0
           },
+          "demand_source": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DemandSource",
+                "description": "How the figures were produced; `null` when no demand data exists."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "eviction_reason": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/EvictionReason",
+                "description": "Last eviction transition for this entry; `null` while resident (no\ntransition yet in the current residency span)."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "expires_at": {
             "type": [
               "integer",
@@ -11486,15 +11654,46 @@
             "type": "string",
             "description": "Catalog kind string (currently always `\"llm\"` - the swap manager's\nonly modality)."
           },
+          "kv_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Current KV reservation; always `null` today — KV is request-local\nuntil prefix reuse lands.",
+            "minimum": 0
+          },
           "loaded_at": {
             "type": "integer",
             "format": "int64",
             "description": "Load time, Unix seconds.",
             "minimum": 0
           },
+          "measured": {
+            "type": "boolean",
+            "description": "`false` until a measurement harness exists; estimates are labeled\nby `demand_source`, never by this flag alone."
+          },
           "pinned": {
             "type": "boolean",
             "description": "`[swap].pin` member (never auto-evicts; explicit unload refuses)."
+          },
+          "projector_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Projector (mmproj) bytes; always `null` today — no projector byte\nfigure flows into the swap entry.",
+            "minimum": 0
+          },
+          "ram_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Host-RAM component; always `null` today (no offload accounting).",
+            "minimum": 0
           },
           "requested_keep_alive": {
             "type": [
@@ -11503,9 +11702,27 @@
             ],
             "description": "Last `keep_alive` override for this entry, echoed canonically."
           },
+          "scratch_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Conservative scratch/headroom component; always `null` today —\nscratch gates admission, it is not a resident property.",
+            "minimum": 0
+          },
           "slug": {
             "type": "string",
             "description": "Owning registry slug."
+          },
+          "total_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Server-computed sum of the present components; clients never\nre-sum (future components fold in without breaking them).",
+            "minimum": 0
           },
           "ttl_secs": {
             "type": [
@@ -11514,6 +11731,15 @@
             ],
             "format": "int64",
             "description": "Effective idle-window budget in seconds; absent for pinned entries.",
+            "minimum": 0
+          },
+          "weights_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Estimated weights bytes: the demand read of the same registry\nfigure as `bytes`. `null` means unknown; `0` keeps its existing\nunmanaged meaning.",
             "minimum": 0
           }
         }
@@ -11623,9 +11849,45 @@
         "required": [
           "model",
           "state",
-          "pinned"
+          "pinned",
+          "measured"
         ],
         "properties": {
+          "demand_source": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DemandSource",
+                "description": "How the figures were produced; `null` when no demand data exists."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "eviction_reason": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/EvictionReason",
+                "description": "Last eviction transition; `null` while resident."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "kv_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Current KV reservation; always `null` today.",
+            "minimum": 0
+          },
+          "measured": {
+            "type": "boolean",
+            "description": "`false` until a measurement harness exists."
+          },
           "model": {
             "type": "string",
             "description": "Owning registry slug (llama-swap reports its model id here)."
@@ -11634,9 +11896,45 @@
             "type": "boolean",
             "description": "`[swap].pin` member."
           },
+          "projector_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Projector bytes; always `null` today.",
+            "minimum": 0
+          },
+          "ram_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Host-RAM component; always `null` today.",
+            "minimum": 0
+          },
+          "scratch_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Scratch/headroom component; always `null` today.",
+            "minimum": 0
+          },
           "state": {
             "type": "string",
             "description": "Always `\"running\"` (llama-swap's healthy state string)."
+          },
+          "total_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Server-computed sum of the present components.",
+            "minimum": 0
           },
           "ttl_secs": {
             "type": [
@@ -11645,6 +11943,15 @@
             ],
             "format": "int64",
             "description": "Remaining idle-window seconds; `null` for pinned entries.",
+            "minimum": 0
+          },
+          "weights_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Estimated weights bytes (registry on-disk size); `null` unknown.",
             "minimum": 0
           }
         }
@@ -12012,6 +12319,290 @@
               "null"
             ],
             "description": "Voice name; backend default when absent."
+          }
+        }
+      },
+      "SystemOneAnswer": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "The chosen option id, the full distribution, and the top confidence.\nProbabilities are temperature-scaled and uncalibrated — cutoffs\nbelong per model, never in this server.",
+            "required": [
+              "choice",
+              "probabilities",
+              "confidence",
+              "type"
+            ],
+            "properties": {
+              "choice": {
+                "type": "string",
+                "description": "Winning option id."
+              },
+              "confidence": {
+                "type": "number",
+                "format": "double",
+                "description": "Top probability (mirrors the winning entry)."
+              },
+              "probabilities": {
+                "type": "object",
+                "description": "Option id → probability (sums to 1).",
+                "additionalProperties": {
+                  "type": "number",
+                  "format": "double"
+                },
+                "propertyNames": {
+                  "type": "string"
+                }
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "choice"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "The chosen level and its confidence.",
+            "required": [
+              "score",
+              "confidence",
+              "type"
+            ],
+            "properties": {
+              "confidence": {
+                "type": "number",
+                "format": "double",
+                "description": "Confidence in the winning level."
+              },
+              "score": {
+                "type": "string",
+                "description": "Winning level."
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "score"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Whether the model abstained, and its confidence in that call.",
+            "required": [
+              "abstain",
+              "confidence",
+              "type"
+            ],
+            "properties": {
+              "abstain": {
+                "type": "boolean",
+                "description": "`true` = declined to answer."
+              },
+              "confidence": {
+                "type": "number",
+                "format": "double",
+                "description": "Confidence in the abstention call."
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "noul"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "One typed answer, keyed by the question id it answers."
+      },
+      "SystemOneQuestion": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "Pick exactly one of the named criteria (`option id` → criterion).",
+            "required": [
+              "instructions",
+              "criteria",
+              "type"
+            ],
+            "properties": {
+              "criteria": {
+                "type": "object",
+                "description": "Option id → criterion text (`2..=255` entries).",
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "propertyNames": {
+                  "type": "string"
+                }
+              },
+              "instructions": {
+                "type": "string",
+                "description": "What is being decided."
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "choice"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Pick exactly one level (`level` → description, laid out low→high).",
+            "required": [
+              "instructions",
+              "levels",
+              "type"
+            ],
+            "properties": {
+              "instructions": {
+                "type": "string",
+                "description": "What is being scored."
+              },
+              "levels": {
+                "type": "object",
+                "description": "Level → description (`2..=255` entries).",
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "propertyNames": {
+                  "type": "string"
+                }
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "score"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Abstention gate: the model may decline instead of answering.",
+            "required": [
+              "instructions",
+              "type"
+            ],
+            "properties": {
+              "instructions": {
+                "type": "string",
+                "description": "When abstention is the honest answer."
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "noul"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "One typed question, keyed by caller-chosen id."
+      },
+      "SystemOneRequest": {
+        "type": "object",
+        "description": "`POST /v1/systemone` request.",
+        "required": [
+          "state",
+          "questions"
+        ],
+        "properties": {
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Registry slug/alias or startup model; absent keeps the configured\nmodel. Unknown values are the route's 400, unchanged from chat."
+          },
+          "questions": {
+            "type": "object",
+            "description": "Caller-chosen id → question (at least one; ids echo in the answers).",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/SystemOneQuestion"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "state": {
+            "$ref": "#/components/schemas/SystemOneState",
+            "description": "Shared context for every question."
+          }
+        },
+        "additionalProperties": false
+      },
+      "SystemOneResponse": {
+        "type": "object",
+        "description": "`POST /v1/systemone` response: same ids, typed answers, zero text.",
+        "required": [
+          "answers",
+          "usage"
+        ],
+        "properties": {
+          "answers": {
+            "type": "object",
+            "description": "Question id → answer (exactly the request's ids).",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/SystemOneAnswer"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "usage": {
+            "$ref": "#/components/schemas/SystemOneUsage",
+            "description": "Consumption accounting (`output_tokens` is always 0)."
+          }
+        }
+      },
+      "SystemOneState": {
+        "oneOf": [
+          {
+            "type": "string",
+            "description": "Raw text state, shared by every question."
+          },
+          {
+            "type": "object",
+            "description": "Free-form object state (feature dicts, structured context).",
+            "additionalProperties": {},
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChatMessage"
+            },
+            "description": "Chat-message array state (same `ChatMessage` shape as `/v1/chat`)."
+          }
+        ],
+        "description": "Shared decision state: raw text, a free-form object, or chat messages.\nA message array carrying image parts needs a projector (the named 501);\nunknown/video part types fail request parsing (the named 400)."
+      },
+      "SystemOneUsage": {
+        "type": "object",
+        "description": "Token accounting for one systemone call.",
+        "required": [
+          "input_tokens",
+          "output_tokens"
+        ],
+        "properties": {
+          "input_tokens": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Tokens read (0 on the stub: no tokenizer runs there).",
+            "minimum": 0
+          },
+          "output_tokens": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Always 0: decisions consume, they never generate.",
+            "minimum": 0
           }
         }
       },
@@ -12459,7 +13050,8 @@
         "description": "Vision chat capability (`FeatureFlags::vision`).",
         "required": [
           "built",
-          "models"
+          "models",
+          "remote_urls"
         ],
         "properties": {
           "built": {
@@ -12471,6 +13063,10 @@
             "format": "int64",
             "description": "Catalog entries currently advertising `capabilities.vision` (what\n`/v1/models` serves and the web UI's model picker consumes).",
             "minimum": 0
+          },
+          "remote_urls": {
+            "type": "boolean",
+            "description": "Opt-in remote image URLs (`[vision] remote_image_urls`): `true`\nexactly when the chat routes fetch allowlisted `http(s)` image URLs\n(default off — `data:`-only). The vision gate still applies, so a\nvision-less model 400s before any fetch is attempted."
           }
         }
       },

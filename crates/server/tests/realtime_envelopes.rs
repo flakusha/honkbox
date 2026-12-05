@@ -117,7 +117,7 @@ fn stub_app() -> Arc<AppConfig> {
         sd_model: None,
         swap: None,
         embed: Arc::new(swap::stub_embed_cache()),
-        swap_max_ttl: Duration::from_secs(86_400),
+        swap_max_ttl: Duration::from_hours(24),
         data_dir: None,
         artifacts: std::sync::Arc::new(crate::artifacts::Registry::new(
             None.clone(),

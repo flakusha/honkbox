@@ -54,6 +54,7 @@ pub struct EventsDropped {
 /// Text JSON only in v1 (no binary/audio payload design); WebTransport
 /// falls out of the same envelopes later.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct RealtimeTransport {
     /// `true`: SSE streams (`GET /v1/events`, `POST /v1/chat/stream`).
     pub sse: bool,

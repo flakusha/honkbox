@@ -1,3 +1,4 @@
+#![allow(clippy::float_cmp)]
 //! `POST /v1/systemone`: typed choice/score/noul decisions with zero
 //! generated text.
 //!
