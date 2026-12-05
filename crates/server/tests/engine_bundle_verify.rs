@@ -52,7 +52,11 @@ fn minimal_glb() -> Vec<u8> {
     glb.extend_from_slice(b"glTF");
     glb.extend_from_slice(&2u32.to_le_bytes());
     glb.extend_from_slice(&total.to_le_bytes());
-    glb.extend_from_slice(&u32::try_from(chunk.len()).expect("tiny chunk").to_le_bytes());
+    glb.extend_from_slice(
+        &u32::try_from(chunk.len())
+            .expect("tiny chunk")
+            .to_le_bytes(),
+    );
     glb.extend_from_slice(b"JSON");
     glb.extend_from_slice(&chunk);
     glb
@@ -87,10 +91,13 @@ fn write_bundle_dir(
             width: 1,
             height: 1,
         }],
-        splats: with_splat.then(|| EngineBundleFile {
-            name: "cloud.splat".to_owned(),
-            sha256: sha256_hex(&splat_bytes),
-        }).into_iter().collect(),
+        splats: with_splat
+            .then(|| EngineBundleFile {
+                name: "cloud.splat".to_owned(),
+                sha256: sha256_hex(&splat_bytes),
+            })
+            .into_iter()
+            .collect(),
         honkbox_version: "test".to_owned(),
         producer: "honkbox-synthetic:1".to_owned(),
     };

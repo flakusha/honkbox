@@ -8,9 +8,7 @@
 mod engine_bundle;
 
 use engine_bundle::verify_bundle;
-use honkbox_api_types::{
-    ENGINE_BUNDLE_SCHEMA_VERSION, EngineBundleManifest, EngineBundleProfile,
-};
+use honkbox_api_types::{ENGINE_BUNDLE_SCHEMA_VERSION, EngineBundleManifest, EngineBundleProfile};
 use sha2::{Digest as _, Sha256};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -19,8 +17,7 @@ const IMPORTER_GD: &[u8] =
     include_bytes!("../assets/godot-bundle-importer/honkbox_bundle_import.gd");
 const SAMPLE_MANIFEST: &[u8] =
     include_bytes!("../assets/godot-bundle-importer/sample/manifest.json");
-const SAMPLE_ALBEDO: &[u8] =
-    include_bytes!("../assets/godot-bundle-importer/sample/albedo.bin");
+const SAMPLE_ALBEDO: &[u8] = include_bytes!("../assets/godot-bundle-importer/sample/albedo.bin");
 const SAMPLE_GLB_B64: &[u8] =
     include_bytes!("../assets/godot-bundle-importer/sample/scene.glb.b64");
 
@@ -40,13 +37,14 @@ fn sha256_hex(bytes: &[u8]) -> String {
 /// One `key="value"` row of a Godot `plugin.cfg` (`;` comments and the
 /// `[plugin]` header are not values).
 fn plugin_value(cfg: &str, key: &str) -> Option<String> {
-    cfg.lines().map(str::trim).filter(|line| {
-        !line.is_empty() && !line.starts_with(';') && !line.starts_with('[')
-    }).find_map(|line| {
-        line.split_once('=')
-            .filter(|(name, _)| name.trim() == key)
-            .map(|(_, value)| value.trim().trim_matches('"').to_owned())
-    })
+    cfg.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with(';') && !line.starts_with('['))
+        .find_map(|line| {
+            line.split_once('=')
+                .filter(|(name, _)| name.trim() == key)
+                .map(|(_, value)| value.trim().trim_matches('"').to_owned())
+        })
 }
 
 #[test]

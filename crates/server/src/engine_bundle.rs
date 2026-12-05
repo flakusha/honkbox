@@ -239,8 +239,7 @@ fn gate_glb(bytes: &[u8]) -> Result<(), String> {
 
 /// Read one listed file or name the absence.
 fn read_listed(dir: &Path, name: &str) -> Result<Vec<u8>, BundleError> {
-    std::fs::read(dir.join(name))
-        .map_err(|_| BundleError::MissingFile(name.to_owned()))
+    std::fs::read(dir.join(name)).map_err(|_| BundleError::MissingFile(name.to_owned()))
 }
 
 /// Verify one bundle directory against its `manifest.json`: schema, the
@@ -318,7 +317,10 @@ pub fn check_import_layout(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use honkbox_api_types::{EngineBundleGlb, EngineBundleTexture, EngineTextureColorspace as Colorspace, EngineTextureRole as Role};
+    use honkbox_api_types::{
+        EngineBundleGlb, EngineBundleTexture, EngineTextureColorspace as Colorspace,
+        EngineTextureRole as Role,
+    };
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static BUNDLE_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -339,7 +341,11 @@ mod tests {
         glb.extend_from_slice(b"glTF");
         glb.extend_from_slice(&2u32.to_le_bytes());
         glb.extend_from_slice(&total.to_le_bytes());
-        glb.extend_from_slice(&u32::try_from(chunk.len()).expect("tiny chunk").to_le_bytes());
+        glb.extend_from_slice(
+            &u32::try_from(chunk.len())
+                .expect("tiny chunk")
+                .to_le_bytes(),
+        );
         glb.extend_from_slice(b"JSON");
         glb.extend_from_slice(&chunk);
         glb
@@ -407,13 +413,19 @@ mod tests {
         let dir = scratch_dir();
         let (mut manifest, glb, albedo) = sample_bundle(EngineBundleProfile::Web, Vec::new());
         manifest.glb.sha256 = "0".repeat(64);
-        let refs: Vec<(&str, &[u8])> = vec![("scene.glb", glb.as_slice()), ("albedo.bin", albedo.as_slice())];
+        let refs: Vec<(&str, &[u8])> = vec![
+            ("scene.glb", glb.as_slice()),
+            ("albedo.bin", albedo.as_slice()),
+        ];
         assert!(matches!(
             write_bundle(&dir, &manifest, &refs),
             Err(BundleError::ChecksumMismatch(_))
         ));
         let (manifest, glb, albedo) = sample_bundle(EngineBundleProfile::Web, Vec::new());
-        let refs: Vec<(&str, &[u8])> = vec![("scene.glb", glb.as_slice()), ("stray.bin", albedo.as_slice())];
+        let refs: Vec<(&str, &[u8])> = vec![
+            ("scene.glb", glb.as_slice()),
+            ("stray.bin", albedo.as_slice()),
+        ];
         assert!(matches!(
             write_bundle(&dir, &manifest, &refs),
             Err(BundleError::Unlisted(_))
@@ -460,9 +472,10 @@ mod tests {
             verify_bundle(&dir),
             Err(BundleError::DeniedExtension { .. })
         ));
-        let (manifest, glb, albedo) = sample_bundle(EngineBundleProfile::Godot, vec![
-            "KHR_draco_mesh_compression".to_owned(),
-        ]);
+        let (manifest, glb, albedo) = sample_bundle(
+            EngineBundleProfile::Godot,
+            vec!["KHR_draco_mesh_compression".to_owned()],
+        );
         let encoded = serde_json::to_vec_pretty(&manifest).expect("encode");
         std::fs::write(dir.join("manifest.json"), encoded).expect("swap profile");
         assert!(verify_bundle(&dir).is_ok());
@@ -484,7 +497,10 @@ mod tests {
             ("cloud.splat", splat.as_slice()),
         ];
         write_bundle(&dir, &manifest, &refs).expect("write bundle");
-        assert!(matches!(verify_bundle(&dir), Err(BundleError::SplatsDenied)));
+        assert!(matches!(
+            verify_bundle(&dir),
+            Err(BundleError::SplatsDenied)
+        ));
         std::fs::remove_dir_all(&dir).expect("scratch cleanup");
     }
 
@@ -508,7 +524,10 @@ mod tests {
         let (mut manifest, _, albedo) = sample_bundle(EngineBundleProfile::Web, Vec::new());
         let bad = b"not a glb".to_vec();
         manifest.glb.sha256 = sha256_hex(&bad);
-        let refs: Vec<(&str, &[u8])> = vec![("scene.glb", bad.as_slice()), ("albedo.bin", albedo.as_slice())];
+        let refs: Vec<(&str, &[u8])> = vec![
+            ("scene.glb", bad.as_slice()),
+            ("albedo.bin", albedo.as_slice()),
+        ];
         write_bundle(&dir, &manifest, &refs).expect("write bad-magic bundle");
         assert!(matches!(verify_bundle(&dir), Err(BundleError::Glb(_))));
         std::fs::remove_dir_all(&dir).expect("scratch cleanup");
@@ -518,14 +537,18 @@ mod tests {
     fn unsafe_names_never_leave_the_bundle_dir() {
         let dir = scratch_dir();
         let (manifest, glb, albedo) = sample_bundle(EngineBundleProfile::Godot, Vec::new());
-        let refs: Vec<(&str, &[u8])> =
-            vec![("../evil.glb", glb.as_slice()), ("albedo.bin", albedo.as_slice())];
+        let refs: Vec<(&str, &[u8])> = vec![
+            ("../evil.glb", glb.as_slice()),
+            ("albedo.bin", albedo.as_slice()),
+        ];
         assert!(matches!(
             write_bundle(&dir, &manifest, &refs),
             Err(BundleError::UnsafeName(_))
         ));
-        let refs: Vec<(&str, &[u8])> =
-            vec![("/abs.glb", glb.as_slice()), ("albedo.bin", albedo.as_slice())];
+        let refs: Vec<(&str, &[u8])> = vec![
+            ("/abs.glb", glb.as_slice()),
+            ("albedo.bin", albedo.as_slice()),
+        ];
         assert!(matches!(
             write_bundle(&dir, &manifest, &refs),
             Err(BundleError::UnsafeName(_))
