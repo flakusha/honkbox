@@ -305,8 +305,10 @@ pub struct MeshConfig {
 }
 
 /// `[[mesh.upstreams]]` as written: raw strings; [`MeshConfig::resolve`]
-/// validates and parses.
-#[derive(Debug, Default, serde::Deserialize)]
+/// validates and parses. `Debug` is HAND-WRITTEN for the same reason as
+/// [`MeshUpstream`]: derived `Debug` on `FileMesh`/`FileStages`/`LoadedConfig`
+/// must never print the raw bearer token.
+#[derive(Default, serde::Deserialize)]
 pub(crate) struct FileMeshUpstream {
     /// Config label; trimmed, must be non-empty and unique.
     #[serde(default)]
@@ -317,6 +319,19 @@ pub(crate) struct FileMeshUpstream {
     /// Optional bearer token (config secret; redacted everywhere).
     #[serde(default)]
     bearer_token: Option<String>,
+}
+
+impl std::fmt::Debug for FileMeshUpstream {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FileMeshUpstream")
+            .field("name", &self.name)
+            .field("base_url", &self.base_url)
+            .field(
+                "bearer_token",
+                &self.bearer_token.as_ref().map(|_| "<redacted>"),
+            )
+            .finish()
+    }
 }
 
 /// `[mesh]` table as written.

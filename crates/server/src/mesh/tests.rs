@@ -232,25 +232,44 @@ fn mesh_config_resolution_rules() {
     assert_eq!(cfg.upstreams.len(), 1);
 }
 
-/// The config Debug output (which `LoadedConfig` derives) never shows the
-/// bearer token — the redaction contract in one assertion.
+/// Both config Debug layers hide the literal bearer token: the file stage
+/// (`FileMesh`, whose Debug is derived) and the resolved `MeshConfig` read by
+/// `LoadedConfig`'s derived Debug.
 #[test]
-fn debug_redacts_bearer_token() {
-    let cfg = MeshConfig::resolve(&FileMesh {
+fn debug_redacts_bearer_token_at_file_and_resolved_stages() {
+    const SENTINEL: &str = "SENTINEL-bearer-6f3a91ce-2d47-4b8e-9a11-77c0f5d2e4b6";
+    let file = FileMesh {
         enabled: Some(true),
         upstreams: Some(vec![FileMeshUpstream {
             name: Some("peer".to_owned()),
             base_url: Some("https://peer.internal:9000".to_owned()),
-            bearer_token: Some("super-secret-value".to_owned()),
+            bearer_token: Some(SENTINEL.to_owned()),
         }]),
         max_response_bytes: None,
         discovery_ttl_secs: Some(DEFAULT_DISCOVERY_TTL_SECS),
         discovery_cap: Some(DEFAULT_DISCOVERY_CAP),
-    })
-    .unwrap();
-    let rendered = format!("{cfg:?}");
-    assert!(!rendered.contains("super-secret-value"));
-    assert!(rendered.contains("<redacted>"));
+    };
+
+    let file_debug = format!("{file:?}");
+    assert!(
+        !file_debug.contains(SENTINEL),
+        "file stage leaked the token"
+    );
+    assert!(
+        file_debug.contains("<redacted>"),
+        "file stage lost redaction"
+    );
+
+    let resolved = MeshConfig::resolve(&file).unwrap();
+    let rendered = format!("{resolved:?}");
+    assert!(
+        !rendered.contains(SENTINEL),
+        "resolved config leaked the token"
+    );
+    assert!(
+        rendered.contains("<redacted>"),
+        "resolved config lost redaction"
+    );
 }
 
 /// One configured provider for the policy tests. Names are the scope /
