@@ -7,7 +7,7 @@ function fixture(): Capabilities {
     api_version: "v1",
     server: { name: "honkbox", version: "0.1.0" },
     features: {
-      vision: { built: false, models: 0n },
+      vision: { built: false, models: 0n, remote_urls: false },
       controlnet: { available: false, models: 0n },
       lora: true,
       video: false,
