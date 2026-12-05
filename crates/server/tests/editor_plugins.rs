@@ -306,7 +306,7 @@ async fn krita_plugin_flow_against_the_stub() {
     assert_plugin_result(&body, "krita-flow-1");
 
     let conflict = json!({
-        "command": {"grayscale": {}},
+        "command": "grayscale",
         "inputs": [{"data_uri": format!("data:image/png;base64,{}",
             base64::engine::general_purpose::STANDARD.encode(png_bytes(4, 3)))}],
         "request_id": "krita-flow-1",
