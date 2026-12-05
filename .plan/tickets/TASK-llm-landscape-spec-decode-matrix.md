@@ -1,5 +1,7 @@
 # TASK: Speculative-decode acceptance matrix (MTP, eagle, dflash2)
 
+<!-- markdownlint-disable MD013 MD060 -->
+
 Status: proposed
 Priority: P2
 Epic: epic-llm-landscape-2026h2

@@ -1,5 +1,7 @@
 # FEAT: Context-length and KV-type guidance for 24 GB cards
 
+<!-- markdownlint-disable MD013 MD060 -->
+
 Status: proposed
 Priority: P2
 Epic: epic-llm-landscape-2026h2

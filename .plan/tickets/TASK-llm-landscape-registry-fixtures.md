@@ -1,5 +1,7 @@
 # TASK: Registry fixtures for the LLM-landscape shortlist archs
 
+<!-- markdownlint-disable MD013 MD060 -->
+
 Status: proposed
 Priority: P0
 Epic: epic-llm-landscape-2026h2

@@ -1,5 +1,7 @@
 # TASK: Vendor llama.cpp rev bump (≥ v1.1.1) with upstream-arch survey
 
+<!-- markdownlint-disable MD013 MD060 -->
+
 Status: proposed
 Priority: P0
 Epic: epic-llm-landscape-2026h2

@@ -1,5 +1,7 @@
 # FEAT: Truthful multimodal capability advertisement for the landscape tiers
 
+<!-- markdownlint-disable MD013 MD060 -->
+
 Status: proposed
 Priority: P1
 Epic: epic-llm-landscape-2026h2

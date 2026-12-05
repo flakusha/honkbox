@@ -1,5 +1,7 @@
 # TASK: Ash-native synthetic proofs for granite-4.2 hybrid and LFM3 conv-hybrid
 
+<!-- markdownlint-disable MD013 MD060 -->
+
 Status: proposed
 Priority: P2
 Epic: epic-llm-landscape-2026h2

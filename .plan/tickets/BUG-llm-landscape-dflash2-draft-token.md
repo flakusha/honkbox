@@ -1,5 +1,7 @@
 # BUG: Draft detection misses the dflash2 file-name token
 
+<!-- markdownlint-disable MD013 MD060 -->
+
 Status: proposed
 Priority: P1
 Epic: epic-llm-landscape-2026h2

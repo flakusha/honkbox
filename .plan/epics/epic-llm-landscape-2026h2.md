@@ -1,4 +1,6 @@
-# EPIC: LLM landscape 2026H2 — validate and advertise post-August-2026 open-weight models
+# EPIC: LLM landscape 2026H2 — validate open-weight models
+
+<!-- markdownlint-disable MD013 MD060 -->
 
 Status: proposed
 Priority: P0

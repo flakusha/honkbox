@@ -1,5 +1,7 @@
 # TASK: Watch — Molmo3, ERNIE-5.5, olmicro and dense-Qwen4/SmolLM follow-ups
 
+<!-- markdownlint-disable MD013 MD060 -->
+
 Status: proposed
 Priority: P3
 Epic: epic-llm-landscape-2026h2

@@ -1,5 +1,7 @@
 # TASK: Per-family Vulkan (RDNA3) smoke validation for the shortlist
 
+<!-- markdownlint-disable MD013 MD060 -->
+
 Status: proposed
 Priority: P1
 Epic: epic-llm-landscape-2026h2
