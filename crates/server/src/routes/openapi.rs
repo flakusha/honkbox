@@ -47,9 +47,19 @@ use honkbox_api_types::{
     ToolCallType, ToolCallingCapability, ToolChoiceSpec, ToolType, Transcript, TranscriptSegment,
     TranscriptionText, TranscriptionVerbose, UnloadAllResult, UnloadResult, Version, VisionFeature,
     Voice, VoiceList,
+    SystemOneState, SystemOneUsage, TexturePostprocessCapability, TokenizeCapability,
+    SynthesizeRequest, SystemOneAnswer, SystemOneQuestion, SystemOneRequest, SystemOneResponse,
 };
 use rust_embed::Embed;
 use utoipa::OpenApi;
+
+
+// The derive consumes every handler's generated `__path_*` symbol.
+#[allow(clippy::wildcard_imports)]
+};
+// The derive consumes every handler's generated `__path_*` symbol.
+#[allow(clippy::wildcard_imports)]
+};
 
 /// Compile-time UI bundle (release always embeds; dev serves from disk instead).
 #[derive(Embed)]
@@ -75,6 +85,7 @@ pub struct EmbeddedUi;
         post_chat,
         post_chat_stream,
         post_chat_completions,
+        post_systemone,
         post_images_generations,
         post_images_edits,
         post_image_caption,
@@ -217,6 +228,12 @@ pub struct EmbeddedUi;
         Transcript,
         TranscriptSegment,
         SynthesizeRequest,
+        SystemOneAnswer,
+        SystemOneQuestion,
+        SystemOneRequest,
+        SystemOneResponse,
+        SystemOneState,
+        SystemOneUsage,
         SpeechRequest,
         TranscriptionText,
         TranscriptionVerbose,

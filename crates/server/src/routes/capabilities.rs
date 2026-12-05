@@ -380,9 +380,11 @@ pub(crate) fn capabilities_document(config: &super::AppConfig) -> Capabilities {
             vae_clip: config.sd.backend_id() == honkbox_sd_core::SD_CPP_BACKEND_ID,
             // No video job class exists; the FEAT ticket pins this `false`.
             video: false,
-            // No system-one decision endpoint exists yet; the flag stays
-            // false until one lands (FEAT-model-modality-advertisement).
-            decisions: false,
+            // System-one decision endpoint: true exactly when the stub
+            // pipeline serves canned decisions (no swap manager owns chat),
+            // mirroring the route's own serving predicate so the flag never
+            // promises answers the route 501s.
+            decisions: super::systemone::systemone_serves_stub(config),
             // Compile-time audio.cpp surface from the worker's OWN features,
             // never a prose copy: the family lists are the same constants
             // the named load error cites, so no family here is unloadable.

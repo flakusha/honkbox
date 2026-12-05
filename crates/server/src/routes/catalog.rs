@@ -144,6 +144,13 @@ fn catalog_from_entries(
     }
 }
 
+/// Decision-checkpoint probe: GGUF `general.architecture` is the llama.cpp
+/// decision family (the only family the `/v1/systemone` route treats as
+/// decision-capable). Unknown/non-GGUF headers are never decision models.
+fn is_decision_checkpoint(metadata: &Option<honkbox_registry::ModelFileMetadata>) -> bool {
+    matches!(metadata, Some(honkbox_registry::ModelFileMetadata::Gguf(meta))
+        if meta.architecture.as_deref() == Some(honkbox_api_types::DECISION_MODEL_ARCHITECTURE))
+}
 /// Registry catalog entry → response DTO (the only registry→wire mapping).
 /// The operator alias (when bound) becomes `id`; the slug always rides its
 /// own field. Capability defaults derive from the (possibly reclassified)
@@ -236,8 +243,16 @@ pub(super) fn catalog_entry(
         },
         // Additive nested modality from the (possibly reclassified) kind and
         // the resolved capabilities; the flat `modalities` above stays as-is
-        // for loop-lore (its `vision` is a different vocabulary).
-        modality: modality_for(kind, capabilities),
+        // for loop-lore (its `vision` is a different vocabulary). Decision
+        // checkpoints advertise the llama.cpp-style `decisions` output
+        // modality so consumers discover them without probing routes.
+        modality: {
+            let mut modality = modality_for(kind, capabilities);
+            if is_decision_checkpoint(&entry.metadata) {
+                modality.output.push("decisions".to_owned());
+            }
+            modality
+        },
         capabilities,
         category: entry.category,
         path: entry.path.display().to_string(),

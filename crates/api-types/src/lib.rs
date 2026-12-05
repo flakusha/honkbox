@@ -93,6 +93,11 @@ mod chat;
 
 pub use chat::*;
 
+#[path = "api/systemone.rs"]
+mod systemone;
+
+pub use systemone::*;
+
 #[path = "api/tokenize.rs"]
 mod tokenize;
 

@@ -642,7 +642,7 @@ async fn flags_cross_check_the_openapi_document() {
     assert_eq!(doc["features"]["lora"], true);
     assert_eq!(doc["features"]["vae_clip"], false);
     assert_eq!(doc["features"]["video"], false);
-    assert_eq!(doc["features"]["decisions"], false);
+    assert_eq!(doc["features"]["decisions"], true);
 
     let (_, openapi) = get_json(&app, "/v1/openapi.json").await;
     let paths = openapi["paths"].as_object().expect("openapi paths");
@@ -653,6 +653,7 @@ async fn flags_cross_check_the_openapi_document() {
         "/v1/images/edits",
         "/v1/capabilities",
         "/v1/jobs/openscad",
+        "/v1/systemone",
     ] {
         assert!(paths.contains_key(required), "openapi missing {required}");
     }
@@ -668,6 +669,7 @@ async fn flags_cross_check_the_openapi_document() {
     assert!(schemas.contains_key("OutputFormatCapability"));
     assert!(schemas.contains_key("AudioCppCapabilities"));
     assert!(schemas.contains_key("ModelModalities"));
+    assert!(schemas.contains_key("SystemOneResponse"));
 }
 
 /// The auth mode reflects runtime config; the key VALUE never appears.
@@ -1086,14 +1088,15 @@ async fn opt_in_external_tools_are_named_and_unavailable() {
     }
 }
 
-/// Default (feature-off) snapshot: no decision endpoint and no audio.cpp
+/// Default (feature-off) snapshot: the stub pipeline serves canned systemone
+/// decisions (so `features.decisions` is true here) but no audio.cpp
 /// family this binary cannot load.
 #[cfg(not(feature = "audio-cpp"))]
 #[tokio::test]
 async fn audio_cpp_feature_off_snapshot_is_honest() {
     let app = app_with(catalog_with(&[]));
     let doc = get_capabilities(&app).await;
-    assert_eq!(doc["features"]["decisions"], false);
+    assert_eq!(doc["features"]["decisions"], true);
     // No ranker model is configured in this harness: the flag must not
     // promise a route that answers the named 501. `python_sidecar` stays
     // bound to the Python switch (also off here).

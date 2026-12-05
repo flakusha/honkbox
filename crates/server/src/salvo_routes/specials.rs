@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 
 use bytes::Bytes;
-use honkbox_api_types::ChatRequest;
+use honkbox_api_types::{ChatRequest, SystemOneRequest};
 use salvo::http::{Method, StatusCode};
 use salvo::prelude::{Depot, Request, Response, Router, Text};
 use salvo::websocket::{Message, WebSocket, WebSocketUpgrade};
@@ -100,6 +100,22 @@ async fn chat_stream(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     }
 }
 
+#[salvo::handler]
+async fn systemone(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    let request = match req
+        .parse_json_with_max_size::<SystemOneRequest>(usize::MAX)
+        .await
+    {
+        Ok(request) => request,
+        Err(err) => {
+            return bad_request(res, format!("systemone_invalid_request: {err}"));
+        }
+    };
+    match crate::routes::systemone::post_systemone(config(depot), request).await {
+        Ok(response) => respond(res, response),
+        Err((status, message)) => respond(res, text_response(status, message)),
+    }
+}
 #[salvo::handler]
 async fn chat_completions(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     let bytes = match req.payload_with_max_size(usize::MAX).await {
@@ -326,6 +342,7 @@ pub fn router() -> Router {
         .push(Router::with_path("v1/chat/stream").post(chat_stream))
         .push(Router::with_path("v1/chat/completions").post(chat_completions))
         .push(Router::with_path("v1/chat/websocket").get(chat_websocket))
+        .push(Router::with_path("v1/systemone").post(systemone))
         .push(Router::with_path("v1/audio/transcriptions").post(audio_transcriptions))
         .push(Router::with_path("v1/audio/translations").post(audio_translations))
         .push(Router::with_path("v1/audio/diarize").post(audio_diarize))

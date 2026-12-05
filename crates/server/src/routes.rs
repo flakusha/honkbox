@@ -196,6 +196,8 @@ pub(super) use self::ui::{fallback, resolve_model_slug, validate_model};
 #[path = "routes/chat_prep.rs"]
 pub(super) mod chat_prep;
 
+#[path = "routes/systemone.rs"]
+pub(super) mod systemone;
 #[path = "routes/chat.rs"]
 pub(super) mod chat;
 
@@ -443,6 +445,55 @@ use self::openai_stream::{
 };
 #[allow(unused_imports)] // pinned by in-file tests
 use self::recognition::{__path_post_recognize, post_recognize, recognition_501_message};
+
+#[allow(unused_imports)]
+#[allow(unused_imports)]
+};
+#[allow(unused_imports)]
+#[allow(unused_imports)]
+#[allow(unused_imports)] // re-exported for integration tests
+#[cfg(test)]
+pub use self::middleware::set_env_var;
+pub use self::openapi::{ApiDoc, EmbeddedUi};
+pub use self::state::AppConfig;
+#[allow(unused_imports)] // which constant is used varies per #[path] harness
+pub(crate) use self::state::{
+};
+#[allow(unused_imports)]
+#[allow(unused_imports)]
+#[allow(unused_imports)] // subtitle helpers are pinned by in-file tests
+#[allow(unused_imports)]
+};
+#[allow(unused_imports)]
+};
+#[allow(unused_imports)]
+#[allow(unused_imports)]
+};
+#[allow(unused_imports)] // helpers are consumed by remaining route families and in-file tests
+};
+#[allow(unused_imports)]
+#[allow(unused_imports)]
+#[allow(unused_imports)]
+#[allow(unused_imports)]
+#[allow(unused_imports)]
+#[allow(unused_imports)]
+#[allow(unused_imports)] // shared with sibling route modules and in-file tests
+};
+#[allow(unused_imports)]
+};
+#[allow(unused_imports)]
+#[allow(unused_imports)]
+};
+#[allow(unused_imports)] // used by .route() and the OpenApi derive's generated types
+#[allow(unused_imports)] // shared with sibling route modules
+};
+#[allow(unused_imports)] // crate::artifacts calls this through routes::
+pub use self::openai_constraints::openai_error_response;
+#[allow(unused_imports)]
+#[allow(unused_imports)] // shared with sibling route modules
+};
+#[allow(unused_imports)] // pinned by in-file tests
+#[allow(unused_imports)] // handler + generated __path symbol are used by the OpenApi derive
 #[cfg(test)]
 #[path = "routes/tests_formats.rs"]
 mod tests_formats;
