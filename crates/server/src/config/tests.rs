@@ -95,6 +95,7 @@ fn openscad_path_defaults_none_and_reaches_probe_config() {
         blender_path: file.blender_path.map(|path| expand_home(&path)),
         openscad_path: file.openscad_path.map(|path| expand_home(&path)),
         materialmaker_path: file.materialmaker_path.map(|path| expand_home(&path)),
+        sbsrender_path: file.sbsrender_path.map(|path| expand_home(&path)),
         comfyui_url: file.comfyui_url,
         llama_server_url: file.llama_server_url,
         tesseract_path: file.tesseract_path.map(|path| expand_home(&path)),

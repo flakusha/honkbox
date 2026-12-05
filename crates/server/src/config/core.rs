@@ -166,6 +166,8 @@ pub struct ExternalToolsConfig {
     pub openscad_path: Option<PathBuf>,
     /// Material Maker executable; `None` resolves `materialmaker` on `PATH`.
     pub materialmaker_path: Option<PathBuf>,
+    /// Operator-licensed `sbsrender` executable; `None` resolves on `PATH`.
+    pub sbsrender_path: Option<PathBuf>,
     /// Optional `llama-server` base URL. `None` probes the binary only;
     /// `Some` also probes `/health` + `/v1/models` before claiming a capability.
     pub llama_server_url: Option<String>,
@@ -185,6 +187,7 @@ impl ExternalToolsConfig {
             blender_path: self.blender_path,
             comfyui_url: self.comfyui_url,
             materialmaker_path: self.materialmaker_path,
+            sbsrender_path: self.sbsrender_path,
             openscad_path: self.openscad_path,
             llama_server_url: self.llama_server_url,
             tesseract_path: self.tesseract_path,
@@ -200,6 +203,7 @@ pub(super) fn resolve_tools(file: FileTools) -> ExternalToolsConfig {
         blender_path: file.blender_path.map(|p| expand_home(&p)),
         openscad_path: file.openscad_path.map(|p| expand_home(&p)),
         materialmaker_path: file.materialmaker_path.map(|p| expand_home(&p)),
+        sbsrender_path: file.sbsrender_path.map(|p| expand_home(&p)),
         comfyui_url: file.comfyui_url,
         llama_server_url: file.llama_server_url,
         tesseract_path: file.tesseract_path.map(|p| expand_home(&p)),

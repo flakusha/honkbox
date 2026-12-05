@@ -852,6 +852,7 @@ async fn capabilities_report_external_tools_without_probing() {
             "shader_validator",
             "unirig",
             "openscad",
+            "sbsrender",
             "llama_server",
             "tesseract"
         ]
@@ -1022,6 +1023,11 @@ async fn external_tool_routes_name_missing_tools() {
     let (status, body) = get_text(&app, "/v1/external-tools/openscad").await;
     assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
     assert!(body.contains("openscad"), "{body}");
+    assert!(body.contains("not installed"), "{body}");
+
+    let (status, body) = get_text(&app, "/v1/external-tools/sbsrender").await;
+    assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
+    assert!(body.contains("sbsrender"), "{body}");
     assert!(body.contains("not installed"), "{body}");
 
     let (status, _) = get_text(&app, "/v1/external-tools/unknown").await;

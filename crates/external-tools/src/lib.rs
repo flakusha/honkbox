@@ -93,6 +93,9 @@ pub enum ToolId {
     Unirig,
     /// Operator-provisioned `OpenSCAD`, driven through its command line.
     OpenScad,
+    /// Operator-licensed `sbsrender` (Substance batch renderer), driven
+    /// headless as an external process. Never parsed natively.
+    SbsRender,
     /// A user-installed `llama-server` (PATH binary, optionally attached over
     /// its `OpenAI`-compatible HTTP API).
     LlamaServer,
@@ -111,6 +114,7 @@ impl ToolId {
         ToolId::ShaderValidator,
         ToolId::Unirig,
         ToolId::OpenScad,
+        ToolId::SbsRender,
         ToolId::LlamaServer,
         ToolId::Tesseract,
     ];
@@ -126,6 +130,7 @@ impl ToolId {
             Self::ShaderValidator => "shader_validator",
             Self::Unirig => "unirig",
             Self::OpenScad => "openscad",
+            Self::SbsRender => "sbsrender",
             Self::LlamaServer => "llama_server",
             Self::Tesseract => "tesseract",
         }
@@ -149,6 +154,9 @@ pub enum Capability {
     Workflow,
     /// Headless `.ptex` export through the Material Maker CLI.
     MaterialMakerExport,
+    /// Headless material baking through operator-licensed `sbsrender`
+    /// (Substance `.sbsar` render as an external process).
+    Material,
     /// A probed add-on (`"addon:<id>"`).
     Addon(String),
     /// A probed operator that runs headless (`"op:<id>"`).
@@ -185,6 +193,7 @@ impl Capability {
             Self::Cycles => "cycles",
             Self::Workflow => "workflow",
             Self::MaterialMakerExport => "materialmaker/export",
+            Self::Material => "material",
             Self::Addon(id) | Self::Operator(id) | Self::Detail(id) => id.as_str(),
             Self::TexturePostprocess => "texture_postprocess",
             Self::SplatRender => "splat_render",
@@ -270,6 +279,8 @@ pub struct Config {
     pub comfyui_url: Option<String>,
     /// Material Maker executable (`None` → resolved on `PATH`).
     pub materialmaker_path: Option<PathBuf>,
+    /// Operator-licensed `sbsrender` executable (`None` → resolved on `PATH`).
+    pub sbsrender_path: Option<PathBuf>,
     /// `OpenSCAD` executable (`None` → resolved on `PATH`).
     pub openscad_path: Option<PathBuf>,
     /// Optional `llama-server` base URL. `None` probes the binary only and
@@ -291,6 +302,7 @@ impl Default for Config {
             blender_path: None,
             comfyui_url: None,
             materialmaker_path: None,
+            sbsrender_path: None,
             openscad_path: None,
             llama_server_url: None,
             tesseract_path: None,
@@ -379,6 +391,10 @@ impl Registry {
             let config = self.config.clone();
             move || probe_materialmaker(&config)
         });
+        let sbsrender = tokio::task::spawn_blocking({
+            let config = self.config.clone();
+            move || probe_sbsrender(&config)
+        });
         let openscad = tokio::task::spawn_blocking({
             let config = self.config.clone();
             move || {
@@ -417,6 +433,7 @@ impl Registry {
             blender,
             comfyui,
             materialmaker,
+            sbsrender,
             llama_server,
             llama_endpoint,
             vkgs,
@@ -428,6 +445,7 @@ impl Registry {
             blender,
             comfyui,
             materialmaker,
+            sbsrender,
             llama_server,
             llama_endpoint,
             vkgs,
@@ -451,6 +469,9 @@ impl Registry {
                 ToolId::MaterialMaker,
                 Unavailable::ProbeFailed(err.to_string()),
             )
+        });
+        let sbsrender_status = sbsrender.unwrap_or_else(|err| {
+            unavailable_status(ToolId::SbsRender, Unavailable::ProbeFailed(err.to_string()))
         });
         let vkgs_status = vkgs.unwrap_or_else(|err| {
             unavailable_status(
@@ -487,6 +508,7 @@ impl Registry {
                 ToolId::ShaderValidator => shader_status.clone(),
                 ToolId::Unirig => unirig_status.clone(),
                 ToolId::OpenScad => openscad_status.clone(),
+                ToolId::SbsRender => sbsrender_status.clone(),
                 ToolId::LlamaServer => llama_server_status.clone(),
                 ToolId::Tesseract => tesseract_status.clone(),
                 // OIIO is a job tool with its own probe (`texture_tools_status`),
@@ -696,6 +718,53 @@ fn probe_materialmaker(config: &Config) -> Status {
     )
 }
 
+/// Ask the CLI whether its headless bake entry point exists. A real bake
+/// needs a licensed `.sbsar`, so the probe only checks the help usage; an
+/// unknown-option answer proves the opposite and claims nothing.
+fn sbsrender_renders(bin: &Path, timeout: Duration) -> Result<bool, Unavailable> {
+    let output = run_tool_output(bin, &["--help"], timeout)?;
+    let help = format!("{}\n{}", output.stdout, output.stderr).to_lowercase();
+    let rejected = [
+        "unknown option",
+        "unrecognized option",
+        "invalid option",
+        "no such option",
+    ]
+    .iter()
+    .any(|marker| help.contains(marker));
+    // The binary name itself contains "render": only a standalone token
+    // (the `render` subcommand in the usage) proves the entry point.
+    let renders = help
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|token| token == "render");
+    Ok(!rejected && renders)
+}
+
+/// Probe `sbsrender`: version first, then its `render` entry point. The
+/// binary is operator-licensed: a missing binary reports `NotInstalled`
+/// (the route turns that into the named 501), and a binary without a
+/// `render` entry stays unavailable with no `Material` capability claimed.
+fn probe_sbsrender(config: &Config) -> Status {
+    let bin = config
+        .sbsrender_path
+        .as_deref()
+        .unwrap_or_else(|| Path::new("sbsrender"));
+    let version = match probe_version(bin, config.timeout) {
+        Ok(version) => version,
+        Err(unavailable) => return unavailable_status(ToolId::SbsRender, unavailable),
+    };
+    let renders = match sbsrender_renders(bin, config.timeout) {
+        Ok(renders) => renders,
+        Err(unavailable) => return unavailable_status(ToolId::SbsRender, unavailable),
+    };
+    if !renders {
+        return unavailable_status(
+            ToolId::SbsRender,
+            Unavailable::ProbeFailed("--help: CLI does not offer headless render".to_owned()),
+        );
+    }
+    status_from_probe(ToolId::SbsRender, Ok((version, vec![Capability::Material])))
+}
 /// Probe a `ComfyUI` server through `/system_stats` (version + devices) and
 /// `/object_info` (the node catalog that proves workflows can run).
 async fn probe_comfyui(config: &Config, client: &reqwest::Client) -> Status {

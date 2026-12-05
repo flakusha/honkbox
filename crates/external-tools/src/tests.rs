@@ -198,6 +198,7 @@ fn empty_config() -> Config {
         blender_path: Some(PathBuf::from("/nonexistent/honkbox-blender")),
         openscad_path: Some(PathBuf::from("/nonexistent/honkbox-openscad")),
         materialmaker_path: Some(PathBuf::from("/nonexistent/honkbox-materialmaker")),
+        sbsrender_path: Some(PathBuf::from("/nonexistent/honkbox-sbsrender")),
         comfyui_url: Some("http://127.0.0.1:1".to_string()),
         llama_server_url: None,
         tesseract_path: Some(PathBuf::from("/nonexistent/honkbox-tesseract")),
@@ -295,6 +296,7 @@ async fn the_tool_probes_run_concurrently() {
         comfyui_url: Some(url),
         openscad_path: Some(PathBuf::from("/nonexistent/honkbox-openscad")),
         materialmaker_path: Some(PathBuf::from("/nonexistent/honkbox-materialmaker")),
+        sbsrender_path: Some(PathBuf::from("/nonexistent/honkbox-sbsrender")),
         llama_server_url: None,
         tesseract_path: Some(PathBuf::from("/nonexistent/honkbox-tesseract")),
         tessdata_dir: None,
@@ -598,4 +600,62 @@ async fn materialmaker_export_requires_a_passing_probe() {
         .expect("materialmaker status");
     assert!(!status.is_available(), "{status:?}");
     assert!(status.capabilities.is_empty());
+}
+
+/// The `Material` capability is earned by a passing CLI probe, never by
+/// installation alone: a binary without the `render` entry stays unavailable
+/// with no caps (the operator-licensed path: missing binary → NotInstalled →
+/// the route's named 501).
+#[cfg(unix)]
+#[tokio::test]
+async fn sbsrender_material_requires_a_passing_probe() {
+    let rendering = write_fake_blender(
+        "sbsrender-render",
+        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"sbsrender 2024.1\"; exit 0; fi\necho \"usage: sbsrender render --input IN.sbsar --output OUT.png\"\n",
+    );
+    let registry = Registry::discover(Config {
+        sbsrender_path: Some(rendering),
+        ..empty_config()
+    })
+    .await;
+    let status = registry
+        .status(ToolId::SbsRender)
+        .expect("sbsrender status");
+    assert!(status.is_available(), "{status:?}");
+    assert_eq!(status.capabilities, [Capability::Material]);
+    assert!(registry.is_available(ToolId::SbsRender));
+
+    let no_render = write_fake_blender(
+        "sbsrender-no-render",
+        "#!/bin/sh\necho \"sbsrender 2024.1\"\n",
+    );
+    let registry = Registry::discover(Config {
+        sbsrender_path: Some(no_render),
+        ..empty_config()
+    })
+    .await;
+    let status = registry
+        .status(ToolId::SbsRender)
+        .expect("sbsrender status");
+    assert!(!status.is_available(), "{status:?}");
+    assert!(status.capabilities.is_empty());
+}
+
+/// A missing `sbsrender` binary is `NotInstalled` (never a probe failure):
+/// the route reports the named 501 and no other tool row changes.
+#[tokio::test]
+async fn missing_sbsrender_is_not_installed() {
+    let registry = Registry::discover(Config {
+        sbsrender_path: Some(PathBuf::from("/nonexistent/honkbox-sbsrender")),
+        ..empty_config()
+    })
+    .await;
+    let status = registry
+        .status(ToolId::SbsRender)
+        .expect("sbsrender status");
+    assert!(!status.is_available());
+    assert_eq!(status.unavailable, Some(Unavailable::NotInstalled));
+    assert!(status.version.is_none());
+    assert_eq!(status.capabilities, Vec::new());
+    assert!(!registry.is_available(ToolId::SbsRender));
 }
