@@ -22,63 +22,34 @@ use honkbox_api_types::{
     EmbeddingsUsage, ExternalTool, ExternalToolsCapability, FeatureFlags, FinishReason,
     FizgigTrainAccepted, FizgigTrainRequest, FizgigTrainStatus, FormatLimits, Formats,
     FunctionCall, FunctionDefinition, GenerationRecord, GenerationRecordList, GgufMetadata,
-    GridAxisKind, GridAxisValue, GridSweepAxis, Health, ImageArtifact, ImageB64, ImageOpArtifact,
-    ImageOpCommand, ImageOpCrop, ImageOpIdempotencyConflict, ImageOpInput, ImageOpKind,
-    ImageOpOutput, ImageOpRequest, ImageOpResize, ImageOpResponse, ImageOpRotate,
-    ImageOpsCapability, ImagesGenerationRequest, ImagesGenerationResponse, ImagesHiresFix,
-    ImagesLora, JobArtifactRef, JobCancelResult, JobEvent, JobEventType, JobInfo, JobList,
-    PortDescriptor, PrefixLayoutDiagnostic, PrefixLayoutSpec, QueueCapabilities, QueueJob,
-    ScopeCapability, ServerInfo, SignedUrlCapability, SpeakerTurn, SpeechRequest,
-    StorageCapability, SynthesizeRequest, TexturePostprocessCapability, TokenizeCapability,
-    TokenizeRequest, TokenizeResponse, ToolCall, ToolCallType, ToolCallingCapability,
-    ToolChoiceSpec, ToolType, Transcript, TranscriptSegment, TranscriptionText,
-    TranscriptionVerbose, UnloadAllResult, UnloadResult, Version, VisionFeature, Voice, VoiceList,
-    ImageCaptionResponse, ImageOpArtifact, ImageOpCommand, ImageOpCrop, ImageOpInput, ImageOpKind,
-    GenerationRecordList, GgufMetadata, Health, ImageArtifact, ImageB64, ImageCaptionRequest,
-    OpenAiChatCompletion, OpenAiChatRequest, OpenAiChoice, OpenAiChunk, OpenAiChunkChoice,
-    JsonSchemaSpec, LicenseCapability, LicenseSummaryRow, LlamaCacheStatus, ManagedApp,
-    RecognitionPage, RecognitionRegion, RecognizeRequest, RecognizeResult, RerankItem,
-    OpenAiDelta, OpenAiError, OpenAiUsage, OpenScadEngine, OpenScadJobAccepted,
-    OpenScadProp, OutputFormatCapability, Pill, PortDescriptor, QueueCapabilities, QueueJob,
-    RunningList, RunningModel, SafetensorsMetadata, ScenarioDescriptor, ScenarioDescriptorList,
-    RerankRequest, RerankResult, ResidentModel, ResourceBasis, ResponseFormat, ResponseFormatType,
+    GridAxisKind, GridAxisValue, GridSweepAxis, Health, ImageArtifact, ImageB64,
+    ImageCaptionRequest, ImageCaptionResponse, ImageOpArtifact, ImageOpCommand, ImageOpCrop,
+    ImageOpIdempotencyConflict, ImageOpInput, ImageOpKind, ImageOpOutput, ImageOpRequest,
+    ImageOpResize, ImageOpResponse, ImageOpRotate, ImageOpsCapability, ImagesGenerationRequest,
+    ImagesGenerationResponse, ImagesHiresFix, ImagesLora, JobArtifactRef, JobCancelResult,
+    JobEvent, JobEventType, JobInfo, JobList, JsonSchemaSpec, LicenseCapability, LicenseSummaryRow,
+    LlamaCacheStatus, ManagedApp, ManagedAppList, MemoryCapacity, MemoryGpu, MemoryInfo,
+    MeshExternalCapability, ModelCapabilities, ModelCatalog, ModelCatalogEntry, ModelComponent,
+    ModelDeleteResult, ModelKind, ModelMetadata, ModelModalities, NamedFunction, NsfwAnnotation,
+    NsfwCapability, OcrEngineMeta, OcrIngestMode, OcrIngestRequest, OcrJobAccepted, OcrPage,
+    OcrRegion, OcrResult, OpenAiChatCompletion, OpenAiChatRequest, OpenAiChoice, OpenAiChunk,
+    OpenAiChunkChoice, OpenAiDelta, OpenAiError, OpenAiUsage, OpenScadEngine, OpenScadJobAccepted,
     OpenScadJobCompletion, OpenScadJobCompletionArtifact, OpenScadJobCompletionJob,
     OpenScadJobCompletionStats, OpenScadJobRequest, OpenScadLimitsCapability, OpenScadOutput,
-    ManagedAppList, MemoryCapacity, MemoryGpu, MemoryInfo, MeshExternalCapability,
-    QueueKindCapacity, QueueSnapshot, RecKind, RecognitionEngineMeta, RecognitionFeature,
-    ModelKind, ModelMetadata, ModelModalities, NamedFunction, NsfwAnnotation, NsfwCapability,
-    ModelCapabilities, ModelCatalog, ModelCatalogEntry, ModelComponent, ModelDeleteResult,
-    OcrEngineMeta, OcrIngestMode, OcrIngestRequest, OcrJobAccepted, OcrPage, OcrRegion, OcrResult,
+    OpenScadProp, OutputFormatCapability, Pill, PortDescriptor, PrefixLayoutDiagnostic,
+    PrefixLayoutSpec, QueueCapabilities, QueueJob, QueueKindCapacity, QueueSnapshot, RecKind,
+    RecognitionEngineMeta, RecognitionFeature, RecognitionPage, RecognitionRegion,
+    RecognizeRequest, RecognizeResult, RerankItem, RerankRequest, RerankResult, ResidentModel,
+    ResourceBasis, ResponseFormat, ResponseFormatType, RunningList, RunningModel,
+    SafetensorsMetadata, ScenarioDescriptor, ScenarioDescriptorList, ScopeCapability, ServerInfo,
+    SignedUrlCapability, SpeakerTurn, SpeechRequest, StorageCapability, SynthesizeRequest,
+    TexturePostprocessCapability, TokenizeCapability, TokenizeRequest, TokenizeResponse, ToolCall,
+    ToolCallType, ToolCallingCapability, ToolChoiceSpec, ToolType, Transcript, TranscriptSegment,
+    TranscriptionText, TranscriptionVerbose, UnloadAllResult, UnloadResult, Version, VisionFeature,
+    Voice, VoiceList,
 };
 use rust_embed::Embed;
 use utoipa::OpenApi;
-
-
-// The derive consumes every handler's generated `__path_*` symbol.
-#[allow(clippy::wildcard_imports)]
-};
-
-
-// The derive consumes every handler's generated `__path_*` symbol.
-#[allow(clippy::wildcard_imports)]
-};
-// The derive consumes every handler's generated `__path_*` symbol.
-#[allow(clippy::wildcard_imports)]
-};
-
-
-// The derive consumes every handler's generated `__path_*` symbol.
-#[allow(clippy::wildcard_imports)]
-};
-// The derive consumes every handler's generated `__path_*` symbol.
-#[allow(clippy::wildcard_imports)]
-};
-// The derive consumes every handler's generated `__path_*` symbol.
-#[allow(clippy::wildcard_imports)]
-};
-// The derive consumes every handler's generated `__path_*` symbol.
-#[allow(clippy::wildcard_imports)]
-};
 
 /// Compile-time UI bundle (release always embeds; dev serves from disk instead).
 #[derive(Embed)]
