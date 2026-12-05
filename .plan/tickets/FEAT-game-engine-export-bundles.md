@@ -1,6 +1,6 @@
 # FEAT: Engine-agnostic export bundles
 
-Status: proposed
+Status: in-progress
 Priority: P2
 Epic: epic-game-engine-export
 Owner: unassigned
@@ -31,3 +31,22 @@ code-authored props. Its STL artifact and manifest may feed this bundle after
 mesh QA and Blender processing; it does not create a second bundle schema or
 claim engine import. Loop-lore consumer record:
 `.plan/tickets/TASK-openscad-parametric-render-via-cli-allowlist.md`.
+
+## Outcome
+
+Written, UNVERIFIED (no build/test by operator order). Additive only:
+`EngineBundleProfile`/`EngineBundleManifest` (+ file/glb/texture/role/
+colorspace/report types, `ENGINE_BUNDLE_SCHEMA_VERSION = 1`) in
+`crates/api-types/src/api/jobs_3d.rs` (+ 8 `export_ts` decl lines, the TS
+pin); `crates/server/src/engine_bundle.rs` writer (`write_bundle`: name
+allowlist, manifest-bijection, byte-vs-manifest SHA-256, `.part`+fsync+
+rename, manifest last) + verifier (`verify_bundle`: schema, Bevy
+extension/splat deny, GLB header gate, full re-hash) with inline tests and
+one `#[ignore]` opt-in `gltf-transform validate` test. No routes, no engine
+SDK, no GDScript. Verify with: `cargo test --locked -p honkbox-api-types`
+(regenerates `packages/web-ui/src/gen/api-types.ts`; committed TS is stale
+until then), `cargo test --locked -p honkbox-server --bin honkbox
+engine_bundle`, `bun run check`, `bun run codegen:check`. Risks: synthetic
+GLB unseen by `gltf-transform`/the container walk; `export_ts` drift until
+the api-types tests run; minimal-GLB acceptance by external validators is
+assumed, not observed.

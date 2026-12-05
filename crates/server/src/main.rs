@@ -10,6 +10,7 @@ mod catalog;
 mod config;
 mod container;
 mod downloads;
+mod engine_bundle;
 mod formats;
 mod gguf_merge_cli;
 mod job_journal;

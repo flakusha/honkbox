@@ -404,3 +404,139 @@ pub struct OpenScadJobCompletionStats {
     /// Maximum mesh corner `[x, y, z]`, in millimetres.
     pub max_mm: [f64; 3],
 }
+
+/// Schema version of [`EngineBundleManifest`]; bump on any wire-shape change
+/// so importers can refuse manifests they do not understand.
+pub const ENGINE_BUNDLE_SCHEMA_VERSION: u32 = 1;
+
+/// Engine target profile of an export bundle
+/// (`FEAT-game-engine-export-bundles`). The profile selects the glTF
+/// extension allowlist the verifier enforces: the Bevy profile hard-denies
+/// compression/animation extensions and splat payloads, which ride the
+/// web/Godot profiles only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EngineBundleProfile {
+    /// Godot 4 headless-import target (`godot --headless --import`).
+    Godot,
+    /// Bevy target: strict extension allowlist, no splats.
+    Bevy,
+    /// Web-viewer target: same manifest, splats allowed.
+    Web,
+}
+
+/// One hashed file recorded in an [`EngineBundleManifest`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EngineBundleFile {
+    /// Bundle-relative file name (never a path); `manifest.json` itself is
+    /// never listed.
+    pub name: String,
+    /// Lowercase hex SHA-256 of the file bytes.
+    pub sha256: String,
+}
+
+/// The bundle's glTF payload: hash plus the extension vocabulary the
+/// verifier gates per [`EngineBundleProfile`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EngineBundleGlb {
+    /// Bundle-relative GLB file name (never a path).
+    pub name: String,
+    /// Lowercase hex SHA-256 of the GLB bytes.
+    pub sha256: String,
+    /// `extensionsUsed` vocabulary of the GLB (exact extension names, e.g.
+    /// `"KHR_materials_clearcoat"`); the verifier denies profile-forbidden
+    /// entries by name.
+    pub extensions: Vec<String>,
+}
+
+/// Texture-map role: the per-map contract the Godot importer needs (a
+/// normal map mistagged sRGB double-gammas on import).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EngineTextureRole {
+    /// Base color (sRGB).
+    Albedo,
+    /// Tangent-space normal (linear).
+    Normal,
+    /// Roughness (linear).
+    Roughness,
+    /// Metalness (linear).
+    Metalness,
+    /// Ambient occlusion (linear).
+    Ao,
+    /// Height/displacement (linear).
+    Height,
+    /// Packed occlusion/roughness/metalness (linear).
+    Orm,
+    /// Emissive (sRGB).
+    Emissive,
+}
+
+/// Per-map colorspace: color maps are sRGB, data maps are linear. The
+/// manifest carries it so importers never re-derive it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EngineTextureColorspace {
+    /// Color map (albedo, emissive).
+    Srgb,
+    /// Data map (normal, roughness, metalness, AO, height, ORM).
+    Linear,
+}
+
+/// One texture map in an export bundle.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EngineBundleTexture {
+    /// Bundle-relative file name (never a path).
+    pub name: String,
+    /// Lowercase hex SHA-256 of the file bytes.
+    pub sha256: String,
+    /// Map role (selects the importer slot).
+    pub role: EngineTextureRole,
+    /// Map colorspace (selects the importer decode).
+    pub colorspace: EngineTextureColorspace,
+    /// Map width in pixels.
+    pub width: u32,
+    /// Map height in pixels.
+    pub height: u32,
+}
+
+/// The versioned export-bundle manifest: the `manifest.json` written beside
+/// the artifacts and consumed by loop-lore/Godot (honkbox emits it, never
+/// imports engine projects). Every listed file is hash-pinned; the verifier
+/// re-hashes each one from disk.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EngineBundleManifest {
+    /// Manifest schema version ([`ENGINE_BUNDLE_SCHEMA_VERSION`]).
+    pub schema_version: u32,
+    /// Engine target profile (selects the extension allowlist).
+    pub profile: EngineBundleProfile,
+    /// The bundle's glTF payload.
+    pub glb: EngineBundleGlb,
+    /// PBR texture maps (may be empty for untextured meshes).
+    pub textures: Vec<EngineBundleTexture>,
+    /// Splat payloads (must be empty for the Bevy profile).
+    pub splats: Vec<EngineBundleFile>,
+    /// Producing honkbox version (`CARGO_PKG_VERSION` at write time).
+    pub honkbox_version: String,
+    /// Producing tool and version (e.g. `"blender:4.2"`, `"oiiotool:3.0"`,
+    /// `"honkbox-synthetic:1"` for test fixtures).
+    pub producer: String,
+}
+
+/// The verification result for one bundle directory: what was checked. Any
+/// failure is a typed error, never a partial report — a bundle either
+/// verifies whole or it does not ship.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EngineBundleReport {
+    /// Manifest schema version that verified.
+    pub schema_version: u32,
+    /// Engine target profile that verified.
+    pub profile: EngineBundleProfile,
+    /// Files re-hashed from disk (GLB + textures + splats).
+    pub files_checked: u64,
+}
