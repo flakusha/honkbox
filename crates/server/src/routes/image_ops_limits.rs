@@ -80,8 +80,15 @@ pub(super) fn ora_read_limits(row: &crate::formats::FormatInfo) -> crate::ora::O
 /// `request_id` / `client` string cap, characters.
 pub(super) const IMAGE_OP_ID_MAX_CHARS: usize = 128;
 /// Idempotency memory bounds (TASK-image-ops-command-dto): at most this
-/// many `request_id`s remembered and this many retained response bytes —
-/// oldest-first eviction, so retries replay exactly but memory stays
-/// capped. Failures are never remembered (a retry re-executes).
+/// many `(consumer, grant, attempt)` keys remembered and this many retained
+/// response bytes — least-recently-used eviction, so retries replay exactly
+/// but memory stays capped. Failures are never remembered (a retry
+/// re-executes).
 pub(super) const IMAGE_OP_DEDUP_MAX_ENTRIES: usize = 128;
 pub(super) const IMAGE_OP_DEDUP_MAX_BYTES: usize = 64 * 1024 * 1024;
+/// How long a settled image-op outcome stays replayable
+/// (`TASK-image-ops-idempotency-isolation`): a key idle for this long is
+/// evicted even under both budgets. Reuse of an evicted key re-executes
+/// honestly — a new job and bundle — and a different command under it is
+/// then no longer a conflict.
+pub(super) const IMAGE_OP_DEDUP_TTL: std::time::Duration = std::time::Duration::from_secs(60 * 60);

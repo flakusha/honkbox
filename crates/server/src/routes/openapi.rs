@@ -46,9 +46,16 @@ use honkbox_api_types::{
     ToolCallType, ToolCallingCapability, ToolChoiceSpec, ToolType, Transcript, TranscriptSegment,
     TranscriptionText, TranscriptionVerbose, UnloadAllResult, UnloadResult, Version, VisionFeature,
     Voice, VoiceList,
+    SignedUrlCapability, SpeechRequest, StorageCapability, SynthesizeRequest,
+    ImageOpIdempotencyConflict, ImageOpInput, ImageOpKind, ImageOpOutput, ImageOpRequest,
 };
 use rust_embed::Embed;
 use utoipa::OpenApi;
+
+
+// The derive consumes every handler's generated `__path_*` symbol.
+#[allow(clippy::wildcard_imports)]
+};
 
 /// Compile-time UI bundle (release always embeds; dev serves from disk instead).
 #[derive(Embed)]
@@ -288,6 +295,7 @@ pub struct EmbeddedUi;
         ImageOpRequest,
         ImageOpOutput,
         ImageOpResponse,
+        ImageOpIdempotencyConflict,
         ImageOpsCapability,
         RecKind,
         RecognizeRequest,

@@ -1,18 +1,35 @@
-//! Image-op idempotency ledger: (authenticated consumer, `request_id`) →
-//! settled outcome, bounded on entries AND retained bytes, so retries replay
-//! byte-identically while memory stays capped. The caller supplies the
-//! consumer from the shared scope layer (env NAME, or a bearer-key digest
-//! for legacy unscoped keys); raw credentials never enter the ledger.
+//! Image-op idempotency ledger (`TASK-image-ops-idempotency-isolation`):
+//! `(consumer, grant, attempt)` → settled outcome, bounded on entries AND
+//! retained bytes AND idle age (least-recently-used + TTL), so retries
+//! replay byte-identically while memory stays capped. The caller supplies
+//! the consumer and the grant from the shared scope layer (a registry env
+//! NAME, or a credential digest for legacy and anonymous callers); raw
+//! credentials never enter the ledger.
 
 use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, LazyLock, Mutex};
+use std::time::Instant;
 
 use honkbox_api_types::{ImageOpCommand, ImageOpResponse};
 use salvo::http::StatusCode;
 use sha2::{Digest as _, Sha256};
 use tokio::sync::OnceCell;
 
-use super::image_ops_limits::{IMAGE_OP_DEDUP_MAX_BYTES, IMAGE_OP_DEDUP_MAX_ENTRIES};
+use super::image_ops_limits::{
+    IMAGE_OP_DEDUP_MAX_BYTES, IMAGE_OP_DEDUP_MAX_ENTRIES, IMAGE_OP_DEDUP_TTL,
+};
+
+/// One idempotency key: the registry-checked consumer, the grant that
+/// authorized the call and the client attempt (`request_id`). Every
+/// component is part of the key: another consumer, another grant or another
+/// attempt is another key and can never replay or conflict with this one.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(super) struct ImageOpKey {
+    pub(super) consumer: String,
+    pub(super) grant: String,
+    pub(super) attempt: String,
+}
 
 /// A settled image-op attempt, replayable byte-identical: the completed
 /// response, or the exact error the first attempt answered (status +
@@ -27,8 +44,7 @@ pub(super) struct ImageOpSettled {
 /// One remembered image-op submission: the canonical command hash it
 /// answered and the replayable outcome. Same-hash losers of a same-key
 /// race await the cell (single execution, identical replay); a different
-/// command hash under the same consumer + `request_id` is a conflict, never
-/// silent execution.
+/// command hash under the same key is a conflict, never silent execution.
 pub(super) struct ImageOpDedupEntry {
     command_sha256: [u8; 32],
     /// Approximate retained size of the settled response (set only for
@@ -40,41 +56,62 @@ pub(super) struct ImageOpDedupEntry {
     pub(super) outcome: OnceCell<ImageOpSettled>,
 }
 
-/// The image-op idempotency ledger: (consumer, `request_id`) → entry,
-/// bounded on entries AND retained bytes (oldest-first eviction).
+/// The image-op idempotency ledger: key → entry, bounded on entries,
+/// retained bytes and idle age.
 #[derive(Default)]
 pub(super) struct ImageOpDedup {
-    map: HashMap<(String, String), Arc<ImageOpDedupEntry>>,
-    /// Insertion order for oldest-first eviction (stale keys tolerated).
-    order: VecDeque<(String, String)>,
+    map: HashMap<ImageOpKey, Arc<ImageOpDedupEntry>>,
+    /// Use order, least recent first: every reserve, replay and settlement
+    /// moves its key to the back.
+    order: VecDeque<(ImageOpKey, Instant)>,
 }
 
 /// Outcome of [`ImageOpDedup::reserve`].
 pub(super) enum ImageOpReservation {
     /// Fresh key: this caller participates in the single-flight cell.
     Execute(Arc<ImageOpDedupEntry>),
-    /// Same consumer + key + same canonical command: replay the first outcome.
+    /// Same key + same canonical command: replay the first outcome.
     Replay(Arc<ImageOpDedupEntry>),
-    /// Same consumer + key with a DIFFERENT command: a named 400, never execution.
-    Conflict,
+    /// Same key with a DIFFERENT command: the named 409, never execution.
+    Conflict {
+        /// Digest of the canonical command the key already answered.
+        expected: [u8; 32],
+        /// Digest of the canonical command this request carried.
+        got: [u8; 32],
+    },
 }
 
 impl ImageOpDedup {
-    /// Reserve `(consumer, request_id)` for `command_sha256`. The consumer is
-    /// the bearer digest resolved at the route, never a caller-controlled
-    /// string, so an identical id from another consumer executes afresh.
+    /// Reserve `key` for `command_sha256`: a fresh key executes, the same
+    /// key with the same command replays, the same key with a different
+    /// command conflicts.
     pub(super) fn reserve(
         &mut self,
-        consumer: &str,
-        request_id: &str,
+        key: ImageOpKey,
         command_sha256: [u8; 32],
     ) -> ImageOpReservation {
-        let key = (consumer.to_owned(), request_id.to_owned());
+        self.reserve_at(key, command_sha256, Instant::now())
+    }
+
+    /// [`Self::reserve`] at an explicit clock position (the eviction tests
+    /// drive the TTL through it).
+    pub(super) fn reserve_at(
+        &mut self,
+        key: ImageOpKey,
+        command_sha256: [u8; 32],
+        now: Instant,
+    ) -> ImageOpReservation {
+        self.trim(now);
         if let Some(entry) = self.map.get(&key) {
-            return if entry.command_sha256 == command_sha256 {
-                ImageOpReservation::Replay(Arc::clone(entry))
-            } else {
-                ImageOpReservation::Conflict
+            let remembered = Arc::clone(entry);
+            let answered = entry.command_sha256;
+            self.touch(&key, now);
+            if answered == command_sha256 {
+                return ImageOpReservation::Replay(remembered);
+            }
+            return ImageOpReservation::Conflict {
+                expected: answered,
+                got: command_sha256,
             };
         }
         let entry = Arc::new(ImageOpDedupEntry {
@@ -82,35 +119,70 @@ impl ImageOpDedup {
             retained_bytes: const { std::sync::atomic::AtomicUsize::new(0) },
             outcome: OnceCell::new(),
         });
-        self.map.insert(key.clone(), Arc::clone(&entry));
-        self.order.push_back(key);
-        self.trim();
+        self.touch(&key, now);
+        self.map.insert(key, Arc::clone(&entry));
+        self.trim(now);
         ImageOpReservation::Execute(entry)
     }
 
-    /// Record the retained size of a settled SUCCESS (bounded cache).
-    pub(super) fn remember(&mut self, consumer: &str, request_id: &str, retained_bytes: usize) {
-        let key = (consumer.to_owned(), request_id.to_owned());
-        if let Some(entry) = self.map.get(&key) {
+    /// Record the retained size of a settled SUCCESS (bounded cache). The
+    /// entry's idle age restarts at the settlement.
+    pub(super) fn remember(&mut self, key: &ImageOpKey, retained_bytes: usize) {
+        self.remember_at(key, retained_bytes, Instant::now());
+    }
+
+    /// [`Self::remember`] at an explicit clock position.
+    pub(super) fn remember_at(&mut self, key: &ImageOpKey, retained_bytes: usize, now: Instant) {
+        if let Some(entry) = self.map.get(key) {
             entry
                 .retained_bytes
-                .store(retained_bytes, std::sync::atomic::Ordering::Relaxed);
+                .store(retained_bytes, Ordering::Relaxed);
+            self.touch(key, now);
         }
-        self.trim();
+        self.trim(now);
     }
 
     /// Forget an entry (a FAILED attempt): a genuine retry re-executes.
-    pub(super) fn forget(&mut self, consumer: &str, request_id: &str) {
-        self.map
-            .remove(&(consumer.to_owned(), request_id.to_owned()));
+    pub(super) fn forget(&mut self, key: &ImageOpKey) {
+        self.remove(key);
     }
 
-    /// Evict oldest-first while over either budget.
-    fn trim(&mut self) {
+    /// Move `key` to the most-recently-used end of the use order.
+    fn touch(&mut self, key: &ImageOpKey, now: Instant) {
+        self.order.retain(|(queued, _)| queued != key);
+        self.order.push_back((key.clone(), now));
+    }
+
+    /// Drop `key` from the map and the use order (no stale slot survives).
+    fn remove(&mut self, key: &ImageOpKey) {
+        self.map.remove(key);
+        self.order.retain(|(queued, _)| queued != key);
+    }
+
+    /// Evict what the TTL expired, then the least recently used entries
+    /// while over either budget. An entry whose outcome is not settled yet
+    /// is never expired by age: its executor still owns the single-flight
+    /// cell. Evicted-key reuse re-executes honestly.
+    fn trim(&mut self, now: Instant) {
+        let expired: Vec<ImageOpKey> = self
+            .order
+            .iter()
+            .filter(|(key, touched)| {
+                now.duration_since(*touched) >= IMAGE_OP_DEDUP_TTL
+                    && self
+                        .map
+                        .get(key)
+                        .is_some_and(|entry| entry.outcome.is_initialized())
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in expired {
+            self.remove(&key);
+        }
         while self.map.len() > IMAGE_OP_DEDUP_MAX_ENTRIES
             || self.retained_bytes() > IMAGE_OP_DEDUP_MAX_BYTES
         {
-            let Some(oldest) = self.order.pop_front() else {
+            let Some((oldest, _)) = self.order.pop_front() else {
                 break;
             };
             self.map.remove(&oldest);
@@ -121,11 +193,7 @@ impl ImageOpDedup {
     fn retained_bytes(&self) -> usize {
         self.map
             .values()
-            .map(|entry| {
-                entry
-                    .retained_bytes
-                    .load(std::sync::atomic::Ordering::Relaxed)
-            })
+            .map(|entry| entry.retained_bytes.load(Ordering::Relaxed))
             .sum()
     }
 }
@@ -155,3 +223,7 @@ pub(super) fn sha256_hex(bytes: &[u8]) -> String {
     }
     out
 }
+
+#[cfg(test)]
+#[path = "image_ops_dedup/tests.rs"]
+mod tests;

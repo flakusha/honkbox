@@ -19,11 +19,9 @@ use salvo::prelude::*;
 use crate::routes::AppConfig;
 use crate::routes::COMPRESSION_MIN_BYTES;
 use crate::routes::middleware::{
-    JwtVerdict, constant_time_eq, env_var, insufficient_scope_response, is_probe_exempt,
-    is_signed_content_request, jwt_verdict, mints_read_credential, required_scope,
-    scoped_key_verdict, unauthorized_response,
+    BearerVerdict, bearer_verdict, insufficient_scope_response, is_probe_exempt,
+    is_signed_content_request, presented_key, unauthorized_response,
 };
-use crate::routes::runtime_config;
 
 /// Hoops wrapping API routes, outermost first.
 ///
@@ -62,56 +60,15 @@ impl Handler for RequireBearer {
             return;
         }
 
-        let provided = req
-            .headers()
-            .get(header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| {
-                v.strip_prefix("Bearer ")
-                    .or_else(|| v.strip_prefix("bearer "))
-            })
-            .map(str::trim)
-            .filter(|key| !key.is_empty());
-
-        let (scopes_enabled, scope_map) = runtime_config::scope_facts();
-        if scopes_enabled && !scope_map.is_empty() {
-            let required = required_scope(method, path);
-            if let Some(allowed) = scoped_key_verdict(provided, &scope_map, required) {
-                if !allowed {
-                    crate::salvo_support::respond(res, insufficient_scope_response(required));
-                    ctrl.skip_rest();
-                    return;
-                }
-                if mints_read_credential(method, path)
-                    && !matches!(scoped_key_verdict(provided, &scope_map, "read"), Some(true))
-                {
-                    crate::salvo_support::respond(res, insufficient_scope_response("read"));
-                    ctrl.skip_rest();
-                    return;
-                }
-                return;
-            }
-        }
-
-        let expected = env_var(&self.config.auth.api_key_env).filter(|key| !key.is_empty());
-        let ok = matches!((expected, provided), (Some(e), Some(p)) if constant_time_eq(e.as_bytes(), p.as_bytes()));
-        if ok {
-            return;
-        }
-
-        // JWT arm (additive): off unless `[auth] jwt_*` configures material,
-        // so the env-key path above stays byte-for-byte unchanged when it is
-        // unconfigured. Fail-closed: any bad token falls through to the 401.
-        match jwt_verdict(provided, &self.config.auth.jwt, method, path).await {
-            JwtVerdict::Pass => return,
-            JwtVerdict::Forbidden(scope) => {
-                crate::salvo_support::respond(res, insufficient_scope_response(scope));
-                ctrl.skip_rest();
-                return;
-            }
-            JwtVerdict::Reject => {}
-        }
-        crate::salvo_support::respond(res, unauthorized_response());
+        // One decision function for the whole bearer layer: the image-ops
+        // idempotency identity resolves through the same one.
+        let refusal =
+            match bearer_verdict(&self.config, method, path, presented_key(req.headers())).await {
+                BearerVerdict::Open | BearerVerdict::Trusted => return,
+                BearerVerdict::Forbidden(required) => insufficient_scope_response(required),
+                BearerVerdict::Unknown => unauthorized_response(),
+            };
+        crate::salvo_support::respond(res, refusal);
         ctrl.skip_rest();
     }
 }

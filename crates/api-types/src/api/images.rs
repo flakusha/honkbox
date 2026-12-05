@@ -1,6 +1,7 @@
 //! DTOs split out of the crate root; re-exported there for a flat API.
 
 use super::{Deserialize, Serialize, TS, ToSchema};
+use crate::OpenAiErrorDetail;
 
 /// `POST /v1/images/generations` request (REQ-10). `OpenAI` shape: `prompt`
 /// required; `model` optional (server default SD pipeline); `size` is
@@ -488,13 +489,17 @@ pub struct ImageOpArtifact {
 /// out-of-range params, oversized batches, and malformed inputs are named
 /// 400s — defaults never silently repair an explicit request.
 ///
-/// `request_id` deduplicates retries for one authenticated consumer: the
-/// dedup key is (consumer scope env name, `request_id`) with the canonical
-/// command hash checked separately (command + inputs + output format +
-/// compression; the self-declared `client` and `request_id` are excluded).
-/// The same consumer resending the same command replays the first job's
-/// response; a different command under the same key is a named 400, and a
-/// different consumer never replays this one's work.
+/// `request_id` is the ATTEMPT of the idempotency key: the ledger is keyed
+/// on the `(consumer, grant, request_id)` triple and checks the canonical
+/// command hash separately (command + inputs + output format + compression;
+/// the self-declared `client` and `request_id` are excluded). The consumer
+/// is the registry-checked caller and `grant` the scope that authorized the
+/// write; both are resolved before the ledger is touched, so an unknown
+/// credential (401) or a missing grant (403) never creates an entry. The
+/// same triple resending the same command replays the first job's response;
+/// a different command under the same triple is `409 idempotency-conflict`
+/// with `expected_hash` and `got_hash`; another consumer, grant or attempt
+/// never replays this one's work. Reuse of an evicted key re-executes.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ImageOpRequest {
@@ -518,8 +523,9 @@ pub struct ImageOpRequest {
     /// present. Never interpreted, never a credential.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client: Option<String>,
-    /// Caller-chosen idempotency key, `1..=128` chars. Required so every
-    /// submission is retry-safe by construction.
+    /// The idempotency attempt, `1..=128` characters of `[A-Za-z0-9_-]` (a
+    /// client counter or uuid). Opaque to the server: never parsed. Required
+    /// so every submission is retry-safe by construction.
     pub request_id: String,
 }
 
@@ -567,6 +573,20 @@ pub struct ImageOpResponse {
     /// handles are absent.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub warnings: Option<Vec<String>>,
+}
+
+/// `409 idempotency-conflict` body for `POST /v1/image-ops`: the OpenAI-shaped
+/// error envelope (`code: "idempotency-conflict"`, `param: "request_id"`)
+/// with, beside it, the two lowercase-hex SHA-256 digests of the canonical
+/// command bytes that disagreed.
+#[derive(Debug, Clone, PartialEq, Serialize, TS, ToSchema)]
+pub struct ImageOpIdempotencyConflict {
+    /// The error detail.
+    pub error: OpenAiErrorDetail,
+    /// SHA-256 of the canonical command the key already answered.
+    pub expected_hash: String,
+    /// SHA-256 of the canonical command this request carried.
+    pub got_hash: String,
 }
 
 /// Image-ops capability (`Capabilities::image_ops`): the supported op

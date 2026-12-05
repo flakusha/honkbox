@@ -1,6 +1,6 @@
 use std::{collections::HashMap, time::Instant};
 
-use salvo::http::{HeaderMap, StatusCode, header};
+use salvo::http::{HeaderMap, StatusCode};
 use salvo::prelude::*;
 
 use jsonwebtoken::{Algorithm, DecodingKey, Validation};
@@ -116,20 +116,16 @@ pub(crate) fn scoped_key_verdict(
 /// handler, so the namespace is shared. No header at all (auth-off dev/test)
 /// shares a single anonymous consumer.
 pub(crate) fn consumer_id(headers: &HeaderMap) -> String {
-    let presented = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| {
-            value
-                .strip_prefix("Bearer ")
-                .or_else(|| value.strip_prefix("bearer "))
-        })
-        .map(str::trim)
-        .filter(|key| !key.is_empty());
-    let (enabled, scope_map) = runtime_config::scope_facts();
-    if enabled
-        && !scope_map.is_empty()
-        && let Some((env_name, _)) = scoped_key_match(presented, &scope_map, "write")
+    let (_, scope_map) = runtime_config::scope_facts();
+    consumer_id_for(presented_key(headers), &scope_map)
+}
+
+/// [`consumer_id`] for a presented credential and an explicit scope
+/// registry: the matched scope env NAME, else the sha256 of the credential
+/// (of `anonymous` when none was presented).
+fn consumer_id_for(presented: Option<&str>, scope_map: &[(String, Vec<String>)]) -> String {
+    if !scope_map.is_empty()
+        && let Some((env_name, _)) = scoped_key_match(presented, scope_map, "write")
     {
         return env_name.to_owned();
     }
@@ -427,6 +423,17 @@ struct JwkEntry {
     #[serde(default)]
     e: Option<String>,
 }
+
+/// The bearer layer decision, shared by the Salvo hoop and the
+/// image-ops idempotency identity.
+#[path = "middleware/bearer_verdict.rs"]
+mod bearer_verdict;
+/// The image-ops idempotency identity (TASK-image-ops-idempotency-isolation).
+#[path = "middleware/image_ops_identity.rs"]
+mod image_ops_identity;
+
+pub(crate) use self::bearer_verdict::{BearerVerdict, bearer_verdict, presented_key};
+pub(crate) use self::image_ops_identity::{IdentityRefusal, ImageOpIdentity, image_op_identity};
 
 #[cfg(test)]
 #[path = "middleware/tests.rs"]

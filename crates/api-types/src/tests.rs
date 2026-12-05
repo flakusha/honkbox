@@ -151,6 +151,7 @@ fn export_ts() {
         ImageOpRequest::decl(&config),
         ImageOpOutput::decl(&config),
         ImageOpResponse::decl(&config),
+        ImageOpIdempotencyConflict::decl(&config),
         ImageOpsCapability::decl(&config),
         SpeechRequest::decl(&config),
         TranscriptSegment::decl(&config),

@@ -410,10 +410,24 @@ async fn idempotent_retry_replays_first_response() {
     std::fs::remove_dir_all(&data_dir).ok();
 }
 
-/// Same `request_id`, different command: a named 400 conflict, and the
+/// The `409 idempotency-conflict` shape: the envelope names the attempt and
+/// the two canonical command digests travel beside it, different by definition.
+fn assert_idempotency_conflict(body: &Value) {
+    assert_eq!(body["error"]["code"], "idempotency-conflict", "{body}");
+    assert_eq!(body["error"]["param"], "request_id", "{body}");
+    let hash = |field: &str| {
+        body[field]
+            .as_str()
+            .filter(|value| value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
+            .unwrap_or_else(|| panic!("{field} is not a sha256 hex digest: {body}"))
+    };
+    assert_ne!(hash("expected_hash"), hash("got_hash"), "{body}");
+}
+
+/// Same `request_id`, different command: a named 409 conflict, and the
 /// conflicting command did NOT execute (the original bundle is untouched).
 #[tokio::test]
-async fn request_id_reuse_with_different_command_is_400() {
+async fn request_id_reuse_with_different_command_is_409() {
     let data_dir = fresh_data_dir("conflict");
     let app = app_with(Some(&data_dir)).await;
     let (status, _, first) =
@@ -428,11 +442,8 @@ async fn request_id_reuse_with_different_command_is_400() {
         }),
     )
     .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{conflict}");
-    assert_eq!(
-        conflict["error"]["code"], "image_op_request_id_conflict",
-        "{conflict}"
-    );
+    assert_eq!(status, StatusCode::CONFLICT, "{conflict}");
+    assert_idempotency_conflict(&conflict);
     assert!(sole_bundle(&data_dir).is_dir());
     std::fs::remove_dir_all(&data_dir).ok();
 }
@@ -1343,11 +1354,8 @@ async fn dedup_is_scoped_by_authenticated_consumer() {
         "Bearer alpha-key",
     )
     .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{conflict}");
-    assert_eq!(
-        conflict["error"]["code"], "image_op_request_id_conflict",
-        "{conflict}"
-    );
+    assert_eq!(status, StatusCode::CONFLICT, "{conflict}");
+    assert_idempotency_conflict(&conflict);
 
     let (status, _, other) = image_ops_with_auth(&app, request, "Bearer beta-key").await;
     assert_eq!(status, StatusCode::OK, "{other}");

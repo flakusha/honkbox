@@ -235,8 +235,10 @@ async fn foreign_consumer_never_replays_or_conflicts() {
 
     // Within beta, the original command under the same key is now a conflict.
     let (status, conflict) = post(&app, resize, Some("Bearer beta-key")).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{conflict}");
-    assert_eq!(conflict["error"]["code"], "image_op_request_id_conflict");
+    assert_eq!(status, StatusCode::CONFLICT, "{conflict}");
+    assert_eq!(conflict["error"]["code"], "idempotency-conflict");
+    let hash = |field: &str| conflict[field].as_str().expect("sha256 hex digest");
+    assert_ne!(hash("expected_hash"), hash("got_hash"), "{conflict}");
 
     std::fs::remove_dir_all(&data_dir).ok();
 }
