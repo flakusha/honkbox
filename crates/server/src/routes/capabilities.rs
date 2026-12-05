@@ -373,6 +373,11 @@ pub(crate) fn capabilities_document(config: &super::AppConfig) -> Capabilities {
             // routes (`resolve_loras`); the contract test cross-checks the
             // flag against the generated OpenAPI paths.
             lora: true,
+            // Per-request vae/clip files: applied by the sd-cpp pipeline
+            // only (`resolve_vae_clip` answers `vae_clip_unsupported` for
+            // everything else) — the flag is the same backend truth, so the
+            // document and the admission gate cannot drift.
+            vae_clip: config.sd.backend_id() == honkbox_sd_core::SD_CPP_BACKEND_ID,
             // No video job class exists; the FEAT ticket pins this `false`.
             video: false,
             // No system-one decision endpoint exists yet; the flag stays

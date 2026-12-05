@@ -168,6 +168,20 @@ pub struct ImagesGenerationRequest {
     /// Only meaningful with `controlnet` + `control_image`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub control_type: Option<String>,
+    /// Optional standalone VAE slug (alias or catalog slug, resolved like
+    /// the CLI `--vae` path: kind-agnostic, license-gated); passed into
+    /// `Txt2ImgRequest.vae`. Omitted = the checkpoint's own VAE. Unknown
+    /// slugs are a 404 naming the slug; backends that cannot apply a VAE
+    /// override answer a named 501 (`vae_clip_unsupported`), never a silent
+    /// ignore.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vae: Option<String>,
+    /// Optional text-encoder slug (alias or catalog slug, resolved like the
+    /// CLI `--clip` path: kind-agnostic, license-gated); passed into
+    /// `Txt2ImgRequest.clip`. Omitted = the checkpoint's bundled
+    /// encoders. Same 404/501 contract as `vae`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clip: Option<String>,
 }
 
 /// Closed parameter-axis vocabulary for grid sweeps (`TASK-grid-sweep-axes`).

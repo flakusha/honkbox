@@ -74,7 +74,8 @@ mod texture_postprocess;
 #[path = "support/listener.rs"]
 mod listener;
 
-use std::sync::{Arc, LazyLock, RwLock};
+use std::path::PathBuf;
+use std::sync::{Arc, LazyLock, Mutex, RwLock};
 
 use base64::Engine as _;
 use honkbox_api_types::{ModelCapabilities, ModelCatalog, ModelCatalogEntry, ModelKind};
@@ -733,6 +734,130 @@ async fn unknown_lora_slug_is_400() {
     }
 }
 
+/// One standalone-VAE catalog entry (registry-scan shape).
+fn vae_entry(id: &str) -> ModelCatalogEntry {
+    ModelCatalogEntry {
+        kind: ModelKind::Vae,
+        capabilities: ModelCapabilities::for_kind(ModelKind::Vae),
+        category: "vae".to_owned(),
+        ..sd_entry(id)
+    }
+}
+
+/// sd-cpp-tagged double: records the split-component paths the real engine
+/// would consume, strips them, then renders stub pixels (the double proves
+/// HTTP plumbing, not vendor sampling).
+struct FakeSdCpp {
+    seen: Arc<Mutex<Vec<(Option<PathBuf>, Option<PathBuf>)>>>,
+}
+
+impl honkbox_sd_core::SdPipeline for FakeSdCpp {
+    fn generate(
+        &self,
+        req: &honkbox_sd_core::Txt2ImgRequest,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<honkbox_sd_core::GeneratedImage, honkbox_sd_core::SdError> {
+        self.seen
+            .lock()
+            .expect("seen")
+            .push((req.vae.clone(), req.clip.clone()));
+        let mut stripped = req.clone();
+        stripped.vae = None;
+        stripped.clip = None;
+        honkbox_sd_core::SdPipeline::generate(&honkbox_sd_core::StubPipeline, &stripped, cancel)
+    }
+
+    fn backend_id(&self) -> &'static str {
+        honkbox_sd_core::SD_CPP_BACKEND_ID
+    }
+}
+
+/// Unknown `vae`/`clip` slugs are a 404 naming the slug — before any engine
+/// admission. Resolution is kind-agnostic (the CLI rule): a known SD slug
+/// resolves as a `clip` file.
+#[tokio::test]
+async fn unknown_vae_or_clip_slug_is_404() {
+    let _slot = SLOT_LOCK.lock().await;
+    let catalog = catalog_with(&[
+        sd_entry("comfy:f.safetensors"),
+        vae_entry("comfy:vae/vae.safetensors"),
+    ]);
+    let app = app_with(catalog, None).await;
+    for (field, slug, code) in [
+        ("vae", "comfy:vae/missing.safetensors", "unknown_vae"),
+        ("clip", "comfy:clip/missing.safetensors", "unknown_clip"),
+    ] {
+        let mut request = json!({"prompt": "hi"});
+        request[field] = json!(slug);
+        let (status, body) = images(&app, request).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{field} {slug}: {body}");
+        assert_eq!(body["error"]["code"], code, "{field} {slug}: {body}");
+    }
+    // Whitespace-only is omitted: renders like today on the stub backend.
+    let (status, _) = images(&app, json!({"prompt": "hi", "vae": "  "})).await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+/// Valid `vae`/`clip` slugs on the stub backend are a 501 naming the
+/// feature — the stub has no split-component branch, so the request is
+/// refused rather than rendered without its files.
+#[tokio::test]
+async fn vae_clip_on_stub_is_501() {
+    let _slot = SLOT_LOCK.lock().await;
+    let catalog = catalog_with(&[
+        sd_entry("comfy:f.safetensors"),
+        vae_entry("comfy:vae/vae.safetensors"),
+    ]);
+    let (status, body) = images(
+        &app_with(catalog, None).await,
+        json!({
+            "prompt": "hi",
+            "vae": "comfy:vae/vae.safetensors",
+            "clip": "comfy:f.safetensors",
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{body}");
+    assert_eq!(body["error"]["code"], "vae_clip_unsupported", "{body}");
+}
+
+/// The sd-cpp-tagged pipeline receives the resolved split-component paths
+/// (HTTP plumbing proof); the stub-tagged one never gets that far.
+#[tokio::test]
+async fn vae_clip_paths_reach_sd_cpp_tagged_pipeline() {
+    let _slot = SLOT_LOCK.lock().await;
+    let catalog = catalog_with(&[
+        sd_entry("comfy:f.safetensors"),
+        vae_entry("comfy:vae/vae.safetensors"),
+    ]);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let app = app_with_sd(
+        catalog,
+        None,
+        Arc::new(FakeSdCpp {
+            seen: Arc::clone(&seen),
+        }),
+    )
+    .await;
+    let (status, _) = images(
+        &app,
+        json!({
+            "prompt": "hi",
+            "vae": "comfy:vae/vae.safetensors",
+            "clip": "comfy:f.safetensors",
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let seen = seen.lock().expect("seen");
+    assert_eq!(
+        seen.as_slice(),
+        [(
+            Some(PathBuf::from("/models/comfy:vae/vae.safetensors")),
+            Some(PathBuf::from("/models/comfy:f.safetensors")),
+        )]
+    );
+}
 /// More than two adapters per request is a documented 400 (`too_many_loras`).
 #[tokio::test]
 async fn too_many_loras_is_400() {

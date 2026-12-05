@@ -23,7 +23,7 @@ use super::images_generate::{
     write_generation_bundle_strict_with_media, write_generation_bundle_with_media,
 };
 use super::images_inputs::{
-    DeliveryMode, parse_output_format, resolve_loras, validate_prompt_safety,
+    DeliveryMode, parse_output_format, resolve_loras, resolve_vae_clip, validate_prompt_safety,
 };
 use super::images_recipe::{base_model_of, resolve_sd_model, validate_recipe};
 use super::openai_constraints::openai_error_response;
@@ -115,6 +115,12 @@ pub(crate) struct ImageEditUpload {
     /// form field and resolved by [`resolve_loras`] — no separate edits-side
     /// validation.
     pub(super) loras: Option<Vec<ImagesLora>>,
+    /// Optional standalone VAE slug (alias or catalog slug, resolved like
+    /// the CLI `--vae` path).
+    pub(super) vae: Option<String>,
+    /// Optional text-encoder slug (alias or catalog slug, resolved like the
+    /// CLI `--clip` path).
+    pub(super) clip: Option<String>,
 }
 
 /// Collect the multipart fields. Unknown fields are ignored (client SDKs
@@ -138,6 +144,8 @@ async fn parse_image_edit_upload(req: &mut Request) -> Result<ImageEditUpload, R
         output_format: None,
         output_compression: None,
         loras: None,
+        vae: None,
+        clip: None,
     };
     let payload = req
         .payload_with_max_size(usize::MAX)
@@ -179,7 +187,7 @@ async fn parse_image_edit_upload(req: &mut Request) -> Result<ImageEditUpload, R
             }
             "prompt" | "model" | "size" | "recipe" | "sampler" | "scheduler"
             | "negative_prompt" | "strength" | "cfg_scale" | "seed" | "steps" | "output_format"
-            | "output_compression" | "loras" => {
+            | "output_compression" | "loras" | "vae" | "clip" => {
                 let text = field
                     .text()
                     .await
@@ -199,7 +207,7 @@ fn set_edit_field(edit: &mut ImageEditUpload, name: &str, text: &str) -> Result<
     let value = text.trim().to_owned();
     match name {
         "prompt" | "model" | "size" | "recipe" | "sampler" | "scheduler" | "negative_prompt"
-        | "output_format" => {
+        | "output_format" | "vae" | "clip" => {
             let value = (!value.is_empty()).then_some(value);
             match name {
                 "prompt" => edit.prompt = value,
@@ -209,6 +217,8 @@ fn set_edit_field(edit: &mut ImageEditUpload, name: &str, text: &str) -> Result<
                 "sampler" => edit.sampler = value,
                 "scheduler" => edit.scheduler = value,
                 "output_format" => edit.output_format = value,
+                "vae" => edit.vae = value,
+                "clip" => edit.clip = value,
                 _ => edit.negative_prompt = value,
             }
         }
@@ -505,6 +515,21 @@ pub(crate) async fn post_images_edits(
             Some(refusal.code()),
         );
     }
+    // Optional split-component files (vae/clip slugs): the same
+    // kind-agnostic resolution as generations, before the GPU slot — an
+    // unknown slug is a 404 naming it, a pipeline without a
+    // split-component branch gets the named 501.
+    let (vae_path, clip_path) = match resolve_vae_clip(
+        edit.vae.as_deref(),
+        edit.clip.as_deref(),
+        &catalog,
+        config.sd.as_ref(),
+    ) {
+        Ok(paths) => paths,
+        Err((status, message, code)) => {
+            return openai_error_response(status, message, Some(code));
+        }
+    };
     // Admission first, registration second: a 429 has no job or `X-Job-Id`.
     // Edits stay non-interruptible (`false`), like the never-cancelled
     // token passed to the pipeline below.
@@ -570,8 +595,8 @@ pub(crate) async fn post_images_edits(
             width,
             height,
             model_slug: slug.clone(),
-            clip: None,
-            vae: None,
+            clip: clip_path.clone(),
+            vae: vae_path.clone(),
             sampler: Some(recipe.sampler),
             scheduler: Some(recipe.scheduler),
             cfg_scale: Some(recipe.cfg_scale),

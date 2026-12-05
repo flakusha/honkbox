@@ -531,6 +531,9 @@ pub trait SdPipeline: Send + Sync {
 /// — they only affect the real `SdCppPipeline` backend. Callers that need
 /// control inputs applied must check the backend (the HTTP surface answers
 /// `controlnet_unsupported` instead of rendering uncontrolled).
+/// Split-component files (`vae`/`clip`) are REFUSED, not ignored: a stub
+/// render cannot apply them, and a silent ignore would misrepresent the
+/// output — [`SdError::UnsupportedConditioning`] names the field.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct StubPipeline;
 
@@ -551,6 +554,19 @@ impl SdPipeline for StubPipeline {
         check_dimensions(req.width, req.height)?;
         if cancel.load(Ordering::Acquire) {
             return Err(SdError::Cancelled);
+        }
+        // Engine-side selection: only the real backend has a
+        // split-component branch, so the stub refuses rather than silently
+        // rendering without the requested files.
+        if req.vae.is_some() {
+            return Err(SdError::UnsupportedConditioning {
+                field: "vae".to_owned(),
+            });
+        }
+        if req.clip.is_some() {
+            return Err(SdError::UnsupportedConditioning {
+                field: "clip".to_owned(),
+            });
         }
         let mut rgba = vec![0u8; req.width as usize * req.height as usize * 4];
         let row_len = req.width as usize * 4;

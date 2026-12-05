@@ -33,6 +33,7 @@ features.spec_decoding.max_draft
 features.spec_decoding.modes
 features.texture_postprocess
 features.vad
+features.vae_clip
 features.video
 features.vision.built
 features.vision.models

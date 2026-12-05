@@ -19,7 +19,9 @@ use salvo::prelude::{Depot, Json, Request, Response};
 
 use super::chat_prep::{admit_then_register, with_job_id};
 use super::images_controlnet::resolve_controlnet;
-use super::images_inputs::{DeliveryMode, resolve_loras, validate_batch, validate_images_request};
+use super::images_inputs::{
+    DeliveryMode, resolve_loras, resolve_vae_clip, validate_batch, validate_images_request,
+};
 use super::images_recipe::{base_model_of, resolve_sd_model};
 use super::request_cache::{CacheKey, RequestCache};
 use super::{AppConfig, epoch_secs, resolve_model_entry};
@@ -799,6 +801,21 @@ pub(crate) async fn post_images_generations(
     if let Some(response) = controlnet_refusal {
         return response;
     }
+    // Optional split-component files (vae/clip slugs): kind-agnostic,
+    // license-gated, answered before the GPU slot — an unknown slug is a
+    // 404 naming it, and a pipeline without a split-component branch gets
+    // the named 501. No engine starts on any of these paths.
+    let (vae_path, clip_path) = match resolve_vae_clip(
+        req.vae.as_deref(),
+        req.clip.as_deref(),
+        &catalog,
+        config.sd.as_ref(),
+    ) {
+        Ok(paths) => paths,
+        Err((status, message, code)) => {
+            return super::openai_error_response(status, message, Some(code));
+        }
+    };
     let slug: String = match req
         .model
         .as_deref()
@@ -985,8 +1002,8 @@ pub(crate) async fn post_images_generations(
             width,
             height,
             model_slug: cell_slug.to_owned(),
-            clip: None,
-            vae: None,
+            clip: clip_path.clone(),
+            vae: vae_path.clone(),
             sampler: Some(cell_sampler),
             scheduler: Some(recipe.scheduler),
             cfg_scale: Some(cell_cfg),

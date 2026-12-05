@@ -265,6 +265,11 @@ pub struct FeatureFlags {
     pub controlnet: ControlNetFeature,
     /// Per-request `LoRA` stacks on image generations AND edits.
     pub lora: bool,
+    /// Per-request `vae`/`clip` split-component files on image generations
+    /// AND edits. `true` only when the configured SD pipeline applies them
+    /// (the sd-cpp backend); otherwise valid slugs get the named 501
+    /// (`vae_clip_unsupported`) and this flag is `false`.
+    pub vae_clip: bool,
     /// Video generation. Always `false` today — there is no video job
     /// class; a client must not probe for video routes.
     pub video: bool,

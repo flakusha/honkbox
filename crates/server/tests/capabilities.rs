@@ -548,6 +548,19 @@ async fn controlnet_flag_agrees_with_backend_and_catalog() {
     assert_eq!(doc["features"]["controlnet"]["available"], false);
 }
 
+/// `vae`/`clip` honesty: the flag is `true` only when the configured SD
+/// pipeline applies split-component files (sd-cpp backend tag); the stub
+/// backend (which answers the named 501 for valid slugs) advertises `false`.
+#[tokio::test]
+async fn vae_clip_flag_agrees_with_backend() {
+    let app = app_with(catalog_with(&[]));
+    let doc = get_capabilities(&app).await;
+    assert_eq!(doc["features"]["vae_clip"], false);
+
+    let router = Arc::new(base_config(catalog_with(&[]), Arc::new(FakeSdCpp)));
+    let doc = get_capabilities(&router).await;
+    assert_eq!(doc["features"]["vae_clip"], true);
+}
 /// Formats are derived from the compiled encoders (sd-core
 /// `OutputFormat::ALL` + the JPEG-only compression knob) and the router
 /// body limit; every advertised write format must round-trip through the
@@ -627,6 +640,7 @@ async fn flags_cross_check_the_openapi_document() {
     assert_eq!(doc["features"]["jobs"], true);
     assert_eq!(doc["features"]["events"], true);
     assert_eq!(doc["features"]["lora"], true);
+    assert_eq!(doc["features"]["vae_clip"], false);
     assert_eq!(doc["features"]["video"], false);
     assert_eq!(doc["features"]["decisions"], false);
 

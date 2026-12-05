@@ -867,6 +867,50 @@ async fn edits_unknown_lora_slug_is_400() {
     }
 }
 
+/// One standalone-VAE catalog entry (registry-scan shape).
+fn vae_entry(id: &str) -> ModelCatalogEntry {
+    ModelCatalogEntry {
+        kind: ModelKind::Vae,
+        capabilities: ModelCapabilities::for_kind(ModelKind::Vae),
+        category: "vae".to_owned(),
+        ..sd_entry(id)
+    }
+}
+
+/// An unknown `vae` slug is a 404 naming it; a valid pair on the stub
+/// backend is the named 501 (no split-component branch) — the same
+/// resolution the generations route rides, with no edits-side duplicates.
+#[tokio::test]
+async fn edits_vae_clip_unknown_is_404_and_stub_is_501() {
+    let _slot = SLOT_LOCK.lock().await;
+    let mut catalog = catalog_with(&[sd_entry("comfy:f.safetensors")]);
+    catalog.data.push(vae_entry("comfy:vae/vae.safetensors"));
+    let app = app_with(catalog, None).await;
+    let image = || png_part("image", png_bytes(4, 4));
+    let (status, body) = edits(
+        &app,
+        &[
+            image(),
+            part("prompt", "redo this"),
+            part("vae", "comfy:vae/missing.safetensors"),
+        ],
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["error"]["code"], "unknown_vae", "{body}");
+    let (status, body) = edits(
+        &app,
+        &[
+            image(),
+            part("prompt", "redo this"),
+            part("vae", "comfy:vae/vae.safetensors"),
+            part("clip", "comfy:f.safetensors"),
+        ],
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{body}");
+    assert_eq!(body["error"]["code"], "vae_clip_unsupported", "{body}");
+}
 /// A known SDXL `LoRA` on an SD1.5 checkpoint is refused before GPU work.
 #[tokio::test]
 async fn known_base_model_mismatch_is_400() {

@@ -393,6 +393,83 @@ pub(super) fn resolve_loras(
     Ok((refs, records, warnings))
 }
 
+/// Optional `vae`/`clip` slugs on the image routes
+/// (`TASK-http-vae-clip-slots`): alias-or-slug over the whole catalog — the
+/// same kind-agnostic rule as the CLI `--vae`/`--clip` path — license-gated
+/// like models and `LoRA`s. Whitespace-only is omitted (byte-identical to
+/// today). `Err` is (status, message, code): `unknown_vae`/`unknown_clip`
+/// are 404s naming the slug (answered before any engine admission, so no
+/// engine starts); `model_license_*` refusals keep the model path's 412;
+/// pipelines without a split-component branch (everything but sd-cpp) get
+/// the named 501 — a render without the requested files would misrepresent
+/// the output.
+pub(super) fn resolve_vae_clip(
+    vae: Option<&str>,
+    clip: Option<&str>,
+    catalog: &ModelCatalog,
+    pipeline: &dyn honkbox_sd_core::SdPipeline,
+) -> Result<(Option<PathBuf>, Option<PathBuf>), (salvo::http::StatusCode, String, &'static str)> {
+    use salvo::http::StatusCode;
+    let resolve = |field: &'static str,
+                   code: &'static str,
+                   slug: &str|
+     -> Result<PathBuf, (StatusCode, String, &'static str)> {
+        let Some(entry) = super::resolve_model_entry(slug.trim(), catalog) else {
+            return Err((
+                StatusCode::NOT_FOUND,
+                format!(
+                    "unknown {field} {slug:?}: not a model catalog slug or alias (see GET /v1/models)"
+                ),
+                code,
+            ));
+        };
+        if let Err(refusal) =
+            crate::catalog::license_gate::gate(&entry.slug, catalog, crate::config::licenses())
+        {
+            let status = if refusal.code().starts_with("model_license_") {
+                StatusCode::PRECONDITION_FAILED
+            } else {
+                StatusCode::BAD_REQUEST
+            };
+            return Err((status, refusal.message(), refusal.code()));
+        }
+        Ok(PathBuf::from(&entry.path))
+    };
+    let vae_path = vae
+        .map(str::trim)
+        .filter(|slug| !slug.is_empty())
+        .map(|slug| resolve("vae", "unknown_vae", slug))
+        .transpose()?;
+    let clip_path = clip
+        .map(str::trim)
+        .filter(|slug| !slug.is_empty())
+        .map(|slug| resolve("clip", "unknown_clip", slug))
+        .transpose()?;
+    if (vae_path.is_some() || clip_path.is_some())
+        && pipeline.backend_id() != honkbox_sd_core::SD_CPP_BACKEND_ID
+    {
+        let fields = match (&vae_path, &clip_path) {
+            (Some(_), Some(_)) => "vae, clip",
+            (Some(_), None) => "vae",
+            _ => "clip",
+        };
+        let (verb, pronoun) = if fields == "vae, clip" {
+            ("are", "them")
+        } else {
+            ("is", "it")
+        };
+        return Err((
+            StatusCode::NOT_IMPLEMENTED,
+            format!(
+                "{fields} {verb} accepted and validated but not applied: the configured {:?} pipeline has no split-component branch — the request is refused rather than rendered without {pronoun}",
+                pipeline.backend_id()
+            ),
+            "vae_clip_unsupported",
+        ));
+    }
+    Ok((vae_path, clip_path))
+}
+
 #[cfg(test)]
 #[path = "images_inputs/tests.rs"]
 mod tests;

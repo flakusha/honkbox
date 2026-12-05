@@ -1,6 +1,6 @@
 # TASK: Optional vae/clip slugs on HTTP image endpoints
 
-Status: proposed
+Status: in-progress
 Priority: P2
 Epic: epic-sd-native-backend
 Owner: unassigned
@@ -21,3 +21,25 @@ Resources: per-test temp dirs, port 0, `StubSd`; no GPU, no model downloads
 - [ ] VAE tiling behavior unchanged; no new dependency, no bundled weights.
 
 [UNKNOWN] Whether `clip` override is honored by all backends — pass through where supported, named 501 where the backend refuses.
+
+## Outcome
+
+Written, UNVERIFIED (no build/test by operator order). Additive only:
+optional `vae`/`clip` on `ImagesGenerationRequest` (DTO, kind-agnostic
+like the CLI) + `ImageEditUpload` multipart fields; `resolve_vae_clip` in
+`routes/images_inputs.rs` (catalog resolution, license gate, 404 unknown /
+412 license / 501 `vae_clip_unsupported` for non-sd-cpp, all before engine
+admission); pass-through into both `Txt2ImgRequest` sites;
+`StubPipeline` refuses set `vae`/`clip` with `UnsupportedConditioning`
+(engine-side selection); additive `features.vae_clip` in `Capabilities`
+(sd-cpp truth). Tests: 404/501/pass-through + whitespace-omitted
+(generations), 404/501 (edits), flag agreement + cross-check pin,
+`capabilities-v1.paths` leaf added. Omitted slugs render byte-identically
+(`None` flows as before; cache key covers the new fields via the request
+hash). Verify with: `cargo test --locked -p honkbox-server --bin honkbox`,
+`--test images --test edits --test capabilities`, `bun run codegen:check`
+(regenerates `packages/web-ui/src/gen/api-types.ts`, stale until then),
+`bun run check`. Risks: clip-on-stub semantics is the ticket's [UNKNOWN]
+— resolved as 501 for every non-sd-cpp backend including ash; `clip` kind
+is deliberately unrestricted (CLI parity); GDScript-adjacent spellings
+n/a.
