@@ -8,8 +8,8 @@ use honkbox_api_types::{
     AudioCppCapabilities, AuthCapabilities, Capabilities, CompressionRange, ControlNetFeature,
     FeatureFlags, FormatLimits, Formats, ImageOpKind, ImageOpsCapability, LicenseCapability,
     LicenseSummaryRow, ModelKind, OutputFormatCapability, QueueCapabilities, QueueKindCapacity,
-    RecognitionFeature, ServerInfo, SpecDecodingCapability, StorageCapability, TokenizeCapability,
-    ToolCallingCapability, VisionFeature,
+    TokenizeCapability, ToolCallingCapability, VisionFeature,
+    RealtimeTransport, RecognitionFeature, ServerInfo, SpecDecodingCapability, StorageCapability,
 };
 use honkbox_audio_worker::{
     AUDIOCPP_COMPILED, AUDIOCPP_DIAR_FAMILIES, AUDIOCPP_STT_FAMILIES, AUDIOCPP_TTS_FAMILIES,
@@ -20,6 +20,15 @@ use std::sync::OnceLock;
 
 use salvo::http::StatusCode;
 use salvo::prelude::*;
+
+
+//! Capability-contract route, extracted from `routes.rs`.
+//!
+//! The router registration stays in `routes.rs`: the `OpenAPI` coverage gate
+//! scans that file for `.route()` calls. Only the handler and the capability
+//! document builder live here.
+};
+};
 
 /// Whether the Ash Stable Diffusion backend is compiled in.
 ///
@@ -412,6 +421,17 @@ pub(crate) fn capabilities_document(config: &super::AppConfig) -> Capabilities {
             // contract test cross-checks both against the OpenAPI paths.
             jobs: true,
             events: true,
+            // Realtime carriers: SSE and the chat WebSocket are mounted
+            // unconditionally (the WS adapter forwards SSE payloads
+            // byte-for-byte); WebTransport, binary frames and datagrams do
+            // not exist in v1, so all three stay `false`.
+            realtime: RealtimeTransport {
+                sse: true,
+                websocket: true,
+                webtransport: false,
+                binary_frames: false,
+                datagrams: false,
+            },
             // MoE expert cache: compile truth (`llm-moe-cache` feature,
             // forwarded to the worker's `moe-cache`) AND an operator
             // `[llm] moe_cache_*` knob being set — config-only knobs, no

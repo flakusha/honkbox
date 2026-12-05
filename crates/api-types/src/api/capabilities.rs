@@ -282,6 +282,9 @@ pub struct FeatureFlags {
     pub jobs: bool,
     /// Server-sent event stream (`GET /v1/events`).
     pub events: bool,
+    /// Realtime envelope transports (`GET /v1/events`, chat stream, chat
+    /// WebSocket): which carriers serve the documented envelope set.
+    pub realtime: RealtimeTransport,
     /// `MoE` expert cache: `true` only when the build compiled the
     /// `llm-moe-cache` feature AND a `[llm]` `moe_cache_*` knob is set —
     /// the knobs are config-only (no request override); the worker refuses

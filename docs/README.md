@@ -23,6 +23,7 @@ higher-authority source is wrong or aspirational and must be marked as such.
 | `guide/media-capabilities.md` | ControlNet, vision chat (mmproj), audio formats |
 | `guide/content-provenance.md` | Embedded image records and unsigned C2PA-shaped job manifests |
 | `guide/voice-clone-policy.md` | Voice cloning consent policy and its named rejection codes |
+| `guide/realtime-envelopes.md` | Realtime envelope contract: SSE/WS/WT shapes, terminal states, backpressure |
 | `guide/migrating.md` | Moving state from sd-rip / `~/.honkbox` layouts |
 | `meta/docs-shipping.md` | Shipping/generation review: plain `.md` vs Pages vs VitePress |
 

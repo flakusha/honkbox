@@ -53,6 +53,11 @@ mod jobs;
 
 pub use jobs::*;
 
+#[path = "api/realtime.rs"]
+mod realtime;
+
+pub use realtime::*;
+
 #[path = "api/jobs_3d.rs"]
 mod jobs_3d;
 
