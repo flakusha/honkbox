@@ -4889,6 +4889,127 @@ export type CommandResponse = {
    */
   error?: string | null;
 };
+
+export type VoiceHold = {
+  /**
+   * Hold registry id.
+   */
+  id: bigint;
+  /**
+   * Held admission kinds, in admission order (e.g. `["rag", "llm", "rag"]`).
+   */
+  kinds: Array<string>;
+  /**
+   * Summed byte estimates held (VRAM + RAM); `0` when unmanaged.
+   */
+  bytes: bigint;
+  /**
+   * Idle window the hold survives without activity, in seconds.
+   */
+  idle_hold_secs: bigint;
+  /**
+   * Seconds since the turn was admitted.
+   */
+  held_secs: bigint;
+};
+
+export type CancelCheckpointsCapability = {
+  /**
+   * One row per job kind, in registry declaration order.
+   */
+  rows: Array<CancelCheckpointRow>;
+  /**
+   * The cooperative-cancel rule stated once: a cancel mark alone never
+   * implies an interruption.
+   */
+  note: string;
+};
+
+export type DeterminismCapability = {
+  /**
+   * Active backend determinism profiles.
+   */
+  backends: Array<BackendDeterminismEntry>;
+};
+export type DeterminismProfile = "contract" | "seeded" | "bitexact" | "nondeterministic";
+
+export type CancelCheckpointRow = {
+  /**
+   * Job kind label (`GET /v1/jobs` `kind`).
+   */
+  kind: string;
+  /**
+   * Where the mark can stop this kind.
+   */
+  checkpoint_class: CancelCheckpointClass;
+  /**
+   * Whether the route reports `interruptible: true` for this kind.
+   */
+  interruptible: boolean;
+  /**
+   * What a cancel mark leads to.
+   */
+  disposition: CancelDisposition;
+};
+
+export type BackendDeterminismEntry = {
+  /**
+   * Subsystem name (`sd`, `llm`, `image_ops`).
+   */
+  subsystem: string;
+  /**
+   * Active backend id (`stub`, `sd-cpp`, `ash-sd`, `llama-cpp`, `image-rs`, ...).
+   */
+  backend_id: string;
+  /**
+   * Active reproducibility profile for this backend.
+   */
+  determinism_profile: DeterminismProfile;
+  /**
+   * Whether this backend is certified at its advertised profile (`true`
+   * for the in-process stub and canonical CPU ops; `false` for best-effort
+   * GPU paths).
+   */
+  certified: boolean;
+  /**
+   * Whether deterministic kernels are available to opt into on this backend.
+   */
+  deterministic_kernels_available: boolean;
+  /**
+   * Honest cost note: deterministic GPU kernels are measurably slower
+   * than default kernels when available.
+   */
+  deterministic_kernels_slower: boolean;
+  /**
+   * Whether `bitexact` can be reached on this backend today (requires
+   * pinned engine + driver versions and deterministic kernels).
+   */
+  bitexact_reachable: boolean;
+  /**
+   * Pinned versions required before `bitexact` is reachable; `None`
+   * fields indicate unpinned components.
+   */
+  pinned_versions_required_for_bitexact: BitExactVersionPin;
+};
+
+export type CancelCheckpointClass =
+  | "none"
+  | "boundary"
+  | "token_poll"
+  | "engine_abort"
+  | "process_group_kill";
+export type CancelDisposition = "cancelled_early" | "completed_after_cancel";
+
+export type BitExactVersionPin = {
+  /**
+   * Pinned engine version string, when known.
+   */
+  engine_version?: string | null;
+  /**
+   * Pinned GPU/runtime driver version string, when known.
+   */
+  driver?: string | null;
+};
 export type CommandPlanRequest = {
   /**
    * Must be `honkbox.command.v1`.
