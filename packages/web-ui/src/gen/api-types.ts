@@ -1618,6 +1618,12 @@ export type MemoryInfo = {
    * VRAM budget readout; `null` when unmanaged (no swap manager).
    */
   budget: MemoryBudget | null;
+  /**
+   * Live voice-turn holds (additive): the STT + LLM + TTS demand each
+   * admitted realtime voice turn keeps between utterances. Empty when no
+   * voice turn is admitted.
+   */
+  voice_holds: Array<VoiceHold>;
 };
 export type PrefixLayoutDiagnostic = {
   /**
@@ -2306,6 +2312,17 @@ export type Capabilities = {
    * optional field per the version policy above.
    */
   tokenize: TokenizeCapability | null;
+  /**
+   * Cancel checkpoint taxonomy (`TASK-cancel-checkpoint-taxonomy`): one
+   * row per job kind naming where a cancel mark can stop it, whether
+   * `interruptible` is true, and the resulting disposition. Additive
+   * optional field per the version policy above.
+   */
+  cancel_checkpoints: CancelCheckpointsCapability | null;
+  /**
+   * Reproducibility profiles per active backend (`TASK-determinism-profile-surface`): honest `seeded`/`contract` reporting, deterministic-kernel availability and slowdown, and pinned-version gate for `bitexact`. Additive optional field per the version policy above.
+   */
+  determinism: DeterminismCapability | null;
   /**
    * Where the generated `OpenAPI` document lives.
    */
@@ -4313,6 +4330,11 @@ export type GenerationRecord = {
    * Canonical input hash from the bundle sidecar.
    */
   inputs_sha256: string;
+  /**
+   * Reproducibility profile recorded for the bundle (`seeded`, `contract`,
+   * etc.). Absent on historical sidecars written before this field landed.
+   */
+  determinism_profile?: DeterminismProfile | null;
 };
 export type GenerationRecordList = {
   /**

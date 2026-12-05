@@ -122,7 +122,7 @@ pub const UNADMITTED: &str = "unadmitted";
 
 /// One job's in-memory trail; [`PolicyDecisionLog::flush`] appends only the
 /// records not yet on disk, so an accepted record is never rewritten.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq)]
 pub struct PolicyDecisionLog {
     job_id: String,
     records: Vec<PolicyDecision>,
@@ -288,7 +288,7 @@ pub fn verify(bytes: &[u8]) -> Result<usize, String> {
                 POLICY_FILE, record.seq
             ));
         }
-        prev = record.hash.clone();
+        prev.clone_from(&record.hash);
         count += 1;
     }
     Ok(count)
@@ -383,7 +383,12 @@ pub fn attach_to_bundle(dir: &Path, log: &mut PolicyDecisionLog) -> Result<(), S
 
 /// Lowercase hex of a digest.
 pub(crate) fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        std::fmt::Write::write_fmt(&mut out, format_args!("{byte:02x}"))
+            .expect("writing hex into a String cannot fail");
+    }
+    out
 }
 
 /// Lowercase hex sha256 of `bytes` (prompt hashing for decision records).

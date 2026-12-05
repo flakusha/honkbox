@@ -124,7 +124,7 @@ fn classify_with(facts: &NsfwFacts, bytes: &[u8], extension: &str) -> Result<Dec
     Ok(Decision::Allowed(NsfwAnnotation {
         score: output.score,
         classes: output.classes,
-        model_version: facts.model_version,
+        model_version: facts.model_version.clone(),
     }))
 }
 

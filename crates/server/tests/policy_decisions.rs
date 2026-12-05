@@ -172,7 +172,7 @@ fn base_config(data_dir: Option<PathBuf>, face: bool) -> AppConfig {
 }
 
 async fn post(app: &Arc<AppConfig>, path: &str, body: Value) -> (StatusCode, Value) {
-    let server = TestServer::start(salvo_app::router(Arc::clone(app))).await;
+    let server = TestServer::start(salvo_app::router(app)).await;
     let response = server.post_json(path, &body).await;
     server.shutdown().await;
     (response.status, response.json().unwrap_or(Value::Null))

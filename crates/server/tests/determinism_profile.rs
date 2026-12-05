@@ -150,7 +150,7 @@ fn app_with_sd(sd: Arc<dyn SdPipeline>, data_dir: Option<PathBuf>) -> Arc<AppCon
 
 async fn capabilities_for(sd: Arc<dyn SdPipeline>) -> Value {
     let _guard = SLOT_LOCK.lock().await;
-    let server = TestServer::start(salvo_app::router(app_with_sd(sd, None))).await;
+    let server = TestServer::start(salvo_app::router(&app_with_sd(sd, None))).await;
     let response = server.get("/v1/capabilities").await;
     server.shutdown().await;
     assert_eq!(response.status, reqwest::StatusCode::OK);
@@ -255,7 +255,7 @@ async fn stub_job_bundle_records_seeded_and_ops_bundle_records_contract_with_nul
     // `GET /v1/jobs/records/{id}` surfaces the recorded profile.
     {
         let _guard = SLOT_LOCK.lock().await;
-        let server = TestServer::start(salvo_app::router(app_with_sd(
+        let server = TestServer::start(salvo_app::router(&app_with_sd(
             Arc::new(honkbox_sd_core::StubPipeline),
             Some(dir.clone()),
         )))

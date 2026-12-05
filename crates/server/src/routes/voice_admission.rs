@@ -51,14 +51,24 @@ pub(crate) struct VoiceProfile {
 impl VoiceProfile {
     /// The one profile every voice turn is admitted under.
     pub(crate) const DEFAULT: Self = Self {
-        stt: Demand::default(),
+        stt: Demand {
+            gpu_slots: 0,
+            vram_bytes: 0,
+            ram_bytes: 0,
+            cpu_threads: 0,
+        },
         llm: Demand {
             gpu_slots: 1,
             vram_bytes: 0,
             ram_bytes: 0,
             cpu_threads: 0,
         },
-        tts: Demand::default(),
+        tts: Demand {
+            gpu_slots: 0,
+            vram_bytes: 0,
+            ram_bytes: 0,
+            cpu_threads: 0,
+        },
         queue_wait: DEFAULT_QUEUE_WAIT,
         idle_hold: DEFAULT_IDLE_HOLD,
     };

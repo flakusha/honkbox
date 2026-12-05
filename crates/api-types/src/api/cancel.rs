@@ -12,7 +12,7 @@ use super::{Deserialize, Serialize, TS, ToSchema};
 pub enum CancelCheckpointClass {
     /// One blocking call: the mark is observed only after completion.
     None,
-    /// Between named stages of a plan (command plans, ComfyUI workflow
+    /// Between named stages of a plan (command plans, `ComfyUI` workflow
     /// steps, Blender stage markers).
     Boundary,
     /// Between small work units (streamed tokens, image-ops inputs, OCR
@@ -20,7 +20,7 @@ pub enum CancelCheckpointClass {
     TokenPoll,
     /// Bridged into the engine: sampling aborts mid-run (`sd_cancel_generation`).
     EngineAbort,
-    /// The supervised process group is killed (OpenSCAD).
+    /// The supervised process group is killed (`OpenSCAD`).
     ProcessGroupKill,
 }
 

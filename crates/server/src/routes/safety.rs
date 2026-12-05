@@ -70,7 +70,8 @@ pub(super) fn minors_decision(
 /// with the list version, and the denial trail persisted.
 pub(super) fn minors_refusal(config: &AppConfig, prompt: &str) -> Response {
     let mut log = PolicyDecisionLog::new(UNADMITTED.to_owned());
-    let (message, code) = minors_decision(&mut log, prompt).unwrap_or_default();
+    let (message, code) = minors_decision(&mut log, prompt)
+        .expect_err("minors_refusal is only called for a refused prompt");
     commit_denial(config, &mut log);
     openai_error_response(StatusCode::BAD_REQUEST, message, Some(code))
 }

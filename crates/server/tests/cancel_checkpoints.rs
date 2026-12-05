@@ -127,7 +127,7 @@ fn app() -> Arc<AppConfig> {
 
 async fn capabilities() -> Value {
     let _guard = SLOT_LOCK.lock().await;
-    let server = TestServer::start(salvo_app::router(app())).await;
+    let server = TestServer::start(salvo_app::router(&app())).await;
     let response = server.get("/v1/capabilities").await;
     server.shutdown().await;
     assert_eq!(response.status, reqwest::StatusCode::OK);

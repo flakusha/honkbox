@@ -141,7 +141,7 @@ fn base_config(data_dir: Option<PathBuf>) -> AppConfig {
 }
 
 async fn post(app: &Arc<AppConfig>, body: Value) -> (StatusCode, Option<String>, Value) {
-    let server = TestServer::start(salvo_app::router(Arc::clone(app))).await;
+    let server = TestServer::start(salvo_app::router(app)).await;
     let response = server.post_json("/v1/jobs/location-panorama", &body).await;
     server.shutdown().await;
     let job_id = response

@@ -51,6 +51,8 @@ pub struct BitExactVersionPin {
 }
 
 /// Determinism surface for one configured backend (`Capabilities::determinism`).
+// ponytail: four bools are the published wire contract; enum refactoring would change TS clients.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
 pub struct BackendDeterminismEntry {
     /// Subsystem name (`sd`, `llm`, `image_ops`).

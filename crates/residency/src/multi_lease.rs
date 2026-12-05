@@ -96,13 +96,15 @@ impl Lease<'_> {
     }
 }
 
-/// Component-wise demand sum.
-fn plus(self: Demand, other: Demand) -> Demand {
-    Demand {
-        gpu_slots: self.gpu_slots.saturating_add(other.gpu_slots),
-        vram_bytes: self.vram_bytes.saturating_add(other.vram_bytes),
-        ram_bytes: self.ram_bytes.saturating_add(other.ram_bytes),
-        cpu_threads: self.cpu_threads.saturating_add(other.cpu_threads),
+impl Demand {
+    /// Component-wise demand sum.
+    fn plus(self, other: Demand) -> Demand {
+        Demand {
+            gpu_slots: self.gpu_slots.saturating_add(other.gpu_slots),
+            vram_bytes: self.vram_bytes.saturating_add(other.vram_bytes),
+            ram_bytes: self.ram_bytes.saturating_add(other.ram_bytes),
+            cpu_threads: self.cpu_threads.saturating_add(other.cpu_threads),
+        }
     }
 }
 

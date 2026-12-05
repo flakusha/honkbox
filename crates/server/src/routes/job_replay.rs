@@ -9,7 +9,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
-use honkbox_api_types::{ImagesGenerationRequest, JobReplayRequest, JobReplayResponse};
+use honkbox_api_types::{
+    ImagesGenerationRequest, JobReplayRequest, JobReplayResponse, OpenAiError,
+};
 use salvo::http::StatusCode;
 use salvo::prelude::Response;
 

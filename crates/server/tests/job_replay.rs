@@ -182,7 +182,7 @@ async fn replay_acquires_fresh_lease_and_bundle_and_compares_hashes_without_cach
     let sd = Arc::new(CountingSd {
         calls: Arc::clone(&calls),
     });
-    let server = TestServer::start(salvo_app::router(app(data_dir.clone(), sd))).await;
+    let server = TestServer::start(salvo_app::router(&app(data_dir.clone(), sd))).await;
 
     // 1. Produce one original generation bundle via the normal route.
     let gen_resp = server
@@ -302,7 +302,7 @@ async fn replay_validates_overrides_and_id_before_touching_gpu_slot() {
     let sd = Arc::new(CountingSd {
         calls: Arc::clone(&calls),
     });
-    let server = TestServer::start(salvo_app::router(app(data_dir.clone(), sd))).await;
+    let server = TestServer::start(salvo_app::router(&app(data_dir.clone(), sd))).await;
 
     // Seed one bundle directly on disk (same layout `job_records` reads).
     let orig_id = ulid::Ulid::new().to_string();
@@ -390,7 +390,7 @@ async fn replay_respects_busy_gpu_slot_with_429() {
     let sd = Arc::new(CountingSd {
         calls: Arc::clone(&calls),
     });
-    let server = TestServer::start(salvo_app::router(app(data_dir.clone(), sd))).await;
+    let server = TestServer::start(salvo_app::router(&app(data_dir.clone(), sd))).await;
 
     let orig_id = ulid::Ulid::new().to_string();
     let orig_dir = data_dir.join("jobs").join(&orig_id);

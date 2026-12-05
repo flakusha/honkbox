@@ -39,14 +39,14 @@ pub(super) fn run_job(
     let cancel = Arc::new(AtomicBool::new(false));
     let finished = Arc::new(AtomicBool::new(false));
     let source = {
-        let cancel = Arc::clone(&cancel);
-        let finished = Arc::clone(&finished);
+        let cancel_watch = Arc::clone(&cancel);
+        let finished_watch = Arc::clone(&finished);
         let token = token.clone();
         std::thread::scope(|scope| {
             scope.spawn(move || {
-                while !finished.load(Ordering::Acquire) {
+                while !finished_watch.load(Ordering::Acquire) {
                     if token.is_cancelled() {
-                        cancel.store(true, Ordering::Release);
+                        cancel_watch.store(true, Ordering::Release);
                         break;
                     }
                     std::thread::sleep(CANCEL_POLL);
@@ -77,12 +77,12 @@ pub(super) fn run_job(
         panorama.seam_delta_before_x100,
         panorama.seam_delta_after_x100,
     );
+    let preview = panorama.preview(PREVIEW_EDGE);
     let equirect = GeneratedImage {
         width: panorama.width,
         height: panorama.height,
         rgba: panorama.rgba,
     };
-    let preview = panorama.preview(PREVIEW_EDGE);
     let (Ok(equirect_png), Ok(preview_png)) = (
         honkbox_sd_core::encode_image(equirect, OutputFormat::Png),
         honkbox_sd_core::encode_image(preview, OutputFormat::Png),
