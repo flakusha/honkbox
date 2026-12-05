@@ -167,6 +167,8 @@ fn export_ts() {
         SafetensorsMetadata::decl(&config),
         ModelMetadata::decl(&config),
         ModelCatalogEntry::decl(&config),
+        ModelComponent::decl(&config),
+        LlamaCacheStatus::decl(&config),
         ModelCatalog::decl(&config),
         UnloadResult::decl(&config),
         UnloadAllResult::decl(&config),

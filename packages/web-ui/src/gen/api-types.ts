@@ -1367,6 +1367,43 @@ export type ModelCatalogEntry = {
    */
   components?: Array<ModelComponent>;
 };
+export type ModelComponent = {
+  /**
+   * Absolute path to this part on disk.
+   */
+  path: string;
+  /**
+   * Registry slug of this individual part.
+   */
+  slug: string;
+  /**
+   * Size of this part in bytes.
+   */
+  bytes: bigint;
+  /**
+   * 1-based part index (`1..=part_total`).
+   */
+  part_index: number;
+  /**
+   * Total number of parts in the split set.
+   */
+  part_total: number;
+};
+export type LlamaCacheStatus = {
+  /**
+   * `"configured"` (allowlisted flag passed, private bounded directory)
+   * or `"unsupported"` (named no-op, unchanged launch).
+   */
+  state: string;
+  /**
+   * The allowlisted engine flag passed, when configured.
+   */
+  flag?: string | null;
+  /**
+   * Named no-op reason, when unsupported.
+   */
+  reason?: string | null;
+};
 export type ModelCatalog = {
   /**
    * Always `"list"` (OpenAI-compatible envelope).
