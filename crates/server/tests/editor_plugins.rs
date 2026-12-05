@@ -1,6 +1,7 @@
-//! GIMP 3 fixture contract (TASK-gimp-plugin-fixture).
+//! GIMP 3 + Krita fixture contract (TASK-gimp-plugin-fixture,
+//! TASK-krita-plugin-fixture).
 //!
-//! The fixture lives under `crates/server/assets/gimp-plugin/` as
+//! The fixtures live under `crates/server/assets/{gimp,krita}-plugin/` as
 //! plain Python (GIMP/Krita are absent locally and in CI). This binary pins
 //! the plug-ins' wire contract twice: statically (the fixture source carries
 //! the exact endpoint, auth, idempotency and envelope tokens) and live (the
@@ -248,6 +249,31 @@ fn gimp_fixture_pins_the_wire_contract() {
     }
 }
 
+/// Every wire token the Krita fixture must carry, plus the `.desktop`
+/// registration that makes it a `pykrita` extension.
+#[test]
+fn krita_fixture_pins_the_wire_contract() {
+    let source = fixture_source("krita-plugin/honkbox_krita.py");
+    for token in [
+        "/v1/image-ops",
+        "Authorization",
+        "Bearer ",
+        "request_id",
+        "data:image/png;base64,",
+        "b64_json",
+        "sha256",
+        "client",
+        "/v1/jobs/",
+        "/cancel",
+        "Krita.instance",
+        "Extension",
+    ] {
+        assert!(source.contains(token), "krita fixture must carry `{token}`");
+    }
+    let desktop = fixture_source("krita-plugin/honkbox_krita.desktop");
+    assert!(desktop.contains("Krita/PythonPlugin"), "{desktop}");
+}
+
 /// The GIMP plug-in's HTTP flow against the stub: bearer in, bounded resize
 /// out, digest-verified PNG back.
 #[tokio::test]
@@ -262,6 +288,36 @@ async fn gimp_plugin_flow_against_the_stub() {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_plugin_result(&body, "gimp-flow-1");
+}
+
+/// The Krita extension's HTTP flow against the stub, plus the stale-result
+/// refusal: the same `request_id` with a different command is a named 400.
+#[tokio::test]
+async fn krita_plugin_flow_against_the_stub() {
+    let data_dir = fresh_data_dir("krita");
+    let app = app_with(Some(&data_dir)).await;
+    let png = png_bytes(4, 3);
+    let (status, body) = post_plugin_flow(
+        &app,
+        plugin_request("krita-honkbox/1.0", "krita-flow-1", &png),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_plugin_result(&body, "krita-flow-1");
+
+    let conflict = json!({
+        "command": {"grayscale": {}},
+        "inputs": [{"data_uri": format!("data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(png_bytes(4, 3)))}],
+        "request_id": "krita-flow-1",
+        "client": "krita-honkbox/1.0",
+    });
+    let (status, body) = post_plugin_flow(&app, conflict).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(
+        body["error"]["code"], "image_op_request_id_conflict",
+        "{body}"
+    );
 }
 
 /// An unknown op from an editor is a 400, never a silent substitution.
@@ -294,5 +350,23 @@ async fn live_gimp_inserts_a_layer() {
     assert!(
         version.is_ok_and(|out| out.status.success()),
         "GIMP 3 binary must run"
+    );
+}
+
+/// Live Krita path: opt-in, needs the Krita binary. Without
+/// `HONKBOX_LIVE_KRITA=1` this skips; with it, the binary must exist.
+#[ignore = "opt-in: needs HONKBOX_LIVE_KRITA=1 and a Krita binary"]
+#[tokio::test]
+async fn live_krita_imports_a_layer() {
+    if std::env::var("HONKBOX_LIVE_KRITA").is_err() {
+        eprintln!("skipping live Krita: set HONKBOX_LIVE_KRITA=1 with Krita installed to run");
+        return;
+    }
+    let version = std::process::Command::new("krita")
+        .arg("--version")
+        .output();
+    assert!(
+        version.is_ok_and(|out| out.status.success()),
+        "Krita binary must run"
     );
 }

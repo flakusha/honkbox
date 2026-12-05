@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Service
+Name=Honkbox image op
+Comment=Send one bounded image-op command to honkbox and import the returned PNG (TASK-krita-plugin-fixture)
+X-KDE-ServiceTypes=Krita/PythonPlugin
+X-Krita-Manual=honkbox_krita.py
+X-Krita-PluginName=honkbox_krita
