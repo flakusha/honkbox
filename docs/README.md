@@ -21,6 +21,7 @@ higher-authority source is wrong or aspirational and must be marked as such.
 | `guide/openscad-jobs.md` | Typed OpenSCAD prop jobs, STL artifacts, manifests, cancellation, and loop-lore ownership |
 | `guide/media-capabilities.md` | ControlNet, vision chat (mmproj), audio formats |
 | `guide/content-provenance.md` | Embedded image records and unsigned C2PA-shaped job manifests |
+| `guide/voice-clone-policy.md` | Voice cloning consent policy and its named rejection codes |
 | `guide/migrating.md` | Moving state from sd-rip / `~/.honkbox` layouts |
 | `meta/docs-shipping.md` | Shipping/generation review: plain `.md` vs Pages vs VitePress |
 

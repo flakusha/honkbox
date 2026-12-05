@@ -21,6 +21,7 @@ pub use audiocpp::{AudioCppStt, BACKEND_ID as AUDIOCPP_BACKEND_ID};
 // Speaker diarization (TASK-audiocpp-diarization): probe consts and the named
 // refusal are always compiled; the engine type needs both features.
 mod audiocpp_diar;
+pub mod voice_consent;
 #[cfg(all(feature = "audio-cpp", feature = "audio-cpp-sortformer-diar-v2"))]
 pub use audiocpp_diar::AudioCppDiar;
 pub use audiocpp_diar::{
