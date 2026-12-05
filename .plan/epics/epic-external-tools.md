@@ -52,6 +52,9 @@ H-DCC3); aspirational tools are never advertised.
   adapters over the contract. Any ComfyUI-node work remains operator-owned
   acquisition/admission; it must not perform automatic runtime install/fetch.
 - `TASK-shared-model-library.md` — shared model library wave-1 follow-up.
+- `FEAT-native-lib-source-selection-other.md` — in progress 2026-12-06: whisper patch 2200 and shared gate landed; ort build.rs identity hook open.
+- `TASK-whisper-link-source-verification.md` — done 2026-12-06: narrow gate checks green.
+- `TASK-ort-link-source-gate-verification.md` — done 2026-12-06: wrapper gate green; direct cargo bypass recorded.
 
 Cross-epic execution contracts (owned in `epic-comfyui-managed-runtime.md`):
 

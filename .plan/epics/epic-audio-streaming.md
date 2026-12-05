@@ -34,6 +34,8 @@ any future processing must be opt-in and measured.
 - `TASK-audiocpp-vendor-spike.md` — done: offline/linkage spike passed.
 - `TASK-audiocpp-stt-provider.md` — done at worker/CLI seam; capability advertisement split to `TASK-audiocpp-capabilities.md`.
 - `TASK-audiocpp-capabilities.md` — done: feature/family advertisement is compile-probe truth.
+- `FEAT-audio-cpp-lib-source-selection.md` — done 2026-12-06: fail-closed `HONKBOX_AUDIO_LINK_SOURCE` selector (patch 1200).
+- `TASK-audio-cpp-lib-source-verification.md` — in progress: narrow gate evidence still open.
 
 ### Remaining expansion
 

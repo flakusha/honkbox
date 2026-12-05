@@ -41,6 +41,10 @@ baseline until step 1 runs (research §1, §5 item 9).
    features + measured ceilings in `/v1/capabilities` and the web UI;
    `TASK-llm-inference-feature-gating.md` (P2) — design decision: cargo
    features vs per-request `features` field.
+8. Link-source lane: `FEAT-llama-cpp-sys-link-source.md` (done 2026-12-06),
+   `TASK-llama-cpp-sys-prebuilt-identity-manifest.md` (done), and
+   `TASK-llama-cpp-sys-link-source-gates.md` (in progress: negative-fixture table
+   and narrow gate exit codes still open). No prebuilt artifact exists.
 
 ## Non-goals (research verdict rows 8–13)
 

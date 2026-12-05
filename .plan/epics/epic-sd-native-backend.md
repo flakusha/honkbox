@@ -56,6 +56,8 @@ it proves the current pin before any video surface is admitted.
   local clip; no HTTP route or capability advertisement.
 - `FEAT-video-output.md` — P3, postponed until the spike proves one named family
   on the current pin.
+- `FEAT-sd-cpp-build-source-selector.md` — P2, done 2026-12-06: fail-closed `HONKBOX_SD_LINK_SOURCE` selector (patch 0009).
+- `TASK-sd-cpp-build-source-verification.md` — P2, in progress: narrow gate exit-code table still open.
 
 ## Family track
 
