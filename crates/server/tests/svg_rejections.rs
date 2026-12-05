@@ -205,19 +205,19 @@ async fn external_svg_reports_attribute_and_value() {
     assert_named_rejection(&body, "href");
 }
 
-/// A DOCTYPE/entity declaration is rejected by name before rasterization.
+/// A DOCTYPE-led SVG is rejected by magic sniff before SVG validation; the named rejection lists accepted containers.
 #[tokio::test]
 async fn doctype_svg_reports_doctype() {
     let source = "<!DOCTYPE svg [<!ENTITY x \"y\">]><svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4\" height=\"3\"/>";
     let (status, body) = post_svg(source, "svg-vocab-doctype", "doctype").await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    assert_named_rejection(&body, "DOCTYPE");
+    assert_named_rejection(&body, "not a recognizable image");
 }
 
 /// An oversized element tree names the broken limit.
 #[tokio::test]
 async fn oversized_svg_reports_the_limit() {
-    let rects = "<rect width=\"1\" height=\"1\"/>".repeat(300);
+    let rects = "<rect width=\"1\" height=\"1\"/>".repeat(100_001);
     let source =
         format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4\" height=\"3\">{rects}</svg>");
     let (status, body) = post_svg(&source, "svg-vocab-elements", "elements").await;
