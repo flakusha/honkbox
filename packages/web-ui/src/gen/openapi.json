@@ -1952,6 +1952,45 @@
         }
       }
     },
+    "/v1/images/caption": {
+      "post": {
+        "tags": [],
+        "summary": "`POST /v1/images/caption`: describe an image via the captioner seam and\nwrite a bounded `description` into `data_dir/jobs/job_id/caption.json`.",
+        "operationId": "post_image_caption",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImageCaptionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Bounded alt-text caption and sidecar status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImageCaptionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid image payload or job_id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenAiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/images/edits": {
       "post": {
         "tags": [],
@@ -4859,6 +4898,17 @@
               }
             ]
           },
+          "llama_prompt_cache": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LlamaCacheStatus",
+                "description": "Managed llama-server persistent prompt cache (additive optional field):\npresent only once the app has been started at least once, because the\nflag is verified against the deployed binary at launch."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "mesh": {
             "oneOf": [
               {
@@ -7716,6 +7766,79 @@
           }
         }
       },
+      "ImageCaptionRequest": {
+        "type": "object",
+        "description": "`POST /v1/images/caption` request (`TASK-caption-alt-text-sidecar`): describe\nan image and persist a bounded alt-text `caption.json` sidecar into a job\nbundle without altering existing bundle consumers.",
+        "required": [
+          "image_b64"
+        ],
+        "properties": {
+          "image_b64": {
+            "type": "string",
+            "description": "Base64-encoded image bytes (raw base64 or `data:<mime>;base64,<data>`)."
+          },
+          "job_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional existing job bundle id; when omitted a fresh ULID is allocated."
+          },
+          "prompt_hint": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional prompt hint for caption context."
+          }
+        },
+        "additionalProperties": false
+      },
+      "ImageCaptionResponse": {
+        "type": "object",
+        "description": "`POST /v1/images/caption` response (`TASK-caption-alt-text-sidecar`).",
+        "required": [
+          "job_id",
+          "schema_version",
+          "description",
+          "backend_id",
+          "truncated",
+          "image_sha256",
+          "sidecar_written"
+        ],
+        "properties": {
+          "backend_id": {
+            "type": "string",
+            "description": "Captioner backend identifier."
+          },
+          "description": {
+            "type": "string",
+            "description": "Bounded, single-line alt-text description."
+          },
+          "image_sha256": {
+            "type": "string",
+            "description": "Lowercase hex SHA-256 of the decoded image bytes."
+          },
+          "job_id": {
+            "type": "string",
+            "description": "Job bundle id where `caption.json` was written (or allocated)."
+          },
+          "schema_version": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Sidecar schema version.",
+            "minimum": 0
+          },
+          "sidecar_written": {
+            "type": "boolean",
+            "description": "`true` when `caption.json` was persisted under `data_dir/jobs/job_id/`."
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "`true` when the raw caption exceeded the character cap and was truncated."
+          }
+        }
+      },
       "ImageOpArtifact": {
         "type": "object",
         "description": "An artifact input: one output file of a finished job bundle written by\nthis server (under `<data_dir>/jobs/{bundle}/`). The bundle id is the\n`ImageOpResponse.bundle` ULID; the index is the zero-based position in\nthat response's `outputs`.",
@@ -8904,6 +9027,33 @@
           }
         }
       },
+      "LlamaCacheStatus": {
+        "type": "object",
+        "description": "Feature-detected managed llama-server prompt cache\n(`TASK-managed-llama-server-persistent-cache`). Labels only: no path,\nprompt, key, or model identity.",
+        "required": [
+          "state"
+        ],
+        "properties": {
+          "flag": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The allowlisted engine flag passed, when configured."
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Named no-op reason, when unsupported."
+          },
+          "state": {
+            "type": "string",
+            "description": "`\"configured\"` (allowlisted flag passed, private bounded directory)\nor `\"unsupported\"` (named no-op, unchanged launch)."
+          }
+        }
+      },
       "ManagedApp": {
         "type": "object",
         "description": "One operator-declared managed CLI app's live state (`GET /v1/apps`).\nEvery field is derived from config plus the manager's observed process\nstate; no path or binary from an HTTP request can appear here.",
@@ -8935,6 +9085,17 @@
           "launch": {
             "type": "string",
             "description": "Launch mode: `path`, `installation` or `script`."
+          },
+          "prompt_cache": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LlamaCacheStatus",
+                "description": "Persistent prompt-cache outcome of the latest start (llama-server only)."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "resource_kind": {
             "type": "string",
@@ -9174,6 +9335,13 @@
             "type": "string",
             "description": "Directory category (`checkpoints`, `loras`, LLM parent dir, or `root`)."
           },
+          "components": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ModelComponent"
+            },
+            "description": "Per-part components for a grouped split-GGUF set\n(`*-00001-of-000NN.gguf`); absent for single-file models."
+          },
           "context_length": {
             "type": [
               "integer",
@@ -9241,6 +9409,45 @@
           "tool_calling": {
             "type": "boolean",
             "description": "OpenAI-style tool calling; `capabilities.tool_calling` mirrored flat."
+          }
+        }
+      },
+      "ModelComponent": {
+        "type": "object",
+        "description": "One part of a grouped multi-file model (`TASK-split-gguf-group-merge`).",
+        "required": [
+          "path",
+          "slug",
+          "bytes",
+          "part_index",
+          "part_total"
+        ],
+        "properties": {
+          "bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Size of this part in bytes.",
+            "minimum": 0
+          },
+          "part_index": {
+            "type": "integer",
+            "format": "int32",
+            "description": "1-based part index (`1..=part_total`).",
+            "minimum": 0
+          },
+          "part_total": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Total number of parts in the split set.",
+            "minimum": 0
+          },
+          "path": {
+            "type": "string",
+            "description": "Absolute path to this part on disk."
+          },
+          "slug": {
+            "type": "string",
+            "description": "Registry slug of this individual part."
           }
         }
       },
