@@ -61,6 +61,8 @@ mod guard;
 mod ops;
 #[path = "jobs_registry/state.rs"]
 mod state;
+#[path = "jobs_registry/video_jobs.rs"]
+pub(crate) mod video_jobs;
 
 // Integration tests path-include this module and use only part of the surface.
 #[allow(unused_imports)]

@@ -71,6 +71,13 @@ pub(crate) enum JobKind {
     /// Linear command plans (`POST /v1/commands`): one job for the whole
     /// chain; cancel is checked between stages, never mid-unit.
     Command,
+    /// Video generation (`TASK-video-job-class`): exclusive heavy-inference
+    /// lease, never silently shared with chat/image work. Cancel stops the
+    /// frame loop at frame boundaries; a native FFI call in flight runs to
+    /// completion (see `video_jobs` for the exact policy).
+    #[allow(dead_code)]
+    // first constructor lands with the video routes (FEAT-video-i2v-frames)
+    Video,
 }
 
 impl JobKind {
@@ -89,6 +96,7 @@ impl JobKind {
             Self::Ocr => "ocr",
             Self::ComfyUiWorkflow => "comfy_workflow",
             Self::Command => "command",
+            Self::Video => "video",
         }
     }
 }

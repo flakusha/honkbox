@@ -4,6 +4,7 @@ use tokio::sync::broadcast;
 use super::state::{
     ArtifactFrameMeta, CancelOutcome, EVENT_CHANNEL_CAPACITY, JobKind, MAX_ARTIFACT_REFS, Registry,
 };
+use super::video_jobs;
 
 /// Local registry instance (the global one is shared with other tests).
 fn fresh() -> Registry {
@@ -23,6 +24,26 @@ fn register_list_remove_roundtrip() {
     assert!(listed[0].started_at_ms > 0);
     drop(job);
     assert!(registry.list().is_empty());
+}
+#[test]
+fn video_kind_registers_with_frame_boundary_interruptibility() {
+    let registry = fresh();
+    let job = registry.register(
+        JobKind::Video,
+        None,
+        video_jobs::interruptible_between_frames(),
+    );
+    let listed = registry.list();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].kind, "video");
+    assert!(listed[0].interruptible);
+    assert_eq!(
+        registry.cancel(job.id()),
+        Some(CancelOutcome {
+            cancelled: true,
+            interruptible: true
+        })
+    );
 }
 
 #[test]

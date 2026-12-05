@@ -145,7 +145,7 @@ const KIND_LABELS: [&str; 17] = [
 /// (`crates/server/src/jobs_registry.rs`). The vocabulary is fixed at
 /// compile time, so the series count never grows with the traffic and no
 /// user data (ids, paths, prompts) can reach the label.
-const JOB_KIND_LABELS: [&str; 12] = [
+const JOB_KIND_LABELS: [&str; 13] = [
     "chat",
     "embeddings",
     "images",
@@ -158,6 +158,7 @@ const JOB_KIND_LABELS: [&str; 12] = [
     "ocr",
     "comfy_workflow",
     "command",
+    "video",
 ];
 
 /// Load reasons (`request` = load-on-demand, `preload` = startup seed,
