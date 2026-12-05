@@ -12,6 +12,13 @@ function fixture(): Capabilities {
       lora: true,
       video: false,
       decisions: false,
+      realtime: {
+        sse: false,
+        websocket: false,
+        webtransport: false,
+        binary_frames: false,
+        datagrams: false,
+      },
       vae_clip: false,
       audio_cpp: { built: false, stt_families: [], tts_families: [], diarization: [] },
 
