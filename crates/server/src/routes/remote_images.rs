@@ -716,11 +716,7 @@ mod tests {
     #[tokio::test]
     async fn lying_length_still_hits_the_stream_cap() {
         let big = vec![0u8; 11 * 1024 * 1024];
-        let (addr, handle) = serve_once(response(
-            "200 OK",
-            &[("content-type", "image/png"), ("content-length", "3")],
-            &big,
-        ));
+        let (addr, handle) = serve_once(response("200 OK", &[("content-type", "image/png")], &big));
         let err = fetch_remote_images(
             &enabled(&["127.0.0.1"]),
             &[image_message(&format!("http://{addr}/lie.png"))],

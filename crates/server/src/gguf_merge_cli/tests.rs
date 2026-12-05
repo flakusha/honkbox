@@ -107,7 +107,7 @@ fn shim_merge_passes_stdout_through_and_reprobes_union_tensor_count() {
     // Shim: echo its argv, then write a merged GGUF whose header carries the
     // union count (3 + 4) to the output path given as the last argument.
     let shim = fixture.shim(
-        "for a in \"$@\"; do printf 'ARG:%s\\n' \"$a\"; done\nprintf 'stdout-payload\\n'\nprintf 'GGUF\\330\\007\\000\\000\\007\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000' > \"$3\"",
+        "for a in \"$@\"; do printf 'ARG:%s\\n' \"$a\"; done\nprintf 'stdout-payload\\n'\nprintf 'GGUF\\003\\000\\000\\000\\007\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000' > \"$3\"",
     );
     let _ = p2;
     let mut stdout = Vec::new();

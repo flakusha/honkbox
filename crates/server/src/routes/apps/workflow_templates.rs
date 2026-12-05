@@ -371,9 +371,11 @@ impl WorkflowTemplates {
                     .transpose()?;
                 if !nodes.contains_key(&output.node)
                     || !matches!(output.media_key.as_str(), "images" | "gifs" | "audio")
-                    || !(matches!(output.ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif")
-                        || (output.media_key == "audio"
-                            && matches!(output.ext.as_str(), "flac" | "wav")))
+                    || !(if output.media_key == "audio" {
+                        matches!(output.ext.as_str(), "flac" | "wav")
+                    } else {
+                        matches!(output.ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif")
+                    })
                     || (role.is_some() && output.ext != "png")
                     || !output_nodes.insert(output.node.clone())
                 {

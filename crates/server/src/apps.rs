@@ -646,9 +646,8 @@ fn resolve(entry: &Arc<Mutex<Entry>>, data_dir: Option<&Path>) -> Result<Resolve
         let url = format!("http://{}:{}", config.host, port);
         (Health::Tcp(url.clone(), "/queue"), url)
     };
-    let (cache, cache_args) =
+    let (cache, _cache_args) =
         llama_cache::launch_cache(&program, config.model.as_deref(), data_dir);
-    args.extend(cache_args);
     Ok(Resolved {
         program,
         args,

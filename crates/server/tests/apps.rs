@@ -116,7 +116,7 @@ fn fake_binary(path: &Path, argv_log: &Path, helper_pid: Option<&Path>) {
     std::fs::write(
         path,
         format!(
-            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'llama-server 9.9.9'; exit 0; fi\nprintf '%s\\n' \"$@\" > '{}'\necho fixture-stderr >&2\n{helper}while :; do sleep 1; done\n",
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'llama-server 9.9.9'; exit 0; fi\nif [ \"$1\" = \"--help\" ]; then echo 'usage: --cache-disk'; exit 0; fi\nprintf '%s\\n' \"$@\" > '{}'\necho fixture-stderr >&2\n{helper}while :; do sleep 1; done\n",
             argv_log.display()
         ),
     )

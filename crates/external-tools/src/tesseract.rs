@@ -152,12 +152,13 @@ pub fn parse_languages(output: &str) -> Vec<String> {
     languages
 }
 
-/// A Tesseract language code: a lowercase letter, then lowercase letters,
-/// digits or `_` (`eng`, `chi_sim`), at most 16 characters. Never a path.
+/// A Tesseract language code: a lowercase letter, then at least two more
+/// lowercase letters, digits or `_` (`eng`, `chi_sim`), at most 16 characters.
+/// Never a path or a two-letter BCP-47 tag such as `en`.
 fn is_language_code(code: &str) -> bool {
     let mut chars = code.chars();
     chars.next().is_some_and(|c| c.is_ascii_lowercase())
-        && code.len() <= 16
+        && (3..=16).contains(&code.len())
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
 

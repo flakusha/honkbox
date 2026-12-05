@@ -332,7 +332,7 @@ fn perplexity_from_dumps_pairs_and_scores() {
     let base = fixture.path("base.json");
     let candidate = fixture.path("cand.json");
     let tokens = fixture.path("tokens.txt");
-    let dump = "{\"steps\":[{\"logits\":[[0,0.0],[1,0.0]]}]}";
+    let dump = "{\"steps\":[{\"top_k\":[[0,0.0],[1,0.0]]}]}";
     fs::write(&base, dump).expect("base dump");
     fs::write(&candidate, dump).expect("candidate dump");
     fs::write(&tokens, "1\n").expect("token ids");

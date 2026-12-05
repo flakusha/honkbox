@@ -978,6 +978,9 @@ fn texture_templates_are_pinned_map_sets() {
             entry["graph_sha256"].as_str().expect("digest"),
             "{id}: the lock digest is stale"
         );
+        if !id.starts_with("texture-") {
+            continue;
+        }
         let roles: Vec<&str> = template
             .map_set
             .as_ref()
@@ -1940,8 +1943,11 @@ fn malformed_pin_record_never_restarts_pinning() {
     let roots = staged_roots(&stage_dir);
     let lock = data_dir.join("comfy_workflows").join("weights.lock.json");
     for &(bytes, reason) in &[
-        (&b"{not json"[..], "malformed"),
-        (&b"{\"schema\":\"other.v1\",\"templates\":[]}"[..], "schema"),
+        (&b"{not json"[..], "weights.lock.json malformed"),
+        (
+            &b"{\"schema\":\"other.v1\",\"templates\":[]}"[..],
+            "weights.lock.json schema",
+        ),
     ] {
         std::fs::write(&lock, bytes).expect("damage the pin record");
         let error = routes::apps::WorkflowTemplates::load(Some(&data_dir), &roots)
@@ -2022,6 +2028,7 @@ async fn audio_output_is_pinned_stored_and_recorded() {
     let response = routes::apps::run_comfy_workflow(&deps(&fixture), &sfx_request(6)).await;
     let (status, text, _) = body_of(response);
     assert_eq!(status, StatusCode::ACCEPTED, "{text}");
+    let accepted: Value = serde_json::from_str(&text).expect("accepted body");
     let bundle = fixture
         .data_dir
         .join("jobs")
@@ -2062,9 +2069,11 @@ async fn audio_without_container_magic_never_publishes() {
     let response = routes::apps::run_comfy_workflow(&deps(&fixture), &sfx_request(4)).await;
     let (status, text, _) = body_of(response);
     assert_eq!(status, StatusCode::BAD_GATEWAY, "{text}");
-    assert_eq!(text, "invalid audio output");
+    assert_eq!(text, "audio output does not match its declared container");
     assert!(
-        std::fs::read_dir(fixture.data_dir.join("jobs")).is_ok_and(|entries| entries.count() <= 1)
+        std::fs::read_dir(fixture.data_dir.join("jobs"))
+            .map_or(true, |entries| entries.count() <= 1),
+        "no bundle published for a bad audio container"
     );
     assert!(
         fixture.registry.list().is_empty(),

@@ -15,12 +15,12 @@
     {
       "id": "ambient-loop",
       "version": "1",
-      "graph_sha256": "d6ced86b0319c6e9b442460ec4710bd620e0cd0fbf01fed4400560bba08bccb4"
+      "graph_sha256": "287ea2bf78e35d25cc9404409c79e83849e47b4c707342135c3dc5b0e743ff0c"
     },
     {
       "id": "sfx-spot",
       "version": "1",
-      "graph_sha256": "95abaf910695f8f5e2c2567e750f10465e5e695683495bc289aa9dd114dcdaa3"
+      "graph_sha256": "1c84be00b04d3b903eba9e1a50f5f7a9f5ccd0972910ceff4f0a36b2fb9c8663"
     }
   ],
   "sources": [

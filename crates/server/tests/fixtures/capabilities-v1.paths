@@ -26,6 +26,11 @@ features.lora
 features.moe_cache
 features.openscad
 features.python_sidecar
+features.realtime.binary_frames
+features.realtime.datagrams
+features.realtime.sse
+features.realtime.websocket
+features.realtime.webtransport
 features.rerank
 features.residency_control
 features.spec_decoding.enabled
@@ -37,6 +42,7 @@ features.vae_clip
 features.video
 features.vision.built
 features.vision.models
+features.vision.remote_urls
 formats.limits.body_bytes
 formats.limits.output_compression.applies_to
 formats.limits.output_compression.max

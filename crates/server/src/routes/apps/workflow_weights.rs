@@ -190,19 +190,31 @@ fn unreadable(weight: &WeightRef) -> TemplateError {
 
 /// Locate one declared weight: the first staged root holding it, in the
 /// class's registered folder order — upstream's own lookup rule.
-fn locate(weight: &WeightRef, roots: &[PathBuf]) -> Result<(PathBuf, &'static str), TemplateError> {
+fn locate(
+    weight: &WeightRef,
+    roots: &[PathBuf],
+) -> Result<(PathBuf, String, String), TemplateError> {
+    let head = weight.name.split('/').next().unwrap_or("");
+    let name = if weight.folders.contains(&head) {
+        weight
+            .name
+            .split_once('/')
+            .map_or(weight.name.as_str(), |(_, rest)| rest)
+    } else {
+        weight.name.as_str()
+    };
     for root in roots {
         for folder in weight.folders {
-            let path = root.join(folder).join(&weight.name);
+            let path = root.join(folder).join(name);
             if path.is_file() {
-                return Ok((path, *folder));
+                return Ok((path, (*folder).to_owned(), name.to_owned()));
             }
         }
     }
     Err(TemplateError::WeightMissing {
         node: weight.node.clone(),
         input: weight.input.clone(),
-        slug: format!("comfy:{}/{}", weight.folders[0], weight.name),
+        slug: format!("comfy:{}/{name}", weight.folders[0]),
     })
 }
 
@@ -212,7 +224,7 @@ fn probe(weights: &[WeightRef], roots: &[PathBuf]) -> Result<Vec<WeightPin>, Tem
     weights
         .iter()
         .map(|weight| {
-            let (path, folder) = locate(weight, roots)?;
+            let (path, folder, name) = locate(weight, roots)?;
             let version =
                 crate::downloads::FileVersion::of(&path).map_err(|_| unreadable(weight))?;
             let sha256 = DIGESTS
@@ -221,7 +233,7 @@ fn probe(weights: &[WeightRef], roots: &[PathBuf]) -> Result<Vec<WeightPin>, Tem
             Ok(WeightPin {
                 node: weight.node.clone(),
                 input: weight.input.clone(),
-                slug: format!("comfy:{folder}/{}", weight.name),
+                slug: format!("comfy:{folder}/{name}"),
                 sha256,
                 bytes: std::fs::metadata(&path)
                     .map_err(|_| unreadable(weight))?

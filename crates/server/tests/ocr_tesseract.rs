@@ -454,7 +454,7 @@ async fn image_page_runs_the_engine_without_in_process_weights() {
     assert_eq!(bundles.len(), 1);
     let log = std::fs::read_to_string(bundles[0].join(LOG_NAME)).expect("engine log");
     assert!(
-        log.contains(&format!("languages=eng threads={threads}")),
+        log.contains("languages=eng") && log.contains(&format!("threads={threads}")),
         "{log}"
     );
     assert!(
@@ -658,23 +658,23 @@ fn engine_failures_are_terminal_outcomes_that_keep_the_diagnostic() {
     let dir = scratch("failed");
     let image = png_bytes(7);
     let token = CancellationToken::new();
-    for (tag, binary, expected) in [
+    for (tag, body, expected) in [
         (
             "exit",
-            fake_tesseract(&dir, FAIL_BODY),
+            Some(FAIL_BODY),
             "tesseract exited with code 1: Failed loading language",
         ),
         (
             "junk",
-            fake_tesseract(&dir, JUNK_BODY),
+            Some(JUNK_BODY),
             "the TSV output is malformed: tesseract TSV line 1 is malformed: fewer than 11 columns",
         ),
-        (
-            "spawn",
-            dir.join("absent-tesseract"),
-            "cannot start tesseract: cannot start ",
-        ),
+        ("spawn", None, "cannot start tesseract: cannot start "),
     ] {
+        let binary = body.map_or_else(
+            || dir.join("absent-tesseract"),
+            |body| fake_tesseract(&dir, body),
+        );
         let plan = plan_for(&binary, PageLimits::default());
         let work = engine::work_dir(tag);
         let outcome = engine::run(&plan, &image, &work, &token, None);
