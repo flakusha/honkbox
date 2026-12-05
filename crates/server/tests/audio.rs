@@ -1105,7 +1105,6 @@ async fn live_diarize_returns_speaker_spans() {
 }
 
 /// H3 (ReviewedAudio): the served `OpenAPI` document must carry the REQ-9
-
 /// audio routes (translations included), the voices route, and the model
 /// deletion route — clients codegen from this document, so unlisted
 /// endpoints are undiscoverable.

@@ -352,7 +352,6 @@ pub(super) async fn run_diarization(
 }
 
 /// Shared TTS execution (native `/v1/synthesize` and REQ-9
-
 /// `/v1/audio/speech` are the same worker call under two wire shapes).
 /// Audio pipelines share the `llm` admission bucket (see
 /// [`run_transcription`] for why).

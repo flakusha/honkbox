@@ -335,7 +335,7 @@ async fn load_templates(config: &AppConfig) -> Result<Arc<WorkflowTemplates>, Te
     let roots = config.roots.clone();
     tokio::task::spawn_blocking(move || WorkflowTemplates::load(data_dir.as_deref(), &roots))
         .await
-        .unwrap_or_else(|_| Err(TemplateError::Invalid("template load failed")))
+        .unwrap_or(Err(TemplateError::Invalid("template load failed")))
 }
 
 /// The typed execution seam. Every rejection before registration leaves no
@@ -569,6 +569,12 @@ pub(crate) async fn run_comfy_workflow(deps: &ComfyWorkflowDeps<'_>, body: &[u8]
             let name = format!("comfy_{}_{}.{}", output.node, index, output.ext);
             if super::super::job_content::validate_content_name(&name).is_err() {
                 return text_response(StatusCode::BAD_GATEWAY, "invalid bundle name".to_owned());
+            }
+            if !audio_container_ok(&output.ext, &bytes) {
+                return text_response(
+                    StatusCode::BAD_GATEWAY,
+                    "audio output does not match its declared container".to_owned(),
+                );
             }
             let sha = sha256_hex(&bytes);
             let Ok(info) = deps.artifacts.put_bytes(
