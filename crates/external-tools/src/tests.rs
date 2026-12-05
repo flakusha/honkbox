@@ -200,6 +200,8 @@ fn empty_config() -> Config {
         materialmaker_path: Some(PathBuf::from("/nonexistent/honkbox-materialmaker")),
         comfyui_url: Some("http://127.0.0.1:1".to_string()),
         llama_server_url: None,
+        tesseract_path: Some(PathBuf::from("/nonexistent/honkbox-tesseract")),
+        tessdata_dir: None,
         timeout: Duration::from_secs(2),
     }
 }
@@ -294,6 +296,8 @@ async fn the_tool_probes_run_concurrently() {
         openscad_path: Some(PathBuf::from("/nonexistent/honkbox-openscad")),
         materialmaker_path: Some(PathBuf::from("/nonexistent/honkbox-materialmaker")),
         llama_server_url: None,
+        tesseract_path: Some(PathBuf::from("/nonexistent/honkbox-tesseract")),
+        tessdata_dir: None,
         timeout: Duration::from_secs(30),
     };
     let registry = Registry::discover(config).await;

@@ -183,6 +183,22 @@ fn captured_logs_are_capped_but_the_child_never_blocks() {
     assert_eq!(outcome.stdout.len(), 64 * 1024);
 }
 
+/// The caller's explicit environment reaches the child: an engine thread cap is an
+/// environment variable, never argv and never a shell string.
+#[test]
+fn the_explicit_environment_reaches_the_child() {
+    let dir = scratch_dir("env");
+    let mut spec = Spec::new(
+        "sh",
+        ["-c", "echo \"$HONKBOX_SUPERVISOR_PROBE\""],
+        &dir,
+        Duration::from_secs(30),
+    );
+    spec.env = vec![("HONKBOX_SUPERVISOR_PROBE".to_owned(), "limit=4".to_owned())];
+    let outcome = supervisor::run(spec).expect("run");
+    assert_eq!(outcome.stdout.trim(), "limit=4");
+}
+
 #[tokio::test]
 async fn a_cancelled_job_releases_its_lease() {
     let dir = scratch_dir("lease");

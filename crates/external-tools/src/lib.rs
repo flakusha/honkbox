@@ -1,8 +1,8 @@
 //! External tool registry (`TASK-external-tool-registry`).
 //!
 //! Discovers the external engines honkbox can drive — the Blender CLI,
-//! `Material Maker`, a `ComfyUI` server and a `llama-server` — once, caches the
-//! result, and re-probes only on an explicit reload. Nothing here links an
+//! `Material Maker`, a `ComfyUI` server, a `llama-server` and `Tesseract` — once,
+//! caches the result, and re-probes only on an explicit reload. Nothing here links an
 //! engine into the workspace and nothing here starts an engine: this crate
 //! only *discovers*.
 //!
@@ -34,6 +34,7 @@ pub mod llama_server;
 pub mod openscad;
 pub mod scene_spec;
 pub mod shader_validate;
+pub mod tesseract;
 mod texture_postprocess;
 pub mod unirig;
 pub mod vkgs;
@@ -89,11 +90,14 @@ pub enum ToolId {
     /// A user-installed `llama-server` (PATH binary, optionally attached over
     /// its `OpenAI`-compatible HTTP API).
     LlamaServer,
+    /// Operator-provisioned `Tesseract` OCR, driven through its CLI as a
+    /// supervised external process (never linked).
+    Tesseract,
 }
 
 impl ToolId {
     /// Every tool the registry probes at discovery, in a stable order.
-    pub const ALL: [ToolId; 8] = [
+    pub const ALL: [ToolId; 9] = [
         ToolId::Blender,
         ToolId::ComfyUi,
         ToolId::MaterialMaker,
@@ -102,6 +106,7 @@ impl ToolId {
         ToolId::Unirig,
         ToolId::OpenScad,
         ToolId::LlamaServer,
+        ToolId::Tesseract,
     ];
 
     /// Stable lowercase identifier (never user data).
@@ -116,6 +121,7 @@ impl ToolId {
             Self::Unirig => "unirig",
             Self::OpenScad => "openscad",
             Self::LlamaServer => "llama_server",
+            Self::Tesseract => "tesseract",
         }
     }
 }
@@ -157,6 +163,9 @@ pub enum Capability {
     ParametricMesh,
     /// An attached server answered `/health` and exposed `/v1/models`; the
     /// probe does NOT claim that honkbox routes inference through it yet.
+    /// Supervised document OCR with word boxes and confidence
+    /// (`tesseract`, `TASK-ocr-tesseract-cli-engine`).
+    Ocr,
     OpenAiCompat,
     /// A probed detail string (for example the sequencefile contract).
     Detail(String),
@@ -177,6 +186,7 @@ impl Capability {
             Self::ShaderValidate => "shader_validate",
             Self::AutoRig => "auto_rig",
             Self::ParametricMesh => "parametric_mesh",
+            Self::Ocr => "ocr",
             Self::OpenAiCompat => "openai_compat",
         }
     }
@@ -260,6 +270,11 @@ pub struct Config {
     /// claims no serving capability; `Some` also probes `/health` and
     /// `/v1/models` before [`Capability::OpenAiCompat`] is claimed.
     pub llama_server_url: Option<String>,
+    /// `Tesseract` executable (`None` → resolved on `PATH`).
+    pub tesseract_path: Option<PathBuf>,
+    /// Traineddata directory whose files the OCR cache identity hashes
+    /// (`None` → `TESSDATA_PREFIX`, then conventional system locations).
+    pub tessdata_dir: Option<PathBuf>,
     /// Per-probe timeout.
     pub timeout: Duration,
 }
@@ -272,8 +287,20 @@ impl Default for Config {
             materialmaker_path: None,
             openscad_path: None,
             llama_server_url: None,
+            tesseract_path: None,
+            tessdata_dir: None,
             timeout: Duration::from_secs(5),
         }
+    }
+}
+
+impl Config {
+    /// The `Tesseract` executable: the configured path, or `tesseract`
+    /// resolved on `PATH`. Discovery and OCR jobs run the same binary.
+    fn tesseract_binary(&self) -> PathBuf {
+        self.tesseract_path
+            .clone()
+            .unwrap_or_else(|| PathBuf::from(tesseract::DEFAULT_BINARY))
     }
 }
 
@@ -335,7 +362,7 @@ impl Registry {
     /// tool that hangs until the probe timeout must not serialize the other.
     /// The blocking chain runs on `spawn_blocking`, so it never occupies a
     /// runtime worker.
-    #[allow(clippy::too_many_lines)] // nine bounded probes in one join
+    #[allow(clippy::too_many_lines)] // ten bounded probes in one join
     pub async fn reload(&mut self) {
         let blender = tokio::task::spawn_blocking({
             let config = self.config.clone();
@@ -355,6 +382,10 @@ impl Registry {
                     .unwrap_or_else(|| PathBuf::from("openscad"));
                 openscad::status(&binary, config.timeout)
             }
+        });
+        let tesseract = tokio::task::spawn_blocking({
+            let config = self.config.clone();
+            move || tesseract::status(&config.tesseract_binary(), config.timeout)
         });
         let timeout = self.config.timeout;
         let llama_server = tokio::task::spawn_blocking(move || {
@@ -386,6 +417,7 @@ impl Registry {
             shader,
             unirig,
             openscad,
+            tesseract,
         ) = tokio::join!(
             blender,
             comfyui,
@@ -395,7 +427,8 @@ impl Registry {
             vkgs,
             shader,
             unirig,
-            openscad
+            openscad,
+            tesseract
         );
         let (blender_status, blender_addons) = match blender {
             Ok(probed) => probed,
@@ -431,6 +464,9 @@ impl Registry {
         let openscad_status = openscad.unwrap_or_else(|err| {
             unavailable_status(ToolId::OpenScad, Unavailable::ProbeFailed(err.to_string()))
         });
+        let tesseract_status = tesseract.unwrap_or_else(|err| {
+            unavailable_status(ToolId::Tesseract, Unavailable::ProbeFailed(err.to_string()))
+        });
         let llama_server_status = llama_server::status(
             llama_server.unwrap_or_else(|err| Err(Unavailable::ProbeFailed(err.to_string()))),
             llama_endpoint,
@@ -446,6 +482,7 @@ impl Registry {
                 ToolId::Unirig => unirig_status.clone(),
                 ToolId::OpenScad => openscad_status.clone(),
                 ToolId::LlamaServer => llama_server_status.clone(),
+                ToolId::Tesseract => tesseract_status.clone(),
                 // OIIO is a job tool with its own probe (`texture_tools_status`),
                 // not a registry-discovered capability; it is never in `ALL`.
                 ToolId::Oiio => unreachable!("OIIO is not registry-discovered"),
@@ -501,6 +538,22 @@ impl Registry {
             .openscad_path
             .clone()
             .unwrap_or_else(|| PathBuf::from("openscad"))
+    }
+
+    /// The `Tesseract` executable the probe used: the configured path, or
+    /// `tesseract` resolved on `PATH`. OCR jobs run the same binary that
+    /// was probed and advertised.
+    #[must_use]
+    pub fn tesseract_binary(&self) -> PathBuf {
+        self.config.tesseract_binary()
+    }
+
+    /// The traineddata directory whose files the OCR cache identity hashes
+    /// (see [`tesseract::resolve_tessdata_dir`]); `None` when no candidate
+    /// holds a `*.traineddata`, in which case OCR results are never cached.
+    #[must_use]
+    pub fn tesseract_tessdata_dir(&self) -> Option<PathBuf> {
+        tesseract::resolve_tessdata_dir(self.config.tessdata_dir.as_deref())
     }
 }
 

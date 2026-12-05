@@ -11,6 +11,12 @@
 //! `ocrs` 0.14 exposes word boxes but no confidence score, so every region
 //! carries `confidence: None` and the engine metadata says
 //! `confidence_support: false`. Null is honest, never an invented score.
+//!
+//! `engine: "tesseract"` selects the external engine
+//! (`TASK-ocr-tesseract-cli-engine`): a supervised `tesseract` process with
+//! word boxes AND confidence, planned and run by `ocr_tesseract`. Its cache
+//! key carries the engine version and the traineddata identity; a missing
+//! tool is the named 501 `ocr_engine_unavailable` naming `tesseract`.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -19,6 +25,7 @@ use base64::Engine as _;
 use honkbox_api_types::{
     OcrEngineMeta, OcrIngestMode, OcrIngestRequest, OcrJobAccepted, OcrPage, OcrRegion, OcrResult,
 };
+use honkbox_external_tools::tesseract::CACHE_ENGINE as TESSERACT_CACHE_ENGINE;
 use honkbox_recognition_worker::{
     OCR_CACHE_ENGINE, OcrCacheKey, RecKind as WorkerRecKind, RecognitionPipeline,
     RecognizeRequest as WorkerRecognizeRequest,
@@ -33,6 +40,7 @@ use super::audio_multipart::{json_response, openai_error, with_job_id};
 use super::audio_upload::status_from;
 use super::cache::PersistentCache;
 use super::chat_prep::admit_then_register;
+use super::ocr_tesseract::{self, TesseractPlan, TesseractReject};
 
 /// Decoded source-byte ceiling. Larger inputs get a named 413 before any
 /// extraction begins (the router-wide 64 MiB body cap is a different,
@@ -106,10 +114,10 @@ fn engine_version(backend: &str) -> Option<String> {
     request_body = OcrIngestRequest,
     responses(
         (status = 202, description = "Job accepted; result lands in the job bundle", body = OcrJobAccepted),
-        (status = 400, description = "Malformed request, host path/non-data URI, bad base64, unsupported container, or unbounded DPI", body = honkbox_api_types::OpenAiError),
+        (status = 400, description = "Malformed request, host path/non-data URI, bad base64, unsupported container, unbounded DPI, or a malformed tesseract language list (ocr_tesseract_language_invalid)", body = honkbox_api_types::OpenAiError),
         (status = 413, description = "Decoded input exceeds the OCR byte cap", body = honkbox_api_types::OpenAiError),
         (status = 429, description = "OCR admission slot busy (`ocr_busy`)", body = honkbox_api_types::OpenAiError),
-        (status = 501, description = "No OCR weights/backend (`ocr_engine_unavailable`), or PDF raster mode (`ocr_pdf_raster_unavailable`)", body = honkbox_api_types::OpenAiError),
+        (status = 501, description = "No OCR weights/backend or a missing tesseract tool (`ocr_engine_unavailable`), an unknown engine name (`ocr_engine_unsupported`), an uninstalled tesseract language (`ocr_tesseract_language_unavailable`), a host without process-group supervision (`ocr_tesseract_host_unsupported`), or PDF raster mode (`ocr_pdf_raster_unavailable`)", body = honkbox_api_types::OpenAiError),
         (status = 503, description = "No data dir for the job bundle (`ocr_storage_unavailable`)", body = honkbox_api_types::OpenAiError)
     )
 )]
@@ -127,10 +135,54 @@ pub(crate) async fn post_ocr_ingest(
             );
         }
     };
-    // One honesty gate for every mode: no compiled backend / no user weights
-    // means no ingest, including the text-layer path. The same `serves(Ocr)`
-    // drives `capabilities.recognition.ocr` and `/v1/recognize`.
-    if !config.recognition.serves(WorkerRecKind::Ocr) {
+    // Engine selection precedes every other gate: the name is the primary
+    // selector, exactly as on `/v1/recognize`. `tesseract` is a supervised
+    // external process (planned by `ocr_tesseract`); any other name must be
+    // the in-process OCR backend id of this server or it is a named 501.
+    let tesseract = match req.engine.as_deref() {
+        None => None,
+        Some(ocr_tesseract::ENGINE_NAME) => {
+            if !ocr_tesseract::host_supported() {
+                return openai_error(
+                    StatusCode::NOT_IMPLEMENTED,
+                    "tesseract OCR needs a unix host: the process supervisor tears down the process group".to_owned(),
+                    Some("ocr_tesseract_host_unsupported"),
+                );
+            }
+            match super::external_tools::tesseract_engine() {
+                Ok(engine) => match ocr_tesseract::plan(&engine, req.language.as_deref()) {
+                    Ok(plan) => Some(plan),
+                    Err(reject) => return tesseract_rejection(reject),
+                },
+                // The named 501 names the tool and carries the probe reason.
+                Err(reason) => {
+                    return openai_error(
+                        StatusCode::NOT_IMPLEMENTED,
+                        format!(
+                            "external tool tesseract is unavailable ({reason}); see GET /v1/external-tools"
+                        ),
+                        Some("ocr_engine_unavailable"),
+                    );
+                }
+            }
+        }
+        Some(engine) if engine == config.recognition.backend_id_for(WorkerRecKind::Ocr) => None,
+        Some(engine) => {
+            return openai_error(
+                StatusCode::NOT_IMPLEMENTED,
+                format!(
+                    "OCR engine {engine:?} is not served by this build (backend {:?}, or \"tesseract\")",
+                    config.recognition.backend_id_for(WorkerRecKind::Ocr)
+                ),
+                Some("ocr_engine_unsupported"),
+            );
+        }
+    };
+    // One honesty gate for every mode of the in-process backend: no compiled
+    // backend / no user weights means no ingest, including the text-layer
+    // path. The same `serves(Ocr)` drives `capabilities.recognition.ocr`
+    // and `/v1/recognize`.
+    if tesseract.is_none() && !config.recognition.serves(WorkerRecKind::Ocr) {
         return openai_error(
             StatusCode::NOT_IMPLEMENTED,
             format!(
@@ -166,11 +218,26 @@ pub(crate) async fn post_ocr_ingest(
             Some("ocr_pdf_raster_unavailable"),
         );
     }
+    // One cache identity per engine: the key builder is shared, the engine
+    // token and the model identity differ. A `tesseract` job whose
+    // traineddata cannot be located has an unknown identity and never
+    // touches the cache (a `?`-tagged key could replay another install).
+    let cacheable = tesseract
+        .as_ref()
+        .is_none_or(|plan| plan.identity.is_some());
     let cache_key = OcrCacheKey {
         source_sha256: hex_sha256(&bytes),
-        engine: OCR_CACHE_ENGINE,
-        model_version: ocr_model_version(),
-        language: req.language.clone(),
+        engine: tesseract
+            .as_ref()
+            .map_or(OCR_CACHE_ENGINE, |_| TESSERACT_CACHE_ENGINE),
+        model_version: match &tesseract {
+            Some(plan) => plan.cache_model_version(),
+            None => ocr_model_version(),
+        },
+        language: match &tesseract {
+            Some(plan) => plan.languages.join("+"),
+            None => req.language.clone().unwrap_or_default(),
+        },
         dpi: req.dpi,
         mode: Some(req.mode.as_str().to_owned()),
     }
@@ -182,18 +249,11 @@ pub(crate) async fn post_ocr_ingest(
             Some("ocr_storage_unavailable"),
         );
     };
-    let cache = match PersistentCache::try_new(
-        &data_dir,
-        OCR_CACHE_NAMESPACE,
-        OCR_CACHE_MAX_ENTRIES,
-        OCR_CACHE_MAX_BYTES,
-        OCR_CACHE_TTL,
-    ) {
-        Ok(cache) => Some(cache),
-        Err(err) => {
-            tracing::warn!(kind = "ocr", "persistent cache unavailable: {err}");
-            None
-        }
+    // An unknown traineddata identity never reads the cache.
+    let cache = if cacheable {
+        open_cache(&data_dir)
+    } else {
+        None
     };
     let cached = cache
         .as_ref()
@@ -231,17 +291,34 @@ pub(crate) async fn post_ocr_ingest(
     let token = guard.token().clone();
     let mode = req.mode;
     let language = req.language;
+    let work_dir = ocr_tesseract::work_dir(&job_id);
     tokio::task::spawn_blocking(move || {
-        let _lease = lease;
         let _guard = guard;
         let started = Instant::now();
-        let (result, successful) = match cached {
-            Some(cached) => {
-                let mut replay = cached.clone();
+        // The lease lives for the whole job on every path: the replay and
+        // in-process paths keep it in scope, the supervised engine holds it
+        // until its child is reaped.
+        // Only an image page reaches the engine: a PDF text layer is
+        // extraction, whatever engine the request named.
+        let supervised = tesseract.as_ref().filter(|_| kind == InputKind::Image);
+        let (result, successful, log) = match (&cached, supervised) {
+            (Some(hit), _) => {
+                let _lease = lease;
+                let mut replay = hit.clone();
                 replay.cache_hit = true;
-                (replay, true)
+                (replay, true, None)
             }
-            None => run_job(&bytes, kind, mode, language.as_deref(), &pipeline, &token),
+            (None, Some(plan)) => {
+                let outcome = ocr_tesseract::run(plan, &bytes, &work_dir, &token, lease);
+                let result = tesseract_result(plan, mode, &outcome);
+                (result, outcome.successful, Some(outcome.log))
+            }
+            (None, None) => {
+                let _lease = lease;
+                let (result, successful) =
+                    run_job(&bytes, kind, mode, language.as_deref(), &pipeline, &token);
+                (result, successful, None)
+            }
         };
         if successful
             && !result.cancelled
@@ -251,7 +328,13 @@ pub(crate) async fn post_ocr_ingest(
         {
             tracing::warn!(kind = "ocr", "persistent cache write missed: {err}");
         }
-        commit(&data_dir, &result, &pipeline, started);
+        // The supervised engine stamps its own id; the in-process paths keep
+        // the id of the configured pipeline.
+        let backend_id = match supervised {
+            Some(_) => ocr_tesseract::ENGINE_ID,
+            None => pipeline.backend_id(),
+        };
+        commit(&data_dir, &result, backend_id, log.as_deref(), started);
     });
     with_job_id(
         json_response(
@@ -263,6 +346,69 @@ pub(crate) async fn post_ocr_ingest(
         ),
         &job_id,
     )
+}
+
+/// The private persistent result cache, when the data dir can host one.
+fn open_cache(data_dir: &std::path::Path) -> Option<PersistentCache> {
+    match PersistentCache::try_new(
+        data_dir,
+        OCR_CACHE_NAMESPACE,
+        OCR_CACHE_MAX_ENTRIES,
+        OCR_CACHE_MAX_BYTES,
+        OCR_CACHE_TTL,
+    ) {
+        Ok(cache) => Some(cache),
+        Err(err) => {
+            tracing::warn!(kind = "ocr", "persistent cache unavailable: {err}");
+            None
+        }
+    }
+}
+
+/// Map a pre-admission `Tesseract` rejection: a malformed language hint is
+/// a 400; a language without installed traineddata is a named 501.
+fn tesseract_rejection(reject: TesseractReject) -> Response {
+    match reject {
+        TesseractReject::InvalidLanguage(reason) => openai_error(
+            StatusCode::BAD_REQUEST,
+            format!(
+                "{reason}; use +-joined Tesseract language codes such as \"eng\" or \"chi_sim+eng\""
+            ),
+            Some("ocr_tesseract_language_invalid"),
+        ),
+        TesseractReject::LanguageUnavailable(missing) => openai_error(
+            StatusCode::NOT_IMPLEMENTED,
+            format!(
+                "tesseract traineddata is not installed for language(s) {}; see GET /v1/external-tools/tesseract",
+                missing.join("+")
+            ),
+            Some("ocr_tesseract_language_unavailable"),
+        ),
+    }
+}
+
+/// Map one supervised `Tesseract` outcome onto the job result. The engine
+/// reports real boxes AND confidence — the honest opposite of `ocrs` — and
+/// carries its failure reason in `engine_note`.
+fn tesseract_result(
+    plan: &TesseractPlan,
+    mode: OcrIngestMode,
+    outcome: &ocr_tesseract::RunOutcome,
+) -> OcrResult {
+    OcrResult {
+        engine: OcrEngineMeta {
+            id: ocr_tesseract::ENGINE_ID.to_owned(),
+            version: Some(plan.version.clone()),
+            bbox_support: true,
+            confidence_support: true,
+        },
+        mode,
+        page_count: u32::try_from(outcome.pages.len()).unwrap_or(u32::MAX),
+        pages: outcome.pages.clone(),
+        cache_hit: false,
+        cancelled: outcome.cancelled,
+        engine_note: outcome.note.clone(),
+    }
 }
 
 /// Decode the path-free `data:` URI. Only an inline PDF or an image the
@@ -419,6 +565,7 @@ fn run_job(
             pages,
             cache_hit: false,
             cancelled,
+            engine_note: None,
         },
         successful,
     )
@@ -446,6 +593,7 @@ fn empty_result(
         pages: Vec::new(),
         cache_hit: false,
         cancelled,
+        engine_note: None,
     }
 }
 
@@ -486,12 +634,14 @@ pub(crate) fn text_pages<F: Fn(usize) -> bool>(
 }
 
 /// Commit the result and the canonical sidecars. `write_bundle` owns all
-/// atomic writes (`<name>.part` + fsync + rename); the OCR payload itself
-/// is a separate atomic file in the same job directory.
+/// atomic writes (`<name>.part` + fsync + rename); a supervised engine log
+/// is written first — on every outcome — and the OCR payload itself is a
+/// separate atomic file in the same job directory.
 fn commit(
     data_dir: &std::path::Path,
     result: &OcrResult,
-    pipeline: &Arc<dyn RecognitionPipeline>,
+    backend_id: &'static str,
+    log: Option<&str>,
     started: Instant,
 ) {
     let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -503,7 +653,7 @@ fn commit(
         width: 0,
         height: 0,
         format: honkbox_sd_core::OutputFormat::Png,
-        backend_id: pipeline.backend_id(),
+        backend_id,
         model_sha256: None,
         engine_version: None,
         sampler: String::new(),
@@ -522,14 +672,22 @@ fn commit(
     };
     let payload = serde_json::to_vec_pretty(result);
     match crate::jobs::write_bundle(data_dir, &inputs, &[], elapsed_ms) {
-        Ok(dir) => match payload {
-            Ok(bytes) => {
-                if crate::jobs::write_atomic(&dir, "ocr_result.json", &bytes).is_err() {
-                    tracing::warn!(kind = "ocr", "cannot write OCR result bundle file");
-                }
+        Ok(dir) => {
+            if let Some(log) = log
+                && let Err(err) =
+                    crate::jobs::write_atomic(&dir, ocr_tesseract::LOG_NAME, log.as_bytes())
+            {
+                tracing::warn!(kind = "ocr", "cannot write the tesseract log: {err}");
             }
-            Err(err) => tracing::warn!(kind = "ocr", "cannot encode OCR result: {err}"),
-        },
+            match payload {
+                Ok(bytes) => {
+                    if crate::jobs::write_atomic(&dir, "ocr_result.json", &bytes).is_err() {
+                        tracing::warn!(kind = "ocr", "cannot write OCR result bundle file");
+                    }
+                }
+                Err(err) => tracing::warn!(kind = "ocr", "cannot encode OCR result: {err}"),
+            }
+        }
         Err(err) => tracing::warn!(kind = "ocr", "cannot write OCR job bundle: {err}"),
     }
 }

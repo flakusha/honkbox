@@ -829,7 +829,8 @@ async fn capabilities_report_external_tools_without_probing() {
             "shader_validator",
             "unirig",
             "openscad",
-            "llama_server"
+            "llama_server",
+            "tesseract"
         ]
     );
     // No probed Blender → the feature flag is false (the same truth the

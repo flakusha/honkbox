@@ -109,6 +109,8 @@ fn probed_addons_and_operators_become_capabilities() {
         openscad_path: None,
         materialmaker_path: None,
         llama_server_url: None,
+        tesseract_path: None,
+        tessdata_dir: None,
         timeout: Duration::from_secs(5),
     };
     let (status, addons) = crate::probe_blender(&config);
@@ -147,6 +149,8 @@ fn the_local_blender_reports_addons_and_operators() {
         openscad_path: None,
         materialmaker_path: None,
         llama_server_url: None,
+        tesseract_path: None,
+        tessdata_dir: None,
         timeout: Duration::from_secs(120),
     };
     let (status, _) = crate::probe_blender(&config);

@@ -130,6 +130,46 @@ pub(super) fn openscad_engine() -> Option<OpenScadEngine> {
     })
 }
 
+/// The `Tesseract` engine the OCR ingest route drives: the probed version,
+/// the binary the probe used, the installed languages and the traineddata
+/// directory the OCR cache identity hashes.
+#[derive(Debug, Clone)]
+pub(crate) struct TesseractEngine {
+    /// The probed `Tesseract` version (e.g. `5.3.0`).
+    pub version: String,
+    /// The executable the probe ran.
+    pub binary: PathBuf,
+    /// Installed traineddata languages (the probe's `lang:` details).
+    pub languages: Vec<String>,
+    /// The tessdata directory, when one can be located; `None` means OCR
+    /// results are never cached because their identity would be unknown.
+    pub tessdata_dir: Option<PathBuf>,
+}
+
+/// The `Tesseract` engine, when one is installed and probed; otherwise the
+/// probe's reason. `NotInstalled` before the startup probe ran or when the
+/// binary is absent, `ProbeFailed` when it proved no version or no
+/// traineddata language — the route's named 501 carries that reason.
+pub(crate) fn tesseract_engine() -> Result<TesseractEngine, Unavailable> {
+    let status = external_tool_status(ToolId::Tesseract);
+    if let Some(reason) = status.unavailable.clone() {
+        return Err(reason);
+    }
+    let version = status.version.clone().ok_or_else(|| {
+        Unavailable::ProbeFailed("no Tesseract version in probe output".to_owned())
+    })?;
+    let readable = cache().try_read().ok();
+    let Some(registry) = readable.as_ref().and_then(|registry| registry.as_ref()) else {
+        return Err(Unavailable::NotInstalled);
+    };
+    Ok(TesseractEngine {
+        version,
+        binary: registry.tesseract_binary(),
+        languages: honkbox_external_tools::tesseract::languages(&status),
+        tessdata_dir: registry.tesseract_tessdata_dir(),
+    })
+}
+
 pub(super) fn external_tools_capability() -> ExternalToolsCapability {
     ExternalToolsCapability {
         tools: ToolId::ALL

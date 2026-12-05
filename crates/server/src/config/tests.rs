@@ -97,9 +97,32 @@ fn openscad_path_defaults_none_and_reaches_probe_config() {
         materialmaker_path: file.materialmaker_path.map(|path| expand_home(&path)),
         comfyui_url: file.comfyui_url,
         llama_server_url: file.llama_server_url,
+        tesseract_path: file.tesseract_path.map(|path| expand_home(&path)),
+        tessdata_dir: file.tessdata_dir.map(|path| expand_home(&path)),
         timeout: Duration::from_secs(file.timeout_secs.unwrap_or(5).clamp(1, 3600)),
     };
     assert_eq!(config.into_probe_config().openscad_path, Some(expected));
+}
+
+/// The `Tesseract` keys are file-only, default to unset (PATH lookup and
+/// the conventional tessdata locations) and reach the discovery crate with
+/// `~` expanded.
+#[test]
+fn tesseract_paths_default_unset_and_reach_the_probe_config() {
+    let defaults: FileTools = toml::from_str("").expect("empty tools config");
+    assert_eq!(defaults.tesseract_path, None);
+    assert_eq!(defaults.tessdata_dir, None);
+    let unset = honkbox_external_tools::Config::default();
+    assert_eq!(unset.tesseract_path, None);
+    assert_eq!(unset.tessdata_dir, None);
+
+    let file: FileTools =
+        toml::from_str("tesseract_path = \"~/bin/tesseract\"\ntessdata_dir = \"~/tessdata\"\n")
+            .expect("tesseract tools config");
+    let probe = super::core::resolve_tools(file).into_probe_config();
+    let home = home::home_dir().expect("test needs $HOME");
+    assert_eq!(probe.tesseract_path, Some(home.join("bin/tesseract")));
+    assert_eq!(probe.tessdata_dir, Some(home.join("tessdata")));
 }
 
 /// Resolution chain: flag > env > XDG default (empty/relative treated as

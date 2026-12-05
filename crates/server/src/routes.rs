@@ -41,6 +41,9 @@ pub(crate) use self::external_tools::init_external_tools;
 #[cfg(test)] // the fn itself is test-gated; the plain bin build must not see this
 #[allow(unused_imports)] // the capabilities contract test is the only caller
 pub(crate) use self::external_tools::set_registry_for_tests;
+// The probed `Tesseract` engine record, at crate visibility so `ocr_tesseract`
+// and the contract tests name one type.
+pub(crate) use self::external_tools::TesseractEngine;
 #[allow(unused_imports)] // referenced by the OpenApi derive's generated types
 use self::external_tools::{
     __path_get_external_tool, __path_get_external_tools, __path_post_external_tools_reload,
@@ -283,6 +286,8 @@ pub(super) mod recognition;
 #[path = "routes/ocr_ingest.rs"]
 pub(crate) mod ocr_ingest;
 
+#[path = "routes/ocr_tesseract.rs"]
+pub(crate) mod ocr_tesseract;
 #[path = "routes/audio_speech.rs"]
 pub(super) mod audio_speech;
 

@@ -81,13 +81,18 @@ pub struct Spec {
     /// lease of GPU-backed work). It is released — and the queued waiters
     /// woken — the moment the child is reaped.
     pub lease: Option<GpuLease>,
+    /// Extra environment for the child, as explicit `KEY`/`value` pairs —
+    /// the caller's thread caps and similar knobs (never a shell string). A
+    /// key set here replaces the inherited value; everything else is
+    /// inherited.
+    pub env: Vec<(String, String)>,
 }
 
 impl Spec {
     /// A spec for one run: the program, its EXPLICIT arguments, the working
     /// directory and the wall-clock bound. The log cap defaults to 64 KiB per
-    /// stream; the RSS cap, the cancel token, the artifact patterns and the
-    /// lease start empty.
+    /// stream; the RSS cap, the cancel token, the artifact patterns, the
+    /// lease and the environment start empty.
     pub fn new(
         program: impl Into<PathBuf>,
         args: impl IntoIterator<Item = impl Into<String>>,
@@ -104,6 +109,7 @@ impl Spec {
             artifacts: Vec::new(),
             log_bytes: DEFAULT_LOG_BYTES,
             lease: None,
+            env: Vec::new(),
         }
     }
 }
@@ -201,6 +207,7 @@ pub fn run(spec: Spec) -> Result<Outcome, RunError> {
         artifacts,
         log_bytes,
         lease,
+        env,
     } = spec;
 
     let mut command = Command::new(&program);
@@ -213,6 +220,9 @@ pub fn run(spec: Spec) -> Result<Outcome, RunError> {
     // Own process group: the teardown kills the whole tree, not just the
     // direct child.
     command.process_group(0);
+    for (key, value) in &env {
+        command.env(key, value);
+    }
 
     let mut child = command.spawn().map_err(|source| RunError::Spawn {
         program: program.clone(),

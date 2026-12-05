@@ -217,13 +217,23 @@ pub struct OcrIngestRequest {
     pub data_uri: String,
     /// Which extraction/recognition mode to run.
     pub mode: OcrIngestMode,
-    /// BCP-47 language hint; `None` = backend default (Latin for `ocrs`).
+    /// Language hint for the recognition engine; `None` = the backend
+    /// default. The in-process backend takes BCP-47 (default Latin for
+    /// `ocrs`); `engine: "tesseract"` takes a `+`-joined list of Tesseract
+    /// language codes (`eng`, `chi_sim+eng`; default `eng`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
     /// Requested render DPI, bounded by the server; unused by the PDF text
     /// layer and by `ocrs` (which reads native pixels) but part of the key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dpi: Option<u32>,
+    /// Engine override: "tesseract" runs the supervised external
+    /// `Tesseract` CLI (100+ languages, word boxes and confidence); absent
+    /// keeps the in-process `ocrs` backend. An unknown name is the named 501
+    /// `ocr_engine_unsupported`; a missing tool is the named 501
+    /// `ocr_engine_unavailable` naming `tesseract`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine: Option<String>,
 }
 
 /// One OCR region. A PDF text layer has no boxes, so `bbox` is optional;
@@ -236,7 +246,8 @@ pub struct OcrRegion {
     pub bbox: Option<[f32; 4]>,
     /// Recognized text for this region (one text line for a PDF layer).
     pub text: String,
-    /// Always absent in this build: `ocrs` does not expose a per-word score.
+    /// Absent when the engine produces none (`ocrs`, PDF text layer);
+    /// `tesseract` reports its per-word score in `0.0..=1.0`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confidence: Option<f32>,
 }
@@ -263,8 +274,10 @@ pub struct OcrEngineMeta {
     pub version: Option<String>,
     /// Whether region boxes are real coordinates (false for PDF text layer).
     pub bbox_support: bool,
-    /// Always `false`: `ocrs` 0.14 has no per-word confidence API; a client
-    /// must not interpret missing scores as zero or full confidence.
+    /// `true` only for an engine that fills `regions[].confidence`
+    /// (`tesseract`); false for `ocrs` 0.14 (no per-word confidence API) and
+    /// the PDF text layer — a client must not interpret missing scores as
+    /// zero or full confidence.
     pub confidence_support: bool,
 }
 
@@ -285,6 +298,11 @@ pub struct OcrResult {
     pub cache_hit: bool,
     /// `true` when the job's cancel token stopped it between pages.
     pub cancelled: bool,
+    /// Why the engine produced no pages (failure, timeout, memory cap);
+    /// absent once the pages were processed — including when they held no
+    /// text — and on cache replays of clean runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine_note: Option<String>,
 }
 
 /// `202` acceptance body (`POST /v1/ocr/ingest`). The job id is also sent
