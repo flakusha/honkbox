@@ -624,6 +624,7 @@ async fn serve(args: ServeArgs, config: Option<PathBuf>, data_dir_flag: Option<P
         stt_backend,
         stt_audiocpp_family,
         tts_backend,
+        tts_audiocpp_family,
         llm_model,
         stt_model,
         tts_model,
