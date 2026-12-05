@@ -50,3 +50,4 @@ cargo clippy --locked -p honkbox-sd-core -p honkbox-server --all-targets -- -D w
 - The grammar rides the honkbox-side `X-Honkbox-Placement` request header; no upstream flag spelling is claimed.
 - The gate is the first statement of both routes, so a request that is wrong in both placement and body now reports the placement refusal first.
 - The route-level test builds an `AppConfig` around the stub workers (the shape `routes/tokenize.rs` uses); on the `stub` backend the home device is `cpu`.
+- A source cross-check after the first lane commit (`e30f270`) found the route-level test harness constructing `AppConfig` without its `embed` field and reading response headers through the field instead of the repo's `headers()` accessor. A follow-up commit in this lane fixes both, so `e30f270` alone does not compile the server test target.

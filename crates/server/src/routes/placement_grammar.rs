@@ -145,6 +145,7 @@ mod tests {
             tts: Arc::new(honkbox_audio_worker::StubTts),
             sd: Arc::new(StubPipeline),
             swap: None,
+            embed: Arc::new(crate::swap::stub_embed_cache()),
             swap_max_ttl: std::time::Duration::from_hours(24),
             data_dir: None,
             artifacts: Arc::new(crate::artifacts::Registry::new(
@@ -316,6 +317,6 @@ mod tests {
         let response = post_images_generations(&config, &headers("te=cpu,unet=cpu"), request).await;
         assert_eq!(response.status_code, Some(StatusCode::CONFLICT));
         // Refused before admission and registration: no job id on the response.
-        assert!(response.headers.get(JOB_ID_HEADER).is_none());
+        assert!(response.headers().get(JOB_ID_HEADER).is_none());
     }
 }
