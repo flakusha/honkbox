@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 //! Feature-detected persistent prompt cache configuration for managed `llama-server`.
 //!
 //! Probes the deployed `llama-server` binary's `--help` output for an allowlisted

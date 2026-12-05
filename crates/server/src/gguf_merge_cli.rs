@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 
-use honkbox_registry::{SplitGgufError, probe_tensor_count};
+use honkbox_registry::probe_tensor_count;
 
 /// Vendored `gguf-split` tool name (`--merge` mode).
 const GGUF_SPLIT_BIN: &str = "llama-gguf-split";

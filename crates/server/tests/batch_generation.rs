@@ -126,6 +126,7 @@ fn sd_entry_with_path(id: &str, path: &str) -> ModelCatalogEntry {
         path: path.to_owned(),
         bytes: 1,
         metadata: None,
+        components: Vec::new(),
     }
 }
 

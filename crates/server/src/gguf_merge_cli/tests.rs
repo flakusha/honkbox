@@ -104,7 +104,6 @@ fn shim_merge_passes_stdout_through_and_reprobes_union_tensor_count() {
     let fixture = Fixture::new();
     let p1 = fixture.part("family-7b-q4", 1, 2, 3);
     let p2 = fixture.part("family-7b-q4", 2, 2, 4);
-    let output = fixture.0.join("family-7b-q4.gguf");
     // Shim: echo its argv, then write a merged GGUF whose header carries the
     // union count (3 + 4) to the output path given as the last argument.
     let shim = fixture.shim(
@@ -124,7 +123,7 @@ fn shim_merge_passes_stdout_through_and_reprobes_union_tensor_count() {
     .expect("delegation");
     let text = String::from_utf8(stdout).expect("utf8 stdout");
     assert!(text.contains("stdout-payload"), "{text}");
-    assert!(text.contains(&format!("\"tensor_count\":7")), "{text}");
+    assert!(text.contains("\"tensor_count\":7"), "{text}");
 }
 
 #[test]

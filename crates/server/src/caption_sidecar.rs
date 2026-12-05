@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 //! Caption / alt-text sidecar for generated image bundles (`TASK-caption-alt-text-sidecar`).
 //!
 //! Provides a stub-able [`Captioner`] trait (reusable over the VLM/OCR seam without

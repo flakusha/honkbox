@@ -64,6 +64,7 @@ fn validate_job_id(raw: Option<String>) -> Result<String, String> {
         (status = 400, description = "Invalid image payload or job_id", body = OpenAiError),
     )
 )]
+#[allow(clippy::unused_async)]
 pub(crate) async fn post_image_caption(config: &AppConfig, req: ImageCaptionRequest) -> Response {
     let image_bytes = match decode_image_b64(&req.image_b64) {
         Ok(bytes) => bytes,

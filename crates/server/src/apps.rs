@@ -259,6 +259,7 @@ impl Manager {
     }
 
     /// Start one app. The caller must have admin scope; the path is config-only.
+    #[allow(clippy::too_many_lines)]
     pub async fn start(self: &Arc<Self>, id: &str) -> Result<(), AppError> {
         let entry = self
             .entries
@@ -584,7 +585,7 @@ fn resolve(entry: &Arc<Mutex<Entry>>, data_dir: Option<&Path>) -> Result<Resolve
     };
     let mut args = script_args;
     let (health, endpoint) = if is_llama {
-        let health_and_endpoint = if config.host == "unix" {
+        if config.host == "unix" {
             #[cfg(unix)]
             {
                 let dir = data_dir
@@ -631,8 +632,7 @@ fn resolve(entry: &Arc<Mutex<Entry>>, data_dir: Option<&Path>) -> Result<Resolve
             ]);
             let url = format!("http://{}:{}", config.host, port);
             (Health::Tcp(url.clone(), "/health"), url)
-        };
-        health_and_endpoint
+        }
     } else {
         // ComfyUI has no unix-socket mode: force loopback TCP. No tools/agent
         // flags exist here, and no node graph comes from an HTTP request.
@@ -650,13 +650,13 @@ fn resolve(entry: &Arc<Mutex<Entry>>, data_dir: Option<&Path>) -> Result<Resolve
         llama_cache::launch_cache(&program, config.model.as_deref(), data_dir);
     args.extend(cache_args);
     Ok(Resolved {
-        cache,
         program,
         args,
         cwd,
         health,
         endpoint,
         version_file,
+        cache,
     })
 }
 
