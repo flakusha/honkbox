@@ -987,7 +987,118 @@ async fn voices_for_kokoro_backend_are_all_synthesizable() {
     }
 }
 
+/// TASK-audiocpp-diarization: a build without the Sortformer family answers
+/// the named 501 on `/v1/audio/diarize` — never an empty turn list — and
+/// the refusal precedes upload parsing (a request without `file` is
+/// refused the same way).
+#[cfg(not(feature = "audio-cpp-diarization"))]
+#[tokio::test]
+async fn diarize_without_the_family_is_a_named_501() {
+    let upload = Part {
+        name: "file",
+        filename: Some("two-speakers.wav"),
+        content_type: Some("audio/wav"),
+        data: test_wav(),
+    };
+    for parts in [vec![upload], Vec::new()] {
+        let (content_type, body) = multipart_body(&parts);
+        let (status, _, bytes) = send(
+            test_app(),
+            Request::builder()
+                .method("POST")
+                .uri("/v1/audio/diarize")
+                .header("content-type", content_type.as_str())
+                .body(body),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(text.contains("diarization_not_compiled"), "{text}");
+        assert!(text.contains("audio-cpp-diarization"), "{text}");
+        assert!(!text.contains("\"turns\""), "{text}");
+    }
+}
+
+/// Feature-on, model unset (run with `--features audio-cpp-diarization`):
+/// the family is compiled but `HONKBOX_AUDIOCPP_DIAR_MODEL` names nothing,
+/// so the route answers the named 503 instead of an empty turn list.
+#[cfg(feature = "audio-cpp-diarization")]
+#[tokio::test]
+async fn diarize_without_a_model_path_is_a_named_503() {
+    if std::env::var_os("HONKBOX_AUDIOCPP_DIAR_MODEL").is_some() {
+        return;
+    }
+    let (content_type, body) = multipart_body(&[Part {
+        name: "file",
+        filename: Some("two-speakers.wav"),
+        content_type: Some("audio/wav"),
+        data: test_wav(),
+    }]);
+    let (status, _, bytes) = send(
+        test_app(),
+        Request::builder()
+            .method("POST")
+            .uri("/v1/audio/diarize")
+            .header("content-type", content_type.as_str())
+            .body(body),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(text.contains("HONKBOX_AUDIOCPP_DIAR_MODEL"), "{text}");
+}
+
+/// Opt-in live check: `--features audio-cpp-diarization`,
+/// `HONKBOX_AUDIOCPP_DIAR_MODEL=<sortformer_diar_v2 gguf>` and
+/// `HONKBOX_AUDIOCPP_DIAR_WAV=<two-speaker wav>` return at least two
+/// speakers whose spans never overlap per speaker.
+#[cfg(feature = "audio-cpp-diarization")]
+#[tokio::test]
+#[ignore = "needs a local Sortformer GGUF and a two-speaker WAV"]
+async fn live_diarize_returns_speaker_spans() {
+    let wav = std::fs::read(
+        std::env::var_os("HONKBOX_AUDIOCPP_DIAR_WAV").expect("HONKBOX_AUDIOCPP_DIAR_WAV"),
+    )
+    .expect("read wav");
+    let (content_type, body) = multipart_body(&[Part {
+        name: "file",
+        filename: Some("two-speakers.wav"),
+        content_type: Some("audio/wav"),
+        data: wav,
+    }]);
+    let (status, _, bytes) = send(
+        test_app(),
+        Request::builder()
+            .method("POST")
+            .uri("/v1/audio/diarize")
+            .header("content-type", content_type.as_str())
+            .body(body),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&bytes));
+    let doc: Value = serde_json::from_slice(&bytes).expect("diarization json");
+    let turns = doc["turns"].as_array().expect("turns");
+    assert!(
+        doc["speakers"].as_array().is_some_and(|speakers| speakers.len() >= 2),
+        "{doc}"
+    );
+    let mut previous: Vec<(String, u64)> = Vec::new();
+    for turn in turns {
+        let speaker = turn["speaker"].as_str().expect("speaker").to_owned();
+        let start = turn["start_ms"].as_u64().expect("start_ms");
+        let end = turn["end_ms"].as_u64().expect("end_ms");
+        assert!(end > start, "{turn}");
+        if let Some((_, until)) = previous.iter_mut().find(|(who, _)| *who == speaker) {
+            assert!(start >= *until, "overlapping spans for {speaker}");
+            *until = end;
+        } else {
+            previous.push((speaker, end));
+        }
+    }
+}
+
 /// H3 (ReviewedAudio): the served `OpenAPI` document must carry the REQ-9
+
 /// audio routes (translations included), the voices route, and the model
 /// deletion route — clients codegen from this document, so unlisted
 /// endpoints are undiscoverable.
@@ -1009,7 +1120,9 @@ async fn openapi_documents_audio_and_delete_routes() {
         "/v1/audio/speech",
         "/v1/audio/transcriptions",
         "/v1/audio/translations",
+        "/v1/audio/diarize",
         "/v1/jobs",
+
         "/v1/jobs/{id}/cancel",
         "/v1/models/{slug}",
     ] {

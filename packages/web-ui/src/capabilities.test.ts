@@ -12,7 +12,8 @@ function fixture(): Capabilities {
       lora: true,
       video: false,
       decisions: false,
-      audio_cpp: { built: false, stt_families: [], tts_families: [] },
+      audio_cpp: { built: false, stt_families: [], tts_families: [], diarization: [] },
+
       jobs: true,
       events: true,
       moe_cache: false,

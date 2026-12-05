@@ -22,6 +22,36 @@ pub struct TranscriptionVerbose {
     pub segments: Vec<TranscriptSegment>,
 }
 
+/// One speaker's continuous stretch in a [`Diarization`].
+#[derive(Debug, Clone, PartialEq, Serialize, TS, ToSchema)]
+pub struct SpeakerTurn {
+    /// Speaker label (e.g. `"speaker_0"`).
+    pub speaker: String,
+    /// Turn start in milliseconds from the start of the upload.
+    pub start_ms: u64,
+    /// Turn end (exclusive) in milliseconds.
+    pub end_ms: u64,
+    /// Upstream confidence, `0.0..=1.0`.
+    pub confidence: f32,
+}
+
+/// `POST /v1/audio/diarize` response (TASK-audiocpp-diarization): who
+/// speaks when, over the whole upload. Turns are ordered by start time and
+/// never overlap for one speaker.
+#[derive(Debug, Clone, PartialEq, Serialize, TS, ToSchema)]
+pub struct Diarization {
+    /// Worker backend id (`"audiocpp-diar:sortformer_diar_v2"`).
+    pub backend_id: String,
+    /// Length of the upload in milliseconds.
+    pub duration_ms: u64,
+    /// Wall-clock inference time in milliseconds.
+    pub millis: u64,
+    /// Distinct speaker labels, in order of first speech.
+    pub speakers: Vec<String>,
+    /// Speech spans over the upload.
+    pub turns: Vec<SpeakerTurn>,
+}
+
 /// Phase of a [`TranscriptionStreamEvent`] frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]

@@ -12,7 +12,8 @@ use honkbox_api_types::{
     ToolCallingCapability, VisionFeature,
 };
 use honkbox_audio_worker::{
-    AUDIOCPP_COMPILED, AUDIOCPP_STT_FAMILIES, AUDIOCPP_TTS_FAMILIES, VAD_COMPILED,
+    AUDIOCPP_COMPILED, AUDIOCPP_DIAR_FAMILIES, AUDIOCPP_STT_FAMILIES, AUDIOCPP_TTS_FAMILIES,
+    VAD_COMPILED,
 };
 use honkbox_recognition_worker::RecKind as WorkerRecKind;
 use std::sync::OnceLock;
@@ -390,7 +391,12 @@ pub(crate) fn capabilities_document(config: &super::AppConfig) -> Capabilities {
                     .iter()
                     .map(|family| (*family).to_owned())
                     .collect(),
+                diarization: AUDIOCPP_DIAR_FAMILIES
+                    .iter()
+                    .map(|family| (*family).to_owned())
+                    .collect(),
             },
+
             // Unconditional routes (`GET /v1/jobs`, `GET /v1/events`); the
             // contract test cross-checks both against the OpenAPI paths.
             jobs: true,

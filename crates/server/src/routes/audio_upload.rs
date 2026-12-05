@@ -312,7 +312,47 @@ pub(super) async fn run_transcription(
     })?
 }
 
+/// Shared diarization execution for `POST /v1/audio/diarize`
+/// (TASK-audiocpp-diarization): one blocking engine call under the same
+/// `llm` admission bucket as transcription. The third tuple member is the
+/// error envelope's `code` (absent where the wire contract has none).
+pub(super) async fn run_diarization(
+    pcm: Vec<i16>,
+    sample_rate: u32,
+    lease: crate::admission::GpuLease,
+) -> Result<honkbox_audio_worker::Diarization, (StatusCode, String, Option<&'static str>)> {
+    use honkbox_audio_worker::DiarizationError;
+    tokio::task::spawn_blocking(move || {
+        let _lease = lease;
+        honkbox_audio_worker::diarize(&pcm, sample_rate).map_err(|err| match &err {
+            DiarizationError::Unsupported(_) => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                format!("{err}"),
+                Some("diarization_unavailable"),
+            ),
+            DiarizationError::Model(_) => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                format!("{err}"),
+                Some("diarization_model_failed"),
+            ),
+            DiarizationError::Inference(_) => {
+                (StatusCode::INTERNAL_SERVER_ERROR, format!("{err}"), None)
+            }
+            DiarizationError::Empty => (StatusCode::BAD_REQUEST, format!("{err}"), None),
+        })
+    })
+    .await
+    .map_err(|err| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("diarize task failed: {err}"),
+            None,
+        )
+    })?
+}
+
 /// Shared TTS execution (native `/v1/synthesize` and REQ-9
+
 /// `/v1/audio/speech` are the same worker call under two wire shapes).
 /// Audio pipelines share the `llm` admission bucket (see
 /// [`run_transcription`] for why).

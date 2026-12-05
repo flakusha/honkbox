@@ -139,6 +139,18 @@ async fn audio_translations(req: &mut Request, depot: &mut Depot, res: &mut Resp
 }
 
 #[salvo::handler]
+async fn audio_diarize(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    let query = match query::<AudioSampleRateQuery>(req) {
+        Ok(query) => query,
+        Err(err) => return bad_request(res, err.to_string()),
+    };
+    respond(
+        res,
+        crate::routes::audio_diarize::post_audio_diarize(config(depot), query, req).await,
+    );
+}
+
+#[salvo::handler]
 async fn job_bundle(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     let id = match path::<String>(req, "id") {
         Ok(id) => id,
@@ -316,6 +328,7 @@ pub fn router() -> Router {
         .push(Router::with_path("v1/chat/websocket").get(chat_websocket))
         .push(Router::with_path("v1/audio/transcriptions").post(audio_transcriptions))
         .push(Router::with_path("v1/audio/translations").post(audio_translations))
+        .push(Router::with_path("v1/audio/diarize").post(audio_diarize))
         .push(
             Router::with_path("v1/images/edits")
                 .post(crate::routes::images_edit::post_images_edits_endpoint),

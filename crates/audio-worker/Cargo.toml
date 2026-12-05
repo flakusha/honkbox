@@ -16,6 +16,10 @@ audio-cpp = ["dep:audio-cpp"]
 # Default ASR family loader (`qwen3_asr`, eSpeak-free). Weak-dep `?/` so the
 # family feature never forces the engine in by itself.
 audio-cpp-qwen3-asr = ["audio-cpp?/model-qwen3-asr"]
+# Sortformer v2.1 speaker-diarization family (TASK-audiocpp-diarization).
+# Weak-dep `?/`: never forces the engine in by itself.
+audio-cpp-sortformer-diar-v2 = ["audio-cpp?/model-sortformer-diar-v2"]
+
 
 [dependencies]
 whisper-rs = "0.16"

@@ -169,6 +169,14 @@ audio-cpp = [
     "honkbox-audio-worker/audio-cpp",
     "honkbox-audio-worker/audio-cpp-qwen3-asr",
 ]
+# audio.cpp speaker diarization (TASK-audiocpp-diarization): the Sortformer
+# v2.1 family on top of the engine. `POST /v1/audio/diarize` without it is a
+# named 501, never a silent empty result.
+audio-cpp-diarization = [
+    "audio-cpp",
+    "honkbox-audio-worker/audio-cpp-sortformer-diar-v2",
+]
+
 
 # Silero VAD (TASK-audio-vad-surface): non-default while ort =2.0.0-rc.15
 # clears license/advisory review. Forwarding this one switch makes the

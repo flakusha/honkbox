@@ -18,6 +18,17 @@ mod audiocpp;
 
 #[cfg(feature = "audio-cpp")]
 pub use audiocpp::{AudioCppStt, BACKEND_ID as AUDIOCPP_BACKEND_ID};
+// Speaker diarization (TASK-audiocpp-diarization): probe consts and the named
+// refusal are always compiled; the engine type needs both features.
+mod audiocpp_diar;
+#[cfg(all(feature = "audio-cpp", feature = "audio-cpp-sortformer-diar-v2"))]
+pub use audiocpp_diar::AudioCppDiar;
+pub use audiocpp_diar::{
+    COMPILED as AUDIOCPP_DIAR_COMPILED, DIAR_FAMILIES as AUDIOCPP_DIAR_FAMILIES, Diarization,
+    DiarizationError, FAMILY as AUDIOCPP_DIAR_FAMILY, SpeakerSpan, diarize,
+    unavailable_message as audiocpp_diar_unavailable_message,
+};
+
 pub use stft_stub::{
     SYNTHESIS_NORMALIZATION, StftConfig, StftError, StftFrame, analyze, causal_conv1d, synthesize,
 };

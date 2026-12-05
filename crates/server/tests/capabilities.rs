@@ -1086,7 +1086,8 @@ async fn audio_cpp_feature_off_snapshot_is_honest() {
     assert_eq!(doc["features"]["residency_control"], false);
     assert_eq!(
         doc["features"]["audio_cpp"],
-        json!({"built": false, "stt_families": [], "tts_families": []})
+        json!({"built": false, "stt_families": [], "tts_families": [], "diarization": []})
+
     );
 }
 
@@ -1127,6 +1128,7 @@ async fn audio_cpp_feature_on_snapshot_is_honest() {
     assert_eq!(doc["features"]["audio_cpp"]["tts_families"], json!([]));
 }
 
+
 /// Drift guard for either feature set: the wire document reads the worker's
 /// own compile tables, never a hand-written copy.
 #[tokio::test]
@@ -1146,6 +1148,13 @@ async fn audio_cpp_families_come_from_the_worker_tables() {
         audio["tts_families"],
         json!(honkbox_audio_worker::AUDIOCPP_TTS_FAMILIES)
     );
+    // TASK-audiocpp-diarization: the diarization family list is the worker's
+    // own table too, so a listed family is exactly what the route can load.
+    assert_eq!(
+        audio["diarization"],
+        json!(honkbox_audio_worker::AUDIOCPP_DIAR_FAMILIES)
+    );
+
     assert_eq!(
         audio["tts_families"]
             .as_array()

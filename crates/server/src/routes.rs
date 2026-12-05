@@ -237,7 +237,9 @@ pub(super) mod audio_upload;
 mod audio_multipart;
 
 #[path = "routes/audio_transcriptions.rs"]
+pub(super) mod audio_diarize;
 pub(super) mod audio_transcriptions;
+
 
 #[path = "routes/audio_subtitles.rs"]
 mod audio_subtitles;
@@ -359,9 +361,10 @@ use self::audio_speech::{__path_post_audio_speech, post_audio_speech};
 use self::audio_subtitles::{render_srt, render_vtt, srt_timestamp, vtt_timestamp};
 #[allow(unused_imports)]
 use self::audio_transcriptions::{
-    __path_post_audio_transcriptions, __path_post_audio_translations, post_audio_transcriptions,
-    post_audio_translations,
+    __path_post_audio_diarize, __path_post_audio_transcriptions, __path_post_audio_translations,
+    post_audio_diarize, post_audio_transcriptions, post_audio_translations,
 };
+
 #[allow(unused_imports)]
 use self::audio_upload::{
     __path_post_synthesize, __path_post_transcribe, post_synthesize, post_transcribe, run_synthesis,

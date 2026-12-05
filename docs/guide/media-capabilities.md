@@ -54,7 +54,21 @@ the named `vision_unsupported` 400 — never a silently flattened image.
 `response_format?`) transcribes with whisper's translate task — output
 always English.
 
+## Speaker diarization
+
+`POST /v1/audio/diarize` (multipart `file`, same audio formats as the
+transcriptions route) answers who speaks when: `speakers` and `turns`, each
+turn a speaker label plus a `[start_ms, end_ms)` span, ordered by start
+and never overlapping for one speaker. It takes no `model` field. The route
+needs the `audio-cpp-diarization` cargo feature and
+`HONKBOX_AUDIOCPP_DIAR_MODEL` pointing at a Sortformer v2.1 GGUF. A build
+without the feature answers a named 501 (`diarization_not_compiled`) and a
+build with the feature but no model answers a named 503
+(`diarization_unavailable`) — never an empty turn list. The capability
+document lists the family under `features.audio_cpp.diarization`.
+
 ## Release feature flags
+
 
 `bun run install:local` builds the server with Cargo feature `release`
 (`ocr-ocrs` + `audio-vad` + `audio-cpp`), while `llm-vision`, `vulkan`, and

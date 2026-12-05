@@ -234,6 +234,8 @@ pub struct AudioCppCapabilities {
     pub stt_families: Vec<String>,
     /// Text-to-speech families compiled in (empty: no audio.cpp TTS exists).
     pub tts_families: Vec<String>,
+    /// Speaker-diarization families compiled in (empty when the family is not built).
+    pub diarization: Vec<String>,
 }
 
 /// Server identity (`Capabilities::server`).
