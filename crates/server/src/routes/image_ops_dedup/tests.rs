@@ -104,7 +104,9 @@ fn idle_settled_entries_expire_and_a_reused_key_executes_again() {
     settle(&entry);
 
     // Just inside the window the key still replays ...
-    let last_moment = start + IMAGE_OP_DEDUP_TTL - Duration::from_millis(1);
+    let last_moment = (start + IMAGE_OP_DEDUP_TTL)
+        .checked_sub(Duration::from_millis(1))
+        .expect("TTL is longer than one millisecond");
     assert!(matches!(
         ledger.reserve_at(key.clone(), digest(1), last_moment),
         ImageOpReservation::Replay(_)
@@ -167,14 +169,16 @@ fn the_entry_budget_evicts_the_least_recently_used_first() {
 fn a_forgotten_key_leaves_no_stale_slot_behind() {
     let now = Instant::now();
     let mut ledger = ImageOpDedup::default();
-    let key = key("alpha", "write", "attempt-1");
-    let ImageOpReservation::Execute(first) = ledger.reserve_at(key.clone(), digest(1), now) else {
+    let forgotten = key("alpha", "write", "attempt-1");
+    let ImageOpReservation::Execute(first) = ledger.reserve_at(forgotten.clone(), digest(1), now)
+    else {
         panic!("a fresh key executes");
     };
     drop(first);
     // A failed attempt is forgotten; the genuine retry reserves the key again.
-    ledger.forget(&key);
-    let ImageOpReservation::Execute(retry) = ledger.reserve_at(key.clone(), digest(1), now) else {
+    ledger.forget(&forgotten);
+    let ImageOpReservation::Execute(retry) = ledger.reserve_at(forgotten.clone(), digest(1), now)
+    else {
         panic!("a forgotten key executes again");
     };
     for attempt in 1..IMAGE_OP_DEDUP_MAX_ENTRIES {
@@ -186,7 +190,7 @@ fn a_forgotten_key_leaves_no_stale_slot_behind() {
         );
     }
     assert!(matches!(
-        ledger.reserve_at(key.clone(), digest(1), now),
+        ledger.reserve_at(forgotten.clone(), digest(1), now),
         ImageOpReservation::Replay(_)
     ));
     // One key over the budget evicts the OLDEST entry, never the re-reserved
@@ -194,7 +198,7 @@ fn a_forgotten_key_leaves_no_stale_slot_behind() {
     // evict it.
     execute(&mut ledger, key("gamma", "write", "fresh"), digest(1), now);
     assert!(matches!(
-        ledger.reserve_at(key, digest(1), now),
+        ledger.reserve_at(forgotten, digest(1), now),
         ImageOpReservation::Replay(joined) if Arc::ptr_eq(&joined, &retry)
     ));
 }

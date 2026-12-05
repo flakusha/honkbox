@@ -35,7 +35,7 @@ pub(super) struct ImageOpKey {
 /// response, or the exact error the first attempt answered (status +
 /// message + named code). Errors carry the registry job id the execute
 /// path registered, so the replay still stamps `X-Job-Id`.
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub(super) struct ImageOpSettled {
     pub(super) response: Result<ImageOpResponse, (StatusCode, String, Option<String>)>,
     pub(super) job_id: Option<String>,
@@ -172,7 +172,7 @@ impl ImageOpDedup {
                     && self
                         .map
                         .get(key)
-                        .is_some_and(|entry| entry.outcome.is_initialized())
+                        .is_some_and(|entry| entry.outcome.initialized())
             })
             .map(|(key, _)| key.clone())
             .collect();

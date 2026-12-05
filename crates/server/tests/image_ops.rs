@@ -1620,10 +1620,10 @@ fn exif_with_gps() -> Vec<u8> {
 
 /// An ICC-shaped profile: the 128-byte header over a marker payload; the
 /// data colour space (offset 16) is `space`.
-fn icc_profile(space: &[u8; 4], marker: &[u8]) -> Vec<u8> {
+fn icc_profile(space: [u8; 4], marker: &[u8]) -> Vec<u8> {
     let mut profile = vec![0u8; 256];
     profile[..4].copy_from_slice(&256u32.to_be_bytes());
-    profile[16..20].copy_from_slice(space);
+    profile[16..20].copy_from_slice(&space);
     profile[20..24].copy_from_slice(b"XYZ ");
     profile[128..128 + marker.len()].copy_from_slice(marker);
     profile
@@ -1710,7 +1710,7 @@ async fn exif_xmp_and_profiles_stay_behind_by_default() {
     let data_dir = fresh_data_dir("metadata-strip");
     let app = app_with(Some(&data_dir)).await;
     let exif = exif_with_gps();
-    let profile = icc_profile(b"RGB ", b"honkbox-fixture-profile-rgb");
+    let profile = icc_profile(*b"RGB ", b"honkbox-fixture-profile-rgb");
     let fixtures = [
         ("jpeg", "image/jpeg", jpeg_with_everything(&exif, &profile)),
         ("png", "image/png", png_with_metadata(&exif, &profile)),
@@ -1789,8 +1789,8 @@ async fn preserve_color_profile_carries_the_icc_profile_and_nothing_else() {
     let data_dir = fresh_data_dir("metadata-preserve");
     let app = app_with(Some(&data_dir)).await;
     let exif = exif_with_gps();
-    let profile = icc_profile(b"RGB ", b"honkbox-fixture-profile-rgb");
-    let cmyk = icc_profile(b"CMYK", b"honkbox-fixture-profile-cmyk");
+    let profile = icc_profile(*b"RGB ", b"honkbox-fixture-profile-rgb");
+    let cmyk = icc_profile(*b"CMYK", b"honkbox-fixture-profile-cmyk");
     let inputs = json!([
         {"data_uri": data_uri("image/jpeg", &jpeg_with_everything(&exif, &profile))},
         {"data_uri": data_uri("image/png", &png_bytes(4, 4))},
@@ -1873,10 +1873,15 @@ async fn preserve_color_profile_carries_the_icc_profile_and_nothing_else() {
     let bundle = data_dir
         .join("jobs")
         .join(body["bundle"].as_str().expect("bundle"));
-    assert_eq!(
-        manifest_json(&bundle)["color"]["icc_sha256"],
-        format!("{:x}", Sha256::digest(&profile))
-    );
+    assert_eq!(manifest_json(&bundle)["color"]["icc_sha256"], {
+        use std::fmt::Write as _;
+        Sha256::digest(&profile)
+            .iter()
+            .fold(String::new(), |mut hex, byte| {
+                write!(hex, "{byte:02x}").expect("hex");
+                hex
+            })
+    });
     std::fs::remove_dir_all(&data_dir).ok();
 }
 

@@ -478,7 +478,7 @@ fn emit_exr_artifacts(
 pub(super) fn run_image_op_units(
     command: &ImageOpCommand,
     inputs: &[AdmittedOpInput],
-    output: &OutputSpec,
+    output: OutputSpec,
     token: &tokio_util::sync::CancellationToken,
     artifacts: &crate::artifacts::Registry,
     job_id: &str,

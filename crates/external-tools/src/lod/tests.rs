@@ -25,6 +25,7 @@ fn level(name: &str, triangles: u64, hash: String, decimation: Option<Decimation
     }
 }
 
+#[allow(clippy::unnecessary_wraps)] // fixture mirrors the Option<Decimation> field
 fn decimation(method: &str, ratio: f32) -> Option<Decimation> {
     Some(Decimation {
         method: method.to_owned(),

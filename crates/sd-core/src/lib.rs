@@ -8,7 +8,6 @@
 use std::fmt;
 use std::path::PathBuf;
 
-use image::ImageEncoder as _;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;

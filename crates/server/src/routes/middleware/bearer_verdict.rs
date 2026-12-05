@@ -28,7 +28,7 @@ pub(crate) fn presented_key(headers: &HeaderMap) -> Option<&str> {
 }
 
 /// What the bearer layer decided about one request.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BearerVerdict {
     /// The deployment runs without bearer auth: nothing is checked.
     Open,

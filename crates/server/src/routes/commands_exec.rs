@@ -362,7 +362,7 @@ async fn run_resize_stage(
             run_image_op_units(
                 &command,
                 &admitted,
-                &OutputSpec::strip(format, None),
+                OutputSpec::strip(format, None),
                 &token,
                 &artifacts,
                 &job_id,

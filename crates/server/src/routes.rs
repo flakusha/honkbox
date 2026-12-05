@@ -288,10 +288,10 @@ pub(super) mod recognition;
 #[path = "routes/ocr_ingest.rs"]
 pub(crate) mod ocr_ingest;
 
-#[path = "routes/ocr_tesseract.rs"]
-pub(crate) mod ocr_tesseract;
 #[path = "routes/audio_speech.rs"]
 pub(super) mod audio_speech;
+#[path = "routes/ocr_tesseract.rs"]
+pub(crate) mod ocr_tesseract;
 
 #[path = "routes/openapi.rs"]
 mod openapi;

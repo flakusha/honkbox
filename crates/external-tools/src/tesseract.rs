@@ -211,6 +211,8 @@ pub fn thread_env(threads: u32) -> Vec<(String, String)> {
     ]
 }
 
+type WordKey<'a> = (&'a str, &'a str, &'a str, &'a str);
+
 /// Parse Tesseract's TSV output. Level-5 rows are words: they keep their
 /// boxes, text and confidence; consecutive words of one text line are
 /// joined with a space and lines with a newline, in the engine's reading
@@ -220,7 +222,7 @@ pub fn parse_tsv(tsv: &str) -> Result<TsvPage, TesseractError> {
     let mut page = TsvPage::default();
     let mut lines: Vec<String> = Vec::new();
     // The hierarchy key of the open text line, and where its text lives.
-    let mut open: Option<((&str, &str, &str, &str), usize)> = None;
+    let mut open: Option<(WordKey<'_>, usize)> = None;
     for (number, raw) in tsv.lines().enumerate() {
         if raw.is_empty() || raw.starts_with("level\t") {
             continue;

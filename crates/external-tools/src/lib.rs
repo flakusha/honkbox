@@ -50,7 +50,8 @@ pub use blender_assets::{
 };
 pub use lod::{
     Decimation, LOD_MANIFEST_VERSION, LodError, LodLevel, LodSet, MAX_LEVELS, ValidatedLodSet,
-    canonical_json, level_name, split_file_name, split_level_name, validate,
+    canonical_json as lod_canonical_json, level_name, split_file_name, split_level_name,
+    validate as lod_validate,
 };
 pub use scene_spec::{
     Asset, AssetRole, Camera, EngineTarget, Light, LightType, Material, ObjectSpec, Projection,
@@ -166,11 +167,11 @@ pub enum Capability {
     AutoRig,
     /// Bounded parametric mesh generation.
     ParametricMesh,
-    /// An attached server answered `/health` and exposed `/v1/models`; the
-    /// probe does NOT claim that honkbox routes inference through it yet.
     /// Supervised document OCR with word boxes and confidence
     /// (`tesseract`, `TASK-ocr-tesseract-cli-engine`).
     Ocr,
+    /// An attached server answered `/health` and exposed `/v1/models`; the
+    /// probe does NOT claim that honkbox routes inference through it yet.
     OpenAiCompat,
     /// A probed detail string (for example the sequencefile contract).
     Detail(String),

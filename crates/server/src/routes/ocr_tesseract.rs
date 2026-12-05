@@ -63,7 +63,7 @@ impl Default for PageLimits {
         // Tesseract scales its LSTM OpenMP pool with the core count; four
         // threads is plenty for one page and keeps OCR a polite neighbour
         // of the inference workers.
-        let threads = std::thread::available_parallelism().map_or(1, |cores| cores.get());
+        let threads = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
         Self {
             timeout: Duration::from_secs(120),
             rss_limit_bytes: 2 * 1024 * 1024 * 1024,

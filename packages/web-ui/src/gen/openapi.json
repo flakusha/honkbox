@@ -1856,7 +1856,7 @@
     "/v1/image-ops": {
       "post": {
         "tags": [],
-        "summary": "`POST /v1/image-ops` (epic-editor-integration): one bounded CPU op over\n`1..=8` inputs — resize/crop/rotate/grayscale/format/matting — deterministic by\nconstruction (Lanczos3, fixed encoders), with `request_id`-keyed\nidempotency (same key + same canonical command replays the first job's\nresponse byte-identically, no double execution; same key + different\ncommand is a named 400). The job is registry-visible while live (kind\n`image_ops`, cancel honored BETWEEN inputs), its lifecycle streams on\n`GET /v1/events`, and the result bundle lands under\n`<data_dir>/jobs/{bundle}/` via the existing jobs path (sidecar: command\nhash, input/output hashes, tool version, attempts, outcome). Inputs are\ndata URIs or this server's own bundle artifacts only — no paths, no\n`file://`, no remote URLs (nothing is fetched, so there is no SSRF\nsurface). The Tier 0 ops are exactly what the in-process image crate\ncovers (TASK-cheap-ops-spike), so they have no 501 path — unknown\nop tags are a 400 from parsing. Matting is the one sidecar op:\nPNG-in/PNG-out through `HONKBOX_MATTING_URL`, an honest 501\n(`matting_unavailable`) while unconfigured. The capabilities\nadvertisement lists the vocabulary plus the sidecar liveness flag.",
+        "summary": "`POST /v1/image-ops` (epic-editor-integration): one bounded CPU op over\n`1..=8` inputs — resize/crop/rotate/grayscale/format/matting — deterministic by\nconstruction (Lanczos3, fixed encoders), with idempotency keyed on the\n`(consumer, grant, request_id)` triple (same triple + same canonical\ncommand replays the first job's response byte-identically, no double\nexecution; same triple + different command is a named 409 carrying both\ncommand digests; an unknown credential or a missing grant is refused\nbefore the ledger). The job is registry-visible while live (kind\n`image_ops`, cancel honored BETWEEN inputs), its lifecycle streams on\n`GET /v1/events`, and the result bundle lands under\n`<data_dir>/jobs/{bundle}/` via the existing jobs path (sidecar: command\nhash, input/output hashes, tool version, attempts, outcome). Inputs are\ndata URIs or this server's own bundle artifacts only — no paths, no\n`file://`, no remote URLs (nothing is fetched, so there is no SSRF\nsurface). The Tier 0 ops are exactly what the in-process image crate\ncovers (TASK-cheap-ops-spike), so they have no 501 path — unknown\nop tags are a 400 from parsing. Metadata policy\n(TASK-img-meta-preserve-forward) is strip-by-default for every op: the\nencoder receives pixels only, so EXIF, XMP and IPTC never travel, and\n`preserve_color_profile` opts in to carrying an input's RGB ICC profile\nalone (the `ops.json` sidecar records the policy and each input's\noutcome). Matting is the one sidecar op:\nPNG-in/PNG-out through `HONKBOX_MATTING_URL`, an honest 501\n(`matting_unavailable`) while unconfigured. The capabilities\nadvertisement lists the vocabulary plus the sidecar liveness flag.",
         "operationId": "post_image_ops",
         "requestBody": {
           "content": {
@@ -1880,7 +1880,27 @@
             }
           },
           "400": {
-            "description": "Unknown field, unknown op, out-of-range params, oversized batch, bad input container/data URI/ artifact, unknown output_format or output_compression, or request_id conflict",
+            "description": "Unknown field, unknown op, out-of-range params, oversized batch, bad input container/data URI/ artifact, unknown output_format or output_compression, or a request_id outside [A-Za-z0-9_-]{1,128}, or preserve_color_profile with matting (invalid_image_op_matting_profile)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenAiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unknown bearer credential (invalid_api_key): refused before the idempotency ledger",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenAiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Credential without the write grant (insufficient_scope): refused before the idempotency ledger",
             "content": {
               "application/json": {
                 "schema": {
@@ -1890,11 +1910,11 @@
             }
           },
           "409": {
-            "description": "Job cancelled before completion (between inputs)",
+            "description": "Idempotency conflict (idempotency-conflict): the same consumer, grant and request_id already answered a different canonical command; expected_hash and got_hash sit beside the error envelope. A job cancelled between inputs answers the error envelope alone with job_cancelled",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OpenAiError"
+                  "$ref": "#/components/schemas/ImageOpIdempotencyConflict"
                 }
               }
             }
@@ -2880,7 +2900,7 @@
             }
           },
           "400": {
-            "description": "Malformed request, host path/non-data URI, bad base64, unsupported container, or unbounded DPI",
+            "description": "Malformed request, host path/non-data URI, bad base64, unsupported container, unbounded DPI, or a malformed tesseract language list (ocr_tesseract_language_invalid)",
             "content": {
               "application/json": {
                 "schema": {
@@ -2910,7 +2930,7 @@
             }
           },
           "501": {
-            "description": "No OCR weights/backend (`ocr_engine_unavailable`), or PDF raster mode (`ocr_pdf_raster_unavailable`)",
+            "description": "No OCR weights/backend or a missing tesseract tool (`ocr_engine_unavailable`), an unknown engine name (`ocr_engine_unsupported`), an uninstalled tesseract language (`ocr_tesseract_language_unavailable`), a host without process-group supervision (`ocr_tesseract_host_unsupported`), or PDF raster mode (`ocr_pdf_raster_unavailable`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -7819,6 +7839,29 @@
         },
         "additionalProperties": false
       },
+      "ImageOpIdempotencyConflict": {
+        "type": "object",
+        "description": "`409 idempotency-conflict` body for `POST /v1/image-ops`: the OpenAI-shaped\nerror envelope (`code: \"idempotency-conflict\"`, `param: \"request_id\"`)\nwith, beside it, the two lowercase-hex SHA-256 digests of the canonical\ncommand bytes that disagreed.",
+        "required": [
+          "error",
+          "expected_hash",
+          "got_hash"
+        ],
+        "properties": {
+          "error": {
+            "$ref": "#/components/schemas/OpenAiErrorDetail",
+            "description": "The error detail."
+          },
+          "expected_hash": {
+            "type": "string",
+            "description": "SHA-256 of the canonical command the key already answered."
+          },
+          "got_hash": {
+            "type": "string",
+            "description": "SHA-256 of the canonical command this request carried."
+          }
+        }
+      },
       "ImageOpInput": {
         "oneOf": [
           {
@@ -7916,7 +7959,7 @@
       },
       "ImageOpRequest": {
         "type": "object",
-        "description": "`POST /v1/image-ops` request (epic-editor-integration). Bounds are\nreject-not-clamp everywhere: unknown fields (`deny_unknown_fields`),\nout-of-range params, oversized batches, and malformed inputs are named\n400s — defaults never silently repair an explicit request.\n\n`request_id` deduplicates retries for one authenticated consumer: the\ndedup key is (consumer scope env name, `request_id`) with the canonical\ncommand hash checked separately (command + inputs + output format +\ncompression; the self-declared `client` and `request_id` are excluded).\nThe same consumer resending the same command replays the first job's\nresponse; a different command under the same key is a named 400, and a\ndifferent consumer never replays this one's work.",
+        "description": "`POST /v1/image-ops` request (epic-editor-integration). Bounds are\nreject-not-clamp everywhere: unknown fields (`deny_unknown_fields`),\nout-of-range params, oversized batches, and malformed inputs are named\n400s — defaults never silently repair an explicit request.\n\n`request_id` is the ATTEMPT of the idempotency key: the ledger is keyed\non the `(consumer, grant, request_id)` triple and checks the canonical\ncommand hash separately (command + inputs + output format + compression;\nthe self-declared `client` and `request_id` are excluded). The consumer\nis the registry-checked caller and `grant` the scope that authorized the\nwrite; both are resolved before the ledger is touched, so an unknown\ncredential (401) or a missing grant (403) never creates an entry. The\nsame triple resending the same command replays the first job's response;\na different command under the same triple is `409 idempotency-conflict`\nwith `expected_hash` and `got_hash`; another consumer, grant or attempt\nnever replays this one's work. Reuse of an evicted key re-executes.\n\nMetadata policy (TASK-img-meta-preserve-forward), the same for every op:\nstrip by default. The pipeline decodes to upright pixels and re-encodes\nthem, so EXIF, XMP, IPTC and ICC profiles stay behind by construction;\nthe bundle sidecar records the policy and, per input, what became of its\ncolour profile (`preserved`, `stripped`, `none`).\n[`preserve_color_profile`](ImageOpRequest::preserve_color_profile) is the\none explicit opt-in and covers the ICC profile only.",
         "required": [
           "command",
           "inputs",
@@ -7951,9 +7994,13 @@
             ],
             "description": "Output container: `\"png\"` (default), `\"jpeg\"`, or `\"webp\"` — the\nsame vocabulary as the generation routes; unknown names are a 400."
           },
+          "preserve_color_profile": {
+            "type": "boolean",
+            "description": "Opt-in colour-profile carry (`false` when omitted). `true` keeps an\ninput's RGB ICC profile on its output (and on the JPEG master); a\nnon-RGB profile is dropped even here. EXIF and XMP never travel on\nany op, with or without this flag: their orientation, dimensions and\nembedded thumbnail describe the source, and a thumbnail or a GPS IFD\nwould re-embed the untransformed original and its location. Rejected\nfor `matting` (`invalid_image_op_matting_profile`): the cutout is the\nsidecar's own PNG, never re-encoded here."
+          },
           "request_id": {
             "type": "string",
-            "description": "Caller-chosen idempotency key, `1..=128` chars. Required so every\nsubmission is retry-safe by construction."
+            "description": "The idempotency attempt, `1..=128` characters of `[A-Za-z0-9_-]` (a\nclient counter or uuid). Opaque to the server: never parsed. Required\nso every submission is retry-safe by construction."
           }
         },
         "additionalProperties": false
@@ -9405,7 +9452,7 @@
           },
           "confidence_support": {
             "type": "boolean",
-            "description": "Always `false`: `ocrs` 0.14 has no per-word confidence API; a client\nmust not interpret missing scores as zero or full confidence."
+            "description": "`true` only for an engine that fills `regions[].confidence`\n(`tesseract`); false for `ocrs` 0.14 (no per-word confidence API) and\nthe PDF text layer — a client must not interpret missing scores as\nzero or full confidence."
           },
           "id": {
             "type": "string",
@@ -9451,12 +9498,19 @@
             "description": "Requested render DPI, bounded by the server; unused by the PDF text\nlayer and by `ocrs` (which reads native pixels) but part of the key.",
             "minimum": 0
           },
+          "engine": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Engine override: \"tesseract\" runs the supervised external\n`Tesseract` CLI (100+ languages, word boxes and confidence); absent\nkeeps the in-process `ocrs` backend. An unknown name is the named 501\n`ocr_engine_unsupported`; a missing tool is the named 501\n`ocr_engine_unavailable` naming `tesseract`."
+          },
           "language": {
             "type": [
               "string",
               "null"
             ],
-            "description": "BCP-47 language hint; `None` = backend default (Latin for `ocrs`)."
+            "description": "Language hint for the recognition engine; `None` = the backend\ndefault. The in-process backend takes BCP-47 (default Latin for\n`ocrs`); `engine: \"tesseract\"` takes a `+`-joined list of Tesseract\nlanguage codes (`eng`, `chi_sim+eng`; default `eng`)."
           },
           "mode": {
             "$ref": "#/components/schemas/OcrIngestMode",
@@ -9535,7 +9589,7 @@
               "null"
             ],
             "format": "float",
-            "description": "Always absent in this build: `ocrs` does not expose a per-word score."
+            "description": "Absent when the engine produces none (`ocrs`, PDF text layer);\n`tesseract` reports its per-word score in `0.0..=1.0`."
           },
           "text": {
             "type": "string",
@@ -9566,6 +9620,13 @@
           "engine": {
             "$ref": "#/components/schemas/OcrEngineMeta",
             "description": "Producing engine and the honesty flags for its output."
+          },
+          "engine_note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the engine produced no pages (failure, timeout, memory cap);\nabsent once the pages were processed — including when they held no\ntext — and on cache replays of clean runs."
           },
           "mode": {
             "$ref": "#/components/schemas/OcrIngestMode",

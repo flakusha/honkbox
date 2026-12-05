@@ -453,7 +453,7 @@ pub struct OpenAiChunk {
 }
 
 /// `OpenAI` error envelope detail (`error`).
-#[derive(Debug, Clone, Serialize, TS, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, TS, ToSchema)]
 pub struct OpenAiErrorDetail {
     /// Human-readable cause.
     pub message: String,

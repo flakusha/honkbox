@@ -432,7 +432,9 @@ mod bearer_verdict;
 #[path = "middleware/image_ops_identity.rs"]
 mod image_ops_identity;
 
+#[allow(unused_imports)] // re-exports consumed by sibling modules in the binary target
 pub(crate) use self::bearer_verdict::{BearerVerdict, bearer_verdict, presented_key};
+#[allow(unused_imports)] // identity types are used by the route module
 pub(crate) use self::image_ops_identity::{IdentityRefusal, ImageOpIdentity, image_op_identity};
 
 #[cfg(test)]

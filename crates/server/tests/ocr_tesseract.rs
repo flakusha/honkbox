@@ -142,10 +142,11 @@ fn scratch(tag: &str) -> PathBuf {
 /// thread cap next to the script, then runs `body`.
 fn fake_tesseract(dir: &Path, body: &str) -> PathBuf {
     let binary = dir.join("tesseract");
+    let dir_display = dir.display();
     std::fs::write(
         &binary,
         format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{dir}/argv.log'\nprintf '%s\\n' \"$OMP_THREAD_LIMIT\" > '{dir}/threads.log'\n{body}\n",
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{dir_display}/argv.log'\nprintf '%s\\n' \"$OMP_THREAD_LIMIT\" > '{dir_display}/threads.log'\n{body}\n",
         ),
     )
     .expect("fake tesseract script");

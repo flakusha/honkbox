@@ -91,4 +91,4 @@ pub(super) const IMAGE_OP_DEDUP_MAX_BYTES: usize = 64 * 1024 * 1024;
 /// evicted even under both budgets. Reuse of an evicted key re-executes
 /// honestly — a new job and bundle — and a different command under it is
 /// then no longer a conflict.
-pub(super) const IMAGE_OP_DEDUP_TTL: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+pub(super) const IMAGE_OP_DEDUP_TTL: std::time::Duration = std::time::Duration::from_hours(1);

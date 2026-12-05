@@ -173,6 +173,7 @@ fn page_args_and_thread_env_are_explicit() {
 }
 
 #[test]
+#[allow(clippy::float_cmp)] // exact TSV parser output; the values are literals, not arithmetic
 fn parses_tsv_words_lines_and_confidence() {
     let page = parse_tsv(SAMPLE_TSV).expect("sample TSV parses");
     // Words of one text line join with a space; lines with a newline.

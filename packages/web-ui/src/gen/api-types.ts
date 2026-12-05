@@ -990,10 +990,22 @@ export type ImageOpRequest = {
    */
   client?: string | null;
   /**
-   * Caller-chosen idempotency key, `1..=128` chars. Required so every
-   * submission is retry-safe by construction.
+   * The idempotency attempt, `1..=128` characters of `[A-Za-z0-9_-]` (a
+   * client counter or uuid). Opaque to the server: never parsed. Required
+   * so every submission is retry-safe by construction.
    */
   request_id: string;
+  /**
+   * Opt-in colour-profile carry (`false` when omitted). `true` keeps an
+   * input's RGB ICC profile on its output (and on the JPEG master); a
+   * non-RGB profile is dropped even here. EXIF and XMP never travel on
+   * any op, with or without this flag: their orientation, dimensions and
+   * embedded thumbnail describe the source, and a thumbnail or a GPS IFD
+   * would re-embed the untransformed original and its location. Rejected
+   * for `matting` (`invalid_image_op_matting_profile`): the cutout is the
+   * sidecar's own PNG, never re-encoded here.
+   */
+  preserve_color_profile: boolean;
 };
 export type ImageOpOutput = {
   /**
@@ -1049,6 +1061,20 @@ export type ImageOpResponse = {
    * handles are absent.
    */
   warnings: Array<string> | null;
+};
+export type ImageOpIdempotencyConflict = {
+  /**
+   * The error detail.
+   */
+  error: OpenAiErrorDetail;
+  /**
+   * SHA-256 of the canonical command the key already answered.
+   */
+  expected_hash: string;
+  /**
+   * SHA-256 of the canonical command this request carried.
+   */
+  got_hash: string;
 };
 export type ImageOpsCapability = {
   /**
@@ -3531,7 +3557,10 @@ export type OcrIngestRequest = {
    */
   mode: OcrIngestMode;
   /**
-   * BCP-47 language hint; `None` = backend default (Latin for `ocrs`).
+   * Language hint for the recognition engine; `None` = the backend
+   * default. The in-process backend takes BCP-47 (default Latin for
+   * `ocrs`); `engine: "tesseract"` takes a `+`-joined list of Tesseract
+   * language codes (`eng`, `chi_sim+eng`; default `eng`).
    */
   language?: string | null;
   /**
@@ -3539,6 +3568,14 @@ export type OcrIngestRequest = {
    * layer and by `ocrs` (which reads native pixels) but part of the key.
    */
   dpi?: number | null;
+  /**
+   * Engine override: "tesseract" runs the supervised external
+   * `Tesseract` CLI (100+ languages, word boxes and confidence); absent
+   * keeps the in-process `ocrs` backend. An unknown name is the named 501
+   * `ocr_engine_unsupported`; a missing tool is the named 501
+   * `ocr_engine_unavailable` naming `tesseract`.
+   */
+  engine?: string | null;
 };
 export type OcrRegion = {
   /**
@@ -3551,7 +3588,8 @@ export type OcrRegion = {
    */
   text: string;
   /**
-   * Always absent in this build: `ocrs` does not expose a per-word score.
+   * Absent when the engine produces none (`ocrs`, PDF text layer);
+   * `tesseract` reports its per-word score in `0.0..=1.0`.
    */
   confidence?: number | null;
 };
@@ -3583,8 +3621,10 @@ export type OcrEngineMeta = {
    */
   bbox_support: boolean;
   /**
-   * Always `false`: `ocrs` 0.14 has no per-word confidence API; a client
-   * must not interpret missing scores as zero or full confidence.
+   * `true` only for an engine that fills `regions[].confidence`
+   * (`tesseract`); false for `ocrs` 0.14 (no per-word confidence API) and
+   * the PDF text layer — a client must not interpret missing scores as
+   * zero or full confidence.
    */
   confidence_support: boolean;
 };
@@ -3613,6 +3653,12 @@ export type OcrResult = {
    * `true` when the job's cancel token stopped it between pages.
    */
   cancelled: boolean;
+  /**
+   * Why the engine produced no pages (failure, timeout, memory cap);
+   * absent once the pages were processed — including when they held no
+   * text — and on cache replays of clean runs.
+   */
+  engine_note?: string | null;
 };
 export type OcrJobAccepted = {
   /**

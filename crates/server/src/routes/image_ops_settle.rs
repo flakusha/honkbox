@@ -317,7 +317,7 @@ pub(super) async fn execute_image_op(
             run_image_op_units(
                 &command,
                 &admitted,
-                &output,
+                output,
                 &token,
                 &artifacts,
                 &job_id_for_blocking,

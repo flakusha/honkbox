@@ -230,12 +230,11 @@ pub fn validate(set: &LodSet) -> Result<ValidatedLodSet, LodError> {
             if level.decimation.is_some() {
                 return Err(failure("redundant_decimation", level.name.clone()));
             }
-        } else if let Some(decimation) = &level.decimation {
-            if decimation.method.trim().is_empty()
-                || !(decimation.ratio > 0.0 && decimation.ratio <= 1.0)
-            {
-                return Err(failure("bad_decimation", level.name.clone()));
-            }
+        } else if let Some(decimation) = &level.decimation
+            && (decimation.method.trim().is_empty()
+                || !(decimation.ratio > 0.0 && decimation.ratio <= 1.0))
+        {
+            return Err(failure("bad_decimation", level.name.clone()));
         }
     }
     for pair in parsed.windows(2) {

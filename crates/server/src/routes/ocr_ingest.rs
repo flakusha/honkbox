@@ -235,8 +235,8 @@ pub(crate) async fn post_ocr_ingest(
             None => ocr_model_version(),
         },
         language: match &tesseract {
-            Some(plan) => plan.languages.join("+"),
-            None => req.language.clone().unwrap_or_default(),
+            Some(plan) => Some(plan.languages.join("+")),
+            None => req.language.clone(),
         },
         dpi: req.dpi,
         mode: Some(req.mode.as_str().to_owned()),

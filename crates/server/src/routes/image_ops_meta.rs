@@ -102,7 +102,7 @@ impl ColorProfile {
     pub(super) fn encode(
         &self,
         generated: &GeneratedImage,
-        output: &OutputSpec,
+        output: OutputSpec,
     ) -> Result<EncodedImagePair, SdError> {
         let carried = match self {
             Self::Preserved(profile) => Some(profile.as_slice()),
