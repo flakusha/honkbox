@@ -22,3 +22,23 @@ Resources: per-job tmp dirs; frames disposed after webp pack unless kept
 
 - Blocked on the vkgs probe passing on this box. Output bundle shape
   mirrors the Blender job (`output_turntable.webp` + `manifest.json`).
+
+## Blocked
+
+No code is written (2026-12-05, lane `feat/p3-comfy-media`). The driver's
+`job.cfg` and argv cannot be authored from a verified source:
+
+- The vkgs camera-preset file format is unknown. `crates/external-tools`
+  records only that presets are loaded with `--loadCameraPresets`; neither
+  the repo nor `.tmp/research/splat-generation-rendering-idol-vkgs-2026-11-20.md`
+  states the preset JSON schema (position/target/up, or
+  azimuth/elevation/distance plus field of view).
+- The azimuth knob in `job.cfg` is unknown: whether a turntable angle is a
+  preset index alone (`--activateCameraPreset N`) or also a flag inside a
+  `SEQUENCE` block.
+- There is no binary to probe: `vk_gaussian_splatting` is not staged on this
+  box, so `--help` cannot answer either question.
+
+Unblock by staging the binary and reading its `--help` and a sample preset
+file, or by citing the upstream source for both. Then: `kind=splat-render`
+supervised job, fake-binary tests plus an `#[ignore]` live test.
