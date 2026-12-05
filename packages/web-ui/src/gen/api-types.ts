@@ -4889,7 +4889,6 @@ export type CommandResponse = {
    */
   error?: string | null;
 };
-
 export type VoiceHold = {
   /**
    * Hold registry id.
@@ -4912,7 +4911,6 @@ export type VoiceHold = {
    */
   held_secs: bigint;
 };
-
 export type CancelCheckpointsCapability = {
   /**
    * One row per job kind, in registry declaration order.
@@ -4924,7 +4922,6 @@ export type CancelCheckpointsCapability = {
    */
   note: string;
 };
-
 export type DeterminismCapability = {
   /**
    * Active backend determinism profiles.
@@ -4932,7 +4929,6 @@ export type DeterminismCapability = {
   backends: Array<BackendDeterminismEntry>;
 };
 export type DeterminismProfile = "contract" | "seeded" | "bitexact" | "nondeterministic";
-
 export type CancelCheckpointRow = {
   /**
    * Job kind label (`GET /v1/jobs` `kind`).
@@ -4951,7 +4947,6 @@ export type CancelCheckpointRow = {
    */
   disposition: CancelDisposition;
 };
-
 export type BackendDeterminismEntry = {
   /**
    * Subsystem name (`sd`, `llm`, `image_ops`).
@@ -4991,7 +4986,6 @@ export type BackendDeterminismEntry = {
    */
   pinned_versions_required_for_bitexact: BitExactVersionPin;
 };
-
 export type CancelCheckpointClass =
   | "none"
   | "boundary"
@@ -4999,7 +4993,6 @@ export type CancelCheckpointClass =
   | "engine_abort"
   | "process_group_kill";
 export type CancelDisposition = "cancelled_early" | "completed_after_cancel";
-
 export type BitExactVersionPin = {
   /**
    * Pinned engine version string, when known.

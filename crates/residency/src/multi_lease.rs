@@ -155,7 +155,7 @@ impl Ledger {
         }
         let leases = members
             .iter()
-            .map(|member| Self::grant(self, &mut inner, member.kind, member.demand))
+            .map(|member| Self::grant(self, &mut inner, member.kind, member.demand, None))
             .collect();
         Ok(MultiLease { leases })
     }

@@ -12,8 +12,7 @@ use crate::routes::{
     apps, audio_upload, blender, command_plan, commands, embeddings, image_caption,
     image_ops_route, images_generate, job_records, openscad, presets, rag, recognition, rerank,
     shader_validate, texture_postprocess, tokenize,
-    texture_postprocess,
-    job_records, job_replay, openscad, presets, recognition, rerank, shader_validate,
+    images_generate, job_records, job_replay, openscad, presets, recognition, rerank,
 };
 use crate::salvo_support::{config, json, path, query, respond};
 
@@ -27,7 +26,12 @@ use crate::salvo_support::{config, json, path, query, respond};
 //! handlers' Salvo responses byte-for-byte.
 };
 
-/// Route table for this batch.
+
+//! Salvo endpoints for the text/image generation family. Handler logic lives
+//! in the route modules; this file only adapts request parts and renders the
+//! handlers' Salvo responses byte-for-byte.
+};
+
 /// Route table for this batch.
 pub fn router() -> Router {
     Router::new()

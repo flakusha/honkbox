@@ -42,6 +42,8 @@ pub use audio_contention::{
     AudioContentionPolicy, AudioWorkload, ContentionOutcome, ContentionWaiter,
     WorkloadContentionStats,
 };
+
+pub use multi_lease::{JointError, Member, MultiLease};
 pub use device::{DeviceAffinity, DeviceDemand, DeviceId, DeviceSlot, DeviceSlotSnapshot};
 pub use memory_demand::{DemandSource, MemoryDemand};
 

@@ -29,8 +29,6 @@ use self::apps::{
 pub(crate) use self::apps::Manager as ManagedAppManager;
 #[path = "command_blocks.rs"]
 pub(crate) mod command_blocks;
-#[path = "stage_admission.rs"]
-pub(crate) mod stage_admission;
 #[allow(unused_imports)] // main.rs installs the managed app manager at startup
 pub(crate) use self::apps::install_manager;
 #[cfg(test)]
@@ -231,8 +229,6 @@ mod images_inputs;
 #[path = "routes/images_controlnet.rs"]
 mod images_controlnet;
 
-#[path = "routes/grid_sweep.rs"]
-mod grid_sweep;
 #[path = "routes/images_generate.rs"]
 pub(super) mod images_generate;
 
@@ -292,12 +288,7 @@ pub(crate) use self::image_caption::__path_post_image_caption;
 pub(super) mod image_ops_route;
 
 #[path = "routes/commands.rs"]
-pub(crate) mod commands;
-
-#[path = "routes/command_plan.rs"]
-pub(super) mod command_plan;
-#[path = "routes/commands_exec.rs"]
-pub(crate) mod commands_exec;
+pub(super) mod commands;
 
 #[path = "routes/recognition.rs"]
 pub(super) mod recognition;
@@ -309,8 +300,6 @@ pub(crate) mod ocr_ingest;
 pub(crate) mod panorama;
 
 #[path = "routes/voice_admission.rs"]
-// ponytail: contract surface is intentionally unwired until its route ticket lands.
-#[allow(dead_code)]
 pub(crate) mod voice_admission;
 
 #[path = "routes/safety.rs"]
@@ -336,8 +325,6 @@ pub(crate) mod middleware;
 pub(crate) mod runtime_config;
 
 #[path = "nsfw.rs"]
-// ponytail: classifier seam retained for the NSFW route ticket; unused until then.
-#[allow(dead_code)]
 pub(crate) mod nsfw;
 
 #[path = "mesh_discovery.rs"]
@@ -424,8 +411,6 @@ use self::chat_prep::{
     completions_request_gates, with_job_id, worker_messages,
 };
 #[allow(unused_imports)]
-use self::command_plan::__path_post_command_plan;
-#[allow(unused_imports)]
 use self::commands::{__path_post_commands, post_commands};
 #[allow(unused_imports)]
 use self::embeddings::{__path_post_embeddings, embeddings_model_gate, post_embeddings};
@@ -439,7 +424,7 @@ use self::images_edit::{__path_post_images_edits, post_images_edits};
 use self::images_generate::{
     __path_post_images_generations, GenerateFailure, IMAGE_SEED_BASE, IMAGE_STEPS,
     generate_image_bytes, image_cancel_before_start, image_cancel_mid_generation,
-    image_scheduler_name, new_image_cancel_flag, post_images_generations,
+    image_scheduler_name, new_image_cancel_flag, post_images_generations, write_generation_bundle,
 };
 #[allow(unused_imports)]
 use self::images_inputs::{
@@ -468,13 +453,20 @@ use self::openai_stream::{
     argument_frames, chunk_frame, completions_stream, emit_content_stream, emit_tool_stream,
     id_frame, send_delta, send_token_delta, tool_delta_frames,
 };
+#[allow(unused_imports)] // used by the Salvo mount and the OpenApi derive's generated types
+use self::panorama::{__path_post_location_panorama, post_location_panorama};
 #[allow(unused_imports)] // pinned by in-file tests
 use self::recognition::{__path_post_recognize, post_recognize, recognition_501_message};
 
-#[allow(unused_imports)] // used by the Salvo mount and the OpenApi derive's generated types
-use self::panorama::{__path_post_location_panorama, post_location_panorama};
-#[allow(unused_imports)] // handler + generated __path symbol are used by the OpenApi derive
-use self::systemone::{__path_post_systemone, post_systemone};
+pub(crate) mod stage_admission;
+pub(super) mod tokenize;
+mod grid_sweep;
+pub(super) mod command_plan;
+pub(crate) mod commands_exec;
+#[allow(unused_imports)]
+use self::tokenize::{__path_post_tokenize, post_tokenize};
+#[allow(unused_imports)]
+use self::command_plan::__path_post_command_plan;
 #[cfg(test)]
 #[path = "routes/tests_formats.rs"]
 mod tests_formats;
