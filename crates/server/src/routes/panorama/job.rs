@@ -165,7 +165,7 @@ fn commit(
 fn sha256_hex(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
     let mut out = String::with_capacity(digest.len() * 2);
-    for byte in digest.iter() {
+    for byte in &digest {
         std::fmt::Write::write_fmt(&mut out, format_args!("{byte:02x}"))
             .expect("writing hex into a String cannot fail");
     }

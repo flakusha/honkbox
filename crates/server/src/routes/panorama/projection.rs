@@ -145,6 +145,8 @@ pub(crate) fn project(
 impl Panorama {
     /// Box-filtered whole-number downscale with a longest edge of at most
     /// `max_edge` (a 1024x512 panorama at 256 gives the 256x128 preview).
+    // ponytail: fixed four-channel box filter; allow the indexed inner loops.
+    #[allow(clippy::needless_range_loop)]
     pub(crate) fn preview(&self, max_edge: u32) -> GeneratedImage {
         let factor = (self.width.max(self.height) / max_edge.max(1)).max(1);
         let out_width = (self.width / factor).max(1);

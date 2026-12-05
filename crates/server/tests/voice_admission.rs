@@ -218,18 +218,20 @@ fn queued_turn_is_granted_once_the_slot_frees_within_the_bound() {
     let _serial = serial();
     let ledger = Ledger::new();
     let other = ledger.try_acquire(ResourceKind::Llm).expect("slot free");
-    let releaser = thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(40));
-        drop(other);
-    });
     let cancelled = AtomicBool::new(false);
-    let lease = acquire_voice(&ledger, profile(Duration::from_secs(5)), &cancelled)
-        .expect("granted after the wait");
-    releaser.join().expect("releaser");
-    assert_eq!(lease.held_kinds().len(), 3);
-    assert_eq!(ledger.resource_snapshot().committed.gpu_slots, 1);
-    // Dropping without `release` (a failing stage unwinding) frees exactly.
-    drop(lease);
+    std::thread::scope(|scope| {
+        let releaser = scope.spawn(move || {
+            std::thread::sleep(Duration::from_millis(40));
+            drop(other);
+        });
+        let lease = acquire_voice(&ledger, profile(Duration::from_secs(5)), &cancelled)
+            .expect("granted after the wait");
+        releaser.join().expect("releaser");
+        assert_eq!(lease.held_kinds().len(), 3);
+        assert_eq!(ledger.resource_snapshot().committed.gpu_slots, 1);
+        // Dropping without `release` (a failing stage unwinding) frees exactly.
+        drop(lease);
+    });
     assert_eq!(ledger.resource_snapshot().committed, Committed::default());
     assert!(voice_holds().is_empty());
 }
@@ -240,7 +242,7 @@ fn expired_waiter_and_closed_stream_release_everything() {
     let mut ledger_config = LedgerConfig::new();
     ledger_config.kind_mut(ResourceKind::Llm).ttl = Duration::from_millis(20);
     let ledger = Ledger::with_config(ledger_config);
-    let other = ledger.try_acquire(ResourceKind::Llm).expect("slot free");
+    let _other = ledger.try_acquire(ResourceKind::Llm).expect("slot free");
     let cancelled = AtomicBool::new(false);
     let refusal = acquire_voice(&ledger, profile(Duration::from_secs(5)), &cancelled)
         .expect_err("the waiter expires");
