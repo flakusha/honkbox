@@ -1,0 +1,50 @@
+# TASK: federation peer-capacity snapshot schema decision
+
+Status: proposed
+Priority: P2
+Epic: epic-capabilities-contract
+Owner: unassigned
+Acceptance: a dated decision record defines a minimal, read-only peer-capacity/load snapshot schema for model-serving federation, derived only from existing admission/queue/ledger signals; the schema is explicitly observational (no reservation/lease promise) and safe to expose without secrets or prompt data.
+Verification: `bunx markdownlint-cli2 .plan/tickets/TASK-federation-capacity-snapshot-schema-decision.md`; `giwt plan check-links` (when run in the owning lane)
+Links: `.tmp/research/federation-load-capacity-signal-2026-12-05.md`; `.tmp/research/federation-model-name-capability-mapping-2026-12-05.md`; `.tmp/research/federated-inference-honkbox-fit-2026-12-05.md`; `.tmp/research/honkbox-uncovered-questions-next-research-2026-12-05.md` (§4 Federation)
+Resources: read-only decision/research; no new endpoint/runtime behavior in this ticket
+
+## Change
+
+- Produce a bounded schema decision for a read-only peer-capacity snapshot, grounded in existing signals:
+  - admission outcomes and wait/queue semantics (`crates/server/src/admission.rs:4-120,160-333`, outcomes `:160-209`, `RETRY_AFTER_HINT_SECS`, `queue_wait_secs`);
+  - admission/queue knobs via `/v1/capabilities` (`crates/server/src/routes/capabilities.rs:452-471`; DTO `crates/api-types/src/api/capabilities.rs:43-60` has `queue` but NO resources/committed field), and capacity+committed estimates via the existing read-only `/v1/queue` surface (`crates/server/src/routes/queue.rs:46-103`, `LedgerResourceSnapshot`), sourced from `crates/residency/src/lib.rs:623-645,1283-1305` (`resource_snapshot()`);
+  - mesh discovery freshness/observational model view (`crates/server/src/mesh_discovery.rs:1-30,74-170,325-377`, `now_ms` `:380-384`);
+  - reroute currently has no load/capacity input (`crates/server/src/routes/mesh.rs:170-261`, handler `:164-261`; `crates/server/src/mesh/policy.rs:1-120`).
+- Define the minimum schema fields and semantics (additive, versioned): `observed_at_ms`, `ttl_ms`, `fresh/stale`, per-kind accepting/degraded/rejecting state derived from admission, `queue_wait_secs`, `retry_after_secs`, coarse capacity/committed estimates labeled as estimates, and optional model/capability ids already safe to advertise.
+- Decide placement boundary for the follow-up implementation: new read-only endpoint vs additive fold into existing capabilities/`/v1/queue`/mesh surfaces; decision must preserve "observation is not reservation" wording and freshness TTL rules.
+- Define explicit non-claims: no device free-VRAM telemetry, no token/sec headroom, no request-count promise, no lease/reservation, no per-user/prompt data.
+
+## Acceptance criteria
+
+- [ ] Decision record includes a versioned field table/example for the snapshot schema with required/optional fields and freshness/TTL rules.
+- [ ] Every field maps to an existing code-derived signal or is marked "not available/no claim"; no field requires new device telemetry.
+- [ ] Record states backpressure mapping (`no_wait`/`queue_full`/`queue_timeout`/`oversized`/stale discovery/unhealthy) to coarse peer-safe states and retry guidance.
+- [ ] Record picks a follow-up surface (new endpoint or additive existing surface) and names exactly one smallest implementation ticket/slice if accepted.
+- [ ] No endpoint/schema/runtime behavior changes land in this ticket.
+
+## Caveats
+
+- Observational only: a fresh "accepting" snapshot is not a lease; admission remains authoritative at request time (TOCTOU).
+- Stale-state risk: long GPU jobs can outlive coarse TTLs; consumers must discard stale snapshots.
+- Over-disclosure risk: do not expose prompts, tokens, paths, secrets, user ids, or precise internals beyond coarse admission/estimate signals.
+- Mixed-modality saturation: per-kind state is required to avoid claiming whole-node availability when only one kind is free.
+- Rollback/compat: additive schema versioning (`honkbox.mesh.load.v1` style) only; unknown fields ignored by consumers.
+
+## Non-goals
+
+- No scheduler/reservation protocol, no peer bidding, no automatic reroute-by-load implementation.
+- No real GPU/VRAM free-memory telemetry or token/sec estimator.
+- No auth/identity changes (covered separately by federation auth decision).
+- No model-name mapping changes (covered by existing mapping/provenance tickets).
+
+## Sources
+
+- `.tmp/research/federation-load-capacity-signal-2026-12-05.md` (signals, proposed snapshot shape, backpressure mapping, open questions).
+- `.tmp/research/honkbox-uncovered-questions-next-research-2026-12-05.md` (§4 Federation).
+- Code anchors: `crates/server/src/admission.rs:4-120,160-333`; `crates/server/src/routes/capabilities.rs:452-471`; `crates/api-types/src/api/capabilities.rs:43-60`; `crates/server/src/routes/queue.rs:46-103`; `crates/residency/src/lib.rs:623-645,1283-1305`; `crates/server/src/mesh_discovery.rs:1-30,74-170,325-377`; `crates/server/src/routes/mesh.rs:170-261`; `crates/server/src/mesh/policy.rs:1-120`.
