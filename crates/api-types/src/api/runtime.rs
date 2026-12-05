@@ -2,6 +2,42 @@
 
 use super::{Serialize, TS, ToSchema};
 
+/// How the per-entry byte figures were produced: the estimator, the
+/// estimator clamped by a budget, or a post-load measurement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DemandSource {
+    /// Pure estimator output, pre-load.
+    Estimated,
+    /// Estimator output reduced by a budget clamp.
+    Clamped,
+    /// Post-load observation (no harness measures this today).
+    Measured,
+}
+
+/// Why an entry last transitioned. Only `Explicit` has a producer today
+/// (the unload routes' `"explicit"` reason); the rest are reserved for
+/// the byte-cap trim, the KV-only drop, and the evict-on-conflict paths,
+/// which must surface this same vocabulary when they land.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EvictionReason {
+    /// Idle TTL expiry.
+    Expired,
+    /// LRU capacity trim.
+    Lru,
+    /// Byte-cap trim (reserved: no byte cap is enforced today).
+    BytesPressure,
+    /// KV/prefix dropped while weights stay hot (reserved: no KV drop
+    /// path exists yet).
+    KvOnly,
+    /// Explicit operator/API-triggered unload.
+    Explicit,
+    /// Load replaced by an incompatible entry (reserved: the embed
+    /// evict-on-conflict path).
+    Conflict,
+}
+
 /// One resident entry of the swap manager (`GET /v1/memory`, `GET
 /// /running`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS, ToSchema)]
@@ -38,6 +74,40 @@ pub struct ResidentModel {
     /// longer holds the slug (e.g. a re-scan removed it while resident).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bytes: Option<u64>,
+    /// Estimated weights bytes: the demand read of the same registry
+    /// figure as `bytes`. `null` means unknown; `0` keeps its existing
+    /// unmanaged meaning.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub weights_bytes: Option<u64>,
+    /// Projector (mmproj) bytes; always `null` today — no projector byte
+    /// figure flows into the swap entry.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub projector_bytes: Option<u64>,
+    /// Current KV reservation; always `null` today — KV is request-local
+    /// until prefix reuse lands.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kv_bytes: Option<u64>,
+    /// Conservative scratch/headroom component; always `null` today —
+    /// scratch gates admission, it is not a resident property.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scratch_bytes: Option<u64>,
+    /// Host-RAM component; always `null` today (no offload accounting).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ram_bytes: Option<u64>,
+    /// Server-computed sum of the present components; clients never
+    /// re-sum (future components fold in without breaking them).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_bytes: Option<u64>,
+    /// `false` until a measurement harness exists; estimates are labeled
+    /// by `demand_source`, never by this flag alone.
+    pub measured: bool,
+    /// How the figures were produced; `null` when no demand data exists.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub demand_source: Option<DemandSource>,
+    /// Last eviction transition for this entry; `null` while resident (no
+    /// transition yet in the current residency span).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub eviction_reason: Option<EvictionReason>,
 }
 
 /// Configured warm-pipeline capacity (`GET /v1/memory`).
@@ -76,6 +146,23 @@ pub struct PrefixLayoutDiagnostic {
     pub bytes_per_token: u64,
 }
 
+/// VRAM budget readout (`MemoryInfo::budget`); `null` when unmanaged (no
+/// swap manager). Reports headroom, never sets policy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS, ToSchema)]
+pub struct MemoryBudget {
+    /// Configured VRAM budget bytes; `null` when no budget is configured.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vram_budget_bytes: Option<u64>,
+    /// Sum of resident `total_bytes` (estimates; see `measured` flags).
+    pub vram_committed_bytes: u64,
+    /// Budget minus committed (saturating); `null` without a budget.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vram_headroom_bytes: Option<u64>,
+    /// Ledger pressure counter, newly surfaced: admissions that landed
+    /// within the OOM headroom of a managed budget.
+    pub oom_near_misses: u64,
+}
+
 /// Residency readout (`GET /v1/memory`): exactly the models the swap
 /// manager considers resident, plus configured capacity and GPU state.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS, ToSchema)]
@@ -94,6 +181,9 @@ pub struct MemoryInfo {
     pub bytes_reserved: Option<u64>,
     /// Resident prefixes with verified identities and explicit K/V layouts.
     pub prefix_layouts: Vec<PrefixLayoutDiagnostic>,
+    /// VRAM budget readout; `null` when unmanaged (no swap manager).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub budget: Option<MemoryBudget>,
 }
 
 /// One llama-swap-compat running entry (`GET /running`). The envelope key
@@ -111,6 +201,32 @@ pub struct RunningModel {
     pub ttl_secs: Option<u64>,
     /// `[swap].pin` member.
     pub pinned: bool,
+    /// Estimated weights bytes (registry on-disk size); `null` unknown.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub weights_bytes: Option<u64>,
+    /// Projector bytes; always `null` today.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub projector_bytes: Option<u64>,
+    /// Current KV reservation; always `null` today.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kv_bytes: Option<u64>,
+    /// Scratch/headroom component; always `null` today.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scratch_bytes: Option<u64>,
+    /// Host-RAM component; always `null` today.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ram_bytes: Option<u64>,
+    /// Server-computed sum of the present components.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_bytes: Option<u64>,
+    /// `false` until a measurement harness exists.
+    pub measured: bool,
+    /// How the figures were produced; `null` when no demand data exists.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub demand_source: Option<DemandSource>,
+    /// Last eviction transition; `null` while resident.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub eviction_reason: Option<EvictionReason>,
 }
 
 /// llama-swap-compatible warm-set envelope (`GET /running`).

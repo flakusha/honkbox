@@ -6,8 +6,8 @@
 use std::time::{Duration, Instant};
 
 use honkbox_api_types::{
-    MemoryCapacity, MemoryGpu, MemoryInfo, PrefixLayoutDiagnostic, ResidentModel, RunningList,
-    RunningModel, UnloadAllResult, UnloadResult,
+    DemandSource, MemoryBudget, MemoryCapacity, MemoryGpu, MemoryInfo, PrefixLayoutDiagnostic,
+    ResidentModel, RunningList, RunningModel, UnloadAllResult, UnloadResult,
 };
 use salvo::http::{HeaderName, HeaderValue, StatusCode};
 use salvo::prelude::Response;
@@ -24,6 +24,41 @@ const DRAIN_BOUND: Duration = Duration::from_millis(200);
 const DRAIN_POLL: Duration = Duration::from_millis(5);
 /// Additive header; existing JSON bodies stay byte-compatible for loop-lore.
 const DRAIN_HEADER: &str = "x-honkbox-drain";
+
+/// Per-entry demand projection shared by `/v1/memory` and `/running`.
+/// Only the weights estimate exists today (registry on-disk size); the
+/// rest stay `null` (unknown), never `0` (`0` means unmanaged elsewhere).
+/// `total_bytes` is the server-side sum of the present components.
+struct DemandProjection {
+    weights_bytes: Option<u64>,
+    total_bytes: Option<u64>,
+    measured: bool,
+    demand_source: Option<DemandSource>,
+}
+
+impl DemandProjection {
+    /// Estimator-only projection: weights from the catalog, everything
+    /// else unknown, measured `false` until a harness exists.
+    fn estimate(weights_bytes: Option<u64>) -> Self {
+        Self {
+            weights_bytes,
+            // The only present component today; the sum grows here (never
+            // client-side) when more components land.
+            total_bytes: weights_bytes,
+            measured: false,
+            demand_source: weights_bytes.map(|_| DemandSource::Estimated),
+        }
+    }
+}
+
+/// Ledger OOM-headroom pressure counter summed over kinds (newly surfaced
+/// in `MemoryBudget`; the ledger already counts it per kind).
+fn ledger_oom_near_misses() -> u64 {
+    honkbox_residency::ResourceKind::ALL
+        .iter()
+        .map(|kind| honkbox_residency::global().stats(*kind).oom_near_misses)
+        .sum()
+}
 
 /// Post-unload state of the evicted pipelines, observed without a lease.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,25 +140,41 @@ pub(crate) async fn get_memory(config: AppConfig) -> Response {
             // longer holds them) contribute nothing.
             let resident: Vec<ResidentModel> = entries
                 .iter()
-                .map(|entry| ResidentModel {
-                    alias: catalog
-                        .data
-                        .iter()
-                        .find(|e| e.slug == entry.slug && e.id != e.slug)
-                        .map(|e| e.id.clone()),
-                    kind: "llm".to_owned(),
-                    slug: entry.slug.clone(),
-                    loaded_at: entry.loaded_at,
-                    expires_at: entry.expires_at,
-                    pinned: entry.pinned,
-                    ttl_secs: entry.ttl_secs,
-                    requested_keep_alive: entry.requested_keep_alive.clone(),
-                    in_use: entry.in_use,
-                    bytes: catalog
+                .map(|entry| {
+                    let weights_bytes = catalog
                         .data
                         .iter()
                         .find(|e| e.slug == entry.slug)
-                        .map(|e| e.bytes),
+                        .map(|e| e.bytes);
+                    let demand = DemandProjection::estimate(weights_bytes);
+                    ResidentModel {
+                        alias: catalog
+                            .data
+                            .iter()
+                            .find(|e| e.slug == entry.slug && e.id != e.slug)
+                            .map(|e| e.id.clone()),
+                        kind: "llm".to_owned(),
+                        slug: entry.slug.clone(),
+                        loaded_at: entry.loaded_at,
+                        expires_at: entry.expires_at,
+                        pinned: entry.pinned,
+                        ttl_secs: entry.ttl_secs,
+                        requested_keep_alive: entry.requested_keep_alive.clone(),
+                        in_use: entry.in_use,
+                        bytes: weights_bytes,
+                        weights_bytes: demand.weights_bytes,
+                        projector_bytes: None,
+                        kv_bytes: None,
+                        scratch_bytes: None,
+                        ram_bytes: None,
+                        total_bytes: demand.total_bytes,
+                        measured: demand.measured,
+                        demand_source: demand.demand_source,
+                        // Resident entries have no eviction transition yet in
+                        // their current residency span; the unload routes'
+                        // `"explicit"` reason is the same vocabulary.
+                        eviction_reason: None,
+                    }
                 })
                 .collect();
             let bytes_reserved = resident
@@ -165,6 +216,22 @@ pub(crate) async fn get_memory(config: AppConfig) -> Response {
                 .collect()
         })
         .unwrap_or_default();
+    // Reports headroom, never sets policy: committed is the server-side
+    // sum of resident totals; headroom needs a configured budget.
+    let budget = config.swap.is_some().then(|| {
+        let committed_bytes: u64 = resident
+            .iter()
+            .filter_map(|entry| entry.total_bytes)
+            .fold(0, u64::saturating_add);
+        MemoryBudget {
+            vram_budget_bytes: config.vram_budget,
+            vram_committed_bytes: committed_bytes,
+            vram_headroom_bytes: config
+                .vram_budget
+                .map(|bytes| bytes.saturating_sub(committed_bytes)),
+            oom_near_misses: ledger_oom_near_misses(),
+        }
+    });
     json_response(
         StatusCode::OK,
         MemoryInfo {
@@ -175,6 +242,7 @@ pub(crate) async fn get_memory(config: AppConfig) -> Response {
             },
             bytes_reserved,
             prefix_layouts,
+            budget,
         },
     )
 }
@@ -190,15 +258,34 @@ pub(crate) async fn get_memory(config: AppConfig) -> Response {
     responses((status = 200, description = "Running (resident) models", body = RunningList))
 )]
 pub(crate) async fn get_running(config: AppConfig) -> Response {
+    let catalog = config.catalog_snapshot();
     let running: Vec<RunningModel> = match &config.swap {
         Some(swap) => swap
             .residency()
             .into_iter()
-            .map(|entry| RunningModel {
-                model: entry.slug,
-                state: "running".to_owned(),
-                ttl_secs: entry.ttl_secs,
-                pinned: entry.pinned,
+            .map(|entry| {
+                let demand = DemandProjection::estimate(
+                    catalog
+                        .data
+                        .iter()
+                        .find(|candidate| candidate.slug == entry.slug)
+                        .map(|candidate| candidate.bytes),
+                );
+                RunningModel {
+                    model: entry.slug,
+                    state: "running".to_owned(),
+                    ttl_secs: entry.ttl_secs,
+                    pinned: entry.pinned,
+                    weights_bytes: demand.weights_bytes,
+                    projector_bytes: None,
+                    kv_bytes: None,
+                    scratch_bytes: None,
+                    ram_bytes: None,
+                    total_bytes: demand.total_bytes,
+                    measured: demand.measured,
+                    demand_source: demand.demand_source,
+                    eviction_reason: None,
+                }
             })
             .collect(),
         None => Vec::new(),

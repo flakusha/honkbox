@@ -1,6 +1,6 @@
 # TASK: Additive memory-readout byte decomposition
 
-Status: proposed
+Status: in-progress
 Priority: P2
 Epic: epic-llm-expansion
 Owner: unassigned
@@ -28,3 +28,9 @@ Licensing: neural-network weight/tokenizer license and inference-use applicabili
 
 
 git issue: 3a06ef2
+
+## Outcome (decision-lane, 2026-12-05 — written, UNVERIFIED: no build/test by operator order)
+
+Additive-only readout: `ResidentModel` and `RunningModel` gain `weights_bytes`, `projector_bytes`, `kv_bytes`, `scratch_bytes`, `ram_bytes`, `total_bytes`, `measured`, `demand_source`, `eviction_reason`; `MemoryInfo` gains `budget` (`MemoryBudget`: budget/commit/headroom/`oom_near_misses`, `null` when unmanaged). Only the weights estimate exists today (registry on-disk size); the rest are `null` (never `0`), `measured: false`, resident `eviction_reason: null` (no transition yet in the span — the unload routes' pre-existing `"explicit"` reason is the same vocabulary; `bytes_pressure`/`kv_only`/`conflict` reserved). `total_bytes`/`vram_committed_bytes` are server-computed sums. No `crates/residency/src/lib.rs` change was needed (ledger `stats()` already exposes `oom_near_misses`; zero diff is the smallest isolated diff for the contested file) and no existing test was edited: coverage is the NEW `crates/server/tests/memory_readout_bytes.rs` (decomposition, `null`-vs-`0` via post-warm catalog eviction, server-sum + budget/headroom math, budget-absent-without-swap, drain-honesty unchanged, `/running` parity). Boxes left unticked pending verification.
+
+Gaps/risks: `cargo test --locked -p honkbox-server memory`, `bun run check`, `bun run codegen:check` must run before finalize; `packages/web-ui/src/gen/` TS was NOT regenerated (export list updated, needs `cargo test -p honkbox-api-types`); existing suites pin field values not exact JSON, but `tests/residency.rs` should be re-run (drain paths untouched); headroom math is saturating and policy-free by design.
