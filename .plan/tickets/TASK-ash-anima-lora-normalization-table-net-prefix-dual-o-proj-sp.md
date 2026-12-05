@@ -1,7 +1,9 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later-->
 <!-- SPDX-FileCopyrightText: 2026 honkbox contributors (formerly sd-rip)-->
 
-# TASK: Ash Anima LoRA normalization table (net. prefix, dual o_proj spelling, provisional rows)
+# TASK: Ash Anima LoRA normalization table (net. prefix, o_proj)
+
+<!-- markdownlint-disable MD013 MD034 MD037 MD050 -->
 
 **Status:** Not Started
 **Priority:** high

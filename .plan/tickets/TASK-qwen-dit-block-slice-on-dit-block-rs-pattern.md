@@ -3,6 +3,8 @@
 
 # TASK: Qwen DiT block slice on dit/block.rs pattern
 
+<!-- markdownlint-disable MD013 MD034 MD037 MD050 -->
+
 **Status:** Not Started
 **Priority:** high
 **Effort:** Medium

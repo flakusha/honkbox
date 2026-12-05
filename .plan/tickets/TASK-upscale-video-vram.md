@@ -3,6 +3,8 @@
 
 # TASK: upscale-video-vram
 
+<!-- markdownlint-disable MD013 MD034 MD037 MD050 -->
+
 **Status:** Not Started
 **Priority:** medium
 **Effort:** Medium

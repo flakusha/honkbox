@@ -3,6 +3,8 @@
 
 # TASK: TASK-audio-generation-delegate-order
 
+<!-- markdownlint-disable MD013 MD034 MD037 MD050 -->
+
 **Status:** Not Started
 **Priority:** high
 **Effort:** Medium

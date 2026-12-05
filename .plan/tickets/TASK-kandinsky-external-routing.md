@@ -3,6 +3,8 @@
 
 # TASK: kandinsky-external-routing
 
+<!-- markdownlint-disable MD013 MD034 MD037 MD050 -->
+
 **Status:** Not Started
 **Priority:** low
 **Effort:** Medium

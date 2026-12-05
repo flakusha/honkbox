@@ -3,6 +3,8 @@
 
 # TASK: Qwen encoder choice: Qwen3-VL vs 2.5-VL
 
+<!-- markdownlint-disable MD013 MD034 MD037 MD050 -->
+
 **Status:** Not Started
 **Priority:** high
 **Effort:** Medium

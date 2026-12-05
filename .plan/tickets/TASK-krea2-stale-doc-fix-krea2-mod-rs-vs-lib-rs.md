@@ -3,6 +3,8 @@
 
 # TASK: Krea2 stale-doc fix (krea2 mod.rs vs lib.rs)
 
+<!-- markdownlint-disable MD013 MD034 MD037 MD050 -->
+
 **Status:** Not Started
 **Priority:** low
 **Effort:** Medium

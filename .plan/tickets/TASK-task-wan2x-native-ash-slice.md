@@ -3,6 +3,8 @@
 
 # TASK: TASK-wan2x-native-ash-slice
 
+<!-- markdownlint-disable MD013 MD034 MD037 MD050 -->
+
 **Status:** Not Started
 **Priority:** medium
 **Effort:** Medium

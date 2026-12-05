@@ -3,6 +3,8 @@
 
 # TASK: Krea2 VAE bind on moss_vae pattern
 
+<!-- markdownlint-disable MD013 MD034 MD037 MD050 -->
+
 **Status:** Not Started
 **Priority:** high
 **Effort:** Medium

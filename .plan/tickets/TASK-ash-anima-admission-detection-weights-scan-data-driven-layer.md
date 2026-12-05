@@ -3,6 +3,8 @@
 
 # TASK: Ash Anima admission detection (weights scan, data-driven layer count)
 
+<!-- markdownlint-disable MD013 MD034 MD037 MD050 -->
+
 **Status:** Not Started
 **Priority:** high
 **Effort:** Medium

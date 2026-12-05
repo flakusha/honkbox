@@ -3,6 +3,8 @@
 
 # TASK: Ash Anima DiT forward slice (new anima module + cross-attn path)
 
+<!-- markdownlint-disable MD013 MD034 MD037 MD050 -->
+
 **Status:** Not Started
 **Priority:** high
 **Effort:** Medium

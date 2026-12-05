@@ -3,6 +3,8 @@
 
 # TASK: Qwen-Image-2.1 native ash implementation
 
+<!-- markdownlint-disable MD013 MD034 MD037 MD050 -->
+
 **Status:** Not Started
 **Priority:** high
 **Effort:** Medium
