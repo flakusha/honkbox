@@ -2,7 +2,7 @@
 
 <!-- markdownlint-disable MD013 MD034 -->
 
-Status: proposed
+Status: done (2026-12-06; wrapper gate rechecked on master 63f9cce9)
 Priority: P2
 Epic: epic-external-tools
 Owner: unassigned
@@ -32,3 +32,9 @@ Resources: temporary ONNX-style prefix fixtures with fake libs/header; no ONNX R
 - Local research: `.tmp/research/other-native-build-sources-2026-12-05.md` § ort, § Identity manifest contract, § Checks.
 - Code anchors: `tools/native-lib-source/src/lib.rs` (`ort_spec`, `resolve_value`, `validate`); `tools/native-lib-source/src/main.rs`; `tools/native-lib-source/tests/negative_identity.rs`; `crates/audio-worker/Cargo.toml:11-12,27`.
 - Upstream: local registry `ort-sys-2.0.0-rc.15/build/main.rs:25-78`, `build/vars.rs:5-15`, `build/dynamic_link.rs:6-11`, `build/static_link/mod.rs:18-61`, `src/version.rs:17`.
+
+## Verification Notes (2026-12-06)
+
+- Gate: `tools/native-lib-source/src/main.rs:64-79` validates through `ort_spec` (`tools/native-lib-source/src/lib.rs:65-75,123-224`) before spawning the wrapped command and only then exports `ORT_LIB_PATH`, `ORT_SKIP_DOWNLOAD`, `ORT_OFFLINE` and `ORT_PREFER_DYNAMIC_LINK`.
+- Re-ran `cargo test --manifest-path tools/native-lib-source/Cargo.toml` on master: exit 0, 5 tests passed; `tools/native-lib-source/tests/negative_identity.rs:18-52` proves the wrapped command is not executed on bad identity. Finalize exit 0 at `.tmp/giwt/runs/20261205T145322-2885595-finalize/meta.json:20`.
+- Exact remaining seam at line 23 still stands: a direct `cargo check -p ort` bypasses this wrapper; no build.rs identity hook was added.

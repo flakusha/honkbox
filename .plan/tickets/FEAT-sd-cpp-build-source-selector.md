@@ -1,6 +1,6 @@
 # FEAT: sd.cpp fail-closed build-source selector
 
-Status: in progress
+Status: done (2026-12-06; reconciled on master 63f9cce9)
 Priority: P2
 Epic: epic-native-build-sources
 Owner: unassigned
@@ -42,3 +42,9 @@ selectors: this ticket is sd.cpp only.
 - A valid manifest emits `cargo:rustc-link-search=native=…` and
   `cargo:rustc-link-lib=<kind>=<name>` for every declared library, then returns.
 - The patch registers in `vendor.manifest.toml` and applies cleanly in order.
+
+## Verification Notes (2026-12-06)
+
+- Landed as `vendor_patches/0009-sd-link-source-selector.patch:19-42,87-183,236-240,256,264-273`: strict identity keys, named failures, real `rustc-link-search`/`rustc-link-lib` directives and return before CMake, registered at `vendor.manifest.toml:34`.
+- Finalize evidence: first attempt 14:18 failed `notice:check` (`.tmp/giwt/runs/20261205T141844-2522615-finalize/check.log:912-913`); rerun 14:35 exit 0 with merge `f302b874` (`.tmp/giwt/runs/20261205T143513-2714380-finalize/meta.json:16-20`, gate chain in `check.log:864-866`).
+- No valid external library was produced; the `pinned:`/`system:` positive path remains an untested seam. `bun scripts/vendor-patches.ts sync --dry-run` reports this patch as "would apply" on the local gitignored vendor scratch.

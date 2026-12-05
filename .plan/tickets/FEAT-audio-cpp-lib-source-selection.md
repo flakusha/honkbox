@@ -1,6 +1,6 @@
 # FEAT: fail-closed audio.cpp library-source selection
 
-Status: proposed
+Status: done (2026-12-06; reconciled on master 63f9cce9)
 Priority: P2
 Epic: epic-audio-streaming
 Owner: audio-build-source lane
@@ -30,3 +30,9 @@ Resources: one `vendor_patches/` patch plus one `vendor.manifest.toml` patches e
 - `vendor/audio-cpp-sys-0.9.0/prebuilt_download.rs:15-20,161-197,655-742`; `capi.h:1-165`.
 - `vendor.manifest.toml:66-95,90-108`; `Cargo.toml:147-154`; `.cargo/config.toml:1-11`; `crates/server/Cargo.toml:162-197`.
 - `scripts/vendor-patches.ts:446-494`; `vendor_patches/README.md:1-20`.
+
+## Verification Notes (2026-12-06)
+
+- Landed as `vendor_patches/1200-audio-cpp-sys-lib-source-selector.patch:24-26,78-230,348-379` plus `vendor.manifest.toml:95`: `HONKBOX_AUDIO_LINK_SOURCE` is validated at the top of `main()` before any C++ work; `pinned:`/`system:` check rev, patch list, triple, ABI header hash, library checksums and model features, then link and return (`:360-379`). `serde_json` was already a build dependency (`vendor/audio-cpp-sys-0.9.0/Cargo.toml:187`).
+- Finalize evidence: `.tmp/giwt/runs/20261205T143903-2730837-finalize/meta.json:16-20` (merge `21413902`, exit 0) and `check.log:874-878`. No valid external artifact exists; no positive external-mode claim.
+- `git apply --check vendor_patches/1200-audio-cpp-sys-lib-source-selector.patch` exit 0 against this checkout’s CRLF vendor file. The repo dry-run normalizes the patch to LF and therefore fails on that local scratch file; no `vendor/` file was edited here.

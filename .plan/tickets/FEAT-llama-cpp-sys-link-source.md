@@ -2,7 +2,7 @@
 
 <!-- markdownlint-disable MD013 MD034 -->
 
-Status: proposed
+Status: done (2026-12-06; reconciled on master 63f9cce9)
 Priority: P1
 Epic: epic-llamacpp-vulkan-perf
 Owner: unassigned
@@ -25,3 +25,9 @@ Resources: pinned 0.12.0 tarball + existing `vendor_patches/` sync; no prebuilt 
 - Distro, vcpkg or Homebrew libraries as-is: none matches the patched `1.0.0-dev`/`1c2adc75f` ABI or patch identity (research B §§2.2, 6.5). No system-package build, install or distribution work.
 - `dlopen`/`LoadLibrary` of a full libllama, a new `unsafe` FFI layer or a `libloading` dependency (the workspace forbids `unsafe_code`, `Cargo.toml:81-83`); the ggml backend `api_version` check is a different layer, not an identity proof (research A row D, B §§3.3-3.4).
 - Validation-free system switch, Cargo feature, `auto` mode, PATH probing, pkg-config probing, silent fallback, C++ rebuild benchmark, KLD/t/s gate, vendor rev bump, lockfile change, direct `vendor/` edit, CI env or release-workflow change, and whisper/sd.cpp/audio.cpp lanes.
+
+## Verification Notes (2026-12-06)
+
+- Landed as `vendor_patches/1200-llama-cpp-sys-4-link-source.patch:38,61-93,149-446` (new `vendor/llama-cpp-sys-4-0.12.0/src/link_source.rs`) plus `vendor.manifest.toml:64`. The `vendor` path is unchanged; `pinned:`/`system:` require the identity contract and the old silent source fallback is a named failure (`:50-93`).
+- Finalize evidence: `.tmp/giwt/runs/20261205T140828-2385869-finalize/meta.json:16-20` (merge `4ae899f`, exit 0) and its `check.log:84` (`bun run check` 13-gate chain). No prebuilt artifact exists; no external-mode success claim.
+- `bun scripts/vendor-patches.ts sync --dry-run` on this checkout refuses the local gitignored vendor scratch (CRLF audio build.rs plus unconverged sd/llama patches); no `vendor/` file was edited here.

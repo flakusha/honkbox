@@ -2,7 +2,7 @@
 
 <!-- markdownlint-disable MD013 MD034 -->
 
-Status: proposed
+Status: done (2026-12-06; contract implemented in patch 1200)
 Priority: P2
 Epic: epic-llamacpp-vulkan-perf
 Owner: unassigned
@@ -25,3 +25,9 @@ Resources: a line-oriented `key=value` manifest parsed with `std` only (no new b
 - Building, packaging, publishing or installing a prebuilt archive or system library; no distro/vcpkg/Homebrew version accepted as-is (research B §§2.2, 6.5).
 - `dlopen`/`LoadLibrary` of full libllama, a new FFI/symbol table, or treating the ggml backend `api_version` check as an ABI guarantee for the C API.
 - Vendor rev or tarball sha256 change, patch-stack edit, lockfile change, license-policy/NOTICE rewrite, benchmark, KLD/t/s measurement, or CI/release-workflow change. Attribution gates are tracked in `TASK-llama-cpp-sys-link-source-gates.md`.
+
+## Verification Notes (2026-12-06)
+
+- Implemented in `vendor_patches/1200-llama-cpp-sys-4-link-source.patch:149-446` as a std-only key=value verifier: required keys, pinned rev `1c2adc75f6`/`b12388`, three source-patch SHA-256s, `abi_sentinel=llama_cpp_rs_decode_hooks_abi_v1`, `library_kind`, per-asset checksums and feature-checked backend flags; unknown/duplicate/missing/mismatched fields produce named errors (`:296-439`).
+- Negative fixtures are unit tests in that patch (`:662-694`, wrong/missing ABI sentinel and wrong patch hash); the full gate run remains tracked in `TASK-llama-cpp-sys-link-source-gates.md`.
+- Finalize `bun run check` exit 0: `.tmp/giwt/runs/20261205T140828-2385869-finalize/meta.json:20`. No archive or system package was produced.

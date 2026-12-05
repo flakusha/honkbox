@@ -2,7 +2,7 @@
 
 <!-- markdownlint-disable MD013 MD034 -->
 
-Status: proposed
+Status: in progress (2026-12-06; whisper patch and shared gate landed, ort build.rs hook open)
 Priority: P2
 Epic: epic-external-tools
 Owner: unassigned
@@ -42,6 +42,7 @@ The repo vendors the CMake backends llama.cpp, stable-diffusion.cpp, whisper.cpp
 ## Acceptance criteria
 
 - [ ] Both env vars accept only the four documented forms and fail closed on bad identity before compilation; negative fixture proves the wrapped command is never executed.
+- (OPEN GAP) True for whisper via patch 2200, but `ort` is only gated by the `native-lib-source` command wrapper: a direct `cargo check -p ort` bypasses identity validation (see `TASK-ort-link-source-gate-verification.md:21-23`). Adding a build-script hook requires vendoring ort-sys and rewriting `Cargo.lock`, which this ticket forbids.
 - [ ] `vendor`/unset builds keep the existing CMake (whisper) and ort-sys behavior unchanged.
 - [ ] Patch stack applies cleanly to a pristine whisper-rs-sys tarball after 2000/2100/2101; `vendor/` is never edited directly.
 - [ ] No Cargo feature, no `Cargo.lock` change, no dependency added, no download/dlopen path introduced.
@@ -55,3 +56,9 @@ The repo vendors the CMake backends llama.cpp, stable-diffusion.cpp, whisper.cpp
 - Local research: `.tmp/research/other-native-build-sources-2026-12-05.md` (per-crate inventory, seams, ABI risks, skip rationale, `[Inference]` labels).
 - Code anchors: `vendor.manifest.toml:31-39,96-108`; `Cargo.toml:102-107,130-159`; `vendor_patches/2000-localize-whisper-ggml.patch`, `vendor_patches/2100-rename-whisper-vk-instance.patch`, `vendor_patches/2101-rename-whisper-ggml-comdat.patch`; `tools/native-lib-source/src/lib.rs:12,26,49,65,78,123,299,319`; `tools/native-lib-source/src/main.rs`.
 - Upstream build paths: `vendor/whisper-rs-sys-0.15.0/build.rs:105-117,119-174,181-191,325-345`; local registry `ort-sys-2.0.0-rc.15/build/main.rs:25-78`, `build/vars.rs:5-15`, `src/version.rs:17`.
+
+## Verification Notes (2026-12-06)
+
+- Shared validator `tools/native-lib-source/src/lib.rs:12-23,49-75,87-224` (eight required fields, patch/library SHA-256, triple, kind, sentinel, backend flags) is included by `vendor_patches/2200-whisper-link-source.patch:14-15,26-65` before `Config::build()`; `tools/native-lib-source/src/main.rs:64-79` exports the ort seams only after `select()` succeeds.
+- Registered at `vendor.manifest.toml:103`; `cargo test --manifest-path tools/native-lib-source/Cargo.toml` exit 0 on master (5 tests, including `tests/negative_identity.rs:18-52`); finalize exit 0 at `.tmp/giwt/runs/20261205T145322-2885595-finalize/meta.json:20` (merge `63f9cce9`).
+- No real prebuilt library was built; the ort bypass recorded above is the remaining seam, not a closed item.
