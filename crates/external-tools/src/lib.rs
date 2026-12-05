@@ -106,7 +106,7 @@ pub enum ToolId {
 
 impl ToolId {
     /// Every tool the registry probes at discovery, in a stable order.
-    pub const ALL: [ToolId; 9] = [
+    pub const ALL: [ToolId; 10] = [
         ToolId::Blender,
         ToolId::ComfyUi,
         ToolId::MaterialMaker,
