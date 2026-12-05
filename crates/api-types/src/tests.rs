@@ -161,6 +161,7 @@ fn export_ts() {
         EmbeddingsUsage::decl(&config),
         EmbeddingsResponse::decl(&config),
         ImagesGenerationRequest::decl(&config),
+// hint: Logic changed on both sides. Requires understanding intent of each change.
         GridAxisKind::decl(&config),
         GridAxisValue::decl(&config),
         GridSweepAxis::decl(&config),
@@ -391,6 +392,15 @@ fn export_ts() {
         TokenizeRequest::decl(&config),
         TokenizeResponse::decl(&config),
         TokenizeCapability::decl(&config),
+        VoiceHold::decl(&config),
+        CancelCheckpointsCapability::decl(&config),
+        DeterminismCapability::decl(&config),
+        DeterminismProfile::decl(&config),
+        CancelCheckpointRow::decl(&config),
+        BackendDeterminismEntry::decl(&config),
+        CancelCheckpointClass::decl(&config),
+        CancelDisposition::decl(&config),
+        BitExactVersionPin::decl(&config),
     ] {
         out.push_str(&exported(decl));
         out.push('\n');
