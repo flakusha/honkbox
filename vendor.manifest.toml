@@ -31,7 +31,7 @@
 [vendor]
 url = "https://github.com/newfla/diffusion-rs"
 rev = "89dcf933f754a173c31b2db30ca3df14ec899dac"
-patches = ["0000-sd-cpp-5dcfa79-ffi-port.patch", "0001-no-free-of-null-context.patch", "0002-sd-cpp-log-wire.patch", "0003-sys-cargo-lints-allow.patch", "0004-gen-img-control-image.patch", "0005-gen-img-control-type.patch", "0006-sd-cancel-generation.patch", "0007-localize-sd-ggml.patch", "0008-rename-sd-ggml-comdat.patch", "0009-sd-link-source-selector.patch"]
+patches = ["0000-sd-cpp-5dcfa79-ffi-port.patch", "0001-no-free-of-null-context.patch", "0002-sd-cpp-log-wire.patch", "0003-sys-cargo-lints-allow.patch", "0004-gen-img-control-image.patch", "0005-gen-img-control-type.patch", "0006-sd-cancel-generation.patch", "0007-localize-sd-ggml.patch", "0008-rename-sd-ggml-comdat.patch", "0009-sd-link-source-selector.patch", "0009-video-generation-api.patch"]
 #
 # WARNING missing-vendor-archives: without a synced vendor/ tree 0007 finds no sd.cpp
 # ggml archives and cannot localize them; build.rs tags each miss with a named cargo

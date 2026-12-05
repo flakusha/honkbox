@@ -601,6 +601,7 @@ pub const SD_CPP_BACKEND_ID: &str = "sd-cpp-vulkan";
 #[cfg(not(feature = "vulkan"))]
 pub const SD_CPP_BACKEND_ID: &str = "sd-cpp-cpu";
 
+
 /// Vendored engine identity for the sd-cpp backends: the exact revs
 /// `vendor.manifest.toml` pins (that manifest is the source of truth —
 /// keep this in sync when a rev moves). Bundles record it as
@@ -1187,3 +1188,9 @@ pub use profile_encode::{encode_image_ref_with_profile, encode_image_with_master
 #[cfg(test)]
 #[path = "tests.rs"]
 mod tests;
+
+/// Native video generation seam (TASK-video-ffi-spike); see [video].
+pub mod video;
+
+/// Deterministic CPU frame interpolation (FEAT-video-i2v-frames).
+pub mod video_cpu;

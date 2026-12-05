@@ -12,6 +12,10 @@ workspace = true
 # ash backend deps (ash, gpu-allocator) arrive with the first experimental code (spike B).
 ash-backend = []
 # Real txt2img via diffusion-rs (stable-diffusion.cpp); CPU unless `vulkan`.
+# Native video probe plus one bounded clip (TASK-video-ffi-spike). No new
+# dependency: the vendored API already carries the video symbols; the flag
+# only gates the weight-loading surface until one license-cleared clip exists.
+video = []
 vulkan = ["diffusion-rs/vulkan"]
 
 [dependencies]
