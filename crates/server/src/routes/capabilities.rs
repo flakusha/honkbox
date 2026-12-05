@@ -8,8 +8,8 @@ use honkbox_api_types::{
     AudioCppCapabilities, AuthCapabilities, Capabilities, CompressionRange, ControlNetFeature,
     FeatureFlags, FormatLimits, Formats, ImageOpKind, ImageOpsCapability, LicenseCapability,
     LicenseSummaryRow, ModelKind, OutputFormatCapability, QueueCapabilities, QueueKindCapacity,
-    TokenizeCapability, ToolCallingCapability, VisionFeature,
     RealtimeTransport, RecognitionFeature, ServerInfo, SpecDecodingCapability, StorageCapability,
+    TokenizeCapability, ToolCallingCapability, VisionFeature,
 };
 use honkbox_audio_worker::{
     AUDIOCPP_COMPILED, AUDIOCPP_DIAR_FAMILIES, AUDIOCPP_STT_FAMILIES, AUDIOCPP_TTS_FAMILIES,
@@ -20,15 +20,6 @@ use std::sync::OnceLock;
 
 use salvo::http::StatusCode;
 use salvo::prelude::*;
-
-
-//! Capability-contract route, extracted from `routes.rs`.
-//!
-//! The router registration stays in `routes.rs`: the `OpenAPI` coverage gate
-//! scans that file for `.route()` calls. Only the handler and the capability
-//! document builder live here.
-};
-};
 
 /// Whether the Ash Stable Diffusion backend is compiled in.
 ///

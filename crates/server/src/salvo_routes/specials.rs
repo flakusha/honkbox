@@ -116,6 +116,7 @@ async fn systemone(req: &mut Request, depot: &mut Depot, res: &mut Response) {
         Err((status, message)) => respond(res, text_response(status, message)),
     }
 }
+
 #[salvo::handler]
 async fn chat_completions(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     let bytes = match req.payload_with_max_size(usize::MAX).await {

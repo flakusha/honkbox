@@ -74,6 +74,7 @@ pub(super) struct FileVision {
     #[serde(default)]
     pub(super) remote_image_allowlist: Option<Vec<String>>,
 }
+
 /// `[licenses]` keys: `enforce` (opt into curated refusals), `territory`
 /// (declared jurisdiction) and `commercial` (false opts a research pipeline
 /// out of the NC refusal when `enforce` is on).

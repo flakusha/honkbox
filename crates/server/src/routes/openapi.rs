@@ -43,23 +43,14 @@ use honkbox_api_types::{
     ResourceBasis, ResponseFormat, ResponseFormatType, RunningList, RunningModel,
     SafetensorsMetadata, ScenarioDescriptor, ScenarioDescriptorList, ScopeCapability, ServerInfo,
     SignedUrlCapability, SpeakerTurn, SpeechRequest, StorageCapability, SynthesizeRequest,
-    TexturePostprocessCapability, TokenizeCapability, TokenizeRequest, TokenizeResponse, ToolCall,
-    ToolCallType, ToolCallingCapability, ToolChoiceSpec, ToolType, Transcript, TranscriptSegment,
-    TranscriptionText, TranscriptionVerbose, UnloadAllResult, UnloadResult, Version, VisionFeature,
-    Voice, VoiceList,
-    SystemOneState, SystemOneUsage, TexturePostprocessCapability, TokenizeCapability,
-    SynthesizeRequest, SystemOneAnswer, SystemOneQuestion, SystemOneRequest, SystemOneResponse,
+    SystemOneAnswer, SystemOneQuestion, SystemOneRequest, SystemOneResponse, SystemOneState,
+    SystemOneUsage, TexturePostprocessCapability, TokenizeCapability, TokenizeRequest,
+    TokenizeResponse, ToolCall, ToolCallType, ToolCallingCapability, ToolChoiceSpec, ToolType,
+    Transcript, TranscriptSegment, TranscriptionText, TranscriptionVerbose, UnloadAllResult,
+    UnloadResult, Version, VisionFeature, Voice, VoiceList,
 };
 use rust_embed::Embed;
 use utoipa::OpenApi;
-
-
-// The derive consumes every handler's generated `__path_*` symbol.
-#[allow(clippy::wildcard_imports)]
-};
-// The derive consumes every handler's generated `__path_*` symbol.
-#[allow(clippy::wildcard_imports)]
-};
 
 /// Compile-time UI bundle (release always embeds; dev serves from disk instead).
 #[derive(Embed)]
