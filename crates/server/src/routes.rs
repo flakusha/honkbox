@@ -249,6 +249,9 @@ pub(super) mod images_edit;
 #[path = "routes/openai_chat.rs"]
 pub(super) mod openai_chat;
 
+#[path = "routes/placement_grammar.rs"]
+mod placement_grammar;
+
 #[path = "routes/openai_stream.rs"]
 mod openai_stream;
 

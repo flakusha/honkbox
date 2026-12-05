@@ -716,6 +716,14 @@ pub(crate) async fn post_images_generations(
     headers: &HeaderMap,
     mut req: ImagesGenerationRequest,
 ) -> Response {
+    // Placement grammar is a pre-admission gate: a refused placement is a
+    // 409 with no lease and no job.
+    let placement = match super::placement_grammar::parse_request(headers, config.sd.backend_id()) {
+        Ok(placement) => placement,
+        Err((status, message, code)) => {
+            return super::openai_error_response(status, message, Some(code));
+        }
+    };
     // H1: the preset id is a routing header; prompt text stays in the body.
     // Composition runs before validation so a preset's text is validated by
     // the same rules as caller-supplied text.
@@ -1014,6 +1022,10 @@ pub(crate) async fn post_images_generations(
         Ok(pair) => pair,
         Err((status, message)) => return super::openai_error_response(status, message, None),
     };
+    // The placement triple is recorded per job (bundle sidecar annotation).
+    let placement_annotation = placement
+        .as_ref()
+        .map(|admission| super::placement_grammar::annotation(admission, job.id()));
     // Safety audit trail (TASK-safety-audit-trail): the prompt decision was
     // taken above; it is recorded under the job id now that the job exists.
     let mut policy = crate::jobs::policy_decisions::PolicyDecisionLog::new(job.id().to_owned());
@@ -1238,10 +1250,11 @@ pub(crate) async fn post_images_generations(
                     );
                 }
             };
-        let bundle_annotations = annotations
+        let mut bundle_annotations: Vec<_> = annotations
             .iter()
             .map(super::nsfw::bundle_annotation)
             .collect();
+        bundle_annotations.extend(placement_annotation.iter().cloned());
         let bundle_inputs = crate::jobs::BundleInputs {
             model_slug: cell_slug.to_owned(),
             prompt: cell_prompt.to_owned(),

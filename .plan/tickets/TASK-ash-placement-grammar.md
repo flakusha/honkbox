@@ -1,9 +1,9 @@
 # TASK: Ash per-module placement grammar
 
-Status: proposed
+Status: in-progress
 Priority: P3
 Epic: epic-full-ai-cycle
-Owner: unassigned
+Owner: ash-core-lane
 Acceptance: `te=`/`vae=`/`diffusion=`/`all=` placement grammar parses and records the requested/admitted/residency triple, with 409 on unknown module and single-device behavior unchanged without the grammar
 Verification: `cargo test --locked -p honkbox-server placement_grammar`
 Links: `.tmp/research/ash-extended-fields-2026-11-25.md` §3, `TASK-device-selection-rank-review.md` (sibling, not duplicate — this adds the grammar and recorded triple under that ranking policy), https://github.com/leejet/stable-diffusion.cpp/blob/master/docs/guides/backend.md, https://github.com/leejet/stable-diffusion.cpp/blob/master/docs/development/backend_probe.md
@@ -26,3 +26,27 @@ Licensing: neural-network weight/tokenizer license and inference-use applicabili
 
 
 git issue: 0a0637c
+
+## Outcome
+
+Status: written, UNVERIFIED (no build/test by operator order).
+
+- The pure grammar and its record live in `crates/sd-core`: `src/placement.rs` (`PlacementModule` te/vae/diffusion, `PlacementDevice` cpu/vulkan0/cuda0, `PlacementPlan::parse`, `PlacementPlan::admit_single_device`, `PlacementError` whose `code()` is the wire vocabulary `placement_unknown_module` / `placement_duplicate_module` / `placement_unknown_device` / `placement_malformed` / `placement_device_unavailable`), `src/placement/record.rs` (`PlacementAdmission::admit` before any lease exists, `PlacementRecord` = the requested/admitted/residency triple with `to_json`/`from_json`), tests in `src/placement/tests.rs`.
+- Server wiring is isolated in one new file, `crates/server/src/routes/placement_grammar.rs`: header `X-Honkbox-Placement`, `parse_request` (absent or blank header -> `Ok(None)`, every refusal a 409 with a stable code), `home_device` for the startup backend id (`stub`/`sd-cpp-cpu` -> cpu, `sd-cpp-vulkan`/`ash-sd` -> vulkan0, any other backend -> `placement_unsupported`), and the `placement` bundle annotation. `images_generate.rs` / `images_edit.rs` gained the pre-admission gate as their first statement (a refused placement takes no lease, registers no job and carries no job id header) and extend the bundle annotations with the triple.
+- Decision: an explicit `diffusion=` / `all=` naming a device other than the one this process runs its SD pipeline on is refused (`placement_device_unavailable`) instead of being re-pinned, because "admits the diffusion device" cannot be honoured by a single-device process. `te=` / `vae` spreads are recorded as requested and admitted on the home device with no spill.
+- `[UNKNOWN]` capacity-estimate constants stay pending measurement; without the header the admission path is byte-for-byte the pre-existing one.
+
+### Finalization commands
+
+```sh
+cargo test --locked -p honkbox-sd-core placement
+cargo test --locked -p honkbox-server placement_grammar
+cargo clippy --locked -p honkbox-sd-core -p honkbox-server --all-targets -- -D warnings
+```
+
+### Known risks
+
+- Code and tests were not compiled or executed in this lane.
+- The grammar rides the honkbox-side `X-Honkbox-Placement` request header; no upstream flag spelling is claimed.
+- The gate is the first statement of both routes, so a request that is wrong in both placement and body now reports the placement refusal first.
+- The route-level test builds an `AppConfig` around the stub workers (the shape `routes/tokenize.rs` uses); on the `stub` backend the home device is `cpu`.
