@@ -194,3 +194,8 @@ configured per kind (`[ledger.vram_demand]` and friends) for the jobs
 currently holding a lease. They are estimates, not measurements: the server
 does not read device VRAM or process RSS to produce them. `/v1/memory` and
 `/v1/running` are unchanged and report swap-manager residents separately.
+
+## Observed outbound limits
+
+See [outbound timeouts](outbound-timeouts.md) for the timeout and cancellation
+behaviour the current code exhibits, with code anchors.
