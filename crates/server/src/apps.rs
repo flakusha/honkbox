@@ -21,11 +21,12 @@ use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use honkbox_external_tools::llama_server::{DEFAULT_LLAMA_SERVER, LLAMA_SERVER_ENV};
 use reqwest::{Client, Url};
 use salvo::http::StatusCode;
+use sha2::{Digest as _, Sha256};
 use tokio_util::sync::CancellationToken;
 
 #[cfg(unix)]
@@ -41,6 +42,7 @@ use std::process::Child;
 
 use crate::admission::{self, GpuLease};
 use crate::config::{ManagedAppConfig, ManagedAppLaunch, ManagedAppResource, ManagedAppsConfig};
+use crate::metrics::{ManagedCacheResult, note_managed_disk_cache};
 
 /// Health budget floor (llama-swap semantics: 120 s default, 15 s minimum).
 #[cfg(test)]
@@ -49,6 +51,10 @@ const MIN_HEALTH_SECS: u64 = 15;
 const STDERR_TAIL_BYTES: usize = 4096;
 /// Readiness poll cadence.
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
+/// The only cache flag honkbox is allowed to pass, after a `--help` probe.
+const DISK_CACHE_FLAG: &str = "--cache-disk";
+/// Stable prefix for a short, path-free generation label.
+const CACHE_GENERATION_SEED: &str = "honkbox/llama-server-disk-cache/v1\0";
 
 /// Observable lifecycle state of one declared app.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -272,11 +278,21 @@ impl Manager {
         ));
         #[cfg(unix)]
         {
-            let resolved = resolve(entry, self.data_dir.as_deref())
+            let mut resolved = resolve(entry, self.data_dir.as_deref())
                 .map_err(|err| AppError::new(StatusCode::BAD_REQUEST, err))?;
             let version = probe_version(&resolved.program, resolved.version_file.as_deref()).await;
             recheck(&resolved.program)
                 .map_err(|err| AppError::new(StatusCode::BAD_REQUEST, err))?;
+            let cache_config = entry_lock(entry).config.clone();
+            if id == "llama_server" && cache_config.disk_prompt_cache {
+                apply_disk_cache(
+                    &mut resolved,
+                    &cache_config,
+                    self.data_dir.as_deref(),
+                    version.is_some(),
+                )
+                .await;
+            }
             let kind = entry_lock(entry).config.resource_kind;
             let lease = admission::acquire(match kind {
                 ManagedAppResource::Llm => honkbox_residency::ResourceKind::Llm,
@@ -628,6 +644,109 @@ fn resolve(entry: &Arc<Mutex<Entry>>, data_dir: Option<&Path>) -> Result<Resolve
         endpoint,
         version_file,
     })
+}
+
+/// `--help` is the source of truth for the one allowlisted cache flag. No
+/// other engine option is passed, even when the binary advertises it.
+async fn probe_cache_flag(program: &Path) -> bool {
+    let binary = program.to_path_buf();
+    let output = tokio::task::spawn_blocking(move || {
+        Command::new(&binary)
+            .arg("--help")
+            .stdin(Stdio::null())
+            .output()
+    })
+    .await
+    .ok()
+    .and_then(Result::ok);
+    output.is_some_and(|out| {
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        text.split_whitespace().any(|word| word == DISK_CACHE_FLAG)
+    })
+}
+
+/// Stable, bounded generation label from the configured model identity. No
+/// GGUF bytes are parsed: path plus file size/mtime only change the label when
+/// the operator swaps the model file.
+fn model_generation(model: Option<&Path>) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(CACHE_GENERATION_SEED.as_bytes());
+    if let Some(model) = model {
+        let resolved = std::fs::canonicalize(model).unwrap_or_else(|_| model.to_path_buf());
+        hasher.update(resolved.to_string_lossy().as_bytes());
+        if let Ok(meta) = std::fs::metadata(model) {
+            hasher.update(meta.len().to_be_bytes());
+            if let Ok(modified) = meta.modified() {
+                let since = modified.duration_since(UNIX_EPOCH).unwrap_or_default();
+                hasher.update(since.as_nanos().to_be_bytes());
+            }
+        }
+    }
+    crate::artifacts::hex_lower(&hasher.finalize())[..16].to_owned()
+}
+
+/// Private per-generation directory under `<data_dir>/cache/llama-server/`.
+/// `fresh` distinguishes a cold start from a pre-existing engine directory.
+fn disk_cache_dir(data_dir: &Path, model: Option<&Path>) -> Result<(PathBuf, bool), String> {
+    let dir = data_dir
+        .join("cache")
+        .join("llama-server")
+        .join(model_generation(model));
+    let fresh = !dir.is_dir();
+    let parent = dir
+        .parent()
+        .ok_or_else(|| "cache directory has no parent".to_owned())?;
+    std::fs::create_dir_all(&dir).map_err(|err| format!("cache dir: {err}"))?;
+    set_private(parent)?;
+    set_private(&dir)?;
+    Ok((dir, fresh))
+}
+
+#[cfg(unix)]
+fn set_private(dir: &Path) -> Result<(), String> {
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+        .map_err(|err| format!("cache dir mode: {err}"))
+}
+
+#[cfg(not(unix))]
+fn set_private(_dir: &Path) -> Result<(), String> {
+    Ok(())
+}
+
+/// Add the verified flag only when the operator opted in and the deployed
+/// binary both reported a version and advertised the exact allowlisted flag.
+async fn apply_disk_cache(
+    resolved: &mut Resolved,
+    config: &ManagedAppConfig,
+    data_dir: Option<&Path>,
+    version_known: bool,
+) {
+    let Some(data_dir) = data_dir else {
+        note_managed_disk_cache(ManagedCacheResult::Error);
+        return;
+    };
+    if !version_known || !probe_cache_flag(&resolved.program).await {
+        note_managed_disk_cache(ManagedCacheResult::Unsupported);
+        return;
+    }
+    match disk_cache_dir(data_dir, config.model.as_deref()) {
+        Ok((dir, fresh)) => {
+            resolved.args.extend([
+                DISK_CACHE_FLAG.to_owned(),
+                dir.to_string_lossy().into_owned(),
+            ]);
+            note_managed_disk_cache(if fresh {
+                ManagedCacheResult::Enabled
+            } else {
+                ManagedCacheResult::RestartRestore
+            });
+        }
+        Err(_) => note_managed_disk_cache(ManagedCacheResult::Error),
+    }
 }
 
 /// Version probe at start. Failure is non-fatal: status simply has no version.

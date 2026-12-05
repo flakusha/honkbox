@@ -175,6 +175,28 @@ const UNLOAD_REASON_SLOTS: usize = UNLOAD_REASONS.len();
 const GC_REASONS: [&str; 4] = ["expired", "size_cap", "part_sweep", "temp_sweep"];
 const GC_REASON_SLOTS: usize = GC_REASONS.len();
 
+/// Managed llama-server disk-cache seam outcomes. Fixed labels: no model,
+/// prompt, key or path ever reaches a metric. These count honkbox decisions,
+/// NOT engine-reported prompt-cache hit rates.
+const MANAGED_CACHE_RESULTS: [&str; 4] = ["enabled", "restart_restore", "unsupported", "error"];
+const MANAGED_CACHE_SLOTS: usize = MANAGED_CACHE_RESULTS.len();
+
+/// Outcome of one managed llama-server disk-cache launch decision.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum ManagedCacheResult {
+    /// Verified flag passed, private cache directory freshly provisioned.
+    Enabled,
+    /// Verified flag passed, an existing generation directory was reused.
+    RestartRestore,
+    /// No verified support (or version probe): no cache flag was passed.
+    Unsupported,
+    /// Data dir or directory setup failed: no cache flag was passed.
+    Error,
+}
+
+static MANAGED_DISK_CACHE: LazyLock<[AtomicU64; MANAGED_CACHE_SLOTS]> =
+    LazyLock::new(|| [const { AtomicU64::new(0) }; MANAGED_CACHE_SLOTS]);
+
 /// Why a job artifact was reclaimed by startup GC.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum GcReason {
@@ -508,6 +530,17 @@ pub(crate) fn note_gc_reclaim(reason: GcReason, bytes: u64) {
     GC_RECLAIMED_BYTES[slot].fetch_add(bytes, Ordering::Relaxed);
 }
 
+/// Count one managed disk-cache launch decision (`result` label is closed).
+pub(crate) fn note_managed_disk_cache(result: ManagedCacheResult) {
+    let slot = match result {
+        ManagedCacheResult::Enabled => 0,
+        ManagedCacheResult::RestartRestore => 1,
+        ManagedCacheResult::Unsupported => 2,
+        ManagedCacheResult::Error => 3,
+    };
+    MANAGED_DISK_CACHE[slot].fetch_add(1, Ordering::Relaxed);
+}
+
 /// Observe one pipeline-construction duration (call around the swap
 /// manager's blocking load).
 pub(crate) fn note_model_load_duration(kind: ModelKind, elapsed: Duration) {
@@ -542,6 +575,23 @@ fn push_cache_families(out: &mut String) {
         let _ = writeln!(
             out,
             "honkbox_cache_misses_total{{kind=\"{kind}\"}} {}",
+            cell.load(Ordering::Relaxed)
+        );
+    }
+}
+
+/// Render managed disk-cache seam outcomes (bounded: four fixed labels).
+fn push_managed_cache_family(out: &mut String) {
+    push_family(
+        out,
+        "honkbox_managed_disk_cache_total",
+        "Managed llama-server disk-cache launch outcomes; seam decisions, not engine hit rates.",
+        "counter",
+    );
+    for (result, cell) in MANAGED_CACHE_RESULTS.iter().zip(MANAGED_DISK_CACHE.iter()) {
+        let _ = writeln!(
+            out,
+            "honkbox_managed_disk_cache_total{{result=\"{result}\"}} {}",
             cell.load(Ordering::Relaxed)
         );
     }
@@ -833,6 +883,7 @@ pub(crate) fn exposition() -> String {
 
     push_gc_families(&mut out);
     push_swap_families(&mut out);
+    push_managed_cache_family(&mut out);
     push_ledger_resources(&mut out, &honkbox_residency::global().resource_snapshot());
     out
 }

@@ -78,6 +78,10 @@ pub struct ManagedAppConfig {
     pub installation: Option<PathBuf>,
     pub script: Option<PathBuf>,
     pub model: Option<PathBuf>,
+    /// Managed llama-server only: opt-in engine-owned disk prompt cache.
+    /// Off by default; enabling it only asks the binary for a verified
+    /// allowlisted flag and never parses engine cache state.
+    pub disk_prompt_cache: bool,
     /// Loopback TCP host, or `unix` for the llama-server socket under
     /// `<data_dir>/apps/<id>/`. Anything else is a fatal config error.
     pub host: String,
@@ -98,6 +102,7 @@ impl ManagedAppConfig {
             installation: None,
             script: None,
             model: None,
+            disk_prompt_cache: false,
             host: "127.0.0.1".to_owned(),
             port: None,
             health_timeout_secs: 120,
@@ -143,6 +148,7 @@ pub(crate) struct FileApp {
     pub(crate) host: Option<String>,
     pub(crate) port: Option<u16>,
     pub(crate) health_timeout_secs: Option<u64>,
+    pub(crate) disk_prompt_cache: Option<bool>,
     pub(crate) resource_kind: Option<String>,
 }
 
@@ -188,6 +194,7 @@ pub(super) fn managed_app_config(
     out.installation = raw.installation.as_deref().map(expand_home);
     out.script = raw.script.as_deref().map(expand_home);
     out.model = raw.model.as_deref().map(expand_home);
+    out.disk_prompt_cache = raw.disk_prompt_cache.unwrap_or(false);
     out.host = host;
     out.port = raw.port;
     // llama-swap-style health budget: 120 s default, 15 s floor, 1 h ceiling.

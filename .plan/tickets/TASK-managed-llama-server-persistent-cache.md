@@ -1,6 +1,6 @@
 # TASK: Managed llama-server persistent prompt cache
 
-Status: proposed
+Status: done
 Priority: P1
 Epic: epic-persistent-inference-cache
 Owner: unassigned
@@ -22,11 +22,11 @@ Resources: fake binary/help fixtures and per-test data dirs; no GPU, model downl
 
 ## Acceptance criteria
 
-- [ ] Supported fixture receives the bounded private directory.
-- [ ] Unsupported fixture receives no unknown flag and still launches.
-- [ ] Model generation changes select a different directory.
-- [ ] No prompt text, raw key, or cross-model state is exposed.
-- [ ] Restart restore is measured separately from warm in-process reuse.
+- [x] Supported fixture receives the bounded private directory.
+- [x] Unsupported fixture receives no unknown flag and still launches.
+- [x] Model generation changes select a different directory.
+- [x] No prompt text, raw key, or cross-model state is exposed.
+- [x] Restart restore is measured separately from warm in-process reuse.
 
 ## Caveats
 
@@ -40,5 +40,9 @@ installed binary.
 
 No Honkbox-owned llama.cpp state parser, attached-backend tokenizer scoring,
 default-on cache, or quality claim without a local workload.
+
+## Outcome
+
+2026-12-05: opt-in `--cache-disk` seam landed. `disk_prompt_cache` defaults off; the flag is passed only after a fake-fixture `--version`/`--help` probe confirms the exact allowlisted flag, with a 16-hex path-free generation label under `<data_dir>/cache/llama-server/<generation>/` (0700). Unsupported or unverified binaries launch with no unknown flag. Counters are bounded seam decisions (`enabled=2`, `restart_restore=1`, `unsupported=1`, `error=0`), never engine hit rates or paths. `cargo test --locked -p honkbox-server --test managed_llama_cache` 333/333; `bun run test:server`, `bun run lint:rs` and `bun run check` all exit 0. Evidence: `.tmp/intercom/FIXED-MVP4-5-2026-12-04.md`. No engine-state parser, quality claim, GPU/model download, network or new route.
 
 git issue: 497c25e

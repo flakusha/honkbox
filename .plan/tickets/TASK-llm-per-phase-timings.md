@@ -1,6 +1,6 @@
 # TASK: Split LLM chat timings into prefill / decode / sampler / projector phases
 
-Status: in-progress
+Status: done
 Priority: P1
 Epic: epic-llm-expansion
 Owner: surfaces-lane
@@ -18,10 +18,10 @@ Resources: `StubLlm` only; no GPU, no model downloads
 
 ## Acceptance criteria
 
-- [ ] Text-only request reports `prefill_ms + decode_ms` reconciling with `millis` within timer granularity; `sampler_ms <= decode_ms`.
-- [ ] Vision request reports `projector_ms > 0`; text-only reports `projector_ms` absent or zero.
-- [ ] Speculative-off requests report `drafted = accepted = 0`; no behavior change when disabled.
-- [ ] `llama_perf_context` exposure assessed: if `llama-cpp-4` 0.11.0 lacks the binding, record as follow-up wrapper work; no hand-rolled FFI outside ash.
+- [x] Text-only request reports `prefill_ms + decode_ms` reconciling with `millis` within timer granularity; `sampler_ms <= decode_ms`.
+- [x] Vision request reports `projector_ms > 0`; text-only reports `projector_ms` absent or zero.
+- [x] Speculative-off requests report `drafted = accepted = 0`; no behavior change when disabled.
+- [x] `llama_perf_context` exposure assessed: if `llama-cpp-4` 0.11.0 lacks the binding, record as follow-up wrapper work; no hand-rolled FFI outside ash.
 
 [UNKNOWN] Whether the safe wrapper exposes `llama_perf_context`/`llama_perf_sampler`; checked during implementation, wrapper patch only on need.
 
@@ -29,10 +29,10 @@ Licensing: neural-network weight/tokenizer license and inference-use applicabili
 
 ## Outcome
 
-written, UNVERIFIED (no build/test by operator order).
+2026-12-05: verified on master (implementation landed earlier at `beb24fd`; this lane only verified and closed). `cargo test --locked -p honkbox-llm-worker` 59/59, `cargo test --locked -p honkbox-api-types` 41/41, `cargo test --locked -p honkbox-server --bin honkbox chat` 11/11, `bun run codegen:check` exit 0 with no generated drift, `bun run check` exit 0. Evidence: `.tmp/intercom/FIXED-MVP4-5-2026-12-04.md`.
 
 - `honkbox_llm_worker::ChatResponse` and `honkbox_api_types::ChatResponse` now carry additive `prefill_ms`, `decode_ms`, `sampler_ms`, `projector_ms: Option<u64>`, `drafted`, and `accepted` fields; `millis`, `tokens`, and `prompt_tokens` are unchanged.
 - `LlamaCppLlm::run`, `LlamaCppLlm::run_speculative`, `LlamaCppLlm::eval_images`, `StubLlm`, and `AshLlmPipeline` populate per-phase timings; `LlamaCppLlm` surfaces `SpeculativeHook` and `SpecStats` `drafted`/`accepted` counts; `POST /v1/chat` and the `honkbox chat` CLI forward all fields.
 - `llama_perf_context` assessment: `vendor/llama-cpp-4-0.12.0` (`src/context.rs:1039`, `src/context/perf.rs`, `src/sampling.rs:1138`) already exposes safe `LlamaContext::timings() -> PerfContextData` (including `n_reused`, `n_reallocs_same`, `n_reallocs_diff`) and `LlamaSampler::perf_data()`; no wrapper patch is needed for this ticket (wall-clock `Instant` phase timers stay portable across `LlamaCppLlm`, `StubLlm`, and `AshLlmPipeline`, and realloc/reuse counters remain optional future work).
-- Finalization commands owed: `cargo test --locked -p honkbox-llm-worker`, `cargo test --locked -p honkbox-api-types`, `cargo test --locked -p honkbox-server --bin honkbox chat`, `bun run codegen`, `bun run codegen:check`, `bun run check`.
-- Known risks: `packages/web-ui/src/gen/` regeneration is deferred to finalization (no codegen run in this lane); all new Rust code and tests were formatted with `rustfmt --edition 2024` only and have not been compiled or executed.
+- Finalization commands ran green: `cargo test --locked -p honkbox-llm-worker`, `cargo test --locked -p honkbox-api-types`, `cargo test --locked -p honkbox-server --bin honkbox chat`, `bun run codegen:check`, `bun run check`.
+- Known risks: none open for this ticket. `packages/web-ui/src/gen/` was already regenerated at `beb24fd` and `bun run codegen:check` confirms no drift; all Rust code compiled and `cargo fmt --all -- --check` is clean.
