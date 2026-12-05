@@ -1,0 +1,158 @@
+//! Deterministic `timeline.otio` sidecar (TASK-otio-sidecar).
+//!
+//! The emitter lives in `src/timeline_otio.rs` (unwired: no frame-sequence
+//! bundles exist until `FEAT-video-i2v-frames` lands, so this binary is the
+//! contract). These tests pin the interchange promise: identical bundles give
+//! byte-identical sidecars, every media reference is bundle-relative, and a
+//! third-party reader recovers clip order, paths, rate and duration from the
+//! sidecar alone — with no wall-clock or host metadata anywhere.
+//!
+//! Resource contract: in-memory fixtures only; no files, no temp dirs, no
+//! ports, no shared state.
+
+#[path = "../src/timeline_otio.rs"]
+mod timeline_otio;
+
+use serde_json::Value;
+use timeline_otio::{OtioClip, OtioError, OtioTimeline, timeline_otio_json};
+
+fn two_clip_timeline() -> OtioTimeline {
+    OtioTimeline {
+        name: "honkbox-frames".to_owned(),
+        fps: 24.0,
+        clips: vec![
+            OtioClip {
+                name: "shot-a".to_owned(),
+                media_path: "frames/frame_00001.png".to_owned(),
+                start_frame: 1,
+                frame_count: 48,
+            },
+            OtioClip {
+                name: "shot-b".to_owned(),
+                media_path: "frames/frame_00049.png".to_owned(),
+                start_frame: 49,
+                frame_count: 24,
+            },
+        ],
+    }
+}
+
+/// Two runs of the same job emit byte-identical sidecars with one trailing
+/// newline and no wall-clock fields.
+#[test]
+fn identical_bundles_emit_byte_identical_sidecars() {
+    let first = timeline_otio_json(&two_clip_timeline()).expect("valid timeline");
+    let second = timeline_otio_json(&two_clip_timeline()).expect("valid timeline");
+    assert_eq!(first, second, "deterministic bytes for identical bundles");
+    assert!(
+        first.ends_with("}\n"),
+        "one trailing newline, no extra framing"
+    );
+    assert!(!first.ends_with("\n\n"), "no blank-line padding");
+    for forbidden in [
+        "Date",
+        "date",
+        "timestamp",
+        "host",
+        "localhost",
+        "127.0.0.1",
+        "/tmp",
+        "/home",
+    ] {
+        assert!(
+            !first.contains(forbidden),
+            "no wall-clock/host metadata: {forbidden}"
+        );
+    }
+}
+
+/// A third-party reader recovers order, relative paths, rate and duration
+/// from the sidecar without reading any other file.
+#[test]
+fn sidecar_carries_order_paths_rate_and_duration() {
+    let bytes = timeline_otio_json(&two_clip_timeline()).expect("valid timeline");
+    let document: Value = serde_json::from_str(&bytes).expect("sidecar is JSON");
+    assert_eq!(document["OTIO_SCHEMA"], "Timeline.1");
+    assert_eq!(document["name"], "honkbox-frames");
+    let clips = document["tracks"]["children"][0]["children"]
+        .as_array()
+        .expect("track children");
+    assert_eq!(clips.len(), 2, "clip order is the bundle order");
+    assert_eq!(clips[0]["name"], "shot-a");
+    assert_eq!(clips[1]["name"], "shot-b");
+    assert_eq!(
+        clips[0]["media_reference"]["target_url"],
+        "frames/frame_00001.png"
+    );
+    assert_eq!(
+        clips[1]["media_reference"]["target_url"],
+        "frames/frame_00049.png"
+    );
+    assert_eq!(clips[0]["media_reference"]["OTIO_SCHEMA"], "External.1");
+    for (clip, duration) in [(0, 48), (1, 24)] {
+        let range = &clips[clip]["source_range"];
+        assert_eq!(range["OTIO_SCHEMA"], "TimeRange.1");
+        assert_eq!(range["start_time"]["rate"], 24.0);
+        assert_eq!(range["duration"]["value"], duration);
+        assert_eq!(
+            clips[clip]["media_reference"]["available_range"]["duration"]["value"],
+            duration
+        );
+    }
+    assert!(
+        !bytes.contains("b64_json") && !bytes.contains("\"bytes\""),
+        "no media bytes in the sidecar, only references"
+    );
+}
+
+/// Absolute paths, parent escapes and backslashes are rejected by name.
+#[test]
+fn non_relative_paths_are_rejected() {
+    for path in ["/abs/frame.png", "../escape.png", "frames\\win.png", ""] {
+        let mut timeline = two_clip_timeline();
+        timeline.clips[0].media_path = path.to_owned();
+        match timeline_otio_json(&timeline) {
+            Err(OtioError::NonRelativePath { index, .. }) | Err(OtioError::EmptyPath { index }) => {
+                assert_eq!(index, 0);
+            }
+            other => panic!("expected a path rejection for {path:?}, got {other:?}"),
+        }
+    }
+}
+
+/// Unnamed timelines, clipless timelines, unusable rates and empty clips
+/// are rejected before any bytes are emitted.
+#[test]
+fn malformed_timelines_are_rejected() {
+    let mut timeline = two_clip_timeline();
+    timeline.name.clear();
+    assert_eq!(timeline_otio_json(&timeline), Err(OtioError::EmptyTimeline));
+
+    let mut timeline = two_clip_timeline();
+    timeline.clips.clear();
+    assert_eq!(timeline_otio_json(&timeline), Err(OtioError::EmptyTimeline));
+
+    for fps in [0.0, -24.0, f64::NAN, f64::INFINITY] {
+        let mut timeline = two_clip_timeline();
+        timeline.fps = fps;
+        assert_eq!(
+            timeline_otio_json(&timeline),
+            Err(OtioError::InvalidFps),
+            "fps {fps} is unusable"
+        );
+    }
+
+    let mut timeline = two_clip_timeline();
+    timeline.clips[1].frame_count = 0;
+    assert_eq!(
+        timeline_otio_json(&timeline),
+        Err(OtioError::EmptyFrames { index: 1 })
+    );
+
+    let mut timeline = two_clip_timeline();
+    timeline.clips[1].name.clear();
+    assert_eq!(
+        timeline_otio_json(&timeline),
+        Err(OtioError::EmptyClipName { index: 1 })
+    );
+}
