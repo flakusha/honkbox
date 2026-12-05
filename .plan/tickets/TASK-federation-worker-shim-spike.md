@@ -3,6 +3,8 @@
 
 # TASK: federation-worker-shim-spike
 
+<!-- markdownlint-disable MD013 -->
+
 **Status:** Not Started
 **Priority:** low
 **Effort:** Small

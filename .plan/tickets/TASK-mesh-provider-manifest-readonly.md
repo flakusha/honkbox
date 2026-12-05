@@ -3,6 +3,8 @@
 
 # TASK: mesh-provider-manifest-readonly
 
+<!-- markdownlint-disable MD013 -->
+
 **Status:** Not Started
 **Priority:** medium
 **Effort:** Small

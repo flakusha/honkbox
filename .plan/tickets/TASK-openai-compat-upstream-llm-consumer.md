@@ -3,6 +3,8 @@
 
 # TASK: openai-compat-upstream-llm-consumer
 
+<!-- markdownlint-disable MD013 -->
+
 **Status:** Not Started
 **Priority:** medium
 **Effort:** Medium
