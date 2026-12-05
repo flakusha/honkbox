@@ -1,6 +1,6 @@
 # TASK: Engine bundle verification fixtures
 
-Status: proposed
+Status: in-progress
 Priority: P2
 Epic: epic-game-engine-export
 Owner: unassigned
@@ -31,3 +31,18 @@ Ren'Py, gltf-transform and UniRig are absent. No engine project, SDK pin, or
 external command was added to honkbox code or DTOs. Keep the ticket blocked
 until a pinned Ren'Py SDK and the Bevy allowlist checker are available; Godot
 presence alone is not enough for the stated acceptance.
+
+## Outcome
+
+Written, UNVERIFIED (no build/test by operator order). Additive only:
+`check_import_layout` in `crates/server/src/engine_bundle.rs` (project.godot
+presence + manifest verification, no engine binary) and
+`crates/server/tests/engine_bundle_verify.rs`: Bevy allowlist pinned by
+name + end-to-end verify, denied-extension refusal, complete-project
+import-shaped check, missing-project-file naming, and one `#[ignore]`
+opt-in live `godot --headless --path <proj> --import` test (skip-ok without
+a binary). Verify with: `cargo test --locked -p honkbox-server --test
+engine_bundle_verify` (+ `-- --ignored` with `godot` on PATH for the live
+import), `bun run check`. Risks: minimal-GLB import success and
+`gltf-transform`/Godot CLI flag spellings assumed from docs, not observed;
+no RenPy/SDK pinning here (external to honkbox per the ticket).

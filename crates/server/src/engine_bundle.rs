@@ -299,6 +299,22 @@ pub fn verify_bundle(dir: &Path) -> Result<EngineBundleReport, BundleError> {
     })
 }
 
+/// Headless import-shaped check (synthetic): the layout a
+/// `godot --headless --path <project> --import` run needs — a `project.godot`
+/// beside the bundle directory — before the manifest verification itself.
+/// Missing project files and bundle failures keep their own names; no engine
+/// binary runs here (the live import is the opt-in `#[ignore]` test).
+pub fn check_import_layout(
+    project_dir: &Path,
+    bundle_dir_name: &str,
+) -> Result<EngineBundleReport, BundleError> {
+    check_name(bundle_dir_name)?;
+    if !project_dir.join("project.godot").is_file() {
+        return Err(BundleError::MissingFile("project.godot".to_owned()));
+    }
+    verify_bundle(&project_dir.join(bundle_dir_name))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
