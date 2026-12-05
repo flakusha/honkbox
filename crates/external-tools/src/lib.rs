@@ -31,6 +31,7 @@ use std::time::{Duration, Instant};
 mod blender_addons;
 mod blender_assets;
 pub mod llama_server;
+mod lod;
 pub mod openscad;
 pub mod scene_spec;
 pub mod shader_validate;
@@ -46,6 +47,10 @@ pub use blender_assets::{
     ProgressEvent, RECIPE_VERSION, RecipeFiles, build_bake_manifest, build_manifest, plan_bake,
     prepare, recipe_sha256, run as run_asset_job, scratch_dir, structured_error,
     write_bake_manifest,
+};
+pub use lod::{
+    Decimation, LOD_MANIFEST_VERSION, LodError, LodLevel, LodSet, MAX_LEVELS, ValidatedLodSet,
+    canonical_json, level_name, split_file_name, split_level_name, validate,
 };
 pub use scene_spec::{
     Asset, AssetRole, Camera, EngineTarget, Light, LightType, Material, ObjectSpec, Projection,
