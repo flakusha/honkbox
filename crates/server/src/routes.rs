@@ -260,6 +260,8 @@ mod image_ops_limits;
 #[path = "routes/image_ops_dedup.rs"]
 pub(crate) mod image_ops_dedup;
 
+#[path = "routes/image_ops_meta.rs"]
+mod image_ops_meta;
 #[path = "routes/image_ops_params.rs"]
 mod image_ops_params;
 

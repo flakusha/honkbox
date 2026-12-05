@@ -11,6 +11,7 @@ use super::image_ops_dedup::{ImageOpSettled, sha256_hex};
 use super::image_ops_limits::{
     RASTER_FALLBACK_MAX_PIXELS, image_decode_limits, ora_read_limits, svg_read_limits,
 };
+use super::image_ops_meta::{ColorProfile, OutputSpec};
 use super::image_ops_params::{decode_data_uri, read_artifact};
 
 /// One processed unit: the encoded output bytes, their digest, and optional
@@ -20,6 +21,9 @@ pub(super) struct ImageOpUnitOutput {
     pub(super) sha256: String,
     pub(super) master_png: Option<Vec<u8>>,
     pub(super) is_exr_input: bool,
+    /// SHA-256 of the ICC colour profile embedded in `bytes` (and the
+    /// master); `None` unless the `preserve_color_profile` opt-in carried one.
+    pub(super) profile_sha256: Option<String>,
 }
 
 /// A failed image-op batch. The whole batch fails fast on the first bad
@@ -474,8 +478,7 @@ fn emit_exr_artifacts(
 pub(super) fn run_image_op_units(
     command: &ImageOpCommand,
     inputs: &[AdmittedOpInput],
-    format: honkbox_sd_core::OutputFormat,
-    jpeg_quality: Option<u8>,
+    output: &OutputSpec,
     token: &tokio_util::sync::CancellationToken,
     artifacts: &crate::artifacts::Registry,
     job_id: &str,
@@ -517,23 +520,25 @@ pub(super) fn run_image_op_units(
             height: rgba.height(),
             rgba: rgba.into_raw(),
         };
-        let encoded = honkbox_sd_core::encode_image_with_master(
-            &generated,
-            format,
-            jpeg_quality.unwrap_or(honkbox_sd_core::DEFAULT_JPEG_QUALITY),
-        )
-        .map_err(|e| ImageOpWorkError::Failed(format!("output encode failed: {e}")))?;
+        // The metadata policy: EXIF/XMP/IPTC never leave with the pixels;
+        // the colour profile only under the explicit opt-in.
+        let profile = ColorProfile::of(admitted, output.preserve_color_profile);
+        let encoded = profile
+            .encode(&generated, output)
+            .map_err(|e| ImageOpWorkError::Failed(format!("output encode failed: {e}")))?;
         let bytes = encoded.final_bytes;
         records.push(crate::jobs::OpsInputRecord {
             source: admitted.source.clone(),
             sha256: admitted.sha256.clone(),
             artifact_id: admitted.artifact_id.clone(),
+            color_profile: profile.label(),
         });
         outputs.push(ImageOpUnitOutput {
             sha256: sha256_hex(&bytes),
             bytes,
             master_png: encoded.master_png,
             is_exr_input: admitted.row.name == "exr",
+            profile_sha256: profile.preserved_sha256(),
         });
         if let Some(preview) = exr_preview {
             emit_exr_artifacts(artifacts, job_id, i, &admitted.raw, &preview);

@@ -15,6 +15,7 @@ use super::image_ops_exec::{
     check_matting_inputs, image_op_pre_admission_join_failure, matting_sidecar_url,
     run_image_op_units, settled_without_job,
 };
+use super::image_ops_meta::{ColorProfile, METADATA_POLICY, OutputSpec, uniform_profile_sha256};
 
 /// Bundle-write failure is one explicit, ADVISORY outcome: completed pixels
 /// stay in the response, this warning is returned, and no stable handles are
@@ -170,12 +171,16 @@ async fn run_matting_sidecar(
             source: input.source.clone(),
             sha256: input.sha256.clone(),
             artifact_id: input.artifact_id.clone(),
+            // The cutout is the sidecar's own PNG: honkbox carries no profile
+            // into it, so an input profile stayed behind.
+            color_profile: ColorProfile::of(input, false).label(),
         });
         outputs.push(ImageOpUnitOutput {
             sha256: sha256_hex(&bytes),
             bytes,
             master_png: None,
             is_exr_input: false,
+            profile_sha256: None,
         });
     }
     Ok((outputs, records))
@@ -303,12 +308,16 @@ pub(super) async fn execute_image_op(
         }
     } else {
         let job_id_for_blocking = job_id.clone();
+        let output = OutputSpec {
+            format,
+            jpeg_quality,
+            preserve_color_profile: req.preserve_color_profile,
+        };
         let work = tokio::task::spawn_blocking(move || {
             run_image_op_units(
                 &command,
                 &admitted,
-                format,
-                jpeg_quality,
+                &output,
                 &token,
                 &artifacts,
                 &job_id_for_blocking,
@@ -393,6 +402,10 @@ pub(super) async fn execute_image_op(
             inputs: input_records.clone(),
             format,
             annotations: source_annotations,
+            metadata_policy: METADATA_POLICY,
+            icc_sha256: uniform_profile_sha256(
+                units.iter().map(|unit| unit.profile_sha256.as_deref()),
+            ),
         };
         let written = crate::jobs::write_ops_bundle_with_masters(
             data_dir,

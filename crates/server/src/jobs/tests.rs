@@ -376,6 +376,8 @@ fn ops_bundle_rejects_output_byte_count_mismatch() {
         inputs: Vec::new(),
         format: honkbox_sd_core::OutputFormat::Png,
         annotations: Vec::new(),
+        metadata_policy: "strip",
+        icc_sha256: None,
     };
     let outputs = [
         OpsOutputRecord {
@@ -438,6 +440,8 @@ fn ops_bundle_rejects_bad_ora_image_without_partial_artifacts() {
         inputs: Vec::new(),
         format: honkbox_sd_core::OutputFormat::Png,
         annotations: Vec::new(),
+        metadata_policy: "strip",
+        icc_sha256: None,
     };
     let outputs = [OpsOutputRecord {
         file: "op_00.png".to_string(),
@@ -479,12 +483,15 @@ fn ops_manifest_pins_ordered_artifact_hashes_and_is_last() {
             source: "data_uri".to_string(),
             sha256: "d".repeat(64),
             artifact_id: None,
+            color_profile: "none",
         }],
         format: honkbox_sd_core::OutputFormat::Png,
         annotations: vec![BundleAnnotation {
             name: "source".to_string(),
             value: serde_json::json!("debug"),
         }],
+        metadata_policy: "strip",
+        icc_sha256: None,
     };
     let first = png_solid(2, 2, [1, 2, 3, 255]);
     let second = png_solid(2, 2, [4, 5, 6, 255]);

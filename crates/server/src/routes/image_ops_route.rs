@@ -63,6 +63,15 @@ pub(super) fn validate_image_op_request(
             Some("invalid_image_op_request_id"),
         ));
     }
+    // Matting returns the sidecar's own PNG: honkbox never re-encodes the
+    // cutout, so it cannot carry a colour profile. Rejected, never ignored.
+    if req.preserve_color_profile && matches!(req.command, ImageOpCommand::Matting) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "preserve_color_profile is not available for matting: the cutout is the sidecar's own PNG, never re-encoded here — resubmit without the flag".to_owned(),
+            Some("invalid_image_op_matting_profile"),
+        ));
+    }
     if let Some(client) = req.client.as_deref()
         && (client.is_empty() || client.chars().count() > IMAGE_OP_ID_MAX_CHARS)
     {
@@ -130,7 +139,12 @@ pub(super) fn validate_image_op_request(
 /// `file://`, no remote URLs (nothing is fetched, so there is no SSRF
 /// surface). The Tier 0 ops are exactly what the in-process image crate
 /// covers (TASK-cheap-ops-spike), so they have no 501 path — unknown
-/// op tags are a 400 from parsing. Matting is the one sidecar op:
+/// op tags are a 400 from parsing. Metadata policy
+/// (TASK-img-meta-preserve-forward) is strip-by-default for every op: the
+/// encoder receives pixels only, so EXIF, XMP and IPTC never travel, and
+/// `preserve_color_profile` opts in to carrying an input's RGB ICC profile
+/// alone (the `ops.json` sidecar records the policy and each input's
+/// outcome). Matting is the one sidecar op:
 /// PNG-in/PNG-out through `HONKBOX_MATTING_URL`, an honest 501
 /// (`matting_unavailable`) while unconfigured. The capabilities
 /// advertisement lists the vocabulary plus the sidecar liveness flag.
@@ -140,7 +154,7 @@ pub(super) fn validate_image_op_request(
     request_body = ImageOpRequest,
     responses(
         (status = 200, description = "One output per input, in order", body = ImageOpResponse),
-        (status = 400, description = "Unknown field, unknown op, out-of-range params, oversized batch, bad input container/data URI/ artifact, unknown output_format or output_compression, or a request_id outside [A-Za-z0-9_-]{1,128}", body = OpenAiError),
+        (status = 400, description = "Unknown field, unknown op, out-of-range params, oversized batch, bad input container/data URI/ artifact, unknown output_format or output_compression, or a request_id outside [A-Za-z0-9_-]{1,128}, or preserve_color_profile with matting (invalid_image_op_matting_profile)", body = OpenAiError),
         (status = 401, description = "Unknown bearer credential (invalid_api_key): refused before the idempotency ledger", body = OpenAiError),
         (status = 403, description = "Credential without the write grant (insufficient_scope): refused before the idempotency ledger", body = OpenAiError),
         (status = 409, description = "Idempotency conflict (idempotency-conflict): the same consumer, grant and request_id already answered a different canonical command; expected_hash and got_hash sit beside the error envelope. A job cancelled between inputs answers the error envelope alone with job_cancelled", body = ImageOpIdempotencyConflict),
@@ -160,14 +174,16 @@ pub(crate) async fn post_image_ops(
             return openai_error_response(status, message, code);
         }
     };
-    // Canonical command hash: command + inputs + output container/quality
-    // only. Self-declared `client` and `request_id` are deliberately excluded
-    // so changing a label on a retry still replays the first execution.
+    // Canonical command hash: command + inputs + output container/quality +
+    // the colour-profile opt-in only. Self-declared `client` and
+    // `request_id` are deliberately excluded so changing a label on a retry
+    // still replays the first execution.
     let canonical = serde_json::json!({
         "command": &req.command,
         "inputs": &req.inputs,
         "output_format": &req.output_format,
         "output_compression": &req.output_compression,
+        "preserve_color_profile": req.preserve_color_profile,
     });
     let command_sha256: [u8; 32] =
         Sha256::digest(serde_json::to_vec(&canonical).unwrap_or_default()).into();

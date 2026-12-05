@@ -3,7 +3,7 @@
 //! command DTO (closed op vocabulary, `deny_unknown_fields`,
 //! reject-not-clamp bounds), the `request_id` idempotency contract (same
 //! key + same command replays the first job byte-identically without
-//! re-executing; same key + different command is a named 400), the
+//! re-executing; same key + different command is a named 409), the
 //! deterministic pixel pipeline (Lanczos3, fixed encoders), bundle writing
 //! with the sidecar records, artifact round-trips, and the job lifecycle
 //! on the registry + `/v1/events`.
@@ -101,7 +101,7 @@ use listener::TestServer;
 use reqwest::StatusCode;
 use reqwest::header::HeaderMap;
 use serde_json::{Value, json};
-use sha2::Digest as _;
+use sha2::{Digest as _, Sha256};
 
 use routes::{AppConfig, AuthConfig};
 
@@ -1522,5 +1522,396 @@ async fn unknown_blender_stage_op_is_a_named_400() {
             .contains("unknown variant"),
         "{body}"
     );
+    std::fs::remove_dir_all(&data_dir).ok();
+}
+
+// ---- Source metadata policy (TASK-img-meta-preserve-forward) --------------
+
+/// The GPS latitude sample `1234/100` of [`exif_with_gps`] as the decoder
+/// stores it (a little-endian RATIONAL); no output may contain these bytes.
+const GPS_MARK: [u8; 8] = [0xD2, 0x04, 0x00, 0x00, 0x64, 0x00, 0x00, 0x00];
+/// The payload of every [`icc_profile`] fixture.
+const PROFILE_MARK: &[u8] = b"honkbox-fixture-profile";
+/// An XMP packet naming the same location as [`exif_with_gps`].
+const XMP_PACKET: &[u8] = b"<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF><rdf:Description rdf:about=\"\" xmlns:exif=\"http://ns.adobe.com/exif/1.0/\" exif:GPSLatitude=\"48,51.1234N\"/></rdf:RDF></x:xmpmeta>";
+
+/// `(icc, exif, xmp, iptc)` a container declares, read through the same
+/// decoder the pipeline uses.
+fn embedded_metadata(bytes: &[u8]) -> [Option<Vec<u8>>; 4] {
+    let reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .expect("container is recognizable");
+    let mut decoder = reader.into_decoder().expect("decoder");
+    [
+        image::ImageDecoder::icc_profile(&mut decoder).expect("icc read"),
+        image::ImageDecoder::exif_metadata(&mut decoder).expect("exif read"),
+        image::ImageDecoder::xmp_metadata(&mut decoder).expect("xmp read"),
+        image::ImageDecoder::iptc_metadata(&mut decoder).expect("iptc read"),
+    ]
+}
+
+fn output_bytes(entry: &Value) -> Vec<u8> {
+    base64::engine::general_purpose::STANDARD
+        .decode(entry["b64_json"].as_str().expect("b64_json string"))
+        .expect("valid base64")
+}
+
+fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack.len() >= needle.len()
+        && haystack
+            .windows(needle.len())
+            .any(|window| window == needle)
+}
+
+fn data_uri(mime: &str, bytes: &[u8]) -> String {
+    format!(
+        "data:{mime};base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    )
+}
+
+fn manifest_json(bundle: &std::path::Path) -> Value {
+    let bytes = std::fs::read(bundle.join("manifest.json")).expect("manifest.json");
+    serde_json::from_slice(&bytes).expect("manifest json")
+}
+
+/// An output that honours the policy: no metadata block of any kind, and
+/// none of the fixture markers anywhere in the bytes.
+fn assert_carries_nothing(bytes: &[u8], context: &str) {
+    let [icc, exif, xmp, iptc] = embedded_metadata(bytes);
+    assert!(
+        icc.is_none() && exif.is_none() && xmp.is_none() && iptc.is_none(),
+        "{context}: an output carries source metadata"
+    );
+    assert!(
+        !contains(bytes, &GPS_MARK),
+        "{context}: GPS bytes travelled"
+    );
+    assert!(
+        !contains(bytes, XMP_PACKET) && !contains(bytes, PROFILE_MARK),
+        "{context}: XMP or profile bytes travelled"
+    );
+}
+
+/// A minimal little-endian EXIF block whose IFD0 points at a GPS IFD: the
+/// location-bearing shape the policy must never forward.
+fn exif_with_gps() -> Vec<u8> {
+    fn entry(out: &mut Vec<u8>, tag: u16, kind: u16, count: u32, value: [u8; 4]) {
+        out.extend_from_slice(&tag.to_le_bytes());
+        out.extend_from_slice(&kind.to_le_bytes());
+        out.extend_from_slice(&count.to_le_bytes());
+        out.extend_from_slice(&value);
+    }
+    let mut tiff = b"II\x2a\x00\x08\x00\x00\x00".to_vec();
+    tiff.extend_from_slice(&2u16.to_le_bytes());
+    entry(&mut tiff, 0x0112, 3, 1, [1, 0, 0, 0]); // Orientation = 1
+    entry(&mut tiff, 0x8825, 4, 1, [38, 0, 0, 0]); // GPS IFD at offset 38
+    tiff.extend_from_slice(&0u32.to_le_bytes()); // no next IFD: no thumbnail
+    tiff.extend_from_slice(&2u16.to_le_bytes());
+    entry(&mut tiff, 0x0001, 2, 2, *b"N\x00\x00\x00"); // GPSLatitudeRef = "N"
+    entry(&mut tiff, 0x0002, 5, 3, [68, 0, 0, 0]); // GPSLatitude at offset 68
+    tiff.extend_from_slice(&0u32.to_le_bytes());
+    for (numerator, denominator) in [(48u32, 1u32), (51, 1), (1234, 100)] {
+        tiff.extend_from_slice(&numerator.to_le_bytes());
+        tiff.extend_from_slice(&denominator.to_le_bytes());
+    }
+    tiff
+}
+
+/// An ICC-shaped profile: the 128-byte header over a marker payload; the
+/// data colour space (offset 16) is `space`.
+fn icc_profile(space: &[u8; 4], marker: &[u8]) -> Vec<u8> {
+    let mut profile = vec![0u8; 256];
+    profile[..4].copy_from_slice(&256u32.to_be_bytes());
+    profile[16..20].copy_from_slice(space);
+    profile[20..24].copy_from_slice(b"XYZ ");
+    profile[128..128 + marker.len()].copy_from_slice(marker);
+    profile
+}
+
+/// A PNG carrying `exif` (`eXIf`) and `profile` (`iCCP`).
+fn png_with_metadata(exif: &[u8], profile: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut encoder = image::codecs::png::PngEncoder::new(&mut out);
+    image::ImageEncoder::set_exif_metadata(&mut encoder, exif.to_vec()).expect("exif");
+    image::ImageEncoder::set_icc_profile(&mut encoder, profile.to_vec()).expect("icc");
+    image::ImageEncoder::write_image(
+        encoder,
+        &[255; 4 * 4 * 4],
+        4,
+        4,
+        image::ExtendedColorType::Rgba8,
+    )
+    .expect("png");
+    out
+}
+
+fn jpeg_bytes() -> Vec<u8> {
+    honkbox_sd_core::encode_image(
+        honkbox_sd_core::GeneratedImage {
+            width: 4,
+            height: 4,
+            rgba: vec![255; 4 * 4 * 4],
+        },
+        honkbox_sd_core::OutputFormat::Jpeg,
+    )
+    .expect("jpeg encodes")
+}
+
+/// One JPEG application segment: `FF <marker>`, big-endian length over the
+/// payload plus the two length bytes, then the payload.
+fn app_segment(marker: u8, payload: &[u8]) -> Vec<u8> {
+    let mut segment = vec![0xFF, marker];
+    segment.extend_from_slice(
+        &u16::try_from(payload.len() + 2)
+            .expect("segment length fits")
+            .to_be_bytes(),
+    );
+    segment.extend_from_slice(payload);
+    segment
+}
+
+/// `jpeg` with `segments` inserted right after SOI: the only way to get an
+/// XMP packet in, since no `image` API writes one.
+fn jpeg_with_segments(jpeg: &[u8], segments: &[Vec<u8>]) -> Vec<u8> {
+    let mut out = jpeg[..2].to_vec();
+    for segment in segments {
+        out.extend_from_slice(segment);
+    }
+    out.extend_from_slice(&jpeg[2..]);
+    out
+}
+
+/// A JPEG carrying location-bearing EXIF, an XMP packet naming the same
+/// location, and `profile`.
+fn jpeg_with_everything(exif: &[u8], profile: &[u8]) -> Vec<u8> {
+    jpeg_with_segments(
+        &jpeg_bytes(),
+        &[
+            app_segment(0xE1, &[b"Exif\0\0".as_slice(), exif].concat()),
+            app_segment(
+                0xE1,
+                &[b"http://ns.adobe.com/xap/1.0/\0".as_slice(), XMP_PACKET].concat(),
+            ),
+            app_segment(
+                0xE2,
+                &[b"ICC_PROFILE\0\x01\x01".as_slice(), profile].concat(),
+            ),
+        ],
+    )
+}
+
+/// Every input container that can carry location-bearing EXIF, XMP and an
+/// ICC profile, through every in-process op and every output container:
+/// nothing but pixels comes out, and the sidecar and the manifest say so.
+#[tokio::test]
+async fn exif_xmp_and_profiles_stay_behind_by_default() {
+    let _op = OP_LOCK.lock().await;
+    let data_dir = fresh_data_dir("metadata-strip");
+    let app = app_with(Some(&data_dir)).await;
+    let exif = exif_with_gps();
+    let profile = icc_profile(b"RGB ", b"honkbox-fixture-profile-rgb");
+    let fixtures = [
+        ("jpeg", "image/jpeg", jpeg_with_everything(&exif, &profile)),
+        ("png", "image/png", png_with_metadata(&exif, &profile)),
+    ];
+    // The fixtures carry everything the policy must drop: no vacuous pass.
+    for (name, _, bytes) in &fixtures {
+        let [icc, exif, xmp, _] = embedded_metadata(bytes);
+        assert!(
+            icc.as_deref() == Some(profile.as_slice()) && exif.is_some(),
+            "{name} fixture must carry a profile and EXIF"
+        );
+        if *name == "jpeg" {
+            assert!(xmp.is_some(), "the jpeg fixture must carry XMP");
+        }
+    }
+    let commands = [
+        json!({"resize": {"width": 2, "height": 2}}),
+        json!({"crop": {"x": 0, "y": 0, "width": 2, "height": 2}}),
+        json!({"rotate": {"degrees": 90}}),
+        json!("grayscale"),
+        json!("format"),
+    ];
+    let mut serial = 0usize;
+    for (name, mime, bytes) in &fixtures {
+        for command in &commands {
+            for output_format in [None, Some("png"), Some("jpeg"), Some("webp")] {
+                serial += 1;
+                let mut request = json!({
+                    "command": command,
+                    "inputs": [{"data_uri": data_uri(mime, bytes)}],
+                    "request_id": format!("strip-{serial}"),
+                });
+                if let Some(output_format) = output_format {
+                    request["output_format"] = json!(output_format);
+                }
+                let context = format!("{name} {command} {output_format:?}");
+                let (status, _, body) = post_image_ops(&app, request).await;
+                assert_eq!(status, StatusCode::OK, "{context}: {body}");
+                for output in body["outputs"].as_array().expect("outputs") {
+                    assert_carries_nothing(&output_bytes(output), &context);
+                }
+                let bundle = data_dir
+                    .join("jobs")
+                    .join(body["bundle"].as_str().expect("bundle"));
+                let ops = sidecar_ops(&bundle, &context);
+                assert_eq!(ops["metadata_policy"], "strip", "{context}: {ops}");
+                assert_eq!(
+                    ops["inputs"][0]["color_profile"], "stripped",
+                    "{context}: {ops}"
+                );
+                assert!(
+                    manifest_json(&bundle)["color"]["icc_sha256"].is_null(),
+                    "{context}: the manifest names a profile"
+                );
+            }
+        }
+    }
+    std::fs::remove_dir_all(&data_dir).ok();
+}
+
+/// The `ops.json` of `bundle`, under the test's `context` label.
+fn sidecar_ops(bundle: &std::path::Path, context: &str) -> Value {
+    let bytes = std::fs::read(bundle.join("ops.json"))
+        .unwrap_or_else(|err| panic!("{context}: cannot read ops.json: {err}"));
+    serde_json::from_slice(&bytes).unwrap_or_else(|err| panic!("{context}: ops.json: {err}"))
+}
+
+/// The opt-in carries exactly one thing: an RGB ICC profile, byte-identical,
+/// on every output container and on the JPEG master. EXIF and XMP stay
+/// behind even under the opt-in; a profile-less input stays profile-less; a
+/// non-RGB profile is never carried; the sidecar and the manifest say so.
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // one contract, checked container by container
+async fn preserve_color_profile_carries_the_icc_profile_and_nothing_else() {
+    let _op = OP_LOCK.lock().await;
+    let data_dir = fresh_data_dir("metadata-preserve");
+    let app = app_with(Some(&data_dir)).await;
+    let exif = exif_with_gps();
+    let profile = icc_profile(b"RGB ", b"honkbox-fixture-profile-rgb");
+    let cmyk = icc_profile(b"CMYK", b"honkbox-fixture-profile-cmyk");
+    let inputs = json!([
+        {"data_uri": data_uri("image/jpeg", &jpeg_with_everything(&exif, &profile))},
+        {"data_uri": data_uri("image/png", &png_bytes(4, 4))},
+        {"data_uri": data_uri("image/png", &png_with_metadata(&exif, &cmyk))},
+    ]);
+    for output_format in ["png", "jpeg", "webp"] {
+        let request = json!({
+            "command": "format",
+            "inputs": inputs,
+            "request_id": format!("preserve-{output_format}"),
+            "output_format": output_format,
+            "preserve_color_profile": true,
+        });
+        let (status, _, body) = post_image_ops(&app, request).await;
+        assert_eq!(status, StatusCode::OK, "{output_format}: {body}");
+        let outputs = body["outputs"].as_array().expect("outputs");
+        let bundle = data_dir
+            .join("jobs")
+            .join(body["bundle"].as_str().expect("bundle"));
+        // The RGB profile rides along byte-identically ...
+        let first = output_bytes(&outputs[0]);
+        assert_eq!(
+            embedded_metadata(&first)[0].as_deref(),
+            Some(profile.as_slice()),
+            "{output_format}: the output lost the profile"
+        );
+        // ... and it is the ONLY thing that does.
+        assert!(
+            !contains(&first, &GPS_MARK),
+            "{output_format}: GPS bytes travelled under the opt-in"
+        );
+        assert!(
+            !contains(&first, XMP_PACKET) && !contains(&first, b"Exif\x00\x00"),
+            "{output_format}: EXIF or XMP travelled under the opt-in"
+        );
+        assert!(
+            embedded_metadata(&first)[1..3].iter().all(Option::is_none),
+            "{output_format}: EXIF or XMP metadata travelled under the opt-in"
+        );
+        // A profile-less input stays profile-less; a non-RGB profile never travels.
+        assert!(embedded_metadata(&output_bytes(&outputs[1]))[0].is_none());
+        let third = output_bytes(&outputs[2]);
+        assert!(embedded_metadata(&third)[0].is_none());
+        assert!(!contains(&third, b"honkbox-fixture-profile-cmyk"));
+
+        let ops = sidecar_ops(&bundle, output_format);
+        let labels: Vec<&str> = ops["inputs"]
+            .as_array()
+            .expect("input records")
+            .iter()
+            .map(|input| input["color_profile"].as_str().expect("color_profile"))
+            .collect();
+        assert_eq!(
+            labels,
+            ["preserved", "none", "stripped"],
+            "{output_format}: {ops}"
+        );
+        assert_eq!(ops["metadata_policy"], "strip", "{ops}");
+        // A mixed batch names no single profile in the manifest ...
+        assert!(manifest_json(&bundle)["color"]["icc_sha256"].is_null());
+        if output_format == "jpeg" {
+            // ... and the lossless master carries what its final carries.
+            let master = std::fs::read(bundle.join("master_00.png")).expect("master png");
+            assert_eq!(
+                embedded_metadata(&master)[0].as_deref(),
+                Some(profile.as_slice())
+            );
+        }
+    }
+
+    // A uniform batch names its profile in the manifest's colour record.
+    let request = json!({
+        "command": "grayscale",
+        "inputs": [{"data_uri": data_uri("image/jpeg", &jpeg_with_everything(&exif, &profile))}],
+        "request_id": "preserve-manifest",
+        "preserve_color_profile": true,
+    });
+    let (status, _, body) = post_image_ops(&app, request).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let bundle = data_dir
+        .join("jobs")
+        .join(body["bundle"].as_str().expect("bundle"));
+    assert_eq!(
+        manifest_json(&bundle)["color"]["icc_sha256"],
+        format!("{:x}", Sha256::digest(&profile))
+    );
+    std::fs::remove_dir_all(&data_dir).ok();
+}
+
+/// `preserve_color_profile` is refused for matting (the cutout is the
+/// sidecar's own PNG) and belongs to the canonical command: flipping it
+/// under a used attempt id is a conflict, not a replay.
+#[tokio::test]
+async fn preserve_color_profile_is_refused_for_matting_and_joins_the_command_hash() {
+    let _op = OP_LOCK.lock().await;
+    let data_dir = fresh_data_dir("metadata-contract");
+    let app = app_with(Some(&data_dir)).await;
+    let inputs = one_input(4, 4);
+    let request = json!({
+        "command": "matting",
+        "inputs": inputs,
+        "request_id": "preserve-matting",
+        "preserve_color_profile": true,
+    });
+    let (status, _, body) = post_image_ops(&app, request).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(
+        body["error"]["code"], "invalid_image_op_matting_profile",
+        "{body}"
+    );
+
+    let plain = resize_request("preserve-hash", 2, 2, &inputs);
+    let (status, _, first) = post_image_ops(&app, plain.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    let (status, _, replay) = post_image_ops(&app, plain).await;
+    assert_eq!(status, StatusCode::OK, "{replay}");
+    assert_eq!(replay, first, "the default flag replays");
+    let mut opted = resize_request("preserve-hash", 2, 2, &inputs);
+    opted["preserve_color_profile"] = json!(true);
+    let (status, _, conflict) = post_image_ops(&app, opted).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{conflict}");
+    assert_idempotency_conflict(&conflict);
     std::fs::remove_dir_all(&data_dir).ok();
 }

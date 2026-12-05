@@ -23,6 +23,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use super::image_ops_exec::{ImageOpWorkError, admit_op_inputs, run_image_op_units};
+use super::image_ops_meta::OutputSpec;
 use super::images_generate::{
     GenerationFailure, generate_image_bytes_typed, new_image_cancel_flag,
 };
@@ -359,7 +360,12 @@ async fn run_resize_stage(
         let job_id = job.id().to_owned();
         move || {
             run_image_op_units(
-                &command, &admitted, format, None, &token, &artifacts, &job_id,
+                &command,
+                &admitted,
+                &OutputSpec::strip(format, None),
+                &token,
+                &artifacts,
+                &job_id,
             )
         }
     })

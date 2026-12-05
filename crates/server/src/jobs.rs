@@ -796,6 +796,10 @@ pub struct OpsInputRecord {
     /// The resolved artifact id when the input came from the registry.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub artifact_id: Option<String>,
+    /// What became of the input's colour profile under the route's metadata
+    /// policy: `preserved`, `stripped`, or `none` when it carried none
+    /// (TASK-img-meta-preserve-forward).
+    pub color_profile: &'static str,
 }
 
 /// One recorded output of an image-ops job bundle (sidecar record).
@@ -835,6 +839,12 @@ pub struct OpsBundleInputs {
     pub format: honkbox_sd_core::OutputFormat,
     /// Debug-only provenance parsed from admitted uploads; never execution input.
     pub annotations: Vec<BundleAnnotation>,
+    /// The route's metadata policy as the sidecar records it (`strip`).
+    pub metadata_policy: &'static str,
+    /// SHA-256 of the ICC profile every output embeds; `None` when the
+    /// outputs carry none, or not all the same one (the per-input truth is
+    /// `inputs[].color_profile`).
+    pub icc_sha256: Option<String>,
 }
 
 /// Write an image-ops job bundle under `<data_dir>/jobs/{ulid}/`; returns
@@ -1027,7 +1037,7 @@ fn build_ops_media_manifest(
             hdr: false,
             scene_linear: false,
             transfer_function: None,
-            icc_sha256: None,
+            icc_sha256: inputs.icc_sha256.clone(),
         }),
         audio: None,
         measurements: Vec::new(),
@@ -1116,6 +1126,7 @@ pub fn write_ops_bundle_with_masters(
         "op": inputs.op,
         "output_format": inputs.format.name(),
         "client": inputs.client,
+        "metadata_policy": inputs.metadata_policy,
         "inputs": inputs.inputs,
         "annotations": inputs.annotations,
         "outputs": outputs,

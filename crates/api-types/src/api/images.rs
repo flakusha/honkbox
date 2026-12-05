@@ -500,6 +500,14 @@ pub struct ImageOpArtifact {
 /// a different command under the same triple is `409 idempotency-conflict`
 /// with `expected_hash` and `got_hash`; another consumer, grant or attempt
 /// never replays this one's work. Reuse of an evicted key re-executes.
+///
+/// Metadata policy (TASK-img-meta-preserve-forward), the same for every op:
+/// strip by default. The pipeline decodes to upright pixels and re-encodes
+/// them, so EXIF, XMP, IPTC and ICC profiles stay behind by construction;
+/// the bundle sidecar records the policy and, per input, what became of its
+/// colour profile (`preserved`, `stripped`, `none`).
+/// [`preserve_color_profile`](ImageOpRequest::preserve_color_profile) is the
+/// one explicit opt-in and covers the ICC profile only.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ImageOpRequest {
@@ -527,6 +535,16 @@ pub struct ImageOpRequest {
     /// client counter or uuid). Opaque to the server: never parsed. Required
     /// so every submission is retry-safe by construction.
     pub request_id: String,
+    /// Opt-in colour-profile carry (`false` when omitted). `true` keeps an
+    /// input's RGB ICC profile on its output (and on the JPEG master); a
+    /// non-RGB profile is dropped even here. EXIF and XMP never travel on
+    /// any op, with or without this flag: their orientation, dimensions and
+    /// embedded thumbnail describe the source, and a thumbnail or a GPS IFD
+    /// would re-embed the untransformed original and its location. Rejected
+    /// for `matting` (`invalid_image_op_matting_profile`): the cutout is the
+    /// sidecar's own PNG, never re-encoded here.
+    #[serde(default)]
+    pub preserve_color_profile: bool,
 }
 
 /// One produced image in the `POST /v1/image-ops` response.

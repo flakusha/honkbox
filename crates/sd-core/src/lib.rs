@@ -1130,47 +1130,7 @@ pub fn encode_image_ref(
     format: OutputFormat,
     jpeg_quality: u8,
 ) -> Result<Vec<u8>, SdError> {
-    let expected = (img.width as usize)
-        .checked_mul(img.height as usize)
-        .and_then(|px| px.checked_mul(4))
-        .ok_or_else(|| SdError::Encode("pixel dimensions overflow".to_string()))?;
-    if img.rgba.len() != expected {
-        return Err(SdError::Encode("bad pixel buffer length".to_string()));
-    }
-    let mut out = Vec::new();
-    match format {
-        OutputFormat::Png => {
-            image::codecs::png::PngEncoder::new(&mut out)
-                .write_image(
-                    &img.rgba,
-                    img.width,
-                    img.height,
-                    image::ExtendedColorType::Rgba8,
-                )
-                .map_err(|e| SdError::Encode(e.to_string()))?;
-        }
-        OutputFormat::Jpeg => {
-            let mut rgb = Vec::with_capacity((img.width as usize) * (img.height as usize) * 3);
-            for px in img.rgba.as_chunks::<4>().0 {
-                rgb.extend_from_slice(&px[..3]);
-            }
-            let mut enc =
-                image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, jpeg_quality);
-            enc.encode(&rgb, img.width, img.height, image::ExtendedColorType::Rgb8)
-                .map_err(|e| SdError::Encode(e.to_string()))?;
-        }
-        OutputFormat::Webp => {
-            image::codecs::webp::WebPEncoder::new_lossless(&mut out)
-                .encode(
-                    &img.rgba,
-                    img.width,
-                    img.height,
-                    image::ExtendedColorType::Rgba8,
-                )
-                .map_err(|e| SdError::Encode(e.to_string()))?;
-        }
-    }
-    Ok(out)
+    profile_encode::encode_image_ref_with_profile(img, format, jpeg_quality, None)
 }
 
 /// Encode the requested final and (for lossy JPEG) a lossless PNG master from
@@ -1180,20 +1140,7 @@ pub fn encode_image_with_master(
     format: OutputFormat,
     jpeg_quality: u8,
 ) -> Result<EncodedImagePair, SdError> {
-    let final_bytes = encode_image_ref(img, format, jpeg_quality)?;
-    let master_png = if format == OutputFormat::Jpeg {
-        Some(encode_image_ref(
-            img,
-            OutputFormat::Png,
-            DEFAULT_JPEG_QUALITY,
-        )?)
-    } else {
-        None
-    };
-    Ok(EncodedImagePair {
-        final_bytes,
-        master_png,
-    })
+    profile_encode::encode_image_with_master_profile(img, format, jpeg_quality, None)
 }
 
 /// [`encode_image`] with an explicit JPEG quality (`0-100`; ignored for PNG
@@ -1217,6 +1164,10 @@ pub fn splitmix64(mut x: u64) -> u64 {
     z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
     z ^ (z >> 31)
 }
+
+mod profile_encode;
+
+pub use profile_encode::{encode_image_ref_with_profile, encode_image_with_master_profile};
 
 #[cfg(test)]
 #[path = "tests.rs"]
