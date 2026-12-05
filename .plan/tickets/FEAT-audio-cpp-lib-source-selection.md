@@ -5,7 +5,7 @@ Priority: P2
 Epic: epic-audio-streaming
 Owner: audio-build-source lane
 Acceptance: a single build-script env var `HONKBOX_AUDIO_LINK_SOURCE` selects unset/`vendor` (unchanged vendored CMake build), `pinned:<absolute-dir>` or `system:<absolute-prefix>` (external static/shared libs), with a named fail-closed error before any C++ build when identity is missing or invalid; no Cargo feature, `Cargo.lock`, system-package download, `dlopen`, or silent fallback; external libraries must carry an identity manifest recording source rev, patch hashes (or empty list), target triple, static/shared kind, library checksums, ABI sentinel/header hash, and enabled model family/feature set.
-Verification: `bun scripts/vendor-patches.ts sync --dry-run`; `cargo fmt --all -- --check`; `cargo check --locked -p audio-cpp-sys`; negative fixture proving invalid identity aborts before CMake; patch clean-apply against a pristine worktree-local vendor copy.
+Verification: `cargo fmt --all -- --check`; `rustfmt --edition 2024 --check` on the patched build.rs; `cargo check --locked -p honkbox-audio-worker --no-default-features --features audio-cpp` (`-p audio-cpp-sys` is not in the default package graph); negative fixture proving invalid identity aborts before CMake; patch clean-apply against a pristine worktree-local vendor copy.
 Links: `TASK-audio-cpp-lib-source-verification.md`, `TASK-audiocpp-vendor-spike.md` (done; different scope — feasibility, not source selection), `.tmp/research/audio-cpp-build-source-2026-12-05.md`
 Resources: one `vendor_patches/` patch plus one `vendor.manifest.toml` patches entry; no model download, no network fetch, default cargo target dir only.
 
