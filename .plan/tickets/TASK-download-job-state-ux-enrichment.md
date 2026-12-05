@@ -1,5 +1,7 @@
 # TASK: download job state and UX enrichment
 
+<!-- markdownlint-disable MD013 MD034 -->
+
 Status: proposed
 Priority: P2
 Epic: epic-model-discovery

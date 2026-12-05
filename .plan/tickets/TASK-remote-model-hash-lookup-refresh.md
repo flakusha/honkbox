@@ -1,5 +1,7 @@
 # TASK: remote model hash lookup and manual metadata refresh
 
+<!-- markdownlint-disable MD013 MD034 -->
+
 Status: proposed
 Priority: P3
 Epic: epic-model-discovery

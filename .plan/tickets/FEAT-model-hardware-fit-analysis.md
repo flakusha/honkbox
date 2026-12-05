@@ -1,5 +1,7 @@
 # FEAT: local hardware-fit analysis for model catalog entries
 
+<!-- markdownlint-disable MD013 MD034 -->
+
 Status: proposed
 Priority: P2
 Epic: epic-model-discovery

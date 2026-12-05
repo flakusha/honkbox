@@ -1,5 +1,7 @@
 # FEAT: read-only remote model catalog search adapter
 
+<!-- markdownlint-disable MD013 MD034 -->
+
 Status: proposed
 Priority: P2
 Epic: epic-model-discovery
