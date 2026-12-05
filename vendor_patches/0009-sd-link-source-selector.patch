@@ -1,0 +1,277 @@
+diff --git a/vendor/diffusion-rs/sys/build.rs b/vendor/diffusion-rs/sys/build.rs
+index a952034b..b8039994 100644
+--- a/vendor/diffusion-rs/sys/build.rs
++++ b/vendor/diffusion-rs/sys/build.rs
+@@ -1,7 +1,9 @@
+ use std::{
++    collections::BTreeMap,
+     env,
+     fs::{create_dir_all, read_dir},
+     path::{Path, PathBuf},
++    process::Command,
+ };
+ 
+ use cmake::Config;
+@@ -9,6 +11,236 @@ use fs_extra::dir;
+ 
+ // Inspired by https://github.com/tazz4843/whisper-rs/blob/master/sys/build.rs
+ 
++// honkbox vendor patch 0009 (HONKBOX_SD_LINK_SOURCE): fail-closed external
++// library selector. `vendor` keeps the source build below unchanged; external
++// modes must prove identity before CMake or any C++ compilation starts.
++const SD_SOURCE_REV: &str = "89dcf933f754a173c31b2db30ca3df14ec899dac";
++const SD_CPP_REV: &str = "5dcfa79801213f23e27b3e83617350ebb8ea93aa";
++const SD_GGML_REV: &str = "eeda9ec48fc84a3df0bb9dcc19ae9053075a2539";
++const SD_PATCH_HASHES: &str = "934ca39b626e311bacc0e150c4772985159273f68d7060c1ddb51c1c9405f4c5 f82cb6be2a6b318725aa266da47e80187ffb0befe920d81c25050e00295b94ce a57e5b4485cb73efa4b0ee21eb11dcad09a0744d6bfe8285f37bef6595e818cb";
++const SD_ABI_SENTINEL: &str = "sd_img_gen_params_to_str";
++const SD_HEADER_HASH: &str = "ff18dc73b73361e45ae357ca6abe31534b2a373855559ca6f7b5db45347b5b1d";
++const SD_IDENTITY_KEYS: [&str; 10] = [
++    "source_rev",
++    "sd_cpp_rev",
++    "ggml_rev",
++    "patch_hashes",
++    "target_triple",
++    "library_kind",
++    "libraries",
++    "abi_sentinel",
++    "header_hash",
++    "backend_flags",
++];
++
++fn sd_fail(code: &str, detail: &str) -> ! {
++    panic!("honkbox-sd[{code}]: {detail}");
++}
++
++fn sd_sha256(path: &Path) -> String {
++    let out = Command::new("sha256sum")
++        .arg(path)
++        .output()
++        .unwrap_or_else(|e| {
++            sd_fail(
++                "HONKBOX_SD_SOURCE_UNSUPPORTED",
++                &format!("sha256sum unavailable: {e}"),
++            )
++        });
++    if !out.status.success() {
++        sd_fail("HONKBOX_SD_SOURCE_UNSUPPORTED", "sha256sum failed");
++    }
++    String::from_utf8_lossy(&out.stdout)
++        .split_whitespace()
++        .next()
++        .unwrap_or_default()
++        .to_string()
++}
++
++fn sd_has_sentinel(path: &Path, kind: &str) -> bool {
++    let mut cmd = Command::new("nm");
++    if kind == "shared" {
++        cmd.arg("-D");
++    }
++    let out = cmd
++        .arg("-g")
++        .arg("--defined-only")
++        .arg(path)
++        .output()
++        .unwrap_or_else(|e| {
++            sd_fail(
++                "HONKBOX_SD_SOURCE_UNSUPPORTED",
++                &format!("nm unavailable: {e}"),
++            )
++        });
++    out.status.success()
++        && String::from_utf8_lossy(&out.stdout)
++            .lines()
++            .any(|line| line.split_whitespace().last() == Some(SD_ABI_SENTINEL))
++}
++
++fn sd_identity(root: &Path) -> BTreeMap<String, String> {
++    let file = root.join("honkbox-sd-identity.txt");
++    let text = std::fs::read_to_string(&file).unwrap_or_else(|e| {
++        sd_fail(
++            "HONKBOX_SD_IDENTITY_MISSING",
++            &format!("{}: {e}", file.display()),
++        )
++    });
++    let mut id = BTreeMap::new();
++    for (i, line) in text.lines().enumerate() {
++        let line = line.trim();
++        if line.is_empty() || line.starts_with('#') {
++            continue;
++        }
++        let Some((key, value)) = line.split_once('=') else {
++            sd_fail(
++                "HONKBOX_SD_IDENTITY_MALFORMED",
++                &format!("line {} has no '='", i + 1),
++            );
++        };
++        let key = key.trim();
++        let value = value.trim();
++        if value.is_empty()
++            || !SD_IDENTITY_KEYS.contains(&key)
++            || id.insert(key.to_string(), value.to_string()).is_some()
++        {
++            sd_fail(
++                "HONKBOX_SD_IDENTITY_MALFORMED",
++                &format!("line {} has an unknown, empty or duplicate key", i + 1),
++            );
++        }
++    }
++    for &key in &SD_IDENTITY_KEYS {
++        if !id.contains_key(key) {
++            sd_fail(
++                "HONKBOX_SD_IDENTITY_MALFORMED",
++                &format!("missing key {key}"),
++            );
++        }
++    }
++    id
++}
++
++fn sd_external_source(target: &str, backend_flags: &str) -> bool {
++    let Ok(raw) = env::var("HONKBOX_SD_LINK_SOURCE") else {
++        return false;
++    };
++    if raw.is_empty() || raw == "vendor" {
++        return false;
++    }
++    let Some((mode, path)) = raw.split_once(':') else {
++        sd_fail(
++            "HONKBOX_SD_SOURCE_INVALID",
++            "expected vendor, pinned:<absolute-dir> or system:<absolute-prefix>",
++        );
++    };
++    if !matches!(mode, "pinned" | "system") {
++        sd_fail("HONKBOX_SD_SOURCE_INVALID", &format!("unknown mode {mode}"));
++    }
++    let root = PathBuf::from(path);
++    if !root.is_absolute() || !root.is_dir() {
++        sd_fail(
++            "HONKBOX_SD_SOURCE_INVALID",
++            &format!("{mode} path must be an absolute directory: {path}"),
++        );
++    }
++    let id = sd_identity(&root);
++    let checks = [
++        (
++            "source_rev",
++            SD_SOURCE_REV,
++            "HONKBOX_SD_IDENTITY_REV_MISMATCH",
++        ),
++        ("sd_cpp_rev", SD_CPP_REV, "HONKBOX_SD_IDENTITY_REV_MISMATCH"),
++        ("ggml_rev", SD_GGML_REV, "HONKBOX_SD_IDENTITY_REV_MISMATCH"),
++        (
++            "patch_hashes",
++            SD_PATCH_HASHES,
++            "HONKBOX_SD_IDENTITY_PATCH_MISMATCH",
++        ),
++        (
++            "abi_sentinel",
++            SD_ABI_SENTINEL,
++            "HONKBOX_SD_IDENTITY_ABI_MISMATCH",
++        ),
++        (
++            "header_hash",
++            SD_HEADER_HASH,
++            "HONKBOX_SD_IDENTITY_ABI_MISMATCH",
++        ),
++        (
++            "target_triple",
++            target,
++            "HONKBOX_SD_IDENTITY_TARGET_MISMATCH",
++        ),
++        (
++            "backend_flags",
++            backend_flags,
++            "HONKBOX_SD_IDENTITY_BACKEND_MISMATCH",
++        ),
++    ];
++    for (key, want, code) in checks {
++        let got = id.get(key).map(String::as_str).unwrap_or("<missing>");
++        if got != want {
++            sd_fail(code, &format!("{key}: expected {want}, got {got}"));
++        }
++    }
++    let kind = id["library_kind"].as_str();
++    if !matches!(kind, "static" | "shared") {
++        sd_fail(
++            "HONKBOX_SD_IDENTITY_MALFORMED",
++            "library_kind must be static or shared",
++        );
++    }
++    let ext = if kind == "static" { "a" } else { "so" };
++    let mut linked = false;
++    for item in id["libraries"].split(',') {
++        let Some((name, want)) = item.split_once(':') else {
++            sd_fail(
++                "HONKBOX_SD_IDENTITY_MALFORMED",
++                "libraries entries must be name:sha256",
++            );
++        };
++        let filename = format!("lib{name}.{ext}");
++        let file = [
++            root.join("lib").join(&filename),
++            root.join("lib64").join(&filename),
++            root.join(&filename),
++        ]
++        .into_iter()
++        .find(|p| p.is_file())
++        .unwrap_or_else(|| {
++            sd_fail(
++                "HONKBOX_SD_LIBRARY_MISSING",
++                &format!("{filename} not under {}", root.display()),
++            )
++        });
++        if sd_sha256(&file) != want {
++            sd_fail(
++                "HONKBOX_SD_LIBRARY_CHECKSUM_MISMATCH",
++                &format!("{filename} checksum mismatch"),
++            );
++        }
++        if !sd_has_sentinel(&file, kind) {
++            sd_fail(
++                "HONKBOX_SD_LIBRARY_SENTINEL_MISSING",
++                &format!("{filename} lacks {SD_ABI_SENTINEL}"),
++            );
++        }
++        println!(
++            "cargo:rustc-link-search=native={}",
++            file.parent().unwrap().display()
++        );
++        println!("cargo:rustc-link-lib={kind}={name}");
++        linked = true;
++    }
++    if !linked {
++        sd_fail("HONKBOX_SD_IDENTITY_MALFORMED", "libraries is empty");
++    }
++    true
++}
++
+ fn main() {
+     // Link C++ standard library
+     let target = env::var("TARGET").unwrap();
+@@ -17,6 +249,7 @@ fn main() {
+     }
+ 
+     println!("cargo:rerun-if-changed=wrapper.h");
++    println!("cargo:rerun-if-env-changed=HONKBOX_SD_LINK_SOURCE");
+ 
+     // Copy stable-diffusion code into the build script directory
+     let out = PathBuf::from(env::var("OUT_DIR").unwrap());
+@@ -99,6 +332,17 @@ fn main() {
+         use_metal = true;
+     }
+ 
++    let backend_flags = if use_vulkan {
++        "vulkan"
++    } else if use_metal {
++        "metal"
++    } else {
++        "cpu"
++    };
++    if sd_external_source(&target, backend_flags) {
++        return;
++    }
++
+     //Enable cmake feature flags
+     #[cfg(feature = "cuda")]
+     {
