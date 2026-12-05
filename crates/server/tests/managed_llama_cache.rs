@@ -177,6 +177,7 @@ fn cache_arg(argv: &[String]) -> Option<PathBuf> {
     argv.get(slot + 1).map(PathBuf::from)
 }
 
+#[allow(clippy::too_many_lines)]
 #[tokio::test]
 async fn managed_disk_cache_is_verified_bounded_private_and_opt_in() {
     let _guard = LEASE_LOCK.lock().await;
