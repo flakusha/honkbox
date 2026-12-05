@@ -25,7 +25,7 @@ pub const SYSTEMONE_MAX_OPTIONS: usize = 255;
 /// Shared decision state: raw text, a free-form object, or chat messages.
 /// A message array carrying image parts needs a projector (the named 501);
 /// unknown/video part types fail request parsing (the named 400).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS, ToSchema)]
 #[serde(untagged)]
 pub enum SystemOneState {
     /// Raw text state, shared by every question.
@@ -62,7 +62,7 @@ pub enum SystemOneQuestion {
 }
 
 /// `POST /v1/systemone` request.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SystemOneRequest {
     /// Registry slug/alias or startup model; absent keeps the configured
