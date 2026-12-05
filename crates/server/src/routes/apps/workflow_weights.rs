@@ -34,6 +34,18 @@ const LOCK_SCHEMA: &str = "honkbox.comfy-weight-pins.v1";
 /// (`folder_paths.py` at the revision cited on [`LOADERS`]).
 const TEXT_ENCODERS: &[&str] = &["text_encoders", "clip"];
 const DIFFUSION_MODELS: &[&str] = &["unet", "diffusion_models"];
+/// Prefix of a documented placeholder: a curated graph's stand-in weight name
+/// that no root is expected to hold. Such a template loads unprobed and
+/// unpinned, and running it is refused by name.
+pub(crate) const PLACEHOLDER_PREFIX: &str = "operator-set-";
+
+/// The loader input a placeholder template still needs set.
+#[derive(Debug, Clone)]
+pub(crate) struct PlaceholderWeight {
+    pub(crate) node: String,
+    pub(crate) input: String,
+    pub(crate) name: String,
+}
 
 /// Enumerated weight loaders: per class, the inputs that name one staged
 /// file and the model folders each resolves against.
@@ -340,6 +352,18 @@ pub(super) fn pin(
     let mut entries = Vec::new();
     for ((id, version), template) in templates {
         if template.weights.is_empty() {
+            continue;
+        }
+        if let Some(weight) = template
+            .weights
+            .iter()
+            .find(|weight| weight.name.starts_with(PLACEHOLDER_PREFIX))
+        {
+            template.placeholder = Some(PlaceholderWeight {
+                node: weight.node.clone(),
+                input: weight.input.clone(),
+                name: weight.name.clone(),
+            });
             continue;
         }
         let pins = probe(&template.weights, roots)?;

@@ -362,6 +362,17 @@ pub(crate) async fn run_comfy_workflow(deps: &ComfyWorkflowDeps<'_>, body: &[u8]
     {
         return text_response(StatusCode::CONFLICT, "template digest mismatch".to_owned());
     }
+    if let Some(weight) = &template.placeholder {
+        return text_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            TemplateError::PlaceholderWeight {
+                node: weight.node.clone(),
+                input: weight.input.clone(),
+                name: weight.name.clone(),
+            }
+            .message(),
+        );
+    }
     if deps.upstream.is_empty() {
         return comfy_unavailable();
     }

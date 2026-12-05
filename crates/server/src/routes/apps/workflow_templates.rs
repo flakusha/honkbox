@@ -55,6 +55,12 @@ pub(crate) enum TemplateError {
         node: String,
         input: String,
     },
+    /// A loader input still names a documented placeholder, not a staged file.
+    PlaceholderWeight {
+        node: String,
+        input: String,
+        name: String,
+    },
     Invalid(&'static str),
 }
 
@@ -86,6 +92,9 @@ impl TemplateError {
             Self::WeightUnreadable { node, input } => {
                 format!("weight unreadable: node {node} input {input}")
             }
+            Self::PlaceholderWeight { node, input, name } => format!(
+                "template weight is a placeholder: node {node} input {input} names {name}; set it to a staged file"
+            ),
             Self::Invalid(what) => format!("invalid template: {what}"),
         }
     }
@@ -172,6 +181,9 @@ pub(crate) struct WorkflowTemplate {
     /// Those weights resolved against the staged roots and probed: complete
     /// after [`WorkflowTemplates::load`], empty after an offline `parse`.
     pub(crate) pins: Vec<super::workflow_weights::WeightPin>,
+    /// A loader input that names a documented placeholder: the template loads
+    /// unprobed and unpinned, and a run is refused by name.
+    pub(crate) placeholder: Option<super::workflow_weights::PlaceholderWeight>,
 }
 
 impl WorkflowTemplate {
@@ -386,6 +398,7 @@ impl WorkflowTemplates {
                     required,
                     weights,
                     pins: Vec::new(),
+                    placeholder: None,
                 },
             );
         }

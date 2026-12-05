@@ -1320,6 +1320,65 @@ async fn live_chord_map_set_passes_pbr_validation() {
     }
 }
 
+/// A documented placeholder never blocks the other templates: its own template
+/// loads unprobed and unpinned, and a run names the input to set.
+#[tokio::test]
+async fn placeholder_weight_loads_unpinned_and_runs_are_refused() {
+    let (stage_dir, checkpoint) = staged_store("weight-placeholder");
+    let mut manifest = loader_manifest("checkpoints/fixture-checkpoint.safetensors");
+    let mut placeholder = manifest["templates"][0].clone();
+    placeholder["id"] = json!("placeholder-loaders");
+    placeholder["api_graph"]["1"]["inputs"]["ckpt_name"] = json!("operator-set-audio-checkpoint");
+    manifest["templates"]
+        .as_array_mut()
+        .expect("templates")
+        .push(placeholder);
+    let mut fixture =
+        fixture_with_manifest("weight-placeholder", 0, ObjectInfo::Present, manifest).await;
+    fixture.config.roots.comfyui_dirs = vec![stage_dir.clone()];
+    let roots = staged_roots(&stage_dir);
+    let templates = routes::apps::WorkflowTemplates::load(Some(&fixture.data_dir), &roots)
+        .expect("a placeholder never fails the load");
+    let pinned = templates
+        .get("txt2img-loaders", "1")
+        .expect("pinned template");
+    assert_eq!(pin_rows(pinned), expected_rows(&checkpoint));
+    assert!(pinned.placeholder.is_none());
+    let open = templates
+        .get("placeholder-loaders", "1")
+        .expect("placeholder");
+    assert!(
+        open.pins.is_empty(),
+        "a placeholder is never probed or pinned"
+    );
+    let unset = open.placeholder.clone().expect("placeholder state");
+    assert_eq!(
+        (unset.node.as_str(), unset.input.as_str()),
+        ("1", "ckpt_name")
+    );
+    assert_eq!(unset.name, "operator-set-audio-checkpoint");
+    let lock = written_lock(&fixture.data_dir);
+    let entries = lock["templates"].as_array().expect("entries");
+    assert_eq!(entries.len(), 1, "only pinned templates are recorded");
+    assert_eq!(entries[0]["id"], "txt2img-loaders");
+
+    let mut body: Value = serde_json::from_slice(&loader_request()).unwrap();
+    body["template_id"] = json!("placeholder-loaders");
+    let response =
+        routes::apps::run_comfy_workflow(&deps(&fixture), &serde_json::to_vec(&body).unwrap())
+            .await;
+    let (status, text, job_id) = body_of(response);
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+    assert!(
+        text.contains(
+            "template weight is a placeholder: node 1 input ckpt_name names operator-set-audio-checkpoint"
+        ),
+        "{text}"
+    );
+    assert!(job_id.is_empty());
+    assert!(fixture.fake.requests().is_empty(), "no upstream call");
+}
+
 // ── Template weight pinning (TASK-comfy-template-weight-pinning) ─────────
 
 /// A real, tiny safetensors file: the 8-byte length prefix, a one-tensor

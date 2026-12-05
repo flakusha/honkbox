@@ -188,6 +188,12 @@ is refused by name at load — it would otherwise load weights honkbox cannot
 see. A loader input that names no single staged file (a `diffusers` directory
 tree, a TAESD pair, a name no root holds) fails the load with the slug named.
 
+One exception keeps the curated manifest loadable: a loader input whose name
+starts with `operator-set-` is a documented placeholder. Its template loads
+without a probe or a pin record, and every other template in the manifest is
+pinned as usual; a run of that template is refused with the node and input to
+set. Set the input to a staged file and load again to pin it.
+
 Limits, stated: the digest is checked per load, not at the moment `ComfyUI`
 opens the file; a same-length replacement written within the filesystem's
 timestamp granularity of the previous version is not noticed until the next
