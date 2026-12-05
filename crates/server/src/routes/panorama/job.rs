@@ -163,8 +163,11 @@ fn commit(
 
 /// Lowercase hex sha256 of `bytes`.
 fn sha256_hex(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(digest.len() * 2);
+    for byte in digest.iter() {
+        std::fmt::Write::write_fmt(&mut out, format_args!("{byte:02x}"))
+            .expect("writing hex into a String cannot fail");
+    }
+    out
 }

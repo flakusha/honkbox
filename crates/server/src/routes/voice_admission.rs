@@ -200,7 +200,7 @@ pub(crate) fn voice_holds() -> Vec<VoiceHold> {
             kinds: entry.kinds.iter().map(|kind| (*kind).to_owned()).collect(),
             bytes: entry.bytes,
             idle_hold_secs: entry.idle_hold_secs,
-            held_secs: u64::try_from(entry.admitted_at.elapsed().as_secs()).unwrap_or(u64::MAX),
+            held_secs: entry.admitted_at.elapsed().as_secs(),
         })
         .collect()
 }
@@ -232,6 +232,8 @@ impl VoiceLease<'_> {
     }
 
     /// Free the whole demand now, consuming the lease.
+    // ponytail: consuming `self` is the API; `self` stays for the Drop guard.
+    #[allow(clippy::unused_self)]
     pub(crate) fn release(self) {}
 }
 
@@ -355,7 +357,7 @@ impl<'a> VoiceLease<'a> {
             id: hold_id,
             kinds: kinds.iter().map(|kind| kind.label()).collect(),
             bytes: profile.held_bytes(),
-            idle_hold_secs: u64::try_from(profile.idle_hold.as_secs()).unwrap_or(u64::MAX),
+            idle_hold_secs: profile.idle_hold.as_secs(),
             admitted_at: Instant::now(),
         };
         HOLDS

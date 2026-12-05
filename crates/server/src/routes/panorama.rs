@@ -55,6 +55,8 @@ const DEFAULT_SEED: u64 = 0;
         (status = 503, description = "No data dir for the job bundle (`panorama_storage_unavailable`)", body = honkbox_api_types::OpenAiError)
     )
 )]
+// ponytail: single route handler; splitting would add wiring for no behavior change.
+#[allow(clippy::too_many_lines)]
 pub(crate) async fn post_location_panorama(
     config: AppConfig,
     body: Result<LocationPanoramaRequest, String>,

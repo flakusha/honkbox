@@ -54,8 +54,8 @@ pub(super) fn minors_decision(
         log.append(draft);
         return Ok(());
     };
-    draft.action = "deny".to_owned();
-    draft.reason = "minors_facing_prompt_refused".to_owned();
+    "deny".clone_into(&mut draft.action);
+    "minors_facing_prompt_refused".clone_into(&mut draft.reason);
     draft.matched_rule = Some(phrase.to_owned());
     log.append(draft);
     Err((
@@ -98,17 +98,17 @@ pub(super) fn nsfw_decision(
         "model_version": judged.gate.model_version,
     }));
     if judged.gate.score.is_none() {
-        draft.reason = "nsfw_not_classified".to_owned();
+        "nsfw_not_classified".clone_into(&mut draft.reason);
     }
     let Some(refusal) = judged.refusal else {
         log.append(draft);
         return Ok(judged.annotations);
     };
-    draft.action = "deny".to_owned();
+    "deny".clone_into(&mut draft.action);
     match &refusal {
-        JudgedRefusal::Blocked => draft.reason = "nsfw_blocked".to_owned(),
+        JudgedRefusal::Blocked => "nsfw_blocked".clone_into(&mut draft.reason),
         JudgedRefusal::Unavailable(_) => {
-            draft.reason = "nsfw_classifier_unavailable".to_owned();
+            "nsfw_classifier_unavailable".clone_into(&mut draft.reason);
             draft.score = None;
         }
     }
@@ -125,8 +125,8 @@ pub(super) fn face_decision(config: &AppConfig, consent: bool) -> Option<Respons
     let mut draft = PolicyDecisionDraft::new("face_path", "allow", "face_consent_asserted");
     draft.consent_record = Some("request:consent".to_owned());
     if !consent {
-        draft.action = "deny".to_owned();
-        draft.reason = "face_consent_required".to_owned();
+        "deny".clone_into(&mut draft.action);
+        "face_consent_required".clone_into(&mut draft.reason);
         draft.consent_record = None;
         log.append(draft);
         commit_denial(config, &mut log);

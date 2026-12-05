@@ -88,6 +88,8 @@ pub(crate) fn seam_delta_x100(rgba: &[u8], width: u32, height: u32) -> u32 {
 /// columns, so the last column equals column 0 and the wrap jump is zero.
 /// Every column step inside the band is at most one band step wide (no new
 /// vertical edge). Deterministic: integer fixed-point math on the source.
+// ponytail: bounded 4-channel seam math; no state machine for four lanes.
+#[allow(clippy::manual_checked_ops, clippy::needless_range_loop)]
 pub(crate) fn project(
     source: &GeneratedImage,
     seam_blend_px: u32,

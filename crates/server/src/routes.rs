@@ -309,6 +309,8 @@ pub(crate) mod ocr_ingest;
 pub(crate) mod panorama;
 
 #[path = "routes/voice_admission.rs"]
+// ponytail: contract surface is intentionally unwired until its route ticket lands.
+#[allow(dead_code)]
 pub(crate) mod voice_admission;
 
 #[path = "routes/safety.rs"]
@@ -334,6 +336,8 @@ pub(crate) mod middleware;
 pub(crate) mod runtime_config;
 
 #[path = "nsfw.rs"]
+// ponytail: classifier seam retained for the NSFW route ticket; unused until then.
+#[allow(dead_code)]
 pub(crate) mod nsfw;
 
 #[path = "mesh_discovery.rs"]
