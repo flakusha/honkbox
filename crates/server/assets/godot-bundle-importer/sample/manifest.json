@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "profile": "godot",
+  "glb": {
+    "name": "scene.glb",
+    "sha256": "d52ea15ab28b6a8dbc5a7623dd23c044eaa0f6460322c22030cc6b976e365637",
+    "extensions": []
+  },
+  "textures": [
+    {
+      "name": "albedo.bin",
+      "sha256": "ea14cd669b4914adee759bc2dd51fb726176f8fbad9f682f219886c25e1933ce",
+      "role": "albedo",
+      "colorspace": "srgb",
+      "width": 1,
+      "height": 1
+    }
+  ],
+  "splats": [],
+  "honkbox_version": "fixture",
+  "producer": "honkbox-synthetic:1"
+}

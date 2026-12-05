@@ -1,6 +1,6 @@
 # TASK: Godot importer fixture
 
-Status: proposed
+Status: in-progress
 Priority: P2
 Epic: epic-game-engine-export
 Owner: unassigned
@@ -22,3 +22,19 @@ Resources: throwaway Godot project and import cache per test; no shared engine i
 
 No engine SDK or plugin code enters honkbox; a malformed checksum fails the
 Godot import with a named error.
+
+## Outcome
+
+Written, UNVERIFIED (no build/test by operator order). Additive only:
+`crates/server/assets/godot-bundle-importer/` (`plugin.cfg`,
+`honkbox_bundle_import.gd` `EditorImportPlugin` reading the manifest and
+SHA-256-checking every listed file via `HashingContext` before
+instantiating the GLB, `sample/` bundle with real hash rows, README) and
+`crates/server/tests/godot_importer_fixture.rs` (plugin.cfg parse with
+entry-script pin, importer checksum-contract pins, sample manifest parse +
+base64-GLB decode-to-hash proof + full `verify_bundle` on a temp copy).
+Verify with: `cargo test --locked -p honkbox-server --test
+godot_importer_fixture`, `bun run check`. Risks: GDScript written from the
+Godot 4 API surface without an editor run (`godot --headless --import` is
+the opt-in live check in the verification ticket); scene GLB is a minimal
+synthetic container, not a real export.
