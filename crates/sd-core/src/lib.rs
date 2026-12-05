@@ -601,7 +601,6 @@ pub const SD_CPP_BACKEND_ID: &str = "sd-cpp-vulkan";
 #[cfg(not(feature = "vulkan"))]
 pub const SD_CPP_BACKEND_ID: &str = "sd-cpp-cpu";
 
-
 /// Vendored engine identity for the sd-cpp backends: the exact revs
 /// `vendor.manifest.toml` pins (that manifest is the source of truth —
 /// keep this in sync when a rev moves). Bundles record it as
