@@ -1,0 +1,52 @@
+# TASK: remote model hash lookup and manual metadata refresh
+
+Status: proposed
+Priority: P3
+Epic: epic-model-discovery
+Owner: unassigned
+Acceptance: an operator-triggered, bounded metadata refresh can resolve remote model identity by verified local hash (provider-documented lookup APIs) and write normalized provenance candidates into the existing provenance/registry record flow; ambiguous/no-match/rate-limited results are explicit and never overwrite user-authored metadata.
+Verification: `bun run test:registry`, `bun run test:server`, `bun run codegen:check`
+Links: `.tmp/research/model-download-search-analysis-llmfit-inspiration-2026-12-05.md`, `.tmp/research/model-download-search-analysis-stability-matrix-2026-12-05.md`, `TASK-model-provenance-contract.md`, `TASK-shared-model-library.md`, `TASK-download-options-contract.md`, `FEAT-remote-model-catalog-search.md`, `crates/registry/src/provenance.rs`, `crates/registry/src/db.rs`, `crates/registry/src/metadata.rs`, `crates/server/src/downloads.rs`
+Resources: tiny local model fixtures with known hashes, fake provider HTTP fixtures, per-test registry DB; no live provider calls, no bulk crawl
+
+## Context
+
+`TASK-model-provenance-contract.md` defines the local provenance record/identity rules and `TASK-shared-model-library.md` defines local digest/sidecar semantics. The Stability Matrix research shows a useful adjacent pattern: compute local hash, look up remote metadata by hash, classify result as found/not_found/rate_limited/unavailable, and refresh missing/existing metadata conservatively.
+
+## Problem / Goal
+
+Local files may exist without enough provenance to connect them to a known upstream model/version. Honkbox needs a manual, bounded way to enrich provenance using verified hashes and documented provider lookup APIs, without turning scan/import into an automatic crawler.
+
+## Scope / contract
+
+- Add an operator-triggered refresh action (CLI/admin endpoint/job; exact surface follows existing admin/write boundaries) for selected registry slugs or "missing provenance only" scope.
+- Lookup input is a verified local digest from registry/provenance records (SHA256 first; additional hashes only when a provider requires them and the hash is already known/explicitly computed). No default full rehash of large unchanged files.
+- Provider adapters (HF first; Civitai optional later) use documented lookup endpoints only and return a normalized result taxonomy: `found` / `not_found` / `rate_limited` / `unavailable` / `ambiguous`.
+- On `found`, persist a candidate/provenance update through the existing provenance contract (source, remote ids/version, revision when known, file/hash evidence, license/availability metadata when provided). Preserve user-authored fields; do not guess missing license/revision.
+- On non-found/ambiguous/error states, record an explicit status/reason and keep prior verdict; abort bounded scans after consecutive rate-limit/unavailable failures.
+- Dedupe scope is limited to identity reconciliation: if lookup resolves to an already-known digest/source identity, mark as same-known artifact; do not move/delete user files.
+
+## Acceptance criteria / tests
+
+- [ ] Fixture test: SHA256-known local model resolves via fake HF lookup to a normalized `found` record that updates provenance without fabricating revision/license.
+- [ ] Fixture tests cover `not_found`, `rate_limited`, `unavailable`, and `ambiguous` (multiple candidates) outcomes with no destructive metadata overwrite.
+- [ ] Refresh is manual/bounded: no background crawl; consecutive failure threshold aborts batch refresh with a structured report.
+- [ ] User-authored metadata/provenance fields are preserved across refresh.
+- [ ] No network call occurs when digest evidence is missing/invalid; no license text is fetched.
+
+## Non-goals
+
+- No automatic bulk scan on startup, no scraping, no undocumented TRPC/internal endpoints.
+- No auto-download, no file deletion/move, no silent duplicate cleanup.
+- No new provenance schema that competes with `TASK-model-provenance-contract.md`; this ticket extends lookup/refresh flow only.
+- No BLAKE3 requirement in v1 unless a selected provider path proves necessary.
+
+## Sources
+
+- Local research: `.tmp/research/model-download-search-analysis-llmfit-inspiration-2026-12-05.md` (§3 cross-cutting: provenance+verification, inventory reconciliation, hash reverse lookup; §4 Slice D; risks: identity confusion, stale/unsafe sources).
+- Local research: `.tmp/research/model-download-search-analysis-stability-matrix-2026-12-05.md` (§2 identity/classification/remote metadata lookup/update checks; §3 result taxonomy; §4 items 1/2/3/6; ToS/rate-limit caution).
+- Stability Matrix (inspiration): https://github.com/LykosAI/StabilityMatrix — `StabilityMatrix.Core/Helper/ModelFinder.cs` (`LocalFindModel`, `RemoteFindModelWithStatus`, `FindRemoteModelsById`), `StabilityMatrix.Core/Services/MetadataImportService.cs` (`ScanDirectoryForMissingInfo`, `UpdateExistingMetadata`), `StabilityMatrix.Core/Services/ModelIndexService.cs` (index/refresh/update checks), `StabilityMatrix.Core/Helper/FileHash.cs`.
+- Hugging Face Hub docs: https://huggingface.co/docs/huggingface_hub/main/guides/download, https://huggingface.co/docs/huggingface_hub/main/guides/manage-cache, https://huggingface.co/docs/hub/en/models
+- Civitai API docs (hash lookup / model version identity, optional later): https://developer.civitai.com/site/reference/model-versions.md, https://developer.civitai.com/site/reference/models.md, https://developer.civitai.com/docs/api/public-rest
+- InvokeAI model manager/probe patterns (inventory reconciliation inspiration): https://github.com/invoke-ai/InvokeAI/blob/main/invokeai/app/api/routers/model_manager.py, https://github.com/invoke-ai/InvokeAI/blob/main/invokeai/backend/model_manager/search.py, https://github.com/invoke-ai/InvokeAI/blob/main/invokeai/backend/model_manager/metadata/metadata_base.py
+- Open Model DB (lightweight metadata-source inspiration): https://openmodeldb.info/
