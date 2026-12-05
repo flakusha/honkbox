@@ -914,6 +914,8 @@ async fn voices_for_non_kokoro_backends_are_empty() {
     for tts in [
         Arc::new(StubTts) as Arc<dyn TtsPipeline>,
         Arc::new(NamedTts("other-tts")),
+        // A Kokoro-like near miss must not inherit the static voice set.
+        Arc::new(NamedTts("kokoro-cpu-experimental")),
     ] {
         let (status, ct, parsed) = get_voices(test_app_with_tts(tts)).await;
         assert_eq!(status, StatusCode::OK);

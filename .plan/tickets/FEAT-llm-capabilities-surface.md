@@ -1,6 +1,6 @@
 # FEAT: LLM capabilities + measured ceilings surface
 
-Status: in-progress
+Status: Done
 Priority: P1
 Epic: epic-llamacpp-vulkan-perf
 Owner: unassigned

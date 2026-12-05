@@ -80,6 +80,8 @@ storage.data_dir_present
 texture_postprocess.available
 texture_postprocess.maketx_version
 texture_postprocess.oiiotool_version
+tokenize.enabled
+tokenize.path
 tools.parallel_tool_calls
 tools.tool_choice_clamped
 tools.tool_choice_honored

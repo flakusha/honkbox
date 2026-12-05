@@ -1,6 +1,6 @@
 # TASK: Speculative decoding spike (ngram-mod)
 
-Status: proposed
+Status: in progress
 Priority: P2
 Epic: epic-llm-expansion
 Owner: unassigned

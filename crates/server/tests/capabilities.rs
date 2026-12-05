@@ -411,11 +411,12 @@ async fn document_carries_no_user_data() {
         "slug",
         "/models/",
         "/home/",
-        "\"path\"",
         "owned_by",
     ] {
         assert!(!text.contains(needle), "document leaked {needle:?}: {text}");
     }
+    assert_eq!(doc["tokenize"]["path"], "/v1/tokenize");
+    assert!(doc["tokenize"]["enabled"].is_boolean());
     for row in doc["queue"]["kinds"].as_array().expect("kind rows") {
         let label = row["kind"].as_str().expect("kind label");
         assert!(
