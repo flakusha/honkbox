@@ -41,3 +41,26 @@ the OIIO packaging, and not for an AO map. The ticket stays `in-progress`
 on that map. Evidence tests already on master:
 `map_set_outputs_pass_pbr_validation_into_the_bundle` in
 `crates/server/tests/comfy_workflows.rs` (not re-run in this lane).
+
+| gate | result |
+| --- | --- |
+| server tests (`comfy_workflows`, `apps`) | FAILED-environment |
+
+The one bounded server-test attempt, 2026-12-06:
+
+- Command: `cargo test --locked -p honkbox-server --features
+  no-vulkan-tests --test comfy_workflows --test apps`, under `timeout 45m`,
+  the serialize flock and the required env.
+- Result: exit 101 after `real 0m25.647s`, at 11:14:52 +0900, in the
+  `whisper-rs-sys` and `llama-cpp-sys-4` build scripts: `gmake: getcwd:
+  No such file or directory`; `gmake[2]:
+  ggml/src/CMakeFiles/ggml-cpu.dir/build.make: No such file or directory`;
+  `fatal error: opening dependency file
+  CMakeFiles/vulkan-shaders-gen.dir/vulkan-shaders-gen.cpp.o.d: No such
+  file or directory`; then `glslc: error: cannot open input file:
+  .../vulkan-shaders/dsv4_hc_post.comp`.
+- Meaning: the shared target dir `/tmp/cargo-honkbox` was removed and
+  re-created while the build ran. Not a stale artifact and not a code
+  verdict: no test binary was built, and this lane's Rust is uncompiled.
+  Timeline: `FEAT-comfy-video-audio-templates.md`, Outcome. The evidence
+  test above was therefore not re-run here.

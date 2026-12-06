@@ -41,5 +41,23 @@ Resources: per-test tmp dirs
 | --- | --- |
 | `cargo fmt --all -- --check` | PASS |
 | `bunx dprint check` on the two asset files | PASS |
-| `cargo test --locked -p honkbox-server` | UNVERIFIED — one bounded attempt owed at the end of the lane |
+| server tests (`comfy_workflows`, `apps`) | FAILED-environment |
 | a short clip rendered for real | SKIPPED — no `ComfyUI` instance and no licensed weights; the native FFI fallback question is therefore still open |
+
+The one bounded server-test attempt, 2026-12-06:
+
+- Command: `cargo test --locked -p honkbox-server --features
+  no-vulkan-tests --test comfy_workflows --test apps`, under `timeout 45m`,
+  the serialize flock and the required env.
+- Result: exit 101 after `real 0m25.647s`, at 11:14:52 +0900, in the
+  `whisper-rs-sys` and `llama-cpp-sys-4` build scripts: `gmake: getcwd:
+  No such file or directory`; `gmake[2]:
+  ggml/src/CMakeFiles/ggml-cpu.dir/build.make: No such file or directory`;
+  `fatal error: opening dependency file
+  CMakeFiles/vulkan-shaders-gen.dir/vulkan-shaders-gen.cpp.o.d: No such
+  file or directory`; then `glslc: error: cannot open input file:
+  .../vulkan-shaders/dsv4_hc_post.comp`.
+- Meaning: the shared target dir `/tmp/cargo-honkbox` was removed and
+  re-created while the build ran. Not a stale artifact and not a code
+  verdict: no test binary was built, and this lane's Rust is uncompiled.
+  Timeline: `FEAT-comfy-video-audio-templates.md`, Outcome.

@@ -101,7 +101,11 @@ Known risks:
   read of the file (on the blocking pool).
 - An operator who replaces a weight on purpose must delete the template's
   entry in `weights.lock.json` to re-pin; there is no CLI for it.
+
 ## Addendum (`comfy-video-lane`, 2026-12-06)
+
+The remainder verified on master: everything listed under Outcome above is
+landed (`workflow_weights.rs`, `WorkflowTemplates::load`, manifest `weights`
 rows, the `comfy_workflows.rs` tests). Nothing to re-implement.
 
 Landed in this lane on `feat/p1-comfy-video-audio`
@@ -122,6 +126,26 @@ Landed in this lane on `feat/p1-comfy-video-audio`
   manifest still loads without weights and a run is refused with
   `PlaceholderWeight` naming the input to set.
 
-Gates: `cargo fmt --all -- --check` PASS. `cargo test --locked -p
-honkbox-server --test comfy_workflows` and the other finalization commands
-above: UNVERIFIED in this lane beyond its one bounded server-test attempt.
+| gate | result |
+| --- | --- |
+| `cargo fmt --all -- --check` | PASS |
+| server tests (`comfy_workflows`, `apps`) | FAILED-environment |
+
+The one bounded server-test attempt, 2026-12-06:
+
+- Command: `cargo test --locked -p honkbox-server --features
+  no-vulkan-tests --test comfy_workflows --test apps`, under `timeout 45m`,
+  the serialize flock and the required env.
+- Result: exit 101 after `real 0m25.647s`, at 11:14:52 +0900, in the
+  `whisper-rs-sys` and `llama-cpp-sys-4` build scripts: `gmake: getcwd:
+  No such file or directory`; `gmake[2]:
+  ggml/src/CMakeFiles/ggml-cpu.dir/build.make: No such file or directory`;
+  `fatal error: opening dependency file
+  CMakeFiles/vulkan-shaders-gen.dir/vulkan-shaders-gen.cpp.o.d: No such
+  file or directory`; then `glslc: error: cannot open input file:
+  .../vulkan-shaders/dsv4_hc_post.comp`.
+- Meaning: the shared target dir `/tmp/cargo-honkbox` was removed and
+  re-created while the build ran. Not a stale artifact and not a code
+  verdict: no test binary was built, and this lane's Rust is uncompiled.
+  Timeline: `FEAT-comfy-video-audio-templates.md`, Outcome. The other
+  finalization commands above were not run.

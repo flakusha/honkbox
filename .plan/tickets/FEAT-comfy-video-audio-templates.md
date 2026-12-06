@@ -223,11 +223,45 @@ Gates:
 | --- | --- |
 | `cargo fmt --all -- --check` | PASS |
 | `bunx dprint check` on the two asset files | PASS |
-| `cargo test --locked -p honkbox-server --test comfy_workflows` | UNVERIFIED — server tests compile llama.cpp/whisper/sd.cpp; one bounded attempt is owed at the end of the lane |
-| `cargo test --locked -p honkbox-server --test apps` | UNVERIFIED — same |
+| server tests (`comfy_workflows`, `apps`) | FAILED-environment |
 | `bun run codegen:check` | SKIPPED — no DTO changed |
 | `bun run check` | SKIPPED — operator constraint (whole workspace) |
 | live ComfyUI smoke | SKIPPED — no instance or licensed weights; no `HONKBOX_COMFY_LIVE` test exists |
+
+The one bounded server-test attempt (one invocation; a first invocation
+without `--features no-vulkan-tests` stopped in 0.4 s on the target's
+`required-features` and built nothing):
+
+- Command, under `timeout 45m`, the serialize flock and the required env:
+  `cargo test --locked -p honkbox-server --features no-vulkan-tests --test
+  comfy_workflows --test apps`.
+- Result: exit 101 after `real 0m25.647s`, at 11:14:52 +0900, in the
+  `whisper-rs-sys` and `llama-cpp-sys-4` build scripts: `gmake: getcwd:
+  No such file or directory`; `gmake[2]:
+  ggml/src/CMakeFiles/ggml-cpu.dir/build.make: No such file or directory`;
+  `fatal error: opening dependency file
+  CMakeFiles/vulkan-shaders-gen.dir/vulkan-shaders-gen.cpp.o.d: No such
+  file or directory`; then `glslc: error: cannot open input file:
+  .../vulkan-shaders/dsv4_hc_post.comp`.
+- Meaning: the shared target dir `/tmp/cargo-honkbox` was removed and
+  re-created while the build ran. Not a stale artifact and not a code
+  verdict: no test binary was built, and this lane's Rust is uncompiled.
+- Window, from the job's spill log (written 11:14:52.56) and its 115.87 s
+  run time: 11:12:56 to 11:14:52 +0900; the cargo command itself ran the
+  last 25.6 s.
+- Proven cause: `/tmp/cargo-honkbox` has birth time 11:14:48.78, the same
+  as `serialize-other-finalize.lock` inside it, so the root did not exist
+  seconds earlier and was re-created 3.8 s before this job ended.
+  `debug/` was born at 11:14:55.71, when another session started
+  `cargo test --manifest-path tree/feat-p3-editor-media/Cargo.toml
+  -p honkbox-server` from the main checkout on the same target dir. Both of
+  this attempt's build-script `out` directories are gone.
+- Not identified: who removed the directory. No ledger entry records a
+  clean or verification run in that window; `cargo clean` by a sibling
+  session is the likely mechanism, since it deletes the target directory
+  itself.
+- Owed: re-run the command once the shared target dir is quiet, then fix
+  whatever it reports in a follow-up commit.
 
 Not done in this ticket (acceptance detail still open):
 
