@@ -25,7 +25,7 @@ use std::sync::{
 };
 
 use image::imageops::{FilterType, rotate180};
-use image::{GenericImageView, Rgb, RgbImage};
+use image::{Rgb, RgbImage};
 use ort::value::Tensor;
 
 use super::sha256::sha256_hex;
@@ -118,13 +118,15 @@ impl OcrOnnxRecognition {
             })
             .unwrap_or_default();
         let mut identity = String::new();
-        for path in [detection, recognition, classification, dictionary]
+        for path in [detection, recognition, classification]
             .into_iter()
             .flatten()
         {
             identity.push_str(&sha256_file(path).unwrap_or_default());
             identity.push('\n');
         }
+        identity.push_str(&sha256_hex(dictionary.join(char::from(10u8)).as_bytes()));
+        identity.push(char::from(10u8));
         Self {
             det,
             rec,
@@ -278,12 +280,12 @@ fn oriented_crop(
     unclip: f32,
 ) -> Option<(RgbImage, [f32; 4])> {
     let count = points.len() as f32;
-    let cx = points.iter().map(|p| f32::from(p.0)).sum::<f32>() / count;
-    let cy = points.iter().map(|p| f32::from(p.1)).sum::<f32>() / count;
+    let cx = points.iter().map(|p| p.0 as f32).sum::<f32>() / count;
+    let cy = points.iter().map(|p| p.1 as f32).sum::<f32>() / count;
     let (mut xx, mut xy, mut yy) = (0.0, 0.0, 0.0);
     for &(x, y) in points {
-        let dx = f32::from(x) - cx;
-        let dy = f32::from(y) - cy;
+        let dx = x as f32 - cx;
+        let dy = y as f32 - cy;
         xx += dx * dx;
         xy += dx * dy;
         yy += dy * dy;
@@ -295,8 +297,8 @@ fn oriented_crop(
     let mut v_min = f32::MAX;
     let mut v_max = f32::MIN;
     for &(x, y) in points {
-        let dx = f32::from(x) - cx;
-        let dy = f32::from(y) - cy;
+        let dx = x as f32 - cx;
+        let dy = y as f32 - cy;
         let u = dx * cos + dy * sin;
         let v = -dx * sin + dy * cos;
         u_min = u_min.min(u);
@@ -435,20 +437,18 @@ impl RecognitionPipeline for OcrOnnxRecognition {
         ))
         .map_err(|e| RecError::Engine(format!("paddle det input tensor: {e}")))?
         .into_dyn();
-        let det_output = {
-            let mut session = self
-                .det
-                .as_ref()
-                .ok_or(RecError::Unsupported {
-                    kind: RecKind::Ocr,
-                    backend: self.backend_id(),
-                })?
-                .lock()
-                .map_err(|e| RecError::Engine(format!("paddle det session poisoned: {e}")))?;
-            session
-                .run(ort::inputs!["input" => det_input])
-                .map_err(|e| RecError::Engine(format!("paddle det inference: {e}")))?
-        };
+        let mut det_session = self
+            .det
+            .as_ref()
+            .ok_or(RecError::Unsupported {
+                kind: RecKind::Ocr,
+                backend: self.backend_id(),
+            })?
+            .lock()
+            .map_err(|e| RecError::Engine(format!("paddle det session poisoned: {e}")))?;
+        let det_output = det_session
+            .run(ort::inputs!["input" => det_input])
+            .map_err(|e| RecError::Engine(format!("paddle det inference: {e}")))?;
         let value = det_output
             .get("output")
             .or_else(|| det_output.get("outputs"))
@@ -514,20 +514,18 @@ impl RecognitionPipeline for OcrOnnxRecognition {
             ))
             .map_err(|e| RecError::Engine(format!("paddle rec input tensor: {e}")))?
             .into_dyn();
-            let output = {
-                let mut session = self
-                    .rec
-                    .as_ref()
-                    .ok_or(RecError::Unsupported {
-                        kind: RecKind::Ocr,
-                        backend: self.backend_id(),
-                    })?
-                    .lock()
-                    .map_err(|e| RecError::Engine(format!("paddle rec session poisoned: {e}")))?;
-                session
-                    .run(ort::inputs!["input" => input])
-                    .map_err(|e| RecError::Engine(format!("paddle rec inference: {e}")))?
-            };
+            let mut session = self
+                .rec
+                .as_ref()
+                .ok_or(RecError::Unsupported {
+                    kind: RecKind::Ocr,
+                    backend: self.backend_id(),
+                })?
+                .lock()
+                .map_err(|e| RecError::Engine(format!("paddle rec session poisoned: {e}")))?;
+            let output = session
+                .run(ort::inputs!["input" => input])
+                .map_err(|e| RecError::Engine(format!("paddle rec inference: {e}")))?;
             let value = output
                 .get("output")
                 .or_else(|| output.get("outputs"))

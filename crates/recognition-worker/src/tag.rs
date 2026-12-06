@@ -176,20 +176,18 @@ impl RecognitionPipeline for TagRecognition {
         ))
         .map_err(|e| RecError::Engine(format!("tag input tensor: {e}")))?
         .into_dyn();
-        let output = {
-            let mut session = self
-                .session
-                .as_ref()
-                .ok_or(RecError::Unsupported {
-                    kind: RecKind::Tag,
-                    backend: self.backend_id(),
-                })?
-                .lock()
-                .map_err(|e| RecError::Engine(format!("tag session poisoned: {e}")))?;
-            session
-                .run(ort::inputs!["input" => input])
-                .map_err(|e| RecError::Engine(format!("tag inference: {e}")))?
-        };
+        let mut session = self
+            .session
+            .as_ref()
+            .ok_or(RecError::Unsupported {
+                kind: RecKind::Tag,
+                backend: self.backend_id(),
+            })?
+            .lock()
+            .map_err(|e| RecError::Engine(format!("tag session poisoned: {e}")))?;
+        let output = session
+            .run(ort::inputs!["input" => input])
+            .map_err(|e| RecError::Engine(format!("tag inference: {e}")))?;
         if self.cancelled() {
             return Err(RecError::Engine("cancelled".to_owned()));
         }
