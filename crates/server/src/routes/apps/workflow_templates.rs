@@ -1,5 +1,5 @@
 //! Bounded registry of operator-authored `ComfyUI` workflow templates.
-use super::workflow_video::{WorkflowBindingFile, WorkflowRecordFile, WorkflowSetFile};
+use super::workflow_video::{WorkflowBindingFile, WorkflowRecordFile};
 #[allow(clippy::wildcard_imports)] // split facade shares the parent route imports
 use super::*;
 use honkbox_external_tools::MapRole;
@@ -457,7 +457,7 @@ impl WorkflowTemplates {
                 }
                 let kind = match output.kind.as_deref() {
                     None => None,
-                    Some(tag) if safe_component(tag) && tag.len() <= 32 => Some(tag),
+                    Some(tag) if safe_component(tag) && tag.len() <= 32 => Some(tag.to_owned()),
                     Some(_) => return Err(TemplateError::Invalid("invalid output kind")),
                 };
                 outputs.push(WorkflowOutput {

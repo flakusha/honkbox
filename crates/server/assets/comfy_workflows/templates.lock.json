@@ -25,27 +25,27 @@
     {
       "id": "ltx25-t2v",
       "version": "1",
-      "graph_sha256": "dcba8f160036f0de81e494d0331ec9d12fd61cd129c866fc7b96d62038b6080d"
+      "graph_sha256": "87477003b8251cf0d880cdbde17630b979d3725b4c564f54c993dc3b5d9aa857"
     },
     {
       "id": "ltx25-i2v",
       "version": "1",
-      "graph_sha256": "b4e83666fca0631235f1c786ea2248c6b10b37d0d3c78f2b6c1065b8bbd3a9ab"
+      "graph_sha256": "757456953cc08c9d161ee8d458a86fd8bf14c749cc324d20db234724d744f306"
     },
     {
       "id": "h3-t2v",
       "version": "1",
-      "graph_sha256": "c7e642bc6de9dfc1f4f869c92b7ba2995fd4eaa79faa9f1bc3ff27813fc44f67"
+      "graph_sha256": "fd226176887840abf2e526ec0219ec01d52b19b525a44eaa594b8ff635593d1d"
     },
     {
       "id": "ltx25-v2a-audio-source",
       "version": "1",
-      "graph_sha256": "05030737e7f75d75858ec9eb8e7ee08924d65a549a4d2074475968df8ff5915b"
+      "graph_sha256": "6eca3cbf5ce31ac8b035f05928f49844845b908e7a3c9e335dc4430799e96147"
     },
     {
       "id": "wan21-t2v-1_3b",
       "version": "1",
-      "graph_sha256": "ccb217b23d460874fd0644b202dfa59c614be1d7e56dde91673c8c0dbe79ca73"
+      "graph_sha256": "527f5e6a8066868e43cad21a49d795ec581971395a9c5f7ad7cfdbfbd8b65794"
     }
   ],
   "sources": [

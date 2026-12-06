@@ -45,6 +45,7 @@ pub(crate) use self::state::*;
 pub(crate) use self::support::*;
 pub(crate) use self::workflow_run::*;
 pub(crate) use self::workflow_templates::*;
+#[allow(unused_imports)] // re-exported for the server test harness only
 pub(crate) use self::workflow_video::{container_ok as output_container_ok, mp4_audio_streams};
 
 /// List declared apps and their live state.

@@ -5,6 +5,7 @@ use super::super::openai_constraints::json_response;
 use super::*;
 use crate::jobs::determinism::sha256_hex;
 use honkbox_api_types::BlenderJobAccepted;
+use std::collections::BTreeSet;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -125,7 +126,7 @@ fn apply_comfy_slots(
                 supplied
                     .value
                     .as_str()
-                    .filter(|value| slot.choices.contains(*value))
+                    .filter(|value| slot.choices.iter().any(|choice| choice == *value))
                     .ok_or_else(|| {
                         comfy_bad_request(format!("slot {name} rejects value {}", supplied.value))
                     })?
@@ -436,15 +437,17 @@ pub(crate) async fn run_comfy_workflow(deps: &ComfyWorkflowDeps<'_>, body: &[u8]
         Ok(active) => active,
         Err(message) => return comfy_bad_request(message),
     };
-    let required = super::workflow_video::required_for(template, &active);
-    if let Err(response) = preflight_classes(deps.client, &base, &required).await {
-        return response;
-    }
     let applied = match apply_comfy_slots(&request, template, deps.artifacts, &active) {
         Ok(applied) => applied,
         Err(response) => return response,
     };
-    let (mut graph, artifacts_to_upload) = (applied.graph, applied.uploads);
+    let required = super::workflow_video::required_for(template, &active);
+    if let Err(response) = preflight_classes(deps.client, &base, &required).await {
+        return response;
+    }
+    let parameters = applied.parameters;
+    let mut graph = applied.graph;
+    let artifacts_to_upload = applied.uploads;
     let (_lease, guard) = match crate::routes::chat_prep::admit_then_register(
         deps.registry,
         admission::acquire(honkbox_residency::ResourceKind::Cpu).await,
@@ -471,7 +474,7 @@ pub(crate) async fn run_comfy_workflow(deps: &ComfyWorkflowDeps<'_>, body: &[u8]
             cancel_comfy_upstream(deps.client, &base, &prompt_id).await;
             return comfy_accepted(&job_id, "cancelled", None);
         }
-        let Some((path, _)) = deps.artifacts.stored_blob(&sha) else {
+        let Some((path, _)) = deps.artifacts.stored_blob(sha) else {
             return text_response(StatusCode::NOT_FOUND, "artifact lost".to_owned());
         };
         let name = match upload_comfy_artifact(deps.client, &base, sha, &path, ext).await {
@@ -684,20 +687,19 @@ pub(crate) async fn run_comfy_workflow(deps: &ComfyWorkflowDeps<'_>, body: &[u8]
 
     // A video or audio template records its sidecar: the typed parameters,
     // the recorded graph inputs and every hashed input and output.
-    let sidecar = template.sidecar.as_ref().map(|name| {
-        (
-            name.clone(),
-            super::workflow_video::sidecar(
-                template,
-                &parameters,
-                &graph,
-                &artifacts_to_upload,
-                &manifest_rows,
-                deps.artifacts,
-            )
-            .await,
+    let mut sidecar = None;
+    if let Some(name) = &template.sidecar {
+        let value = super::workflow_video::sidecar(
+            template,
+            &parameters,
+            &graph,
+            &artifacts_to_upload,
+            &manifest_rows,
+            deps.artifacts,
         )
-    });
+        .await;
+        sidecar = Some((name.clone(), value));
+    }
 
     // A map-set template publishes only a series that passes the landed PBR
     // rules; the manifest stays the last write either way.

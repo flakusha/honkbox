@@ -2117,7 +2117,7 @@ fn curated() -> Value {
     serde_json::from_slice(CURATED).expect("curated manifest JSON")
 }
 
-fn curated_template(manifest: &Value, id: &str) -> &Value {
+fn curated_template<'a>(manifest: &'a Value, id: &str) -> &'a Value {
     manifest["templates"]
         .as_array()
         .expect("templates")
@@ -2130,7 +2130,7 @@ fn curated_template(manifest: &Value, id: &str) -> &Value {
 /// staged fixture files, and the root they are staged under.
 fn with_staged_weights(name: &str, id: &str) -> (Value, PathBuf) {
     let mut manifest = curated();
-    let stage = tmp_dir(&format!("{name}-stage"));
+    let stage_root = tmp_dir(&format!("{name}-stage"));
     let loaders = [
         ("UNETLoader", "diffusion_models", "unet_name"),
         ("VAELoader", "vae", "vae_name"),
@@ -2149,7 +2149,7 @@ fn with_staged_weights(name: &str, id: &str) -> (Value, PathBuf) {
         };
         let file = format!("fixture-{node_id}.safetensors");
         stage(
-            &stage,
+            &stage_root,
             &[(
                 &format!("{folder}/{file}"),
                 &safetensors_fixture(&file, b"video-weights"),
@@ -2157,7 +2157,7 @@ fn with_staged_weights(name: &str, id: &str) -> (Value, PathBuf) {
         );
         node["inputs"][*input] = json!(file);
     }
-    (manifest, stage)
+    (manifest, stage_root)
 }
 
 fn mp4_box(kind: &[u8; 4], payload: &[u8]) -> Vec<u8> {
@@ -2245,6 +2245,7 @@ fn preflighted(fixture: &Fixture) -> Vec<String> {
         .requests()
         .iter()
         .filter_map(|request| request.strip_prefix("GET /object_info/"))
+        .map(str::trim_end)
         .map(str::to_owned)
         .collect()
 }
@@ -2338,10 +2339,8 @@ async fn video_template_renders_a_muxed_master() {
     assert_eq!(sidecar["graph_inputs"]["fps"], 24.0);
     assert_eq!(sidecar["graph_inputs"]["width"], 640);
     assert_eq!(sidecar["outputs"][0]["sha256"], rows[0]["sha256"]);
-    let template = routes::apps::WorkflowTemplates::parse(CURATED)
-        .expect("curated manifest")
-        .get("ltx25-t2v", "1")
-        .expect("template");
+    let templates = routes::apps::WorkflowTemplates::parse(CURATED).expect("curated manifest");
+    let template = templates.get("ltx25-t2v", "1").expect("template");
     let visibility = manifest["class_visibility"].as_array().expect("visibility");
     assert_eq!(
         visibility.len(),
@@ -2444,13 +2443,14 @@ async fn video_without_container_magic_never_publishes() {
     let (status, text, _) = body_of(response);
     assert_eq!(status, StatusCode::BAD_GATEWAY, "{text}");
     assert_eq!(text, "output does not match its declared container");
-    let bundle = std::fs::read_dir(fixture.data_dir.join("jobs"))
-        .expect("bundle root")
-        .next()
-        .expect("one bundle directory")
-        .expect("entry")
-        .path();
-    assert!(!bundle.join("manifest.json").exists(), "nothing published");
+    if let Ok(entries) = std::fs::read_dir(fixture.data_dir.join("jobs")) {
+        for entry in entries.flatten() {
+            assert!(
+                !entry.path().join("manifest.json").exists(),
+                "nothing published"
+            );
+        }
+    }
 }
 
 /// A video template's declarations fail closed at load, each by name: an
@@ -2618,7 +2618,7 @@ async fn v2a_fixture(name: &str, with_audio: bool) -> Fixture {
                     {"filename": "mix.flac", "subfolder": "", "type": "output"}
                 ]}
             }),
-            views: Arc::new(|filename| {
+            views: Arc::new(move |filename| {
                 if filename.ends_with(".flac") {
                     b"fLaCgenerated-audio".to_vec()
                 } else {

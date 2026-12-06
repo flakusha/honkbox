@@ -728,9 +728,7 @@
           "class_type": "LTXVEmptyLatentAudio",
           "inputs": {
             "frames_number": 97,
-            "frame_rate": {
-              "=num": "24.0"
-            },
+            "frame_rate": 24.0,
             "batch_size": 1,
             "audio_vae": [
               "3",
@@ -762,9 +760,7 @@
               "6",
               0
             ],
-            "frame_rate": {
-              "=num": "24.0"
-            }
+            "frame_rate": 24.0
           }
         },
         "11": {
@@ -800,12 +796,8 @@
               "10",
               1
             ],
-            "video_cfg": {
-              "=num": "1.0"
-            },
-            "audio_cfg": {
-              "=num": "1.0"
-            }
+            "video_cfg": 1.0,
+            "audio_cfg": 1.0
           }
         },
         "15": {
@@ -879,9 +871,7 @@
               "17",
               0
             ],
-            "fps": {
-              "=num": "24.0"
-            },
+            "fps": 24.0,
             "audio": [
               "18",
               0
@@ -1059,9 +1049,7 @@
           "class_type": "LTXVEmptyLatentAudio",
           "inputs": {
             "frames_number": 97,
-            "frame_rate": {
-              "=num": "24.0"
-            },
+            "frame_rate": 24.0,
             "batch_size": 1,
             "audio_vae": [
               "3",
@@ -1093,9 +1081,7 @@
               "6",
               0
             ],
-            "frame_rate": {
-              "=num": "24.0"
-            }
+            "frame_rate": 24.0
           }
         },
         "11": {
@@ -1131,12 +1117,8 @@
               "10",
               1
             ],
-            "video_cfg": {
-              "=num": "1.0"
-            },
-            "audio_cfg": {
-              "=num": "1.0"
-            }
+            "video_cfg": 1.0,
+            "audio_cfg": 1.0
           }
         },
         "15": {
@@ -1210,9 +1192,7 @@
               "17",
               0
             ],
-            "fps": {
-              "=num": "24.0"
-            },
+            "fps": 24.0,
             "audio": [
               "18",
               0
@@ -1274,9 +1254,7 @@
               "7",
               0
             ],
-            "strength": {
-              "=num": "0.7"
-            },
+            "strength": 0.7,
             "bypass": false
           }
         }
@@ -1461,9 +1439,7 @@
             ],
             "scheduler": "simple",
             "steps": 20,
-            "denoise": {
-              "=num": "1.0"
-            }
+            "denoise": 1.0
           }
         },
         "10": {
@@ -1528,9 +1504,7 @@
               "12",
               0
             ],
-            "fps": {
-              "=num": "24.0"
-            }
+            "fps": 24.0
           }
         },
         "14": {
@@ -1549,7 +1523,7 @@
         {
           "name": "prompt",
           "node": "5",
-          "input": "text",
+          "input": "prompt",
           "kind": "text",
           "required": true
         },
@@ -1729,9 +1703,7 @@
               "10",
               0
             ],
-            "strength": {
-              "=num": "1.0"
-            },
+            "strength": 1.0,
             "bypass": false
           }
         },
@@ -1739,9 +1711,7 @@
           "class_type": "LTXVEmptyLatentAudio",
           "inputs": {
             "frames_number": 97,
-            "frame_rate": {
-              "=num": "24.0"
-            },
+            "frame_rate": 24.0,
             "batch_size": 1,
             "audio_vae": [
               "3",
@@ -1773,9 +1743,7 @@
               "6",
               0
             ],
-            "frame_rate": {
-              "=num": "24.0"
-            }
+            "frame_rate": 24.0
           }
         },
         "15": {
@@ -1811,12 +1779,8 @@
               "14",
               1
             ],
-            "video_cfg": {
-              "=num": "1.0"
-            },
-            "audio_cfg": {
-              "=num": "1.0"
-            }
+            "video_cfg": 1.0,
+            "audio_cfg": 1.0
           }
         },
         "19": {
@@ -1940,15 +1904,9 @@
               "3",
               0
             ],
-            "identity_guidance_scale": {
-              "=num": "3.0"
-            },
-            "start_percent": {
-              "=num": "0.0"
-            },
-            "end_percent": {
-              "=num": "1.0"
-            }
+            "identity_guidance_scale": 3.0,
+            "start_percent": 0.0,
+            "end_percent": 1.0
           }
         },
         "27": {
@@ -1958,12 +1916,8 @@
               "8",
               1
             ],
-            "start_index": {
-              "=num": "0.0"
-            },
-            "duration": {
-              "=num": "3.0"
-            }
+            "start_index": 0.0,
+            "duration": 3.0
           }
         },
         "28": {
@@ -1977,9 +1931,7 @@
               "22",
               0
             ],
-            "fps": {
-              "=num": "24.0"
-            }
+            "fps": 24.0
           }
         },
         "29": {
@@ -2029,7 +1981,7 @@
         },
         {
           "name": "seed",
-          "node": "11",
+          "node": "15",
           "input": "noise_seed",
           "kind": "u64",
           "required": true
@@ -2249,9 +2201,7 @@
               "1",
               0
             ],
-            "shift": {
-              "=num": "8.0"
-            }
+            "shift": 8.0
           }
         },
         "7": {
@@ -2284,14 +2234,10 @@
             ],
             "seed": 0,
             "steps": 30,
-            "cfg": {
-              "=num": "6.0"
-            },
+            "cfg": 6.0,
             "sampler_name": "uni_pc",
             "scheduler": "simple",
-            "denoise": {
-              "=num": "1.0"
-            }
+            "denoise": 1.0
           }
         },
         "9": {
@@ -2314,9 +2260,7 @@
               "9",
               0
             ],
-            "fps": {
-              "=num": "16.0"
-            }
+            "fps": 16.0
           }
         },
         "11": {

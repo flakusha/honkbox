@@ -68,9 +68,8 @@ pub(super) fn check_slot(
     }
     let ext_ok = match (kind, ext) {
         ("artifact_name", Some(ext)) => UPLOAD_EXTS.contains(&ext),
-        ("artifact_name", None) => false,
+        ("artifact_name", None) | (_, Some(_)) => false,
         (_, None) => true,
-        (_, Some(_)) => false,
     };
     if !ext_ok {
         return Err(TemplateError::Invalid("artifact_name upload extension"));
@@ -179,10 +178,10 @@ pub(crate) fn active(
             let choice = template.slots[name]
                 .choices
                 .iter()
-                .find(|choice| Value::String(choice.clone()) == *value);
+                .find(|choice| value.as_str() == Some(choice.as_str()));
             choice.map_or_else(
                 || Err(format!("slot {name} rejects value {value}")),
-                |choice| Ok((name.clone(), choice.clone())),
+                |choice| Ok((name.clone(), (*choice).clone())),
             )
         })
         .collect()
@@ -299,9 +298,9 @@ pub(super) fn check_modes(
         );
         union.extend(reachable(&bound, roots.clone()));
     }
-    (union == all)
-        .then_some(())
-        .ok_or_else(|| TemplateError::Invalid("graph node unreachable in every mode"))
+    (union == all).then_some(()).ok_or(TemplateError::Invalid(
+        "graph node unreachable in every mode",
+    ))
 }
 
 /// Whether an output's own container is lossless. A muxed video never is.
