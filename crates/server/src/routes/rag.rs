@@ -205,7 +205,7 @@ pub(crate) fn post_query(config: &AppConfig, body: Vec<u8>) -> Response {
     };
     let rerank_decision =
         match engine::resolve_rerank(request.rerank, gate, Some(&reranker as &dyn Reranker)) {
-            Ok(reranked) => reranked,
+            Ok(decision) => decision,
             Err(error) => return error_response(&error),
         };
     let vectors = match embedder.embed(std::slice::from_ref(&request.query)) {
@@ -213,7 +213,7 @@ pub(crate) fn post_query(config: &AppConfig, body: Vec<u8>) -> Response {
         Err(error) => return error_response(&error),
     };
     if vectors.len() != 1 {
-        return error_response(RagError::EmbeddingCountMismatch {
+        return error_response(&RagError::EmbeddingCountMismatch {
             expected: 1,
             got: vectors.len(),
         });
