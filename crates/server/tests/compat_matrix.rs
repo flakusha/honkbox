@@ -174,6 +174,7 @@ struct Multipart {
 
 /// Which byte shape a multipart fixture attaches as its `file` part.
 #[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
 enum FileKind {
     /// RIFF/WAVE container.
     #[default]
