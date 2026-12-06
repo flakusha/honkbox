@@ -604,7 +604,7 @@ async fn materialmaker_export_requires_a_passing_probe() {
 
 /// The `Material` capability is earned by a passing CLI probe, never by
 /// installation alone: a binary without the `render` entry stays unavailable
-/// with no caps (the operator-licensed path: missing binary → NotInstalled →
+/// with no caps (the operator-licensed path: missing binary → `NotInstalled` →
 /// the route's named 501).
 #[cfg(unix)]
 #[tokio::test]
