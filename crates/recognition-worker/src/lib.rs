@@ -1,10 +1,10 @@
 //! Sync recognition pipelines (barcode/QR decode, optional OCR engines,
-//! optional gated face detection).
+//! optional gated face detection, `tag` classification spike).
 //!
 //! CPU-only, tokio-free, std (+ `serde` for the wire DTOs). `barcode`
-//! (default) pulls in `rxing`; non-default features add the pure-Rust
-//! `ocrs`/`rten` engine and PP-OCR ONNX (`ocr-onnx`). Stubs keep builds
-//! without a compiled backend honest.
+//! (default) pulls in `rxing`; non-default features add pure-Rust
+//! `ocrs`/`rten` OCR, PP-OCR ONNX (`ocr-onnx`) and MobileNet tagging (`tag`).
+//! Stubs keep builds without a compiled backend honest.
 
 use std::fmt;
 
@@ -33,6 +33,11 @@ pub use ocr_onnx::{
     OCR_ONNX_BACKEND_ID, OCR_ONNX_CACHE_ENGINE, OCR_ONNX_ORT_VERSION, OcrOnnxRecognition,
 };
 
+#[cfg(feature = "tag")]
+mod tag;
+#[cfg(feature = "tag")]
+pub use tag::{TAG_BACKEND_ID, TAG_ORT_VERSION, TagRecognition};
+
 /// `true` when THIS build compiles the ocrs/rten OCR backend (`ocr-ocrs`
 /// feature). The capability block and the route both key on the backend's
 /// runtime `serves(Ocr)`; this probe names the compiled surface only.
@@ -53,6 +58,10 @@ pub const FACE_COMPILED: bool = cfg!(feature = "face");
 /// `true` when THIS build compiles the PP-OCR ONNX engine (`ocr-onnx`).
 pub const OCR_ONNX_COMPILED: bool = cfg!(feature = "ocr-onnx");
 
+/// `true` when THIS build compiles the tagging spike. The wire route is
+/// deliberately not wired until the spike is promoted.
+pub const TAG_COMPILED: bool = cfg!(feature = "tag");
+
 /// Which recognition work a request asks for. The vocabulary is closed:
 /// kinds without a compiled backend answer the named 501
 /// (`recognition_kind_unsupported`) rather than pretending.
@@ -67,11 +76,16 @@ pub enum RecKind {
     /// Gated policy surface: served only by a build with the `face` feature
     /// AND loaded weights AND operator opt-in with a consent assertion.
     Face,
+    /// Whole-image classification (`tag` feature): top-k labels with scores
+    /// and no bboxes. Worker-side vocabulary only — no wire route until the
+    /// spike is promoted (TASK-image-tagging-spike).
+    Tag,
 }
 
 impl RecKind {
     /// Every kind in the wire vocabulary, in stable order.
-    pub const ALL: &'static [RecKind] = &[RecKind::Barcode, RecKind::Ocr, RecKind::Face];
+    pub const ALL: &'static [RecKind] =
+        &[RecKind::Barcode, RecKind::Ocr, RecKind::Face, RecKind::Tag];
 
     /// Stable wire name (matches the `api-types` `RecKind` serde spelling).
     #[must_use]
@@ -80,6 +94,7 @@ impl RecKind {
             RecKind::Barcode => "barcode",
             RecKind::Ocr => "ocr",
             RecKind::Face => "face",
+            RecKind::Tag => "tag",
         }
     }
 }
@@ -258,7 +273,7 @@ impl OcrCacheKey {
 ///
 /// Backend ids: `"stub-recognition"` | `"rxing"` (`barcode`) |
 /// `"ocrs-rten"` (`ocr-ocrs`) | `"paddle-onnx"` (`ocr-onnx`) |
-/// `"scrfd-ort"` (`face`).
+/// `"scrfd-ort"` (`face`) | `"mobilenet-tag"` (`tag`).
 pub trait RecognitionPipeline: Send + Sync {
     /// Stable backend id.
     fn backend_id(&self) -> &'static str;

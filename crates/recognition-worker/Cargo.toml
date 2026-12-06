@@ -17,6 +17,8 @@ ocr-ocrs = ["dep:ocrs", "dep:rten"]
 face = ["dep:ort"]
 # PP-OCRv4/v5 det+rec(+cls) ONNX on the workspace-pinned `ort`; CPU by default. Cache identity uses the in-crate pure-Rust SHA-256 (no new dependency, `--locked` holds). Weights + char dictionary are user-downloaded (Apache-2.0), honkbox bundles none.
 ocr-onnx = ["dep:ort"]
+# Image-tagging spike: MobileNet-class classifier on the same pinned `ort`; CPU default. Non-default and NOT wired into /v1/recognize until the spike proves value.
+tag = ["dep:ort"]
 
 [dependencies]
 # Container decode (PNG/JPEG/WebP — the same workspace image the sd-core

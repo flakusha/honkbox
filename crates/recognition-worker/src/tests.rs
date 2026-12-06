@@ -54,16 +54,19 @@ fn stub_rejects_empty_image() {
 fn vocabulary_and_probe_stay_stable() {
     assert_eq!(
         RecKind::ALL,
-        &[RecKind::Barcode, RecKind::Ocr, RecKind::Face]
+        &[RecKind::Barcode, RecKind::Ocr, RecKind::Face, RecKind::Tag,]
     );
     assert_eq!(RecKind::Barcode.as_str(), "barcode");
     assert_eq!(RecKind::Ocr.as_str(), "ocr");
     assert_eq!(RecKind::Face.as_str(), "face");
+    assert_eq!(RecKind::Tag.as_str(), "tag");
     assert_eq!(BARCODE_COMPILED, cfg!(feature = "barcode"));
     assert_eq!(StubRecognition.kinds(), &[RecKind::Barcode]);
     assert!(!StubRecognition.serves(RecKind::Barcode));
     assert_eq!(OCR_COMPILED, cfg!(feature = "ocr-ocrs"));
     assert_eq!(FACE_COMPILED, cfg!(feature = "face"));
+    assert_eq!(OCR_ONNX_COMPILED, cfg!(feature = "ocr-onnx"));
+    assert_eq!(TAG_COMPILED, cfg!(feature = "tag"));
 }
 
 /// The ingest key covers the ticket's six inputs. A known version is

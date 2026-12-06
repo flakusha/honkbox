@@ -354,6 +354,8 @@ impl honkbox_recognition_worker::RecognitionPipeline for RecognitionRouter {
             RecKind::Ocr => self.ocr.backend_id_for(kind),
             // No server-side face backend yet (worker `FaceDetection` exists but the router does not construct it — weight discovery + construction is an open follow-up); the router names itself so the 501 names the missing kind, not a wrong engine.
             RecKind::Face => self.id,
+            // Tagging spike is worker-side only: no wire route until promoted.
+            RecKind::Tag => self.id,
         }
     }
 
@@ -372,6 +374,8 @@ impl honkbox_recognition_worker::RecognitionPipeline for RecognitionRouter {
             honkbox_recognition_worker::RecKind::Ocr => self.ocr.serves(kind),
             // Unserved until the router constructs the worker backend (open follow-up: feature + weight discovery + construction).
             honkbox_recognition_worker::RecKind::Face => false,
+            // Worker-only spike kind: no server route advertises it.
+            honkbox_recognition_worker::RecKind::Tag => false,
         }
     }
 
@@ -394,6 +398,11 @@ impl honkbox_recognition_worker::RecognitionPipeline for RecognitionRouter {
             RecKind::Ocr => self.ocr.recognize(req),
             // No constructed face backend yet — honest 501 (open follow-up: wire worker `FaceDetection` here).
             RecKind::Face => Err(RecError::Unsupported {
+                kind: req.kind,
+                backend: self.id,
+            }),
+            // No tag route in the spike — honest 501, never a silent fallback.
+            RecKind::Tag => Err(RecError::Unsupported {
                 kind: req.kind,
                 backend: self.id,
             }),
