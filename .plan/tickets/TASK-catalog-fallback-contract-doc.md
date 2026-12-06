@@ -2,10 +2,10 @@
 
 <!-- markdownlint-disable MD013 MD034 -->
 
-Status: proposed
+Status: done
 Priority: P2
 Epic: epic-model-discovery
-Owner: unassigned
+Owner: docs-contracts-lane
 Acceptance: `docs/guide/configuration.md` "Registry cache" section (`:161-164`) carries a bounded state matrix covering healthy DB plus roots, all roots missing with cache on, `HONKBOX_REGISTRY_DB=off`, corrupt DB, fresh boot, restart with cached aliases and roots empty, metadata probe failure, and two-process access. Each row names the observable `/v1/models` fields, whether the source is authoritative or best-effort last-known, and whether a warning is logged or the outcome is silent. The section states schema v3 drops and rebuilds all tables with no data migration, that no response field marks staleness, that no cross-process authority or coordination is defined, and corrects the "off by default" and "sorted by id" wording. Docs only; no code, DTO, route or DB behavior change.
 Verification: `bun run check`, `giwt plan check-links`
 Links: `docs/guide/configuration.md:161-164`; `crates/server/src/routes/catalog.rs:51-130,183-230`; `crates/server/src/routes/models.rs:34-60`; `crates/registry/src/db.rs:1-43,194-255,308-335`; `crates/api-types/src/api/models.rs`; `TASK-model-provenance-contract.md` (field/provenance content and schema convention)
@@ -24,3 +24,35 @@ Resources: docs only; no DB fixture, no model files, no network.
 ## Non-goals
 
 No response-level staleness field, no DB quarantine or deletion-policy change, no busy timeout or process lock, no schema migration, no new config key, no code change; no provenance semantics or field-authority redesign (owned by `TASK-model-provenance-contract.md`); no decision on two-process support beyond documenting today's absence of coordination.
+
+
+## Outcome (docs-contracts-lane, 2026-12-06)
+
+Landed: the "Registry cache" section of `docs/guide/configuration.md` now
+carries the eight-row state matrix (healthy DB+roots, empty-scan fallback,
+`off`/empty, corrupt DB, fresh boot, restart with cached aliases + empty
+roots, metadata probe failure, two-process access), each row naming the
+observable `/v1/models` fields, authoritative vs best-effort-last-known
+status, and warn-vs-silent behaviour, plus the cache-lifecycle paragraph
+(schema v3 drop-all-five-tables, no migration; on-by-default via the
+`<data_dir>/registry.sqlite3` default; slug-sorted `data`, not id-sorted;
+sibling-mmproj `read_dir` as the only fallback IO). Every row was verified
+against the code in `tree/docs-contracts-2026-12-06` with the anchors shown
+in the section (`catalog.rs:70-131,198-230`, `models.rs:44-59`,
+`db.rs:19-53,196-253,308-337`). Two wording corrections vs the old section,
+recorded: the cache is ON by default (unset env uses the data-dir default
+path), and the response order is slug-sorted. No response field marks
+staleness; no cross-process authority exists — both stated. Docs only; no
+code, DTO, route, or fixture change. The resource-ledger readout section was
+left untouched.
+
+Gates:
+- PASS `bunx markdownlint-cli2 --config .tmp/markdownlint-plan.json
+  docs/guide/configuration.md` — 0 issues (~0.4 s).
+- PASS `bun run docs:check` — 15 files, links ok (~0.1 s).
+- PASS `giwt plan check-links` — 525 markdown files, 0 broken (run this
+  lane, ~1 s).
+- SKIPPED `bun run check` — contains cargo; lane cargo-free.
+
+Risks: none functional; the "no busy timeout" claim is cited from the
+`db.rs` module docs (crate contract) rather than an exhaustive pragma audit.

@@ -189,8 +189,35 @@ truth audit, not a policy promise; refusal bodies are recorded as implemented.
 
 ## Registry cache
 
-`HONKBOX_REGISTRY_DB` (path; `off`/empty disables) >
-`<data_dir>/registry.sqlite3`.
+`HONKBOX_REGISTRY_DB` (path; the values `off`/empty disable persistence) >
+`<data_dir>/registry.sqlite3` when unset — the cache is ON by default via the
+data-dir default, not off (`crates/registry/src/db.rs:19-24`,
+`routes/catalog.rs:70`). The file walk stays the source of truth; the SQLite
+DB is an incremental, best-effort cache (`db.rs:1-17`).
+
+State matrix (all anchors from `routes/catalog.rs`, `routes/models.rs`,
+`crates/registry/src/db.rs`):
+
+| State | Observable `/v1/models` outcome | Authority | Logged? |
+| --- | --- | --- | --- |
+| Healthy DB + non-empty roots | Full scan; entries + operator bindings upserted, rows whose files vanished pruned | authoritative scan (`catalog.rs:104-131`) | cache failures warn-only |
+| All roots missing/unreadable, cache on + non-empty | Cached catalog served with cached aliases/overrides; last-known `slug`/`kind`/`category`/`path`/`bytes`; `metadata`/`context_length` are `null` (cached rows carry no headers) | **best-effort last-known**; file existence not rechecked, no prune or header probe, operator aliases not revalidated against live TOML (`catalog.rs:71-101`, `db.rs:308-336`) | warn "scan found no models; serving cached registry catalog" (`catalog.rs:85-88`); **no response field marks staleness** |
+| `HONKBOX_REGISTRY_DB=off`/empty | Plain scan result; empty scan yields an empty list — no fallback | authoritative scan (`catalog.rs:94,97-100`; `db.rs:19-24`) | silent |
+| Corrupt DB file | Scan proceeds without cache; the `.sqlite3` + `-wal`/`-shm` files are deleted and recreated on next open | cache-only impact (`db.rs:196-213`) | warn server-side; **silent to clients** |
+| Fresh boot, empty cache, roots empty | Empty `data: []` | — (`catalog.rs:91,97-100`) | silent |
+| Restart with cached aliases, roots empty | Cached catalog with operator aliases resolved (bindings round-trip) | best-effort last-known (`catalog.rs:76-89`) | warn as above |
+| Metadata probe failure during a real scan | Fields served without the header-derived values (`context_length` stays `null`) | best-effort; probe failures are non-fatal (`catalog.rs:222-225`) | **silent to clients** |
+| Two processes on one DB file | Undefined coordination: each process keeps its own snapshot; no lock, no busy timeout, no cross-process authority is defined (`db.rs:1-33`) | per-process | — |
+
+Cache lifecycle: schema version 3 (`db.rs:40`) drops and recreates ALL five
+tables (`entries`, `aliases`, `entry_overrides`, `provenance`, `meta`) on a
+missing, older or foreign version — there is **no data migration**
+(`db.rs:244-253`). The only live IO in the fallback path is the sibling-`mmproj`
+`read_dir` while building per-entry capabilities
+(`catalog.rs:198-205`), so derived vision flags can silently drop when the
+projector file is gone. The served `data` array is slug-sorted
+(`ORDER BY slug`, `db.rs:310-313`), not "sorted by id": `id` is the display
+alias or slug and follows the cached order (`catalog.rs:226-230`).
 
 ## Busy slot (REQ-6)
 
