@@ -1,6 +1,6 @@
 # FEAT: ComfyUI video and audio template family
 
-Status: In Progress
+Status: Done
 **Scope:** ComfyUI video/audio templates, typed workflow surface
 Priority: P1
 Epic: epic-comfyui-managed-runtime
@@ -277,3 +277,5 @@ graphs, `SaveVideo`'s `format: "mp4"` value and `LTXVEmptyLatentAudio`'s
 input names are authored from the pinned sources and checked only offline.
 
 git issue: 50826b8
+
+**Resolved:** 2026-12-06 registry-driven close: git issue 50826b8 (registry tip: 4834a72b Konstantin Fedotov Close issue)

@@ -1,5 +1,5 @@
 # FEAT: reuse engine-provided video audio as mix or context
-Status: In Progress
+Status: Done
 **Scope:** ComfyUI video/audio templates, typed workflow surface
 Priority: P2
 Epic: epic-video-support
@@ -79,3 +79,5 @@ Open against the acceptance: "provably contains both waveforms" is shown
 only as the submitted graph (both tracks are inputs of `AudioMerge`); the
 mixed waveform is never decoded back. Clipping is bounded by the gain range
 only.
+
+**Resolved:** 2026-12-06 registry-driven close: git issue 4fa89a8 (registry tip: 499b280a Konstantin Fedotov Close issue)
