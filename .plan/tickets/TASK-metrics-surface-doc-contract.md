@@ -26,6 +26,9 @@ Resources: docs and comments only; no metric or DTO change.
 No new metric or label, no `kind` rename (breaking dashboard churn), no capability-derived zero suppression, no family deletion, no golden test (separate ticket), no user-data label or cardinality budget change, no stability sign-off or policy decision, and no new API surface.
 
 
+## Acceptance criteria
+
+- [x] Stale count comments in `crates/server/src/metrics.rs` corrected to 17 model kinds and 10 ledger kinds (infra-contracts-lane, 2026-12-06, `feat/p3-infra-contracts-2`).
 ## Outcome (docs-contracts-lane, 2026-12-06)
 
 Landed: `docs/guide/configuration.md` gains "The `/metrics` surface" section —

@@ -2,7 +2,7 @@
 
 <!-- markdownlint-disable MD013 MD034 -->
 
-Status: proposed
+Status: done (2026-12-06; already on master as 108deded)
 Priority: P1
 Epic: epic-mesh-integration
 Owner: unassigned
@@ -22,3 +22,7 @@ Resources: in-memory config structs only; no network, GPU, port, or shared state
 
 - No sanitization of `base_url` userinfo, `MeshError::Display` transport text, signed-URL `sig`, or job journal `diagnostic` — none has an emitting sink today and each is a separate best-effort boundary.
 - No file-at-rest encryption, env/process-memory redaction, token rotation/reload, or operator threat-model doc changes.
+
+## Outcome
+
+No product code was written for this ticket: the acceptance change had already landed on master as 108deded (test(mesh): redact file-stage bearer Debug, 2026-12-05). This lane branch contains the result of that commit: crates/server/src/mesh.rs has the hand-written Debug for FileMeshUpstream with <redacted> for a set bearer token, and crates/server/src/mesh/tests.rs::debug_redacts_bearer_token_at_file_and_resolved_stages resolves a FileMesh with a unique sentinel and asserts the sentinel is absent from both file-stage and resolved Debug output while <redacted> is present. Verified by reading the commit patch and the worktree sources; no cargo command was run for this ticket (server code stays UNVERIFIED by execution in this lane).

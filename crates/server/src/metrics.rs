@@ -7,16 +7,16 @@
 //! `honkbox_gpu_slot_busy_rejections_total`, `honkbox_build_info{version}`.
 //!
 //! Swap/residency events are labeled by **kind, not slug**
-//! (NEW-items §4): the label set is closed by `api-types::ModelKind` (7
+//! (NEW-items §4): the label set is closed by `api-types::ModelKind` (17
 //! kinds), so every kind-labeled grid is fixed at compile time and series
 //! counts stay bounded no matter how large the catalog grows —
 //! `honkbox_model_loads_total{kind,reason}` and
-//! `honkbox_model_unloads_total{kind,reason}` are 7 × 3 = 21 series each,
-//! `honkbox_swap_evictions_total{kind}` is 7, and
+//! `honkbox_model_unloads_total{kind,reason}` are 17 × 3 = 51 series each,
+//! `honkbox_swap_evictions_total{kind}` is 17, and
 //! `honkbox_model_load_duration_seconds{kind}` re-uses the existing 11
-//! buckets (7 × 13 lines with `count`/`sum`). The cache counters follow the
+//! buckets (17 × 13 lines with `count`/`sum`). The cache counters follow the
 //! same rule: `honkbox_cache_hits_total{kind}` and
-//! `honkbox_cache_misses_total{kind}` are 7 series each. Unpopulated kinds
+//! `honkbox_cache_misses_total{kind}` are 17 series each. Unpopulated kinds
 //! render `0`;
 //! the swap manager serves `llm` today, other kinds light up when per-kind
 //! swap actors land. Request metrics stay slug-free by design (the safe
@@ -25,11 +25,11 @@
 //!
 //! Ledger pressure gauges (`honkbox_ledger_{gpu_slots,vram_bytes,
 //! ram_bytes,cpu_threads}`) are rendered straight from one
-//! `honkbox_residency` snapshot: labels are `kind` (the closed 9-kind
+//! `honkbox_residency` snapshot: labels are `kind` (the closed 10-kind
 //! vocabulary plus `all`) and `reason` (`committed` = sum of admission
 //! ESTIMATES held by live leases — never a device measurement; `capacity`
 //! = the configured budget, omitted while a budget is unmanaged), so each
-//! family is at most 20 series and no user data can reach a label.
+//! family is at most 12 series and no user data can reach a label.
 
 use std::fmt::Write as _;
 use std::sync::LazyLock;

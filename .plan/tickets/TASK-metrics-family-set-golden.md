@@ -2,7 +2,7 @@
 
 <!-- markdownlint-disable MD013 MD034 -->
 
-Status: proposed
+Status: done (2026-12-06; infra-contracts-lane)
 Priority: P2
 Epic: epic-full-ai-cycle
 Owner: unassigned
@@ -22,3 +22,24 @@ Resources: existing test module; process-global counters only; no GPU, no networ
 ## Non-goals
 
 No whole-body value golden (counters are process-global, ledger gauges are a live snapshot, `build_info` embeds the crate version); no new fixture directory or dependency; no metric name, label, type or HELP change; no cardinality growth or user-data label; no documentation contract (separate ticket); no new route or wire change.
+
+## Outcome
+
+Added `crates/server/src/metrics/tests.rs::served_exposition_has_exact_family_set`
+and `served_exposition_has_closed_label_vocabularies`: the body is built exactly
+like `routes/health.rs::metrics_endpoint` (all three exporters concatenated),
+the sorted `# TYPE` family names are compared to a 28-name golden, and label
+vocabularies are compared as sorted distinct series-label values only (never
+sample values). Covers 42 routes plus `other`, 7 codes plus `other`, 17 model
+kinds, 10 ledger kinds (plus `all` on resource gauges), 12 job kinds and 4
+download kinds, with explicit disjointness checks for the four `kind`
+namespaces. The existing `>=` value assertions were left untouched.
+
+The same commit corrected the stale doc comment counts in
+`crates/server/src/metrics.rs` (17 model kinds, 10 ledger kinds) and ticked the
+remaining box in `TASK-metrics-surface-doc-contract.md`.
+
+Gates: `rustfmt --edition 2024 --check` on both edited Rust files exit 0;
+`cargo fmt --all -- --check` and the ticket verification command
+`cargo test --locked -p honkbox-server --bin honkbox metrics` were NOT run —
+everything touching honkbox-server is UNVERIFIED by execution in this lane.

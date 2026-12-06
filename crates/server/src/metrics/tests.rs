@@ -311,3 +311,275 @@ fn ledger_resource_gauges_report_committed_vs_capacity() {
     let body = exposition();
     assert!(body.contains("# TYPE honkbox_ledger_cpu_threads gauge"));
 }
+
+/// The exact `# TYPE` family set served by `GET /metrics`: the server
+/// exporters, the downloads fragment and the residency ledger fragment.
+const EXPECTED_FAMILIES: [&str; 28] = [
+    "honkbox_build_info",
+    "honkbox_cache_hits_total",
+    "honkbox_cache_misses_total",
+    "honkbox_download_bytes_total",
+    "honkbox_download_failures_total",
+    "honkbox_gc_entries_total",
+    "honkbox_gc_reclaimed_bytes_total",
+    "honkbox_gpu_slot_busy_rejections_total",
+    "honkbox_jobs_total",
+    "honkbox_ledger_admissions_total",
+    "honkbox_ledger_cpu_threads",
+    "honkbox_ledger_gpu_slots",
+    "honkbox_ledger_lease_hold_seconds",
+    "honkbox_ledger_oom_near_misses_total",
+    "honkbox_ledger_queue_depth",
+    "honkbox_ledger_queue_evictions_total",
+    "honkbox_ledger_queue_wait_seconds",
+    "honkbox_ledger_ram_bytes",
+    "honkbox_ledger_rejections_total",
+    "honkbox_ledger_running",
+    "honkbox_ledger_vram_bytes",
+    "honkbox_managed_disk_cache_total",
+    "honkbox_model_load_duration_seconds",
+    "honkbox_model_loads_total",
+    "honkbox_model_unloads_total",
+    "honkbox_request_duration_seconds",
+    "honkbox_requests_total",
+    "honkbox_swap_evictions_total",
+];
+
+/// Independent copy of the closed route vocabulary: drift in `ROUTES` must
+/// fail this golden, not silently update it.
+const EXPECTED_ROUTES: [&str; 42] = [
+    "/health",
+    "/api/version",
+    "/v1/openapi.json",
+    "/v1/models",
+    "/v1/models/refresh",
+    "/v1/models/{slug}/unload",
+    "/v1/memory",
+    "/v1/chat",
+    "/v1/chat/stream",
+    "/v1/chat/completions",
+    "/v1/transcribe",
+    "/v1/synthesize",
+    "/running",
+    "/api/models/unload",
+    "/api/models/unload/{model}",
+    "/metrics",
+    "/v1/apps",
+    "/v1/apps/{id}",
+    "/v1/apps/{id}/start",
+    "/v1/apps/{id}/stop",
+    "/comfyui/status",
+    "/comfyui/queue",
+    "/comfyui/history/{id}",
+    "/comfyui/view",
+    "/v1/presets",
+    "/v1/presets/{id}",
+    "/v1/status/warnings",
+    "/v1/jobs/blender",
+    "/v1/capabilities",
+    "/v1/catalog",
+    "/v1/external-tools",
+    "/v1/external-tools/{id}",
+    "/v1/external-tools/reload",
+    "/v1/downloads",
+    "/v1/downloads/{id}",
+    "/v1/artifacts",
+    "/v1/artifacts/{id}/bytes",
+    "/v1/queue",
+    "/v1/jobs/{id}/bundle.zip",
+    "/v1/jobs/{id}/content/{name}",
+    "/v1/jobs/records",
+    "/v1/jobs/records/{id}",
+];
+const EXPECTED_CODES: [&str; 7] = ["200", "400", "404", "415", "429", "500", "503"];
+
+const EXPECTED_MODEL_KINDS: [&str; 17] = [
+    "llm",
+    "sd",
+    "controlnet",
+    "lora",
+    "embedding",
+    "vae",
+    "stt",
+    "tts",
+    "ocr",
+    "text-encoder",
+    "tae",
+    "vision-projector",
+    "speculative-decoder",
+    "upscaler",
+    "control-lora",
+    "ip-adapter",
+    "unknown",
+];
+
+const EXPECTED_LEDGER_KINDS: [&str; 10] = [
+    "sd", "llm", "ocr", "embed", "rag", "comfy", "blender", "3d", "training", "cpu",
+];
+const EXPECTED_DOWNLOAD_KINDS: [&str; 4] = ["llm", "sd", "stt", "tts"];
+
+/// Body served by `GET /metrics` (`routes/health.rs` concatenates the three
+/// exporters in this exact order).
+fn served_exposition() -> String {
+    crate::metrics::exposition()
+        + &crate::downloads::exposition()
+        + &honkbox_residency::global().exposition()
+}
+
+/// Distinct label values for one family, sorted for set comparison. Series
+/// lines only: no sample values and no HELP/TYPE headers.
+fn label_values<'a>(body: &'a str, family: &str, label: &str) -> Vec<&'a str> {
+    let family_prefix = format!("{family}{{");
+    let label_prefix = format!("{label}=\"");
+    let mut values: Vec<&str> = body
+        .lines()
+        .filter(|line| line.starts_with(&family_prefix))
+        .filter_map(|line| {
+            let labels = line.split_once('{')?.1.split_once('}')?.0;
+            labels
+                .split(',')
+                .find_map(|part| part.strip_prefix(label_prefix.as_str()))
+                .and_then(|rest| rest.split_once('\"'))
+                .map(|(value, _)| value)
+        })
+        .collect();
+    values.sort_unstable();
+    values.dedup();
+    values
+}
+
+fn assert_label_vocabulary(body: &str, family: &str, label: &str, expected: &[&str]) {
+    let mut expected = expected.to_vec();
+    expected.sort_unstable();
+    expected.dedup();
+    assert_eq!(
+        label_values(body, family, label),
+        expected,
+        "{family} {label}"
+    );
+}
+
+fn assert_label_subset(body: &str, family: &str, label: &str, allowed: &[&str]) {
+    for value in label_values(body, family, label) {
+        assert!(
+            allowed.contains(&value),
+            "{family} {label}={value} outside the closed set"
+        );
+    }
+}
+
+/// No family may be added or removed in any exporter without updating this
+/// golden; order and sample values are deliberately ignored.
+#[test]
+fn served_exposition_has_exact_family_set() {
+    let body = served_exposition();
+    let mut families: Vec<&str> = body
+        .lines()
+        .filter_map(|line| line.strip_prefix("# TYPE "))
+        .map(|line| line.split_whitespace().next().expect("family name"))
+        .collect();
+    families.sort_unstable();
+    let mut expected = EXPECTED_FAMILIES.to_vec();
+    expected.sort_unstable();
+    assert_eq!(families, expected);
+}
+
+/// Closed label vocabularies from series lines only; the four `kind`
+/// namespaces stay disjoint.
+#[test]
+fn served_exposition_has_closed_label_vocabularies() {
+    let body = served_exposition();
+    let mut routes = EXPECTED_ROUTES.to_vec();
+    routes.push("other");
+    assert_label_vocabulary(&body, "honkbox_requests_total", "route", &routes);
+    let mut codes = EXPECTED_CODES.to_vec();
+    codes.push("other");
+    assert_label_vocabulary(&body, "honkbox_requests_total", "code", &codes);
+    assert_label_vocabulary(
+        &body,
+        "honkbox_gpu_slot_busy_rejections_total",
+        "reason",
+        &["no_wait", "queue_full", "queue_timeout"],
+    );
+
+    for family in [
+        "honkbox_model_loads_total",
+        "honkbox_model_unloads_total",
+        "honkbox_swap_evictions_total",
+        "honkbox_cache_hits_total",
+        "honkbox_cache_misses_total",
+        "honkbox_model_load_duration_seconds",
+    ] {
+        assert_label_vocabulary(&body, family, "kind", &EXPECTED_MODEL_KINDS);
+    }
+    assert_label_vocabulary(&body, "honkbox_jobs_total", "kind", &EXPECTED_JOB_KINDS);
+    for family in [
+        "honkbox_download_bytes_total",
+        "honkbox_download_failures_total",
+    ] {
+        assert_label_vocabulary(&body, family, "kind", &EXPECTED_DOWNLOAD_KINDS);
+    }
+    assert_label_subset(
+        &body,
+        "honkbox_gc_reclaimed_bytes_total",
+        "reason",
+        &GC_REASONS,
+    );
+    assert_label_subset(&body, "honkbox_gc_entries_total", "reason", &GC_REASONS);
+    assert_label_subset(
+        &body,
+        "honkbox_managed_disk_cache_total",
+        "result",
+        &MANAGED_CACHE_RESULTS,
+    );
+    assert_label_vocabulary(&body, "honkbox_model_loads_total", "reason", &LOAD_REASONS);
+    assert_label_vocabulary(
+        &body,
+        "honkbox_model_unloads_total",
+        "reason",
+        &UNLOAD_REASONS,
+    );
+
+    // Ledger families use their own closed kind vocabulary: the catalog
+    // namespaces never join (`embedding` vs `embed`, `ocr` sets differ).
+    let mut ledger_with_all = EXPECTED_LEDGER_KINDS.to_vec();
+    ledger_with_all.push("all");
+    for family in [
+        "honkbox_ledger_gpu_slots",
+        "honkbox_ledger_vram_bytes",
+        "honkbox_ledger_ram_bytes",
+        "honkbox_ledger_cpu_threads",
+    ] {
+        assert_label_vocabulary(&body, family, "kind", &ledger_with_all);
+        assert_label_subset(&body, family, "reason", &["committed", "capacity"]);
+    }
+    for family in [
+        "honkbox_ledger_queue_depth",
+        "honkbox_ledger_running",
+        "honkbox_ledger_admissions_total",
+        "honkbox_ledger_queue_evictions_total",
+        "honkbox_ledger_oom_near_misses_total",
+        "honkbox_ledger_queue_wait_seconds",
+        "honkbox_ledger_lease_hold_seconds",
+        "honkbox_ledger_rejections_total",
+    ] {
+        assert_label_vocabulary(&body, family, "kind", &EXPECTED_LEDGER_KINDS);
+    }
+    assert_label_subset(
+        &body,
+        "honkbox_ledger_rejections_total",
+        "reason",
+        &["busy", "queue_full", "capacity"],
+    );
+
+    let model_kinds = label_values(&body, "honkbox_cache_hits_total", "kind");
+    let ledger_kinds = label_values(&body, "honkbox_ledger_running", "kind");
+    let job_kinds = label_values(&body, "honkbox_jobs_total", "kind");
+    let download_kinds = label_values(&body, "honkbox_download_bytes_total", "kind");
+    assert!(model_kinds.contains(&"embedding"));
+    assert!(!model_kinds.contains(&"embed"));
+    assert!(ledger_kinds.contains(&"embed"));
+    assert!(!ledger_kinds.contains(&"embedding"));
+    assert!(job_kinds.contains(&"chat") && !job_kinds.contains(&"llm"));
+    assert!(download_kinds.contains(&"llm") && !download_kinds.contains(&"chat"));
+}
