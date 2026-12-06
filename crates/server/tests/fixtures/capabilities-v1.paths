@@ -26,6 +26,7 @@ features.lora
 features.moe_cache
 features.openscad
 features.python_sidecar
+features.rag
 features.realtime.binary_frames
 features.realtime.datagrams
 features.realtime.sse
@@ -77,7 +78,8 @@ queue.queue_wait_secs
 queue.retry_after_secs
 recognition.barcode
 recognition.face
-recognition.ocr
+recognition.ocr.available
+recognition.ocr.engines
 scopes.enabled
 scopes.scopes
 server.name
