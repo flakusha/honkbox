@@ -37,6 +37,7 @@ pub mod llama_server;
 mod lod;
 pub mod model_bundle;
 pub mod openscad;
+pub mod polyhaven;
 pub mod recipe;
 pub mod render_verify;
 pub mod scene_render;
