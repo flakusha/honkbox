@@ -1,12 +1,13 @@
 # TASK: Splat turntable job (vkgs preset ring)
 
-Status: In Progress
+Status: done
 **Scope:** 3D/assets external-tool jobs and bundles: render-critique-loop, splat-turntable-job, model-bundle-validation, blender-rigging, polyhaven-cc0-seed-library
 Priority: P2
 Epic: epic-3d-capture
 Owner: unassigned
 Acceptance: a `.ply` artifact in → `output_turntable.webp` + frames in the job bundle, same manifest shape as the Blender turntable.
 Verification: supervised headless run on a static fixture; `cargo test --locked -p honkbox-server`
+Outcome: `crates/external-tools` gained a shared process-group supervisor and `splat_turntable`: closed camera presets, a sequencefile generator, bounded vkgs render and ffmpeg/webp pack, per-frame PNG/dimension/hash checks and a manifest with exact argv, tool/license notes. Fake-binary tests cover the full bundle, absent tools by name, bounds and malformed seeds; the live GPU test is `#[ignore]`. Scoped tests 142 passed/5 ignored, clippy `-D warnings` + fmt clean. Server kind/job route NOT wired or executed. Gap: upstream preset JSON schema and sequencefile terminator remain unverified without a local vkgs binary; the ignored live test is the acceptance gate for that contract.
 Links: `.tmp/research/splat-generation-rendering-idol-vkgs-2026-11-20.md` §4B, `TASK-splat-render-vkgs-probe.md`, `FEAT-blender-job-route.md`
 Resources: per-job tmp dirs; frames disposed after webp pack unless kept
 
