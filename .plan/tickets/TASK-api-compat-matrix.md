@@ -1,9 +1,11 @@
 # TASK: API compat decision matrix
 
+<!-- markdownlint-disable MD013 -->
+
 Status: in-progress
 Priority: P2
 Epic: epic-capabilities-contract
-Owner: unassigned
+Owner: compat-decisions-lane
 Acceptance: each claimed compat row has a fixture proving wire behavior against the native route; broad shims listed as explicit non-goals
 Verification: `cargo test --locked -p honkbox-server --test compat_matrix`
 Links: `.tmp/research/api-provisioning-extended-fields-2026-11-25.md` §1; `crates/server/src/routes/chat.rs`; `crates/server/src/routes/embeddings.rs`
@@ -31,8 +33,6 @@ Resources: per-test tmp dirs; fixture JSON under `tests/fixtures/compat/`; port 
 - [ ] Each claimed matrix row has a fixture file proving wire behavior against the native route.
 - [ ] Every non-goal shim from §1 is listed as rejected in the ticket/test, not silently untested.
 - [ ] No licensing line needed (no weights/models involved).
-
-
 git issue: 2f24d4c
 
 ## Outcome
@@ -68,3 +68,16 @@ Finalization must run, in order: `cargo test --locked -p honkbox-server
 warnings`; `cargo fmt --all -- --check`.
 
 `Status` stays `in-progress` and the boxes stay unticked until those pass.
+
+Lane gates (2026-12-06, `tree/feat-p2-api-compat-decisions`): rustfmt via
+`cargo fmt --all -- --check` PASS; `bunx markdownlint-cli2` on this file
+PASS; `giwt plan check-links` PASS; `bun run docs:check` PASS; `bun run
+size` PASS (pre-existing overages only); `bun run lint:padding` PASS.
+`cargo test --locked -p honkbox-server --test compat_matrix`:
+UNVERIFIED until the single end-of-lane server attempt.
+
+The harness also carries two additions the contract modules of
+`TASK-api-error-envelope-map`, `TASK-audio-translations-route-contract`
+and `TASK-openai-compat-quirk-contracts` build on: a `hold_slot` case flag
+and the shared `run_cases` loop. This file has two tests of its own and
+neither uses `hold_slot`.

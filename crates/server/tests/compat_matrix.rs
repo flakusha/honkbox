@@ -120,6 +120,10 @@ struct Case {
     name: String,
     request: WireRequest,
     expect: Expect,
+    /// Hold the process-global GPU slot while the request is in flight so
+    /// it meets real admission contention (the 429 rows).
+    #[serde(default)]
+    hold_slot: bool,
 }
 
 /// A non-goal shim: probed on the wire, or `listed_only` when it has no
@@ -274,7 +278,7 @@ fn compat_app() -> Arc<AppConfig> {
     })
 }
 
-/// A valid little-endian s16 mono WAV: 100 ms of a 440 Hz sine.
+/// A valid little-endian s16 mono WAV: one second of a 440 Hz sine at 8 kHz.
 #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
 fn test_wav() -> Vec<u8> {
     let rate = 8000_u32;
@@ -537,6 +541,25 @@ fn fixture(source: &str) -> Fixture {
     serde_json::from_str(source).expect("fixture is a compat document")
 }
 
+/// Send every case of one fixture document through `server`; a `hold_slot`
+/// case first takes the process-global GPU slot, so the request meets real
+/// contention. Mismatches are collected under the row/case label.
+async fn run_cases(server: &TestServer, source: &str, failures: &mut Vec<String>) {
+    let fixture = fixture(source);
+    for case in &fixture.cases {
+        let _held = case.hold_slot.then(|| {
+            honkbox_residency::global()
+                .try_reserve()
+                .expect("hold the slot")
+        });
+        let response = send(server, &case.request).await;
+        let label = format!("{} / {}", fixture.row, case.name);
+        if let Err(mismatch) = check(&case.expect, &response, &label) {
+            failures.push(mismatch);
+        }
+    }
+}
+
 /// Every claimed row passes its fixture against the native route; all
 /// mismatches are collected so one run reports the whole matrix.
 #[tokio::test]
@@ -546,14 +569,7 @@ async fn claimed_rows_pass_their_fixtures() {
     let server = TestServer::start(salvo_app::router(&app)).await;
     let mut failures = Vec::new();
     for source in FIXTURES {
-        let fixture = fixture(source);
-        for case in &fixture.cases {
-            let response = send(&server, &case.request).await;
-            let label = format!("{} / {}", fixture.row, case.name);
-            if let Err(mismatch) = check(&case.expect, &response, &label) {
-                failures.push(mismatch);
-            }
-        }
+        run_cases(&server, source, &mut failures).await;
     }
     server.shutdown().await;
     assert!(failures.is_empty(), "{}", failures.join("\n"));
