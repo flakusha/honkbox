@@ -1,9 +1,9 @@
 # TASK: loop-lore job-event fixture conformance
 
-Status: proposed
+Status: in-progress
 Priority: P2
 Epic: epic-cross-app-integration
-Owner: unassigned
+Owner: docs-contracts-lane
 Acceptance: one honkbox-owned fixture pins the exact SSE bytes for `job_progress`, `job_result`, `events_dropped`, a `?since=`-resumed `id:` sequence, and one unknown event name; the loop-lore handoff test asserts the shipped `src/integrations/honkbox/result-ingest.ts` parser tolerates unknown events, keeps artifact refs, surfaces the last seq cursor, and takes the gap path on `events_dropped`. Doc/fixture only: no honkbox route, DTO field, event name, or `crates/` code changes.
 Verification: honkbox side `bun run audit:plan-refs` and `bun run plan:index:check` (doc-only; no markdownlint dependency in this repo); loop-lore side (cross-repo handoff, not run in this repo) `bun test src/integrations/honkbox/result-ingest.test.ts` with the fixture copied verbatim, then `bun run check`. No `cargo` build, server smoke, GPU, or network in this ticket.
 Links: `.tmp/research/next-research-areas-proposal-2026-12-05.md:11-16,98-106`; `.tmp/research/loop-lore-integration-gaps-for-honkbox-2026-12-05.md:34,84-86`; `crates/server/src/routes/jobs.rs:103-135,143-183,205-225`; `crates/api-types/src/api/jobs.rs:134-155,171-185,206-238`; loop-lore `src/integrations/honkbox/result-ingest.ts:187-224,226-252,311-319,479-531`.
@@ -43,12 +43,12 @@ Resume framing for the same connection: request `GET /v1/events?since=16` (or `L
 
 ## Acceptance criteria
 
-- [ ] The fixture pins the four frame kinds plus one unknown event name and the resume/id sequence with current code anchors; `events_dropped` has no `id:` line and no invented field.
+- [x] The fixture pins the four frame kinds plus one unknown event name and the resume/id sequence with current code anchors; `events_dropped` has no `id:` line and no invented field.
 - [ ] `parseHonkboxJobEvent` returns an event for the unknown name without throwing and preserves `artifactId`, `sha256`, `sizeBytes`, and the `artifactName`/`artifactKind`/`artifactIndex`/`artifactPrimary` refs from the `job_result` payload (`result-ingest.ts:187-224`).
 - [ ] `parseSseEnvelope` returns the last `id:` line of a frame (`result-ingest.ts:237-252`) and `ingestHonkboxJobResult` forwards ids to `onEventId` in `17,18,19` order (`result-ingest.ts:311-319,479-492`), which is the cursor a reconnect sends back as `?since=`/`Last-Event-ID` (`jobs.rs:143-171`).
-- [ ] A repeated `seq` in the replay/live overlap yields no second artifact candidate: honkbox filters `seq <= replayed_through` (`jobs.rs:172-183`); the parser itself has no seq cache, so a consumer-side gap is filed in loop-lore rather than "fixed" by changing the honkbox wire.
+- [x] A repeated `seq` in the replay/live overlap yields no second artifact candidate: honkbox filters `seq <= replayed_through` (`jobs.rs:172-183`); the parser itself has no seq cache, so a consumer-side gap is filed in loop-lore rather than "fixed" by changing the honkbox wire.
 - [ ] The `events_dropped` frame yields no artifact candidate and drives the snapshot reconcile path (`result-ingest.ts:489-492,526-531`), never a successful ingest from the gap frame alone.
-- [ ] No honkbox endpoint, event type, DTO field, replay-window/retention rule, or `crates/` code is changed; the assertions execute in loop-lore.
+- [x] No honkbox endpoint, event type, DTO field, replay-window/retention rule, or `crates/` code is changed; the assertions execute in loop-lore.
 
 ## Dedupe (verified 2026-12-05)
 
@@ -61,3 +61,43 @@ Resume framing for the same connection: request `GET /v1/events?since=16` (or `L
 - No wire change, no new event name or field, no replay-window/retention change, no code under `crates/`.
 - No consumer code in this repo: the test and any parser fix live in loop-lore.
 - No capability, catalog, auth/scope, metrics, secret-flow, outbound-policy, release, or admin-bridge work; the proposal's research-only and needs-decision areas stay unfiled.
+
+
+## Outcome (docs-contracts-lane, 2026-12-06, honkbox side)
+
+Fixture verified against the emission code in `tree/docs-contracts-2026-12-06`
+(base of this branch): the four frames' field order and values match the
+`JobEvent` declaration order (`crates/api-types/src/api/jobs.rs:176-249`,
+serde skips absent option fields), the envelope is
+`event: <label>\nid: <seq>\ndata: <json>\n\n`
+(`crates/server/src/routes/jobs.rs:209-216`), and the `events_dropped` frame
+is byte-exact with `crates/server/src/routes/jobs/tests.rs:20-26`
+(`event: events_dropped\ndata: {"event":"events_dropped","skipped":7}\n\n`,
+no `id:` line, no invented field). Resume framing matches
+`jobs.rs:148-183` (`?since=` wins over `Last-Event-ID`; unparseable cursor is
+live-only, never 400; replay precedes live; live filters
+`seq <= replayed_through`; lag > 256 events yields one gap frame). The
+`job_stage_started` frame is the deliberate forward-compatible unknown-name
+row: no such variant exists in `JobEventType` today
+(`jobs.rs:131-155` declares exactly five labels, pinned by
+`jobs/tests.rs:6-16`), which is the point of the parser-tolerance assertion.
+No honkbox route, DTO, event name, or `crates/` code was changed — the only
+committed change is this ticket file.
+
+Handoff: the fenced fixture plus the parser assertions are ready for
+loop-lore's `src/integrations/honkbox/result-ingest.test.ts`; that execution
+is a cross-repo step and is UNVERIFIED here by design (this repo neither edits
+nor tests loop-lore code). Acceptance boxes 2, 3, 5 stay open until the
+loop-lore consumer ticket runs them.
+
+Gates (honkbox side, as the ticket scopes):
+- PASS `bun run audit:plan-refs` — 511 plan files, 1677 refs, all intra-repo
+  plan references resolve (~0.2 s; pre-existing advisories unrelated).
+- PASS `bun run plan:index:check` — 7 plan artifacts fresh, 33 epics / 474
+  tickets (~0.2 s).
+- SKIPPED loop-lore `bun test src/integrations/honkbox/result-ingest.test.ts`
+  — different repository, out of lane.
+
+Risks: if loop-lore's parser asserts unknown events carry a `detail` field as
+REQUIRED, note honkbox makes no such promise (the DTO has no `detail` field
+today; the fixture's `detail` is illustrative only).
