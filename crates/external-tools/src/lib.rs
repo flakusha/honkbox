@@ -34,6 +34,7 @@ pub mod critique;
 pub mod external_process;
 pub mod llama_server;
 mod lod;
+pub mod model_bundle;
 pub mod openscad;
 pub mod recipe;
 pub mod render_verify;

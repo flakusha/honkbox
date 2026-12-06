@@ -155,7 +155,7 @@ pub fn run(req: &RunRequest, cancel: &AtomicBool) -> Result<RunResult, ProcessEr
 }
 
 /// Whether an explicit path exists, or a bare name resolves on `PATH`.
-fn binary_available(binary: &Path) -> bool {
+pub fn binary_available(binary: &Path) -> bool {
     if binary.components().count() > 1 || binary.is_absolute() {
         binary.is_file()
     } else {
