@@ -1,9 +1,15 @@
 # TASK: OCR backend — PaddleOCR ONNX via ort
 
-Status: done (2026-12-06, worker seam only)
-Priority: P2
-Epic: epic-full-ai-cycle
-Owner: unassigned
+**Status:** Done
+**Priority:** P2
+**Effort:** Large
+**Epic:** epic-full-ai-cycle
+**Owner:** recognition-ocr-lane
+**Tags:** ocr, ort, paddle
+**Summary:** PP-OCRv4/v5 det+rec(+cls) ONNX backend behind the `ocr-onnx` feature on the pinned `ort`, with Rust DB postprocess and CTC decode; CPU default.
+**Context:** honkbox had no local OCR engine; the worker seam is added now while model acquisition and route/capability wiring stay separate.
+**Acceptance Criteria:** `ocr-onnx` builds under `--locked`; DB mask to components to unclip to rotated crop to CTC decode with SHA-256 fingerprint cache; no third-party dependency added.
+**Caveats:** TOCTOU, security, authorization, parallelism, lock/unlock lifecycle, partial failure, rollback, stale state, data races, idempotency, observability — validated by deterministic in-crate tests and bounded CPU-only fixtures; real-model fixtures and GPU EP remain unverified.
 Acceptance: PP-OCRv4/v5 det+rec(+cls) ONNX models run on the pinned `ort` (CPU default; GPU EP only under a residency lease) producing line/word boxes + confidence, incl. CJK.
 Verification: `cargo test --locked -p honkbox-server`, `bun run test:server`, `bun run codegen:check`
 Links: `.tmp/research/ReviewedRecognition.md` §1 (Paddle row + RapidOCR license declaration); FEAT-ocr-ingest

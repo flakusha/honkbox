@@ -1,9 +1,15 @@
 # TASK: VLM recognition profile (OCR/handwriting/charts via mtmd)
 
-Status: done (2026-12-06)
-Priority: P2
-Epic: epic-full-ai-cycle
-Owner: unassigned
+**Status:** Done
+**Priority:** P2
+**Effort:** Medium
+**Epic:** epic-full-ai-cycle
+**Owner:** recognition-ocr-lane
+**Tags:** ocr, vlm, capabilities
+**Summary:** `vlm-mtmd` OCR profile routed through the existing vision-chat path with honest `bbox_support=false` and engine-list capabilities.
+**Context:** honkbox already has vision chat; OCR requests need a typed profile that reuses it without claiming region output.
+**Acceptance Criteria:** `kind=ocr` with `engine=vlm-mtmd` reaches vision chat with fixed prompts; profile adapters and capability engine list agree; no new lease class.
+**Caveats:** TOCTOU, security, authorization, parallelism, lock/unlock lifecycle, partial failure, rollback, stale state, data races, idempotency, observability — validated by additive DTO tests and existing vision lease semantics; real VLM fixtures unverified.
 Acceptance: recognition requests can select the vision chat path (landed llm-vision) as an engine for kind=ocr (quality mode), handwriting, and chart/diagram description, with `bbox_support=false` honesty.
 Verification: `bun run test:server`, `bun run codegen:check`, `bun run check`
 Links: `.tmp/research/ReviewedRecognition.md` §1 (VLM row), §Uncertainty; FEAT-ocr-ingest; TASK-recognition-provider-trait

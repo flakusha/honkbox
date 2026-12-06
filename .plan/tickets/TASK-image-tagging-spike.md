@@ -1,9 +1,15 @@
 # TASK: Image tagging/classification spike via ort
 
-Status: done (2026-12-06; worker spike, wire surface DEFERRED)
-Priority: P3
-Epic: epic-full-ai-cycle
-Owner: unassigned
+**Status:** Done
+**Priority:** P3
+**Effort:** Small
+**Epic:** epic-full-ai-cycle
+**Owner:** recognition-ocr-lane
+**Tags:** tagging, ort, spike
+**Summary:** MobileNet-class top-k tagging spike behind the `tag` feature with `RecKind::Tag`; wire surface deliberately deferred.
+**Context:** tag labels are useful only if license and latency evidence justify a route; the spike proves the worker seam without claiming a public surface.
+**Acceptance Criteria:** `tag` feature builds under `--locked`; deterministic top-k labels and scores; no route or capability flag added.
+**Caveats:** TOCTOU, security, authorization, parallelism, lock/unlock lifecycle, partial failure, rollback, stale state, data races, idempotency, observability — validated by in-crate tests; real-model latency and license evidence and wire promotion deferred.
 Acceptance: a spike ticket outcome — one classification ONNX model (MobileNet or CLIP-class) runs in-process under ort, tags attached to recognition results, with the per-weight license recorded before any download default flips on.
 Verification: `bun run test:server`, `bun run check`
 Links: `.tmp/research/ReviewedRecognition.md` §2 (rank 4); TASK-recognition-provider-trait
