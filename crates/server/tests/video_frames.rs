@@ -13,6 +13,9 @@
 #[path = "../src/catalog.rs"]
 mod catalog;
 #[allow(dead_code)]
+#[path = "../src/config.rs"]
+mod config;
+#[allow(dead_code)]
 #[path = "../src/image_metadata.rs"]
 mod image_metadata;
 #[allow(dead_code)]

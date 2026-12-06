@@ -22,6 +22,7 @@ use honkbox_sd_core::video::{MAX_VIDEO_EDGE, MAX_VIDEO_FPS, MAX_VIDEO_FRAMES, MI
 use honkbox_sd_core::video_cpu::cpu_frame_sequence;
 use honkbox_sd_core::{GeneratedImage, OutputFormat, encode_image_ref};
 
+#[cfg(test)]
 use super::determinism::sha256_hex;
 use super::media_manifest::MAX_BUNDLE_BYTES;
 use super::write_atomic;
