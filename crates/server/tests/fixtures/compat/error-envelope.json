@@ -1,0 +1,113 @@
+{
+  "row": "error-envelope",
+  "endpoint": "representative rows of docs/guide/api-error-envelopes.md",
+  "cases": [
+    {
+      "name": "speech unsupported format: 400 invalid_request_error, no code, no param",
+      "request": {
+        "method": "POST",
+        "path": "/v1/audio/speech",
+        "json": {
+          "model": "llm:tts-fake.gguf",
+          "input": "hello envelope",
+          "response_format": "mp3"
+        }
+      },
+      "expect": {
+        "status": 400,
+        "content_type_prefix": "application/json",
+        "equals": {
+          "/error/message": "unsupported response_format \"mp3\": only \"wav\", \"pcm\", \"flac\" and \"opus\" are produced",
+          "/error/type": "invalid_request_error",
+          "/error/code": null,
+          "/error/param": null
+        }
+      }
+    },
+    {
+      "name": "mesh reroute while disabled: 502 server_error mesh_disabled",
+      "request": {
+        "method": "POST",
+        "path": "/v1/mesh/reroute",
+        "json": { "model": "llm:fake.gguf", "messages": [{ "role": "user", "content": "hi" }] }
+      },
+      "expect": {
+        "status": 502,
+        "content_type_prefix": "application/json",
+        "equals": {
+          "/error/message": "mesh is disabled",
+          "/error/type": "server_error",
+          "/error/code": "mesh_disabled",
+          "/error/param": null
+        }
+      }
+    },
+    {
+      "name": "content url while disabled: 503 server_error signed_urls_disabled",
+      "request": {
+        "method": "POST",
+        "path": "/v1/content-urls",
+        "json": { "job_id": "01ARZ3NDEKTSV4RRFFQ69G5FAV", "content_name": "bundle.zip" }
+      },
+      "expect": {
+        "status": 503,
+        "content_type_prefix": "application/json",
+        "equals": {
+          "/error/message": "signed URLs are disabled",
+          "/error/type": "server_error",
+          "/error/code": "signed_urls_disabled",
+          "/error/param": null
+        }
+      }
+    },
+    {
+      "name": "unknown chat model: 404 invalid_request_error model_not_found",
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "json": { "model": "llm:nope.gguf", "messages": [{ "role": "user", "content": "hi" }] }
+      },
+      "expect": {
+        "status": 404,
+        "content_type_prefix": "application/json",
+        "equals": {
+          "/error/message": "unknown model \"llm:nope.gguf\": not an alias or registry slug (see GET /v1/models)",
+          "/error/type": "invalid_request_error",
+          "/error/code": "model_not_found",
+          "/error/param": null
+        }
+      }
+    },
+    {
+      "name": "admission contention: 429 rate_limit_error gpu_slot_busy",
+      "hold_slot": true,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "json": { "model": "llm:fake.gguf", "messages": [{ "role": "user", "content": "hi" }] }
+      },
+      "expect": {
+        "status": 429,
+        "content_type_prefix": "application/json",
+        "equals": {
+          "/error/type": "rate_limit_error",
+          "/error/code": "gpu_slot_busy",
+          "/error/param": null
+        }
+      }
+    },
+    {
+      "name": "native chat unknown model: 400 plain text, no envelope",
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat",
+        "json": { "model": "llm:nope.gguf", "messages": [{ "role": "user", "content": "hi" }] }
+      },
+      "expect": {
+        "status": 400,
+        "content_type_prefix": "text/plain",
+        "body_prefix": "unknown model \"llm:nope.gguf\": not a catalog slug or alias (see GET /v1/models) and not the configured model"
+      }
+    }
+  ]
+}

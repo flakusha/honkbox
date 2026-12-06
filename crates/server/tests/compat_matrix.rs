@@ -80,6 +80,10 @@ mod texture_postprocess;
 #[path = "support/listener.rs"]
 mod listener;
 
+// TASK-api-error-envelope-map: the representative error-envelope rows.
+#[path = "compat_matrix/error_contract.rs"]
+mod error_contract;
+
 use honkbox_api_types::{ModelCapabilities, ModelCatalog, ModelCatalogEntry, ModelKind};
 use honkbox_audio_worker::{StubStt, StubTts, encode_wav};
 use honkbox_llm_worker::StubLlm;

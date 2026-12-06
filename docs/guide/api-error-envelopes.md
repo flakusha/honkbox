@@ -1,0 +1,134 @@
+# API error envelopes
+
+Which error body each route family answers with. This is a truth map of
+the code at the cited anchors, not a harmonization: the two families below
+are deliberately distinct, and no route was changed to make the table tidy.
+The pinned rows are asserted on the wire by
+`crates/server/tests/compat_matrix/error_contract.rs`.
+
+## The two families
+
+**OpenAI-shaped envelope.** Handlers built on `OpenAiError::new`
+(`crates/api-types/src/api/chat_openai.rs`) answer JSON:
+
+```json
+{"error":{"message":"…","type":"…","param":null,"code":null}}
+```
+
+`error.type` is derived from the status alone:
+
+| Status | `error.type` |
+| --- | --- |
+| 400, 404 | `invalid_request_error` |
+| 429 | `rate_limit_error` |
+| anything else | `server_error` |
+
+`param` and `code` are always present on the wire. A handler that returns
+`None` serializes `"param": null` or `"code": null`; the key is never
+absent. So "no code" means `null`, not a missing field, and no row below
+invents a code for a handler that returns none.
+
+**Native plain text.** Native routes return `(StatusCode, String)` and
+Salvo renders the message as `text/plain; charset=utf-8` with no envelope
+(`crates/server/src/salvo_routes/specials.rs`, `text_response`;
+`crates/server/src/routes/audio_upload.rs:66-70`). A missing route under
+an API root (`/v1`, `/api`, `/comfyui`, `/health`, `/metrics`,
+`/running`) keeps the router's bare 404 with an empty body
+(`crates/server/src/salvo_app.rs`, `is_ui_path`).
+
+The two families are not normalized and no unified code is added.
+
+## Route families
+
+"Envelope" means the OpenAI-shaped body; "type" follows the table above
+unless a row says otherwise. Anchors are listed after the table.
+
+| # | Route family | Status | Body | `error.code` | `param` |
+| --- | --- | --- | --- | --- | --- |
+| 1 | Chat completions, sync and stream | 400, 404, 429, 5xx | envelope | `model_required`, `model_not_found`, `gpu_slot_busy`; none for body and worker errors | `features.<field>` on the feature gate |
+| 2 | Embeddings | 400, 404, 429, 500 | envelope | `model_not_found`, `gpu_slot_busy` | null |
+| 3 | Images generations and edits | 400, 404, 412, 429, 501 | envelope | named per field (`invalid_size`, `invalid_batch`, `batch_conflicts_with_n`, `model_not_found`, license codes); null on 429 | null |
+| 4 | Audio transcriptions, translations, speech | 400, 415, 429, 500 | envelope | `input_too_long`, `gpu_slot_busy`; none for a bad format, field or upload | null |
+| 5 | Native chat, transcribe, synthesize | 400, 429, 500 | plain text | none | none |
+| 6 | Image ops | 400, 409, 501 | envelope | named per field; `idempotency-conflict` | `request_id` on 409 only |
+| 7 | Mesh reroute | 400, 409, 502 | envelope | `mesh_invalid_*`, `mesh_target_conflict`, `mesh_disabled`, `upstream_unavailable` | null |
+| 8 | ComfyUI and managed apps | 400, 404, 501 | mixed | none | none |
+| 9 | Recognition and OCR ingest | 400, 403, 501, 500 | envelope | `recognition_kind_unsupported`, `ocr_*` | null |
+| 10 | Downloads | 404 | plain text | none | none |
+| 11 | Content URLs | 400, 503 | envelope | `invalid_job_id`, `invalid_job_content_name`, `signed_urls_disabled`, `signed_url_unavailable` | null |
+| 12 | Jobs and artifacts | 400 to 500 | envelope | one named code per refusal | null |
+| 13 | Blender, OpenSCAD, commands, fizgig | 400, 404, 501 | envelope | named per refusal | null |
+| 14 | Bearer auth | 401, 403 | envelope, hand-built | `invalid_api_key` | null |
+
+Rows that are easy to misread:
+
+- **Images 429 carries no code.** The images routes pass `None` for an
+  admission rejection; chat and embeddings pass `gpu_slot_busy`.
+- **409 is `server_error`** wherever `OpenAiError::new` derives it (mesh
+  target conflict, upload conflict). Image ops build their 409 by hand with
+  `invalid_request_error`, `param: "request_id"` and two digest fields
+  beside the envelope.
+- **401 is `authentication_error`**, not `server_error`: the auth
+  middleware builds that body inline because the deriving constructor has
+  no arm for it.
+- **ComfyUI and apps are mixed**: `POST /v1/jobs/comfyui` documents 400 and
+  501 as envelope, while the read routes answer plain text (`invalid view
+  parameters`, `unknown app`).
+- **A feature refusal is a named 501** in the envelope, never an empty
+  result: `controlnet_unsupported`, `conditioning_unsupported`,
+  `recognition_kind_unsupported`, `matting_unavailable`.
+
+## Where a handler owns its envelope
+
+Most handlers call `openai_error_response`
+(`crates/server/src/routes/openai_constraints.rs:28-30`). These build the
+same body themselves, and all of them call `OpenAiError::new` except the
+last:
+
+- audio: `openai_error` in `crates/server/src/routes/audio_multipart.rs`
+- content URLs: `error` in `crates/server/src/routes/content_urls.rs`
+- mesh: `error_response` in `crates/server/src/routes/mesh.rs`
+- artifacts: `ArtifactError::into_response` in
+  `crates/server/src/artifacts/error.rs`
+- auth 401 and image-ops 409: hand-built `json!` / `OpenAiErrorDetail`
+
+A route added later must name the constructor it uses; do not assume the
+deriving one.
+
+## Pinned rows
+
+| Row | Status | `error.type` | `error.code` |
+| --- | --- | --- | --- |
+| Speech, unsupported `response_format` | 400 | `invalid_request_error` | null |
+| Mesh reroute, mesh disabled | 502 | `server_error` | `mesh_disabled` |
+| Content URL, feature disabled | 503 | `server_error` | `signed_urls_disabled` |
+| Chat, unknown model | 404 | `invalid_request_error` | `model_not_found` |
+| Chat, GPU slot held | 429 | `rate_limit_error` | `gpu_slot_busy` |
+| Native chat, unknown model | 400 | plain text | none |
+
+The fixture is `crates/server/tests/fixtures/compat/error-envelope.json`.
+
+## Anchors
+
+- A1 `crates/server/src/routes/openai_constraints.rs:28-45`
+- A2 `crates/server/src/routes/openai_chat.rs:150-168`
+- A3 `crates/server/src/routes/embeddings.rs:50-54`
+- A4 `crates/server/src/routes/images_generate.rs:647-661`
+- A5 `crates/server/src/routes/images_inputs.rs:118-141`
+- A6 `crates/server/src/routes/audio_speech.rs:36-70`
+- A7 `crates/server/src/routes/audio_transcriptions.rs:105-117`
+- A8 `crates/server/src/routes/chat.rs:76-82`
+- A9 `crates/server/src/routes/image_ops_route.rs:262-282`
+- A10 `crates/server/src/routes/mesh.rs:120-135`
+- A11 `crates/server/src/mesh.rs:253-259`
+- A12 `crates/server/src/routes/apps.rs:332-353`
+- A13 `crates/server/src/routes/recognition.rs:72-74`
+- A14 `crates/server/src/routes/ocr_ingest.rs:117-120`
+- A15 `crates/server/src/routes/downloads.rs:99-124`
+- A16 `crates/server/src/routes/content_urls.rs:60-90`
+- A17 `crates/server/src/artifacts/error.rs:97-141`
+- A18 `crates/server/src/routes/blender.rs:245-250`
+- A19 `crates/server/src/routes/middleware.rs:232-244`
+
+SSE and WebSocket event frames are a separate contract, see
+[realtime envelopes](realtime-envelopes.md).

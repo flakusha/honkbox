@@ -1,9 +1,11 @@
 # TASK: map HTTP error envelopes per route family
 
-Status: proposed
+<!-- markdownlint-disable MD013 -->
+
+Status: in-progress
 Priority: P2
 Epic: epic-capabilities-contract
-Owner: unassigned
+Owner: compat-decisions-lane
 Acceptance: `docs/guide/api-error-envelopes.md` documents, and a local compat fixture pins, which envelope, `error.type`, `error.code`, and named 4xx/409/501 contracts each route family returns today; the ticket is descriptive only and changes no wire shape, status code, or error mapping.
 Verification: `bunx markdownlint-cli2 docs/guide/api-error-envelopes.md`; `cargo test --locked -p honkbox-server --test compat_matrix` (or a dedicated `error_contract` fixture target added by this ticket); `bun run check`.
 Links: `.tmp/research/honkbox-uncovered-questions-next-research-2026-12-05.md:68`; `.tmp/research/api-endpoints-inventory-2026-12-05.md:154-168`; `.tmp/research/honkbox-gap-tickets-review-2026-12-05.md:59`; `TASK-openai-compat-quirk-contracts.md` (pins only the TTS row); `TASK-realtime-envelope-contract.md` (SSE/WS event envelopes only).
@@ -18,11 +20,11 @@ Resources: doc + local fixture/stub workers; no model/GPU/network, no live provi
 
 ## Acceptance criteria
 
-- [ ] The table covers every route family listed above; each row names status, body shape, `error.type`, `error.code` (or "none"), `param` when present, and a code anchor.
-- [ ] The doc states the status→`error.type` derivation and that native/custom routes keep their named plain-text envelopes.
+- [x] The table covers every route family listed above; each row names status, body shape, `error.type`, `error.code` (or "none"), `param` when present, and a code anchor.
+- [x] The doc states the status→`error.type` derivation and that native/custom routes keep their named plain-text envelopes.
 - [ ] Fixtures pin the five representative rows and assert "no code" where today's handler returns `None`; no assertion invents a code or status.
-- [ ] No route, DTO, OpenAPI, status-code, or error-mapping change; no new envelope type.
-- [ ] No overlap with `TASK-realtime-envelope-contract.md` (SSE/WS/event frames) or with the single TTS row already pinned by `TASK-openai-compat-quirk-contracts.md`.
+- [x] No route, DTO, OpenAPI, status-code, or error-mapping change; no new envelope type.
+- [x] No overlap with `TASK-realtime-envelope-contract.md` (SSE/WS/event frames) or with the single TTS row already pinned by `TASK-openai-compat-quirk-contracts.md`.
 
 ## Caveats
 
@@ -35,3 +37,36 @@ Resources: doc + local fixture/stub workers; no model/GPU/network, no live provi
 - No error normalization, no new `error.code`, no new status code, no capability flag.
 - No SSE/WS event-envelope work, no artifact-delivery uniformity work, no audio-translation field fixtures (`TASK-audio-translations-route-contract.md`).
 - No exhaustive per-endpoint fixture for all rows — representative pinned rows plus a documented table.
+
+## Outcome
+
+- `docs/guide/api-error-envelopes.md` (new) plus a row in the
+  `docs/README.md` table: the status to `error.type` derivation, both
+  families, fourteen route-family rows, the handler-owned constructors
+  and the pinned rows.
+- Pins: `crates/server/tests/compat_matrix/error_contract.rs`, a module of
+  the one `compat_matrix` test binary (test
+  `representative_rows_keep_their_envelopes`), over
+  `crates/server/tests/fixtures/compat/error-envelope.json`: speech bad
+  format 400 with `code` and `param` null, mesh disabled 502
+  `mesh_disabled`, content URL disabled 503 `signed_urls_disabled`,
+  unknown chat model 404 `model_not_found`, slot contention 429
+  `gpu_slot_busy` (the case holds the GPU slot), native chat 400 as plain
+  text.
+- No route, DTO, status code or error mapping changed. The one TTS row
+  asserts only the envelope; the request-shape quirks ticket owns the
+  format contract.
+
+| Gate | Command | Result |
+| --- | --- | --- |
+| rustfmt | `cargo fmt --all -- --check` | PASS, exit 0 |
+| JSON format | `bunx dprint check crates/server/tests/fixtures/compat/` | PASS, exit 0 |
+| markdown | `bunx markdownlint-cli2` on this file and the guide page | PASS, 0 issues |
+| docs links | `bun run docs:check` | PASS, 15 files |
+| plan links | `giwt plan check-links` | PASS, 522 files |
+| file size | `bun run size` | PASS, exit 0 (pre-existing overages only) |
+| padding | `bun run lint:padding` | PASS, 0 sites |
+| server tests | `cargo test --locked -p honkbox-server --test compat_matrix` | UNVERIFIED: pending the single end-of-lane server attempt |
+| clippy, `bun run check` | not run | UNVERIFIED: outside the lane cargo bounds |
+
+The fixture row box stays unticked until that attempt passes.
