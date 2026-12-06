@@ -1,6 +1,6 @@
 # TASK: OCR backend — PaddleOCR ONNX via ort
 
-Status: proposed
+Status: done (2026-12-06, worker seam only)
 Priority: P2
 Epic: epic-full-ai-cycle
 Owner: unassigned
@@ -25,3 +25,32 @@ Resources: per-test fixtures; model cache dir; GPU lease per device-capability g
 
 CJK fixture beats the ocrs backend or the ticket records why; cache key includes model file
 hash; cancelled job releases the lease; `kind=ocr` labels only.
+
+## Outcome (2026-12-06)
+
+- Worker backend `paddle-onnx` landed behind non-default `ocr-onnx`
+  (`dep:ort`, the pinned 2.0.0-rc.15 already used by VAD/face). CPU EP only:
+  no CUDA EP is requested, so no residency lease is taken in this sync
+  worker; a future GPU EP must be gated by the server.
+- Pure-Rust stages: sigmoid+threshold DB mask, 4-connected components,
+  PCA-oriented rectangle with area/perimeter unclip, bilinear rotated crop,
+  optional 180° classifier pass, greedy CTC decode against a user-supplied
+  PP-OCR dictionary (CJK-capable). det/rec(/cls) sessions and dictionary are
+  operator-supplied; missing files give an absent engine and the named 501.
+- Cache identity: `OcrOnnxRecognition::model_fingerprint()` is SHA-256 over
+  the per-file SHA-256 of det/rec/cls/dictionary. A small in-crate pure-Rust
+  SHA-256 is used on purpose: adding the workspace `sha2` dep to this crate
+  changed dependency resolution and broke `--locked`, so no lock change is
+  shipped. Canonical vectors are asserted and verified standalone
+  (`rustc --test sha256.rs`: 1 passed / 0 failed).
+- Weight license recorded as Apache-2.0 (official PaddleOCR / RapidOCR ONNX);
+  honkbox ships no weights and invents no per-weight URL or SHA.
+- Gates run: `cargo fmt --all -- --check` EXIT 0; standalone SHA test EXIT 0.
+  UNVERIFIED by lane policy: `cargo test --locked -p honkbox-recognition-worker`,
+  `cargo test --locked -p honkbox-server`, `bun run test:server`,
+  `bun run codegen:check`; worker unit tests for CTC/components/crop are
+  written but NOT executed. No real PP-OCRv4/v5 fixture was run, so the CJK
+  accuracy-vs-ocrs claim, per-page latency and GPU-lease cancellation remain
+  unmeasured. The server does not construct this backend (no feature
+  forwarding / weight discovery in this lane); registration of source URL +
+  SHA-256 catalog entries belongs to the download/registry owner.

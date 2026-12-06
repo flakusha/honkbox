@@ -15,6 +15,8 @@ barcode = ["dep:rxing"]
 ocr-ocrs = ["dep:ocrs", "dep:rten"]
 # Face/person detection (gated policy surface): non-default, pure-Rust CPU pre/post-processing around an `ort` ONNX session (SCRFD/RetinaFace layouts). Reuses the workspace-pinned `ort` — no new vendor class. Weights are user-downloaded, honkbox bundles none.
 face = ["dep:ort"]
+# PP-OCRv4/v5 det+rec(+cls) ONNX on the workspace-pinned `ort`; CPU by default. Cache identity uses the in-crate pure-Rust SHA-256 (no new dependency, `--locked` holds). Weights + char dictionary are user-downloaded (Apache-2.0), honkbox bundles none.
+ocr-onnx = ["dep:ort"]
 
 [dependencies]
 # Container decode (PNG/JPEG/WebP — the same workspace image the sd-core

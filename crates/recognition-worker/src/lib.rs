@@ -1,8 +1,9 @@
-//! Sync recognition pipelines (barcode/QR decode, optional ocrs/rten OCR, optional gated face detection).
+//! Sync recognition pipelines (barcode/QR decode, optional OCR engines,
+//! optional gated face detection).
 //!
-//! CPU-only, tokio-free, std (+ `serde` for the wire DTOs). `barcode` (default)
-//! pulls in `rxing` for QR/1D/2D decode; the non-default `ocr-ocrs` feature
-//! pulls in the pure-Rust `ocrs`/`rten` Latin-script engine. Stubs keep builds
+//! CPU-only, tokio-free, std (+ `serde` for the wire DTOs). `barcode`
+//! (default) pulls in `rxing`; non-default features add the pure-Rust
+//! `ocrs`/`rten` engine and PP-OCR ONNX (`ocr-onnx`). Stubs keep builds
 //! without a compiled backend honest.
 
 use std::fmt;
@@ -23,6 +24,15 @@ mod face;
 #[cfg(feature = "face")]
 pub use face::{FACE_BACKEND_ID, FACE_ORT_VERSION, FaceDetection};
 
+#[cfg(feature = "ocr-onnx")]
+mod ocr_onnx;
+#[cfg(feature = "ocr-onnx")]
+mod sha256;
+#[cfg(feature = "ocr-onnx")]
+pub use ocr_onnx::{
+    OCR_ONNX_BACKEND_ID, OCR_ONNX_CACHE_ENGINE, OCR_ONNX_ORT_VERSION, OcrOnnxRecognition,
+};
+
 /// `true` when THIS build compiles the ocrs/rten OCR backend (`ocr-ocrs`
 /// feature). The capability block and the route both key on the backend's
 /// runtime `serves(Ocr)`; this probe names the compiled surface only.
@@ -39,6 +49,9 @@ pub const BARCODE_COMPILED: bool = cfg!(feature = "barcode");
 /// `serves(Face)` plus the operator opt-in; this probe names the compiled
 /// surface only.
 pub const FACE_COMPILED: bool = cfg!(feature = "face");
+
+/// `true` when THIS build compiles the PP-OCR ONNX engine (`ocr-onnx`).
+pub const OCR_ONNX_COMPILED: bool = cfg!(feature = "ocr-onnx");
 
 /// Which recognition work a request asks for. The vocabulary is closed:
 /// kinds without a compiled backend answer the named 501
@@ -243,9 +256,9 @@ impl OcrCacheKey {
 
 /// Sync recognition pipeline.
 ///
-/// Backend ids: `"stub-recognition"` | `"rxing"` (with the `barcode`
-/// feature) | `"ocrs-rten"` (with the `ocr-ocrs` feature) | `"scrfd-ort"` (with
-/// the `face` feature).
+/// Backend ids: `"stub-recognition"` | `"rxing"` (`barcode`) |
+/// `"ocrs-rten"` (`ocr-ocrs`) | `"paddle-onnx"` (`ocr-onnx`) |
+/// `"scrfd-ort"` (`face`).
 pub trait RecognitionPipeline: Send + Sync {
     /// Stable backend id.
     fn backend_id(&self) -> &'static str;
