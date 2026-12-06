@@ -111,6 +111,24 @@ pub(crate) async fn post_recognize(
         );
     }
     if !vlm_requested && !config.recognition.serves(kind) {
+        // OCR may be available only through the VLM engine (no local
+        // weights). That is not "kind not served" — but the default backend
+        // is the local one, so never silently route to VLM; require an
+        // explicit engine selection instead.
+        if kind == WorkerRecKind::Ocr && super::vlm_ocr::available(&config) {
+            let message = req.engine.as_ref().map_or_else(
+                || {
+                    "recognition kind \"ocr\" has no default local engine loaded; select an engine explicitly (see GET /v1/capabilities recognition.ocr.engines)"
+                        .to_owned()
+                },
+                |engine| {
+                    format!(
+                        "recognition engine {engine:?} is not served by this build (local OCR not loaded; see GET /v1/capabilities recognition.ocr.engines)"
+                    )
+                },
+            );
+            return not_served(&message, "recognition_engine_unsupported");
+        }
         // Face has its own named 501 so a capability-driven client keys on
         // the gate, not on the generic kind code.
         let code = if kind == WorkerRecKind::Face {

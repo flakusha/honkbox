@@ -423,6 +423,11 @@ impl RecognitionPipeline for OcrOnnxRecognition {
         let rgb = image::load_from_memory(&req.image)
             .map_err(|e| RecError::Invalid(format!("undecodable image: {e}")))?
             .to_rgb8();
+        if rgb.width() == 0 || rgb.height() == 0 {
+            return Err(RecError::Invalid(
+                "decoded image has zero dimensions".to_owned(),
+            ));
+        }
         let (blob, scale, pad_x, pad_y) = letterbox(&rgb);
         let det_input = Tensor::from_array((
             [1usize, 3, DET_EDGE as usize, DET_EDGE as usize],
@@ -540,8 +545,18 @@ impl RecognitionPipeline for OcrOnnxRecognition {
             }
             let cols = usize::try_from(shape[1])
                 .map_err(|e| RecError::Engine(format!("paddle rec columns: {e}")))?;
-            let (text, confidence) =
-                ctc_decode(data, cols, self.dictionary.len().max(1), &self.dictionary);
+            let classes = usize::try_from(shape[2])
+                .map_err(|e| RecError::Engine(format!("paddle rec classes: {e}")))?;
+            if cols
+                .checked_mul(classes)
+                .is_none_or(|need| data.len() < need)
+            {
+                return Err(RecError::Engine(format!(
+                    "paddle rec output shorter than shape ({cols}x{classes}, got {})",
+                    data.len()
+                )));
+            }
+            let (text, confidence) = ctc_decode(data, cols, classes, &self.dictionary);
             if text.is_empty() {
                 continue;
             }

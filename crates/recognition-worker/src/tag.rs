@@ -165,6 +165,11 @@ impl RecognitionPipeline for TagRecognition {
         let rgb = image::load_from_memory(&req.image)
             .map_err(|e| RecError::Invalid(format!("undecodable image: {e}")))?
             .to_rgb8();
+        if rgb.width() == 0 || rgb.height() == 0 {
+            return Err(RecError::Invalid(
+                "decoded image has zero dimensions".to_owned(),
+            ));
+        }
         let input = Tensor::from_array((
             [1usize, 3, INPUT_EDGE as usize, INPUT_EDGE as usize],
             rgb_blob(&rgb).into_boxed_slice(),

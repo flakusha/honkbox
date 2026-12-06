@@ -123,6 +123,15 @@ pub(super) async fn recognize(
     req: &RecognizeRequest,
     bytes: Vec<u8>,
 ) -> Response {
+    // Validate container before entering the chat/lease path so bad bytes
+    // get the same named 400 as the local OCR path (not an opaque LLM error).
+    if let Err(err) = image::load_from_memory(&bytes) {
+        return openai_error(
+            StatusCode::BAD_REQUEST,
+            format!("undecodable image: {err}"),
+            Some("invalid_recognize_input"),
+        );
+    }
     let Some(model) = vision_model(config) else {
         return openai_error(
             StatusCode::BAD_REQUEST,
