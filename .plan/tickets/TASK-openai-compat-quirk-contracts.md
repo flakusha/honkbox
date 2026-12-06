@@ -80,6 +80,6 @@ separate ticket. No runtime behavior changed here.
 | markdown | `bunx markdownlint-cli2` on this file and the guide page | PASS, exit 0 (2026-12-06) |
 | docs links | `bun run docs:check` | PASS, exit 0 (2026-12-06) |
 | plan links | `giwt plan check-links` | PASS, exit 0 (2026-12-06) |
-| server tests | `cargo test --locked -p honkbox-server --test compat_matrix` | UNVERIFIED: pending the single end-of-lane server attempt |
+| server tests | `cargo test --locked -p honkbox-server --test compat_matrix` | UNVERIFIED: the single end-of-lane attempt (2026-12-06 11:23:43-11:24:03) exited 101 before any honkbox crate compiled - the llama-cpp-sys-4, diffusion-rs-sys and whisper-rs-sys build scripts lost their copied C++ sources and CMake dep-files mid-build (`No such file or directory` from glslc/cc1plus/gmake; the shared `/tmp/cargo-honkbox` build dirs and `llama-cmake-cache` were removed by a concurrent lane that did not hold the serialize lock); see TASK-api-compat-matrix.md Outcome |
 
 The two test-side acceptance boxes stay unticked until that attempt passes.
