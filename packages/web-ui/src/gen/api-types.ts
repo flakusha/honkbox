@@ -2543,6 +2543,12 @@ export type FeatureFlags = {
    */
   rerank: boolean;
   /**
+   * Local RAG surface (`/v1/rag`): the index/query/eval routes are mounted.
+   * Answers are labelled `stub` until real model seams replace the
+   * deterministic local embedder, reranker and answerer.
+   */
+  rag: boolean;
+  /**
    * Python sidecar surface: whether a Python worker sidecar is
    * available to this build.
    */
