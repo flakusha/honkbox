@@ -34,6 +34,7 @@ pub mod llama_server;
 mod lod;
 pub mod openscad;
 pub mod scene_spec;
+mod sdcpp_ladder;
 pub mod shader_validate;
 pub mod tesseract;
 mod texture_postprocess;
@@ -57,6 +58,10 @@ pub use scene_spec::{
     Asset, AssetRole, Camera, EngineTarget, Light, LightType, Material, ObjectSpec, Projection,
     SCHEMA_ID, SceneSpec, SceneSpecError, TextureSlot, ValidatedScene, View, ViewPlan,
     canonical_json, stage_seed, validate,
+};
+pub use sdcpp_ladder::{
+    SdCppLadderError, SdCppLadderStep, SdCppProbeRow, SdCppProbeStatus, SdCppSelection, SdCppSkip,
+    SdCppSkipReason, select_sdcpp,
 };
 pub use texture_postprocess::{
     ColorSpace, DEFAULT_TILE_SIZE, InputMap, MapRole, MapSetReport, OiioTool, OrmPack, OutputMap,

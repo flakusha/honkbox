@@ -1,6 +1,6 @@
 # TASK: Probe-first sd.cpp backend specificity ladder
 
-Status: proposed
+Status: done (2026-12-06; infra-contracts-lane)
 Priority: P3
 Epic: epic-full-ai-cycle
 Owner: unassigned
@@ -24,3 +24,30 @@ Deferred, not MVP scope: the research note classifies this as a future vendor-le
 No new dependency, HTTP route, model family, ComfyUI process ownership or change to the Ash-only `DeviceType` ranking in `TASK-device-selection-rank-review.md`.
 
 git issue: 0d6b474
+
+## Outcome
+
+Established the [UNKNOWN] first: `enqueue`/registry resolve apply no
+specificity ladder and `external-tools` exposes only per-tool probe rows via
+`statuses()`; there was no sd-cpp row selection to pin. Added
+`crates/external-tools/src/sdcpp_ladder.rs` (exported from `lib.rs`), wholly
+outside the `ToolId` enum, `ALL` array, probe path and capability surface:
+`select_sdcpp` resolves `(backend, device)` then `device`, then `vendor`,
+then the backend default, admitting only `Ok` rows, recording named skip
+reasons for failed/unprobed candidates, and returning one typed
+`SdCppLadderError` (code `sd_cpp_backend_unavailable`) when the ladder is
+exhausted. Skips are deduplicated by row and reason so diagnostics stay
+additive across steps. No capability flag is set for an unprobed row and no
+HTTP route, dependency or backend process was added.
+
+Five new library tests pin specificity order, named skips, unprobed-row
+rejection, backend default and exhausted-ladder error. First run exposed a
+duplicate-skip assertion (the same failed row matched two steps); the skip
+recorder was fixed, and the full scoped suite then passed: 131 passed, 0
+failed, 3 ignored.
+
+Gates: `rustfmt --edition 2024 --check` exit 0;
+`CARGO_TARGET_DIR=/tmp/cargo-honkbox-codegen flock -w 600 .../serialize-codegen.lock timeout 20m cargo test --locked -p honkbox-external-tools --lib` exit 0.
+The ticket-listed `honkbox-residency` and `honkbox-server --test capabilities`
+commands were NOT run (out of this lanes cargo scope); the server side of
+the seam remains UNVERIFIED by execution.
