@@ -96,8 +96,8 @@ pub(crate) fn read_index(file: &Path, id: &str) -> Result<IndexRecord, RagError>
     if record.format_version != INDEX_FORMAT_VERSION {
         return Err(RagError::UnsupportedVersion(format!(
             "{} reports format version {}; this build reads {INDEX_FORMAT_VERSION}",
-            record.format_version,
-            file.display()
+            file.display(),
+            record.format_version
         )));
     }
     if record.id != id {

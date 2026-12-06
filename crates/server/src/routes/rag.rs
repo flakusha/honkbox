@@ -214,10 +214,17 @@ pub(crate) fn post_query(config: AppConfig, body: Vec<u8>) -> Response {
             Ok(reranked) => reranked,
             Err(error) => return error_response(error),
         };
-    let mut vector = match embedder.embed(&[request.query.clone()]) {
-        Ok(vectors) => vectors.into_iter().next().unwrap_or_default(),
+    let mut vectors = match embedder.embed(&[request.query.clone()]) {
+        Ok(vectors) => vectors,
         Err(error) => return error_response(error),
     };
+    if vectors.len() != 1 {
+        return error_response(RagError::EmbeddingCountMismatch {
+            expected: 1,
+            got: vectors.len(),
+        });
+    }
+    let mut vector = vectors.into_iter().next().unwrap_or_default();
     if let Err(error) = index.normalize_query(&mut vector) {
         return error_response(error);
     }
