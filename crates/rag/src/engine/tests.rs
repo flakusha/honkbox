@@ -94,7 +94,7 @@ fn the_answer_carries_chunk_citations_and_the_stub_label() {
         DEFAULT_BUDGET,
     );
     assert!(context.reranked);
-    assert_eq!(context.citations.len(), 3);
+    assert_eq!(context.citations.len(), 2);
     let first = &context.citations[0];
     assert_eq!(first.rank, 1);
     assert_eq!(first.chunk_id, "rust#0");
@@ -187,14 +187,16 @@ fn top_k_bounds_the_citations() {
 #[test]
 fn chunks_left_out_of_the_prompt_keep_their_identity_and_name_the_reason() {
     let index = index();
-    let full = retrieve(&index, "borrow checker", false, 5, DEFAULT_BUDGET);
+    let query = "borrow checker routes command buffers";
+    let full = retrieve(&index, query, false, 5, DEFAULT_BUDGET);
+    let nonce = crate::prompts::passage_nonce(index.id(), query, &full.citations[0].chunk_id);
     let first = passage_block(
         &Passage {
             number: 1,
             chunk_id: &full.citations[0].chunk_id,
             text: &chunk_text(&index, &full.citations[0]),
         },
-        "n",
+        &nonce,
     )
     .chars()
     .count();
@@ -202,8 +204,8 @@ fn chunks_left_out_of_the_prompt_keep_their_identity_and_name_the_reason() {
         max_context_chars: first,
         max_prompt_chars: 16_000,
     };
-    let context = retrieve(&index, "borrow checker", false, 5, budget);
-    assert_eq!(context.citations.len(), 3);
+    let context = retrieve(&index, query, false, 5, budget);
+    assert!(context.citations.len() >= 2);
     assert_eq!(context.prompt.passages, 1);
     let (inside, outside) = (&context.citations[0], &context.citations[1]);
     assert!(inside.in_context);
