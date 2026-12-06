@@ -16,7 +16,7 @@ use honkbox_llm_worker::{
     ChatImage as WorkerChatImage, ChatMessage as WorkerChatMessage,
     ChatRequest as WorkerChatRequest, Role,
 };
-use honkbox_recognition_worker::{RecKind as WorkerRecKind, RecognitionPipeline};
+use honkbox_recognition_worker::RecKind as WorkerRecKind;
 use salvo::http::StatusCode;
 use salvo::prelude::Response;
 

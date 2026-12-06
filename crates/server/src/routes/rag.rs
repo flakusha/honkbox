@@ -39,7 +39,7 @@ fn identity_dto(identity: &honkbox_rag::seams::EmbedderIdentity) -> RagEmbedding
 }
 
 /// Named error code + stable status for every rag failure.
-fn error_response(error: RagError) -> Response {
+fn error_response(error: &RagError) -> Response {
     let status = match error {
         RagError::InvalidIndexId(_)
         | RagError::InvalidDocument(_)
@@ -56,20 +56,13 @@ fn error_response(error: RagError) -> Response {
         | RagError::EmbeddingMismatch(_)
         | RagError::UnsupportedVersion(_) => StatusCode::CONFLICT,
         RagError::Cancelled => StatusCode::SERVICE_UNAVAILABLE,
-        RagError::CorruptIndex(_)
-        | RagError::InvalidState(_)
-        | RagError::Embed(_)
-        | RagError::Rerank(_)
-        | RagError::Answer(_)
-        | RagError::Io(_)
-        | RagError::Encode(_) => StatusCode::INTERNAL_SERVER_ERROR,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     };
     let code = error.code();
     openai_error_response(status, error.detail(), Some(code))
 }
 
-fn bad_json(error: serde_json::Error) -> Response {
+fn bad_json(error: &serde_json::Error) -> Response {
     openai_error_response(
         StatusCode::BAD_REQUEST,
         format!("invalid JSON body: {error}"),
@@ -115,16 +108,16 @@ fn report_dto(report: &EvalReport) -> RagEvalReport {
 
 /// `POST /v1/rag/ingest`: chunk, embed in bounded batches and save a new
 /// versioned index. An existing id is refused unless it is deleted first.
-pub(crate) fn post_ingest(config: AppConfig, body: Vec<u8>) -> Response {
+pub(crate) fn post_ingest(config: &AppConfig, body: Vec<u8>) -> Response {
     let request: RagIngestRequest = match serde_json::from_slice(&body) {
         Ok(request) => request,
-        Err(error) => return bad_json(error),
+        Err(error) => return bad_json(&error),
     };
     let Some(data_dir) = config.data_dir.as_deref() else {
         return no_data_dir();
     };
     if let Err(error) = validate_id(&request.index) {
-        return error_response(error);
+        return error_response(&error);
     }
     let embedder = embedder();
     let identity = embedder.identity();
@@ -144,24 +137,24 @@ pub(crate) fn post_ingest(config: AppConfig, body: Vec<u8>) -> Response {
         documents,
     ) {
         Ok(builder) => builder,
-        Err(error) => return error_response(error),
+        Err(error) => return error_response(&error),
     };
     while let Some(texts) = builder.next_batch() {
         let vectors = match embedder.embed(&texts) {
             Ok(vectors) => vectors,
-            Err(error) => return error_response(error),
+            Err(error) => return error_response(&error),
         };
         if let Err(error) = builder.push(vectors) {
-            return error_response(error);
+            return error_response(&error);
         }
     }
     let index = match builder.finish() {
         Ok(index) => index,
-        Err(error) => return error_response(error),
+        Err(error) => return error_response(&error),
     };
     let chunks = index.chunk_count();
     if let Err(error) = IndexStore::new(data_dir).save(&index, false) {
-        return error_response(error);
+        return error_response(&error);
     }
     json_response(
         StatusCode::OK,
@@ -176,48 +169,48 @@ pub(crate) fn post_ingest(config: AppConfig, body: Vec<u8>) -> Response {
 
 /// `POST /v1/rag/query`: hybrid retrieval, optional rerank, bounded prompt,
 /// cited answer and the honesty label the answer deserves.
-pub(crate) fn post_query(config: AppConfig, body: Vec<u8>) -> Response {
+pub(crate) fn post_query(config: &AppConfig, body: Vec<u8>) -> Response {
     let request: RagQueryRequest = match serde_json::from_slice(&body) {
         Ok(request) => request,
-        Err(error) => return bad_json(error),
+        Err(error) => return bad_json(&error),
     };
     let Some(data_dir) = config.data_dir.as_deref() else {
         return no_data_dir();
     };
     if let Err(error) = engine::validate_query(&request.query) {
-        return error_response(error);
+        return error_response(&error);
     }
     let top_k = request.top_k.unwrap_or(engine::TOP_K_DEFAULT);
     let max_tokens = request.max_tokens.unwrap_or(engine::DEFAULT_ANSWER_TOKENS);
     if let Err(error) = engine::validate_limits(top_k, max_tokens) {
-        return error_response(error);
+        return error_response(&error);
     }
     let store = IndexStore::new(data_dir);
     let index = match store.load(&request.index) {
         Ok(index) => index,
-        Err(error) => return error_response(error),
+        Err(error) => return error_response(&error),
     };
     let embedder = embedder();
     let identity = embedder.identity();
     if let Err(error) = index.pipeline().matches_embedding(&identity) {
-        return error_response(error);
+        return error_response(&error);
     }
     let reranker = StubReranker;
-    let reranker_id = reranker.identity();
+    let reranker_identity = reranker.identity();
     let gate = match store.evidence() {
         Ok(report) => {
-            report.and_then(|report| report.applies(Some(reranker_id.as_str()), &identity))
+            report.and_then(|report| report.applies(Some(reranker_identity.as_str()), &identity))
         }
-        Err(error) => return error_response(error),
+        Err(error) => return error_response(&error),
     };
-    let reranked =
+    let rerank_decision =
         match engine::resolve_rerank(request.rerank, gate, Some(&reranker as &dyn Reranker)) {
             Ok(reranked) => reranked,
-            Err(error) => return error_response(error),
+            Err(error) => return error_response(&error),
         };
-    let mut vectors = match embedder.embed(&[request.query.clone()]) {
+    let vectors = match embedder.embed(std::slice::from_ref(&request.query)) {
         Ok(vectors) => vectors,
-        Err(error) => return error_response(error),
+        Err(error) => return error_response(&error),
     };
     if vectors.len() != 1 {
         return error_response(RagError::EmbeddingCountMismatch {
@@ -227,16 +220,16 @@ pub(crate) fn post_query(config: AppConfig, body: Vec<u8>) -> Response {
     }
     let mut vector = vectors.into_iter().next().unwrap_or_default();
     if let Err(error) = index.normalize_query(&mut vector) {
-        return error_response(error);
+        return error_response(&error);
     }
     let candidates = match index.search(&request.query, &vector, CANDIDATE_POOL) {
         Ok(candidates) => candidates,
-        Err(error) => return error_response(error),
+        Err(error) => return error_response(&error),
     };
-    let scores = if reranked {
+    let scores = if rerank_decision {
         match reranker.score(&request.query, &index.candidate_texts(&candidates)) {
             Ok(scores) => Some(scores),
-            Err(error) => return error_response(error),
+            Err(error) => return error_response(&error),
         }
     } else {
         None
@@ -251,13 +244,21 @@ pub(crate) fn post_query(config: AppConfig, body: Vec<u8>) -> Response {
         DEFAULT_BUDGET,
     ) {
         Ok(context) => context,
-        Err(error) => return error_response(error),
+        Err(error) => return error_response(&error),
     };
     let answer = match StubAnswerer.answer(&context.prompt) {
         Ok(answer) => answer,
-        Err(error) => return error_response(error),
+        Err(error) => return error_response(&error),
     };
     let outcome = engine::finalize(context, gate, Some(answer));
+    query_response(request, outcome, &identity)
+}
+
+fn query_response(
+    request: RagQueryRequest,
+    outcome: engine::QueryOutcome,
+    identity: &honkbox_rag::seams::EmbedderIdentity,
+) -> Response {
     let answer = outcome.answer.map(|answer| RagAnswer {
         text: answer.text,
         backend: answer.backend,
@@ -295,10 +296,10 @@ pub(crate) fn post_query(config: AppConfig, body: Vec<u8>) -> Response {
 }
 
 /// `POST /v1/rag/eval`: run the labelled 30-query gate and store its evidence.
-pub(crate) fn post_eval(config: AppConfig, body: Vec<u8>) -> Response {
+pub(crate) fn post_eval(config: &AppConfig, body: Vec<u8>) -> Response {
     let request: RagEvalRequest = match serde_json::from_slice(&body) {
         Ok(request) => request,
-        Err(error) => return bad_json(error),
+        Err(error) => return bad_json(&error),
     };
     let Some(data_dir) = config.data_dir.as_deref() else {
         return no_data_dir();
@@ -313,22 +314,22 @@ pub(crate) fn post_eval(config: AppConfig, body: Vec<u8>) -> Response {
         embedder.identity(),
     ) {
         Ok(report) => report,
-        Err(error) => return error_response(error),
+        Err(error) => return error_response(&error),
     };
     if let Err(error) = IndexStore::new(data_dir).save_evidence(&report) {
-        return error_response(error);
+        return error_response(&error);
     }
     json_response(StatusCode::OK, report_dto(&report))
 }
 
 /// `GET /v1/rag/indexes/{id}`: the stored version and pipeline identity.
-pub(crate) fn get_index(config: AppConfig, id: String) -> Response {
+pub(crate) fn get_index(config: &AppConfig, id: String) -> Response {
     let Some(data_dir) = config.data_dir.as_deref() else {
         return no_data_dir();
     };
     let index = match IndexStore::new(data_dir).load(&id) {
         Ok(index) => index,
-        Err(error) => return error_response(error),
+        Err(error) => return error_response(&error),
     };
     let pipeline = index.pipeline();
     json_response(

@@ -236,7 +236,7 @@ async fn post_rag_ingest(req: &mut Request, depot: &mut Depot, res: &mut Respons
         Ok(body) => body,
         Err(error) => return bad_request(res, error),
     };
-    respond(res, rag::post_ingest(config(depot), body));
+    respond(res, rag::post_ingest(&config(depot), body));
 }
 
 #[salvo::handler]
@@ -245,7 +245,7 @@ async fn post_rag_query(req: &mut Request, depot: &mut Depot, res: &mut Response
         Ok(body) => body,
         Err(error) => return bad_request(res, error),
     };
-    respond(res, rag::post_query(config(depot), body));
+    respond(res, rag::post_query(&config(depot), body));
 }
 
 #[salvo::handler]
@@ -254,14 +254,14 @@ async fn post_rag_eval(req: &mut Request, depot: &mut Depot, res: &mut Response)
         Ok(body) => body,
         Err(error) => return bad_request(res, error),
     };
-    respond(res, rag::post_eval(config(depot), body));
+    respond(res, rag::post_eval(&config(depot), body));
 }
 
 #[salvo::handler]
-async fn get_rag_index(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+fn get_rag_index(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     let id = match path::<String>(req, "id") {
         Ok(id) => id,
         Err(error) => return bad_request(res, error),
     };
-    respond(res, rag::get_index(config(depot), id));
+    respond(res, rag::get_index(&config(depot), id));
 }
