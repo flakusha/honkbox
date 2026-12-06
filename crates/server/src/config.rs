@@ -45,13 +45,18 @@
 //! by exact `slug` **or** by `match` on the weight file's name (the stable
 //! choice for HF snapshots whose slug embeds a content sha); declaring both
 //! or neither is a config error. It may declare `aliases` (operator-declared
-//! only — never filename-derived) and `capabilities` overrides (`chat`,
-//! `embeddings`, `tool_calling`, `vision`; each `Option<bool>`, absent keys
-//! keep the kind-inferred default; a `chat = false` + `embeddings = true`
-//! pair also reclassifies the emitted `kind` so embedding GGUFs under an
-//! LLM root stay discoverable). Alias conflicts (two entries claiming one
-//! alias, or one `match` hitting several files) are a **hard startup
-//! error**, validated against the live scan in `routes::bind_entries`.
+//! only — never filename-derived), an optional `advertise_as` marker naming
+//! the explicit default (it must be one of the entry's `aliases` or its own
+//! `slug`; absent keeps the pre-marker behavior where the first alias is the
+//! served `id`), and `capabilities` overrides (`chat`, `embeddings`,
+//! `tool_calling`, `vision`; each `Option<bool>`, absent keys keep the
+//! kind-inferred default; a `chat = false` + `embeddings = true` pair also
+//! reclassifies the emitted `kind` so embedding GGUFs under an LLM root stay
+//! discoverable). Name conflicts (two entries claiming one name, a name
+//! colliding with another entry's canonical slug, an empty name, or one
+//! `match` hitting several files) are a **hard startup error**: the
+//! merged-config rules fail at load, the scan-dependent ones are validated
+//! against the live scan in `routes::bind_entries`.
 //! Structured tables have no env stage in this config's house pattern (all
 //! `HONKBOX_*` env vars are scalars/path lists), so entries are file-only.
 //!

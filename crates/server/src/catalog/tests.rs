@@ -6,6 +6,7 @@ const GIB: u64 = 1024 * 1024 * 1024;
 /// Snapshot helper (no header metadata — pills need bytes only).
 fn snapshot_entry(kind: ModelKind, path: &str, bytes: u64) -> ModelCatalogEntry {
     ModelCatalogEntry {
+        aliases: Vec::new(),
         id: path.trim_start_matches('/').to_owned(),
         slug: path.trim_start_matches('/').to_owned(),
         kind,

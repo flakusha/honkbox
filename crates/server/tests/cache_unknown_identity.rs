@@ -111,6 +111,7 @@ fn unique_dir(tag: &str) -> std::path::PathBuf {
 
 fn entry(id: &str, kind: ModelKind, path: &std::path::Path) -> ModelCatalogEntry {
     ModelCatalogEntry {
+        aliases: Vec::new(),
         modality: honkbox_api_types::ModelModalities::empty(),
         id: id.to_owned(),
         slug: id.to_owned(),

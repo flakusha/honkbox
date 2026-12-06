@@ -107,6 +107,7 @@ static SLOT_LOCK: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(|| tokio::syn
 /// One LLM catalog entry with a chosen vision flag.
 fn llm_entry(id: &str, vision: bool) -> ModelCatalogEntry {
     ModelCatalogEntry {
+        aliases: Vec::new(),
         id: id.to_owned(),
         slug: id.to_owned(),
         kind: ModelKind::Llm,
@@ -142,6 +143,7 @@ fn llm_entry(id: &str, vision: bool) -> ModelCatalogEntry {
 /// One SD catalog entry (registry-scan shape: id == slug here).
 fn sd_entry(id: &str) -> ModelCatalogEntry {
     ModelCatalogEntry {
+        aliases: Vec::new(),
         id: id.to_owned(),
         slug: id.to_owned(),
         kind: ModelKind::Sd,
@@ -167,6 +169,7 @@ fn sd_entry(id: &str) -> ModelCatalogEntry {
 /// One `ControlNet` catalog entry (conditioning input).
 fn controlnet_entry(id: &str) -> ModelCatalogEntry {
     ModelCatalogEntry {
+        aliases: Vec::new(),
         id: id.to_owned(),
         slug: id.to_owned(),
         kind: ModelKind::ControlNet,
@@ -1238,6 +1241,7 @@ async fn catalog_modalities_match_kinds_and_keep_the_flat_list() {
         ocr_dirs: Vec::new(),
     };
     app_config.model_entries = vec![config::ModelEntryConfig {
+        advertise_as: None,
         slug: Some("llm:vision.gguf".to_owned()),
         file_match: None,
         aliases: Vec::new(),

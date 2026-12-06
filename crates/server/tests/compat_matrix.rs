@@ -231,6 +231,7 @@ fn entry(id: &str, kind: ModelKind, embeddings: bool, modality: &str) -> ModelCa
     let mut capabilities = ModelCapabilities::for_kind(kind);
     capabilities.embeddings = embeddings;
     ModelCatalogEntry {
+        aliases: Vec::new(),
         modality: honkbox_api_types::ModelModalities::empty(),
         id: id.to_owned(),
         slug: id.to_owned(),

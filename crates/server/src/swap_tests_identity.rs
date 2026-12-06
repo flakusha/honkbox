@@ -54,6 +54,7 @@ fn entry(
     kind: honkbox_api_types::ModelKind,
 ) -> ModelCatalogEntry {
     ModelCatalogEntry {
+        aliases: Vec::new(),
         id: id.to_owned(),
         slug: slug.to_owned(),
         kind,

@@ -97,6 +97,7 @@ fn cache_policy_resolves_a_request_to_its_slug() {
     let catalog = ModelCatalog {
         object: "list".to_owned(),
         data: vec![ModelCatalogEntry {
+            aliases: Vec::new(),
             id: "alpha".to_owned(),
             slug: "llm:a.gguf".to_owned(),
             kind: ModelKind::Llm,

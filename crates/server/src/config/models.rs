@@ -35,8 +35,10 @@ pub struct ModelConfig {
 
 /// One operator model binding (`[[models.entry]]`): targets a scan hit by
 /// exact `slug` or by `match` on the weight file's name, optionally naming
-/// `aliases` and overriding `capabilities`. See the module docs for the
-/// full contract (operator-declared only; conflicts are startup errors).
+/// `aliases`, marking one of them (or the slug) as the explicit
+/// `advertise_as` default, and overriding `capabilities`. See the module
+/// docs for the full contract (operator-declared only; conflicts are startup
+/// errors).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelEntryConfig {
     /// Exact registry slug this entry binds to (`slug = "llm:…"`). Mutually
@@ -46,12 +48,36 @@ pub struct ModelEntryConfig {
     /// across HF snapshot re-downloads whose slug embeds a content sha.
     /// Matching is by exact name (the path's final component).
     pub file_match: Option<String>,
-    /// Operator-declared request aliases; the first is the `id` served by
-    /// `GET /v1/models`. All resolve on chat/transcribe/synthesize.
+    /// Operator-declared request names for this entry, in declaration
+    /// order. All resolve on chat/transcribe/synthesize.
     pub aliases: Vec<String>,
+    /// Explicit default marker: the name served as `id` by `GET /v1/models`
+    /// and the default resolution target. Must be one of `aliases` or this
+    /// entry's `slug`. `None` keeps the pre-marker behavior (first alias).
+    pub advertise_as: Option<String>,
     /// Capability overrides (`Option<bool>` per flag; absent keys keep the
     /// kind-inferred default).
     pub capabilities: ModelCapabilitiesOverride,
+}
+
+impl ModelEntryConfig {
+    /// What the entry targets, for error messages naming both sides of a
+    /// conflict.
+    pub(crate) fn descriptor(&self) -> String {
+        self.slug.as_ref().map_or_else(
+            || format!("match = {:?}", self.file_match.as_deref().unwrap_or("")),
+            |slug| format!("slug = {slug:?}"),
+        )
+    }
+
+    /// Every advertised request name this entry declares (`aliases` plus the
+    /// explicit default when it is not one of them).
+    pub(crate) fn declared_names(&self) -> impl Iterator<Item = &str> {
+        self.aliases
+            .iter()
+            .map(String::as_str)
+            .chain(self.advertise_as.as_deref())
+    }
 }
 
 /// Per-slug LLM cache controls (`[[models.entry]] cache`).

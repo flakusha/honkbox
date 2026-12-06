@@ -782,6 +782,77 @@ fn models_entry_declarations_are_validated() {
     assert!(dup.contains("twice"), "{dup}");
 }
 
+/// The explicit default marker plus the merged-config name rules: an
+/// `advertise_as` outside the entry's own names, an empty name, one name
+/// claimed by two entries, and a name colliding with another entry's
+/// canonical slug are all config errors naming both sides.
+#[test]
+fn models_entry_advertise_as_and_name_collisions() {
+    let loaded = load_toml(
+        "adv-ok",
+        "[[models.entry]]\n\
+         slug = \"llm:a.gguf\"\n\
+         aliases = [\"qwen4-35b\", \"qwen4-35b-q4_0\"]\n\
+         advertise_as = \"qwen4-35b\"\n",
+    )
+    .expect("load config");
+    assert_eq!(
+        loaded.models.entries[0].advertise_as.as_deref(),
+        Some("qwen4-35b")
+    );
+
+    // Absent marker: nothing is inferred here (the binding layer keeps the
+    // first-alias behavior).
+    let loaded =
+        load_toml("adv-absent", "[[models.entry]]\nslug = \"llm:a.gguf\"\n").expect("load config");
+    assert_eq!(loaded.models.entries[0].advertise_as, None);
+
+    let unknown = load_toml(
+        "adv-unknown",
+        "[[models.entry]]\nslug = \"llm:a.gguf\"\naliases = [\"x\"]\nadvertise_as = \"y\"\n",
+    )
+    .expect_err("default outside the name set");
+    assert!(
+        unknown.contains("advertise_as") && unknown.contains("llm:a.gguf"),
+        "{unknown}"
+    );
+
+    let empty = load_toml(
+        "adv-empty",
+        "[[models.entry]]\nslug = \"llm:a.gguf\"\naliases = [\"x\"]\nadvertise_as = \"  \"\n",
+    )
+    .expect_err("empty default");
+    assert!(empty.contains("advertise_as is empty"), "{empty}");
+
+    let blank = load_toml(
+        "alias-empty",
+        "[[models.entry]]\nslug = \"llm:a.gguf\"\naliases = [\"x\", \" \"]\n",
+    )
+    .expect_err("empty alias");
+    assert!(blank.contains("empty alias"), "{blank}");
+
+    let twice = load_toml(
+        "name-twice",
+        "[[models.entry]]\nslug = \"llm:a.gguf\"\naliases = [\"shared\"]\n\
+         [[models.entry]]\nslug = \"llm:b.gguf\"\naliases = [\"shared\"]\n",
+    )
+    .expect_err("one name for two entries");
+    assert!(
+        twice.contains("shared") && twice.contains("llm:a.gguf") && twice.contains("llm:b.gguf"),
+        "{twice}"
+    );
+
+    let vs_slug = load_toml(
+        "name-vs-slug",
+        "[[models.entry]]\nslug = \"llm:a.gguf\"\naliases = [\"llm:b.gguf\"]\n\
+         [[models.entry]]\nslug = \"llm:b.gguf\"\n",
+    )
+    .expect_err("name colliding with another entry's slug");
+    assert!(
+        vs_slug.contains("canonical slug") && vs_slug.contains("llm:b.gguf"),
+        "{vs_slug}"
+    );
+}
 /// REQ-7: `[server] auth` + `[auth] api_key_env` parse from the file;
 /// missing keys keep the defaults; invalid values are config errors.
 #[test]

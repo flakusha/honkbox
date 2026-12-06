@@ -10,38 +10,62 @@ use std::path::Path;
 
 use honkbox_api_types::ModelCatalog;
 
-/// Operator bindings bound to scan hits: per-slug declared aliases (in
-/// declaration order; the first is the served `id`) and capability
-/// overrides. Built by [`bind_entries`]; cached rows rebuild it for the
-/// offline fallback.
+/// Operator bindings bound to scan hits: per-slug declared names (in
+/// declaration order), the explicit `advertise_as` default that selects the
+/// served `id`, and capability overrides. Built by [`bind_entries`]; cached
+/// rows rebuild it for the offline fallback.
 #[derive(Debug, Default)]
 pub struct ModelBindings {
     /// slug → declared aliases (declaration order preserved).
     aliases: HashMap<String, Vec<String>>,
+    /// slug → explicit `advertise_as` default name (never inferred from
+    /// alias order; absent keeps the pre-marker first-alias behavior).
+    defaults: HashMap<String, String>,
     /// slug → operator capability overrides.
     pub(super) capabilities: HashMap<String, crate::config::ModelCapabilitiesOverride>,
 }
 
 impl ModelBindings {
-    /// The alias served as `id` for `slug` (first declared), if any.
+    /// The name served as `id` for `slug`: the explicit `advertise_as`
+    /// marker when the entry declares one, else the first alias.
     pub(super) fn display_alias(&self, slug: &str) -> Option<&str> {
-        self.aliases.get(slug)?.first().map(String::as_str)
+        self.defaults
+            .get(slug)
+            .map(String::as_str)
+            .or_else(|| self.aliases.get(slug)?.first().map(String::as_str))
     }
 
-    /// Cache rows: alias→slug pairs, grouped per slug in declaration order
-    /// so the loaded catalog's `id` (first alias) is stable across restarts.
+    /// Every declared request name for `slug`, in declaration order.
+    pub(super) fn names_of(&self, slug: &str) -> &[String] {
+        self.aliases.get(slug).map_or(&[], Vec::as_slice)
+    }
+
+    /// Cache rows: name→slug pairs, grouped per slug with the served `id`
+    /// first so a rebuild reproduces it. A default that is the entry's own
+    /// slug rides as a `(slug, slug)` marker row ([`bindings_from_cache`]
+    /// reads it back as the explicit default, not as an alias).
+    //
+    // ponytail: the cache has no default column, so the offline fallback's
+    // name order is default-first instead of declaration order; add a
+    // dedicated defaults table if declaration order must survive the cache.
     pub(super) fn alias_rows(&self) -> Vec<honkbox_registry::AliasRow> {
         let mut slugs: Vec<&String> = self.aliases.keys().collect();
         slugs.sort_unstable();
         slugs
             .into_iter()
             .flat_map(|slug| {
-                self.aliases[slug]
-                    .iter()
-                    .map(|alias| honkbox_registry::AliasRow {
-                        alias: alias.clone(),
-                        slug: slug.clone(),
-                    })
+                let mut names = self.aliases[slug].clone();
+                if let Some(default) = self.defaults.get(slug) {
+                    match names.iter().position(|name| name == default) {
+                        Some(0) => {}
+                        Some(position) => names.swap(0, position),
+                        None => names.insert(0, default.clone()),
+                    }
+                }
+                names.into_iter().map(|alias| honkbox_registry::AliasRow {
+                    alias,
+                    slug: slug.clone(),
+                })
             })
             .collect()
     }
@@ -65,20 +89,25 @@ impl ModelBindings {
 }
 
 /// Rebuild [`ModelBindings`] from the registry cache (offline fallback).
-/// Rows arrive slug-grouped in declaration order (`sync_bindings`), so the
-/// first alias per slug is again the served `id`. Orphan rows were dropped
-/// by `load_bindings`.
+/// Rows arrive slug-grouped with the served `id` first (`sync_bindings`), so
+/// the first alias per slug is again the `id`; a `(slug, slug)` marker row is
+/// the explicit `advertise_as` default that names the entry's own slug.
+/// Orphan rows were dropped by `load_bindings`.
 pub(super) fn bindings_from_cache(
     aliases: &[honkbox_registry::AliasRow],
     overrides: &[honkbox_registry::EntryOverride],
 ) -> ModelBindings {
     let mut bindings = ModelBindings::default();
     for row in aliases {
-        bindings
-            .aliases
-            .entry(row.slug.clone())
-            .or_default()
-            .push(row.alias.clone());
+        if row.alias == row.slug {
+            bindings.defaults.insert(row.slug.clone(), row.slug.clone());
+        } else {
+            bindings
+                .aliases
+                .entry(row.slug.clone())
+                .or_default()
+                .push(row.alias.clone());
+        }
     }
     for row in overrides {
         bindings.capabilities.insert(
@@ -97,10 +126,15 @@ pub(super) fn bindings_from_cache(
 ///
 /// - two entries binding the same file (a config-level duplicate, or a
 ///   `match` that catches another entry's `slug` target);
-/// - an alias-bearing `match` hitting several files (the alias would be
-///   ambiguous — capabilities-only entries apply to every hit instead);
+/// - a name-bearing `match` hitting several files (the alias or the
+///   `advertise_as` default would be ambiguous — capabilities-only entries
+///   apply to every hit instead);
 /// - the same alias declared for two different files, or an alias colliding
 ///   with a *different* model's registry slug.
+///
+/// The entry's `advertise_as` marker (validated against the entry's own name
+/// set at config load) becomes the served `id` and default resolution target
+/// for every hit it binds; without it the first alias keeps that role.
 ///
 /// Declarations whose target is absent from this scan bind nothing (the
 /// file may appear later); they resurface on the next refresh.
@@ -115,9 +149,10 @@ pub fn bind_entries(
     // slug → descriptor of the entry that bound it (for duplicate reports).
     let mut bound_by: HashMap<&str, String> = HashMap::new();
     for entry in entries {
-        let descriptor = entry_descriptor(entry);
+        let descriptor = entry.descriptor();
         let targets = targets_of(entry, found);
-        if !entry.aliases.is_empty() && targets.len() > 1 {
+        let names_files = !entry.aliases.is_empty() || entry.advertise_as.is_some();
+        if names_files && targets.len() > 1 {
             return Err(format!(
                 "[[models.entry]] {descriptor}: match binds {} files; aliases must name one: {}",
                 targets.len(),
@@ -157,9 +192,9 @@ fn targets_of<'a>(
         .collect()
 }
 
-/// Bind one scan hit: capability overrides (unless nothing is declared) and
-/// the entry's aliases, each checked against aliases of other slugs and
-/// against other models' registry slugs.
+/// Bind one scan hit: capability overrides (unless nothing is declared), the
+/// entry's explicit `advertise_as` default, and its aliases, each checked
+/// against aliases of other slugs and against other models' registry slugs.
 fn bind_target(
     bindings: &mut ModelBindings,
     entry: &crate::config::ModelEntryConfig,
@@ -170,6 +205,11 @@ fn bind_target(
         bindings
             .capabilities
             .insert(target.slug.clone(), entry.capabilities);
+    }
+    if let Some(default) = &entry.advertise_as {
+        bindings
+            .defaults
+            .insert(target.slug.clone(), default.clone());
     }
     for alias in &entry.aliases {
         let conflicting = bindings
@@ -200,15 +240,6 @@ fn bind_target(
             .push(alias.clone());
     }
     Ok(())
-}
-
-/// Stable descriptor for error messages: what the entry targets.
-fn entry_descriptor(entry: &crate::config::ModelEntryConfig) -> String {
-    if let Some(slug) = &entry.slug {
-        format!("slug = {slug:?}")
-    } else {
-        format!("match = {:?}", entry.file_match.as_deref().unwrap_or(""))
-    }
 }
 
 /// Final path component (the weight file name `match` compares).

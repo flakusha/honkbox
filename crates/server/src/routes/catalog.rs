@@ -227,6 +227,7 @@ pub(super) fn catalog_entry(
         id: bindings
             .display_alias(&entry.slug)
             .map_or_else(|| entry.slug.clone(), str::to_owned),
+        aliases: bindings.names_of(&entry.slug).to_vec(),
         slug: entry.slug,
         kind,
         owned_by: "local".to_owned(),

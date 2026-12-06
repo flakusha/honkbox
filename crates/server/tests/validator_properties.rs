@@ -230,6 +230,7 @@ fn entry(
     capabilities.embeddings = embeddings;
     capabilities.vision = vision;
     ModelCatalogEntry {
+        aliases: Vec::new(),
         modality: honkbox_api_types::ModelModalities::empty(),
         id: id.to_owned(),
         slug: slug.to_owned(),

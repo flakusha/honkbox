@@ -1323,6 +1323,14 @@ export type ModelCatalogEntry = {
    */
   slug: string;
   /**
+   * Every operator-declared request name for this entry, in declaration
+   * order (`[[models.entry]] aliases`). `id` is the explicit
+   * `advertise_as` default when the entry declares one, else the first
+   * alias; every name here resolves to this entry alongside `slug`.
+   * Absent for entries with no operator-declared names.
+   */
+  aliases?: Array<string>;
+  /**
    * Modality (capability overrides may reclassify a root, e.g. an
    * operator-declared embedding GGUF under an LLM root).
    */

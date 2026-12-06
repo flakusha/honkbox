@@ -1,9 +1,9 @@
 # FEAT: local model alias provision
 
-Status: proposed
+Status: implemented (2026-12-06; branch `feat/p2-local-model-alias` — not finalized)
 Priority: P1
 Epic: none
-Owner: unassigned
+Owner: alias-provision-lane (2026-12-06)
 Acceptance: a local operator can bind one canonical registry slug to N advertised names (stable logical alias and versioned/quant variant) with an explicit default/advertise_as marker, validation/collision rules, and deterministic resolve + `/v1/models` id/alias behavior; no implicit fallback.
 Verification: `cargo test --locked -p honkbox-server --lib config::`; `cargo test --locked -p honkbox-server --lib routes::bindings`; `cargo test --locked -p honkbox-server --test models_list` (or the nearest existing models/catalog harness); `bun run codegen:check`
 Links: `.tmp/research/federation-model-name-capability-mapping-2026-12-05.md` §1/§4/§4.1; `crates/server/src/config/models.rs:14-60`; `crates/server/src/config/entries.rs:6-110`; `crates/server/src/routes/bindings.rs:45-68,110-225`; `crates/server/src/routes/catalog.rs:153-307`
@@ -51,6 +51,39 @@ Resources: per-test temp config/model dirs; no network, no GPU, no shared state
 - No remote peer model-id mapping or federation binding (see `TASK-remote-model-id-capability-mapping.md`).
 - No runtime download/provisioning of weights; names bind only to locally present registry slugs/matches.
 - No capability semantics inferred from alias strings.
+
+## Outcome (2026-12-06, lane `feat/p2-local-model-alias` — implemented, NOT finalized)
+
+- **`advertise_as` marker.** `ModelEntryConfig` (`crates/server/src/config/models.rs`) gained
+  `advertise_as: Option<String>`; `[[models.entry]] advertise_as = "…"` parses in
+  `crates/server/src/config/entries.rs`. The marker must be one of the entry's `aliases` or its
+  own `slug` (config error naming the entry and its declared names otherwise).
+- **Default selection.** `ModelBindings` (`crates/server/src/routes/bindings.rs`) carries a
+  slug → default map; `display_alias` returns the explicit default, and only falls back to the
+  first alias when no marker is declared. **Compat rule:** an entry without `advertise_as`
+  behaves exactly as before (first alias is the served `id`) — no migration is required and no
+  existing config fails to load.
+- **Merged-config name rules (config load, before any scan).** One advertised name belongs to
+  exactly one entry; no entry may claim another entry's canonical slug; empty/whitespace-only
+  names are errors instead of silently dropped names. Errors name both sides. The scan-dependent
+  rules (two entries binding one file, an alias colliding with another model's registry slug, a
+  name-bearing `match` hitting several files) stay hard errors in `bind_entries`.
+- **Catalog + resolve.** `ModelCatalogEntry` gained the additive `aliases` name set
+  (`crates/api-types/src/api/models.rs`, skipped when empty, regenerated TS in
+  `packages/web-ui/src/gen/api-types.ts`). One predicate — `ModelCatalogEntry::matches_name` —
+  now backs every resolution site (`routes/openai_chat.rs::resolve_model_entry`,
+  `swap::CachePolicy::for_request`, `swap::catalog_llm_inputs`), so `id`, `slug` and **every**
+  declared name resolve to the same bound entry; an unknown name resolves to nothing and stays
+  the route's named 4xx (no implicit fallback).
+- **Registry-cache roundtrip.** The cached `aliases` rows carry the served `id` first (and a
+  `(slug, slug)` marker row when the default names the entry's own slug), so the offline
+  fallback still advertises the declared default. Known ceiling: the cache has no default
+  column, so the fallback's name order is default-first rather than declaration order
+  (`ponytail:` note in `bindings.rs`).
+- **Tests.** `config::tests::models_entry_advertise_as_and_name_collisions`,
+  `routes::tests_bindings::advertise_as_selects_the_served_id`, and
+  `tests/bindings.rs::cache_roundtrips_aliases_overrides_and_explicit_default`; every existing
+  `ModelCatalogEntry`/`ModelEntryConfig` literal was updated for the new fields.
 
 
 git issue: d2c0f3c

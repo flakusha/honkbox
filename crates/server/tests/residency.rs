@@ -178,6 +178,7 @@ fn settings(ttl: Duration, max_loaded: usize, pinned: &[&str]) -> SwapSettings {
 /// Catalog entries with distinct served `id` (alias) and registry `slug`.
 fn entry(id: &str, slug: &str, kind: ModelKind) -> ModelCatalogEntry {
     ModelCatalogEntry {
+        aliases: Vec::new(),
         modality: honkbox_api_types::ModelModalities::empty(),
         id: id.to_owned(),
         slug: slug.to_owned(),

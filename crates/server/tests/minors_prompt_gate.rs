@@ -116,6 +116,7 @@ impl honkbox_sd_core::SdPipeline for CountingSd {
 
 fn sd_entry(id: &str) -> ModelCatalogEntry {
     ModelCatalogEntry {
+        aliases: Vec::new(),
         modality: honkbox_api_types::ModelModalities::empty(),
         id: id.to_owned(),
         slug: id.to_owned(),

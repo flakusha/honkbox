@@ -26,6 +26,7 @@ pub(super) fn model_entry(
     capabilities: ModelCapabilitiesOverride,
 ) -> ModelEntryConfig {
     ModelEntryConfig {
+        advertise_as: None,
         slug: slug.map(str::to_owned),
         file_match: file_match.map(str::to_owned),
         aliases: aliases.iter().map(|alias| (*alias).to_owned()).collect(),
@@ -136,5 +137,64 @@ fn bind_conflicts_are_errors() {
         ModelCapabilitiesOverride::default(),
     )];
     let err = bind_entries(&entries, &multi).expect_err("ambiguous match");
+    assert!(err.contains("binds 2 files"), "{err}");
+}
+
+/// The explicit `advertise_as` marker selects the served `id`; every
+/// declared name (and the raw slug) resolves to the same bound entry, and an
+/// unknown name resolves to nothing. Without the marker the first alias
+/// keeps the served `id`, exactly as before.
+#[test]
+fn advertise_as_selects_the_served_id() {
+    let found = vec![scan_hit("llm:a/m.gguf", "/r/a/m.gguf")];
+    let entries = vec![ModelEntryConfig {
+        advertise_as: Some("qwen4-35b".to_owned()),
+        ..model_entry(
+            Some("llm:a/m.gguf"),
+            None,
+            &["qwen4-35b-q4_0", "qwen4-35b"],
+            ModelCapabilitiesOverride::default(),
+        )
+    }];
+    let bindings = bind_entries(&entries, &found).expect("bind");
+    let catalog = build_catalog(&found, &bindings);
+    let entry = &catalog.data[0];
+    assert_eq!(entry.id, "qwen4-35b");
+    assert_eq!(entry.slug, "llm:a/m.gguf");
+    assert_eq!(entry.aliases, vec!["qwen4-35b-q4_0", "qwen4-35b"]);
+    for name in ["qwen4-35b", "qwen4-35b-q4_0", "llm:a/m.gguf"] {
+        assert_eq!(
+            super::resolve_model_slug(name, &catalog),
+            Some("llm:a/m.gguf"),
+            "{name} must resolve to the bound entry"
+        );
+    }
+    assert_eq!(super::resolve_model_slug("nope", &catalog), None);
+
+    // No marker: the first alias keeps the served `id`.
+    let entries = vec![model_entry(
+        Some("llm:a/m.gguf"),
+        None,
+        &["first", "second"],
+        ModelCapabilitiesOverride::default(),
+    )];
+    let catalog = build_catalog(&found, &bind_entries(&entries, &found).expect("bind"));
+    assert_eq!(catalog.data[0].id, "first");
+
+    // A default-bearing `match` hitting several files is ambiguous too.
+    let multi = vec![
+        scan_hit("llm:a/m1.gguf", "/r/a/m1.gguf"),
+        scan_hit("llm:b/m1.gguf", "/r/b/m1.gguf"),
+    ];
+    let entries = vec![ModelEntryConfig {
+        advertise_as: Some("x".to_owned()),
+        ..model_entry(
+            None,
+            Some("m1.gguf"),
+            &["x"],
+            ModelCapabilitiesOverride::default(),
+        )
+    }];
+    let err = bind_entries(&entries, &multi).expect_err("ambiguous default");
     assert!(err.contains("binds 2 files"), "{err}");
 }

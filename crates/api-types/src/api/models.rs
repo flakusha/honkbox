@@ -161,10 +161,11 @@ impl ModelModalities {
 
 /// One discovered model in the catalog (`GET /v1/models`).
 ///
-/// `id` is the operator alias when one is configured for the file, else the
-/// registry slug; requests accept either (the raw slug always works, via
-/// `slug`). The loop-lore flat fields (`owned_by`, `context_length`,
-/// `max_output`, `thinking`, `tool_calling`, `modalities`) mirror the nested
+/// `id` is the operator default name when one is configured for the file —
+/// the entry's `advertise_as` marker, else its first alias — or the registry
+/// slug; requests accept `id`, the raw `slug`, and every name in `aliases`.
+/// The loop-lore flat fields (`owned_by`, `context_length`, `max_output`,
+/// `thinking`, `tool_calling`, `modalities`) mirror the nested
 /// `capabilities` object so both consumer shapes work.
 #[derive(Debug, Clone, Serialize, TS, ToSchema)]
 pub struct ModelCatalogEntry {
@@ -172,6 +173,13 @@ pub struct ModelCatalogEntry {
     pub id: String,
     /// Registry slug (`llm:…` / `comfy:…`), always present regardless of `id`.
     pub slug: String,
+    /// Every operator-declared request name for this entry, in declaration
+    /// order (`[[models.entry]] aliases`). `id` is the explicit
+    /// `advertise_as` default when the entry declares one, else the first
+    /// alias; every name here resolves to this entry alongside `slug`.
+    /// Absent for entries with no operator-declared names.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aliases: Vec<String>,
     /// Modality (capability overrides may reclassify a root, e.g. an
     /// operator-declared embedding GGUF under an LLM root).
     pub kind: ModelKind,
@@ -206,6 +214,17 @@ pub struct ModelCatalogEntry {
     /// (`*-00001-of-000NN.gguf`); absent for single-file models.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub components: Vec<ModelComponent>,
+}
+
+impl ModelCatalogEntry {
+    /// Whether a request `model` value names this entry: the served `id`, the
+    /// registry `slug`, or any declared name in `aliases`. One predicate for
+    /// every resolution site — an unknown name matches nothing, so there is
+    /// no implicit fallback to another entry.
+    #[must_use]
+    pub fn matches_name(&self, name: &str) -> bool {
+        self.id == name || self.slug == name || self.aliases.iter().any(|alias| alias == name)
+    }
 }
 
 /// One part of a grouped multi-file model (`TASK-split-gguf-group-merge`).

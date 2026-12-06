@@ -85,6 +85,7 @@ fn model_entry(
     capabilities: ModelCapabilitiesOverride,
 ) -> config::ModelEntryConfig {
     config::ModelEntryConfig {
+        advertise_as: None,
         slug: slug.map(str::to_owned),
         file_match: file_match.map(str::to_owned),
         aliases: aliases.iter().map(|alias| (*alias).to_owned()).collect(),
@@ -94,42 +95,78 @@ fn model_entry(
 
 /// The registry cache round-trips bindings: a restart with empty roots
 /// serves the cached catalog with cached aliases + overrides (metadata is
-/// re-probed only on the next real scan, so it stays absent here).
+/// re-probed only on the next real scan, so it stays absent here) and with
+/// the explicit `advertise_as` default still owning the served `id`. One
+/// test on purpose: the `HONKBOX_REGISTRY_DB` override is process-global.
 #[test]
-fn cache_roundtrips_aliases_and_overrides() {
+fn cache_roundtrips_aliases_overrides_and_explicit_default() {
     // Hermetic cache path; nothing else runs in this binary.
     let base = std::env::temp_dir().join(format!("honkbox-req2-roundtrip-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(&base).expect("test dir");
     honkbox_registry::db::set_db_override(Some(base.join("registry.sqlite3")));
-    let file = base.join("m.gguf");
-    std::fs::write(&file, b"x").expect("write");
-    let found = vec![scan_hit("llm:m.gguf", &file.display().to_string())];
-    let entries = vec![model_entry(
-        Some("llm:m.gguf"),
-        None,
-        &["qwen3-embed"],
-        ModelCapabilitiesOverride {
-            chat: Some(false),
-            embeddings: Some(true),
-            ..Default::default()
+    let embed = base.join("m.gguf");
+    std::fs::write(&embed, b"x").expect("write");
+    let variant = base.join("n.gguf");
+    std::fs::write(&variant, b"x").expect("write");
+    let found = vec![
+        scan_hit("llm:m.gguf", &embed.display().to_string()),
+        scan_hit("llm:n.gguf", &variant.display().to_string()),
+    ];
+    let entries = vec![
+        model_entry(
+            Some("llm:m.gguf"),
+            None,
+            &["qwen3-embed"],
+            ModelCapabilitiesOverride {
+                chat: Some(false),
+                embeddings: Some(true),
+                ..Default::default()
+            },
+        ),
+        config::ModelEntryConfig {
+            advertise_as: Some("qwen4-35b".to_owned()),
+            ..model_entry(
+                Some("llm:n.gguf"),
+                None,
+                &["qwen4-35b-q4_0", "qwen4-35b"],
+                ModelCapabilitiesOverride::default(),
+            )
         },
-    )];
+    ];
+    let by_slug = |catalog: &honkbox_api_types::ModelCatalog, slug: &str| {
+        catalog
+            .data
+            .iter()
+            .find(|entry| entry.slug == slug)
+            .unwrap_or_else(|| panic!("no catalog entry for {slug}"))
+            .clone()
+    };
+
     // First boot: live scan, cache synced.
     let catalog = refresh_catalog(&found, Some(&base), &entries).expect("first boot");
-    assert_eq!(catalog.data[0].id, "qwen3-embed");
-    assert_eq!(catalog.data[0].slug, "llm:m.gguf");
-    assert_eq!(catalog.data[0].kind, ModelKind::Embedding);
+    let embed_entry = by_slug(&catalog, "llm:m.gguf");
+    assert_eq!(embed_entry.id, "qwen3-embed");
+    assert_eq!(embed_entry.kind, ModelKind::Embedding);
+    let variant_entry = by_slug(&catalog, "llm:n.gguf");
+    assert_eq!(variant_entry.id, "qwen4-35b");
+    assert_eq!(variant_entry.aliases, vec!["qwen4-35b-q4_0", "qwen4-35b"]);
 
-    // Restart with empty roots: the cached fallback carries the alias and
-    // the capability reclassification.
+    // Restart with empty roots: the cached fallback carries the alias, the
+    // capability reclassification, and the explicit default (cached rows
+    // carry the served `id` first, so the name order is default-first).
     let catalog = refresh_catalog(&[], Some(&base), &entries).expect("empty roots");
-    assert_eq!(catalog.data.len(), 1);
-    assert_eq!(catalog.data[0].id, "qwen3-embed");
-    assert_eq!(catalog.data[0].slug, "llm:m.gguf");
-    assert_eq!(catalog.data[0].kind, ModelKind::Embedding);
-    assert!(catalog.data[0].capabilities.embeddings);
-    assert!(!catalog.data[0].capabilities.chat);
+    assert_eq!(catalog.data.len(), 2);
+    let embed_entry = by_slug(&catalog, "llm:m.gguf");
+    assert_eq!(embed_entry.id, "qwen3-embed");
+    assert_eq!(embed_entry.kind, ModelKind::Embedding);
+    assert!(embed_entry.capabilities.embeddings);
+    assert!(!embed_entry.capabilities.chat);
+    let variant_entry = by_slug(&catalog, "llm:n.gguf");
+    assert_eq!(variant_entry.id, "qwen4-35b");
+    let mut names = variant_entry.aliases.clone();
+    names.sort();
+    assert_eq!(names, vec!["qwen4-35b", "qwen4-35b-q4_0"]);
     honkbox_registry::db::set_db_override(None);
     std::fs::remove_dir_all(&base).ok();
 }
@@ -146,6 +183,7 @@ fn catalog_loader_resolves_alias_and_slug() {
         honkbox_api_types::ModelCatalog {
             object: "list".to_owned(),
             data: vec![ModelCatalogEntry {
+                aliases: Vec::new(),
                 id: "embed-0.6b".to_owned(),
                 slug: "llm:m.gguf".to_owned(),
                 kind: ModelKind::Llm,

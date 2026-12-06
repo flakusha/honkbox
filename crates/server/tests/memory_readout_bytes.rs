@@ -104,6 +104,7 @@ fn settings(ttl: Duration, max_loaded: usize) -> SwapSettings {
 
 fn entry(id: &str, slug: &str, bytes: u64) -> ModelCatalogEntry {
     ModelCatalogEntry {
+        aliases: Vec::new(),
         modality: honkbox_api_types::ModelModalities::empty(),
         id: id.to_owned(),
         slug: slug.to_owned(),

@@ -10278,7 +10278,7 @@
       },
       "ModelCatalogEntry": {
         "type": "object",
-        "description": "One discovered model in the catalog (`GET /v1/models`).\n\n`id` is the operator alias when one is configured for the file, else the\nregistry slug; requests accept either (the raw slug always works, via\n`slug`). The loop-lore flat fields (`owned_by`, `context_length`,\n`max_output`, `thinking`, `tool_calling`, `modalities`) mirror the nested\n`capabilities` object so both consumer shapes work.",
+        "description": "One discovered model in the catalog (`GET /v1/models`).\n\n`id` is the operator default name when one is configured for the file —\nthe entry's `advertise_as` marker, else its first alias — or the registry\nslug; requests accept `id`, the raw `slug`, and every name in `aliases`.\nThe loop-lore flat fields (`owned_by`, `context_length`, `max_output`,\n`thinking`, `tool_calling`, `modalities`) mirror the nested\n`capabilities` object so both consumer shapes work.",
         "required": [
           "id",
           "slug",
@@ -10294,6 +10294,13 @@
           "bytes"
         ],
         "properties": {
+          "aliases": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Every operator-declared request name for this entry, in declaration\norder (`[[models.entry]] aliases`). `id` is the explicit\n`advertise_as` default when the entry declares one, else the first\nalias; every name here resolves to this entry alongside `slug`.\nAbsent for entries with no operator-declared names."
+          },
           "bytes": {
             "type": "integer",
             "format": "int64",

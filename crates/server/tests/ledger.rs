@@ -96,6 +96,7 @@ static LEDGER_LOCK: LazyLock<tokio::sync::Mutex<()>> =
 /// One fake LLM entry (served id == registry slug).
 fn entry(id: &str) -> ModelCatalogEntry {
     ModelCatalogEntry {
+        aliases: Vec::new(),
         modality: honkbox_api_types::ModelModalities::empty(),
         id: id.to_owned(),
         slug: id.to_owned(),

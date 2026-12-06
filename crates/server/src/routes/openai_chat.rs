@@ -68,16 +68,15 @@ fn admit_journal(
     }
 }
 
-/// Owning catalog entry for a request `model` value (the alias `id` or the
-/// registry `slug`); [`super::resolve_model_slug`] reads the slug off it.
+/// Owning catalog entry for a request `model` value: the served `id`, the
+/// registry `slug`, or any declared name in `aliases`; [`super::resolve_model_slug`]
+/// reads the slug off it. No implicit fallback — an unknown name resolves to
+/// nothing and is the route's named 4xx.
 pub(super) fn resolve_model_entry<'a>(
     model: &str,
     catalog: &'a ModelCatalog,
 ) -> Option<&'a ModelCatalogEntry> {
-    catalog
-        .data
-        .iter()
-        .find(|e| e.id == model || e.slug == model)
+    catalog.data.iter().find(|e| e.matches_name(model))
 }
 
 /// Unix seconds (the `OpenAI` `created` field).
