@@ -1,5 +1,6 @@
 # FEAT: reuse engine-provided video audio as mix or context
-Status: proposed
+Status: In Progress
+**Scope:** ComfyUI video/audio templates, typed workflow surface
 Priority: P2
 Epic: epic-video-support
 Owner: unassigned

@@ -1,6 +1,7 @@
 # FEAT: one-image-to-PBR (CHORD/Marigold via ComfyUI)
 
-Status: proposed
+Status: In Progress
+**Scope:** ComfyUI video/audio templates, typed workflow surface
 Priority: P3
 Epic: epic-vector-materials
 Owner: unassigned

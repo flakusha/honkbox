@@ -1,6 +1,7 @@
 # FEAT: ComfyUI video and audio template family
 
-Status: proposed
+Status: In Progress
+**Scope:** ComfyUI video/audio templates, typed workflow surface
 Priority: P1
 Epic: epic-comfyui-managed-runtime
 Owner: unassigned
