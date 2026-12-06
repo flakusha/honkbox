@@ -224,6 +224,46 @@ currently holding a lease. They are estimates, not measurements: the server
 does not read device VRAM or process RSS to produce them. `/v1/memory` and
 `/v1/running` are unchanged and report swap-manager residents separately.
 
+## The `/metrics` surface
+
+`GET /metrics` concatenates THREE exporters in one Prometheus text body: the
+server metrics module, the download families, and the residency ledger grids
+(`crates/server/src/routes/health.rs:116-119`). A section covering only one
+module misses the rest. The exposition follows Prometheus text/naming
+conventions only — there is no vLLM family-name compatibility and no converter
+(`crates/server/src/metrics.rs:1-7`).
+
+The `kind` label is FOUR disjoint namespaces that must not be joined:
+
+| Namespace | Size | Closed set defined at |
+| --- | --- | --- |
+| model (`api-types::ModelKind`) | 17 | `metrics.rs:125-143` (`KIND_LABELS`; enum in `crates/api-types`) |
+| ledger (`ResourceKind`) | 10 | `crates/residency/src/lib.rs:61-119` (`ALL`, `label`) |
+| job (`JobKind`) | 12 | `metrics.rs:148-161` (`JOB_KIND_LABELS`) |
+| download (`DownloadKind`) | 4 | `crates/server/src/downloads/metrics.rs:7-25` (`KIND_LABELS`, `kind_slot`) |
+
+`embedding` is a model kind while `embed` is the ledger kind, and the `ocr`
+label exists in both the model and ledger namespaces with different meanings —
+so a cross-family join on `kind=` mixes namespaces and is always wrong.
+
+Drift rules when something new is added:
+
+- A new route must enter the `ROUTES` table; a dynamic route also needs a
+  `route_label` template arm, or its traffic counts under `other`
+  (`metrics.rs:42-88,400-453`). Unlisted status codes also collapse to
+  `other` (`metrics.rs:90-91`).
+- A new `ModelKind` or `DownloadKind` needs a `kind_slot` arm; the label
+  arrays are the cardinality bound, so series counts stay fixed.
+- A new `JobKind` label is only a string filter in `note_job_started`
+  (`metrics.rs:506-513`): a caller passing an unlisted string is silently
+  uncounted.
+
+The ledger `reason="committed"` series is the sum of admission-time estimates
+held by live leases, never a device measurement (see the resource-ledger
+readout above). A `0` series is not a capability signal — compare the
+`features.*` flags and `queue.kinds[].reserved` in `GET /v1/capabilities`
+instead (`routes/capabilities.rs:480-498`).
+
 ## Observed outbound limits
 
 See [outbound timeouts](outbound-timeouts.md) for the timeout and cancellation
