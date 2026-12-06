@@ -55,7 +55,7 @@ impl SttPipeline for RecordingStt {
 }
 
 /// A multipart POST to `path` carrying the WAV fixture plus `fields`.
-fn multipart(path: &str, fields: serde_json::Value) -> WireRequest {
+fn multipart(path: &str, fields: &serde_json::Value) -> WireRequest {
     serde_json::from_value(json!({
         "method": "POST",
         "path": path,
@@ -80,14 +80,14 @@ async fn translations_run_the_translate_task_with_no_language() {
     config.stt = stt.clone();
     let server = TestServer::start(salvo_app::router(&Arc::new(config))).await;
 
-    let translated = send(&server, &multipart("/v1/audio/translations", json!({}))).await;
+    let translated = send(&server, &multipart("/v1/audio/translations", &json!({}))).await;
     assert_eq!(translated.status, reqwest::StatusCode::OK);
     let body: serde_json::Value = serde_json::from_slice(&translated.body).expect("JSON body");
     assert_eq!(body["text"], "stub transcription");
 
     let transcribed = send(
         &server,
-        &multipart("/v1/audio/transcriptions", json!({ "language": "fr" })),
+        &multipart("/v1/audio/transcriptions", &json!({ "language": "fr" })),
     )
     .await;
     assert_eq!(transcribed.status, reqwest::StatusCode::OK);
