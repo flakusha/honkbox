@@ -236,7 +236,7 @@ async fn post_rag_ingest(req: &mut Request, depot: &mut Depot, res: &mut Respons
         Ok(body) => body,
         Err(error) => return bad_request(res, error),
     };
-    respond(res, rag::post_ingest(&config(depot), body));
+    respond(res, rag::post_ingest(&config(depot), &body));
 }
 
 #[salvo::handler]
@@ -245,7 +245,7 @@ async fn post_rag_query(req: &mut Request, depot: &mut Depot, res: &mut Response
         Ok(body) => body,
         Err(error) => return bad_request(res, error),
     };
-    respond(res, rag::post_query(&config(depot), body));
+    respond(res, rag::post_query(&config(depot), &body));
 }
 
 #[salvo::handler]
@@ -254,7 +254,7 @@ async fn post_rag_eval(req: &mut Request, depot: &mut Depot, res: &mut Response)
         Ok(body) => body,
         Err(error) => return bad_request(res, error),
     };
-    respond(res, rag::post_eval(&config(depot), body));
+    respond(res, rag::post_eval(&config(depot), &body));
 }
 
 #[salvo::handler]

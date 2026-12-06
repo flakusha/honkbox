@@ -108,8 +108,8 @@ fn report_dto(report: &EvalReport) -> RagEvalReport {
 
 /// `POST /v1/rag/ingest`: chunk, embed in bounded batches and save a new
 /// versioned index. An existing id is refused unless it is deleted first.
-pub(crate) fn post_ingest(config: &AppConfig, body: Vec<u8>) -> Response {
-    let request: RagIngestRequest = match serde_json::from_slice(&body) {
+pub(crate) fn post_ingest(config: &AppConfig, body: &[u8]) -> Response {
+    let request: RagIngestRequest = match serde_json::from_slice(body) {
         Ok(request) => request,
         Err(error) => return bad_json(&error),
     };
@@ -169,8 +169,8 @@ pub(crate) fn post_ingest(config: &AppConfig, body: Vec<u8>) -> Response {
 
 /// `POST /v1/rag/query`: hybrid retrieval, optional rerank, bounded prompt,
 /// cited answer and the honesty label the answer deserves.
-pub(crate) fn post_query(config: &AppConfig, body: Vec<u8>) -> Response {
-    let request: RagQueryRequest = match serde_json::from_slice(&body) {
+pub(crate) fn post_query(config: &AppConfig, body: &[u8]) -> Response {
+    let request: RagQueryRequest = match serde_json::from_slice(body) {
         Ok(request) => request,
         Err(error) => return bad_json(&error),
     };
@@ -290,14 +290,14 @@ fn query_response(
             cited: outcome.cited,
             label: outcome.label.to_owned(),
             reranked: outcome.reranked,
-            embedding: identity_dto(&identity),
+            embedding: identity_dto(identity),
         },
     )
 }
 
 /// `POST /v1/rag/eval`: run the labelled 30-query gate and store its evidence.
-pub(crate) fn post_eval(config: &AppConfig, body: Vec<u8>) -> Response {
-    let request: RagEvalRequest = match serde_json::from_slice(&body) {
+pub(crate) fn post_eval(config: &AppConfig, body: &[u8]) -> Response {
+    let request: RagEvalRequest = match serde_json::from_slice(body) {
         Ok(request) => request,
         Err(error) => return bad_json(&error),
     };
