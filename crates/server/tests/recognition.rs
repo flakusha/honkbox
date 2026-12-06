@@ -199,6 +199,10 @@ async fn barcode_round_trip_recovers_payload() {
         json!({"kind": "barcode", "image": qr_data_uri(payload)}),
     )
     .await;
+    assert!(
+        !body.to_string().contains("x-job-id"),
+        "no slot registration"
+    );
     assert_eq!(status, StatusCode::OK, "body: {body}");
     assert_eq!(body["kind"], "barcode");
     assert_eq!(body["engine"]["id"], "rxing");
@@ -233,6 +237,10 @@ async fn unknown_engine_is_a_named_501() {
         }),
     )
     .await;
+    assert!(
+        !body.to_string().contains("x-job-id"),
+        "no slot registration"
+    );
     assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "body: {body}");
     assert_eq!(error_code(&body), "recognition_engine_unsupported");
 }
@@ -252,6 +260,10 @@ async fn vlm_engine_without_vision_model_is_named_501() {
         }),
     )
     .await;
+    assert!(
+        !body.to_string().contains("x-job-id"),
+        "no slot registration"
+    );
     assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "body: {body}");
     assert_eq!(error_code(&body), "recognition_engine_unsupported");
     assert!(
@@ -280,6 +292,10 @@ async fn no_barcode_is_a_clean_empty_result() {
         )}),
     )
     .await;
+    assert!(
+        !body.to_string().contains("x-job-id"),
+        "no slot registration"
+    );
     assert_eq!(status, StatusCode::OK, "body: {body}");
     assert_eq!(body["pages"].as_array().expect("pages").len(), 0);
 }
@@ -296,6 +312,10 @@ async fn invalid_requests_carry_named_codes() {
         json!({"kind": "telepathy", "image": "data:image/png;base64,aGk="}),
     )
     .await;
+    assert!(
+        !body.to_string().contains("x-job-id"),
+        "no slot registration"
+    );
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(error_code(&body), "invalid_recognize_request");
     // Unknown field → same rejection class (deny_unknown_fields).
@@ -348,6 +368,10 @@ async fn undecodable_container_is_invalid_input() {
         )}),
     )
     .await;
+    assert!(
+        !body.to_string().contains("x-job-id"),
+        "no slot registration"
+    );
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(error_code(&body), "invalid_recognize_input");
 }
@@ -364,6 +388,10 @@ async fn unserved_kind_is_named_501_matching_capabilities() {
         json!({"kind": "ocr", "image": "data:image/png;base64,aGk="}),
     )
     .await;
+    assert!(
+        !body.to_string().contains("x-job-id"),
+        "no slot registration"
+    );
     if honkbox_recognition_worker::BARCODE_COMPILED {
         // rxing serves only barcode: OCR is the named 501.
         assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "body: {body}");
@@ -412,6 +440,10 @@ async fn face_kind_without_wired_backend_is_named_501_matching_capabilities() {
         json!({"kind": "face", "image": "data:image/png;base64,aGk="}),
     )
     .await;
+    assert!(
+        !body.to_string().contains("x-job-id"),
+        "no slot registration"
+    );
     assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "body: {body}");
     assert_eq!(error_code(&body), "face_unsupported");
     assert!(

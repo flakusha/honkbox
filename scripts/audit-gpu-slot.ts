@@ -66,6 +66,14 @@ const GATED_BEFORE_SLOT: Record<string, string> = {
   // parsing, before a job is registered or the slot is touched (the test
   // pins the absent X-Job-Id).
   "salvo_middleware.rs:salvo_openscad_malformed_json_uses_the_typed_error_envelope": "x-job-id",
+  "recognition.rs:barcode_round_trip_recovers_payload": "x-job-id",
+  "recognition.rs:unknown_engine_is_a_named_501": "x-job-id",
+  "recognition.rs:vlm_engine_without_vision_model_is_named_501": "x-job-id",
+  "recognition.rs:no_barcode_is_a_clean_empty_result": "x-job-id",
+  "recognition.rs:invalid_requests_carry_named_codes": "x-job-id",
+  "recognition.rs:undecodable_container_is_invalid_input": "x-job-id",
+  "recognition.rs:unserved_kind_is_named_501_matching_capabilities": "x-job-id",
+  "recognition.rs:face_kind_without_wired_backend_is_named_501_matching_capabilities": "x-job-id",
 };
 
 const FN_RE = /^(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+([A-Za-z0-9_]+)/gm;
