@@ -2950,7 +2950,6 @@ export type RecognitionFeature = {
    */
   face: boolean;
 };
-
 export type OcrRecognitionCapability = {
   /**
    * At least one OCR engine can serve `kind=ocr` right now.
