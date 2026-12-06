@@ -1,6 +1,6 @@
 # FEAT: Blender rigging and skinning jobs
 
-Status: done
+Status: Done
 **Scope:** 3D/assets external-tool jobs and bundles: render-critique-loop, splat-turntable-job, model-bundle-validation, blender-rigging, polyhaven-cc0-seed-library
 Priority: P2
 Epic: epic-blender-assets
@@ -25,3 +25,5 @@ Resources: per-job temp `.blend` files; no shared Blender process
 
 Automatic rigs are labelled base meshes: no hero-character or animation-ready
 claim; shoulder/neck/face hand-tweaking remains the artist's job.
+
+**Resolved:** 2026-12-06 registry-driven close: git issue db24bd3 (registry tip: 4b09e1b1 Konstantin Fedotov Close issue)

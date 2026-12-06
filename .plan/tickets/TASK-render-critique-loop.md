@@ -1,6 +1,6 @@
 # TASK: Fixed multi-view render and typed critique replay
 
-Status: done
+Status: Done
 **Scope:** 3D/assets external-tool jobs and bundles: render-critique-loop, splat-turntable-job, model-bundle-validation, blender-rigging, polyhaven-cc0-seed-library
 Priority: P1
 Epic: epic-model-feedback
@@ -84,3 +84,5 @@ No autonomous/unbounded loop, agent framework, persistent agent memory,
 loop-lore state ownership, GUI automation, arbitrary tool use, ComfyUI rewrite,
 model download, hosted critic dependency, scene editor, training, rigging,
 bake/export/OIIO duplication, or cross-renderer byte equality.
+
+**Resolved:** 2026-12-06 registry-driven close: git issue a8c556c (registry tip: 202f6ae7 Konstantin Fedotov Close issue)

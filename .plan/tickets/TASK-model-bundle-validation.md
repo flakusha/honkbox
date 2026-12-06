@@ -1,6 +1,6 @@
 # TASK: Model bundle validation gate
 
-Status: done
+Status: Done
 **Scope:** 3D/assets external-tool jobs and bundles: render-critique-loop, splat-turntable-job, model-bundle-validation, blender-rigging, polyhaven-cc0-seed-library
 Priority: P2
 Epic: epic-model-feedback
@@ -23,3 +23,5 @@ Resources: per-test bundle dirs; no shared validator cache
 
 A malformed or unsupported bundle fails with a named error before engine import;
 no validator dependency enters `Cargo.toml`.
+
+**Resolved:** 2026-12-06 registry-driven close: git issue cd2c1b4 (registry tip: 5eb08865 Konstantin Fedotov Close issue)

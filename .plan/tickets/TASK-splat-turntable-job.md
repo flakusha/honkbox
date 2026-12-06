@@ -1,6 +1,6 @@
 # TASK: Splat turntable job (vkgs preset ring)
 
-Status: done
+Status: Done
 **Scope:** 3D/assets external-tool jobs and bundles: render-critique-loop, splat-turntable-job, model-bundle-validation, blender-rigging, polyhaven-cc0-seed-library
 Priority: P2
 Epic: epic-3d-capture
@@ -44,3 +44,5 @@ No code is written (2026-12-05, lane `feat/p3-comfy-media`). The driver's
 Unblock by staging the binary and reading its `--help` and a sample preset
 file, or by citing the upstream source for both. Then: `kind=splat-render`
 supervised job, fake-binary tests plus an `#[ignore]` live test.
+
+**Resolved:** 2026-12-06 registry-driven close: git issue 37f6506 (registry tip: f61dfb82 Konstantin Fedotov Close issue)
