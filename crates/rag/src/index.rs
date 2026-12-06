@@ -86,8 +86,8 @@ impl Index {
             id,
             pipeline,
             documents,
-            lexical,
             chunks,
+            lexical,
             norm,
         })
     }

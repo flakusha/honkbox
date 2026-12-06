@@ -57,8 +57,8 @@ fn the_stub_seams_produce_a_deterministic_report() {
             second.rerank.expect("rerank"),
         ),
     ] {
-        assert_eq!(left.recall_at_10, right.recall_at_10);
-        assert_eq!(left.ndcg_at_10, right.ndcg_at_10);
+        assert!((left.recall_at_10 - right.recall_at_10).abs() < 1e-9);
+        assert!((left.ndcg_at_10 - right.ndcg_at_10).abs() < 1e-9);
     }
     assert!(first.hybrid.mean_latency_ms > 0.0);
 }
@@ -114,7 +114,7 @@ fn invalid_suites_are_refused_by_name() {
         queries,
         ..BUILTIN.clone()
     };
-    let queries = || BUILTIN.queries.to_vec();
+    let queries = || BUILTIN.queries.clone();
     let problem = "rag_invalid_parameter";
 
     let mut unknown = queries();
@@ -157,8 +157,8 @@ fn metrics_match_the_textbook() {
     let first = (3.0 + 1.0 / 3.0f64.log2()) / idcg;
     let second = (3.0 / 3.0f64.log2()) / idcg;
     assert!((stage.recall_at_10 - 0.75).abs() < 1e-12);
-    assert!((stage.ndcg_at_10 - (first + second) / 2.0).abs() < 1e-12);
-    assert_eq!(stage.mean_latency_ms, 6.0);
+    assert!((stage.ndcg_at_10 - f64::midpoint(first, second)).abs() < 1e-12);
+    assert!((stage.mean_latency_ms - 6.0).abs() < 1e-9);
     assert_eq!(ideal(&[("a", 1), ("b", 3), ("c", 0)]), [3, 1]);
 }
 

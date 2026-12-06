@@ -76,7 +76,7 @@ fn every_variant_has_its_stable_code() {
 #[test]
 fn codes_are_unique() {
     let all = all();
-    let codes: HashSet<&str> = all.iter().map(|error| error.code()).collect();
+    let codes: HashSet<&str> = all.iter().map(super::RagError::code).collect();
     assert_eq!(codes.len(), all.len());
 }
 

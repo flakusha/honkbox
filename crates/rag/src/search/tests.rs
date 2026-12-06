@@ -60,7 +60,7 @@ fn lexical_and_vector_lists_are_fused_by_reciprocal_rank() {
         evaluate_fused(None, Some(2)),
         evaluate_fused(None, Some(3)),
     ];
-    assert_eq!(expected[1], 1.0 / (RRF_K + 1.0));
+    assert!((expected[1] - 1.0 / (RRF_K + 1.0)).abs() < 1e-9);
     for (hit, expected) in hits.iter().zip(expected) {
         assert!(
             (hit.score - expected).abs() < 1e-6,
@@ -94,8 +94,8 @@ fn equal_scores_break_ties_by_chunk_id() {
     // No lexical hit for the query, identical vectors: position decides.
     let hits = index.search("???", &[0.5, 0.0], 2).unwrap();
     assert_eq!(ids(&hits), ["d0#0", "d1#0"]);
-    assert_eq!(hits[0].score, evaluate_fused(None, Some(1)));
-    assert_eq!(hits[1].score, evaluate_fused(None, Some(2)));
+    assert!((hits[0].score - evaluate_fused(None, Some(1))).abs() < 1e-9);
+    assert!((hits[1].score - evaluate_fused(None, Some(2))).abs() < 1e-9);
 }
 
 #[test]
@@ -126,8 +126,8 @@ fn reranker_scores_reorder_candidates_and_replace_their_scores() {
     assert!(fused.windows(2).all(|pair| pair[0] >= pair[1]));
     index.rerank(&mut hits, &[0.1, 0.9, 0.5, 0.9]).unwrap();
     assert_eq!(ids(&hits), ["d0#0", "d3#0", "d1#0", "d2#0"]);
-    assert_eq!(hits[0].score, 0.9);
-    assert_eq!(hits[1].score, 0.9);
+    assert!((hits[0].score - 0.9).abs() < 1e-9);
+    assert!((hits[1].score - 0.9).abs() < 1e-9);
 }
 
 #[test]
@@ -170,7 +170,10 @@ fn query_vectors_are_scaled_by_the_index_norm_after_shape_checks() {
     let index = toy();
     let mut vector = [3.0, 0.0, 0.0];
     index.normalize_query(&mut vector).unwrap();
-    assert_eq!(vector, [3.0, 0.0, 0.0], "the toy norm is exactly 1");
+    assert!(
+        (vector[0] - 3.0).abs() < 1e-9 && vector[1].abs() < 1e-9 && vector[2].abs() < 1e-9,
+        "the toy norm is exactly 1"
+    );
     let code = |vector: &mut [f32]| index.normalize_query(vector).unwrap_err().code();
     assert_eq!(code(&mut [1.0, 0.0]), "rag_embedding_dimension_mismatch");
     assert_eq!(code(&mut [f32::NAN, 0.0, 0.0]), "rag_embedding_invalid");

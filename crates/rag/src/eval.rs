@@ -107,8 +107,8 @@ where
     E: FnMut(&[String]) -> Result<Vec<Vec<f32>>, RagError>,
 {
     validate_suite(suite)?;
-    let pipeline =
-        PipelineVersions::new(embedding.clone()).with_reranker(reranker.map(|r| r.identity()));
+    let pipeline = PipelineVersions::new(embedding.clone())
+        .with_reranker(reranker.map(super::seams::Reranker::identity));
     let mut builder = IndexBuilder::new(EVAL_INDEX_ID, pipeline, suite.documents.clone())?;
     while let Some(texts) = builder.next_batch() {
         builder.push(embed(&texts)?)?;
@@ -153,7 +153,7 @@ where
         embedding,
         hybrid: hybrid.stage(),
         rerank: reranker.map(|_| rerank.stage()),
-        reranker: reranker.map(|r| r.identity()),
+        reranker: reranker.map(super::seams::Reranker::identity),
         gate: EvalGate::NotEvaluated,
     };
     Ok(report.with_verdict())
@@ -291,7 +291,7 @@ fn validate_suite(suite: &Suite) -> Result<(), RagError> {
         } else if labelled.query.trim().is_empty() {
             Some(format!("query {:?} is blank", labelled.id))
         } else {
-            bad_grades(&labelled, &known)
+            bad_grades(labelled, &known)
         };
         if let Some(problem) = problem {
             return Err(RagError::InvalidParameter(format!(

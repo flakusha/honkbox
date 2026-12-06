@@ -82,14 +82,14 @@ struct IndexFile<'a> {
 /// fields are corruption), then the version and consistency checks.
 /// Nothing is migrated or re-interpreted.
 pub(crate) fn read_index(file: &Path, id: &str) -> Result<IndexRecord, RagError> {
-    let size = fs::metadata(file).map_err(io_error)?.len();
+    let size = fs::metadata(file).map_err(|error| io_error(&error))?.len();
     if size > MAX_INDEX_BYTES {
         return Err(RagError::CorruptIndex(format!(
             "{} is {size} bytes; at most {MAX_INDEX_BYTES}",
             file.display()
         )));
     }
-    let bytes = fs::read(file).map_err(io_error)?;
+    let bytes = fs::read(file).map_err(|error| io_error(&error))?;
     let record: IndexRecord = serde_json::from_slice(&bytes).map_err(|source| {
         RagError::CorruptIndex(format!("{} is not a rag index: {source}", file.display()))
     })?;

@@ -103,17 +103,17 @@ pub fn pack(
 ) -> Result<(Prompt, Vec<bool>), RagError> {
     let mut user = format!("Question:\n{query}\n{HEADER}");
     let base = user.chars().count();
-    let mut used = 0usize;
+    let mut consumed = 0usize;
     let mut packed = 0u32;
     let mut included = Vec::with_capacity(passages.len());
     for passage in passages {
         let block = passage_block(passage, nonce);
         let size = block.chars().count();
-        let fits = used + size <= budget.max_context_chars
-            && base + used + size <= budget.max_prompt_chars;
+        let fits = consumed + size <= budget.max_context_chars
+            && base + consumed + size <= budget.max_prompt_chars;
         included.push(fits);
         if fits {
-            used += size;
+            consumed += size;
             packed += 1;
             user.push_str(&block);
         }

@@ -54,13 +54,14 @@ fn stub_reranker_prefers_more_query_terms_and_adjacency() {
         .unwrap();
     assert_eq!(scores.len(), 4);
     assert!(scores[0] > scores[1] && scores[1] > scores[2] && scores[2] > scores[3]);
-    assert_eq!(scores[3], 0.0);
+    assert!((scores[3] - 0.0).abs() < 1e-9);
     assert_eq!(reranker.identity(), STUB_RERANK_IDENTITY);
     assert!(
         reranker
             .score("nothing matches", &["x".to_owned()])
             .unwrap()[0]
-            == 0.0
+            .abs()
+            < 1e-9
     );
 }
 

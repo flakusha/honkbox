@@ -168,7 +168,7 @@ fn reranker_scores_reorder_citations_and_replace_their_scores() {
     )
     .unwrap();
     assert_eq!(context.citations[0].document_id, "salvo");
-    assert_eq!(context.citations[0].score, 1.0);
+    assert!((context.citations[0].score - 1.0).abs() < 1e-9);
     let scores: Vec<f32> = context
         .citations
         .iter()

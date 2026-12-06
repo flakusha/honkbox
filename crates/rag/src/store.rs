@@ -21,7 +21,7 @@ pub const EVIDENCE_FILE: &str = "eval.json";
 pub const MAX_INDEX_ID_CHARS: usize = 64;
 
 /// `io::Error` as the pipeline reports it.
-pub(crate) fn io_error(error: io::Error) -> RagError {
+pub(crate) fn io_error(error: &io::Error) -> RagError {
     RagError::Io(error.to_string())
 }
 
@@ -49,13 +49,13 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), RagError> {
     let mut part = OsString::from(path.as_os_str());
     part.push(".part");
     let part = PathBuf::from(part);
-    fs::write(&part, bytes).map_err(io_error)?;
+    fs::write(&part, bytes).map_err(|error| io_error(&error))?;
     if let Ok(file) = fs::File::open(&part) {
         let _ = file.sync_all();
     }
     if let Err(source) = fs::rename(&part, path) {
         let _ = fs::remove_file(&part);
-        return Err(io_error(source));
+        return Err(io_error(&source));
     }
     Ok(())
 }
@@ -90,7 +90,7 @@ impl IndexStore {
         if !replace && exists(&file)? {
             return Err(RagError::IndexExists(index.id().to_owned()));
         }
-        fs::create_dir_all(&dir).map_err(io_error)?;
+        fs::create_dir_all(&dir).map_err(|error| io_error(&error))?;
         index.write(&dir)
     }
 
@@ -109,7 +109,7 @@ impl IndexStore {
         if !exists(&dir)? {
             return Err(RagError::IndexNotFound(id.to_owned()));
         }
-        fs::remove_dir_all(&dir).map_err(io_error)
+        fs::remove_dir_all(&dir).map_err(|error| io_error(&error))
     }
 
     /// Stored eval evidence, `None` until the first eval run.
@@ -118,7 +118,7 @@ impl IndexStore {
         if !exists(&file)? {
             return Ok(None);
         }
-        let bytes = fs::read(&file).map_err(io_error)?;
+        let bytes = fs::read(&file).map_err(|error| io_error(&error))?;
         let report = serde_json::from_slice(&bytes).map_err(|source| {
             RagError::CorruptIndex(format!(
                 "{} is not an eval report: {source}",
@@ -130,7 +130,7 @@ impl IndexStore {
 
     /// Persist `report` as evidence (`.part` → fsync → rename).
     pub fn save_evidence(&self, report: &EvalReport) -> Result<(), RagError> {
-        fs::create_dir_all(&self.root).map_err(io_error)?;
+        fs::create_dir_all(&self.root).map_err(|error| io_error(&error))?;
         let bytes =
             serde_json::to_vec(report).map_err(|source| RagError::Encode(source.to_string()))?;
         write_atomic(&self.root.join(EVIDENCE_FILE), &bytes)
@@ -143,7 +143,7 @@ fn exists(path: &Path) -> Result<bool, RagError> {
     match fs::metadata(path) {
         Ok(_) => Ok(true),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(io_error(error)),
+        Err(error) => Err(io_error(&error)),
     }
 }
 
