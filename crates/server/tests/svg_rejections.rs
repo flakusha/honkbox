@@ -217,7 +217,7 @@ async fn doctype_svg_reports_doctype() {
 /// An oversized element tree names the broken limit.
 #[tokio::test]
 async fn oversized_svg_reports_the_limit() {
-    let rects = "<rect width=\"1\" height=\"1\"/>".repeat(100_001);
+    let rects = "<a/>".repeat(100_001);
     let source =
         format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4\" height=\"3\">{rects}</svg>");
     let (status, body) = post_svg(&source, "svg-vocab-elements", "elements").await;
