@@ -3,7 +3,7 @@
 //!
 //! CPU-only, tokio-free, std (+ `serde` for the wire DTOs). `barcode`
 //! (default) pulls in `rxing`; non-default features add pure-Rust
-//! `ocrs`/`rten` OCR, PP-OCR ONNX (`ocr-onnx`) and MobileNet tagging (`tag`).
+//! `ocrs`/`rten` OCR, PP-OCR ONNX (`ocr-onnx`) and `MobileNet` tagging (`tag`).
 //! Stubs keep builds without a compiled backend honest.
 
 use std::fmt;

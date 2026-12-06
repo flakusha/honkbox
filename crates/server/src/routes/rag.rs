@@ -63,6 +63,7 @@ fn error_response(error: RagError) -> Response {
         | RagError::Answer(_)
         | RagError::Io(_)
         | RagError::Encode(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        _ => StatusCode::INTERNAL_SERVER_ERROR,
     };
     let code = error.code();
     openai_error_response(status, error.detail(), Some(code))
