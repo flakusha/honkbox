@@ -435,7 +435,7 @@ fn label_values<'a>(body: &'a str, family: &str, label: &str) -> Vec<&'a str> {
         .lines()
         .filter(|line| line.starts_with(&family_prefix))
         .filter_map(|line| {
-            let labels = line.split_once('{')?.1.split_once('}')?.0;
+            let labels = line.split_once('{')?.1.rsplit_once('}')?.0;
             labels
                 .split(',')
                 .find_map(|part| part.strip_prefix(label_prefix.as_str()))
@@ -508,7 +508,7 @@ fn served_exposition_has_closed_label_vocabularies() {
         "honkbox_swap_evictions_total",
         "honkbox_cache_hits_total",
         "honkbox_cache_misses_total",
-        "honkbox_model_load_duration_seconds",
+        "honkbox_model_load_duration_seconds_count",
     ] {
         assert_label_vocabulary(&body, family, "kind", &EXPECTED_MODEL_KINDS);
     }
@@ -559,8 +559,8 @@ fn served_exposition_has_closed_label_vocabularies() {
         "honkbox_ledger_admissions_total",
         "honkbox_ledger_queue_evictions_total",
         "honkbox_ledger_oom_near_misses_total",
-        "honkbox_ledger_queue_wait_seconds",
-        "honkbox_ledger_lease_hold_seconds",
+        "honkbox_ledger_queue_wait_seconds_count",
+        "honkbox_ledger_lease_hold_seconds_count",
         "honkbox_ledger_rejections_total",
     ] {
         assert_label_vocabulary(&body, family, "kind", &EXPECTED_LEDGER_KINDS);

@@ -22,6 +22,9 @@ mod catalog;
 #[path = "../src/config.rs"]
 #[allow(dead_code)]
 mod config;
+#[path = "../src/downloads.rs"]
+#[allow(dead_code)]
+mod downloads;
 #[path = "../src/jobs.rs"]
 #[allow(dead_code)]
 mod jobs;

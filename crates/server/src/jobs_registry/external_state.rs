@@ -1,6 +1,6 @@
 //! Named lifecycle for honkbox-owned records of externally driven work.
 //!
-//! loop-lore executes ComfyUI workflows outside honkbox; honkbox still owns
+//! loop-lore executes `ComfyUI` workflows outside honkbox; honkbox still owns
 //! the job record. The registry's built-in phases are derived from the cancel
 //! token at snapshot time and have no transition-order validation. This
 //! module adds the closed state vocabulary and rejects illegal pairs before
@@ -104,6 +104,7 @@ pub(crate) struct ExternalTransitionError {
 impl ExternalTransitionError {
     /// Named error code served to callers; never changes with wording.
     #[must_use]
+    #[allow(clippy::unused_self)] // callers use the method shape on a typed error
     pub(crate) fn code(&self) -> &'static str {
         "job_illegal_transition"
     }
