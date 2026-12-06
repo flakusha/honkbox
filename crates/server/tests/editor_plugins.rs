@@ -100,7 +100,7 @@ fn fixture_source(relative: &str) -> String {
     let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("assets")
         .join(relative);
-    std::fs::read_to_string(&path).unwrap_or_else(|err| panic!("read {path:?}: {err}"))
+    std::fs::read_to_string(&path).unwrap_or_else(|err| panic!("read {}: {err}", path.display()))
 }
 
 fn fresh_data_dir(tag: &str) -> std::path::PathBuf {
