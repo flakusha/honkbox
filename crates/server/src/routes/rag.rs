@@ -108,6 +108,12 @@ fn report_dto(report: &EvalReport) -> RagEvalReport {
 
 /// `POST /v1/rag/ingest`: chunk, embed in bounded batches and save a new
 /// versioned index. An existing id is refused unless it is deleted first.
+#[utoipa::path(
+    post,
+    path = "/v1/rag/ingest",
+    request_body = RagIngestRequest,
+    responses((status = 200, description = "Indexed document version", body = RagIngestResponse))
+)]
 pub(crate) fn post_ingest(config: &AppConfig, body: &[u8]) -> Response {
     let request: RagIngestRequest = match serde_json::from_slice(body) {
         Ok(request) => request,
@@ -169,6 +175,12 @@ pub(crate) fn post_ingest(config: &AppConfig, body: &[u8]) -> Response {
 
 /// `POST /v1/rag/query`: hybrid retrieval, optional rerank, bounded prompt,
 /// cited answer and the honesty label the answer deserves.
+#[utoipa::path(
+    post,
+    path = "/v1/rag/query",
+    request_body = RagQueryRequest,
+    responses((status = 200, description = "Cited answer", body = RagQueryResponse))
+)]
 pub(crate) fn post_query(config: &AppConfig, body: &[u8]) -> Response {
     let request: RagQueryRequest = match serde_json::from_slice(body) {
         Ok(request) => request,
@@ -296,6 +308,12 @@ fn query_response(
 }
 
 /// `POST /v1/rag/eval`: run the labelled 30-query gate and store its evidence.
+#[utoipa::path(
+    post,
+    path = "/v1/rag/eval",
+    request_body = RagEvalRequest,
+    responses((status = 200, description = "Evaluation evidence", body = RagEvalReport))
+)]
 pub(crate) fn post_eval(config: &AppConfig, body: &[u8]) -> Response {
     let request: RagEvalRequest = match serde_json::from_slice(body) {
         Ok(request) => request,
@@ -323,6 +341,12 @@ pub(crate) fn post_eval(config: &AppConfig, body: &[u8]) -> Response {
 }
 
 /// `GET /v1/rag/indexes/{id}`: the stored version and pipeline identity.
+#[utoipa::path(
+    get,
+    path = "/v1/rag/indexes/{id}",
+    params(("id" = String, Path, description = "Index id")),
+    responses((status = 200, description = "Stored index status", body = RagIndexStatus))
+)]
 pub(crate) fn get_index(config: &AppConfig, id: String) -> Response {
     let Some(data_dir) = config.data_dir.as_deref() else {
         return no_data_dir();

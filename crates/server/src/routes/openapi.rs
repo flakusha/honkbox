@@ -1,4 +1,5 @@
 // The derive consumes every handler's generated `__path_*` symbol.
+use super::rag::{__path_get_index, __path_post_eval, __path_post_ingest, __path_post_query};
 #[allow(clippy::wildcard_imports)]
 use super::*;
 use honkbox_api_types::{
@@ -128,6 +129,10 @@ pub struct EmbeddedUi;
         get_queue,
         post_rerank,
         post_rerank_slash,
+        post_ingest,
+        post_query,
+        post_eval,
+        get_index,
         post_fizgig_train,
         get_fizgig_job,
         cancel_fizgig_job,

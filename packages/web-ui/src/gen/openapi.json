@@ -3101,6 +3101,123 @@
         }
       }
     },
+    "/v1/rag/eval": {
+      "post": {
+        "tags": [],
+        "summary": "`POST /v1/rag/eval`: run the labelled 30-query gate and store its evidence.",
+        "operationId": "post_eval",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RagEvalRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Evaluation evidence",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RagEvalReport"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/rag/indexes/{id}": {
+      "get": {
+        "tags": [],
+        "summary": "`GET /v1/rag/indexes/{id}`: the stored version and pipeline identity.",
+        "operationId": "get_index",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Index id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Stored index status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RagIndexStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/rag/ingest": {
+      "post": {
+        "tags": [],
+        "summary": "`POST /v1/rag/ingest`: chunk, embed in bounded batches and save a new\nversioned index. An existing id is refused unless it is deleted first.",
+        "operationId": "post_ingest",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RagIngestRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Indexed document version",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RagIngestResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/rag/query": {
+      "post": {
+        "tags": [],
+        "summary": "`POST /v1/rag/query`: hybrid retrieval, optional rerank, bounded prompt,\ncited answer and the honesty label the answer deserves.",
+        "operationId": "post_query",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RagQueryRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Cited answer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RagQueryResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/recognize": {
       "post": {
         "tags": [],
@@ -7213,6 +7330,7 @@
           "openscad",
           "artifact_delivery",
           "rerank",
+          "rag",
           "python_sidecar",
           "fizgig",
           "texture_postprocess",
@@ -7277,6 +7395,10 @@
           "python_sidecar": {
             "type": "boolean",
             "description": "Python sidecar surface: whether a Python worker sidecar is\navailable to this build."
+          },
+          "rag": {
+            "type": "boolean",
+            "description": "Local RAG surface (`/v1/rag`): the index/query/eval routes are mounted.\nAnswers are labelled `stub` until real model seams replace the\ndeterministic local embedder, reranker and answerer."
           },
           "realtime": {
             "$ref": "#/components/schemas/RealtimeTransport",
@@ -9903,6 +10025,27 @@
           }
         }
       },
+      "OcrRecognitionCapability": {
+        "type": "object",
+        "description": "OCR half of [`RecognitionFeature`]. The nested `engines` list is the\ncapability source clients should use before sending an `engine` override;\n`vlm-mtmd` is present only when a vision-capable model exists.",
+        "required": [
+          "available",
+          "engines"
+        ],
+        "properties": {
+          "available": {
+            "type": "boolean",
+            "description": "At least one OCR engine can serve `kind=ocr` right now."
+          },
+          "engines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RecognitionEngineMeta"
+            },
+            "description": "Engines in stable order, each carrying its honest `bbox_support`."
+          }
+        }
+      },
       "OcrRegion": {
         "type": "object",
         "description": "One OCR region. A PDF text layer has no boxes, so `bbox` is optional;\n`confidence` is absent because `ocrs` 0.14 emits no score (never guessed).",
@@ -11147,6 +11290,452 @@
           }
         }
       },
+      "RagAnswer": {
+        "type": "object",
+        "description": "Generated answer and the backend that produced it.",
+        "required": [
+          "text",
+          "backend",
+          "tokens"
+        ],
+        "properties": {
+          "backend": {
+            "type": "string",
+            "description": "Backend identity; a `stub-` prefix means placeholder output."
+          },
+          "text": {
+            "type": "string",
+            "description": "Answer text, with `[n]` citations where the model used them."
+          },
+          "tokens": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Tokens generated.",
+            "minimum": 0
+          }
+        }
+      },
+      "RagCitation": {
+        "type": "object",
+        "description": "One cited chunk: enough to open the exact source span.",
+        "required": [
+          "rank",
+          "chunk_id",
+          "document_id",
+          "source",
+          "ordinal",
+          "char_start",
+          "char_end",
+          "score",
+          "in_context"
+        ],
+        "properties": {
+          "char_end": {
+            "type": "integer",
+            "description": "Character end (exclusive) of the exact span.",
+            "minimum": 0
+          },
+          "char_start": {
+            "type": "integer",
+            "description": "Character start of the exact span.",
+            "minimum": 0
+          },
+          "chunk_id": {
+            "type": "string",
+            "description": "Chunk id (`<document id>#<ordinal>`)."
+          },
+          "document_id": {
+            "type": "string",
+            "description": "Document the chunk came from."
+          },
+          "excluded_reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why it was left out (`null` when it entered)."
+          },
+          "in_context": {
+            "type": "boolean",
+            "description": "Whether the chunk text entered the prompt."
+          },
+          "ordinal": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Chunk position within its document.",
+            "minimum": 0
+          },
+          "rank": {
+            "type": "integer",
+            "description": "Rank for this question, starting at 1 (its `[n]`).",
+            "minimum": 0
+          },
+          "score": {
+            "type": "number",
+            "format": "float",
+            "description": "Fused or reranked score."
+          },
+          "source": {
+            "type": "string",
+            "description": "Source reference as ingested."
+          }
+        }
+      },
+      "RagDocument": {
+        "type": "object",
+        "description": "One source document handed to `POST /v1/rag/ingest`.",
+        "required": [
+          "id",
+          "source",
+          "text"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Stable id, unique inside the index; chunk ids are `<id>#<ordinal>`."
+          },
+          "source": {
+            "type": "string",
+            "description": "Citation source (URI, path or title), carried verbatim."
+          },
+          "text": {
+            "type": "string",
+            "description": "Plain text to chunk and embed."
+          }
+        },
+        "additionalProperties": false
+      },
+      "RagEmbeddingIdentity": {
+        "type": "object",
+        "description": "Model/backend pair that produced an index's vectors.",
+        "required": [
+          "model",
+          "backend"
+        ],
+        "properties": {
+          "backend": {
+            "type": "string",
+            "description": "Backend that ran the model (`stub-embed` on the local stub seam)."
+          },
+          "model": {
+            "type": "string",
+            "description": "Registry slug or model name."
+          }
+        },
+        "additionalProperties": false
+      },
+      "RagEvalGate": {
+        "type": "string",
+        "description": "Verdict of the labelled local eval.",
+        "enum": [
+          "not_evaluated",
+          "failed",
+          "passed"
+        ]
+      },
+      "RagEvalReport": {
+        "type": "object",
+        "description": "Evidence stored at `<data_dir>/rag/eval.json`.",
+        "required": [
+          "suite",
+          "queries",
+          "embedding",
+          "hybrid",
+          "gate"
+        ],
+        "properties": {
+          "embedding": {
+            "$ref": "#/components/schemas/RagEmbeddingIdentity",
+            "description": "Embedder the suite ran with."
+          },
+          "gate": {
+            "$ref": "#/components/schemas/RagEvalGate",
+            "description": "Verdict."
+          },
+          "hybrid": {
+            "$ref": "#/components/schemas/RagEvalStage",
+            "description": "Plain hybrid retrieval."
+          },
+          "queries": {
+            "type": "integer",
+            "description": "Number of labelled questions.",
+            "minimum": 0
+          },
+          "rerank": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RagEvalStage",
+                "description": "Hybrid plus reranker, when one ran."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reranker": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Reranker identity, when one ran."
+          },
+          "suite": {
+            "type": "string",
+            "description": "Suite name."
+          }
+        }
+      },
+      "RagEvalRequest": {
+        "type": "object",
+        "description": "Run the builtin 30-query labelled eval gate.",
+        "required": [
+          "rerank"
+        ],
+        "properties": {
+          "rerank": {
+            "type": "boolean",
+            "description": "Whether to measure the stub reranker too."
+          }
+        },
+        "additionalProperties": false
+      },
+      "RagEvalStage": {
+        "type": "object",
+        "description": "Mean metrics of one retrieval stage.",
+        "required": [
+          "recall_at_10",
+          "ndcg_at_10",
+          "mean_latency_ms"
+        ],
+        "properties": {
+          "mean_latency_ms": {
+            "type": "number",
+            "format": "double",
+            "description": "Mean wall-clock milliseconds per question."
+          },
+          "ndcg_at_10": {
+            "type": "number",
+            "format": "double",
+            "description": "Normalized discounted cumulative gain at 10."
+          },
+          "recall_at_10": {
+            "type": "number",
+            "format": "double",
+            "description": "Share of graded documents found in the top 10."
+          }
+        }
+      },
+      "RagIndexStatus": {
+        "type": "object",
+        "description": "Versioned index readout from `GET /v1/rag/indexes/{id}`.",
+        "required": [
+          "index",
+          "format_version",
+          "parser",
+          "chunker",
+          "embedding",
+          "documents",
+          "chunks"
+        ],
+        "properties": {
+          "chunker": {
+            "type": "string",
+            "description": "Chunker version recorded at build time."
+          },
+          "chunks": {
+            "type": "integer",
+            "description": "Number of chunks.",
+            "minimum": 0
+          },
+          "documents": {
+            "type": "integer",
+            "description": "Number of documents.",
+            "minimum": 0
+          },
+          "embedding": {
+            "$ref": "#/components/schemas/RagEmbeddingIdentity",
+            "description": "Embedder identity recorded at build time."
+          },
+          "format_version": {
+            "type": "integer",
+            "format": "int32",
+            "description": "On-disk format version; another version is rejected, never migrated.",
+            "minimum": 0
+          },
+          "index": {
+            "type": "string",
+            "description": "Index id."
+          },
+          "parser": {
+            "type": "string",
+            "description": "Parser version recorded at build time."
+          },
+          "reranker": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Evaluated reranker identity, when one was recorded."
+          }
+        }
+      },
+      "RagIngestRequest": {
+        "type": "object",
+        "description": "Build a versioned index under `<data_dir>/rag/<index>/`.",
+        "required": [
+          "index",
+          "documents"
+        ],
+        "properties": {
+          "documents": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RagDocument"
+            },
+            "description": "One or more source documents."
+          },
+          "index": {
+            "type": "string",
+            "description": "Lowercase index id (`a-z`, `0-9`, `-`, at most 64 characters)."
+          }
+        },
+        "additionalProperties": false
+      },
+      "RagIngestResponse": {
+        "type": "object",
+        "description": "What was stored after ingest.",
+        "required": [
+          "index",
+          "documents",
+          "chunks",
+          "embedding"
+        ],
+        "properties": {
+          "chunks": {
+            "type": "integer",
+            "description": "Number of embedded chunks.",
+            "minimum": 0
+          },
+          "documents": {
+            "type": "integer",
+            "description": "Number of accepted documents.",
+            "minimum": 0
+          },
+          "embedding": {
+            "$ref": "#/components/schemas/RagEmbeddingIdentity",
+            "description": "Identity of the embedder the index records."
+          },
+          "index": {
+            "type": "string",
+            "description": "Index id from the request."
+          }
+        }
+      },
+      "RagQueryRequest": {
+        "type": "object",
+        "description": "Ask one question against a stored index.",
+        "required": [
+          "index",
+          "query"
+        ],
+        "properties": {
+          "index": {
+            "type": "string",
+            "description": "Index to search."
+          },
+          "max_tokens": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Answer token budget, `1..=2048`; 512 when omitted.",
+            "minimum": 0
+          },
+          "query": {
+            "type": "string",
+            "description": "Question; retrieved text never becomes a system instruction."
+          },
+          "rerank": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Explicit rerank choice; eval evidence decides when omitted."
+          },
+          "top_k": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Citation count, `1..=20`; five when omitted.",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "RagQueryResponse": {
+        "type": "object",
+        "description": "One query result with citations and its honesty label.",
+        "required": [
+          "index",
+          "query",
+          "citations",
+          "cited",
+          "label",
+          "reranked",
+          "embedding"
+        ],
+        "properties": {
+          "answer": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RagAnswer",
+                "description": "Generated answer, when a backend answered."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "citations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RagCitation"
+            },
+            "description": "Top chunks in final rank order."
+          },
+          "cited": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "description": "Citation numbers the answer text actually uses."
+          },
+          "embedding": {
+            "$ref": "#/components/schemas/RagEmbeddingIdentity",
+            "description": "Embedder identity the index and query used."
+          },
+          "index": {
+            "type": "string",
+            "description": "Index that was searched."
+          },
+          "label": {
+            "type": "string",
+            "description": "`stub`, `unevaluated`, `evaluated:passed` or `evaluated:failed`."
+          },
+          "query": {
+            "type": "string",
+            "description": "Question exactly as received."
+          },
+          "reranked": {
+            "type": "boolean",
+            "description": "Whether a reranker reordered the candidates."
+          }
+        }
+      },
       "RealtimeTransport": {
         "type": "object",
         "description": "Transport capability flags: what this server's realtime surface can do.\nText JSON only in v1 (no binary/audio payload design); WebTransport\nfalls out of the same envelopes later.",
@@ -11205,6 +11794,22 @@
             "type": "string",
             "description": "Stable backend id (`\"rxing\"`, `\"stub-recognition\"`, …)."
           },
+          "millis": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Observed end-to-end inference time in milliseconds, when the engine\nreports one. `None` for local engines and for capability entries,\nwhere no request has run yet.",
+            "minimum": 0
+          },
+          "profiles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VlmOcrProfile"
+            },
+            "description": "Prompt profiles this engine accepts. Empty for local OCR engines;\nthe three VLM profiles for `vlm-mtmd`."
+          },
           "version": {
             "type": [
               "string",
@@ -11232,8 +11837,8 @@
             "description": "Face/person detection is live: compiled (`face` feature), weights\nloaded, operator opt-in set, and a data dir present (local-only).\n`true` only when every gate passes — the same predicate the route\n501/403s on, so the document cannot drift from the binary."
           },
           "ocr": {
-            "type": "boolean",
-            "description": "OCR is compiled and its weights actually loaded (`serves(Ocr)`).\nBoth OCR routes key their 501 on this same predicate — honest\nabsence, never a half seam. The `ocrs` backend emits no confidence;\nsee `OcrEngineMeta`."
+            "$ref": "#/components/schemas/OcrRecognitionCapability",
+            "description": "OCR availability plus the engines that can actually serve it.\n`available` mirrors the route's gate; `engines` is the engine list\n(local `ocrs-rten` and/or the `vlm-mtmd` vision path). An empty list\nwith `available: false` is the honest stub answer."
           }
         }
       },
@@ -11345,6 +11950,17 @@
               "null"
             ],
             "description": "Mode hint (`text_layer` | `layout_regions` | `full_page` |\n`replace_text_layer`); barcode decode ignores it. Unparsed beyond\npresence in stage 1 — the OCR ticket owns the vocabulary."
+          },
+          "profile": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/VlmOcrProfile",
+                "description": "Prompt profile for the `vlm-mtmd` engine (`quality` by default).\nNative OCR engines ignore it; an unknown spelling is a typed 400."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false
@@ -13069,6 +13685,15 @@
             "description": "Opt-in remote image URLs (`[vision] remote_image_urls`): `true`\nexactly when the chat routes fetch allowlisted `http(s)` image URLs\n(default off — `data:`-only). The vision gate still applies, so a\nvision-less model 400s before any fetch is attempted."
           }
         }
+      },
+      "VlmOcrProfile": {
+        "type": "string",
+        "description": "Fixed prompt/sampling profile for the `vlm-mtmd` OCR engine. The wire\nspelling is part of the contract; clients select what the engine should\nextract instead of injecting arbitrary prompt text (which never reaches\nlabels or capability ids).",
+        "enum": [
+          "quality",
+          "handwriting",
+          "chart"
+        ]
       },
       "Voice": {
         "type": "object",
