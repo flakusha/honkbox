@@ -112,7 +112,7 @@ fn non_relative_paths_are_rejected() {
         let mut timeline = two_clip_timeline();
         timeline.clips[0].media_path = path.to_owned();
         match timeline_otio_json(&timeline) {
-            Err(OtioError::NonRelativePath { index, .. }) | Err(OtioError::EmptyPath { index }) => {
+            Err(OtioError::NonRelativePath { index, .. } | OtioError::EmptyPath { index }) => {
                 assert_eq!(index, 0);
             }
             other => panic!("expected a path rejection for {path:?}, got {other:?}"),
