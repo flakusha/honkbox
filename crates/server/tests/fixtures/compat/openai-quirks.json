@@ -1,0 +1,164 @@
+{
+  "row": "openai-quirks",
+  "endpoint": "POST /v1/chat/completions, /v1/chat, /v1/images/generations, /v1/audio/speech",
+  "claimed": "intentional request-shape quirks; each case name says leniency or named reject",
+  "cases": [
+    {
+      "name": "named reject: chat model omitted is 400 model_required",
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "json": { "messages": [{ "role": "user", "content": "hi" }] }
+      },
+      "expect": {
+        "status": 400,
+        "content_type_prefix": "application/json",
+        "equals": {
+          "/error/message": "model is required: pass an operator alias or registry slug from GET /v1/models",
+          "/error/type": "invalid_request_error",
+          "/error/code": "model_required",
+          "/error/param": null
+        }
+      }
+    },
+    {
+      "name": "named reject: chat model empty is the same 400",
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "json": { "model": "", "messages": [{ "role": "user", "content": "hi" }] }
+      },
+      "expect": {
+        "status": 400,
+        "content_type_prefix": "application/json",
+        "equals": {
+          "/error/message": "model is required: pass an operator alias or registry slug from GET /v1/models",
+          "/error/type": "invalid_request_error",
+          "/error/code": "model_required",
+          "/error/param": null
+        }
+      }
+    },
+    {
+      "name": "leniency: undeclared chat keys are accepted and ignored",
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "json": {
+          "model": "llm:fake.gguf",
+          "messages": [{ "role": "user", "content": "hi" }],
+          "store": true,
+          "service_tier": "auto",
+          "mystery": { "a": 1 }
+        }
+      },
+      "expect": {
+        "status": 200,
+        "content_type_prefix": "application/json",
+        "equals": {
+          "/object": "chat.completion",
+          "/model": "llm:fake.gguf",
+          "/choices/0/message/content": "stub reply to: hi"
+        },
+        "absent": ["/store", "/service_tier"]
+      }
+    },
+    {
+      "name": "default-model path: native chat with an empty model keeps the startup pipeline",
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat",
+        "json": { "model": "", "messages": [{ "role": "user", "content": "hi" }] }
+      },
+      "expect": {
+        "status": 200,
+        "content_type_prefix": "application/json",
+        "equals": { "/backend_id": "stub-llm", "/text": "stub reply to: hi" }
+      }
+    },
+    {
+      "name": "leniency: images n above 4 clamps to 4 and is never a 400",
+      "request": {
+        "method": "POST",
+        "path": "/v1/images/generations",
+        "json": {
+          "model": "comfy:checkpoints/fake.safetensors",
+          "prompt": "a red panda wearing a hat",
+          "size": "64x64",
+          "n": 99
+        }
+      },
+      "expect": {
+        "status": 200,
+        "content_type_prefix": "application/json",
+        "array_len": { "/data": 4 },
+        "prefix": { "/data/3/b64_json": "iVBORw0KGgo" },
+        "absent": ["/batch_failures"]
+      }
+    },
+    {
+      "name": "named reject: images batch below 1 is 400 invalid_batch",
+      "request": {
+        "method": "POST",
+        "path": "/v1/images/generations",
+        "json": {
+          "model": "comfy:checkpoints/fake.safetensors",
+          "prompt": "a red panda wearing a hat",
+          "size": "64x64",
+          "batch": 0
+        }
+      },
+      "expect": {
+        "status": 400,
+        "content_type_prefix": "application/json",
+        "equals": {
+          "/error/message": "batch must be in [1, 16]; got 0: rejected, not clamped",
+          "/error/type": "invalid_request_error",
+          "/error/code": "invalid_batch",
+          "/error/param": null
+        }
+      }
+    },
+    {
+      "name": "named reject: images batch cannot ride the n clamp",
+      "request": {
+        "method": "POST",
+        "path": "/v1/images/generations",
+        "json": {
+          "model": "comfy:checkpoints/fake.safetensors",
+          "prompt": "a red panda wearing a hat",
+          "size": "64x64",
+          "n": 99,
+          "batch": 2
+        }
+      },
+      "expect": {
+        "status": 400,
+        "content_type_prefix": "application/json",
+        "equals": {
+          "/error/message": "batch cannot be combined with n: use one count field",
+          "/error/type": "invalid_request_error",
+          "/error/code": "batch_conflicts_with_n",
+          "/error/param": null
+        }
+      }
+    },
+    {
+      "name": "named reject: speech format outside the set is a 400 listing the formats, no code",
+      "request": {
+        "method": "POST",
+        "path": "/v1/audio/speech",
+        "json": { "model": "llm:tts-fake.gguf", "input": "hello quirks", "response_format": "mp3" }
+      },
+      "expect": {
+        "status": 400,
+        "content_type_prefix": "application/json",
+        "equals": {
+          "/error/message": "unsupported response_format \"mp3\": only \"wav\", \"pcm\", \"flac\" and \"opus\" are produced",
+          "/error/type": "invalid_request_error",
+          "/error/code": null
+        }
+      }
+    }
+  ]
+}

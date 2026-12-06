@@ -86,6 +86,9 @@ mod error_contract;
 // TASK-audio-translations-route-contract: the mounted multipart contract.
 #[path = "compat_matrix/audio_translations_contract.rs"]
 mod audio_translations_contract;
+// TASK-openai-compat-quirk-contracts: the request-shape quirks.
+#[path = "compat_matrix/openai_compat_quirks.rs"]
+mod openai_compat_quirks;
 
 use honkbox_api_types::{ModelCapabilities, ModelCatalog, ModelCatalogEntry, ModelKind};
 use honkbox_audio_worker::{StubStt, StubTts, encode_wav};

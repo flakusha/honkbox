@@ -25,6 +25,7 @@ higher-authority source is wrong or aspirational and must be marked as such.
 | `guide/voice-clone-policy.md` | Voice cloning consent policy and its named rejection codes |
 | `guide/realtime-envelopes.md` | Realtime envelope contract: SSE/WS/WT shapes, terminal states, backpressure |
 | `guide/api-error-envelopes.md` | HTTP error envelopes per route family: OpenAI-shaped vs native plain text, named codes, pinned rows |
+| `guide/openai-compat.md` | OpenAI-compatible request quirks: required model, ignored keys, images n clamp vs batch reject, speech pcm |
 | `guide/threat-model.md` | Operator threat model: bearer-key boundary, cleartext scope, gate split, consent, fail-closed bind |
 | `guide/migrating.md` | Moving state from sd-rip / `~/.honkbox` layouts |
 | `meta/docs-shipping.md` | Shipping/generation review: plain `.md` vs Pages vs VitePress |

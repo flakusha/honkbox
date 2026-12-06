@@ -1,0 +1,57 @@
+# OpenAI-compatible requests
+
+The request-shape quirks of the OpenAI-compatible routes that are
+intentional, with the rule behind each. They are pinned by
+`crates/server/tests/compat_matrix/openai_compat_quirks.rs`; a change to
+any row is a wire-contract change, not a cleanup.
+
+## Chat completions: `model` is required
+
+`POST /v1/chat/completions` rejects an omitted or empty `model` with a 400
+`model_required`. The value must be an operator alias or a registry slug
+from `GET /v1/models`; an unknown one is a 404 `model_not_found`.
+
+Native `POST /v1/chat` keeps the opposite rule on purpose: an empty
+`model` means the startup-configured model. The default-model path is
+native-only so OpenAI clients always say which model they mean.
+
+## Chat completions: undeclared keys are ignored
+
+Keys the request type does not declare (`store`, `service_tier`, `stop`,
+`logit_bias`, anything newer) are accepted and silently ignored. This is
+compat leniency: clients that always send them are not rejected. It is a
+wire break to turn it into a 400, so that needs its own ticket and an
+`api_version` decision.
+
+A key that is ignored never reaches the model. If a client depends on
+`stop` or `logit_bias` changing the output, it will not.
+
+## Images: `n` clamps, `batch` rejects
+
+| Field | Rule | Out of range |
+| --- | --- | --- |
+| `n` | OpenAI count, 1 to 4 | clamped with a warning, never a 400 |
+| `batch` | honkbox extension, 1 to 16, one lease | 400 `invalid_batch` |
+| `n` with `batch` | one count field only | 400 `batch_conflicts_with_n` |
+
+The split is kept. `n` is OpenAI compat leniency: a client asking for nine
+images gets the maximum instead of an error. `batch` is a honkbox
+extension that pays for every variant under one lease, so an out-of-range
+value is rejected rather than clamped. `batch` never overrides the `n`
+clamp path: the two fields cannot be combined at all. Normalizing to one
+policy would break one of the two contracts and is not planned.
+
+## Speech: `response_format`
+
+`POST /v1/audio/speech` accepts `wav` (default), `pcm`, `flac` and `opus`.
+Anything else is a 400 in the OpenAI error envelope naming all four, with
+no `error.code`.
+
+`pcm` is raw little-endian signed 16-bit mono samples with no container
+and no header, served as `Content-Type: audio/pcm-s16le`. It is exactly
+the payload of the `wav` response without its 44-byte RIFF header. A
+client that expects a WAV file, big-endian samples or stereo must ask for
+`wav`.
+
+Error bodies are described in
+[API error envelopes](api-error-envelopes.md).
