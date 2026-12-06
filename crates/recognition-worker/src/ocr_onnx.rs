@@ -125,7 +125,8 @@ impl OcrOnnxRecognition {
             identity.push_str(&sha256_file(path).unwrap_or_default());
             identity.push('\n');
         }
-        identity.push_str(&sha256_hex(dictionary.join(char::from(10u8)).as_bytes()));
+        let sep = char::from(10u8).to_string();
+        identity.push_str(&sha256_hex(dictionary.join(&sep).as_bytes()));
         identity.push(char::from(10u8));
         Self {
             det,
