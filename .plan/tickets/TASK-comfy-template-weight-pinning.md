@@ -101,3 +101,27 @@ Known risks:
   read of the file (on the blocking pool).
 - An operator who replaces a weight on purpose must delete the template's
   entry in `weights.lock.json` to re-pin; there is no CLI for it.
+## Addendum (`comfy-video-lane`, 2026-12-06)
+rows, the `comfy_workflows.rs` tests). Nothing to re-implement.
+
+Landed in this lane on `feat/p1-comfy-video-audio`
+(commit "feat(comfy): ship LTX-2.5 and MiniMax H3 audio-video templates"):
+
+- Four more single-file loaders are enumerated (`LOADERS`):
+  `TripleCLIPLoader` (three `text_encoders` names),
+  `ImageOnlyCheckpointLoader` (`checkpoints`), `UpscaleModelLoader`
+  (`upscale_models`) and `LatentUpscaleModelLoader`
+  (`latent_upscale_models`), each from `Comfy-Org/ComfyUI`
+  `91cc89caa2201433513ee155d4fda955d7347733`
+  (`comfy_extras/nodes_sd3.py`, `nodes_video_model.py`,
+  `nodes_upscale_model.py`, `nodes_hunyuan.py`). This answers part of the
+  `[UNKNOWN]` risk above; loaders in third-party packs stay refused by name.
+- The two tests that named `UpscaleModelLoader` as an unenumerated loader
+  now name `PackUpscaleLoader`.
+- The video templates ship on `operator-set-` placeholders, so the curated
+  manifest still loads without weights and a run is refused with
+  `PlaceholderWeight` naming the input to set.
+
+Gates: `cargo fmt --all -- --check` PASS. `cargo test --locked -p
+honkbox-server --test comfy_workflows` and the other finalization commands
+above: UNVERIFIED in this lane beyond its one bounded server-test attempt.
