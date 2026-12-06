@@ -66,7 +66,7 @@ pub const fn interruptible_during_ffi() -> bool {
 /// Bounded frame-sequence shape, owned by the bundle writer so test roots
 /// that include `jobs.rs` compile without this registry module.
 #[cfg(test)]
-pub use crate::jobs::video_frames::{VideoBundleLayout, layout_for};
+pub use crate::jobs::video_frames::layout_for;
 
 #[cfg(test)]
 mod tests {
