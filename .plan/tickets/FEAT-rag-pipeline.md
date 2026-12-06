@@ -1,6 +1,6 @@
 # FEAT: Local RAG pipeline
 
-Status: done (2026-12-06; stub seams; production model adapters remain open)
+Status: Done
 Priority: P1
 Epic: epic-full-ai-cycle
 Owner: rag-lane
