@@ -2532,6 +2532,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "honkbox-rag"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "honkbox-recognition-worker"
 version = "0.1.0"
 dependencies = [
