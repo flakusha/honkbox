@@ -33,6 +33,7 @@ mod blender_assets;
 pub mod blender_rigging;
 pub mod critique;
 pub mod external_process;
+pub mod external_upscale;
 pub mod llama_server;
 mod lod;
 pub mod model_bundle;
