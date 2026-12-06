@@ -1,5 +1,36 @@
 use super::*;
 
+/// VLM OCR profile wire names and the capability's bbox honesty are part
+/// of the client contract, not incidental serde defaults.
+#[test]
+fn vlm_ocr_profile_and_engine_capability_contract() {
+    assert_eq!(VlmOcrProfile::Quality.as_str(), "quality");
+    assert_eq!(VlmOcrProfile::Handwriting.as_str(), "handwriting");
+    assert_eq!(VlmOcrProfile::Chart.as_str(), "chart");
+    assert_eq!(
+        serde_json::to_string(&VlmOcrProfile::Chart).expect("serialize profile"),
+        "\"chart\""
+    );
+    assert!(serde_json::from_str::<VlmOcrProfile>("\"poem\"").is_err());
+    let capability = OcrRecognitionCapability {
+        available: true,
+        engines: vec![RecognitionEngineMeta {
+            id: "vlm-mtmd".to_owned(),
+            version: None,
+            bbox_support: false,
+            profiles: VlmOcrProfile::ALL.to_vec(),
+            millis: None,
+        }],
+    };
+    let json = serde_json::to_value(capability).expect("serialize capability");
+    assert_eq!(json["engines"][0]["id"], "vlm-mtmd");
+    assert_eq!(json["engines"][0]["bbox_support"], false);
+    assert_eq!(
+        json["engines"][0]["profiles"].as_array().map(Vec::len),
+        Some(3)
+    );
+}
+
 #[test]
 fn openscad_prop_is_a_closed_snake_case_tagged_enum() {
     for value in [
@@ -237,7 +268,9 @@ fn export_ts() {
         ExternalTool::decl(&config),
         ExternalToolsCapability::decl(&config),
         RecKind::decl(&config),
+        VlmOcrProfile::decl(&config),
         RecognitionFeature::decl(&config),
+        OcrRecognitionCapability::decl(&config),
         RecognizeRequest::decl(&config),
         RecognitionRegion::decl(&config),
         RecognitionPage::decl(&config),

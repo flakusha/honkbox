@@ -99,7 +99,18 @@ pub(crate) async fn post_recognize(
     // the payload is also broken — the kind is the primary selector, and the
     // 501 message is what a capability-driven client is built to handle.
     let kind_backend = config.recognition.backend_id_for(kind);
-    if !config.recognition.serves(kind) {
+    // `vlm-mtmd` is a real OCR engine on the vision-chat path, not an alias
+    // for the local OCR backend. Its availability is the same catalog/
+    // compile probe the capability block advertises (TASK-vlm-ocr-profile).
+    let vlm_requested = kind == WorkerRecKind::Ocr
+        && req.engine.as_deref() == Some(super::vlm_ocr::VLM_OCR_BACKEND_ID);
+    if vlm_requested && !super::vlm_ocr::available(&config) {
+        return not_served(
+            "recognition engine \"vlm-mtmd\" needs a vision-capable model (no projector found)",
+            "recognition_engine_unsupported",
+        );
+    }
+    if !vlm_requested && !config.recognition.serves(kind) {
         // Face has its own named 501 so a capability-driven client keys on
         // the gate, not on the generic kind code.
         let code = if kind == WorkerRecKind::Face {
@@ -115,7 +126,8 @@ pub(crate) async fn post_recognize(
             code,
         );
     }
-    if let Some(engine) = &req.engine
+    if !vlm_requested
+        && let Some(engine) = &req.engine
         && engine != kind_backend
     {
         return not_served(
@@ -153,6 +165,11 @@ pub(crate) async fn post_recognize(
             return openai_error(StatusCode::BAD_REQUEST, message, Some(code));
         }
     };
+    if vlm_requested {
+        // No local OCR engine runs for this request; the vision path owns
+        // the lease, the job and the (region-free) response.
+        return super::vlm_ocr::recognize(&config, &req, bytes).await;
+    }
     let worker_req = WorkerRecognizeRequest {
         kind,
         image: bytes,
@@ -196,6 +213,8 @@ pub(crate) async fn post_recognize(
                 id: out.engine.id.to_owned(),
                 version: out.engine.version.map(str::to_owned),
                 bbox_support: out.engine.bbox_support,
+                profiles: Vec::new(),
+                millis: None,
             },
             pages: out
                 .pages

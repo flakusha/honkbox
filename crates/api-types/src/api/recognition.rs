@@ -20,6 +20,40 @@ pub enum RecKind {
     Face,
 }
 
+/// Fixed prompt/sampling profile for the `vlm-mtmd` OCR engine. The wire
+/// spelling is part of the contract; clients select what the engine should
+/// extract instead of injecting arbitrary prompt text (which never reaches
+/// labels or capability ids).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum VlmOcrProfile {
+    /// Faithful full-page transcription, including printed text.
+    Quality,
+    /// Handwriting-focused transcription (the VLM quality-mode fallback).
+    Handwriting,
+    /// Chart/diagram description instead of verbatim transcription.
+    Chart,
+}
+
+impl VlmOcrProfile {
+    /// Every profile in stable wire order.
+    pub const ALL: &'static [VlmOcrProfile] = &[
+        VlmOcrProfile::Quality,
+        VlmOcrProfile::Handwriting,
+        VlmOcrProfile::Chart,
+    ];
+
+    /// Stable wire name.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            VlmOcrProfile::Quality => "quality",
+            VlmOcrProfile::Handwriting => "handwriting",
+            VlmOcrProfile::Chart => "chart",
+        }
+    }
+}
+
 /// One externally discovered engine (TASK-external-tool-registry). Every
 /// field is derived from the startup/reload probe; nothing is user-supplied.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS, ToSchema)]
@@ -52,20 +86,31 @@ pub struct ExternalToolsCapability {
 /// Recognition capability (`Capabilities::recognition`): probe-driven flags
 /// per kind — a `true` here is the same compile probe the route's 501/200
 /// behavior keys on, so the document cannot drift from the binary.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, TS, ToSchema)]
 pub struct RecognitionFeature {
     /// Barcode/QR decode is compiled and served by `POST /v1/recognize`.
     pub barcode: bool,
-    /// OCR is compiled and its weights actually loaded (`serves(Ocr)`).
-    /// Both OCR routes key their 501 on this same predicate — honest
-    /// absence, never a half seam. The `ocrs` backend emits no confidence;
-    /// see `OcrEngineMeta`.
-    pub ocr: bool,
+    /// OCR availability plus the engines that can actually serve it.
+    /// `available` mirrors the route's gate; `engines` is the engine list
+    /// (local `ocrs-rten` and/or the `vlm-mtmd` vision path). An empty list
+    /// with `available: false` is the honest stub answer.
+    pub ocr: OcrRecognitionCapability,
     /// Face/person detection is live: compiled (`face` feature), weights
     /// loaded, operator opt-in set, and a data dir present (local-only).
     /// `true` only when every gate passes — the same predicate the route
     /// 501/403s on, so the document cannot drift from the binary.
     pub face: bool,
+}
+
+/// OCR half of [`RecognitionFeature`]. The nested `engines` list is the
+/// capability source clients should use before sending an `engine` override;
+/// `vlm-mtmd` is present only when a vision-capable model exists.
+#[derive(Debug, Clone, PartialEq, Serialize, TS, ToSchema)]
+pub struct OcrRecognitionCapability {
+    /// At least one OCR engine can serve `kind=ocr` right now.
+    pub available: bool,
+    /// Engines in stable order, each carrying its honest `bbox_support`.
+    pub engines: Vec<RecognitionEngineMeta>,
 }
 
 /// One recognition request over one image (`POST /v1/recognize`).
@@ -95,6 +140,10 @@ pub struct RecognizeRequest {
     /// named 501 naming the engine.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub engine: Option<String>,
+    /// Prompt profile for the `vlm-mtmd` engine (`quality` by default).
+    /// Native OCR engines ignore it; an unknown spelling is a typed 400.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<VlmOcrProfile>,
     /// Per-subject consent assertion, REQUIRED for Face (policy gate 1):
     /// the operator application collected consent out of band and asserts
     /// it here. honkbox never infers consent: None or false on a face
@@ -146,6 +195,15 @@ pub struct RecognitionEngineMeta {
     /// `true` only when `regions[].bbox` carries real coordinates — a
     /// client must not treat regions as located otherwise (VLM rule).
     pub bbox_support: bool,
+    /// Prompt profiles this engine accepts. Empty for local OCR engines;
+    /// the three VLM profiles for `vlm-mtmd`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub profiles: Vec<VlmOcrProfile>,
+    /// Observed end-to-end inference time in milliseconds, when the engine
+    /// reports one. `None` for local engines and for capability entries,
+    /// where no request has run yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub millis: Option<u64>,
 }
 
 /// Recognition result. `pages: []` is the honest "processed, found

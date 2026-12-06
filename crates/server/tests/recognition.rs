@@ -237,6 +237,31 @@ async fn unknown_engine_is_a_named_501() {
     assert_eq!(error_code(&body), "recognition_engine_unsupported");
 }
 
+/// Selecting the vision OCR engine without a vision-capable model names
+/// the engine in a 501; no chat/lease path is entered and no text is faked.
+#[tokio::test]
+async fn vlm_engine_without_vision_model_is_named_501() {
+    let (status, body) = post_json(
+        &app_with(),
+        "/v1/recognize",
+        json!({
+            "kind": "ocr",
+            "engine": "vlm-mtmd",
+            "profile": "handwriting",
+            "image": "data:image/png;base64,aGk="
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "body: {body}");
+    assert_eq!(error_code(&body), "recognition_engine_unsupported");
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("vlm-mtmd")),
+        "501 must name the engine: {body}"
+    );
+}
+
 /// A valid container with no barcode is the honest empty result (200,
 /// `pages: []`) — never a 500.
 #[tokio::test]
@@ -356,7 +381,13 @@ async fn unserved_kind_is_named_501_matching_capabilities() {
     let caps = get_json(&app, "/v1/capabilities").await;
     let recognition = &caps["recognition"];
     let barcode_flag = recognition["barcode"].as_bool().expect("barcode flag");
-    let ocr_flag = recognition["ocr"].as_bool().expect("ocr flag");
+    let ocr_flag = recognition["ocr"]["available"].as_bool().expect("ocr flag");
+    // With no vision model in the catalog the VLM engine must not be
+    // advertised; an empty engine list is the honest default config.
+    assert_eq!(
+        recognition["ocr"]["engines"].as_array().map(Vec::len),
+        Some(0)
+    );
     // Probe agreement: barcode flag == BARCODE_COMPILED (the route served
     // the QR round trip above under the same gate).
     assert_eq!(barcode_flag, honkbox_recognition_worker::BARCODE_COMPILED);

@@ -543,7 +543,9 @@ pub(crate) fn capabilities_document(config: &super::AppConfig) -> Capabilities {
         // compiled and selected.
         recognition: Some(RecognitionFeature {
             barcode: config.recognition.serves(WorkerRecKind::Barcode),
-            ocr: config.recognition.serves(WorkerRecKind::Ocr),
+            // Engine list (incl. `vlm-mtmd`) is derived from the same
+            // catalog/local-engine probes the route gates on.
+            ocr: super::vlm_ocr::ocr_capability(config),
             // Live only when every face gate passes (compiled + weights +
             // opt-in + data dir) — the same predicate the route 403s on.
             face: super::recognition::face_serving(config),

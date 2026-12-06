@@ -297,6 +297,8 @@ pub(crate) mod commands_exec;
 #[path = "routes/recognition.rs"]
 pub(super) mod recognition;
 
+#[path = "routes/vlm_ocr.rs"]
+pub(super) mod vlm_ocr;
 #[path = "routes/ocr_ingest.rs"]
 pub(crate) mod ocr_ingest;
 
