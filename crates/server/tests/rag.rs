@@ -204,7 +204,7 @@ async fn ingest_then_query_returns_cited_answers_with_honest_label() {
     );
 
     let query = json!({"index": "notes", "query": "ownership moves a value after a move"});
-    let (status, body) = post(&app, "/v1/rag/query", &query).await;
+    let (status, body) = post(&app, "/v1/rag/query", query).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let answer: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(answer["label"], "stub");
@@ -280,7 +280,7 @@ async fn malformed_input_and_unknown_index_are_named_rejections() {
     assert!(!dir.0.join("rag").join("escape").exists());
 
     let missing = json!({"index": "nowhere", "query": "anything"});
-    let (status, body) = post(&app, "/v1/rag/query", &missing).await;
+    let (status, body) = post(&app, "/v1/rag/query", missing).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
     assert!(body.contains("rag_index_not_found"), "{body}");
 
