@@ -26,7 +26,36 @@ use honkbox_sd_core::{GeneratedImage, OutputFormat, encode_image_ref};
 use super::determinism::sha256_hex;
 use super::media_manifest::MAX_BUNDLE_BYTES;
 use super::write_atomic;
-use crate::jobs_registry::video_jobs::layout_for;
+/// Bounded frame-sequence output shape for `<data_dir>/jobs/<ulid>/`.
+/// Frames are `frame_00.png` … in generation order; `timeline.json` records
+/// fps, dimensions, seed and parameters; `audio.wav` exists only for
+/// sound-bearing clips.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VideoBundleLayout {
+    /// Ordered frame file names (`frame_00.png` first).
+    pub frames: Vec<String>,
+    /// Sidecar file name.
+    pub timeline: &'static str,
+    /// Audio track file name, when the clip carries audio.
+    pub audio: Option<&'static str>,
+}
+
+/// Frame-sequence shape for `frame_count` frames. `None` for an empty or
+/// over-cap request — the writer refuses instead of truncating.
+#[must_use]
+pub fn layout_for(frame_count: u32, has_audio: bool) -> Option<VideoBundleLayout> {
+    if !(MIN_VIDEO_FRAMES..=MAX_VIDEO_FRAMES).contains(&frame_count) {
+        return None;
+    }
+    let frames = (0..frame_count)
+        .map(|i| format!("frame_{i:02}.png"))
+        .collect();
+    Some(VideoBundleLayout {
+        frames,
+        timeline: FRAME_SIDECAR_NAME,
+        audio: has_audio.then_some("audio.wav"),
+    })
+}
 
 /// Sidecar file name: the frame parameters every bundle carries.
 pub const FRAME_SIDECAR_NAME: &str = "timeline.json";

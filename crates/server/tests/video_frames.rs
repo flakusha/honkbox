@@ -131,10 +131,11 @@ fn full_pipeline_writes_inspectable_bundle() {
             std::fs::read_dir(dir)
                 .expect("list")
                 .all(|entry| entry.is_ok_and(|entry| {
-                    !entry
-                        .file_name()
-                        .to_str()
-                        .is_some_and(|name| name.ends_with(".part"))
+                    !entry.file_name().to_str().is_some_and(|name| {
+                        std::path::Path::new(name)
+                            .extension()
+                            .is_some_and(|ext| ext.eq_ignore_ascii_case("part"))
+                    })
                 })),
             "no .part leftovers in {}",
             dir.display()

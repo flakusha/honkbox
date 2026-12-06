@@ -13,8 +13,6 @@
 
 use std::time::{Duration, SystemTime};
 
-use honkbox_sd_core::video::{MAX_VIDEO_FRAMES, MIN_VIDEO_FRAMES};
-
 use super::state::JobKind;
 
 /// Video bundles expire after a day; the global 7-day GC owns eviction and
@@ -65,41 +63,16 @@ pub const fn interruptible_during_ffi() -> bool {
     false
 }
 
-/// Bounded frame-sequence output shape for `<data_dir>/jobs/<ulid>/`.
-/// Frames are `frame_00.png` … in generation order; `timeline.json` records
-/// fps, dimensions, seed and parameters; `audio.wav` exists only for
-/// sound-bearing clips.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct VideoBundleLayout {
-    /// Ordered frame file names (`frame_00.png` first).
-    pub frames: Vec<String>,
-    /// Sidecar file name.
-    pub timeline: &'static str,
-    /// Audio track file name, when the clip carries audio.
-    pub audio: Option<&'static str>,
-}
-
-/// Frame-sequence shape for `frame_count` frames. `None` for an empty or
-/// over-cap request — the writer refuses instead of truncating.
-#[must_use]
-pub fn layout_for(frame_count: u32, has_audio: bool) -> Option<VideoBundleLayout> {
-    if !(MIN_VIDEO_FRAMES..=MAX_VIDEO_FRAMES).contains(&frame_count) {
-        return None;
-    }
-    let frames = (0..frame_count)
-        .map(|i| format!("frame_{i:02}.png"))
-        .collect();
-    Some(VideoBundleLayout {
-        frames,
-        timeline: "timeline.json",
-        audio: has_audio.then_some("audio.wav"),
-    })
-}
+/// Bounded frame-sequence shape, owned by the bundle writer so test roots
+/// that include `jobs.rs` compile without this registry module.
+pub use crate::jobs::video_frames::{VideoBundleLayout, layout_for};
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use honkbox_sd_core::video::{MAX_VIDEO_EDGE, MAX_VIDEO_FPS};
+    use honkbox_sd_core::video::{
+        MAX_VIDEO_EDGE, MAX_VIDEO_FPS, MAX_VIDEO_FRAMES, MIN_VIDEO_FRAMES,
+    };
 
     // Caps pin: fail the test build (not just a test run) if the sd-core
     // contract moves under the class. The label itself travels through the
