@@ -217,10 +217,7 @@ pub fn write_video_bundle_into(
     let count =
         u32::try_from(frames_png.len()).map_err(|_| "frame count outside u32 range".to_owned())?;
     let layout = layout_for(count, false).ok_or_else(|| {
-        format!(
-            "video frames {count} outside {}..={}",
-            MIN_VIDEO_FRAMES, MAX_VIDEO_FRAMES
-        )
+        format!("video frames {count} outside {MIN_VIDEO_FRAMES}..={MAX_VIDEO_FRAMES}")
     })?;
     let mut total = sidecar_bytes.len() as u64;
     for png in frames_png {
@@ -397,10 +394,11 @@ mod tests {
         assert!(
             std::fs::read_dir(&dir).expect("list").all(|entry| {
                 entry.is_ok_and(|entry| {
-                    !entry
-                        .file_name()
-                        .to_str()
-                        .is_some_and(|name| name.ends_with(".part"))
+                    !entry.file_name().to_str().is_some_and(|name| {
+                        Path::new(name)
+                            .extension()
+                            .is_some_and(|ext| ext.eq_ignore_ascii_case("part"))
+                    })
                 })
             }),
             "no .part leftovers"
