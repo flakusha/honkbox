@@ -1474,9 +1474,32 @@ pub fn catalog_embed_loader() -> EmbedLoader {
                 entry.id
             ));
         }
-        LlamaCppEmbed::load(Path::new(&entry.path), &LlmOptions::default())
+        let path = Path::new(&entry.path);
+        // Admit the concrete load BEFORE touching the model file - the same
+        // ordering as `catalog_llm_loader`; the lease is held across the
+        // load and dropped on every return path.
+        let opts = LlmOptions::default();
+        let quant = honkbox_registry::probe_quant_label(path);
+        let plan = LlmLoadPlan::new(path.to_path_buf(), opts.clone()).with_quant(quant);
+        let lease = match plan.admit(honkbox_residency::global()) {
+            Ok(lease) => lease,
+            Err(AcquireError::Oversized { what }) => {
+                return Err(format!(
+                    "resource demand for loading {:?} exceeds the configured capacity ({what}); no admission queue can ever grant it",
+                    entry.slug
+                ));
+            }
+            Err(AcquireError::Busy) => {
+                return Err(
+                    "gpu slot busy: another load or inference is running; retry later".to_owned(),
+                );
+            }
+        };
+        let loaded = LlamaCppEmbed::load(path, &opts)
             .map(|pipe| Arc::new(pipe) as Arc<dyn EmbedPipeline>)
-            .map_err(|err| err.to_string())
+            .map_err(|err| err.to_string());
+        drop(lease);
+        loaded
     })
 }
 
@@ -1503,14 +1526,46 @@ struct EmbedEntry {
     pipe: Arc<dyn EmbedPipeline>,
     last_use: Instant,
     ttl: Duration,
+    /// Load time in Unix seconds (`Instant` has no epoch anchor) - the
+    /// `/v1/memory` `loaded_at` readout.
+    loaded_at: u64,
     /// The slug the pipeline was loaded for (the identity key is the map
     /// key); kept for readout/bookkeeping, never used as the key.
     slug: String,
     requested_keep_alive: Option<String>,
     pinned: bool,
+    /// Registry-scan weight bytes recorded at load (an estimate, never a
+    /// measurement) - the readout `weights_bytes` field.
+    weights_bytes: u64,
 }
 /// Identity key → pipeline map behind the capacity-1 cache.
 type EmbedEntries = HashMap<String, EmbedEntry>;
+
+/// One resident entry of the [`EmbedCache`] readout (`GET /v1/memory`):
+/// the seven embed fields the residency readout projects, plus the idle
+/// window that readout needs for `expires_at`/`ttl_secs`.
+/// Additive - the chat [`ResidentEntry`] shape is untouched.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmbedResidentInfo {
+    /// Owning registry slug.
+    pub slug: String,
+    /// Load time, Unix seconds.
+    pub loaded_at: u64,
+    /// Last touch, Unix seconds (the idle window starts here).
+    pub last_use_secs: u64,
+    /// Session pin from a `keep_alive: -1`/`null` request.
+    pub pinned: bool,
+    /// Best-effort in-flight flag: `Arc::strong_count(&pipe) > 1`.
+    pub in_use: bool,
+    /// Registry-scan weight bytes recorded at load - an estimate, never a
+    /// measurement.
+    pub weights_bytes: u64,
+    /// `false` until a measurement harness exists.
+    pub measured: bool,
+    /// Idle window in seconds (same semantics as the chat readout `ttl_secs`);
+    /// `None` for pinned entries.
+    pub ttl_secs: Option<u64>,
+}
 
 /// POST /v1/embeddings pipeline cache (REQ-4): load-once per verified
 /// identity, idle TTL reuse on hits, capacity 1 with evict-on-conflict.
@@ -1636,9 +1691,11 @@ impl EmbedCache {
                             pipe: Arc::clone(&pipe),
                             last_use: Instant::now(),
                             ttl: requested,
+                            loaded_at: epoch_secs(),
                             slug: entry.slug.clone(),
                             requested_keep_alive: keep_alive.clone().echo(),
                             pinned: matches!(&keep_alive, KeepAlive::Pin),
+                            weights_bytes: entry.bytes,
                         },
                     );
                 }
@@ -1650,6 +1707,38 @@ impl EmbedCache {
             "model {:?} changed on disk while loading; retry the request",
             entry.slug
         ))
+    }
+
+    /// Read-only residency snapshot (`GET /v1/memory`): the entries this
+    /// cache considers resident, under one short lock. Never mutates,
+    /// never loads, never takes a GPU slot. Sorted by slug for
+    /// deterministic output.
+    #[must_use]
+    pub fn residency(&self) -> Vec<EmbedResidentInfo> {
+        let now_epoch = epoch_secs();
+        let now = Instant::now();
+        let entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut out: Vec<EmbedResidentInfo> = entries
+            .values()
+            .map(|entry| {
+                let elapsed = now.duration_since(entry.last_use);
+                EmbedResidentInfo {
+                    slug: entry.slug.clone(),
+                    loaded_at: entry.loaded_at,
+                    last_use_secs: now_epoch.saturating_sub(elapsed.as_secs()),
+                    pinned: entry.pinned,
+                    in_use: Arc::strong_count(&entry.pipe) > 1,
+                    weights_bytes: entry.weights_bytes,
+                    measured: false,
+                    ttl_secs: (!entry.pinned).then_some(entry.ttl.as_secs()),
+                }
+            })
+            .collect();
+        out.sort_by(|a, b| a.slug.cmp(&b.slug));
+        out
     }
 
     /// Cache with `loader`, the idle window, and a verified identity

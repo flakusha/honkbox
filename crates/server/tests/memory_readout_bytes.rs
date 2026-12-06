@@ -169,6 +169,15 @@ fn readout_app(catalog: ModelCatalog, vram_budget: Option<u64>) -> Arc<AppConfig
     })
 }
 
+/// An embeddings-capable catalog entry (the LLM default is not).
+fn embed_entry(id: &str, slug: &str, bytes: u64) -> ModelCatalogEntry {
+    let mut entry = entry(id, slug, bytes);
+    entry.kind = ModelKind::Embedding;
+    entry.capabilities =
+        honkbox_api_types::ModelCapabilities::for_kind(honkbox_api_types::ModelKind::Embedding);
+    entry
+}
+
 /// `GET` a readout route; returns (status, parsed JSON body).
 async fn get_json(app: &Arc<AppConfig>, uri: &str) -> (StatusCode, Value) {
     let server = TestServer::start(salvo_app::router(app)).await;
@@ -343,4 +352,45 @@ async fn running_mirrors_demand_fields() {
     assert_eq!(qwen["measured"], false);
     assert_eq!(qwen["demand_source"], "estimated");
     assert!(qwen.get("eviction_reason").is_none());
+}
+
+/// Embed residents ride the same readout under the `kind: "embed"`
+/// discriminator, with the seven projected fields and the same estimate
+/// labels the chat entries use (TASK-embed-cache-parity).
+#[tokio::test]
+async fn embed_resident_appears_with_kind_discriminator() {
+    let _slot = SLOT_LOCK.lock().await;
+    let app = readout_app(
+        catalog_with(&[embed_entry("emb", "llm:embed.gguf", 4096)]),
+        None,
+    );
+    let server = TestServer::start(salvo_app::router(&app)).await;
+    let response = server
+        .post_json(
+            "/v1/embeddings",
+            &serde_json::json!({"model": "emb", "input": "hello"}),
+        )
+        .await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    server.shutdown().await;
+
+    let (status, memory) = get_json(&app, "/v1/memory").await;
+    assert_eq!(status, StatusCode::OK);
+    let resident = memory["resident"].as_array().expect("resident array");
+    assert_eq!(resident.len(), 1, "only the embed resident in this app");
+    let embed = &resident[0];
+    assert_eq!(embed["kind"], "embed");
+    assert_eq!(embed["slug"], "llm:embed.gguf");
+    assert!(embed["loaded_at"].as_u64().expect("loaded_at") > 0);
+    assert_eq!(embed["pinned"], false);
+    assert_eq!(embed["in_use"], false, "the request holder is gone");
+    assert_eq!(embed["bytes"], 4096);
+    assert_eq!(embed["weights_bytes"], 4096);
+    assert_eq!(embed["total_bytes"], 4096);
+    assert_eq!(embed["measured"], false);
+    assert_eq!(embed["demand_source"], "estimated");
+    let ttl_secs = embed["ttl_secs"].as_u64().expect("ttl_secs");
+    assert!(ttl_secs > 0, "idle budget from the [swap] max_ttl window");
+    assert!(embed["expires_at"].as_u64().expect("expires_at") > 0);
+    assert_eq!(memory["bytes_reserved"], 4096);
 }

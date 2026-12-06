@@ -7,13 +7,14 @@
 use std::time::{Duration, Instant};
 
 use honkbox_api_types::{
-    DemandSource, MemoryBudget, MemoryCapacity, MemoryGpu, MemoryInfo, PrefixLayoutDiagnostic,
-    ResidentModel, RunningList, RunningModel, UnloadAllResult, UnloadResult,
+    DemandSource, MemoryBudget, MemoryCapacity, MemoryGpu, MemoryInfo, ModelCatalog,
+    PrefixLayoutDiagnostic, ResidentModel, RunningList, RunningModel, UnloadAllResult,
+    UnloadResult,
 };
 use salvo::http::{HeaderName, HeaderValue, StatusCode};
 use salvo::prelude::Response;
 
-use crate::swap::{DrainProbe, SwapManager};
+use crate::swap::{DrainProbe, EmbedCache, SwapManager};
 
 use super::AppConfig;
 use super::openai_constraints::json_response;
@@ -50,6 +51,48 @@ impl DemandProjection {
             demand_source: weights_bytes.map(|_| DemandSource::Estimated),
         }
     }
+}
+
+/// Embed residents in the `/v1/memory` shape (TASK-embed-cache-parity):
+/// the embed cache readout projected into the shared [`ResidentModel`],
+/// discriminated by `kind: "embed"`. Read-only - the cache is never
+/// mutated, no GPU slot is taken, and the seven embed fields ride the same
+/// columns the chat residents use.
+fn embed_resident_models(catalog: &ModelCatalog, cache: &EmbedCache) -> Vec<ResidentModel> {
+    cache
+        .residency()
+        .into_iter()
+        .map(|entry| {
+            let demand = DemandProjection::estimate(Some(entry.weights_bytes));
+            ResidentModel {
+                alias: catalog
+                    .data
+                    .iter()
+                    .find(|e| e.slug == entry.slug && e.id != e.slug)
+                    .map(|e| e.id.clone()),
+                kind: "embed".to_owned(),
+                slug: entry.slug.clone(),
+                loaded_at: entry.loaded_at,
+                expires_at: entry.ttl_secs.map(|secs| entry.last_use_secs + secs),
+                pinned: entry.pinned,
+                ttl_secs: entry.ttl_secs,
+                // The embed cache records no per-request keep-alive echo in
+                // its readout; the pin state above is the whole advice.
+                requested_keep_alive: None,
+                in_use: entry.in_use,
+                bytes: Some(entry.weights_bytes),
+                weights_bytes: demand.weights_bytes,
+                projector_bytes: None,
+                kv_bytes: None,
+                scratch_bytes: None,
+                ram_bytes: None,
+                total_bytes: demand.total_bytes,
+                measured: entry.measured,
+                demand_source: demand.demand_source,
+                eviction_reason: None,
+            }
+        })
+        .collect()
 }
 
 /// Ledger OOM-headroom pressure counter summed over kinds (newly surfaced
@@ -132,7 +175,7 @@ fn with_drain(mut response: Response, state: DrainState) -> Response {
 )]
 pub(crate) async fn get_memory(config: AppConfig) -> Response {
     let catalog = config.catalog_snapshot();
-    let (resident, capacity, bytes_reserved) = match &config.swap {
+    let (mut resident, capacity) = match &config.swap {
         Some(swap) => {
             let entries = swap.residency();
             // REQ-12: per-entry estimated bytes from the catalog snapshot's
@@ -178,16 +221,12 @@ pub(crate) async fn get_memory(config: AppConfig) -> Response {
                     }
                 })
                 .collect();
-            let bytes_reserved = resident
-                .iter()
-                .filter_map(|r| r.bytes)
-                .reduce(u64::wrapping_add);
             let (llm_max_loaded, llm_ttl_secs) = swap.capacity();
             let capacity = MemoryCapacity {
                 llm_max_loaded: u32::try_from(llm_max_loaded).unwrap_or(u32::MAX),
                 llm_ttl_secs,
             };
-            (resident, capacity, bytes_reserved)
+            (resident, capacity)
         }
         None => (
             Vec::new(),
@@ -195,9 +234,16 @@ pub(crate) async fn get_memory(config: AppConfig) -> Response {
                 llm_max_loaded: 0,
                 llm_ttl_secs: 0,
             },
-            None,
         ),
     };
+    // Embed residents ride the same readout (TASK-embed-cache-parity):
+    // additive entries under the `kind: "embed"` discriminator. The chat
+    // warm set, the capacity block and the prefix diagnostics are unchanged.
+    resident.extend(embed_resident_models(&catalog, &config.embed));
+    let bytes_reserved = resident
+        .iter()
+        .filter_map(|entry| entry.bytes)
+        .reduce(u64::wrapping_add);
 
     let prefix_layouts: Vec<PrefixLayoutDiagnostic> = config
         .swap

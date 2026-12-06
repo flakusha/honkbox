@@ -2,6 +2,81 @@
 
 use super::*;
 
+/// The embed residency readout (TASK-embed-cache-parity) projects the seven
+/// `EmbedResidentInfo` fields, reports the idle budget the shared readout
+/// needs, and never claims a measurement.
+#[test]
+fn embed_residency_projects_readout_fields() {
+    let dir = scratch("embed-residency");
+    let weights = dir.join("embed.gguf");
+    write_file(&weights, b"aaaa");
+    let e = entry(
+        "emb",
+        "llm:embed.gguf",
+        &weights,
+        honkbox_api_types::ModelKind::Embedding,
+    );
+    let (loader, count) = counting_loader();
+    let cache = EmbedCache::with_identity(
+        loader,
+        Duration::from_secs(3600),
+        catalog_embed_identity_resolver(),
+    );
+    assert!(
+        cache.residency().is_empty(),
+        "nothing resident before a load"
+    );
+
+    let pipe = cache.get(&e, KeepAlive::Default).expect("first load");
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+    let resident = cache.residency();
+    assert_eq!(resident.len(), 1);
+    let info = &resident[0];
+    assert_eq!(info.slug, "llm:embed.gguf");
+    assert!(info.loaded_at > 0, "loaded_at is a Unix timestamp");
+    assert!(
+        info.last_use_secs >= info.loaded_at,
+        "last touch is never before the load"
+    );
+    assert!(!info.pinned);
+    assert!(info.in_use, "the caller clone is a second Arc holder");
+    assert_eq!(
+        info.weights_bytes, e.bytes,
+        "registry-scan estimate at load"
+    );
+    assert!(!info.measured, "no harness measures embed loads");
+    assert_eq!(info.ttl_secs, Some(3600));
+
+    // No holder besides the cache: the in-flight flag goes quiet.
+    drop(pipe);
+    assert!(!cache.residency()[0].in_use);
+
+    // A session pin keeps the entry resident with no idle budget.
+    let _pinned = cache.get(&e, KeepAlive::Pin).expect("pin hit");
+    assert_eq!(
+        count.load(Ordering::SeqCst),
+        1,
+        "a pin is a hit, not a load"
+    );
+    let pinned = &cache.residency()[0];
+    assert!(pinned.pinned);
+    assert_eq!(pinned.ttl_secs, None);
+
+    // Capacity 1: a second identity evicts the first resident outright.
+    let other = dir.join("other.gguf");
+    write_file(&other, b"cccc");
+    let second = entry(
+        "emb2",
+        "llm:other.gguf",
+        &other,
+        honkbox_api_types::ModelKind::Embedding,
+    );
+    let _second = cache.get(&second, KeepAlive::Default).expect("second load");
+    let resident = cache.residency();
+    assert_eq!(resident.len(), 1, "capacity 1: evict-on-conflict");
+    assert_eq!(resident[0].slug, "llm:other.gguf");
+}
+
 #[test]
 fn same_path_replacement_forces_embedding_reload() {
     let dir = scratch("embed-replace");
