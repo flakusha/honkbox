@@ -1,6 +1,7 @@
 # FEAT: PolyHaven CC0 texture/HDRI seed library
 
-Status: proposed
+Status: In Progress
+**Scope:** 3D/assets external-tool jobs and bundles: render-critique-loop, splat-turntable-job, model-bundle-validation, blender-rigging, polyhaven-cc0-seed-library
 Priority: P3
 Epic: epic-blender-assets
 Owner: unassigned
