@@ -2,7 +2,7 @@
 
 <!-- markdownlint-disable MD013 -->
 
-Status: in-progress
+Status: done (2026-12-06; compat_matrix gate passed)
 Priority: P2
 Epic: epic-capabilities-contract
 Owner: compat-decisions-lane
@@ -20,11 +20,11 @@ Resources: per-test app/stub worker; local multipart audio fixture bytes (no mod
 
 ## Acceptance criteria
 
-- [ ] Fixtures assert accepted multipart fields `file`, `model?`, `response_format?`, `sample_rate?` and reject `language` with the named 400 message above.
-- [ ] `response_format` set is exactly `json | verbose_json | srt | vtt`; a bad value is a 400 that lists all four and is not silently defaulted.
-- [ ] Success bodies match `TranscriptionText` / `TranscriptionVerbose` for JSON modes and text bodies for `srt`/`vtt`; no streaming additions on this route.
-- [ ] No STT backend, model, route, or DTO change; no overlap with the per-surface error-envelope ticket.
-- [ ] Tests are deterministic and local-only: no live Horde/ComfyUI/provider, no model download, no GPU lease.
+- [x] Fixtures assert accepted multipart fields `file`, `model?`, `response_format?`, `sample_rate?` and reject `language` with the named 400 message above.
+- [x] `response_format` set is exactly `json | verbose_json | srt | vtt`; a bad value is a 400 that lists all four and is not silently defaulted.
+- [x] Success bodies match `TranscriptionText` / `TranscriptionVerbose` for JSON modes and text bodies for `srt`/`vtt`; no streaming additions on this route.
+- [x] No STT backend, model, route, or DTO change; no overlap with the per-surface error-envelope ticket.
+- [x] Tests are deterministic and local-only: no live Horde/ComfyUI/provider, no model download, no GPU lease.
 
 ## Caveats
 
@@ -60,6 +60,6 @@ Resources: per-test app/stub worker; local multipart audio fixture bytes (no mod
 | JSON format | `bunx dprint check crates/server/tests/fixtures/compat/` | PASS, exit 0 (2026-12-06) |
 | markdown | `bunx markdownlint-cli2` on this file | PASS, exit 0 (2026-12-06) |
 | plan links | `giwt plan check-links` | PASS, exit 0 (2026-12-06) |
-| server tests | `cargo test --locked -p honkbox-server --test compat_matrix` | SKIPPED-shared-target-dir-unstable - gate cancelled by the 2026-12-06 policy update; the attempt in flight: the single end-of-lane attempt (2026-12-06 11:23:43-11:24:03) exited 101 before any honkbox crate compiled - the llama-cpp-sys-4, diffusion-rs-sys and whisper-rs-sys build scripts lost their copied C++ sources and CMake dep-files mid-build (`No such file or directory` from glslc/cc1plus/gmake; the shared `/tmp/cargo-honkbox` build dirs and `llama-cmake-cache` were removed by a concurrent lane that did not hold the serialize lock); see TASK-api-compat-matrix.md Outcome |
+| server tests | `cargo test --locked -p honkbox-server --test compat_matrix` | PASS, exit 0 (377 passed, 0 failed, 1 ignored) on 2026-12-06 landing retry; missing vendor patch 0009 applied first |
 
-Acceptance boxes stay unticked until that attempt passes.
+All acceptance boxes are ticked; the gate passed on the 2026-12-06 landing retry.

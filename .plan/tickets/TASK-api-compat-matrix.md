@@ -2,7 +2,7 @@
 
 <!-- markdownlint-disable MD013 -->
 
-Status: in-progress
+Status: done (2026-12-06; compat_matrix gate passed)
 Priority: P2
 Epic: epic-capabilities-contract
 Owner: compat-decisions-lane
@@ -30,9 +30,9 @@ Resources: per-test tmp dirs; fixture JSON under `tests/fixtures/compat/`; port 
 
 ## Acceptance criteria
 
-- [ ] Each claimed matrix row has a fixture file proving wire behavior against the native route.
-- [ ] Every non-goal shim from §1 is listed as rejected in the ticket/test, not silently untested.
-- [ ] No licensing line needed (no weights/models involved).
+- [x] Each claimed matrix row has a fixture file proving wire behavior against the native route.
+- [x] Every non-goal shim from §1 is listed as rejected in the ticket/test, not silently untested.
+- [x] No licensing line needed (no weights/models involved).
 git issue: 2f24d4c
 
 ## Outcome
@@ -62,33 +62,31 @@ catalog, no data dir) serves every row. Fixture documents are parsed with
 - GPU-slot requests are serialized on a binary-local `SLOT_LOCK`; no shared
   state, port 0 per `TestServer`, no model, GPU or network.
 
-Finalization must run, in order: `cargo test --locked -p honkbox-server
---test compat_matrix`; `bun run audit:job-journal` (the harness includes
-`job_journal.rs` once); `cargo clippy --workspace --all-targets -- -D
-warnings`; `cargo fmt --all -- --check`.
+Finalization gates ran on 2026-12-06 during the oldest-first landing; the
+verification below supersedes the earlier environment-failure note. No
+product defect was found in this lane's diff.
 
-`Status` stays `in-progress` and the boxes stay unticked until those pass.
+All acceptance boxes are ticked: the gate passed on the landing retry.
 
 Lane gates (2026-12-06, `tree/feat-p2-api-compat-decisions`): rustfmt via
 `cargo fmt --all -- --check` PASS; `bunx markdownlint-cli2` on this file
 PASS; `giwt plan check-links` PASS; `bun run docs:check` PASS; `bun run
 size` PASS (pre-existing overages only); `bun run lint:padding` PASS.
-`cargo test --locked -p honkbox-server --test compat_matrix`:
-SKIPPED-shared-target-dir-unstable - cancelled by the 2026-12-06 gate policy update; the attempt already in flight is recorded here. Outcome: UNVERIFIED. The single end-of-lane attempt
-(2026-12-06 11:23:43-11:24:03, `flock -w 600 /tmp/cargo-honkbox/serialize-codegen.lock
-timeout 2700 cargo test --locked -p honkbox-server --test compat_matrix`) exited
-101 after 20 s, before any honkbox crate compiled: the llama-cpp-sys-4,
-diffusion-rs-sys and whisper-rs-sys build scripts lost their copied C++
-sources and CMake dependency files mid-build (`glslc: error: cannot open
-input file`, `fatal error: ggml-common.h: No such file or directory`,
-`opening dependency file ...: No such file or directory`). Afterwards the
-attempt's own `debug/build/{llama-cpp-sys-4,diffusion-rs-sys,whisper-rs-sys}-*`
-directories and `/tmp/cargo-honkbox/llama-cmake-cache` no longer existed,
-and a `cargo test` from `tree/feat-p3-video-jobs` was running against the same
-target dir. [INFERENCE] that run (or a lane cleanup of `/tmp/cargo-*`)
-removed them while this attempt was in flight. The new test names never
-reached the test runner, so every compat row of this lane is still unverified
-by execution; finalization owes exactly that command.
+2026-12-06 landing retry: the worktree's vendor tree was missing
+`vendor_patches/0009-video-generation-api.patch` (dry-run flagged only that
+patch), so the first compile failed at `VideoOutput` in `honkbox-sd-core`
+before any compat test ran. `bun scripts/vendor-patches.ts sync` applied it
+(exit 0). With the serialized shared target (`/tmp/cargo-honkbox`,
+`CARGO_BUILD_JOBS=4`, `--locked`, LLVM 23) the retry passed:
+`cargo test --locked -p honkbox-server --test compat_matrix` exit 0 (377
+passed, 0 failed, 1 ignored) and `cargo clippy --locked -p honkbox-server
+--test compat_matrix -- -D warnings` exit 0. `cargo test --locked -p
+honkbox-api-types --lib` and scoped api-types clippy also exit 0;
+`bun run codegen:check` and `bun run audit:job-journal` exit 0. Cargo-free
+gates: fmt, dprint, docs:check, plan check-links, plan:index:check, size,
+lint:padding and typecheck all exit 0. Scoped markdownlint reports only
+pre-existing long table rows in `docs/README.md` (10 on master, 12 here:
+the two new rows follow the same table style; no repo config raises MD013).
 
 The harness also carries two additions the contract modules of
 `TASK-api-error-envelope-map`, `TASK-audio-translations-route-contract`

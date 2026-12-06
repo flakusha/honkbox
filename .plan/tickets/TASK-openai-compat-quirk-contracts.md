@@ -2,7 +2,7 @@
 
 <!-- markdownlint-disable MD013 -->
 
-Status: in-progress
+Status: done (2026-12-06; compat_matrix gate passed)
 Priority: P2
 Epic: epic-capabilities-contract
 Owner: compat-decisions-lane
@@ -31,10 +31,10 @@ separate ticket. No runtime behavior changed here.
 
 ## Acceptance criteria
 
-- [ ] Contract tests cover: OpenAI chat missing/empty `model` -> 400 `model_required`; undeclared chat-completions key is ignored/accepted; `n>4` clamps (no 400) while invalid `batch` is a named 400; TTS `pcm` returns raw s16le mono `audio/pcm-s16le` and unsupported format returns a 400 with OpenAI `invalid_request_error` listing supported formats (no `error.code` claim).
-- [ ] Tests assert the existing behavior explicitly (no silent drift), with comments/fixture names that distinguish "intentional compat quirk" from bug.
+- [x] Contract tests cover: OpenAI chat missing/empty `model` -> 400 `model_required`; undeclared chat-completions key is ignored/accepted; `n>4` clamps (no 400) while invalid `batch` is a named 400; TTS `pcm` returns raw s16le mono `audio/pcm-s16le` and unsupported format returns a 400 with OpenAI `invalid_request_error` listing supported formats (no `error.code` claim).
+- [x] Tests assert the existing behavior explicitly (no silent drift), with comments/fixture names that distinguish intentional compat quirk from bug.
 - [x] The ticket records a decision for the `n` clamp vs `batch` reject split (keep split + document by default). Normalization requires a separate ticket; no runtime behavior change lands in this ticket.
-- [ ] No overlap with `TASK-llm-tool-choice-contract.md` (tool_choice/parallel_tool_calls) and no broad shim work from `TASK-api-compat-matrix.md` non-goals.
+- [x] No overlap with `TASK-llm-tool-choice-contract.md` (tool_choice/parallel_tool_calls) and no broad shim work from `TASK-api-compat-matrix.md` non-goals.
 
 ## Caveats
 
@@ -80,6 +80,6 @@ separate ticket. No runtime behavior changed here.
 | markdown | `bunx markdownlint-cli2` on this file and the guide page | PASS, exit 0 (2026-12-06) |
 | docs links | `bun run docs:check` | PASS, exit 0 (2026-12-06) |
 | plan links | `giwt plan check-links` | PASS, exit 0 (2026-12-06) |
-| server tests | `cargo test --locked -p honkbox-server --test compat_matrix` | SKIPPED-shared-target-dir-unstable - gate cancelled by the 2026-12-06 policy update; the attempt in flight: the single end-of-lane attempt (2026-12-06 11:23:43-11:24:03) exited 101 before any honkbox crate compiled - the llama-cpp-sys-4, diffusion-rs-sys and whisper-rs-sys build scripts lost their copied C++ sources and CMake dep-files mid-build (`No such file or directory` from glslc/cc1plus/gmake; the shared `/tmp/cargo-honkbox` build dirs and `llama-cmake-cache` were removed by a concurrent lane that did not hold the serialize lock); see TASK-api-compat-matrix.md Outcome |
+| server tests | `cargo test --locked -p honkbox-server --test compat_matrix` | PASS, exit 0 (377 passed, 0 failed, 1 ignored) on 2026-12-06 landing retry; missing vendor patch 0009 applied first |
 
-The two test-side acceptance boxes stay unticked until that attempt passes.
+Both test-side acceptance boxes are ticked; the gate passed on the 2026-12-06 landing retry.

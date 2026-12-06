@@ -2,7 +2,7 @@
 
 <!-- markdownlint-disable MD013 -->
 
-Status: in-progress
+Status: done (2026-12-06; compat_matrix gate passed)
 Priority: P2
 Epic: epic-capabilities-contract
 Owner: compat-decisions-lane
@@ -22,7 +22,7 @@ Resources: doc + local fixture/stub workers; no model/GPU/network, no live provi
 
 - [x] The table covers every route family listed above; each row names status, body shape, `error.type`, `error.code` (or "none"), `param` when present, and a code anchor.
 - [x] The doc states the status→`error.type` derivation and that native/custom routes keep their named plain-text envelopes.
-- [ ] Fixtures pin the five representative rows and assert "no code" where today's handler returns `None`; no assertion invents a code or status.
+- [x] Fixtures pin the five representative rows and assert no code where today's handler returns `None`; no assertion invents a code or status.
 - [x] No route, DTO, OpenAPI, status-code, or error-mapping change; no new envelope type.
 - [x] No overlap with `TASK-realtime-envelope-contract.md` (SSE/WS/event frames) or with the single TTS row already pinned by `TASK-openai-compat-quirk-contracts.md`.
 
@@ -66,7 +66,7 @@ Resources: doc + local fixture/stub workers; no model/GPU/network, no live provi
 | plan links | `giwt plan check-links` | PASS, 522 files |
 | file size | `bun run size` | PASS, exit 0 (pre-existing overages only) |
 | padding | `bun run lint:padding` | PASS, 0 sites |
-| server tests | `cargo test --locked -p honkbox-server --test compat_matrix` | SKIPPED-shared-target-dir-unstable - gate cancelled by the 2026-12-06 policy update; the attempt in flight: the single end-of-lane attempt (2026-12-06 11:23:43-11:24:03) exited 101 before any honkbox crate compiled - the llama-cpp-sys-4, diffusion-rs-sys and whisper-rs-sys build scripts lost their copied C++ sources and CMake dep-files mid-build (`No such file or directory` from glslc/cc1plus/gmake; the shared `/tmp/cargo-honkbox` build dirs and `llama-cmake-cache` were removed by a concurrent lane that did not hold the serialize lock); see TASK-api-compat-matrix.md Outcome |
-| clippy, `bun run check` | not run | UNVERIFIED: outside the lane cargo bounds |
+| server tests | `cargo test --locked -p honkbox-server --test compat_matrix` | PASS, exit 0 (377 passed, 0 failed, 1 ignored) on 2026-12-06 landing retry; missing vendor patch 0009 applied first |
+| clippy | `cargo clippy --locked -p honkbox-server --test compat_matrix -- -D warnings` | PASS, exit 0 (scoped; full `bun run check` not run, other lanes' cargo gates covered separately) |
 
-The fixture row box stays unticked until that attempt passes.
+All stated gates passed on the 2026-12-06 landing retry; see TASK-api-compat-matrix.md Outcome.
