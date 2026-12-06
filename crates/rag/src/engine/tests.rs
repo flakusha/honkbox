@@ -2,21 +2,19 @@
 //! validation, rerank resolution and labels.
 
 use super::{
-    finalize, prepare, resolve_rerank, validate_limits, validate_query, Citation, Context,
-    ContextBudget, DEFAULT_BUDGET, MAX_ANSWER_TOKENS, MAX_QUERY_CHARS, TOP_K_MAX,
+    Citation, Context, ContextBudget, MAX_ANSWER_TOKENS, MAX_QUERY_CHARS, TOP_K_MAX, finalize,
+    prepare, resolve_rerank, validate_limits, validate_query,
 };
 use crate::build::IndexBuilder;
 use crate::chunk::Document;
 use crate::eval::EvalGate;
 use crate::index::Index;
-use crate::label::{
-    LABEL_EVALUATED_FAILED, LABEL_EVALUATED_PASSED, LABEL_STUB, LABEL_UNEVALUATED,
-};
+use crate::label::{LABEL_EVALUATED_FAILED, LABEL_EVALUATED_PASSED, LABEL_STUB, LABEL_UNEVALUATED};
 use crate::pipeline::PipelineVersions;
-use crate::prompts::{passage_block, Answer, Passage, SYSTEM_PROMPT};
+use crate::prompts::{Answer, DEFAULT_BUDGET, Passage, SYSTEM_PROMPT, passage_block};
 use crate::records::Retrieved;
+use crate::seams::{Answerer, Embedder, HashEmbedder, Reranker, StubAnswerer, StubReranker};
 use crate::search::CANDIDATE_POOL;
-use crate::seams::{Answerer, Embedder, HashEmbedder, StubAnswerer, StubReranker};
 
 fn index() -> Index {
     let documents = vec![
@@ -53,10 +51,7 @@ fn index() -> Index {
 
 fn hits(index: &Index, query: &str) -> Vec<Retrieved> {
     let embedder = HashEmbedder::default();
-    let mut vector = embedder
-        .embed(&[query.to_owned()])
-        .unwrap()
-        .remove(0);
+    let mut vector = embedder.embed(&[query.to_owned()]).unwrap().remove(0);
     index.normalize_query(&mut vector).unwrap();
     index.search(query, &vector, CANDIDATE_POOL).unwrap()
 }
@@ -69,18 +64,12 @@ fn retrieve(
     budget: ContextBudget,
 ) -> Context {
     let hits = hits(index, query);
-    let scores = reranked
-        .then(|| StubReranker.score(query, &index.candidate_texts(&hits)).unwrap());
-    prepare(
-        index,
-        query,
-        hits,
-        scores.as_deref(),
-        top_k,
-        64,
-        budget,
-    )
-    .unwrap()
+    let scores = reranked.then(|| {
+        StubReranker
+            .score(query, &index.candidate_texts(&hits))
+            .unwrap()
+    });
+    prepare(index, query, hits, scores.as_deref(), top_k, 64, budget).unwrap()
 }
 
 fn chunk_text(index: &Index, citation: &Citation) -> String {
@@ -112,10 +101,12 @@ fn the_answer_carries_chunk_citations_and_the_stub_label() {
     assert_eq!(first.document_id, "rust");
     assert_eq!(first.source, "mem://rust");
     assert_eq!(first.ordinal, 0);
-    assert!(context
-        .citations
-        .iter()
-        .all(|citation| citation.in_context && citation.excluded_reason.is_none()));
+    assert!(
+        context
+            .citations
+            .iter()
+            .all(|citation| citation.in_context && citation.excluded_reason.is_none())
+    );
     let prompt = context.prompt.clone();
     let answer = StubAnswerer.answer(&prompt).unwrap();
     let outcome = finalize(context, None, Some(answer));
@@ -129,7 +120,13 @@ fn the_answer_carries_chunk_citations_and_the_stub_label() {
 #[test]
 fn the_prompt_carries_every_cited_chunk_as_data() {
     let index = index();
-    let context = retrieve(&index, "queue family command buffers", false, 5, DEFAULT_BUDGET);
+    let context = retrieve(
+        &index,
+        "queue family command buffers",
+        false,
+        5,
+        DEFAULT_BUDGET,
+    );
     assert_eq!(context.citations[0].document_id, "vulkan");
     assert_eq!(context.prompt.system, SYSTEM_PROMPT);
     assert_eq!(
@@ -138,12 +135,17 @@ fn the_prompt_carries_every_cited_chunk_as_data() {
     );
     for citation in &context.citations {
         let text = chunk_text(&index, citation);
-        assert!(context
-            .prompt
-            .user
-            .contains(&format!("[{}] {}\n", citation.rank, citation.chunk_id)));
+        assert!(
+            context
+                .prompt
+                .user
+                .contains(&format!("[{}] {}\n", citation.rank, citation.chunk_id))
+        );
         assert!(context.prompt.user.contains(&text));
-        assert_eq!(citation.char_end - citation.char_start, text.chars().count());
+        assert_eq!(
+            citation.char_end - citation.char_start,
+            text.chars().count()
+        );
     }
 }
 
@@ -215,12 +217,21 @@ fn chunks_left_out_of_the_prompt_keep_their_identity_and_name_the_reason() {
 fn bad_requests_are_named_before_any_model_runs() {
     let code = |result: Result<(), crate::error::RagError>| result.unwrap_err().code();
     assert_eq!(code(validate_query("  \n\t")), "rag_invalid_query");
-    assert_eq!(code(validate_query(&"q".repeat(MAX_QUERY_CHARS + 1))), "rag_invalid_query");
+    assert_eq!(
+        code(validate_query(&"q".repeat(MAX_QUERY_CHARS + 1))),
+        "rag_invalid_query"
+    );
     assert_eq!(validate_query(&"q".repeat(MAX_QUERY_CHARS)).unwrap(), ());
     assert_eq!(code(validate_limits(0, 8)), "rag_invalid_parameter");
-    assert_eq!(code(validate_limits(TOP_K_MAX + 1, 8)), "rag_invalid_parameter");
+    assert_eq!(
+        code(validate_limits(TOP_K_MAX + 1, 8)),
+        "rag_invalid_parameter"
+    );
     assert_eq!(code(validate_limits(5, 0)), "rag_invalid_parameter");
-    assert_eq!(code(validate_limits(5, MAX_ANSWER_TOKENS + 1)), "rag_invalid_parameter");
+    assert_eq!(
+        code(validate_limits(5, MAX_ANSWER_TOKENS + 1)),
+        "rag_invalid_parameter"
+    );
     assert_eq!(validate_limits(TOP_K_MAX, MAX_ANSWER_TOKENS).unwrap(), ());
 }
 

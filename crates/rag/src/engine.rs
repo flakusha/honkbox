@@ -204,3 +204,6 @@ pub fn finalize(context: Context, gate: Option<EvalGate>, answer: Option<Answer>
         cited,
     }
 }
+
+#[cfg(test)]
+mod tests;
