@@ -36,6 +36,7 @@ import {
 } from "node:fs";
 
 import { join } from "node:path";
+import { applyPatchBytes, type GitResult } from "./vendor-patch-bytes";
 
 const ROOT = join(import.meta.dir, "..");
 const MANIFEST_NAME = "vendor.manifest.toml";
@@ -81,12 +82,6 @@ interface Manifest {
   crate: Crate[];
 }
 
-interface GitResult {
-  rc: number;
-  out: string;
-  err: string;
-}
-
 function git(cwd: string, args: string[], stdin?: Buffer): GitResult {
   const proc = Bun.spawnSync(["git", ...args], {
     cwd,
@@ -107,18 +102,16 @@ function gitLf(cwd: string, args: string[]): GitResult {
   return git(cwd, [...LF_GIT_CONFIG, ...args]);
 }
 
-// A patch file checked out on Windows with core.autocrlf=true carries CRLF
-// context lines, which `git apply` matches literally against LF vendor bytes
-// and rejects (e.g. build.rs:3287). Feed git an LF-normalized copy on stdin:
-// byte-stable on every OS, no temp files, and --dry-run stays mutation-free.
+// Raw patch bytes first, LF-normalized copy only as the fallback: both patch
+// forms exist in the wild (see `vendor-patch-bytes.ts`). Fed on stdin, so the
+// choice is byte-stable on every OS, needs no temp file, and leaves --dry-run
+// mutation-free.
 function applyPatch(file: string, flags: string[]): GitResult {
   const full = file.startsWith("/") ? file : join(ROOT, file);
-  const bytes = readFileSync(full);
-  const lf = bytes.includes(0x0d)
-    ? Buffer.from(bytes.toString("binary").replace(/\r\n/g, "\n"), "binary")
-    : bytes;
-
-  return git(ROOT, ["apply", ...flags, "-"], lf);
+  return applyPatchBytes(
+    (patch) => git(ROOT, ["apply", ...flags, "-"], patch),
+    readFileSync(full),
+  );
 }
 
 function fail(message: string): never {
