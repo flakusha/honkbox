@@ -45,7 +45,11 @@ fn embed_residency_projects_readout_fields() {
         "registry-scan estimate at load"
     );
     assert!(!info.measured, "no harness measures embed loads");
-    assert_eq!(info.ttl_secs, Some(3600));
+    let ttl = info.ttl_secs.expect("idle window present");
+    assert!(
+        (3598..=3600).contains(&ttl),
+        "freshly loaded entry should report near-full remaining ttl, got {ttl}"
+    );
 
     // No holder besides the cache: the in-flight flag goes quiet.
     drop(pipe);

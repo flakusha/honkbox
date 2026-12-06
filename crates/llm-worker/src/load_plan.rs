@@ -89,7 +89,16 @@ impl LlmLoadPlan {
 
     /// Reserve capacity now; an oversized plan is refused before any load.
     pub fn admit<'a>(&self, ledger: &'a Ledger) -> Result<Lease<'a>, AcquireError> {
-        ledger.try_acquire_with_demand(ResourceKind::Llm, self.demand())
+        self.admit_as(ledger, ResourceKind::Llm)
+    }
+
+    /// Reserve capacity for `kind` now; an oversized plan is refused before any load.
+    pub fn admit_as<'a>(
+        &self,
+        ledger: &'a Ledger,
+        kind: ResourceKind,
+    ) -> Result<Lease<'a>, AcquireError> {
+        ledger.try_acquire_with_demand(kind, self.demand())
     }
 }
 

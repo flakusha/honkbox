@@ -63,7 +63,12 @@ fn embed_resident_models(catalog: &ModelCatalog, cache: &EmbedCache) -> Vec<Resi
         .residency()
         .into_iter()
         .map(|entry| {
-            let demand = DemandProjection::estimate(Some(entry.weights_bytes));
+            let weights_bytes = catalog
+                .data
+                .iter()
+                .find(|e| e.slug == entry.slug)
+                .map(|e| e.bytes);
+            let demand = DemandProjection::estimate(weights_bytes);
             ResidentModel {
                 alias: catalog
                     .data
@@ -80,7 +85,7 @@ fn embed_resident_models(catalog: &ModelCatalog, cache: &EmbedCache) -> Vec<Resi
                 // its readout; the pin state above is the whole advice.
                 requested_keep_alive: None,
                 in_use: entry.in_use,
-                bytes: Some(entry.weights_bytes),
+                bytes: weights_bytes,
                 weights_bytes: demand.weights_bytes,
                 projector_bytes: None,
                 kv_bytes: None,

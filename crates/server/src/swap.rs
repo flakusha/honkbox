@@ -1481,7 +1481,10 @@ pub fn catalog_embed_loader() -> EmbedLoader {
         let opts = LlmOptions::default();
         let quant = honkbox_registry::probe_quant_label(path);
         let plan = LlmLoadPlan::new(path.to_path_buf(), opts.clone()).with_quant(quant);
-        let lease = match plan.admit(honkbox_residency::global()) {
+        let lease = match plan.admit_as(
+            honkbox_residency::global(),
+            honkbox_residency::ResourceKind::Embed,
+        ) {
             Ok(lease) => lease,
             Err(AcquireError::Oversized { what }) => {
                 return Err(format!(
@@ -1725,6 +1728,7 @@ impl EmbedCache {
             .values()
             .map(|entry| {
                 let elapsed = now.duration_since(entry.last_use);
+                let remaining = entry.ttl.saturating_sub(elapsed);
                 EmbedResidentInfo {
                     slug: entry.slug.clone(),
                     loaded_at: entry.loaded_at,
@@ -1733,7 +1737,7 @@ impl EmbedCache {
                     in_use: Arc::strong_count(&entry.pipe) > 1,
                     weights_bytes: entry.weights_bytes,
                     measured: false,
-                    ttl_secs: (!entry.pinned).then_some(entry.ttl.as_secs()),
+                    ttl_secs: (!entry.pinned).then_some(remaining.as_secs()),
                 }
             })
             .collect();
