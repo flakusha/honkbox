@@ -2971,3 +2971,121 @@ fn audio_source_template_declarations_fail_closed_by_name() {
         .contains("invalid template: enum choices")
     );
 }
+
+/// The Wan 2.1 1.3B T2V template with staged weights. The fake answers the
+/// muxed output with an MP4 and the frame output with two PNGs.
+async fn wan_fixture(name: &str) -> Fixture {
+    let (manifest, stage) = with_staged_weights(name, "wan21-t2v-1_3b");
+    let mut fixture = fixture_with_script(
+        name,
+        0,
+        ObjectInfo::Present,
+        manifest,
+        Script {
+            outputs: json!({
+                "11": {"images": [
+                    {"filename": "clip.mp4", "subfolder": "", "type": "output"}
+                ]},
+                "12": {"images": [
+                    {"filename": "frame0.png", "subfolder": "", "type": "output"},
+                    {"filename": "frame1.png", "subfolder": "", "type": "output"}
+                ]}
+            }),
+            views: Arc::new(|filename| {
+                if filename.ends_with(".mp4") {
+                    mp4_bytes(false)
+                } else {
+                    real_png(8, 8)
+                }
+            }),
+        },
+    )
+    .await;
+    fixture.config.roots.comfyui_dirs = vec![stage];
+    fixture
+}
+
+/// Wan 2.1 1.3B T2V: one muxed MP4 and its frame sequence land in the job
+/// bundle beside a `video` sidecar (frames, fps, size, seed, steps), with
+/// the three staged weights pinned.
+#[tokio::test]
+async fn wan_template_puts_frames_and_sidecar_in_the_bundle() {
+    let fixture = wan_fixture("wan-frames").await;
+    let body = video_request("wan21-t2v-1_3b", json!({}));
+    let response = routes::apps::run_comfy_workflow(&deps(&fixture), &body).await;
+    let (status, text, _) = body_of(response);
+    assert_eq!(status, StatusCode::ACCEPTED, "{text}");
+    let manifest = manifest_of(&fixture, &text);
+    let rows = manifest["outputs"].as_array().expect("output rows");
+    let kinds: Vec<&str> = rows
+        .iter()
+        .map(|row| row["kind"].as_str().expect("kind"))
+        .collect();
+    assert_eq!(kinds, ["video", "frames", "frames"]);
+    assert_eq!(rows[0]["lossless"], false);
+    assert_eq!(rows[1]["lossless"], true);
+    assert_eq!(
+        rows[1]["sha256"],
+        jobs::determinism::sha256_hex(&real_png(8, 8))
+    );
+    let sidecar = &manifest["video"];
+    assert_eq!(sidecar["graph_inputs"]["frames"], 33);
+    assert_eq!(sidecar["graph_inputs"]["fps"], 16.0);
+    assert_eq!(sidecar["graph_inputs"]["width"], 832);
+    assert_eq!(sidecar["graph_inputs"]["height"], 480);
+    assert_eq!(sidecar["graph_inputs"]["steps"], 30);
+    assert_eq!(sidecar["parameters"]["seed"], 42);
+    assert_eq!(manifest["weights"].as_array().expect("pins").len(), 3);
+    let graph = submitted_graph(&fixture);
+    assert_eq!(graph["2"]["inputs"]["type"], "wan");
+    assert_eq!(graph["8"]["inputs"]["sampler_name"], "uni_pc");
+    assert_eq!(graph["12"]["inputs"]["images"], json!(["9", 0]));
+    let preflighted = preflighted(&fixture);
+    for present in ["ModelSamplingSD3", "EmptyHunyuanLatentVideo", "SaveImage"] {
+        assert!(
+            preflighted.iter().any(|class| class == present),
+            "{present}"
+        );
+    }
+    assert!(preflighted.iter().all(|class| !class.starts_with("LTXV")));
+    let accepted: Value = serde_json::from_str(&text).expect("accepted body");
+    let bundle = fixture
+        .data_dir
+        .join("jobs")
+        .join(accepted["bundle"].as_str().expect("bundle id"));
+    let mut files: Vec<String> = std::fs::read_dir(&bundle)
+        .expect("bundle")
+        .map(|entry| {
+            entry
+                .expect("entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    files.sort();
+    assert_eq!(
+        files,
+        [
+            "comfy_11_0.mp4",
+            "comfy_12_0.png",
+            "comfy_12_1.png",
+            "manifest.json"
+        ],
+        "frames and sidecar are bundle members"
+    );
+    for view in [
+        "view?filename=clip.mp4",
+        "view?filename=frame0.png",
+        "view?filename=frame1.png",
+    ] {
+        assert!(
+            fixture
+                .fake
+                .requests()
+                .iter()
+                .any(|request| request.starts_with("GET ") && request.contains(view)),
+            "{view} fetched"
+        );
+    }
+}

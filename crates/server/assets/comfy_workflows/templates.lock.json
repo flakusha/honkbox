@@ -41,6 +41,11 @@
       "id": "ltx25-v2a-audio-source",
       "version": "1",
       "graph_sha256": "05030737e7f75d75858ec9eb8e7ee08924d65a549a4d2074475968df8ff5915b"
+    },
+    {
+      "id": "wan21-t2v-1_3b",
+      "version": "1",
+      "graph_sha256": "ccb217b23d460874fd0644b202dfa59c614be1d7e56dde91673c8c0dbe79ca73"
     }
   ],
   "sources": [
@@ -202,6 +207,30 @@
       "repository": "https://github.com/Comfy-Org/ComfyUI",
       "revision": "91cc89caa2201433513ee155d4fda955d7347733",
       "path": "comfy_extras/nodes_lt.py"
+    },
+    {
+      "class_types": [
+        "ModelSamplingSD3"
+      ],
+      "repository": "https://github.com/Comfy-Org/ComfyUI",
+      "revision": "91cc89caa2201433513ee155d4fda955d7347733",
+      "path": "comfy_extras/nodes_model_advanced.py"
+    },
+    {
+      "class_types": [
+        "EmptyHunyuanLatentVideo"
+      ],
+      "repository": "https://github.com/Comfy-Org/ComfyUI",
+      "revision": "91cc89caa2201433513ee155d4fda955d7347733",
+      "path": "comfy_extras/nodes_hunyuan.py"
+    },
+    {
+      "templates": [
+        "wan21-t2v-1_3b"
+      ],
+      "repository": "https://github.com/Comfy-Org/workflow_templates",
+      "revision": "be42bbea934d80421cbb5b3c3959850af54f46bd",
+      "path": "templates/text_to_video_wan.json"
     }
   ]
 }

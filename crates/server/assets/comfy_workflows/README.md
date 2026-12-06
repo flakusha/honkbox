@@ -7,7 +7,8 @@ supply compatible ComfyUI nodes and weights.
 
 Templates (all version `1`): `ambient-loop`, `sfx-spot`,
 `image-to-pbr-marigold`, `texture-tileable-pbr`, `texture-image-to-pbr`,
-`ltx25-t2v`, `ltx25-i2v`, `h3-t2v`.
+`ltx25-t2v`, `ltx25-i2v`, `h3-t2v`, `ltx25-v2a-audio-source`,
+`wan21-t2v-1_3b`.
 
 ## Weight pins
 
@@ -134,6 +135,26 @@ it. The source video is an honkbox artifact uploaded under a generated
   MP4 box structure (`audio_streams`, by track index). honkbox decodes
   nothing: a video without an MP4 box structure reports no stream.
 - Weights are the LTX-2.5 placeholders of the video templates.
+
+## Wan 2.1 1.3B T2V (`wan21-t2v-1_3b`)
+
+The official `Comfy-Org/workflow_templates`
+`templates/text_to_video_wan.json` at
+`be42bbea934d80421cbb5b3c3959850af54f46bd`, unchanged except for two
+outputs: the upstream graph saves one video; this graph also saves the
+decoded frames through `SaveImage`, so a run puts the frame sequence and its
+sidecar in the job bundle.
+
+- Slots: `prompt` (required), `negative`, `seed`. Graph defaults: 832×480,
+  33 frames at 16 fps, 30 steps, CFG 6, `uni_pc` / `simple`, shift 8.
+- Outputs: `comfy_<node>_0.mp4` (`kind: "video"`, `lossless: false`) and one
+  PNG per frame (`kind: "frames"`, `lossless: true`). The manifest's `video`
+  sidecar records `frames`, `fps`, `width`, `height`, `steps` and `seed`.
+- Weights: placeholders for the Wan 2.1 T2V 1.3B diffusion model (fp16), the
+  umT5-XXL text encoder (fp8) and the Wan 2.1 VAE.
+- VRAM tier: unmeasured. Upstream lists the 1.3B model for about 8 GB of
+  VRAM at 480p; honkbox has no tier of its own and reserves nothing for a
+  `ComfyUI` run.
 
 ## Texture map-set templates
 

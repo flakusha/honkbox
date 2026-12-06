@@ -15,6 +15,7 @@
     "ChordMaterialEstimation",
     "ChordNormalToHeight",
     "CreateVideo",
+    "EmptyHunyuanLatentVideo",
     "EmptyLTXVLatentVideo",
     "EmptyLatentAudio",
     "GetVideoComponents",
@@ -35,6 +36,7 @@
     "ManualSigmas",
     "MarigoldV2PostProcess",
     "MiniMaxH3ImageToVideo",
+    "ModelSamplingSD3",
     "PatinaMaterialNode",
     "RandomNoise",
     "SamplerCustomAdvanced",
@@ -2180,6 +2182,235 @@
         }
       ],
       "sidecar": "audio_source"
+    },
+    {
+      "id": "wan21-t2v-1_3b",
+      "version": "1",
+      "required_class_types": [
+        "CLIPLoader",
+        "CLIPTextEncode",
+        "CreateVideo",
+        "EmptyHunyuanLatentVideo",
+        "KSampler",
+        "ModelSamplingSD3",
+        "SaveImage",
+        "SaveVideo",
+        "UNETLoader",
+        "VAEDecode",
+        "VAELoader"
+      ],
+      "forbidden_class_types": [],
+      "api_graph": {
+        "1": {
+          "class_type": "UNETLoader",
+          "inputs": {
+            "unet_name": "operator-set-wan21-t2v-1_3b",
+            "weight_dtype": "default"
+          }
+        },
+        "2": {
+          "class_type": "CLIPLoader",
+          "inputs": {
+            "clip_name": "operator-set-umt5-xxl",
+            "type": "wan",
+            "device": "default"
+          }
+        },
+        "3": {
+          "class_type": "VAELoader",
+          "inputs": {
+            "vae_name": "operator-set-wan21-vae"
+          }
+        },
+        "4": {
+          "class_type": "CLIPTextEncode",
+          "inputs": {
+            "text": "色调艳丽，过曝，静态，细节模糊不清，字幕，风格，作品，画作，画面，静止，整体发灰，最差质量，低质量",
+            "clip": [
+              "2",
+              0
+            ]
+          }
+        },
+        "5": {
+          "class_type": "CLIPTextEncode",
+          "inputs": {
+            "text": "",
+            "clip": [
+              "2",
+              0
+            ]
+          }
+        },
+        "6": {
+          "class_type": "ModelSamplingSD3",
+          "inputs": {
+            "model": [
+              "1",
+              0
+            ],
+            "shift": {
+              "=num": "8.0"
+            }
+          }
+        },
+        "7": {
+          "class_type": "EmptyHunyuanLatentVideo",
+          "inputs": {
+            "width": 832,
+            "height": 480,
+            "length": 33,
+            "batch_size": 1
+          }
+        },
+        "8": {
+          "class_type": "KSampler",
+          "inputs": {
+            "model": [
+              "6",
+              0
+            ],
+            "positive": [
+              "5",
+              0
+            ],
+            "negative": [
+              "4",
+              0
+            ],
+            "latent_image": [
+              "7",
+              0
+            ],
+            "seed": 0,
+            "steps": 30,
+            "cfg": {
+              "=num": "6.0"
+            },
+            "sampler_name": "uni_pc",
+            "scheduler": "simple",
+            "denoise": {
+              "=num": "1.0"
+            }
+          }
+        },
+        "9": {
+          "class_type": "VAEDecode",
+          "inputs": {
+            "samples": [
+              "8",
+              0
+            ],
+            "vae": [
+              "3",
+              0
+            ]
+          }
+        },
+        "10": {
+          "class_type": "CreateVideo",
+          "inputs": {
+            "images": [
+              "9",
+              0
+            ],
+            "fps": {
+              "=num": "16.0"
+            }
+          }
+        },
+        "11": {
+          "class_type": "SaveVideo",
+          "inputs": {
+            "video": [
+              "10",
+              0
+            ],
+            "filename_prefix": "honkbox/wan21-t2v",
+            "format": "mp4"
+          }
+        },
+        "12": {
+          "class_type": "SaveImage",
+          "inputs": {
+            "images": [
+              "9",
+              0
+            ],
+            "filename_prefix": "honkbox/wan21-frame"
+          }
+        }
+      },
+      "slots": [
+        {
+          "name": "prompt",
+          "node": "5",
+          "input": "text",
+          "kind": "text",
+          "required": true
+        },
+        {
+          "name": "negative",
+          "node": "4",
+          "input": "text",
+          "kind": "text",
+          "required": false
+        },
+        {
+          "name": "seed",
+          "node": "8",
+          "input": "seed",
+          "kind": "u64",
+          "required": true
+        }
+      ],
+      "outputs": [
+        {
+          "node": "11",
+          "media_key": "images",
+          "ext": "mp4",
+          "kind": "video"
+        },
+        {
+          "node": "12",
+          "media_key": "images",
+          "ext": "png",
+          "kind": "frames"
+        }
+      ],
+      "record": [
+        {
+          "key": "fps",
+          "node": "10",
+          "input": "fps"
+        },
+        {
+          "key": "frames",
+          "node": "7",
+          "input": "length"
+        },
+        {
+          "key": "width",
+          "node": "7",
+          "input": "width"
+        },
+        {
+          "key": "height",
+          "node": "7",
+          "input": "height"
+        },
+        {
+          "key": "seed",
+          "node": "8",
+          "input": "seed"
+        },
+        {
+          "key": "steps",
+          "node": "8",
+          "input": "steps"
+        }
+      ],
+      "sidecar": "video"
     }
   ]
 }
