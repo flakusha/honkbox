@@ -4,6 +4,9 @@ Status: Done
 Priority: P1
 Epic: epic-full-ai-cycle
 Owner: rag-lane
+**Context:** honkbox had no local retrieval layer; deterministic CPU-only seams provide ingest → chunk → embed → hybrid retrieve → cited answer without a new dependency.
+**Acceptance Criteria:** `/v1/rag/{ingest,query,eval}` and `GET /v1/rag/indexes/{id}` are mounted; answers carry honesty labels and citations; scoped crate, api-types and server tests pass.
+**Caveats:** TOCTOU, security, authorization, parallelism, lock/unlock lifecycle, partial failure, rollback, stale state, data races, idempotency, observability — validated by id validation, `.part` → fsync → rename writes, bounded prompts/seams and scoped tests; production model leases remain open.
 Acceptance: ingest → chunk → embed → hybrid retrieve → rerank → cited answer, with versioned index and a labelled local eval gate.
 Verification: `bun run check`, `bun run test`, `bun run codegen:check`
 Links: `.tmp/research/ReviewedFullCycle-RAG.md`, depends on `FEAT-ocr-ingest.md`
