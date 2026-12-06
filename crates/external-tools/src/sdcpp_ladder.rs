@@ -192,7 +192,6 @@ fn first_ok<'a>(
 /// Resolve the most specific probed-ok row: `(backend, device)`, then
 /// `device`, then `vendor`, then the backend default. Each step is admitted
 /// only through `first_ok`, so an unprobed or failed row is never chosen.
-#[must_use]
 pub fn select_sdcpp(
     rows: &[SdCppProbeRow],
     backend: &str,
