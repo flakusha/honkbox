@@ -1,9 +1,11 @@
 # TASK: Model kinds text-encoder compatibility decision
 
-Status: proposed
+<!-- markdownlint-disable MD013 -->
+
+Status: done (2026-12-06; decision section in this file)
 Priority: P3
 Epic: epic-capabilities-contract
-Owner: unassigned
+Owner: compat-decisions-lane
 Acceptance: a recorded decision picks the text-encoder compatibility rule (n_embd cross-check vs width-ladder only) and the music-vs-tts boundary for singing/vocoder arch values, with fixture-based acceptance criteria for a future implementer
 Verification: `giwt plan check-links` on this file; no code commands (design-only)
 Links: `.tmp/research/model-recognition-classification-2026-11-26.md` (UNKNOWN items), `TASK-model-kinds-server-coverage.md`
@@ -95,5 +97,20 @@ per-test tmp dirs); no real weights, no downloads, no GPU:
   music-suggestive filename, header arch naming speech synthesis → `tts`
   (filename never overrides header).
 
+## Outcome
+
+Decision-only commit: this file and nothing else. The two decisions below
+(2026-11-26) stand as written; re-checked against master `4de2bc53`:
+
+- `ModelKind::TextEncoder` exists (`crates/api-types/src/api/models.rs`,
+  serde name `text-encoder`), so the ladder-only and cross-check fixtures
+  TE-1 to TE-5 target a kind the DTO already carries.
+- `sibling_mmproj` is the pairing idiom the cross-check generalizes
+  (`crates/registry/src/lib.rs:459`).
+- Gap for the implementer: no `music` kind exists in `ModelKind` today, so
+  fixture AU-3 needs the kind added first (a DTO and `api_version` decision),
+  while AU-1, AU-2 and AU-4 need only the existing `tts` kind.
+- Both acceptance lines are bullets, not boxes; both hold by reading.
+  Implementation belongs to `TASK-model-kinds-server-coverage.md`.
 
 git issue: 2a1bdc1
