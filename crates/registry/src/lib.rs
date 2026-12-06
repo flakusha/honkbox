@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 pub mod db;
 mod metadata;
 pub mod provenance;
+mod shared_library;
 pub mod split_gguf;
 // hint: Structural and logic conflict. Both design and behavior differ.
 
@@ -28,6 +29,10 @@ pub use metadata::{GgufMetadata, ModelFileMetadata, SafetensorsMetadata, probe_t
 pub use provenance::{
     CONVERTER_REVISION_MISMATCH, Confidence, ConversionProvenance, CuratedIdentity, IdentityStatus,
     PROBE_VERSION, PROVENANCE_SCHEMA_VERSION, ProvenanceRecord, evaluate, evaluate_converted,
+};
+pub use shared_library::{
+    LibraryCatalog, LibraryError, LibraryMethod, LibraryPlan, LibrarySidecar, ResolvedLibraryModel,
+    library_path, method_for_platform, plan_provision,
 };
 mod presets;
 pub use presets::{
