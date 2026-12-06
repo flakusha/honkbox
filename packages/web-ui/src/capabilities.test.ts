@@ -33,12 +33,13 @@ function fixture(): Capabilities {
       openscad: false,
       artifact_delivery: false,
       rerank: false,
+      rag: false,
       python_sidecar: false,
       fizgig: false,
       texture_postprocess: false,
       residency_control: false,
     },
-    recognition: { barcode: true, ocr: false, face: false },
+    recognition: { barcode: true, ocr: { available: false, engines: [] }, face: false },
     queue: {
       gpu_slots: 1,
       queue_wait_secs: 30n,
@@ -94,7 +95,9 @@ test("disabled flags show the server gate instead of looking broken", () => {
     text: "features.jobs: enabled",
     disabled: false,
   });
-  expect(lines.find((line) => line.text.startsWith("recognition.ocr:"))?.disabled).toBe(true);
+  expect(lines.find((line) => line.text.startsWith("recognition.ocr.available:"))?.disabled).toBe(
+    true,
+  );
 });
 
 test("capability lines render every generated field, not just five sections", () => {
