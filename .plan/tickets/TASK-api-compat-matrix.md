@@ -74,7 +74,7 @@ Lane gates (2026-12-06, `tree/feat-p2-api-compat-decisions`): rustfmt via
 PASS; `giwt plan check-links` PASS; `bun run docs:check` PASS; `bun run
 size` PASS (pre-existing overages only); `bun run lint:padding` PASS.
 `cargo test --locked -p honkbox-server --test compat_matrix`:
-UNVERIFIED. The single permitted end-of-lane attempt
+SKIPPED-shared-target-dir-unstable - cancelled by the 2026-12-06 gate policy update; the attempt already in flight is recorded here. Outcome: UNVERIFIED. The single end-of-lane attempt
 (2026-12-06 11:23:43-11:24:03, `flock -w 600 /tmp/cargo-honkbox/serialize-codegen.lock
 timeout 2700 cargo test --locked -p honkbox-server --test compat_matrix`) exited
 101 after 20 s, before any honkbox crate compiled: the llama-cpp-sys-4,
