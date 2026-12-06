@@ -1,9 +1,11 @@
 # TASK: pin `/v1/audio/translations` request-shape contract
 
-Status: proposed
+<!-- markdownlint-disable MD013 -->
+
+Status: in-progress
 Priority: P2
 Epic: epic-capabilities-contract
-Owner: unassigned
+Owner: compat-decisions-lane
 Acceptance: a local-only compat fixture pins the mounted multipart contract for `POST /v1/audio/translations` — accepted fields, the closed `response_format` set, and the named `language` rejection — without changing the STT engine or adding a route; error-envelope rows for this surface belong to `TASK-api-error-envelope-map.md`.
 Verification: `cargo test --locked -p honkbox-server --test compat_matrix` (or a dedicated `audio_translations_contract` fixture target added by this ticket); `bun run check`.
 Links: `.tmp/research/honkbox-gap-tickets-review-2026-12-05.md:56`; `.tmp/research/honkbox-uncovered-questions-next-research-2026-12-05.md:65`; `.tmp/research/api-endpoints-inventory-2026-12-05.md:53-54`; `TASK-audiocpp-stt-provider.md:27-31` (whisper owns translations); `TASK-openai-compat-quirk-contracts.md` (non-goal:39, no translation expansion there).
@@ -35,3 +37,29 @@ Resources: per-test app/stub worker; local multipart audio fixture bytes (no mod
 - No error-envelope matrix, `error.type`/`error.code` assertions, or 501/502 status table (`TASK-api-error-envelope-map.md`).
 - No `/v1/audio/transcriptions` behavior change, no legacy `/v1/transcribe` work, no new audio route.
 - No engine selection flags or provider-specific translate implementations.
+
+## Outcome
+
+- Pins: `crates/server/tests/compat_matrix/audio_translations_contract.rs`,
+  a module of the one `compat_matrix` test binary, over
+  `crates/server/tests/fixtures/compat/audio-translations.json`: `file`,
+  `model`, `response_format` and `sample_rate` accepted; `json` and
+  `verbose_json` shapes, `srt` and `vtt` text bodies; `language` and an
+  unknown `model` as named 400s; a bad `response_format` naming all four
+  values; `?stream=true` and unknown fields ignored.
+- Translate task: `translations_run_the_translate_task_with_no_language`
+  swaps in a recording STT stub and asserts the worker request is
+  `(language: None, translate: true)` on translations and
+  `(Some("fr"), false)` on transcriptions.
+- Harness (additive): `file_kind: wav|pcm` on multipart fixture requests.
+- No STT backend, model, route or DTO change.
+
+| Gate | Command | Result |
+| --- | --- | --- |
+| rustfmt | `cargo fmt --all -- --check` | PASS, exit 0 (2026-12-06) |
+| JSON format | `bunx dprint check crates/server/tests/fixtures/compat/` | PASS, exit 0 (2026-12-06) |
+| markdown | `bunx markdownlint-cli2` on this file | PASS, exit 0 (2026-12-06) |
+| plan links | `giwt plan check-links` | PASS, exit 0 (2026-12-06) |
+| server tests | `cargo test --locked -p honkbox-server --test compat_matrix` | UNVERIFIED: pending the single end-of-lane server attempt |
+
+Acceptance boxes stay unticked until that attempt passes.

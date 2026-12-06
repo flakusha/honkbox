@@ -1,5 +1,7 @@
 # API error envelopes
 
+<!-- markdownlint-disable MD013 -->
+
 Which error body each route family answers with. This is a truth map of
 the code at the cited anchors, not a harmonization: the two families below
 are deliberately distinct, and no route was changed to make the table tidy.

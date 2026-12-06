@@ -1,0 +1,221 @@
+{
+  "row": "audio-translations",
+  "endpoint": "POST /v1/audio/translations",
+  "claimed": "multipart file, model?, response_format?, sample_rate?; no language; no streaming",
+  "cases": [
+    {
+      "name": "file plus model: TranscriptionText",
+      "request": {
+        "method": "POST",
+        "path": "/v1/audio/translations",
+        "multipart": {
+          "fields": { "model": "llm:stt-fake.gguf" },
+          "file_field": "file",
+          "file_name": "clip.wav",
+          "file_content_type": "audio/wav"
+        }
+      },
+      "expect": {
+        "status": 200,
+        "content_type_prefix": "application/json",
+        "equals": { "/text": "stub transcription" },
+        "absent": ["/segments"]
+      }
+    },
+    {
+      "name": "response_format json: TranscriptionText",
+      "request": {
+        "method": "POST",
+        "path": "/v1/audio/translations",
+        "multipart": {
+          "fields": { "response_format": "json" },
+          "file_field": "file",
+          "file_name": "clip.wav",
+          "file_content_type": "audio/wav"
+        }
+      },
+      "expect": {
+        "status": 200,
+        "content_type_prefix": "application/json",
+        "equals": { "/text": "stub transcription" },
+        "absent": ["/segments"]
+      }
+    },
+    {
+      "name": "response_format verbose_json: TranscriptionVerbose with segments",
+      "request": {
+        "method": "POST",
+        "path": "/v1/audio/translations",
+        "multipart": {
+          "fields": { "response_format": "verbose_json" },
+          "file_field": "file",
+          "file_name": "clip.wav",
+          "file_content_type": "audio/wav"
+        }
+      },
+      "expect": {
+        "status": 200,
+        "content_type_prefix": "application/json",
+        "equals": {
+          "/text": "stub transcription",
+          "/segments/0/start_ms": 0,
+          "/segments/0/end_ms": 1000,
+          "/segments/0/text": "stub transcription"
+        },
+        "array_len": { "/segments": 1 },
+        "absent": ["/language", "/duration"]
+      }
+    },
+    {
+      "name": "response_format srt: SubRip text body",
+      "request": {
+        "method": "POST",
+        "path": "/v1/audio/translations",
+        "multipart": {
+          "fields": { "response_format": "srt" },
+          "file_field": "file",
+          "file_name": "clip.wav",
+          "file_content_type": "audio/wav"
+        }
+      },
+      "expect": {
+        "status": 200,
+        "content_type_prefix": "application/x-subrip",
+        "body_prefix": "1\n00:00:00,000 --> 00:00:01,000\nstub transcription\n\n"
+      }
+    },
+    {
+      "name": "response_format vtt: WebVTT text body",
+      "request": {
+        "method": "POST",
+        "path": "/v1/audio/translations",
+        "multipart": {
+          "fields": { "response_format": "vtt" },
+          "file_field": "file",
+          "file_name": "clip.wav",
+          "file_content_type": "audio/wav"
+        }
+      },
+      "expect": {
+        "status": 200,
+        "content_type_prefix": "text/vtt",
+        "body_prefix": "WEBVTT\n\n1\n00:00:00.000 --> 00:00:01.000\nstub transcription\n\n"
+      }
+    },
+    {
+      "name": "sample_rate field is accepted with a pcm-s16le upload",
+      "request": {
+        "method": "POST",
+        "path": "/v1/audio/translations",
+        "multipart": {
+          "fields": { "sample_rate": "8000" },
+          "file_field": "file",
+          "file_name": "clip.pcm",
+          "file_content_type": "audio/pcm-s16le",
+          "file_kind": "pcm"
+        }
+      },
+      "expect": {
+        "status": 200,
+        "content_type_prefix": "application/json",
+        "equals": { "/text": "stub transcription" }
+      }
+    },
+    {
+      "name": "stream query adds nothing: still the file-only JSON body",
+      "request": {
+        "method": "POST",
+        "path": "/v1/audio/translations?stream=true",
+        "multipart": {
+          "fields": {},
+          "file_field": "file",
+          "file_name": "clip.wav",
+          "file_content_type": "audio/wav"
+        }
+      },
+      "expect": {
+        "status": 200,
+        "content_type_prefix": "application/json",
+        "equals": { "/text": "stub transcription" }
+      }
+    },
+    {
+      "name": "unknown fields (prompt, temperature) are ignored",
+      "request": {
+        "method": "POST",
+        "path": "/v1/audio/translations",
+        "multipart": {
+          "fields": { "prompt": "context", "temperature": "0.7" },
+          "file_field": "file",
+          "file_name": "clip.wav",
+          "file_content_type": "audio/wav"
+        }
+      },
+      "expect": {
+        "status": 200,
+        "content_type_prefix": "application/json",
+        "equals": { "/text": "stub transcription" }
+      }
+    },
+    {
+      "name": "language is a client error, never ignored",
+      "request": {
+        "method": "POST",
+        "path": "/v1/audio/translations",
+        "multipart": {
+          "fields": { "language": "fr" },
+          "file_field": "file",
+          "file_name": "clip.wav",
+          "file_content_type": "audio/wav"
+        }
+      },
+      "expect": {
+        "status": 400,
+        "content_type_prefix": "application/json",
+        "equals": {
+          "/error/message": "language is not a /v1/audio/translations field: the output is always English"
+        }
+      }
+    },
+    {
+      "name": "a response_format outside the set is a 400 naming all four",
+      "request": {
+        "method": "POST",
+        "path": "/v1/audio/translations",
+        "multipart": {
+          "fields": { "response_format": "mp3" },
+          "file_field": "file",
+          "file_name": "clip.wav",
+          "file_content_type": "audio/wav"
+        }
+      },
+      "expect": {
+        "status": 400,
+        "content_type_prefix": "application/json",
+        "equals": {
+          "/error/message": "unsupported response_format \"mp3\": only \"json\", \"verbose_json\", \"srt\", \"vtt\""
+        }
+      }
+    },
+    {
+      "name": "model must be the configured STT slug or a catalog slug",
+      "request": {
+        "method": "POST",
+        "path": "/v1/audio/translations",
+        "multipart": {
+          "fields": { "model": "llm:nope.gguf" },
+          "file_field": "file",
+          "file_name": "clip.wav",
+          "file_content_type": "audio/wav"
+        }
+      },
+      "expect": {
+        "status": 400,
+        "content_type_prefix": "application/json",
+        "equals": {
+          "/error/message": "unknown model \"llm:nope.gguf\": not a catalog slug or alias (see GET /v1/models) and not the configured model"
+        }
+      }
+    }
+  ]
+}

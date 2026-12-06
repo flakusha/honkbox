@@ -83,6 +83,9 @@ mod listener;
 // TASK-api-error-envelope-map: the representative error-envelope rows.
 #[path = "compat_matrix/error_contract.rs"]
 mod error_contract;
+// TASK-audio-translations-route-contract: the mounted multipart contract.
+#[path = "compat_matrix/audio_translations_contract.rs"]
+mod audio_translations_contract;
 
 use honkbox_api_types::{ModelCapabilities, ModelCatalog, ModelCatalogEntry, ModelKind};
 use honkbox_audio_worker::{StubStt, StubTts, encode_wav};
@@ -160,6 +163,20 @@ struct Multipart {
     file_field: String,
     file_name: String,
     file_content_type: String,
+    /// Bytes attached as the file part: the WAV (default) or its bare s16
+    /// samples (`pcm`, an `audio/pcm-s16le` upload with a `sample_rate`).
+    #[serde(default)]
+    file_kind: FileKind,
+}
+
+/// Which byte shape a multipart fixture attaches as its `file` part.
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+enum FileKind {
+    /// RIFF/WAVE container.
+    #[default]
+    Wav,
+    /// Bare little-endian s16 samples, no container.
+    Pcm,
 }
 
 /// Wire expectations. JSON pointers use RFC 6901 syntax; a `*` segment fans
@@ -282,17 +299,31 @@ fn compat_app() -> Arc<AppConfig> {
     })
 }
 
-/// A valid little-endian s16 mono WAV: one second of a 440 Hz sine at 8 kHz.
+/// One second of a 440 Hz sine at half amplitude: 8 kHz mono s16, the
+/// audio every multipart fixture uploads.
 #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
-fn test_wav() -> Vec<u8> {
+fn test_sine() -> Vec<i16> {
     let rate = 8000_u32;
-    let pcm16: Vec<i16> = (0..rate)
+    (0..rate)
         .map(|i| {
             let t = f64::from(i) / f64::from(rate);
             (0.5 * (2.0 * std::f64::consts::PI * t * 440.0).sin() * f64::from(i16::MAX)) as i16
         })
-        .collect();
-    encode_wav(rate, &pcm16)
+        .collect()
+}
+
+/// A valid little-endian s16 mono WAV of [`test_sine`] (44-byte RIFF header).
+fn test_wav() -> Vec<u8> {
+    encode_wav(8000, &test_sine())
+}
+
+/// [`test_sine`] as bare little-endian s16 samples: an `audio/pcm-s16le`
+/// upload carries no container.
+fn test_pcm() -> Vec<u8> {
+    test_sine()
+        .iter()
+        .flat_map(|sample| sample.to_le_bytes())
+        .collect()
 }
 
 /// One multipart part: a field, or a file when `filename` is given.
@@ -321,20 +352,24 @@ fn part(
     out.extend_from_slice(b"\r\n");
 }
 
-/// Encode the fixture multipart spec (text fields, then the WAV file).
+/// Encode the fixture multipart spec (text fields, then the audio file).
 fn multipart_body(spec: &Multipart) -> (String, Vec<u8>) {
     let boundary = "honkbox-compat-matrix";
     let mut body = Vec::new();
     for (name, value) in &spec.fields {
         part(&mut body, boundary, name, None, None, value.as_bytes());
     }
+    let file = match spec.file_kind {
+        FileKind::Wav => test_wav(),
+        FileKind::Pcm => test_pcm(),
+    };
     part(
         &mut body,
         boundary,
         &spec.file_field,
         Some(&spec.file_name),
         Some(&spec.file_content_type),
-        &test_wav(),
+        &file,
     );
     body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
     (format!("multipart/form-data; boundary={boundary}"), body)
