@@ -2929,18 +2929,19 @@ export type ExternalToolsCapability = {
   tools: Array<ExternalTool>;
 };
 export type RecKind = "barcode" | "ocr" | "face";
+export type VlmOcrProfile = "quality" | "handwriting" | "chart";
 export type RecognitionFeature = {
   /**
    * Barcode/QR decode is compiled and served by `POST /v1/recognize`.
    */
   barcode: boolean;
   /**
-   * OCR is compiled and its weights actually loaded (`serves(Ocr)`).
-   * Both OCR routes key their 501 on this same predicate — honest
-   * absence, never a half seam. The `ocrs` backend emits no confidence;
-   * see `OcrEngineMeta`.
+   * OCR availability plus the engines that can actually serve it.
+   * `available` mirrors the route's gate; `engines` is the engine list
+   * (local `ocrs-rten` and/or the `vlm-mtmd` vision path). An empty list
+   * with `available: false` is the honest stub answer.
    */
-  ocr: boolean;
+  ocr: OcrRecognitionCapability;
   /**
    * Face/person detection is live: compiled (`face` feature), weights
    * loaded, operator opt-in set, and a data dir present (local-only).
@@ -2948,6 +2949,17 @@ export type RecognitionFeature = {
    * 501/403s on, so the document cannot drift from the binary.
    */
   face: boolean;
+};
+
+export type OcrRecognitionCapability = {
+  /**
+   * At least one OCR engine can serve `kind=ocr` right now.
+   */
+  available: boolean;
+  /**
+   * Engines in stable order, each carrying its honest `bbox_support`.
+   */
+  engines: Array<RecognitionEngineMeta>;
 };
 export type RecognizeRequest = {
   /**
@@ -2976,6 +2988,11 @@ export type RecognizeRequest = {
    * named 501 naming the engine.
    */
   engine?: string | null;
+  /**
+   * Prompt profile for the `vlm-mtmd` engine (`quality` by default).
+   * Native OCR engines ignore it; an unknown spelling is a typed 400.
+   */
+  profile?: VlmOcrProfile | null;
   /**
    * Per-subject consent assertion, REQUIRED for Face (policy gate 1):
    * the operator application collected consent out of band and asserts
@@ -3033,6 +3050,17 @@ export type RecognitionEngineMeta = {
    * client must not treat regions as located otherwise (VLM rule).
    */
   bbox_support: boolean;
+  /**
+   * Prompt profiles this engine accepts. Empty for local OCR engines;
+   * the three VLM profiles for `vlm-mtmd`.
+   */
+  profiles?: Array<VlmOcrProfile>;
+  /**
+   * Observed end-to-end inference time in milliseconds, when the engine
+   * reports one. `None` for local engines and for capability entries,
+   * where no request has run yet.
+   */
+  millis?: bigint | null;
 };
 export type RecognizeResult = {
   /**
