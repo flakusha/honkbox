@@ -2599,3 +2599,375 @@ fn mp4_audio_tracks_are_found_from_the_box_structure() {
         "another box type is not an MP4"
     );
 }
+
+/// The shipped LTX-2.5 V2A template with staged weights. The fake serves an
+/// MP4 for the video output and FLAC bytes for the audio output.
+async fn v2a_fixture(name: &str, with_audio: bool) -> Fixture {
+    let (manifest, stage) = with_staged_weights(name, "ltx25-v2a-audio-source");
+    let mut fixture = fixture_with_script(
+        name,
+        0,
+        ObjectInfo::Present,
+        manifest,
+        Script {
+            outputs: json!({
+                "29": {"images": [
+                    {"filename": "clip.mp4", "subfolder": "", "type": "output"}
+                ]},
+                "30": {"audio": [
+                    {"filename": "mix.flac", "subfolder": "", "type": "output"}
+                ]}
+            }),
+            views: Arc::new(|filename| {
+                if filename.ends_with(".flac") {
+                    b"fLaCgenerated-audio".to_vec()
+                } else {
+                    mp4_bytes(with_audio)
+                }
+            }),
+        },
+    )
+    .await;
+    fixture.config.roots.comfyui_dirs = vec![stage];
+    let source = mp4_bytes(with_audio);
+    fixture
+        .artifacts
+        .put_bytes(&source, "video/mp4")
+        .expect("source artifact");
+    fixture
+}
+
+fn v2a_request(source: &str, extra: Value) -> Vec<u8> {
+    let mut slots = json!({
+        "prompt": {"kind": "text", "value": "rain on a tin roof"},
+        "seed": {"kind": "u64", "value": 7},
+        "video": {"kind": "artifact_name", "value": {"sha256": source}}
+    });
+    slots
+        .as_object_mut()
+        .expect("slots")
+        .extend(extra.as_object().expect("slot object").clone());
+    serde_json::to_vec(&json!({
+        "template_id": "ltx25-v2a-audio-source",
+        "template_version": "1",
+        "slots": slots
+    }))
+    .expect("request JSON")
+}
+
+/// The graph the fake received under `/prompt`, whole.
+fn submitted_graph(fixture: &Fixture) -> Value {
+    let request = fixture
+        .fake
+        .requests()
+        .iter()
+        .find(|request| request.starts_with("POST /prompt "))
+        .expect("one prompt")
+        .clone();
+    let submitted: Value =
+        serde_json::from_str(request.strip_prefix("POST /prompt ").expect("prompt"))
+            .expect("submitted JSON");
+    submitted["prompt"].clone()
+}
+
+/// `generate`: the original audio is untouched. The mix and reference
+/// branches leave the graph, so their classes are never preflighted, and the
+/// sidecar records the uploaded video and the audio track honkbox found in
+/// its MP4 box structure.
+#[tokio::test]
+async fn generate_leaves_the_original_audio_out_of_the_graph() {
+    let fixture = v2a_fixture("v2a-generate", true).await;
+    let source = jobs::determinism::sha256_hex(&mp4_bytes(true));
+    let body = v2a_request(&source, json!({}));
+    let response = routes::apps::run_comfy_workflow(&deps(&fixture), &body).await;
+    let (status, text, _) = body_of(response);
+    assert_eq!(status, StatusCode::ACCEPTED, "{text}");
+    let graph = submitted_graph(&fixture);
+    for gone in ["23", "24", "25", "26", "27"] {
+        assert!(graph.get(gone).is_none(), "node {gone} left the graph");
+    }
+    assert_eq!(graph["28"]["inputs"]["audio"], json!(["22", 0]));
+    assert_eq!(
+        graph["7"]["inputs"]["file"],
+        json!(format!("comfy_{}.mp4", &source[..16])),
+        "the video slot takes the uploaded file's name"
+    );
+    let preflighted = preflighted(&fixture);
+    for absent in [
+        "AudioMerge",
+        "AudioAdjustVolume",
+        "LTXVReferenceAudio",
+        "TrimAudioDuration",
+    ] {
+        assert!(!preflighted.iter().any(|class| class == absent), "{absent}");
+    }
+    let manifest = manifest_of(&fixture, &text);
+    let sidecar = &manifest["audio_source"];
+    assert!(sidecar["parameters"].get("audio_source").is_none());
+    assert_eq!(sidecar["artifact_inputs"][0]["sha256"], source);
+    assert_eq!(sidecar["artifact_inputs"][0]["ext"], "mp4");
+    assert_eq!(
+        sidecar["artifact_inputs"][0]["audio_streams"],
+        json!([1]),
+        "the audio track index is read from the MP4 boxes"
+    );
+    let kinds: Vec<&str> = manifest["outputs"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .map(|row| row["kind"].as_str().expect("kind"))
+        .collect();
+    assert_eq!(kinds, ["video", "audio"]);
+    assert_eq!(sidecar["outputs"].as_array().expect("rows").len(), 2);
+}
+
+/// A video without an audio track is reported as none: honkbox never guesses
+/// a stream index.
+#[tokio::test]
+async fn silent_source_reports_no_audio_stream() {
+    let fixture = v2a_fixture("v2a-silent", false).await;
+    let source = jobs::determinism::sha256_hex(&mp4_bytes(false));
+    let response =
+        routes::apps::run_comfy_workflow(&deps(&fixture), &v2a_request(&source, json!({}))).await;
+    let (status, text, _) = body_of(response);
+    assert_eq!(status, StatusCode::ACCEPTED, "{text}");
+    let sidecar = &manifest_of(&fixture, &text)["audio_source"];
+    assert_eq!(sidecar["artifact_inputs"][0]["audio_streams"], json!([]));
+}
+
+/// `mix_original`: the original waveform and the generated track are both
+/// inputs of the core `AudioMerge`, each behind a bounded-dB
+/// `AudioAdjustVolume`; the merged track becomes the video's audio and the
+/// separate audio artifact, and the sidecar records mode, method and gains.
+#[tokio::test]
+async fn mix_original_merges_both_tracks_under_bounded_gains() {
+    let fixture = v2a_fixture("v2a-mix", true).await;
+    let source = jobs::determinism::sha256_hex(&mp4_bytes(true));
+    let extra = json!({
+        "audio_source": {"kind": "enum", "value": "mix_original"},
+        "merge_method": {"kind": "enum", "value": "mean"},
+        "original_gain_db": {"kind": "i64", "value": 3},
+        "generated_gain_db": {"kind": "i64", "value": -4}
+    });
+    let response =
+        routes::apps::run_comfy_workflow(&deps(&fixture), &v2a_request(&source, extra)).await;
+    let (status, text, _) = body_of(response);
+    assert_eq!(status, StatusCode::ACCEPTED, "{text}");
+    let graph = submitted_graph(&fixture);
+    for gone in ["26", "27"] {
+        assert!(graph.get(gone).is_none(), "node {gone} left the graph");
+    }
+    assert_eq!(graph["25"]["inputs"]["merge_method"], "mean");
+    assert_eq!(
+        graph["23"]["inputs"],
+        json!({"audio": ["8", 1], "volume": 3})
+    );
+    assert_eq!(
+        graph["24"]["inputs"],
+        json!({"audio": ["22", 0], "volume": -4})
+    );
+    assert_eq!(graph["28"]["inputs"]["audio"], json!(["25", 0]));
+    assert_eq!(graph["30"]["inputs"]["audio"], json!(["25", 0]));
+    let preflighted = preflighted(&fixture);
+    for present in ["AudioMerge", "AudioAdjustVolume"] {
+        assert!(
+            preflighted.iter().any(|class| class == present),
+            "{present}"
+        );
+    }
+    for absent in ["LTXVReferenceAudio", "TrimAudioDuration"] {
+        assert!(!preflighted.iter().any(|class| class == absent), "{absent}");
+    }
+    let manifest = manifest_of(&fixture, &text);
+    let sidecar = &manifest["audio_source"];
+    assert_eq!(sidecar["parameters"]["audio_source"], "mix_original");
+    assert_eq!(sidecar["graph_inputs"]["merge_method"], "mean");
+    assert_eq!(sidecar["graph_inputs"]["original_gain_db"], 3);
+    assert_eq!(sidecar["graph_inputs"]["generated_gain_db"], -4);
+    let rows = manifest["outputs"].as_array().expect("rows");
+    assert_eq!(rows[1]["kind"], "audio");
+    assert_eq!(rows[1]["lossless"], true, "FLAC is lossless");
+    let pins = manifest["weights"].as_array().expect("pins");
+    assert_eq!(pins.len(), 4, "the weights stay user-staged and pinned");
+}
+
+/// `reference_original`: a bounded 3 s trim of the original audio conditions
+/// the sampler through `LTXVReferenceAudio`; the source audio track is never
+/// substituted for the generated one, and the mix branch is absent.
+#[tokio::test]
+async fn reference_original_conditions_without_replacing_the_track() {
+    let fixture = v2a_fixture("v2a-reference", true).await;
+    let source = jobs::determinism::sha256_hex(&mp4_bytes(true));
+    let extra = json!({"audio_source": {"kind": "enum", "value": "reference_original"}});
+    let response =
+        routes::apps::run_comfy_workflow(&deps(&fixture), &v2a_request(&source, extra)).await;
+    let (status, text, _) = body_of(response);
+    assert_eq!(status, StatusCode::ACCEPTED, "{text}");
+    let graph = submitted_graph(&fixture);
+    for gone in ["23", "24", "25"] {
+        assert!(graph.get(gone).is_none(), "node {gone} left the graph");
+    }
+    let guider = &graph["18"]["inputs"];
+    assert_eq!(guider["model"], json!(["26", 0]));
+    assert_eq!(guider["positive"], json!(["26", 1]));
+    assert_eq!(guider["negative"], json!(["26", 2]));
+    assert_eq!(graph["27"]["inputs"]["duration"], 3.0);
+    assert_eq!(graph["28"]["inputs"]["audio"], json!(["22", 0]));
+    assert_eq!(graph["30"]["inputs"]["audio"], json!(["22", 0]));
+    let preflighted = preflighted(&fixture);
+    for present in ["LTXVReferenceAudio", "TrimAudioDuration"] {
+        assert!(
+            preflighted.iter().any(|class| class == present),
+            "{present}"
+        );
+    }
+    assert!(!preflighted.iter().any(|class| class == "AudioMerge"));
+    let sidecar = &manifest_of(&fixture, &text)["audio_source"];
+    assert_eq!(sidecar["parameters"]["audio_source"], "reference_original");
+    assert_eq!(sidecar["graph_inputs"]["reference_seconds"], 3.0);
+}
+
+/// A typed mode parameter is validated before any upstream call: an unknown
+/// enum value, a wrong kind and an out-of-bounds gain are named 400s.
+#[tokio::test]
+async fn invalid_audio_source_parameters_are_named_400s() {
+    for (name, extra, expected) in [
+        (
+            "v2a-bad-mode",
+            json!({"audio_source": {"kind": "enum", "value": "duck"}}),
+            "slot audio_source rejects value \"duck\"",
+        ),
+        (
+            "v2a-bad-kind",
+            json!({"audio_source": {"kind": "text", "value": "mix_original"}}),
+            "slot audio_source expects enum",
+        ),
+        (
+            "v2a-bad-method",
+            json!({"merge_method": {"kind": "enum", "value": "sidechain"}}),
+            "slot merge_method rejects value \"sidechain\"",
+        ),
+        (
+            "v2a-bad-gain",
+            json!({"original_gain_db": {"kind": "i64", "value": 101}}),
+            "slot original_gain_db outside its bounds",
+        ),
+        (
+            "v2a-bad-gain-type",
+            json!({"generated_gain_db": {"kind": "i64", "value": "loud"}}),
+            "slot generated_gain_db expects i64",
+        ),
+    ] {
+        let fixture = v2a_fixture(name, true).await;
+        let source = jobs::determinism::sha256_hex(&mp4_bytes(true));
+        let response =
+            routes::apps::run_comfy_workflow(&deps(&fixture), &v2a_request(&source, extra)).await;
+        let (status, text, job_id) = body_of(response);
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{name}: {text}");
+        assert_eq!(text, expected, "{name}");
+        assert!(job_id.is_empty(), "{name}: no job for a rejected request");
+        assert!(
+            fixture.fake.requests().is_empty(),
+            "{name}: rejected before any upstream call"
+        );
+    }
+}
+
+/// An artifact slot that names no stored artifact is a 404 before preflight
+/// work is trusted; a template whose modes leave a node unreachable, bind one
+/// value twice, or misstate its required set fails at load by name.
+#[test]
+fn audio_source_template_declarations_fail_closed_by_name() {
+    let refused = |edit: &dyn Fn(&mut Value)| -> String {
+        let mut manifest = curated();
+        edit(
+            manifest["templates"]
+                .as_array_mut()
+                .expect("templates")
+                .iter_mut()
+                .find(|template| template["id"] == "ltx25-v2a-audio-source")
+                .expect("shipped template"),
+        );
+        let error = routes::apps::WorkflowTemplates::parse(&serde_json::to_vec(&manifest).unwrap())
+            .expect_err("the declaration must fail at load");
+        error.message()
+    };
+    assert!(
+        refused(&|template| {
+            template["bindings"]
+                .as_array_mut()
+                .expect("bindings")
+                .remove(0);
+        })
+        .contains("graph node unreachable in every mode")
+    );
+    assert!(
+        refused(&|template| {
+            let binding = template["bindings"][0].clone();
+            template["bindings"]
+                .as_array_mut()
+                .expect("bindings")
+                .push(binding);
+        })
+        .contains("duplicate binding")
+    );
+    assert!(
+        refused(&|template| {
+            template["required_class_types"]
+                .as_array_mut()
+                .expect("required")
+                .push(json!("AudioMerge"));
+        })
+        .contains("required_class_types do not match graph")
+    );
+    assert!(
+        refused(&|template| {
+            let slot = template["slots"]
+                .as_array_mut()
+                .expect("slots")
+                .iter_mut()
+                .find(|slot| slot["name"] == "merge_method")
+                .expect("slot");
+            slot["choices"] = json!(["add", "add"]);
+        })
+        .contains("invalid template: enum choices")
+    );
+    assert!(
+        refused(&|template| {
+            template["slots"][0]["choices"] = json!(["a"]);
+        })
+        .contains("choices on a non-enum slot")
+    );
+    assert!(
+        refused(&|template| {
+            let slot = template["slots"]
+                .as_array_mut()
+                .expect("slots")
+                .iter_mut()
+                .find(|slot| slot["name"] == "original_gain_db")
+                .expect("slot");
+            slot["min"] = json!(5);
+            slot["max"] = json!(-5);
+        })
+        .contains("invalid template: i64 bounds")
+    );
+    assert!(
+        refused(&|template| {
+            template["slots"][0]["min"] = json!(0);
+        })
+        .contains("bounds on a non-i64 slot")
+    );
+    // An empty choice set is never a closed enum.
+    assert!(
+        refused(&|template| {
+            let slot = template["slots"]
+                .as_array_mut()
+                .expect("slots")
+                .iter_mut()
+                .find(|slot| slot["name"] == "merge_method")
+                .expect("slot");
+            slot["choices"] = json!([]);
+        })
+        .contains("invalid template: enum choices")
+    );
+}

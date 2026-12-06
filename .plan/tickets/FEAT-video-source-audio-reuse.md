@@ -3,7 +3,7 @@ Status: In Progress
 **Scope:** ComfyUI video/audio templates, typed workflow surface
 Priority: P2
 Epic: epic-video-support
-Owner: unassigned
+Owner: comfy-video-lane
 Acceptance: a typed template parameter selects `generate`, `mix_original` or `reference_original`; original audio from user-supplied LTX-2/MiniMax-H3 video is used only as a mix layer or short conditioning reference; provenance records the input stream, mode, gains and output artifact; no native decoder, resampler or bundled weights are added.
 Verification: `bun run test:server`, `bun run codegen:check`; opt-in fixture with a user-supplied short clip
 Links: `.tmp/research/video-audio-reuse-and-download-options-2026-11-24.md`, `video-to-audio-modalities-2026-11-24.md`, `FEAT-comfy-video-audio-templates.md`, `epic-media-timeline.md`
@@ -24,3 +24,40 @@ Resources: per-test temp video/audio fixtures; no shared ComfyUI output dir
 
 
 git issue: 4fa89a8
+
+## Outcome
+
+`comfy-video-lane`, 2026-12-06. Landed on `feat/p1-comfy-video-audio`
+(commit "feat(comfy): add typed audio_source to an LTX-2.5 V2A template").
+
+- Template `ltx25-v2a-audio-source` (digest in `templates.lock.json`): a
+  staged video plus a prompt through core `ComfyUI` nodes, with the typed
+  enum slot `audio_source` = `generate` | `mix_original` |
+  `reference_original`. No upstream template ships this graph; it is
+  composed from `Comfy-Org/ComfyUI` `91cc89caa2201433513ee155d4fda955d7347733`
+  (`nodes.py`, `comfy_extras/nodes_lt.py`, `nodes_video.py`,
+  `nodes_audio.py`), pinned in the lock's `sources`.
+- `mix_original`: core `AudioAdjustVolume` (integer −100..100 dB) on each
+  track into core `AudioMerge` with `merge_method` from
+  `add|mean|subtract|multiply`. `reference_original`: a 3 s
+  `TrimAudioDuration` into `LTXVReferenceAudio`. A mode's classes enter the
+  required set only when active; the other branch leaves the graph.
+- Sidecar `manifest.json#audio_source`: mode, merge method, both gains, the
+  reference seconds, the source video's digest and the audio track indices
+  read from the MP4 box structure. No decoder, resampler or weight was added.
+- Tests in `crates/server/tests/comfy_workflows.rs`: the three modes against
+  the scripted fake (submitted graph, exact preflight set, sidecar), a
+  silent source, five named 400s, eight named load rejections.
+
+| gate | result |
+| --- | --- |
+| `cargo fmt --all -- --check` | PASS |
+| `bunx dprint check` on the two asset files | PASS |
+| `cargo test --locked -p honkbox-server --test comfy_workflows` | UNVERIFIED — one bounded attempt owed at the end of the lane |
+| `bun run codegen:check` | SKIPPED — no DTO changed |
+| opt-in fixture with a user-supplied clip | SKIPPED — no clip; the fixture is a synthetic MP4 box structure |
+
+Open against the acceptance: "provably contains both waveforms" is shown
+only as the submitted graph (both tracks are inputs of `AudioMerge`); the
+mixed waveform is never decoded back. Clipping is bounded by the gain range
+only.

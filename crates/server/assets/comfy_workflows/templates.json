@@ -4,6 +4,8 @@
     "runtime_fetch": false
   },
   "class_types": [
+    "AudioAdjustVolume",
+    "AudioMerge",
     "BasicGuider",
     "BasicScheduler",
     "CLIPLoader",
@@ -15,6 +17,7 @@
     "CreateVideo",
     "EmptyLTXVLatentVideo",
     "EmptyLatentAudio",
+    "GetVideoComponents",
     "ImageScale",
     "KSampler",
     "KSamplerSelect",
@@ -25,17 +28,21 @@
     "LTXVEmptyLatentAudio",
     "LTXVImgToVideoInplace",
     "LTXVPreprocess",
+    "LTXVReferenceAudio",
     "LTXVSeparateAVLatent",
     "LoadImage",
+    "LoadVideo",
     "ManualSigmas",
     "MarigoldV2PostProcess",
     "MiniMaxH3ImageToVideo",
     "PatinaMaterialNode",
     "RandomNoise",
     "SamplerCustomAdvanced",
+    "SaveAudio",
     "SaveAudioAdvanced",
     "SaveImage",
     "SaveVideo",
+    "TrimAudioDuration",
     "UNETLoader",
     "VAEDecode",
     "VAEDecodeAudio",
@@ -1593,6 +1600,586 @@
         }
       ],
       "sidecar": "video"
+    },
+    {
+      "id": "ltx25-v2a-audio-source",
+      "version": "1",
+      "required_class_types": [
+        "CLIPLoader",
+        "CLIPTextEncode",
+        "CreateVideo",
+        "EmptyLTXVLatentVideo",
+        "GetVideoComponents",
+        "KSamplerSelect",
+        "LTXVAudioVAEDecode",
+        "LTXVConcatAVLatent",
+        "LTXVConditioning",
+        "LTXVDualCFGGuider",
+        "LTXVEmptyLatentAudio",
+        "LTXVImgToVideoInplace",
+        "LTXVPreprocess",
+        "LTXVSeparateAVLatent",
+        "LoadVideo",
+        "ManualSigmas",
+        "RandomNoise",
+        "SamplerCustomAdvanced",
+        "SaveAudio",
+        "SaveVideo",
+        "UNETLoader",
+        "VAEDecodeTiled",
+        "VAELoader"
+      ],
+      "forbidden_class_types": [],
+      "api_graph": {
+        "1": {
+          "class_type": "UNETLoader",
+          "inputs": {
+            "unet_name": "operator-set-ltx25-distilled",
+            "weight_dtype": "default"
+          }
+        },
+        "2": {
+          "class_type": "VAELoader",
+          "inputs": {
+            "vae_name": "operator-set-ltx25-video-vae"
+          }
+        },
+        "3": {
+          "class_type": "VAELoader",
+          "inputs": {
+            "vae_name": "operator-set-ltx25-audio-vae"
+          }
+        },
+        "4": {
+          "class_type": "CLIPLoader",
+          "inputs": {
+            "clip_name": "operator-set-ltx25-text-encoder",
+            "type": "ltxv",
+            "device": "default"
+          }
+        },
+        "5": {
+          "class_type": "CLIPTextEncode",
+          "inputs": {
+            "text": "",
+            "clip": [
+              "4",
+              0
+            ]
+          }
+        },
+        "6": {
+          "class_type": "CLIPTextEncode",
+          "inputs": {
+            "text": "",
+            "clip": [
+              "4",
+              0
+            ]
+          }
+        },
+        "7": {
+          "class_type": "LoadVideo",
+          "inputs": {
+            "file": null
+          }
+        },
+        "8": {
+          "class_type": "GetVideoComponents",
+          "inputs": {
+            "video": [
+              "7",
+              0
+            ]
+          }
+        },
+        "9": {
+          "class_type": "LTXVPreprocess",
+          "inputs": {
+            "image": [
+              "8",
+              0
+            ],
+            "img_compression": 18
+          }
+        },
+        "10": {
+          "class_type": "EmptyLTXVLatentVideo",
+          "inputs": {
+            "width": 640,
+            "height": 360,
+            "length": 97,
+            "batch_size": 1
+          }
+        },
+        "11": {
+          "class_type": "LTXVImgToVideoInplace",
+          "inputs": {
+            "vae": [
+              "2",
+              0
+            ],
+            "image": [
+              "9",
+              0
+            ],
+            "latent": [
+              "10",
+              0
+            ],
+            "strength": {
+              "=num": "1.0"
+            },
+            "bypass": false
+          }
+        },
+        "12": {
+          "class_type": "LTXVEmptyLatentAudio",
+          "inputs": {
+            "frames_number": 97,
+            "frame_rate": {
+              "=num": "24.0"
+            },
+            "batch_size": 1,
+            "audio_vae": [
+              "3",
+              0
+            ]
+          }
+        },
+        "13": {
+          "class_type": "LTXVConcatAVLatent",
+          "inputs": {
+            "video_latent": [
+              "11",
+              0
+            ],
+            "audio_latent": [
+              "12",
+              0
+            ]
+          }
+        },
+        "14": {
+          "class_type": "LTXVConditioning",
+          "inputs": {
+            "positive": [
+              "5",
+              0
+            ],
+            "negative": [
+              "6",
+              0
+            ],
+            "frame_rate": {
+              "=num": "24.0"
+            }
+          }
+        },
+        "15": {
+          "class_type": "RandomNoise",
+          "inputs": {
+            "noise_seed": 0
+          }
+        },
+        "16": {
+          "class_type": "KSamplerSelect",
+          "inputs": {
+            "sampler_name": "euler_ancestral"
+          }
+        },
+        "17": {
+          "class_type": "ManualSigmas",
+          "inputs": {
+            "sigmas": "1.0, 0.99375, 0.9875, 0.98125, 0.975, 0.909375, 0.725, 0.421875, 0.0"
+          }
+        },
+        "18": {
+          "class_type": "LTXVDualCFGGuider",
+          "inputs": {
+            "model": [
+              "1",
+              0
+            ],
+            "positive": [
+              "14",
+              0
+            ],
+            "negative": [
+              "14",
+              1
+            ],
+            "video_cfg": {
+              "=num": "1.0"
+            },
+            "audio_cfg": {
+              "=num": "1.0"
+            }
+          }
+        },
+        "19": {
+          "class_type": "SamplerCustomAdvanced",
+          "inputs": {
+            "noise": [
+              "15",
+              0
+            ],
+            "guider": [
+              "18",
+              0
+            ],
+            "sampler": [
+              "16",
+              0
+            ],
+            "sigmas": [
+              "17",
+              0
+            ],
+            "latent_image": [
+              "13",
+              0
+            ]
+          }
+        },
+        "20": {
+          "class_type": "LTXVSeparateAVLatent",
+          "inputs": {
+            "av_latent": [
+              "19",
+              0
+            ]
+          }
+        },
+        "21": {
+          "class_type": "VAEDecodeTiled",
+          "inputs": {
+            "samples": [
+              "20",
+              0
+            ],
+            "vae": [
+              "2",
+              0
+            ],
+            "tile_size": 512,
+            "overlap": 64,
+            "temporal_size": 64,
+            "temporal_overlap": 16
+          }
+        },
+        "22": {
+          "class_type": "LTXVAudioVAEDecode",
+          "inputs": {
+            "samples": [
+              "20",
+              1
+            ],
+            "audio_vae": [
+              "3",
+              0
+            ]
+          }
+        },
+        "23": {
+          "class_type": "AudioAdjustVolume",
+          "inputs": {
+            "audio": [
+              "8",
+              1
+            ],
+            "volume": 0
+          }
+        },
+        "24": {
+          "class_type": "AudioAdjustVolume",
+          "inputs": {
+            "audio": [
+              "22",
+              0
+            ],
+            "volume": 0
+          }
+        },
+        "25": {
+          "class_type": "AudioMerge",
+          "inputs": {
+            "audio1": [
+              "23",
+              0
+            ],
+            "audio2": [
+              "24",
+              0
+            ],
+            "merge_method": "add"
+          }
+        },
+        "26": {
+          "class_type": "LTXVReferenceAudio",
+          "inputs": {
+            "model": [
+              "1",
+              0
+            ],
+            "positive": [
+              "14",
+              0
+            ],
+            "negative": [
+              "14",
+              1
+            ],
+            "reference_audio": [
+              "27",
+              0
+            ],
+            "audio_vae": [
+              "3",
+              0
+            ],
+            "identity_guidance_scale": {
+              "=num": "3.0"
+            },
+            "start_percent": {
+              "=num": "0.0"
+            },
+            "end_percent": {
+              "=num": "1.0"
+            }
+          }
+        },
+        "27": {
+          "class_type": "TrimAudioDuration",
+          "inputs": {
+            "audio": [
+              "8",
+              1
+            ],
+            "start_index": {
+              "=num": "0.0"
+            },
+            "duration": {
+              "=num": "3.0"
+            }
+          }
+        },
+        "28": {
+          "class_type": "CreateVideo",
+          "inputs": {
+            "images": [
+              "21",
+              0
+            ],
+            "audio": [
+              "22",
+              0
+            ],
+            "fps": {
+              "=num": "24.0"
+            }
+          }
+        },
+        "29": {
+          "class_type": "SaveVideo",
+          "inputs": {
+            "video": [
+              "28",
+              0
+            ],
+            "filename_prefix": "honkbox/ltx25-v2a",
+            "format": "mp4"
+          }
+        },
+        "30": {
+          "class_type": "SaveAudio",
+          "inputs": {
+            "audio": [
+              "22",
+              0
+            ],
+            "filename_prefix": "honkbox/ltx25-v2a-audio"
+          }
+        }
+      },
+      "slots": [
+        {
+          "name": "video",
+          "node": "7",
+          "input": "file",
+          "kind": "artifact_name",
+          "ext": "mp4",
+          "required": true
+        },
+        {
+          "name": "prompt",
+          "node": "5",
+          "input": "text",
+          "kind": "text",
+          "required": true
+        },
+        {
+          "name": "negative",
+          "node": "6",
+          "input": "text",
+          "kind": "text",
+          "required": false
+        },
+        {
+          "name": "seed",
+          "node": "11",
+          "input": "noise_seed",
+          "kind": "u64",
+          "required": true
+        },
+        {
+          "name": "audio_source",
+          "kind": "enum",
+          "required": false,
+          "choices": [
+            "generate",
+            "mix_original",
+            "reference_original"
+          ]
+        },
+        {
+          "name": "merge_method",
+          "node": "25",
+          "input": "merge_method",
+          "kind": "enum",
+          "required": false,
+          "choices": [
+            "add",
+            "mean",
+            "subtract",
+            "multiply"
+          ]
+        },
+        {
+          "name": "original_gain_db",
+          "node": "23",
+          "input": "volume",
+          "kind": "i64",
+          "required": false,
+          "min": -100,
+          "max": 100
+        },
+        {
+          "name": "generated_gain_db",
+          "node": "24",
+          "input": "volume",
+          "kind": "i64",
+          "required": false,
+          "min": -100,
+          "max": 100
+        }
+      ],
+      "outputs": [
+        {
+          "node": "29",
+          "media_key": "images",
+          "ext": "mp4",
+          "kind": "video"
+        },
+        {
+          "node": "30",
+          "media_key": "audio",
+          "ext": "flac",
+          "kind": "audio"
+        }
+      ],
+      "record": [
+        {
+          "key": "fps",
+          "node": "28",
+          "input": "fps"
+        },
+        {
+          "key": "frames",
+          "node": "10",
+          "input": "length"
+        },
+        {
+          "key": "seed",
+          "node": "15",
+          "input": "noise_seed"
+        },
+        {
+          "key": "merge_method",
+          "node": "25",
+          "input": "merge_method"
+        },
+        {
+          "key": "original_gain_db",
+          "node": "23",
+          "input": "volume"
+        },
+        {
+          "key": "generated_gain_db",
+          "node": "24",
+          "input": "volume"
+        },
+        {
+          "key": "reference_seconds",
+          "node": "27",
+          "input": "duration"
+        }
+      ],
+      "bindings": [
+        {
+          "slot": "audio_source",
+          "value": "mix_original",
+          "set": [
+            {
+              "node": "28",
+              "input": "audio",
+              "value": [
+                "25",
+                0
+              ]
+            },
+            {
+              "node": "30",
+              "input": "audio",
+              "value": [
+                "25",
+                0
+              ]
+            }
+          ]
+        },
+        {
+          "slot": "audio_source",
+          "value": "reference_original",
+          "set": [
+            {
+              "node": "18",
+              "input": "model",
+              "value": [
+                "26",
+                0
+              ]
+            },
+            {
+              "node": "18",
+              "input": "positive",
+              "value": [
+                "26",
+                1
+              ]
+            },
+            {
+              "node": "18",
+              "input": "negative",
+              "value": [
+                "26",
+                2
+              ]
+            }
+          ]
+        }
+      ],
+      "sidecar": "audio_source"
     }
   ]
 }

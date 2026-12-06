@@ -107,6 +107,34 @@ staged weights, samplers, schedules and latents are the templates' own.
   `ced6bad92b82f90028e1e1fd5a37527302550fc5` carries an LTX-2.3 Foley V2A
   workflow to pin, so none is authored here.
 
+## Audio source of an LTX-2.5 video (`ltx25-v2a-audio-source`)
+
+One muted-video-plus-prompt run that puts sound on a staged video and
+takes a typed `audio_source` parameter for the track the video already
+carries. The graph is composed from `ComfyUI` core nodes only
+(`nodes.py`, `comfy_extras/nodes_lt.py`, `nodes_video.py`, `nodes_audio.py`
+at `91cc89caa2201433513ee155d4fda955d7347733`); no upstream template ships
+it. The source video is an honkbox artifact uploaded under a generated
+`comfy_<digest>.mp4` name: no client path reaches `ComfyUI`.
+
+| `audio_source` | what runs | what is preflighted |
+| --- | --- | --- |
+| (absent) or `generate` | audio is generated for the frozen frames; the original track is not read | no mix or reference class |
+| `mix_original` | the original track and the generated track, each through `AudioAdjustVolume`, into `AudioMerge`; the merged track is the video's audio and the FLAC artifact | `AudioAdjustVolume`, `AudioMerge` |
+| `reference_original` | a 3 s `TrimAudioDuration` of the original track conditions the sampler through `LTXVReferenceAudio`; the source track is never substituted | `TrimAudioDuration`, `LTXVReferenceAudio` |
+
+- Only the nodes reachable from the declared outputs are submitted, so a
+  disabled branch is absent from both the graph and the class preflight.
+- Bounded parameters: `merge_method` is one of `add`, `mean`, `subtract`,
+  `multiply`; `original_gain_db` and `generated_gain_db` are integers in
+  −100..100 dB. honkbox claims no ducking or sidechain: the core nodes mix
+  waveforms.
+- The manifest's `audio_source` sidecar records the mode, the merge method
+  and gains, the uploaded video's digest and the audio tracks found in its
+  MP4 box structure (`audio_streams`, by track index). honkbox decodes
+  nothing: a video without an MP4 box structure reports no stream.
+- Weights are the LTX-2.5 placeholders of the video templates.
+
 ## Texture map-set templates
 
 Both texture templates are **map sets**: every output carries a `role`

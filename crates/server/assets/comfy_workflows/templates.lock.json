@@ -36,6 +36,11 @@
       "id": "h3-t2v",
       "version": "1",
       "graph_sha256": "c7e642bc6de9dfc1f4f869c92b7ba2995fd4eaa79faa9f1bc3ff27813fc44f67"
+    },
+    {
+      "id": "ltx25-v2a-audio-source",
+      "version": "1",
+      "graph_sha256": "05030737e7f75d75858ec9eb8e7ee08924d65a549a4d2074475968df8ff5915b"
     }
   ],
   "sources": [
@@ -177,6 +182,26 @@
       "repository": "https://github.com/Comfy-Org/workflow_templates",
       "revision": "be42bbea934d80421cbb5b3c3959850af54f46bd",
       "path": "templates/video_minimax_h3_t2v.json"
+    },
+    {
+      "class_types": [
+        "AudioMerge",
+        "AudioAdjustVolume",
+        "TrimAudioDuration",
+        "VAEDecodeAudio",
+        "SaveAudio"
+      ],
+      "repository": "https://github.com/Comfy-Org/ComfyUI",
+      "revision": "91cc89caa2201433513ee155d4fda955d7347733",
+      "path": "comfy_extras/nodes_audio.py"
+    },
+    {
+      "class_types": [
+        "LTXVReferenceAudio"
+      ],
+      "repository": "https://github.com/Comfy-Org/ComfyUI",
+      "revision": "91cc89caa2201433513ee155d4fda955d7347733",
+      "path": "comfy_extras/nodes_lt.py"
     }
   ]
 }
