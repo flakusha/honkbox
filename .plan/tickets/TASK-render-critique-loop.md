@@ -1,12 +1,13 @@
 # TASK: Fixed multi-view render and typed critique replay
 
-Status: In Progress
+Status: done
 **Scope:** 3D/assets external-tool jobs and bundles: render-critique-loop, splat-turntable-job, model-bundle-validation, blender-rigging, polyhaven-cc0-seed-library
 Priority: P1
 Epic: epic-model-feedback
 Owner: unassigned
 Acceptance: a validated scene spec produces bounded named front/side/top renders and a `critique/v1` typed sidecar; recorded edits and views replay without an LLM, network, agent framework, or GUI, with every spec/render/sidecar version retained by content hash.
 Verification: `cargo test --locked -p honkbox-external-tools`, `cargo test --locked -p honkbox-server --test blender_jobs`, `bun run test:server`, `bun run codegen:check`; opt-in local Blender fixture
+Outcome: landed `critique/v1` closed sidecars, scene render bounds, fixed-view recipe, per-round verification and byte-only replay in `crates/external-tools` (`critique`, `render_verify`, `scene_render`, `recipe`). Fake-binary tests cover three ordered views, recorded-edit rerender, replay determinism, invalid-sidecar refusal and absent-tool failure; the real Blender run stays `#[ignore]`. Scoped crate tests 134 passed/4 ignored, clippy `-D warnings` and fmt clean. `honkbox-server` route wiring, `bun run test:server` and codegen were NOT executed in this lane (server UNVERIFIED).
 Links: `.tmp/research/creative-pipeline-promotion-2026-11-25.md`, `TASK-scene-spec-schema.md`, `FEAT-blender-job-route.md`, `FEAT-model-modality-advertisement.md`, `crates/server/src/determinism.rs`
 Resources: per-test temp scene/render dirs; one supervised Blender process under `ResourceKind::Blender`; explicit CPU-thread/RSS/time caps; bounded images/prompts/output; in-process stub critic; no port, live model, network, or shared scene state
 

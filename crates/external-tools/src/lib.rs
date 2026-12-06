@@ -30,9 +30,13 @@ use std::time::{Duration, Instant};
 
 mod blender_addons;
 mod blender_assets;
+pub mod critique;
 pub mod llama_server;
 mod lod;
 pub mod openscad;
+pub mod recipe;
+pub mod render_verify;
+pub mod scene_render;
 pub mod scene_spec;
 mod sdcpp_ladder;
 pub mod shader_validate;
@@ -49,10 +53,21 @@ pub use blender_assets::{
     prepare, recipe_sha256, run as run_asset_job, scratch_dir, structured_error,
     write_bake_manifest,
 };
+pub use critique::{
+    CRITIQUE_SCHEMA, CritiqueError, CritiqueV1, EnginePins, RenderRef, RenderSet, apply_edits,
+    validate_sidecar,
+};
 pub use lod::{
     Decimation, LOD_MANIFEST_VERSION, LodError, LodLevel, LodSet, MAX_LEVELS, ValidatedLodSet,
     canonical_json as lod_canonical_json, level_name, split_file_name, split_level_name,
     validate as lod_validate,
+};
+pub use render_verify::{
+    IterationRecord, RenderArtifact, ReplayPart, RoundOutput, replay as replay_render,
+};
+pub use scene_render::{
+    MAX_ROUNDS, NoCritic, RecordedCritic, RenderError as SceneRenderError, RenderJob, RenderLoop,
+    RenderRound,
 };
 pub use scene_spec::{
     Asset, AssetRole, Camera, EngineTarget, Light, LightType, Material, ObjectSpec, Projection,
