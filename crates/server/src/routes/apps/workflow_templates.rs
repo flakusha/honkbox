@@ -1,4 +1,5 @@
 //! Bounded registry of operator-authored `ComfyUI` workflow templates.
+use super::workflow_video::{WorkflowBindingFile, WorkflowRecordFile, WorkflowSetFile};
 #[allow(clippy::wildcard_imports)] // split facade shares the parent route imports
 use super::*;
 use honkbox_external_tools::MapRole;
@@ -117,7 +118,6 @@ struct WorkflowFile {
     class_types: Vec<String>,
     templates: Vec<WorkflowTemplateFile>,
 }
-
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct WorkflowTemplateFile {
@@ -128,17 +128,45 @@ struct WorkflowTemplateFile {
     api_graph: serde_json::Value,
     pub(crate) slots: Vec<WorkflowSlotFile>,
     pub(crate) outputs: Vec<WorkflowOutputFile>,
+    /// What one enum slot value rewires: the template's modes.
+    #[serde(default)]
+    pub(crate) bindings: Vec<WorkflowBindingFile>,
+    /// Graph inputs copied into the job manifest's sidecar.
+    #[serde(default)]
+    pub(crate) record: Vec<WorkflowRecordFile>,
+    /// Name of the manifest's provenance sidecar for this template.
+    #[serde(default)]
+    pub(crate) sidecar: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct WorkflowSlotFile {
     name: String,
-    pub(crate) node: String,
-    pub(crate) input: String,
+    /// Graph input a slot writes; absent for a mode selector.
+    pub(crate) node: Option<String>,
+    pub(crate) input: Option<String>,
     pub(crate) kind: String,
     #[serde(default)]
     pub(crate) required: bool,
+    /// Closed value set of an `enum` slot.
+    #[serde(default)]
+    pub(crate) choices: Vec<String>,
+    /// File extension an `artifact_name` slot uploads under.
+    #[serde(default)]
+    pub(crate) ext: Option<String>,
+    /// Inclusive bounds of an `i64` slot.
+    #[serde(default)]
+    pub(crate) min: Option<i64>,
+    #[serde(default)]
+    pub(crate) max: Option<i64>,
+}
+
+impl WorkflowSlotFile {
+    /// The graph input a slot writes; a mode selector has none.
+    fn target(&self) -> Option<(String, String)> {
+        Some((self.node.clone()?, self.input.clone()?))
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -150,14 +178,21 @@ struct WorkflowOutputFile {
     /// PBR map role of a map-set template's output.
     #[serde(default)]
     pub(crate) role: Option<String>,
+    /// Tag copied onto the manifest row (`video`, `frames`, `generated_audio`).
+    #[serde(default)]
+    pub(crate) kind: Option<String>,
 }
 
 #[derive(Debug, Clone)]
 pub(crate) struct WorkflowSlot {
-    pub(crate) node: String,
-    pub(crate) input: String,
+    /// The graph input a slot writes; `None` for a mode selector.
+    pub(crate) target: Option<(String, String)>,
     pub(crate) kind: &'static str,
     pub(crate) required: bool,
+    pub(crate) choices: Vec<String>,
+    pub(crate) ext: Option<String>,
+    pub(crate) min: Option<i64>,
+    pub(crate) max: Option<i64>,
 }
 
 #[derive(Debug, Clone)]
@@ -166,6 +201,15 @@ pub(crate) struct WorkflowOutput {
     pub(crate) media_key: String,
     pub(crate) ext: String,
     pub(crate) role: Option<MapRole>,
+    pub(crate) kind: Option<String>,
+}
+
+/// One mode of a template: the graph inputs one enum value rewrites.
+#[derive(Debug, Clone)]
+pub(crate) struct WorkflowBinding {
+    pub(crate) slot: String,
+    pub(crate) value: String,
+    pub(crate) sets: Vec<(String, String, serde_json::Value)>,
 }
 
 #[derive(Debug, Clone)]
@@ -175,7 +219,13 @@ pub(crate) struct WorkflowTemplate {
     pub(crate) slots: BTreeMap<String, WorkflowSlot>,
     pub(crate) outputs: Vec<WorkflowOutput>,
     pub(crate) map_set: Option<Vec<MapRole>>,
+    /// Classes the graph needs when no binding is active.
     pub(crate) required: BTreeSet<String>,
+    pub(crate) bindings: Vec<WorkflowBinding>,
+    /// `(key, node, input)` rows copied into the manifest sidecar.
+    pub(crate) record: Vec<(String, String, String)>,
+    /// Name of the manifest's provenance sidecar.
+    pub(crate) sidecar: Option<String>,
     /// Weight inputs of the graph's loader nodes, as declared.
     pub(crate) weights: Vec<super::workflow_weights::WeightRef>,
     /// Those weights resolved against the staged roots and probed: complete
@@ -308,7 +358,7 @@ impl WorkflowTemplates {
                     }
                 }
             }
-            if classes != required {
+            if !required.is_subset(&classes) {
                 return Err(TemplateError::Invalid(
                     "required_class_types do not match graph",
                 ));
@@ -328,35 +378,56 @@ impl WorkflowTemplates {
                 let kind = match slot.kind.as_str() {
                     "text" => "text",
                     "u64" => "u64",
+                    "i64" => "i64",
                     "bool" => "bool",
                     "artifact" => "artifact",
+                    "artifact_name" => "artifact_name",
+                    "enum" => "enum",
                     _ => return Err(TemplateError::Invalid("unknown slot kind")),
                 };
-                let node = nodes
-                    .get(&slot.node)
-                    .and_then(serde_json::Value::as_object)
-                    .and_then(|node| node.get("inputs"))
-                    .and_then(serde_json::Value::as_object)
-                    .ok_or(TemplateError::Invalid("slot node absent"))?;
-                if !node.contains_key(&slot.input)
-                    || !targets.insert((slot.node.clone(), slot.input.clone()))
-                {
-                    return Err(TemplateError::Invalid("slot target absent or duplicated"));
-                }
-                // Slots still cannot choose models: no slot reaches a weight.
-                if weights
-                    .iter()
-                    .any(|weight| weight.node == slot.node && weight.input == slot.input)
-                {
-                    return Err(TemplateError::Invalid("slot targets a pinned weight input"));
+                super::workflow_video::check_slot(
+                    kind,
+                    &slot.choices,
+                    slot.ext.as_deref(),
+                    slot.min,
+                    slot.max,
+                )?;
+                let target = slot.target();
+                if let Some((node_id, input)) = &target {
+                    let node = nodes
+                        .get(node_id)
+                        .and_then(serde_json::Value::as_object)
+                        .and_then(|node| node.get("inputs"))
+                        .and_then(serde_json::Value::as_object)
+                        .ok_or(TemplateError::Invalid("slot node absent"))?;
+                    if !node.contains_key(input)
+                        || !targets.insert((node_id.clone(), input.clone()))
+                    {
+                        return Err(TemplateError::Invalid("slot target absent or duplicated"));
+                    }
+                    // Slots still cannot choose models: no slot reaches a weight.
+                    if weights
+                        .iter()
+                        .any(|weight| &weight.node == node_id && &weight.input == input)
+                    {
+                        return Err(TemplateError::Invalid("slot targets a pinned weight input"));
+                    }
+                } else if kind != "enum" {
+                    // Only a mode selector writes no graph input of its own.
+                    return Err(TemplateError::Invalid(
+                        "a slot without a target must be an enum",
+                    ));
                 }
                 slots.insert(
                     slot.name.clone(),
                     WorkflowSlot {
-                        node: slot.node.clone(),
-                        input: slot.input.clone(),
+                        target: target.clone(),
                         kind,
                         required: slot.required,
+                        choices: slot.choices.clone(),
+                        ext: slot.ext.clone(),
+                        min: slot.min,
+                        max: slot.max,
                     },
                 );
             }
@@ -374,26 +445,48 @@ impl WorkflowTemplates {
                     || !(if output.media_key == "audio" {
                         matches!(output.ext.as_str(), "flac" | "wav")
                     } else {
-                        matches!(output.ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif")
+                        matches!(
+                            output.ext.as_str(),
+                            "png" | "jpg" | "jpeg" | "webp" | "gif" | "mp4" | "webm" | "mkv"
+                        )
                     })
                     || (role.is_some() && output.ext != "png")
                     || !output_nodes.insert(output.node.clone())
                 {
                     return Err(TemplateError::Invalid("invalid output declaration"));
                 }
+                let kind = match output.kind.as_deref() {
+                    None => None,
+                    Some(tag) if safe_component(tag) && tag.len() <= 32 => Some(tag),
+                    Some(_) => return Err(TemplateError::Invalid("invalid output kind")),
+                };
                 outputs.push(WorkflowOutput {
                     node: output.node.clone(),
                     media_key: output.media_key.clone(),
                     ext: output.ext.clone(),
                     role,
+                    kind,
                 });
             }
             // Every output tagged, or none: the landed map-set rules hold at
             // load, before any class preflight or run.
             let map_set = super::workflow_map_set::map_set(&outputs)?;
+            let bindings = super::workflow_video::bindings(&item.bindings, &slots, nodes)?;
+            let record = super::workflow_video::record(&item.record, nodes)?;
+            if item
+                .sidecar
+                .as_deref()
+                .is_some_and(|name| !safe_component(name) || name.len() > 64)
+            {
+                return Err(TemplateError::Invalid("invalid sidecar name"));
+            }
+            super::workflow_video::check_modes(&item.api_graph, &required, &bindings, &outputs)?;
             templates.insert(
                 key,
                 WorkflowTemplate {
+                    bindings,
+                    record,
+                    sidecar: item.sidecar.clone(),
                     graph: item.api_graph.clone(),
                     graph_sha256: crate::jobs::determinism::canonical_hash(&item.api_graph),
                     slots,

@@ -21,38 +21,162 @@
       "id": "sfx-spot",
       "version": "1",
       "graph_sha256": "1c84be00b04d3b903eba9e1a50f5f7a9f5ccd0972910ceff4f0a36b2fb9c8663"
+    },
+    {
+      "id": "ltx25-t2v",
+      "version": "1",
+      "graph_sha256": "dcba8f160036f0de81e494d0331ec9d12fd61cd129c866fc7b96d62038b6080d"
+    },
+    {
+      "id": "ltx25-i2v",
+      "version": "1",
+      "graph_sha256": "b4e83666fca0631235f1c786ea2248c6b10b37d0d3c78f2b6c1065b8bbd3a9ab"
+    },
+    {
+      "id": "h3-t2v",
+      "version": "1",
+      "graph_sha256": "c7e642bc6de9dfc1f4f869c92b7ba2995fd4eaa79faa9f1bc3ff27813fc44f67"
     }
   ],
   "sources": [
     {
-      "class_types": ["PatinaMaterialNode"],
+      "class_types": [
+        "PatinaMaterialNode"
+      ],
       "repository": "https://github.com/Comfy-Org/ComfyUI",
       "revision": "91cc89caa2201433513ee155d4fda955d7347733",
       "path": "comfy_api_nodes/nodes_patina.py"
     },
     {
-      "class_types": ["ChordLoadModel", "ChordMaterialEstimation", "ChordNormalToHeight"],
+      "class_types": [
+        "ChordLoadModel",
+        "ChordMaterialEstimation",
+        "ChordNormalToHeight"
+      ],
       "repository": "https://github.com/ubisoft/ComfyUI-Chord",
       "revision": "53296391fe2cf7f3f370a5c6536dcb2177221257",
       "path": "nodes.py"
     },
     {
-      "class_types": ["CheckpointLoaderSimple", "CLIPTextEncode", "KSampler"],
+      "class_types": [
+        "CheckpointLoaderSimple",
+        "CLIPTextEncode",
+        "KSampler"
+      ],
       "repository": "https://github.com/Comfy-Org/ComfyUI",
       "revision": "91cc89caa2201433513ee155d4fda955d7347733",
       "path": "nodes.py"
     },
     {
-      "class_types": ["CLIPLoader", "EmptyLatentAudio", "VAEDecodeAudio", "SaveAudioAdvanced"],
+      "class_types": [
+        "CLIPLoader",
+        "EmptyLatentAudio",
+        "VAEDecodeAudio",
+        "SaveAudioAdvanced"
+      ],
       "repository": "https://github.com/Comfy-Org/ComfyUI",
       "revision": "91cc89caa2201433513ee155d4fda955d7347733",
       "path": "comfy_extras/nodes_audio.py"
     },
     {
-      "templates": ["ambient-loop", "sfx-spot"],
+      "templates": [
+        "ambient-loop",
+        "sfx-spot"
+      ],
       "repository": "https://github.com/Comfy-Org/workflow_templates",
       "revision": "332f91f2ffd7a22f69fe3fd253d3c9244e905d83",
       "path": "templates/audio_stable_audio_example.json"
+    },
+    {
+      "class_types": [
+        "LTXVConditioning",
+        "LTXVConcatAVLatent",
+        "LTXVSeparateAVLatent",
+        "LTXVDualCFGGuider",
+        "EmptyLTXVLatentVideo",
+        "LTXVPreprocess",
+        "LTXVImgToVideoInplace"
+      ],
+      "repository": "https://github.com/Comfy-Org/ComfyUI",
+      "revision": "91cc89caa2201433513ee155d4fda955d7347733",
+      "path": "comfy_extras/nodes_lt.py"
+    },
+    {
+      "class_types": [
+        "LTXVEmptyLatentAudio",
+        "LTXVAudioVAEDecode"
+      ],
+      "repository": "https://github.com/Comfy-Org/ComfyUI",
+      "revision": "cc0fe986ca236fac5254d1a18613462dcbb53fd1",
+      "path": "comfy_extras/nodes_lt_audio.py"
+    },
+    {
+      "class_types": [
+        "MiniMaxH3ImageToVideo"
+      ],
+      "repository": "https://github.com/Comfy-Org/ComfyUI",
+      "revision": "cc0fe986ca236fac5254d1a18613462dcbb53fd1",
+      "path": "comfy_extras/nodes_minimax_h3.py"
+    },
+    {
+      "class_types": [
+        "CreateVideo",
+        "SaveVideo",
+        "LoadVideo",
+        "GetVideoComponents"
+      ],
+      "repository": "https://github.com/Comfy-Org/ComfyUI",
+      "revision": "91cc89caa2201433513ee155d4fda955d7347733",
+      "path": "comfy_extras/nodes_video.py"
+    },
+    {
+      "class_types": [
+        "RandomNoise",
+        "KSamplerSelect",
+        "ManualSigmas",
+        "SamplerCustomAdvanced",
+        "BasicGuider",
+        "BasicScheduler"
+      ],
+      "repository": "https://github.com/Comfy-Org/ComfyUI",
+      "revision": "91cc89caa2201433513ee155d4fda955d7347733",
+      "path": "comfy_extras/nodes_custom_sampler.py"
+    },
+    {
+      "class_types": [
+        "ImageScale",
+        "SaveImage",
+        "VAEDecode",
+        "VAEDecodeTiled",
+        "KSampler"
+      ],
+      "repository": "https://github.com/Comfy-Org/ComfyUI",
+      "revision": "91cc89caa2201433513ee155d4fda955d7347733",
+      "path": "nodes.py"
+    },
+    {
+      "templates": [
+        "ltx25-t2v"
+      ],
+      "repository": "https://github.com/Comfy-Org/workflow_templates",
+      "revision": "be42bbea934d80421cbb5b3c3959850af54f46bd",
+      "path": "templates/video_ltx2_5_t2v.json"
+    },
+    {
+      "templates": [
+        "ltx25-i2v"
+      ],
+      "repository": "https://github.com/Comfy-Org/workflow_templates",
+      "revision": "be42bbea934d80421cbb5b3c3959850af54f46bd",
+      "path": "templates/video_ltx2_5_i2v.json"
+    },
+    {
+      "templates": [
+        "h3-t2v"
+      ],
+      "repository": "https://github.com/Comfy-Org/workflow_templates",
+      "revision": "be42bbea934d80421cbb5b3c3959850af54f46bd",
+      "path": "templates/video_minimax_h3_t2v.json"
     }
   ]
 }

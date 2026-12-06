@@ -249,7 +249,13 @@ async fn serve_one(
             Ok(count) => body.extend_from_slice(&scratch[..count]),
         }
     }
-    let excerpt = String::from_utf8_lossy(&body[..body.len().min(512)]);
+    // A submitted graph is logged whole: tests assert on what was sent.
+    let shown = if target == "/prompt" {
+        body.len()
+    } else {
+        body.len().min(512)
+    };
+    let excerpt = String::from_utf8_lossy(&body[..shown]);
     requests
         .lock()
         .expect("request log")
@@ -1771,7 +1777,7 @@ async fn job_manifest_cites_pinned_weights() {
 #[tokio::test]
 async fn unenumerated_loader_classes_are_refused_by_name() {
     for (name, class) in [
-        ("unknown-loader", "UpscaleModelLoader"),
+        ("unknown-loader", "PackUpscaleLoader"),
         ("diffusers-loader", "DiffusersLoader"),
         ("load-model", "PackLoadModel"),
     ] {
@@ -2069,7 +2075,7 @@ async fn audio_without_container_magic_never_publishes() {
     let response = routes::apps::run_comfy_workflow(&deps(&fixture), &sfx_request(4)).await;
     let (status, text, _) = body_of(response);
     assert_eq!(status, StatusCode::BAD_GATEWAY, "{text}");
-    assert_eq!(text, "audio output does not match its declared container");
+    assert_eq!(text, "output does not match its declared container");
     assert!(
         std::fs::read_dir(fixture.data_dir.join("jobs"))
             .map_or(true, |entries| entries.count() <= 1),
@@ -2099,4 +2105,497 @@ fn audio_outputs_are_lossless_audio_only() {
             routes::apps::WorkflowTemplates::parse(&serde_json::to_vec(&manifest).unwrap());
         assert_eq!(parsed.is_ok(), ok, "{media_key}/{ext}: {parsed:?}");
     }
+}
+
+// ── Video and audio templates (FEAT-comfy-video-audio-templates and
+// FEAT-video-source-audio-reuse) ────────────────────────────────────────
+
+const CURATED: &[u8] = include_bytes!("../assets/comfy_workflows/templates.json");
+const CURATED_LOCK: &[u8] = include_bytes!("../assets/comfy_workflows/templates.lock.json");
+
+fn curated() -> Value {
+    serde_json::from_slice(CURATED).expect("curated manifest JSON")
+}
+
+fn curated_template(manifest: &Value, id: &str) -> &Value {
+    manifest["templates"]
+        .as_array()
+        .expect("templates")
+        .iter()
+        .find(|template| template["id"] == id)
+        .unwrap_or_else(|| panic!("{id} is not shipped"))
+}
+
+/// The shipped manifest with one template's placeholder weights set to
+/// staged fixture files, and the root they are staged under.
+fn with_staged_weights(name: &str, id: &str) -> (Value, PathBuf) {
+    let mut manifest = curated();
+    let stage = tmp_dir(&format!("{name}-stage"));
+    let loaders = [
+        ("UNETLoader", "diffusion_models", "unet_name"),
+        ("VAELoader", "vae", "vae_name"),
+        ("CLIPLoader", "text_encoders", "clip_name"),
+    ];
+    let template = manifest["templates"]
+        .as_array_mut()
+        .expect("templates")
+        .iter_mut()
+        .find(|template| template["id"] == id)
+        .expect("shipped template");
+    for (node_id, node) in template["api_graph"].as_object_mut().expect("graph") {
+        let class = node["class_type"].as_str().expect("class");
+        let Some((_, folder, input)) = loaders.iter().find(|(kind, _, _)| *kind == class) else {
+            continue;
+        };
+        let file = format!("fixture-{node_id}.safetensors");
+        stage(
+            &stage,
+            &[(
+                &format!("{folder}/{file}"),
+                &safetensors_fixture(&file, b"video-weights"),
+            )],
+        );
+        node["inputs"][*input] = json!(file);
+    }
+    (manifest, stage)
+}
+
+fn mp4_box(kind: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+    let mut bytes = (payload.len() as u32 + 8).to_be_bytes().to_vec();
+    bytes.extend_from_slice(kind);
+    bytes.extend_from_slice(payload);
+    bytes
+}
+
+/// A structurally valid, undecodable MP4: `ftyp`, `mdat` and a `moov` whose
+/// tracks are a video track and, optionally, one audio track.
+fn mp4_bytes(audio: bool) -> Vec<u8> {
+    let track = |handler: &[u8; 4]| {
+        let handler_box = [&[0u8; 8][..], handler, &[0u8; 12][..]].concat();
+        mp4_box(b"trak", &mp4_box(b"mdia", &mp4_box(b"hdlr", &handler_box)))
+    };
+    let mut moov = track(b"vide");
+    if audio {
+        moov.extend(track(b"soun"));
+    }
+    [
+        mp4_box(b"ftyp", b"isom\0\0\0\0"),
+        mp4_box(b"mdat", b"x"),
+        mp4_box(b"moov", &moov),
+    ]
+    .concat()
+}
+
+/// A shipped video template with staged weights, whose fake answers the
+/// first declared output with `bytes`.
+async fn video_fixture(name: &str, id: &str, bytes: Vec<u8>) -> Fixture {
+    let output = curated_template(&curated(), id)["outputs"][0].clone();
+    let (manifest, stage) = with_staged_weights(name, id);
+    let filename = format!("clip.{}", output["ext"].as_str().expect("ext"));
+    let outputs = json!({ (output["node"].as_str().expect("node")): {
+        (output["media_key"].as_str().expect("media key")): [
+            {"filename": filename, "subfolder": "", "type": "output"}
+        ]
+    }});
+    let mut fixture = fixture_with_script(
+        name,
+        0,
+        ObjectInfo::Present,
+        manifest,
+        Script {
+            outputs,
+            views: Arc::new(move |_| bytes.clone()),
+        },
+    )
+    .await;
+    fixture.config.roots.comfyui_dirs = vec![stage];
+    fixture
+}
+
+fn video_request(id: &str, extra: Value) -> Vec<u8> {
+    let mut slots = json!({
+        "prompt": {"kind": "text", "value": "a lighthouse in fog"},
+        "seed": {"kind": "u64", "value": 42}
+    });
+    slots
+        .as_object_mut()
+        .expect("slots")
+        .extend(extra.as_object().expect("slot object").clone());
+    serde_json::to_vec(&json!({
+        "template_id": id,
+        "template_version": "1",
+        "slots": slots
+    }))
+    .expect("request JSON")
+}
+
+fn manifest_of(fixture: &Fixture, text: &str) -> Value {
+    let accepted: Value = serde_json::from_str(text).expect("accepted body");
+    let bundle = fixture
+        .data_dir
+        .join("jobs")
+        .join(accepted["bundle"].as_str().expect("bundle id"));
+    serde_json::from_slice(&std::fs::read(bundle.join("manifest.json")).expect("manifest last"))
+        .expect("manifest JSON")
+}
+
+fn preflighted(fixture: &Fixture) -> Vec<String> {
+    fixture
+        .fake
+        .requests()
+        .iter()
+        .filter_map(|request| request.strip_prefix("GET /object_info/"))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The shipped lock names every shipped template's canonical graph digest,
+/// and the video templates are closed: one muxed output tagged `video`, a
+/// `video` sidecar, and every loader left on its documented placeholder.
+#[test]
+fn video_templates_ship_pinned_and_closed() {
+    let registry = routes::apps::WorkflowTemplates::parse(CURATED).expect("curated manifest");
+    let lock: Value = serde_json::from_slice(CURATED_LOCK).expect("lock JSON");
+    for entry in lock["templates"].as_array().expect("pinned templates") {
+        let id = entry["id"].as_str().expect("id");
+        let template = registry
+            .get(id, entry["version"].as_str().expect("version"))
+            .unwrap_or_else(|| panic!("{id} is not shipped"));
+        assert_eq!(template.graph_sha256(), entry["graph_sha256"], "{id}");
+    }
+    for (id, classes) in [("ltx25-t2v", 18), ("ltx25-i2v", 22), ("h3-t2v", 13)] {
+        let template = registry.get(id, "1").unwrap_or_else(|| panic!("{id}"));
+        assert_eq!(template.required.len(), classes, "{id} required classes");
+        assert_eq!(template.outputs.len(), 1, "{id}: one output");
+        assert_eq!(template.outputs[0].kind.as_deref(), Some("video"), "{id}");
+        assert_eq!(template.outputs[0].ext, "mp4", "{id}");
+        assert_eq!(template.sidecar.as_deref(), Some("video"), "{id}");
+        assert!(
+            template
+                .weights
+                .iter()
+                .all(|weight| weight.name.starts_with("operator-set-")),
+            "{id}: no real weight file name ships"
+        );
+        assert!(template.weights.len() >= 3, "{id}: its loaders are pinned");
+        assert!(template.bindings.is_empty(), "{id} has no modes");
+    }
+    let sources = lock["sources"].as_array().expect("sources");
+    for id in ["ltx25-t2v", "ltx25-i2v", "h3-t2v"] {
+        assert!(
+            sources
+                .iter()
+                .any(|source| source["templates"] == json!([id])),
+            "{id} cites its upstream template"
+        );
+    }
+    for (class, path) in [
+        ("LTXVEmptyLatentAudio", "comfy_extras/nodes_lt_audio.py"),
+        ("MiniMaxH3ImageToVideo", "comfy_extras/nodes_minimax_h3.py"),
+        ("SaveVideo", "comfy_extras/nodes_video.py"),
+        ("LTXVDualCFGGuider", "comfy_extras/nodes_lt.py"),
+    ] {
+        assert!(
+            sources.iter().any(|source| {
+                source["path"] == path
+                    && source["class_types"]
+                        .as_array()
+                        .is_some_and(|classes| classes.contains(&json!(class)))
+            }),
+            "{class} cites {path}"
+        );
+    }
+}
+
+/// A video template runs through the typed seam: its weights are pinned, the
+/// exact required set is preflighted, one prompt is submitted without any
+/// placeholder, and the bundle holds a muxed MP4 that is never called
+/// lossless plus a sidecar of the typed parameters and recorded graph inputs.
+#[tokio::test]
+async fn video_template_renders_a_muxed_master() {
+    let bytes = mp4_bytes(false);
+    let fixture = video_fixture("ltx25-t2v", "ltx25-t2v", bytes.clone()).await;
+    let response =
+        routes::apps::run_comfy_workflow(&deps(&fixture), &video_request("ltx25-t2v", json!({})))
+            .await;
+    let (status, text, _) = body_of(response);
+    assert_eq!(status, StatusCode::ACCEPTED, "{text}");
+    let manifest = manifest_of(&fixture, &text);
+    let rows = manifest["outputs"].as_array().expect("output rows");
+    assert_eq!(rows.len(), 1, "a SaveVideo graph yields one muxed master");
+    assert_eq!(rows[0]["kind"], "video");
+    assert_eq!(
+        rows[0]["lossless"], false,
+        "an MP4 is never called lossless"
+    );
+    assert_eq!(rows[0]["bundle_name"], "comfy_20_0.mp4");
+    assert_eq!(rows[0]["sha256"], jobs::determinism::sha256_hex(&bytes));
+    assert_eq!(manifest["weights"].as_array().expect("pins").len(), 4);
+    let sidecar = &manifest["video"];
+    assert_eq!(sidecar["parameters"]["seed"], 42);
+    assert_eq!(sidecar["parameters"]["prompt"], "a lighthouse in fog");
+    assert_eq!(sidecar["graph_inputs"]["frames"], 97);
+    assert_eq!(sidecar["graph_inputs"]["fps"], 24.0);
+    assert_eq!(sidecar["graph_inputs"]["width"], 640);
+    assert_eq!(sidecar["outputs"][0]["sha256"], rows[0]["sha256"]);
+    let template = routes::apps::WorkflowTemplates::parse(CURATED)
+        .expect("curated manifest")
+        .get("ltx25-t2v", "1")
+        .expect("template");
+    let visibility = manifest["class_visibility"].as_array().expect("visibility");
+    assert_eq!(
+        visibility.len(),
+        template.required.len(),
+        "the exact required set"
+    );
+    let preflighted = preflighted(&fixture);
+    assert!(preflighted.contains(&"LTXVDualCFGGuider".to_owned()));
+    assert!(preflighted.contains(&"LTXVAudioVAEDecode".to_owned()));
+    for absent in [
+        "LatentUpscaleModelLoader",
+        "TextGenerateLTX2Prompt",
+        "LoraLoaderModelOnly",
+    ] {
+        assert!(
+            !preflighted.iter().any(|class| class.contains(absent)),
+            "a pruned branch is absent from the preflight: {absent}"
+        );
+    }
+    let requests = fixture.fake.requests();
+    let prompts: Vec<&String> = requests
+        .iter()
+        .filter(|request| request.starts_with("POST /prompt"))
+        .collect();
+    assert_eq!(prompts.len(), 1);
+    assert!(
+        !prompts[0].contains("operator-set-"),
+        "staged names replace every placeholder: {}",
+        prompts[0]
+    );
+    let accepted: Value = serde_json::from_str(&text).expect("accepted body");
+    let bundle = fixture
+        .data_dir
+        .join("jobs")
+        .join(accepted["bundle"].as_str().expect("bundle id"));
+    let mut files: Vec<String> = std::fs::read_dir(&bundle)
+        .expect("bundle")
+        .map(|entry| {
+            entry
+                .expect("entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    files.sort();
+    assert_eq!(
+        files,
+        ["comfy_20_0.mp4", "manifest.json"],
+        "no WAV/FLAC is fabricated from a muxed master"
+    );
+}
+
+/// An image slot drives the I2V template: the artifact is uploaded under a
+/// generated name and `LoadImage` receives it as a list.
+#[tokio::test]
+async fn image_to_video_template_uploads_its_keyframe() {
+    let bytes = mp4_bytes(false);
+    let fixture = video_fixture("ltx25-i2v", "ltx25-i2v", bytes).await;
+    let source = real_png(16, 16);
+    fixture
+        .artifacts
+        .put_bytes(&source, "image/png")
+        .expect("source artifact");
+    let sha = jobs::determinism::sha256_hex(&source);
+    let body = video_request(
+        "ltx25-i2v",
+        json!({"image": {"kind": "artifact", "value": {"sha256": sha}}}),
+    );
+    let response = routes::apps::run_comfy_workflow(&deps(&fixture), &body).await;
+    let (status, text, _) = body_of(response);
+    assert_eq!(status, StatusCode::ACCEPTED, "{text}");
+    let requests = fixture.fake.requests();
+    let uploaded = format!("comfy_{}.png", &sha[..16]);
+    assert!(
+            requests
+                .iter()
+                .any(|request| request.starts_with("POST /upload/image")
+                    && request.contains(&uploaded)),
+            "the keyframe is uploaded under a generated name"
+        );
+    let prompts: Vec<&String> = requests
+        .iter()
+        .filter(|request| request.starts_with("POST /prompt"))
+        .collect();
+    assert!(
+        prompts[0].contains(&format!("[\"{uploaded}\"]")),
+        "LoadImage takes the uploaded name as a list: {}",
+        prompts[0]
+    );
+    assert!(preflighted(&fixture).contains(&"LTXVImgToVideoInplace".to_owned()));
+}
+
+/// Bytes without their declared container are never published as video.
+#[tokio::test]
+async fn video_without_container_magic_never_publishes() {
+    let fixture = video_fixture("video-bad-magic", "h3-t2v", b"<html>error</html>".to_vec()).await;
+    let body = video_request("h3-t2v", json!({}));
+    let response = routes::apps::run_comfy_workflow(&deps(&fixture), &body).await;
+    let (status, text, _) = body_of(response);
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{text}");
+    assert_eq!(text, "output does not match its declared container");
+    let bundle = std::fs::read_dir(fixture.data_dir.join("jobs"))
+        .expect("bundle root")
+        .next()
+        .expect("one bundle directory")
+        .expect("entry")
+        .path();
+    assert!(!bundle.join("manifest.json").exists(), "nothing published");
+}
+
+/// A video template's declarations fail closed at load, each by name: an
+/// enum slot needs closed choices, a binding needs an enum slot and one of
+/// its values, a target is mandatory unless the slot is an enum, an upload
+/// needs its extension, an output needs a known container and tag, and the
+/// sidecar's rows and name must be safe.
+#[test]
+fn video_template_declarations_fail_closed_by_name() {
+    let refused = |id: &str, edit: &dyn Fn(&mut Value)| -> String {
+        let mut manifest = curated();
+        edit(
+            manifest["templates"]
+                .as_array_mut()
+                .expect("templates")
+                .iter_mut()
+                .find(|template| template["id"] == id)
+                .expect("shipped template"),
+        );
+        let error = routes::apps::WorkflowTemplates::parse(&serde_json::to_vec(&manifest).unwrap())
+            .expect_err("the declaration must fail at load");
+        error.message()
+    };
+    assert!(
+        refused("ltx25-t2v", &|template| {
+            template["slots"]
+                .as_array_mut()
+                .expect("slots")
+                .push(json!({"name": "mode", "kind": "enum"}));
+        })
+        .contains("invalid template: enum choices")
+    );
+    assert!(
+        refused("ltx25-t2v", &|template| {
+            template["bindings"] = json!([{"slot": "prompt", "value": "a", "set": []}]);
+        })
+        .contains("binding on a non-enum slot")
+    );
+    assert!(
+        refused("ltx25-t2v", &|template| {
+            template["slots"]
+                .as_array_mut()
+                .expect("slots")
+                .push(json!({"name": "mode", "kind": "enum", "choices": ["a", "b"]}));
+            template["bindings"] = json!([{"slot": "mode", "value": "c", "set": []}]);
+        })
+        .contains("binding value outside the enum choices")
+    );
+    assert!(
+        refused("ltx25-t2v", &|template| {
+            template["slots"]
+                .as_array_mut()
+                .expect("slots")
+                .push(json!({"name": "mode", "kind": "enum", "choices": ["a", "b"]}));
+            template["bindings"] = json!([
+                {"slot": "mode", "value": "a", "set": [{"node": "19", "input": "absent", "value": 1}]}
+            ]);
+        })
+        .contains("binding target absent")
+    );
+    assert!(
+        refused("ltx25-t2v", &|template| {
+            template["slots"][0]
+                .as_object_mut()
+                .expect("slot")
+                .remove("node");
+            template["slots"][0]
+                .as_object_mut()
+                .expect("slot")
+                .remove("input");
+        })
+        .contains("a slot without a target must be an enum")
+    );
+    assert!(
+        refused("ltx25-i2v", &|template| {
+            template["slots"][0]["kind"] = json!("artifact_name");
+        })
+        .contains("artifact_name upload extension")
+    );
+    assert!(
+        refused("ltx25-i2v", &|template| {
+            template["slots"][0]["kind"] = json!("artifact_name");
+            template["slots"][0]["ext"] = json!("../etc/passwd");
+        })
+        .contains("artifact_name upload extension")
+    );
+    assert!(
+        refused("ltx25-t2v", &|template| {
+            template["required_class_types"]
+                .as_array_mut()
+                .expect("required")
+                .pop();
+        })
+        .contains("required_class_types do not match graph")
+    );
+    assert!(
+        refused("ltx25-t2v", &|template| {
+            template["outputs"][0]["ext"] = json!("avi");
+        })
+        .contains("invalid output declaration")
+    );
+    assert!(
+        refused("ltx25-t2v", &|template| {
+            template["outputs"][0]["kind"] = json!("../video");
+        })
+        .contains("invalid output kind")
+    );
+    assert!(
+        refused("ltx25-t2v", &|template| {
+            template["record"][0]["input"] = json!("absent");
+        })
+        .contains("invalid sidecar record")
+    );
+    assert!(
+        refused("ltx25-t2v", &|template| {
+            template["sidecar"] = json!("../video");
+        })
+        .contains("invalid sidecar name")
+    );
+}
+
+/// MP4 audio tracks are read from the box structure alone: one index per
+/// `soun` track in track order, and nothing for bytes that are not MP4.
+#[test]
+fn mp4_audio_tracks_are_found_from_the_box_structure() {
+    assert_eq!(
+        routes::apps::mp4_audio_streams(&mp4_bytes(false)),
+        Some(Vec::new())
+    );
+    assert_eq!(
+        routes::apps::mp4_audio_streams(&mp4_bytes(true)),
+        Some(vec![1])
+    );
+    assert_eq!(routes::apps::mp4_audio_streams(b"<html>error"), None);
+    assert_eq!(routes::apps::mp4_audio_streams(&mp4_bytes(true)[4..]), None);
+    assert!(
+        routes::apps::output_container_ok("mp4", &mp4_bytes(false)),
+        "an MP4 carries its ftyp box"
+    );
+    assert!(
+        routes::apps::output_container_ok("webm", &[0x1a, 0x45, 0xdf, 0xa3, 0]),
+        "a WebM carries its EBML header"
+    );
+    assert!(
+        !routes::apps::output_container_ok("mp4", b"\0\0\0\x18styp"),
+        "another box type is not an MP4"
+    );
 }

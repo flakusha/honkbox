@@ -6,7 +6,8 @@ and advertises no capability: an operator must copy it into the data dir and
 supply compatible ComfyUI nodes and weights.
 
 Templates (all version `1`): `ambient-loop`, `sfx-spot`,
-`image-to-pbr-marigold`, `texture-tileable-pbr`, `texture-image-to-pbr`.
+`image-to-pbr-marigold`, `texture-tileable-pbr`, `texture-image-to-pbr`,
+`ltx25-t2v`, `ltx25-i2v`, `h3-t2v`.
 
 ## Weight pins
 
@@ -59,6 +60,52 @@ core at the revision cited under **Pins**.
   revision, and the third-party pack `ebrinz/ComfyUI-MusicGen-HF` fetches
   `facebook/musicgen-*` from HuggingFace at run time, which contradicts the
   manifest's `runtime_fetch: false` and names no single staged file to pin.
+
+## Video templates (LTX-2.5, MiniMax H3)
+
+`ltx25-t2v`, `ltx25-i2v` and `h3-t2v` render synchronized audio-video
+through `ComfyUI` core nodes and save one muxed MP4. They were authored
+from the official templates of `Comfy-Org/workflow_templates` at
+`be42bbea934d80421cbb5b3c3959850af54f46bd`:
+`templates/video_ltx2_5_t2v.json`, `templates/video_ltx2_5_i2v.json` and
+`templates/video_minimax_h3_t2v.json` (UI format, subgraphs). Each shipped
+graph is the template's first sampler stage pruned to one API graph: the
+latent-upscale second stage, the prompt enhancer, the resolution selector,
+the switch and math helpers are removed and their constants inlined. The
+staged weights, samplers, schedules and latents are the templates' own.
+
+| template | slots (beyond `prompt`, `seed`) | latent | sampler |
+| --- | --- | --- | --- |
+| `ltx25-t2v` | `negative` | 640×360, 97 frames, 24 fps | `euler_ancestral`, 9 sigmas, distilled CFG 1 |
+| `ltx25-i2v` | `negative`, `image` (artifact) | the same, keyframe at strength 0.7 | the same |
+| `h3-t2v` | none | 1344×768, 124 frames | `res_multistep`, `simple`, 20 steps, no LoRA |
+
+- **Classes**: `LTXVEmptyLatentAudio` and `LTXVAudioVAEDecode`
+  (`comfy_extras/nodes_lt_audio.py`) and `MiniMaxH3ImageToVideo`
+  (`comfy_extras/nodes_minimax_h3.py`) are in `Comfy-Org/ComfyUI` at
+  `cc0fe986ca236fac5254d1a18613462dcbb53fd1`, not at the older revision the
+  other classes are pinned to. An instance without one of them fails the
+  class preflight with a named 501 and makes zero `/prompt` calls; class
+  visibility never says which node pack or version answered.
+- **Outputs**: `SaveVideo` reports under the `images` key, so the output is
+  declared `media_key: "images"`, `ext: "mp4"`, `kind: "video"`. The bytes
+  must carry an MP4 `ftyp` box. The manifest row records `lossless: false`:
+  an MP4 master is lossy whatever its codec, and no separate audio artifact
+  is derived from it.
+- **Sidecar**: the manifest's `video` object holds the typed parameters of
+  the run (`prompt`, `seed`, …) and the recorded graph inputs (`fps`,
+  `frames`, `width`, `height`, the guidance scales).
+- **Weights**: the graphs ship `operator-set-` placeholders (see **Weight
+  pins**). LTX-2.5 names a distilled 22B transformer (int8 convrot), a video
+  VAE and an audio VAE (bf16) and a Gemma 4 12B text encoder (int8); H3
+  names an FL2V-A transformer (int8 convrot), a video VAE (int8), an audio
+  VAE (fp32) and a Qwen3-VL-32B text encoder. LTX-2.x code is Apache-2.0 but
+  the LTX-2.x weights use the LTX-2.x Community License; MiniMax H3 weights
+  use the H3 Community License. honkbox records digests and grants nothing.
+- **No Foley template ships**: neither `Comfy-Org/workflow_templates` at the
+  revision above nor `Lightricks/ComfyUI-LTXVideo` at
+  `ced6bad92b82f90028e1e1fd5a37527302550fc5` carries an LTX-2.3 Foley V2A
+  workflow to pin, so none is authored here.
 
 ## Texture map-set templates
 

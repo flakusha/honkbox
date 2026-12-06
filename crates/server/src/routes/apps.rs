@@ -35,6 +35,8 @@ mod workflow_map_set;
 mod workflow_run;
 #[path = "apps/workflow_templates.rs"]
 mod workflow_templates;
+#[path = "apps/workflow_video.rs"]
+mod workflow_video;
 #[path = "apps/workflow_weights.rs"]
 mod workflow_weights;
 
@@ -43,6 +45,7 @@ pub(crate) use self::state::*;
 pub(crate) use self::support::*;
 pub(crate) use self::workflow_run::*;
 pub(crate) use self::workflow_templates::*;
+pub(crate) use self::workflow_video::{container_ok as output_container_ok, mp4_audio_streams};
 
 /// List declared apps and their live state.
 #[utoipa::path(

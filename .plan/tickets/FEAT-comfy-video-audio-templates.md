@@ -4,7 +4,7 @@ Status: In Progress
 **Scope:** ComfyUI video/audio templates, typed workflow surface
 Priority: P1
 Epic: epic-comfyui-managed-runtime
-Owner: unassigned
+Owner: comfy-video-lane
 Acceptance: pinned native LTX-2.5/H3 audio-video graphs and LTX-2.3 Foley V2A submit through the typed workflow pipeline with operator-supplied weights, exact required-class preflight, separated component/weight license evidence, bounded declared-output capture and no raw workflow or ComfyUI path exposure.
 Verification: `cargo test --locked -p honkbox-server --test comfy_workflows`, `cargo test --locked -p honkbox-server --test apps`, `bun run codegen:check`, `bun run check`; opt-in live ComfyUI smoke with operator-supplied weights stays ignored by default
 Links: `.tmp/research/media-masters-audio-video-2026-11-25.md`, `.tmp/research/video-to-audio-modalities-2026-11-24.md`, `FEAT-comfyui-workflow-pipeline.md`, `TASK-comfy-custom-node-capability-gate.md`, `FEAT-media-master-and-derived-artifacts.md`, `FEAT-video-source-audio-reuse.md`, `epic-video-support.md`
@@ -177,7 +177,69 @@ bun run codegen:check
 bun run check
 HONKBOX_COMFY_LIVE=1 cargo test --locked -p honkbox-server \
   --test comfy_workflows -- --ignored --nocapture
+
 ```
 
+
+## Outcome
+
+`comfy-video-lane`, 2026-12-06. Landed on `feat/p1-comfy-video-audio`
+(commit "feat(comfy): ship LTX-2.5 and MiniMax H3 audio-video templates").
+
+- Templates `ltx25-t2v`, `ltx25-i2v`, `h3-t2v` in the curated manifest, each
+  with a `templates.lock.json` digest. Authored from `Comfy-Org/workflow_templates`
+  `be42bbea934d80421cbb5b3c3959850af54f46bd`, files
+  `templates/video_ltx2_5_t2v.json`, `templates/video_ltx2_5_i2v.json`,
+  `templates/video_minimax_h3_t2v.json`, pruned to one sampler stage (no
+  latent upscaler, prompt enhancer, resolution selector, switch or math
+  helper). Node definitions pinned in the lock's `sources`: core at
+  `91cc89caa2201433513ee155d4fda955d7347733`, and
+  `comfy_extras/nodes_lt_audio.py` + `comfy_extras/nodes_minimax_h3.py` at
+  `cc0fe986ca236fac5254d1a18613462dcbb53fd1` (they are not in the older
+  revision).
+- Typed surface (`routes/apps/workflow_video.rs`, new; `workflow_templates.rs`,
+  `workflow_run.rs`): output media `images` may declare `mp4`/`webm`/`mkv`
+  with a container check and a `kind` tag; rows carry `lossless` (false for
+  video); a template may name a manifest sidecar and record graph inputs
+  into it; slots gain `i64` with bounds, `enum` with closed choices, and
+  `artifact_name` (an uploaded file name, by extension) beside `artifact`.
+  A template may carry modes (`bindings`): the graph nodes reachable from
+  the declared outputs under the active modes are what is preflighted and
+  submitted.
+- No LTX-2.3 Foley V2A template ships: neither upstream repository at the
+  cited revisions carries one to pin (`assets/comfy_workflows/README.md`).
+- Weight and license evidence stays operator-side: the graphs ship
+  `operator-set-` placeholders pinned at load, and the README separates the
+  LTX-2.x code license from the LTX-2.x weight license and the H3 license.
+- Tests added to `crates/server/tests/comfy_workflows.rs`: lock digests and
+  closed declarations, muxed-master run through the scripted fake (exact
+  preflight set, pruned branches absent, sidecar, no fabricated audio),
+  keyframe upload for I2V, container mismatch, twelve named load
+  rejections, MP4 box reading.
+
+Gates:
+
+| gate | result |
+| --- | --- |
+| `cargo fmt --all -- --check` | PASS |
+| `bunx dprint check` on the two asset files | PASS |
+| `cargo test --locked -p honkbox-server --test comfy_workflows` | UNVERIFIED — server tests compile llama.cpp/whisper/sd.cpp; one bounded attempt is owed at the end of the lane |
+| `cargo test --locked -p honkbox-server --test apps` | UNVERIFIED — same |
+| `bun run codegen:check` | SKIPPED — no DTO changed |
+| `bun run check` | SKIPPED — operator constraint (whole workspace) |
+| live ComfyUI smoke | SKIPPED — no instance or licensed weights; no `HONKBOX_COMFY_LIVE` test exists |
+
+Not done in this ticket (acceptance detail still open):
+
+- 3, 4 (license evidence blocking admission, asset-mismatch detection): only
+  the weight digest pin exists; there is no license-evidence record.
+- 5: socket loss recovery and the decoy-prompt cancel proof are not
+  implemented (the seam reads `/history` once; cancel targets the owned id).
+- 6: input/output bounds beyond the landed bundle caps are not implemented.
+- 8: no opt-in live test.
+
+Risks: nothing was run against a live ComfyUI. The pruned single-stage
+graphs, `SaveVideo`'s `format: "mp4"` value and `LTXVEmptyLatentAudio`'s
+input names are authored from the pinned sources and checked only offline.
 
 git issue: 50826b8

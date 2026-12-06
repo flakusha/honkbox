@@ -70,13 +70,22 @@ fn comfy_uuid(seed: &str) -> String {
     )
 }
 
+/// A request applied to its template: the graph to submit, the artifacts to
+/// upload as `(node, input, sha256, extension)` and the typed parameters.
+struct AppliedSlots {
+    graph: serde_json::Value,
+    uploads: Vec<(String, String, String, String)>,
+    parameters: BTreeMap<String, serde_json::Value>,
+}
+
 #[allow(clippy::result_large_err)] // Salvo response forwarded verbatim
-#[allow(clippy::type_complexity)] // graph plus bounded upload triples
+#[allow(clippy::too_many_lines)] // one typed slot applier
 fn apply_comfy_slots(
     request: &ComfyWorkflowRequest,
     template: &WorkflowTemplate,
     artifacts: &crate::artifacts::Registry,
-) -> Result<(serde_json::Value, Vec<(String, String, String)>), Response> {
+    active: &[(String, String)],
+) -> Result<AppliedSlots, Response> {
     if request.slots.len() > template.slots.len() || request.slots.len() > COMFY_MAX_SLOTS {
         return Err(text_response(
             StatusCode::PAYLOAD_TOO_LARGE,
@@ -84,7 +93,8 @@ fn apply_comfy_slots(
         ));
     }
     let mut graph = template.graph.clone();
-    let mut artifacts_to_upload = Vec::new();
+    let mut uploads = Vec::new();
+    let mut parameters = BTreeMap::new();
     for (name, supplied) in &request.slots {
         let slot = template
             .slots
@@ -96,27 +106,31 @@ fn apply_comfy_slots(
                 slot.kind
             )));
         }
+        let expects = |what: &str| comfy_bad_request(format!("slot {name} expects {what}"));
+        let uploaded = matches!(slot.kind, "artifact" | "artifact_name");
         let value = match slot.kind {
-            "text" => serde_json::Value::String(
+            "text" => serde_json::json!(supplied.value.as_str().ok_or_else(|| expects("text"))?),
+            "u64" => serde_json::json!(supplied.value.as_u64().ok_or_else(|| expects("u64"))?),
+            "i64" => {
+                let number = supplied.value.as_i64().ok_or_else(|| expects("i64"))?;
+                if slot.min.is_some_and(|min| number < min)
+                    || slot.max.is_some_and(|max| number > max)
+                {
+                    return Err(comfy_bad_request(format!("slot {name} outside its bounds")));
+                }
+                serde_json::json!(number)
+            }
+            "bool" => serde_json::json!(supplied.value.as_bool().ok_or_else(|| expects("bool"))?),
+            "enum" => serde_json::json!(
                 supplied
                     .value
                     .as_str()
-                    .ok_or_else(|| comfy_bad_request(format!("slot {name} expects text")))?
-                    .to_owned(),
+                    .filter(|value| slot.choices.contains(*value))
+                    .ok_or_else(|| {
+                        comfy_bad_request(format!("slot {name} rejects value {}", supplied.value))
+                    })?
             ),
-            "u64" => serde_json::json!(
-                supplied
-                    .value
-                    .as_u64()
-                    .ok_or_else(|| comfy_bad_request(format!("slot {name} expects u64")))?
-            ),
-            "bool" => serde_json::json!(
-                supplied
-                    .value
-                    .as_bool()
-                    .ok_or_else(|| comfy_bad_request(format!("slot {name} expects bool")))?
-            ),
-            "artifact" => {
+            "artifact" | "artifact_name" => {
                 let sha = supplied
                     .value
                     .get("sha256")
@@ -129,8 +143,28 @@ fn apply_comfy_slots(
                         format!("unknown artifact {sha}"),
                     ));
                 }
-                artifacts_to_upload.push((slot.node.clone(), slot.input.clone(), sha.to_owned()));
-                serde_json::json!([])
+                // An image slot feeds `LoadImage` (a list); a named slot
+                // takes the uploaded file's name and is written after upload.
+                let (node, input) = slot
+                    .target
+                    .as_ref()
+                    .ok_or_else(|| comfy_bad_request(format!("slot {name} has no graph input")))?;
+                let list = slot.kind == "artifact";
+                uploads.push((
+                    node.clone(),
+                    input.clone(),
+                    sha.to_owned(),
+                    if list {
+                        "png".to_owned()
+                    } else {
+                        slot.ext.clone().unwrap_or_default()
+                    },
+                ));
+                if list {
+                    serde_json::json!([])
+                } else {
+                    serde_json::Value::Null
+                }
             }
             _ => {
                 return Err(comfy_bad_request(format!(
@@ -139,18 +173,33 @@ fn apply_comfy_slots(
                 )));
             }
         };
-        let inputs = graph
-            .get_mut(slot.node.as_str())
-            .and_then(|node| node.get_mut("inputs"))
-            .ok_or_else(|| comfy_bad_request(format!("slot {name} target absent")))?;
-        inputs[slot.input.as_str()] = value;
+        if !uploaded {
+            parameters.insert(name.clone(), value.clone());
+        }
+        if let Some((node, input)) = &slot.target {
+            let inputs = graph
+                .get_mut(node.as_str())
+                .and_then(|node| node.get_mut("inputs"))
+                .ok_or_else(|| comfy_bad_request(format!("slot {name} target absent")))?;
+            inputs[input.as_str()] = value;
+        }
     }
     for (name, slot) in &template.slots {
         if slot.required && !request.slots.contains_key(name) {
             return Err(comfy_bad_request(format!("missing required slot {name}")));
         }
     }
-    Ok((graph, artifacts_to_upload))
+    // The active modes rewire their inputs, and only what the declared
+    // outputs reach is submitted: a disabled branch leaves the graph.
+    super::workflow_video::bind(&mut graph, &template.bindings, active);
+    let roots = template.outputs.iter().map(|output| output.node.clone());
+    let kept = super::workflow_video::reachable(&graph, roots);
+    super::workflow_video::prune(&mut graph, &kept);
+    Ok(AppliedSlots {
+        graph,
+        uploads,
+        parameters,
+    })
 }
 
 async fn cancel_comfy_upstream(client: &reqwest::Client, base: &str, prompt_id: &str) {
@@ -172,6 +221,7 @@ async fn upload_comfy_artifact(
     base: &str,
     sha: &str,
     path: &Path,
+    ext: &str,
 ) -> Result<String, Response> {
     let bytes = tokio::fs::read(path).await.map_err(|_| {
         text_response(
@@ -187,7 +237,7 @@ async fn upload_comfy_artifact(
     }
     let tag = sha256_hex(sha.as_bytes());
     let boundary = format!("honkbox{}", &tag[..16]);
-    let filename = format!("comfy_{}.png", &sha[..16]);
+    let filename = format!("comfy_{}.{ext}", &sha[..16]);
     let mut body = format!(
         "--{boundary}\r\nContent-Disposition: form-data; name=\"image\"; filename=\"{filename}\"\r\nContent-Type: application/octet-stream\r\n\r\n"
     ).into_bytes();
@@ -261,16 +311,6 @@ async fn get_comfy_view(client: &reqwest::Client, url: reqwest::Url) -> Result<V
     Ok(bytes.to_vec())
 }
 
-/// An audio output must carry its container magic: `/view` answering an
-/// error page under an audio name is never stored as audio.
-fn audio_container_ok(ext: &str, bytes: &[u8]) -> bool {
-    match ext {
-        "flac" => bytes.starts_with(b"fLaC"),
-        "wav" => bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WAVE"),
-        _ => true,
-    }
-}
-
 /// Bounded targeted catalog read. `{}` is honest absence (501); a wrong
 /// shape/type or non-200 is a faulty catalog (502). Only visibility crosses
 /// this boundary — no pack version, ref, digest, approval or provenance.
@@ -320,9 +360,9 @@ async fn object_info_visible(
 async fn preflight_classes(
     client: &reqwest::Client,
     base: &str,
-    template: &WorkflowTemplate,
+    required: &BTreeSet<String>,
 ) -> Result<(), Response> {
-    for class in &template.required {
+    for class in required {
         object_info_visible(client, base, class).await?;
     }
     Ok(())
@@ -387,14 +427,24 @@ pub(crate) async fn run_comfy_workflow(deps: &ComfyWorkflowDeps<'_>, body: &[u8]
         return comfy_unavailable();
     }
     let base = deps.upstream.trim_end_matches('/').to_owned();
-    if let Err(response) = preflight_classes(deps.client, &base, template).await {
+    let supplied = request
+        .slots
+        .iter()
+        .map(|(name, value)| (name.clone(), (value.kind.clone(), value.value.clone())))
+        .collect();
+    let active = match super::workflow_video::active(&supplied, template) {
+        Ok(active) => active,
+        Err(message) => return comfy_bad_request(message),
+    };
+    let required = super::workflow_video::required_for(template, &active);
+    if let Err(response) = preflight_classes(deps.client, &base, &required).await {
         return response;
     }
-    let (mut graph, artifacts_to_upload) =
-        match apply_comfy_slots(&request, template, deps.artifacts) {
-            Ok(result) => result,
-            Err(response) => return response,
-        };
+    let applied = match apply_comfy_slots(&request, template, deps.artifacts, &active) {
+        Ok(applied) => applied,
+        Err(response) => return response,
+    };
+    let (mut graph, artifacts_to_upload) = (applied.graph, applied.uploads);
     let (_lease, guard) = match crate::routes::chat_prep::admit_then_register(
         deps.registry,
         admission::acquire(honkbox_residency::ResourceKind::Cpu).await,
@@ -416,7 +466,7 @@ pub(crate) async fn run_comfy_workflow(deps: &ComfyWorkflowDeps<'_>, body: &[u8]
         return comfy_accepted(&job_id, "cancelled", None);
     }
     deps.registry.emit_progress(&job_id, 1, 3);
-    for (node, input, sha) in artifacts_to_upload {
+    for (node, input, sha, ext) in &artifacts_to_upload {
         if guard.token().is_cancelled() {
             cancel_comfy_upstream(deps.client, &base, &prompt_id).await;
             return comfy_accepted(&job_id, "cancelled", None);
@@ -424,7 +474,7 @@ pub(crate) async fn run_comfy_workflow(deps: &ComfyWorkflowDeps<'_>, body: &[u8]
         let Some((path, _)) = deps.artifacts.stored_blob(&sha) else {
             return text_response(StatusCode::NOT_FOUND, "artifact lost".to_owned());
         };
-        let name = match upload_comfy_artifact(deps.client, &base, &sha, &path).await {
+        let name = match upload_comfy_artifact(deps.client, &base, sha, &path, ext).await {
             Ok(name) => name,
             Err(response) => return response,
         };
@@ -432,7 +482,11 @@ pub(crate) async fn run_comfy_workflow(deps: &ComfyWorkflowDeps<'_>, body: &[u8]
             .get_mut(node.as_str())
             .and_then(|node| node.get_mut("inputs"))
         {
-            inputs[input.as_str()] = serde_json::json!([name]);
+            inputs[input.as_str()] = if ext == "png" {
+                serde_json::json!([name])
+            } else {
+                serde_json::json!(name)
+            };
         }
     }
     if guard.token().is_cancelled() {
@@ -570,10 +624,10 @@ pub(crate) async fn run_comfy_workflow(deps: &ComfyWorkflowDeps<'_>, body: &[u8]
             if super::super::job_content::validate_content_name(&name).is_err() {
                 return text_response(StatusCode::BAD_GATEWAY, "invalid bundle name".to_owned());
             }
-            if !audio_container_ok(&output.ext, &bytes) {
+            if !super::workflow_video::container_ok(&output.ext, &bytes) {
                 return text_response(
                     StatusCode::BAD_GATEWAY,
-                    "audio output does not match its declared container".to_owned(),
+                    "output does not match its declared container".to_owned(),
                 );
             }
             let sha = sha256_hex(&bytes);
@@ -602,6 +656,7 @@ pub(crate) async fn run_comfy_workflow(deps: &ComfyWorkflowDeps<'_>, body: &[u8]
             }
             manifest_rows.push(serde_json::json!({
                 "node": output.node,
+                "kind": output.kind,
                 "media_key": output.media_key,
                 "filename": filename,
                 "subfolder": subfolder,
@@ -609,6 +664,7 @@ pub(crate) async fn run_comfy_workflow(deps: &ComfyWorkflowDeps<'_>, body: &[u8]
                 "sha256": sha,
                 "artifact_id": info.id,
                 "size_bytes": bytes.len(),
+                "lossless": super::workflow_video::lossless(&output.ext),
             }));
             downloaded.push(super::workflow_map_set::png_header(&bytes));
             deps.registry.emit_result(
@@ -625,6 +681,23 @@ pub(crate) async fn run_comfy_workflow(deps: &ComfyWorkflowDeps<'_>, body: &[u8]
             );
         }
     }
+
+    // A video or audio template records its sidecar: the typed parameters,
+    // the recorded graph inputs and every hashed input and output.
+    let sidecar = template.sidecar.as_ref().map(|name| {
+        (
+            name.clone(),
+            super::workflow_video::sidecar(
+                template,
+                &parameters,
+                &graph,
+                &artifacts_to_upload,
+                &manifest_rows,
+                deps.artifacts,
+            )
+            .await,
+        )
+    });
 
     // A map-set template publishes only a series that passes the landed PBR
     // rules; the manifest stays the last write either way.
@@ -655,13 +728,15 @@ pub(crate) async fn run_comfy_workflow(deps: &ComfyWorkflowDeps<'_>, body: &[u8]
             "weights": template.pins,
             "prompt_id": prompt_id,
             "client_id": client_id,
-            "class_visibility": template
-                .required
+            "class_visibility": required
                 .iter()
                 .map(|class| serde_json::json!({"class_type": class, "visible": true}))
                 .collect::<Vec<_>>(),
             "outputs": manifest_rows,
         });
+        if let Some((name, value)) = &sidecar {
+            manifest[name] = value.clone();
+        }
         if let Some(report) = &map_set {
             manifest["pbr_map_set"] = super::workflow_map_set::record(report);
         }

@@ -53,7 +53,13 @@ pub(crate) struct PlaceholderWeight {
 /// Authored from `Comfy-Org/ComfyUI` `nodes.py` at revision
 /// `91cc89caa2201433513ee155d4fda955d7347733`, plus `ChordLoadModel` from
 /// `ubisoft/ComfyUI-Chord` `nodes.py` at revision
-/// `53296391fe2cf7f3f370a5c6536dcb2177221257`. `DiffusersLoader` is
+/// `53296391fe2cf7f3f370a5c6536dcb2177221257`, plus four single-file loaders
+/// from `comfy_extras` at the same revision: `TripleCLIPLoader`
+/// (`nodes_sd3.py`, three `text_encoders` names), `ImageOnlyCheckpointLoader`
+/// (`nodes_video_model.py`, `checkpoints`), `UpscaleModelLoader`
+/// (`nodes_upscale_model.py`, `upscale_models`) and
+/// `LatentUpscaleModelLoader` (`nodes_hunyuan.py`, `latent_upscale_models`).
+/// `DiffusersLoader` is
 /// deliberately absent: it names a directory tree, not one staged file, so
 /// it is refused like every other unenumerated loader. A `VAELoader` name
 /// that upstream expands from several files (`taesd`, `pixel_space`) is not
@@ -91,6 +97,23 @@ const LOADERS: &[Loader] = &[
     ),
     ("GLIGENLoader", &[("gligen_name", &["gligen"])]),
     ("ChordLoadModel", &[("ckpt_name", &["checkpoints"])]),
+    (
+        "TripleCLIPLoader",
+        &[
+            ("clip_name1", TEXT_ENCODERS),
+            ("clip_name2", TEXT_ENCODERS),
+            ("clip_name3", TEXT_ENCODERS),
+        ],
+    ),
+    (
+        "ImageOnlyCheckpointLoader",
+        &[("ckpt_name", &["checkpoints"])],
+    ),
+    ("UpscaleModelLoader", &[("model_name", &["upscale_models"])]),
+    (
+        "LatentUpscaleModelLoader",
+        &[("model_name", &["latent_upscale_models"])],
+    ),
 ];
 
 /// One weight input of an enumerated loader node, as the graph declares it.
@@ -438,7 +461,7 @@ mod tests {
                 .expect("not a loader")
                 .is_empty()
         );
-        for class in ["UpscaleModelLoader", "DiffusersLoader", "PackLoadModel"] {
+        for class in ["PackUpscaleLoader", "DiffusersLoader", "PackLoadModel"] {
             let error = declared("1", class, &empty).expect_err("unenumerated loader");
             assert_eq!(error, TemplateError::UnknownLoader(class.to_owned()));
         }
