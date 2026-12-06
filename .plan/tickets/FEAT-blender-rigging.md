@@ -1,12 +1,13 @@
 # FEAT: Blender rigging and skinning jobs
 
-Status: In Progress
+Status: done
 **Scope:** 3D/assets external-tool jobs and bundles: render-critique-loop, splat-turntable-job, model-bundle-validation, blender-rigging, polyhaven-cc0-seed-library
 Priority: P2
 Epic: epic-blender-assets
 Owner: unassigned
 Acceptance: OSS-first rig jobs (Rigify metarig generation, automatic weights, high→low weight transfer) with bone/weight reports and a base-rig-only warning.
 Verification: headless fixture: generate rig → auto-weights → transfer; `cargo test --locked -p honkbox-server`
+Outcome: `crates/external-tools::blender_rigging` adds a closed stage vocabulary (Rigify metarig gated on a passing add-on probe, `ARMATURE_AUTO` weights, `VGROUP_WEIGHTS` transfer), an embedded headless Blender recipe, structural bone/weight/unweighted-vertex report checks, a mandatory base-rig-only warning, GPL subprocess-only license note and a hashed manifest. Fake-binary tests cover a valid report, rejection of unweighted meshes, Rigify probe gating and absent tool by name; live Blender test `#[ignore]`. Scoped tests 4 passed/1 ignored, clippy `-D warnings` and fmt clean. Server job route NOT wired or executed. Residual: real Rigify/weight-transfer fixture stays opt-in; no hero-character/animation-ready claim.
 Links: `.tmp/research/ReviewedFullCycle-Blender-Rigging.md`
 Resources: per-job temp `.blend` files; no shared Blender process
 

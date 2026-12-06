@@ -30,6 +30,7 @@ use std::time::{Duration, Instant};
 
 mod blender_addons;
 mod blender_assets;
+pub mod blender_rigging;
 pub mod critique;
 pub mod external_process;
 pub mod llama_server;
