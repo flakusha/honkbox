@@ -2589,6 +2589,7 @@ dependencies = [
  "honkbox-audio-worker",
  "honkbox-external-tools",
  "honkbox-llm-worker",
+ "honkbox-rag",
  "honkbox-recognition-worker",
  "honkbox-registry",
  "honkbox-residency",

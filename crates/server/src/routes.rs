@@ -214,8 +214,11 @@ pub(super) mod tokenize;
 
 #[allow(unused_imports)]
 use self::tokenize::{__path_post_tokenize, post_tokenize};
+
 #[path = "routes/images_recipe.rs"]
 mod images_recipe;
+#[path = "routes/rag.rs"]
+pub(super) mod rag;
 
 #[path = "routes/images_inputs.rs"]
 mod images_inputs;

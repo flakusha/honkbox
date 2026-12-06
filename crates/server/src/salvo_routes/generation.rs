@@ -11,7 +11,7 @@ use crate::routes::audio_upload::AudioTranscribeQuery;
 use crate::routes::job_records::RecordQuery;
 use crate::routes::{
     apps, audio_upload, blender, command_plan, commands, embeddings, image_caption,
-    image_ops_route, images_generate, job_records, openscad, presets, recognition, rerank,
+    image_ops_route, images_generate, job_records, openscad, presets, rag, recognition, rerank,
     shader_validate, texture_postprocess, tokenize,
 };
 use crate::salvo_support::{config, json, path, query, respond};
@@ -26,6 +26,10 @@ pub fn router() -> Router {
         .push(Router::with_path("/v1/rerank/").post(post_rerank_slash))
         .push(Router::with_path("/v1/embeddings").post(post_embeddings))
         .push(Router::with_path("/v1/tokenize").post(post_tokenize_endpoint))
+        .push(Router::with_path("/v1/rag/ingest").post(post_rag_ingest))
+        .push(Router::with_path("/v1/rag/query").post(post_rag_query))
+        .push(Router::with_path("/v1/rag/eval").post(post_rag_eval))
+        .push(Router::with_path("/v1/rag/indexes/{id}").get(get_rag_index))
         .push(Router::with_path("/v1/image-ops").post(image_ops_route::post_image_ops_endpoint))
         .push(
             Router::with_path("/v1/images/caption")
@@ -224,4 +228,40 @@ async fn post_tokenize_endpoint(req: &mut Request, depot: &mut Depot, res: &mut 
         Err(error) => return bad_request(res, error),
     };
     respond(res, tokenize::post_tokenize(config(depot), body).await);
+}
+
+#[salvo::handler]
+async fn post_rag_ingest(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    let body = match raw_body(req).await {
+        Ok(body) => body,
+        Err(error) => return bad_request(res, error),
+    };
+    respond(res, rag::post_ingest(config(depot), body));
+}
+
+#[salvo::handler]
+async fn post_rag_query(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    let body = match raw_body(req).await {
+        Ok(body) => body,
+        Err(error) => return bad_request(res, error),
+    };
+    respond(res, rag::post_query(config(depot), body));
+}
+
+#[salvo::handler]
+async fn post_rag_eval(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    let body = match raw_body(req).await {
+        Ok(body) => body,
+        Err(error) => return bad_request(res, error),
+    };
+    respond(res, rag::post_eval(config(depot), body));
+}
+
+#[salvo::handler]
+async fn get_rag_index(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    let id = match path::<String>(req, "id") {
+        Ok(id) => id,
+        Err(error) => return bad_request(res, error),
+    };
+    respond(res, rag::get_index(config(depot), id));
 }

@@ -465,6 +465,9 @@ pub(crate) fn capabilities_document(config: &super::AppConfig) -> Capabilities {
             // Same gate the rerank route uses: the Python switch alone
             // would promise a route that answers a named 501.
             rerank: super::runtime_config::rerank_supported(),
+            // The RAG routes are mounted unconditionally; the answer label
+            // (not this flag) tells clients whether a stub backend answered.
+            rag: true,
             // The sidecar flag keeps its Python-switch semantics.
             python_sidecar: super::runtime_config::python_enabled(),
             fizgig: super::fizgig::available(),

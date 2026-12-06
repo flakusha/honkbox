@@ -52,6 +52,8 @@ tracing-subscriber = { workspace = true }
 home = { workspace = true }
 toml = { workspace = true }
 honkbox-api-types = { path = "../api-types" }
+# Local RAG crate: pure CPU, no third-party dependency added to this binary.
+honkbox-rag = { path = "../rag" }
 honkbox-registry = { workspace = true }
 honkbox-residency = { workspace = true }
 honkbox-sd-core = { workspace = true }

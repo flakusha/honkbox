@@ -108,6 +108,11 @@ mod tokenize;
 
 pub use tokenize::*;
 
+#[path = "api/rag.rs"]
+mod rag;
+
+pub use rag::*;
+
 #[path = "api/images.rs"]
 mod images;
 

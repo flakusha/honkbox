@@ -325,6 +325,10 @@ pub struct FeatureFlags {
     /// Rerank surface (`POST /v1/rerank`): whether a rerank route is
     /// mounted and backed by a model.
     pub rerank: bool,
+    /// Local RAG surface (`/v1/rag`): the index/query/eval routes are mounted.
+    /// Answers are labelled `stub` until real model seams replace the
+    /// deterministic local embedder, reranker and answerer.
+    pub rag: bool,
     /// Python sidecar surface: whether a Python worker sidecar is
     /// available to this build.
     pub python_sidecar: bool,
