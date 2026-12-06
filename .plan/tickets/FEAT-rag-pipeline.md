@@ -1,9 +1,12 @@
 # FEAT: Local RAG pipeline
 
-Status: Done
-Priority: P1
-Epic: epic-full-ai-cycle
-Owner: rag-lane
+**Status:** Done
+**Priority:** P1
+**Effort:** Large
+**Epic:** epic-full-ai-cycle
+**Owner:** rag-lane
+**Tags:** rag, retrieval, api
+**Summary:** Local retrieval-augmented generation over versioned indexes: bounded chunking, BM25 plus cosine fusion, a labelled eval gate and honesty-labelled cited answers.
 **Context:** honkbox had no local retrieval layer; deterministic CPU-only seams provide ingest → chunk → embed → hybrid retrieve → cited answer without a new dependency.
 **Acceptance Criteria:** `/v1/rag/{ingest,query,eval}` and `GET /v1/rag/indexes/{id}` are mounted; answers carry honesty labels and citations; scoped crate, api-types and server tests pass.
 **Caveats:** TOCTOU, security, authorization, parallelism, lock/unlock lifecycle, partial failure, rollback, stale state, data races, idempotency, observability — validated by id validation, `.part` → fsync → rename writes, bounded prompts/seams and scoped tests; production model leases remain open.
