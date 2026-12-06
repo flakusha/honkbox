@@ -8,6 +8,7 @@ use honkbox_api_types::{JobArtifactRef, JobEvent, JobEventType, JobInfo, NsfwAnn
 
 use crate::jobs::JobPhase;
 
+use super::external_state::{ExternalJobRecord, ExternalJobState, ExternalTransitionError};
 use super::guard::JobGuard;
 use super::state::{
     ArtifactFrameMeta, CancelOutcome, JobEntry, JobKind, MAX_ARTIFACT_REFS, Registry,
@@ -73,6 +74,7 @@ impl Registry {
             interruptible,
             artifacts: Vec::new(),
             device,
+            external: ExternalJobRecord::new(&id),
         };
         self.entries
             .lock()
@@ -112,6 +114,28 @@ impl Registry {
             cancelled,
             interruptible,
         })
+    }
+
+    /// Drive one externally driven job record through a named transition.
+    ///
+    /// loop-lore owns the external workflow; honkbox owns this record. The
+    /// pair is validated BEFORE the entry is touched and before any event or
+    /// bundle side effect, so an illegal transition is inert. Legal states
+    /// project onto the existing job/event surface via `phase()`.
+    #[allow(dead_code)] // driven by external orchestration, not by built-in routes
+    pub(crate) fn transition_external(
+        &self,
+        id: &str,
+        to: ExternalJobState,
+    ) -> Result<ExternalJobState, ExternalTransitionError> {
+        let mut entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let entry = entries
+            .get_mut(id)
+            .ok_or_else(|| ExternalTransitionError::unknown(id, to))?;
+        entry.external.transition(to)
     }
 
     /// Live jobs, oldest first (registration order; deterministic even for

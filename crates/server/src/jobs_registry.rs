@@ -55,6 +55,8 @@
 //! `events_dropped`. `GET /v1/jobs` stays the snapshot for cursor-less
 //! clients.
 
+#[path = "jobs_registry/external_state.rs"]
+mod external_state;
 #[path = "jobs_registry/guard.rs"]
 mod guard;
 #[path = "jobs_registry/ops.rs"]
@@ -65,6 +67,8 @@ mod state;
 pub(crate) mod video_jobs;
 
 // Integration tests path-include this module and use only part of the surface.
+#[allow(unused_imports)]
+pub(crate) use external_state::{ExternalJobRecord, ExternalJobState, ExternalTransitionError};
 #[allow(unused_imports)]
 pub(crate) use guard::JobGuard;
 #[allow(unused_imports)]

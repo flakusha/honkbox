@@ -6,6 +6,8 @@ use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 
 use honkbox_api_types::{JobArtifactRef, JobEvent, JobEventType};
+
+use super::external_state::ExternalJobRecord;
 /// Broadcast capacity for lifecycle events, in events (not bytes). A
 /// subscriber that falls further behind is `Lagged` — surfaced honestly by
 /// the SSE route instead of silently skipped. Small by design: this is a
@@ -125,6 +127,8 @@ pub(super) struct JobEntry {
     /// GPU device id selected by the residency ledger (e.g. `"gpu:0"`),
     /// `None` for CPU-only jobs.
     pub(super) device: Option<String>,
+    /// Named state of the honkbox-owned record for externally driven work.
+    pub(super) external: ExternalJobRecord,
 }
 
 impl JobEntry {
