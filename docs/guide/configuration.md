@@ -152,6 +152,35 @@ issuer, and audience verification fail closed. HS256 secrets are re-read per
 request; JWKS keys refresh through a TTL cache. With neither key source
 configured, the arm is off and the existing env-key bearer path is unchanged.
 
+## Runtime facts: enforcement vs advertisement
+
+`GET /v1/capabilities` publishes a small set of shared "runtime facts". The
+interface split is intentional, not a missing gate: `LoadedConfig` resolves
+`nsfw`/`python`/`auth_facts` once at startup
+(`crates/server/src/config/load.rs:238-276`), `runtime_config::configure`
+publishes them into a process-global first-wins `OnceLock` snapshot — later
+calls are ignored, so facts are NOT reloadable
+(`crates/server/src/runtime_config.rs:40-46,56-70`) — and `AppConfig` carries
+only the auth config, never the resolved facts
+(`crates/server/src/routes/state.rs:96-99`). Each fact below is classified by
+what actually enforces it today.
+
+<!-- markdownlint-disable MD060 -->
+
+| Fact | Config source → accessor | Capability field (`/v1/capabilities`) | Enforcement site | Classification | Refusal as implemented |
+| --- | --- | --- | --- | --- | --- |
+| NSFW | `[nsfw]` → `runtime_config::nsfw_facts` (`runtime_config.rs:80-102`) | `nsfw` (`routes/capabilities.rs:557-566`) | Single classifier path `nsfw::classify` (`nsfw.rs:90-113`) via `classify_for_image` (`nsfw.rs:119-137`), called by both image routes (`routes/images_generate.rs:1096`, `routes/images_edit.rs:651`) | **enforced** | Policy `block` over threshold → 422 `nsfw_blocked` "image blocked by the configured NSFW policy"; classifier binary missing or out-of-range score → 501 `nsfw_classifier_unavailable` with named reason ("nsfw classifier binary is not configured" / "nsfw classifier returned an out-of-range score: N"). `policy = "off"` or surface disabled → `Decision::Skipped`: no annotation, no refusal (`nsfw.rs:62-64,92-94`). |
+| Python sidecar | `[python] enabled` → `runtime_config::python_enabled` (`runtime_config.rs:105-107`) | `features.python_sidecar` (`routes/capabilities.rs:469`) | Sidecar job gate `python_sidecar.rs:53` (disabled), allowlist `:56-58`, venv `:59-61`; the `python sidecar unavailable:` prefix maps to 501 (`python_sidecar.rs:22,28-30`, mapped at `routes/rerank.rs:173-175`) | **enforced** | 501 `python sidecar unavailable: <detail>; see GET /v1/capabilities python` (details: `disabled`, `model <slug> is not allowlisted`, `no sidecar venv configured`). |
+| Rerank | Same python switch + allowlist → `runtime_config::rerank_supported` (`runtime_config.rs:134-135`) | `features.rerank` (`routes/capabilities.rs:467`) | Route guard `routes/rerank.rs:152-154` → `no_ranker` (`rerank.rs:107-113`) | **enforced** (same predicate as the route 501, per `BUG-capabilities-rerank-flag-without-ranker`) | 501 `rerank unavailable: no ranker model configured; see GET /v1/capabilities rerank`. Distinct from `python_sidecar`: the flag requires the ranker predicate, not just the python switch. |
+| Signed URLs | `[auth] signed_url_secret_env` NAME + TTL → `runtime_config::signed_url_facts` (`runtime_config.rs:156-172`; a NAME, never the secret value) | `signed_urls` (`routes/capabilities.rs:568-571`) | Mint gate `routes/content_urls.rs:77-91`; re-read at content serve `routes/job_content.rs:271` | **enforced** | Disabled → 503 `signed_urls_disabled`; secret env var unset/empty → 503 `signed_url_unavailable` (`content_urls.rs:78-91`). |
+| Scopes | `[[auth.scopes]]` → `runtime_config::scope_facts` (`runtime_config.rs:174-179`; api_key env NAMES, never values) | `scopes` (`routes/capabilities.rs:572-578`, names only) | Bearer middleware `crates/server/src/salvo_middleware.rs:63-72` → `insufficient_scope_response` (`routes/middleware.rs:163-169`); consumer identity maps the matched scope name at `routes/middleware.rs:118-136`; credential minting additionally requires `read` (`routes/middleware.rs:138-142`) | **enforced** (middleware) | 403 `insufficient_scope` "Missing required scope: `<scope>`" (no key value echoed). |
+
+<!-- markdownlint-enable MD060 -->
+
+No published fact above is advertise-only: every row has a request-time
+enforcement site or an explicit middleware classification. This section is a
+truth audit, not a policy promise; refusal bodies are recorded as implemented.
+
 ## Logs
 
 `RUST_LOG` (default `info,honkbox_registry=warn`); `--log-file <path>` >
