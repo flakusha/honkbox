@@ -1,6 +1,6 @@
 # TASK: align config example/docs with FileConfig surface
 
-Status: In Progress
+Status: Done
 **Scope:** Align honkbox.example.toml and docs/guide/configuration.md with FileConfig surface + parity guard
 Priority: P2
 Epic: (none)
@@ -40,3 +40,5 @@ Resources: docs/example only; no runtime behavior change beyond optional parity 
 
 
 git issue: 348d23e
+
+**Resolved:** 2026-12-07 registry-driven close: git issue 348d23e (registry tip: 27bf13e9 Konstantin Fedotov Close issue)
