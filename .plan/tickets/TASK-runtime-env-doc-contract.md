@@ -1,6 +1,6 @@
 # TASK: document runtime env vars read outside config load
 
-Status: In Progress
+Status: Done
 **Scope:** Document runtime env vars read outside config load in configuration guide
 Priority: P2
 Epic: (none)
@@ -45,3 +45,5 @@ Resources: docs/example only; no runtime behavior change
 
 
 git issue: ec726bb
+
+**Resolved:** 2026-12-07 registry-driven close: git issue ec726bb (registry tip: aebfd861 Konstantin Fedotov Close issue)
