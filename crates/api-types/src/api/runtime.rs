@@ -48,8 +48,8 @@ pub struct ResidentModel {
     /// is always a valid request id).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub alias: Option<String>,
-    /// Catalog kind string (currently always `"llm"` - the swap manager's
-    /// only modality).
+    /// Catalog kind string: `"llm"` for chat residents and `"embed"` for
+    /// embed-cache residents.
     pub kind: String,
     /// Load time, Unix seconds.
     pub loaded_at: u64,

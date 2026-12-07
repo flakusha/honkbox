@@ -12268,7 +12268,7 @@
           },
           "kind": {
             "type": "string",
-            "description": "Catalog kind string (currently always `\"llm\"` - the swap manager's\nonly modality)."
+            "description": "Catalog kind string: `\"llm\"` for chat residents and `\"embed\"` for\nembed-cache residents."
           },
           "kv_bytes": {
             "type": [

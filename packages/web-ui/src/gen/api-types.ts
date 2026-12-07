@@ -1473,8 +1473,8 @@ export type ResidentModel = {
    */
   alias: string | null;
   /**
-   * Catalog kind string (currently always `"llm"` - the swap manager's
-   * only modality).
+   * Catalog kind string: `"llm"` for chat residents and `"embed"` for
+   * embed-cache residents.
    */
   kind: string;
   /**
