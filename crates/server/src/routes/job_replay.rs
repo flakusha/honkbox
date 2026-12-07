@@ -20,7 +20,7 @@ use super::chat_prep::admit_then_register;
 use super::images_generate::{
     GenerationFailure, generate_image_bytes_typed, image_cancel_mid_generation,
     image_scheduler_name, new_image_cancel_flag, reject_unhonored_conditioning,
-    write_generation_bundle_strict,
+    write_generation_bundle_strict_with_media,
 };
 use super::images_inputs::validate_images_request;
 use super::images_recipe::{base_model_of, resolve_sd_model};
@@ -175,6 +175,7 @@ fn merge_request(source: &SourceBundle, overrides: &JobReplayRequest) -> ImagesG
         ),
         n: Some(1),
         batch: None,
+        grid_axes: None,
         response_format: Some("b64_json".to_owned()),
         output_format: Some(
             overrides
@@ -204,6 +205,8 @@ fn merge_request(source: &SourceBundle, overrides: &JobReplayRequest) -> ImagesG
         control_image: None,
         controlnet_strength: None,
         control_type: None,
+        vae: None,
+        clip: None,
     }
 }
 
@@ -473,11 +476,12 @@ pub(crate) async fn post_job_replay(
         }
     };
     let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-    let new_dir = match write_generation_bundle_strict(
+    let new_dir = match write_generation_bundle_strict_with_media(
         &config,
         &bundle_inputs,
         &bytes,
         elapsed_ms,
+        &crate::jobs::BundleMediaMeta::default(),
         &mut policy,
     ) {
         Ok(dir) => dir,

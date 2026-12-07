@@ -148,6 +148,7 @@ const PINNED: &[(&str, CancelCheckpointClass, bool)] = &[
     ("ocr", CancelCheckpointClass::TokenPoll, true),
     ("comfy_workflow", CancelCheckpointClass::Boundary, true),
     ("command", CancelCheckpointClass::Boundary, true),
+    ("video", CancelCheckpointClass::Boundary, true),
     (
         "location_panorama",
         CancelCheckpointClass::EngineAbort,

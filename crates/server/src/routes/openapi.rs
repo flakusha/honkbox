@@ -52,7 +52,7 @@ use honkbox_api_types::{
     SystemOneUsage, TexturePostprocessCapability, TokenizeCapability, TokenizeRequest,
     TokenizeResponse, ToolCall, ToolCallType, ToolCallingCapability, ToolChoiceSpec, ToolType,
     Transcript, TranscriptSegment, TranscriptionText, TranscriptionVerbose, UnloadAllResult,
-    UnloadResult, Version, VisionFeature, VlmOcrProfile, Voice, VoiceList,
+    UnloadResult, Version, VisionFeature, VlmOcrProfile, Voice, VoiceHold, VoiceList,
 };
 use rust_embed::Embed;
 use utoipa::OpenApi;

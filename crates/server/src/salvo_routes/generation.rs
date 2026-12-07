@@ -2,7 +2,7 @@
 //! in the route modules; this file only adapts request parts and renders the
 //! handlers' Salvo responses byte-for-byte.
 
-use honkbox_api_types::{RecognizeRequest, SynthesizeRequest};
+use honkbox_api_types::{JobReplayRequest, RecognizeRequest, SynthesizeRequest};
 use salvo::http::{ResBody, StatusCode};
 use salvo::prelude::*;
 use serde::de::DeserializeOwned;

@@ -106,6 +106,7 @@ impl JobKind {
         Self::Ocr,
         Self::ComfyUiWorkflow,
         Self::Command,
+        Self::Video,
         Self::LocationPanorama,
     ];
 
@@ -134,7 +135,7 @@ impl JobKind {
         match self {
             Self::Chat | Self::ImageOps | Self::Ocr => CancelCheckpointClass::TokenPoll,
             Self::Images | Self::LocationPanorama => CancelCheckpointClass::EngineAbort,
-            Self::Blender | Self::ComfyUiWorkflow | Self::Command => {
+            Self::Blender | Self::ComfyUiWorkflow | Self::Command | Self::Video => {
                 CancelCheckpointClass::Boundary
             }
             Self::OpenScad => CancelCheckpointClass::ProcessGroupKill,

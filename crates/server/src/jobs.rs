@@ -328,7 +328,7 @@ pub fn write_bundle_with_media(
     image_bytes: &[u8],
     elapsed_ms: u64,
     media: &BundleMediaMeta<'_>,
-    policy: Option<&mut policy_decisions::PolicyDecisionLog>,
+    mut policy: Option<&mut policy_decisions::PolicyDecisionLog>,
 ) -> Result<PathBuf, String> {
     let dir = data_dir.join("jobs").join(ulid::Ulid::new().to_string());
     fs::create_dir_all(&dir)

@@ -424,7 +424,7 @@ use self::images_edit::{__path_post_images_edits, post_images_edits};
 use self::images_generate::{
     __path_post_images_generations, GenerateFailure, IMAGE_SEED_BASE, IMAGE_STEPS,
     generate_image_bytes, image_cancel_before_start, image_cancel_mid_generation,
-    image_scheduler_name, new_image_cancel_flag, post_images_generations, write_generation_bundle,
+    image_scheduler_name, new_image_cancel_flag, post_images_generations,
 };
 #[allow(unused_imports)]
 use self::images_inputs::{
@@ -457,6 +457,8 @@ use self::openai_stream::{
 use self::panorama::{__path_post_location_panorama, post_location_panorama};
 #[allow(unused_imports)] // pinned by in-file tests
 use self::recognition::{__path_post_recognize, post_recognize, recognition_501_message};
+#[allow(unused_imports)] // handler + generated __path symbol are used by the OpenApi derive
+use self::systemone::{__path_post_systemone, post_systemone};
 
 #[path = "routes/command_plan.rs"]
 pub(super) mod command_plan;
@@ -466,12 +468,8 @@ pub(crate) mod commands_exec;
 mod grid_sweep;
 #[path = "stage_admission.rs"]
 pub(crate) mod stage_admission;
-#[path = "routes/tokenize.rs"]
-pub(super) mod tokenize;
 #[allow(unused_imports)]
 use self::command_plan::__path_post_command_plan;
-#[allow(unused_imports)]
-use self::tokenize::{__path_post_tokenize, post_tokenize};
 #[cfg(test)]
 #[path = "routes/tests_formats.rs"]
 mod tests_formats;

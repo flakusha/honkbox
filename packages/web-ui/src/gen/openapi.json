@@ -2316,6 +2316,75 @@
         }
       }
     },
+    "/v1/jobs/location-panorama": {
+      "post": {
+        "tags": [],
+        "summary": "`POST /v1/jobs/location-panorama`: admit one panorama job and answer\n`202` with its id. The equirect, its preview and the manifest land in the\njob bundle under `<data_dir>/jobs/<ulid>/`.",
+        "operationId": "post_location_panorama",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LocationPanoramaRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Job accepted; equirect + preview + manifest land in the job bundle",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LocationPanoramaAccepted"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Empty/oversized prompt, out-of-range `steps` or `seam_blend_px` (`invalid_panorama_request`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenAiError"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "SD model license gate refused the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenAiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Admission queue full or wait exceeded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenAiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No data dir for the job bundle (`panorama_storage_unavailable`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenAiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/jobs/openscad": {
       "post": {
         "tags": [],
@@ -2706,6 +2775,96 @@
           },
           "413": {
             "description": "File exceeds the byte cap",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenAiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/jobs/{id}/replay": {
+      "post": {
+        "tags": [],
+        "summary": "`POST /v1/jobs/{id}/replay`: re-run a recorded generation bundle with\noptional bounded overrides, without cache lookup and without mutating the\noriginal bundle.",
+        "operationId": "post_job_replay",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Recorded bundle ULID directory name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JobReplayRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Fresh replay completed with old/new hashes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobReplayResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid bundle id or generation override",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenAiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Recorded bundle or model not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenAiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Replay job cancelled before completion",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenAiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "GPU slot busy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenAiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Replay generation or bundle write failed",
             "content": {
               "application/json": {
                 "schema": {
@@ -3892,6 +4051,74 @@
           }
         }
       },
+      "BackendDeterminismEntry": {
+        "type": "object",
+        "description": "Determinism surface for one configured backend (`Capabilities::determinism`).",
+        "required": [
+          "subsystem",
+          "backend_id",
+          "determinism_profile",
+          "certified",
+          "deterministic_kernels_available",
+          "deterministic_kernels_slower",
+          "bitexact_reachable",
+          "pinned_versions_required_for_bitexact"
+        ],
+        "properties": {
+          "backend_id": {
+            "type": "string",
+            "description": "Active backend id (`stub`, `sd-cpp`, `ash-sd`, `llama-cpp`, `image-rs`, ...)."
+          },
+          "bitexact_reachable": {
+            "type": "boolean",
+            "description": "Whether `bitexact` can be reached on this backend today (requires\npinned engine + driver versions and deterministic kernels)."
+          },
+          "certified": {
+            "type": "boolean",
+            "description": "Whether this backend is certified at its advertised profile (`true`\nfor the in-process stub and canonical CPU ops; `false` for best-effort\nGPU paths)."
+          },
+          "determinism_profile": {
+            "$ref": "#/components/schemas/DeterminismProfile",
+            "description": "Active reproducibility profile for this backend."
+          },
+          "deterministic_kernels_available": {
+            "type": "boolean",
+            "description": "Whether deterministic kernels are available to opt into on this backend."
+          },
+          "deterministic_kernels_slower": {
+            "type": "boolean",
+            "description": "Honest cost note: deterministic GPU kernels are measurably slower\nthan default kernels when available."
+          },
+          "pinned_versions_required_for_bitexact": {
+            "$ref": "#/components/schemas/BitExactVersionPin",
+            "description": "Pinned versions required before `bitexact` is reachable; `None`\nfields indicate unpinned components."
+          },
+          "subsystem": {
+            "type": "string",
+            "description": "Subsystem name (`sd`, `llm`, `image_ops`)."
+          }
+        }
+      },
+      "BitExactVersionPin": {
+        "type": "object",
+        "description": "Versions that must be pinned before `bitexact` can ever be claimed.\nEither field absent means `bitexact` is unreachable.",
+        "properties": {
+          "driver": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pinned GPU/runtime driver version string, when known."
+          },
+          "engine_version": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pinned engine version string, when known."
+          }
+        }
+      },
       "BlenderBakeMap": {
         "type": "string",
         "description": "The maps a bake can produce.",
@@ -4965,6 +5192,74 @@
           "runtime_verified"
         ]
       },
+      "CancelCheckpointClass": {
+        "type": "string",
+        "description": "Where a cooperative cancel mark can stop a job kind. The vocabulary is\nclosed: `none` | `boundary` | `token_poll` | `engine_abort` |\n`process_group_kill`.",
+        "enum": [
+          "none",
+          "boundary",
+          "token_poll",
+          "engine_abort",
+          "process_group_kill"
+        ]
+      },
+      "CancelCheckpointRow": {
+        "type": "object",
+        "description": "One row of the published cancel table.",
+        "required": [
+          "kind",
+          "checkpoint_class",
+          "interruptible",
+          "disposition"
+        ],
+        "properties": {
+          "checkpoint_class": {
+            "$ref": "#/components/schemas/CancelCheckpointClass",
+            "description": "Where the mark can stop this kind."
+          },
+          "disposition": {
+            "$ref": "#/components/schemas/CancelDisposition",
+            "description": "What a cancel mark leads to."
+          },
+          "interruptible": {
+            "type": "boolean",
+            "description": "Whether the route reports `interruptible: true` for this kind."
+          },
+          "kind": {
+            "type": "string",
+            "description": "Job kind label (`GET /v1/jobs` `kind`)."
+          }
+        }
+      },
+      "CancelCheckpointsCapability": {
+        "type": "object",
+        "description": "Cancel checkpoint taxonomy (`Capabilities::cancel_checkpoints`): one row\nper job kind, derived from the same `JobKind` table `GET /v1/jobs` labels\ncome from. Additive optional field per the API version policy.",
+        "required": [
+          "rows",
+          "note"
+        ],
+        "properties": {
+          "note": {
+            "type": "string",
+            "description": "The cooperative-cancel rule stated once: a cancel mark alone never\nimplies an interruption."
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CancelCheckpointRow"
+            },
+            "description": "One row per job kind, in registry declaration order."
+          }
+        }
+      },
+      "CancelDisposition": {
+        "type": "string",
+        "description": "What a cancel mark leads to for a job kind. A mark is a REQUEST; only\nan interruptible kind stops early.",
+        "enum": [
+          "cancelled_early",
+          "completed_after_cancel"
+        ]
+      },
       "Capabilities": {
         "type": "object",
         "description": "Machine-readable server contract (`GET /v1/capabilities`). Everything is\nDERIVED at request time from compiled features, runtime config, and the\nlive catalog snapshot — never a prose hard-code — so the document is\nalways true of the process answering.\n\nAPI version policy: `api_version` is the wire-contract version,\nindependent of the crate version. Bump it when the contract changes\nincompatibly (DTO field removal/type change, error-code change, or an\nadvertised-flag semantic change); purely additive optional fields may\nland under the existing version. Crate `version` tracks releases, not\nthe wire contract.",
@@ -4998,11 +5293,33 @@
               }
             ]
           },
+          "cancel_checkpoints": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CancelCheckpointsCapability",
+                "description": "Cancel checkpoint taxonomy (`TASK-cancel-checkpoint-taxonomy`): one\nrow per job kind naming where a cancel mark can stop it, whether\n`interruptible` is true, and the resulting disposition. Additive\noptional field per the version policy above."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "command_blocks": {
             "oneOf": [
               {
                 "$ref": "#/components/schemas/CommandBlocksCapability",
                 "description": "Command-block registry surface: registered ids derived from the\nserver-owned catalog, NOT a runtime-availability claim. Additive\noptional field per the version policy above."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "determinism": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DeterminismCapability",
+                "description": "Reproducibility profiles per active backend (`TASK-determinism-profile-surface`): honest `seeded`/`contract` reporting, deterministic-kernel availability and slowdown, and pinned-version gate for `bitexact`. Additive optional field per the version policy above."
               },
               {
                 "type": "null"
@@ -6916,6 +7233,32 @@
           "measured"
         ]
       },
+      "DeterminismCapability": {
+        "type": "object",
+        "description": "Determinism capability block (`Capabilities::determinism`): one entry\nper active backend, plus the closed rule that `bitexact` is never default.",
+        "required": [
+          "backends"
+        ],
+        "properties": {
+          "backends": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BackendDeterminismEntry"
+            },
+            "description": "Active backend determinism profiles."
+          }
+        }
+      },
+      "DeterminismProfile": {
+        "type": "string",
+        "description": "Reproducibility level a backend or bundle claims. Closed four-value\nvocabulary (`contract` | `seeded` | `bitexact` | `nondeterministic`).\n`BitExact` is never default and never claimed without pinned engine +\ndriver version evidence.",
+        "enum": [
+          "contract",
+          "seeded",
+          "bitexact",
+          "nondeterministic"
+        ]
+      },
       "Diarization": {
         "type": "object",
         "description": "`POST /v1/audio/diarize` response (TASK-audiocpp-diarization): who\nspeaks when, over the whole upload. Turns are ordered by start time and\nnever overlap for one speaker.",
@@ -7743,6 +8086,17 @@
           "inputs_sha256"
         ],
         "properties": {
+          "determinism_profile": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DeterminismProfile",
+                "description": "Reproducibility profile recorded for the bundle (`seeded`, `contract`,\netc.). Absent on historical sidecars written before this field landed."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "engine_version": {
             "type": [
               "string",
@@ -9072,6 +9426,166 @@
           }
         }
       },
+      "JobReplayRequest": {
+        "type": "object",
+        "description": "Optional bounded overrides for `POST /v1/jobs/{id}/replay`. Any omitted\nfield is copied verbatim from the original bundle's `final_00.json`.\nEvery override is validated through the existing generation contract\nbefore admission (unknown sampler/scheduler/recipe, out-of-range\n`cfg_scale`/`steps`, invalid `size`/`output_format`, or refused prompt\nall answer named 400s).",
+        "properties": {
+          "cfg_scale": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "float",
+            "description": "CFG scale override (`[1.0, 30.0]`, rejected not clamped)."
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional model slug/alias override (validated against SD catalog)."
+          },
+          "negative_prompt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Negative prompt override."
+          },
+          "output_format": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Output format override (`png`, `jpeg`, `webp`)."
+          },
+          "prompt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Prompt override (subject to the same safety gate as `/v1/images/generations`)."
+          },
+          "recipe": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Named recipe override."
+          },
+          "sampler": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Sampler override (validated against sd-core `SAMPLER_NAMES`)."
+          },
+          "scheduler": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Scheduler override (validated against sd-core `SCHEDULER_NAMES`)."
+          },
+          "seed": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "RNG seed override.",
+            "minimum": 0
+          },
+          "size": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Image size override (`\"WxH\"`)."
+          },
+          "steps": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Diffusion steps override (`[1, 100]`, rejected not clamped).",
+            "minimum": 0
+          }
+        }
+      },
+      "JobReplayResponse": {
+        "type": "object",
+        "description": "`POST /v1/jobs/{id}/replay` response: fresh job and bundle identities\nalongside the original and replayed hashes so determinism can be\ncompared without mutating the source bundle.",
+        "required": [
+          "original_bundle_id",
+          "job_id",
+          "bundle_id",
+          "original_inputs_sha256",
+          "replayed_inputs_sha256",
+          "replayed_output_sha256",
+          "output_hash_match",
+          "replayed_backend_id",
+          "determinism_profile",
+          "cache_hit"
+        ],
+        "properties": {
+          "bundle_id": {
+            "type": "string",
+            "description": "Fresh bundle ULID directory written for the replay output."
+          },
+          "cache_hit": {
+            "type": "boolean",
+            "description": "Always `false` on the default replay path: replay re-executes rather\nthan serving a cached response."
+          },
+          "determinism_profile": {
+            "type": "string",
+            "description": "Reproducibility profile recorded for the replay."
+          },
+          "job_id": {
+            "type": "string",
+            "description": "Fresh registry job id (`job_<ulid>`) minted for the replay run."
+          },
+          "original_backend_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Backend id recorded on the original bundle, when present."
+          },
+          "original_bundle_id": {
+            "type": "string",
+            "description": "Original bundle ULID that was replayed (left untouched on disk)."
+          },
+          "original_inputs_sha256": {
+            "type": "string",
+            "description": "Canonical input hash (`inputs_sha256`) of the original bundle."
+          },
+          "original_output_sha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "SHA-256 hex digest of the original bundle's primary output bytes\n(`final_00.<ext>`), when present on disk."
+          },
+          "output_hash_match": {
+            "type": "boolean",
+            "description": "`true` when both output digests are known and byte-identical.\nNever a cross-backend equality claim; compare `original_backend_id`\nand `replayed_backend_id` alongside it."
+          },
+          "replayed_backend_id": {
+            "type": "string",
+            "description": "Backend id that executed this replay."
+          },
+          "replayed_inputs_sha256": {
+            "type": "string",
+            "description": "Canonical input hash (`inputs_sha256`) of the replayed bundle."
+          },
+          "replayed_output_sha256": {
+            "type": "string",
+            "description": "SHA-256 hex digest of the newly rendered primary output bytes."
+          }
+        }
+      },
       "JsonSchemaSpec": {
         "type": "object",
         "description": "Schema payload of `response_format: {\"type\":\"json_schema\"}`.",
@@ -9255,6 +9769,205 @@
             "description": "`\"configured\"` (allowlisted flag passed, private bounded directory)\nor `\"unsupported\"` (named no-op, unchanged launch)."
           }
         }
+      },
+      "LocationPanoramaAccepted": {
+        "type": "object",
+        "description": "`202` acceptance body (`POST /v1/jobs/location-panorama`). The job id is\nalso sent as `X-Job-Id`, so it can be cancelled through\n`POST /v1/jobs/{id}/cancel`.",
+        "required": [
+          "job_id",
+          "status",
+          "width",
+          "height",
+          "projection"
+        ],
+        "properties": {
+          "height": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Equirect output height in pixels (always 512).",
+            "minimum": 0
+          },
+          "job_id": {
+            "type": "string",
+            "description": "Registry id of the accepted job."
+          },
+          "projection": {
+            "type": "string",
+            "description": "Projection identifier written to the manifest\n(`\"equirect_seam_blend_v1\"`)."
+          },
+          "status": {
+            "type": "string",
+            "description": "Fixed `\"queued\"` acceptance state."
+          },
+          "width": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Equirect output width in pixels (always 1024).",
+            "minimum": 0
+          }
+        }
+      },
+      "LocationPanoramaManifest": {
+        "type": "object",
+        "description": "`panorama.json` in the job bundle: what produced the equirect, with a\nsha chain from the SD source frame to the equirect and its preview.\n`seam_delta_*_x100` is the mean absolute RGB difference between the\nlast and first equirect column, times 100 — the wrap-around jump a sky\nconsumer sees, before and after the blend. Poles are not treated\n(zenith/nadir pinching stays); `pole_treatment` says so instead of\nimplying a correction.",
+        "required": [
+          "projection",
+          "method",
+          "width",
+          "height",
+          "seam_blend_px",
+          "seam_delta_before_x100",
+          "seam_delta_after_x100",
+          "pole_treatment",
+          "seed",
+          "model_slug",
+          "backend_id",
+          "source_sha256",
+          "equirect_sha256",
+          "preview_sha256",
+          "sha_chain",
+          "panorama_model"
+        ],
+        "properties": {
+          "backend_id": {
+            "type": "string",
+            "description": "`SdPipeline::backend_id` that rendered the source frame."
+          },
+          "engine_version": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Vendored engine identity; `None` when the backend has no engine."
+          },
+          "equirect_sha256": {
+            "type": "string",
+            "description": "Lowercase sha256 of the equirect PNG (`final_00.png`)."
+          },
+          "height": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Equirect height in pixels.",
+            "minimum": 0
+          },
+          "method": {
+            "type": "string",
+            "description": "Pipeline actually run: `\"sd_wrap_blend\"` (never a bundled model name)."
+          },
+          "model_sha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Verified weight digest; `None` = unknown, never fabricated."
+          },
+          "model_slug": {
+            "type": "string",
+            "description": "Registry slug of the SD checkpoint requested (empty when the server\nhas no startup SD model — the stub pipeline answered)."
+          },
+          "panorama_model": {
+            "type": "string",
+            "description": "Always `\"none\"`: no PanoDiT-class panorama model ran."
+          },
+          "pole_treatment": {
+            "type": "string",
+            "description": "Always `\"none\"` in this pipeline."
+          },
+          "preview_sha256": {
+            "type": "string",
+            "description": "Lowercase sha256 of the preview PNG (`panorama_preview.png`)."
+          },
+          "projection": {
+            "type": "string",
+            "description": "Projection identifier (`\"equirect_seam_blend_v1\"`)."
+          },
+          "seam_blend_px": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Blend band width in pixels.",
+            "minimum": 0
+          },
+          "seam_delta_after_x100": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Wrap-around column jump after the blend, times 100.",
+            "minimum": 0
+          },
+          "seam_delta_before_x100": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Wrap-around column jump before the blend, times 100.",
+            "minimum": 0
+          },
+          "seed": {
+            "type": "integer",
+            "format": "int64",
+            "description": "RNG seed actually used.",
+            "minimum": 0
+          },
+          "sha_chain": {
+            "type": "string",
+            "description": "`\"sha256:<source> -> sha256:<equirect> -> sha256:<preview>\"`."
+          },
+          "source_sha256": {
+            "type": "string",
+            "description": "Lowercase sha256 of the source SD RGBA frame, before projection."
+          },
+          "width": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Equirect width in pixels.",
+            "minimum": 0
+          }
+        }
+      },
+      "LocationPanoramaRequest": {
+        "type": "object",
+        "description": "Start one location-panorama job: a text prompt becomes a 2:1 equirect\nsky (`1024x512`) that loop-lore consumes directly. No PanoDiT-class\nmodel is bundled: the panorama is the SD-based 360 pipeline (one SD\ngeneration at 2:1, then a CPU-side wrap-around seam blend), and the\nbundle manifest names that method — never a panorama model that did not\nrun.",
+        "required": [
+          "prompt"
+        ],
+        "properties": {
+          "negative_prompt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Negative prompt; `None` = none."
+          },
+          "prompt": {
+            "type": "string",
+            "description": "Scene prompt. Empty or whitespace-only prompts are a named 400."
+          },
+          "seam_blend_px": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Width of the wrap-around blend band in pixels; omitted = 64, at most\n256 (a quarter of the panorama width).",
+            "minimum": 0
+          },
+          "seed": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "RNG seed; omitted = the fixed panorama default so a prompt replays.",
+            "minimum": 0
+          },
+          "steps": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Diffusion steps; omitted = 20, bounded to `1..=50`.",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
       },
       "ManagedApp": {
         "type": "object",
@@ -9458,6 +10171,13 @@
               "$ref": "#/components/schemas/ResidentModel"
             },
             "description": "Resident entries, sorted by slug."
+          },
+          "voice_holds": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VoiceHold"
+            },
+            "description": "Live voice-turn holds (additive): the STT + LLM + TTS demand each\nadmitted realtime voice turn keeps between utterances. Empty when no\nvoice turn is admitted."
           }
         }
       },
@@ -13720,6 +14440,50 @@
           "object": {
             "type": "string",
             "description": "Always `\"voice\"` (OpenAI-style entry tag)."
+          }
+        }
+      },
+      "VoiceHold": {
+        "type": "object",
+        "description": "One live voice-turn hold (`GET /v1/memory` `voice_holds`).",
+        "required": [
+          "id",
+          "kinds",
+          "bytes",
+          "idle_hold_secs",
+          "held_secs"
+        ],
+        "properties": {
+          "bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Summed byte estimates held (VRAM + RAM); `0` when unmanaged.",
+            "minimum": 0
+          },
+          "held_secs": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Seconds since the turn was admitted.",
+            "minimum": 0
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Hold registry id.",
+            "minimum": 0
+          },
+          "idle_hold_secs": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Idle window the hold survives without activity, in seconds.",
+            "minimum": 0
+          },
+          "kinds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Held admission kinds, in admission order (e.g. `[\"rag\", \"llm\", \"rag\"]`)."
           }
         }
       },
