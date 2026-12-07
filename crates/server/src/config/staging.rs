@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use super::apps::FileApps;
@@ -68,6 +68,10 @@ pub(super) struct FileStages {
     pub(super) jwt_issuer: Option<String>,
     pub(super) jwt_audience: Option<String>,
     pub(super) jwt_clock_skew_secs: Option<u64>,
+    /// Warning-only notices for unknown/typoed `honkbox.toml` keys, rendered
+    /// from the `serde_ignored` paths. `load` folds them into
+    /// `LoadedConfig.warnings`; only key paths, never values.
+    pub(super) unknown_keys: Vec<String>,
 }
 
 /// Read + apply the config-file stage: parse `path`'s TOML into the staged
@@ -91,8 +95,14 @@ pub(super) fn stage_config_file(
         }
     };
     let display = path.unwrap_or(Path::new("<none>"));
-    let file: FileConfig =
-        toml::from_str(&text).map_err(|e| format!("bad config {}: {e}", display.display()))?;
+    let de = toml::Deserializer::parse(&text)
+        .map_err(|e| format!("bad config {}: {e}", display.display()))?;
+    let mut ignored = BTreeSet::new();
+    let file: FileConfig = serde_ignored::deserialize(de, |path| {
+        ignored.insert(unknown_key_warning(display, &path));
+    })
+    .map_err(|e| format!("bad config {}: {e}", display.display()))?;
+    out.unknown_keys = ignored.into_iter().collect();
     if let Some(dirs) = file.models.llm_dirs {
         staged.llm = dirs.iter().map(|d| expand_home(d)).collect();
     }
@@ -164,4 +174,46 @@ pub(super) fn stage_config_file(
     out.entries = entries;
     out.cache = cache;
     Ok(out)
+}
+
+/// Render one `serde_ignored` path as an operator-readable notice naming the
+/// config file and the unknown key (`[server] queeu_wait_secs`). Only the key
+/// path is included — never the value — so a secret pasted under a typoed key
+/// cannot leak into `honkbox.log`.
+fn unknown_key_warning(config: &Path, path: &serde_ignored::Path<'_>) -> String {
+    let mut segments = Vec::new();
+    collect_key_path(path, &mut segments);
+    let Some((key, sections)) = segments.split_last() else {
+        return format!("config {}: unknown key (ignored)", config.display());
+    };
+    if sections.is_empty() {
+        return format!(
+            "config {}: unknown top-level section/key [{key}] (ignored; check spelling)",
+            config.display()
+        );
+    }
+    format!(
+        "config {}: unknown key [{}] {key} (ignored; check spelling)",
+        config.display(),
+        sections.join(".")
+    )
+}
+
+/// Flatten a `serde_ignored::Path` into its map keys / sequence indexes;
+/// `Some`/newtype wrappers carry no name and are skipped.
+fn collect_key_path<'a>(path: &serde_ignored::Path<'a>, segments: &mut Vec<String>) {
+    match path {
+        serde_ignored::Path::Root => {}
+        serde_ignored::Path::Seq { parent, index } => {
+            collect_key_path(parent, segments);
+            segments.push(format!("[{index}]"));
+        }
+        serde_ignored::Path::Map { parent, key } => {
+            collect_key_path(parent, segments);
+            segments.push(key.clone());
+        }
+        serde_ignored::Path::Some { parent }
+        | serde_ignored::Path::NewtypeStruct { parent }
+        | serde_ignored::Path::NewtypeVariant { parent } => collect_key_path(parent, segments),
+    }
 }

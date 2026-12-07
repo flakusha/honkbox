@@ -121,6 +121,7 @@ pub fn load(
         licenses: file_licenses,
         llm: file_llm,
         vision: file_vision,
+        unknown_keys: file_unknown_keys,
     } = stage_config_file(
         path.as_deref(),
         &mut staged,
@@ -128,7 +129,9 @@ pub fn load(
         &mut tts_from_file,
     )?;
     // Non-fatal notices for the caller to emit after `logging::init`.
-    let mut warnings: Vec<String> = Vec::new();
+    // Unknown/typoed file keys lead the list: they are the operator's
+    // first hint that a knob never took effect.
+    let mut warnings: Vec<String> = file_unknown_keys;
     let data_dir = finalize_data_dir(cli_dir, env_dir, &file_core, located, &mut warnings);
     // Starter model dirs derive from the final data dir (rebasing here keeps
     // a file-refined `[core] data_dir` authoritative for them too); explicit

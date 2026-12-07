@@ -1122,3 +1122,88 @@ fn env_names_are_trimmed_and_empty_rejected() {
     );
     assert!(parse_env_name("  ", "[auth] signed_url_secret_env", "t.toml").is_err());
 }
+
+/// Unknown/typoed keys warn (path + key only) and never fail the load or
+/// apply: `queeu_wait_secs` stays inert, the typoed section is ignored, and
+/// the value under an unknown key never reaches the warning text.
+#[test]
+fn unknown_config_keys_warn_but_load_succeeds() {
+    let base = std::env::temp_dir().join(format!("honkbox-unknown-keys-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).expect("test dir");
+    let path = base.join("honkbox.toml");
+    std::fs::write(
+        &path,
+        "[server]\nqueeu_wait_secs = 3\napi_key = \"do-not-log-me\"\n\n[modelz]\nllm_dirs = [\"/tmp/typo-root\"]\n",
+    )
+    .expect("write config");
+    let loaded = load(Some(path.clone()), Some(base.clone())).expect("unknown keys still load");
+    let text = loaded.warnings.join("\n");
+    let display = path.display().to_string();
+    std::fs::remove_dir_all(&base).ok();
+
+    assert!(
+        text.contains(&format!(
+            "config {display}: unknown key [server] queeu_wait_secs"
+        )),
+        "nested warning names path + key: {text}"
+    );
+    assert!(
+        text.contains("[server] api_key"),
+        "unused key warned: {text}"
+    );
+    assert!(
+        text.contains("unknown top-level section/key [modelz]"),
+        "unknown section warned: {text}"
+    );
+    assert!(
+        !text.contains("do-not-log-me"),
+        "warning must not echo values: {text}"
+    );
+    // The typo never takes effect; the default stays unless env overrides it.
+    if std::env::var("HONKBOX_QUEUE_WAIT_SECS").is_err() {
+        assert_eq!(loaded.server.queue_wait.as_secs(), DEFAULT_QUEUE_WAIT_SECS);
+    }
+}
+
+/// Known keys (the shapes `honkbox.example.toml` documents) stay silent and
+/// keep their effective settings.
+#[test]
+fn known_config_keys_warn_never() {
+    let base = std::env::temp_dir().join(format!("honkbox-known-keys-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).expect("test dir");
+    let path = base.join("honkbox.toml");
+    std::fs::write(
+        &path,
+        "[server]\nqueue_wait_secs = 7\n\n[models]\nvram_budget_bytes = 123456\n",
+    )
+    .expect("write config");
+    let loaded = load(Some(path), Some(base.clone())).expect("known keys load");
+    std::fs::remove_dir_all(&base).ok();
+
+    assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+    if std::env::var("HONKBOX_QUEUE_WAIT_SECS").is_err() {
+        assert_eq!(loaded.server.queue_wait.as_secs(), 7);
+    }
+    if std::env::var("HONKBOX_VRAM_BUDGET").is_err() {
+        assert_eq!(loaded.models.vram_budget_bytes, Some(123_456));
+    }
+}
+
+/// The shipped example is a valid config: every documented key is known.
+#[test]
+fn example_config_has_no_unknown_keys() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../honkbox.example.toml");
+    let mut staged = RootStages::defaults();
+    let mut stt_from_file = false;
+    let mut tts_from_file = false;
+    let stages = stage_config_file(
+        Some(&path),
+        &mut staged,
+        &mut stt_from_file,
+        &mut tts_from_file,
+    )
+    .expect("example config stages");
+    assert!(stages.unknown_keys.is_empty(), "{:?}", stages.unknown_keys);
+}
