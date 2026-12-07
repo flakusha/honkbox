@@ -54,9 +54,11 @@ const missing = SECTIONS.filter((section) => !present.has(section));
 console.log(
   `config_example_sections=${SECTIONS.length} present=${SECTIONS.length - missing.length}`,
 );
+
 if (missing.length > 0) {
   for (const section of missing) console.error(`MISSING SECTION: [${section}]`);
   console.error(`${missing.length} FileConfig section(s) missing from honkbox.example.toml`);
   process.exit(1);
 }
+
 console.log("all FileConfig top-level sections present in honkbox.example.toml");
