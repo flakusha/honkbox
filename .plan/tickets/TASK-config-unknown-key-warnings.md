@@ -1,6 +1,6 @@
 # TASK: warn on unknown config keys during load
 
-Status: In Progress
+Status: Done
 **Scope:** Warn on unknown/typoed honkbox.toml keys during config load
 Priority: P3
 Epic: (none)
@@ -39,3 +39,5 @@ Resources: `crates/server/src/config/*` tests only; no config schema break
 
 
 git issue: 57f62ab
+
+**Resolved:** 2026-12-07 registry-driven close: git issue 57f62ab (registry tip: 3747e15a Konstantin Fedotov Close issue)
