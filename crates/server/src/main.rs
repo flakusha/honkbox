@@ -47,11 +47,11 @@ mod ws_chat;
 use salvo::conn::Listener as _;
 mod swap;
 mod texture_postprocess;
-#[allow(dead_code)] // internal turn-detection contract; exercised by integration tests
-mod voice_turn_detection;
 #[allow(dead_code)]
 // stage contract; the realtime transport is owned by the envelope/stream tickets
 mod voice_barge_in;
+#[allow(dead_code)] // internal turn-detection contract; exercised by integration tests
+mod voice_turn_detection;
 
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;

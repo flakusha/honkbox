@@ -611,8 +611,10 @@ fn jpeg_bundle_preserves_png_master_and_manifest_is_deterministic() {
         jpeg_quality: Some(85),
         init_image_sha256: None,
     };
-    write_bundle_into_with_media(&dir_a, &bundle_inputs, final_jpg, 10, &meta, None).expect("bundle a");
-    write_bundle_into_with_media(&dir_b, &bundle_inputs, final_jpg, 999, &meta, None).expect("bundle b");
+    write_bundle_into_with_media(&dir_a, &bundle_inputs, final_jpg, 10, &meta, None)
+        .expect("bundle a");
+    write_bundle_into_with_media(&dir_b, &bundle_inputs, final_jpg, 999, &meta, None)
+        .expect("bundle b");
 
     let manifest_a = fs::read(dir_a.join("manifest.json")).expect("manifest a");
     let manifest_b = fs::read(dir_b.join("manifest.json")).expect("manifest b");

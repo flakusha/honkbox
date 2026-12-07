@@ -43,9 +43,9 @@ pub use audio_contention::{
     WorkloadContentionStats,
 };
 
-pub use multi_lease::{JointError, Member, MultiLease};
 pub use device::{DeviceAffinity, DeviceDemand, DeviceId, DeviceSlot, DeviceSlotSnapshot};
 pub use memory_demand::{DemandSource, MemoryDemand};
+pub use multi_lease::{JointError, Member, MultiLease};
 
 /// Process-wide ledger shared by every server route in this process. Tests
 /// NEVER use this — build a [`Ledger::new`] instance per test instead (the

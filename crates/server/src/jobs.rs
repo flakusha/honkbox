@@ -792,7 +792,9 @@ pub fn write_batch_bundle_with_meta(
         let slot = usize::try_from(*index).unwrap_or(position);
         let manifest = format!("final_{slot:02}_c2pa_manifest.json");
         let cell_extra = cell_extras.and_then(|extras| extras.get(position));
-        write_bundle_variant(&dir, input, bytes, elapsed_ms, slot, &manifest, cell_extra, policy)?;
+        write_bundle_variant(
+            &dir, input, bytes, elapsed_ms, slot, &manifest, cell_extra, policy,
+        )?;
     }
     if !sheet.is_empty() {
         write_atomic(&dir, "contact_sheet.png", sheet)?;

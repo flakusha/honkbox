@@ -458,15 +458,20 @@ use self::panorama::{__path_post_location_panorama, post_location_panorama};
 #[allow(unused_imports)] // pinned by in-file tests
 use self::recognition::{__path_post_recognize, post_recognize, recognition_501_message};
 
-pub(crate) mod stage_admission;
-pub(super) mod tokenize;
-mod grid_sweep;
+#[path = "routes/command_plan.rs"]
 pub(super) mod command_plan;
+#[path = "routes/commands_exec.rs"]
 pub(crate) mod commands_exec;
-#[allow(unused_imports)]
-use self::tokenize::{__path_post_tokenize, post_tokenize};
+#[path = "routes/grid_sweep.rs"]
+mod grid_sweep;
+#[path = "stage_admission.rs"]
+pub(crate) mod stage_admission;
+#[path = "routes/tokenize.rs"]
+pub(super) mod tokenize;
 #[allow(unused_imports)]
 use self::command_plan::__path_post_command_plan;
+#[allow(unused_imports)]
+use self::tokenize::{__path_post_tokenize, post_tokenize};
 #[cfg(test)]
 #[path = "routes/tests_formats.rs"]
 mod tests_formats;

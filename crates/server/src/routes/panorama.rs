@@ -89,6 +89,12 @@ pub(crate) async fn post_location_panorama(
             Some("invalid_panorama_request"),
         );
     }
+    if let Err((message, code)) = super::images_inputs::validate_prompt_safety(&req.prompt) {
+        if code == "minors_facing_prompt_refused" {
+            return super::safety::minors_refusal(&config, &req.prompt);
+        }
+        return super::openai_error_response(StatusCode::BAD_REQUEST, message, Some(code));
+    }
     let Some(data_dir) = config.data_dir.clone() else {
         return super::openai_error_response(
             StatusCode::SERVICE_UNAVAILABLE,

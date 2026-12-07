@@ -234,10 +234,12 @@ impl PolicyDecisionLog {
             push_line(&mut line, record);
             file.write_all(&line)
                 .map_err(|e| format!("cannot append {POLICY_FILE}: {e}"))?;
+            // Advance per record: a later write/sync failure must not replay
+            // already-appended records and break the hash chain.
+            self.flushed += 1;
         }
         file.sync_all()
             .map_err(|e| format!("cannot sync {POLICY_FILE}: {e}"))?;
-        self.flushed = self.records.len();
         Ok(())
     }
 }
