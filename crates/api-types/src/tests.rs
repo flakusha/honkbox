@@ -161,7 +161,6 @@ fn export_ts() {
         EmbeddingsUsage::decl(&config),
         EmbeddingsResponse::decl(&config),
         ImagesGenerationRequest::decl(&config),
-// hint: Logic changed on both sides. Requires understanding intent of each change.
         GridAxisKind::decl(&config),
         GridAxisValue::decl(&config),
         GridSweepAxis::decl(&config),

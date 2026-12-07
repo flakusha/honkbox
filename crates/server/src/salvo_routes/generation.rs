@@ -2,6 +2,7 @@
 //! in the route modules; this file only adapts request parts and renders the
 //! handlers' Salvo responses byte-for-byte.
 
+use honkbox_api_types::{RecognizeRequest, SynthesizeRequest};
 use salvo::http::{ResBody, StatusCode};
 use salvo::prelude::*;
 use serde::de::DeserializeOwned;
@@ -10,27 +11,10 @@ use crate::routes::audio_upload::AudioTranscribeQuery;
 use crate::routes::job_records::RecordQuery;
 use crate::routes::{
     apps, audio_upload, blender, command_plan, commands, embeddings, image_caption,
-    image_ops_route, images_generate, job_records, openscad, presets, rag, recognition, rerank,
-    shader_validate, texture_postprocess, tokenize,
-    images_generate, job_records, job_replay, openscad, presets, recognition, rerank,
+    image_ops_route, images_generate, job_records, job_replay, openscad, presets, rag, recognition,
+    rerank, shader_validate, texture_postprocess, tokenize,
 };
 use crate::salvo_support::{config, json, path, query, respond};
-
-
-//! Salvo endpoints for the text/image generation family. Handler logic lives
-//! in the route modules; this file only adapts request parts and renders the
-//! handlers' Salvo responses byte-for-byte.
-};
-//! Salvo endpoints for the text/image generation family. Handler logic lives
-//! in the route modules; this file only adapts request parts and renders the
-//! handlers' Salvo responses byte-for-byte.
-};
-
-
-//! Salvo endpoints for the text/image generation family. Handler logic lives
-//! in the route modules; this file only adapts request parts and renders the
-//! handlers' Salvo responses byte-for-byte.
-};
 
 /// Route table for this batch.
 pub fn router() -> Router {

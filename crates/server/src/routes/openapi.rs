@@ -53,27 +53,9 @@ use honkbox_api_types::{
     TokenizeResponse, ToolCall, ToolCallType, ToolCallingCapability, ToolChoiceSpec, ToolType,
     Transcript, TranscriptSegment, TranscriptionText, TranscriptionVerbose, UnloadAllResult,
     UnloadResult, Version, VisionFeature, VlmOcrProfile, Voice, VoiceList,
-    JobReplayRequest, JobReplayResponse, JsonSchemaSpec, LicenseCapability, LicenseSummaryRow,
-    Voice, VoiceList,
-    ModelMetadata, ModelModalities, NamedFunction, NsfwAnnotation, NsfwCapability, OcrEngineMeta,
-    ToolCallType, ToolCallingCapability, ToolChoiceSpec, ToolType, Transcript, TranscriptSegment,
-    OcrIngestMode, OcrIngestRequest, OcrJobAccepted, OcrPage, OcrRegion, OcrResult,
-    ManagedAppList, MemoryCapacity, MemoryGpu, MemoryInfo, MeshExternalCapability,
-    ImageOpKind, ImageOpOutput, ImageOpRequest, ImageOpResize, ImageOpResponse, ImageOpRotate,
-    ModelCapabilities, ModelCatalog, ModelCatalogEntry, ModelDeleteResult, ModelKind,
-    LocationPanoramaAccepted, LocationPanoramaManifest, LocationPanoramaRequest, ManagedApp,
-    ImageOpArtifact, ImageOpCommand, ImageOpCrop, ImageOpIdempotencyConflict, ImageOpInput,
-    TexturePostprocessCapability, TokenizeCapability, TokenizeRequest, TokenizeResponse, ToolCall,
-    TranscriptionText, TranscriptionVerbose, UnloadAllResult, UnloadResult, Version, VisionFeature,
 };
 use rust_embed::Embed;
 use utoipa::OpenApi;
-
-
-// The derive consumes every handler's generated `__path_*` symbol.
-#[allow(clippy::wildcard_imports)]
-};
-
 
 /// Compile-time UI bundle (release always embeds; dev serves from disk instead).
 #[derive(Embed)]
