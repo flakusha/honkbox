@@ -1,25 +1,9 @@
 //! DTOs split out of the crate root; re-exported there for a flat API.
 
 use super::{
-    CommandBlocksCapability, ExternalToolsCapability, ImageOpsCapability, LlamaCacheStatus,
-    RealtimeTransport, RecognitionFeature, Serialize, TS, ToSchema, TokenizeCapability,
-    ExternalToolsCapability, ImageOpsCapability, RecognitionFeature, Serialize, TS, ToSchema,
     CancelCheckpointsCapability, CommandBlocksCapability, DeterminismCapability,
-    TokenizeCapability, ToolCallingCapability,
-};
-
-
-//! DTOs split out of the crate root; re-exported there for a flat API.
-};
-
-
-//! DTOs split out of the crate root; re-exported there for a flat API.
-};
-//! DTOs split out of the crate root; re-exported there for a flat API.
-};
-
-
-//! DTOs split out of the crate root; re-exported there for a flat API.
+    ExternalToolsCapability, ImageOpsCapability, LlamaCacheStatus, RealtimeTransport,
+    RecognitionFeature, Serialize, TS, ToSchema, TokenizeCapability, ToolCallingCapability,
 };
 
 /// Wire-contract version of the HTTP API (surfaced as `api_version` on
