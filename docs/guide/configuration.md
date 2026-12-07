@@ -121,12 +121,61 @@ the pre-REQ-6 behavior). Huge values are clamped to 24 hours. The env value
 wins when parseable; an invalid env value keeps the file/default value. See
 `crates/server/src/config/core.rs:98-116`.
 
+
+## Runtime-read environment (not config keys)
+
+The env vars described above (`HONKBOX_DATA_DIR`, the model-root overrides,
+`HONKBOX_VRAM_BUDGET`, `HONKBOX_QUEUE_WAIT_SECS`, `HONKBOX_LOG_FILE`, …)
+are consumed by `config::load` at startup. There is no file watcher or hot
+reload for `honkbox.toml`: changing a file key needs a restart, and the
+process-global `runtime_config` facts (NSFW/python/auth) are first-wins
+snapshots for the same reason. The one deliberate request-time exception is
+the bearer (and JWT) key VALUE named by `[auth] api_key_env`, which is
+re-read per request so keys can rotate without a restart (see Auth below).
+
+The variables below are **runtime reads outside config load**. None is a
+`FileConfig` key, none appears in `LoadedConfig`, and each is read at its own
+scope — request-time, startup/client construction, or a one-time probe —
+rather than being hot-reloaded from the config file. Adding them to
+`honkbox.toml` has no effect.
+
+<!-- markdownlint-disable MD060 -->
+
+| Variable | Scope | Default | Contract / notes |
+| --- | --- | --- | --- |
+| `HONKBOX_MATTING_URL` | Request-time (read on every capability/image-op request) | unset/empty: matting disabled | Operator's matting sidecar base URL, trimmed on read. Unset or empty returns the existing 501 `matting_unavailable` from the `matting` op and reports `matting_available: false` in `/v1/capabilities`. The caller never chooses the URL. (`routes/image_ops_exec.rs:139-144`, `routes/image_ops_settle.rs:228-236`, `routes/capabilities.rs:532`) |
+| `HONKBOX_VAD_MODEL` | Request-time (per streaming transcription) | unset: fixed 5 s windows | Build must include `audio-vad`. Path to a local Silero ONNX model; if unset, unloadable, or no speech spans are found, the chunker falls back to fixed windows so silence is still transcribed. Operator-owned path, never a client-supplied field. (`routes/audio_transcriptions.rs:342-344,388-414`) |
+| `HONKBOX_ASH_CLIP_VOCAB_DIR` | Request-time (ash inline generation) | unset | Directory holding `vocab.json` and `merges.txt`; both are SHA-256-digested for the ash tokenizer component of the response-cache identity. Missing dir or unreadable assets make the identity `Unverifiable` (lookup AND insert bypassed, never a stable `none` key) and ash follows its existing tokenizer error path. Env-only assets; no serve-side config knob. (`routes/images_generate.rs:100-114,182-186,687-689`) |
+| `HONKBOX_FACE_ENABLED` | Request-time (capabilities + `POST /v1/recognize`) | unset/other values: disabled | Operator opt-in: only exact `1` or `true` count. It is **not sufficient alone** — face serving also needs a compiled face backend (`config.recognition.serves(Face)`) and a resolved data dir (local-only retention). Otherwise capabilities reports `recognition.face: false` and face requests get the named 501/403 gate. (`routes/recognition.rs:26-42,132-145,170-172`, `routes/capabilities.rs:549-551`) |
+| `HONKBOX_OIIO_BIN` / `HONKBOX_MAKETX_BIN` | Probe-time, frozen for the process lifetime | `oiiotool` / `maketx` resolved on `PATH` | Binary overrides for the texture toolchain. One 5 s version probe behind a `LazyLock` caches the outcome; both tools must pass for `TexturePostprocessCapability.available`. Changing either env after the first probe has no effect — restart to re-probe. The server executes these binaries, so set only trusted paths. (`texture_postprocess.rs:20-49`) |
+| `HONKBOX_ASSET_PACK_MIRROR` | Request-time (asset-pack fetch enqueue and write seam) | unset: only the curated publisher origin | Operator mirror base URL. A `source_url` is accepted only when its scheme/host/port origin matches the curated publisher or this mirror; userinfo and non-HTTP(S) URLs are refused. The gate runs both when enqueuing and before fetching; invalid sources get 400 `invalid_source_url`. Bytes are still checked against the curated sha256. Do not point the mirror at an untrusted host. (`asset_packs.rs:124-177,252-261`, `routes/asset_packs.rs:89-104,119-130`) |
+| `LLAMA_API_KEY` | Startup (attached-backend client construction) | unset: no `Authorization` header | Optional bearer for the attached llama-server only. The URL is validated as credential-free loopback HTTP (`127.0.0.1`/`localhost`/`[::1]`, no query/fragment) and redirects are disabled, so the key cannot be redirected off-host. It is **never forwarded as honkbox API auth**, never stored in config, and never advertised by capabilities. (`llm_attached.rs:36-96`) |
+| `GGML_VK_VISIBLE_DEVICES` | Startup hint (CLI `generate`, Vulkan builds) | unset: sd.cpp selects Vulkan device 0 | Not a honkbox config key: the value belongs to sd.cpp. When unset, `generate` prints a hint that device 0 may be an iGPU (slow; 1024² can abort with context-lost) and suggests exporting the dGPU index, e.g. `1`. honkbox does not validate or manage it; see [media capabilities](media-capabilities.md#multi-gpu-vulkan). (`main.rs:954-986`) |
+
+<!-- markdownlint-enable MD060 -->
+
+Three scope details are easy to miss:
+
+- `LLAMA_API_KEY` is sent **only** to the attached loopback llama-server named
+  by `[tools] llama_server_url`. It is not a honkbox API credential: incoming
+  honkbox bearer auth and scopes are unaffected, and the key is not echoed in
+  capabilities or logs.
+- The texture probe is **process-lifetime**: `PROBE: LazyLock<...>` freezes
+  both the binary choice and the probe result on first use, so changing
+  `HONKBOX_OIIO_BIN`, `HONKBOX_MAKETX_BIN`, or `PATH` afterwards changes
+  nothing until the process restarts.
+- `HONKBOX_FACE_ENABLED` is the operator half of a three-part gate. Enabling
+  it without a compiled face backend and a data dir does not serve face and
+  does not advertise it in `/v1/capabilities`.
+
 ## Attached `llama-server`
 
 `--llm-backend attached` consumes the server at
 `[tools] llama_server_url` (loopback only; `/health` and `/v1/models` are
 proved at startup). Its process stays operator-owned. `LLAMA_API_KEY`, when
 set, is sent only to that server; honkbox's own bearer is never forwarded.
+The key is read when the attached client is constructed, not per request;
+see [runtime-read environment](#runtime-read-environment-not-config-keys).
 
 ## Auth (`[server] auth`, REQ-7)
 

@@ -1,6 +1,11 @@
 # Copy to <data_dir>/honkbox.toml (default $XDG_STATE_HOME/honkbox/honkbox.toml).
 # Every table is optional; omitted keys keep their defaults. Env overrides win.
 #
+# Runtime-only env knobs (matting sidecar, VAD model, ash tokenizer dir, face
+# gate, asset-pack mirror, texture tool binaries, attached llama-server key,
+# Vulkan device hint) are NOT TOML keys — see
+# docs/guide/configuration.md#runtime-read-environment-not-config-keys.
+#
 # loop-lore 1.0.0 build: `bun run install:local` — the release binary ships
 # with every capability flag on (`--features release`: ocr-ocrs + audio-vad
 # + audio-cpp; llm-vision/vulkan/barcode are default-on). Verify with
