@@ -114,7 +114,12 @@ The loader clamps a model's context/cache size to this ceiling.
 
 ## Queue bound
 
-`HONKBOX_QUEUE_WAIT_SECS` overrides `[server] queue_wait_secs`.
+`[server] queue_wait_secs` (file) and `HONKBOX_QUEUE_WAIT_SECS` (env) set the
+same bound: how long the ONE admission-queue waiter may wait for the GPU slot
+before a 429. Default 10 seconds; `0` disables queueing (immediate 429,
+the pre-REQ-6 behavior). Huge values are clamped to 24 hours. The env value
+wins when parseable; an invalid env value keeps the file/default value. See
+`crates/server/src/config/core.rs:98-116`.
 
 ## Attached `llama-server`
 
@@ -295,3 +300,76 @@ instead (`routes/capabilities.rs:480-498`).
 
 See [outbound timeouts](outbound-timeouts.md) for the timeout and cancellation
 behaviour the current code exhibits, with code anchors.
+
+## Configuration reference (FileConfig sections)
+
+Every top-level table in `honkbox.example.toml` / `FileConfig` is optional.
+Defaults and env overrides (file → env, env wins when parseable):
+
+- `[core]`: `data_dir` (absolute path only; cannot relocate the config file
+  being read). Data dir precedence: `--data-dir` > `HONKBOX_DATA_DIR` >
+  `[core] data_dir` > `$XDG_STATE_HOME/honkbox` (or `$HOME/.local/state/honkbox`).
+- `[server]`: `auth = "none"|"bearer"` (default `none`); `queue_wait_secs`
+  (default 10, `0` disables, clamped to 24 h; `HONKBOX_QUEUE_WAIT_SECS`).
+- `[ledger]`: `gpu_slots` (default 1, clamped ≥1; `HONKBOX_LEDGER_GPU_SLOTS`),
+  `vram_budget_bytes` (`HONKBOX_LEDGER_VRAM_BUDGET`), `ram_budget_bytes`
+  (`HONKBOX_LEDGER_RAM_BUDGET`), `cpu_threads` (`HONKBOX_LEDGER_CPU_THREADS`),
+  `oom_headroom_bytes` (`HONKBOX_LEDGER_OOM_HEADROOM`), `queue_cap`
+  (default 1, clamped ≥1; `HONKBOX_LEDGER_QUEUE_CAP`), plus file-only
+  `[ledger.queue_caps]` and `[ledger.vram_demand]` per-kind maps.
+- `[auth]`: `api_key_env` (default `HONKBOX_API_KEY`), `signed_url_secret_env`
+  (default `HONKBOX_SIGNED_URL_SECRET`), `signed_url_ttl_secs` (default 300),
+  `jwt_secret_env`, `jwt_jwks_url`, `jwt_issuer`, `jwt_audience`,
+  `jwt_clock_skew_secs` (default 60), and file-only `[[auth.scopes]]`
+  (`api_key_env` + `scopes[]`). Auth mode/key env names are file-only (no env
+  override); secret values are read at request time from the named env vars.
+- `[safety]` / `[safety.nsfw]`: `enabled`, `policy` (`off`/`flag`/`block`),
+  `model_version`, `threshold`, `classifier_bin`.
+- `[python]`: `enabled`, `venv`, `timeout_secs` (default 300),
+  `model_allowlist`.
+- `[models]`: `llm_dirs`, `comfyui_dir` (legacy singular), `comfyui_dirs`,
+  `stt_dirs`, `tts_dirs`, `ocr_dirs`, `vram_budget_bytes`
+  (`HONKBOX_VRAM_BUDGET`), and file-only `[[models.entry]]` (slug/match,
+  aliases, capabilities, cache: `n_ctx`, `kv_quant`, `offload`).
+- `[discovery]`: `llm_dirs`, `comfyui_dirs`, `stt_dirs`, `tts_dirs`,
+  `ocr_dirs` (appended to base roots). Env: `HONKBOX_*_DIRS` and
+  `HONKBOX_DISCOVERY_*_DIRS` (see model roots table).
+- `[jobs]`: `gc_ttl` (default 604800 s; `HONKBOX_GC_TTL`),
+  `gc_max_bytes` (default 4 GiB; `HONKBOX_GC_MAX_BYTES`).
+- `[swap]`: `enabled` (default true), `llm_ttl_secs` (default 600;
+  `HONKBOX_SWAP_LLM_TTL`), `llm_max_loaded` (default 1;
+  `HONKBOX_SWAP_LLM_MAX_LOADED`), `max_ttl_secs` (default 86400;
+  `HONKBOX_SWAP_MAX_TTL`), `pin` (`HONKBOX_SWAP_PIN`).
+- `[artifacts]`: `max_artifact_bytes` (default 1 GiB;
+  `HONKBOX_ARTIFACT_MAX_BYTES`; `0` warns and keeps prior).
+- `[mesh]`: `enabled` (default false), `max_response_bytes` (default 64 MiB),
+  `discovery_ttl_secs` (default 300), `discovery_cap` (default 256, min 1),
+  and `[[mesh.upstreams]]` (`name`, `base_url`, optional `bearer_token`).
+- `[apps]`: `llama_server` / `comfyui` managed app declarations (off by
+  default; no auto-start). Keys: `enabled`, `launch` (`path`/`installation`/
+  `script`), `binary`, `installation`, `script`, `model`, `host` (loopback or
+  `unix`), `port`, `health_timeout_secs` (default 120, floor 15), `disk_prompt_cache`.
+- `[tools]`: `blender_path`, `openscad_path`, `materialmaker_path`,
+  `sbsrender_path`, `comfyui_url`, `llama_server_url`, `tesseract_path`,
+  `tessdata_dir`, `timeout_secs` (default 5).
+- `[licenses]`: `enforce` (default false), `territory` (default `unknown`;
+  `HONKBOX_LICENSES_TERRITORY`), `commercial` (default true;
+  `HONKBOX_LICENSES_COMMERCIAL`; `HONKBOX_LICENSES_ENFORCE`).
+- `[llm]`: `moe_cache_mib` (`HONKBOX_LLM_MOE_CACHE_MIB`), `moe_cache_cpu_share`
+  (`HONKBOX_LLM_MOE_CACHE_CPU_SHARE`, 0..=1), `kv_cache_quant`
+  (`HONKBOX_LLM_KV_CACHE_QUANT`: f16|q8_0|q4_0|bf16|iq4_nl), `prefix_kv_reuse`
+  (`HONKBOX_LLM_PREFIX_KV_REUSE`), and `[llm.spec_decode]` (`type`, `n_draft_max`,
+  `n_min`, `p_min`, `draft_model` with `HONKBOX_LLM_SPEC_*` overrides).
+- `[vision]`: `remote_image_urls` (default false; without it non-`data:`
+  image URLs stay rejected) and `remote_image_allowlist` (exact hostnames or
+  IP/CIDR entries; file-only, no env stage). Fetches are pinned and
+  re-authorized on every redirect, capped at 10 MiB / 10 s per hop, and
+  limited to `image/png`, `image/jpeg`, `image/webp`.
+
+Other runtime env vars (outside config load) are documented in the research
+note and include `HONKBOX_API_KEY`, `HONKBOX_SIGNED_URL_SECRET`,
+`HONKBOX_LOG_FILE`, `HONKBOX_REGISTRY_DB`, `HONKBOX_FACE_ENABLED`,
+`HONKBOX_MATTING_URL`, `HONKBOX_VAD_MODEL`, `HONKBOX_ASH_CLIP_VOCAB_DIR`,
+`HONKBOX_OIIO_BIN`, `HONKBOX_MAKETX_BIN`, `HONKBOX_ASSET_PACK_MIRROR`,
+`LLAMA_API_KEY`, `HONKBOX_LLAMA_SERVER_BIN`, `GGML_VK_VISIBLE_DEVICES`,
+`RUST_LOG`.

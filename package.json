@@ -59,6 +59,7 @@
     "docs:api:check": "bun run docs:api && bun scripts/docs-api-check.ts",
     "docs:check": "bun scripts/docs-links.ts",
     "audit:plan-refs": "bun scripts/check-plan-doc-refs.ts",
+    "audit:config-example": "bun scripts/check-config-example-parity.ts",
     "plan:index": "bun scripts/plan-index.ts",
     "plan:index:check": "bun scripts/plan-index.ts --check",
     "plan:index:validate": "bun scripts/plan-index.ts --validate",
