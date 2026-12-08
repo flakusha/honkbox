@@ -99,7 +99,7 @@ impl GgufHeader {
         }
         for tensor in &self.tensors {
             push_string(&mut out, &tensor.name);
-            out.extend_from_slice(&u32::try_from(tensor.dims.len()).to_le_bytes());
+            out.extend_from_slice(&u32::try_from(tensor.dims.len()).expect("tensor rank fits u32").to_le_bytes());
             for dim in &tensor.dims {
                 out.extend_from_slice(&dim.to_le_bytes());
             }
