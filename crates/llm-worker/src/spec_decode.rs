@@ -64,7 +64,7 @@ pub enum DraftPairing {
     Qwen4MtpSidecar,
     /// Mistral-Small-4 EAGLE draft pair.
     MistralEagle,
-    /// z-lab DFlash2 sidecar (`dflash` arch, `dflash2` file-name token).
+    /// z-lab `DFlash2` sidecar (`dflash` arch, `dflash2` file-name token).
     Dflash2,
     /// NVIDIA-issued tiny draft pair (e.g. Qwen3.5-4B target).
     NvidiaDraftPair,

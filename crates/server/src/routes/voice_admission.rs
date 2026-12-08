@@ -210,6 +210,7 @@ pub(crate) fn voice_holds() -> Vec<VoiceHold> {
 #[derive(Debug)]
 pub(crate) struct VoiceLease<'a> {
     held: MultiLease<'a>,
+    kinds: Vec<ResourceKind>,
     idle_hold: Duration,
     hold_id: u64,
 }
@@ -228,7 +229,7 @@ impl VoiceLease<'_> {
 
     /// Held admission kinds, in admission order.
     pub(crate) fn held_kinds(&self) -> Vec<ResourceKind> {
-        self.held.kinds()
+        self.kinds.clone()
     }
 
     /// Free the whole demand now, consuming the lease.
@@ -299,6 +300,26 @@ fn wait_in_queue<'a>(
     queue_wait: Duration,
     cancelled: &AtomicBool,
 ) -> Result<MultiLease<'a>, QueuedRefusal> {
+    // One bounded queue slot per turn and per kind: STT and TTS share the
+    // Rag bucket, so enqueueing one ticket per member would fill its cap-1
+    // queue and refuse the turn before the wait even starts.
+    let mut grouped: Vec<Member> = Vec::with_capacity(members.len());
+    for member in members {
+        if let Some(existing) = grouped.iter_mut().find(|m| m.kind == member.kind) {
+            existing.demand = Demand {
+                gpu_slots: existing.demand.gpu_slots.saturating_add(member.demand.gpu_slots),
+                vram_bytes: existing.demand.vram_bytes.saturating_add(member.demand.vram_bytes),
+                ram_bytes: existing.demand.ram_bytes.saturating_add(member.demand.ram_bytes),
+                cpu_threads: existing
+                    .demand
+                    .cpu_threads
+                    .saturating_add(member.demand.cpu_threads),
+            };
+        } else {
+            grouped.push(*member);
+        }
+    }
+    let members = grouped.as_slice();
     let mut tickets = Vec::with_capacity(members.len());
     for member in members {
         match ledger.enqueue_with_demand(member.kind, member.demand) {
@@ -352,7 +373,7 @@ fn wait_in_queue<'a>(
 impl<'a> VoiceLease<'a> {
     fn new(held: MultiLease<'a>, profile: VoiceProfile) -> Self {
         let hold_id = NEXT_HOLD_ID.fetch_add(1, Ordering::Relaxed);
-        let kinds = held.kinds();
+        let kinds = profile.members().map(|member| member.kind);
         let entry = VoiceHoldEntry {
             id: hold_id,
             kinds: kinds.iter().map(|kind| kind.label()).collect(),
@@ -366,6 +387,7 @@ impl<'a> VoiceLease<'a> {
             .push(entry);
         Self {
             held,
+            kinds: kinds.to_vec(),
             idle_hold: profile.idle_hold,
             hold_id,
         }
