@@ -351,6 +351,9 @@ pub(crate) mod cache;
 #[path = "prompt_layout.rs"]
 #[allow(dead_code)] // shadow harness; production wiring is a separate canary ticket
 pub(crate) mod prompt_layout;
+
+#[path = "prompt_layout_diag.rs"]
+pub(crate) mod prompt_layout_diag;
 #[path = "request_cache.rs"]
 pub(crate) mod request_cache;
 

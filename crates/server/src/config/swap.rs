@@ -34,6 +34,17 @@ pub struct SwapConfig {
     /// entirely (`pin`; llama-swap `persistent`) — pin outranks client
     /// advice.
     pub pin: Vec<String>,
+    /// Opt-in resident-bytes ceiling (`max_resident_bytes`): when `Some`,
+    /// the swap trim evicts expired entries first, then LRU, then drops
+    /// recorded K/V before evicting further weights. `None` (the default)
+    /// keeps the `llm_max_loaded` count-cap semantics unchanged — no
+    /// calibrated default exists, so the cap never evicts hot models on
+    /// uncalibrated estimates.
+    pub max_resident_bytes: Option<u64>,
+    /// Opt-in rendered-prefix layout diagnostics
+    /// (`prefix_layout_diagnostics`): observation only — admission,
+    /// generation, response bytes, and cache keys are never altered.
+    pub prefix_layout_diagnostics: bool,
 }
 
 impl Default for SwapConfig {
@@ -44,6 +55,8 @@ impl Default for SwapConfig {
             llm_max_loaded: DEFAULT_SWAP_MAX_LOADED,
             max_ttl: Duration::from_secs(DEFAULT_SWAP_MAX_TTL_SECS),
             pin: Vec::new(),
+            max_resident_bytes: None,
+            prefix_layout_diagnostics: false,
         }
     }
 }
@@ -65,6 +78,8 @@ pub(super) fn swap_settings(
     max_env: Option<&str>,
     max_ttl_env: Option<&str>,
     pin_env: Option<&str>,
+    max_resident_env: Option<&str>,
+    prefix_diag_env: Option<&str>,
 ) -> SwapConfig {
     let mut cfg = SwapConfig {
         enabled: true,
@@ -72,6 +87,8 @@ pub(super) fn swap_settings(
         llm_max_loaded: DEFAULT_SWAP_MAX_LOADED,
         max_ttl: Duration::from_secs(DEFAULT_SWAP_MAX_TTL_SECS),
         pin: Vec::new(),
+        max_resident_bytes: None,
+        prefix_layout_diagnostics: false,
     };
     if let Some(enabled) = file.enabled {
         cfg.enabled = enabled;
@@ -87,6 +104,12 @@ pub(super) fn swap_settings(
     }
     if let Some(slugs) = &file.pin {
         cfg.pin = clean_slugs(slugs);
+    }
+    if let Some(bytes) = file.max_resident_bytes {
+        cfg.max_resident_bytes = Some(bytes);
+    }
+    if let Some(enabled) = file.prefix_layout_diagnostics {
+        cfg.prefix_layout_diagnostics = enabled;
     }
     if let Some(v) = ttl_env
         && !v.is_empty()
@@ -110,6 +133,19 @@ pub(super) fn swap_settings(
         && !v.is_empty()
     {
         cfg.pin = clean_slugs(v.split(','));
+    }
+    if let Some(v) = max_resident_env
+        && !v.is_empty()
+        && let Ok(bytes) = v.parse::<u64>()
+    {
+        cfg.max_resident_bytes = Some(bytes);
+    }
+    if let Some(v) = prefix_diag_env {
+        match v.to_ascii_lowercase().as_str() {
+            "1" | "true" | "yes" => cfg.prefix_layout_diagnostics = true,
+            "0" | "false" | "no" => cfg.prefix_layout_diagnostics = false,
+            _ => {}
+        }
     }
     cfg
 }

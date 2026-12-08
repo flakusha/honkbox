@@ -552,7 +552,7 @@ fn gc_settings_precedence() {
 fn swap_settings_precedence() {
     // Defaults: enabled, 10-minute idle TTL, single-resident capacity,
     // 24 h per-request TTL cap, nothing pinned.
-    let d = swap_settings(&FileSwap::default(), None, None, None, None);
+    let d = swap_settings(&FileSwap::default(), None, None, None, None, None, None);
     assert!(d.enabled);
     assert_eq!(d.llm_ttl, Duration::from_secs(DEFAULT_SWAP_TTL_SECS));
     assert_eq!(d.llm_max_loaded, DEFAULT_SWAP_MAX_LOADED);
@@ -571,12 +571,18 @@ fn swap_settings_precedence() {
                 String::new(),
                 "llm:b".to_owned(),
             ]),
+            max_resident_bytes: Some(1 << 30),
+            prefix_layout_diagnostics: Some(true),
         },
         None,
         None,
         None,
         None,
+        None,
+        None,
     );
+    assert_eq!(f.max_resident_bytes, Some(1 << 30));
+    assert!(f.prefix_layout_diagnostics);
     assert!(!f.enabled);
     assert_eq!(f.llm_ttl, Duration::from_secs(30));
     assert_eq!(f.llm_max_loaded, 3);
@@ -589,19 +595,44 @@ fn swap_settings_precedence() {
         Some("4"),
         Some("120"),
         Some("llm:c,llm:d"),
+        Some("2048"),
+        Some("true"),
     );
+    assert_eq!(e.max_resident_bytes, Some(2048));
+    assert!(e.prefix_layout_diagnostics);
     assert!(e.enabled);
     assert_eq!(e.llm_ttl, Duration::from_secs(5));
     assert_eq!(e.llm_max_loaded, 4);
     assert_eq!(e.max_ttl, Duration::from_secs(120));
     assert_eq!(e.pin, vec!["llm:c", "llm:d"]);
-    let kept = swap_settings(&f_file(), Some(""), Some(""), Some(""), Some(""));
+    let kept = swap_settings(
+        &f_file(),
+        Some(""),
+        Some(""),
+        Some(""),
+        Some(""),
+        Some(""),
+        Some(""),
+    );
     assert_eq!(kept.llm_ttl, Duration::from_secs(30));
     assert_eq!(kept.llm_max_loaded, 3);
     assert_eq!(kept.max_ttl, Duration::from_secs(600));
     assert_eq!(kept.pin, vec!["llm:a"]);
     // Invalid env keeps the file value; a `0` capacity clamps to 1.
-    let bad = swap_settings(&f_file(), Some("abc"), Some("0"), Some("abc"), None);
+    let bad = swap_settings(
+        &f_file(),
+        Some("abc"),
+        Some("0"),
+        Some("abc"),
+        None,
+        Some("abc"),
+        Some("bogus"),
+    );
+    assert_eq!(bad.max_resident_bytes, Some(1 << 30));
+    assert!(
+        bad.prefix_layout_diagnostics,
+        "invalid env keeps the file value"
+    );
     assert_eq!(bad.llm_ttl, Duration::from_secs(30));
     assert_eq!(bad.llm_max_loaded, 1);
     assert_eq!(bad.max_ttl, Duration::from_secs(600));
@@ -609,6 +640,8 @@ fn swap_settings_precedence() {
 
 fn f_file() -> FileSwap {
     FileSwap {
+        max_resident_bytes: Some(1 << 30),
+        prefix_layout_diagnostics: Some(true),
         enabled: None,
         llm_ttl_secs: Some(30),
         llm_max_loaded: Some(3),

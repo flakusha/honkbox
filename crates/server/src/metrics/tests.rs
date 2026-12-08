@@ -144,7 +144,7 @@ fn kind_labeled_families_render_bounded_grids() {
     note_model_load(ModelKind::Tts, LoadReason::Preload);
     note_model_unload(ModelKind::Llm, UnloadReason::Ttl);
     note_model_unload(ModelKind::Sd, UnloadReason::Evict);
-    note_swap_eviction(ModelKind::Llm);
+    note_swap_eviction(ModelKind::Llm, honkbox_api_types::EvictionReason::Lru);
     note_cache_hit(ModelKind::Llm);
     note_cache_miss(ModelKind::Llm);
     note_model_load_duration(ModelKind::Llm, Duration::from_millis(25));
@@ -181,8 +181,18 @@ fn kind_labeled_families_render_bounded_grids() {
     );
 
     assert!(body.contains("# TYPE honkbox_swap_evictions_total counter"));
-    assert!(series_value(&body, "honkbox_swap_evictions_total{kind=\"llm\"}") >= 1);
-    assert!(body.contains("honkbox_swap_evictions_total{kind=\"stt\"} 0"));
+    assert!(
+        series_value(
+            &body,
+            "honkbox_swap_evictions_total{kind=\"llm\",reason=\"lru\"}"
+        ) >= 1
+    );
+    // Unpopulated slots still render the full bounded grid (17 x 6).
+    assert!(body.contains("honkbox_swap_evictions_total{kind=\"stt\",reason=\"lru\"} 0"));
+
+    assert!(body.contains("# TYPE honkbox_prefix_layout_total counter"));
+    assert!(series_value(&body, "honkbox_prefix_layout_total{outcome=\"hit\"}") >= 1);
+    assert!(body.contains("honkbox_prefix_layout_total{outcome=\"excluded_attached\"} 0"));
 
     assert!(body.contains("# TYPE honkbox_cache_hits_total counter"));
     assert!(series_value(&body, "honkbox_cache_hits_total{kind=\"llm\"}") >= 1);
@@ -315,7 +325,7 @@ fn ledger_resource_gauges_report_committed_vs_capacity() {
 
 /// The exact `# TYPE` family set served by `GET /metrics`: the server
 /// exporters, the downloads fragment and the residency ledger fragment.
-const EXPECTED_FAMILIES: [&str; 28] = [
+const EXPECTED_FAMILIES: [&str; 29] = [
     "honkbox_build_info",
     "honkbox_cache_hits_total",
     "honkbox_cache_misses_total",
@@ -342,6 +352,7 @@ const EXPECTED_FAMILIES: [&str; 28] = [
     "honkbox_model_loads_total",
     "honkbox_model_unloads_total",
     "honkbox_request_duration_seconds",
+    "honkbox_prefix_layout_total",
     "honkbox_requests_total",
     "honkbox_swap_evictions_total",
 ];
@@ -540,6 +551,18 @@ fn served_exposition_has_closed_label_vocabularies() {
         "honkbox_model_unloads_total",
         "reason",
         &UNLOAD_REASONS,
+    );
+    assert_label_vocabulary(
+        &body,
+        "honkbox_swap_evictions_total",
+        "reason",
+        &EVICTION_REASONS,
+    );
+    assert_label_vocabulary(
+        &body,
+        "honkbox_prefix_layout_total",
+        "outcome",
+        &PREFIX_OUTCOMES,
     );
 
     // Ledger families use their own closed kind vocabulary: the catalog

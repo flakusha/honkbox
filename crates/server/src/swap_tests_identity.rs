@@ -198,6 +198,9 @@ fn manager(loader: GenerationLoader) -> SwapManager {
             llm_max_loaded: 4,
             max_ttl: Duration::from_secs(3600),
             pinned: std::collections::HashSet::new(),
+            max_resident_bytes: None,
+            prefix_layout_diagnostics: false,
+            estimator: None,
         },
         loader,
         stub_identity_resolver(),
@@ -210,6 +213,9 @@ fn settings() -> SwapSettings {
         llm_max_loaded: 4,
         max_ttl: Duration::from_secs(3600),
         pinned: std::collections::HashSet::new(),
+        max_resident_bytes: None,
+        prefix_layout_diagnostics: false,
+        estimator: None,
     }
 }
 

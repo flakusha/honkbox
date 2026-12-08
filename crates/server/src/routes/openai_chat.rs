@@ -302,6 +302,18 @@ pub(crate) async fn post_chat_completions(config: AppConfig, body: Vec<u8>) -> R
         }
         None => (config.llm.clone(), None),
     };
+    // Opt-in rendered-prefix layout diagnostics (TASK-llm-prefix-layout-
+    // diagnostics): capture runs AFTER the pipeline is resolved and BEFORE
+    // admission/generation. Purely observational - the capture tokenizes
+    // and hashes the rendered blocks through the pipeline's own seam and
+    // never alters the request, the cache keys, or the response bytes.
+    let diag = config
+        .swap
+        .as_ref()
+        .filter(|swap| swap.prefix_layout_diagnostics_enabled())
+        .and_then(|_| {
+            super::prompt_layout_diag::capture(&req.messages, identity.as_deref(), &*pipe)
+        });
     let worker_req = WorkerChatRequest {
         model: slug.clone(),
         messages: worker_messages,
@@ -348,6 +360,7 @@ pub(crate) async fn post_chat_completions(config: AppConfig, body: Vec<u8>) -> R
             &served_id,
             id_frame(),
             req.max_tokens,
+            diag,
         )
     } else {
         let journal = admit_journal(&config, job.id(), &served_id, &req);
@@ -359,6 +372,7 @@ pub(crate) async fn post_chat_completions(config: AppConfig, body: Vec<u8>) -> R
             &served_id,
             req.max_tokens,
             journal,
+            diag,
         )
         .await
     }
@@ -374,6 +388,7 @@ pub(super) async fn completions_json(
     served_id: &str,
     max_tokens: Option<u32>,
     journal: Option<crate::job_journal::Guard>,
+    diag: Option<super::prompt_layout_diag::DiagCapture>,
 ) -> Response {
     let mut journal = journal;
     if let Some(journal) = journal.as_mut()
@@ -397,6 +412,9 @@ pub(super) async fn completions_json(
             return openai_error_response(StatusCode::INTERNAL_SERVER_ERROR, message, None);
         }
     };
+    if let Some(capture) = diag {
+        capture.finish(u64::from(reply.prefill_ms));
+    }
     let usage = usage_of(&reply);
     let reply_text = reply.text.clone();
     let tool_calls = reply

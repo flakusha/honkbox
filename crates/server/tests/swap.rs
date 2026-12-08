@@ -177,6 +177,9 @@ fn settings(ttl: Duration, max_loaded: usize, max_ttl: Duration, pinned: &[&str]
         llm_max_loaded: max_loaded,
         max_ttl,
         pinned: pinned.iter().map(|slug| (*slug).to_owned()).collect(),
+        max_resident_bytes: None,
+        prefix_layout_diagnostics: false,
+        estimator: None,
     }
 }
 
@@ -910,4 +913,247 @@ async fn ttl_above_cap_is_clamped_not_rejected() {
         "over-cap ttl clamps, never rejects: {body}"
     );
     assert_eq!(probe.loads.load(Ordering::Relaxed), 1);
+}
+
+/// Byte estimator recording a fixed weights estimate for every slug
+/// (StubLlm only — no GPU, no model files).
+fn fixed_estimator(weights_bytes: u64) -> Arc<dyn Fn(&str) -> swap::ResidentBytes + Send + Sync> {
+    Arc::new(move |_: &str| swap::ResidentBytes {
+        weights_bytes,
+        projector_bytes: None,
+        kv_bytes: None,
+        measured: false,
+    })
+}
+
+fn identity_of(slug: &str) -> swap::ResolvedIdentity {
+    swap::ResolvedIdentity {
+        key: format!("key-{slug}"),
+        slug: slug.to_owned(),
+    }
+}
+
+fn stub_pipe() -> Arc<dyn LlmPipeline> {
+    Arc::new(StubLlm::default())
+}
+
+fn prefix_layout() -> swap::PrefixLayout {
+    swap::PrefixLayout {
+        prefix_tokens: 10,
+        layers: 2,
+        kv_dim: 8,
+        quant: honkbox_llm_worker::KvQuant::F16,
+    }
+}
+
+/// Per-entry bytes are recorded at load from the estimator, `measured`
+/// stays false, and the seeded prefix layout adds its implied K/V bytes.
+#[test]
+fn resident_bytes_recorded_with_measured_false() {
+    let settings = SwapSettings {
+        max_resident_bytes: None,
+        prefix_layout_diagnostics: false,
+        estimator: None,
+        estimator: Some(fixed_estimator(1234)),
+        ..settings(Duration::from_secs(600), 4, Duration::from_secs(600), &[])
+    };
+    let manager = manager_with(settings, counting_loader(&Arc::new(Probe::default()), &[]));
+    manager.seed(&identity_of("llm:a.gguf"), stub_pipe());
+    manager.seed_with_prefix(&identity_of("llm:b.gguf"), prefix_layout(), stub_pipe());
+    let residents = manager.residency();
+    assert_eq!(residents.len(), 2);
+    let plain = residents
+        .iter()
+        .find(|entry| entry.slug == "llm:a.gguf")
+        .expect("a");
+    assert_eq!(plain.bytes.weights_bytes, 1234);
+    assert!(!plain.bytes.measured);
+    assert_eq!(plain.bytes.total_bytes(), 1234);
+    let prefixed = residents
+        .iter()
+        .find(|entry| entry.slug == "llm:b.gguf")
+        .expect("b");
+    let kv = prefix_layout().bytes_per_token() * 10;
+    assert_eq!(prefixed.bytes.kv_bytes, Some(kv));
+    assert_eq!(prefixed.bytes.total_bytes(), 1234 + kv);
+    assert!(manager.recent_evictions().is_empty());
+}
+
+/// Byte-cap eviction order: idle-expired entries go first (`expired`),
+/// then LRU weights (`bytes_pressure`), then the recorded K/V of a
+/// pinned-only resident is dropped (`kv_only`) before any pinned weights
+/// would be evicted.
+#[test]
+fn byte_cap_evicts_expired_then_lru_then_kv_only() {
+    let probe = Arc::new(Probe::default());
+    // ttl ZERO: a seeded entry is idle-expired the moment the trim runs.
+    let expired_settings = SwapSettings {
+        max_resident_bytes: Some(150),
+        prefix_layout_diagnostics: false,
+        estimator: None,
+        estimator: Some(fixed_estimator(100)),
+        ..settings(Duration::ZERO, 8, Duration::from_secs(600), &[])
+    };
+    let manager = manager_with(expired_settings, counting_loader(&Arc::clone(&probe), &[]));
+    manager.seed(&identity_of("llm:old.gguf"), stub_pipe());
+    manager.seed(&identity_of("llm:new.gguf"), stub_pipe());
+    // Total 200 > cap 150: the expired entry frees first.
+    let evictions: Vec<_> = manager
+        .recent_evictions()
+        .into_iter()
+        .map(|event| (event.slug, event.reason))
+        .collect();
+    assert_eq!(
+        evictions,
+        vec![(
+            "llm:old.gguf".to_owned(),
+            honkbox_api_types::EvictionReason::Expired
+        )],
+        "expired entries free before LRU weights: {evictions:?}"
+    );
+    assert_eq!(manager.residency().len(), 1);
+
+    // LRU weights next: three residents, cap 250, none expired.
+    let lru_settings = SwapSettings {
+        max_resident_bytes: Some(250),
+        prefix_layout_diagnostics: false,
+        estimator: None,
+        estimator: Some(fixed_estimator(100)),
+        ..settings(Duration::from_secs(600), 8, Duration::from_secs(600), &[])
+    };
+    let manager = manager_with(lru_settings, counting_loader(&probe, &[]));
+    manager.seed(&identity_of("llm:first.gguf"), stub_pipe());
+    manager.seed(&identity_of("llm:second.gguf"), stub_pipe());
+    manager.seed(&identity_of("llm:third.gguf"), stub_pipe());
+    let evictions: Vec<_> = manager
+        .recent_evictions()
+        .into_iter()
+        .map(|event| (event.slug, event.reason))
+        .collect();
+    assert_eq!(
+        evictions,
+        vec![(
+            "llm:first.gguf".to_owned(),
+            honkbox_api_types::EvictionReason::BytesPressure
+        )],
+        "the LRU weights free under byte pressure: {evictions:?}"
+    );
+    assert_eq!(manager.residency().len(), 2);
+
+    // KV-before-weights: pinned-only residents keep their weights; the
+    // byte cap drops the largest recorded K/V reservation instead.
+    let kv_bytes = prefix_layout().bytes_per_token() * 10;
+    let kv_settings = SwapSettings {
+        max_resident_bytes: Some(100 * 2 + kv_bytes + 1),
+        prefix_layout_diagnostics: false,
+        estimator: None,
+        estimator: Some(fixed_estimator(100)),
+        ..settings(
+            Duration::from_secs(600),
+            8,
+            Duration::from_secs(600),
+            &["llm:pin-a.gguf", "llm:pin-b.gguf"],
+        )
+    };
+    let manager = manager_with(kv_settings, counting_loader(&probe, &[]));
+    manager.seed_with_prefix(&identity_of("llm:pin-a.gguf"), prefix_layout(), stub_pipe());
+    manager.seed_with_prefix(&identity_of("llm:pin-b.gguf"), prefix_layout(), stub_pipe());
+    // Pinned entries are untouched by TTL sweeps; the cap does the work.
+    manager.evict_idle();
+    let evictions: Vec<_> = manager
+        .recent_evictions()
+        .into_iter()
+        .map(|event| (event.slug, event.reason))
+        .collect();
+    assert_eq!(
+        evictions,
+        vec![(
+            "llm:pin-a.gguf".to_owned(),
+            honkbox_api_types::EvictionReason::KvOnly
+        )],
+        "K/V drops before pinned weights move: {evictions:?}"
+    );
+    let residents = manager.residency();
+    assert_eq!(residents.len(), 2, "weights stay hot");
+    let dropped = residents
+        .iter()
+        .find(|entry| entry.slug == "llm:pin-a.gguf")
+        .expect("pin-a still resident");
+    assert_eq!(dropped.bytes.kv_bytes, None, "recorded K/V released");
+    assert_eq!(
+        dropped.last_eviction,
+        Some(honkbox_api_types::EvictionReason::KvOnly)
+    );
+    let kept = residents
+        .iter()
+        .find(|entry| entry.slug == "llm:pin-b.gguf")
+        .expect("pin-b still resident");
+    assert_eq!(
+        kept.bytes.kv_bytes,
+        Some(prefix_layout().bytes_per_token() * 10)
+    );
+}
+
+/// Every removal path carries its reason: LRU capacity trim (`lru`),
+/// explicit unload (`explicit`), and incompatible conflict replacement
+/// (`conflict`); the bounded ring keeps the last transitions. The count
+/// cap (`llm_max_loaded = 1`) stays unchanged when no byte cap is set.
+#[tokio::test]
+async fn eviction_reasons_thread_through_all_paths() {
+    let _slot_guard = SLOT_LOCK.lock().await;
+    let probe = Arc::new(Probe::default());
+    let manager = manager_with(
+        SwapSettings {
+            max_resident_bytes: None,
+            prefix_layout_diagnostics: false,
+            estimator: None,
+            estimator: Some(fixed_estimator(100)),
+            ..settings(Duration::from_secs(600), 1, Duration::from_secs(600), &[])
+        },
+        counting_loader(&Arc::clone(&probe), &[]),
+    );
+    manager
+        .get("llm:a.gguf", None, KeepAlive::Default)
+        .await
+        .expect("load a");
+    manager
+        .get("llm:b.gguf", None, KeepAlive::Default)
+        .await
+        .expect("load b");
+    let reasons: Vec<_> = manager
+        .recent_evictions()
+        .into_iter()
+        .map(|event| event.reason)
+        .collect();
+    assert_eq!(
+        reasons,
+        vec![honkbox_api_types::EvictionReason::Lru],
+        "count-cap swap-out is an LRU eviction; no byte cap set: {reasons:?}"
+    );
+    // Explicit unload.
+    manager.evict_by_slug("llm:b.gguf", metrics::UnloadReason::Explicit);
+    let reasons: Vec<_> = manager
+        .recent_evictions()
+        .into_iter()
+        .map(|event| event.reason)
+        .collect();
+    assert_eq!(
+        reasons.last(),
+        Some(&honkbox_api_types::EvictionReason::Explicit)
+    );
+    // Incompatible conflict replacement: same slug, different identity.
+    let conflict = swap::ResolvedIdentity {
+        key: "key-other-generation".to_owned(),
+        slug: "llm:b.gguf".to_owned(),
+    };
+    manager.seed(&conflict, stub_pipe());
+    let reasons: Vec<_> = manager
+        .recent_evictions()
+        .into_iter()
+        .map(|event| event.reason)
+        .collect();
+    assert_eq!(
+        reasons.last(),
+        Some(&honkbox_api_types::EvictionReason::Conflict)
+    );
 }

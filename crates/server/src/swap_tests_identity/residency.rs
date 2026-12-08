@@ -40,6 +40,9 @@ async fn pinned_stale_generation_dropped_before_replacement_load() {
             llm_max_loaded: 4,
             max_ttl: Duration::from_secs(3600),
             pinned,
+            max_resident_bytes: None,
+            prefix_layout_diagnostics: false,
+            estimator: None,
         },
         loader,
         identity,
@@ -428,6 +431,9 @@ async fn alias_keyed_new_evicts_and_reports_by_slug() {
     let mgr = SwapManager::with_identity(
         SwapSettings {
             pinned,
+            max_resident_bytes: None,
+            prefix_layout_diagnostics: false,
+            estimator: None,
             ..settings()
         },
         loader,

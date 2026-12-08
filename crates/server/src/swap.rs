@@ -58,13 +58,13 @@
 //! constructors differ (diffusion-rs/whisper/kokoro assemblies) and each
 //! needs its own eviction cost model; tight scope per the P1 ticket.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::path::Path;
 use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::{Duration, Instant};
 
-use honkbox_api_types::{KeepAlive, ModelCatalog, ModelCatalogEntry, ModelKind};
+use honkbox_api_types::{EvictionReason, KeepAlive, ModelCatalog, ModelCatalogEntry, ModelKind};
 use honkbox_llm_worker::{
     EmbedPipeline, KvQuant, LlamaCppEmbed, LlamaCppLlm, LlmLoadPlan, LlmOptions, LlmPipeline,
     kv_cache_bytes_per_token,
@@ -75,7 +75,7 @@ use tokio::sync::Mutex as AsyncMutex;
 use crate::config::{CacheConfig, KvQuantConfig};
 use crate::metrics::{
     LoadReason, UnloadReason, note_cache_hit, note_cache_miss, note_model_load,
-    note_model_load_duration, note_model_unload, note_swap_eviction,
+    note_model_load_duration, note_model_unload,
 };
 use crate::swap::inference_identity::{
     ArtifactRole, IdentityTask, InferenceIdentity, TokenizerSource,
@@ -95,7 +95,7 @@ pub type LlmLoader =
     Arc<dyn Fn(&str, Option<KvQuant>) -> Result<Arc<dyn LlmPipeline>, SwapError> + Send + Sync>;
 
 /// Tunables mirroring the `[swap]` config section (`config::SwapConfig`).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct SwapSettings {
     /// Idle time before an entry is evictable; the default applied when a
     /// request carries no `ttl_seconds` advice.
@@ -109,6 +109,32 @@ pub struct SwapSettings {
     /// Slugs that never auto-evict and ignore per-request `ttl_seconds`
     /// entirely (pin outranks client advice).
     pub pinned: HashSet<String>,
+    /// Opt-in resident-bytes ceiling (`max_resident_bytes`): when `Some`,
+    /// the trim evicts expired entries first, then LRU, then drops K/V
+    /// before evicting further weights. `None` (the default) keeps the
+    /// `llm_max_loaded` count-cap semantics unchanged.
+    pub max_resident_bytes: Option<u64>,
+    /// Opt-in rendered-prefix layout diagnostics
+    /// (`prefix_layout_diagnostics`): observation only - admission,
+    /// generation, response bytes and cache keys are never altered.
+    pub prefix_layout_diagnostics: bool,
+    /// Per-slug byte estimator recording [`ResidentBytes`] at load;
+    /// `None` records [`ResidentBytes::unknown`].
+    pub estimator: Option<bytes::ByteEstimator>,
+}
+
+impl fmt::Debug for SwapSettings {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SwapSettings")
+            .field("llm_ttl", &self.llm_ttl)
+            .field("llm_max_loaded", &self.llm_max_loaded)
+            .field("max_ttl", &self.max_ttl)
+            .field("pinned", &self.pinned)
+            .field("max_resident_bytes", &self.max_resident_bytes)
+            .field("prefix_layout_diagnostics", &self.prefix_layout_diagnostics)
+            .field("estimator", &self.estimator.is_some())
+            .finish()
+    }
 }
 
 /// Swap failures, mapped to HTTP by the routes (`UnknownSlug` → 400, the
@@ -234,6 +260,11 @@ struct Entry {
     #[allow(dead_code)] // prefix layout read by the prefix-layout harnesses
     prefix: Option<PrefixLayout>,
     slug: String,
+    /// Per-entry byte estimate recorded at load (see [`bytes`]).
+    bytes: ResidentBytes,
+    /// Last transition of the CURRENT residency span (`KvOnly` when the
+    /// byte cap dropped this entry's recorded K/V); `None` otherwise.
+    last_eviction: Option<EvictionReason>,
 }
 
 /// LLM pipeline cache: load-on-demand, per-entry idle TTL, LRU capacity.
@@ -249,6 +280,8 @@ pub struct SwapManager {
     /// Identity key → entry; short critical sections only (std `Mutex`),
     /// never held across loads or awaits.
     entries: Mutex<HashMap<String, Entry>>,
+    /// Bounded recent-eviction ring (see [`bytes::RECENT_EVICTIONS_CAP`]).
+    recent: Mutex<VecDeque<bytes::EvictionEvent>>,
     /// Construction lock: held across the slow load so concurrent requests
     /// for uncached slugs serialize instead of racing. The owned guard moves
     /// into the blocking worker, so cancelling its awaiter cannot release the
@@ -283,6 +316,12 @@ pub struct ResidentEntry {
     /// holder at snapshot time.
     #[allow(dead_code)] // readout field consumed by the server bin
     pub in_use: bool,
+    /// Per-entry byte estimate recorded at load (estimates; see
+    /// [`bytes::ResidentBytes`]).
+    pub bytes: ResidentBytes,
+    /// Last transition of the current residency span; `None` while no
+    /// transition happened (the readout keeps it absent otherwise).
+    pub last_eviction: Option<EvictionReason>,
 }
 
 /// Read-only lifetime probe for an evicted pipeline. A `Weak` handle never
@@ -364,7 +403,8 @@ impl SwapManager {
             return;
         }
         note_model_load(SWAP_KIND, LoadReason::Preload);
-        Self::insert_resident(
+        let bytes = self.bytes_for(&identity.slug, prefix);
+        self.insert_resident(
             identity,
             Entry {
                 pipe,
@@ -375,9 +415,12 @@ impl SwapManager {
                 prefix,
                 requested_keep_alive: None,
                 request_pin: false,
+                bytes,
+                last_eviction: None,
             },
             &mut entries,
         );
+        self.enforce_byte_cap(&mut entries);
     }
 
     /// Pipeline for `slug`, loading it on demand. `ttl_seconds` (NEW-8)
@@ -474,7 +517,7 @@ impl SwapManager {
             // in-flight requests may still keep their cloned pipeline alive.
             {
                 let mut entries = self.lock_entries();
-                evict_stale_generations(&mut entries, &identity.slug, &identity.key);
+                self.evict_stale_generations(&mut entries, &identity.slug, &identity.key);
             }
             // Make room *before* the load: drop idle-expired entries, then
             // LRU down to capacity - 1 so the incoming model never
@@ -504,7 +547,8 @@ impl SwapManager {
             if now.key == identity.key {
                 if !matches!(&advice, KeepAlive::Unload) {
                     let mut entries = self.lock_entries();
-                    Self::insert_resident(
+                    let bytes = self.bytes_for(&now.slug, None);
+                    self.insert_resident(
                         &now,
                         Entry {
                             pipe: Arc::clone(&pipe),
@@ -515,9 +559,12 @@ impl SwapManager {
                             prefix: None,
                             requested_keep_alive: advice.clone().echo(),
                             request_pin: matches!(&advice, KeepAlive::Pin),
+                            bytes,
+                            last_eviction: None,
                         },
                         &mut entries,
                     );
+                    self.enforce_byte_cap(&mut entries);
                 }
                 return Ok(pipe);
             }
@@ -569,7 +616,7 @@ impl SwapManager {
             Arc::clone(&entry.pipe)
         });
         if hit.is_some() {
-            evict_stale_generations(&mut entries, &identity.slug, &identity.key);
+            self.evict_stale_generations(&mut entries, &identity.slug, &identity.key);
             note_cache_hit(SWAP_KIND);
             if matches!(advice, KeepAlive::Unload)
                 && !config_pinned
@@ -646,6 +693,7 @@ impl SwapManager {
         let now = Instant::now();
         let mut entries = self.lock_entries();
         let before = entries.len();
+        let mut expired: Vec<String> = Vec::new();
         entries.retain(|_, entry| {
             if self.settings.pinned.contains(&entry.slug)
                 || entry.request_pin
@@ -653,9 +701,14 @@ impl SwapManager {
             {
                 return true;
             }
+            expired.push(entry.slug.clone());
             note_model_unload(SWAP_KIND, UnloadReason::Ttl);
             false
         });
+        for slug in &expired {
+            self.note_eviction(slug, EvictionReason::Expired);
+        }
+        self.enforce_byte_cap(&mut entries);
         before - entries.len()
     }
 
@@ -683,6 +736,7 @@ impl SwapManager {
             false
         });
         if removed > 0 {
+            self.note_eviction(slug, EvictionReason::Explicit);
             for _ in 0..removed {
                 note_model_unload(SWAP_KIND, reason);
             }
@@ -700,10 +754,18 @@ impl SwapManager {
     pub fn evict_all_unpinned(&self, reason: UnloadReason) -> usize {
         let mut entries = self.lock_entries();
         let before = entries.len();
-        entries.retain(|_, entry| self.settings.pinned.contains(&entry.slug) || entry.request_pin);
+        let mut evicted_slugs: Vec<String> = Vec::new();
+        entries.retain(|_, entry| {
+            if self.settings.pinned.contains(&entry.slug) || entry.request_pin {
+                return true;
+            }
+            evicted_slugs.push(entry.slug.clone());
+            false
+        });
         let evicted = before - entries.len();
-        for _ in 0..evicted {
+        for slug in &evicted_slugs {
             note_model_unload(SWAP_KIND, reason);
+            self.note_eviction(slug, EvictionReason::Explicit);
         }
         evicted
     }
@@ -732,6 +794,8 @@ impl SwapManager {
                     ttl_secs: (!pinned).then_some(remaining.as_secs()),
                     requested_keep_alive: entry.requested_keep_alive.clone(),
                     in_use: Arc::strong_count(&entry.pipe) > 1,
+                    bytes: entry.bytes,
+                    last_eviction: entry.last_eviction,
                 }
             })
             .collect();
@@ -797,7 +861,48 @@ impl SwapManager {
             note_model_unload(SWAP_KIND, UnloadReason::Ttl);
             false
         });
-        trim_lru(&mut entries, keep, &self.settings.pinned);
+        self.trim_lru(&mut entries, keep);
+        self.enforce_byte_cap(&mut entries);
+    }
+
+    /// Drop the least-recently-used entries until at most `keep` remain.
+    /// Pinned slugs never auto-evict (pin outranks capacity); every
+    /// capacity swap-out counts an unload (`evict`) plus a
+    /// `honkbox_swap_evictions_total{kind,reason="lru"}` observation.
+    fn trim_lru(&self, entries: &mut HashMap<String, Entry>, keep: usize) {
+        if entries.len() <= keep {
+            return;
+        }
+        // Owned records: the eviction loop mutates the map the order was
+        // built from.
+        let mut order: Vec<(String, Instant)> = entries
+            .iter()
+            .map(|(key, entry)| (key.clone(), entry.last_use))
+            .collect();
+        order.sort_by_key(|entry| entry.1);
+        let mut evicted: Vec<String> = Vec::new();
+        for (key, _) in order {
+            if entries.len() <= keep {
+                break;
+            }
+            if self
+                .settings
+                .pinned
+                .contains(entries.get(&key).map_or("", |entry| entry.slug.as_str()))
+                || entries.get(&key).is_some_and(|entry| entry.request_pin)
+            {
+                continue;
+            }
+            let slug = entries
+                .get(&key)
+                .map_or(String::new(), |entry| entry.slug.clone());
+            entries.remove(&key);
+            note_model_unload(SWAP_KIND, UnloadReason::Evict);
+            evicted.push(slug);
+        }
+        for slug in evicted {
+            self.note_eviction(&slug, EvictionReason::Lru);
+        }
     }
 
     /// Short-lock helper mapping poisoning back into a guard (a poisoned
@@ -850,11 +955,12 @@ impl SwapManager {
     /// until TTL/LRU), then the new entry is inserted under
     /// `identity.key`. Callers hold the entries lock.
     fn insert_resident(
+        &self,
         identity: &ResolvedIdentity,
         entry: Entry,
         entries: &mut HashMap<String, Entry>,
     ) {
-        evict_stale_generations(entries, &identity.slug, &identity.key);
+        self.evict_stale_generations(entries, &identity.slug, &identity.key);
         entries.insert(identity.key.clone(), entry);
     }
 }
@@ -862,15 +968,29 @@ impl SwapManager {
 /// Enforce one resident generation per public slug on both insert and
 /// identity-hit re-pointing. Pinning does not make an unreachable generation
 /// reachable, so stale identities are evicted regardless of pin status.
-fn evict_stale_generations(entries: &mut HashMap<String, Entry>, slug: &str, keep_key: &str) {
-    let stale: Vec<String> = entries
-        .iter()
-        .filter(|(key, existing)| existing.slug == slug && key.as_str() != keep_key)
-        .map(|(key, _)| key.clone())
-        .collect();
-    for key in stale {
-        entries.remove(&key);
-        note_model_unload(SWAP_KIND, UnloadReason::Evict);
+
+impl SwapManager {
+    /// Enforce one resident generation per public slug on both insert and
+    /// identity-hit re-pointing. Pinning does not make an unreachable
+    /// generation reachable, so stale identities are evicted regardless of
+    /// pin status. Every removal is an incompatible-entry conflict
+    /// replacement ([`EvictionReason::Conflict`]).
+    fn evict_stale_generations(
+        &self,
+        entries: &mut HashMap<String, Entry>,
+        slug: &str,
+        keep_key: &str,
+    ) {
+        let stale: Vec<String> = entries
+            .iter()
+            .filter(|(key, existing)| existing.slug == slug && key.as_str() != keep_key)
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in stale {
+            entries.remove(&key);
+            note_model_unload(SWAP_KIND, UnloadReason::Evict);
+            self.note_eviction(slug, EvictionReason::Conflict);
+        }
     }
 }
 
@@ -904,34 +1024,6 @@ pub fn clamp_keep_alive(max: Duration, advice: KeepAlive) -> KeepAlive {
         return KeepAlive::Seconds(cap);
     }
     KeepAlive::Seconds(secs)
-}
-
-/// Drop the least-recently-used entries until at most `keep` remain.
-/// Pinned slugs never auto-evict (pin outranks capacity: the user accepted
-/// the co-residency when pinning); every capacity swap-out counts an
-/// unload (`evict`) plus a `honkbox_swap_evictions_total` observation.
-fn trim_lru(entries: &mut HashMap<String, Entry>, keep: usize, pinned: &HashSet<String>) {
-    if entries.len() <= keep {
-        return;
-    }
-    // Owned records: the eviction loop mutates the map the order was built
-    // from.
-    let mut order: Vec<(String, String, Instant)> = entries
-        .iter()
-        .map(|(key, entry)| (key.clone(), entry.slug.clone(), entry.last_use))
-        .collect();
-    order.sort_by_key(|entry| entry.2);
-    for (key, slug, _) in order {
-        if entries.len() <= keep {
-            break;
-        }
-        if pinned.contains(&slug) || entries.get(&key).is_some_and(|entry| entry.request_pin) {
-            continue;
-        }
-        entries.remove(&key);
-        note_model_unload(SWAP_KIND, UnloadReason::Evict);
-        note_swap_eviction(SWAP_KIND);
-    }
 }
 
 /// Periodic idle sweep: evicts entries whose TTL expired between requests.
@@ -1769,3 +1861,56 @@ mod tests_identity;
 
 #[path = "inference_identity.rs"]
 pub mod inference_identity;
+
+/// Per-entry byte awareness + the opt-in byte-cap trim
+/// (TASK-swap-byte-awareness): [`bytes::ResidentBytes`], the bounded
+/// recent-eviction ring, and `[swap] max_resident_bytes`.
+#[path = "swap/bytes.rs"]
+pub mod bytes;
+
+/// Per-entry byte estimate recorded at load (TASK-swap-byte-awareness).
+/// `weights_bytes` of `0` means "unknown estimate": the `/v1/memory`
+/// readout falls back to the catalog snapshot, and the byte cap never
+/// fights over an unknown. Scratch/headroom is NEVER stored per entry -
+/// it gates admission, it is not a resident property.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ResidentBytes {
+    /// Estimated weights bytes (registry on-disk size); `0` = unknown.
+    pub weights_bytes: u64,
+    /// Estimated projector (mmproj) bytes; `None` when absent or unknown.
+    pub projector_bytes: Option<u64>,
+    /// Recorded K/V reservation bytes (the seeded prefix layout's implied
+    /// footprint); `None` when the entry holds no recorded K/V.
+    pub kv_bytes: Option<u64>,
+    /// `false` until a harness measures a real load; estimates are labeled
+    /// by `demand_source`, never by this flag alone.
+    pub measured: bool,
+}
+
+impl ResidentBytes {
+    /// The all-unknown estimate: nothing is known, nothing is claimed.
+    #[must_use]
+    pub const fn unknown() -> Self {
+        Self {
+            weights_bytes: 0,
+            projector_bytes: None,
+            kv_bytes: None,
+            measured: false,
+        }
+    }
+
+    /// Server-side sum of the present components
+    /// (weights + projector + recorded K/V).
+    #[must_use]
+    pub fn total_bytes(&self) -> u64 {
+        self.weights_bytes
+            .saturating_add(self.projector_bytes.unwrap_or(0))
+            .saturating_add(self.kv_bytes.unwrap_or(0))
+    }
+
+    /// Drop the recorded K/V reservation while keeping the weights hot
+    /// (the [`EvictionReason::KvOnly`] trim step).
+    pub fn drop_kv(&mut self) {
+        self.kv_bytes = None;
+    }
+}

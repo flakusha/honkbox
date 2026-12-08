@@ -116,6 +116,8 @@ api_key_env = "HONKBOX_API_KEY"   # NAME of the env var holding the bearer key
 # llm_max_loaded = 1           # HONKBOX_SWAP_LLM_MAX_LOADED
 # max_ttl_secs = 86400         # HONKBOX_SWAP_MAX_TTL
 # pin = []                     # HONKBOX_SWAP_PIN (comma-separated)
+# max_resident_bytes = 0       # HONKBOX_SWAP_MAX_RESIDENT_BYTES (opt-in ceiling; unset = count cap only)
+# prefix_layout_diagnostics = false  # HONKBOX_SWAP_PREFIX_LAYOUT_DIAG (observational only)
 
 [artifacts]
 # max_artifact_bytes = 1073741824   # HONKBOX_ARTIFACT_MAX_BYTES

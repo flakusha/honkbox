@@ -4,7 +4,8 @@
 //! `HONKBOX_GC_MAX_BYTES`), `[swap]` LLM swap settings (`enabled`,
 //! `llm_ttl_secs`, `llm_max_loaded`, `max_ttl_secs`, `pin`, env
 //! `HONKBOX_SWAP_LLM_TTL` / `HONKBOX_SWAP_LLM_MAX_LOADED` /
-//! `HONKBOX_SWAP_MAX_TTL` / `HONKBOX_SWAP_PIN`), `[core] data_dir`, the
+//! `HONKBOX_SWAP_MAX_TTL` / `HONKBOX_SWAP_PIN` /
+//! `HONKBOX_SWAP_MAX_RESIDENT_BYTES` / `HONKBOX_SWAP_PREFIX_LAYOUT_DIAG`), `[core] data_dir`, the
 //! `[server] queue_wait_secs` admission-queue bound (REQ-6 Option A, env
 //! `HONKBOX_QUEUE_WAIT_SECS`), the `[artifacts] max_artifact_bytes`
 //! binary-artifact total cap (TASK-binary-artifact-api, env

@@ -348,6 +348,9 @@ static COMPLETIONS_APP: LazyLock<Arc<AppConfig>> = LazyLock::new(|| {
             llm_max_loaded: 2,
             max_ttl: Duration::from_secs(3600),
             pinned: HashSet::new(),
+            max_resident_bytes: None,
+            prefix_layout_diagnostics: false,
+            estimator: None,
         },
         loader,
     )));

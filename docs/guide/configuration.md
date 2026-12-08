@@ -388,7 +388,15 @@ Defaults and env overrides (file → env, env wins when parseable):
 - `[swap]`: `enabled` (default true), `llm_ttl_secs` (default 600;
   `HONKBOX_SWAP_LLM_TTL`), `llm_max_loaded` (default 1;
   `HONKBOX_SWAP_LLM_MAX_LOADED`), `max_ttl_secs` (default 86400;
-  `HONKBOX_SWAP_MAX_TTL`), `pin` (`HONKBOX_SWAP_PIN`).
+  `HONKBOX_SWAP_MAX_TTL`), `pin` (`HONKBOX_SWAP_PIN`),
+  `max_resident_bytes` (default unset — opt-in resident-bytes ceiling;
+  `HONKBOX_SWAP_MAX_RESIDENT_BYTES`; when set, the trim evicts expired
+  entries first, then LRU, then drops recorded K/V before evicting
+  further weights; `llm_max_loaded` and pin semantics are unchanged), and
+  `prefix_layout_diagnostics` (default false;
+  `HONKBOX_SWAP_PREFIX_LAYOUT_DIAG`; observational rendered-prefix
+  diagnostics — never alters admission, generation, response bytes, or
+  cache keys; see `docs/guide/prompt-prefix-layout.md`).
 - `[artifacts]`: `max_artifact_bytes` (default 1 GiB;
   `HONKBOX_ARTIFACT_MAX_BYTES`; `0` warns and keeps prior).
 - `[mesh]`: `enabled` (default false), `max_response_bytes` (default 64 MiB),

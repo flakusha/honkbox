@@ -155,6 +155,12 @@ pub fn load(
         std::env::var("HONKBOX_SWAP_LLM_MAX_LOADED").ok().as_deref(),
         std::env::var("HONKBOX_SWAP_MAX_TTL").ok().as_deref(),
         std::env::var("HONKBOX_SWAP_PIN").ok().as_deref(),
+        std::env::var("HONKBOX_SWAP_MAX_RESIDENT_BYTES")
+            .ok()
+            .as_deref(),
+        std::env::var("HONKBOX_SWAP_PREFIX_LAYOUT_DIAG")
+            .ok()
+            .as_deref(),
     );
     // `[models] vram_budget_bytes` (NEW-5): env wins over the file key.
     let vram_budget = vram_budget_settings(

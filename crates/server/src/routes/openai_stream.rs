@@ -50,6 +50,7 @@ pub(super) fn completions_stream(
     served_id: &str,
     (id, created): (String, u64),
     max_tokens: Option<u32>,
+    diag: Option<super::prompt_layout_diag::DiagCapture>,
 ) -> Response {
     let (tx, rx) = mpsc::unbounded_channel::<Result<String, std::io::Error>>();
     let cancelled = Arc::new(AtomicBool::new(false));
@@ -66,6 +67,7 @@ pub(super) fn completions_stream(
     let job_cancel_watcher = watch_job_cancel(job_token.clone(), cancel.clone());
     let job_id = job.id().to_owned();
     let frame_model = served_id.to_owned();
+    let mut diag = diag;
     // `REQ-3`: with tools on the table, pieces are buffered until the
     // parsed tool calls are known, then framed as `delta.tool_calls`
     // fragments (arguments split across frames; per-index concatenation
@@ -118,6 +120,9 @@ pub(super) fn completions_stream(
         let mut failed = false;
         match result {
             Ok(reply) => {
+                if let Some(capture) = diag.take() {
+                    capture.finish(u64::from(reply.prefill_ms));
+                }
                 let usage = usage_of(&reply);
                 let finish = if reply.tool_calls.is_empty() {
                     finish_reason(reply.tokens, max_tokens)

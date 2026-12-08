@@ -14,7 +14,7 @@ use honkbox_api_types::{
 use salvo::http::{HeaderName, HeaderValue, StatusCode};
 use salvo::prelude::Response;
 
-use crate::swap::{DrainProbe, EmbedCache, SwapManager};
+use crate::swap::{DrainProbe, EmbedCache, ResidentBytes, SwapManager};
 
 use super::AppConfig;
 use super::openai_constraints::json_response;
@@ -28,11 +28,15 @@ const DRAIN_POLL: Duration = Duration::from_millis(5);
 const DRAIN_HEADER: &str = "x-honkbox-drain";
 
 /// Per-entry demand projection shared by `/v1/memory` and `/running`.
-/// Only the weights estimate exists today (registry on-disk size); the
-/// rest stay `null` (unknown), never `0` (`0` means unmanaged elsewhere).
-/// `total_bytes` is the server-side sum of the present components.
+/// Weights come from the registry scan (or the entry's recorded estimate);
+/// projector/KV ride the entry's recorded [`ResidentBytes`]. Absent
+/// components stay `null` (unknown), never `0` (`0` means unmanaged
+/// elsewhere). `total_bytes` is the server-side sum of the present
+/// components.
 struct DemandProjection {
     weights_bytes: Option<u64>,
+    projector_bytes: Option<u64>,
+    kv_bytes: Option<u64>,
     total_bytes: Option<u64>,
     measured: bool,
     demand_source: Option<DemandSource>,
@@ -44,10 +48,47 @@ impl DemandProjection {
     fn estimate(weights_bytes: Option<u64>) -> Self {
         Self {
             weights_bytes,
+            projector_bytes: None,
+            kv_bytes: None,
             // The only present component today; the sum grows here (never
             // client-side) when more components land.
             total_bytes: weights_bytes,
             measured: false,
+            demand_source: weights_bytes.map(|_| DemandSource::Estimated),
+        }
+    }
+
+    /// Projection of a resident entry's recorded [`ResidentBytes`]:
+    /// weights/projector/KV as recorded at load, with the catalog snapshot
+    /// filling in weights the estimator could not see (e.g. a slug that
+    /// re-scanned after the load). The total is the server-side sum of the
+    /// PRESENT components; `measured` stays the entry's honest flag.
+    fn from_resident(bytes: ResidentBytes, catalog_weights: Option<u64>) -> Self {
+        let weights_bytes = (bytes.weights_bytes > 0)
+            .then_some(bytes.weights_bytes)
+            .or(catalog_weights);
+        let sum = |parts: [Option<u64>; 3]| {
+            let total = parts
+                .iter()
+                .filter_map(|part| **part)
+                .fold(0u64, u64::saturating_add);
+            (total > 0).then_some(total)
+        };
+        Self {
+            total_bytes: sum([
+                Some(bytes.weights_bytes),
+                bytes.projector_bytes,
+                bytes.kv_bytes,
+            ])
+            .or(catalog_weights.filter(|_| {
+                bytes.weights_bytes == 0
+                    && bytes.projector_bytes.is_none()
+                    && bytes.kv_bytes.is_none()
+            })),
+            weights_bytes,
+            projector_bytes: bytes.projector_bytes,
+            kv_bytes: bytes.kv_bytes,
+            measured: bytes.measured,
             demand_source: weights_bytes.map(|_| DemandSource::Estimated),
         }
     }
@@ -195,7 +236,7 @@ pub(crate) async fn get_memory(config: AppConfig) -> Response {
                         .iter()
                         .find(|e| e.slug == entry.slug)
                         .map(|e| e.bytes);
-                    let demand = DemandProjection::estimate(weights_bytes);
+                    let demand = DemandProjection::from_resident(entry.bytes, weights_bytes);
                     ResidentModel {
                         alias: catalog
                             .data
@@ -212,17 +253,17 @@ pub(crate) async fn get_memory(config: AppConfig) -> Response {
                         in_use: entry.in_use,
                         bytes: weights_bytes,
                         weights_bytes: demand.weights_bytes,
-                        projector_bytes: None,
-                        kv_bytes: None,
+                        projector_bytes: demand.projector_bytes,
+                        kv_bytes: demand.kv_bytes,
                         scratch_bytes: None,
                         ram_bytes: None,
                         total_bytes: demand.total_bytes,
                         measured: demand.measured,
                         demand_source: demand.demand_source,
-                        // Resident entries have no eviction transition yet in
-                        // their current residency span; the unload routes'
-                        // `"explicit"` reason is the same vocabulary.
-                        eviction_reason: None,
+                        // `Some` only for a transition inside the current
+                        // residency span (a KV-only drop); removals (explicit
+                        // / LRU / expired / conflict) leave the map entirely.
+                        eviction_reason: entry.last_eviction,
                     }
                 })
                 .collect();
@@ -313,7 +354,8 @@ pub(crate) async fn get_running(config: AppConfig) -> Response {
             .residency()
             .into_iter()
             .map(|entry| {
-                let demand = DemandProjection::estimate(
+                let demand = DemandProjection::from_resident(
+                    entry.bytes,
                     catalog
                         .data
                         .iter()
@@ -326,14 +368,14 @@ pub(crate) async fn get_running(config: AppConfig) -> Response {
                     ttl_secs: entry.ttl_secs,
                     pinned: entry.pinned,
                     weights_bytes: demand.weights_bytes,
-                    projector_bytes: None,
-                    kv_bytes: None,
+                    projector_bytes: demand.projector_bytes,
+                    kv_bytes: demand.kv_bytes,
                     scratch_bytes: None,
                     ram_bytes: None,
                     total_bytes: demand.total_bytes,
                     measured: demand.measured,
                     demand_source: demand.demand_source,
-                    eviction_reason: None,
+                    eviction_reason: entry.last_eviction,
                 }
             })
             .collect(),

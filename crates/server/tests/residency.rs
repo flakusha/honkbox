@@ -172,6 +172,9 @@ fn settings(ttl: Duration, max_loaded: usize, pinned: &[&str]) -> SwapSettings {
         llm_max_loaded: max_loaded,
         max_ttl: Duration::from_hours(24),
         pinned: pinned.iter().map(|slug| (*slug).to_owned()).collect(),
+        max_resident_bytes: None,
+        prefix_layout_diagnostics: false,
+        estimator: None,
     }
 }
 

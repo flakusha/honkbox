@@ -562,6 +562,9 @@ fn seeded_swap(slug: &str) -> Arc<swap::SwapManager> {
             llm_max_loaded: 1,
             max_ttl: std::time::Duration::from_secs(3600),
             pinned: std::collections::HashSet::new(),
+            max_resident_bytes: None,
+            prefix_layout_diagnostics: false,
+            estimator: None,
         },
         Arc::new(
             |_: &str,

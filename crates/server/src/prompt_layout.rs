@@ -106,7 +106,7 @@ struct CanonicalBlock<'a> {
     tool_call_id: Option<&'a str>,
 }
 
-fn canonical_block(message: &ChatMessage) -> Result<Vec<u8>, ShadowError> {
+pub(crate) fn canonical_block(message: &ChatMessage) -> Result<Vec<u8>, ShadowError> {
     let block = CanonicalBlock {
         role: &message.role,
         parts: message.content.ordered_parts(),
@@ -123,7 +123,7 @@ fn canonical_block(message: &ChatMessage) -> Result<Vec<u8>, ShadowError> {
     serde_json::to_vec(&block).map_err(|_| ShadowError::Serialization)
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
     let mut hex = String::with_capacity(digest.len() * 2);
     for byte in digest {

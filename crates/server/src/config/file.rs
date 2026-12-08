@@ -250,8 +250,9 @@ pub(super) struct FileJobs {
 }
 
 /// `[swap]` keys: `enabled`, `llm_ttl_secs` (seconds), `llm_max_loaded`
-/// (count), `max_ttl_secs` (seconds), `pin` (slug list); each missing key
-/// keeps its default.
+/// (count), `max_ttl_secs` (seconds), `pin` (slug list),
+/// `max_resident_bytes` (bytes), `prefix_layout_diagnostics` (bool); each
+/// missing key keeps its default.
 #[derive(Debug, Default, Clone, serde::Deserialize)]
 pub(super) struct FileSwap {
     #[serde(default)]
@@ -264,6 +265,10 @@ pub(super) struct FileSwap {
     pub(super) max_ttl_secs: Option<u64>,
     #[serde(default)]
     pub(super) pin: Option<Vec<String>>,
+    #[serde(default)]
+    pub(super) max_resident_bytes: Option<u64>,
+    #[serde(default)]
+    pub(super) prefix_layout_diagnostics: Option<bool>,
 }
 
 /// `[artifacts]` keys (TASK-binary-artifact-api): `max_artifact_bytes` —

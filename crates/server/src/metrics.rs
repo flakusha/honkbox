@@ -12,7 +12,8 @@
 //! counts stay bounded no matter how large the catalog grows —
 //! `honkbox_model_loads_total{kind,reason}` and
 //! `honkbox_model_unloads_total{kind,reason}` are 17 × 3 = 51 series each,
-//! `honkbox_swap_evictions_total{kind}` is 17, and
+//! `honkbox_swap_evictions_total{kind,reason}` is 17 x 6 = 102 (the
+//! closed `api-types::EvictionReason` vocabulary), and
 //! `honkbox_model_load_duration_seconds{kind}` re-uses the existing 11
 //! buckets (17 × 13 lines with `count`/`sum`). The cache counters follow the
 //! same rule: `honkbox_cache_hits_total{kind}` and
@@ -169,10 +170,42 @@ const LOAD_REASONS: [&str; 3] = ["request", "preload", "manual"];
 /// Unload reasons (`ttl` = idle expiry, `evict` = LRU capacity swap-out,
 /// `explicit` = reserved for a future unload endpoint).
 const UNLOAD_REASONS: [&str; 3] = ["ttl", "explicit", "evict"];
+/// Swap-eviction transition reasons (`reason` label of
+/// `honkbox_swap_evictions_total`): the closed
+/// `api-types::EvictionReason` serde names, one for one. Bounded by the
+/// enum — the grid never grows with the catalog.
+const EVICTION_REASONS: [&str; 6] = [
+    "expired",
+    "lru",
+    "bytes_pressure",
+    "kv_only",
+    "explicit",
+    "conflict",
+];
+
+/// Prefix-layout diagnostic outcomes (`outcome` label of
+/// `honkbox_prefix_layout_total`; TASK-llm-prefix-layout-diagnostics).
+/// Four fixed labels: no prompt text, hash, or cache key reaches a label.
+const PREFIX_OUTCOMES: [&str; 4] = ["hit", "miss", "identity_incomplete", "excluded_attached"];
+
+/// Outcome of one rendered-prefix layout observation.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum PrefixOutcome {
+    /// A cached prefix was matched.
+    Hit,
+    /// No cached prefix matched.
+    Miss,
+    /// The verified identity was missing (a diagnostic miss).
+    IdentityIncomplete,
+    /// The backend has no local token/prefix instrumentation.
+    ExcludedAttached,
+}
 
 const KIND_SLOTS: usize = KIND_LABELS.len();
 const LOAD_REASON_SLOTS: usize = LOAD_REASONS.len();
 const UNLOAD_REASON_SLOTS: usize = UNLOAD_REASONS.len();
+const EVICTION_REASON_SLOTS: usize = EVICTION_REASONS.len();
+const PREFIX_OUTCOME_SLOTS: usize = PREFIX_OUTCOMES.len();
 
 /// GC removal reasons (`reason` label of the two GC counters below).
 const GC_REASONS: [&str; 4] = ["expired", "size_cap", "part_sweep", "temp_sweep"];
@@ -275,6 +308,17 @@ fn load_reason_slot(reason: LoadReason) -> usize {
     }
 }
 
+fn eviction_reason_slot(reason: honkbox_api_types::EvictionReason) -> usize {
+    match reason {
+        honkbox_api_types::EvictionReason::Expired => 0,
+        honkbox_api_types::EvictionReason::Lru => 1,
+        honkbox_api_types::EvictionReason::BytesPressure => 2,
+        honkbox_api_types::EvictionReason::KvOnly => 3,
+        honkbox_api_types::EvictionReason::Explicit => 4,
+        honkbox_api_types::EvictionReason::Conflict => 5,
+    }
+}
+
 fn unload_reason_slot(reason: UnloadReason) -> usize {
     match reason {
         UnloadReason::Ttl => 0,
@@ -365,9 +409,15 @@ static MODEL_LOADS: LazyLock<[[AtomicU64; LOAD_REASON_SLOTS]; KIND_SLOTS]> =
 static MODEL_UNLOADS: LazyLock<[[AtomicU64; UNLOAD_REASON_SLOTS]; KIND_SLOTS]> =
     LazyLock::new(|| [const { [const { AtomicU64::new(0) }; UNLOAD_REASON_SLOTS] }; KIND_SLOTS]);
 
-/// `swap_evictions_total` cells: `[kind]` (capacity-driven swap-outs).
-static SWAP_EVICTIONS: LazyLock<[AtomicU64; KIND_SLOTS]> =
-    LazyLock::new(|| [const { AtomicU64::new(0) }; KIND_SLOTS]);
+/// `swap_evictions_total` cells: `[kind][eviction reason]` (the closed
+/// `EvictionReason` vocabulary — LRU swap-outs, byte-pressure trims,
+/// KV-only drops, explicit unloads, conflicts, TTL expiries).
+static SWAP_EVICTIONS: LazyLock<[[AtomicU64; EVICTION_REASON_SLOTS]; KIND_SLOTS]> =
+    LazyLock::new(|| [const { [const { AtomicU64::new(0) }; EVICTION_REASON_SLOTS] }; KIND_SLOTS]);
+
+/// Prefix-layout diagnostic observations by outcome (`[outcome]`).
+static PREFIX_LAYOUT: LazyLock<[AtomicU64; PREFIX_OUTCOME_SLOTS]> =
+    LazyLock::new(|| [const { AtomicU64::new(0) }; PREFIX_OUTCOME_SLOTS]);
 
 /// `cache_hits_total` cells: `[kind]` (a request served from a resident
 /// pipeline - nothing was loaded).
@@ -507,9 +557,23 @@ pub(crate) fn note_model_unload(kind: ModelKind, reason: UnloadReason) {
     MODEL_UNLOADS[kind_slot(kind)][unload_reason_slot(reason)].fetch_add(1, Ordering::Relaxed);
 }
 
-/// Count one capacity-driven eviction (call at the LRU swap-out site).
-pub(crate) fn note_swap_eviction(kind: ModelKind) {
-    SWAP_EVICTIONS[kind_slot(kind)].fetch_add(1, Ordering::Relaxed);
+/// Count one swap eviction/drop transition by reason (call at every
+/// removal site and at each KV-only drop; the reason label is the closed
+/// `EvictionReason` vocabulary).
+pub(crate) fn note_swap_eviction(kind: ModelKind, reason: honkbox_api_types::EvictionReason) {
+    SWAP_EVICTIONS[kind_slot(kind)][eviction_reason_slot(reason)].fetch_add(1, Ordering::Relaxed);
+}
+
+/// Count one rendered-prefix layout observation (call at the diagnostic
+/// capture; the `outcome` label is one of four fixed values).
+pub(crate) fn note_prefix_layout(outcome: PrefixOutcome) {
+    let slot = match outcome {
+        PrefixOutcome::Hit => 0,
+        PrefixOutcome::Miss => 1,
+        PrefixOutcome::IdentityIncomplete => 2,
+        PrefixOutcome::ExcludedAttached => 3,
+    };
+    PREFIX_LAYOUT[slot].fetch_add(1, Ordering::Relaxed);
 }
 
 /// Count one admitted job of the given kind. The label is the closed
@@ -649,13 +713,29 @@ fn push_swap_families(out: &mut String) {
     push_family(
         out,
         "honkbox_swap_evictions_total",
-        "Pipelines evicted for LRU capacity (swap-outs) by kind.",
+        "Swap evictions and KV-only drops by kind and transition reason.",
         "counter",
     );
-    for (kind, cell) in KIND_LABELS.iter().zip(SWAP_EVICTIONS.iter()) {
+    for (kind, row) in KIND_LABELS.iter().zip(SWAP_EVICTIONS.iter()) {
+        for (reason, cell) in EVICTION_REASONS.iter().zip(row.iter()) {
+            let _ = writeln!(
+                out,
+                "honkbox_swap_evictions_total{{kind=\"{kind}\",reason=\"{reason}\"}} {}",
+                cell.load(Ordering::Relaxed)
+            );
+        }
+    }
+
+    push_family(
+        out,
+        "honkbox_prefix_layout_total",
+        "Rendered-prefix layout diagnostic observations by outcome.",
+        "counter",
+    );
+    for (outcome, cell) in PREFIX_OUTCOMES.iter().zip(PREFIX_LAYOUT.iter()) {
         let _ = writeln!(
             out,
-            "honkbox_swap_evictions_total{{kind=\"{kind}\"}} {}",
+            "honkbox_prefix_layout_total{{outcome=\"{outcome}\"}} {}",
             cell.load(Ordering::Relaxed)
         );
     }

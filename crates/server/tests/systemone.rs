@@ -135,6 +135,9 @@ fn swap_manager() -> Arc<SwapManager> {
             llm_max_loaded: 2,
             max_ttl: Duration::from_hours(24),
             pinned: std::collections::HashSet::new(),
+            max_resident_bytes: None,
+            prefix_layout_diagnostics: false,
+            estimator: None,
         },
         stub_loader(),
     ))

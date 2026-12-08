@@ -135,6 +135,9 @@ fn settings_clone_roundtrip() {
         llm_max_loaded: 1,
         max_ttl: Duration::from_hours(24),
         pinned: HashSet::from(["llm:pin.gguf".to_owned()]),
+        max_resident_bytes: None,
+        prefix_layout_diagnostics: false,
+        estimator: None,
     };
     let cloned = settings.clone();
     assert_eq!(cloned.llm_ttl, settings.llm_ttl);
@@ -149,6 +152,9 @@ fn keep_alive_manager() -> SwapManager {
         llm_max_loaded: 2,
         max_ttl: Duration::from_secs(60),
         pinned: HashSet::new(),
+        max_resident_bytes: None,
+        prefix_layout_diagnostics: false,
+        estimator: None,
     };
     let loader: LlmLoader = Arc::new(|_, _| {
         Ok(Arc::new(honkbox_llm_worker::StubLlm::default()) as Arc<dyn LlmPipeline>)
