@@ -15,7 +15,10 @@ pub use load_plan::LlmLoadPlan;
 pub use prefix_kv::{PrefixKvConfig, PrefixKvStore};
 pub use spec_decode::{DraftDepth, SpecDecodeRequest, SpecDecodeSettings, SpecStats, SpecType};
 
-use llama_cpp_4::chat::json_schema_to_grammar;
+/// Schema→GBNF conversion is part of the constrained-output contract
+/// (`REQ-3`); the eval harness (and the server) use the same call the
+/// backends make, never a divergent copy.
+pub use llama_cpp_4::chat::json_schema_to_grammar;
 use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -583,6 +586,30 @@ impl fmt::Display for LlmError {
 }
 
 impl std::error::Error for LlmError {}
+
+/// The one fail-closed vision refusal (`REQ-8`): message text names the
+/// missing mmproj projector / text-only model limitation (and, for a
+/// non-`vision` build, the compiled-out feature) — never a silent text
+/// reply where an image was attached.
+pub const VISION_REFUSAL: &str = "image content requires an mmproj projector; this model is text-only (or this build lacks the llm-worker `vision` feature)";
+
+/// Fail-closed vision gate shared by every backend (`REQ-8`): a request
+/// whose messages carry image attachments on a pipeline without a
+/// multimodal projector is an explicit [`LlmError::Vision`] refusal, never
+/// a flattened or dropped image. `supports_vision` is backend truth: a
+/// loaded mmproj projector on the llama.cpp path, always `false` for the
+/// stub-emulation boundary and non-`vision` builds.
+///
+/// # Errors
+///
+/// [`LlmError::Vision`] with [`VISION_REFUSAL`] whenever images are
+/// present and `supports_vision` is `false`.
+pub fn validate_vision_input(supports_vision: bool, req: &ChatRequest) -> Result<(), LlmError> {
+    if supports_vision || req.messages.iter().all(|m| m.images.is_empty()) {
+        return Ok(());
+    }
+    Err(LlmError::Vision(VISION_REFUSAL.to_owned()))
+}
 
 /// Per-request cancellation token for [`LlmPipeline::complete_stream_cancellable`].
 ///

@@ -4,11 +4,12 @@
 use super::spec_decode::{SpecDecodeRequest, SpecDecodeSettings};
 use super::{
     AbortState, ChatRequest, ChatResponse, KvQuant, LlmError, LlmOptions, LlmPipeline, Role,
-    TokenizeRequest, TokenizeResult, ToolCallOut, clamp_n_ctx, duration_ms,
+    TokenizeRequest, TokenizeResult, ToolCallOut, VISION_REFUSAL, clamp_n_ctx, duration_ms,
     kv_cache_bytes_per_token, kv_spill,
     kv_spill::SpillFile,
     prefix_kv,
     speculative::{DraftOutcome, SpeculativeHook, Token as SpecToken},
+    validate_vision_input,
 };
 use llama_cpp_4::chat::{
     ChatApplyParams, ChatParams, ChatTemplates, ToolChoice, json_schema_to_grammar,
@@ -955,10 +956,11 @@ impl LlamaCppLlm {
         prompt: &str,
         req: &ChatRequest,
     ) -> Result<(i32, usize, u64), LlmError> {
+        validate_vision_input(self.mtmd.is_some(), req)?;
         let Some(mtmd) = self.mtmd.as_ref() else {
-            return Err(LlmError::Vision(
-                "image content requires an mmproj projector; this model is text-only".to_owned(),
-            ));
+            // The gate above guarantees `Some` here; this arm keeps the
+            // compiler happy without a panic path.
+            return Err(LlmError::Vision(VISION_REFUSAL.to_owned()));
         };
         let mut mtmd = mtmd
             .lock()
@@ -1013,10 +1015,7 @@ impl LlamaCppLlm {
         // Signature parity with the `vision` variant keeps the call site
         // cfg-free; `self` is deliberately unused here.
         let _ = self;
-        Err(LlmError::Vision(
-            "this build has no vision support (llm-worker `vision` feature off; vendor link caveat, see Cargo.toml)"
-                .to_owned(),
-        ))
+        validate_vision_input(false, _req)
     }
 
     /// The llama.cpp context params: the (clamped) context size, the
@@ -1255,6 +1254,14 @@ impl LlamaCppLlm {
         let plan = self.plan_prompt(req)?;
 
         let n_images: usize = req.messages.iter().map(|m| m.images.len()).sum();
+        // Fail-closed vision gate (REQ-8) BEFORE any context/eval work: an
+        // image request on a text-only model (or a non-`vision` build) is
+        // the explicit `Vision` refusal, never silent text.
+        #[cfg(feature = "vision")]
+        let supports_vision = self.mtmd.is_some();
+        #[cfg(not(feature = "vision"))]
+        let supports_vision = false;
+        validate_vision_input(supports_vision, req)?;
         // Model-based speculative decoding (TASK-llm-speculative-model-draft):
         // resolved against compiled truth + config + the request knob before
         // any hook/context work; the plain path below stays byte-for-byte

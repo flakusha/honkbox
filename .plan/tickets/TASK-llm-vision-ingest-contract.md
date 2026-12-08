@@ -1,6 +1,6 @@
 # TASK: Vision-ingest tested contract (fixture + mmproj-less refusal)
 
-Status: proposed
+Status: in-progress
 Priority: P2
 Epic: epic-llm-expansion
 Owner: unassigned
@@ -25,5 +25,46 @@ Requirement pattern from `Niko1221/Strata` (MIT), which ships optional image inp
 - [ ] mmproj-less refusal names the model limitation; no vision inference is faked by the stub beyond its existing emulation.
 - [ ] No GPU, checkpoint, download, or network fetch in any test.
 
+## Outcome (llm-worker-contracts, 2026-12-08)
+
+Implemented in `crates/llm-worker/tests/vision_ingest_contract.rs` with a tiny embedded
+70-byte valid 1x1 transparent PNG (no binary fixture file, no download).
+
+- New shared fail-closed gate `llm_worker::validate_vision_input(supports_vision, req)`
+  plus `VISION_REFUSAL` (lib.rs): any message carrying image attachments on a pipeline
+  without a multimodal projector is an explicit `LlmError::Vision` naming the mmproj /
+  text-only limitation (and the compiled-out `vision` feature on non-`vision` builds).
+  `LlamaCppLlm::run` now calls it BEFORE any context/eval work (fail fast), and both
+  `eval_images` variants reuse it, so the refusal message is one convention everywhere.
+- `mmproj_less_refusal_names_model_limitation`: proves the gate refuses with
+  `LlmError::Vision`, Display naming `mmproj` and `text-only`; stays a no-op for a
+  vision-capable pipeline and for image-free requests. The stub keeps its documented
+  emulation (accepted, canned text) — no vision inference is faked beyond that.
+- `feature_disabled_build_refuses_images_honestly` (`#[cfg(not(feature = "vision"))]`)
+  asserts the feature-off build refuses honestly; `vision_feature_compiled_gate_
+  accepts_declared_support` (`#[cfg(feature = "vision")]`) is the feature-on assertion.
+- `load_refuses_missing_mmproj_naming_the_projector`: pre-weight guard (no GPU, no
+  weights, no backend init) — a configured-but-missing mmproj fails at `load` naming
+  the projector file.
+- `vision_ingest_real_weights_fixture` (`#[cfg(feature = "vision")]`, `#[ignore]`):
+  tiny PNG + canned question through a real `LlamaCppLlm` (`n_gpu_layers: 0`, CPU).
+  With `HONKBOX_EVAL_LLM_MMPROJ` set the full projector ingest/splice/eval path runs;
+  without it the REAL text-only `Vision` refusal is asserted against real weights.
+  Absent `HONKBOX_EVAL_LLM_MODEL` = honest printed skip.
+
+### Verification commands (owed; lane was CODEGEN-ONLY, no cargo run here)
+
+    cargo test --locked -p honkbox-llm-worker
+    cargo test --locked -p honkbox-llm-worker --features vision   # feature-on cfg tests
+    cargo test --locked -p honkbox-llm-worker --features vision -- --ignored   # real-weights fixture; needs HONKBOX_EVAL_LLM_MODEL
+
+### Risks
+
+- The `#[cfg(feature = "vision")]` tests are compiled only under `--features vision`;
+  the default-feature gate run (`cargo test --locked -p honkbox-llm-worker`) exercises
+  the refusal + missing-mmproj guards but not the vision-compiled cfg arm.
+- No cargo gate was run in this lane (box busy); fmt/dprint/git-diff-check are clean
+  and the code paths reuse the existing refusal seam, but first `cargo test` should
+  confirm compile + assertions.
 
 git issue: 9924d87

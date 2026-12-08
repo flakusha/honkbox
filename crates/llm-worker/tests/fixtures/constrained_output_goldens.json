@@ -1,0 +1,108 @@
+{
+  "$comment": "Constrained-output eval goldens (TASK-llm-constrained-output-eval). Each entry pins the deterministic StubLlm `json_schema` reply at temperature 0: `canonical_json` is the parsed reply re-serialized (sorted keys, compact) and `sha256` is its SHA-256 over the UTF-8 bytes. See tests/constrained_output_eval.rs; a mismatch names the prompt id and both hashes.",
+  "prompt_set": [
+    {
+      "id": "flat-object",
+      "prompt": "List the artifact name and count.",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string" },
+          "count": { "type": "integer" }
+        }
+      }
+    },
+    {
+      "id": "nested-object",
+      "prompt": "Summarize with a label and metadata.",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "label": { "type": "string" },
+          "meta": {
+            "type": "object",
+            "properties": { "inner": { "type": "string" } }
+          }
+        }
+      }
+    },
+    {
+      "id": "enum-field",
+      "prompt": "Report the build status.",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "status": { "type": "string", "enum": ["alpha", "beta", "gamma"] }
+        }
+      }
+    },
+    {
+      "id": "required-array",
+      "prompt": "List required tags.",
+      "schema": {
+        "type": "object",
+        "required": ["tags"],
+        "properties": {
+          "tags": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    },
+    {
+      "id": "numeric-boolean",
+      "prompt": "Is it ok and what is the score?",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "ok": { "type": "boolean" },
+          "score": { "type": "number" }
+        }
+      }
+    },
+    {
+      "id": "mixed-enum-number",
+      "prompt": "Pick a mode and give the ratio.",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "mode": { "type": "string", "enum": ["fast", "slow"] },
+          "ratio": { "type": "number" }
+        }
+      }
+    },
+    {
+      "id": "generic-fallback",
+      "prompt": "describe the thing",
+      "schema": { "type": "object" }
+    }
+  ],
+  "goldens": {
+    "flat-object": {
+      "canonical_json": "{\"count\":0,\"name\":\"stub\"}",
+      "sha256": "945506f037e854c22035602832044634fc5841688c5d261a77229311d71f08f9"
+    },
+    "nested-object": {
+      "canonical_json": "{\"label\":\"stub\",\"meta\":\"stub\"}",
+      "sha256": "3a656c77a3b1ee2f57b7ea43ee26139864d8c02e324d1203b890ef793ab637b7"
+    },
+    "enum-field": {
+      "canonical_json": "{\"status\":\"stub\"}",
+      "sha256": "1d91f4a02e4deff366ea730114b4cdf0bda70dfd414513c75ad3eea6ffe6f074"
+    },
+    "required-array": {
+      "canonical_json": "{\"tags\":\"stub\"}",
+      "sha256": "89fdb9e3ce85ee0cb0ba995d946d4dfb5e6a16ee2a84f84fcb44c61f5f86482e"
+    },
+    "numeric-boolean": {
+      "canonical_json": "{\"ok\":true,\"score\":0}",
+      "sha256": "059d0472161e52135a5a11c7df7abf2c06bb09d862fce2cbbe1e8ce3e81ded1e"
+    },
+    "mixed-enum-number": {
+      "canonical_json": "{\"mode\":\"stub\",\"ratio\":0}",
+      "sha256": "4a82da8701dcbf9ac99403ba6b29d5ef17dc94e7e7041354a671e7882175cd19"
+    },
+    "generic-fallback": {
+      "canonical_json": "{\"reply\":\"stub reply to: describe the thing\"}",
+      "sha256": "1fc44fc873f8caa448824dd99f5092f225ddaae98cf5ff8d94756f004ad7acb6"
+    }
+  }
+}

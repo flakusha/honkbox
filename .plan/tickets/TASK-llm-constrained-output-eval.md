@@ -1,6 +1,6 @@
 # TASK: Constrained-output eval with checked-in goldens
 
-Status: proposed
+Status: in-progress
 Priority: P2
 Epic: epic-llm-expansion
 Owner: unassigned
@@ -25,5 +25,42 @@ Parity-by-benchmark practice from `Niko1221/Strata` (MIT, GSM8K/MMLU-Pro parity 
 - [ ] Sampler-extremes test proves grammar validity is preserved.
 - [ ] No GPU, checkpoint, download, or network in any test.
 
+## Outcome (llm-worker-contracts, 2026-12-08)
+
+Implemented in `crates/llm-worker/tests/constrained_output_eval.rs` plus the checked-in
+fixture `crates/llm-worker/tests/fixtures/constrained_output_goldens.json` (zero new
+dependencies; a pure-std SHA-256 lives inside the test file).
+
+- Fixed prompt set of 7 schemas (flat object, nested object, enum-constrained field,
+  required array, numeric/boolean, enum+number, generic fallback) run through `StubLlm`
+  at `temperature: Some(0.0)` with `json_schema` forcing. Each reply is canonicalized
+  (parse + re-serialize, sorted keys, compact) and compared to the golden
+  `canonical_json` AND its SHA-256; a mismatch panics naming the prompt id, the expected
+  and actual canonical JSON, and both hashes.
+- `sampler_extremes_keep_grammar_valid_and_output_schema_conformant` crosses every
+  prompt-set schema with 7 sampler extremes (`temperature 0.0` / `2.0`, `top_p 0.01` /
+  `1.0`, `top_k 1` / `200`, combined extremes), asserting a non-empty `root`-bearing
+  GBNF conversion and an independently-oracled schema-shaped stub reply per extreme.
+- `real_backend_eval_matches_schema_contract` (`#[ignore]`) runs the same prompt set
+  against `LlamaCppLlm` when `HONKBOX_EVAL_LLM_MODEL` is set (`n_gpu_layers: 0`, CPU,
+  no GPU/network); an absent env var is an honest printed skip. Real replies are
+  schema-conformance-checked, not hash-pinned (real samples are not deterministic);
+  goldens stay stub-only, exactly as the stub contract demands.
+- `json_schema_to_grammar` is now re-exported from the crate root so the eval harness
+  uses the same conversion call the backends make (it was crate-private before).
+
+### Verification commands (owed; lane was CODEGEN-ONLY, no cargo run here)
+
+    cargo test --locked -p honkbox-llm-worker
+    cargo test --locked -p honkbox-llm-worker -- --ignored   # opt-in real-backend eval; needs HONKBOX_EVAL_LLM_MODEL
+
+### Risks
+
+- The golden SHA-256 strings were computed statically from the deterministic stub
+  contract (`stub_constrained_text` + `stub_property_value`, sorted-key compact
+  serialization) and hashed with `sha256sum` outside cargo. They MUST be verified and
+  locked on the first `cargo test` run; the test pinpoints any drift per prompt id.
+- Golden drift is intentional-change detection, not a bug: if the stub JSON contract
+  changes on purpose, re-lock `constrained_output_goldens.json`.
 
 git issue: 33ad043
