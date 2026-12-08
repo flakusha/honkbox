@@ -46,6 +46,41 @@ serves image input on models with a sibling mmproj projector.
 `--no-default-features` builds a text-only server where image parts get
 the named `vision_unsupported` 400 — never a silently flattened image.
 
+### Shortlist multimodal families
+
+The catalog uses one rule for every family: a chat-capable LLM with a sibling
+`mmproj*.gguf` advertises image input when this build compiles `llm-vision`.
+No per-model allowlist is involved. The published headers carry these
+identities and licenses:
+
+| Family (`general.architecture`) | Header license | Advertised input | Evidence / caveat |
+|---|---|---|---|
+| gemma-4 E2B / E4B (`gemma4`) | `apache-2.0` (Gemma 4 license link) | text; image with a sibling `mmproj*.gguf` | The E4B projector header also declares an audio encoder, but no vendored llama.cpp audio-input path has been smoked; audio is **not** advertised. |
+| Qwen3.8-27B (`qwen35`) | `apache-2.0` | text; image with a sibling `mmproj*.gguf` | Vision follows sibling discovery only. |
+| Qwen4-35B-A3B (`qwen4exp`) | `apache-2.0` | text; image with a sibling `mmproj*.gguf` | Vision follows sibling discovery only. |
+| LFM3-Omni-2B (`lfm3`) | `other` (`lfm1.0`) | text; image with a sibling `mmproj*.gguf` | The projector header declares an audio encoder, but engine support is UNVERIFIED; audio is **not** advertised. |
+
+A build without `llm-vision` reports no image input for any row. Treat audio
+input for these families as unavailable through honkbox until a real-model
+smoke records it; the `/v1/audio/*` routes are separate STT/TTS surfaces.
+
+## Context and KV-cache guidance
+
+`honkbox models show` prints a `KV GUIDANCE (24G / 12G)` column. Each tier
+reports a context bound and a KV cache element type that fit that VRAM
+envelope, or `none` when the weights leave no room or the header lacks the
+geometry needed for an estimate. The estimate uses layer count, KV heads and
+KV dimensions from the model header, reserves room for runtime buffers, and
+prefers higher fidelity only when the model's native context still fits.
+
+This is advice, not enforcement: honkbox never silently truncates a
+request's context or changes its KV type. The server applies exactly the
+KV quant type it was configured with, and a request outside the advertised
+capability is refused by name. For large-context models on a 24 GB card, a
+quantized KV type with a smaller context often fits where `f16` at the
+native context does not; the printed bound is the largest honest one for
+the chosen type. The 12 GB tier is useful for the small models; for a large
+model it normally reports `none`.
 ## Audio formats & translation
 
 `/v1/audio/transcriptions`

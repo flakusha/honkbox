@@ -55,6 +55,114 @@ impl SpecType {
     }
 }
 
+/// A draft/target pairing seen in the 2026-H2 shortlist survey. The
+/// registry classifies the draft GGUF; this enum is the worker-side
+/// admission key. Every pairing is either accepted or loudly refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DraftPairing {
+    /// ggml-org Qwen4 MTP sidecar (`qwen4exp` arch + `nextn_predict_layers`).
+    Qwen4MtpSidecar,
+    /// Mistral-Small-4 EAGLE draft pair.
+    MistralEagle,
+    /// z-lab DFlash2 sidecar (`dflash` arch, `dflash2` file-name token).
+    Dflash2,
+    /// NVIDIA-issued tiny draft pair (e.g. Qwen3.5-4B target).
+    NvidiaDraftPair,
+}
+
+impl DraftPairing {
+    /// All surveyed pairings, stable wire/documentation order.
+    pub const ALL: [Self; 4] = [
+        Self::Qwen4MtpSidecar,
+        Self::MistralEagle,
+        Self::Dflash2,
+        Self::NvidiaDraftPair,
+    ];
+
+    /// Short stable label for logs and the operator matrix.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Qwen4MtpSidecar => "qwen4-mtp-sidecar",
+            Self::MistralEagle => "mistral-eagle",
+            Self::Dflash2 => "dflash2",
+            Self::NvidiaDraftPair => "nvidia-draft-pair",
+        }
+    }
+
+    /// Spec mechanism this pairing needs, if this worker wires it.
+    #[must_use]
+    pub fn spec_type(self) -> Option<SpecType> {
+        match self {
+            Self::Qwen4MtpSidecar => None,
+            Self::MistralEagle | Self::NvidiaDraftPair => Some(SpecType::Eagle3),
+            Self::Dflash2 => Some(SpecType::Dflash),
+        }
+    }
+}
+
+/// Admission result for one draft pairing: accepted with the mechanism, or
+/// refused with a reason that names the missing configuration/unsupported
+/// wiring. There is no third, silent-fallback state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PairingDecision {
+    /// The worker can wire this pairing with the configured settings.
+    Accepted(SpecType),
+    /// Refused; the string is the actionable reason.
+    Refused(&'static str),
+}
+
+impl PairingDecision {
+    /// Whether the pairing is admitted.
+    #[must_use]
+    pub fn is_accepted(self) -> bool {
+        matches!(self, Self::Accepted(_))
+    }
+
+    /// The refusal reason, when refused.
+    #[must_use]
+    pub fn reason(self) -> Option<&'static str> {
+        match self {
+            Self::Refused(reason) => Some(reason),
+            Self::Accepted(_) => None,
+        }
+    }
+}
+
+/// Decide whether `settings` can serve `pairing`.
+///
+/// Qwen4 MTP sidecars are separate draft GGUFs; this worker wires only a
+/// built-in MTP head (type `mtp` on the target) or EAGLE3/DFlash draft-model
+/// sessions, so a sidecar is loudly refused rather than misrouted. The other
+/// pairings require their mechanism and a configured `draft_model`; a miss
+/// names the setting instead of falling back to plain decoding.
+#[must_use]
+pub fn accept_pairing(pairing: DraftPairing, settings: &SpecDecodeSettings) -> PairingDecision {
+    if pairing == DraftPairing::Qwen4MtpSidecar {
+        return PairingDecision::Refused(
+            "Qwen4 MTP sidecar is a separate draft GGUF; this worker wires only a built-in MTP head (type=mtp on the target) or eagle3/dflash draft_model sessions",
+        );
+    }
+    let Some(expected) = pairing.spec_type() else {
+        return PairingDecision::Refused("unsupported draft pairing");
+    };
+    if settings.spec_type != expected {
+        return PairingDecision::Refused(match pairing {
+            DraftPairing::MistralEagle | DraftPairing::NvidiaDraftPair => {
+                "Mistral/NVIDIA draft pairs require [llm.spec_decode] type = eagle3"
+            }
+            DraftPairing::Dflash2 => "DFlash2 drafts require [llm.spec_decode] type = dflash",
+            DraftPairing::Qwen4MtpSidecar => "unsupported draft pairing",
+        });
+    }
+    if settings.draft_model.is_none() {
+        return PairingDecision::Refused(
+            "[llm.spec_decode] draft_model must name the separate draft GGUF; no silent fallback",
+        );
+    }
+    PairingDecision::Accepted(expected)
+}
+
 /// The configured speculative-decoding knobs (`[llm] spec_decode`,
 /// `LlmOptions::spec_decode`). `None` = off; the generation loop is then
 /// byte-for-byte the plain path.
@@ -72,8 +180,8 @@ pub struct SpecDecodeSettings {
     /// `0.0` after upstream #23269).
     pub p_min: f32,
     /// Separate draft GGUF for [`SpecType::Eagle3`]/[`SpecType::Dflash`].
-    /// Absent with those types: fall back to MTP when the model has a
-    /// built-in head, else run without speculative decoding.
+    /// Absent with those types: the request is refused with a named error.
+    /// There is no silent fallback to MTP or to the plain decode loop.
     pub draft_model: Option<PathBuf>,
 }
 
@@ -250,5 +358,58 @@ mod tests {
             accepted: 3,
         };
         assert!((stats.acceptance() - 0.75).abs() < 1e-6);
+    }
+
+    fn settings(spec_type: SpecType, with_draft: bool) -> SpecDecodeSettings {
+        SpecDecodeSettings {
+            spec_type,
+            n_draft_max: 4,
+            n_min: 0,
+            p_min: 0.0,
+            draft_model: with_draft.then(|| PathBuf::from("draft.gguf")),
+        }
+    }
+
+    #[test]
+    fn every_surveyed_pairing_is_accepted_or_loud_refused() {
+        assert_eq!(DraftPairing::ALL.len(), 4);
+        for pairing in DraftPairing::ALL {
+            let settings = settings(pairing.spec_type().unwrap_or(SpecType::Mtp), true);
+            let decision = accept_pairing(pairing, &settings);
+            match pairing {
+                DraftPairing::Qwen4MtpSidecar => {
+                    let reason = decision.reason().expect("sidecar is refused");
+                    assert!(reason.contains("separate draft GGUF"), "{reason}");
+                    assert!(!decision.is_accepted());
+                }
+                _ => {
+                    assert_eq!(
+                        decision,
+                        PairingDecision::Accepted(pairing.spec_type().expect("has a type"))
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn missing_or_mismatched_settings_refuse_without_fallback() {
+        let mismatch = accept_pairing(DraftPairing::Dflash2, &settings(SpecType::Eagle3, true));
+        assert_eq!(
+            mismatch,
+            PairingDecision::Refused("DFlash2 drafts require [llm.spec_decode] type = dflash")
+        );
+        let no_draft = accept_pairing(
+            DraftPairing::MistralEagle,
+            &settings(SpecType::Eagle3, false),
+        );
+        let reason = no_draft.reason().expect("missing draft_model is refused");
+        assert!(reason.contains("draft_model"), "{reason}");
+        assert!(reason.contains("no silent fallback"), "{reason}");
+        let nvidia = accept_pairing(
+            DraftPairing::NvidiaDraftPair,
+            &settings(SpecType::Eagle3, true),
+        );
+        assert_eq!(nvidia, PairingDecision::Accepted(SpecType::Eagle3));
     }
 }

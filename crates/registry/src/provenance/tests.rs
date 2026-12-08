@@ -27,6 +27,8 @@ fn gguf(name: &str, arch: &str) -> ModelFileMetadata {
         general_type: None,
         file_type: None,
         quantization_version: None,
+        arch: None,
+        geometry: None,
     })
 }
 

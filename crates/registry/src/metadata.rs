@@ -13,6 +13,14 @@ use std::collections::BTreeMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
+#[path = "metadata/arch.rs"]
+pub mod arch;
+#[path = "metadata/geometry.rs"]
+mod geometry;
+
+pub use arch::ArchMetadata;
+pub use geometry::Geometry;
+
 /// GGUF header summary.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct GgufMetadata {
@@ -42,6 +50,17 @@ pub struct GgufMetadata {
     /// byte-identical omission rule as `file_type`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub quantization_version: Option<u32>,
+    /// `<arch>.*` block facts and the first tensor block — what tells an MTP
+    /// sidecar from a chat model. `None` when nothing was captured (no
+    /// architecture, or only keys this probe ignores), so such headers
+    /// serialize as before.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub arch: Option<ArchMetadata>,
+    /// `<arch>.*` attention geometry (KV heads and dimensions) used by
+    /// KV-cache guidance. Absent when no scalar geometry key was captured,
+    /// so existing headers serialize without a new field.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub geometry: Option<Geometry>,
 }
 
 impl GgufMetadata {
@@ -255,23 +274,45 @@ fn probe_gguf(path: &Path) -> Option<GgufMetadata> {
         return None;
     }
     let tensor_count = read_u64(&mut file)?;
-    let kv_count = read_u64(&mut file)?.min(GGUF_MAX_KVS);
+    let kv_total = read_u64(&mut file)?;
+    // Capping the walk, or any value that ends it early, leaves the cursor
+    // short of the tensor infos, which are then not read.
+    let mut tensor_infos_reachable = kv_total <= GGUF_MAX_KVS;
     let mut name: Option<String> = None;
     let mut architecture: Option<String> = None;
     let mut general_type: Option<String> = None;
     let mut file_type: Option<u64> = None;
     let mut quantization_version: Option<u64> = None;
+    let mut arch = ArchMetadata::default();
+    let mut geometry = Geometry::default();
     // `<arch>.context_length` candidates: the architecture key usually
     // precedes its arch-specific keys, but the pairing is only decided after
     // the walk, so collect (prefix, value) and resolve below.
     let mut context_lengths: Vec<(String, u64)> = Vec::new();
-    for _ in 0..kv_count {
+    for _ in 0..kv_total.min(GGUF_MAX_KVS) {
         let Some(key) = read_gguf_string(&mut file) else {
+            tensor_infos_reachable = false;
             break;
         };
         let Some(value_type) = read_u32(&mut file) else {
+            tensor_infos_reachable = false;
             break;
         };
+        if let Some(captured) = arch.take(architecture.as_deref(), &key, value_type, &mut file) {
+            if !captured {
+                tensor_infos_reachable = false;
+                break;
+            }
+            continue;
+        }
+        if let Some(captured) = geometry.take(architecture.as_deref(), &key, value_type, &mut file)
+        {
+            if !captured {
+                tensor_infos_reachable = false;
+                break;
+            }
+            continue;
+        }
         if let Some(prefix) = key
             .strip_suffix(".context_length")
             .filter(|_| context_lengths.len() < 8)
@@ -284,7 +325,10 @@ fn probe_gguf(path: &Path) -> Option<GgufMetadata> {
             };
             match value {
                 Some(value) => context_lengths.push((prefix.to_owned(), value)),
-                None => break,
+                None => {
+                    tensor_infos_reachable = false;
+                    break;
+                }
             }
             continue;
         }
@@ -309,18 +353,26 @@ fn probe_gguf(path: &Path) -> Option<GgufMetadata> {
             };
             match value {
                 Some(value) => *slot = Some(value),
-                None => break,
+                None => {
+                    tensor_infos_reachable = false;
+                    break;
+                }
             }
         } else if value_type == 8 {
             if let Some(slot) = wanted {
                 match read_gguf_string(&mut file) {
                     Some(value) => *slot = Some(value),
-                    None => break,
+                    None => {
+                        tensor_infos_reachable = false;
+                        break;
+                    }
                 }
             } else if skip_gguf_value(&mut file, 8, 0).is_none() {
+                tensor_infos_reachable = false;
                 break;
             }
         } else if skip_gguf_value(&mut file, value_type, 0).is_none() {
+            tensor_infos_reachable = false;
             break;
         }
     }
@@ -329,6 +381,12 @@ fn probe_gguf(path: &Path) -> Option<GgufMetadata> {
     // unambiguous while several are not (they stay unused rather than
     // guessing).
     let context_length = resolve_context_length(architecture.as_deref(), &context_lengths);
+    let arch = ArchMetadata {
+        first_tensor_block: tensor_infos_reachable
+            .then(|| arch::first_tensor_block(&mut file, tensor_count))
+            .flatten(),
+        ..arch
+    };
     Some(GgufMetadata {
         version,
         tensor_count,
@@ -338,6 +396,8 @@ fn probe_gguf(path: &Path) -> Option<GgufMetadata> {
         general_type,
         file_type,
         quantization_version: quantization_version.and_then(|value| u32::try_from(value).ok()),
+        arch: (arch != ArchMetadata::default()).then_some(arch),
+        geometry: (geometry != Geometry::default()).then_some(geometry),
     })
 }
 

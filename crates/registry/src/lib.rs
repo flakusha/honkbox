@@ -15,6 +15,10 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 pub mod db;
+/// Synthetic GGUF fixtures for tests here and in dependent crates.
+#[cfg(any(test, feature = "test-support"))]
+pub mod fixtures;
+pub mod kv_guidance;
 mod metadata;
 pub mod provenance;
 mod shared_library;
@@ -23,9 +27,13 @@ pub mod split_gguf;
 
 pub use db::env_db_path as registry_db_path;
 pub use db::{AliasRow, DB_ENV, Db, DbError, DbResult, EntryOverride, SCHEMA_VERSION};
+pub use kv_guidance::{KvGuidance, kv_guidance, kv_guidance_for};
 pub use metadata::probe_model_file;
 pub use metadata::probe_quant_label;
-pub use metadata::{GgufMetadata, ModelFileMetadata, SafetensorsMetadata, probe_tensor_count};
+pub use metadata::{
+    ArchMetadata, Geometry, GgufMetadata, ModelFileMetadata, SafetensorsMetadata,
+    probe_tensor_count,
+};
 pub use provenance::{
     CONVERTER_REVISION_MISMATCH, Confidence, ConversionProvenance, CuratedIdentity, IdentityStatus,
     PROBE_VERSION, PROVENANCE_SCHEMA_VERSION, ProvenanceRecord, evaluate, evaluate_converted,
@@ -256,7 +264,9 @@ fn classify_kind(
         {
             return ModelKind::Lora;
         }
-        if root == RootKind::Llm && is_draft_arch(meta.architecture.as_deref()) {
+        if root == RootKind::Llm
+            && (is_draft_arch(meta.architecture.as_deref()) || is_draft_sidecar(meta))
+        {
             return ModelKind::SpeculativeDecoder;
         }
     }
@@ -325,6 +335,19 @@ fn is_draft_arch(architecture: Option<&str>) -> bool {
     })
 }
 
+/// A multi-token-prediction sidecar that reuses its target's architecture id:
+/// the header reserves top blocks (`nextn_predict_layers > 0`) and carries no
+/// trunk tensors (the first `blk.<n>.*` index is above zero). Published Qwen4
+/// MTP sidecars do this with `qwen4exp`, so neither the arch string nor the
+/// file name alone identifies them (see BUG-qwen4-mtp-sidecar-classification).
+fn is_draft_sidecar(meta: &GgufMetadata) -> bool {
+    let Some(arch) = meta.arch.as_ref() else {
+        return false;
+    };
+    arch.nextn_predict_layers.is_some_and(|layers| layers > 0)
+        && arch.first_tensor_block.is_some_and(|block| block > 0)
+}
+
 /// Draft file-name tokens (`LocalAI` sidecar idiom). Token, not substring,
 /// match on separator-split stem pieces: `attempt.safetensors` is not a
 /// draft model.
@@ -334,7 +357,12 @@ fn is_draft_file_name(path: &Path) -> bool {
     };
     stem.to_ascii_lowercase()
         .split(|c: char| !c.is_alphanumeric())
-        .any(|token| matches!(token, "eagle" | "eagle3" | "medusa" | "mtp" | "dflash"))
+        .any(|token| {
+            matches!(
+                token,
+                "eagle" | "eagle3" | "medusa" | "mtp" | "dflash" | "dflash2"
+            )
+        })
 }
 
 /// Safetensors header-only tensor-name cascade (first hit wins). `tensors`
@@ -694,6 +722,8 @@ fn scan_one(
     }
 }
 
+#[cfg(test)]
+mod landscape_tests;
 #[cfg(test)]
 #[path = "tests.rs"]
 mod tests;

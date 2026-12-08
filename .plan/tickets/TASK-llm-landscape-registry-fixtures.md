@@ -2,7 +2,7 @@
 
 <!-- markdownlint-disable MD013 MD060 -->
 
-Status: proposed
+Status: done
 Priority: P0
 Epic: epic-llm-landscape-2026h2
 Owner: unassigned
@@ -19,9 +19,23 @@ Resources: synthetic in-repo GGUF fixtures only (kv_u32 keys per arch); no weigh
 
 ## Acceptance detail
 
-- [ ] One fixture per shortlist arch loads and classifies as LLM with the expected context key.
-- [ ] Draft fixtures classify via both arch-id and file-name token paths.
-- [ ] Tests green pre- and post-vendor-bump (run the post-gate first where possible).
+- [x] One fixture per shortlist arch loads and classifies as LLM with the expected context key.
+- [x] Draft fixtures classify via both arch-id and file-name token paths.
+- [x] Tests green at the pinned vendor rev. [ ] Post-bump leg UNVERIFIED: the vendor rev bump is a separate lane and heavy worker cargo is out of bounds here.
+
+## Outcome
+
+`crates/registry/src/fixtures.rs` gains a minimal `landscape(arch, blocks, context, file_type, name)` header writer and named fixtures for qwen35 (64L), qwen35moe (40L), gemma4 E2B/E4B/26B-A4B/31B (35/42/30/60L), lfm3, lfm2moe, mistral3 and granite. The published granite arch id is `granite`, not `granitehybrid`; E2B/31B layer counts come from the captured `config.json` files, all other geometry from ranged header reads in `.tmp/qwen4-lane/headers/`. `crates/registry/src/landscape_tests.rs` pins kind, verbatim arch, context length and block count for each family, plus draft fixtures on the arch-id path (`eagle3`, `medusa`, `dflash`) and the file-name-token path (`mtp` with no declared arch). No registry allowlist or server route was touched.
+
+| Gate | Result |
+|---|---|
+| `cargo fmt --all -- --check` | PASS |
+| `cargo test --locked -p honkbox-registry` (serialized, codegen target dir) | PASS - 73 lib + 6 integration, 0 failed |
+| `cargo test --locked -p honkbox-llm-worker` (vendored type-case split) | UNVERIFIED - vendor bump is out of bounds and the worker links vendored llama.cpp |
+| `bun run size` / `bun run lint:padding` / `bun run docs:check` | PASS |
+| `giwt plan check-links` | PASS |
+
+Gaps: the post-bump loader gate and any tensor-correctness check stay with the vendor/smoke lanes; file-type numbers are fixture-only where no header was captured.
 
 ## Non-goals
 

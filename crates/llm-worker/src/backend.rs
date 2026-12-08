@@ -155,10 +155,10 @@ type SpecPlan = (SpecDecodeSettings, SpecDecodeRequest);
 #[cfg(feature = "spec-decode")]
 impl LlamaCppLlm {
     /// Resolve the per-request speculative knob against compiled truth and
-    /// the `[llm] spec_decode` default, with the documented fallback:
-    /// EAGLE-3/DFlash without a draft GGUF fall back to MTP when the model
-    /// has a built-in head, else run without speculation. `Mtp` explicitly
-    /// chosen on a head-less model was already refused at load.
+    /// the `[llm] spec_decode` default. EAGLE-3/DFlash without a draft GGUF
+    /// are refused with a named error — no silent fallback to MTP or to the
+    /// plain decode loop. `Mtp` explicitly chosen on a head-less model was
+    /// already refused at load.
     fn resolve_spec(
         &self,
         req: &ChatRequest,
@@ -167,7 +167,7 @@ impl LlamaCppLlm {
         let Some(request) = req.spec_decoding else {
             return Ok(None);
         };
-        let Some(mut settings) = self.opts.spec_decode.clone() else {
+        let Some(settings) = self.opts.spec_decode.clone() else {
             // The capability gate keeps this away; a misdirected request is
             // a named error, never a silent plain run.
             return Err(LlmError::InvalidRequest(
@@ -183,25 +183,22 @@ impl LlamaCppLlm {
                     .to_owned(),
             ));
         }
-        let mtp_head = self.model.n_layer_nextn() > 0;
         match settings.spec_type {
             super::spec_decode::SpecType::Eagle3 | super::spec_decode::SpecType::Dflash
                 if self.spec_draft_model.is_none() =>
             {
-                if mtp_head {
-                    // Documented fallback: no separate draft GGUF -> MTP.
-                    settings.spec_type = super::spec_decode::SpecType::Mtp;
-                } else {
-                    // No draft available at all: run without speculation.
-                    return Ok(None);
-                }
+                return Err(LlmError::InvalidRequest(format!(
+                    "[llm.spec_decode] type = {} needs [llm.spec_decode] draft_model; \
+                     no silent fallback to MTP or plain decoding",
+                    settings.spec_type.label()
+                )));
             }
             _ => {}
         }
         Ok(Some((settings, request)))
     }
 
-    /// Build the draft session for the (fallback-resolved) settings.
+    /// Build the draft session for the resolved settings.
     ///
     /// # Errors
     /// Context or session construction failures surface as
@@ -478,6 +475,7 @@ impl LlamaCppLlm {
 
         let decode_ms = duration_ms(decode_start.elapsed());
         let sampler_ms = duration_ms(sampler_elapsed).min(decode_ms);
+        let millis = duration_ms(start.elapsed()).max(prefill_ms.saturating_add(decode_ms));
 
         // Counters on the response path (mirrors the ngram hook's report):
         // acceptance rate, drafted and accepted totals - no silent

@@ -25,5 +25,9 @@ pub use chat_openai::*;
 mod chat_content_tests;
 
 #[cfg(test)]
+#[path = "../qwen4_chat_parity_tests.rs"]
+mod qwen4_chat_parity_tests;
+
+#[cfg(test)]
 #[path = "../keep_alive_tests.rs"]
 mod keep_alive_tests;

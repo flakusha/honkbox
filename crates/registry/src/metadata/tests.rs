@@ -85,6 +85,8 @@ fn gguf_parses_name_arch_and_skips_arrays() {
             general_type: None,
             file_type: None,
             quantization_version: Some(2),
+            arch: None,
+            geometry: None,
         }))
     );
 }
@@ -170,6 +172,8 @@ fn gguf_absent_quant_fields_serialize_byte_identically() {
         general_type: None,
         file_type: None,
         quantization_version: None,
+        arch: None,
+        geometry: None,
     };
     assert_eq!(
         serde_json::to_string(&meta).expect("serialize gguf metadata"),

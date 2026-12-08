@@ -44,4 +44,5 @@ moe-cache = []
 # without it refuses a configured `[llm] spec_decode` loudly. The ngram
 # hook (`speculative.rs`) stays the draftless path.
 spec-decode = []
+test-support = []
 

@@ -30,7 +30,10 @@ pub(crate) fn models_show(config: Option<PathBuf>, data_dir: Option<PathBuf>, js
                 .expect("serialize models")
         );
     } else {
-        println!("{:<64} {:<6} {:>10}  PATH", "SLUG", "KIND", "SIZE");
+        println!(
+            "{:<64} {:<6} {:>10} {:<30} PATH",
+            "SLUG", "KIND", "SIZE", "KV GUIDANCE (24G / 12G)"
+        );
         for m in &found {
             let kind = match m.root {
                 honkbox_registry::RootKind::Llm => "llm",
@@ -39,14 +42,39 @@ pub(crate) fn models_show(config: Option<PathBuf>, data_dir: Option<PathBuf>, js
                 honkbox_registry::RootKind::Tts => "tts",
                 honkbox_registry::RootKind::Ocr => "ocr",
             };
+            let metadata = honkbox_registry::probe_model_file(&m.path);
+            let guidance = format!(
+                "24G:{} 12G:{}",
+                kv_hint(metadata.as_ref(), m.bytes, 24),
+                kv_hint(metadata.as_ref(), m.bytes, 12)
+            );
             println!(
-                "{:<64} {:<6} {:>10}  {}",
+                "{:<64} {:<6} {:>10} {:<30} {}",
                 m.slug,
                 kind,
                 human_size(m.bytes),
+                guidance,
                 m.path.display()
             );
         }
+    }
+}
+
+/// One guidance cell: a context bound and KV type that fit this VRAM tier,
+/// or `none` when the header lacks geometry or the weights leave no room.
+/// Pure advice only — no request is clamped.
+fn kv_hint(
+    metadata: Option<&honkbox_registry::ModelFileMetadata>,
+    weight_bytes: u64,
+    budget_gib: u64,
+) -> String {
+    match honkbox_registry::kv_guidance_for(
+        metadata,
+        weight_bytes,
+        budget_gib.saturating_mul(1 << 30),
+    ) {
+        Some(guidance) => format!("ctx<={} {}", guidance.context, guidance.kv_quant),
+        None => "none".to_owned(),
     }
 }
 

@@ -1398,3 +1398,236 @@ async fn ash_llm_capabilities_are_honest() {
         "Ash LLM must omit tool-calling capability until implemented: {doc}"
     );
 }
+// FEAT-qwen4-capabilities-advertisement: the capability surface stays
+// architecture-agnostic. The same fixture module the registry/worker gates
+// use is included here by path, so these assertions talk about the same
+// bytes without adding a dev-dependency or a generated file.
+#[path = "../../registry/src/fixtures.rs"]
+mod qwen4_fixtures;
+
+struct Qwen4Root(std::path::PathBuf);
+
+impl Qwen4Root {
+    fn new(files: &[(&str, &[u8])]) -> Self {
+        let dir = std::env::temp_dir().join(format!(
+            "honkbox-qwen4-caps-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        for (name, bytes) in files {
+            let path = dir.join(name);
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+            std::fs::write(&path, bytes).expect("write fixture");
+        }
+        Self(dir)
+    }
+
+    fn catalog(&self) -> ModelCatalog {
+        let found = honkbox_registry::scan_roots(&honkbox_registry::ModelRoots {
+            llm_dirs: vec![self.0.clone()],
+            comfyui_dirs: Vec::new(),
+            stt_dirs: Vec::new(),
+            tts_dirs: Vec::new(),
+            ocr_dirs: Vec::new(),
+        });
+        routes::build_catalog(&found, &routes::ModelBindings::default())
+    }
+}
+
+impl Drop for Qwen4Root {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The published `mmproj-Qwen4-35B-A3B-Q8_0.gguf` header: `clip`/`mmproj`
+/// with a Q8_0 quant number, no weights. Only the sibling name and type
+/// drive the catalog's vision flag.
+fn qwen4_mmproj() -> qwen4_fixtures::GgufHeader {
+    qwen4_fixtures::GgufHeader::new()
+        .str("general.architecture", "clip")
+        .str("general.type", "mmproj")
+        .str("general.name", "Qwen4-35B-A3B")
+        .u32("general.file_type", 7)
+}
+
+#[tokio::test]
+async fn qwen4exp_vision_follows_the_mmproj_sibling_and_build_feature() {
+    let _guard = SLOT_LOCK.lock().await;
+    let main_name = "Qwen4-35B-A3B-Q4_K_M.gguf";
+    let main = qwen4_fixtures::qwen4_35b_a3b().bytes();
+    let projector = qwen4_mmproj().bytes();
+    for with_sibling in [true, false] {
+        let files: Vec<(&str, &[u8])> = if with_sibling {
+            vec![
+                (main_name, main.as_slice()),
+                ("mmproj-Qwen4-35B-A3B-Q8_0.gguf", projector.as_slice()),
+            ]
+        } else {
+            vec![(main_name, main.as_slice())]
+        };
+        let root = Qwen4Root::new(&files);
+        let catalog = root.catalog();
+        assert_eq!(catalog.data.len(), if with_sibling { 2 } else { 1 });
+        let chat = catalog
+            .data
+            .iter()
+            .find(|entry| entry.slug.ends_with(main_name))
+            .expect("chat entry");
+        assert_eq!(chat.kind, ModelKind::Llm);
+        assert!(chat.capabilities.chat);
+        let vision = with_sibling && honkbox_llm_worker::VISION_COMPILED;
+        assert_eq!(chat.capabilities.vision, vision, "sibling={with_sibling}");
+        assert_eq!(chat.modality.input.contains(&"image".to_owned()), vision);
+        if with_sibling {
+            let proj = catalog
+                .data
+                .iter()
+                .find(|entry| entry.slug.contains("mmproj"))
+                .expect("projector entry");
+            assert_eq!(proj.kind, ModelKind::VisionProjector);
+            assert!(!proj.capabilities.chat);
+        }
+        // `models show --json` and `GET /v1/models` print the arch verbatim.
+        let json = serde_json::to_value(chat).expect("serialize catalog entry");
+        assert_eq!(json["metadata"]["architecture"], "qwen4exp");
+        assert_eq!(json["metadata"]["context_length"], 1_048_576u64);
+
+        let app = Arc::new(base_config(
+            catalog,
+            Arc::new(honkbox_sd_core::StubPipeline),
+        ));
+        let doc = get_capabilities(&app).await;
+        assert_eq!(
+            doc["features"]["vision"]["built"],
+            honkbox_llm_worker::VISION_COMPILED
+        );
+        assert_eq!(
+            doc["features"]["vision"]["models"],
+            if vision { 1 } else { 0 },
+            "sibling={with_sibling}"
+        );
+    }
+}
+
+#[test]
+fn qwen4_feature_flags_are_compile_truth_without_an_arch_allowlist() {
+    let configured = honkbox_llm_worker::MoeCacheSettings {
+        bytes: Some(64 << 20),
+        cpu_share: None,
+    };
+    assert!(!routes::moe_cache_feature(false, &configured));
+    assert_eq!(
+        routes::moe_cache_feature(honkbox_llm_worker::MOE_CACHE_COMPILED, &configured),
+        honkbox_llm_worker::MOE_CACHE_COMPILED
+    );
+    assert!(!routes::moe_cache_feature(
+        honkbox_llm_worker::MOE_CACHE_COMPILED,
+        &honkbox_llm_worker::MoeCacheSettings::default()
+    ));
+
+    let modes = routes::spec_decode_modes(routes::SPEC_DECODE_COMPILED, true);
+    if routes::SPEC_DECODE_COMPILED {
+        assert!(modes.contains(&"mtp"), "Qwen4 MTP is a compiled draft mode");
+        assert!(modes.contains(&"dflash"));
+    } else {
+        assert!(modes.is_empty());
+    }
+    assert!(
+        routes::spec_decode_modes(true, false).is_empty(),
+        "a non-llama.cpp backend cannot wire llama.cpp draft sessions"
+    );
+}
+
+// FEAT-llm-landscape-multimodal-capabilities: no per-family allowlist.
+// Vision is lighted by an mmproj sibling and the compile probe only;
+// audio present in a projector header is NOT advertised because no
+// vendored llama.cpp path in this build has been smoked for audio input.
+#[tokio::test]
+async fn landscape_multimodal_capabilities_are_honest() {
+    let _guard = SLOT_LOCK.lock().await;
+    let cases: Vec<(&str, qwen4_fixtures::GgufHeader, &str, &str)> = vec![
+        (
+            "gemma-4-E2B-it-Q4_K_M.gguf",
+            qwen4_fixtures::gemma4_e2b(),
+            "mmproj-gemma-4-E2B-it-Q8_0.gguf",
+            "gemma-4-E2B-it",
+        ),
+        (
+            "gemma-4-E4B-it-Q4_0.gguf",
+            qwen4_fixtures::gemma4_e4b(),
+            "mmproj-gemma-4-E4B-it-Q8_0.gguf",
+            "gemma-4-E4B-it",
+        ),
+        (
+            "Qwen3.8-27B-Q4_K_M.gguf",
+            qwen4_fixtures::qwen35_27b(),
+            "mmproj-Qwen3.8-27B-Q8_0.gguf",
+            "Qwen3.8-27B",
+        ),
+        (
+            "LFM3-Omni-2B-Q4_K_M.gguf",
+            qwen4_fixtures::lfm3_omni_2b(),
+            "mmproj-LFM3-Omni-2B-Q8_0.gguf",
+            "LFM3 Omni 2B",
+        ),
+    ];
+    for (target_name, target, projector_name, projector_identity) in cases {
+        let target_bytes = target.bytes();
+        let projector_bytes = qwen4_fixtures::mmproj(projector_identity, 7).bytes();
+        let root = Qwen4Root::new(&[
+            (target_name, target_bytes.as_slice()),
+            (projector_name, projector_bytes.as_slice()),
+        ]);
+        let catalog = root.catalog();
+        assert_eq!(catalog.data.len(), 2, "{target_name}: {catalog:?}");
+        let chat = catalog
+            .data
+            .iter()
+            .find(|entry| entry.slug.ends_with(target_name))
+            .expect("chat entry");
+        assert_eq!(chat.kind, ModelKind::Llm, "{target_name}");
+        assert!(chat.capabilities.chat, "{target_name}");
+        assert_eq!(
+            chat.capabilities.vision,
+            honkbox_llm_worker::VISION_COMPILED,
+            "{target_name}"
+        );
+        assert_eq!(
+            chat.modality.input.contains(&"image".to_owned()),
+            honkbox_llm_worker::VISION_COMPILED,
+            "{target_name}"
+        );
+        assert!(
+            !chat.modality.input.contains(&"audio".to_owned()),
+            "{target_name}: audio input is not smoked, so it must not be advertised"
+        );
+        assert!(catalog.data.iter().any(|entry| {
+            entry.slug.ends_with(projector_name)
+                && entry.kind == ModelKind::VisionProjector
+                && !entry.capabilities.chat
+        }));
+
+        let app = Arc::new(base_config(
+            catalog,
+            Arc::new(honkbox_sd_core::StubPipeline),
+        ));
+        let doc = get_capabilities(&app).await;
+        assert_eq!(
+            doc["features"]["vision"]["built"],
+            honkbox_llm_worker::VISION_COMPILED
+        );
+        assert_eq!(
+            doc["features"]["vision"]["models"],
+            if honkbox_llm_worker::VISION_COMPILED {
+                1
+            } else {
+                0
+            },
+            "{target_name}"
+        );
+    }
+}
