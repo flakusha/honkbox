@@ -307,6 +307,10 @@ fn export_ts() {
         EngineBundleTexture::decl(&config),
         EngineBundleManifest::decl(&config),
         EngineBundleReport::decl(&config),
+        SceneSpecPlanRequest::decl(&config),
+        SceneSpecViewSeedPlan::decl(&config),
+        SceneSpecResolvedAsset::decl(&config),
+        SceneSpecPlanResponse::decl(&config),
         NsfwCapability::decl(&config),
         MeshExternalCapability::decl(&config),
         SignedUrlCapability::decl(&config),
@@ -405,6 +409,26 @@ fn export_ts() {
         out.push('\n');
     }
     std::fs::write(dir.join("api-types.ts"), out).expect("write api-types.ts");
+}
+
+/// The scene-spec plan request is a closed envelope: the spec itself stays a
+/// `Value` (the validator names nested fields), but the envelope rejects its
+/// own unknown fields so a typo like `sceneSpec` cannot silently drop a plan.
+#[test]
+fn scene_spec_plan_request_rejects_unknown_fields() {
+    let valid = serde_json::json!({
+        "scene_spec": {"schema_version": "scene-spec/v1"},
+        "persist": true,
+    });
+    let parsed: SceneSpecPlanRequest = serde_json::from_value(valid).expect("parses");
+    assert!(parsed.persist);
+    assert_eq!(parsed.scene_spec["schema_version"], "scene-spec/v1");
+
+    let unknown = serde_json::json!({"scene_spec": {}, "sceneSpec": {}});
+    assert!(
+        serde_json::from_value::<SceneSpecPlanRequest>(unknown).is_err(),
+        "unknown envelope fields must be rejected"
+    );
 }
 
 /// `QueueSnapshot::resources` pins the unmanaged/zero distinction: a

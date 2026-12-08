@@ -540,3 +540,83 @@ pub struct EngineBundleReport {
     /// Files re-hashed from disk (GLB + textures + splats).
     pub files_checked: u64,
 }
+
+/// Admission request for `POST /v1/scene-specs/plan`
+/// (TASK-scene-spec-schema). `scene_spec` stays an untyped
+/// [`serde_json::Value`] on the wire so the closed `scene-spec/v1` validator
+/// — not this DTO — produces the exact named diagnostics at every nesting
+/// level (`deny_unknown_fields` here would only name the top level).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SceneSpecPlanRequest {
+    /// A `scene-spec/v1` document, validated in full before any artifact read.
+    pub scene_spec: serde_json::Value,
+    /// Persist the canonical bytes as a content-addressed artifact.
+    #[serde(default)]
+    pub persist: bool,
+}
+
+/// Deterministic seed plan for one view (`POST /v1/scene-specs/plan`).
+///
+/// The three seeds are the first draws of the server's `stage_stream` KDF for
+/// `scene-spec/v1/<stage>/<view_id>` (stages `setup`, `render`, `post`), so
+/// they match what the job layer derives without re-deriving anything.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SceneSpecViewSeedPlan {
+    /// Id of the view this plan belongs to.
+    pub view_id: String,
+    /// Id of the camera the view renders through.
+    pub camera_id: String,
+    /// Output width in pixels (1 through 8192).
+    pub width: u32,
+    /// Output height in pixels (1 through 8192).
+    pub height: u32,
+    /// First ordered safe scene-relative output name of the view.
+    pub output_name: String,
+    /// First draw of the view's `setup` stage stream.
+    pub setup_seed: u64,
+    /// First draw of the view's `render` stage stream.
+    pub render_seed: u64,
+    /// First draw of the view's `post` stage stream.
+    pub post_seed: u64,
+}
+
+/// One declared scene asset the server resolved against the artifact store.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SceneSpecResolvedAsset {
+    /// Stable id, equal to the [`SceneSpecResolvedAsset::sha256`].
+    pub asset_id: String,
+    /// Lowercase hex `SHA-256` of the stored bytes.
+    pub sha256: String,
+    /// Snake-case semantic role (`mesh`, `albedo`, ...).
+    pub role: String,
+    /// Stored byte count.
+    pub bytes: u64,
+}
+
+/// `200` body of `POST /v1/scene-specs/plan`: the canonical scene digest, the
+/// resolved asset closure and the ordered per-view seed plan. No job id,
+/// timestamp, duration or queue data ever appears here — the same input
+/// always produces byte-identical canonical JSON, the same digest and the
+/// same ordered plan, with zero LLM or Blender invocation.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SceneSpecPlanResponse {
+    /// Echoed schema identifier (`scene-spec/v1`).
+    pub schema_version: String,
+    /// Echoed closed engine target (`blender_cycles_cpu`).
+    pub engine_target: String,
+    /// Lowercase hex `SHA-256` of the canonical JSON bytes.
+    pub scene_sha256: String,
+    /// Canonical JSON byte count.
+    pub canonical_bytes: u64,
+    /// Content-addressed id of the persisted canonical bytes
+    /// (`persist: true` with a configured data dir only).
+    pub canonical_artifact_id: Option<String>,
+    /// Every declared asset, resolved against the artifact store.
+    pub assets: Vec<SceneSpecResolvedAsset>,
+    /// Ordered seed plan of every declared view.
+    pub views: Vec<SceneSpecViewSeedPlan>,
+}

@@ -124,6 +124,8 @@ mod blender_stages;
 pub(super) mod openscad;
 #[path = "routes/openscad_exec.rs"]
 mod openscad_exec;
+#[path = "routes/scene_spec.rs"]
+pub(super) mod scene_spec;
 #[path = "routes/ui.rs"]
 mod ui;
 
@@ -160,11 +162,14 @@ use self::mesh::{__path_post_mesh_reroute, post_mesh_reroute};
 pub(super) mod shader_validate;
 
 use self::blender::__path_post_blender_job;
+// handler + generated __path symbol are used by the Salvo mount and the OpenApi derive
 #[allow(unused_imports)]
 // handler names are used by .route() and the OpenApi derive's generated types
 use self::job_content::{
     __path_get_job_bundle, __path_get_job_content, get_job_bundle, get_job_content,
 };
+#[allow(unused_imports)]
+use self::scene_spec::{__path_post_scene_spec_plan, post_scene_spec_plan};
 // handler names are used by .route() and the OpenApi derive's generated types
 #[allow(unused_imports)]
 use self::openscad::{__path_post_openscad_job, post_openscad_job};

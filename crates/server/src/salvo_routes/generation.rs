@@ -12,7 +12,7 @@ use crate::routes::job_records::RecordQuery;
 use crate::routes::{
     apps, audio_upload, blender, command_plan, commands, embeddings, image_caption,
     image_ops_route, images_generate, job_records, job_replay, openscad, presets, rag, recognition,
-    rerank, shader_validate, texture_postprocess, tokenize,
+    rerank, scene_spec, shader_validate, texture_postprocess, tokenize,
 };
 use crate::salvo_support::{config, json, path, query, respond};
 
@@ -43,6 +43,7 @@ pub fn router() -> Router {
         .push(Router::with_path("/v1/jobs/blender").post(post_blender_job))
         .push(Router::with_path("/v1/jobs/comfyui").post(apps::post_comfyui_job))
         .push(Router::with_path("/v1/jobs/openscad").post(post_openscad_job))
+        .push(Router::with_path("/v1/scene-specs/plan").post(post_scene_spec_plan))
         .push(Router::with_path("/v1/texture-postprocess").post(post_texture_postprocess))
         .push(Router::with_path("/v1/shader-validate").post(post_shader_validate))
         .push(Router::with_path("/v1/recognize").post(post_recognize))
@@ -141,6 +142,18 @@ async fn post_blender_job(req: &mut Request, depot: &mut Depot, res: &mut Respon
     respond(
         res,
         blender::post_blender_job(config(depot), req.headers().clone(), body).await,
+    );
+}
+
+#[salvo::handler]
+async fn post_scene_spec_plan(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    let body = match raw_body(req).await {
+        Ok(body) => body,
+        Err(error) => return bad_request(res, error),
+    };
+    respond(
+        res,
+        scene_spec::post_scene_spec_plan(config(depot), body).await,
     );
 }
 

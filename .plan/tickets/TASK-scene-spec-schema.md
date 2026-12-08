@@ -1,6 +1,6 @@
 # TASK: Versioned deterministic scene-spec schema
 
-Status: proposed
+Status: in-progress
 Priority: P2
 Epic: epic-model-feedback
 Owner: unassigned
@@ -73,6 +73,67 @@ Resources: per-test temp fixture/staging dirs; one Blender process per job under
 - Render implementation belongs to `TASK-render-critique-loop.md`; this ticket
   is complete when validation/canonical persistence and the deterministic view
   plan are testable without a model.
+
+## Outcome (scene-spec-server-wiring, 2026-12-08)
+
+Landed in worktree `tree/feat-scene-spec-server-wiring-2026-12-08` (branch
+`feat/scene-spec-server-wiring-2026-12-08`), on top of the already-landed
+external-tools core (`crates/external-tools/src/scene_spec.rs`):
+
+- `crates/api-types/src/api/jobs_3d.rs`: additive wire DTOs
+  `SceneSpecPlanRequest` (`scene_spec` stays an untyped `Value` so the closed
+  validator names diagnostics at every nesting level), `SceneSpecViewSeedPlan`
+  (`setup_seed`/`render_seed`/`post_seed` from the validator `ViewPlan`
+  seeds), `SceneSpecResolvedAsset`, `SceneSpecPlanResponse` (no job id,
+  timestamp, duration, or queue field anywhere). Registered in
+  `crates/api-types/src/tests.rs` `export_ts` plus an envelope
+  unknown-field contract test.
+- `crates/server/src/routes/scene_spec.rs` (new): `POST /v1/scene-specs/plan`.
+  Step 1 validates the whole spec via
+  `honkbox_external_tools::scene_spec::validate` BEFORE any artifact read,
+  mapping every `SceneSpecError` code to an exact named 400/404/409/413
+  (`scene_spec_*`). Step 2 resolves every declared asset through
+  `artifacts::Registry` (`scene_spec_asset_missing` 404,
+  `scene_spec_asset_too_large` 413 at blender `MAX_INPUT_BYTES`,
+  `scene_spec_asset_role_mismatch` 400 via magic-byte sniffing: mesh =
+  GLB/glTF/PLY/OBJ/STL, texture = PNG/JPEG/WebP/EXR; id==digest is
+  content-addressed by construction, spec-level mismatch is a named 409).
+  Step 3 persists the canonical bytes via `Registry::put_bytes` when
+  `persist: true`, so identical specs dedup to the identical artifact id.
+  `validate_and_resolve_scene_spec` is the reusable
+  `pub(crate)` seam for TASK-render-critique-loop / `routes/blender.rs`.
+  The route registers NO job and takes NO admission lease
+  (`bun run audit:gpu-slot` derives it as non-GPU).
+- Mounted in `routes.rs`, `salvo_routes/generation.rs`
+  (`Router::with_path("/v1/scene-specs/plan").post(...)` — the generic
+  bearer hoop maps non-GET to the `write` scope, no middleware change),
+  and `routes/openapi.rs` (path + four schemas).
+- `crates/server/tests/scene_spec_admission.rs` (new): full Salvo harness
+  with the `job_journal` include. Positive: GLB + PNG fixtures, front/side/top
+  views, repeated planning yields identical `scene_sha256`, identical
+  `canonical_artifact_id`, identical ordered views/seeds, canonical bytes
+  carry no `job_id`/`timestamp`/`duration`; `persist: false` mints nothing.
+  Negatives (each asserting the exact named code AND `GET /v1/jobs` empty):
+  unsupported schema version/engine target, unknown fields at top and nested
+  levels, duplicate id, unknown asset/material/camera refs, missing artifact
+  (404), role/format mismatch (400), digest/id mismatch (409), zero and
+  excessive dimensions, zero scale, negative light energy, parenting cycle,
+  absolute path/`..`/backslash/percent view targets, and a raw-body
+  non-finite transform (`1e999`) accepted as a named 400 at whichever layer
+  the installed serde_json refuses it.
+
+Cargo-free gates run here: `rustfmt --edition 2024` (format + `--check`) on
+all touched `.rs` files PASS, `bun run audit:job-journal` PASS (63
+harnesses), `bun run audit:gpu-slot` PASS (route derived as non-GPU, all
+tests serialized), `git diff --check` PASS, `bun run audit:plan-refs` PASS
+(pre-existing advisory counters only).
+
+Owed verification (box busy, CODEGEN ONLY):
+- `cargo test --locked -p honkbox-external-tools`
+- `cargo test --locked -p honkbox-api-types` (also regenerates
+  `packages/web-ui/src/gen/api-types.ts`; then `bun run codegen:check`)
+- `cargo test --locked -p honkbox-server --test scene_spec_admission --test blender_jobs`
+- `cargo clippy --locked -p honkbox-server -p honkbox-api-types --all-targets -- -D warnings`
 
 ## Non-goals
 
