@@ -38,6 +38,8 @@
 // Explicit `#[path]` attributes keep every sub-module anchored to `src/downloads/`
 // when this file is included by the many bin-only test harnesses via
 // `#[path = "../src/downloads.rs"] mod downloads;`.
+#[path = "downloads/adapters.rs"]
+mod adapters;
 #[path = "downloads/fetch.rs"]
 mod fetch;
 #[path = "downloads/manager.rs"]
@@ -46,6 +48,8 @@ mod manager;
 mod metrics;
 #[path = "downloads/options.rs"]
 mod options;
+#[path = "downloads/prepare_gate.rs"]
+mod prepare_gate;
 #[path = "downloads/resume.rs"]
 mod resume;
 #[path = "downloads/sidecars.rs"]
@@ -57,9 +61,10 @@ mod state;
 
 #[allow(unused_imports)] // exposition is wired only by the metrics harness
 pub(crate) use metrics::exposition;
+#[allow(unused_imports)] // each path-include harness uses a different subset
+pub use prepare_gate::DepsDownloadingError;
 #[allow(unused_imports)] // used by the bin and downloads harness, not every path-include
 pub use sidecars::count_stale_parts;
-#[allow(unused_imports)] // each path-include harness uses a different subset
 pub use state::{CancelError, DownloadManager, EnqueueError};
 
 // Private imports keep the pre-cut `super::*` names available to the

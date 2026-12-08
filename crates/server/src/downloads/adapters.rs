@@ -93,7 +93,7 @@ pub(super) fn parse_llama_source(spec: &str) -> Result<LlamaSource, EnqueueError
     let mut tokens = spec.split_whitespace().map(str::to_owned);
     while let Some(token) = tokens.next() {
         // A flag's value is the next token unless it starts with `-`.
-        let value = || {
+        let mut value = || {
             tokens
                 .next()
                 .filter(|value| !value.starts_with('-'))
@@ -191,8 +191,9 @@ pub(super) fn parse_llama_source(spec: &str) -> Result<LlamaSource, EnqueueError
             "--hf-repo and --hf-file must be supplied together".to_owned(),
         ));
     }
-    let set =
-        hf_quant.is_some() as usize + hf_repo.is_some() as usize + model_url.is_some() as usize;
+    let set = usize::from(hf_quant.is_some())
+        + usize::from(hf_repo.is_some())
+        + usize::from(model_url.is_some());
     if set == 0 {
         return Err(EnqueueError::InvalidSource);
     }
