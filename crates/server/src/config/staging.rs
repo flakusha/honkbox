@@ -201,7 +201,7 @@ fn unknown_key_warning(config: &Path, path: &serde_ignored::Path<'_>) -> String 
 
 /// Flatten a `serde_ignored::Path` into its map keys / sequence indexes;
 /// `Some`/newtype wrappers carry no name and are skipped.
-fn collect_key_path<'a>(path: &serde_ignored::Path<'a>, segments: &mut Vec<String>) {
+fn collect_key_path(path: &serde_ignored::Path<'_>, segments: &mut Vec<String>) {
     match path {
         serde_ignored::Path::Root => {}
         serde_ignored::Path::Seq { parent, index } => {

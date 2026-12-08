@@ -75,7 +75,6 @@ use std::sync::LazyLock;
 use std::sync::Mutex;
 use std::sync::PoisonError;
 use std::sync::atomic::AtomicBool;
-use std::thread;
 use std::time::{Duration, Instant};
 
 use honkbox_residency::{Capacities, Committed, Demand, Ledger, LedgerConfig, ResourceKind};
@@ -284,15 +283,20 @@ fn idle_hold_window_and_memory_row_are_published() {
     assert_eq!(rows.len(), 1, "one row per live voice turn");
     let idle_hold = lease.idle_hold();
     assert!(!lease.idle_expired(Instant::now()));
-    assert!(lease.idle_expired(Instant::now() - idle_hold - Duration::from_secs(1)));
+    let expired_at = Instant::now()
+        .checked_sub(idle_hold + Duration::from_secs(1))
+        .expect("idle hold fits in the monotonic clock");
+    assert!(lease.idle_expired(expired_at));
     drop(lease);
     assert!(voice_holds().is_empty());
 }
 
 #[test]
 fn budgeted_slots_admit_the_triple_as_often_as_they_fit() {
-    let mut capacities = Capacities::default();
-    capacities.gpu_slots = 2;
+    let capacities = Capacities {
+        gpu_slots: 2,
+        ..Capacities::default()
+    };
     let ledger = Ledger::with_config(LedgerConfig {
         capacities,
         ..LedgerConfig::new()

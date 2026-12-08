@@ -58,7 +58,7 @@ fn exposition_counts_requests_and_buckets() {
 
 /// The closed job-kind vocabulary the exposition must render (kept
 /// local: `metrics` must not depend on `jobs_registry`).
-const EXPECTED_JOB_KINDS: [&str; 13] = [
+const EXPECTED_JOB_KINDS: [&str; 14] = [
     "chat",
     "embeddings",
     "images",

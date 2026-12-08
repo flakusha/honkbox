@@ -285,8 +285,11 @@ async fn stub_job_bundle_records_seeded_and_ops_bundle_records_contract_with_nul
             source: "data_uri".to_owned(),
             artifact_id: None,
             sha256: determinism::sha256_hex(&png),
+            color_profile: "none",
         }],
         annotations: Vec::new(),
+        metadata_policy: "strip",
+        icc_sha256: None,
     };
     let ops_outputs = vec![OpsOutputRecord {
         file: "op_00.png".to_owned(),

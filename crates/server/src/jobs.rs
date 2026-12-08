@@ -174,6 +174,8 @@ pub const DEFAULT_GC_TTL: Duration = Duration::from_hours(7 * 24);
 pub const DEFAULT_GC_MAX_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 
 #[path = "jobs/policy_decisions.rs"]
+// ponytail: verifier/readback seam is exercised by tests; no production reader yet.
+#[allow(dead_code)]
 pub(crate) mod policy_decisions;
 /// Bundle inputs: everything the sidecar records.
 #[derive(Debug, Clone)]
@@ -664,6 +666,7 @@ fn build_image_media_manifest(
 /// One numbered variant in a job bundle. Index 0 keeps the historical
 /// `final_00.*` names; the manifest name is per-variant in batch mode so a
 /// later cell cannot overwrite an earlier cell's provenance.
+#[allow(clippy::too_many_arguments)]
 fn write_bundle_variant(
     dir: &Path,
     inputs: &BundleInputs,

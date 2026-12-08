@@ -1269,12 +1269,16 @@ fn example_config_has_no_unknown_keys() {
     let mut staged = RootStages::defaults();
     let mut stt_from_file = false;
     let mut tts_from_file = false;
-    let stages = stage_config_file(
+    let staged_result = stage_config_file(
         Some(&path),
         &mut staged,
         &mut stt_from_file,
         &mut tts_from_file,
     )
     .expect("example config stages");
-    assert!(stages.unknown_keys.is_empty(), "{:?}", stages.unknown_keys);
+    assert!(
+        staged_result.unknown_keys.is_empty(),
+        "{:?}",
+        staged_result.unknown_keys
+    );
 }

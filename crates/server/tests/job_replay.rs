@@ -174,6 +174,7 @@ fn list_bundle_ids(data_dir: &Path) -> Vec<String> {
     ids
 }
 
+#[allow(clippy::too_many_lines)] // one end-to-end replay contract
 #[tokio::test]
 async fn replay_acquires_fresh_lease_and_bundle_and_compares_hashes_without_cache_hit() {
     let _guard = SLOT_LOCK.lock().await;
