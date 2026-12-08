@@ -1075,6 +1075,7 @@ fn generate(args: GenerateArgs, config: Option<PathBuf>, data_dir_flag: Option<P
         recipe: None,
         hires: None,
         annotations: Vec::new(),
+        provenance: None,
     };
     let record = jobs::image_metadata::generation_record(&inputs);
     let bytes = or_exit(jobs::image_metadata::embed_record(&bytes, format, &record));

@@ -53,6 +53,7 @@ fn fixture() -> BundleInputs {
         recipe: None,
         hires: None,
         annotations: Vec::new(),
+        provenance: None,
     }
 }
 

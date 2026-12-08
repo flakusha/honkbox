@@ -687,6 +687,7 @@ pub(crate) async fn post_images_edits(
         recipe: recipe.name.map(str::to_owned),
         hires: None,
         annotations: bundle_annotations,
+        provenance: None,
     };
     let record = crate::jobs::image_metadata::generation_record(&bundle_inputs);
     let bytes = match crate::jobs::image_metadata::embed_record(&bytes, format, &record) {

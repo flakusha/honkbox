@@ -242,6 +242,7 @@ async fn stub_job_bundle_records_seeded_and_ops_bundle_records_contract_with_nul
         recipe: None,
         hires: None,
         annotations: Vec::new(),
+        provenance: None,
     };
     jobs::write_bundle_into(&stub_dir, &inputs, &[0u8; 8], 5).expect("stub bundle");
     let stub_sidecar: Value = serde_json::from_slice(

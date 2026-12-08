@@ -163,6 +163,7 @@ fn bundle_sidecar_stamps_curated_license_and_nc_flag() {
         recipe: None,
         hires: None,
         annotations: Vec::new(),
+        provenance: None,
     };
 
     jobs::write_bundle_into(&dir, &bundle_for("sdxl-base-fp16"), &[0; 8], 7)

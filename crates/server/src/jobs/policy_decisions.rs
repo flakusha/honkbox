@@ -362,6 +362,7 @@ pub fn write_policy_only_bundle(
         recipe: Some("policy-denial".to_owned()),
         hires: None,
         annotations: Vec::new(),
+        provenance: None,
     };
     write_bundle_with_policy(data_dir, &inputs, &[], 0, log)
 }

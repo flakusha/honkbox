@@ -164,6 +164,7 @@ pub(crate) async fn post_location_panorama(
         recipe: Some("location-panorama".to_owned()),
         hires: None,
         annotations: Vec::new(),
+        provenance: None,
     };
     let plan = job::Plan {
         txt2img,

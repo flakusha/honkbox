@@ -43,6 +43,7 @@ fn inputs() -> BundleInputs {
             name: "test".to_owned(),
             value: json!({"enabled": true}),
         }],
+        provenance: None,
     }
 }
 

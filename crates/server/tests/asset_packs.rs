@@ -251,6 +251,7 @@ fn bundle_inputs() -> jobs::BundleInputs {
         recipe: None,
         hires: None,
         annotations: Vec::new(),
+        provenance: None,
     }
 }
 

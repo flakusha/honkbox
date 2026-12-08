@@ -669,6 +669,7 @@ fn commit(
         recipe: Some(result.mode.as_str().to_owned()),
         hires: None,
         annotations: Vec::new(),
+        provenance: None,
     };
     let payload = serde_json::to_vec_pretty(result);
     match crate::jobs::write_bundle(data_dir, &inputs, &[], elapsed_ms) {
