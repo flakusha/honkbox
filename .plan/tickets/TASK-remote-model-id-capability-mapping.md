@@ -1,6 +1,6 @@
 # TASK: remote model id / capability mapping decision
 
-Status: proposed
+Status: done (2026-12-08)
 Priority: P3
 Epic: none
 Owner: unassigned
@@ -23,11 +23,11 @@ Resources: read-only decision/research; no runtime implementation, no GPU, no se
 
 ## Acceptance criteria
 
-- [ ] Decision record gives each seam (`canonical_id`, `remote_bindings[]`, capability-normalized eligibility, digest/provenance, leakage/opt-in) a verdict with rationale and a named follow-up or refusal.
-- [ ] The record states that no implicit remote-id-to-local-slug mapping occurs and that string equality alone is insufficient for cross-peer routing.
-- [ ] Code-gap grounding cites the three named source locations and the research doc sections.
-- [ ] No route, DTO, config, mesh routing, or capability behavior changes land in this ticket.
-- [ ] If accepted, exactly one follow-up implementation slice is named; if refused, the refusal error/contract boundary is named.
+- [x] Decision record gives each seam (`canonical_id`, `remote_bindings[]`, capability-normalized eligibility, digest/provenance, leakage/opt-in) a verdict with rationale and a named follow-up or refusal.
+- [x] The record states that no implicit remote-id-to-local-slug mapping occurs and that string equality alone is insufficient for cross-peer routing.
+- [x] Code-gap grounding cites the three named source locations and the research doc sections.
+- [x] No route, DTO, config, mesh routing, or capability behavior changes land in this ticket.
+- [x] If accepted, exactly one follow-up implementation slice is named; if refused, the refusal error/contract boundary is named.
 
 ## Caveats
 
@@ -45,6 +45,36 @@ Resources: read-only decision/research; no runtime implementation, no GPU, no se
 - No automatic peer-trust, model auto-adoption, or silent name canonicalization.
 - No change to local alias resolution semantics (covered by `FEAT-local-model-alias-provision.md`).
 - No mesh transport/auth redesign beyond what the mapping contract requires to state.
+
+## Decision Record (2026-12-08)
+
+Accepted; full record at
+`docs/decisions/remote-model-id-capability-mapping.md` (verified against
+master `a6c91e68`). Core statement: no implicit remote-id-to-local-slug
+mapping occurs and string equality alone is insufficient for cross-peer
+routing. Verdict per seam: `canonical_id` ACCEPT (= registry slug,
+`<kind>:<posix-relative-path>` grammar, registry scan as source of truth);
+`remote_bindings[] {peer, remote_id}` ACCEPT (operator-declared only,
+reject-on-invalid, removal = rollback); capability-normalized eligibility
+ACCEPT (capability match first, name match second, ambiguous mapping is a
+named 4xx, never silent fallback); digest/provenance ACCEPT as optional and
+never fabricated (required only when the request pins one); leakage/opt-in
+ACCEPT (default least-disclosure, per-binding opt-in for cross-peer
+advertisement, no paths/bytes/license/lineage leakage, explainable reroute
+decisions without secrets). Freshness checked at route time, not discovery
+time only. Code-gap grounding verified: reroute forwards `model` unchanged
+(`routes/mesh.rs:193-205`, forward loop `:224-235`); discovery is
+observational string dedupe (`mesh_discovery.rs:40-117,257-377`); backends
+resolve local slugs only, loud exit on unknown
+(`backends.rs:61-91,172-260`). One follow-up slice named (not filed yet):
+operator-declared remote bindings config schema/validation with
+capability-check eligibility wiring and fixture tests; no reroute rewrite
+in that slice.
+
+## Outcome
+
+done (2026-12-08): decision record published in docs, acceptance criteria
+all satisfied, doc-only change.
 
 
 git issue: 5f52c00

@@ -1,6 +1,6 @@
 # TASK: decide remote-execution shim boundaries
 
-Status: proposed
+Status: done (2026-12-08)
 Priority: P2
 Epic: epic-capabilities-contract
 Owner: unassigned
@@ -19,11 +19,11 @@ Resources: doc-only decision; no network probe, no provider credentials, no runt
 
 ## Acceptance criteria
 
-- [ ] The record is dated and states one verdict each for AI Horde worker pop/submit, remote ComfyUI `/prompt`+`/ws`, and honkbox typed seams, with a rationale grounded in the code anchors above.
-- [ ] It states explicit boundaries for auth, SSRF, idempotency, artifacts, admission, and error mapping; none is left as "to decide later" without an owner or trigger.
-- [ ] It names at most one follow-up slice per accepted verdict and no follow-up for a refused verdict.
-- [ ] It confirms no raw ComfyUI proxy or credential-forwarding path is introduced, and that honkbox typed seams remain the accepted local path.
-- [ ] No route, DTO, provider module, config key, or runtime behavior change lands in this ticket.
+- [x] The record is dated and states one verdict each for AI Horde worker pop/submit, remote ComfyUI `/prompt`+`/ws`, and honkbox typed seams, with a rationale grounded in the code anchors above.
+- [x] It states explicit boundaries for auth, SSRF, idempotency, artifacts, admission, and error mapping; none is left as "to decide later" without an owner or trigger.
+- [x] It names at most one follow-up slice per accepted verdict and no follow-up for a refused verdict.
+- [x] It confirms no raw ComfyUI proxy or credential-forwarding path is introduced, and that honkbox typed seams remain the accepted local path.
+- [x] No route, DTO, provider module, config key, or runtime behavior change lands in this ticket.
 
 ## Caveats
 
@@ -36,3 +36,31 @@ Resources: doc-only decision; no network probe, no provider credentials, no runt
 - No AI Horde SDK/worker implementation, no ComfyUI `/prompt`+`/ws` proxy, no new mesh plugin host or ABI.
 - No local ComfyUI serve-compat re-spike (`TASK-comfyui-serve-compat-spike.md` is done), no generic OpenAI shim expansion (`TASK-api-compat-matrix.md`).
 - No live-network validation or credential handling in this ticket.
+
+## Decision Record (2026-12-08)
+
+Accepted; full record at `docs/decisions/remote-execution-shim-boundary.md`
+(verified against master `a6c91e68`). Verdicts: AI Horde worker pop/submit —
+REFUSED (unresolved wire details plus no pop-UUID → local job id idempotency
+record, so retry-safe submit cannot be claimed; no follow-up); remote
+ComfyUI `/prompt`+`/ws` — REFUSED (breaks loopback-only upstream validation,
+default-unauthenticated upstream, bypasses honkbox admission/artifact
+policy; adapter-behind-flag only via a new ticket that meets the stated
+preconditions; no follow-up); honkbox typed seams — ACCEPTED as the only
+supported path (already implemented and tested; no follow-up needed).
+Boundaries stated and closed: no caller-credential forwarding, distinct
+per-worker credentials, SSRF rules = the proxy invariants
+(`mesh/proxy.rs:31-52,66-109`), pop-id/prompt_id idempotency mapping is a
+hard precondition, declared-output-only artifacts under existing caps in
+the artifact registry, honkbox admission authoritative, errors map to
+existing named 400/409/501/502 — none left open without an owner/trigger.
+Explicit verification run 2026-12-08 on master `a6c91e68`:
+`rg -n '/prompt|/ws|/interrupt' crates/server/src/routes/apps.rs` returns
+only module-doc comments stating these are deliberately absent — zero
+route/handler/proxy matches. No raw proxy or credential-forwarding path
+introduced; no code change landed.
+
+## Outcome
+
+done (2026-12-08): decision record published in docs, acceptance criteria
+all satisfied, doc-only change.

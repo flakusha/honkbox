@@ -1,6 +1,6 @@
 # TASK: federation auth/identity/replay/rotation decision record
 
-Status: proposed
+Status: done (2026-12-08)
 Priority: P2
 Epic: epic-capabilities-contract
 Owner: unassigned
@@ -24,11 +24,11 @@ Resources: read-only decision/research; no runtime auth/protocol implementation,
 
 ## Acceptance criteria
 
-- [ ] Decision record states a verdict/contract for LAN, tailnet/WG, and public-gateway modes, including peer identity source, credential form, replay posture, and rotation/restart expectation.
-- [ ] Record explicitly preserves current safety invariants: no caller-credential forwarding, path-only same-origin upstream join, redirects disabled, non-loopback `auth=none` refused unless explicit unsafe flag.
-- [ ] Record states that mesh has no registration/join endpoint and no implicit trust of model names/peer claims; any future join/control-plane is a separate explicit ticket.
-- [ ] Open questions from the research are resolved or marked with an owner/trigger: peer identity in honkbox vs gateway, per-peer quota identity from JWT claims vs coarse scopes, replay protection requirement for public mode, rotation without restart.
-- [ ] No route/config/runtime behavior changes land in this ticket.
+- [x] Decision record states a verdict/contract for LAN, tailnet/WG, and public-gateway modes, including peer identity source, credential form, replay posture, and rotation/restart expectation.
+- [x] Record explicitly preserves current safety invariants: no caller-credential forwarding, path-only same-origin upstream join, redirects disabled, non-loopback `auth=none` refused unless explicit unsafe flag.
+- [x] Record states that mesh has no registration/join endpoint and no implicit trust of model names/peer claims; any future join/control-plane is a separate explicit ticket.
+- [x] Open questions from the research are resolved or marked with an owner/trigger: peer identity in honkbox vs gateway, per-peer quota identity from JWT claims vs coarse scopes, replay protection requirement for public mode, rotation without restart.
+- [x] No route/config/runtime behavior changes land in this ticket.
 
 ## Caveats
 
@@ -51,3 +51,28 @@ Resources: read-only decision/research; no runtime auth/protocol implementation,
 - `.tmp/research/federation-model-name-capability-mapping-2026-12-05.md` (trust/privacy mapping constraints).
 - `.tmp/research/honkbox-uncovered-questions-next-research-2026-12-05.md` (§4 Federation).
 - Code anchors: `crates/server/src/config/auth.rs:1-113,179-278`; `crates/server/src/salvo_middleware.rs:47-118`; `crates/server/src/routes/middleware.rs:144-225`; `crates/server/src/mesh.rs:11-95,160-387`; `crates/server/src/mesh/proxy.rs:31-153`; `crates/server/src/routes/mesh.rs:1-11,45-261`; `crates/server/src/mesh/policy.rs:81-171`; `crates/server/src/main.rs:540-543`.
+
+## Decision Record (2026-12-08)
+
+Accepted; full record at `docs/decisions/federation-auth-identity.md`
+(re-verified against master `a6c91e68`; the refusal is enforced at
+`main.rs:564` via `config/auth.rs:187-203`, superseding the `main.rs:540-543`
+anchor above). Verdicts: LAN = static per-peer scoped bearer keys via
+`[[auth.scopes]]`, no shared global peer key, restart rotation; tailnet/WG =
+same plus optional pinned `iss`/`aud` scoped JWT, short-lived JWT preferred,
+no proof-of-possession; public gateway = gateway-minted short-lived JWT
+validated by the existing JWT arm, raw honkbox never exposed, signed-request
+replay protection refused until a concrete trigger. All invariants preserved
+(no caller-credential forwarding, path-only same-origin join, redirects
+disabled, non-loopback `auth=none` refusal, no join/registration endpoint,
+model names are not identity). Every research open question is resolved or
+given an owner/trigger in the record. Domain boundary stated: this is
+model-serving mesh identity, distinct from social federation (`loop-lore`).
+Smallest follow-up: docs-only rotation runbook + `aud=mesh:<peer>`
+convention in `docs/guide/operations.md`, triggered by the first real
+multi-peer deployment. No code, config, or route change landed.
+
+## Outcome
+
+done (2026-12-08): decision record published in docs, acceptance criteria
+all satisfied, zero runtime changes.

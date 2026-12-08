@@ -1,6 +1,6 @@
 # TASK: federation peer-capacity snapshot schema decision
 
-Status: proposed
+Status: done (2026-12-08)
 Priority: P2
 Epic: epic-capabilities-contract
 Owner: unassigned
@@ -22,11 +22,11 @@ Resources: read-only decision/research; no new endpoint/runtime behavior in this
 
 ## Acceptance criteria
 
-- [ ] Decision record includes a versioned field table/example for the snapshot schema with required/optional fields and freshness/TTL rules.
-- [ ] Every field maps to an existing code-derived signal or is marked "not available/no claim"; no field requires new device telemetry.
-- [ ] Record states backpressure mapping (`no_wait`/`queue_full`/`queue_timeout`/`oversized`/stale discovery/unhealthy) to coarse peer-safe states and retry guidance.
-- [ ] Record picks a follow-up surface (new endpoint or additive existing surface) and names exactly one smallest implementation ticket/slice if accepted.
-- [ ] No endpoint/schema/runtime behavior changes land in this ticket.
+- [x] Decision record includes a versioned field table/example for the snapshot schema with required/optional fields and freshness/TTL rules.
+- [x] Every field maps to an existing code-derived signal or is marked "not available/no claim"; no field requires new device telemetry.
+- [x] Record states backpressure mapping (`no_wait`/`queue_full`/`queue_timeout`/`oversized`/stale discovery/unhealthy) to coarse peer-safe states and retry guidance.
+- [x] Record picks a follow-up surface (new endpoint or additive existing surface) and names exactly one smallest implementation ticket/slice if accepted.
+- [x] No endpoint/schema/runtime behavior changes land in this ticket.
 
 ## Caveats
 
@@ -48,3 +48,29 @@ Resources: read-only decision/research; no new endpoint/runtime behavior in this
 - `.tmp/research/federation-load-capacity-signal-2026-12-05.md` (signals, proposed snapshot shape, backpressure mapping, open questions).
 - `.tmp/research/honkbox-uncovered-questions-next-research-2026-12-05.md` (§4 Federation).
 - Code anchors: `crates/server/src/admission.rs:4-120,160-333`; `crates/server/src/routes/capabilities.rs:452-471`; `crates/api-types/src/api/capabilities.rs:43-60`; `crates/server/src/routes/queue.rs:46-103`; `crates/residency/src/lib.rs:623-645,1283-1305`; `crates/server/src/mesh_discovery.rs:1-30,74-170,325-377`; `crates/server/src/routes/mesh.rs:170-261`; `crates/server/src/mesh/policy.rs:1-120`.
+
+## Decision Record (2026-12-08)
+
+Accepted; full record at
+`docs/decisions/federation-capacity-snapshot-schema.md` (re-verified against
+master `a6c91e68`; corrected anchors: `queue_wait_secs` at
+`admission.rs:73-75`, `RETRY_AFTER_HINT_SECS` at `:80`, capabilities
+admission surface at `routes/capabilities.rs:340,485-499`, api-types
+`queue` block at `capabilities.rs:473-504` (no resources/committed field),
+ledger snapshot at `routes/queue.rs:53-67,106-119` +
+`residency/lib.rs:614-645`, freshness at
+`mesh_discovery.rs:85-141,379-384`). Schema `honkbox.mesh.load.v1` accepted:
+versioned field table + example JSON with required/optional fields and
+freshness/TTL rules; every field maps to a verified existing signal or is
+marked not available (`instance_id`) / forbidden (free VRAM, tokens/sec,
+lease, per-user data). Backpressure mapping (`no_wait`/`queue_full`/
+`queue_timeout`/`oversized`/stale/unhealthy) stated with peer-safe states
+and retry guidance. Follow-up surface: additive optional `load` field on the
+existing `/mesh/v1/models` response (no new endpoint); one smallest slice
+named (schema module + additive serialization + golden fixture; no reroute
+policy change). Explicitly observational: "observation is not reservation".
+
+## Outcome
+
+done (2026-12-08): decision record published in docs, acceptance criteria
+all satisfied, zero runtime changes.
