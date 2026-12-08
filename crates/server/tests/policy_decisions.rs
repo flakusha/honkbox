@@ -337,6 +337,10 @@ async fn face_consent_denial_is_recorded_with_its_named_reason() {
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
     assert_eq!(error_code(&body), "face_consent_required");
+    assert!(
+        !body.to_string().contains("x-job-id"),
+        "consent denial never touches the slot ledger"
+    );
 
     let dir = wait_for_trail(&data_dir);
     let trail = read_trail(&dir);

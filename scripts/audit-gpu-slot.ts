@@ -74,6 +74,11 @@ const GATED_BEFORE_SLOT: Record<string, string> = {
   "recognition.rs:undecodable_container_is_invalid_input": "x-job-id",
   "recognition.rs:unserved_kind_is_named_501_matching_capabilities": "x-job-id",
   "recognition.rs:face_kind_without_wired_backend_is_named_501_matching_capabilities": "x-job-id",
+  // Panorama validation and storage checks refuse before a ledger job or slot.
+  "location_panorama.rs:invalid_requests_are_named_400s": "x-job-id",
+  "location_panorama.rs:no_data_dir_is_a_named_503": "x-job-id",
+  // Face consent is denied before recognition registers a job or slot.
+  "policy_decisions.rs:face_consent_denial_is_recorded_with_its_named_reason": "x-job-id",
 };
 
 const FN_RE = /^(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+([A-Za-z0-9_]+)/gm;

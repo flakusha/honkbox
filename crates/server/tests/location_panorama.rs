@@ -303,6 +303,10 @@ async fn invalid_requests_are_named_400s() {
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body} -> {response}");
         assert_eq!(error_code(&response), "invalid_panorama_request", "{body}");
         assert!(job_id.is_none(), "a rejected request registers no job");
+        assert!(
+            !response.to_string().contains("x-job-id"),
+            "validation never touches the slot ledger"
+        );
         let message = response["error"]["message"].as_str().unwrap_or_default();
         assert!(message.contains(fragment), "{body}: {message}");
     }
@@ -322,4 +326,8 @@ async fn no_data_dir_is_a_named_503() {
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{response}");
     assert_eq!(error_code(&response), "panorama_storage_unavailable");
     assert!(job_id.is_none());
+    assert!(
+        !response.to_string().contains("x-job-id"),
+        "storage refusal never touches the slot ledger"
+    );
 }
