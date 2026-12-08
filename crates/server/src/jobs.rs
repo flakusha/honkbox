@@ -242,6 +242,13 @@ pub struct BundleInputs {
     pub hires: Option<HiresRecord>,
     /// Named annotations attached to this bundle (sidecar record).
     pub annotations: Vec<BundleAnnotation>,
+    /// Additive canonical model-provenance projection
+    /// (`routes::provenance::canonical_projection`), folded verbatim into
+    /// `determinism::bundle_record` under `model_provenance` so the
+    /// `inputs_sha256` key covers identity/policy evidence. Excludes the
+    /// volatile `probed_at`/`download_id`; `None` (locally-placed weights,
+    /// stub runs) records nothing — the sidecar key set is unchanged.
+    pub provenance: Option<serde_json::Value>,
 }
 
 /// A single named annotation attached to a generation bundle (sidecar

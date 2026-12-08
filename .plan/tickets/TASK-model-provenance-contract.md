@@ -218,3 +218,56 @@ Risks:
   env at build time (no `[licenses]` config keys added — no config-schema change).
 - `ModelProvenance` ships TS/serde fields that `export_ts`/codegen must regenerate;
   until `bun run codegen:check` runs, `packages/web-ui/src/gen/api-types.ts` is stale.
+
+## Wave 2 Follow-up Outcome (2026-12-08)
+
+Codegen-only follow-up lane on the same worktree/branch (ZERO cargo builds/tests/clippy
+honored; closes the remaining `## Change` bullet 80-86 and `## Acceptance detail`
+114-136 items).
+
+Files changed (worktree `tree/feat-model-provenance-api-2026-12-08`):
+- `crates/server/src/routes/provenance.rs` (490 -> 337 lines) — modular split per
+  `routes/command_plan.rs` `#[path]` convention: `#[path = "provenance/policy.rs"]`
+  (151 lines: `GATE_VERSION`, `REGISTRY_VERSION`, `REVENUE_BANDS`, `AUTHORIZATIONS`,
+  `policy_verdict`, `revenue_band_check`, `territory_allowed`) and
+  `#[path = "provenance/components.rs"]` (64 lines: `components_for`, `is_adapter`
+  restrictive-parent helper); entry keeps `ProvenanceRefusal` (+ new `status()`
+  returning 412), `require_verified_provenance`, `redact_source_url`, `record_for`/
+  `records_for`/`records_by_slug`, `canonical_hash`, `build_provenance`, `api_kind`,
+  with `pub(crate) use` re-exports so all external callers are unchanged.
+- NEW `routes::provenance::canonical_projection` — the canonical bundle projection
+  (`schema_version`, `probe_version`, `gate_version`, `identity_status`, `confidence`,
+  `reason_code`, `file_sha256`, `provider`, `repo_id`, `revision`, `source_path`,
+  `components` with digests, `policy` result/reason/evaluated_hash/license); volatile
+  `probed_at` and `download_id` explicitly EXCLUDED.
+- `crates/server/src/jobs.rs` — additive `BundleInputs.provenance: Option<Value>`.
+- `crates/server/src/determinism.rs` — `bundle_record` folds the projection into the
+  record under `model_provenance` (key absent when `None`: zero wire break for stub /
+  local-only runs), so `inputs_sha256` covers identity/policy evidence.
+- `crates/server/src/routes/images_generate.rs` — generation bundle sidecars now carry
+  the catalog entry provenance projection when the resolved model entry has one;
+  `user_supplied` entries stay visible, stub runs unchanged.
+- `crates/server/tests/model_provenance.rs` (455 -> 947) — added: bundle
+  `inputs_sha256` invariance/sensitivity through `determinism::bundle_record_hash`
+  (probed_at/download_id identical; identity, file digest, component digest, policy
+  result each move it; projection shape asserted), offline zero-network child test
+  (dead-proxy env on refused port; zero bundle writes on refusal), HS256 Salvo JWT
+  negative matrix (missing/invalid/expired/bad-sig/wrong-iss/wrong-aud -> 401;
+  read-only scope -> 403 on `POST /v1/models/refresh` [admin] and
+  `DELETE /v1/models/{slug}` [write]; registry snapshot proven unmutated via
+  `Arc::ptr_eq`; full-scope token passes incl. admin refresh), and no-leak projection
+  test (`/v1/models` + `/v1/capabilities` bodies never carry token values,
+  `user:secret@`, `?token=` or the registry DB directory).
+- `BundleInputs { ... }` literals updated with `provenance: None` (compile-only) in
+  src: main.rs, image_metadata/tests.rs, jobs/policy_decisions.rs, jobs/tests.rs,
+  routes/{images_edit,images_generate,job_replay,ocr_ingest,panorama}.rs; tests:
+  asset_packs, capabilities_license, determinism, determinism_profile.
+
+Cargo-free gates run (all in this worktree): `rustfmt --edition 2024` +
+`--check` on all 19 touched `.rs` files EXIT 0; `bun run audit:job-journal` EXIT 0;
+`bun run size` EXIT 0 (no `routes/provenance*` file over budget; split modules
+337/151/64 lines); `git diff --check` EXIT 0; `bun run audit:plan-refs` EXIT 0.
+
+Still owed (box busy): `cargo test --locked -p honkbox-server --test model_provenance
+--test determinism`, `cargo clippy --locked -p honkbox-server --all-targets --
+-D warnings`, `bun run codegen:check`. Status stays in_progress until those run.

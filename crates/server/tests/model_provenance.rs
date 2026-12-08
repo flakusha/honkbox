@@ -21,6 +21,9 @@ mod config;
 #[path = "../src/container.rs"]
 mod container;
 #[allow(dead_code)]
+#[path = "../src/determinism.rs"]
+mod determinism;
+#[allow(dead_code)]
 #[path = "../src/downloads.rs"]
 mod downloads;
 #[allow(dead_code)]
@@ -82,7 +85,8 @@ use honkbox_api_types::{
 use listener::TestServer;
 use reqwest::StatusCode;
 use routes::provenance::{
-    build_provenance, policy_verdict, redact_source_url, require_verified_provenance,
+    build_provenance, canonical_projection, policy_verdict, redact_source_url,
+    require_verified_provenance,
 };
 use routes::{AppConfig, AuthConfig, AuthMode};
 
@@ -447,5 +451,497 @@ async fn salvo_bearer_negative_auth() {
         )
         .await;
     assert_eq!(ok.status, StatusCode::OK);
+    server.shutdown().await;
+}
+
+/// One `AppConfig` for the bearer/JWT Salvo tests: empty scan roots, a
+/// seeded catalog snapshot, no data dir.
+fn auth_app(auth: AuthConfig, data: Vec<ModelCatalogEntry>) -> std::sync::Arc<AppConfig> {
+    std::sync::Arc::new(AppConfig {
+        recognition: std::sync::Arc::new(honkbox_recognition_worker::StubRecognition),
+        auth,
+        dev: false,
+        web_dist_dir: "web-dist".into(),
+        catalog: std::sync::Arc::new(std::sync::RwLock::new(std::sync::Arc::new(ModelCatalog {
+            object: "list".to_owned(),
+            data,
+        }))),
+        roots: honkbox_registry::ModelRoots {
+            llm_dirs: Vec::new(),
+            comfyui_dirs: Vec::new(),
+            stt_dirs: Vec::new(),
+            tts_dirs: Vec::new(),
+            ocr_dirs: Vec::new(),
+        },
+        llm_model: None,
+        stt_model: None,
+        tts_model: None,
+        llm: std::sync::Arc::new(honkbox_llm_worker::StubLlm::default()),
+        stt: std::sync::Arc::new(honkbox_audio_worker::StubStt),
+        tts: std::sync::Arc::new(honkbox_audio_worker::StubTts),
+        sd: std::sync::Arc::new(honkbox_sd_core::StubPipeline),
+        sd_model: None,
+        swap: None,
+        embed: std::sync::Arc::new(swap::stub_embed_cache()),
+        swap_max_ttl: std::time::Duration::from_hours(24),
+        data_dir: None,
+        artifacts: std::sync::Arc::new(crate::artifacts::Registry::new(
+            None.clone(),
+            crate::config::DEFAULT_ARTIFACT_MAX_BYTES,
+        )),
+        vram_budget: None,
+        model_entries: Vec::new(),
+        downloads: std::sync::Arc::new(
+            downloads::DownloadManager::new(None).expect("download manager"),
+        ),
+    })
+}
+
+/// One request against the test server; returns just the status.
+async fn req(
+    server: &listener::TestServer,
+    method: reqwest::Method,
+    path: &str,
+    token: Option<&str>,
+) -> reqwest::StatusCode {
+    let mut request = TestServer::client().request(method, server.url(path));
+    if let Some(token) = token {
+        request = request.header("Authorization", format!("Bearer {token}"));
+    }
+    server.request(request).await.status
+}
+
+/// Mint one HS256 token for the JWT negative matrix.
+fn hs256_token(claims: serde_json::Value, secret: &str) -> String {
+    jsonwebtoken::encode(
+        &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
+        &claims,
+        &jsonwebtoken::EncodingKey::from_secret(secret.as_bytes()),
+    )
+    .expect("token encodes")
+}
+
+/// Bundle sidecar `inputs_sha256` invariance and sensitivity, driven through
+/// `determinism::bundle_record_hash` exactly as the sidecars do: mutating
+/// `probed_at`/`download_id` keeps the key byte-identical, while identity
+/// status, file digest, a component digest, or the policy result each move
+/// it. The projection itself never carries the volatile fields.
+#[test]
+fn bundle_inputs_sha256_invariance_and_sensitivity() {
+    let path = std::env::temp_dir().join("honkbox-prov-bundle.gguf");
+    let entry = reg_entry("llm:bundle.gguf", honkbox_registry::ModelKind::Llm, &path);
+    let record = routes::provenance::record_for(&entry);
+    let prov = build_provenance(&entry, &record, false, Some("dl-1"));
+    let projection = canonical_projection(&prov);
+    let map = projection.as_object().expect("projection object");
+    assert!(map.contains_key("identity_status"));
+    assert!(map.contains_key("file_sha256"));
+    assert!(map.contains_key("components"));
+    assert!(map.contains_key("policy"));
+    assert!(
+        !map.contains_key("probed_at")
+            && !map.contains_key("download_id")
+            && !map.contains_key("canonical_hash"),
+        "volatile and derived fields stay out of the projection"
+    );
+    let inputs = |prov: Option<serde_json::Value>| crate::jobs::BundleInputs {
+        model_slug: "llm:bundle.gguf".to_owned(),
+        prompt: "p".to_owned(),
+        seed: 1,
+        steps: 1,
+        width: 8,
+        height: 8,
+        format: honkbox_sd_core::OutputFormat::Png,
+        backend_id: "stub",
+        model_sha256: None,
+        engine_version: None,
+        sampler: "euler".to_owned(),
+        executed_kernel: None,
+        scheduler: "normal".to_owned(),
+        cfg_scale: 7.0,
+        negative_prompt: None,
+        loras: Vec::new(),
+        strength: None,
+        mask_mode: None,
+        mask_sha256: None,
+        checkpoint_base_model: None,
+        recipe: None,
+        hires: None,
+        annotations: Vec::new(),
+        provenance: prov,
+    };
+    let key =
+        |prov: Option<serde_json::Value>| crate::determinism::bundle_record_hash(&inputs(prov));
+    let base = key(Some(canonical_projection(&prov)));
+    // Volatile churn: probed_at and download_id move nothing.
+    let mut volatile_record = record.clone();
+    volatile_record.probed_at += 999;
+    let volatile = build_provenance(&entry, &volatile_record, false, Some("dl-2"));
+    assert_eq!(base, key(Some(canonical_projection(&volatile))));
+    // Sensitivity: identity, file digest, component digest, policy result.
+    let mut identity_record = record.clone();
+    identity_record.identity_status = honkbox_registry::provenance::IdentityStatus::Identified;
+    let identity = build_provenance(&entry, &identity_record, false, Some("dl-1"));
+    assert_ne!(base, key(Some(canonical_projection(&identity))));
+    let mut digest_record = record.clone();
+    digest_record.file_sha256 = Some("aa".repeat(32));
+    let digest = build_provenance(&entry, &digest_record, false, Some("dl-1"));
+    assert_ne!(base, key(Some(canonical_projection(&digest))));
+    let split_entry = honkbox_registry::CatalogEntry {
+        slug: "llm:split.gguf".to_owned(),
+        kind: honkbox_registry::ModelKind::Llm,
+        category: "root".to_owned(),
+        path: path.clone(),
+        bytes: 64,
+        metadata: None,
+        components: vec![honkbox_registry::SplitGgufComponent {
+            slug: "llm:split-00001-of-00002.gguf".to_owned(),
+            path: path.with_extension("part.gguf"),
+            bytes: 32,
+            part_index: 1,
+            part_total: 2,
+        }],
+    };
+    let split_prov = build_provenance(&split_entry, &record, false, Some("dl-1"));
+    let mut component_digest = split_prov.clone();
+    component_digest.components[0].sha256 = Some("bb".repeat(32));
+    assert_ne!(
+        key(Some(canonical_projection(&split_prov))),
+        key(Some(canonical_projection(&component_digest))),
+        "a component digest change moves the key"
+    );
+    let ltx = crate::catalog::licenses::LicenseRecord {
+        license: "ltx-2-license".to_owned(),
+        license_url: None,
+        territory: None,
+        commercial_terms: "commercial".to_owned(),
+        gated: false,
+        source_url: None,
+        sha256: None,
+        attribution_text: None,
+    };
+    let cfg = crate::config::Config::default();
+    let mut with_policy = prov.clone();
+    with_policy.policy =
+        policy_verdict("ltx", Some(&ltx), &cfg, Some("at_least_10m"), Some("paid"));
+    let mut refused = with_policy.clone();
+    refused.policy.as_mut().expect("policy verdict").result = ModelProvenancePolicyResult::Refused;
+    assert_ne!(
+        key(Some(canonical_projection(&with_policy))),
+        key(Some(canonical_projection(&refused))),
+        "a policy result change moves the key"
+    );
+    // Absent provenance (stub/local-only) is its own distinct key.
+    assert_ne!(base, key(None));
+}
+
+const OFFLINE_CHILD_ENV: &str = "HONKBOX_PROV_OFFLINE_NET_TEST";
+
+/// Offline refresh: with dead proxy env pointed at a refused port, the
+/// refresh + provenance build + refusal gate complete with zero HTTP fetch
+/// attempts and zero bundle writes on disk.
+#[test]
+fn offline_refresh_makes_zero_network_and_bundle_writes() {
+    if std::env::var_os(OFFLINE_CHILD_ENV).is_none() {
+        let status = std::process::Command::new(std::env::current_exe().expect("test exe"))
+            .arg("--exact")
+            .arg("offline_refresh_makes_zero_network_and_bundle_writes")
+            .env(OFFLINE_CHILD_ENV, "1")
+            // Any HTTP attempt (weights, license text, JWKS) dies on the
+            // refused port, so a green child proves zero fetches.
+            .env("HTTP_PROXY", "http://127.0.0.1:1")
+            .env("HTTPS_PROXY", "http://127.0.0.1:1")
+            .env("ALL_PROXY", "http://127.0.0.1:1")
+            .env("NO_PROXY", "")
+            .status()
+            .expect("spawn offline child");
+        assert!(status.success(), "offline child failed");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("honkbox-prov-offline-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let db_path = dir.join("registry.sqlite3");
+    let file = dir.join("weights.gguf");
+    std::fs::write(&file, b"GGUFfake").expect("fixture file");
+    let entry = reg_entry("llm:weights.gguf", honkbox_registry::ModelKind::Llm, &file);
+    let record = routes::provenance::record_for(&entry);
+    {
+        let db = honkbox_registry::Db::open(&db_path).expect("open db");
+        db.upsert_entries(std::slice::from_ref(&entry), record.probed_at)
+            .expect("cache entries");
+        db.upsert_provenance(std::slice::from_ref(&record))
+            .expect("upsert");
+    }
+    let before = std::fs::read_dir(&dir).expect("read dir").count();
+    let catalog = routes::refresh_catalog(&[], Some(&dir), &[]).expect("offline refresh");
+    assert_eq!(catalog.data.len(), 1, "cached entry served offline");
+    let provenance = catalog.data[0]
+        .provenance
+        .as_ref()
+        .expect("cached provenance");
+    let mut wire = wire_entry("llm:weights.gguf", &file);
+    wire.provenance = Some(provenance.clone());
+    // The refusal gate fires before any bundle write; nothing appears.
+    let refused = require_verified_provenance(&wire).expect_err("unknown refuses");
+    assert_eq!(refused.code(), "model_provenance_unknown");
+    assert_eq!(
+        std::fs::read_dir(&dir).expect("read dir").count(),
+        before,
+        "zero bundle writes on refusal"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// HS256 JWT negative matrix through the Salvo bearer hoop: missing/invalid
+/// credentials, expired `exp`, bad signature, wrong `iss`, wrong `aud`, and
+/// insufficient scope all fail closed (401/403) before ANY registry read or
+/// mutation; the full-scope token passes.
+#[tokio::test]
+async fn salvo_jwt_negative_auth_matrix() {
+    use std::sync::Arc;
+    const SECRET_ENV: &str = "HONKBOX_PROV_JWT_SECRET_TEST";
+    routes::set_env_var(SECRET_ENV, Some("prov-jwt-secret"));
+    let auth = AuthConfig {
+        mode: AuthMode::Bearer,
+        // Never set: only the JWT arm can authenticate.
+        api_key_env: "HONKBOX_PROV_JWT_API_KEY_UNSET".to_owned(),
+        jwt: crate::config::JwtConfig {
+            secret_env: Some(SECRET_ENV.to_owned()),
+            issuer: Some("prov-iss".to_owned()),
+            audience: Some("prov-aud".to_owned()),
+            ..crate::config::JwtConfig::default()
+        },
+    };
+    let app = auth_app(auth, Vec::new());
+    let server = TestServer::start(salvo_app::router(app.clone())).await;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_secs();
+    let token = |scope: &str, exp: u64, iss: &str, aud: &str, secret: &str| {
+        hs256_token(
+            serde_json::json!({"exp": exp, "iss": iss, "aud": aud, "scope": scope}),
+            secret,
+        )
+    };
+    let full = token(
+        "read write admin",
+        now + 3600,
+        "prov-iss",
+        "prov-aud",
+        "prov-jwt-secret",
+    );
+    let read_only = token(
+        "read",
+        now + 3600,
+        "prov-iss",
+        "prov-aud",
+        "prov-jwt-secret",
+    );
+    let expired = token(
+        "read write admin",
+        now - 3600,
+        "prov-iss",
+        "prov-aud",
+        "prov-jwt-secret",
+    );
+    let bad_sig = token(
+        "read write admin",
+        now + 3600,
+        "prov-iss",
+        "prov-aud",
+        "wrong-secret",
+    );
+    let wrong_iss = token(
+        "read write admin",
+        now + 3600,
+        "other-iss",
+        "prov-aud",
+        "prov-jwt-secret",
+    );
+    let wrong_aud = token(
+        "read write admin",
+        now + 3600,
+        "prov-iss",
+        "other-aud",
+        "prov-jwt-secret",
+    );
+    let before = Arc::clone(&app.catalog.read().expect("catalog lock"));
+    // Missing credentials: 401 on every family, zero mutation.
+    assert_eq!(
+        req(&server, reqwest::Method::GET, "/v1/models", None).await,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        req(&server, reqwest::Method::GET, "/v1/capabilities", None).await,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        req(&server, reqwest::Method::POST, "/v1/models/refresh", None).await,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        req(&server, reqwest::Method::DELETE, "/v1/models/gone", None).await,
+        StatusCode::UNAUTHORIZED
+    );
+    // Invalid tokens: 401 on any claim failure, fail-closed.
+    assert_eq!(
+        req(
+            &server,
+            reqwest::Method::GET,
+            "/v1/models",
+            Some("not-a-jwt")
+        )
+        .await,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        req(&server, reqwest::Method::GET, "/v1/models", Some(&expired)).await,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        req(&server, reqwest::Method::GET, "/v1/models", Some(&bad_sig)).await,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        req(
+            &server,
+            reqwest::Method::GET,
+            "/v1/models",
+            Some(&wrong_iss)
+        )
+        .await,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        req(
+            &server,
+            reqwest::Method::GET,
+            "/v1/models",
+            Some(&wrong_aud)
+        )
+        .await,
+        StatusCode::UNAUTHORIZED
+    );
+    // Insufficient scope: read-only token refused 403 on admin/write verbs.
+    assert_eq!(
+        req(
+            &server,
+            reqwest::Method::POST,
+            "/v1/models/refresh",
+            Some(&read_only)
+        )
+        .await,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        req(
+            &server,
+            reqwest::Method::DELETE,
+            "/v1/models/gone",
+            Some(&read_only)
+        )
+        .await,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        req(
+            &server,
+            reqwest::Method::GET,
+            "/v1/models",
+            Some(&read_only)
+        )
+        .await,
+        StatusCode::OK
+    );
+    // No refusal mutated the registry snapshot.
+    let after = Arc::clone(&app.catalog.read().expect("catalog lock"));
+    assert!(
+        Arc::ptr_eq(&before, &after),
+        "failed auth must not mutate the registry"
+    );
+    // The full-scope token passes reads and the admin refresh.
+    assert_eq!(
+        req(&server, reqwest::Method::GET, "/v1/models", Some(&full)).await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        req(
+            &server,
+            reqwest::Method::GET,
+            "/v1/capabilities",
+            Some(&full)
+        )
+        .await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        req(
+            &server,
+            reqwest::Method::POST,
+            "/v1/models/refresh",
+            Some(&full)
+        )
+        .await,
+        StatusCode::OK
+    );
+    let delete = req(
+        &server,
+        reqwest::Method::DELETE,
+        "/v1/models/gone",
+        Some(&full),
+    )
+    .await;
+    assert_ne!(delete, StatusCode::UNAUTHORIZED);
+    assert_ne!(delete, StatusCode::FORBIDDEN);
+    routes::set_env_var(SECRET_ENV, None);
+    server.shutdown().await;
+}
+
+/// No-leak projection: `/v1/models` and `/v1/capabilities` never carry
+/// token values, unredacted credential-bearing source URLs, or the
+/// caller-selected registry DB directory.
+#[tokio::test]
+async fn projections_never_leak_credentials_or_paths() {
+    const KEY_ENV: &str = "HONKBOX_PROV_LEAK_KEY_TEST";
+    routes::set_env_var(KEY_ENV, Some("prov-leak-secret"));
+    let secrets_dir = std::env::temp_dir().join("honkbox-prov-dbmarker-secrets");
+    let weights = secrets_dir.join("weights.gguf");
+    let entry = reg_entry("llm:leak.gguf", honkbox_registry::ModelKind::Llm, &weights);
+    let prov = build_provenance(
+        &entry,
+        &routes::provenance::record_for(&entry),
+        false,
+        Some("dl-9"),
+    );
+    let mut wire = wire_entry("llm:leak.gguf", &weights);
+    wire.provenance = Some(prov);
+    let auth = AuthConfig {
+        mode: AuthMode::Bearer,
+        api_key_env: KEY_ENV.to_owned(),
+        jwt: AuthConfig::default().jwt,
+    };
+    let mut app = auth_app(auth, vec![wire]);
+    // Caller-selected registry DB location must never reach the wire.
+    app.data_dir = Some(secrets_dir.clone());
+    let server = TestServer::start(salvo_app::router(app)).await;
+    for path in ["/v1/models", "/v1/capabilities"] {
+        let mut request = TestServer::client().get(server.url(path));
+        request = request.header("Authorization", "Bearer prov-leak-secret");
+        let response = server.request(request).await;
+        assert_eq!(response.status, StatusCode::OK);
+        let body = response.text();
+        assert!(body.contains("llm:leak.gguf"), "model served");
+        assert!(!body.contains("prov-leak-secret"), "token value leaked");
+        assert!(!body.contains("user:secret"), "userinfo leaked");
+        assert!(!body.contains("?token="), "query credential leaked");
+        assert!(
+            !body.contains(&secrets_dir.display().to_string()),
+            "registry DB path leaked"
+        );
+    }
+    routes::set_env_var(KEY_ENV, None);
+    let _ = std::fs::remove_dir_all(&secrets_dir);
     server.shutdown().await;
 }

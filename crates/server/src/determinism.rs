@@ -196,7 +196,7 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 /// `elapsed_ms` — the record covers *inputs*, not telemetry.
 #[must_use]
 pub fn bundle_record(inputs: &BundleInputs) -> Value {
-    json!({
+    let mut record = json!({
         "record_version": BUNDLE_RECORD_VERSION,
         "code_version": env!("CARGO_PKG_VERSION"),
         "backend_id": inputs.backend_id,
@@ -223,7 +223,15 @@ pub fn bundle_record(inputs: &BundleInputs) -> Value {
         "recipe": inputs.recipe,
         "hires": inputs.hires,
         "annotations": inputs.annotations,
-    })
+    });
+    // Additive canonical model provenance (TASK-model-provenance-contract):
+    // folded into the canonical input record so `inputs_sha256` covers the
+    // identity/policy evidence while the volatile `probed_at`/`download_id`
+    // never enter; `None` keeps the key set exactly as before.
+    if let Some(provenance) = &inputs.provenance {
+        record["model_provenance"] = provenance.clone();
+    }
+    record
 }
 
 /// SHA-256 hex over [`bundle_record`] — the `inputs_sha256` the bundle

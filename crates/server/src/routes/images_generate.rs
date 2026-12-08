@@ -726,6 +726,15 @@ pub(crate) async fn post_images_generations(
     let model_sha256 = entry_path
         .as_deref()
         .and_then(crate::downloads::artifact_sha256);
+    // Additive canonical provenance for the bundle sidecar: the catalog
+    // model entry verdict, projected without the volatile probed_at and
+    // download_id fields. None (locally-placed user_supplied weights, stub
+    // runs) records nothing, so the sidecar key set is unchanged
+    // (TASK-model-provenance-contract).
+    let model_provenance = model_entry
+        .as_ref()
+        .and_then(|entry| entry.provenance.as_ref())
+        .map(crate::routes::provenance::canonical_projection);
     // The stub identity reads no file: no digest is resolved for the stub
     // backend, even when a catalog entry has a path.
     let digest_needed = cache.is_some() && backend_id != "stub";
@@ -1166,6 +1175,7 @@ pub(crate) async fn post_images_generations(
                 denoising_strength: fix.denoising_strength,
             }),
             annotations: bundle_annotations,
+            provenance: model_provenance.clone(),
         };
         let mut record = crate::jobs::image_metadata::generation_record(&bundle_inputs);
         let cell_extra = cell.map(super::grid_sweep::cell_metadata);
