@@ -1444,7 +1444,7 @@ impl Drop for Qwen4Root {
 }
 
 /// The published `mmproj-Qwen4-35B-A3B-Q8_0.gguf` header: `clip`/`mmproj`
-/// with a Q8_0 quant number, no weights. Only the sibling name and type
+/// with a `Q8_0` quant number, no weights. Only the sibling name and type
 /// drive the catalog's vision flag.
 fn qwen4_mmproj() -> qwen4_fixtures::GgufHeader {
     qwen4_fixtures::GgufHeader::new()
@@ -1507,7 +1507,7 @@ async fn qwen4exp_vision_follows_the_mmproj_sibling_and_build_feature() {
         );
         assert_eq!(
             doc["features"]["vision"]["models"],
-            if vision { 1 } else { 0 },
+            i32::from(vision),
             "sibling={with_sibling}"
         );
     }
@@ -1626,11 +1626,7 @@ async fn landscape_multimodal_capabilities_are_honest() {
         );
         assert_eq!(
             doc["features"]["vision"]["models"],
-            if honkbox_llm_worker::VISION_COMPILED {
-                1
-            } else {
-                0
-            },
+            i32::from(honkbox_llm_worker::VISION_COMPILED),
             "{target_name}"
         );
     }
