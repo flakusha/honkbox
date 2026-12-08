@@ -6,6 +6,8 @@
 //! Family + size + quant only, never a local weight file name. Every builder
 //! is deterministic: the same calls yield the same bytes.
 
+#![allow(dead_code)]
+
 /// gguf type id of a string.
 const TYPE_STRING: u32 = 8;
 /// gguf type id of a `u32`.

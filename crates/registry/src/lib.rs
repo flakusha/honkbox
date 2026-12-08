@@ -16,7 +16,6 @@ use std::path::{Path, PathBuf};
 
 pub mod db;
 /// Synthetic GGUF fixtures for tests here and in dependent crates.
-#[allow(dead_code)]
 #[cfg(any(test, feature = "test-support"))]
 pub mod fixtures;
 pub mod kv_guidance;
