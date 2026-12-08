@@ -74,17 +74,13 @@ GPU kernels land):
    `ssm_norm` and `ssm_alpha`/`ssm_beta` projections. The 9B gate of
    `FEAT-ash-qwen35-dense.md` is unchecked (never validated on real weights) →
    `FEAT-ash-qwen35-dense.md`.
-3. **No GGUF BPE reader.** The file tokenizer is `gpt2` BPE with pre = `qwen35`
-   (248320 tokens, 247587 merges stored as GGUF string arrays); `GgufMap` retains
-   only array lengths and `Tokenizer::qwen35` takes caller-supplied assets →
-   `TASK-ash-tokenizer-framework.md`, `TASK-ash-gguf-reader.md`.
-4. **f32 weights do not fit and quantized kernels do not exist.** 9B params as f32
+3. **f32 weights do not fit and quantized kernels do not exist.** 9B params as f32
    is ~38 GB, above the 24 GB RX 7900 XTX and the ~20 GB available host RAM; the only
    compute path is the CPU scalar reference, and quantized GPU matmul is a kernel-epic
    dependency (`EPIC-ash-native-families.md`;
    `.tmp/research/ash-performance-extras-2026-11-24.md` tiled GEMM / paged KV items,
    `TASK-ash-vulkan-coopmat-baseline.md`).
 
-Next: land 1–4, then run `bun run test:ash:llm:parity`
+Next: land 1–3, then run `bun run test:ash:llm:parity`
 (`TASK-ash-llm-kld-parity.md`, `TASK-ash-llm-token-agreement.md`) and the
 `TASK-ash-llm-bench-soak.md` harness against `--llm-backend ash` on the 9B artifact.

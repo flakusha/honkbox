@@ -1,6 +1,6 @@
 # FEAT: local model alias provision
 
-Status: implemented (2026-12-06; branch `feat/p2-local-model-alias` — not finalized)
+Status: done (landed on master as `40d4ce36`)
 Priority: P1
 Epic: none
 Owner: alias-provision-lane (2026-12-06)
@@ -28,12 +28,12 @@ Resources: per-test temp config/model dirs; no network, no GPU, no shared state
 
 ## Acceptance criteria
 
-- [ ] One canonical slug binds to N advertised names; stable logical and versioned/quant variant names resolve to the same bound entry.
-- [ ] `advertise_as` (explicit default marker) selects the `/v1/models` `id` and default resolution target; missing/implicit first-alias ordering is not the source of truth.
-- [ ] Config validation rejects duplicate names across entries, collisions with another entry's canonical slug, advertise_as not in the name set, and ambiguous/empty names, with errors that name both sides.
-- [ ] `/v1/models` advertises the default id plus the alias/name set; request resolution accepts slug + all declared names; unknown names return a named 4xx (no implicit fallback).
-- [ ] Existing slug-only and single-alias entries keep their current behavior when `advertise_as` is absent/migrated by an explicit compatibility rule documented in the change.
-- [ ] No weights downloaded; no network/GPU in tests; per-test temp dirs only.
+- [x] One canonical slug binds to N advertised names; stable logical and versioned/quant variant names resolve to the same bound entry.
+- [x] `advertise_as` (explicit default marker) selects the `/v1/models` `id` and default resolution target; missing/implicit first-alias ordering is not the source of truth.
+- [x] Config validation rejects duplicate names across entries, collisions with another entry's canonical slug, advertise_as not in the name set, and ambiguous/empty names, with errors that name both sides.
+- [x] `/v1/models` advertises the default id plus the alias/name set; request resolution accepts slug + all declared names; unknown names return a named 4xx (no implicit fallback).
+- [x] Existing slug-only and single-alias entries keep their current behavior when `advertise_as` is absent/migrated by an explicit compatibility rule documented in the change.
+- [x] No weights downloaded; no network/GPU in tests; per-test temp dirs only.
 
 ## Caveats
 
@@ -52,7 +52,7 @@ Resources: per-test temp config/model dirs; no network, no GPU, no shared state
 - No runtime download/provisioning of weights; names bind only to locally present registry slugs/matches.
 - No capability semantics inferred from alias strings.
 
-## Outcome (2026-12-06, lane `feat/p2-local-model-alias` — implemented, NOT finalized)
+## Outcome (2026-12-06, landed on master as `40d4ce36`)
 
 - **`advertise_as` marker.** `ModelEntryConfig` (`crates/server/src/config/models.rs`) gained
   `advertise_as: Option<String>`; `[[models.entry]] advertise_as = "…"` parses in

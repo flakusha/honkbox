@@ -18,11 +18,11 @@ Resources: `crates/server/src/config/*` tests only; no config schema break
 
 ## Acceptance criteria
 
-- [ ] An unknown top-level section or unknown key in a known section produces a warning containing the config path and unknown key name.
-- [ ] Known valid configs (including existing example-shaped configs) load with the same effective settings as before.
-- [ ] Unknown-key warnings are surfaced in the `LoadedConfig.warnings` path already emitted by serve/startup command flows.
-- [ ] Tests cover at least one unknown top-level key and one unknown nested key; tests assert load still succeeds and warning text is actionable.
-- [ ] No secret values are logged; warning includes only key/path metadata.
+- [x] An unknown top-level section or unknown key in a known section produces a warning containing the config path and unknown key name.
+- [x] Known valid configs (including existing example-shaped configs) load with the same effective settings as before.
+- [x] Unknown-key warnings are surfaced in the `LoadedConfig.warnings` path already emitted by serve/startup command flows.
+- [x] Tests cover at least one unknown top-level key and one unknown nested key; tests assert load still succeeds and warning text is actionable.
+- [x] No secret values are logged; warning includes only key/path metadata.
 
 ## Caveats
 

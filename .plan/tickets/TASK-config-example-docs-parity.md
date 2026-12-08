@@ -6,7 +6,7 @@ Priority: P2
 Epic: (none)
 Owner: unassigned
 Acceptance: `honkbox.example.toml` and `docs/guide/configuration.md` cover every implemented `FileConfig` top-level section and the config-stage env overrides, with a verifiable parity check.
-Verification: `rg -n "^\\[(core|server|ledger|auth|safety|python|models|discovery|jobs|swap|artifacts|mesh|apps|tools|licenses|llm)\\]" honkbox.example.toml`; `bun run check` (or targeted config/docs test added by this ticket)
+Verification: `rg -n "^\\[(core|server|ledger|auth|safety|python|models|discovery|jobs|swap|artifacts|mesh|apps|tools|licenses|llm|vision)\\]" honkbox.example.toml`; `bun run check` (or targeted config/docs test added by this ticket)
 Links: `.tmp/research/config-cli-env-surface-2026-12-05.md`; `.tmp/research/config-toml-internal-interfaces-2026-12-05.md`; `crates/server/src/config/file.rs:12-62`; `crates/server/src/config/load.rs:67-274`; `crates/server/src/config/staging.rs:56-145`
 Resources: docs/example only; no runtime behavior change beyond optional parity test
 
@@ -19,11 +19,11 @@ Resources: docs/example only; no runtime behavior change beyond optional parity 
 
 ## Acceptance criteria
 
-- [ ] `honkbox.example.toml` contains commented coverage for every top-level section declared by `FileConfig` (`core`, `server`, `ledger`, `auth`, `safety`, `python`, `models`, `discovery`, `jobs`, `swap`, `artifacts`, `mesh`, `apps`, `tools`, `licenses`, `llm`) and mentions scoped auth/JWT/signed-URL/file-only model-entry forms where applicable.
-- [ ] `docs/guide/configuration.md` documents the same sections and config-stage env overrides with correct defaults/precedence (file then env where implemented; file-only where noted: `[[models.entry]]`, scopes, per-kind ledger maps).
-- [ ] Queue-bound docs name both `[server] queue_wait_secs` and `HONKBOX_QUEUE_WAIT_SECS` with the same semantics (0 disables, clamp/max as implemented).
-- [ ] A parity check exists and fails on missing example section coverage for `FileConfig` top-level sections.
-- [ ] No secret values are added to example/docs; env-var NAME semantics remain explicit.
+- [x] `honkbox.example.toml` contains commented coverage for every top-level section declared by `FileConfig` (`core`, `server`, `ledger`, `auth`, `safety`, `python`, `models`, `discovery`, `jobs`, `swap`, `artifacts`, `mesh`, `apps`, `tools`, `licenses`, `llm`, `vision`) and mentions scoped auth/JWT/signed-URL/file-only model-entry forms where applicable.
+- [x] `docs/guide/configuration.md` documents the same sections and config-stage env overrides with correct defaults/precedence (file then env where implemented; file-only where noted: `[[models.entry]]`, scopes, per-kind ledger maps).
+- [x] Queue-bound docs name both `[server] queue_wait_secs` and `HONKBOX_QUEUE_WAIT_SECS` with the same semantics (0 disables, clamp/max as implemented).
+- [x] A parity check exists and fails on missing example section coverage for `FileConfig` top-level sections.
+- [x] No secret values are added to example/docs; env-var NAME semantics remain explicit.
 
 ## Caveats
 

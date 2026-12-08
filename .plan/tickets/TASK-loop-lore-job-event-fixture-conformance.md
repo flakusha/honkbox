@@ -6,12 +6,12 @@ Epic: epic-cross-app-integration
 Owner: docs-contracts-lane
 Acceptance: one honkbox-owned fixture pins the exact SSE bytes for `job_progress`, `job_result`, `events_dropped`, a `?since=`-resumed `id:` sequence, and one unknown event name; the loop-lore handoff test asserts the shipped `src/integrations/honkbox/result-ingest.ts` parser tolerates unknown events, keeps artifact refs, surfaces the last seq cursor, and takes the gap path on `events_dropped`. Doc/fixture only: no honkbox route, DTO field, event name, or `crates/` code changes.
 Verification: honkbox side `bun run audit:plan-refs` and `bun run plan:index:check` (doc-only; no markdownlint dependency in this repo); loop-lore side (cross-repo handoff, not run in this repo) `bun test src/integrations/honkbox/result-ingest.test.ts` with the fixture copied verbatim, then `bun run check`. No `cargo` build, server smoke, GPU, or network in this ticket.
-Links: `.tmp/research/next-research-areas-proposal-2026-12-05.md:11-16,98-106`; `.tmp/research/loop-lore-integration-gaps-for-honkbox-2026-12-05.md:34,84-86`; `crates/server/src/routes/jobs.rs:103-135,143-183,205-225`; `crates/api-types/src/api/jobs.rs:134-155,171-185,206-238`; loop-lore `src/integrations/honkbox/result-ingest.ts:187-224,226-252,311-319,479-531`.
+Links: `.tmp/research/next-research-areas-proposal-2026-12-05.md:11-16,98-106`; `.tmp/research/loop-lore-integration-gaps-for-honkbox-2026-12-05.md:34,84-86`; `crates/server/src/routes/jobs.rs:143-203,209-216,221-225`; `crates/api-types/src/api/jobs.rs:138-159,181-253`; loop-lore `src/integrations/honkbox/result-ingest.ts:187-224,226-252,311-319,479-531`.
 Resources: the fenced fixture below, inline in this ticket; no model, GPU, port, DB, or download.
 
 ## Wire truth to pin
 
-Honkbox emits one SSE frame per lifecycle event: `event:` mirrors the JSON `event` field and `id:` carries the monotonic `seq` (`jobs.rs:205-215`); `JobEvent` is a flat DTO with `seq` plus optional progress/artifact fields (`api-types/src/api/jobs.rs:171-185,206-238`). The gap frame has no `id:` line and carries only `skipped` (`jobs.rs:218-225`; byte-exact assertion in `crates/server/src/routes/jobs/tests.rs:18-26`). An unparseable or stale `?since=`/`Last-Event-ID` cursor is live-only or collapses to one gap frame, never a 400 (`jobs.rs:148-171`). Replayed events are emitted before live ones, and the live stream filters `seq <= replayed_through`; a lagged subscriber gets `events_dropped` instead of silently skipped bytes (`jobs.rs:172-183`).
+Honkbox emits one SSE frame per lifecycle event: `event:` mirrors the JSON `event` field and `id:` carries the monotonic `seq` (`jobs.rs:209-216`); `JobEvent` is a flat DTO with `seq` plus optional progress/artifact fields (`api-types/src/api/jobs.rs:171-185,206-238`). The gap frame has no `id:` line and carries only `skipped` (`jobs.rs:221-225`; byte-exact assertion in `crates/server/src/routes/jobs/tests.rs:22-24`). An unparseable or stale `?since=`/`Last-Event-ID` cursor is live-only or collapses to one gap frame, never a 400 (`jobs.rs:143-203`). Replayed events are emitted before live ones, and the live stream filters `seq <= replayed_through`; a lagged subscriber gets `events_dropped` instead of silently skipped bytes (`jobs.rs:143-203`).
 
 Fixture bytes (verified against the anchors above; copy verbatim into the loop-lore test):
 
@@ -33,7 +33,7 @@ data: {"event":"events_dropped","skipped":7}
 
 ```
 
-Resume framing for the same connection: request `GET /v1/events?since=16` (or `Last-Event-ID: 16`), replay seq 17 then 18 from the retained window, then the live seq 19 frame; a live repeat of seq 18 is filtered by `replayed_through` (`jobs.rs:160-183`). The parser sees each `id:` in order through `onEventId` (`result-ingest.ts:318-319,488`); honkbox-side dedupe lives in the replay/live filter, not in the parser.
+Resume framing for the same connection: request `GET /v1/events?since=16` (or `Last-Event-ID: 16`), replay seq 17 then 18 from the retained window, then the live seq 19 frame; a live repeat of seq 18 is filtered by `replayed_through` (`jobs.rs:143-203`). The parser sees each `id:` in order through `onEventId` (`result-ingest.ts:318-319,488`); honkbox-side dedupe lives in the replay/live filter, not in the parser.
 
 ## Change
 
@@ -44,10 +44,10 @@ Resume framing for the same connection: request `GET /v1/events?since=16` (or `L
 ## Acceptance criteria
 
 - [x] The fixture pins the four frame kinds plus one unknown event name and the resume/id sequence with current code anchors; `events_dropped` has no `id:` line and no invented field.
-- [ ] `parseHonkboxJobEvent` returns an event for the unknown name without throwing and preserves `artifactId`, `sha256`, `sizeBytes`, and the `artifactName`/`artifactKind`/`artifactIndex`/`artifactPrimary` refs from the `job_result` payload (`result-ingest.ts:187-224`).
-- [ ] `parseSseEnvelope` returns the last `id:` line of a frame (`result-ingest.ts:237-252`) and `ingestHonkboxJobResult` forwards ids to `onEventId` in `17,18,19` order (`result-ingest.ts:311-319,479-492`), which is the cursor a reconnect sends back as `?since=`/`Last-Event-ID` (`jobs.rs:143-171`).
-- [x] A repeated `seq` in the replay/live overlap yields no second artifact candidate: honkbox filters `seq <= replayed_through` (`jobs.rs:172-183`); the parser itself has no seq cache, so a consumer-side gap is filed in loop-lore rather than "fixed" by changing the honkbox wire.
-- [ ] The `events_dropped` frame yields no artifact candidate and drives the snapshot reconcile path (`result-ingest.ts:489-492,526-531`), never a successful ingest from the gap frame alone.
+- [ ] `parseHonkboxJobEvent` returns an event for the unknown name without throwing and preserves `artifactId`, `sha256`, `sizeBytes`, and the `artifactName`/`artifactKind`/`artifactIndex`/`artifactPrimary` refs from the `job_result` payload (`result-ingest.ts:187-224`) — cross-repo (loop-lore), open here.
+- [ ] `parseSseEnvelope` returns the last `id:` line of a frame (`result-ingest.ts:237-252`) and `ingestHonkboxJobResult` forwards ids to `onEventId` in `17,18,19` order (`result-ingest.ts:311-319,479-492`), which is the cursor a reconnect sends back as `?since=`/`Last-Event-ID` (`jobs.rs:143-203`) — cross-repo (loop-lore), open here.
+- [x] A repeated `seq` in the replay/live overlap yields no second artifact candidate: honkbox filters `seq <= replayed_through` (`jobs.rs:143-203`); the parser itself has no seq cache, so a consumer-side gap is filed in loop-lore rather than "fixed" by changing the honkbox wire.
+- [ ] The `events_dropped` frame yields no artifact candidate and drives the snapshot reconcile path (`result-ingest.ts:489-492,526-531`), never a successful ingest from the gap frame alone — cross-repo (loop-lore), open here.
 - [x] No honkbox endpoint, event type, DTO field, replay-window/retention rule, or `crates/` code is changed; the assertions execute in loop-lore.
 
 ## Dedupe (verified 2026-12-05)
@@ -67,20 +67,20 @@ Resume framing for the same connection: request `GET /v1/events?since=16` (or `L
 
 Fixture verified against the emission code in `tree/docs-contracts-2026-12-06`
 (base of this branch): the four frames' field order and values match the
-`JobEvent` declaration order (`crates/api-types/src/api/jobs.rs:176-249`,
+`JobEvent` declaration order (`crates/api-types/src/api/jobs.rs:181-253`,
 serde skips absent option fields), the envelope is
 `event: <label>\nid: <seq>\ndata: <json>\n\n`
 (`crates/server/src/routes/jobs.rs:209-216`), and the `events_dropped` frame
-is byte-exact with `crates/server/src/routes/jobs/tests.rs:20-26`
+is byte-exact with `crates/server/src/routes/jobs/tests.rs:22-24`
 (`event: events_dropped\ndata: {"event":"events_dropped","skipped":7}\n\n`,
 no `id:` line, no invented field). Resume framing matches
-`jobs.rs:148-183` (`?since=` wins over `Last-Event-ID`; unparseable cursor is
+`jobs.rs:143-203` (`?since=` wins over `Last-Event-ID`; unparseable cursor is
 live-only, never 400; replay precedes live; live filters
 `seq <= replayed_through`; lag > 256 events yields one gap frame). The
 `job_stage_started` frame is the deliberate forward-compatible unknown-name
 row: no such variant exists in `JobEventType` today
-(`jobs.rs:131-155` declares exactly five labels, pinned by
-`jobs/tests.rs:6-16`), which is the point of the parser-tolerance assertion.
+(`api/jobs.rs:138-159` declares exactly five labels, pinned by
+`jobs/tests.rs:22-24`), which is the point of the parser-tolerance assertion.
 No honkbox route, DTO, event name, or `crates/` code was changed — the only
 committed change is this ticket file.
 

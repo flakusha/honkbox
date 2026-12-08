@@ -1,6 +1,6 @@
 # TASK: Build the shared Ash tokenizer framework
 
-Status: proposed
+Status: done (framework + GGUF BPE landed in 99612b0d, 291bce7b)
 Priority: P1
 Epic: epic-ash-native-families
 Owner: unassigned
@@ -9,13 +9,13 @@ Verification: `TMPDIR="$(mktemp -d "$PWD/.tmp/ash-tokenizer.XXXXXX")" cargo test
 Links: `.tmp/research/ash-family-implementation-index-2026-11-25.md` §4 S3; `crates/ash-backend/src/tokenizer.rs`; `crates/ash-backend/src/prompt.rs`; `crates/ash-backend/src/sd.rs`; `.tmp/research/ash-lfm-implementation-candidate-2026-11-25.md` §5; `.tmp/research/ash-gemma4-implementation-candidate-2026-11-25.md` §5; `.tmp/research/ash-qwen35plus-implementation-candidate-2026-11-25.md` §4.
 Resources: in-memory synthetic vocabularies; unique gitignored `.tmp/ash-tokenizer.*` directories; read-only user tokenizer assets and golden manifest with recorded SHA-256/license; no GPU, checkpoint, download, bundled asset, port, database, or shared mutable state.
 
-## Verified 2026-11-25
+## Verified 2026-12-08
 
-- **[FACT]** `tokenizer.rs` implements only caller-supplied CLIP BPE: lowercase and whitespace cleanup, contraction splitting, byte-to-unicode mapping, `</w>` merges, and fixed BOS/EOS IDs (`tokenizer.rs:1-11,49-184`).
-- **[FACT]** `prompt::tokenizer_from` and `sd::generate` call `ClipTokenizer::encode` directly (`prompt.rs:17-29`; `sd.rs:366-372`). A shared interface must migrate these callers rather than create a parallel convention.
-- **[FACT]** S3 requires one shared interface with BPE, Unigram, pre-tokenizer and chat-template policy; current Ash has only the CLIP path (`ash-family-implementation-index-2026-11-25.md:66`).
+- **[FACT]** `crates/ash-backend/src/tokenizer.rs` is the shared interface: `TokenizerError` incl. `TooLong` (`:36-60`), `TokenizerProfile` (`:109`), `ByteBpe` (`:276`), profile builders for clip/lfm2/gemma/qwen35/qwen35_bpe (`:778-848`) and `profile`/`encode`/`decode`/`apply_chat_template` (`:920-1004`). CLIP is one profile, not the only path.
+- **[FACT]** `prompt::tokenizer_from` and `sd::generate` call `ClipTokenizer::encode` directly (`prompt.rs:17-29`; `sd.rs:366-372`); the shared interface preserves that behavior.
+- **[FACT]** `crates/ash-backend/src/tokenizer/gguf_bpe.rs` implements the GGUF GPT-2 byte-BPE reader (landed `99612b0d`, clippy fix `291bce7b`), wired through `crates/ash-backend/src/llm/qwen35/loader.rs:21-25,148-167,229-277`; `tokenizer_framework.rs` (17 `fn`s) and `tokenizer_goldens.rs` (7 `fn`s) exercise it.
 - **[FACT]** The LFM candidate requires GPT-2 byte BPE with the pinned llama3 Unicode split and `pre=lfm2`; Gemma requires GGUF vocabulary/model, pre-tokenizer and special IDs; Qwen3.5 requires BPE pre-splitting, special IDs and a chat template (candidate §§4–5).
-- **[UNKNOWN]** Exact Gemma/Qwen model types, special IDs and template constructs remain checkpoint-specific until the user-supplied GGUF metadata is inspected. Unigram support is required by S3, but no candidate header has yet selected it.
+- **[UNKNOWN]** Exact Gemma/Qwen model types, special IDs and template constructs remain checkpoint-specific until the user-supplied GGUF metadata is inspected. Unigram coverage remains unverified against a user-supplied checkpoint.
 
 ## Dependencies
 

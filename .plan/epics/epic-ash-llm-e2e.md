@@ -1,23 +1,22 @@
 # EPIC: Ash LLM end-to-end decode (llama.cpp lane as oracle)
 
-Status: proposed
+Status: in-progress
 Priority: P0
 Owner: unassigned
 Research: `.tmp/research/ash-e2e-testing-required-actions-2026-12-03.md` (§0 verdict, §1 inventory, §2 oracle, §3 ranked actions A1–A9, §4 ticket table)
 
 ## Scope
 
-Ash LLM is kernel-rich but seam-poor: real Qwen3.5 hybrid prefill/decode
-kernels, Unigram tokenizer, autoregressive state runtime and Q8_0 dequant all
-exist under `--features ash-llm` (research §1.1), but `AshLlmPipeline`
-(`crates/ash-backend/src/llm.rs:46`) is a named-error placeholder — no model
-family decodes end to end on Ash today. The server `LlmBackend` enum has no
-Ash arm (`crates/server/src/backends.rs:14-23`) and the server `ash-llm`
-feature is dead wiring (`crates/server/Cargo.toml:126`). The llama.cpp perf
-lane provides a complete backend-agnostic e2e oracle (`logits` dumps,
-`scripts/llm-bench/` KLD/bench/soak harness); two seams must be generalized
-first: `logits` must route through the `LlmPipeline` trait (research A1) and
-Ash must gain a real decode path (research A2).
+Ash LLM now has a real end-to-end decode seam: `AshLlmPipeline`
+(`crates/ash-backend/src/llm.rs:44-48,181,276-367`) implements `LlmPipeline`,
+the server `LlmBackend::Ash` arm loads a resolved GGUF
+(`crates/server/src/backends.rs:19-31,124-146`), and the server `ash-llm`
+feature is live (`crates/server/Cargo.toml:129`). Synthetic bundled-model
+decode is proven; the real 9B Q4_K_M leg remains blocked on Q6_K dequant and
+the GDN reference (`FEAT-ash-llm-decode-e2e.md`). The llama.cpp perf lane still
+provides a complete backend-agnostic e2e oracle (`logits` dumps,
+`scripts/llm-bench/` KLD/bench/soak harness); the remaining seams are calibrated
+parity gates and the operator-GPU bench/soak.
 
 Note: sibling branch `feat/ash-llm-impl` was not present locally
 (research §1.3); **[UNVERIFIED]** whether it exists on a remote.

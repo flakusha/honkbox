@@ -1,6 +1,6 @@
 # EPIC: Ash native inference families
 
-Status: proposed
+Status: in-progress
 Priority: P1
 Owner: unassigned
 Acceptance: shared S1-S9 substrates have passing focused proofs before any family starts; each family proves only its named smallest slice; family diagnostics reuse readiness markers and never imply availability from a header.
@@ -48,7 +48,7 @@ to skip S0 or family admission. One job uses one Vulkan physical device.
 |---|---|---|---|
 | S1 | [TASK-ash-gguf-reader.md](../tickets/TASK-ash-gguf-reader.md) | Bounded generated GGUF metadata/tensor fixtures, malformed and oversized inputs, alias-aware payload access | Stop on unbounded reads, guessed offsets, duplicate parser ownership, or fixture mismatch. |
 | S2 | [TASK-ash-gguf-dequant.md](../tickets/TASK-ash-gguf-dequant.md) | CPU reference per selected checkpoint dtype, shape/range failures, no silent fallback | Stop if a required dtype or real checkpoint layout lacks a reference. |
-| S3 | [TASK-ash-tokenizer-framework.md](../tickets/TASK-ash-tokenizer-framework.md) | Shared interface and golden IDs from user assets, unknown-token/long-input cases | Stop if family templates or tokenizer assets are missing or unlicensed. |
+| S3 | [TASK-ash-tokenizer-framework.md](../tickets/TASK-ash-tokenizer-framework.md) | Shared interface + GGUF byte-BPE reader implemented (`tokenizer.rs`, `tokenizer/gguf_bpe.rs`; 99612b0d, 291bce7b); synthetic/golden tests exist — remaining proof: user-asset golden IDs, unknown-token/long-input cases | Stop if family templates or tokenizer assets are missing or unlicensed. |
 | S4 | [TASK-ash-decoder-ops.md](../tickets/TASK-ash-decoder-ops.md) | Synthetic CPU-reference RMSNorm/RoPE/SwiGLU/QK-norm/short-convolution shapes and errors | Stop on shape divergence or unavailable required capabilities. |
 | S5 | [TASK-ash-autoregressive-state.md](../tickets/TASK-ash-autoregressive-state.md) | KV/recurrent state, causal/sliding/packed masks, prefill/decode and cancellation equivalence | Stop on cache-boundary or cancellation mismatch. |
 | S6 | [TASK-ash-sampling-contract.md](../tickets/TASK-ash-sampling-contract.md) | Deterministic greedy/stop/stream-cancel contract through the existing worker seam | Stop on partial output after cancel or unowned sampling semantics. |

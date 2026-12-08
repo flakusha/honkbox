@@ -2,7 +2,7 @@
 
 <!-- markdownlint-disable MD013 MD060 -->
 
-Status: proposed
+Status: in-progress
 Priority: P0
 Owner: unassigned
 Research: `.tmp/research/llm-landscape-review-2026-12-05.md` (§0 vendored baseline, §1 family rows, §2 ranked shortlist, §3 gap table, §4 ticket table)
@@ -33,17 +33,17 @@ and the first ash-native hybrid/conv proofs round out the epic.
 
 ## Ticket table
 
-| Ticket | Type | Priority | Size | Deps |
-|---|---|---|---|---|
-| `TASK-llm-landscape-vendor-bump-survey` | TASK | P0 | M | — |
-| `TASK-llm-landscape-registry-fixtures` | TASK | P0 | S | — |
-| `BUG-llm-landscape-dflash2-draft-token` | BUG | P1 | S | — |
-| `TASK-llm-landscape-family-vulkan-smoke` | TASK | P1 | M | vendor bump survey |
-| `FEAT-llm-landscape-multimodal-capabilities` | FEAT | P1 | S | family smoke |
-| `FEAT-llm-landscape-kv-context-guidance` | FEAT | P2 | S | family smoke |
-| `TASK-llm-landscape-spec-decode-matrix` | TASK | P2 | M | dflash2 fix, family smoke |
-| `TASK-llm-landscape-ash-hybrid-proofs` | TASK | P2 | M | — |
-| `TASK-llm-landscape-watch-molmo3-ernie` | TASK | P3 | S | vendor bump survey |
+| Ticket | Type | Priority | Size | Status | Deps |
+|---|---|---|---|---|---|
+| `TASK-llm-landscape-vendor-bump-survey` | TASK | P0 | M | open | — |
+| `TASK-llm-landscape-registry-fixtures` | TASK | P0 | S | done | — |
+| `BUG-llm-landscape-dflash2-draft-token` | BUG | P1 | S | done | — |
+| `TASK-llm-landscape-family-vulkan-smoke` | TASK | P1 | M | open | vendor bump survey |
+| `FEAT-llm-landscape-multimodal-capabilities` | FEAT | P1 | S | done | family smoke |
+| `FEAT-llm-landscape-kv-context-guidance` | FEAT | P2 | S | done | family smoke |
+| `TASK-llm-landscape-spec-decode-matrix` | TASK | P2 | M | done | dflash2 fix, family smoke |
+| `TASK-llm-landscape-ash-hybrid-proofs` | TASK | P2 | M | open | — |
+| `TASK-llm-landscape-watch-molmo3-ernie` | TASK | P3 | S | open | vendor bump survey |
 
 ## Non-goals
 

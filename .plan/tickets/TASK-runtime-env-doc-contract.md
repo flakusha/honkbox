@@ -25,11 +25,11 @@ Resources: docs/example only; no runtime behavior change
 
 ## Acceptance criteria
 
-- [ ] Each env var above appears in `docs/guide/configuration.md` with: scope (request-time/startup-hint/probe-time), default, and security/operational note where relevant.
-- [ ] Docs state `LLAMA_API_KEY` is sent only to the attached loopback llama-server and is never forwarded as honkbox API auth.
-- [ ] Docs state texture tool envs are read for binary resolution and the probe is process-lifetime (`LazyLock`), so changes after first probe do not take effect.
-- [ ] Docs state `HONKBOX_FACE_ENABLED` is an operator opt-in gate and not sufficient alone without compiled backend/data dir.
-- [ ] `honkbox.example.toml` remains config-only (no fake TOML keys for env-only knobs) but may include a brief comment pointing to the env-var section.
+- [x] Each env var above appears in `docs/guide/configuration.md` with: scope (request-time/startup-hint/probe-time), default, and security/operational note where relevant.
+- [x] Docs state `LLAMA_API_KEY` is sent only to the attached loopback llama-server and is never forwarded as honkbox API auth.
+- [x] Docs state texture tool envs are read for binary resolution and the probe is process-lifetime (`LazyLock`), so changes after first probe do not take effect.
+- [x] Docs state `HONKBOX_FACE_ENABLED` is an operator opt-in gate and not sufficient alone without compiled backend/data dir.
+- [x] `honkbox.example.toml` remains config-only (no fake TOML keys for env-only knobs) but may include a brief comment pointing to the env-var section.
 
 ## Caveats
 
