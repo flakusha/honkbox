@@ -590,13 +590,13 @@ impl GgufMap {
 
         Ok(Self {
             metadata,
-            arrays,
             tensors,
             architecture,
             alignment,
             version,
             data_start,
             file_len,
+            arrays,
         })
     }
 

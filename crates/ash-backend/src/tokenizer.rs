@@ -12,6 +12,7 @@
 mod gguf_bpe;
 mod qwen35;
 mod unicode;
+#[allow(clippy::unreadable_literal)]
 mod unicode_data;
 pub use gguf_bpe::{BpeAsset, TokenType};
 
@@ -974,7 +975,7 @@ impl Tokenizer {
             // A GGUF byte-BPE vocabulary partitions specials and splits
             // itself; the profile pre-tokenizer is not applied again.
             (Model::ByteBpe(model), PreTokenizer::Qwen35) => {
-                model.encode_typed(text, parse_control)
+                Ok(model.encode_typed(text, parse_control))
             }
             _ => self.encode_raw(&self.split(text)),
         }
@@ -1057,8 +1058,7 @@ impl Tokenizer {
                 ByteBpe::pieces(&normalized, false)
             }
             PreTokenizer::Lfm2 => ByteBpe::pieces(text, true),
-            PreTokenizer::Unicode => vec![text.to_owned()],
-            PreTokenizer::Qwen35 => vec![text.to_owned()],
+            PreTokenizer::Unicode | PreTokenizer::Qwen35 => vec![text.to_owned()],
         }
     }
 

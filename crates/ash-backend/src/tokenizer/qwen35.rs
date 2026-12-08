@@ -63,10 +63,7 @@ fn split_points(cpts: &[u32], flags: &[Flags]) -> Vec<Range<usize>> {
             }
             if pos + 2 < end {
                 let after = char::from_u32(to_lower(cpts[pos + 2])).expect("mapped codepoint");
-                if (next == 'r' && after == 'e')
-                    || (next == 'v' && after == 'e')
-                    || (next == 'l' && after == 'l')
-                {
+                if matches!((next, after), ('r' | 'v', 'e') | ('l', 'l')) {
                     pos += 3;
                     add(&mut pieces, pos);
                     continue;

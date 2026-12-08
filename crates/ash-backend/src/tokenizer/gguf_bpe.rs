@@ -178,7 +178,7 @@ impl ByteBpe {
         &self,
         text: &str,
         parse_control: bool,
-    ) -> Result<(Vec<u32>, Vec<Range<usize>>), TokenizerError> {
+    ) -> (Vec<u32>, Vec<Range<usize>>) {
         let mut fragments = vec![Fragment::Text(0..text.len())];
         for (id, special, kind) in self.specials.as_deref().unwrap_or_default() {
             if !parse_control && matches!(kind, TokenType::Control | TokenType::Unknown) {
@@ -239,7 +239,7 @@ impl ByteBpe {
                 }
             }
         }
-        Ok((ids, spans))
+        (ids, spans)
     }
 
     /// llama.cpp `text_to_token` after the merges: a symbol absent from the
@@ -291,17 +291,16 @@ impl ByteBpe {
                 // byte alphabet; one outside it renders as `[UNK_BYTE_0x…]`.
                 _ => {
                     for character in token.chars() {
-                        match self.alphabet.get(&character) {
-                            Some(&byte) => out.push(byte),
-                            None => {
-                                out.extend_from_slice(b"[UNK_BYTE_0x");
-                                let mut utf8 = [0; 4];
-                                for &byte in character.encode_utf8(&mut utf8).as_bytes() {
-                                    out.push(HEX[usize::from(byte >> 4)]);
-                                    out.push(HEX[usize::from(byte & 0x0f)]);
-                                }
-                                out.push(b']');
+                        if let Some(&byte) = self.alphabet.get(&character) {
+                            out.push(byte);
+                        } else {
+                            out.extend_from_slice(b"[UNK_BYTE_0x");
+                            let mut utf8 = [0; 4];
+                            for &byte in character.encode_utf8(&mut utf8).as_bytes() {
+                                out.push(HEX[usize::from(byte >> 4)]);
+                                out.push(HEX[usize::from(byte & 0x0f)]);
                             }
+                            out.push(b']');
                         }
                     }
                 }
