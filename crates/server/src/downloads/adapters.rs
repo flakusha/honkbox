@@ -86,18 +86,30 @@ fn plausible_repo(repo: &str) -> bool {
 /// [`EnqueueError::BadSpec`] for any unrecognized flag, dangling value,
 /// or the unsupported `-dr`/`--docker-repo` form.
 pub(super) fn parse_llama_source(spec: &str) -> Result<LlamaSource, EnqueueError> {
+    let mut hf_quant: Option<(String, String)> = None;
+    let mut hf_repo: Option<String> = None;
+    let mut hf_file: Option<String> = None;
+    let mut model_url: Option<String> = None;
     let mut tokens = spec.split_whitespace().map(str::to_owned);
-    let mut source: Option<LlamaSource> = None;
     while let Some(token) = tokens.next() {
-        let token = token.clone();
-        let mut value = || {
+        // A flag's value is the next token unless it starts with `-`.
+        let value = || {
             tokens
                 .next()
                 .filter(|value| !value.starts_with('-'))
                 .ok_or_else(|| EnqueueError::BadSpec(format!("flag {token:?} needs a value")))
         };
-        source = Some(match (token.as_str(), source) {
-            ("-hf", None) => {
+        match token.as_str() {
+            "-hf" => {
+                if hf_quant.is_some()
+                    || hf_repo.is_some()
+                    || hf_file.is_some()
+                    || model_url.is_some()
+                {
+                    return Err(EnqueueError::BadSpec(
+                        "conflicting source modes: -hf cannot combine with --hf-repo/--hf-file or --model-url".to_owned(),
+                    ));
+                }
                 let raw = value()?;
                 let (repo, quant) = raw
                     .rsplit_once(':')
@@ -113,61 +125,92 @@ pub(super) fn parse_llama_source(spec: &str) -> Result<LlamaSource, EnqueueError
                         "-hf wants owner/name:quant, got {raw:?}"
                     )));
                 }
-                LlamaSource::HfQuant { repo, quant }
+                hf_quant = Some((repo, quant));
             }
-            ("-hf", Some(_)) => return Err(EnqueueError::BadSpec("multiple -hf flags".to_owned())),
-            ("--hf-repo", None) => {
+            "--hf-repo" => {
+                if hf_quant.is_some() || hf_repo.is_some() || model_url.is_some() {
+                    return Err(EnqueueError::BadSpec(
+                        "conflicting or duplicate --hf-repo".to_owned(),
+                    ));
+                }
                 let repo = value()?;
-                match source {
-                    Some(LlamaSource::HfFile { file, .. }) => LlamaSource::HfFile { repo, file },
-                    _ => {
-                        return Err(EnqueueError::BadSpec(
-                            "--hf-repo needs its paired --hf-file".to_owned(),
-                        ));
-                    }
+                if !plausible_repo(&repo) {
+                    return Err(EnqueueError::BadSpec(format!(
+                        "--hf-repo wants owner/name, got {repo:?}"
+                    )));
                 }
+                hf_repo = Some(repo);
             }
-            ("--hf-file", None) => {
+            "--hf-file" => {
+                if hf_quant.is_some() || hf_file.is_some() || model_url.is_some() {
+                    return Err(EnqueueError::BadSpec(
+                        "conflicting or duplicate --hf-file".to_owned(),
+                    ));
+                }
                 let file = value()?;
-                match source {
-                    Some(LlamaSource::HfFile { repo, .. }) => LlamaSource::HfFile { repo, file },
-                    _ => {
-                        return Err(EnqueueError::BadSpec(
-                            "--hf-file needs its paired --hf-repo".to_owned(),
-                        ));
-                    }
+                if file.is_empty() {
+                    return Err(EnqueueError::BadSpec("--hf-file needs a file".to_owned()));
                 }
+                hf_file = Some(file);
             }
-            ("-mu" | "--model-url", None) => {
+            "-mu" | "--model-url" => {
+                if hf_quant.is_some()
+                    || hf_repo.is_some()
+                    || hf_file.is_some()
+                    || model_url.is_some()
+                {
+                    return Err(EnqueueError::BadSpec(
+                        "conflicting or duplicate --model-url".to_owned(),
+                    ));
+                }
                 let url = value()?;
                 if !url.starts_with("http://") && !url.starts_with("https://") {
                     return Err(EnqueueError::BadSpec(
                         "--model-url wants an absolute http(s) URL".to_owned(),
                     ));
                 }
-                LlamaSource::Url { url }
+                model_url = Some(url);
             }
-            ("-mu" | "--model-url", Some(_)) => {
-                return Err(EnqueueError::BadSpec(
-                    "multiple --model-url flags".to_owned(),
-                ));
-            }
-            ("-dr" | "--docker-repo", _) => {
+            "-dr" | "--docker-repo" => {
                 return Err(EnqueueError::BadSpec(
                     "docker sources are not supported: declare a direct model URL instead"
                         .to_owned(),
                 ));
             }
-            (_, Some(_)) | (_, None) => {
+            unknown => {
                 return Err(EnqueueError::BadSpec(format!(
-                    "unrecognized llama_server source flag {token:?}"
+                    "unrecognized llama_server source flag {unknown:?}"
                 )));
             }
-        });
+        }
     }
-    match source {
-        Some(source) => Ok(source),
-        None => Err(EnqueueError::InvalidSource),
+    // Exactly one source mode may survive the loop; the repo/file pair
+    // must be complete.
+    if hf_repo.is_some() != hf_file.is_some() {
+        return Err(EnqueueError::BadSpec(
+            "--hf-repo and --hf-file must be supplied together".to_owned(),
+        ));
+    }
+    let set =
+        hf_quant.is_some() as usize + hf_repo.is_some() as usize + model_url.is_some() as usize;
+    if set == 0 {
+        return Err(EnqueueError::InvalidSource);
+    }
+    if set > 1 {
+        return Err(EnqueueError::BadSpec(
+            "conflicting source modes: supply exactly one of -hf, --hf-repo/--hf-file, --model-url"
+                .to_owned(),
+        ));
+    }
+    if let Some((repo, quant)) = hf_quant {
+        Ok(LlamaSource::HfQuant { repo, quant })
+    } else if let (Some(repo), Some(file)) = (hf_repo, hf_file) {
+        Ok(LlamaSource::HfFile { repo, file })
+    } else {
+        // The `set` check above guarantees `model_url` is the survivor.
+        Ok(LlamaSource::Url {
+            url: model_url.unwrap_or_default(),
+        })
     }
 }
 

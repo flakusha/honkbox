@@ -67,6 +67,37 @@ fn model_url_maps_to_direct() {
 }
 
 #[test]
+fn hf_repo_file_pairs_in_both_orders() {
+    for spec in [
+        "--hf-repo owner/model --hf-file models/Q4/gemma.gguf",
+        "--hf-file models/Q4/gemma.gguf --hf-repo owner/model",
+    ] {
+        let norm = normalize_llama_request(llama_request(spec)).expect("pair parses");
+        assert_eq!(norm.provider, Some(DownloadProvider::Hf));
+        assert_eq!(norm.repo.as_deref(), Some("owner/model"));
+        assert_eq!(norm.file.as_deref(), Some("models/Q4/gemma.gguf"));
+    }
+}
+
+#[test]
+fn unpaired_repo_or_file_is_a_named_rejection() {
+    for spec in [
+        "--hf-repo owner/model",
+        "--hf-file m.gguf",
+        "--hf-repo owner/model --hf-file m.gguf -mu https://x/m.gguf",
+        "--hf-repo owner/model --hf-file m.gguf -hf o/r:Q8",
+        "--hf-repo no-slash --hf-file m.gguf",
+        "--hf-repo owner/model --hf-file m.gguf --hf-repo owner/model",
+    ] {
+        let err = parse_llama_source(spec).expect_err("rejected");
+        assert!(
+            err.to_string().contains("invalid provider source spec"),
+            "{spec}"
+        );
+    }
+}
+
+#[test]
 fn unknown_flags_and_docker_are_named_rejections() {
     for bad in [
         "--n-gpu-layers 99",
