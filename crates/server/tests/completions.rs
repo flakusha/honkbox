@@ -105,6 +105,7 @@ static SLOT_LOCK: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(|| tokio::syn
 /// separation is covered by the bindings/REQ-2 tests).
 fn entry(id: &str) -> ModelCatalogEntry {
     ModelCatalogEntry {
+        provenance: None,
         aliases: Vec::new(),
         modality: honkbox_api_types::ModelModalities::empty(),
         id: id.to_owned(),

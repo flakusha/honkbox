@@ -101,6 +101,7 @@ static SLOT_LOCK: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(|| tokio::syn
 /// One SD catalog entry whose `path` is a real temp checkpoint file.
 fn sd_entry(id: &str, path: &std::path::Path) -> ModelCatalogEntry {
     ModelCatalogEntry {
+        provenance: None,
         aliases: Vec::new(),
         modality: honkbox_api_types::ModelModalities::empty(),
         id: id.to_owned(),

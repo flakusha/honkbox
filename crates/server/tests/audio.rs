@@ -102,6 +102,7 @@ static SLOT_LOCK: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(|| tokio::syn
 /// catalog the same way the native routes do).
 fn entry(id: &str) -> ModelCatalogEntry {
     ModelCatalogEntry {
+        provenance: None,
         aliases: Vec::new(),
         modality: honkbox_api_types::ModelModalities::empty(),
         id: id.to_owned(),

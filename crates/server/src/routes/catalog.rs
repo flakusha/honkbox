@@ -73,6 +73,13 @@ pub fn refresh_catalog(
         match honkbox_registry::Db::open_from_env(db_default.as_deref()) {
             Ok(Some(db)) => match db.load_entries() {
                 Ok(cached) if !cached.is_empty() => {
+                    let provenance = match db.load_provenance() {
+                        Ok(records) => super::provenance::records_by_slug(&records),
+                        Err(err) => {
+                            tracing::warn!(%err, "registry cache provenance read failed");
+                            std::collections::HashMap::new()
+                        }
+                    };
                     let bindings = match db.load_bindings() {
                         Ok((aliases, overrides)) => {
                             super::bindings::bindings_from_cache(&aliases, &overrides)
@@ -86,7 +93,7 @@ pub fn refresh_catalog(
                         count = cached.len(),
                         "scan found no models; serving cached registry catalog"
                     );
-                    return Ok(catalog_from_entries(&cached, &bindings));
+                    return Ok(catalog_from_entries(&cached, &bindings, &provenance, true));
                 }
                 Ok(_) => {}
                 Err(err) => tracing::warn!(%err, "registry cache read failed"),
@@ -110,16 +117,22 @@ pub fn refresh_catalog(
         .iter()
         .map(honkbox_registry::CatalogEntry::from)
         .collect();
+    // Honest offline verdicts for every fresh hit, persisted so they survive
+    // restart; the response attaches the same records (evaluate is pure).
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let provenance_records = super::provenance::records_for(&entries, now);
     match honkbox_registry::Db::open_from_env(db_default.as_deref()) {
         Ok(Some(db)) => {
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_secs());
             if let Err(err) = db.upsert_entries(&entries, now) {
                 tracing::warn!(%err, "registry cache upsert failed");
             }
             if let Err(err) = db.sync_bindings(&bindings.alias_rows(), &bindings.override_rows()) {
                 tracing::warn!(%err, "registry cache binding sync failed");
+            }
+            if let Err(err) = db.upsert_provenance(&provenance_records) {
+                tracing::warn!(%err, "registry cache provenance upsert failed");
             }
             if let Err(err) = db.prune_missing_roots() {
                 tracing::warn!(%err, "registry cache prune failed");
@@ -128,19 +141,34 @@ pub fn refresh_catalog(
         Ok(None) => {}
         Err(err) => tracing::warn!(%err, "registry cache open failed"),
     }
-    Ok(catalog_from_entries(&entries, &bindings))
+    let provenance = super::provenance::records_by_slug(&provenance_records);
+    Ok(catalog_from_entries(
+        &entries,
+        &bindings,
+        &provenance,
+        false,
+    ));
 }
 
 /// Registry catalog entries (e.g. the SQLite cache) → `/v1/models` body.
 fn catalog_from_entries(
     entries: &[honkbox_registry::CatalogEntry],
     bindings: &super::bindings::ModelBindings,
+    provenance: &std::collections::HashMap<String, honkbox_registry::provenance::ProvenanceRecord>,
+    stale_provenance: bool,
 ) -> ModelCatalog {
     ModelCatalog {
         object: "list".to_owned(),
         data: entries
             .iter()
-            .map(|e| catalog_entry(e.clone(), bindings))
+            .map(|e| {
+                catalog_entry(
+                    e.clone(),
+                    bindings,
+                    provenance.get(&e.slug),
+                    stale_provenance,
+                )
+            })
             .collect(),
     }
 }
@@ -161,6 +189,8 @@ fn is_decision_checkpoint(metadata: &Option<honkbox_registry::ModelFileMetadata>
 pub(super) fn catalog_entry(
     entry: honkbox_registry::CatalogEntry,
     bindings: &super::bindings::ModelBindings,
+    provenance: Option<&honkbox_registry::provenance::ProvenanceRecord>,
+    stale_provenance: bool,
 ) -> ModelCatalogEntry {
     let overrides = bindings.capabilities.get(&entry.slug).copied();
     let kind = if overrides
@@ -223,7 +253,12 @@ pub(super) fn catalog_entry(
         Some(honkbox_registry::ModelFileMetadata::Gguf(meta)) => meta.context_length,
         _ => None,
     };
+    // Additive provenance: the offline registry verdict plus curated license
+    // facts; stale when served offline for an absent file.
+    let entry_provenance = provenance
+        .map(|record| super::provenance::build_provenance(&entry, record, stale_provenance, None));
     ModelCatalogEntry {
+        provenance: None,
         id: bindings
             .display_alias(&entry.slug)
             .map_or_else(|| entry.slug.clone(), str::to_owned),
@@ -260,6 +295,7 @@ pub(super) fn catalog_entry(
         path: entry.path.display().to_string(),
         bytes: entry.bytes,
         metadata: entry.metadata.map(catalog_metadata),
+        provenance: entry_provenance,
         components: entry
             .components
             .into_iter()

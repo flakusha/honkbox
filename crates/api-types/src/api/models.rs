@@ -216,6 +216,10 @@ pub struct ModelCatalogEntry {
     /// (`*-00001-of-000NN.gguf`); absent for single-file models.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub components: Vec<ModelComponent>,
+    /// Offline identity and license provenance (`TASK-model-provenance-contract`);
+    /// absent for local-only files the probe never verdicted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provenance: Option<ModelProvenance>,
 }
 
 impl ModelCatalogEntry {
@@ -289,4 +293,184 @@ pub struct UnloadAllResult {
     pub unloaded: u32,
     /// Always `"explicit"`.
     pub reason: String,
+}
+
+/// Identity verdict vocabulary for `ModelProvenance::identity_status`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelIdentityStatus {
+    /// Local evidence (header, curated row, HF path) agrees on identity.
+    Identified,
+    /// Evidence conflicts, or an adapter's base model is unknown.
+    Ambiguous,
+    /// No usable local evidence; identity is not claimed.
+    Unknown,
+}
+
+/// Evidence-strength vocabulary for `ModelProvenance::confidence`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelConfidence {
+    /// Header + path + digest (or exact curated row) agreement.
+    High,
+    /// Exact header only, or header + path without a digest.
+    Medium,
+    /// Path shape only — corroboration, never proof.
+    Low,
+    /// No evidence to weigh.
+    Unknown,
+}
+
+/// Component/base edge vocabulary (`TASK-model-provenance-contract`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelProvenanceRelation {
+    /// Declared base model the checkpoint derives from.
+    DerivedFrom,
+    /// Required helper weight inside a composite pipeline.
+    ComponentOf,
+    /// Vision projector feeding a base checkpoint.
+    ProjectorFor,
+    /// Adapter (`LoRA`/IP-Adapter/Control-`LoRA`) applied to a base.
+    AdapterFor,
+}
+
+/// One component/base edge attached to a provenance record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS, ToSchema)]
+pub struct ModelProvenanceComponent {
+    /// Registry slug of the child artifact.
+    pub slug: String,
+    /// Pipeline role (`text_encoder`, `vae`, `tokenizer`, ...).
+    pub role: String,
+    /// Edge from this entry to the child artifact.
+    pub relation: ModelProvenanceRelation,
+    /// Whether the composite cannot serve without it.
+    pub required: bool,
+    /// Child revision, when the evidence supplies one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
+    /// Verified child digest, when one exists locally.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    /// Child's own license binding, when curated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license: Option<String>,
+}
+
+/// Structured policy verdict vocabulary (`allowed` | `refused` | `unknown`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelProvenancePolicyResult {
+    /// The declaration satisfies the recorded terms.
+    Allowed,
+    /// The declaration violates a recorded restriction.
+    Refused,
+    /// A required declaration (revenue band, authorization, territory) is
+    /// missing — fails closed for policy-sensitive serving and bundling.
+    Unknown,
+}
+
+/// Persisted serving-policy evaluation for one entry: the license registry
+/// facts plus the operator's structured declaration, judged by the same
+/// gate the serving routes use.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS, ToSchema)]
+pub struct ModelProvenancePolicy {
+    /// Version of the gate implementation that produced the verdict.
+    pub gate_version: String,
+    /// Version of the curated license registry the record came from.
+    pub registry_version: u32,
+    /// `SHA-256` over the canonical license-record projection evaluated.
+    pub evaluated_hash: String,
+    /// Operator-declared jurisdiction, when one is configured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub territory: Option<String>,
+    /// Whether the deployment serves commercial traffic.
+    pub commercial_posture: String,
+    /// Operator-declared annual revenue band, when one is configured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revenue_band: Option<String>,
+    /// Operator-declared authorization, when one is configured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authorization: Option<String>,
+    /// The structured verdict.
+    pub result: ModelProvenancePolicyResult,
+    /// Stable reason for the verdict; `None` when `allowed`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Curated license identifier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license: Option<String>,
+    /// Human-readable terms `URL` from the curated record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license_url: Option<String>,
+    /// `SHA-256` of the exact license-document bytes, only when those bytes
+    /// are locally curated; never fetched, so always `null` today.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license_sha256: Option<String>,
+}
+
+/// Additive per-entry provenance projection (`GET /v1/models`): the offline
+/// registry verdict plus locally curated license facts. `canonical_hash`
+/// covers everything except the volatile `probed_at`/`download_id`.
+#[derive(Debug, Clone, PartialEq, Serialize, TS, ToSchema)]
+pub struct ModelProvenance {
+    /// Version of the persisted provenance record shape.
+    pub schema_version: u32,
+    /// Version of the header/path probe logic.
+    pub probe_version: u32,
+    /// Probe time (unix seconds); excluded from the canonical projection.
+    pub probed_at: u64,
+    /// `true` when the verdict is served from cache while the file is
+    /// offline-absent; a fresh scan never serves a stale verdict.
+    pub stale: bool,
+    /// Probed file size in bytes.
+    pub file_size: u64,
+    /// Verified digest, only when actually verified or locally supplied by
+    /// trusted metadata; never derived from a name or header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_sha256: Option<String>,
+    /// Source provider (`hf`, `user_supplied`, ...).
+    pub provider: String,
+    /// Redacted source `URL` (userinfo/query credentials stripped).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_url: Option<String>,
+    /// Upstream repository id, when the path shape reveals one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo_id: Option<String>,
+    /// Upstream revision, when the path shape reveals one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
+    /// File path within the upstream revision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_path: Option<String>,
+    /// Download record id, when the file came from a managed download;
+    /// excluded from the canonical projection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub download_id: Option<String>,
+    /// Name declared by the file header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub declared_name: Option<String>,
+    /// Architecture declared by the file header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub architecture: Option<String>,
+    /// Raw base-model tag from the header (a family hint, never identity).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_model: Option<String>,
+    /// Identity verdict.
+    pub identity_status: ModelIdentityStatus,
+    /// Evidence strength.
+    pub confidence: ModelConfidence,
+    /// Stable machine-readable reason for the verdict.
+    pub reason_code: String,
+    /// Sorted evidence tokens supporting the verdict.
+    pub evidence_sources: Vec<String>,
+    /// Component/base edges with their license bindings.
+    pub components: Vec<ModelProvenanceComponent>,
+    /// Structured policy evaluation, when a curated record applies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy: Option<ModelProvenancePolicy>,
+    /// `SHA-256` over the canonical projection: the verdict, immutable
+    /// evidence, component digests, schema/probe/gate versions and policy
+    /// result — excluding `probed_at` and `download_id`.
+    pub canonical_hash: String,
 }

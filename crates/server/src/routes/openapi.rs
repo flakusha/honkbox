@@ -56,9 +56,23 @@ use honkbox_api_types::{
     ToolCallingCapability, ToolChoiceSpec, ToolType, Transcript, TranscriptSegment,
     TranscriptionText, TranscriptionVerbose, UnloadAllResult, UnloadResult, Version, VisionFeature,
     VlmOcrProfile, Voice, VoiceHold, VoiceList,
+    OcrIngestMode, OcrIngestRequest, OcrJobAccepted, OcrPage, OcrRecognitionCapability, OcrRegion,
+    CancelCheckpointsCapability, CancelDisposition, Capabilities, CapabilitiesProvenance,
+    ModelProvenanceRelation, NamedFunction, NsfwAnnotation, NsfwCapability, OcrEngineMeta,
+    ModelDeleteResult, ModelIdentityStatus, ModelKind, ModelMetadata, ModelModalities,
+    ManagedApp, ManagedAppList, MemoryCapacity, MemoryGpu, MemoryInfo, MeshExternalCapability,
+    ModelProvenance, ModelProvenanceComponent, ModelProvenancePolicy, ModelProvenancePolicyResult,
+    OcrResult, OpenAiChatCompletion, OpenAiChatRequest, OpenAiChoice, OpenAiChunk,
+    ModelCapabilities, ModelCatalog, ModelCatalogEntry, ModelComponent, ModelConfidence,
+    OpenAiChunkChoice, OpenAiDelta, OpenAiError, OpenAiUsage, OpenScadEngine, OpenScadJobAccepted,
 };
 use rust_embed::Embed;
 use utoipa::OpenApi;
+
+
+// The derive consumes every handler's generated `__path_*` symbol.
+#[allow(clippy::wildcard_imports)]
+};
 
 /// Compile-time UI bundle (release always embeds; dev serves from disk instead).
 #[derive(Embed)]
@@ -210,6 +224,7 @@ pub struct EmbeddedUi;
         Health,
         Version,
         Capabilities,
+        CapabilitiesProvenance,
         CancelCheckpointsCapability,
         CancelCheckpointRow,
         CancelCheckpointClass,
@@ -259,6 +274,13 @@ pub struct EmbeddedUi;
         SafetensorsMetadata,
         ModelMetadata,
         ModelCatalogEntry,
+        ModelIdentityStatus,
+        ModelConfidence,
+        ModelProvenanceRelation,
+        ModelProvenanceComponent,
+        ModelProvenancePolicy,
+        ModelProvenancePolicyResult,
+        ModelProvenance,
         ModelComponent,
         ModelModalities,
         ModelCatalog,

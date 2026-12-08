@@ -367,6 +367,7 @@ impl LlmPipeline for ParkOnceLlm {
 
 fn catalog_entry(id: &str) -> ModelCatalogEntry {
     ModelCatalogEntry {
+        provenance: None,
         aliases: Vec::new(),
         modality: honkbox_api_types::ModelModalities::empty(),
         id: id.to_owned(),

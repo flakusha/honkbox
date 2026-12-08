@@ -59,7 +59,7 @@ fn file_name_of(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
-fn kind_name(kind: ModelKind) -> &'static str {
+pub(crate) fn kind_name(kind: ModelKind) -> &'static str {
     match kind {
         ModelKind::Llm => "llm",
         ModelKind::Sd => "sd",

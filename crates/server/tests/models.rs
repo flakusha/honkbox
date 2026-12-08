@@ -157,6 +157,7 @@ async fn split_gguf_probes_as_one_v1_models_entry_with_three_components() {
 
 fn entry_with(id: &str, slug: &str) -> ModelCatalogEntry {
     ModelCatalogEntry {
+        provenance: None,
         aliases: Vec::new(),
         modality: honkbox_api_types::ModelModalities::empty(),
         id: id.to_owned(),

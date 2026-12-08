@@ -62,7 +62,9 @@ fn check(
             .expect("tmp file has a parent")
             .to_owned(),
     );
-    let entry: ModelCatalogEntry = catalog_entry(entry, &ModelBindings::default());
+    let record = super::provenance::record_for(&entry);
+    let entry: ModelCatalogEntry =
+        catalog_entry(entry, &ModelBindings::default(), Some(&record), false);
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(entry.slug, slug, "{tag}: slug rides through");
     assert_eq!(entry.bytes, 64, "{tag}: bytes ride through");

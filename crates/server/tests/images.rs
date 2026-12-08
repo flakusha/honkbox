@@ -94,6 +94,7 @@ static SLOT_LOCK: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(|| tokio::syn
 /// One SD catalog entry (registry-scan shape: id == slug here).
 fn sd_entry(id: &str) -> ModelCatalogEntry {
     ModelCatalogEntry {
+        provenance: None,
         aliases: Vec::new(),
         modality: honkbox_api_types::ModelModalities::empty(),
         id: id.to_owned(),
@@ -454,6 +455,7 @@ async fn unknown_model_is_404_envelope() {
     let _slot = SLOT_LOCK.lock().await;
     let mut catalog = catalog_with(&[sd_entry("comfy:f.safetensors")]);
     catalog.data.push(ModelCatalogEntry {
+        provenance: None,
         aliases: Vec::new(),
         modality: honkbox_api_types::ModelModalities::empty(),
         kind: ModelKind::Llm,
@@ -708,6 +710,7 @@ async fn bundle_records_requested_recipe() {
 /// absolute weight-file path a real scan produces).
 fn lora_entry(id: &str, path: &str) -> ModelCatalogEntry {
     ModelCatalogEntry {
+        provenance: None,
         aliases: Vec::new(),
         modality: honkbox_api_types::ModelModalities::empty(),
         kind: ModelKind::Lora,
@@ -740,6 +743,7 @@ async fn unknown_lora_slug_is_400() {
 /// One standalone-VAE catalog entry (registry-scan shape).
 fn vae_entry(id: &str) -> ModelCatalogEntry {
     ModelCatalogEntry {
+        provenance: None,
         aliases: Vec::new(),
         kind: ModelKind::Vae,
         capabilities: ModelCapabilities::for_kind(ModelKind::Vae),

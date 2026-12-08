@@ -109,6 +109,8 @@ use self::status::{__path_get_status_warnings, get_status_warnings};
 #[path = "routes/catalog.rs"]
 mod catalog;
 
+#[path = "routes/provenance.rs"]
+pub(crate) mod provenance;
 #[path = "routes/bindings.rs"]
 mod bindings;
 

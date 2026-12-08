@@ -501,6 +501,17 @@ pub(crate) fn capabilities_document(config: &super::AppConfig) -> Capabilities {
                 .collect(),
             devices: (!ledger.devices.is_empty()).then_some(ledger.devices),
         },
+        // Offline model provenance surface (TASK-model-provenance-contract):
+        // the versions in effect plus the closed vocabularies every
+        // per-entry provenance block uses.
+        provenance: Some(honkbox_api_types::CapabilitiesProvenance {
+            schema_version: honkbox_registry::provenance::PROVENANCE_SCHEMA_VERSION,
+            probe_version: honkbox_registry::provenance::PROBE_VERSION,
+            identity_statuses: vec!["identified", "ambiguous", "unknown"],
+            confidence_levels: vec!["high", "medium", "low", "unknown"],
+            policy_results: vec!["allowed", "refused", "unknown"],
+            enforced_for_curated_bundling: true,
+        }),
         openapi: "/v1/openapi.json".to_owned(),
         models: "/v1/models".to_owned(),
 

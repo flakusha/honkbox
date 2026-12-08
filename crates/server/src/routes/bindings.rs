@@ -267,7 +267,11 @@ pub fn build_catalog(
         object: "list".to_owned(),
         data: found
             .iter()
-            .map(|m| super::catalog::catalog_entry(m.into(), bindings))
+            .map(|m| {
+                let entry = honkbox_registry::CatalogEntry::from(m);
+                let record = super::provenance::record_for(&entry);
+                super::catalog::catalog_entry(entry, bindings, Some(&record), false)
+            })
             .collect(),
     }
 }

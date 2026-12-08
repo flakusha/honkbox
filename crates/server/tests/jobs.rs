@@ -753,6 +753,7 @@ const CONTROL_PNG_B64: &str = "iVBORw0KGgo=";
 /// One `controlnet`-kind catalog entry for the app catalog.
 fn controlnet_entry() -> honkbox_api_types::ModelCatalogEntry {
     honkbox_api_types::ModelCatalogEntry {
+        provenance: None,
         aliases: Vec::new(),
         modality: honkbox_api_types::ModelModalities::empty(),
         id: "comfy:controlnet/c.safetensors".to_owned(),

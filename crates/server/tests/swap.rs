@@ -198,6 +198,7 @@ fn catalog_with(entries: &[(&str, ModelKind)]) -> ModelCatalog {
         data: entries
             .iter()
             .map(|(id, kind)| ModelCatalogEntry {
+                provenance: None,
                 aliases: Vec::new(),
                 id: (*id).to_owned(),
                 slug: (*id).to_owned(),

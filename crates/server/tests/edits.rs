@@ -95,6 +95,7 @@ static SLOT_LOCK: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(|| tokio::syn
 /// One SD catalog entry (registry-scan shape: id == slug here).
 fn sd_entry(id: &str) -> ModelCatalogEntry {
     ModelCatalogEntry {
+        provenance: None,
         aliases: Vec::new(),
         modality: honkbox_api_types::ModelModalities::empty(),
         id: id.to_owned(),
@@ -817,6 +818,7 @@ async fn output_format_and_compression_parity() {
 /// `/v1/images/generations` tests.
 fn lora_entry(id: &str, path: &str) -> ModelCatalogEntry {
     ModelCatalogEntry {
+        provenance: None,
         aliases: Vec::new(),
         modality: honkbox_api_types::ModelModalities::empty(),
         kind: ModelKind::Lora,
@@ -872,6 +874,7 @@ async fn edits_unknown_lora_slug_is_400() {
 /// One standalone-VAE catalog entry (registry-scan shape).
 fn vae_entry(id: &str) -> ModelCatalogEntry {
     ModelCatalogEntry {
+        provenance: None,
         aliases: Vec::new(),
         kind: ModelKind::Vae,
         capabilities: ModelCapabilities::for_kind(ModelKind::Vae),

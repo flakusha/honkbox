@@ -156,6 +156,10 @@ pub struct Capabilities {
     pub openapi: String,
     /// Where the model catalog lives.
     pub models: String,
+    /// Offline model provenance surface (`TASK-model-provenance-contract`).
+    // Additive optional field per the version policy above.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provenance: Option<CapabilitiesProvenance>,
 }
 
 /// Machine-readable model/asset license surface (`Capabilities::licenses`):
@@ -581,4 +585,25 @@ pub struct NsfwAnnotation {
     pub classes: Vec<String>,
     /// Version of the classifier model that produced the annotation.
     pub model_version: String,
+}
+
+/// Provenance surface advertisement (`Capabilities::provenance`): the
+/// schema/probe versions in effect and the closed vocabularies the per-entry
+/// `ModelProvenance` block uses, so clients can decode additive fields
+/// without guessing. Additive optional field per the version policy above.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS, ToSchema)]
+pub struct CapabilitiesProvenance {
+    /// Version of the persisted provenance record shape.
+    pub schema_version: u32,
+    /// Version of the header/path probe logic.
+    pub probe_version: u32,
+    /// `ModelIdentityStatus` vocabulary.
+    pub identity_statuses: Vec<&'static str>,
+    /// `ModelConfidence` vocabulary.
+    pub confidence_levels: Vec<&'static str>,
+    /// `ModelProvenancePolicyResult` vocabulary.
+    pub policy_results: Vec<&'static str>,
+    /// Whether curated/bundle paths refuse unknown/ambiguous provenance
+    /// with a named `model_provenance_*` error.
+    pub enforced_for_curated_bundling: bool,
 }

@@ -363,6 +363,7 @@ fn license_catalog() -> honkbox_api_types::ModelCatalog {
         data: crate::catalog::manifest()
             .iter()
             .map(|row| ModelCatalogEntry {
+                provenance: None,
                 aliases: Vec::new(),
                 modality: honkbox_api_types::ModelModalities::empty(),
                 id: row.id.clone(),

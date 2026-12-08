@@ -238,6 +238,7 @@ fn replace_same_length(path: &Path, bytes: &[u8]) {
 
 fn entry(kind: ModelKind, id: &str, slug: &str, path: &Path) -> ModelCatalogEntry {
     ModelCatalogEntry {
+        provenance: None,
         aliases: Vec::new(),
         id: id.to_owned(),
         slug: slug.to_owned(),

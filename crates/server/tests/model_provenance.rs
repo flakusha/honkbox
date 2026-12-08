@@ -1,0 +1,444 @@
+//! Model provenance contract tests (`TASK-model-provenance-contract`):
+//! persistence across DB close/reopen, offline stale marking, component
+//! edges, structured policy verdicts (LTX-2.x / MiniMax H3), named
+//! `model_provenance_*` refusal before bundle writes, canonical
+//! `inputs_sha256` invariance, URL redaction, and bearer negative-auth.
+
+// No lib target on this binary crate, so include the routes module directly.
+#[allow(dead_code)]
+#[path = "../src/admission.rs"]
+mod admission;
+#[allow(dead_code)]
+#[path = "../src/artifacts.rs"]
+mod artifacts;
+#[allow(dead_code)]
+#[path = "../src/catalog.rs"]
+mod catalog;
+#[allow(dead_code)]
+#[path = "../src/config.rs"]
+mod config;
+#[allow(dead_code)]
+#[path = "../src/container.rs"]
+mod container;
+#[allow(dead_code)]
+#[path = "../src/downloads.rs"]
+mod downloads;
+#[allow(dead_code)]
+#[path = "../src/formats.rs"]
+mod formats;
+#[path = "../src/job_journal.rs"]
+mod job_journal;
+#[allow(dead_code)]
+#[path = "../src/jobs.rs"]
+mod jobs;
+#[allow(dead_code)]
+#[path = "../src/jobs_registry.rs"]
+mod jobs_registry;
+#[path = "../src/metrics.rs"]
+mod metrics;
+#[allow(dead_code)]
+#[path = "../src/ora.rs"]
+mod ora;
+#[allow(dead_code)]
+#[path = "../src/raster.rs"]
+mod raster;
+#[path = "../src/routes.rs"]
+mod routes;
+#[allow(dead_code)]
+#[path = "../src/svg.rs"]
+mod svg;
+#[allow(dead_code)]
+#[path = "../src/texture_postprocess.rs"]
+mod texture_postprocess;
+// Included only so `routes.rs`'s `crate::swap` paths resolve in this test
+// binary; the swap module itself is not exercised here.
+#[allow(dead_code)]
+#[path = "../src/swap.rs"]
+mod swap;
+
+#[allow(dead_code)]
+#[path = "../src/salvo_app.rs"]
+mod salvo_app;
+#[allow(dead_code)]
+#[path = "../src/salvo_middleware.rs"]
+mod salvo_middleware;
+#[allow(dead_code)]
+#[path = "../src/salvo_routes/mod.rs"]
+mod salvo_routes;
+#[allow(dead_code)]
+#[path = "../src/salvo_support.rs"]
+mod salvo_support;
+#[allow(dead_code)]
+#[path = "../src/salvo_version.rs"]
+mod salvo_version;
+
+#[path = "support/listener.rs"]
+mod listener;
+
+use honkbox_api_types::{
+    ModelCapabilities, ModelCatalog, ModelCatalogEntry, ModelIdentityStatus, ModelModalities,
+    ModelProvenancePolicyResult, ModelProvenanceRelation,
+};
+use listener::TestServer;
+use reqwest::StatusCode;
+use routes::provenance::{
+    build_provenance, policy_verdict, redact_source_url, require_verified_provenance,
+};
+use routes::{AppConfig, AuthConfig, AuthMode};
+
+/// One minimal registry catalog entry for the fixture path.
+fn reg_entry(
+    slug: &str,
+    kind: honkbox_registry::ModelKind,
+    path: &std::path::Path,
+) -> honkbox_registry::CatalogEntry {
+    honkbox_registry::CatalogEntry {
+        slug: slug.to_owned(),
+        kind,
+        category: "root".to_owned(),
+        path: path.to_path_buf(),
+        bytes: 64,
+        metadata: None,
+        components: Vec::new(),
+    }
+}
+
+/// One minimal wire entry for the gate tests.
+fn wire_entry(slug: &str, path: &std::path::Path) -> ModelCatalogEntry {
+    ModelCatalogEntry {
+        id: slug.to_owned(),
+        slug: slug.to_owned(),
+        aliases: Vec::new(),
+        kind: honkbox_api_types::ModelKind::Lora,
+        owned_by: "local".to_owned(),
+        context_length: None,
+        max_output: None,
+        thinking: false,
+        tool_calling: false,
+        modalities: vec!["text".to_owned()],
+        modality: ModelModalities::empty(),
+        capabilities: ModelCapabilities::for_kind(honkbox_api_types::ModelKind::Lora),
+        category: "root".to_owned(),
+        path: path.display().to_string(),
+        bytes: 64,
+        metadata: None,
+        components: Vec::new(),
+        provenance: None,
+    }
+}
+
+/// An unknown-identity verdict fixture.
+fn unknown_provenance() -> honkbox_api_types::ModelProvenance {
+    let path = std::env::temp_dir().join("honkbox-prov-unknown.gguf");
+    let entry = reg_entry("lora:local.gguf", honkbox_registry::ModelKind::Lora, &path);
+    let record = routes::provenance::record_for(&entry);
+    build_provenance(&entry, &record, false, None)
+}
+
+/// Persistence: upsert, close, reopen — the verdict, reason and evidence
+/// survive; `probed_at` rides its own column.
+#[test]
+fn provenance_persists_across_db_close_reopen() {
+    let dir = std::env::temp_dir().join(format!("honkbox-prov-persist-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let db_path = dir.join("registry.sqlite3");
+    let file = dir.join("weights.gguf");
+    std::fs::write(&file, b"GGUFfake").expect("fixture file");
+    let entry = reg_entry("llm:weights.gguf", honkbox_registry::ModelKind::Llm, &file);
+    let record = routes::provenance::record_for(&entry);
+
+    {
+        let db = honkbox_registry::Db::open(&db_path).expect("open db");
+        db.upsert_provenance(std::slice::from_ref(&record))
+            .expect("upsert");
+    }
+    let db = honkbox_registry::Db::open(&db_path).expect("reopen db");
+    let loaded = db.load_provenance().expect("load");
+    assert_eq!(loaded.len(), 1);
+    let restored = &loaded[0];
+    assert_eq!(restored.slug, record.slug);
+    assert_eq!(restored.identity_status, record.identity_status);
+    assert_eq!(restored.confidence, record.confidence);
+    assert_eq!(restored.reason_code, record.reason_code);
+    assert_eq!(restored.evidence, record.evidence);
+    assert_eq!(restored.canonical_json(), record.canonical_json());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Offline fallback: an entry cached in the registry DB whose file is absent
+/// is served with `stale: true`, never presented as fresh.
+#[test]
+fn offline_cache_absent_file_is_marked_stale() {
+    let dir = std::env::temp_dir().join(format!("honkbox-prov-stale-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let db_path = dir.join("registry.sqlite3");
+    let file = dir.join("gone.gguf");
+    let entry = reg_entry("llm:gone.gguf", honkbox_registry::ModelKind::Llm, &file);
+    let record = routes::provenance::record_for(&entry);
+    {
+        let db = honkbox_registry::Db::open(&db_path).expect("open db");
+        db.upsert_entries(std::slice::from_ref(&entry), record.probed_at)
+            .expect("cache entries");
+        db.upsert_provenance(std::slice::from_ref(&record))
+            .expect("upsert");
+    }
+    let _ = std::fs::remove_file(&file);
+    let catalog = routes::refresh_catalog(&[], Some(&dir), &[]).expect("refresh");
+    assert_eq!(catalog.data.len(), 1, "cached entry is served");
+    let provenance = catalog.data[0]
+        .provenance
+        .as_ref()
+        .expect("cached entry carries provenance");
+    assert!(provenance.stale, "offline verdict must be marked stale");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Restrictive-parent propagation and component edges: the composite keeps
+/// its own curated license (a permissive component never relicenses it),
+/// split parts are required `component_of` edges, and the base tag is a
+/// `derived_from` edge.
+#[test]
+fn component_edges_and_restrictive_parent_propagation() {
+    let dir = std::env::temp_dir().join(format!("honkbox-prov-comp-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let base = dir.join("composite.gguf");
+    let part = dir.join("composite-00001-of-00002.gguf");
+    let entry = honkbox_registry::CatalogEntry {
+        slug: "llm:composite.gguf".to_owned(),
+        kind: honkbox_registry::ModelKind::Llm,
+        category: "root".to_owned(),
+        path: base.clone(),
+        bytes: 64,
+        metadata: None,
+        components: vec![honkbox_registry::SplitGgufComponent {
+            slug: "llm:composite-00001-of-00002.gguf".to_owned(),
+            path: part.clone(),
+            bytes: 32,
+            part_index: 1,
+            part_total: 2,
+        }],
+    };
+    let mut record = routes::provenance::record_for(&entry);
+    record.base_model = Some("qwen-text-encoder".to_owned());
+    let provenance = build_provenance(&entry, &record, false, None);
+    // The Qwen Apache encoder edge carries no license override, so the
+    // composite stays restricted through its own curated record.
+    let components = &provenance.components;
+    assert_eq!(components.len(), 2, "split part + base edge");
+    assert!(components[0].required, "split parts are required");
+    assert_eq!(components[1].relation, ModelProvenanceRelation::DerivedFrom);
+    assert_eq!(
+        components[1].license, None,
+        "permissive component never relicenses"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Structured policy fixtures: LTX-2.x paid authorization at least $10M,
+/// MiniMax H3 over $20M with EU/UK/KR/USA excluded, unknown fails closed.
+#[test]
+fn policy_ltx_and_minimax_revenue_territory() {
+    let cfg = crate::config::Config::default();
+    let ltx = crate::catalog::licenses::LicenseRecord {
+        license: "ltx-2-license".to_owned(),
+        license_url: None,
+        territory: None,
+        commercial_terms: "commercial".to_owned(),
+        gated: false,
+        source_url: None,
+        sha256: None,
+        attribution_text: None,
+    };
+    let verdict = |record, cfg: &crate::config::Config, band, auth| {
+        policy_verdict("fixture", Some(record), cfg, band, auth).expect("policy")
+    };
+    let ok = verdict(&ltx, &cfg, Some("at_least_10m"), Some("paid"));
+    assert_eq!(ok.result, ModelProvenancePolicyResult::Allowed);
+    let below = verdict(&ltx, &cfg, Some("under_10m"), Some("paid"));
+    assert_eq!(below.result, ModelProvenancePolicyResult::Refused);
+    assert_eq!(below.reason.as_deref(), Some("revenue_below_threshold"));
+    let unknown_band = verdict(&ltx, &cfg, None, Some("paid"));
+    assert_eq!(unknown_band.result, ModelProvenancePolicyResult::Unknown);
+
+    let minimax = crate::catalog::licenses::LicenseRecord {
+        license: "minimax-h3-license".to_owned(),
+        license_url: None,
+        territory: Some("excludes-eu-uk-kr-usa".to_owned()),
+        commercial_terms: "commercial".to_owned(),
+        gated: false,
+        source_url: None,
+        sha256: None,
+        attribution_text: None,
+    };
+    let over = verdict(&minimax, &cfg, Some("over_20m"), Some("paid"));
+    assert_eq!(
+        over.result,
+        ModelProvenancePolicyResult::Unknown,
+        "undeclared territory fails closed"
+    );
+    let excluded = crate::config::Config {
+        territory: "usa".to_owned(),
+        ..cfg.clone()
+    };
+    let refused = verdict(&minimax, &excluded, Some("over_20m"), Some("paid"));
+    assert_eq!(refused.result, ModelProvenancePolicyResult::Refused);
+    assert_eq!(refused.reason.as_deref(), Some("territory_excluded"));
+    let allowed = crate::config::Config {
+        territory: "brasil".to_owned(),
+        ..cfg.clone()
+    };
+    let fine = verdict(&minimax, &allowed, Some("over_20m"), Some("paid"));
+    assert_eq!(fine.result, ModelProvenancePolicyResult::Allowed);
+}
+
+/// The named refusal fires before any bundle/admission hook: unknown and
+/// ambiguous identity refuse; a local-only user_supplied file stays visible.
+#[test]
+fn provenance_refusal_before_bundle_hook() {
+    let path = std::env::temp_dir().join("honkbox-prov-refusal.gguf");
+    let mut entry = wire_entry("lora:local.gguf", &path);
+    assert!(
+        require_verified_provenance(&entry).is_ok(),
+        "user_supplied visible"
+    );
+    entry.provenance = Some(unknown_provenance());
+    let err = require_verified_provenance(&entry).expect_err("unknown refuses");
+    assert_eq!(err.code(), "model_provenance_unknown");
+    assert_eq!(err.status(), StatusCode::PRECONDITION_FAILED);
+    let mut ambiguous = unknown_provenance();
+    ambiguous.identity_status = ModelIdentityStatus::Ambiguous;
+    entry.provenance = Some(ambiguous);
+    let err = require_verified_provenance(&entry).expect_err("ambiguous refuses");
+    assert_eq!(err.code(), "model_provenance_ambiguous");
+}
+
+/// Canonical projection: `probed_at` and `download_id` never move the hash;
+/// identity and digest changes do.
+#[test]
+fn canonical_hash_invariance_and_sensitivity() {
+    let path = std::env::temp_dir().join("honkbox-prov-hash.gguf");
+    let entry = reg_entry("llm:hash.gguf", honkbox_registry::ModelKind::Llm, &path);
+    let record = routes::provenance::record_for(&entry);
+    let base = build_provenance(&entry, &record, false, Some("dl-1"));
+    let other = build_provenance(&entry, &record, false, Some("dl-2"));
+    assert_eq!(
+        base.canonical_hash, other.canonical_hash,
+        "volatile fields excluded"
+    );
+    let mut digest_record = record.clone();
+    digest_record.file_sha256 = Some("deadbeef".to_owned());
+    let digest = build_provenance(&entry, &digest_record, false, Some("dl-1"));
+    assert_ne!(
+        base.canonical_hash, digest.canonical_hash,
+        "digest change moves the hash"
+    );
+    let mut identity_record = record.clone();
+    identity_record.identity_status = honkbox_registry::provenance::IdentityStatus::Identified;
+    let identity = build_provenance(&entry, &identity_record, false, Some("dl-1"));
+    assert_ne!(
+        base.canonical_hash, identity.canonical_hash,
+        "identity change moves the hash"
+    );
+}
+
+/// Source URLs never carry credentials: userinfo is stripped and query
+/// credentials never re-emerge.
+#[test]
+fn source_urls_are_redacted() {
+    assert_eq!(
+        redact_source_url(Some("https://user:secret@huggingface.co/repo/file?token=x")),
+        Some("https://huggingface.co/repo/file".to_owned())
+    );
+    assert_eq!(
+        redact_source_url(Some("https://hf.co/repo")),
+        Some("https://hf.co/repo".to_owned())
+    );
+    assert_eq!(redact_source_url(Some("   ")), None);
+    assert_eq!(redact_source_url(None), None);
+}
+
+/// Salvo negative-auth: bearer mode rejects missing and wrong credentials
+/// before any registry read, and the valid env key passes. Edition-2024
+/// `set_var` is unsafe, so the parent re-execs this test in a child that
+/// receives the key variable.
+#[tokio::test]
+async fn salvo_bearer_negative_auth() {
+    const KEY_ENV: &str = "HONKBOX_PROV_BEARER_AUTH_TEST";
+    if std::env::var_os(KEY_ENV).is_none() {
+        let status = std::process::Command::new(std::env::current_exe().expect("test exe"))
+            .arg("--exact")
+            .arg("salvo_bearer_negative_auth")
+            .env(KEY_ENV, "prov-secret")
+            .status()
+            .expect("spawn auth child");
+        assert!(status.success(), "auth child test failed");
+        return;
+    }
+    let cfg = AuthConfig {
+        mode: AuthMode::Bearer,
+        api_key_env: KEY_ENV.to_owned(),
+        jwt: AuthConfig::default().jwt,
+    };
+    let app = std::sync::Arc::new(AppConfig {
+        recognition: std::sync::Arc::new(honkbox_recognition_worker::StubRecognition),
+        auth: cfg,
+        dev: false,
+        web_dist_dir: "web-dist".into(),
+        catalog: std::sync::Arc::new(std::sync::RwLock::new(std::sync::Arc::new(ModelCatalog {
+            object: "list".to_owned(),
+            data: Vec::new(),
+        }))),
+        roots: honkbox_registry::ModelRoots {
+            llm_dirs: Vec::new(),
+            comfyui_dirs: Vec::new(),
+            stt_dirs: Vec::new(),
+            tts_dirs: Vec::new(),
+            ocr_dirs: Vec::new(),
+        },
+        llm_model: None,
+        stt_model: None,
+        tts_model: None,
+        llm: std::sync::Arc::new(honkbox_llm_worker::StubLlm::default()),
+        stt: std::sync::Arc::new(honkbox_audio_worker::StubStt),
+        tts: std::sync::Arc::new(honkbox_audio_worker::StubTts),
+        sd: std::sync::Arc::new(honkbox_sd_core::StubPipeline),
+        sd_model: None,
+        swap: None,
+        embed: std::sync::Arc::new(swap::stub_embed_cache()),
+        swap_max_ttl: std::time::Duration::from_hours(24),
+        data_dir: None,
+        artifacts: std::sync::Arc::new(crate::artifacts::Registry::new(
+            None.clone(),
+            crate::config::DEFAULT_ARTIFACT_MAX_BYTES,
+        )),
+        vram_budget: None,
+        model_entries: Vec::new(),
+        downloads: std::sync::Arc::new(
+            downloads::DownloadManager::new(None).expect("download manager"),
+        ),
+    });
+    let server = TestServer::start(salvo_app::router(app)).await;
+    let missing = server.get("/v1/models").await;
+    assert_eq!(missing.status, StatusCode::UNAUTHORIZED);
+    let client = TestServer::client();
+    let wrong = server
+        .request(
+            client
+                .get(server.url("/v1/models"))
+                .header("Authorization", "Bearer nope"),
+        )
+        .await;
+    assert_eq!(wrong.status, StatusCode::UNAUTHORIZED);
+    let ok = server
+        .request(
+            client
+                .get(server.url("/v1/models"))
+                .header("Authorization", "Bearer prov-secret"),
+        )
+        .await;
+    assert_eq!(ok.status, StatusCode::OK);
+    server.shutdown().await;
+}

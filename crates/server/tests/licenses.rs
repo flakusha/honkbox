@@ -92,6 +92,7 @@ fn inline_catalog() -> ModelCatalog {
     let data = catalog::manifest()
         .iter()
         .map(|row| ModelCatalogEntry {
+            provenance: None,
             aliases: Vec::new(),
             modality: honkbox_api_types::ModelModalities::empty(),
             id: row.id.clone(),

@@ -111,6 +111,7 @@ impl Drop for TempDirGuard {
 
 fn sd_entry_with_path(id: &str, path: &str) -> ModelCatalogEntry {
     ModelCatalogEntry {
+        provenance: None,
         aliases: Vec::new(),
         modality: honkbox_api_types::ModelModalities::empty(),
         id: id.to_owned(),

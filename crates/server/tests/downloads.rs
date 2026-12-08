@@ -1222,6 +1222,7 @@ async fn catalog_route_merges_snapshot_and_budget() {
     let snapshot = honkbox_api_types::ModelCatalog {
         object: "list".to_owned(),
         data: vec![honkbox_api_types::ModelCatalogEntry {
+            provenance: None,
             aliases: Vec::new(),
             id: "llm:models/llm/Llama-3.2-1B-Instruct-Q4_K_M.gguf".to_owned(),
             slug: "llm:models/llm/Llama-3.2-1B-Instruct-Q4_K_M.gguf".to_owned(),

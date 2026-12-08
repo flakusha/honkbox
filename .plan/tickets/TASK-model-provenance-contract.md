@@ -143,3 +143,78 @@ tenancy. Exact remote revision/digest remains unknown unless local evidence
 supplies it. Future tenancy requires explicit per-resource authorization.
 
 git issue: b02d3a2
+
+## Outcome (model-provenance-api, 2026-12-08)
+
+Codegen-only lane (operator order: ZERO cargo builds/tests/clippy on this box). All
+additive; no existing wire field changed; `packages/web-ui/src/gen/*` untouched
+(regeneration owed by `bun run codegen:check`).
+
+Files changed (worktree `tree/feat-model-provenance-api-2026-12-08`):
+- `crates/api-types/src/api/models.rs` — new wire DTOs `ModelIdentityStatus`,
+  `ModelConfidence`, `ModelProvenanceRelation`, `ModelProvenanceComponent`,
+  `ModelProvenancePolicyResult`, `ModelProvenancePolicy`, `ModelProvenance`; additive
+  `#[serde(default, skip_serializing_if = "Option::is_none")] provenance` on
+  `ModelCatalogEntry`.
+- `crates/api-types/src/api/capabilities.rs` — new `CapabilitiesProvenance` block +
+  additive optional `Capabilities::provenance`.
+- `crates/api-types/src/tests.rs` — all seven DTOs registered in `export_ts`.
+- `crates/server/src/routes/provenance.rs` (NEW) — offline provenance engine:
+  `record_for` / `records_for` / `records_by_slug` (registry `evaluate`, no network,
+  `user_supplied` default), `build_provenance` (DTO assembly incl. adapter-with-unknown-base
+  → `ambiguous`/`adapter_base_unknown` downgrade), `components_for` (split-part
+  `component_of` required edges, `derived_from` base tag, `adapter_for`; permissive
+  components never carry a license override of the composite), `policy_verdict` (reuses
+  `catalog::license_gate::check` as the sole gate + structured revenue/authorization
+  ladder: LTX-2.x ≥$10M `at_least_10m`/`paid`, MiniMax H3 >$20M `over_20m` +
+  `excludes-eu-uk-kr-usa` territory, unknown fails closed `unknown`),
+  `require_verified_provenance` (`model_provenance_unknown` / `model_provenance_ambiguous`
+  / `model_provenance_policy_refused`, 412), `redact_source_url` (userinfo + query
+  stripped), `canonical_hash` (excludes `probed_at`, `download_id`).
+- `crates/server/src/routes/catalog.rs` — fresh scan computes + persists verdicts via
+  `db.upsert_provenance`; offline fallback loads `db.load_provenance` and serves
+  `stale: true`; `catalog_entry` attaches the DTO.
+- `crates/server/src/routes/bindings.rs`, `tests_model_kinds.rs` — updated
+  `catalog_entry` callers.
+- `crates/server/src/routes/capabilities.rs` — `Capabilities.provenance` advertisement.
+- `crates/server/src/routes/images_inputs.rs` — `resolve_loras` runs
+  `require_verified_provenance` before adapter admission/bundle records;
+  `crates/server/src/routes/images_generate.rs` maps `model_provenance_*` codes to 412.
+- `crates/server/src/routes/openapi.rs`, `crates/server/src/routes.rs` — schema/module
+  registration.
+- `crates/server/src/licenses.rs` — `kind_name` exposed `pub(crate)`.
+- `crates/server/tests/model_provenance.rs` (NEW) + 31 test/source files that construct
+  `ModelCatalogEntry { … }` literals updated with `provenance: None` (compile-only; the
+  catalog route builder is the one real-provenance site).
+
+Callers updated: 33 `ModelCatalogEntry {` struct-literal sites
+(src: catalog builder + bindings + tests_model_kinds + jobs.rs + swap_tests_identity +
+catalog/tests + swap/tests; tests: 27 files). 1 `Capabilities {` literal
+(routes/capabilities.rs).
+
+Cargo-free gates run: `rustfmt --edition 2024` on all 43 touched `.rs` files EXIT 0;
+`rustfmt --edition 2024 --check` same set EXIT 0; `git diff --check` EXIT 0;
+`bun run audit:plan-refs` EXIT 1 — 30 DANGLING refs, all pre-existing generated-artifact
+references (`.plan/epics-index.md`, `.plan/code-map.json`, … in unrelated
+ash-native-families/plan-index-generator tickets), none introduced by this lane.
+
+Owed cargo/codegen verification (box busy, NOT run here):
+- `bun run test:registry`
+- `cargo test --locked -p honkbox-api-types` (also regenerates TS; then
+  `bun run codegen:check`)
+- `cargo test --locked -p honkbox-server --test model_provenance --test models --test
+  capabilities`
+- `cargo clippy --locked -p honkbox-server --all-targets -- -D warnings`
+
+Risks:
+- Compiled but never run: the 33 literal edits and the new module/test file are
+  fmt-clean but unverified by rustc; first `cargo test -p honkbox-server` may surface
+  type/import nits (e.g. `SplitGgufComponent` field shapes, `Db::upsert_entries`
+  signature, `TestServer` envelope API).
+- `policy_verdict` layers structured revenue/authorization checks on top of
+  `license_gate::check`; the gate stays the sole serving refusal, but reviewers should
+  confirm the LTX/MiniMax thresholds match the primary terms intent.
+- `HONKBOX_REVENUE_BAND` / `HONKBOX_LICENSE_AUTHORIZATION` are read from the process
+  env at build time (no `[licenses]` config keys added — no config-schema change).
+- `ModelProvenance` ships TS/serde fields that `export_ts`/codegen must regenerate;
+  until `bun run codegen:check` runs, `packages/web-ui/src/gen/api-types.ts` is stale.

@@ -183,6 +183,7 @@ fn catalog_loader_resolves_alias_and_slug() {
         honkbox_api_types::ModelCatalog {
             object: "list".to_owned(),
             data: vec![ModelCatalogEntry {
+                provenance: None,
                 aliases: Vec::new(),
                 id: "embed-0.6b".to_owned(),
                 slug: "llm:m.gguf".to_owned(),
