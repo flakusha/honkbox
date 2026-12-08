@@ -122,15 +122,25 @@ pub(crate) fn require_verified_provenance(
 }
 
 /// Strip userinfo (`user:pass@`) and query/fragment credentials from a
-/// source `URL`; a `URL` without a scheme host redacts to nothing.
+/// source `URL`; a `URL` without a scheme host redacts to nothing. The
+/// userinfo strip is scoped to the authority segment, so an `@` inside the
+/// path (e.g. a revision pin) survives untouched.
 pub(crate) fn redact_source_url(url: Option<&str>) -> Option<String> {
     let url = url.map(str::trim).filter(|url| !url.is_empty())?;
     let (scheme, rest) = url.split_once("://")?;
     let authority_path = rest.split(['?', '#']).next()?;
-    let authority_path = match authority_path.rsplit_once('@') {
+    let (authority, path) = match authority_path.split_once('/') {
+        Some((authority, path)) => (authority, Some(path)),
+        None => (authority_path, None),
+    };
+    let authority = match authority.rsplit_once('@') {
         // Keep only the host portion; the userinfo never re-emerges.
         Some((_credentials, host)) => host,
-        None => authority_path,
+        None => authority,
+    };
+    let authority_path = match path {
+        Some(path) => format!("{authority}/{path}"),
+        None => authority.to_owned(),
     };
     Some(format!("{scheme}://{authority_path}"))
 }
@@ -233,7 +243,7 @@ pub(crate) fn policy_verdict(
     let license = record.license.to_ascii_lowercase();
     let territory_restriction = record.territory.clone().unwrap_or_default();
     // The opt-in gate first: its refusal codes are the wire vocabulary.
-    let (mut result, mut reason) =
+    let (result, reason) =
         match crate::catalog::license_gate::check(slug, Some(record.clone()), declaration) {
             Err(refusal) => (
                 ModelProvenancePolicyResult::Refused,
@@ -250,8 +260,6 @@ pub(crate) fn policy_verdict(
             }
             Ok(_) => (ModelProvenancePolicyResult::Allowed, None),
         };
-    let _ = &mut result;
-    let _ = &mut reason;
     Some(ModelProvenancePolicy {
         gate_version: GATE_VERSION.to_owned(),
         registry_version: REGISTRY_VERSION,

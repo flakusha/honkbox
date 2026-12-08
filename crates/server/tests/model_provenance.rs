@@ -352,6 +352,13 @@ fn source_urls_are_redacted() {
         redact_source_url(Some("https://user:secret@huggingface.co/repo/file?token=x")),
         Some("https://huggingface.co/repo/file".to_owned())
     );
+    // An `@` inside the PATH is not userinfo: the revision pin survives.
+    assert_eq!(
+        redact_source_url(Some(
+            "https://user:pass@huggingface.co/owner/repo@deadbeef/model.gguf?token=xyz"
+        )),
+        Some("https://huggingface.co/owner/repo@deadbeef/model.gguf".to_owned())
+    );
     assert_eq!(
         redact_source_url(Some("https://hf.co/repo")),
         Some("https://hf.co/repo".to_owned())
