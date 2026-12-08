@@ -54,4 +54,6 @@ client that expects a WAV file, big-endian samples or stereo must ask for
 `wav`.
 
 Error bodies are described in
-[API error envelopes](api-error-envelopes.md).
+[API error envelopes](api-error-envelopes.md). Which catalog fields a
+generic consumer may select roles on (and which it may not) is pinned in
+[Consumer contracts](consumer-contracts.md).

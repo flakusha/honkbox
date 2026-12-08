@@ -2,7 +2,7 @@
 
 <!-- markdownlint-disable MD013 MD034 -->
 
-Status: proposed
+Status: in-progress
 Priority: P2
 Epic: epic-capabilities-contract
 Owner: unassigned
@@ -27,5 +27,28 @@ Resources: one api-types unit test; no model, GPU, port, DB, or network.
 ## Dedupe
 
 `FEAT-decision-systemone-endpoint.md` owns the stub feature; the consumer contract lives in loop-lore; this guard only pins the current wire truth.
+
+## Outcome
+
+2026-12-08 (lane `feat/consumer-contracts-2026-12-08`): doc note landed in
+`docs/guide/consumer-contracts.md` (§ `/v1/systemone` is not a drop-in
+decision endpoint) naming all six mismatches: no `model` in
+`SystemOneResponse` (top-level keys exactly `answers`/`usage`,
+`[V] systemone.rs:118-125`), `deny_unknown_fields` on the request
+(`[V] systemone.rs:64-76`), choice `criteria` String-only
+(`[V] systemone.rs:45-48`), `score` answer string level + confidence
+(`[V] systemone.rs:86-92`), `noul` answer `abstain: bool`
+(`[V] systemone.rs:98-103`), and the named 501 on non-stub deployments.
+Serde fixture added in the existing `mod dto_tests`
+(`crates/api-types/src/api/systemone.rs`):
+`response_keys_are_exactly_answers_and_usage` (fails if a `model` key
+appears), `unknown_request_field_fails_deserialization` (proves
+`deny_unknown_fields`), `score_and_noul_answer_shapes_stay_string_and_bool`,
+`choice_criteria_is_string_only`. ZERO DTO/serde-attribute change, no
+generated TS diff, no route change.
+Status stays `in-progress` because `cargo test --locked -p honkbox-api-types
+systemone` is owed (busy-box constraint: zero cargo in this lane).
+Gates run: `rustfmt --edition 2024 --check` EXIT 0,
+`bun run docs:check` EXIT 0, `bun run plan:index:validate` EXIT 0.
 
 git issue: e36c58b

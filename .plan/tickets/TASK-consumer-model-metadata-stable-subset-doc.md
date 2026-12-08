@@ -2,7 +2,7 @@
 
 <!-- markdownlint-disable MD013 MD034 -->
 
-Status: proposed
+Status: done (2026-12-08)
 Priority: P2
 Epic: epic-cross-app-integration
 Owner: unassigned
@@ -28,5 +28,26 @@ Resources: docs only; no model, GPU, port, DB, or network.
 ## Dedupe
 
 The three alias/mapping/provenance tickets above are server-side; this is consumption documentation.
+
+## Outcome
+
+Done 2026-12-08 (lane `feat/consumer-contracts-2026-12-08`). Added
+`docs/guide/consumer-contracts.md` (linked from `docs/README.md` and
+cross-linked beside the `/v1/models` quirks in `docs/guide/openai-compat.md`)
+with the `role-selection-stable-v1` subsection: the five-item stable subset
+(`id` role pin `[V] catalog.rs:226-230`, `kind` negative chat filter only
+`[V] catalog.rs:232`, advisory flat `tool_calling`/`context_length`
+`[V] catalog.rs:214-216,222-225,234,240`, `slug` diagnostic `[V] catalog.rs:231`,
+`ModelInfo.raw` debug-only), the non-signals (`owned_by` constant "local"
+`[V] catalog.rs:233`, `max_output` null `[V] catalog.rs:235-237`, `thinking`
+false `[V] catalog.rs:238-239`, no typed consumer field for nested
+`capabilities`/`metadata`/`components`/`path`/`bytes`, and the honkbox
+`"vision"` vs consumer `"image"` vocabulary decision), three explicit
+non-claims (no capability/modality role eligibility, no provenance/variant
+selection, no auto role assignment), and the alias rule (pin to advertised
+`id`, never `slug`; requests resolve either `[V] openai_chat.rs:78-81`;
+alias collisions are hard errors `[V] bindings.rs:120-123,185-191`).
+No DTO, route, config, generated TS, or runtime change. Gates: `bun run
+docs:check` EXIT 0, `bun run plan:index:validate` EXIT 0.
 
 git issue: 5747580

@@ -1,0 +1,144 @@
+# Consumer contracts: model metadata, embeddings, rerank, systemone
+
+What a generic OpenAI-compatible consumer may rely on when pointed at a
+honkbox server, and what it may not. Everything here is documentation of
+existing wire behavior — no DTO, route, config, or generated-type change is
+implied by this page. Error-body shapes are described in
+[API error envelopes](api-error-envelopes.md); request-shape quirks in
+[OpenAI-compatible requests](openai-compat.md).
+
+## Consumer-visible model metadata: `role-selection-stable-v1`
+
+`GET /v1/models` returns the discovered-model catalog as an OpenAI-style
+list envelope. A consumer that wants to pick a chat model from that list
+may rely on exactly the following five items — nothing more. This boundary
+is named `role-selection-stable-v1`; treating any field outside it as a
+selection signal is not supported and will break silently when the catalog
+changes.
+
+Stable subset (all anchors read on the current tree):
+
+1. **`id` is the role pin.** The served `id` is the operator alias when one
+   is bound, otherwise the registry slug
+   (`[V] crates/server/src/routes/catalog.rs:226-230`; alias selection in
+   `crates/server/src/routes/bindings.rs:27-28`). Pin a consumer role's
+   `model` string to the advertised `id`.
+2. **`kind` is a negative chat filter only.** `kind == "llm"` passes; other
+   known kinds fail; an absent `kind` stays chat-capable
+   (`[V] crates/server/src/routes/catalog.rs:232`). Do not use `kind` for
+   anything but excluding non-chat entries.
+3. **Flat `tool_calling` and `context_length` are advisory.**
+   `tool_calling` mirrors the operator-overridable capability flag
+   (`[V] catalog.rs:240`, overrides at `:214-216`); `context_length` comes
+   from GGUF metadata or is `null` (`[V] catalog.rs:222-225,234`). Both are
+   hints; neither is a guarantee.
+4. **`slug` is diagnostic.** The canonical registry identity, useful for
+   logs and server-side resolution; never a role-pinning key
+   (`[V] catalog.rs:231`).
+5. **`ModelInfo.raw` (everything else in the entry) is debug-only.** Any
+   field a consumer does not map to a typed field above is carried verbatim
+   for debugging; building selection logic on it is unsupported
+   (mapping evidence: `.tmp/research/consumer-model-metadata-passthrough-2026-12-06.md:73-97`).
+
+Non-signals — fields that carry no selection signal regardless of consumer
+logic:
+
+- `owned_by` is the constant `"local"` (`[V] catalog.rs:233`).
+- `max_output` stays `null`: honkbox has no per-model output ceiling
+  (`[V] catalog.rs:235-237`).
+- `thinking` stays `false`: no honkbox model declares thinking support
+  today (`[V] catalog.rs:238-239`).
+- The nested `capabilities`, `metadata`, `components`, `path`, and `bytes`
+  fields have no typed consumer field in the generic OpenAI-compatible
+  mapping path (`.tmp/research/consumer-model-metadata-passthrough-2026-12-06.md:73-97`).
+- Flat `modalities` emits `"vision"` where some consumers check `"image"`
+  (`[V] catalog.rs:241-245`). Aligning that vocabulary is a consumer-side
+  decision, not a wire change from honkbox.
+
+Explicit non-claims. `role-selection-stable-v1` does **not** provide:
+
+1. No capability- or modality-derived role eligibility (vision, audio,
+   image, embeddings, decision roles) — nested `capabilities` and
+   `modality` are discarded by the generic mapper path.
+2. No provenance/variant/family selection — `metadata`, `components[]`,
+   and alias sets are server-side identity concerns, not consumer
+   selection keys.
+3. No automatic role assignment from catalog metadata — a consumer pins
+   roles explicitly to an advertised `id`.
+
+Alias rule: pin roles to the advertised `id`, never the `slug`. Requests
+carrying either the alias or the slug still resolve server-side
+(`crates/server/src/routes/openai_chat.rs:78-81`), but the slug can move
+when the underlying file changes, while an operator-declared alias is the
+stable pin. Alias collisions are hard errors at startup/refresh, never
+silent rewrites (`crates/server/src/routes/bindings.rs:120-123,185-191`).
+
+## Embeddings and rerank consumer pilot preconditions
+
+### `POST /v1/embeddings`
+
+- `model` is required and trimmed; an omitted or empty model is a 400
+  (`[V] crates/server/src/routes/embeddings.rs:47`).
+- An unknown alias/slug is a 404 `model_not_found`
+  (`[V] embeddings.rs:49-55`).
+- A known model without `capabilities.embeddings = true` is a 400
+  `not_embeddings_capable` — a chat GGUF is refused by name, never loaded
+  (`[V] embeddings.rs:56-68`).
+- Extra top-level fields such as `input_type` or `provider` are ignored:
+  `EmbeddingsRequest` has no `deny_unknown_fields`
+  (`[D] .tmp/research/honkbox-loop-lore-media-parity-2026-12-06.md:101-103`;
+  DTO at `crates/api-types/src/api/chat_embeddings.rs:7-21`).
+
+### `POST /v1/rerank`
+
+- Both wire shapes are accepted: TEI `texts[]` and Jina `documents[]`
+  (string or `text`/`content` object); `texts` wins when both are sent
+  (`[V] crates/server/src/routes/rerank.rs:24-63,76-88`).
+- `model` is optional in the request body
+  (`[V] rerank.rs:57-59`). The consumer still needs a rerank model or
+  role on its own side; the server does not pick one.
+- `features.rerank` must be `true`, or the route answers a named 501
+  ("rerank unavailable: no ranker model configured") instead of a score
+  (`[V] rerank.rs:103-110`; flag definition in
+  `crates/server/src/runtime_config.rs:128-136`). There is no claim that
+  rerank works without a configured ranker seam.
+- Point `RERANK_BASE_URL` at the honkbox `/v1` base (the client appends
+  `/rerank`) and supply a rerank model/role
+  (`[D] .tmp/research/honkbox-loop-lore-media-parity-2026-12-06.md:96-100`).
+
+### Audio boundary
+
+Native `POST /v1/transcribe` and `POST /v1/synthesize` are the wired paths
+for generic consumers today. The OpenAI-shaped audio routes
+(`/v1/audio/transcriptions`, `/v1/audio/speech`) and `POST /v1/systemone`
+need adapters or explicit wire decisions on the consumer side — pointing
+config at them is not sufficient
+(`[D] .tmp/research/honkbox-loop-lore-media-parity-2026-12-06.md:79-83`).
+
+## `/v1/systemone` is not a drop-in decision endpoint
+
+`POST /v1/systemone` shares its path with the loop-lore decision client's
+route, but the wire contracts are not the same. Pointing a loop-lore-style
+decision client at honkbox produces silent fallbacks, not visible errors,
+because the client discards any response it cannot validate. The
+code-level mismatches:
+
+- `SystemOneResponse` has no `model` field — the top-level response keys
+  are exactly `answers` and `usage`
+  (`[V] crates/api-types/src/api/systemone.rs:118-125`).
+- The request uses `deny_unknown_fields`; extra fields such as
+  `temperature` fail deserialization with a 400
+  (`[V] systemone.rs:64-76`).
+- Choice `criteria` is `String`-only (`option id → criterion text`);
+  `null` criterion values fail deserialization
+  (`[V] systemone.rs:45-48`).
+- A `score` answer is a string `level` (`score: String`) plus a numeric
+  `confidence` — not a finite numeric score
+  (`[V] systemone.rs:86-92`).
+- A `noul` answer is `abstain: bool` plus `confidence` — not a numeric
+  in `0..=1` (`[V] systemone.rs:98-103`).
+- Non-stub deployments return a named 501: only the stub static pipeline
+  serves the route today (`[D] .tmp/research/honkbox-loop-lore-media-parity-2026-12-06.md:104-108`).
+
+Whether honkbox adds `model` to the response or the consumer relaxes its
+validator is a wire-contract decision, deliberately not made here.

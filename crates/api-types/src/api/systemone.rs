@@ -197,4 +197,93 @@ mod dto_tests {
         let back: SystemOneResponse = serde_json::from_value(value).expect("round trip");
         assert_eq!(back, response);
     }
+
+    /// Non-parity guard (TASK-systemone-wire-nonparity-guard): the response
+    /// carries exactly `answers` and `usage` — no `model` key. loop-lore
+    /// discards any decision response it cannot validate, so adding a
+    /// `model` field here would be a wire-contract change, not an
+    /// additive field.
+    #[test]
+    fn response_keys_are_exactly_answers_and_usage() {
+        let response = SystemOneResponse {
+            answers: BTreeMap::from([(
+                "q".to_owned(),
+                SystemOneAnswer::Noul {
+                    abstain: false,
+                    confidence: 0.25,
+                },
+            )]),
+            usage: SystemOneUsage {
+                input_tokens: 1,
+                output_tokens: 0,
+            },
+        };
+        let value = serde_json::to_value(&response).expect("serialize");
+        let keys: Vec<&str> = value
+            .as_object()
+            .expect("top-level JSON object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(keys, vec!["answers", "usage"]);
+        assert!(
+            value.get("model").is_none(),
+            "response must not carry `model`"
+        );
+    }
+
+    /// `deny_unknown_fields` is active on `SystemOneRequest`: a consumer
+    /// sending extra fields (e.g. `temperature`) fails deserialization —
+    /// the route answers 400, it never silently ignores them.
+    #[test]
+    fn unknown_request_field_fails_deserialization() {
+        let request = json!({
+            "state": "x",
+            "questions": {"q": {"type": "noul", "instructions": "gate"}},
+            "temperature": 0.5
+        });
+        assert!(serde_json::from_value::<SystemOneRequest>(request).is_err());
+    }
+
+    /// Typed answer shapes stay string/bool as documented: `score` carries
+    /// a string level plus numeric confidence (never a numeric score), and
+    /// `noul` carries `abstain: bool` (never a 0..=1 numeric).
+    #[test]
+    fn score_and_noul_answer_shapes_stay_string_and_bool() {
+        let score = SystemOneAnswer::Score {
+            score: "high".to_owned(),
+            confidence: 0.9,
+        };
+        let value = serde_json::to_value(&score).expect("serialize score");
+        assert_eq!(value["type"], "score");
+        assert!(value["score"].is_string(), "score level must stay a string");
+        assert!(value["confidence"].is_number());
+        serde_json::from_value::<SystemOneAnswer>(value).expect("score round trip");
+
+        let noul = SystemOneAnswer::Noul {
+            abstain: true,
+            confidence: 0.4,
+        };
+        let value = serde_json::to_value(&noul).expect("serialize noul");
+        assert_eq!(value["type"], "noul");
+        assert!(value["abstain"].is_boolean(), "abstain must stay a bool");
+        assert!(value["confidence"].is_number());
+        serde_json::from_value::<SystemOneAnswer>(value).expect("noul round trip");
+    }
+
+    /// Choice `criteria` is `String`-only: a consumer payload with `null`
+    /// criterion values (the loop-lore builder shape) fails
+    /// deserialization instead of being coerced.
+    #[test]
+    fn choice_criteria_is_string_only() {
+        let request = json!({
+            "state": "x",
+            "questions": {"q": {
+                "type": "choice",
+                "instructions": "pick",
+                "criteria": {"a": null}
+            }}
+        });
+        assert!(serde_json::from_value::<SystemOneRequest>(request).is_err());
+    }
 }

@@ -2,7 +2,7 @@
 
 <!-- markdownlint-disable MD013 MD034 -->
 
-Status: proposed
+Status: done (2026-12-08)
 Priority: P2
 Epic: epic-capabilities-contract
 Owner: unassigned
@@ -26,5 +26,26 @@ Resources: docs only; no model, GPU, port, DB, or network.
 ## Dedupe
 
 Route/flag tickets and `BUG-openapi-embeddings-unlisted.md` cover server behavior; this is the consumer-pilot precondition note.
+
+## Outcome
+
+Done 2026-12-08 (lane `feat/consumer-contracts-2026-12-08`). Added the
+embeddings/rerank pilot-preconditions section to
+`docs/guide/consumer-contracts.md`: embeddings `model` required and
+trimmed (`[V] embeddings.rs:47`), unknown alias/slug 404
+`model_not_found` (`[V] embeddings.rs:49-55`), known model without
+`capabilities.embeddings` 400 `not_embeddings_capable`
+(`[V] embeddings.rs:56-68`), extra `input_type`/`provider` ignored
+(no `deny_unknown_fields` on `EmbeddingsRequest`); rerank TEI `texts[]`
+and Jina `documents[]` both accepted with `texts` winning
+(`[V] rerank.rs:24-63,76-88`), `model` optional (`[V] rerank.rs:57-59`),
+`features.rerank=true` required or named 501
+(`[V] rerank.rs:103-110`, flag at `runtime_config.rs:128-136`),
+`RERANK_BASE_URL` at the honkbox `/v1` base with a rerank model/role
+still needed, and no claim that rerank works without a ranker seam.
+Boundary stated: native `/v1/transcribe` + `/v1/synthesize` wired;
+OpenAI-shaped audio and `/v1/systemone` need adapters/decisions, not
+config. No new config key, route, DTO, or model requirement. Gates:
+`bun run docs:check` EXIT 0, `bun run plan:index:validate` EXIT 0.
 
 git issue: 54f95d0
