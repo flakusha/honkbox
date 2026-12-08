@@ -285,6 +285,7 @@ async fn same_prompt_and_seed_replays_byte_identically() {
 
 #[tokio::test]
 async fn invalid_requests_are_named_400s() {
+    let _guard = SLOT_LOCK.lock().await;
     let app = Arc::new(base_config(Some(temp_data_dir("invalid"))));
     for (body, fragment) in [
         (json!({"prompt": "   "}), "empty"),
