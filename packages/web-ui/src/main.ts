@@ -3,6 +3,7 @@ import { mountChat } from "./chat";
 import type { Version } from "./gen/api-types";
 import { mountJobs } from "./jobs";
 import { mountPlayground } from "./playground";
+import { routeFromHash } from "./playground-checks";
 import { mountProbe } from "./probe";
 import { mountReview } from "./review";
 import { mountVoice } from "./voice";
@@ -51,21 +52,6 @@ function render(version: Version | null): void {
   openapi.textContent = "openapi";
   nav.append(health, " · ", openapi);
   const tabs = document.createElement("div");
-  const chatBtn = document.createElement("button");
-  chatBtn.textContent = "Chat";
-  const voiceBtn = document.createElement("button");
-  voiceBtn.textContent = "Voice";
-  const playgroundBtn = document.createElement("button");
-  playgroundBtn.textContent = "Playground";
-  const reviewBtn = document.createElement("button");
-  const capabilitiesBtn = document.createElement("button");
-  capabilitiesBtn.textContent = "Capabilities";
-  const jobsBtn = document.createElement("button");
-  jobsBtn.textContent = "Jobs";
-  const probeBtn = document.createElement("button");
-  probeBtn.textContent = "Probe";
-  reviewBtn.textContent = "Review";
-  tabs.append(chatBtn, voiceBtn, playgroundBtn, reviewBtn, capabilitiesBtn, jobsBtn, probeBtn);
   const panel = document.createElement("div");
   const surfaces = new Map<string, HTMLElement>();
   // Mount each surface once: tab switches reuse its host so poll loops and
@@ -81,15 +67,33 @@ function render(version: Version | null): void {
     panel.replaceChildren(surface);
   }
 
-  chatBtn.addEventListener("click", () => show("chat", mountChat));
-  voiceBtn.addEventListener("click", () => show("voice", mountVoice));
-  playgroundBtn.addEventListener("click", () => show("playground", mountPlayground));
-  reviewBtn.addEventListener("click", () => show("review", mountReview));
-  capabilitiesBtn.addEventListener("click", () => show("capabilities", mountCapabilities));
-  jobsBtn.addEventListener("click", () => show("jobs", mountJobs));
-  probeBtn.addEventListener("click", () => show("probe", mountProbe));
+  // Tab buttons + `/name` / `#/name` hash routing select the same surface:
+  // buttons record the route so a reload lands back on the same tab, and a
+  // hand-entered `/playground` URL selects Playground on first paint.
+  const routes = new Map<string, () => void>();
+  function tab(name: string, text: string, mount: (host: HTMLElement) => void): void {
+    const button = document.createElement("button");
+    button.textContent = text;
+    const route = (): void => {
+      history.replaceState(null, "", `#${name}`);
+      show(name, mount);
+    };
+
+    button.addEventListener("click", route);
+    routes.set(name, route);
+    tabs.append(button);
+  }
+
+  tab("chat", "Chat", mountChat);
+  tab("voice", "Voice", mountVoice);
+  tab("playground", "Playground", mountPlayground);
+  tab("review", "Review", mountReview);
+  tab("capabilities", "Capabilities", mountCapabilities);
+  tab("jobs", "Jobs", mountJobs);
+  tab("probe", "Probe", mountProbe);
+  window.addEventListener("hashchange", () => routes.get(routeFromHash(window.location.hash))?.());
   app.append(heading, para, nav, tabs, panel);
-  show("chat", mountChat);
+  routes.get(routeFromHash(window.location.hash))?.();
 }
 
 await loadVersion().then(render);

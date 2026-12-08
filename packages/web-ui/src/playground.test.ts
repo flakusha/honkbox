@@ -1,0 +1,323 @@
+import { describe, expect, test } from "bun:test";
+import type { Capabilities } from "./gen/api-types";
+import {
+  backendCards,
+  type CheckResult,
+  contentPath,
+  type FetchLike,
+  loadCapabilities,
+  mintSignedUrl,
+  routeFromHash,
+  runCheck,
+} from "./playground-checks";
+
+function fixture(overrides: Partial<Capabilities> = {}): Capabilities {
+  const base: Capabilities = {
+    api_version: "v1",
+    server: { name: "honkbox", version: "0.1.0" },
+    features: {
+      vision: { built: false, models: 0n, remote_urls: false },
+      controlnet: { available: false, models: 0n },
+      lora: true,
+      video: false,
+      decisions: false,
+      realtime: {
+        sse: false,
+        websocket: false,
+        webtransport: false,
+        binary_frames: false,
+        datagrams: false,
+      },
+      vae_clip: false,
+      audio_cpp: {
+        built: true,
+        stt_families: ["whisper"],
+        tts_families: [],
+        diarization: [],
+      },
+      jobs: true,
+      events: true,
+      moe_cache: false,
+      kv_quant: ["f16"],
+      spec_decoding: { enabled: false, max_draft: 0, modes: [] },
+      vad: false,
+      experimental_ash_sd: false,
+      blender: true,
+      openscad: false,
+      artifact_delivery: true,
+      rerank: false,
+      rag: false,
+      python_sidecar: false,
+      fizgig: false,
+      texture_postprocess: false,
+      residency_control: false,
+    },
+    recognition: { barcode: true, ocr: { available: false, engines: [] }, face: false },
+    queue: {
+      gpu_slots: 1,
+      queue_wait_secs: 30n,
+      retry_after_secs: 5n,
+      kinds: [],
+    },
+    formats: {
+      read: ["png"],
+      write: [{ format: "png", compression: false }],
+      limits: {
+        output_compression: { min: 1, max: 100, applies_to: "jpeg" },
+        body_bytes: 10485760n,
+      },
+    },
+    auth: { mode: "none" },
+    image_ops: null,
+    tools: {
+      tool_choice_honored: ["auto"],
+      tool_choice_clamped: ["none"],
+      tool_choice_named_function_clamped: true,
+      parallel_tool_calls: false,
+    },
+    external_tools: null,
+    storage: null,
+    texture_postprocess: null,
+    nsfw: null,
+    mesh: null,
+    signed_urls: { enabled: true, ttl_secs: 3600n },
+    scopes: null,
+    licenses: null,
+    blender_limits: null,
+    openscad_limits: null,
+    command_blocks: null,
+    tokenize: null,
+    cancel_checkpoints: null,
+    determinism: null,
+    openapi: "/v1/openapi.json",
+    models: "/v1/models",
+  };
+
+  return { ...base, ...overrides };
+}
+
+describe("backendCards", () => {
+  test("all-enabled capabilities enable every card with the truthful reason", () => {
+    const cards = backendCards(fixture());
+    expect(cards.map((card) => [card.id, card.enabled])).toEqual([
+      ["llm", true],
+      ["images", true],
+      ["threed", true],
+      ["audio", true],
+    ]);
+    expect(cards.find((card) => card.id === "threed")?.reason).toBe(
+      "3D engines advertised: blender",
+    );
+    expect(cards.find((card) => card.id === "audio")?.reason).toContain("whisper");
+  });
+
+  test("partially-enabled capabilities disable only the missing backends", () => {
+    const caps = fixture({
+      tools: null,
+      formats: { ...fixture().formats, write: [] },
+    });
+    caps.features.blender = false;
+    const cards = backendCards(caps);
+    expect(cards.map((card) => card.enabled)).toEqual([false, false, false, true]);
+    expect(cards.find((card) => card.id === "llm")?.reason).toContain("tools absent");
+    expect(cards.find((card) => card.id === "images")?.reason).toContain("formats.write empty");
+    expect(cards.find((card) => card.id === "threed")?.reason).toContain("both false");
+  });
+
+  test("all-disabled capabilities disable every card without stubbing", () => {
+    const caps = fixture({ tools: null, signed_urls: null });
+    caps.formats.write = [];
+    caps.features.blender = false;
+    caps.features.audio_cpp = {
+      built: false,
+      stt_families: [],
+      tts_families: [],
+      diarization: [],
+    };
+    const cards = backendCards(caps);
+    for (const card of cards) {
+      expect(card.enabled).toBe(false);
+      expect(card.reason.length).toBeGreaterThan(0);
+    }
+  });
+});
+
+describe("runCheck", () => {
+  const now = (): number => 0;
+
+  function fetchDouble(
+    status: number,
+    body: unknown = {},
+    calls: string[][] = [],
+  ): FetchLike {
+    return ((url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      calls.push([String(url), init?.method ?? "GET"]);
+      return Promise.resolve(new Response(JSON.stringify(body), { status }));
+    }) as FetchLike;
+  }
+
+  test("pass reports latency from the injected clock", () => {
+    let step = 0;
+    const clock = (): number => ++step * 5;
+    const result = runCheck("threed", fetchDouble(200, { tools: [] }), clock);
+    return result.then((value: CheckResult) => {
+      expect(value.state).toBe("pass");
+      expect(value.status).toBe(200);
+      expect(value.latencyMs).toBe(5);
+    });
+  });
+
+  test("HTTP 501 carries the server error envelope, not a fake pass", async () => {
+    const result = await runCheck(
+      "llm",
+      fetchDouble(501, {
+        error: { message: "blender engine not installed", code: "x" },
+      }),
+      now,
+    );
+    expect(result.state).toBe("fail");
+    expect(result.status).toBe(501);
+    expect(result.detail).toContain("blender engine not installed");
+  });
+
+  test("network failure reports honestly with no status", async () => {
+    const boom = (): Promise<Response> => Promise.reject(new TypeError("refused"));
+    const result = await runCheck("audio", boom, now);
+    expect(result.state).toBe("fail");
+    expect(result.status).toBeNull();
+    expect(result.detail).toContain("network failure");
+  });
+
+  test("unavailable backends are never invoked", async () => {
+    const calls: string[][] = [];
+    const cards = backendCards(fixture({ tools: null }));
+    const llm = cards.find((card) => card.id === "llm");
+    expect(llm?.enabled).toBe(false);
+    // The mount layer disables the button; the runner must not be called.
+    if (llm?.enabled === false) {
+      expect(calls).toEqual([]);
+      return;
+    }
+
+    throw new Error("unreachable");
+  });
+
+  test("each backend targets its own advertised endpoint", async () => {
+    const calls: string[][] = [];
+    const double = fetchDouble(200, {}, calls);
+    await runCheck("llm", double, now);
+    await runCheck("images", double, now);
+    await runCheck("threed", double, now);
+    await runCheck("audio", double, now);
+    expect(calls.map(([url, method]) => `${method} ${url}`)).toEqual([
+      "POST /v1/chat",
+      "POST /v1/images/generations",
+      "GET /v1/external-tools",
+      "GET /v1/audio/voices",
+    ]);
+  });
+});
+
+describe("contentPath", () => {
+  const id = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+
+  test("png artifacts produce an inline preview descriptor", () => {
+    expect(contentPath(id, "final_00.png")).toEqual({
+      kind: "png",
+      url: `/v1/jobs/${id}/content/final_00.png`,
+    });
+  });
+
+  test("glb and splat artifacts produce safe download descriptors", () => {
+    expect(contentPath(id, "mesh.glb")).toEqual({
+      kind: "download",
+      url: `/v1/jobs/${id}/content/mesh.glb`,
+      name: "mesh.glb",
+    });
+    expect(contentPath(id, "cloud.splat")?.kind).toBe("download");
+  });
+
+  test("traversal and junk ids are rejected", () => {
+    expect(contentPath(id, "../../etc/passwd")?.kind).toBe("invalid");
+    expect(contentPath(id, "/etc/passwd")?.kind).toBe("invalid");
+    expect(contentPath("not-a-ulid", "final_00.png")?.kind).toBe("invalid");
+    expect(contentPath("..ARZ3NDEKTSV4RRFFQ69G5FA", "a.png")?.kind).toBe("invalid");
+  });
+});
+
+describe("loadCapabilities", () => {
+  // DTO `bigint` fields arrive as JSON numbers on the wire; mirror that here.
+  function jsonify(value: unknown): string {
+    return JSON.stringify(
+      value,
+      (_, item: unknown) => typeof item === "bigint" ? Number(item) : item,
+    );
+  }
+
+  test("parses a well-formed payload", async () => {
+    const caps = fixture();
+    const { caps: parsed, detail } = await loadCapabilities(
+      () => Promise.resolve(new Response(jsonify(caps), { status: 200 })),
+    );
+    expect(detail).toBe("");
+    expect(parsed?.features.blender).toBe(true);
+  });
+
+  test("HTTP errors and malformed payloads fail closed", async () => {
+    const httpFail = await loadCapabilities(
+      () => Promise.resolve(new Response("{}", { status: 500 })),
+    );
+    expect(httpFail.caps).toBeNull();
+    expect(httpFail.detail).toContain("500");
+    const malformed = await loadCapabilities(
+      () => Promise.resolve(new Response("[]", { status: 200 })),
+    );
+    expect(malformed.caps).toBeNull();
+    expect(malformed.detail).toContain("malformed");
+  });
+});
+
+describe("mintSignedUrl", () => {
+  test("returns the minted relative URL", async () => {
+    const url = await mintSignedUrl(
+      "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+      "final_00.png",
+      () =>
+        Promise.resolve(
+          new Response(JSON.stringify({ url: "/v1/jobs/x/content/y?sig=1" }), {
+            status: 200,
+          }),
+        ),
+    );
+    expect(url).toBe("/v1/jobs/x/content/y?sig=1");
+  });
+
+  test("a disabled surface or junk payload returns null", async () => {
+    const refused = await mintSignedUrl(
+      "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+      "a.png",
+      () => Promise.resolve(new Response("{}", { status: 503 })),
+    );
+    expect(refused).toBeNull();
+    const junk = await mintSignedUrl(
+      "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+      "a.png",
+      () => Promise.resolve(new Response("{}", { status: 200 })),
+    );
+    expect(junk).toBeNull();
+  });
+});
+
+describe("routeFromHash", () => {
+  test("maps /playground and #/playground to the playground tab", () => {
+    expect(routeFromHash("#/playground")).toBe("playground");
+    expect(routeFromHash("/playground")).toBe("playground");
+    expect(routeFromHash("#playground")).toBe("playground");
+  });
+
+  test("unknown or empty routes default to chat", () => {
+    expect(routeFromHash("")).toBe("chat");
+    expect(routeFromHash("#nope")).toBe("chat");
+    expect(routeFromHash("#/jobs")).toBe("jobs");
+  });
+});

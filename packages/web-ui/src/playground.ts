@@ -1,6 +1,7 @@
 import { el, mountChatCore } from "./chat";
 import type { ChatParams } from "./chat";
 import type { ModelCatalog } from "./gen/api-types";
+import { mountPlaygroundChecks } from "./playground-checks";
 import { openaiErrorMessage } from "./util";
 
 function isCatalog(value: unknown): value is ModelCatalog {
@@ -205,7 +206,11 @@ export function mountPlayground(host: HTMLElement): void {
   openaiLabel.append(openai, " via /v1/chat/completions (OpenAI)");
 
   const core = el("div");
-  host.append(status, modelSelect, modelInput, knobs, openaiLabel, core);
+  const checks = el("div");
+  host.append(status, modelSelect, modelInput, knobs, openaiLabel, core, checks);
+  // Backend capability cards + smoke checks + artifact previews (sibling
+  // module; catalog/composer/recipe controls above stay untouched).
+  mountPlaygroundChecks(checks);
   // Vision gating (REQ-8): the attach affordance only shows for the
   // selected catalog entry's declared `capabilities.vision`. The
   // "(server default)" selection names no entry, so the UI never guesses
