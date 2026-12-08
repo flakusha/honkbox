@@ -17,9 +17,9 @@ fn fixed_windows_accept_short_and_reject_degenerate_inputs() {
     let short = fixed_windows(25_000, 16_000, STREAM_WINDOW_MS);
     assert_eq!(short.len(), 1);
     assert_eq!(short[0].end, 25_000);
-    assert!(fixed_windows(0, 16_000, STREAM_WINDOW_MS).is_empty());
-    assert!(fixed_windows(100, 0, STREAM_WINDOW_MS).is_empty());
-    assert!(fixed_windows(100, 16_000, 0).is_empty());
+    assert_eq!(fixed_windows(0, 16_000, STREAM_WINDOW_MS).len(), 0);
+    assert_eq!(fixed_windows(100, 0, STREAM_WINDOW_MS).len(), 0);
+    assert_eq!(fixed_windows(100, 16_000, 0).len(), 0);
 }
 
 #[test]

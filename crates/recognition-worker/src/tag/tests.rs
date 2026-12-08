@@ -21,8 +21,8 @@ fn top_k_is_bounded_and_ordered() {
     assert_eq!(scored[1].0, 2);
     assert!(scored[0].1 > scored[1].1);
     assert!(scored.iter().all(|(_, score)| (0.0..=1.0).contains(score)));
-    assert!(top_k_scores(&[0.1, 2.0], &labels, 2).is_empty());
-    assert!(top_k_scores(&[f32::NAN, 0.0, 0.0], &labels, 2).is_empty());
+    assert_eq!(top_k_scores(&[0.1, 2.0], &labels, 2).len(), 0);
+    assert_eq!(top_k_scores(&[f32::NAN, 0.0, 0.0], &labels, 2).len(), 0);
 }
 
 /// Missing weights/labels are an absent engine, not stub tags, and the

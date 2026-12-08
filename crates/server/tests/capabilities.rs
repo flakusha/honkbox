@@ -1521,7 +1521,10 @@ fn qwen4_feature_flags_are_compile_truth_without_an_arch_allowlist() {
     };
     assert!(!routes::capabilities::moe_cache_feature(false, &configured));
     assert_eq!(
-        routes::capabilities::moe_cache_feature(honkbox_llm_worker::MOE_CACHE_COMPILED, &configured),
+        routes::capabilities::moe_cache_feature(
+            honkbox_llm_worker::MOE_CACHE_COMPILED,
+            &configured
+        ),
         honkbox_llm_worker::MOE_CACHE_COMPILED
     );
     assert!(!routes::capabilities::moe_cache_feature(
@@ -1529,12 +1532,13 @@ fn qwen4_feature_flags_are_compile_truth_without_an_arch_allowlist() {
         &honkbox_llm_worker::MoeCacheSettings::default()
     ));
 
-    let modes = routes::capabilities::spec_decode_modes(routes::capabilities::SPEC_DECODE_COMPILED, true);
+    let modes =
+        routes::capabilities::spec_decode_modes(routes::capabilities::SPEC_DECODE_COMPILED, true);
     if routes::capabilities::SPEC_DECODE_COMPILED {
         assert!(modes.contains(&"mtp"), "Qwen4 MTP is a compiled draft mode");
         assert!(modes.contains(&"dflash"));
     } else {
-        assert!(modes.is_empty());
+        assert_eq!(modes.len(), 0);
     }
     assert!(
         routes::capabilities::spec_decode_modes(true, false).is_empty(),

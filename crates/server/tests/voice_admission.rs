@@ -232,7 +232,7 @@ fn queued_turn_is_granted_once_the_slot_frees_within_the_bound() {
         drop(lease);
     });
     assert_eq!(ledger.resource_snapshot().committed, Committed::default());
-    assert!(voice_holds().is_empty());
+    assert_eq!(voice_holds().len(), 0);
 }
 
 #[test]
@@ -288,7 +288,7 @@ fn idle_hold_window_and_memory_row_are_published() {
         .expect("idle hold fits in the monotonic clock");
     assert!(lease.idle_expired(expired_at));
     drop(lease);
-    assert!(voice_holds().is_empty());
+    assert_eq!(voice_holds().len(), 0);
 }
 
 #[test]

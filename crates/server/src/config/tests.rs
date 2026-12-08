@@ -713,7 +713,7 @@ fn models_entry_cache_knobs_parse() {
          slug = \"llm:a.gguf\"\n",
     )
     .expect("load config");
-    assert!(loaded.models.cache.is_empty());
+    assert_eq!(loaded.models.cache.len(), 0);
 
     let err = load_toml(
         "cache-zero",

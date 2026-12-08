@@ -90,10 +90,10 @@ fn sample_bundle_parses_and_verifies_byte_true() {
     assert_eq!(manifest.schema_version, ENGINE_BUNDLE_SCHEMA_VERSION);
     assert_eq!(manifest.profile, EngineBundleProfile::Godot);
     assert_eq!(manifest.glb.name, "scene.glb");
-    assert!(manifest.glb.extensions.is_empty());
+    assert_eq!(manifest.glb.extensions.len(), 0);
     assert_eq!(manifest.textures.len(), 1);
     assert_eq!(manifest.textures[0].name, "albedo.bin");
-    assert!(manifest.splats.is_empty());
+    assert_eq!(manifest.splats.len(), 0);
     // The base64 GLB decodes to the manifest's hashed bytes (text-safe
     // storage, byte-true fixture).
     let encoded = str::from_utf8(SAMPLE_GLB_B64).expect("b64 is UTF-8").trim();

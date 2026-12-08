@@ -61,7 +61,10 @@ fn bad_spans_are_dropped_and_confidence_is_clamped() {
 
 #[test]
 fn zero_rate_or_negative_offsets_never_panic() {
-    assert!(normalise(vec![raw("speaker_0", 0, 16_000, 1.0)], 0).is_empty());
+    assert_eq!(
+        normalise(vec![raw("speaker_0", 0, 16_000, 1.0)], 0).len(),
+        0
+    );
     let turns = normalise(vec![raw("speaker_0", -5, 16_000, 1.0)], 16_000);
     assert_eq!(turns[0].start_ms, 0);
 }
@@ -77,7 +80,7 @@ fn a_build_without_the_family_answers_the_named_refusal() {
     const {
         assert!(!COMPILED);
     }
-    assert!(DIAR_FAMILIES.is_empty());
+    assert_eq!(DIAR_FAMILIES.len(), 0);
     let err = diarize(&[0, 0, 0], 16_000).expect_err("uncompiled family must fail");
     let DiarizationError::Unsupported(message) = err else {
         panic!("expected Unsupported, got {err:?}");

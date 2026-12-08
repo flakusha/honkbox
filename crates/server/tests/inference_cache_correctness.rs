@@ -631,7 +631,7 @@ async fn replacement_on_every_load_fails_by_name() {
     );
     assert!(matches!(err, SwapError::Load(_)));
     assert_eq!(probe.loads.load(Ordering::Relaxed), 2);
-    assert!(mgr.residency().is_empty());
+    assert_eq!(mgr.residency().len(), 0);
 }
 
 /// HTTP: an unverifiable identity fails the request by name (500) before

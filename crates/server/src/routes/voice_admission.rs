@@ -307,9 +307,18 @@ fn wait_in_queue<'a>(
     for member in members {
         if let Some(existing) = grouped.iter_mut().find(|m| m.kind == member.kind) {
             existing.demand = Demand {
-                gpu_slots: existing.demand.gpu_slots.saturating_add(member.demand.gpu_slots),
-                vram_bytes: existing.demand.vram_bytes.saturating_add(member.demand.vram_bytes),
-                ram_bytes: existing.demand.ram_bytes.saturating_add(member.demand.ram_bytes),
+                gpu_slots: existing
+                    .demand
+                    .gpu_slots
+                    .saturating_add(member.demand.gpu_slots),
+                vram_bytes: existing
+                    .demand
+                    .vram_bytes
+                    .saturating_add(member.demand.vram_bytes),
+                ram_bytes: existing
+                    .demand
+                    .ram_bytes
+                    .saturating_add(member.demand.ram_bytes),
                 cpu_threads: existing
                     .demand
                     .cpu_threads

@@ -256,6 +256,6 @@ fn keep_alive_zero_evicts_but_keeps_in_flight_pipe() {
     runtime
         .block_on(manager.get(slug, None, KeepAlive::Unload))
         .expect("unload");
-    assert!(manager.residency().is_empty());
+    assert_eq!(manager.residency().len(), 0);
     assert_eq!(Arc::strong_count(&pipe), 1, "caller still owns the pipe");
 }

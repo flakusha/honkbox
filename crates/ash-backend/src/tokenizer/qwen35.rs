@@ -190,7 +190,7 @@ mod tests {
         // classified or not; one followed by a non-letter joins its own run.
         assert_eq!(pieces("a🙂b"), ["a", "🙂b"]);
         assert_eq!(pieces("a🙂."), ["a", "🙂."]);
-        assert!(pieces("").is_empty());
-        assert!(split("").is_empty());
+        assert_eq!(pieces("").len(), 0);
+        assert_eq!(split("").len(), 0);
     }
 }

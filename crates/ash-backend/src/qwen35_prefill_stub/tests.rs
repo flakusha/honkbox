@@ -145,7 +145,7 @@ fn producer_matches_request_local_attention_and_recurrent_decode() {
     let cancel = RequestCancel::new();
     let mut state = Qwen35DenseState::new(&geometry, &weights).expect("dense state");
     let attention = Qwen35AttentionState::new(&geometry).expect("attention state");
-    assert!(attention.is_empty());
+    assert_eq!(attention.len(), 0);
 
     let mut decoded = Vec::new();
     for &token in &tokens {
@@ -156,7 +156,7 @@ fn producer_matches_request_local_attention_and_recurrent_decode() {
         );
     }
     assert_eq!(state.len(), tokens.len());
-    assert!(attention.is_empty());
+    assert_eq!(attention.len(), 0);
     assert_close(&decoded, &full);
 }
 

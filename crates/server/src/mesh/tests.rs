@@ -182,7 +182,7 @@ fn mesh_config_resolution_rules() {
     // Default is OFF.
     let off = MeshConfig::resolve(&FileMesh::default()).unwrap();
     assert!(!off.enabled);
-    assert!(off.upstreams.is_empty());
+    assert_eq!(off.upstreams.len(), 0);
 
     // enabled + zero upstreams is a config error.
     let empty = FileMesh {

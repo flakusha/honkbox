@@ -101,12 +101,7 @@ fn equal_scores_break_ties_by_chunk_id() {
 #[test]
 fn the_pool_bounds_each_list_and_zero_means_nothing() {
     let index = toy();
-    assert!(
-        index
-            .search("alpha", &[1.0, 0.0, 0.0], 0)
-            .unwrap()
-            .is_empty()
-    );
+    assert_eq!(index.search("alpha", &[1.0, 0.0, 0.0], 0).unwrap().len(), 0);
     assert_eq!(index.search("alpha", &[1.0, 0.0, 0.0], 1).unwrap().len(), 1);
     assert_eq!(index.search("alpha", &[1.0, 0.0, 0.0], 2).unwrap().len(), 2);
     // A query with no lexical hit and an orthogonal vector still ranks by cosine.
@@ -162,7 +157,7 @@ fn candidate_texts_follow_candidate_order() {
     assert_eq!(texts.len(), hits.len());
     assert_eq!(texts[0], "alpha gamma");
     assert_eq!(texts[1], "alpha beta");
-    assert!(index.candidate_texts(&[]).is_empty());
+    assert_eq!(index.candidate_texts(&[]).len(), 0);
 }
 
 #[test]

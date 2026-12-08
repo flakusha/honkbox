@@ -642,7 +642,7 @@ async fn assert_honest_absence(name: &str, catalog: ObjectInfo, expected_class: 
             .iter()
             .any(|request| request.starts_with("POST /prompt"))
     );
-    assert!(fixture.registry.list().is_empty());
+    assert_eq!(fixture.registry.list().len(), 0);
     assert!(!fixture.data_dir.join("jobs").exists());
 }
 
@@ -676,7 +676,7 @@ async fn assert_faulty_catalog(name: &str, catalog: ObjectInfo) {
             .iter()
             .any(|request| request.starts_with("POST /prompt"))
     );
-    assert!(fixture.registry.list().is_empty());
+    assert_eq!(fixture.registry.list().len(), 0);
     assert!(!fixture.data_dir.join("jobs").exists());
 }
 
@@ -709,7 +709,7 @@ async fn forbidden_class_is_rejected_at_load() {
     let (status, text, job_id) = body_of(response);
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     assert!(text.contains("KSampler"), "forbidden class named: {text}");
-    assert!(job_id.is_empty());
+    assert_eq!(job_id.len(), 0);
     assert!(
         fixture.fake.requests().is_empty(),
         "no upstream before load check"
@@ -897,7 +897,7 @@ async fn disallowed_runtime_policy_is_rejected_before_upstream() {
         text.contains("runtime_policy"),
         "error names runtime_policy: {text}"
     );
-    assert!(job_id.is_empty());
+    assert_eq!(job_id.len(), 0);
     assert!(
         fixture.fake.requests().is_empty(),
         "no upstream request when runtime_policy fails closed"
@@ -1401,7 +1401,7 @@ async fn placeholder_weight_loads_unpinned_and_runs_are_refused() {
         ),
         "{text}"
     );
-    assert!(job_id.is_empty());
+    assert_eq!(job_id.len(), 0);
     assert!(fixture.fake.requests().is_empty(), "no upstream call");
 }
 
@@ -1706,7 +1706,7 @@ async fn swapped_weight_fails_reload_with_the_digest_mismatch_named() {
         fixture.fake.requests().is_empty(),
         "no upstream call before the pins hold"
     );
-    assert!(fixture.registry.list().is_empty());
+    assert_eq!(fixture.registry.list().len(), 0);
     assert_eq!(
         written_lock(&fixture.data_dir)["templates"][0]["weights"][0]["sha256"],
         jobs::determinism::sha256_hex(&checkpoint),
@@ -1805,7 +1805,7 @@ async fn unenumerated_loader_classes_are_refused_by_name() {
             )),
             "{class} is named: {text}"
         );
-        assert!(job_id.is_empty());
+        assert_eq!(job_id.len(), 0);
         assert!(fixture.fake.requests().is_empty(), "no upstream call");
     }
 }

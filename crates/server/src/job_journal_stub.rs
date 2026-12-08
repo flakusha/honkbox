@@ -72,7 +72,7 @@ fn orphan_becomes_interrupted_without_losing_verified_stage_evidence() {
     journal.set_external(ExternalState::Submitted).unwrap();
     drop(journal);
 
-    assert!(reconcile(&dir.0).is_empty());
+    assert_eq!(reconcile(&dir.0).len(), 0);
     let record_path = dir.0.join("job-journal/job-orphan.json");
     let bytes = fs::read(&record_path).unwrap();
     let record: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
@@ -84,7 +84,7 @@ fn orphan_becomes_interrupted_without_losing_verified_stage_evidence() {
     assert_eq!(record["stages"][1]["state"], "running");
     assert!(record["stages"][1]["output_sha256"].is_null());
 
-    assert!(reconcile(&dir.0).is_empty());
+    assert_eq!(reconcile(&dir.0).len(), 0);
     assert_eq!(fs::read(&record_path).unwrap(), bytes);
 
     let mut recovered = Journal::load(&dir.0, "job-orphan").unwrap();
@@ -152,7 +152,7 @@ fn only_a_durable_done_bundle_overrides_orphan_recovery() {
     fs::create_dir_all(&bundle).unwrap();
     fs::write(bundle.join("status.json"), br#"{"status":"done"}"#).unwrap();
 
-    assert!(reconcile(&dir.0).is_empty());
+    assert_eq!(reconcile(&dir.0).len(), 0);
     for job_id in ["job-running", "job-corrupt"] {
         assert_eq!(
             Journal::load(&dir.0, job_id).unwrap().status(),

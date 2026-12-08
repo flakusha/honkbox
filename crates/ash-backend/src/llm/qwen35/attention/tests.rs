@@ -132,7 +132,7 @@ fn qwen35_attention_state_copy_rewind_clear_and_isolation() {
     assert_eq!(third, expected);
     assert_eq!(sibling.len(), 1);
     state.clear();
-    assert!(state.is_empty());
+    assert_eq!(state.len(), 0);
     assert_eq!(
         state
             .append(&x[..geometry.hidden], &geometry, &weights, &cancel)
@@ -154,7 +154,7 @@ fn qwen35_attention_cancel_and_context_are_atomic() {
             .append(&x[..geometry.hidden], &geometry, &weights, &cancelled)
             .is_err()
     );
-    assert!(state.is_empty());
+    assert_eq!(state.len(), 0);
     let cancel = RequestCancel::new();
     state
         .append(&x[..geometry.hidden], &geometry, &weights, &cancel)
@@ -198,5 +198,5 @@ fn qwen35_attention_rejects_bad_shapes_without_mutation() {
             .append(&vec![0.0; geometry.hidden], &geometry, &bad, &cancel)
             .is_err()
     );
-    assert!(state.is_empty());
+    assert_eq!(state.len(), 0);
 }

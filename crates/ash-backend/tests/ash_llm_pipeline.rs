@@ -408,7 +408,7 @@ fn ash_llm_complete_and_stream_agree_and_are_deterministic() {
     assert_eq!(first.backend_id, "ash-llm");
     assert_eq!(first.prompt_tokens as usize, PROMPT_TOKENS);
     assert_eq!(first.tokens, 4, "no EOS in a random-weight fixture");
-    assert!(first.tool_calls.is_empty());
+    assert_eq!(first.tool_calls.len(), 0);
     let (pieces, streamed) = stream_pieces(&pipeline, &req);
     assert_eq!(streamed, first.text);
     assert_eq!(pieces.len(), 4, "one piece per generated token");
@@ -525,7 +525,7 @@ fn ash_llm_cancel_and_abort_stop_generation_at_the_next_checkpoint() {
         .complete_stream_cancellable(&req, &mut |piece| untouched.push(piece.to_owned()), &cancel)
         .expect_err("pre-cancelled request");
     assert!(matches!(err, LlmError::Cancelled));
-    assert!(untouched.is_empty());
+    assert_eq!(untouched.len(), 0);
 
     // The pipeline still serves after aborts; a new request is unaffected.
     let (pieces, _) = stream_pieces(&pipeline, &request(2, 0.0));
@@ -553,7 +553,7 @@ fn ash_llm_eos_head_stops_before_emitting_anything() {
         .complete_stream(&request(6, 0.0), &mut |piece| pieces.push(piece.to_owned()))
         .expect("stream");
     assert_eq!(streamed.text, "");
-    assert!(pieces.is_empty());
+    assert_eq!(pieces.len(), 0);
     let dump = pipeline.logits_topk("hello", 3, 4).expect("dump");
     assert!(
         dump.steps.is_empty(),

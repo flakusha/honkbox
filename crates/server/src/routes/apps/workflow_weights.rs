@@ -456,10 +456,11 @@ mod tests {
     #[test]
     fn loader_classes_are_enumerated_or_refused_by_name() {
         let empty = serde_json::Map::new();
-        assert!(
+        assert_eq!(
             declared("1", "KSampler", &empty)
                 .expect("not a loader")
-                .is_empty()
+                .len(),
+            0
         );
         for class in ["PackUpscaleLoader", "DiffusersLoader", "PackLoadModel"] {
             let error = declared("1", class, &empty).expect_err("unenumerated loader");

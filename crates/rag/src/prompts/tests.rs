@@ -88,7 +88,7 @@ fn nothing_fitting_is_refused_and_nothing_offered_is_allowed() {
     let error = pack("q", &passages, "n", 8, budget).unwrap_err();
     assert_eq!(error.code(), "rag_invalid_parameter");
     let (prompt, included) = pack("q", &[], "n", 8, budget).unwrap();
-    assert!(included.is_empty());
+    assert_eq!(included.len(), 0);
     assert_eq!(prompt.passages, 0);
     assert!(!prompt.user.contains("<passage"));
 }

@@ -32,7 +32,7 @@ fn ctc_all_blank_has_no_text_and_no_confidence() {
     let mut logits = vec![-10.0; 2];
     logits[0] = 10.0;
     let (text, confidence) = ctc_decode(&logits, 1, 2, &dictionary);
-    assert!(text.is_empty());
+    assert_eq!(text.len(), 0);
     assert_eq!(confidence, 0.0);
 }
 

@@ -179,7 +179,7 @@ fn metadata_only_files_and_alignment_gaps_are_valid() {
     let bytes = build(3, Some(64), &[], &[]);
     let path = dir.write("metadata.gguf", &bytes);
     let map = GgufMap::read(&path).expect("metadata-only GGUF");
-    assert!(map.is_empty());
+    assert_eq!(map.len(), 0);
     assert_eq!(map.len(), 0);
     assert_eq!(map.alignment(), 64);
     assert_eq!(map.data_start() % 64, 0);

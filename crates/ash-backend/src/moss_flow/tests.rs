@@ -82,7 +82,7 @@ fn moss_flow_pipeline_defaults_and_branch_policy() {
     assert!(!depth23.contains(&22));
     let (positive, omitted) = branch_plan(1.0, 42, &negative_skip_layers()).expect("cfg 1");
     assert_eq!(positive.len(), 42);
-    assert!(omitted.is_empty());
+    assert_eq!(omitted.len(), 0);
     assert!(layer_plan(23, &[23]).is_err());
 }
 

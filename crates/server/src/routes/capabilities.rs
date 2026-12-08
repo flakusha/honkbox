@@ -720,7 +720,7 @@ mod moe_cache_tests {
             spec_decode_modes(true, false).is_empty(),
             "another backend serves chat"
         );
-        assert!(spec_decode_modes(false, false).is_empty());
+        assert_eq!(spec_decode_modes(false, false).len(), 0);
     }
 
     /// Every non-llama.cpp backend is excluded from the llama.cpp-only

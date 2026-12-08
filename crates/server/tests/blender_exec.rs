@@ -490,7 +490,7 @@ fn actual_staged_bytes_enforce_the_output_cap() {
     );
     assert!(!fx.bundle.join("manifest.json").exists());
     assert!(!fx.bundle.join("output.glb").exists());
-    assert!(fx.result_frames().is_empty());
+    assert_eq!(fx.result_frames().len(), 0);
 }
 
 /// A reader cannot see a success manifest without its artifacts: artifacts
@@ -663,7 +663,7 @@ fn rerun_reconciles_stale_success_metadata() {
     assert!(!fx.bundle.join("manifest.json").exists());
     assert!(!fx.bundle.join("final.glb").exists());
     assert!(!fx.bundle.join("partial.glb").exists());
-    assert!(fx.result_frames().is_empty());
+    assert_eq!(fx.result_frames().len(), 0);
 }
 
 /// Completion events agree with the terminal record: result frames exist
@@ -702,7 +702,7 @@ fn completion_events_agree_with_terminal_record() {
     assert_eq!(terminal["status"], "failed");
     assert_eq!(terminal["error"], "boom");
     assert!(!fx.bundle.join("manifest.json").exists());
-    assert!(fx.result_frames().is_empty());
+    assert_eq!(fx.result_frames().len(), 0);
 
     let mut fx = Fixture::new("events-cancelled");
     publish(&fx.plan, &fx.bundle, Outcome::Cancelled, |_| Ok(()))
@@ -712,7 +712,7 @@ fn completion_events_agree_with_terminal_record() {
         "cancelled"
     );
     assert!(!fx.bundle.join("manifest.json").exists());
-    assert!(fx.result_frames().is_empty());
+    assert_eq!(fx.result_frames().len(), 0);
 }
 
 /// Failed jobs name partial outputs without exposing host paths or internal
@@ -739,7 +739,7 @@ fn failed_job_lists_partial_names_without_host_paths() {
     let error = terminal["error"].as_str().expect("error");
     assert!(!error.contains(&secret.display().to_string()), "{error}");
     assert!(!error.contains("job.json"), "{error}");
-    assert!(fx.result_frames().is_empty());
+    assert_eq!(fx.result_frames().len(), 0);
 }
 
 /// The client-reachable error names the data dir with a visible placeholder
@@ -788,5 +788,5 @@ fn terminal_write_failure_propagates_and_preserves_bundle() {
     assert!(result.is_err());
     assert!(fx.bundle.join("manifest.json").is_file());
     assert!(fx.bundle.join("output.glb").is_file());
-    assert!(fx.result_frames().is_empty());
+    assert_eq!(fx.result_frames().len(), 0);
 }

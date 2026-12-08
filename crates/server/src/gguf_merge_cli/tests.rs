@@ -80,7 +80,7 @@ fn non_first_part_is_refused_before_spawn() {
     )
     .expect_err("part 2 must be refused");
     assert!(err.contains("requires the first split part"), "{err}");
-    assert!(stdout.is_empty());
+    assert_eq!(stdout.len(), 0);
 }
 
 #[test]

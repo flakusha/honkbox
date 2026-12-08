@@ -205,7 +205,7 @@ fn bindings_roundtrip_and_orphan_prune() {
     // Replace-all: an emptied config clears the tables.
     db.sync_bindings(&[], &[]).expect("clear");
     let (aliases, overrides) = db.load_bindings().expect("load empty");
-    assert!(aliases.is_empty() && overrides.is_empty());
+    assert_eq!(aliases.is_empty() && overrides.len(), 0);
 
     // Bindings whose slug has no cached entry are not served.
     db.sync_bindings(
@@ -220,7 +220,7 @@ fn bindings_roundtrip_and_orphan_prune() {
     )
     .expect("sync orphan");
     let (aliases, overrides) = db.load_bindings().expect("load orphans");
-    assert!(aliases.is_empty() && overrides.is_empty());
+    assert_eq!(aliases.is_empty() && overrides.len(), 0);
 }
 
 #[test]

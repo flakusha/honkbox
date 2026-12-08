@@ -700,11 +700,12 @@ fn speech_bundle_streams_wav_master_records_derived_final_and_rejects_over_cap()
     assert_eq!(wav_manifest["audio"]["channel_layout"], "mono");
     assert_eq!(wav_manifest["audio"]["sample_rate"], 24_000);
     assert_eq!(wav_manifest["audio"]["sample_count"], 160);
-    assert!(
+    assert_eq!(
         wav_manifest["transforms"]
             .as_array()
             .expect("transforms")
-            .is_empty()
+            .len(),
+        0
     );
     assert!(wav_manifest["sources"][1]["sha256"].is_null());
 

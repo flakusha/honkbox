@@ -259,7 +259,7 @@ fn ash_sampling_cancellation_never_returns_partial_success() {
         Some(&mut |piece| emitted.push(piece.to_owned())),
     );
     assert!(matches!(result, Err(LlmError::Cancelled)));
-    assert!(emitted.is_empty());
+    assert_eq!(emitted.len(), 0);
 
     let cancel = RequestCancel::new();
     let result = sampler.generate(

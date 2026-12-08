@@ -70,7 +70,7 @@ fn atomic_commit_ignores_partial_temp_files() {
     let loaded = Journal::load(&dir.0, "job-1").unwrap();
     assert_eq!(loaded.status(), Status::Running);
     assert_eq!(loaded.attempt(), 1);
-    assert!(job_journal::reconcile(&dir.0).is_empty());
+    assert_eq!(job_journal::reconcile(&dir.0).len(), 0);
     assert_eq!(
         Journal::load(&dir.0, "job-1").unwrap().status(),
         Status::Interrupted
@@ -86,7 +86,7 @@ fn crash_after_submission_is_interrupted_and_never_blindly_resubmitted() {
     journal.set_external(ExternalState::Submitted).unwrap();
     drop(journal);
 
-    assert!(job_journal::reconcile(&dir.0).is_empty());
+    assert_eq!(job_journal::reconcile(&dir.0).len(), 0);
     let mut loaded = Journal::load(&dir.0, "job-1").unwrap();
     assert_eq!(loaded.status(), Status::Interrupted);
     let err = loaded.resume(&plan(), |_, _| Ok(())).unwrap_err();
@@ -104,7 +104,7 @@ fn durable_done_bundle_wins_over_a_running_journal() {
     std::fs::write(bundle.join("manifest.json"), br#"{"artifacts":[]}"#).unwrap();
     drop(journal);
 
-    assert!(job_journal::reconcile(&dir.0).is_empty());
+    assert_eq!(job_journal::reconcile(&dir.0).len(), 0);
     assert_eq!(
         Journal::load(&dir.0, "job-1").unwrap().status(),
         Status::Succeeded
@@ -122,7 +122,7 @@ fn done_status_without_a_published_manifest_is_never_success() {
     std::fs::create_dir_all(&bundle).unwrap();
     std::fs::write(bundle.join("status.json"), br#"{"status":"done"}"#).unwrap();
 
-    assert!(job_journal::reconcile(&dir.0).is_empty());
+    assert_eq!(job_journal::reconcile(&dir.0).len(), 0);
     let mut recovered = Journal::load(&dir.0, "job-1").unwrap();
     assert_eq!(recovered.status(), Status::Failed);
     let bytes = std::fs::read(dir.0.join("job-journal/job-1.json")).unwrap();
@@ -157,7 +157,7 @@ fn restart_mirrors_a_durable_failed_or_cancelled_terminal_record() {
         let status = format!(r#"{{"status":"{status}"}}"#);
         std::fs::write(bundle.join("status.json"), status).unwrap();
 
-        assert!(job_journal::reconcile(&dir.0).is_empty());
+        assert_eq!(job_journal::reconcile(&dir.0).len(), 0);
         assert_eq!(Journal::load(&dir.0, job_id).unwrap().status(), expected);
     }
 }
@@ -440,7 +440,7 @@ fn image_journal_keeps_verified_evidence_across_restart_and_resume() {
     crashed.start_stage(stages::RENDER).unwrap();
     drop(crashed);
 
-    assert!(job_journal::reconcile(&dir.0).is_empty());
+    assert_eq!(job_journal::reconcile(&dir.0).len(), 0);
     assert_eq!(
         Journal::load(&dir.0, "job-done").unwrap().status(),
         Status::Succeeded

@@ -163,7 +163,7 @@ fn short_backchannel_blip_does_not_cancel_any_stage() {
     for stage in [VoiceStage::Llm, VoiceStage::Tts, VoiceStage::Stt] {
         assert!(!turn.tokens().cancel_requested(stage));
     }
-    assert!(events_of(&sink, VoiceEventType::StageCancelled).is_empty());
+    assert_eq!(events_of(&sink, VoiceEventType::StageCancelled).len(), 0);
     // Playback continues past the blip.
     assert_eq!(speak(&turn, &sink, &["and more"], 900).0, 1);
 
@@ -189,7 +189,7 @@ fn speech_before_playback_cancels_only_the_llm_and_tts_never_starts() {
     assert!(!turn.tts_started());
     assert_eq!(turn.playback(), Playback::Idle);
     assert!(!turn.on_chunk_played(0, 500, 0, &sink));
-    assert!(events_of(&sink, VoiceEventType::PlayedAudio).is_empty());
+    assert_eq!(events_of(&sink, VoiceEventType::PlayedAudio).len(), 0);
 }
 
 #[test]
@@ -222,9 +222,9 @@ fn speech_while_idle_is_not_a_barge_in() {
         BargeInVerdict::NotDuringPlayback
     );
     assert_eq!((turn.barge_ins(), turn.backchannels()), (0, 0));
-    assert!(events_of(&sink, VoiceEventType::StageCancelled).is_empty());
+    assert_eq!(events_of(&sink, VoiceEventType::StageCancelled).len(), 0);
     // A turn end while idle cancels nothing.
-    assert!(turn.end(&sink).is_empty());
+    assert_eq!(turn.end(&sink).len(), 0);
 }
 
 #[test]

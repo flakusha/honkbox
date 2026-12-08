@@ -132,11 +132,11 @@ fn quantize_guard_refuses_before_spawn_unless_allow_requantize() {
         err,
         "already quantized to Q4_K_M: pass --allow-requantize to requantize"
     );
-    assert!(stdout.is_empty());
+    assert_eq!(stdout.len(), 0);
     assert!(!marker.exists(), "guarded requantize must not spawn");
 
     quantize_to(make_args(true), &mut stdout).expect("allowed requantize");
-    assert!(stdout.is_empty()); // this shim signals via the marker file
+    assert_eq!(stdout.len(), 0); // this shim signals via the marker file
     assert!(marker.exists());
 }
 
@@ -186,7 +186,7 @@ fn nonzero_child_status_is_a_named_error() {
     let mut stdout = Vec::new();
     let err = run(&shim, &[OsString::from("x")], &mut stdout).expect_err("nonzero status");
     assert!(err.contains("exited with"), "{err}");
-    assert!(stdout.is_empty());
+    assert_eq!(stdout.len(), 0);
 }
 /// Two-step symmetric logits fixture (hand-computed stats live with the
 /// scorer; the CLI test only pins plumbing, not arithmetic).

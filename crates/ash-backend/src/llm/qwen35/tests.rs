@@ -270,7 +270,7 @@ fn qwen35_gdn_state_save_restore_rewind_clear_and_isolation() {
     assert_eq!(alternate, expected);
 
     state.clear();
-    assert!(state.is_empty());
+    assert_eq!(state.len(), 0);
     assert!(
         state
             .matrix_states()
@@ -317,7 +317,7 @@ fn qwen35_gdn_cancel_and_context_are_atomic() {
         )
         .is_err()
     );
-    assert!(state.is_empty());
+    assert_eq!(state.len(), 0);
 
     let cancel = RequestCancel::new();
     gdn_decode(
@@ -475,7 +475,7 @@ fn qwen35_gdn_kernel_one_has_no_convolution_history() {
         );
     }
     assert_gdn_state_eq(&state, &expected);
-    assert!(state.convolution_history().is_empty());
+    assert_eq!(state.convolution_history().len(), 0);
 }
 
 #[test]
@@ -846,7 +846,7 @@ fn qwen35_dense_state_copy_rewind_clear_and_isolation() {
         alternate
     );
     state.clear();
-    assert!(state.is_empty());
+    assert_eq!(state.len(), 0);
     assert_eq!(
         state
             .decode_token(1, &geometry, &weights, &cancel)

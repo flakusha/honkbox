@@ -41,8 +41,7 @@ fn safetensors(name: Option<&str>, base: Option<&str>) -> ModelFileMetadata {
         identity_name: name.map(str::to_owned),
         identity_model_name: None,
         identity_model_id: None,
-        raw_identity: name
-            .map_or_default(|n| vec![("general.name".to_owned(), n.to_owned())]),
+        raw_identity: name.map_or_default(|n| vec![("general.name".to_owned(), n.to_owned())]),
     })
 }
 

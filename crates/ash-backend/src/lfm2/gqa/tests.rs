@@ -216,7 +216,7 @@ fn lfm2_synthetic_decoder_gqa_reset_rollback_and_shape_refusals() {
     assert_eq!(kv.len(), 1);
     kv.restore(&after_a).expect("restore after truncate");
     kv.clear();
-    assert!(kv.is_empty());
+    assert_eq!(kv.len(), 0);
     let mut replay = vec![0.0_f32; 5 * w.width];
     gqa_block(&tokens, 0, &w, &mut kv, &mut replay).expect("replay from zero");
     assert_close("gqa reset replay", &replay, &full);

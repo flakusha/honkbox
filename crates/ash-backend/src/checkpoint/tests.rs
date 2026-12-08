@@ -100,7 +100,7 @@ fn maps_diffusers_spec_names_to_original_checkpoint_names() {
 fn rejects_bad_header_and_ranges() {
     let empty = checkpoint(&serde_json::json!({}), b"");
     let map = CheckpointMap::read(&empty).expect("empty map");
-    assert!(map.is_empty());
+    assert_eq!(map.len(), 0);
 
     let overlapping = serde_json::json!({
         "a": { "dtype": "F32", "shape": [2], "data_offsets": [0, 8] },

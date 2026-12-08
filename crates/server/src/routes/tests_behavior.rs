@@ -105,7 +105,7 @@ fn admission_rejection_registers_no_job_and_has_no_job_header() {
     );
     let error = result.expect_err("admission rejected");
     assert_eq!(error, rejection);
-    assert!(registry.list().is_empty());
+    assert_eq!(registry.list().len(), 0);
     assert!(events.try_recv().is_err(), "no job_registered on a 429");
     let mut response = Response::new();
     response.status_code(error.0);

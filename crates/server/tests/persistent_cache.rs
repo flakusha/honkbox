@@ -82,7 +82,7 @@ fn expired_entries_are_removed() {
     cache.put("key", &"value").expect("put");
     std::thread::sleep(Duration::from_millis(20));
     assert!(cache.get::<String>("key").expect("get").is_none());
-    assert!(json_files(&dir).is_empty());
+    assert_eq!(json_files(&dir).len(), 0);
 }
 
 #[test]
@@ -102,7 +102,7 @@ fn byte_quota_rejects_oversized_entry_without_writing() {
     let dir = temp_dir("bytes");
     let cache = store(&dir, 8, 128, Duration::from_secs(60));
     assert!(cache.put("large", &vec![7_u8; 256]).is_err());
-    assert!(json_files(&dir).is_empty());
+    assert_eq!(json_files(&dir).len(), 0);
 }
 
 #[test]

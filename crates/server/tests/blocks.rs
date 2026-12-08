@@ -138,7 +138,7 @@ async fn blocks_route_returns_sorted_registered_contract() {
     for block in &list.blocks {
         assert_eq!(block.sha256.len(), 64, "{}", block.id);
         assert_eq!(block.verification.state, BlockVerificationState::Registered);
-        assert!(block.verification.evidence.is_empty());
+        assert_eq!(block.verification.evidence.len(), 0);
     }
 }
 
@@ -256,7 +256,7 @@ async fn availability_is_reported_separately_from_verification_evidence() {
         let avail = on.availability.as_ref().expect("online availability");
         assert!(avail.available, "{} available with data_dir", on.id);
         assert_eq!(avail.state, BlockVerificationState::RuntimeAvailable);
-        assert!(avail.missing_requirements.is_empty());
+        assert_eq!(avail.missing_requirements.len(), 0);
         assert_eq!(
             on.verification.state,
             BlockVerificationState::Registered,

@@ -23,7 +23,7 @@ fn register_list_remove_roundtrip() {
     assert!(!listed[0].interruptible);
     assert!(listed[0].started_at_ms > 0);
     drop(job);
-    assert!(registry.list().is_empty());
+    assert_eq!(registry.list().len(), 0);
 }
 #[test]
 fn video_kind_registers_with_frame_boundary_interruptibility() {
@@ -452,13 +452,14 @@ fn replay_since_returns_missed_tail_oldest_first() {
 fn replay_since_at_head_is_empty_ok() {
     let registry = fresh();
     let _held = registry.register(JobKind::Chat, None, false);
-    assert!(registry.replay_since(0).expect("cursor at head").is_empty());
+    assert_eq!(registry.replay_since(0).expect("cursor at head").len(), 0);
     // A cursor past the head is also empty, not an error.
-    assert!(
+    assert_eq!(
         registry
             .replay_since(10_000)
             .expect("cursor past head")
-            .is_empty()
+            .len(),
+        0
     );
 }
 

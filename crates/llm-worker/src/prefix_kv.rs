@@ -244,7 +244,7 @@ mod tests {
         assert!(!s.active());
         s.put("id", 1, 5, vec![1, 2, 3]);
         assert!(s.get("id", 1, 5).is_none(), "no lookups when off");
-        assert!(s.is_empty());
+        assert_eq!(s.len(), 0);
     }
 
     #[test]
@@ -315,7 +315,7 @@ mod tests {
         assert!(s.get("id-a", 1, 5).is_none());
         assert!(s.get("id-b", 1, 5).is_some(), "other identity kept");
         s.forget_identity("id-b");
-        assert!(s.is_empty());
+        assert_eq!(s.len(), 0);
         assert_eq!(s.used, 0);
     }
 

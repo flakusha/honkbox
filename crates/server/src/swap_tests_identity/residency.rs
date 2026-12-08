@@ -398,7 +398,7 @@ async fn unverifiable_identity_never_loads() {
     };
     assert!(matches!(err, SwapError::Load(_)));
     assert_eq!(loads.load(Ordering::SeqCst), 0, "loader never called");
-    assert!(mgr.residency().is_empty());
+    assert_eq!(mgr.residency().len(), 0);
 }
 #[tokio::test]
 async fn alias_keyed_new_evicts_and_reports_by_slug() {
@@ -412,7 +412,7 @@ async fn alias_keyed_new_evicts_and_reports_by_slug() {
         mgr.evict_by_slug("llm:m.gguf", crate::metrics::UnloadReason::Explicit),
         EvictOutcome::Evicted
     );
-    assert!(mgr.residency().is_empty());
+    assert_eq!(mgr.residency().len(), 0);
     let _again = mgr
         .get("llm:m.gguf", None, KeepAlive::Default)
         .await
@@ -499,7 +499,7 @@ async fn byte_identical_files_share_one_resident_entry() {
         mgr.evict_by_slug("llm:weights.gguf", crate::metrics::UnloadReason::Explicit),
         EvictOutcome::Evicted
     );
-    assert!(mgr.residency().is_empty());
+    assert_eq!(mgr.residency().len(), 0);
     let _ = loads.load(Ordering::SeqCst);
 }
 #[tokio::test]

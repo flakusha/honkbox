@@ -329,7 +329,7 @@ mod tests {
         .expect("valid settings");
         assert_eq!(settings.moe_cache_mib, Some(256));
         assert_eq!(settings.moe_cache_cpu_share, Some(0.5));
-        assert!(warnings.is_empty());
+        assert_eq!(warnings.len(), 0);
         // Env wins over the file key.
         let settings = llm_settings(
             FileLlm {
@@ -426,7 +426,7 @@ mod tests {
         .expect("valid settings");
         // Env wins over the file key.
         assert_eq!(settings.kv_cache_quant, Some(KvQuantConfig::Q4_0));
-        assert!(warnings.is_empty());
+        assert_eq!(warnings.len(), 0);
     }
 
     #[test]
@@ -467,7 +467,7 @@ mod tests {
             )
             .expect("valid spelling");
             assert!(settings.kv_cache_quant.is_some(), "{spelling}");
-            assert!(warnings.is_empty());
+            assert_eq!(warnings.len(), 0);
         }
     }
 
@@ -477,7 +477,7 @@ mod tests {
         let spec =
             spec_settings(None, SpecEnv::default(), &mut warnings).expect("absent block is valid");
         assert!(spec.is_none());
-        assert!(warnings.is_empty());
+        assert_eq!(warnings.len(), 0);
     }
 
     #[test]
@@ -505,7 +505,7 @@ mod tests {
             "wrapper default (upstream #23269+)"
         );
         assert!(spec.draft_model.is_none());
-        assert!(warnings.is_empty());
+        assert_eq!(warnings.len(), 0);
     }
 
     #[test]
@@ -538,7 +538,7 @@ mod tests {
             spec.draft_model.as_deref(),
             Some(std::path::Path::new("/tmp/draft.gguf"))
         );
-        assert!(warnings.is_empty());
+        assert_eq!(warnings.len(), 0);
     }
 
     #[test]

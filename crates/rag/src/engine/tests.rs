@@ -276,6 +276,6 @@ fn a_real_answer_is_labelled_by_the_matching_evidence() {
         None,
     );
     assert!(unanswered.answer.is_none());
-    assert!(unanswered.cited.is_empty());
+    assert_eq!(unanswered.cited.len(), 0);
     assert_eq!(unanswered.label, LABEL_EVALUATED_FAILED);
 }

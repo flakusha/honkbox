@@ -302,7 +302,7 @@ fn stub_accepts_image_attachments_as_emulated_text() {
         format!("{:?}", ChatImage::new(vec![9; 700_000])),
         "ChatImage(700000 bytes)"
     );
-    assert!(ChatImage::new(Vec::new()).is_empty());
+    assert_eq!(ChatImage::new(Vec::new()).len(), 0);
     assert_eq!(ChatImage::new(vec![1, 2]).len(), 2);
 }
 

@@ -360,7 +360,7 @@ async fn missing_or_unprobed_tool_is_a_named_501_naming_tesseract() {
     );
     set_registry_for_tests(None).await;
     // Refused before admission: no job, no bundle.
-    assert!(bundles(&dir).is_empty());
+    assert_eq!(bundles(&dir).len(), 0);
 }
 
 #[tokio::test]
@@ -375,7 +375,7 @@ async fn unknown_engine_is_a_named_501() {
     assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{error}");
     assert_eq!(error_code(&error), "ocr_engine_unsupported");
     assert!(message(&error).contains("paddleocr") && message(&error).contains("tesseract"));
-    assert!(bundles(&dir).is_empty());
+    assert_eq!(bundles(&dir).len(), 0);
 }
 
 #[tokio::test]
@@ -407,7 +407,7 @@ async fn language_hints_are_validated_before_admission() {
     set_registry_for_tests(None).await;
     // Rejected before admission: the engine never ran and nothing landed.
     assert!(!tools.join("argv.log").exists());
-    assert!(bundles(&dir).is_empty());
+    assert_eq!(bundles(&dir).len(), 0);
     assert!(
         jobs_registry::global()
             .list()
@@ -545,7 +545,7 @@ async fn cancel_kills_the_group_releases_the_lease_and_still_commits_the_log() {
     server.shutdown().await;
     let result = wait_for_result(&dir, &HashSet::new());
     assert!(result.cancelled);
-    assert!(result.pages.is_empty());
+    assert_eq!(result.pages.len(), 0);
     assert_eq!(
         result.engine_note.as_deref(),
         Some("cancelled: the process group was killed")

@@ -14,7 +14,7 @@ fn texts() -> Vec<String> {
 #[test]
 fn tokenize_yields_lowercase_alphanumeric_runs() {
     assert_eq!(tokenize("Hello, World!"), ["hello", "world"]);
-    assert!(tokenize("... !!! ---").is_empty());
+    assert_eq!(tokenize("... !!! ---").len(), 0);
     assert_eq!(tokenize("state-of-the-art"), ["state", "of", "the", "art"]);
 }
 
@@ -77,11 +77,11 @@ fn equal_scores_break_ties_by_chunk_position() {
 #[test]
 fn rank_without_shared_terms_or_on_an_empty_index_yields_nothing() {
     let index = Bm25::build(&texts());
-    assert!(index.rank("zebra", 5).is_empty());
-    assert!(index.rank("   ... ", 5).is_empty());
+    assert_eq!(index.rank("zebra", 5).len(), 0);
+    assert_eq!(index.rank("   ... ", 5).len(), 0);
     let empty = Bm25::default();
-    assert!(empty.is_empty());
-    assert!(empty.rank("quick", 5).is_empty());
+    assert_eq!(empty.len(), 0);
+    assert_eq!(empty.rank("quick", 5).len(), 0);
     assert_eq!(index.len(), 4);
 }
 
@@ -89,7 +89,7 @@ fn rank_without_shared_terms_or_on_an_empty_index_yields_nothing() {
 fn rank_honours_the_limit() {
     let index = Bm25::build(&texts());
     assert_eq!(index.rank("brown", 1).len(), 1);
-    assert!(index.rank("brown", 0).is_empty());
+    assert_eq!(index.rank("brown", 0).len(), 0);
 }
 
 #[test]

@@ -18,7 +18,7 @@ fn hash_embedder_is_deterministic_normalized_and_shaped() {
         let norm = vector.iter().map(|value| value * value).sum::<f32>().sqrt();
         assert!((norm - 1.0).abs() < 1e-6, "{norm}");
     }
-    assert!(embedder.embed(&[]).unwrap().is_empty());
+    assert_eq!(embedder.embed(&[]).unwrap().len(), 0);
     assert_eq!(embedder.identity().backend, "stub-embed");
     assert_eq!(embedder.identity().model, "stub-hash");
     assert_eq!(HashEmbedder::new(0).embed(&texts).unwrap()[0].len(), 1);

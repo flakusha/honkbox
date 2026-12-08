@@ -8,7 +8,7 @@ fn catalog_is_sorted_closed_and_self_hashed() {
         assert_eq!(block.sha256, hash_block(block), "{}", block.id);
         assert_eq!(block.sha256.len(), 64);
         assert_eq!(block.verification.state, BlockVerificationState::Registered);
-        assert!(block.verification.evidence.is_empty());
+        assert_eq!(block.verification.evidence.len(), 0);
         for port in block.inputs.iter().chain(block.outputs.iter()) {
             if let Some(default) = &port.default {
                 assert_eq!(
@@ -99,7 +99,7 @@ fn registry_hashes_are_order_invariant_and_separate_availability() {
     let online = evaluate_block_availability(block, true);
     assert!(online.available);
     assert_eq!(online.state, BlockVerificationState::RuntimeAvailable);
-    assert!(online.missing_requirements.is_empty());
+    assert_eq!(online.missing_requirements.len(), 0);
     assert_eq!(block.verification.state, BlockVerificationState::Registered);
 
     let mut with_avail = block.clone();

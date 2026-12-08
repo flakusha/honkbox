@@ -376,7 +376,7 @@ fn parses_all_scalar_kv_types_and_nested_arrays() {
 
     let path = dir.write("meta-only.gguf", &build(3, &kvs, &[], &[]));
     let map = GgufMap::read(&path).expect("metadata-only GGUF");
-    assert!(map.is_empty());
+    assert_eq!(map.len(), 0);
     assert_eq!(map.get_metadata("t.u8"), Some(&GgufValue::Uint8(7)));
     assert_eq!(map.get_metadata("t.i8"), Some(&GgufValue::Int8(-1)));
     assert_eq!(map.get_metadata("t.u16"), Some(&GgufValue::Uint16(300)));
