@@ -286,7 +286,8 @@ async fn same_prompt_and_seed_replays_byte_identically() {
 #[tokio::test]
 async fn invalid_requests_are_named_400s() {
     let _guard = SLOT_LOCK.lock().await;
-    let app = Arc::new(base_config(Some(temp_data_dir("invalid"))));
+    let data_dir = temp_data_dir("invalid");
+    let app = Arc::new(base_config(Some(data_dir.clone())));
     for (body, fragment) in [
         (json!({"prompt": "   "}), "empty"),
         (json!({"prompt": "x", "steps": 0}), "steps"),
@@ -318,6 +319,8 @@ async fn invalid_requests_are_named_400s() {
     )
     .await;
     assert_eq!(status, StatusCode::ACCEPTED, "{response}");
+    let _ = wait_for_manifest(&data_dir);
+    std::fs::remove_dir_all(&data_dir).ok();
 }
 
 #[tokio::test]
