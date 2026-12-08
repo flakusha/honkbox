@@ -91,9 +91,13 @@ function render(version: Version | null): void {
   tab("capabilities", "Capabilities", mountCapabilities);
   tab("jobs", "Jobs", mountJobs);
   tab("probe", "Probe", mountProbe);
-  window.addEventListener("hashchange", () => routes.get(routeFromHash(window.location.hash))?.());
+  window.addEventListener(
+    "hashchange",
+    () => routes.get(routeFromHash(window.location.hash, window.location.pathname))?.(),
+  );
+
   app.append(heading, para, nav, tabs, panel);
-  routes.get(routeFromHash(window.location.hash))?.();
+  routes.get(routeFromHash(window.location.hash, window.location.pathname))?.();
 }
 
 await loadVersion().then(render);

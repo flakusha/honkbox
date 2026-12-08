@@ -17,6 +17,7 @@ Resources: per-test tmp dirs
 - Show artifact previews (PNG/GLB/splat) via signed content URLs.
 - Report pass/fail + latency per check; never stub missing backends.
 - honkbox is an inference provider; model licensing is operator/company
+  responsibility, not the app's.
 
 ## Outcome (web-playground-checks, 2026-12-08)
 
@@ -60,4 +61,3 @@ run size` EXIT 0 (both new TS files under budget; 143 offenders are
 all pre-existing Rust files, untouched); `git diff --check` EXIT 0.
 `bun run codegen:check` skipped only because zero Rust/DTO files were
 touched and the box is busy with other lanes.
-  responsibility, not the app's.

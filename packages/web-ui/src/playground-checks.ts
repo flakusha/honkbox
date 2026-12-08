@@ -213,9 +213,12 @@ export async function loadCapabilities(
   }
 }
 
-/** `#/playground` / `/playground` → tab name; unknown hashes default to chat. */
-export function routeFromHash(hash: string): string {
-  const path = hash.replace(/^#/, "").replace(/^\//, "");
+/**
+ * `#/playground` / `/playground` → tab name. Falls back to the pathname
+ * when no hash is set (direct `/playground` visit); unknown → chat.
+ */
+export function routeFromHash(hash: string, pathname = ""): string {
+  const path = (hash || pathname).replace(/^#/, "").replace(/^\//, "");
   const known = ["chat", "voice", "playground", "review", "capabilities", "jobs", "probe"];
   return known.includes(path) ? path : "chat";
 }

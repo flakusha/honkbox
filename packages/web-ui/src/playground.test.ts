@@ -315,8 +315,14 @@ describe("routeFromHash", () => {
     expect(routeFromHash("#playground")).toBe("playground");
   });
 
+  test("empty hash falls back to the pathname for direct visits", () => {
+    expect(routeFromHash("", "/playground")).toBe("playground");
+    expect(routeFromHash("", "/jobs")).toBe("jobs");
+    expect(routeFromHash("", "/")).toBe("chat");
+    expect(routeFromHash("", "/unknown")).toBe("chat");
+  });
+
   test("unknown or empty routes default to chat", () => {
-    expect(routeFromHash("")).toBe("chat");
     expect(routeFromHash("#nope")).toBe("chat");
     expect(routeFromHash("#/jobs")).toBe("jobs");
   });
