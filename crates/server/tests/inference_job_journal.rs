@@ -391,7 +391,7 @@ fn image_and_chat_share_one_stage_vocabulary_and_terminal_outcome() {
     let chat = job_journal::admit(Some(&dir.0), "job-chat", &hash, stages::CHAT)
         .unwrap()
         .unwrap();
-    assert!(!plan_bytes.is_empty());
+    assert_ne!(plan_bytes.len(), 0);
 
     for (job_id, expected) in [
         ("job-image", [stages::PREPARE, stages::RENDER]),

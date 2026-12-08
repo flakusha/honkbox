@@ -77,7 +77,7 @@ fn ladder_is_landed_in_order_and_unlanded_levels_have_no_plan() {
     assert!(GrowthLevel::LANDED.len() <= GrowthLevel::LADDER.len());
     for (landed, ladder) in GrowthLevel::LANDED.iter().zip(GrowthLevel::LADDER) {
         assert_eq!(landed, ladder, "LANDED must be a prefix of LADDER");
-        assert!(!landed.blocks().is_empty());
+        assert_ne!(landed.blocks().len(), 0);
     }
     for level in GrowthLevel::LADDER.iter().skip(GrowthLevel::LANDED.len()) {
         assert!(level.blocks().is_empty(), "{} has not landed", level.name());

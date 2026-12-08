@@ -664,7 +664,7 @@ proptest! {
             prop_assert_eq!(data.len(), inputs);
             for (index, item) in data.iter().enumerate() {
                 prop_assert_eq!(&item["index"], &json!(index));
-                prop_assert!(!item["embedding"].as_array().expect("vector").is_empty());
+                prop_assert_ne!(item["embedding"].as_array().expect("vector").len(), 0);
             }
         }
     }
@@ -841,7 +841,7 @@ proptest! {
                 let data = payload["data"].as_array().expect("data array").clone();
                 prop_assert_eq!(data.len(), usize::try_from(expected_n).unwrap_or(0));
                 for image in &data {
-                    prop_assert!(!image["b64_json"].as_str().expect("b64").is_empty());
+                    prop_assert_ne!(image["b64_json"].as_str().expect("b64").len(), 0);
                 }
             }
             Err(expected_code) => {

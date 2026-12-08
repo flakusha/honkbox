@@ -250,23 +250,20 @@ pub(crate) async fn get_memory(config: AppConfig) -> Response {
         .filter_map(|entry| entry.bytes)
         .reduce(u64::wrapping_add);
 
-    let prefix_layouts: Vec<PrefixLayoutDiagnostic> = config
-        .swap
-        .as_ref()
-        .map_or_default(|swap| {
-            swap.prefix_layout_diagnostics()
-                .into_iter()
-                .map(|diag| PrefixLayoutDiagnostic {
-                    key: diag.key,
-                    slug: diag.slug,
-                    prefix_tokens: diag.prefix_tokens,
-                    layers: diag.layers,
-                    kv_dim: diag.kv_dim,
-                    quant: diag.quant.label().to_owned(),
-                    bytes_per_token: diag.bytes_per_token,
-                })
-                .collect()
-        });
+    let prefix_layouts: Vec<PrefixLayoutDiagnostic> = config.swap.as_ref().map_or_default(|swap| {
+        swap.prefix_layout_diagnostics()
+            .into_iter()
+            .map(|diag| PrefixLayoutDiagnostic {
+                key: diag.key,
+                slug: diag.slug,
+                prefix_tokens: diag.prefix_tokens,
+                layers: diag.layers,
+                kv_dim: diag.kv_dim,
+                quant: diag.quant.label().to_owned(),
+                bytes_per_token: diag.bytes_per_token,
+            })
+            .collect()
+    });
     // Reports headroom, never sets policy: committed is the server-side
     // sum of resident totals; headroom needs a configured budget.
     let budget = config.swap.is_some().then(|| {

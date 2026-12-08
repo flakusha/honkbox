@@ -45,10 +45,13 @@ fn manifest_is_valid_and_bounded() {
     assert!(manifest.len() <= 30, "≤30 entries per the NEW-5 review");
     let mut ids: Vec<&str> = Vec::new();
     for entry in manifest {
-        assert!(!entry.id.is_empty() && !entry.repo.is_empty());
+        assert_ne!(entry.id.len(), 0);
+        assert_ne!(entry.repo.len(), 0);
         assert!(entry.repo.split_once('/').is_some(), "repo is owner/name");
-        assert!(!entry.file.is_empty() && !entry.quant.is_empty());
-        assert!(!entry.license.is_empty() && !entry.notes.is_empty());
+        assert_ne!(entry.file.len(), 0);
+        assert_ne!(entry.quant.len(), 0);
+        assert_ne!(entry.license.len(), 0);
+        assert_ne!(entry.notes.len(), 0);
         assert_eq!(entry.verified_date, "2026-11", "verified this release");
         assert!(matches!(
             entry.kind,

@@ -306,7 +306,7 @@ async fn brotli_negotiates() {
         Some("br"),
         "negotiated brotli"
     );
-    assert!(!body.is_empty());
+    assert_ne!(body.len(), 0);
 }
 
 /// Below the 1 KiB floor: no compression (and no double-encode surprises).

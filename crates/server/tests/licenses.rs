@@ -120,7 +120,7 @@ fn inline_catalog() -> ModelCatalog {
 #[test]
 fn shipped_manifest_has_a_license_on_every_row() {
     let manifest = catalog::manifest();
-    assert!(!manifest.is_empty());
+    assert_ne!(manifest.len(), 0);
     for row in manifest {
         assert!(!row.license.trim().is_empty(), "{} has no license", row.id);
     }

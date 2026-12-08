@@ -69,7 +69,7 @@ fn missing_weights_are_honestly_unserved() {
     assert!(!backend.serves(RecKind::Ocr));
     assert_eq!(backend.backend_id(), "paddle-onnx");
     assert_eq!(backend.kinds(), &[RecKind::Ocr]);
-    assert!(!backend.model_fingerprint().is_empty());
+    assert_ne!(backend.model_fingerprint().len(), 0);
     let err = backend.recognize(&req(RecKind::Ocr)).unwrap_err();
     assert!(matches!(
         err,

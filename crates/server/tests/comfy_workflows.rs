@@ -520,7 +520,7 @@ async fn accepted_template_completes() {
     let accepted: Value = serde_json::from_str(&text).expect("accepted body");
     assert_eq!(accepted["status"], "ready");
     let bundle = accepted["bundle"].as_str().expect("bundle id");
-    assert!(!bundle.is_empty());
+    assert_ne!(bundle.len(), 0);
     let requests = fixture.fake.requests();
     assert_eq!(
         requests

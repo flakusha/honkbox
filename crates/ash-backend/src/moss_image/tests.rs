@@ -87,7 +87,7 @@ fn moss_single_block_finite_skip_and_zero_velocity() {
 #[test]
 fn moss_production_skip_policy_is_negative_only_layer_22() {
     assert_eq!(negative_skip_layers(), vec![22]);
-    assert!(!negative_skip_layers().is_empty());
+    assert_ne!(negative_skip_layers().len(), 0);
 }
 
 #[test]

@@ -154,7 +154,7 @@ fn invalid_partitions_return_named_errors_without_mutating_input() {
     for (layout, expected) in cases {
         let error = prompt_layout::shadow_transform(&messages, &layout).unwrap_err();
         assert_eq!(error, expected);
-        assert!(!error.code().is_empty());
+        assert_ne!(error.code().len(), 0);
         assert_eq!(serde_json::to_value(&messages).unwrap(), before);
     }
 }
