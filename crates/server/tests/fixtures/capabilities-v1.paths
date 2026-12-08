@@ -4,9 +4,12 @@ blender_limits.default_timeout_secs
 blender_limits.max_input_bytes
 blender_limits.max_output_bytes
 blender_limits.max_timeout_secs
+cancel_checkpoints.note
+cancel_checkpoints.rows
 command_blocks.blocks
 command_blocks.scenarios
 command_blocks.schema_version
+determinism.backends
 external_tools.tools
 features.artifact_delivery
 features.audio_cpp.built
