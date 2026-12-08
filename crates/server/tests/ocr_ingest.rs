@@ -464,7 +464,10 @@ async fn missing_weights_is_named_501_and_matches_capabilities() {
     let server = TestServer::start(salvo_app::router(&app)).await;
     let caps: Value = server.get("/v1/capabilities").await.json().unwrap();
     server.shutdown().await;
-    assert_eq!(caps["recognition"]["ocr"], false);
+    assert_eq!(
+        caps["recognition"]["ocr"],
+        json!({"available": false, "engines": []})
+    );
 }
 
 #[tokio::test]
