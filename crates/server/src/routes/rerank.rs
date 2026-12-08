@@ -81,13 +81,12 @@ fn candidates(body: &RerankBody) -> Vec<String> {
     }
     body.documents
         .as_ref()
-        .map(|docs| {
+        .map_or_default(|docs| {
             docs.iter()
                 .cloned()
                 .map(RerankDocument::into_text)
                 .collect()
         })
-        .unwrap_or_default()
 }
 
 /// Plain text response with the original `(StatusCode, String)` wire shape.

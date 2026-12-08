@@ -393,7 +393,7 @@ impl MeshConfig {
             {
                 return Err(format!("[[mesh.upstreams]] declares {name:?} twice"));
             }
-            let raw = entry.base_url.as_deref().map(str::trim).unwrap_or_default();
+            let raw = entry.base_url.as_deref().map_or_default(str::trim);
             let base_url = Url::parse(raw)
                 .map_err(|e| format!("[[mesh.upstreams]] {name:?} base_url {raw:?}: {e}"))?;
             if base_url.scheme() != "http" && base_url.scheme() != "https" {

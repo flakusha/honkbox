@@ -173,8 +173,7 @@ async fn parse_image_edit_upload(req: &mut Request) -> Result<ImageEditUpload, R
             "image" | "mask" => {
                 let content_type = field
                     .content_type()
-                    .map(ToString::to_string)
-                    .unwrap_or_default();
+                    .map_or_default(ToString::to_string);
                 let bytes = field
                     .bytes()
                     .await

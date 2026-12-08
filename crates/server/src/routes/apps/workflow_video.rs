@@ -276,8 +276,7 @@ pub(super) fn check_modes(
     let mismatch = || TemplateError::Invalid("required_class_types do not match graph");
     let all = graph
         .as_object()
-        .map(|nodes| nodes.keys().cloned().collect::<BTreeSet<_>>())
-        .unwrap_or_default();
+        .map_or_default(|nodes| nodes.keys().cloned().collect::<BTreeSet<_>>());
     let roots = outputs.iter().map(|output| output.node.clone());
     let mut union = reachable(graph, roots.clone());
     if bindings.is_empty() {

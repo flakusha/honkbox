@@ -419,8 +419,7 @@ pub(super) async fn execute_image_op(
         .and_then(|dir| {
             let bundle = dir
                 .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_default();
+                .map_or_default(|name| name.to_string_lossy().into_owned());
             write_artifact_records(&dir, &bundle, &input_records, &output_records).map(|()| bundle)
         });
         match written {

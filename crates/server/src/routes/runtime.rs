@@ -253,7 +253,7 @@ pub(crate) async fn get_memory(config: AppConfig) -> Response {
     let prefix_layouts: Vec<PrefixLayoutDiagnostic> = config
         .swap
         .as_ref()
-        .map(|swap| {
+        .map_or_default(|swap| {
             swap.prefix_layout_diagnostics()
                 .into_iter()
                 .map(|diag| PrefixLayoutDiagnostic {
@@ -266,8 +266,7 @@ pub(crate) async fn get_memory(config: AppConfig) -> Response {
                     bytes_per_token: diag.bytes_per_token,
                 })
                 .collect()
-        })
-        .unwrap_or_default();
+        });
     // Reports headroom, never sets policy: committed is the server-side
     // sum of resident totals; headroom needs a configured budget.
     let budget = config.swap.is_some().then(|| {
@@ -425,8 +424,7 @@ pub(crate) async fn post_unload_one(config: AppConfig, model: String) -> Respons
         .swap
         .as_ref()
         .and_then(|swap| swap.drain_probe(&slug))
-        .map(|probe| vec![(slug.clone(), probe)])
-        .unwrap_or_default();
+        .map_or_default(|probe| vec![(slug.clone(), probe)]);
     let outcome = match &config.swap {
         Some(swap) => swap.evict_by_slug(&slug, crate::metrics::UnloadReason::Explicit),
         None => crate::swap::EvictOutcome::NotLoaded,

@@ -75,7 +75,7 @@ async fn pcm_is_the_raw_little_endian_s16_mono_master() {
         .flat_map(|sample| sample.to_le_bytes())
         .collect();
 
-    assert!(!raw.is_empty());
+    assert_ne!(raw.len(), 0);
     assert!(pcm.body.len().is_multiple_of(2), "two bytes per sample");
     assert!(!pcm.body.starts_with(b"RIFF"), "pcm carries no container");
     assert_eq!(pcm.body, raw, "little-endian s16 mono samples");

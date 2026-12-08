@@ -504,8 +504,7 @@ async fn read_body(url: &str, mut response: reqwest::Response) -> Result<String,
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
-        .map(|value| value.split(';').next().unwrap_or("").trim().to_lowercase())
-        .unwrap_or_default();
+        .map_or_default(|value| value.split(';').next().unwrap_or("").trim().to_lowercase());
     if !REMOTE_IMAGE_MIME_TYPES.contains(&mime.as_str()) {
         return Err(denied(
             StatusCode::BAD_REQUEST,
