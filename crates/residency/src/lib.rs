@@ -29,7 +29,7 @@
 //! math). Tier detection and measured VRAM sizes arrive later; workers never
 //! touch this crate.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::fmt::Write as _;
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
@@ -38,10 +38,12 @@ use std::time::{Duration, Instant};
 mod device;
 mod memory_demand;
 mod multi_lease;
+mod replacement;
 pub use audio_contention::{
     AudioContentionPolicy, AudioWorkload, ContentionOutcome, ContentionWaiter,
     WorkloadContentionStats,
 };
+pub use replacement::{LeaseSubject, ReplacementDiagnostic, effective_other_vram};
 
 pub use device::{DeviceAffinity, DeviceDemand, DeviceId, DeviceSlot, DeviceSlotSnapshot};
 pub use memory_demand::{DemandSource, MemoryDemand};
@@ -432,6 +434,39 @@ impl fmt::Display for EnqueueError {
 
 impl std::error::Error for EnqueueError {}
 
+/// Release-before-mutate rejection (TASK-model-mutation-release-gate): a
+/// model file replacement/deletion or backend swap was attempted while one
+/// or more live leases cover that model. The mutation must fail closed
+/// (the server maps this to a 409 `model_busy`), never evict a running job.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelBusyError {
+    /// The busy model slug (or bound alias).
+    pub model_slug: String,
+    /// How many live leases currently cover it.
+    pub active_leases: usize,
+}
+
+impl ModelBusyError {
+    /// The stable machine code (`"model_busy"`) the server surfaces in the
+    /// OpenAI error envelope.
+    #[must_use]
+    pub fn code(&self) -> &'static str {
+        "model_busy"
+    }
+}
+
+impl fmt::Display for ModelBusyError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "model {} is busy: {} active residency lease(s); release the lease before mutating it",
+            self.model_slug, self.active_leases
+        )
+    }
+}
+
+impl std::error::Error for ModelBusyError {}
+
 /// Proof of reservation; dropping (or [`Lease::release`]) frees exactly the
 /// demand the reservation committed — on every path (normal end, cancel
 /// mid-job, engine crash unwinding the handler).
@@ -444,6 +479,13 @@ pub struct Lease<'a> {
     device_name: Option<String>,
     exclusive: bool,
     since: Instant,
+    /// Host tag + the VRAM bytes this lease committed to the ledger's
+    /// per-host map (`None` when the lease carries no host tag; see
+    /// [`crate::replacement`]). Released exactly once, on drop.
+    host: Option<(String, u64)>,
+    /// Model slug this lease is bound to ([`Lease::bind_model`]); the
+    /// `model_leases` count is released exactly once, on drop.
+    model: Option<String>,
 }
 
 impl Lease<'_> {
@@ -465,6 +507,41 @@ impl Lease<'_> {
     #[must_use]
     pub fn device_name(&self) -> Option<&str> {
         self.device_name.as_deref()
+    }
+
+    /// Bind this lease to a model slug: while the lease is live,
+    /// [`Ledger::ensure_model_unleased`] refuses mutations of that model
+    /// (the release-before-mutate gate). The count is released exactly
+    /// once, on drop, so a dropped lease can never keep the gate closed.
+    /// Re-binding replaces the previous slug (the old count is undone).
+    pub fn bind_model(&mut self, slug: impl Into<String>) {
+        let slug = slug.into();
+        let mut inner = lock(&self.ledger.inner);
+        if let Some(previous) = &self.model {
+            if *previous == slug {
+                return;
+            }
+            let released = inner
+                .model_leases
+                .get_mut(previous)
+                .map(|count| {
+                    *count = count.saturating_sub(1);
+                    *count
+                })
+                .unwrap_or(0);
+            if released == 0 {
+                inner.model_leases.remove(previous);
+            }
+        }
+        *inner.model_leases.entry(slug.clone()).or_insert(0) += 1;
+        self.model = Some(slug);
+    }
+
+    /// The model slug this lease is bound to ([`Lease::bind_model`]),
+    /// `None` when unbound.
+    #[must_use]
+    pub fn model_slug(&self) -> Option<&str> {
+        self.model.as_deref()
     }
 
     /// Free the reservation NOW, consuming the lease (the explicit form of
@@ -624,6 +701,14 @@ struct Inner {
     /// Per-device slot/VRAM occupancy (single default `gpu:0` unless an
     /// explicit multi-GPU inventory was injected).
     devices: Vec<device::DeviceState>,
+    /// Per-host committed VRAM (`host_id` -> bytes). Only host-tagged
+    /// leases (see [`crate::replacement`]) contribute; updated under the
+    /// same lock as `committed`, so the two never disagree.
+    committed_by_host: HashMap<String, u64>,
+    /// Live lease count per bound model slug ([`Lease::bind_model`]);
+    /// decremented on lease drop, so a released lease can never keep a
+    /// mutation gate closed.
+    model_leases: HashMap<String, usize>,
 }
 
 /// Read-only resource snapshot: the configured capacities, the committed
@@ -706,6 +791,8 @@ impl Ledger {
                 counters: Counters::default(),
                 committed_by_kind: std::array::from_fn(|_| Committed::default()),
                 devices,
+                committed_by_host: HashMap::new(),
+                model_leases: HashMap::new(),
             }),
         }
     }
@@ -1053,6 +1140,8 @@ impl Ledger {
             device_name,
             exclusive,
             since: Instant::now(),
+            host: None,
+            model: None,
         };
         Self::note_vram_pressure(inner, kind);
         lease
@@ -1087,6 +1176,9 @@ impl Ledger {
     }
 
     /// Release one lease's demand (from `Lease::drop`) + hold-time metric.
+    /// `host` is the lease's per-host VRAM commitment and `model` its bound
+    /// slug — both are torn down under the same lock, so a dropped lease
+    /// never leaks host bytes or keeps a mutation gate closed.
     fn release_lease(
         &self,
         kind: ResourceKind,
@@ -1094,6 +1186,8 @@ impl Ledger {
         device_id: Option<DeviceId>,
         exclusive: bool,
         since: Instant,
+        host: Option<&(String, u64)>,
+        model: Option<&str>,
     ) {
         let mut inner = lock(&self.inner);
         if let Some(id) = device_id
@@ -1114,6 +1208,27 @@ impl Ledger {
         inner.counters.hold_count[slot] += 1;
         let held = u64::try_from(since.elapsed().as_nanos()).unwrap_or(u64::MAX);
         inner.counters.hold_ns[slot] = inner.counters.hold_ns[slot].saturating_add(held);
+        if let Some((host_id, host_vram)) = host {
+            let remaining = inner
+                .committed_by_host
+                .get_mut(host_id)
+                .map(|bytes| {
+                    *bytes = bytes.saturating_sub(*host_vram);
+                    *bytes
+                })
+                .unwrap_or(0);
+            if remaining == 0 {
+                inner.committed_by_host.remove(host_id);
+            }
+        }
+        if let Some(slug) = model
+            && let Some(count) = inner.model_leases.get_mut(slug)
+        {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                inner.model_leases.remove(slug);
+            }
+        }
     }
 
     /// Poll a queued ticket (see [`Ticket::poll`]). Grant rule: the ticket
@@ -1180,6 +1295,52 @@ impl Ledger {
         lock(&self.inner).queues[kind.slot()]
             .iter()
             .any(|w| w.id == id)
+    }
+
+    // ------------------------------------------------------------------
+    // Model-binding & release-before-mutate gate
+    // (TASK-model-mutation-release-gate).
+    // ------------------------------------------------------------------
+
+    /// Acquire `demand` for `kind` and immediately bind the lease to
+    /// `model_slug`: while the lease lives, the model's mutation gate is
+    /// closed (see [`Ledger::ensure_model_unleased`]). The binding is
+    /// released automatically on `Lease::drop`.
+    pub fn try_acquire_for_model(
+        &self,
+        kind: ResourceKind,
+        demand: Demand,
+        model_slug: impl Into<String>,
+    ) -> Result<Lease<'_>, AcquireError> {
+        let mut lease = self.try_acquire_with_demand(kind, demand)?;
+        lease.bind_model(model_slug);
+        Ok(lease)
+    }
+
+    /// Number of live leases bound to `slug` ([`Lease::bind_model`]).
+    #[must_use]
+    pub fn active_leases_for_model(&self, slug: &str) -> usize {
+        lock(&self.inner)
+            .model_leases
+            .get(slug)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// Release-before-mutate gate: `Ok(())` when NO live lease covers
+    /// `slug`, [`ModelBusyError`] (naming the slug and the live lease
+    /// count) otherwise. Callers must fail closed — check BEFORE any file
+    /// on disk is touched or any catalog snapshot is mutated.
+    pub fn ensure_model_unleased(&self, slug: &str) -> Result<(), ModelBusyError> {
+        let active = self.active_leases_for_model(slug);
+        if active == 0 {
+            Ok(())
+        } else {
+            Err(ModelBusyError {
+                model_slug: slug.to_owned(),
+                active_leases: active,
+            })
+        }
     }
 
     // ------------------------------------------------------------------

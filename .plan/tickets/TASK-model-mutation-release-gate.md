@@ -1,6 +1,6 @@
 # TASK: Release-before-mutate model gate
 
-Status: proposed
+Status: in-progress
 Priority: P3
 Epic: epic-full-ai-cycle
 Owner: unassigned
@@ -24,3 +24,18 @@ Deferred, not MVP scope: the research note classifies this as a future vendor-le
 No new HTTP route, dependency, model format, weight file, GPU measurement or change to the eviction policy of `FEAT-residency-control-plane.md`.
 
 git issue: e49eab5
+
+## Outcome (residency-mutation-gates, 2026-12-08)
+
+Implemented in the same lane as `TASK-residency-vram-exclude-incoming` (commit below). Codegen only: no cargo build/test/clippy ran (box busy; per operator constraint), so the gates below are OWED, not claimed.
+
+- `crates/residency/src/lib.rs`: `ModelBusyError { model_slug, active_leases }` (hand-rolled `Display`, `code() == "model_busy"`), `Ledger::active_leases_for_model`, `Ledger::ensure_model_unleased`, `Lease::bind_model` (+ `Lease::model_slug` probe; re-binding replaces, count released exactly once on drop), `Ledger::try_acquire_for_model` — all existing signatures unchanged.
+- `crates/server/src/routes/models.rs`: `delete_model` now checks `honkbox_residency::global().ensure_model_unleased` for BOTH the registry slug and the served `id` alias BEFORE any disk removal or catalog mutation; on `Err` it returns `409 Conflict` with OpenAI error code `model_busy` (file + snapshot untouched). `post_model_unload` gets the same gate (slug + raw alias) so a running job's weights are never silently evicted while leased. 409 OpenAPI descriptions updated; no new route, DTO, or dependency.
+- New `crates/server/tests/model_mutation_gate.rs` (same `#[path]` harness as `tests/models.rs`, incl. `job_journal`): leased delete -> 409 `model_busy`, file survives, `GET /v1/models` still lists; after `drop(lease)` the identical delete -> 200, file gone, catalog refreshed; an unrelated unleased slug is still deletable while another model is leased (CPU-only slot-free leases keep the process-wide global contention-free).
+
+Owed verification (not run here):
+
+- `cargo test --locked -p honkbox-residency --lib`
+- `cargo test --locked -p honkbox-server --test model_mutation_gate --test models --test residency`
+
+Ran gates (EXIT 0 unless noted): `rustfmt --edition 2024` + `--check` on all touched `.rs` files; `git diff --check`; `bun run audit:job-journal`. `bun run audit:plan-refs` exits 1 ONLY on pre-existing dangling refs to gitignored generated `.plan` artifacts absent in the worktree — none from this lane's two ticket files.

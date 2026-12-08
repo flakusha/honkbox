@@ -1,6 +1,6 @@
 # TASK: VRAM budget excludes incoming host
 
-Status: proposed
+Status: in-progress
 Priority: P3
 Epic: epic-full-ai-cycle
 Owner: unassigned
@@ -24,3 +24,19 @@ Deferred, not MVP scope: the research note classifies this as a future vendor-le
 No new HTTP route, dependency, physical-device probe, GPU benchmark or change to the additive residency readouts of `TASK-memory-readout-bytes.md`.
 
 git issue: ad8c18c
+
+## Outcome (residency-mutation-gates, 2026-12-08)
+
+Implemented in the same lane as `TASK-model-mutation-release-gate` (commit below). Codegen only: no cargo build/test/clippy ran (box busy; per operator constraint), so the gates below are OWED, not claimed.
+
+- New `crates/residency/src/replacement.rs` (+ `src/replacement/tests.rs`): `LeaseSubject { host_id, model_slug }`, pure `effective_other_vram(total, host) = total.saturating_sub(host)`, `ReplacementDiagnostic` (local diagnostics only — no new response field/capability flag), `Ledger::try_acquire_for_host`, `Ledger::try_acquire_replacement` (VRAM dimension checks `other_residents + incoming.vram <= budget`; GPU/RAM/CPU use standard admission arithmetic), `Ledger::replacement_diagnostic` probe, `Ledger::committed_for_host` probe.
+- Ledger state: per-host committed VRAM map and model-lease counts live under the existing single mutex; incremented on grant, decremented exactly once on `Lease::drop`/release (RAII, panic-safe: saturating decrements, empty entries removed). All existing `try_acquire*`/`enqueue*` signatures unchanged; plain leases behave byte-identically (`host`/`model` fields default `None`).
+- Table-driven tests (`replacement/tests.rs`): sole-resident replacement (12 GiB -> 14 GiB on 16 GiB) admitted; multi-resident exact-fill admitted; multi-resident over-commit (6 GiB other + 14 GiB > 16 GiB) still rejected; underflow floor; zero-vram unmanaged demand unchanged; unmanaged budget never rejects; lease drop frees per-host bytes; diagnostic names excluded/other bytes; model-binding gate counts/releases.
+
+Owed verification (not run here):
+
+- `cargo test --locked -p honkbox-residency --lib`
+- `cargo test --locked -p honkbox-server --test residency`
+- `cargo test --locked -p honkbox-server --test models`
+
+Ran gates (EXIT 0 unless noted): `rustfmt --edition 2024` + `--check` on all touched `.rs` files; `git diff --check`; `bun run audit:job-journal`. `bun run audit:plan-refs` exits 1 ONLY on 30 pre-existing dangling refs to gitignored generated `.plan` artifacts (code-map/feature-matrix/index.json) absent in the worktree — none from this lane's two ticket files.

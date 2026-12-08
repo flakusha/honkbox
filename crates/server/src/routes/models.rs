@@ -114,7 +114,7 @@ pub(super) fn unload_response(outcome: crate::swap::EvictOutcome, slug: String) 
     params(("slug" = String, Path, description = "Operator alias or registry slug")),
     responses(
         (status = 200, description = "Unloaded or not resident", body = UnloadResult),
-        (status = 409, description = "Model is pinned; explicit refusal")
+        (status = 409, description = "Model is pinned or held by a live residency lease; explicit refusal")
     )
 )]
 pub(crate) async fn post_model_unload(config: AppConfig, model: String) -> Response {
@@ -122,6 +122,28 @@ pub(crate) async fn post_model_unload(config: AppConfig, model: String) -> Respo
     // Unknown ids resolve to themselves: the answer is the same idempotent
     // not-loaded no-op either way.
     let slug = control_slug(&model, &catalog).map_or_else(|| model.clone(), str::to_owned);
+    // Release-before-mutate gate (TASK-model-mutation-release-gate): a live
+    // residency lease covering the model (slug or served alias) refuses the
+    // eviction — a running job's weights are never silently swapped out.
+    let busy = [slug.as_str(), model.as_str()]
+        .into_iter()
+        .find_map(|name| {
+            honkbox_residency::global()
+                .ensure_model_unleased(name)
+                .err()
+        });
+    if let Some(busy) = busy {
+        tracing::warn!(
+            slug,
+            leases = busy.active_leases,
+            "explicit unload refused: live residency lease holds the model"
+        );
+        return super::openai_error_response(
+            StatusCode::CONFLICT,
+            busy.to_string(),
+            Some(busy.code()),
+        );
+    }
     let outcome = match &config.swap {
         Some(swap) => swap.evict_by_slug(&slug, crate::metrics::UnloadReason::Explicit),
         None => crate::swap::EvictOutcome::NotLoaded,
@@ -146,7 +168,7 @@ pub(crate) async fn post_model_unload(config: AppConfig, model: String) -> Respo
     responses(
         (status = 200, description = "Model deleted permanently", body = ModelDeleteResult),
         (status = 404, description = "Unknown slug or alias", body = OpenAiError),
-        (status = 409, description = "Model is resident, pinned, or busy; unload it first", body = OpenAiError),
+        (status = 409, description = "Model is resident, pinned, busy, or held by a live residency lease; unload it first", body = OpenAiError),
         (status = 500, description = "File removal failed", body = OpenAiError)
     )
 )]
@@ -184,6 +206,30 @@ pub(crate) async fn delete_model(config: AppConfig, model: String) -> Response {
             StatusCode::CONFLICT,
             format!("model {slug:?} is {why}; unload it before deleting"),
             None,
+        );
+    }
+    // Release-before-mutate gate (TASK-model-mutation-release-gate): a live
+    // residency lease covering the model (by registry slug or served `id`
+    // alias) fails the mutation closed — the weight file on disk and the
+    // catalog snapshot stay untouched until the last lease releases; after
+    // that, this identical mutation commits.
+    let busy = [slug.as_str(), entry.id.as_str()]
+        .into_iter()
+        .find_map(|name| {
+            honkbox_residency::global()
+                .ensure_model_unleased(name)
+                .err()
+        });
+    if let Some(busy) = busy {
+        tracing::warn!(
+            slug,
+            leases = busy.active_leases,
+            "model deletion refused: live residency lease holds the model"
+        );
+        return super::openai_error_response(
+            StatusCode::CONFLICT,
+            busy.to_string(),
+            Some(busy.code()),
         );
     }
     let removed = match delete_model_path(&path).await {
