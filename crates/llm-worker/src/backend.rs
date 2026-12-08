@@ -1512,7 +1512,7 @@ fn parse_tool_output(params: &ChatParams, text: &str) -> (Vec<ToolCallOut>, Stri
     let tool_calls = message
         .get("tool_calls")
         .and_then(serde_json::Value::as_array)
-        .map(|calls| {
+        .map_or_default(|calls| {
             calls
                 .iter()
                 .filter_map(|call| {
@@ -1529,8 +1529,7 @@ fn parse_tool_output(params: &ChatParams, text: &str) -> (Vec<ToolCallOut>, Stri
                     })
                 })
                 .collect()
-        })
-        .unwrap_or_default();
+        });
     let content = message
         .get("content")
         .and_then(serde_json::Value::as_str)

@@ -342,6 +342,7 @@ fn catalog_metadata(metadata: honkbox_registry::ModelFileMetadata) -> ModelMetad
             tensor_count: meta.tensor_count,
             name: meta.name,
             architecture: meta.architecture,
+            context_length: meta.context_length,
         }),
         honkbox_registry::ModelFileMetadata::Safetensors(meta) => {
             ModelMetadata::Safetensors(SafetensorsMetadata {

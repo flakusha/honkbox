@@ -1294,6 +1294,10 @@ export type GgufMetadata = {
    * `general.architecture` KV string, when present.
    */
   architecture: string | null;
+  /**
+   * Training context length (`<arch>.context_length` KV), when present.
+   */
+  context_length: bigint | null;
 };
 export type SafetensorsMetadata = {
   /**

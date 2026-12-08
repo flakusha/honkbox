@@ -62,6 +62,8 @@ pub struct GgufMetadata {
     pub name: Option<String>,
     /// `general.architecture` KV string, when present.
     pub architecture: Option<String>,
+    /// Training context length (`<arch>.context_length` KV), when present.
+    pub context_length: Option<u64>,
 }
 
 /// Safetensors header summary (`GET /v1/models` entry `metadata`).
