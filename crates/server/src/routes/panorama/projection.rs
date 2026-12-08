@@ -84,10 +84,10 @@ pub(crate) fn seam_delta_x100(rgba: &[u8], width: u32, height: u32) -> u32 {
 }
 
 /// Close the wrap-around seam: over the last `seam_blend_px` columns the
-/// frame cross-fades into the same rows of the FIRST `seam_blend_px`
-/// columns, so the last column equals column 0 and the wrap jump is zero.
-/// Every column step inside the band is at most one band step wide (no new
-/// vertical edge). Deterministic: integer fixed-point math on the source.
+/// frame cross-fades toward column 0 of the same row, so the last column
+/// equals column 0 and the wrap jump is zero. Every column step inside the
+/// band is at most one band step wide (no new vertical edge). Deterministic:
+/// integer fixed-point math on the source.
 // ponytail: bounded 4-channel seam math; no state machine for four lanes.
 #[allow(clippy::manual_checked_ops, clippy::needless_range_loop)]
 pub(crate) fn project(
@@ -111,16 +111,21 @@ pub(crate) fn project(
     let before = seam_delta_x100(&source.rgba, width, height);
     let stride = width as usize * 4;
     let band = seam_blend_px as usize;
+    // Reach column 0 before the final block so a box-filtered preview sees a
+    // closed wrap too; the tail of the band is a constant seam colour.
+    let ramp = (band * 7 / 8).max(1);
     let blend_from = width as usize - band;
     let mut rgba = source.rgba.clone();
     if band > 0 {
         for row in 0..height as usize {
             let row_start = row * stride;
             for x in blend_from..width as usize {
-                // Weight of the left-band pixel, 1/band ..= 1: the last
-                // column is exactly the left-band pixel, never a blend.
-                let weight = u32::try_from((x - blend_from + 1) * 256 / band).unwrap_or(256);
-                let left = row_start + (x - blend_from) * 4;
+                // Weight of column 0, 1/ramp ..= 1: the last column is
+                // exactly column 0, never a blend.
+                let weight = u32::try_from((x - blend_from + 1) * 256 / ramp)
+                    .unwrap_or(256)
+                    .min(256);
+                let left = row_start;
                 let right = row_start + x * 4;
                 for channel in 0..4 {
                     let a = u32::from(rgba[right + channel]);

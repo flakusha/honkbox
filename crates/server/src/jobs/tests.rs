@@ -226,7 +226,7 @@ fn bundle_layout_exact() {
     assert_eq!(side["backend_id"], "stub");
     assert_eq!(side["format"], "png");
     assert_eq!(side["model_slug"], "comfy:checkpoints/x.safetensors");
-    assert_eq!(side.as_object().expect("object").len(), 26);
+    assert_eq!(side.as_object().expect("object").len(), 28);
     assert_eq!(side["elapsed_ms"], 7);
     assert!(side.get("event").is_none());
     assert!(side.get("width").is_none());
