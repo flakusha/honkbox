@@ -125,7 +125,7 @@ fn sidecar_for(renders: &[RenderRef], edits: &Value) -> Vec<u8> {
         .collect();
     serde_json::to_vec(&json!({
         "schema": CRITIQUE_SCHEMA,
-        "scene_spec_sha256": renders.first().map(|_| digest_scene()).unwrap_or_default(),
+        "scene_spec_sha256": renders.first().map_or_default(|_| digest_scene()),
         "engine": engine,
         "renders": rows,
         "findings": [],

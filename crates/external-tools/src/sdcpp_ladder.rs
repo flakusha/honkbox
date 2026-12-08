@@ -291,7 +291,7 @@ mod tests {
         assert_eq!(selected.step.label(), "pipeline_device");
         assert_eq!(selected.row.backend, "sd-cpp");
         assert_eq!(selected.row.device, "gpu:0");
-        assert!(selected.skipped.is_empty());
+        assert_eq!(selected.skipped.len(), 0);
     }
 
     /// A failed explicit row is skipped with a named reason and the device

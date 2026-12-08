@@ -83,7 +83,10 @@ fn parses_version_and_language_list() {
         ["chi_sim", "eng", "osd"]
     );
     // Without the header line nothing is claimed, whatever follows.
-    assert!(parse_languages("Error opening data directory\neng").is_empty());
+    assert_eq!(
+        parse_languages("Error opening data directory\neng").len(),
+        0
+    );
 }
 
 #[cfg(unix)]

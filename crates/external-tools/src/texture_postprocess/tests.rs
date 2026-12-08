@@ -513,7 +513,7 @@ fn generated_map_sets_follow_the_landed_rules() {
     let report = check_generated_map_set(&maps, &[probe(), probe(), probe(), probe()])
         .expect("agreeing series");
     assert_eq!(report.missing_required_maps, vec![MapRole::Ao]);
-    assert!(report.bit_depth_unvalidated.is_empty());
+    assert_eq!(report.bit_depth_unvalidated.len(), 0);
 
     let report = check_generated_map_set(&maps, &[probe(), probe(), (64, 64, None), probe()])
         .expect("an unreported depth is reported, not invented");

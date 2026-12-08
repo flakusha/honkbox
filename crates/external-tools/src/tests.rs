@@ -599,7 +599,7 @@ async fn materialmaker_export_requires_a_passing_probe() {
         .status(ToolId::MaterialMaker)
         .expect("materialmaker status");
     assert!(!status.is_available(), "{status:?}");
-    assert!(status.capabilities.is_empty());
+    assert_eq!(status.capabilities.len(), 0);
 }
 
 /// The `Material` capability is earned by a passing CLI probe, never by
@@ -638,7 +638,7 @@ async fn sbsrender_material_requires_a_passing_probe() {
         .status(ToolId::SbsRender)
         .expect("sbsrender status");
     assert!(!status.is_available(), "{status:?}");
-    assert!(status.capabilities.is_empty());
+    assert_eq!(status.capabilities.len(), 0);
 }
 
 /// A missing `sbsrender` binary is `NotInstalled` (never a probe failure):
