@@ -59,6 +59,8 @@ pub(super) mod capabilities;
 #[path = "routes/models.rs"]
 pub(super) mod models;
 
+#[path = "routes/model_fit.rs"]
+pub(super) mod model_fit;
 #[path = "routes/presets.rs"]
 pub(super) mod presets;
 
@@ -86,6 +88,8 @@ use self::health::{
     __path_get_version, __path_health, __path_metrics_endpoint, __path_openapi_json, get_version,
     health, metrics_endpoint, openapi_json,
 };
+#[allow(unused_imports)] // handler names are used by .route() and the OpenApi derive
+use self::model_fit::{__path_get_model_fit, __path_get_models_fit, get_model_fit, get_models_fit};
 #[allow(unused_imports)]
 use self::models::{
     __path_delete_model, __path_get_catalog, __path_get_models, __path_post_model_unload,

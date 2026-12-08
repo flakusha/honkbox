@@ -148,6 +148,11 @@ mod models;
 
 pub use models::*;
 
+#[path = "api/model_fit.rs"]
+mod model_fit;
+
+pub use model_fit::*;
+
 #[path = "api/command_plan.rs"]
 mod command_plan;
 

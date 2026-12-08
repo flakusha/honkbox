@@ -17,6 +17,22 @@ async fn get_models_endpoint(_req: &mut Request, depot: &mut Depot, res: &mut Re
     *res = crate::routes::models::get_models(config(depot)).await;
 }
 
+/// GET /v1/models/fit: whole-catalog hardware-fit report.
+#[salvo::handler]
+async fn get_models_fit_endpoint(_req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    *res = crate::routes::model_fit::get_models_fit(config(depot)).await;
+}
+
+/// GET /v1/models/{slug}/fit: one model's hardware-fit report.
+#[salvo::handler]
+async fn get_model_fit_endpoint(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    let model = match path::<String>(req, "slug") {
+        Ok(model) => model,
+        Err(error) => return res.render(error),
+    };
+    *res = crate::routes::model_fit::get_model_fit(config(depot), model).await;
+}
+
 /// GET /v1/catalog
 #[salvo::handler]
 async fn get_catalog_endpoint(_req: &mut Request, depot: &mut Depot, res: &mut Response) {
@@ -120,6 +136,8 @@ pub fn router() -> Router {
 
     Router::new()
         .push(Router::with_path("/v1/models").get(get_models_endpoint))
+        .push(Router::with_path("/v1/models/fit").get(get_models_fit_endpoint))
+        .push(Router::with_path("/v1/models/{slug}/fit").get(get_model_fit_endpoint))
         .push(Router::with_path("/v1/catalog").get(get_catalog_endpoint))
         .push(Router::with_path("/v1/models/refresh").post(refresh_models_endpoint))
         .push(Router::with_path("/v1/models/{slug}/unload").post(model_unload_endpoint))

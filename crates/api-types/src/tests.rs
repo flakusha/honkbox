@@ -201,6 +201,13 @@ fn export_ts() {
         ModelComponent::decl(&config),
         LlamaCacheStatus::decl(&config),
         ModelCatalog::decl(&config),
+        AcceleratorKind::decl(&config),
+        MachineHardwareProfile::decl(&config),
+        ModelFitLevel::decl(&config),
+        ModelRunMode::decl(&config),
+        ModelFitConfidence::decl(&config),
+        ModelFitReport::decl(&config),
+        ModelFitCatalog::decl(&config),
         UnloadResult::decl(&config),
         UnloadAllResult::decl(&config),
         DemandSource::decl(&config),
@@ -638,4 +645,62 @@ fn tokenize_ts_contract() {
     let capability = TokenizeCapability::decl(&config);
     assert!(capability.contains("enabled: boolean"), "{capability}");
     assert!(capability.contains("path: string"), "{capability}");
+}
+
+/// Fit wire contract: verdict enums are stable snake_case, the report keeps
+/// `assumptions`/`reasons` arrays, and there is no throughput (tok/s) field
+/// — the fit analysis never invents speed.
+#[test]
+fn model_fit_enums_are_snake_case_and_report_has_no_speed_claims() {
+    let report = serde_json::to_value(ModelFitReport {
+        slug: "llm:a.gguf".to_owned(),
+        fit_level: ModelFitLevel::TooTight,
+        run_mode: ModelRunMode::MoeOffload,
+        confidence: ModelFitConfidence::Estimated,
+        required_bytes: 1_000,
+        available_bytes: None,
+        vram_budget_bytes: None,
+        ram_budget_bytes: Some(700),
+        recommended_quant: None,
+        recommended_context: Some(4_096),
+        assumptions: vec!["20% overhead".to_owned()],
+        reasons: vec!["no quant label".to_owned()],
+    })
+    .expect("fit report serializes");
+    assert_eq!(report["fit_level"], "too_tight");
+    assert_eq!(report["run_mode"], "moe_offload");
+    assert_eq!(report["confidence"], "estimated");
+    assert_eq!(report["recommended_context"], 4_096);
+    let text = report.to_string();
+    assert!(
+        !text.contains("tok") && !text.contains("tokens_per"),
+        "{text}"
+    );
+
+    let profile = serde_json::to_value(MachineHardwareProfile {
+        total_ram_bytes: None,
+        available_ram_bytes: None,
+        vram_bytes: None,
+        cpu_cores: Some(8),
+        cpu_arch: "x86_64".to_owned(),
+        accelerator: AcceleratorKind::CpuOnly,
+        unified_memory: false,
+    })
+    .expect("profile serializes");
+    assert_eq!(profile["accelerator"], "cpu_only");
+    assert_eq!(profile["cpu_arch"], "x86_64");
+    assert_eq!(profile["unified_memory"], false);
+
+    let config = ts_rs::Config::new();
+    let catalog = ModelFitCatalog::decl(&config);
+    assert!(
+        catalog.contains("profile: MachineHardwareProfile"),
+        "{catalog}"
+    );
+    assert!(
+        catalog.contains("models: Array<ModelFitReport>"),
+        "{catalog}"
+    );
+    let level = ModelFitLevel::decl(&config);
+    assert!(level.contains("\"too_tight\""), "{level}");
 }

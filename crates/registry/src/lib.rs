@@ -15,6 +15,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 pub mod db;
+pub mod fit;
 /// Synthetic GGUF fixtures for tests here and in dependent crates.
 #[cfg(any(test, feature = "test-support"))]
 pub mod fixtures;
@@ -27,6 +28,10 @@ pub mod split_gguf;
 
 pub use db::env_db_path as registry_db_path;
 pub use db::{AliasRow, DB_ENV, Db, DbError, DbResult, EntryOverride, SCHEMA_VERSION};
+pub use fit::{
+    AcceleratorKind, FitConfidence, FitLevel, FitReport, MachineProfile, ModelFitInput, RunMode,
+    analyze_fit, detect_local_machine_profile,
+};
 pub use kv_guidance::{KvGuidance, kv_guidance, kv_guidance_for};
 pub use metadata::probe_model_file;
 pub use metadata::probe_quant_label;

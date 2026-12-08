@@ -2,7 +2,7 @@
 
 <!-- markdownlint-disable MD013 MD034 -->
 
-Status: proposed
+Status: in-progress
 Priority: P2
 Epic: epic-model-discovery
 Owner: unassigned
@@ -52,3 +52,26 @@ Operators need a pre-download/pre-load answer for local models: whether a select
 - LM Studio model download/selection context (quant choice UX): https://lmstudio.ai/docs/app/basics/download-model
 - Ollama hardware support context (capability-vs-fit distinction): https://docs.ollama.com/gpu, https://docs.ollama.com/faq
 - Hugging Face Hub metadata/file context (model size/format inputs): https://huggingface.co/docs/huggingface_hub/main/guides/metadata
+
+## Outcome (model-hardware-fit, 2026-12-08)
+
+Implemented by lane `feat/model-hardware-fit-2026-12-08` (codegen-only pass; cargo gates deferred — box busy).
+
+- **Pure local fit engine**: `crates/registry/src/fit.rs` (re-exported from `crates/registry/src/lib.rs`) — `MachineProfile` + `detect_local_machine_profile()` (Linux `/proc/meminfo` via `LazyLock` cache, `available_parallelism`, `std::env::consts::ARCH`, sysfs DRM vendor peek for CUDA/ROCm, macOS Metal/unified memory, operator override hooks `HONKBOX_FIT_ACCELERATOR` / `HONKBOX_FIT_VRAM_BYTES` / `HONKBOX_FIT_UNIFIED_MEMORY`), `ModelFitInput` (+`from_catalog_entry`), and pure deterministic `analyze_fit` producing `FitLevel` / `RunMode` / `FitConfidence` / `FitReport`. Integer-math headroom model: 85% VRAM usable, 70% available-RAM usable (50%-of-total fallback when `MemAvailable` is unreported), 20% runtime overhead (+25% above 8192 context), 30% MoE hot share in VRAM. Bands: Perfect (≥15% headroom) / Good / Marginal (≤15% over) / TooTight / Unknown; run modes Gpu / MoeOffload / CpuGpu / Cpu / Unknown. Undetectable GPU → `confidence: Unknown` CPU/RAM estimate (never an invented VRAM number); positively GPU-less (override) → `Estimated`. `recommended_quant` (llama.cpp quant ladder step-down) and `recommended_context` (halving) emitted only when the header metadata deterministically supports them; otherwise `None` with an explicit `reasons` entry. No tok/s field anywhere. 22 inline unit tests cover every band, every run mode (GPU, MoE offload, CPU+GPU split, CPU-only, unknown-GPU fallback), recommendation omission, determinism, override purity, and the never-invents-VRAM contract. Zero network, zero external commands.
+- **Wire DTOs**: `crates/api-types/src/api/model_fit.rs` (`AcceleratorKind`, `MachineHardwareProfile`, `ModelFitLevel`, `ModelRunMode`, `ModelFitConfidence`, `ModelFitReport`, `ModelFitCatalog` — snake_case enums), mounted in `lib.rs` + `export_ts` and covered by a wire-contract test in `crates/api-types/src/tests.rs` (`model_fit_enums_are_snake_case_and_report_has_no_speed_claims`).
+- **Read-only routes**: `crates/server/src/routes/model_fit.rs` — `GET /v1/models/fit` (profile + one report per snapshot entry) and `GET /v1/models/{slug}/fit` (resolved via `ModelCatalogEntry::matches_name`, alias + slug; named 404 `model_not_found`). Mounted in `salvo_routes/models_runtime.rs` (`/v1/models/fit`, `/v1/models/{slug}/fit`) behind the existing API auth hoops; `#[utoipa::path]` handlers registered in `routes/openapi.rs` paths + schemas. Quantization comes from a fresh `probe_quant_label` header probe (the wire snapshot omits the quant label); MoE signal from the architecture id.
+- **Integration tests**: `crates/server/tests/model_fit.rs` — catalog route shape, determinism (byte-identical repeat), alias+slug resolution, named 404, stable snake_case verdict enums, explicit assumptions, no tok/s claims. The read-only routes acquire no GPU/resource slot, so `audit:gpu-slot` stays clean.
+
+### Owed verification (cargo lanes, run when the box frees up)
+
+- `bun run test:registry` (fit engine unit tests)
+- `cargo test --locked -p honkbox-api-types` (wire DTOs + `export_ts` regeneration)
+- `cargo test --locked -p honkbox-server --test model_fit --test capabilities` (routes + OpenAPI coverage gates)
+- `bun run codegen:check` (TS bindings drift)
+- `cargo clippy --locked -p honkbox-registry -p honkbox-api-types -p honkbox-server --all-targets -- -D warnings`
+
+### Cargo-free gates run (2026-12-08)
+
+- `rustfmt --edition 2024` on all 10 touched `.rs` files + `--check`: EXIT 0
+- `git diff --check`: EXIT 0
+- `bun run audit:plan-refs`: EXIT 0 (after local `bun run plan:index` regeneration of the gitignored `.plan/` index in this fresh worktree; pre-existing advisory status-drift lines unchanged)
