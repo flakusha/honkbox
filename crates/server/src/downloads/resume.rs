@@ -4,8 +4,10 @@ use std::path::Path;
 use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 
+use super::options::redact_error;
 use super::sidecars::read_meta;
-use super::state::{Job, Outcome, PART_OPEN_FAILED, PartMeta};
+use super::state::{Job, Outcome, PART_OPEN_FAILED, PartMeta, resolve_token_env};
+use honkbox_api_types::DownloadFailureClass;
 
 /// Post-header negotiation result (what to write, from where, with which
 /// validator and checksum expectation).
@@ -151,9 +153,30 @@ pub(super) async fn send_get(
             request = request.header(reqwest::header::IF_RANGE, etag);
         }
     }
+    // The credential VALUE is resolved here (fetch time only) from the
+    // `token_env` NAME; it is sent as a bearer header and never stored,
+    // logged or echoed. An unset name is a fetch-time `invalid_request`.
+    if let Some(name) = &job.token_env {
+        match resolve_token_env(name) {
+            Some(value) => {
+                request = request.header(reqwest::header::AUTHORIZATION, format!("Bearer {value}"));
+            }
+            None => {
+                return Err(Outcome::failed_as(
+                    "token_env names a variable that is not set".to_owned(),
+                    DownloadFailureClass::InvalidRequest,
+                ));
+            }
+        }
+    }
     match token.run_until_cancelled(request.send()).await {
         None => Err(Outcome::Cancelled),
-        Some(Err(err)) => Err(Outcome::failed(format!("request failed: {err}"))),
+        // Transport errors can embed the fetched URL; redact it (query and
+        // fragment stripped) before the text reaches a DTO or the log.
+        Some(Err(err)) => Err(Outcome::failed(redact_error(
+            format!("request failed: {err}"),
+            &job.url,
+        ))),
         Some(Ok(response)) => Ok(response),
     }
 }

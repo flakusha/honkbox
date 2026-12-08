@@ -5,7 +5,10 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use honkbox_api_types::{DownloadKind, DownloadState, DownloadStatus};
+use honkbox_api_types::{
+    DownloadDigestSource, DownloadFailureClass, DownloadKind, DownloadProvider,
+    DownloadRefreshOutcome, DownloadState, DownloadStatus, DownloadVerificationState,
+};
 use tokio::sync::{Notify, Semaphore};
 use tokio_util::sync::CancellationToken;
 
@@ -51,8 +54,38 @@ pub enum EnqueueError {
     /// The URL is not a safe public http(s) destination. Carries no URL:
     /// it may embed credentials.
     UnsafeUrl,
-    /// The target directory could not be created.
-    CreateDir(String),
+    /// A reserved provider was named (`comfyui_node`/`llama_server`); the
+    /// adapters do not exist yet, so the request is refused, never queued.
+    ProviderReserved(DownloadProvider),
+    /// The named option is not supported by the selected provider.
+    UnsupportedOption {
+        /// Option name as it appears in the request payload.
+        option: &'static str,
+        /// Provider the request resolved to.
+        provider: DownloadProvider,
+    },
+    /// `revision` is not a full 40-lowercase-hex commit SHA.
+    BadRevision(String),
+    /// `expected_sha256` is not 64 lowercase hex characters.
+    BadSha256(String),
+    /// `path`/`destination_root` escaped the managed subroot (absolute,
+    /// `..`, backslash, control characters or empty components).
+    PathEscape(String),
+    /// `token_env` is not a `[A-Z_][A-Z0-9_]*` NAME.
+    BadTokenEnv(String),
+    /// The URL carries credentials (userinfo, fragment, or a known
+    /// credential-bearing query parameter NAME). Never carries the value.
+    CredentialUrl(&'static str),
+    /// The caller-supplied digest disagrees with the source-published one.
+    Sha256Mismatch,
+    /// Both single-file spellings (`file` and `path`) were supplied.
+    ConflictingFiles,
+    /// A pre-existing target conflicts with the requested plan and was
+    /// preserved (verified digest did not match).
+    TargetConflict(String),
+    /// Source metadata (repo tree listing) could not be fetched/decoded;
+    /// a plan without digests cannot be verified, so it is refused.
+    Metadata(String),
 }
 
 impl fmt::Display for EnqueueError {
@@ -68,6 +101,59 @@ impl fmt::Display for EnqueueError {
             Self::BadFileName(name) => write!(f, "unusable file name {name:?}"),
             Self::UnsafeUrl => write!(f, "download URL is not a safe public http(s) destination"),
             Self::CreateDir(err) => write!(f, "cannot create target dir: {err}"),
+            Self::ProviderReserved(provider) => write!(
+                f,
+                "download_provider_reserved: provider `{provider:?}` is not implemented yet"
+            ),
+            Self::UnsupportedOption { option, provider } => write!(
+                f,
+                "option `{option}` is not supported by provider `{provider:?}`"
+            ),
+            Self::BadRevision(rev) => {
+                write!(
+                    f,
+                    "revision must be 40 lowercase hex characters, got {rev:?}"
+                )
+            }
+            // The value is echoed only when it is plain alphanumerics (a
+            // malformed hex string); anything else stays unnamed.
+            Self::BadSha256(sha) if sha.chars().all(|c| c.is_ascii_alphanumeric()) => {
+                write!(
+                    f,
+                    "expected_sha256 must be 64 lowercase hex characters, got {sha:?}"
+                )
+            }
+            Self::BadSha256(_) => {
+                write!(f, "expected_sha256 must be 64 lowercase hex characters")
+            }
+            Self::PathEscape(what) => {
+                write!(f, "{what}: path escapes the managed subroot")
+            }
+            Self::BadTokenEnv(name) => {
+                write!(f, "token_env must match [A-Z_][A-Z0-9_]*, got {name:?}")
+            }
+            Self::CredentialUrl(cause) => write!(
+                f,
+                "download URL rejected ({cause}): credential-bearing URLs are refused"
+            ),
+            Self::Sha256Mismatch => {
+                write!(
+                    f,
+                    "expected_sha256 disagrees with the source-published digest"
+                )
+            }
+            Self::ConflictingFiles => {
+                write!(f, "supply exactly one of `file` (legacy) and `path`")
+            }
+            Self::TargetConflict(name) => {
+                write!(
+                    f,
+                    "existing target does not match the requested plan; preserved: {name}"
+                )
+            }
+            Self::Metadata(err) => {
+                write!(f, "source metadata unavailable (plan refused): {err}")
+            }
         }
     }
 }
@@ -113,6 +199,25 @@ pub(super) struct PartMeta {
     pub(super) sha256: Option<String>,
 }
 
+/// Single-flight identity: only IDENTICAL plans join an in-flight
+/// download. Keyed by provider, normalized (query-stripped) internal
+/// source, revision, destination and expected digest — two plans with the
+/// same target file but different revisions/digests never share progress
+/// or bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(super) struct FlightKey {
+    /// Resolved provider.
+    pub(super) provider: DownloadProvider,
+    /// Normalized (query/fragment-stripped) source URL.
+    pub(super) source: String,
+    /// Full revision pin (absent: mutable default).
+    pub(super) revision: Option<String>,
+    /// Destination path under the managed kind root (display form).
+    pub(super) destination: String,
+    /// Expected digest (absent: none enforced).
+    pub(super) expected_sha: Option<String>,
+}
+
 /// Supervisor-side mutable record of one download (shared with its task via
 /// `Arc<Mutex<_>>`; locks are held for field writes only, never across IO).
 pub(super) struct Entry {
@@ -133,6 +238,26 @@ pub(super) struct Entry {
     pub(super) resumable: bool,
     /// `done` without fetching: the target file already existed.
     pub(super) already_present: bool,
+    /// Why `already_present` is set (e.g. verified existing bytes).
+    pub(super) already_present_reason: Option<String>,
+    /// Resolved provider.
+    pub(super) provider: Option<DownloadProvider>,
+    /// Full revision pin (absent: mutable default).
+    pub(super) revision: Option<String>,
+    /// Failure taxonomy (populated for `failed` and fetch-time refusals).
+    pub(super) failure_class: Option<DownloadFailureClass>,
+    /// How far byte verification got.
+    pub(super) verification_state: DownloadVerificationState,
+    /// Where the enforced digest came from, when one is enforced.
+    pub(super) digest_source: Option<DownloadDigestSource>,
+    /// Digest being enforced, when known.
+    pub(super) expected_sha256: Option<String>,
+    /// Why the source is not resumable, when known.
+    pub(super) resumable_reason: Option<String>,
+    /// Post-completion registry refresh outcome.
+    pub(super) refresh_outcome: DownloadRefreshOutcome,
+    /// Refresh failure detail (never a secret).
+    pub(super) refresh_error: Option<String>,
     /// Cooperative cancel handle; `DELETE` triggers it, the task observes it
     /// at the next chunk boundary.
     pub(super) token: CancellationToken,
@@ -151,6 +276,22 @@ impl Entry {
             error: self.error.clone(),
             resumable: self.resumable,
             already_present: self.already_present,
+            provider: self.provider,
+            revision: self.revision.clone(),
+            failure_class: self.failure_class,
+            verification_state: match self.verification_state {
+                DownloadVerificationState::NotRequested => None,
+                state => Some(state),
+            },
+            digest_source: self.digest_source,
+            expected_sha256: self.expected_sha256.clone(),
+            resumable_reason: self.resumable_reason.clone(),
+            refresh_outcome: match self.refresh_outcome {
+                DownloadRefreshOutcome::NotApplicable => None,
+                outcome => Some(outcome),
+            },
+            refresh_error: self.refresh_error.clone(),
+            already_present_reason: self.already_present_reason.clone(),
         }
     }
 
@@ -170,12 +311,28 @@ pub(super) struct Job {
     pub(super) id: String,
     /// Metrics label + managed subdir owner.
     pub(super) kind: DownloadKind,
-    /// Source URL.
+    /// Source URL (full wire form; queries kept for the fetch only).
     pub(super) url: String,
+    /// Redacted source (query/fragment stripped) for DTOs/sidecars/errors.
+    pub(super) state_source: String,
     /// Final file path (`.part` + meta are its siblings).
     pub(super) target: PathBuf,
-    /// Expected sha256, when the source published one.
+    /// Expected sha256, when the source published one or the caller
+    /// supplied one (both agree before enqueue).
     pub(super) expected_sha: Option<String>,
+    /// Where the enforced digest came from.
+    pub(super) digest_source: Option<DownloadDigestSource>,
+    /// Resolved provider.
+    pub(super) provider: DownloadProvider,
+    /// Full revision pin (absent: mutable default).
+    pub(super) revision: Option<String>,
+    /// NAME of the env var holding the fetch credential (value resolved
+    /// only at request time, never stored anywhere else).
+    pub(super) token_env: Option<String>,
+    /// Single-flight identity (release on terminal states).
+    pub(super) key: FlightKey,
+    /// Staging directory for staged plans (`None`: legacy `.part` flow).
+    pub(super) staging: Option<PathBuf>,
     /// Shared supervisor record.
     pub(super) entry: Arc<Mutex<Entry>>,
 }
@@ -185,8 +342,8 @@ pub(super) struct Job {
 pub struct DownloadManager {
     /// All known downloads (terminal ones stay for `GET` history).
     pub(super) entries: Mutex<HashMap<String, Arc<Mutex<Entry>>>>,
-    /// In-flight target path → id (single-flight per target file).
-    pub(super) in_flight: Mutex<HashMap<PathBuf, String>>,
+    /// In-flight single-flight identity → id (only identical plans join).
+    pub(super) in_flight: Mutex<HashMap<FlightKey, String>>,
     /// Global concurrency cap (2 permits).
     pub(super) sem: Arc<Semaphore>,
     /// Shared HTTP client (rustls; direct connections, no proxy).
@@ -199,6 +356,29 @@ pub struct DownloadManager {
     /// validation rejects. Set by `new_for_fixture`; absent from the binary.
     #[cfg(test)]
     pub(super) allow_non_public_hosts: bool,
+}
+
+/// Test-only override seam for the `token_env` lookup (integration tests
+/// cannot mutate the process environment under `forbid(unsafe_code)`);
+/// production reads `std::env` directly. Only ever populated by
+/// `DownloadManager::set_token_env_override` (`cfg(test)`).
+#[cfg(test)]
+pub(crate) static TOKEN_ENV_OVERRIDES: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
+
+/// Resolve the credential VALUE behind a `token_env` NAME at fetch time
+/// (the only place the value is ever read; it is never stored, logged or
+/// echoed). Missing env var → `None` → fetch-time `invalid_request`.
+pub(crate) fn resolve_token_env(name: &str) -> Option<String> {
+    #[cfg(test)]
+    if let Some(map) = TOKEN_ENV_OVERRIDES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        .and_then(|map| map.get(name).cloned())
+    {
+        return Some(map);
+    }
+    std::env::var(name).ok()
 }
 
 /// Outcome of one fetch attempt.
@@ -217,6 +397,8 @@ pub(super) enum Outcome {
         error: String,
         /// False only after a checksum mismatch deleted the sidecars.
         keep_part: bool,
+        /// Operator-visible failure taxonomy.
+        failure_class: DownloadFailureClass,
     },
     /// Resume response unusable (416 / wrong offset / wrong `ETag`). Resolved
     /// inside `fetch` by deleting sidecars and retrying cold once; the saved
@@ -228,11 +410,21 @@ pub(super) enum Outcome {
 }
 
 impl Outcome {
-    /// Transient failure: sidecars kept for the next resume.
+    /// Transient (network-side) failure: sidecars kept for the next resume.
     pub(super) fn failed(error: String) -> Self {
         Self::Failed {
             error,
             keep_part: true,
+            failure_class: DownloadFailureClass::NetworkTransient,
+        }
+    }
+
+    /// Failure with an explicit operator-visible class.
+    pub(super) fn failed_as(error: String, failure_class: DownloadFailureClass) -> Self {
+        Self::Failed {
+            error,
+            keep_part: true,
+            failure_class,
         }
     }
 }

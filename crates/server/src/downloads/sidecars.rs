@@ -22,7 +22,10 @@ pub(super) fn record_meta(meta_path: &Path, job: &Job, negotiated: &Negotiated) 
     write_meta(
         meta_path,
         &PartMeta {
-            url: job.url.clone(),
+            // The REDACTED source (query/fragment stripped): sidecars never
+            // carry the internal query. Resume identity compares against
+            // the same redacted form.
+            url: job.state_source.clone(),
             etag: negotiated.etag.clone(),
             bytes_total: negotiated.total,
             sha256: negotiated.expected_sha.clone(),

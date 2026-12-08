@@ -26,12 +26,37 @@ function progress(state: DownloadState): string {
   return `${humanBytes(done)} / ${humanBytes(total)}${pct}`;
 }
 
+// Safe optional-field accessor: the server may expose enrichment fields
+// (failure_class, verification_state, …) before gen/api-types.ts is
+// regenerated, so they are read through a guarded record view instead of
+// untyped property access. `tsc --noEmit` stays clean either way.
+function optField(state: DownloadState, key: string): string | null {
+  const value = (state as unknown as Record<string, unknown>)[key];
+  return typeof value === "string" && value.length > 0 ? value : null;
+}
+
+// One-line enrichment summary for a download row (only present fields).
+function enrichment(state: DownloadState): string | null {
+  const parts = [
+    optField(state, "failure_class"),
+    optField(state, "verification_state"),
+    optField(state, "refresh_outcome"),
+    optField(state, "resumable_reason"),
+    optField(state, "already_present_reason"),
+  ]
+    .filter((part) => part !== null);
+
+  return parts.length === 0 ? null : parts.join(" · ");
+}
+
 function activeRow(state: DownloadState, cancel: (id: string) => void): HTMLElement {
   const row = el("div");
   const button = el("button", "Cancel");
   button.addEventListener("click", () => cancel(state.id));
   row.append(el("strong", state.id), ` ${state.state} · ${progress(state)} `, button);
   if (state.error !== null) row.append(` — ${state.error}`);
+  const extra = enrichment(state);
+  if (extra !== null) row.append(` [${extra}]`);
   return row;
 }
 
@@ -41,7 +66,9 @@ function collapsed(done: DownloadState[]): HTMLElement | null {
   const details = el("details");
   details.append(el("summary", `${done.length} finished`));
   for (const state of done) {
-    const line = `${state.id} ${state.state}${state.error === null ? "" : ` — ${state.error}`}`;
+    let line = `${state.id} ${state.state}${state.error === null ? "" : ` — ${state.error}`}`;
+    const extra = enrichment(state);
+    if (extra !== null) line += ` [${extra}]`;
     details.append(el("div", line));
   }
 

@@ -1,20 +1,75 @@
 use std::collections::HashMap;
 use std::net::IpAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use honkbox_api_types::{
-    DownloadAccepted, DownloadKind, DownloadRequest, DownloadState, DownloadStatus,
+    DownloadAccepted, DownloadDigestSource, DownloadDryRunFile, DownloadDryRunPlan, DownloadKind,
+    DownloadProvider, DownloadRefreshOutcome, DownloadRequest, DownloadState, DownloadStatus,
+    DownloadVerificationState,
 };
 use tokio::sync::{Notify, Semaphore};
 use tokio_util::sync::CancellationToken;
 
-use super::fetch::run_download;
-use super::state::{
-    CancelError, DownloadManager, EnqueueError, Entry, HF_API_BASE, HF_RESOLVE_BASE, Job,
-    MAX_CONCURRENT, METADATA_TIMEOUT,
+use super::fetch::{finish_cancelled, finish_done, finish_failed, run_download};
+use super::options::{
+    check_url_credentials, strip_query, validate_options, validate_provider, validate_relative,
+    validate_revision, validate_sha256, validate_token_env,
 };
+use super::sidecars::remove_sidecars;
+use super::staged_tree::{self, StagedPlan, TreeComponent};
+use super::state::{
+    CancelError, DownloadManager, EnqueueError, Entry, FlightKey, HF_API_BASE, HF_RESOLVE_BASE,
+    Job, MAX_CONCURRENT, METADATA_TIMEOUT,
+};
+
+/// Resolved `HF` sibling metadata for one file: published digest + size.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SiblingInfo {
+    /// sha256 published by the repo API (`lfs.sha256`), when present.
+    sha256: Option<String>,
+    /// Published size in bytes, when present.
+    size: Option<u64>,
+}
+
+/// A fully validated, provider-resolved download plan (internal). Built by
+/// [`DownloadManager::prepare`]; consumed by [`DownloadManager::launch`].
+pub(super) struct Plan {
+    /// Metrics label + managed subdir owner.
+    pub(super) kind: DownloadKind,
+    /// Resolved (active) provider.
+    pub(super) provider: DownloadProvider,
+    /// Full revision pin (absent: mutable default).
+    pub(super) revision: Option<String>,
+    /// Full fetch URL (queries kept for the fetch only).
+    pub(super) fetch_url: String,
+    /// Redacted source (query/fragment stripped) for DTOs/sidecars.
+    pub(super) state_source: String,
+    /// Final FILE path (single) or tree ROOT directory (tree plans).
+    pub(super) dest: PathBuf,
+    /// Tree components (empty: single-file plan).
+    pub(super) tree: Vec<TreeComponent>,
+    /// True when the single file must go through the staged plan/commit
+    /// boundary (`path`/`destination_root` requests); legacy pulls keep the
+    /// `.part` flow byte-for-byte.
+    pub(super) staged: bool,
+    /// Expected sha256 enforced for this download.
+    pub(super) expected_sha: Option<String>,
+    /// Where the enforced digest came from.
+    pub(super) digest_source: Option<DownloadDigestSource>,
+    /// Expected size when the source publishes one (dry-run detail).
+    pub(super) expected_size: Option<u64>,
+    /// Tree destination root (`Some` for multi-file plans; staged single
+    /// files keep `None` and commit beside their final file).
+    pub(super) tree_root: Option<PathBuf>,
+    /// NAME of the env var holding the fetch credential.
+    pub(super) token_env: Option<String>,
+    /// Resume policy from the request.
+    pub(super) resume: Option<bool>,
+    /// Single-flight identity.
+    pub(super) key: FlightKey,
+}
 
 impl DownloadManager {
     /// Build a supervisor; `models_root` is the managed `<data_dir>/models`
@@ -130,37 +185,310 @@ impl DownloadManager {
         }
     }
 
-    /// Accept a download request: validate, resolve the target under the
-    /// managed root, look up the HF checksum when a repo file is requested,
-    /// then enqueue (or join an in-flight twin). Returns the accepted id.
+    /// Accept a download request: run the option contract (provider
+    /// matrix, revision/digest/path/credential validation), resolve the
+    /// plan under the managed root, verify pre-existing targets, then
+    /// launch (or join an identical in-flight twin). `dry_run` requests
+    /// resolve through [`DownloadManager::dry_run`] instead.
     pub async fn enqueue(
         self: &Arc<Self>,
         request: DownloadRequest,
     ) -> Result<DownloadAccepted, EnqueueError> {
-        // Exactly one source form.
-        let (repo, file) = match (&request.repo, &request.file, &request.url) {
-            (Some(repo), Some(file), None) => (Some(repo), Some(file)),
-            (None, None, Some(_)) => (None, None),
-            _ => return Err(EnqueueError::InvalidSource),
+        let plan = self.prepare(request).await?;
+        self.launch(plan).await
+    }
+
+    /// Dry-run planning: everything `enqueue` resolves — provider, source,
+    /// revision, file list, sizes, expected digests — without touching disk
+    /// or creating a download id. Option refusals surface as the same
+    /// `EnqueueError` rejections an enqueue would produce.
+    pub async fn dry_run(
+        self: &Arc<Self>,
+        request: DownloadRequest,
+    ) -> Result<DownloadDryRunPlan, EnqueueError> {
+        let plan = self.prepare(request).await?;
+        let mut notes = Vec::new();
+        if plan.provider == DownloadProvider::Hf && plan.revision.is_none() {
+            notes.push(
+                "revision omitted: mutable default `main` (provenance records it mutable; no full SHA invented)"
+                    .to_owned(),
+            );
+        }
+        let files: Vec<DownloadDryRunFile> = if plan.tree.is_empty() {
+            vec![DownloadDryRunFile {
+                path: plan
+                    .dest
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                bytes_total: plan.expected_size,
+                expected_sha256: plan.expected_sha.clone(),
+            }]
+        } else {
+            plan.tree
+                .iter()
+                .map(|comp| DownloadDryRunFile {
+                    path: comp.rel_path.clone(),
+                    bytes_total: comp.size,
+                    expected_sha256: comp.expected_sha256.clone(),
+                })
+                .collect()
         };
-        let url = match (repo, file) {
-            (Some(repo), Some(file)) => {
-                Self::validate_repo(repo)?;
-                // `?`/`#` would split the resolve URL (HF file names never
-                // contain them); reject instead of mangling the source.
-                if file.contains(['?', '#']) {
-                    return Err(EnqueueError::BadFileName(file.clone()));
+        Ok(DownloadDryRunPlan {
+            provider: plan.provider,
+            revision: plan.revision,
+            files,
+            notes,
+        })
+    }
+
+    /// Post-completion registry refresh reporting: every `done` entry whose
+    /// refresh is still `queued` lands on `succeeded`/`failed`. A failed
+    /// refresh NEVER touches the committed file (metadata only).
+    pub fn mark_refresh(&self, outcome: Result<(), String>) {
+        let entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for entry in entries.values() {
+            let mut guard = entry
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if guard.state == DownloadStatus::Done
+                && guard.refresh_outcome == DownloadRefreshOutcome::Queued
+            {
+                match outcome {
+                    Ok(()) => guard.refresh_outcome = DownloadRefreshOutcome::Succeeded,
+                    Err(ref err) => {
+                        guard.refresh_outcome = DownloadRefreshOutcome::Failed;
+                        guard.refresh_error = Some(err.clone());
+                    }
                 }
-                format!("{HF_RESOLVE_BASE}/{repo}/resolve/main/{file}")
             }
-            (None, None) => request.url.clone().unwrap_or_default(),
-            _ => return Err(EnqueueError::InvalidSource),
+        }
+    }
+
+    /// Test-only override for the `token_env` lookup (integration tests
+    /// cannot mutate the process environment under `forbid(unsafe_code)`).
+    #[cfg(test)]
+    #[allow(dead_code)]
+    pub fn set_token_env_override(name: &str, value: Option<&str>) {
+        let mut slot = TOKEN_ENV_OVERRIDES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let map = slot.get_or_insert_with(Default::default);
+        match value {
+            Some(value) => {
+                map.insert(name.to_owned(), value.to_owned());
+            }
+            None => {
+                map.remove(name);
+            }
+        }
+    }
+
+    /// Test hook: enqueue a direct URL with an injected checksum (no HF API
+    /// in tests; the integration suite compiles this module under
+    /// `cfg(test)`). Unused inside the bin's own test build — only the
+    /// integration suite calls it.
+    #[cfg(test)]
+    #[allow(dead_code)]
+    pub fn enqueue_with_sha(
+        self: &Arc<Self>,
+        kind: DownloadKind,
+        url: String,
+        expected_sha: Option<String>,
+    ) -> Result<DownloadAccepted, EnqueueError> {
+        let name = Self::url_file_name(&url)?;
+        let request = DownloadRequest {
+            repo: None,
+            file: None,
+            url: Some(url.clone()),
+            kind,
+            provider: None,
+            revision: None,
+            path: None,
+            allow_patterns: Vec::new(),
+            ignore_patterns: Vec::new(),
+            destination_root: None,
+            token_env: None,
+            expected_sha256: expected_sha,
+            dry_run: None,
+            resume: None,
         };
-        // Server misconfiguration outranks caller-URL checks (500, not 400).
+        let mut plan = self.prepare(request)?;
+        // The caller's URL/`name` resolution outranks the helper's: keep
+        // the exact target the test expects (identical here, but explicit).
+        plan.dest = self.target_dir(kind)?.join(name);
+        plan.key.destination = plan.dest.display().to_string();
+        self.launch(plan)
+    }
+
+    /// Validate the request against the option contract and resolve it to
+    /// a concrete plan. Disk-neutral: the only IO is the read-only HF
+    /// metadata lookup and SSRF DNS resolution.
+    #[allow(clippy::too_many_lines)] // one linear validate → resolve pipeline
+    async fn prepare(&self, request: DownloadRequest) -> Result<Plan, EnqueueError> {
+        // Server misconfiguration outranks caller-payload checks (500 first).
         if self.models_root.is_none() {
             return Err(EnqueueError::NoModelsRoot);
         }
-        // Reject unsafe destinations before any request carries this URL.
+        let inferred = if request.repo.is_some() {
+            DownloadProvider::Hf
+        } else {
+            DownloadProvider::Direct
+        };
+        let provider = request.provider.unwrap_or(inferred);
+        validate_provider(provider)?;
+        validate_options(&request, provider)?;
+        let revision = validate_revision(request.revision.as_deref())?;
+        let mut expected = validate_sha256(request.expected_sha256.as_deref())?;
+        let token_env = validate_token_env(request.token_env.as_deref())?;
+        if let Some(root) = request.destination_root.as_deref() {
+            validate_relative(root, "destination_root")?;
+        }
+        let kind = request.kind;
+        let kind_dir = self.target_dir(kind)?;
+        let dest_root = match request.destination_root.as_deref() {
+            Some(root) => kind_dir.join(root),
+            None => kind_dir.clone(),
+        };
+        let mut digest_source = if expected.is_some() {
+            Some(DownloadDigestSource::Request)
+        } else {
+            None
+        };
+        let mut expected_size = None;
+
+        // Source resolution. Tree plans (patterns present) fetch many files
+        // into a staged tree; everything else is a single file.
+        let (fetch_url, state_source, dest, tree, tree_root, staged) =
+            if !request.allow_patterns.is_empty() || !request.ignore_patterns.is_empty() {
+                if request.file.is_some() || request.path.is_some() {
+                    return Err(EnqueueError::ConflictingFiles);
+                }
+                if request.expected_sha256.is_some() {
+                    return Err(EnqueueError::UnsupportedOption {
+                        option: "expected_sha256",
+                        provider,
+                    });
+                }
+                let repo = request.repo.as_deref().ok_or(EnqueueError::InvalidSource)?;
+                Self::validate_repo(repo)?;
+                let siblings = self.hf_tree_siblings(repo, revision.as_deref()).await?;
+                let mut tree = Vec::new();
+                for (rel, size, sha) in siblings {
+                    if !request.allow_patterns.is_empty()
+                        && !request
+                            .allow_patterns
+                            .iter()
+                            .any(|pattern| Self::glob_match(pattern, &rel))
+                    {
+                        continue;
+                    }
+                    if request
+                        .ignore_patterns
+                        .iter()
+                        .any(|pattern| Self::glob_match(pattern, &rel))
+                    {
+                        continue;
+                    }
+                    validate_relative(&rel, "repo path")?;
+                    tree.push(TreeComponent {
+                        rel_path: rel,
+                        expected_sha256: sha,
+                        size,
+                    });
+                }
+                if tree.is_empty() {
+                    return Err(EnqueueError::BadFileName(
+                        "no repo file matches the patterns".to_owned(),
+                    ));
+                }
+                let source = format!("{HF_RESOLVE_BASE}/{repo}");
+                (
+                    source.clone(),
+                    source,
+                    dest_root.clone(),
+                    tree,
+                    Some(dest_root),
+                    true,
+                )
+            } else {
+                let (repo_path, local) = match provider {
+                    DownloadProvider::Hf => {
+                        let repo = request.repo.as_deref().ok_or(EnqueueError::InvalidSource)?;
+                        Self::validate_repo(repo)?;
+                        if let Some(file) = request.file.as_deref() {
+                            // `?`/`#` would split the resolve URL (HF file
+                            // names never contain them); reject instead of
+                            // mangling the source.
+                            if file.contains(['?', '#']) {
+                                return Err(EnqueueError::BadFileName(file.to_owned()));
+                            }
+                            let local = file.rsplit('/').next().unwrap_or(file).to_owned();
+                            (file.to_owned(), local)
+                        } else if let Some(path) = request.path.as_deref() {
+                            validate_relative(path, "path")?;
+                            (path.to_owned(), path.to_owned())
+                        } else {
+                            return Err(EnqueueError::InvalidSource);
+                        }
+                    }
+                    DownloadProvider::Direct => {
+                        let url = request.url.as_deref().ok_or(EnqueueError::InvalidSource)?;
+                        // Credential-bearing URLs are refused before any
+                        // request can carry them (userinfo/fragment/params).
+                        check_url_credentials(url)?;
+                        (String::new(), Self::url_file_name(url)?)
+                    }
+                    // Reserved providers were rejected above.
+                    DownloadProvider::ComfyuiNode | DownloadProvider::LlamaServer => {
+                        return Err(EnqueueError::ProviderReserved(provider));
+                    }
+                };
+                let (fetch_url, state_source) = match provider {
+                    DownloadProvider::Hf => {
+                        let repo = request.repo.as_deref().unwrap_or_default();
+                        let rev = revision.as_deref().unwrap_or("main");
+                        let url = format!("{HF_RESOLVE_BASE}/{repo}/resolve/{rev}/{repo_path}");
+                        // Source-published digest must agree with a
+                        // caller-supplied one, and fills the gap otherwise.
+                        let info =
+                            hf_sibling_info(&self.client, repo, revision.as_deref(), &repo_path)
+                                .await;
+                        if let Some(published) = info.as_ref().and_then(|i| i.sha256.clone()) {
+                            match &expected {
+                                Some(want) if *want != published => {
+                                    return Err(EnqueueError::Sha256Mismatch);
+                                }
+                                Some(_) => {
+                                    digest_source = Some(DownloadDigestSource::Both);
+                                }
+                                None => {
+                                    expected = Some(published);
+                                    digest_source = Some(DownloadDigestSource::HfLfs);
+                                }
+                            }
+                        }
+                        expected_size = info.and_then(|i| i.size);
+                        let redacted = strip_query(&url);
+                        (url, redacted)
+                    }
+                    _ => {
+                        let url = request.url.clone().unwrap_or_default();
+                        let redacted = strip_query(&url);
+                        (url, redacted)
+                    }
+                };
+                let staged = request.path.is_some() || request.destination_root.is_some();
+                let dest = dest_root.join(&local);
+                (fetch_url, state_source, dest, Vec::new(), None, staged)
+            };
+
+        // Reject unsafe destinations before any request carries this URL
+        // (tree components all resolve to the fixed HF host, which needs no
+        // SSRF screening).
         let validate = {
             #[cfg(test)]
             {
@@ -171,52 +499,47 @@ impl DownloadManager {
                 true
             }
         };
-        if validate {
-            Self::validate_source_url(&url).await?;
+        if validate && tree_root.is_none() {
+            Self::validate_source_url(&fetch_url).await?;
         }
-        let name = Self::url_file_name(&url)?;
-        let expected_sha = match (repo, file) {
-            (Some(repo), Some(file)) => hf_expected_sha256(&self.client, repo, file).await,
-            (None, None) => None,
-            _ => return Err(EnqueueError::InvalidSource),
+        let key = FlightKey {
+            provider,
+            source: state_source.clone(),
+            revision: revision.clone(),
+            destination: dest.display().to_string(),
+            expected_sha: expected.clone(),
         };
-        self.enqueue_planned(request.kind, url, &name, expected_sha)
+        Ok(Plan {
+            kind,
+            provider,
+            revision,
+            fetch_url,
+            state_source,
+            dest,
+            tree,
+            tree_root,
+            staged,
+            expected_sha: expected,
+            digest_source,
+            expected_size,
+            token_env,
+            resume: request.resume,
+            key,
+        })
     }
 
-    /// Test hook: enqueue with an injected checksum (no HF API in tests;
-    /// the integration suite compiles this module under `cfg(test)`).
-    /// Unused inside the bin's own test build — only the integration suite
-    /// calls it.
-    #[cfg(test)]
-    #[allow(dead_code)]
-    pub fn enqueue_with_sha(
-        self: &Arc<Self>,
-        kind: DownloadKind,
-        url: String,
-        expected_sha: Option<String>,
-    ) -> Result<DownloadAccepted, EnqueueError> {
-        let name = Self::url_file_name(&url)?;
-        self.enqueue_planned(kind, url, &name, expected_sha)
-    }
-
-    /// Enqueue with a pre-planned source (split out so tests can inject a
-    /// checksum without talking to the HF API).
-    fn enqueue_planned(
-        self: &Arc<Self>,
-        kind: DownloadKind,
-        url: String,
-        name: &str,
-        expected_sha: Option<String>,
-    ) -> Result<DownloadAccepted, EnqueueError> {
-        let dir = self.target_dir(kind)?;
-        let target = dir.join(name);
-        // Single-flight: join an identical in-flight download.
+    /// Launch a validated plan: resume policy, pre-existing target
+    /// verification, single-flight join, then the spawned task (legacy
+    /// `.part` flow or staged plan/commit boundary).
+    async fn launch(self: &Arc<Self>, plan: Plan) -> Result<DownloadAccepted, EnqueueError> {
+        // Single-flight: join only an IDENTICAL plan (identity includes
+        // provider, source, revision, destination and expected digest).
         {
             let in_flight = self
                 .in_flight
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(id) = in_flight.get(&target) {
+            if let Some(id) = in_flight.get(&plan.key) {
                 let entries = self
                     .entries
                     .lock()
@@ -234,39 +557,103 @@ impl DownloadManager {
                 }
             }
         }
-        // Target already present: done without fetching anything.
-        if target.is_file() {
-            let id = self.insert(Entry {
-                state: DownloadStatus::Done,
-                bytes_done: 0,
-                bytes_total: None,
-                source: url,
-                target,
-                error: None,
-                resumable: false,
-                already_present: true,
-                token: CancellationToken::new(),
-            });
-            return Ok(DownloadAccepted {
-                id,
-                state: DownloadStatus::Done,
-            });
+        // `resume: false` discards stale staging before anything else.
+        if plan.resume == Some(false) {
+            if plan.tree_root.is_none() {
+                remove_sidecars(&plan.dest).await;
+            }
+            staged_tree::discard(&staged_tree::staging_dir(
+                plan.tree_root.as_ref().unwrap_or(&plan.dest),
+                &plan.key,
+            ));
+        }
+        if plan.tree_root.is_none() && plan.dest.is_file() {
+            return self.claim_existing(plan).await;
+        }
+        let mut fetch_list = Vec::new();
+        if let Some(root) = &plan.tree_root {
+            for comp in &plan.tree {
+                let final_path = root.join(&comp.rel_path);
+                let present = final_path
+                    .symlink_metadata()
+                    .map(|meta| meta.is_file())
+                    .unwrap_or(false);
+                if !present {
+                    fetch_list.push(comp.clone());
+                    continue;
+                }
+                // An existing component is verified against its requested
+                // digest or the plan is refused — never claimed blindly.
+                if let Some(expected) = &comp.expected_sha256 {
+                    let got = self.hash_existing(&final_path).await?;
+                    if got.as_deref() != Some(expected.as_str()) {
+                        return Err(EnqueueError::TargetConflict(comp.rel_path.clone()));
+                    }
+                }
+            }
+        }
+        let staging = if plan.tree_root.is_some() || plan.staged {
+            let base = plan.tree_root.as_ref().unwrap_or(&plan.dest);
+            let dir = staged_tree::staging_dir(base, &plan.key);
+            let staged_plan = StagedPlan {
+                source: plan.state_source.clone(),
+                revision: plan.revision.clone(),
+                destination: plan.key.destination.clone(),
+                expected_sha256: plan.expected_sha.clone(),
+            };
+            if plan.resume == Some(true) && staged_tree::plan_matches(&dir, &staged_plan) {
+                // Reuse: source/revision/destination/expected digest all
+                // match the persisted plan identity.
+            } else {
+                staged_tree::discard(&dir);
+                std::fs::create_dir_all(&dir)
+                    .map_err(|err| EnqueueError::CreateDir(err.to_string()))?;
+                staged_tree::write_plan(&dir, &staged_plan);
+            }
+            Some(dir)
+        } else {
+            None
+        };
+        if plan.tree_root.is_some() && fetch_list.is_empty() {
+            return Ok(self.insert_present(
+                &plan,
+                Some("existing tree matched every requested digest"),
+                DownloadVerificationState::Verified,
+            ));
         }
         // The final directory is created here (not by the task) so an
         // unusable root fails the POST instead of the download.
-        if let Err(err) = std::fs::create_dir_all(&dir) {
-            return Err(EnqueueError::CreateDir(err.to_string()));
+        if let Some(parent) = plan.dest.parent() {
+            if let Err(err) = std::fs::create_dir_all(parent) {
+                return Err(EnqueueError::CreateDir(err.to_string()));
+            }
         }
         let id = format!("dl_{}", ulid::Ulid::new());
+        let verified_pending = plan.expected_sha.is_some()
+            || plan.tree.iter().all(|comp| comp.expected_sha256.is_some());
         let entry = Arc::new(Mutex::new(Entry {
             state: DownloadStatus::Queued,
             bytes_done: 0,
-            bytes_total: None,
-            source: url.clone(),
-            target: target.clone(),
+            bytes_total: plan.expected_size,
+            source: plan.state_source.clone(),
+            target: plan.dest.clone(),
             error: None,
             resumable: false,
             already_present: false,
+            already_present_reason: None,
+            provider: Some(plan.provider),
+            revision: plan.revision.clone(),
+            failure_class: None,
+            verification_state: if verified_pending {
+                DownloadVerificationState::Pending
+            } else {
+                DownloadVerificationState::NotRequested
+            },
+            digest_source: plan.digest_source,
+            expected_sha256: plan.expected_sha.clone(),
+            resumable_reason: None,
+            refresh_outcome: DownloadRefreshOutcome::NotApplicable,
+            refresh_error: None,
             token: CancellationToken::new(),
         }));
         self.entries
@@ -276,22 +663,230 @@ impl DownloadManager {
         self.in_flight
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(target.clone(), id.clone());
+            .insert(plan.key.clone(), id.clone());
         let job = Job {
             id: id.clone(),
-            kind,
-            url,
-            target,
-            expected_sha,
+            kind: plan.kind,
+            url: plan.fetch_url,
+            state_source: plan.state_source,
+            target: plan.dest.clone(),
+            expected_sha: plan.expected_sha,
+            digest_source: plan.digest_source,
+            provider: plan.provider,
+            revision: plan.revision,
+            token_env: plan.token_env,
+            key: plan.key,
+            staging: staging.clone(),
             entry,
         };
         // Detached for the download's lifetime (it outlives the POST that
         // started it); the supervisor registry keeps it reachable.
-        tokio::spawn(run_download(Arc::clone(self), job));
+        if let (Some(staging), Some(root)) = (
+            staging,
+            plan.tree_root.or_else(|| {
+                plan.staged
+                    .then(|| plan.dest.parent().map(Path::to_path_buf))
+                    .flatten()
+            }),
+        ) {
+            let comps = if plan.tree.is_empty() {
+                vec![TreeComponent {
+                    rel_path: plan
+                        .dest
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_default(),
+                    expected_sha256: job.expected_sha.clone(),
+                    size: plan.expected_size,
+                }]
+            } else {
+                fetch_list
+            };
+            tokio::spawn(staged_tree::run_tree_download(
+                Arc::clone(self),
+                job,
+                comps,
+                staging,
+                root,
+            ));
+        } else {
+            tokio::spawn(run_download(Arc::clone(self), job));
+        }
         Ok(DownloadAccepted {
             id,
             state: DownloadStatus::Queued,
         })
+    }
+
+    /// A pre-existing single-file target: verify the existing bytes when a
+    /// digest was requested, refuse on mismatch (or when only a revision
+    /// was pinned and nothing can bind the bytes to it — fail closed), and
+    /// otherwise take the legacy `already_present` shortcut.
+    async fn claim_existing(&self, plan: Plan) -> Result<DownloadAccepted, EnqueueError> {
+        let name = plan
+            .dest
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if let Some(expected) = plan.expected_sha.clone() {
+            let got = self.hash_existing(&plan.dest).await?;
+            if got.as_deref() == Some(expected.as_str()) {
+                return Ok(self.insert_present(
+                    &plan,
+                    Some("target existed and matched the requested digest"),
+                    DownloadVerificationState::Verified,
+                ));
+            }
+            return Err(EnqueueError::TargetConflict(name));
+        }
+        if plan.revision.is_some() {
+            // A revision was pinned but no digest can bind these bytes to
+            // it: refuse rather than claim the file.
+            return Err(EnqueueError::TargetConflict(name));
+        }
+        Ok(self.insert_present(&plan, None, DownloadVerificationState::NotRequested))
+    }
+
+    /// Insert a `done` + `already_present` entry for a verified (or legacy
+    /// unchecked) pre-existing target. The registry refresh is `skipped`:
+    /// nothing new was committed.
+    fn insert_present(
+        &self,
+        plan: &Plan,
+        reason: Option<&str>,
+        verification: DownloadVerificationState,
+    ) -> DownloadAccepted {
+        let id = self.insert(Entry {
+            state: DownloadStatus::Done,
+            bytes_done: 0,
+            bytes_total: plan.expected_size,
+            source: plan.state_source.clone(),
+            target: plan.dest.clone(),
+            error: None,
+            resumable: false,
+            already_present: true,
+            already_present_reason: reason.map(str::to_owned),
+            provider: Some(plan.provider),
+            revision: plan.revision.clone(),
+            failure_class: None,
+            verification_state: verification,
+            digest_source: plan.digest_source,
+            expected_sha256: plan.expected_sha.clone(),
+            resumable_reason: None,
+            refresh_outcome: DownloadRefreshOutcome::Skipped,
+            refresh_error: None,
+            token: CancellationToken::new(),
+        });
+        DownloadAccepted {
+            id,
+            state: DownloadStatus::Done,
+        }
+    }
+
+    /// SHA-256 of an existing file, computed on the blocking pool. `None`
+    /// on read failure (callers refuse rather than guess).
+    async fn hash_existing(&self, path: &Path) -> Result<Option<String>, EnqueueError> {
+        let path = path.to_path_buf();
+        tokio::task::spawn_blocking(move || {
+            let Ok(mut file) = std::fs::File::open(&path) else {
+                return None;
+            };
+            let mut hasher = Sha256::new();
+            let mut buf = vec![0u8; 1024 * 1024];
+            loop {
+                match std::io::Read::read(&mut file, &mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(read) => hasher.update(&buf[..read]),
+                }
+            }
+            Some(super::resume::hex_lower(&hasher.finalize()))
+        })
+        .await
+        .map_err(|err| EnqueueError::Metadata(err.to_string()))
+    }
+
+    /// Minimal glob matcher for `allow_patterns`/`ignore_patterns`: `*`
+    /// matches any run (including `/`), `?` matches exactly one char.
+    #[must_use]
+    fn glob_match(pattern: &str, text: &str) -> bool {
+        let pattern: Vec<char> = pattern.chars().collect();
+        let text: Vec<char> = text.chars().collect();
+        let (mut pi, mut ti, mut star, mut mark) = (0usize, 0usize, None, 0usize);
+        while ti < text.len() {
+            if pi < pattern.len() && (pattern[pi] == '?' || pattern[pi] == text[ti]) {
+                pi += 1;
+                ti += 1;
+            } else if pi < pattern.len() && pattern[pi] == '*' {
+                star = Some(pi);
+                pi += 1;
+                mark = ti;
+            } else if let Some(star) = star {
+                pi = star + 1;
+                mark += 1;
+                ti = mark;
+            } else {
+                return false;
+            }
+        }
+        while pi < pattern.len() && pattern[pi] == '*' {
+            pi += 1;
+        }
+        pi == pattern.len()
+    }
+
+    /// List a repo revision's files as `(rfilename, size, lfs sha256)` via
+    /// the `HF` API. Unavailable metadata FAILS the tree plan (fail-closed:
+    /// a tree without digests cannot be verified before commit).
+    async fn hf_tree_siblings(
+        &self,
+        repo: &str,
+        revision: Option<&str>,
+    ) -> Result<Vec<(String, Option<u64>, Option<String>)>, EnqueueError> {
+        let url = match revision {
+            Some(rev) => format!("{HF_API_BASE}/{repo}/revision/{rev}?blobs=true"),
+            None => format!("{HF_API_BASE}/{repo}?blobs=true"),
+        };
+        let response = match self.client.get(&url).timeout(METADATA_TIMEOUT).send().await {
+            Ok(response) if response.status().is_success() => response,
+            Ok(response) => {
+                return Err(EnqueueError::Metadata(format!(
+                    "HF metadata lookup failed: HTTP {}",
+                    response.status()
+                )));
+            }
+            Err(err) => {
+                return Err(EnqueueError::Metadata(format!(
+                    "HF metadata lookup failed: {err}"
+                )));
+            }
+        };
+        let body: serde_json::Value = response
+            .json()
+            .await
+            .map_err(|err| EnqueueError::Metadata(format!("HF metadata decode failed: {err}")))?;
+        let siblings = body
+            .get("siblings")
+            .and_then(serde_json::Value::as_array)
+            .ok_or_else(|| EnqueueError::Metadata("HF metadata has no siblings".to_owned()))?;
+        Ok(siblings
+            .iter()
+            .filter_map(|sibling| {
+                let rel = sibling.get("rfilename")?.as_str()?.to_owned();
+                let size = sibling
+                    .get("size")
+                    .and_then(serde_json::Value::as_u64)
+                    .or_else(|| {
+                        sibling
+                            .pointer("/lfs/size")
+                            .and_then(serde_json::Value::as_u64)
+                    });
+                let sha = sibling
+                    .pointer("/lfs/sha256")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned);
+                Some((rel, size, sha))
+            })
+            .collect())
     }
 
     /// Cancel a download: triggers its token; the task stops at the next
@@ -414,12 +1009,21 @@ impl DownloadManager {
     }
 }
 
-/// Fetch the HF repo metadata and return the file's LFS sha256 when the
-/// API publishes one. Absent/unavailable metadata never fails the download
-/// — the checksum policy is "enforce when the source provides one".
-async fn hf_expected_sha256(client: &reqwest::Client, repo: &str, file: &str) -> Option<String> {
-    let url = format!("{HF_API_BASE}/{repo}?blobs=true");
-    let response = match client.get(url).timeout(METADATA_TIMEOUT).send().await {
+/// Fetch the HF repo metadata and return the file's published digest and
+/// size when the API reports them. Absent/unavailable metadata never fails
+/// the plan — the checksum policy is "enforce when the source provides one"
+/// (a caller-supplied digest is enforced regardless).
+async fn hf_sibling_info(
+    client: &reqwest::Client,
+    repo: &str,
+    revision: Option<&str>,
+    file: &str,
+) -> Option<SiblingInfo> {
+    let url = match revision {
+        Some(rev) => format!("{HF_API_BASE}/{repo}/revision/{rev}?blobs=true"),
+        None => format!("{HF_API_BASE}/{repo}?blobs=true"),
+    };
+    let response = match client.get(&url).timeout(METADATA_TIMEOUT).send().await {
         Ok(response) if response.status().is_success() => response,
         Ok(response) => {
             tracing::warn!(
@@ -441,14 +1045,25 @@ async fn hf_expected_sha256(client: &reqwest::Client, repo: &str, file: &str) ->
             return None;
         }
     };
-    body.get("siblings")
+    let sibling = body
+        .get("siblings")
         .and_then(serde_json::Value::as_array)
         .and_then(|siblings| {
             siblings
                 .iter()
                 .find(|s| s.get("rfilename").and_then(serde_json::Value::as_str) == Some(file))
-        })
-        .and_then(|s| s.pointer("/lfs/sha256"))
+        })?;
+    let sha256 = sibling
+        .pointer("/lfs/sha256")
         .and_then(serde_json::Value::as_str)
-        .map(str::to_owned)
+        .map(str::to_owned);
+    let size = sibling
+        .get("size")
+        .and_then(serde_json::Value::as_u64)
+        .or_else(|| {
+            sibling
+                .pointer("/lfs/size")
+                .and_then(serde_json::Value::as_u64)
+        });
+    Some(SiblingInfo { sha256, size })
 }

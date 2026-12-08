@@ -44,10 +44,14 @@ mod fetch;
 mod manager;
 #[path = "downloads/metrics.rs"]
 mod metrics;
+#[path = "downloads/options.rs"]
+mod options;
 #[path = "downloads/resume.rs"]
 mod resume;
 #[path = "downloads/sidecars.rs"]
 mod sidecars;
+#[path = "downloads/staged_tree.rs"]
+mod staged_tree;
 #[path = "downloads/state.rs"]
 mod state;
 

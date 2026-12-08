@@ -2,7 +2,7 @@
 
 <!-- markdownlint-disable MD013 MD034 -->
 
-Status: proposed
+Status: in-progress
 Priority: P2
 Epic: epic-model-discovery
 Owner: unassigned
@@ -53,3 +53,16 @@ The supervisor is functionally solid but its operator-visible job state is thin.
 - LM Studio download UX reference: https://lmstudio.ai/docs/app/basics/download-model
 - Ollama pull/status model reference: https://docs.ollama.com/api (pull/list/show/delete semantics)
 - Civitai file/hash/download identity reference (verification fields): https://developer.civitai.com/site/reference/model-versions.md
+
+## Outcome (download-contract-ux, 2026-12-08)
+
+Delivered additively together with `TASK-download-options-contract` (see that outcome for the full file list and owed cargo commands; CODEGEN-ONLY round, no cargo gates run):
+
+- `DownloadState` additive fields (`crates/api-types/src/api/downloads.rs`): `provider`, `revision`, `failure_class` (taxonomy: checksum_mismatch, disk_full, network_transient, cancelled, resume_not_possible, target_conflict, already_present, invalid_request, policy_refused, unknown), `verification_state` (not_requested/pending/verified/failed), `digest_source` (request/hf_lfs/both), `expected_sha256`, `resumable_reason`, `refresh_outcome` (not_applicable/queued/succeeded/failed/skipped), `refresh_error`, `already_present_reason` — all serde-default/skip-if-none so legacy consumers are unaffected.
+- Population: `downloads/fetch.rs` maps failures to classes (ENOSPC via StorageFull/errno 28 → disk_full with an actionable message; checksum mismatch → checksum_mismatch + verification failed; cancelled; unusable resume → resume_not_possible; unset token_env → invalid_request), tracks verification_state through pending→verified/failed, records resumable_reason when the source offers no strong validator/ranges.
+- Post-completion registry refresh: commit sets refresh_outcome queued; `rescan_on_downloads` (`routes/catalog.rs`) reports succeeded/failed (+refresh_error) via `DownloadManager::mark_refresh`. A failed rescan NEVER touches the committed verified file (metadata only). Pre-existing targets report skipped.
+- Already-present hint: `already_present_reason` distinguishes legacy presence, digest-verified existing targets, and mid-race preserved targets; failure_class already_present rides done states.
+- Supervisor safety semantics untouched: .part staging, strong-ETag-only resume, cancel deletes sidecars, transient failures keep resumable bytes, 2-slot cap, no eviction, no destructive auto-cleanup.
+- Web-UI `packages/web-ui/src/downloads.ts` renders the new fields via safe guarded accessors so tsc --noEmit passes against the current gen/api-types.ts.
+
+Owed cargo verification: `bun run test:server`, `bun run codegen:check` (exact command list in the sibling ticket outcome; integration-test debts: checksum-mismatch/ENOSPC/resume-not-possible DTO assertions over HTTP fixtures and refresh-failure preservation).

@@ -2,7 +2,7 @@ use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
-use honkbox_api_types::DownloadStatus;
+use honkbox_api_types::{DownloadFailureClass, DownloadStatus, DownloadVerificationState};
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt as _;
 use tokio_stream::StreamExt as _;
@@ -10,24 +10,25 @@ use tokio_util::sync::CancellationToken;
 
 use super::artifact_digest::write_artifact_meta;
 use super::metrics::{DOWNLOAD_BYTES, DOWNLOAD_FAILURES, kind_slot};
+use super::options::{classify_io, disk_full_message, redact_error};
 use super::resume::{
     ResumeInputs, hex_lower, negotiate_response, open_part, resume_state, send_get, strong_etag,
 };
 use super::sidecars::{record_meta, remove_sidecars, with_suffix};
 use super::state::{
     ARTIFACT_META_SUFFIX, DownloadManager, Entry, Job, META_SUFFIX, Outcome, PART_FLUSH_FAILED,
-    PART_SUFFIX,
+    PART_SUFFIX, resolve_token_env,
 };
 
 /// Remove the single-flight mapping only when it is still ours (a newer
 /// pull may have replaced it in the tiny cancelled-but-cleaning window).
-fn release_target(manager: &DownloadManager, target: &Path, id: &str) {
+fn release_target(manager: &DownloadManager, key: &super::state::FlightKey, id: &str) {
     let mut in_flight = manager
         .in_flight
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if in_flight.get(target).map(String::as_str) == Some(id) {
-        in_flight.remove(target);
+    if in_flight.get(key).map(String::as_str) == Some(id) {
+        in_flight.remove(key);
     }
 }
 
@@ -62,16 +63,34 @@ pub(super) async fn run_download(manager: Arc<DownloadManager>, job: Job) {
         // Cancelled while queued: never started, just clean up.
         None => return finish_cancelled(&manager, &job).await,
     };
-    match fetch(&manager.client, &job, &token).await {
-        Outcome::Done => finish_done(&manager, &job, false),
-        Outcome::AlreadyPresent => finish_done(&manager, &job, true),
+    match fetch_one(&manager.client, &job, &token).await {
+        Outcome::Done => finish_done(&manager, &job, false, None),
+        Outcome::AlreadyPresent => {
+            finish_done(
+                &manager,
+                &job,
+                true,
+                Some("target appeared during fetch; preserved"),
+            );
+        }
         Outcome::Cancelled => finish_cancelled(&manager, &job).await,
-        Outcome::Failed { error, keep_part } => {
-            finish_failed(&manager, &job, &error, keep_part).await;
+        Outcome::Failed {
+            error,
+            keep_part,
+            failure_class,
+        } => {
+            finish_failed(&manager, &job, &error, failure_class, keep_part).await;
         }
         // Defensive: `fetch` resolves this internally; it never reaches here.
         Outcome::RetryCold { .. } => {
-            finish_failed(&manager, &job, "unusable resume response", false).await;
+            finish_failed(
+                &manager,
+                &job,
+                "unusable resume response",
+                DownloadFailureClass::ResumeNotPossible,
+                false,
+            )
+            .await;
         }
     }
 }
@@ -86,37 +105,77 @@ fn entry_token(entry: &Arc<Mutex<Entry>>) -> CancellationToken {
 }
 
 /// Terminal write: committed → `done` + rescan signal (the catalog refresh
-/// loop picks the file up with its normal slug).
-fn finish_done(manager: &DownloadManager, job: &Job, already_present: bool) {
-    release_target(manager, &job.target, &job.id);
+/// loop picks the file up with its normal slug). A fresh commit reports
+/// `refresh_outcome: queued`; a preserved pre-existing target reports the
+/// preservation reason and `skipped`.
+pub(super) fn finish_done(
+    manager: &DownloadManager,
+    job: &Job,
+    already_present: bool,
+    reason: Option<&str>,
+) {
+    release_target(manager, &job.key, &job.id);
     patch_entry(&job.entry, |e| {
         e.state = DownloadStatus::Done;
         e.already_present = already_present;
+        e.already_present_reason = reason.map(str::to_owned);
+        e.failure_class = if already_present {
+            Some(DownloadFailureClass::AlreadyPresent)
+        } else {
+            None
+        };
         e.error = None;
+        e.verification_state = if e.expected_sha256.is_some() {
+            DownloadVerificationState::Verified
+        } else {
+            DownloadVerificationState::NotRequested
+        };
+        e.refresh_outcome = if already_present {
+            honkbox_api_types::DownloadRefreshOutcome::Skipped
+        } else {
+            honkbox_api_types::DownloadRefreshOutcome::Queued
+        };
     });
-    manager.rescan.notify_one();
+    if !already_present {
+        manager.rescan.notify_one();
+    }
 }
 
-/// Terminal write: failed → `failed` + failure metric. Sidecars survive
-/// unless the fetcher already removed them (checksum mismatch).
-async fn finish_failed(manager: &DownloadManager, job: &Job, error: &str, keep_part: bool) {
+/// Terminal write: failed → `failed` + failure metric + failure class.
+/// Sidecars survive unless the fetcher already removed them (checksum
+/// mismatch); a checksum mismatch also marks verification `failed`.
+pub(super) async fn finish_failed(
+    manager: &DownloadManager,
+    job: &Job,
+    error: &str,
+    failure_class: DownloadFailureClass,
+    keep_part: bool,
+) {
     if !keep_part {
         remove_sidecars(&job.target).await;
     }
     DOWNLOAD_FAILURES[kind_slot(job.kind)].fetch_add(1, Ordering::Relaxed);
-    release_target(manager, &job.target, &job.id);
+    release_target(manager, &job.key, &job.id);
     patch_entry(&job.entry, |e| {
         e.state = DownloadStatus::Failed;
         e.error = Some(error.to_owned());
+        e.failure_class = Some(failure_class);
+        if failure_class == DownloadFailureClass::ChecksumMismatch {
+            e.verification_state = DownloadVerificationState::Failed;
+        }
     });
 }
 
 /// Terminal write: cancelled → `cancelled` + sidecar removal.
-async fn finish_cancelled(manager: &DownloadManager, job: &Job) {
+pub(super) async fn finish_cancelled(manager: &DownloadManager, job: &Job) {
     remove_sidecars(&job.target).await;
-    release_target(manager, &job.target, &job.id);
+    if let Some(staging) = &job.staging {
+        super::staged_tree::discard_staging(staging);
+    }
+    release_target(manager, &job.key, &job.id);
     patch_entry(&job.entry, |e| {
         e.state = DownloadStatus::Cancelled;
+        e.failure_class = Some(DownloadFailureClass::Cancelled);
     });
 }
 
@@ -165,6 +224,7 @@ async fn finalize(
             return Outcome::Failed {
                 error: format!("checksum mismatch: expected sha256 {expected}, got {got}"),
                 keep_part: false,
+                failure_class: DownloadFailureClass::ChecksumMismatch,
             };
         }
         verified = Some(got);
@@ -179,8 +239,13 @@ async fn finalize(
 /// The actual ranged fetch: ETag-gated resume negotiation, streamed writes
 /// with cancel-at-chunk-boundary, checksum verification, fsync + rename. An
 /// unusable resume response (416 / wrong offset / wrong `ETag`) self-heals:
-/// sidecars are dropped and the fetch is retried cold once.
-async fn fetch(client: &reqwest::Client, job: &Job, token: &CancellationToken) -> Outcome {
+/// sidecars are dropped and the fetch is retried cold once. Also drives
+/// staged tree components (staged-tree runner calls it per component).
+pub(super) async fn fetch_one(
+    client: &reqwest::Client,
+    job: &Job,
+    token: &CancellationToken,
+) -> Outcome {
     let part = with_suffix(&job.target, PART_SUFFIX);
     let meta_path = with_suffix(&job.target, META_SUFFIX);
     let mut cold_sha = None;
@@ -230,7 +295,9 @@ async fn fetch_attempt(
     let (saved, resumed_size) = if cold_retry {
         (None, 0)
     } else {
-        resume_state(part, meta_path, &job.url).await
+        // Resume identity compares the REDACTED source (queries are an
+        // internal fetch detail; sidecars never carry them).
+        resume_state(part, meta_path, &job.state_source).await
     };
     let resume = resumed_size > 0
         && saved
@@ -280,6 +347,14 @@ async fn fetch_attempt(
         e.bytes_done = negotiated.start_done;
         e.bytes_total = negotiated.total;
         e.resumable = negotiated.can_resume;
+        e.resumable_reason = if negotiated.can_resume {
+            None
+        } else {
+            Some("source lacks a strong validator and byte ranges".to_owned())
+        };
+        if negotiated.expected_sha.is_some() {
+            e.verification_state = DownloadVerificationState::Pending;
+        }
     });
     record_meta(meta_path, job, &negotiated);
 
@@ -309,16 +384,24 @@ async fn fetch_attempt(
                 Some(Ok(chunk)) => chunk,
                 Some(Err(err)) => {
                     drop(file);
-                    // Connection loss and ENOSPC (write-side lands just
-                    // below) both come back here: transient failure,
-                    // sidecars kept.
-                    return Outcome::failed(format!("transfer failed: {err}"));
+                    // Transport errors can embed the fetched URL; redact it
+                    // (query/fragment stripped) before the text reaches a
+                    // DTO or the log.
+                    return Outcome::failed(redact_error(
+                        format!("transfer failed: {err}"),
+                        &job.url,
+                    ));
                 }
                 None => break,
             }
         };
         if let Err(err) = file.write_all(&chunk).await {
-            return Outcome::failed(format!("write failed: {err}"));
+            drop(file);
+            // Disk full is actionable, not a generic transient failure.
+            if classify_io(&err) == DownloadFailureClass::DiskFull {
+                return Outcome::failed_as(disk_full_message(), DownloadFailureClass::DiskFull);
+            }
+            return Outcome::failed(redact_error(format!("write failed: {err}"), &job.url));
         }
         if let Some(hash) = hasher.as_mut() {
             hash.update(&chunk);

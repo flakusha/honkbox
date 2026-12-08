@@ -5,7 +5,7 @@
 > runs in the Salvo bearer hoop. Text below is retained as history and
 > corrected where its current-state claim no longer holds.
 
-Status: proposed
+Status: in-progress
 Priority: P1
 Epic: epic-external-tools
 Owner: unassigned
@@ -116,3 +116,20 @@ bundle, or CI model download in this ticket. Those belong to
 
 
 git issue: 40ad941
+
+## Outcome (download-contract-ux, 2026-12-08)
+
+Lane `feat-download-contract-ux-2026-12-08` (worktree `tree/feat-download-contract-ux-2026-12-08`), CODEGEN-ONLY round: NO cargo build/test/clippy was run (box busy); only cargo-free gates.
+
+Implemented:
+
+- `DownloadRequest` additive option vocabulary (`provider`, `revision`, `path`, `allow_patterns`, `ignore_patterns`, `destination_root`, `token_env`, `expected_sha256`, `dry_run`, `resume`) + new DTOs (`DownloadProvider`, `DownloadFailureClass`, `DownloadVerificationState`, `DownloadDigestSource`, `DownloadRefreshOutcome`, `DownloadDryRunPlan/File`) in `crates/api-types/src/api/downloads.rs`; registered in `crates/api-types/src/tests.rs` (`export_ts`) and `crates/server/src/routes/openapi.rs`. Legacy `repo`+`file` / direct `url` behavior preserved byte-for-byte (legacy pulls keep the `.part` flow).
+- NEW `crates/server/src/downloads/options.rs`: provider option-support matrix (`hf`/`direct` active; `comfyui_node`/`llama_server` rejected with named `download_provider_reserved` before enqueue), 40-lowercase-hex `revision`, 64-lowercase-hex `expected_sha256`, `token_env` NAME-only validation, path/destination_root confinement, URL userinfo/fragment/case-insensitive credential-query refusals (12-name set incl. the `x-amz-*` family), query-stripped state source, transport-error URL redaction, ENOSPC classification. Unit tests in `options/tests.rs`.
+- NEW `crates/server/src/downloads/staged_tree.rs`: sibling staging dir keyed by the single-flight identity, persisted plan identity (source/revision/destination/expected digest all-or-nothing), per-component digest verification + offline header probe (`honkbox_registry::probe_model_file` + `provenance::evaluate`; unprobeable/symlinked components refused), per-file no-replace commit (hard_link + unlink; probe/commit race preserves the target), staging cleanup on every failure. Unit tests in `staged_tree/tests.rs`.
+- Manager (`downloads/manager.rs`): full prepare/launch pipeline — provider inference, matrix, revision/digest agreement (caller vs HF LFS: Sha256Mismatch refusal), SSRF, single-flight keyed by `(provider, normalized source, revision, destination, expected_sha256)` (`FlightKey`), pre-existing target verification (digest match done+verified; mismatch or revision-only pin refused TargetConflict), `dry_run` planning (no disk, no id), `resume: false` discard / `resume: true` reuse-only-on-identity-match, HF tree plans via repo metadata (glob filtering, fail-closed when metadata unavailable). `mark_refresh` records post-download rescan outcomes.
+- Fetch (`downloads/fetch.rs`, `resume.rs`, `sidecars.rs`): failure_class on every terminal failure (checksum_mismatch, disk_full with actionable ENOSPC message, network_transient, cancelled, resume_not_possible, invalid_request for unset token_env), verification_state pending/verified/failed patches, resumable_reason, token_env resolved only at request time (bearer header; never stored/logged), sidecar + state source use the redacted (query-stripped) URL, transport errors redacted.
+- Routes: `POST /v1/downloads` with `dry_run: true` returns `200 DownloadDryRunPlan`; Metadata errors map to 500; admin-scope auth hoop untouched. `rescan_on_downloads` reports refresh outcomes.
+- Web-UI `packages/web-ui/src/downloads.ts`: safe guarded accessors render `failure_class`, `verification_state`, `refresh_outcome`, `resumable_reason`, `already_present_reason`; tsc-clean against the current generated types.
+- Tests: `crates/server/tests/download_options.rs` (matrix + dry-run disk neutrality + resume discard), unit tests in `options/tests.rs` + `staged_tree/tests.rs`; legacy DownloadRequest literals in `crates/server/tests/downloads.rs` updated additively.
+
+Owed cargo/codegen verification (NOT run this round — cargo-free lane): `cargo test --locked -p honkbox-server --test downloads --test download_options`; `cargo test --locked -p honkbox-api-types` + `bun run codegen:check` (new DTO decls regenerate gen/api-types.ts; downloads.ts was written against the CURRENT generated file via guarded accessors so typecheck passes pre-regeneration); `cargo fmt --check` (rustfmt 2024 applied + verified on all touched .rs); `cargo clippy --locked -p honkbox-server --all-targets -- -D warnings` (pedantic-clean by construction, not machine-verified); `cargo check --locked -p honkbox-server` (struct-literal callers updated: downloads/state.rs Entry/Job/dto, manager.rs enqueue_with_sha, tests/downloads.rs 5 literals; compile unverified). Integration tests still owed after a cargo lane: sentinel token_env value absent from state/errors/sidecars over HTTP (env seam `DownloadManager::set_token_env_override` exists), staged-tree commit/rollback/race over HTTP, distinct-revision single-flight non-joining, ENOSPC/checksum/resume-not-possible taxonomy assertions, negative-auth 401/403 for /v1/downloads* (harness pattern in crates/server/tests/auth.rs).

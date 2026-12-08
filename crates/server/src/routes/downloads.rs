@@ -19,7 +19,8 @@ fn enqueue_rejection(err: &crate::downloads::EnqueueError) -> (StatusCode, Strin
     let message = err.to_string();
     let status = match err {
         crate::downloads::EnqueueError::NoModelsRoot
-        | crate::downloads::EnqueueError::CreateDir(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        | crate::downloads::EnqueueError::CreateDir(_)
+        | crate::downloads::EnqueueError::Metadata(_) => StatusCode::INTERNAL_SERVER_ERROR,
         _ => StatusCode::BAD_REQUEST,
     };
     (status, message)
@@ -56,6 +57,17 @@ pub(crate) async fn post_download(config: AppConfig, body: Vec<u8>) -> Response 
             return text_response(StatusCode::BAD_REQUEST, format!("invalid JSON body: {err}"));
         }
     };
+    // Dry-run plans never touch disk and never create a download id: the
+    // resolved plan rides a plain 200, not the 202 acceptance shape.
+    if request.dry_run == Some(true) {
+        return match config.downloads.dry_run(request).await {
+            Ok(plan) => json_response(StatusCode::OK, plan),
+            Err(err) => {
+                let (status, message) = enqueue_rejection(&err);
+                text_response(status, message)
+            }
+        };
+    }
     match config.downloads.enqueue(request).await {
         Ok(accepted) => json_response(StatusCode::ACCEPTED, accepted),
         Err(err) => {

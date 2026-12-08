@@ -43,9 +43,15 @@ pub async fn rescan_catalog(config: &AppConfig) -> Result<ModelCatalog, String> 
 pub async fn rescan_on_downloads(config: AppConfig, signal: Arc<Notify>) {
     loop {
         signal.notified().await;
-        if let Err(err) = rescan_catalog(&config).await {
-            tracing::warn!(%err, "post-download rescan failed");
-        }
+        let outcome = match rescan_catalog(&config).await {
+            Ok(_) => Ok(()),
+            Err(err) => {
+                tracing::warn!(%err, "post-download rescan failed");
+                Err(err)
+            }
+        };
+        // Metadata only: a failed refresh never touches the committed file.
+        config.downloads.mark_refresh(outcome);
     }
 }
 

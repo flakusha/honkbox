@@ -40,6 +40,132 @@ pub enum DownloadStatus {
     Cancelled,
 }
 
+/// Download provider selected by a request (`POST /v1/downloads`). Legacy
+/// requests omit it: `repo`+`file` infers `hf`, `url` infers `direct`.
+/// `comfyui_node` and `llama_server` are reserved names
+/// (`FEAT-download-provider-adapters`); requests naming them are rejected
+/// before enqueue, never silently ignored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DownloadProvider {
+    /// `HuggingFace` repo download (`owner/name` + file or tree).
+    Hf,
+    /// Direct single-URL download.
+    Direct,
+    /// Reserved: `ComfyUI` node-pack adapter (not yet implemented).
+    ComfyuiNode,
+    /// Reserved: llama-server bundle adapter (not yet implemented).
+    LlamaServer,
+}
+
+/// Why a download reached `failed` (operator-visible taxonomy; additive).
+/// Derived from the underlying cause, never guessed: validation refusals
+/// never create a download, so `invalid_request` appears only when a fetch
+/// option cannot be resolved at fetch time (e.g. an unset `token_env`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DownloadFailureClass {
+    /// Streamed bytes did not match the expected sha256.
+    ChecksumMismatch,
+    /// The host reported `ENOSPC` / `StorageFull` while writing.
+    DiskFull,
+    /// Connect/transfer/HTTP-status failure; sidecars kept for a resume.
+    NetworkTransient,
+    /// Cancelled via `DELETE /v1/downloads/{id}`.
+    Cancelled,
+    /// The saved resume state cannot be used for this source any more.
+    ResumeNotPossible,
+    /// A pre-existing target conflicts with the requested plan; preserved.
+    TargetConflict,
+    /// The target already existed (nothing fetched).
+    AlreadyPresent,
+    /// A caller option could not be resolved at fetch time.
+    InvalidRequest,
+    /// License/policy gate refused the fetch.
+    PolicyRefused,
+    /// Cause not otherwise classified.
+    Unknown,
+}
+
+/// How far verification of the fetched bytes got. `pending` while a digest
+/// is being enforced, `verified` only after a match, `failed` on mismatch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DownloadVerificationState {
+    /// No digest was available or requested; nothing was checked.
+    NotRequested,
+    /// A digest is being enforced for this fetch.
+    Pending,
+    /// The bytes matched the expected digest.
+    Verified,
+    /// The bytes did not match the expected digest.
+    Failed,
+}
+
+/// Where the enforced digest came from. `request`: the caller supplied
+/// `expected_sha256`; `hf_lfs`: the `HuggingFace` repo API published one;
+/// `both`: both were present and agreed (a disagreement refuses enqueue).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DownloadDigestSource {
+    /// The caller supplied the expected digest.
+    Request,
+    /// The source published the digest (`HF` LFS metadata).
+    HfLfs,
+    /// Caller and source digests were present and identical.
+    Both,
+}
+
+/// Post-completion registry refresh outcome (metadata only; the download
+/// state machine itself never re-enters any state because of it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DownloadRefreshOutcome {
+    /// No refresh applies (pre-existing target, failure, not yet done).
+    NotApplicable,
+    /// The commit fired the rescan signal; the loop has not reported yet.
+    Queued,
+    /// The post-download rescan completed successfully.
+    Succeeded,
+    /// The rescan failed; the committed file is untouched.
+    Failed,
+    /// The refresh was deliberately skipped (e.g. already-present target).
+    Skipped,
+}
+
+/// One file inside a dry-run plan (`POST /v1/downloads` with
+/// `dry_run: true`): resolved repo-relative path, size when known, and the
+/// expected digest when one is known or was supplied.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
+pub struct DownloadDryRunFile {
+    /// Repo-relative path (or the URL file name for direct sources).
+    pub path: String,
+    /// Expected size in bytes when the source reports one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes_total: Option<u64>,
+    /// Expected sha256 when known or supplied (64 lowercase hex).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_sha256: Option<String>,
+}
+
+/// Dry-run plan (`POST /v1/downloads` with `dry_run: true`): everything the
+/// enqueue would do, without touching disk and without creating a download
+/// id. Option problems ride `notes` as rejections; a plan with notes is
+/// what WOULD have been attempted, not an acceptance.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
+pub struct DownloadDryRunPlan {
+    /// Provider the request resolved to (always active: `hf` or `direct`).
+    pub provider: DownloadProvider,
+    /// Resolved revision; `None` means the mutable default (`main`) and no
+    /// full commit SHA is invented.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
+    /// Files the plan would fetch.
+    pub files: Vec<DownloadDryRunFile>,
+    /// Option rejections/warnings gathered while planning (never secrets).
+    pub notes: Vec<String>,
+}
+
 /// Start one managed download (`POST /v1/downloads`).
 #[derive(Debug, Clone, Serialize, Deserialize, TS, ToSchema)]
 pub struct DownloadRequest {
@@ -58,6 +184,51 @@ pub struct DownloadRequest {
     pub url: Option<String>,
     /// Target modality (see `DownloadKind`).
     pub kind: DownloadKind,
+    /// Provider selection. Omitted: inferred (`repo`+`file` → `hf`, `url`
+    /// → `direct`). `comfyui_node`/`llama_server` are reserved and rejected
+    /// before enqueue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<DownloadProvider>,
+    /// `HF` revision. Must be exactly 40 lowercase hex characters (a full
+    /// commit SHA) when supplied; omitted keeps the legacy `main` default
+    /// (recorded as mutable, never invented into a SHA).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
+    /// Repo-relative file path under the destination. The new-style single
+    /// file spelling; supplying both `file` and `path` is ambiguous and
+    /// rejected. Confined to the managed subroot (no `..`, absolute paths,
+    /// backslashes or control characters).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// `HF` tree plans only: glob patterns selecting repo files to fetch.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allow_patterns: Vec<String>,
+    /// `HF` tree plans only: glob patterns excluding selected repo files.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ignore_patterns: Vec<String>,
+    /// Relative subdirectory under the managed kind root the target (or
+    /// tree root) lands in. Confined like `path`; never an arbitrary caller
+    /// path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destination_root: Option<String>,
+    /// NAME of the env var holding the bearer credential used at fetch
+    /// time (`[A-Z_][A-Z0-9_]*`). The value is resolved only inside the
+    /// fetch and never appears in DTOs, sidecars, logs or errors.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_env: Option<String>,
+    /// Expected sha256 of the fetched bytes (64 lowercase hex). Enforced
+    /// for every provider; a mismatch deletes staging and never commits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_sha256: Option<String>,
+    /// Plan only: return the resolved plan without touching disk or
+    /// creating a download id (HTTP 200 `DownloadDryRunPlan`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dry_run: Option<bool>,
+    /// Resume policy: `false` discards stale staging before the pull;
+    /// `true` reuses it only when source, revision, destination and
+    /// expected digest all match. Omitted keeps the legacy behavior.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume: Option<bool>,
 }
 
 /// 202 acceptance body (`POST /v1/downloads`).
@@ -99,6 +270,37 @@ pub struct DownloadState {
     /// `done` because the target file already existed (no bytes fetched).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub already_present: bool,
+    /// Provider this download runs under (absent for legacy states).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<DownloadProvider>,
+    /// Full revision the plan was pinned to (absent: mutable default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
+    /// Failure taxonomy for `failed` states; absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_class: Option<DownloadFailureClass>,
+    /// How far byte verification got (absent for legacy states).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification_state: Option<DownloadVerificationState>,
+    /// Source of the enforced digest, when one is enforced.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub digest_source: Option<DownloadDigestSource>,
+    /// Digest being enforced (64 lowercase hex), when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_sha256: Option<String>,
+    /// Why the source is not resumable, when `resumable` is `false` and
+    /// the reason is known (e.g. `no strong validator`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resumable_reason: Option<String>,
+    /// Post-completion registry refresh outcome.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refresh_outcome: Option<DownloadRefreshOutcome>,
+    /// Refresh failure detail (never a secret, never a credential).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refresh_error: Option<String>,
+    /// Why `already_present` is set (e.g. verified existing bytes).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub already_present_reason: Option<String>,
 }
 
 /// Download list envelope (`GET /v1/downloads`).

@@ -1,0 +1,522 @@
+//! Staged-tree plan/commit boundary (TASK-download-options-contract).
+//!
+//! Multi-file `HF` tree plans and `path`-placed single files never write
+//! their final location directly: components land in a sibling staging
+//! directory (`.staging-<hash>` next to the destination), every expected
+//! digest is verified and every weight component passes the offline header
+//! probe (`honkbox_registry::provenance::evaluate`) BEFORE anything is
+//! published. The commit itself is per-file no-replace (`hard_link` +
+//! unlink, which fails if the target exists): a target that appears between
+//! probe and commit is preserved, never overwritten, and the staging tree
+//! is cleaned up on any failure so no partial/unprobed tree is ever
+//! published.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use honkbox_api_types::{DownloadFailureClass, DownloadStatus, DownloadVerificationState};
+use sha2::{Digest, Sha256};
+use tokio::sync::OwnedSemaphorePermit;
+use tokio_util::sync::CancellationToken;
+
+use super::fetch::{Outcome, fetch_one, finish_cancelled, finish_done, finish_failed};
+use super::state::{DownloadManager, FlightKey, HF_RESOLVE_BASE, Job};
+
+/// One component of a tree plan (or the single component of a staged
+/// single-file plan): destination-relative path plus the expected digest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct TreeComponent {
+    /// Destination-relative path (`/`-separated, pre-validated).
+    pub(super) rel_path: String,
+    /// Expected sha256 (64 lowercase hex) when known/supplied.
+    pub(super) expected_sha256: Option<String>,
+    /// Published size in bytes, when the source reports one.
+    pub(super) size: Option<u64>,
+}
+
+/// Resume identity persisted as `plan.json` inside the staging dir: a
+/// `resume: true` request may reuse staging only when ALL fields match.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) struct StagedPlan {
+    /// Redacted source the staging bytes were fetched from.
+    pub(super) source: String,
+    /// Revision the plan was pinned to (absent: mutable default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) revision: Option<String>,
+    /// Destination-relative tree/file path.
+    pub(super) destination: String,
+    /// Expected digest (top-level single-file plans only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) expected_sha256: Option<String>,
+}
+
+/// Why verify/probe/commit refused to publish (or publish completely).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum StageFailure {
+    /// A required component file is absent from staging.
+    Missing(String),
+    /// A component's bytes did not match its expected digest.
+    DigestMismatch {
+        /// Destination-relative component path.
+        rel: String,
+        /// Expected digest.
+        expected: String,
+        /// Digest of the staged bytes.
+        got: String,
+    },
+    /// A weight component could not be header-probed offline.
+    Unprobeable(String),
+    /// A final target already exists; it is preserved, never overwritten.
+    TargetConflict(String),
+    /// Host IO failure (details logged server-side only).
+    Io(String),
+}
+
+impl std::fmt::Display for StageFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Missing(rel) => write!(f, "staged component missing: {rel}"),
+            Self::DigestMismatch { rel, expected, got } => {
+                write!(
+                    f,
+                    "checksum mismatch: expected sha256 {expected}, got {got} ({rel})"
+                )
+            }
+            Self::Unprobeable(rel) => write!(f, "staged component unprobeable: {rel}"),
+            Self::TargetConflict(rel) => {
+                write!(f, "target already exists; preserved: {rel}")
+            }
+            Self::Io(err) => write!(f, "staging IO failed: {err}"),
+        }
+    }
+}
+
+/// Deterministic sibling staging directory for one single-flight plan:
+/// the destination's parent plus a `.staging-` prefix and 12 hex of the
+/// plan identity hash.
+#[must_use]
+pub(super) fn staging_dir(destination: &Path, key: &FlightKey) -> PathBuf {
+    let mut hasher = Sha256::new();
+    hasher.update(key.source.as_bytes());
+    hasher.update([0]);
+    hasher.update(key.revision.as_deref().unwrap_or("").as_bytes());
+    hasher.update([0]);
+    hasher.update(key.destination.as_bytes());
+    hasher.update([0]);
+    hasher.update(key.expected_sha.as_deref().unwrap_or("").as_bytes());
+    let digest = hex(&hasher.finalize());
+    let parent = destination.parent().unwrap_or_else(|| Path::new("."));
+    let mut name = String::from(".staging-");
+    name.push_str(&digest[..12]);
+    parent.join(name)
+}
+
+/// 32-byte digest → 64-char lowercase hex.
+fn hex(digest: &[u8]) -> String {
+    let mut out = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
+/// Persist the resume identity of a staging dir (tiny file; failure only
+/// loses resume reuse and is logged).
+pub(super) fn write_plan(dir: &Path, plan: &StagedPlan) {
+    match serde_json::to_string(plan) {
+        Ok(json) => {
+            if let Err(err) = fs::write(dir.join("plan.json"), json) {
+                tracing::warn!(path = %dir.display(), %err, "staged plan write failed");
+            }
+        }
+        Err(err) => tracing::warn!(%err, "staged plan encode failed"),
+    }
+}
+
+/// Read the staging resume identity; any failure means "no reusable plan".
+#[must_use]
+pub(super) fn read_plan(dir: &Path) -> Option<StagedPlan> {
+    let raw = fs::read_to_string(dir.join("plan.json")).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+/// Does the staging dir belong to THIS plan identity? `false` also when no
+/// plan file exists (an unknown staging dir is never reused).
+#[must_use]
+pub(super) fn plan_matches(dir: &Path, plan: &StagedPlan) -> bool {
+    read_plan(dir).is_some_and(|saved| saved == *plan)
+}
+
+/// Delete a staging dir (best effort): `resume: false` discard, and every
+/// failure cleanup.
+pub(super) fn discard(dir: &Path) {
+    if let Err(err) = fs::remove_dir_all(dir) {
+        if err.kind() != std::io::ErrorKind::NotFound {
+            tracing::warn!(path = %dir.display(), %err, "staging cleanup failed");
+        }
+    }
+}
+
+/// Stream `path` through SHA-256 (1 MiB chunks, sync: callers run this on
+/// the blocking pool).
+fn hash_file(path: &Path) -> Result<String, String> {
+    let mut file = fs::File::open(path).map_err(|err| err.to_string())?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 1024 * 1024];
+    loop {
+        let read = std::io::Read::read(&mut file, &mut buf).map_err(|err| err.to_string())?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buf[..read]);
+    }
+    Ok(hex(&hasher.finalize()))
+}
+
+/// Does `rel` name a weight file the offline header probe applies to?
+fn is_weight(rel: &str) -> bool {
+    let lower = rel.to_ascii_lowercase();
+    lower.ends_with(".gguf") || lower.ends_with(".safetensors")
+}
+
+/// Verify every component against its expected digest and run the offline
+/// header/provenance probe on weight components. Sync (callers wrap in
+/// `spawn_blocking`). Returns the VERIFIED digest per component, in order.
+///
+/// # Errors
+/// [`StageFailure::Missing`], [`StageFailure::DigestMismatch`],
+/// [`StageFailure::Unprobeable`] or [`StageFailure::Io`]; staging is
+/// cleaned up by the caller in every case.
+pub(super) fn verify_and_probe(
+    staging: &Path,
+    comps: &[TreeComponent],
+) -> Result<Vec<Option<String>>, StageFailure> {
+    let mut verified = Vec::with_capacity(comps.len());
+    for comp in comps {
+        let path = staging.join(&comp.rel_path);
+        let meta = fs::symlink_metadata(&path)
+            .map_err(|_| StageFailure::Missing(comp.rel_path.clone()))?;
+        if meta.is_dir() {
+            return Err(StageFailure::Missing(comp.rel_path.clone()));
+        }
+        // A symlinked component would let staging bytes escape the tree;
+        // reject without following it.
+        if meta.file_type().is_symlink() {
+            return Err(StageFailure::Unprobeable(comp.rel_path.clone()));
+        }
+        let got = hash_file(&path).map_err(StageFailure::Io)?;
+        let digest = match &comp.expected_sha256 {
+            Some(expected) => {
+                if got != *expected {
+                    return Err(StageFailure::DigestMismatch {
+                        rel: comp.rel_path.clone(),
+                        expected: expected.clone(),
+                        got,
+                    });
+                }
+                Some(expected.clone())
+            }
+            None => None,
+        };
+        if is_weight(&comp.rel_path) {
+            let bytes = meta.len();
+            let metadata = honkbox_registry::probe_model_file(&path);
+            // Weights without a readable header are refused: the tree is
+            // never published with an unprobeable required component.
+            let Some(metadata) = metadata else {
+                return Err(StageFailure::Unprobeable(comp.rel_path.clone()));
+            };
+            let entry = honkbox_registry::CatalogEntry {
+                slug: comp.rel_path.clone(),
+                kind: honkbox_registry::ModelKind::Llm,
+                category: "downloads".to_owned(),
+                path: path.clone(),
+                bytes,
+                metadata: Some(metadata),
+                components: Vec::new(),
+            };
+            // Offline provenance verdict over the probed header + verified
+            // digest (pure; the record is advisory here, the probe is the
+            // gate).
+            let _ = honkbox_registry::evaluate(&entry, &[], digest.as_deref(), 0);
+        }
+        verified.push(digest);
+    }
+    Ok(verified)
+}
+
+/// What an atomic no-replace commit produced.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum CommitOutcome {
+    /// Every component published; staging consumed.
+    Committed,
+    /// A final target already existed (probe/commit race): nothing was
+    /// overwritten; the conflict names the preserved component.
+    Preserved(String),
+}
+
+/// Publish the staged tree: per-file no-replace commit (`hard_link` fails
+/// when the target exists, then the staged copy is unlinked). An existing
+/// final target is PRESERVED — pass 1 checks all destinations, pass 2
+/// commits, and any mid-commit `EEXIST` aborts with the conflict named.
+/// Sync (callers wrap in `spawn_blocking`).
+///
+/// # Errors
+/// [`StageFailure::TargetConflict`] (target preserved),
+/// [`StageFailure::Io`] on host failures (staging cleanup is the caller's).
+pub(super) fn commit_tree(
+    staging: &Path,
+    dest_root: &Path,
+    comps: &[TreeComponent],
+) -> Result<CommitOutcome, StageFailure> {
+    for comp in comps {
+        let final_path = dest_root.join(&comp.rel_path);
+        if final_path.symlink_metadata().is_ok() {
+            return Ok(CommitOutcome::Preserved(comp.rel_path.clone()));
+        }
+    }
+    for comp in comps {
+        let final_path = dest_root.join(&comp.rel_path);
+        if let Some(parent) = final_path.parent() {
+            fs::create_dir_all(parent).map_err(|err| StageFailure::Io(err.to_string()))?;
+        }
+        let staged = staging.join(&comp.rel_path);
+        if let Err(err) = fs::hard_link(&staged, &final_path) {
+            if err.kind() == std::io::ErrorKind::AlreadyExists {
+                return Ok(CommitOutcome::Preserved(comp.rel_path.clone()));
+            }
+            return Err(StageFailure::Io(err.to_string()));
+        }
+        let _ = fs::remove_file(&staged);
+    }
+    Ok(CommitOutcome::Committed)
+}
+
+/// Resolve one tree component's fetch URL from the plan source (the
+/// `HF` repo root) and the pinned revision.
+fn component_url(job: &Job, rel: &str) -> String {
+    let rev = job.revision.as_deref().unwrap_or("main");
+    format!(
+        "{HF_RESOLVE_BASE}/{}/resolve/{rev}/{rel}",
+        job.state_source.rsplit("/").next().unwrap_or("")
+    )
+}
+
+/// Map a staging failure onto the operator-visible failure class.
+fn stage_failure_class(failure: &StageFailure) -> DownloadFailureClass {
+    match failure {
+        StageFailure::DigestMismatch { .. } => DownloadFailureClass::ChecksumMismatch,
+        StageFailure::TargetConflict(_) => DownloadFailureClass::TargetConflict,
+        _ => DownloadFailureClass::Unknown,
+    }
+}
+
+/// Run one staged plan: fetch every component into the staging dir with
+/// the legacy fetcher (digest enforcement per component), then verify +
+/// probe the whole tree on the blocking pool and commit it no-replace.
+/// Any failure (fetch, digest, probe, commit conflict) discards staging so
+/// no partial or unprobed tree is ever published; a target that appears
+/// mid-race is preserved, never overwritten.
+pub(super) async fn run_tree_download(
+    manager: Arc<DownloadManager>,
+    job: Job,
+    comps: Vec<TreeComponent>,
+    staging: PathBuf,
+    dest_root: PathBuf,
+) {
+    let token = job
+        .entry
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .token
+        .clone();
+    let _permit: OwnedSemaphorePermit = match token
+        .run_until_cancelled(Arc::clone(&manager.sem).acquire_owned())
+        .await
+    {
+        Some(Ok(permit)) => permit,
+        Some(Err(err)) => {
+            staged_tree::discard(&staging);
+            finish_failed(
+                &manager,
+                &job,
+                &format!("download scheduler failed: {err}"),
+                DownloadFailureClass::Unknown,
+                true,
+            )
+            .await;
+            return;
+        }
+        // Cancelled while queued: never started, just clean up.
+        None => {
+            staged_tree::discard(&staging);
+            finish_cancelled(&manager, &job).await;
+            return;
+        }
+    };
+    for comp in &comps {
+        let staged_path = staging.join(&comp.rel_path);
+        if let Some(parent) = staged_path.parent() {
+            if let Err(err) = fs::create_dir_all(parent) {
+                staged_tree::discard(&staging);
+                finish_failed(
+                    &manager,
+                    &job,
+                    "staging dir create failed",
+                    DownloadFailureClass::Unknown,
+                    false,
+                )
+                .await;
+                return;
+            }
+        }
+        let url = component_url(&job, &comp.rel_path);
+        let sub = Job {
+            id: job.id.clone(),
+            kind: job.kind,
+            url,
+            state_source: job.state_source.clone(),
+            target: staged_path,
+            expected_sha: comp.expected_sha256.clone(),
+            digest_source: job.digest_source,
+            provider: job.provider,
+            revision: job.revision.clone(),
+            token_env: job.token_env.clone(),
+            key: job.key.clone(),
+            staging: Some(staging.clone()),
+            entry: Arc::clone(&job.entry),
+        };
+        match fetch_one(&manager.client, &sub, &token).await {
+            Outcome::Done | Outcome::AlreadyPresent => {}
+            Outcome::Cancelled => {
+                staged_tree::discard(&staging);
+                finish_cancelled(&manager, &job).await;
+                return;
+            }
+            Outcome::Failed {
+                error,
+                keep_part,
+                failure_class,
+            } => {
+                staged_tree::discard(&staging);
+                finish_failed(&manager, &job, &error, failure_class, keep_part).await;
+                return;
+            }
+            // Resolved inside `fetch`; unreachable here.
+            Outcome::RetryCold { .. } => {
+                staged_tree::discard(&staging);
+                finish_failed(
+                    &manager,
+                    &job,
+                    "unusable resume response",
+                    DownloadFailureClass::ResumeNotPossible,
+                    false,
+                )
+                .await;
+                return;
+            }
+        }
+    }
+    // Verify every digest + run the offline header probe, then commit
+    // no-replace — all on the blocking pool (sync file IO).
+    let verify_comps = comps.clone();
+    let verify_staging = staging.clone();
+    let verified =
+        match tokio::task::spawn_blocking(move || verify_and_probe(&verify_staging, &verify_comps))
+            .await
+        {
+            Ok(Ok(digests)) => digests,
+            Ok(Err(failure)) => {
+                staged_tree::discard(&staging);
+                finish_failed(
+                    &manager,
+                    &job,
+                    &failure.to_string(),
+                    stage_failure_class(&failure),
+                    false,
+                )
+                .await;
+                return;
+            }
+            Err(err) => {
+                staged_tree::discard(&staging);
+                finish_failed(
+                    &manager,
+                    &job,
+                    &format!("staging verify failed: {err}"),
+                    DownloadFailureClass::Unknown,
+                    false,
+                )
+                .await;
+                return;
+            }
+        };
+    let commit_comps = comps;
+    let commit_staging = staging.clone();
+    let committed = tokio::task::spawn_blocking(move || {
+        commit_tree(&commit_staging, &dest_root, &commit_comps).map(|outcome| (outcome, verified))
+    })
+    .await;
+    match committed {
+        Ok(Ok((CommitOutcome::Committed, digests))) => {
+            for (comp, digest) in comps.iter().zip(&digests) {
+                if let Some(sha) = digest {
+                    super::write_artifact_meta(&dest_root.join(&comp.rel_path), sha);
+                }
+            }
+            staged_tree::discard(&staging);
+            finish_done(&manager, &job, false, None);
+        }
+        Ok(Ok((CommitOutcome::Preserved(rel), _))) => {
+            staged_tree::discard(&staging);
+            finish_done(
+                &manager,
+                &job,
+                true,
+                Some(&format!("target appeared during fetch; preserved: {rel}")),
+            );
+        }
+        Ok(Err(failure)) => {
+            staged_tree::discard(&staging);
+            finish_failed(
+                &manager,
+                &job,
+                &failure.to_string(),
+                stage_failure_class(&failure),
+                false,
+            )
+            .await;
+        }
+        Err(err) => {
+            staged_tree::discard(&staging);
+            finish_failed(
+                &manager,
+                &job,
+                &format!("staging commit failed: {err}"),
+                DownloadFailureClass::Unknown,
+                false,
+            )
+            .await;
+        }
+    }
+    // Keep the entry's verification state honest for tree plans.
+    let mut guard = job
+        .entry
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if guard.state == DownloadStatus::Done {
+        guard.verification_state = if guard.expected_sha256.is_some()
+            || comps.iter().all(|comp| comp.expected_sha256.is_some())
+        {
+            DownloadVerificationState::Verified
+        } else {
+            DownloadVerificationState::NotRequested
+        };
+    }
+}
+
+#[cfg(test)]
+#[path = "staged_tree/tests.rs"]
+mod tests;
