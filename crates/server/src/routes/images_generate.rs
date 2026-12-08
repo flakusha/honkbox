@@ -848,12 +848,21 @@ pub(crate) async fn post_images_generations(
             return super::openai_error_response(status, message, Some(code));
         }
     };
-    let slug: String = match req
+    let raw_model = req
         .model
         .as_deref()
         .map(str::trim)
-        .filter(|m| !m.is_empty())
+        .filter(|m| !m.is_empty());
+    // Prepare gate on the RAW model hint: a slug with an in-flight
+    // download is refused 503 before resolution, lease or job record
+    // (TASK-model-component-prepare-gate).
+    if let Some(model) = raw_model
+        && let Err((status, message)) =
+            super::chat_prep::deps_ready(&config, std::slice::from_ref(&model))
     {
+        return super::openai_error_response(status, message, Some("deps_downloading"));
+    }
+    let slug: String = match raw_model {
         Some(model) => match resolve_sd_model(model, &catalog) {
             Some(slug) => slug.to_owned(),
             None => {
@@ -905,11 +914,6 @@ pub(crate) async fn post_images_generations(
     // `sd_cancel_generation` (a per-image flag bridges the token into the
     // pipeline seam). Admission comes FIRST: a 429 has no registered job,
     // no lifecycle events and no X-Job-Id.
-    // Prepare gate: refuse with a typed 503 before the lease or any job
-    // record exists (TASK-model-component-prepare-gate).
-    if let Err((status, message)) = super::chat_prep::deps_ready(&config, &slug) {
-        return super::openai_error_response(status, message, None);
-    }
     let (lease, job) = match admit_then_register(
         crate::jobs_registry::global(),
         crate::admission::acquire(honkbox_residency::ResourceKind::Sd).await,

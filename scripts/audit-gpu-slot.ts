@@ -66,6 +66,10 @@ const GATED_BEFORE_SLOT: Record<string, string> = {
   // parsing, before a job is registered or the slot is touched (the test
   // pins the absent X-Job-Id).
   "salvo_middleware.rs:salvo_openscad_malformed_json_uses_the_typed_error_envelope": "x-job-id",
+  // The prepare gate refuses a model whose download is still in flight
+  // BEFORE resolution, admission or registration; the test pins the
+  // absent X-Job-Id and the empty /v1/jobs registry.
+  "download_contract_http.rs:prepare_gate_refuses_downloading_slug_before_any_job": "x-job-id",
   "recognition.rs:barcode_round_trip_recovers_payload": "x-job-id",
   "recognition.rs:unknown_engine_is_a_named_501": "x-job-id",
   "recognition.rs:vlm_engine_without_vision_model_is_named_501": "x-job-id",

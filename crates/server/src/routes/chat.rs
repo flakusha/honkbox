@@ -85,6 +85,10 @@ pub(crate) async fn post_chat(
     // Aliases resolve to their owning registry slug; the swap manager and
     // the worker both key on the slug (an unresolved value is the
     // startup-configured model, same as before aliases existed).
+    // Prepare gate on the RAW model string: a slug with an in-flight
+    // download is refused 503 before resolution, lease or job record
+    // (TASK-model-component-prepare-gate).
+    super::chat_prep::deps_ready(&config, &[req.model.as_str()])?;
     let slug = super::resolve_model_slug(&req.model, &catalog)
         .map_or_else(|| req.model.clone(), str::to_owned);
     // Chat-capability parity with the completions gate: a catalog entry
@@ -143,8 +147,6 @@ pub(crate) async fn post_chat(
     // X-Job-Id), and the admission error is returned explicitly rather
     // than with `?`. The blocking FFI call itself is not interruptible —
     // the cancel token is marked but never checked here.
-    // Prepare gate: refuse before the lease or any job record exists.
-    super::chat_prep::deps_ready(&config, &slug)?;
     let (lease, job) = match admit_then_register(
         crate::jobs_registry::global(),
         crate::admission::acquire(honkbox_residency::ResourceKind::Llm).await,
@@ -342,6 +344,10 @@ pub(crate) async fn post_chat_stream(
     super::validate_model(Some(&req.model), config.llm_model.as_deref(), &catalog)
         .map_err(|msg| (StatusCode::BAD_REQUEST, msg))?;
     // Alias → owning slug (same contract as `post_chat`).
+    // Prepare gate on the RAW model string: a slug with an in-flight
+    // download is refused 503 before resolution, lease or job record
+    // (TASK-model-component-prepare-gate).
+    super::chat_prep::deps_ready(&config, &[req.model.as_str()])?;
     let slug = super::resolve_model_slug(&req.model, &catalog)
         .map_or_else(|| req.model.clone(), str::to_owned);
     // Chat-capability parity with the completions gate (see `post_chat`).
@@ -405,8 +411,6 @@ pub(crate) async fn post_chat_stream(
     // queue (REQ-6 Option A on top: a busy slot grants one bounded wait),
     // before the handler returns the SSE body. A rejection short-circuits
     // as a plain 429 with no registered job and no X-Job-Id.
-    // Prepare gate: refuse before the lease or any job record exists.
-    super::chat_prep::deps_ready(&config, &slug)?;
     let (lease, job) = match admit_then_register(
         crate::jobs_registry::global(),
         crate::admission::acquire(honkbox_residency::ResourceKind::Llm).await,

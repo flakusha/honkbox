@@ -199,11 +199,17 @@ pub(super) fn admit_then_register(
 }
 
 /// The model-component prepare gate (`TASK-model-component-prepare-gate`):
-/// refuse with a typed `deps_downloading` 503 naming the missing / still-
-/// downloading slugs BEFORE the GPU lease is taken or a job record is
-/// created. Called by every admitting route right ahead of
-/// [`admit_then_register`]; no new HTTP route and no registry entry.
-pub(super) fn deps_ready(config: &AppConfig, slug: &str) -> Result<(), (StatusCode, String)> {
+/// refuse with a typed `deps_downloading` 503 naming the still-downloading
+/// slugs BEFORE the GPU lease is taken or a job record is created. Called
+/// on the RAW client model string (alias unresolved) ahead of catalog
+/// resolution, and on the resolved slug ahead of admission. A slug that is
+/// merely MISSING (neither installed nor downloading) passes through: the
+/// route's own unknown-model refusal is the honest answer there. No new
+/// HTTP route, no registry entry on refusal.
+pub(super) fn deps_ready(
+    config: &AppConfig,
+    candidates: &[&str],
+) -> Result<(), (StatusCode, String)> {
     let catalog = config.catalog.read().map_err(|_| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -212,10 +218,15 @@ pub(super) fn deps_ready(config: &AppConfig, slug: &str) -> Result<(), (StatusCo
     })?;
     let snapshot = Arc::clone(&*catalog);
     drop(catalog);
-    config
-        .downloads
-        .check_model_ready(std::slice::from_ref(&slug), &snapshot)
-        .map_err(|deps| (StatusCode::SERVICE_UNAVAILABLE, deps.to_string()))
+    match config.downloads.check_model_ready(candidates, &snapshot) {
+        Ok(()) => Ok(()),
+        Err(deps) if !deps.downloading.is_empty() => {
+            Err((StatusCode::SERVICE_UNAVAILABLE, deps.to_string()))
+        }
+        // Missing-only: leave the refusal shape to the route's model
+        // resolution (unknown-model 400/404).
+        Err(_) => Ok(()),
+    }
 }
 
 /// REQ-8: image content on a model without a projector. Vision capability
