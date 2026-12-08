@@ -126,9 +126,8 @@ pub enum GgufValue {
     Bool(bool),
     /// UTF-8 string value.
     String(String),
-    /// Array declaration: element type and element count. Elements are
-    /// parsed and bounded but not retained; tokenizer interpretation is a
-    /// separate seam.
+    /// Array declaration: element type and element count. Values are
+    /// materialized on demand by [`GgufMap::read_array`].
     Array {
         /// Declared element type (`Array` for nested arrays).
         elem_type: GgufType,
@@ -189,6 +188,7 @@ pub struct GgufMap {
     version: u32,
     data_start: u64,
     file_len: u64,
+    arrays: BTreeMap<String, u64>,
 }
 
 /// ggml type ID → (values per block, bytes per block).
@@ -318,6 +318,23 @@ impl Bounded<'_> {
         String::from_utf8(bytes).map_err(|_| super::invalid(format!("GGUF: {ctx}: invalid UTF-8")))
     }
 
+    /// Array element type and count from the prologue at the current offset.
+    fn array_header(&mut self, depth: u8, ctx: &str) -> io::Result<(GgufType, u64, usize)> {
+        if depth >= MAX_ARRAY_DEPTH {
+            return Err(super::invalid(format!(
+                "GGUF: {ctx}: array nesting exceeds {MAX_ARRAY_DEPTH} levels"
+            )));
+        }
+        let elem_id = self.u32(ctx)?;
+        let elem_type = GgufType::from_id(elem_id).ok_or_else(|| {
+            super::invalid(format!("GGUF: {ctx}: unsupported array type {elem_id}"))
+        })?;
+        let count = self.u64(ctx)?;
+        let count_usize = usize::try_from(count)
+            .map_err(|_| super::invalid(format!("GGUF: {ctx}: array count exceeds usize")))?;
+        Ok((elem_type, count, count_usize))
+    }
+
     /// Read one value, checking array counts against the remaining budget
     /// before entering a loop or reserving memory.
     fn value(&mut self, kind: GgufType, depth: u8, ctx: &str) -> io::Result<GgufValue> {
@@ -340,19 +357,7 @@ impl Bounded<'_> {
             }
             GgufType::String => GgufValue::String(self.string(ctx)?),
             GgufType::Array => {
-                if depth >= MAX_ARRAY_DEPTH {
-                    return Err(super::invalid(format!(
-                        "GGUF: {ctx}: array nesting exceeds {MAX_ARRAY_DEPTH} levels"
-                    )));
-                }
-                let elem_id = self.u32(ctx)?;
-                let elem_type = GgufType::from_id(elem_id).ok_or_else(|| {
-                    super::invalid(format!("GGUF: {ctx}: unsupported array type {elem_id}"))
-                })?;
-                let count = self.u64(ctx)?;
-                let count_usize = usize::try_from(count).map_err(|_| {
-                    super::invalid(format!("GGUF: {ctx}: array count exceeds usize"))
-                })?;
+                let (elem_type, count, count_usize) = self.array_header(depth, ctx)?;
                 if let Some(width) = elem_type.width() {
                     let bytes = width.checked_mul(count).ok_or_else(|| {
                         super::invalid(format!("GGUF: {ctx}: array byte size overflow"))
@@ -438,6 +443,7 @@ impl GgufMap {
             .map_err(|_| super::invalid("GGUF: tensor count exceeds usize"))?;
 
         let mut metadata = BTreeMap::new();
+        let mut arrays = BTreeMap::new();
         for _ in 0..kv_count {
             let key = reader.string("metadata key")?;
             validate_key(&key, "metadata key")?;
@@ -451,6 +457,9 @@ impl GgufMap {
             let kind = GgufType::from_id(type_id).ok_or_else(|| {
                 super::invalid(format!("GGUF: {ctx}: unsupported type {type_id}"))
             })?;
+            if kind == GgufType::Array {
+                arrays.insert(key.clone(), reader.pos);
+            }
             let value = reader.value(kind, 0, &ctx)?;
             metadata.insert(key, value);
         }
@@ -581,6 +590,7 @@ impl GgufMap {
 
         Ok(Self {
             metadata,
+            arrays,
             tensors,
             architecture,
             alignment,
@@ -645,6 +655,37 @@ impl GgufMap {
     /// Look up one metadata value by exact key.
     pub fn get_metadata(&self, key: &str) -> Option<&GgufValue> {
         self.metadata.get(key)
+    }
+
+    /// Materialize one array-valued metadata key from `path`. [`Self::read`]
+    /// bounds and skips array elements; this seeks back to the declaration.
+    /// `None` when `key` is absent or not an array; nested arrays come back
+    /// as bare declarations.
+    pub fn read_array(&self, path: &Path, key: &str) -> io::Result<Option<Vec<GgufValue>>> {
+        let Some(offset) = self.arrays.get(key) else {
+            return Ok(None);
+        };
+        if std::fs::metadata(path)?.len() != self.file_len {
+            return Err(super::invalid("GGUF: file length changed since read"));
+        }
+        let mut file = std::fs::File::open(path)?;
+        file.seek(SeekFrom::Start(*offset))?;
+        let mut reader = Bounded {
+            file: &mut file,
+            pos: *offset,
+            file_len: self.file_len,
+            budget: self.data_start.saturating_sub(*offset),
+        };
+        let ctx = format!("metadata '{key}'");
+        let (elem_type, _, count) = reader.array_header(0, &ctx)?;
+        let mut values = Vec::new();
+        values.try_reserve_exact(count).map_err(|_| {
+            super::invalid(format!("GGUF: {ctx}: array count exceeds available memory"))
+        })?;
+        for _ in 0..count {
+            values.push(reader.value(elem_type, 1, &ctx)?);
+        }
+        Ok(Some(values))
     }
 
     /// Read a typed `<architecture>.<field>` integer (uint32/uint64 only).

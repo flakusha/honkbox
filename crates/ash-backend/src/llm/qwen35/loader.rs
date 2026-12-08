@@ -18,9 +18,9 @@
 //! `output_norm` and the optional untied `output`. `ffn_gate` + `ffn_up` are
 //! fused into the reference's `[hidden, 2 * ffn_width]` projection.
 //!
-//! The tokenizer is not derived from GGUF vocab/merges arrays (the `gpt2` BPE
-//! array reader is not implemented). A self-contained bundle instead stores the
-//! caller-supplied assets as two string metadata keys:
+//! The tokenizer comes from the GGUF's `tokenizer.ggml.*` arrays (`gpt2` byte
+//! BPE, `pre = "qwen35"`, via [`BpeAsset`]). A self-contained test bundle
+//! without them stores the assets as two string metadata keys:
 //! `honkbox.ash.tokenizer` ([`UnigramAsset`] JSON) and
 //! `honkbox.ash.tokenizer_metadata` ([`TokenizerMetadata`] JSON).
 
@@ -29,7 +29,9 @@ use crate::llm::qwen35::{
     Qwen35AttentionWeights, Qwen35DenseWeights, Qwen35GdnWeights, Qwen35Geometry,
     Qwen35LayerWeights,
 };
-use crate::tokenizer::{Tokenizer, TokenizerMetadata, UnigramAsset};
+use crate::tokenizer::{
+    BpeAsset, PreTokenizer, SpecialTokenMeta, TokenType, Tokenizer, TokenizerMetadata, UnigramAsset,
+};
 use honkbox_llm_worker::LlmError;
 use std::path::Path;
 
@@ -143,8 +145,142 @@ fn float(map: &GgufMap, path: &Path, field: &str) -> Result<f32, LlmError> {
     }
 }
 
-/// Read the bundle's tokenizer from its two metadata keys.
-pub fn read_tokenizer(map: &GgufMap) -> Result<Qwen35Tokenizer, LlmError> {
+/// `tokenizer.ggml.tokens`: vocabulary pieces in ID order.
+pub const TOKENS_KEY: &str = "tokenizer.ggml.tokens";
+/// `tokenizer.ggml.merges`: merge rows in rank order.
+pub const MERGES_KEY: &str = "tokenizer.ggml.merges";
+/// `tokenizer.ggml.token_type`: `llama_token_type` per ID.
+pub const TOKEN_TYPE_KEY: &str = "tokenizer.ggml.token_type";
+
+/// Special-token IDs llama.cpp reads from architecture-independent keys.
+const SPECIAL_KEYS: [(&str, &str); 3] = [
+    ("eos", "tokenizer.ggml.eos_token_id"),
+    ("bos", "tokenizer.ggml.bos_token_id"),
+    ("unk", "tokenizer.ggml.unknown_token_id"),
+];
+
+/// Read the tokenizer: the GGUF's own `tokenizer.ggml.*` arrays when present,
+/// otherwise the self-contained bundle keys.
+pub fn read_tokenizer(map: &GgufMap, path: &Path) -> Result<Qwen35Tokenizer, LlmError> {
+    match string_array(path, map, TOKENS_KEY)? {
+        Some(tokens) => read_tokenizer_arrays(path, map, tokens),
+        None => read_tokenizer_bundle(map),
+    }
+}
+
+fn metadata_error(key: &str, detail: impl std::fmt::Display) -> LlmError {
+    LlmError::Load(format!("ash-llm: metadata '{key}' {detail}"))
+}
+
+fn text_metadata<'a>(map: &'a GgufMap, key: &str) -> Result<Option<&'a str>, LlmError> {
+    match map.get_metadata(key) {
+        None => Ok(None),
+        Some(GgufValue::String(value)) => Ok(Some(value.as_str())),
+        Some(_) => Err(metadata_error(key, "must be a string")),
+    }
+}
+
+fn string_array(path: &Path, map: &GgufMap, key: &str) -> Result<Option<Vec<String>>, LlmError> {
+    match map.get_metadata(key) {
+        None => return Ok(None),
+        Some(GgufValue::Array { .. }) => {}
+        Some(_) => return Err(metadata_error(key, "must be an array")),
+    }
+    map.read_array(path, key)
+        .map_err(|error| load_error(path, error))?
+        .map(|values| {
+            values
+                .into_iter()
+                .map(|value| match value {
+                    GgufValue::String(text) => Ok(text),
+                    _ => Err(metadata_error(key, "must hold strings")),
+                })
+                .collect()
+        })
+        .transpose()
+}
+
+fn token_types(path: &Path, map: &GgufMap) -> Result<Vec<TokenType>, LlmError> {
+    match map.get_metadata(TOKEN_TYPE_KEY) {
+        None => return Ok(Vec::new()),
+        Some(GgufValue::Array { .. }) => {}
+        Some(_) => return Err(metadata_error(TOKEN_TYPE_KEY, "must be an array")),
+    }
+    let Some(values) = map
+        .read_array(path, TOKEN_TYPE_KEY)
+        .map_err(|error| load_error(path, error))?
+    else {
+        return Ok(Vec::new());
+    };
+    values
+        .into_iter()
+        .map(|value| match value {
+            GgufValue::Int32(kind) => TokenType::from_gguf(kind).ok_or_else(|| {
+                metadata_error(
+                    TOKEN_TYPE_KEY,
+                    format!("holds {kind}, not a llama_token_type"),
+                )
+            }),
+            _ => Err(metadata_error(TOKEN_TYPE_KEY, "must hold int32 values")),
+        })
+        .collect()
+}
+
+fn read_tokenizer_arrays(
+    path: &Path,
+    map: &GgufMap,
+    tokens: Vec<String>,
+) -> Result<Qwen35Tokenizer, LlmError> {
+    const MODEL_KEY: &str = "tokenizer.ggml.model";
+    const PRE_KEY: &str = "tokenizer.ggml.pre";
+    let model = text_metadata(map, MODEL_KEY)?.unwrap_or_default();
+    if model != "gpt2" {
+        return Err(metadata_error(
+            MODEL_KEY,
+            format!("'{model}' is not 'gpt2'"),
+        ));
+    }
+    let pre = text_metadata(map, PRE_KEY)?.unwrap_or_default();
+    if pre != ARCHITECTURE {
+        return Err(metadata_error(
+            PRE_KEY,
+            format!("'{pre}' is not '{ARCHITECTURE}'"),
+        ));
+    }
+    let merges = string_array(path, map, MERGES_KEY)?
+        .ok_or_else(|| metadata_error(MERGES_KEY, "missing"))?;
+    let mut specials = Vec::new();
+    for (name, key) in SPECIAL_KEYS {
+        if let Some(GgufValue::Uint32(id)) = map.get_metadata(key) {
+            specials.push(SpecialTokenMeta {
+                name: name.to_owned(),
+                id: *id,
+            });
+        }
+    }
+    let asset = BpeAsset {
+        tokens,
+        merges,
+        token_types: token_types(path, map)?,
+    };
+    let metadata = TokenizerMetadata {
+        specials,
+        pre_tokenizer: Some(PreTokenizer::Qwen35),
+        ..TokenizerMetadata::default()
+    };
+    let tokenizer = Tokenizer::qwen35_bpe(asset, metadata)
+        .map_err(|error| LlmError::Load(format!("ash-llm: {error}")))?;
+    let eos = tokenizer
+        .special_id("eos")
+        .ok_or_else(|| metadata_error("tokenizer.ggml.eos_token_id", "missing"))?;
+    Ok(Qwen35Tokenizer {
+        tokenizer,
+        eos: vec![eos],
+    })
+}
+
+/// Read a self-contained bundle's tokenizer from its two metadata keys.
+fn read_tokenizer_bundle(map: &GgufMap) -> Result<Qwen35Tokenizer, LlmError> {
     let string = |key: &str| -> Result<&str, LlmError> {
         match map.get_metadata(key) {
             Some(GgufValue::String(value)) => Ok(value),
@@ -152,9 +288,9 @@ pub fn read_tokenizer(map: &GgufMap) -> Result<Qwen35Tokenizer, LlmError> {
                 "ash-llm: metadata '{key}' must be a string"
             ))),
             None => Err(LlmError::Load(format!(
-                "ash-llm: no tokenizer in this GGUF ('{key}' missing); the GGUF BPE \
-                 vocab/merges array reader is not implemented, a self-contained bundle \
-                 must carry '{TOKENIZER_ASSET_KEY}' and '{TOKENIZER_METADATA_KEY}'"
+                "ash-llm: no tokenizer in this GGUF: it carries neither '{TOKENS_KEY}' nor a \
+             self-contained bundle ('{key}' missing); a bundle must carry \
+             '{TOKENIZER_ASSET_KEY}' and '{TOKENIZER_METADATA_KEY}'"
             ))),
         }
     };
@@ -337,5 +473,8 @@ pub fn load(path: &Path) -> Result<(Qwen35Model, Qwen35Tokenizer), LlmError> {
         final_norm: values(path, &map, "output_norm.weight", &[hidden])?,
         output_head,
     };
-    Ok((Qwen35Model { geometry, weights }, read_tokenizer(&map)?))
+    Ok((
+        Qwen35Model { geometry, weights },
+        read_tokenizer(&map, path)?,
+    ))
 }

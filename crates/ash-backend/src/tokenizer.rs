@@ -9,6 +9,12 @@
 //!
 //! ponytail: deterministic built-in declarative templates, not a Jinja engine.
 
+mod gguf_bpe;
+mod qwen35;
+mod unicode;
+mod unicode_data;
+pub use gguf_bpe::{BpeAsset, TokenType};
+
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -133,6 +139,11 @@ pub enum PreTokenizer {
     Lfm2,
     /// Raw string matched at UTF-8 character boundaries.
     Unicode,
+    /// `tokenizer.ggml.pre = "qwen35"`: the llama.cpp
+    /// `unicode_regex_split_custom_qwen35` rules over codepoints
+    /// (contractions, letter/mark runs, single digits, punctuation with an
+    /// optional leading space, whitespace runs).
+    Qwen35,
 }
 
 /// Special token declaration resolved against the caller's vocabulary.
@@ -225,6 +236,10 @@ fn malformed(message: impl Into<String>) -> TokenizerError {
     TokenizerError::MalformedAsset(message.into())
 }
 
+fn bytes_to_text(bytes: Vec<u8>) -> Result<String, TokenizerError> {
+    String::from_utf8(bytes).map_err(|error| TokenizerError::InvalidUtf8(error.into_bytes()))
+}
+
 /// GPT-2/CLIP byte→unicode table, derived from the published algorithm.
 fn byte_to_unicode(byte: u8) -> char {
     let visible = (b'!'..=b'~')
@@ -264,6 +279,11 @@ struct ByteBpe {
     byte_tokens: HashMap<char, u32>,
     alphabet: HashMap<char, u8>,
     end_of_word: Option<&'static str>,
+    /// GGUF `token_type` per ID; `None` for JSON vocabularies.
+    kinds: Option<Vec<TokenType>>,
+    /// GGUF special pieces longest first as `(id, text, class)`; `None` for
+    /// JSON vocabularies.
+    specials: Option<Vec<(u32, String, TokenType)>>,
 }
 
 impl ByteBpe {
@@ -318,6 +338,8 @@ impl ByteBpe {
             byte_tokens,
             alphabet,
             end_of_word,
+            kinds: None,
+            specials: None,
         })
     }
 
@@ -460,7 +482,8 @@ impl ByteBpe {
         Ok((ids, spans))
     }
 
-    fn decode(&self, ids: &[u32]) -> Result<String, TokenizerError> {
+    /// The pieces of `ids` as bytes; the byte alphabet maps every character back.
+    fn decode_bytes(&self, ids: &[u32]) -> Result<Vec<u8>, TokenizerError> {
         let mut bytes = Vec::new();
         for id in ids {
             let token = self.reverse.get(id).ok_or(TokenizerError::UnknownId(*id))?;
@@ -476,7 +499,7 @@ impl ByteBpe {
                 bytes.push(byte);
             }
         }
-        String::from_utf8(bytes).map_err(|e| TokenizerError::InvalidUtf8(e.into_bytes()))
+        Ok(bytes)
     }
 }
 
@@ -616,15 +639,15 @@ impl Unigram {
         Ok((ids, spans))
     }
 
-    fn decode(&self, ids: &[u32]) -> Result<String, TokenizerError> {
-        let mut out = String::new();
+    fn decode_bytes(&self, ids: &[u32]) -> Result<Vec<u8>, TokenizerError> {
+        let mut out = Vec::new();
         for id in ids {
             let index = usize::try_from(*id).map_err(|_| TokenizerError::UnknownId(*id))?;
             let token = self
                 .tokens
                 .get(index)
                 .ok_or(TokenizerError::UnknownId(*id))?;
-            out.push_str(token);
+            out.extend_from_slice(token.as_bytes());
         }
         Ok(out)
     }
@@ -661,6 +684,15 @@ fn default_pre_tokenizer(profile: TokenizerProfile) -> PreTokenizer {
         TokenizerProfile::Clip => PreTokenizer::Clip,
         TokenizerProfile::Lfm2 => PreTokenizer::Lfm2,
         TokenizerProfile::Gemma | TokenizerProfile::Qwen35 => PreTokenizer::Unicode,
+    }
+}
+
+/// A GGUF byte-BPE vocabulary always splits with the `qwen35` pre-tokenizer;
+/// every other model follows its profile default.
+fn expected_pre_tokenizer(profile: TokenizerProfile, model: &Model) -> PreTokenizer {
+    match model {
+        Model::ByteBpe(core) if core.is_gguf() => PreTokenizer::Qwen35,
+        _ => default_pre_tokenizer(profile),
     }
 }
 
@@ -801,6 +833,20 @@ impl Tokenizer {
         Self::build(TokenizerProfile::Qwen35, Model::Unigram(model), &metadata)
     }
 
+    /// Build the Qwen3.5 profile from the `tokenizer.ggml.*` arrays of a real
+    /// GGUF: GPT-2 byte BPE with the `qwen35` pre-tokenizer (see [`BpeAsset`]).
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "public constructor takes owned metadata to keep the established API stable"
+    )]
+    pub fn qwen35_bpe(
+        asset: BpeAsset,
+        metadata: TokenizerMetadata,
+    ) -> Result<Self, TokenizerError> {
+        let model = ByteBpe::from_gguf(asset)?;
+        Self::build(TokenizerProfile::Qwen35, Model::ByteBpe(model), &metadata)
+    }
+
     fn build(
         profile: TokenizerProfile,
         model: Model,
@@ -817,10 +863,9 @@ impl Tokenizer {
         if metadata.media {
             return Err(TokenizerError::UnsupportedFeature("media".to_owned()));
         }
-        let pre_token = metadata
-            .pre_tokenizer
-            .unwrap_or_else(|| default_pre_tokenizer(profile));
-        if pre_token != default_pre_tokenizer(profile) {
+        let expected = expected_pre_tokenizer(profile, &model);
+        let pre_token = metadata.pre_tokenizer.unwrap_or(expected);
+        if pre_token != expected {
             return Err(TokenizerError::UnsupportedField("pre_tokenizer".to_owned()));
         }
         let mut specials = HashMap::new();
@@ -883,8 +928,29 @@ impl Tokenizer {
     /// Encode raw text; BOS/EOS are injected only under profile policy.
     /// Over-limit input returns [`TokenizerError::TooLong`], never truncation.
     pub fn encode(&self, text: &str, limit: usize) -> Result<Encoded, TokenizerError> {
-        let pieces = self.split(text);
-        let (mut ids, mut spans) = self.encode_raw(&pieces)?;
+        let (ids, spans) = self.encode_text(text, false)?;
+        self.inject(text, ids, spans, limit)
+    }
+
+    /// Encode raw text with control and unknown pieces parsed as tokens, the
+    /// way llama.cpp tokenizes a prompt with `parse_special` on. Other
+    /// profiles behave exactly like [`Tokenizer::encode`].
+    pub fn encode_with_specials(
+        &self,
+        text: &str,
+        limit: usize,
+    ) -> Result<Encoded, TokenizerError> {
+        let (ids, spans) = self.encode_text(text, true)?;
+        self.inject(text, ids, spans, limit)
+    }
+
+    fn inject(
+        &self,
+        text: &str,
+        mut ids: Vec<u32>,
+        mut spans: Vec<Range<usize>>,
+        limit: usize,
+    ) -> Result<Encoded, TokenizerError> {
         let (bos, eos) = injection(self.profile);
         if let Some(name) = bos {
             let id = self.special(name)?;
@@ -899,11 +965,36 @@ impl Tokenizer {
         Self::finish(ids, spans, limit)
     }
 
+    fn encode_text(
+        &self,
+        text: &str,
+        parse_control: bool,
+    ) -> Result<(Vec<u32>, Vec<Range<usize>>), TokenizerError> {
+        match (&self.model, self.pre_token) {
+            // A GGUF byte-BPE vocabulary partitions specials and splits
+            // itself; the profile pre-tokenizer is not applied again.
+            (Model::ByteBpe(model), PreTokenizer::Qwen35) => {
+                model.encode_typed(text, parse_control)
+            }
+            _ => self.encode_raw(&self.split(text)),
+        }
+    }
+
     /// Decode IDs strictly: out-of-range IDs and invalid UTF-8 are named failures.
+    /// A GGUF vocabulary renders control and unknown pieces as nothing
+    /// (llama.cpp `token_to_piece`, specials off).
     pub fn decode(&self, ids: &[u32]) -> Result<String, TokenizerError> {
+        bytes_to_text(self.decode_bytes(ids)?)
+    }
+
+    /// The pieces of `ids` as bytes, before UTF-8 assembly: a caller that
+    /// decodes one token at a time must hold back an incomplete codepoint
+    /// until its remaining bytes arrive.
+    pub fn decode_bytes(&self, ids: &[u32]) -> Result<Vec<u8>, TokenizerError> {
         match &self.model {
-            Model::ByteBpe(model) => model.decode(ids),
-            Model::Unigram(model) => model.decode(ids),
+            Model::ByteBpe(model) if model.is_gguf() => model.decode_typed(ids),
+            Model::ByteBpe(model) => model.decode_bytes(ids),
+            Model::Unigram(model) => model.decode_bytes(ids),
         }
     }
 
@@ -943,8 +1034,7 @@ impl Tokenizer {
                     cursor += width;
                 }
                 Part::Text(content) => {
-                    let pieces = self.split(content);
-                    let (part_ids, part_spans) = self.encode_raw(&pieces)?;
+                    let (part_ids, part_spans) = self.encode_text(content, false)?;
                     for (id, span) in part_ids.into_iter().zip(part_spans) {
                         ids.push(id);
                         spans.push(span.start + cursor..span.end + cursor);
@@ -968,6 +1058,7 @@ impl Tokenizer {
             }
             PreTokenizer::Lfm2 => ByteBpe::pieces(text, true),
             PreTokenizer::Unicode => vec![text.to_owned()],
+            PreTokenizer::Qwen35 => vec![text.to_owned()],
         }
     }
 
