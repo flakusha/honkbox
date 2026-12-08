@@ -548,8 +548,7 @@ mod tests {
         );
         let report = |run: &BlockTrace| {
             first_divergence("one", &run.blocks, &golden.blocks)
-                .map(|divergence| divergence.to_string())
-                .unwrap_or_default()
+                .map_or_default(|divergence| divergence.to_string())
         };
         assert_eq!(
             report(&run),

@@ -397,7 +397,7 @@ fn stub_unknown_tool_is_named_refusal_not_first_tool() {
     let stream_error = llm
         .complete_stream(&request, &mut |piece| pieces.push(piece.to_owned()))
         .expect_err("stream must refuse too");
-    assert_eq!(pieces, Vec::new());
+    assert_eq!(pieces, Vec::<String>::new());
     assert!(format!("{stream_error}").contains("missing_tool"));
 }
 

@@ -14,7 +14,10 @@ fn table(n: usize, max_history: usize, stream: &[Token]) -> NgramTable {
 fn suffix_lookup_uses_first_seen_candidate_order() {
     let table = table(2, 8, &[1, 2, 3, 1, 2, 4, 1, 2, 3, 5, 6, 7]);
     assert_eq!(table.candidates(&[1, 2]).expect("known suffix"), &[3, 4]);
-    assert_eq!(table.candidates(&[1, 3]).expect("unknown suffix"), &[]);
+    assert_eq!(
+        table.candidates(&[1, 3]).expect("unknown suffix"),
+        &[] as &[u32]
+    );
     assert!(matches!(
         table.candidates(&[1]),
         Err(LlmError::InvalidRequest(_))

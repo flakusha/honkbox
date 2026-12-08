@@ -99,7 +99,7 @@ impl GgufHeader {
         }
         for tensor in &self.tensors {
             push_string(&mut out, &tensor.name);
-            out.extend_from_slice(&(tensor.dims.len() as u32).to_le_bytes());
+            out.extend_from_slice(&u32::try_from(tensor.dims.len()).to_le_bytes());
             for dim in &tensor.dims {
                 out.extend_from_slice(&dim.to_le_bytes());
             }
@@ -115,7 +115,7 @@ impl GgufHeader {
     }
 }
 
-/// `Qwen4 35B-A3B` header shape (`ggml-org/Qwen4-35B-A3B-GGUF`, Q4_K_M split,
+/// `Qwen4 35B-A3B` header shape (`ggml-org/Qwen4-35B-A3B-GGUF`, `Q4_K_M` split,
 /// shard 1; ranged header read 2026-12-05): `qwen4exp`, 40 blocks, a 1 MiB
 /// context. Shard 1 of the published split is metadata-only, so the fixture
 /// carries no tensor infos either.
@@ -137,7 +137,7 @@ pub fn qwen4_35b_a3b_mtp_sidecar() -> GgufHeader {
         .tensor("output_norm.weight", &[2048])
 }
 
-/// `general.file_type` 15 is Q4_K_M and 2 is Q4_0.
+/// `general.file_type` 15 is `Q4_K_M` and 2 is `Q4_0`.
 fn qwen4exp(blocks: u32, file_type: u32, name: &str) -> GgufHeader {
     GgufHeader::new()
         .str("general.architecture", "qwen4exp")

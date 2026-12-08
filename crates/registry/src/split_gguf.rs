@@ -274,7 +274,7 @@ mod tests {
             50,
         )]);
         assert_eq!(lone.len(), 1);
-        assert!(lone[0].components.is_empty());
+        assert_eq!(lone[0].components.len(), 0);
 
         let err = parse_split_gguf_filename("family-7b.part1of3.gguf")
             .expect_err("non-llama.cpp convention must fail");

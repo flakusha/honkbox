@@ -74,7 +74,7 @@ fn qwen4exp_fixture_builds_deterministically() {
     let first = qwen4_35b_a3b();
     assert_eq!(first, qwen4_35b_a3b());
     assert!(first.bytes().starts_with(b"GGUF"));
-    assert!(first.tensors.is_empty());
+    assert_eq!(first.tensors.len(), 0);
     assert!(
         first
             .kvs
@@ -303,7 +303,7 @@ fn zero_nextn_layers_on_a_chat_model_is_not_a_draft() {
     assert_eq!(entries[0].kind, ModelKind::Llm);
 }
 
-/// Published DFlash2 sidecars declare `dflash` in the header; the `2` is
+/// Published `DFlash2` sidecars declare `dflash` in the header; the `2` is
 /// only in the file name, so the file-name token is the path under test.
 #[test]
 fn dflash2_file_name_token_classifies_as_draft() {
@@ -375,7 +375,7 @@ fn omni_mmproj_sibling_is_discovered_without_an_allowlist() {
     assert_eq!(
         chat.metadata.as_ref().and_then(|meta| match meta {
             ModelFileMetadata::Gguf(meta) => meta.context_length,
-            _ => None,
+            ModelFileMetadata::Safetensors(_) => None,
         }),
         Some(128_000)
     );
@@ -388,7 +388,7 @@ fn omni_mmproj_sibling_is_discovered_without_an_allowlist() {
 
 /// The four draft families in the spec-decode matrix all reach the worker
 /// as `SpeculativeDecoder` entries: Qwen4 sidecar by header evidence,
-/// Mistral/NVIDIA by arch id, DFlash2 by file-name token.
+/// Mistral/NVIDIA by arch id, `DFlash2` by file-name token.
 #[test]
 fn spec_decode_matrix_fixtures_all_classify_as_drafts() {
     let qwen4_mtp = qwen4_35b_a3b_mtp_sidecar().bytes();
