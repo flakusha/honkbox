@@ -23,13 +23,23 @@ fn request(provider: Option<DownloadProvider>) -> DownloadRequest {
 }
 
 #[test]
-fn reserved_providers_are_named_rejections() {
-    for provider in [DownloadProvider::ComfyuiNode, DownloadProvider::LlamaServer] {
-        let err = validate_provider(provider).expect_err("reserved");
-        assert!(err.to_string().contains("download_provider_reserved"));
+fn adapter_providers_fail_closed_on_unsupported_options() {
+    // `llama_server` honors the direct subset (its parsed spec maps onto
+    // the hf/direct plan shapes); `comfyui_node` additionally takes the
+    // manifest `path`. Everything else is a named rejection.
+    for (provider, option) in [
+        (DownloadProvider::LlamaServer, "revision"),
+        (DownloadProvider::LlamaServer, "allow_patterns"),
+        (DownloadProvider::ComfyuiNode, "revision"),
+        (DownloadProvider::ComfyuiNode, "expected_sha256"),
+    ] {
+        let err = provider_supports(provider, option).expect_err("refused");
+        assert!(err.to_string().contains(option), "{provider:?} {option}");
     }
-    assert!(validate_provider(DownloadProvider::Hf).is_ok());
-    assert!(validate_provider(DownloadProvider::Direct).is_ok());
+    assert!(provider_supports(DownloadProvider::Hf, "revision").is_ok());
+    assert!(provider_supports(DownloadProvider::LlamaServer, "expected_sha256").is_ok());
+    assert!(provider_supports(DownloadProvider::ComfyuiNode, "path").is_ok());
+    assert!(provider_supports(DownloadProvider::Direct, "token_env").is_ok());
 }
 
 #[test]
@@ -168,4 +178,22 @@ fn option_matrix_rejects_unsupported() {
     plain.destination_root = Some("sub".to_owned());
     assert!(validate_options(&plain, DownloadProvider::Direct).is_ok());
     assert!(validate_options(&plain, DownloadProvider::Hf).is_ok());
+}
+
+#[test]
+fn enospc_classifies_as_disk_full_with_actionable_message() {
+    // Raw errno 28 and the mapped ErrorKind both classify; other IO is not
+    // classified here.
+    let enospc = std::io::Error::from_raw_os_error(28);
+    assert_eq!(classify_io(&enospc), DownloadFailureClass::DiskFull);
+    let storage_full = std::io::Error::from(std::io::ErrorKind::StorageFull);
+    assert_eq!(classify_io(&storage_full), DownloadFailureClass::DiskFull);
+    let other = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+    assert_eq!(classify_io(&other), DownloadFailureClass::Unknown);
+    let message = disk_full_message();
+    assert!(message.contains("ENOSPC"));
+    assert!(
+        message.contains("resume"),
+        "message points at the resume path"
+    );
 }

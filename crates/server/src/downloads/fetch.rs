@@ -32,6 +32,15 @@ fn release_target(manager: &DownloadManager, key: &super::state::FlightKey, id: 
     }
 }
 
+/// Release every per-component single-flight mapping owned by this job
+/// (tree plans register one key per fetched component; shared-component
+/// joiners derive the same keys).
+fn release_component_keys(manager: &DownloadManager, job: &Job) {
+    for key in &job.component_keys {
+        release_target(manager, key, &job.id);
+    }
+}
+
 /// Field-write helper (locks are never held across IO).
 fn patch_entry(entry: &Arc<Mutex<Entry>>, patch: impl FnOnce(&mut Entry)) {
     let mut guard = entry
@@ -55,6 +64,7 @@ pub(super) async fn run_download(manager: Arc<DownloadManager>, job: Job) {
                 &manager,
                 &job,
                 &format!("download scheduler failed: {err}"),
+                DownloadFailureClass::Unknown,
                 true,
             )
             .await;
@@ -114,6 +124,7 @@ pub(super) fn finish_done(
     already_present: bool,
     reason: Option<&str>,
 ) {
+    release_component_keys(manager, job);
     release_target(manager, &job.key, &job.id);
     patch_entry(&job.entry, |e| {
         e.state = DownloadStatus::Done;
@@ -155,6 +166,7 @@ pub(super) async fn finish_failed(
         remove_sidecars(&job.target).await;
     }
     DOWNLOAD_FAILURES[kind_slot(job.kind)].fetch_add(1, Ordering::Relaxed);
+    release_component_keys(manager, job);
     release_target(manager, &job.key, &job.id);
     patch_entry(&job.entry, |e| {
         e.state = DownloadStatus::Failed;
@@ -170,8 +182,9 @@ pub(super) async fn finish_failed(
 pub(super) async fn finish_cancelled(manager: &DownloadManager, job: &Job) {
     remove_sidecars(&job.target).await;
     if let Some(staging) = &job.staging {
-        super::staged_tree::discard_staging(staging);
+        super::staged_tree::discard(staging);
     }
+    release_component_keys(manager, job);
     release_target(manager, &job.key, &job.id);
     patch_entry(&job.entry, |e| {
         e.state = DownloadStatus::Cancelled;

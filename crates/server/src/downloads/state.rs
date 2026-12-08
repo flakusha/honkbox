@@ -54,9 +54,10 @@ pub enum EnqueueError {
     /// The URL is not a safe public http(s) destination. Carries no URL:
     /// it may embed credentials.
     UnsafeUrl,
-    /// A reserved provider was named (`comfyui_node`/`llama_server`); the
-    /// adapters do not exist yet, so the request is refused, never queued.
-    ProviderReserved(DownloadProvider),
+    /// A `llama_server`/`comfyui_node` source spec could not be parsed
+    /// into a validated provider-neutral plan (unknown flag, unsupported
+    /// source form, missing pre-staged weight). Never a secret.
+    BadSpec(String),
     /// The named option is not supported by the selected provider.
     UnsupportedOption {
         /// Option name as it appears in the request payload.
@@ -101,10 +102,7 @@ impl fmt::Display for EnqueueError {
             Self::BadFileName(name) => write!(f, "unusable file name {name:?}"),
             Self::UnsafeUrl => write!(f, "download URL is not a safe public http(s) destination"),
             Self::CreateDir(err) => write!(f, "cannot create target dir: {err}"),
-            Self::ProviderReserved(provider) => write!(
-                f,
-                "download_provider_reserved: provider `{provider:?}` is not implemented yet"
-            ),
+            Self::BadSpec(cause) => write!(f, "invalid provider source spec: {cause}"),
             Self::UnsupportedOption { option, provider } => write!(
                 f,
                 "option `{option}` is not supported by provider `{provider:?}`"
@@ -331,6 +329,11 @@ pub(super) struct Job {
     pub(super) token_env: Option<String>,
     /// Single-flight identity (release on terminal states).
     pub(super) key: FlightKey,
+    /// Per-component single-flight identities of a tree plan (release on
+    /// terminal states; empty for legacy single-file flows). Shared
+    /// components registered here let independent tree plans join one
+    /// fetch instead of duplicating bytes.
+    pub(super) component_keys: Vec<FlightKey>,
     /// Staging directory for staged plans (`None`: legacy `.part` flow).
     pub(super) staging: Option<PathBuf>,
     /// Shared supervisor record.
@@ -356,6 +359,32 @@ pub struct DownloadManager {
     /// validation rejects. Set by `new_for_fixture`; absent from the binary.
     #[cfg(test)]
     pub(super) allow_non_public_hosts: bool,
+    /// `cfg(test)` only: loopback override for the `HF` metadata/resolve
+    /// bases so tree plans can run against a local fixture.
+    #[cfg(test)]
+    pub(super) hf_fixture_base: Option<String>,
+}
+
+impl DownloadManager {
+    /// `HF` metadata API base; tests point it at a loopback fixture.
+    #[must_use]
+    pub(super) fn hf_api_base(&self) -> String {
+        #[cfg(test)]
+        if let Some(base) = &self.hf_fixture_base {
+            return base.clone();
+        }
+        HF_API_BASE.to_owned()
+    }
+
+    /// `HF` resolve (file) base; tests point it at a loopback fixture.
+    #[must_use]
+    pub(super) fn hf_resolve_base(&self) -> String {
+        #[cfg(test)]
+        if let Some(base) = &self.hf_fixture_base {
+            return base.clone();
+        }
+        HF_RESOLVE_BASE.to_owned()
+    }
 }
 
 /// Test-only override seam for the `token_env` lookup (integration tests

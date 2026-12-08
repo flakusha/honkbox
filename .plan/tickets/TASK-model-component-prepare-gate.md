@@ -1,6 +1,6 @@
 # TASK: Single-flight component ordering and prepare gate
 
-Status: proposed
+Status: in-progress
 Priority: P3
 Epic: epic-external-tools
 Owner: unassigned
@@ -23,3 +23,29 @@ Deferred, not MVP scope: the research note classifies this as a future vendor-le
 No new HTTP route, provider adapter, new dependency, binary vendoring or change to `TASK-download-options-contract.md`'s plan/commit and token rules.
 
 git issue: 737c192
+
+## Outcome (wave-2 follow-up, 2026-12-08)
+
+Implemented on `feat/download-contract-ux-2026-12-08` (CODEGEN-ONLY, zero cargo):
+
+- `crates/server/src/downloads/prepare_gate.rs` (+ `prepare_gate/tests.rs`):
+  shared-component-first ordering (`order_components_first`; tokenizer/vae/
+  text_encoder/mmproj/config before the primary weight, stable), destination-
+  independent per-component `FlightKey`s (`component_flight_key`),
+  `join_shared_components` (waits out the twin fetch, drops committed
+  components), and the typed `DepsDownloadingError` {downloading, missing}.
+- `DownloadManager::check_model_ready(&[&str], &ModelCatalog)`; wired into
+  admission via `routes/chat_prep.rs::deps_ready`, called in `routes/chat.rs`
+  (both admitting chat handlers) and `routes/images_generate.rs` right before
+  `admit_then_register` — refusal (HTTP 503, `deps_downloading` naming slugs)
+  lands BEFORE the lease or any job record. No new HTTP route.
+- Manager launch registers per-component keys and releases them on every
+  terminal path (`fetch.rs::release_component_keys`).
+- Unit tests: ordering, key destination-independence, deps gate
+  classification, twin-join drop.
+- Owed cargo (unverified this round): `cargo test --locked -p honkbox-server
+  --test downloads --test download_options`, `cargo check --locked -p
+  honkbox-server`, `cargo clippy --locked -p honkbox-server --all-targets --
+  -D warnings`; `bun run audit:gpu-slot` 0, `bun run audit:job-journal` 0.
+  The deps-gate HTTP 503 integration case (chat/images) is still owed with a
+  cargo lane.

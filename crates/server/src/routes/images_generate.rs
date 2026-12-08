@@ -905,6 +905,11 @@ pub(crate) async fn post_images_generations(
     // `sd_cancel_generation` (a per-image flag bridges the token into the
     // pipeline seam). Admission comes FIRST: a 429 has no registered job,
     // no lifecycle events and no X-Job-Id.
+    // Prepare gate: refuse with a typed 503 before the lease or any job
+    // record exists (TASK-model-component-prepare-gate).
+    if let Err((status, message)) = super::chat_prep::deps_ready(&config, &slug) {
+        return super::openai_error_response(status, message, None);
+    }
     let (lease, job) = match admit_then_register(
         crate::jobs_registry::global(),
         crate::admission::acquire(honkbox_residency::ResourceKind::Sd).await,

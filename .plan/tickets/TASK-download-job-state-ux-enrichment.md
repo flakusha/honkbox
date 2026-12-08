@@ -66,3 +66,15 @@ Delivered additively together with `TASK-download-options-contract` (see that ou
 - Web-UI `packages/web-ui/src/downloads.ts` renders the new fields via safe guarded accessors so tsc --noEmit passes against the current gen/api-types.ts.
 
 Owed cargo verification: `bun run test:server`, `bun run codegen:check` (exact command list in the sibling ticket outcome; integration-test debts: checksum-mismatch/ENOSPC/resume-not-possible DTO assertions over HTTP fixtures and refresh-failure preservation).
+
+## Wave 2 follow-up (2026-12-08, same worktree)
+
+Status: in-progress. The failure-taxonomy/verification DTO fields shipped in
+commit `9d9a89fc` remain UNVERIFIED by cargo; the owed HTTP assertions
+(checksum mismatch → `failure_class: checksum_mismatch` + `verification_state:
+failed`; non-resumable 200 fallback → `resumable: false` + `resumable_reason`;
+ENOSPC helper classification → `disk_full` + actionable message — the helper
+unit assertions were added to `downloads/options/tests.rs` this round) need a
+cargo lane: `cargo test --locked -p honkbox-server --test downloads --test
+download_options`, `cargo clippy --locked -p honkbox-server --all-targets --
+-D warnings`.

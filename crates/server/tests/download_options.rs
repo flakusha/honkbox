@@ -53,13 +53,20 @@ async fn option_contract_matrix_rejects_before_fetch() {
     let root = temp_root("matrix");
     let mgr = manager(&root);
 
-    // Reserved providers: named `download_provider_reserved` refusal.
-    for provider in [DownloadProvider::ComfyuiNode, DownloadProvider::LlamaServer] {
+    // Adapter providers are validated, not reserved: they fail closed on
+    // the options outside their typed subset (`llama_server` needs its
+    // source spec in `url`; `comfyui_node` needs a manifest `path`).
+    {
         let err = mgr
-            .enqueue(request(Some(provider)))
+            .enqueue(request(Some(DownloadProvider::LlamaServer)))
             .await
-            .expect_err("reserved refused");
-        assert!(err.to_string().contains("download_provider_reserved"));
+            .expect_err("llama_server without a source spec refused");
+        assert!(matches!(err, downloads::EnqueueError::InvalidSource));
+        let err = mgr
+            .enqueue(request(Some(DownloadProvider::ComfyuiNode)))
+            .await
+            .expect_err("comfyui_node without a manifest refused");
+        assert!(matches!(err, downloads::EnqueueError::InvalidSource));
     }
 
     // `file` + `path` together is ambiguous.

@@ -42,9 +42,10 @@ pub enum DownloadStatus {
 
 /// Download provider selected by a request (`POST /v1/downloads`). Legacy
 /// requests omit it: `repo`+`file` infers `hf`, `url` infers `direct`.
-/// `comfyui_node` and `llama_server` are reserved names
-/// (`FEAT-download-provider-adapters`); requests naming them are rejected
-/// before enqueue, never silently ignored.
+/// `comfyui_node` and `llama_server` are adapter-validated
+/// (`FEAT-download-provider-adapters`): a narrow, typed option subset is
+/// honored, everything else is a named rejection — never a silent ignore
+/// and never a client string forwarded to a process argv.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum DownloadProvider {

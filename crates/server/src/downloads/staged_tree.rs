@@ -21,7 +21,7 @@ use tokio::sync::OwnedSemaphorePermit;
 use tokio_util::sync::CancellationToken;
 
 use super::fetch::{Outcome, fetch_one, finish_cancelled, finish_done, finish_failed};
-use super::state::{DownloadManager, FlightKey, HF_RESOLVE_BASE, Job};
+use super::state::{DownloadManager, FlightKey, Job};
 
 /// One component of a tree plan (or the single component of a staged
 /// single-file plan): destination-relative path plus the expected digest.
@@ -296,11 +296,12 @@ pub(super) fn commit_tree(
 
 /// Resolve one tree component's fetch URL from the plan source (the
 /// `HF` repo root) and the pinned revision.
-fn component_url(job: &Job, rel: &str) -> String {
+fn component_url(manager: &DownloadManager, job: &Job, rel: &str) -> String {
     let rev = job.revision.as_deref().unwrap_or("main");
     format!(
-        "{HF_RESOLVE_BASE}/{}/resolve/{rev}/{rel}",
-        job.state_source.rsplit("/").next().unwrap_or("")
+        "{}/{}/resolve/{rev}/{rel}",
+        manager.hf_resolve_base(),
+        job.state_source.rsplit('/').next().unwrap_or("")
     )
 }
 
@@ -372,7 +373,7 @@ pub(super) async fn run_tree_download(
                 return;
             }
         }
-        let url = component_url(&job, &comp.rel_path);
+        let url = component_url(&manager, &job, &comp.rel_path);
         let sub = Job {
             id: job.id.clone(),
             kind: job.kind,
@@ -384,6 +385,7 @@ pub(super) async fn run_tree_download(
             provider: job.provider,
             revision: job.revision.clone(),
             token_env: job.token_env.clone(),
+            component_keys: Vec::new(),
             key: job.key.clone(),
             staging: Some(staging.clone()),
             entry: Arc::clone(&job.entry),

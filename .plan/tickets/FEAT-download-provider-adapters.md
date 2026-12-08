@@ -1,5 +1,5 @@
 # FEAT: download provider adapters over the options contract
-Status: proposed
+Status: in-progress
 Priority: P2
 Epic: epic-external-tools
 Owner: unassigned
@@ -23,3 +23,37 @@ Resources: per-test temp model dirs and fake HF/HTTP endpoints; no live Hub toke
 
 
 git issue: d0550a0
+
+## Outcome (wave-2 follow-up, 2026-12-08)
+
+Implemented on `feat/download-contract-ux-2026-12-08` (CODEGEN-ONLY, zero cargo):
+
+- Stage 1 `hf` (`downloads/adapters.rs`): `filter_tree` (revision-pinned
+  tree-API siblings → glob `allow`/`ignore` filtering → confined local-dir
+  mapping), `hf_lfs_sha`/`hf_sibling_size`, `glob_match`. The legacy
+  single-file `repo`+`file` path stays the default. Manager now routes tree
+  plans through the adapter.
+- Stage 2 `llama_server`: `parse_llama_source`/`normalize_llama_request` map
+  `-hf <repo>:<quant>` (→ hf tree plan `*<quant>.gguf`), `--hf-repo`+
+  `--hf-file`, `-mu`/`--model-url` onto validated hf/direct requests.
+  `-dr`/`--docker-repo` and ANY unknown flag are named `BadSpec` rejections,
+  so no client string ever reaches a process argv. `DownloadProvider::
+  LlamaServer` is un-reserved for exactly this subset (option matrix:
+  destination_root/token_env/expected_sha256/dry_run/resume; everything else
+  fails closed). Auth stays `token_env` (operator env, NAME only).
+- Stage 3 `comfyui_node`: `resolve_prestaged` resolves a declared local
+  manifest (`source_root`, `weights[{path,sha256}]`, `mirror_env` NAMES) with
+  digest verification; missing/mismatched pre-staged weights are refusals —
+  never ComfyUI-Manager, node-pack installs, or a node-runtime auto-fetch.
+  Un-reserved for manifest plans only (fetch-shaped sources refused).
+- Unit tests in `downloads/adapters/tests.rs` (spec parsing incl. docker and
+  unknown-flag rejections, mapping, prestaged resolution/mismatch/missing,
+  tree filter + confinement, LFS extraction). `options/tests.rs` and
+  `tests/download_options.rs` updated from reserved-refusal to
+  adapter-validated expectations.
+- Owed cargo: `bun run test:server` equivalents (`cargo test --locked -p
+  honkbox-server --test download_options --test downloads`), `bun run
+  codegen:check` (DownloadProvider doc comments drifted; gen/api-types.ts NOT
+  regenerated — codegen prohibited this round), `bun run test:core`. Fake-HF
+  endpoint tree coverage additionally needs the `set_hf_fixture_base` seam
+  added to `DownloadManager` (cfg(test)) in a cargo lane.

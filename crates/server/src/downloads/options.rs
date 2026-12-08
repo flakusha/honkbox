@@ -32,44 +32,31 @@ pub(crate) const REJECTED_QUERY_PARAMS: [&str; 12] = [
     "x-amz-security-token",
 ];
 
-/// True for providers reserved by `FEAT-download-provider-adapters`: they
-/// validate as a known name but no adapter exists yet, so any request
-/// naming one is rejected with `download_provider_reserved` before enqueue.
-#[must_use]
-pub(crate) fn is_reserved(provider: DownloadProvider) -> bool {
-    matches!(
-        provider,
-        DownloadProvider::ComfyuiNode | DownloadProvider::LlamaServer
-    )
-}
-
-/// Reject reserved providers with the named refusal.
-///
-/// # Errors
-/// [`EnqueueError::ProviderReserved`] for `comfyui_node`/`llama_server`.
-pub(crate) fn validate_provider(provider: DownloadProvider) -> Result<(), EnqueueError> {
-    if is_reserved(provider) {
-        return Err(EnqueueError::ProviderReserved(provider));
-    }
-    Ok(())
-}
-
 /// Is `option` supported by `provider`? Named rejection otherwise. The
 /// matrix is deliberately narrow: `revision`/`path`/pattern options are
 /// `HF` concepts; direct downloads support destination/credential/digest/
-/// planning options only.
+/// planning options only. Adapter providers fail closed on everything
+/// outside their typed subset (`FEAT-download-provider-adapters`):
+/// `llama_server` maps its parsed spec onto the `HF`/direct plan shapes
+/// (so it honors exactly the direct subset), and `comfyui_node` resolves
+/// a pre-staged manifest (so `path` names the manifest; no caller digest
+/// — the manifest owns verification).
 pub(crate) fn provider_supports(
     provider: DownloadProvider,
     option: &'static str,
 ) -> Result<(), EnqueueError> {
     let supported = match provider {
         DownloadProvider::Hf => true,
-        DownloadProvider::Direct => matches!(
+        DownloadProvider::Direct | DownloadProvider::LlamaServer => matches!(
             option,
             "destination_root" | "token_env" | "expected_sha256" | "dry_run" | "resume"
         ),
-        // Reserved providers are rejected earlier; nothing else is honored.
-        DownloadProvider::ComfyuiNode | DownloadProvider::LlamaServer => false,
+        // Pre-staged manifest resolution: `path` IS the manifest location
+        // and the manifest owns digests, so a caller digest is refused.
+        DownloadProvider::ComfyuiNode => matches!(
+            option,
+            "path" | "destination_root" | "token_env" | "dry_run" | "resume"
+        ),
     };
     if supported {
         Ok(())

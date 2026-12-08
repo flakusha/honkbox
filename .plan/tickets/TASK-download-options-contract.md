@@ -115,7 +115,22 @@ bundle, or CI model download in this ticket. Those belong to
 `FEAT-download-provider-adapters.md`.
 
 
-git issue: 40ad941
+git issue:
+
+## Wave 2 follow-up (2026-12-08, same worktree)
+
+Owed HTTP integration tests STILL open (codegen-only round; the fetch-path
+fixtures need a cargo lane): sentinel `token_env` value absent from
+`DownloadState`/errors/`.part.meta.json` over a local TcpListener (seam
+`DownloadManager::set_token_env_override` exists); staged-tree commit race
+preserving a pre-existing target (needs `set_hf_fixture_base`, also added,
+cfg(test)); distinct-revision/distinct-digest single-flight non-joining;
+negative-auth 401/403 for `/v1/downloads*` (scope facts require a dedicated
+test binary because `runtime_config::configure` is a process-global
+`OnceLock`). Owed commands: `cargo test --locked -p honkbox-server --test
+downloads --test download_options`, `cargo check --locked -p honkbox-server`,
+`cargo clippy --locked -p honkbox-server --all-targets -- -D warnings`,
+`cargo test --locked -p honkbox-api-types`, `bun run codegen:check`. 40ad941
 
 ## Outcome (download-contract-ux, 2026-12-08)
 
