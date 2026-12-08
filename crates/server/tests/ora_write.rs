@@ -138,11 +138,11 @@ fn stack_paths_are_relative_and_order_is_stable() {
     let mut archive = zip::ZipArchive::new(Cursor::new(&result.bytes)).expect("ORA archive");
     let stack = String::from_utf8(entry_bytes(&mut archive, "stack.xml")).expect("UTF-8 stack");
     assert!(stack.contains("width=\"2\" height=\"2\""), "{stack}");
-    for index in 0..12 {
+    for (index, layer) in result.layers.iter().take(12).enumerate() {
         let name = format!("layer_{index:04}");
         let src = format!("data/{name}.png");
-        assert_eq!(result.layers[index].name, name);
-        assert_eq!(result.layers[index].src, src);
+        assert_eq!(layer.name, name);
+        assert_eq!(layer.src, src);
         assert!(
             stack.contains(&format!("name=\"{name}\" src=\"{src}\"")),
             "{stack}"
