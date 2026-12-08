@@ -1519,25 +1519,25 @@ fn qwen4_feature_flags_are_compile_truth_without_an_arch_allowlist() {
         bytes: Some(64 << 20),
         cpu_share: None,
     };
-    assert!(!routes::moe_cache_feature(false, &configured));
+    assert!(!routes::capabilities::moe_cache_feature(false, &configured));
     assert_eq!(
-        routes::moe_cache_feature(honkbox_llm_worker::MOE_CACHE_COMPILED, &configured),
+        routes::capabilities::moe_cache_feature(honkbox_llm_worker::MOE_CACHE_COMPILED, &configured),
         honkbox_llm_worker::MOE_CACHE_COMPILED
     );
-    assert!(!routes::moe_cache_feature(
+    assert!(!routes::capabilities::moe_cache_feature(
         honkbox_llm_worker::MOE_CACHE_COMPILED,
         &honkbox_llm_worker::MoeCacheSettings::default()
     ));
 
-    let modes = routes::spec_decode_modes(routes::SPEC_DECODE_COMPILED, true);
-    if routes::SPEC_DECODE_COMPILED {
+    let modes = routes::capabilities::spec_decode_modes(routes::capabilities::SPEC_DECODE_COMPILED, true);
+    if routes::capabilities::SPEC_DECODE_COMPILED {
         assert!(modes.contains(&"mtp"), "Qwen4 MTP is a compiled draft mode");
         assert!(modes.contains(&"dflash"));
     } else {
         assert!(modes.is_empty());
     }
     assert!(
-        routes::spec_decode_modes(true, false).is_empty(),
+        routes::capabilities::spec_decode_modes(true, false).is_empty(),
         "a non-llama.cpp backend cannot wire llama.cpp draft sessions"
     );
 }
