@@ -186,7 +186,9 @@ impl VoiceTurn {
     /// TTS playback started. `false` when the TTS stage was already
     /// cancelled — a later stage never starts after an earlier one stopped.
     pub(crate) fn tts_started(&mut self) -> bool {
-        if self.tokens.cancel_requested(VoiceStage::Tts) {
+        if self.tokens.cancel_requested(VoiceStage::Tts)
+            || self.tokens.cancel_requested(VoiceStage::Llm)
+        {
             return false;
         }
         self.playback = Playback::Speaking;

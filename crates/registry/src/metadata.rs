@@ -116,8 +116,7 @@ pub fn probe_model_file(path: &Path) -> Option<ModelFileMetadata> {
     let ext = path
         .extension()
         .and_then(|ext| ext.to_str())
-        .map(str::to_ascii_lowercase)
-        .unwrap_or_default();
+        .map_or_default(str::to_ascii_lowercase);
     probe_with_tensors(path, &ext, false).0
 }
 
@@ -275,114 +274,13 @@ fn probe_gguf(path: &Path) -> Option<GgufMetadata> {
     }
     let tensor_count = read_u64(&mut file)?;
     let kv_total = read_u64(&mut file)?;
-    // Capping the walk, or any value that ends it early, leaves the cursor
-    // short of the tensor infos, which are then not read.
-    let mut tensor_infos_reachable = kv_total <= GGUF_MAX_KVS;
-    let mut name: Option<String> = None;
-    let mut architecture: Option<String> = None;
-    let mut general_type: Option<String> = None;
-    let mut file_type: Option<u64> = None;
-    let mut quantization_version: Option<u64> = None;
     let mut arch = ArchMetadata::default();
     let mut geometry = Geometry::default();
-    // `<arch>.context_length` candidates: the architecture key usually
-    // precedes its arch-specific keys, but the pairing is only decided after
-    // the walk, so collect (prefix, value) and resolve below.
-    let mut context_lengths: Vec<(String, u64)> = Vec::new();
-    for _ in 0..kv_total.min(GGUF_MAX_KVS) {
-        let Some(key) = read_gguf_string(&mut file) else {
-            tensor_infos_reachable = false;
-            break;
-        };
-        let Some(value_type) = read_u32(&mut file) else {
-            tensor_infos_reachable = false;
-            break;
-        };
-        if let Some(captured) = arch.take(architecture.as_deref(), &key, value_type, &mut file) {
-            if !captured {
-                tensor_infos_reachable = false;
-                break;
-            }
-            continue;
-        }
-        if let Some(captured) = geometry.take(architecture.as_deref(), &key, value_type, &mut file)
-        {
-            if !captured {
-                tensor_infos_reachable = false;
-                break;
-            }
-            continue;
-        }
-        if let Some(prefix) = key
-            .strip_suffix(".context_length")
-            .filter(|_| context_lengths.len() < 8)
-        {
-            // GGUF integers are unsigned 32- or 64-bit in practice.
-            let value = match value_type {
-                4 => read_u32(&mut file).map(u64::from),
-                10 => read_u64(&mut file),
-                _ => None,
-            };
-            match value {
-                Some(value) => context_lengths.push((prefix.to_owned(), value)),
-                None => {
-                    tensor_infos_reachable = false;
-                    break;
-                }
-            }
-            continue;
-        }
-        let wanted = match key.as_str() {
-            "general.name" if name.is_none() => Some(&mut name),
-            "general.architecture" if architecture.is_none() => Some(&mut architecture),
-            "general.type" if general_type.is_none() => Some(&mut general_type),
-            _ => None,
-        };
-        let wanted_int = match key.as_str() {
-            "general.file_type" if file_type.is_none() => Some(&mut file_type),
-            "general.quantization_version" if quantization_version.is_none() => {
-                Some(&mut quantization_version)
-            }
-            _ => None,
-        };
-        if let Some(slot) = wanted_int {
-            let value = match value_type {
-                4 => read_u32(&mut file).map(u64::from),
-                10 => read_u64(&mut file),
-                _ => None,
-            };
-            match value {
-                Some(value) => *slot = Some(value),
-                None => {
-                    tensor_infos_reachable = false;
-                    break;
-                }
-            }
-        } else if value_type == 8 {
-            if let Some(slot) = wanted {
-                match read_gguf_string(&mut file) {
-                    Some(value) => *slot = Some(value),
-                    None => {
-                        tensor_infos_reachable = false;
-                        break;
-                    }
-                }
-            } else if skip_gguf_value(&mut file, 8, 0).is_none() {
-                tensor_infos_reachable = false;
-                break;
-            }
-        } else if skip_gguf_value(&mut file, value_type, 0).is_none() {
-            tensor_infos_reachable = false;
-            break;
-        }
-    }
-    // Pair the captured candidates with the architecture: prefer the exact
-    // `<arch>` prefix; without an architecture, a single candidate is still
-    // unambiguous while several are not (they stay unused rather than
-    // guessing).
-    let context_length = resolve_context_length(architecture.as_deref(), &context_lengths);
+    let kvs = read_gguf_kvs(&mut file, kv_total, &mut arch, &mut geometry);
+    let context_length = resolve_context_length(kvs.architecture.as_deref(), &kvs.context_lengths);
     let arch = ArchMetadata {
-        first_tensor_block: tensor_infos_reachable
+        first_tensor_block: kvs
+            .tensor_infos_reachable
             .then(|| arch::first_tensor_block(&mut file, tensor_count))
             .flatten(),
         ..arch
@@ -390,15 +288,121 @@ fn probe_gguf(path: &Path) -> Option<GgufMetadata> {
     Some(GgufMetadata {
         version,
         tensor_count,
-        name,
-        architecture,
+        name: kvs.name,
+        architecture: kvs.architecture,
         context_length,
-        general_type,
-        file_type,
-        quantization_version: quantization_version.and_then(|value| u32::try_from(value).ok()),
+        general_type: kvs.general_type,
+        file_type: kvs.file_type,
+        quantization_version: kvs.quantization_version.and_then(|v| u32::try_from(v).ok()),
         arch: (arch != ArchMetadata::default()).then_some(arch),
         geometry: (geometry != Geometry::default()).then_some(geometry),
     })
+}
+
+#[derive(Default)]
+struct GgufKvs {
+    name: Option<String>,
+    architecture: Option<String>,
+    general_type: Option<String>,
+    file_type: Option<u64>,
+    quantization_version: Option<u64>,
+    context_lengths: Vec<(String, u64)>,
+    // Capping the walk, or any value that ends it early, leaves the cursor
+    // short of the tensor infos, which are then not read.
+    tensor_infos_reachable: bool,
+}
+
+fn read_gguf_uint(file: &mut std::fs::File, value_type: u32) -> Option<u64> {
+    match value_type {
+        4 => read_u32(file).map(u64::from),
+        10 => read_u64(file),
+        _ => None,
+    }
+}
+
+fn read_gguf_kvs(
+    file: &mut std::fs::File,
+    kv_total: u64,
+    arch: &mut ArchMetadata,
+    geometry: &mut Geometry,
+) -> GgufKvs {
+    let mut out = GgufKvs {
+        tensor_infos_reachable: kv_total <= GGUF_MAX_KVS,
+        ..GgufKvs::default()
+    };
+    for _ in 0..kv_total.min(GGUF_MAX_KVS) {
+        let Some(key) = read_gguf_string(file) else {
+            out.tensor_infos_reachable = false;
+            break;
+        };
+        let Some(value_type) = read_u32(file) else {
+            out.tensor_infos_reachable = false;
+            break;
+        };
+        if let Some(captured) = arch.take(out.architecture.as_deref(), &key, value_type, file) {
+            if !captured {
+                out.tensor_infos_reachable = false;
+                break;
+            }
+            continue;
+        }
+        if let Some(captured) = geometry.take(out.architecture.as_deref(), &key, value_type, file) {
+            if !captured {
+                out.tensor_infos_reachable = false;
+                break;
+            }
+            continue;
+        }
+        if let Some(prefix) = key
+            .strip_suffix(".context_length")
+            .filter(|_| out.context_lengths.len() < 8)
+        {
+            if let Some(value) = read_gguf_uint(file, value_type) {
+                out.context_lengths.push((prefix.to_owned(), value));
+            } else {
+                out.tensor_infos_reachable = false;
+                break;
+            }
+            continue;
+        }
+        let wanted = match key.as_str() {
+            "general.name" if out.name.is_none() => Some(&mut out.name),
+            "general.architecture" if out.architecture.is_none() => Some(&mut out.architecture),
+            "general.type" if out.general_type.is_none() => Some(&mut out.general_type),
+            _ => None,
+        };
+        let wanted_int = match key.as_str() {
+            "general.file_type" if out.file_type.is_none() => Some(&mut out.file_type),
+            "general.quantization_version" if out.quantization_version.is_none() => {
+                Some(&mut out.quantization_version)
+            }
+            _ => None,
+        };
+        if let Some(slot) = wanted_int {
+            if let Some(value) = read_gguf_uint(file, value_type) {
+                *slot = Some(value);
+            } else {
+                out.tensor_infos_reachable = false;
+                break;
+            }
+        } else if value_type == 8 {
+            if let Some(slot) = wanted {
+                if let Some(value) = read_gguf_string(file) {
+                    *slot = Some(value);
+                } else {
+                    out.tensor_infos_reachable = false;
+                    break;
+                }
+            } else if skip_gguf_value(file, 8, 0).is_none() {
+                out.tensor_infos_reachable = false;
+                break;
+            }
+        } else if skip_gguf_value(file, value_type, 0).is_none() {
+            out.tensor_infos_reachable = false;
+            break;
+        }
+    }
+    out
 }
 
 /// Pick the training context length from the captured `<prefix>.context_length`

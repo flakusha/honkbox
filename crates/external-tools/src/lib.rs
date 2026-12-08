@@ -833,7 +833,7 @@ async fn probe_comfyui(config: &Config, client: &reqwest::Client) -> Status {
     let devices = body
         .get("devices")
         .and_then(serde_json::Value::as_array)
-        .map(|devices| {
+        .map_or_default(|devices| {
             devices
                 .iter()
                 .filter_map(|device| {
@@ -843,8 +843,7 @@ async fn probe_comfyui(config: &Config, client: &reqwest::Client) -> Status {
                         .map(str::to_string)
                 })
                 .collect()
-        })
-        .unwrap_or_default();
+        });
 
     // A version alone does not prove workflows: `/object_info` must expose
     // the node catalog before `Capability::Workflow` can be claimed.

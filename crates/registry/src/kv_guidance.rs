@@ -67,14 +67,16 @@ pub fn kv_guidance(
             return Some(KvGuidance {
                 context: native_context,
                 kv_quant: label,
-                kv_bytes: (u128::from(native_context) * bytes_per_token).min(u128::from(u64::MAX))
-                    as u64,
+                kv_bytes: u64::try_from(
+                    (u128::from(native_context) * bytes_per_token).min(u128::from(u64::MAX)),
+                )
+                .unwrap_or(u64::MAX),
                 native_context,
             });
         }
         if best.is_none_or(|(context, _, _)| fits > u128::from(context)) {
             best = Some((
-                fits.min(u128::from(u64::MAX)) as u64,
+                u64::try_from(fits.min(u128::from(u64::MAX))).unwrap_or(u64::MAX),
                 label,
                 bytes_per_token,
             ));
@@ -82,7 +84,8 @@ pub fn kv_guidance(
     }
     let (context, label, bytes_per_token) = best?;
     Some(KvGuidance {
-        kv_bytes: (u128::from(context) * bytes_per_token).min(u128::from(u64::MAX)) as u64,
+        kv_bytes: u64::try_from((u128::from(context) * bytes_per_token).min(u128::from(u64::MAX)))
+            .unwrap_or(u64::MAX),
         context,
         kv_quant: label,
         native_context,
