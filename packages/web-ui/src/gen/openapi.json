@@ -8176,6 +8176,15 @@
             ],
             "description": "`general.architecture` KV string, when present."
           },
+          "context_length": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Training context length (`<arch>.context_length` KV), when present.",
+            "minimum": 0
+          },
           "name": {
             "type": [
               "string",
