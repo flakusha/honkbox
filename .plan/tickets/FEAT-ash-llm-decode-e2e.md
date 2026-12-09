@@ -84,3 +84,20 @@ GPU kernels land):
 Next: land 1–3, then run `bun run test:ash:llm:parity`
 (`TASK-ash-llm-kld-parity.md`, `TASK-ash-llm-token-agreement.md`) and the
 `TASK-ash-llm-bench-soak.md` harness against `--llm-backend ash` on the 9B artifact.
+
+## Ported (2026-12-09)
+
+Ported the tokenizer-hygiene residuals of `e96d1217` + `b82f132c` from
+`feat/ash-llm-e2e-decode` onto `port/ash-q4k-tokenizer-hygiene-2026-12-09`:
+FNV `wrapping_mul` + regression test + failed-store test fix + chat-template
+zero/fills-context prompt guards (commit `9e25617`). Negative control (bare
+`*`): 4 pipeline_cache tests FAILED "attempt to multiply with overflow" at
+pipeline_cache.rs:67; restored EXIT 0 (6 passed). Tokenizer gate
+`cargo test --locked -p honkbox-ash-backend --features ash-llm tokenizer`
+EXIT 0 (20 passed / 0 failed); full ash-llm crate EXIT 0 (375 passed /
+0 failed). The gguf_bpe.rs/tokenizer.rs halves of `b82f132c` were already on
+master; master has no FNV hash in gguf_bpe.rs, so those hunks were
+inapplicable. Also fixed the pre-existing `--features ash-llm` compile break
+(E0599, two Qwen35GdnState `.len()` calls in llm/qwen35/tests.rs from
+`5af01c54`, commit `4d2e6b2`). Clippy only pre-existing device.rs:273 /
+pipeline_cache.rs:171 findings; fmt 0; docs:check 0.

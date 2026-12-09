@@ -41,3 +41,17 @@ Quantization/encoding, mixed-quant file parsing, GGUF reader admission, dtype re
 ## Wiring note
 
 `VkError` and `checkpoint::half_bits_to_f32` are crate items gated by / defined in `crates/ash-backend/src/lib.rs:122-124` and `checkpoint.rs:119-142`. A future wiring ticket must add the module behind the same `ash-compute` feature gate as its consumer and run the crate's normal gates; this lane deliberately does not touch `lib.rs`, `Cargo.toml` or generated indexes.
+
+## Ported (2026-12-09)
+
+Ported the `qh`-before-`qs` read-order fix from `feat/p2-ash-family-proofs`
+commit `1f7ef58d` onto branch `port/ash-q4k-tokenizer-hygiene-2026-12-09`
+(worktree tree/port-ash-q4k-tokenizer-hygiene-2026-12-09, cut from master
+`6ee83498`): commit `5663631`. Negative control (fix reverted):
+`q4k_xl_block_matches_hand_computed_unpack` FAILED, value 0 got 38.5 want
+-1.5; restored: `cargo test --locked -p honkbox-ash-backend --features
+ash-compute q4k` EXIT 0, 8 passed / 0 failed. Full gates EXIT 0:
+ash-compute/ash-sd/ash-llm crate tests (375 passed / 0 failed on ash-llm),
+clippy clean apart from the pre-existing `device.rs:273` /
+`pipeline_cache.rs:171` clippy-1.100 findings, `cargo fmt --all --check` 0,
+`docs:check` 0.
