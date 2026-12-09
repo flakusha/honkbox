@@ -272,6 +272,55 @@ fn debug_redacts_bearer_token_at_file_and_resolved_stages() {
     );
 }
 
+/// URL userinfo (`user:pass@host`) is secret material under the same rule as
+/// the bearer token: it must not survive into a resolve error message (which
+/// echoes the raw operator string) or into the resolved upstream's `Debug`.
+#[test]
+fn debug_and_resolve_errors_redact_base_url_userinfo() {
+    const USER: &str = "SENTINEL-user-1c4d8a02";
+    const PASS: &str = "SENTINEL-pass-9be20f57";
+
+    // Parse failure echoes the raw string: credentials must be masked.
+    let bad = FileMesh {
+        enabled: Some(true),
+        upstreams: Some(vec![FileMeshUpstream {
+            name: Some("a".to_owned()),
+            base_url: Some(format!("https://{USER}:{PASS}@bad host.example")),
+            bearer_token: None,
+        }]),
+        max_response_bytes: None,
+        discovery_ttl_secs: Some(DEFAULT_DISCOVERY_TTL_SECS),
+        discovery_cap: Some(DEFAULT_DISCOVERY_CAP),
+    };
+    let err = MeshConfig::resolve(&bad).unwrap_err();
+    let err = format!("{err}");
+    assert!(
+        !err.contains(USER) && !err.contains(PASS),
+        "resolve error leaked userinfo: {err}"
+    );
+
+    // Parseable userinfo upstream: the resolved Debug must mask it too.
+    let file = FileMesh {
+        enabled: Some(true),
+        upstreams: Some(vec![FileMeshUpstream {
+            name: Some("a".to_owned()),
+            base_url: Some(format!("https://{USER}:{PASS}@peer.internal:9000")),
+            bearer_token: None,
+        }]),
+        max_response_bytes: None,
+        discovery_ttl_secs: Some(DEFAULT_DISCOVERY_TTL_SECS),
+        discovery_cap: Some(DEFAULT_DISCOVERY_CAP),
+    };
+    let resolved = MeshConfig::resolve(&file).expect("userinfo url resolves");
+    let rendered = format!("{resolved:?}");
+    assert!(
+        !rendered.contains(USER) && !rendered.contains(PASS),
+        "resolved Debug leaked userinfo: {rendered}"
+    );
+    // The field itself keeps its value (only display sinks are redacted).
+    assert_eq!(resolved.upstreams[0].base_url.username(), USER);
+}
+
 /// One configured provider for the policy tests. Names are the scope /
 /// group declaration, so no new config field is needed.
 fn peer(name: &str) -> MeshUpstream {

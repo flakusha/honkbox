@@ -42,6 +42,32 @@ frames with `sha256`, the bundle manifests, the annotations on the
 events). A refusal you cannot find in the records did not happen;
 an allowance no record explains is the hole to close.
 
+## 6. Secret material in logs, records, and `Debug` output
+
+Secret VALUES never live in config: `[auth]` stores env-var NAMES
+(`auth.rs:126-148`), and the only literal secret is
+`[[mesh.upstreams]] bearer_token` (`mesh.rs`). Both `Debug` layers
+redact it — the file-stage `FileMeshUpstream` and the resolved
+`MeshUpstream` print `<redacted>` (`mesh.rs:276-287,324-335`), and a
+regression test pins both (`mesh/tests.rs`:
+`debug_redacts_bearer_token_at_file_and_resolved_stages`). URLs with
+embedded credentials (`https://user:pass@host` in `base_url`) are
+masked the same way in resolved `Debug` and in config-error messages,
+which echo the raw operator string (`mesh/tests.rs`:
+`debug_and_resolve_errors_redact_base_url_userinfo`).
+
+Records stay value-free by construction: job journal entries store
+hashes and sizes, never request bodies (`job_journal.rs`); the
+free-form `diagnostic` field is bounded caller text whose only
+producers are fixed strings and engine-subprocess output — no path
+carries config-secret bytes today. Auth failures are fixed named
+envelopes (`invalid_api_key`), metric labels come from closed grids,
+and no tracing call binds a token, key, or HS256 secret. The residual
+best-effort boundaries (transport error strings inside
+`MeshError::Display`, the signed-URL `sig` in returned URLs, and any
+future producer writing a secret into `diagnostic`) are documented in
+`.tmp/research/secret-material-redaction-contract-2026-12-05.md`.
+
 ## 4. Reference voices and face images need consent records
 
 Face detection requires an explicit per-subject consent assertion

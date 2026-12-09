@@ -277,7 +277,7 @@ impl std::fmt::Debug for MeshUpstream {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("MeshUpstream")
             .field("name", &self.name)
-            .field("base_url", &self.base_url.as_str())
+            .field("base_url", &redacted_userinfo(&self.base_url))
             .field(
                 "bearer_token",
                 &self.bearer_token.as_ref().map(|_| "<redacted>"),
@@ -354,6 +354,30 @@ pub(crate) struct FileMesh {
     discovery_cap: Option<usize>,
 }
 
+/// A rendered URL with userinfo credentials (`user:pass@host`) masked, for
+/// `Debug`/error text: config can carry them inside `base_url`, and they are
+/// secrets under the same rule as the bearer token.
+fn redacted_userinfo(url: &Url) -> String {
+    if url.username().is_empty() && url.password().is_none() {
+        return url.to_string();
+    }
+    let mut scrubbed = url.clone();
+    let _ = scrubbed.set_username("");
+    let _ = scrubbed.set_password(None);
+    scrubbed.to_string()
+}
+
+/// Echo a raw `base_url` string in a config error without its userinfo:
+/// parse what we can and mask, or drop the whole text when it both fails to
+/// parse and contains an `@` (credentials may sit anywhere in it).
+fn redacted_url_text(raw: &str) -> String {
+    match Url::parse(raw) {
+        Ok(url) => redacted_userinfo(&url),
+        Err(_) if raw.contains('@') => "<redacted>".to_owned(),
+        Err(_) => raw.to_owned(),
+    }
+}
+
 /// Resolve `[mesh] discovery_cap`: default 256; `0` is a named config error
 /// (a zero cap would silently drop every discovery hit). Pure.
 fn resolve_discovery_cap(raw: Option<usize>) -> Result<usize, String> {
@@ -394,8 +418,12 @@ impl MeshConfig {
                 return Err(format!("[[mesh.upstreams]] declares {name:?} twice"));
             }
             let raw = entry.base_url.as_deref().map_or_default(str::trim);
-            let base_url = Url::parse(raw)
-                .map_err(|e| format!("[[mesh.upstreams]] {name:?} base_url {raw:?}: {e}"))?;
+            let base_url = Url::parse(raw).map_err(|e| {
+                format!(
+                    "[[mesh.upstreams]] {name:?} base_url {:?}: {e}",
+                    redacted_url_text(raw)
+                )
+            })?;
             if base_url.scheme() != "http" && base_url.scheme() != "https" {
                 return Err(format!(
                     "[[mesh.upstreams]] {name:?} base_url must be http(s), got {:?}",
