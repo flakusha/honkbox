@@ -18,11 +18,14 @@ changes.
 
 Stable subset (all anchors read on the current tree):
 
-1. **`id` is the role pin.** The served `id` is the operator alias when one
-   is bound, otherwise the registry slug
-   (`[V] crates/server/src/routes/catalog.rs:226-230`; alias selection in
-   `crates/server/src/routes/bindings.rs:27-28`). Pin a consumer role's
-   `model` string to the advertised `id`.
+1. **`id` is the role pin.** The served `id` is the entry's explicit
+   `advertise_as` default when one is declared, else its first declared
+   alias, otherwise the registry slug (`[V]
+   crates/server/src/routes/catalog.rs:227-230`; `advertise_as` selection
+   in `crates/server/src/routes/bindings.rs:29-35`; the marker is
+   implemented and validated against the entry's own names in
+   `[[models.entry]] advertise_as`, `crates/server/src/config/entries.rs:132-153`).
+   Pin a consumer role's `model` string to the advertised `id`.
 2. **`kind` is a negative chat filter only.** `kind == "llm"` passes; other
    known kinds fail; an absent `kind` stays chat-capable
    (`[V] crates/server/src/routes/catalog.rs:232`). Do not use `kind` for
@@ -67,11 +70,16 @@ Explicit non-claims. `role-selection-stable-v1` does **not** provide:
    roles explicitly to an advertised `id`.
 
 Alias rule: pin roles to the advertised `id`, never the `slug`. Requests
-carrying either the alias or the slug still resolve server-side
-(`crates/server/src/routes/openai_chat.rs:78-81`), but the slug can move
-when the underlying file changes, while an operator-declared alias is the
-stable pin. Alias collisions are hard errors at startup/refresh, never
-silent rewrites (`crates/server/src/routes/bindings.rs:120-123,185-191`).
+carrying the `id`, the raw `slug`, or any declared alias all resolve
+through one predicate, `ModelCatalogEntry::matches_name`
+(`crates/api-types/src/api/models.rs:221-229`; chat resolution at
+`crates/server/src/routes/openai_chat.rs:75-80`), but the slug can move
+when the underlying file changes, while the operator's explicit
+`advertise_as` default (or, absent one, the first declared alias) is the
+stable pin. Name collisions are hard errors at startup/refresh, never
+silent rewrites (`crates/server/src/routes/bindings.rs:121-133` rule
+list, checks in `bind_target` at `bindings.rs:214-219`; `advertise_as`
+binding at `bindings.rs:209-213`).
 
 ## Embeddings and rerank consumer pilot preconditions
 
@@ -99,9 +107,18 @@ silent rewrites (`crates/server/src/routes/bindings.rs:120-123,185-191`).
   role on its own side; the server does not pick one.
 - `features.rerank` must be `true`, or the route answers a named 501
   ("rerank unavailable: no ranker model configured") instead of a score
-  (`[V] rerank.rs:103-110`; flag definition in
-  `crates/server/src/runtime_config.rs:128-136`). There is no claim that
-  rerank works without a configured ranker seam.
+  (`[V] rerank.rs:103-110`). `features.rerank` is a field of the
+  `GET /v1/capabilities` response (`[V]
+  crates/api-types/src/api/capabilities.rs:333-335`), set from the same
+  predicate the route guards with
+  (`crates/server/src/routes/capabilities.rs:466-468` →
+  `runtime_config::rerank_supported()`, defined at
+  `crates/server/src/runtime_config.rs:128-136`) — it is a capability
+  report, not a config key; the underlying switch is the python sidecar
+  (`[python] enabled` plus a non-empty `model_allowlist`). When the
+  request omits `model`, the first allowlist entry is used
+  (`[V] rerank.rs:152-155`). There is no claim that rerank works without
+  a configured ranker seam.
 - Point `RERANK_BASE_URL` at the honkbox `/v1` base (the client appends
   `/rerank`) and supply a rerank model/role
   (`[D] .tmp/research/honkbox-loop-lore-media-parity-2026-12-06.md:96-100`).

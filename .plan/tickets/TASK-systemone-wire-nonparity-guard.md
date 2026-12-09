@@ -2,7 +2,7 @@
 
 <!-- markdownlint-disable MD013 MD034 -->
 
-Status: in-progress
+Status: done (2026-12-09)
 Priority: P2
 Epic: epic-capabilities-contract
 Owner: unassigned
@@ -53,6 +53,27 @@ Gates run: `rustfmt --edition 2024 --check` EXIT 0,
 
 git issue: e36c58b
 
+## Verification (2026-12-09)
+
+Ran in this worktree (`tree/feat-consumer-contracts-2026-12-08`, shared target dir
+`/tmp/cargo-honkbox` after `cargo clean -p honkbox-api-types -p honkbox-server`):
+`cargo test --locked -p honkbox-api-types systemone` EXIT 0 — 8 passed / 0 failed,
+all four lane fixtures among them (`response_keys_are_exactly_answers_and_usage`,
+`unknown_request_field_fails_deserialization`,
+`score_and_noul_answer_shapes_stay_string_and_bool`, `choice_criteria_is_string_only`).
+Whole crate `cargo test --locked -p honkbox-api-types` EXIT 0 — 52 passed / 0 failed.
+`cargo clippy --locked -p honkbox-api-types --all-targets -- -D warnings` EXIT 0.
+`cargo fmt --all -- --check` EXIT 0. Negative control: removing
+`deny_unknown_fields` and adding `pub model: Option<String>` to `SystemOneResponse`
+made `response_keys_are_exactly_answers_and_usage`,
+`unknown_request_field_fails_deserialization` and `unknown_fields_are_rejected` FAIL
+(exit 101, 5 passed / 3 failed); restored byte-for-byte (blake2 match) and the
+suite passed again (8/0). Non-cargo: `bun run codegen:check` EXIT 0 ("openapi
+covers all 87 mounted routes"), `docs:api:check` EXIT 0, `docs:check` EXIT 0,
+`typecheck` EXIT 0, `plan:index` / `plan:index:check` / `plan:index:validate`
+EXIT 0 (33 epics, 478 tickets). No generated TS diff (DTO unchanged).
+
 ## Overlap
 
 Commit 5feb3ff on branch codegen/drift-and-contract-guards-2026-12-09 is the landed-elsewhere implementation of this ticket: it adds the SystemOne non-parity doc section to docs/guide/openai-compat.md plus one guard fixture (response_keys_are_answers_and_usage) in dto_tests, and marks the ticket done. This lane's copy (52084a66) covers the same wire truth with a dedicated docs page section, four fixtures (response keys, unknown request fields, score/noul shapes, choice criteria String-only) — 5feb3ff's single fixture plus its pre-existing unknown-fields fixture is a strict subset of this lane's four. Doc content: same six mismatches, both anchored; 5feb3ff additionally names the 501 decision_unsupported route behavior, which this lane states only via a [D] research anchor.
+Overlap line (2026-12-09, verified against 5feb3ff and this worktree): exists only here — the four-fixture guard set (score/noul string-bool shape and choice-criteria-null fixtures; 5feb3ff pins only the response-keys guard) and the standalone page; exists only in 5feb3ff — the named 501 `decision_unsupported` error code and the note that the request accepts an optional `model` (response never echoes it; request struct `systemone.rs:67-76` in this tree), which this lane should carry over.

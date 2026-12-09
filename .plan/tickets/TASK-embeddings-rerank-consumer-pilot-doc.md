@@ -50,6 +50,19 @@ config. No new config key, route, DTO, or model requirement. Gates:
 
 git issue: 54f95d0
 
+## Verification (2026-12-09)
+
+Ran in this worktree: `bun run docs:check` EXIT 0 (18 files, links ok),
+`bun run plan:index:validate` EXIT 0 (33 epics, 478 tickets),
+`bun run plan:index:check` EXIT 0 (7 artifacts fresh). Every anchor in the
+embeddings/rerank sections of `docs/guide/consumer-contracts.md` was
+re-verified against this worktree's code on 2026-12-09; the stale
+`features.rerank` framing was corrected: it is a `GET /v1/capabilities`
+response field (`api-types/src/api/capabilities.rs:333-335`, predicate
+`routes/capabilities.rs:466-468`), not a config key, with the sidecar
+allowlist fallback at `rerank.rs:152-155`. No code change.
+
 ## Overlap
 
 Commit 5feb3ff on branch codegen/drift-and-contract-guards-2026-12-09 implements this ticket in docs/guide/openai-compat.md and marks it done. This lane's copy (52084a66) covers the same embeddings/rerank preconditions in docs/guide/consumer-contracts.md. 5feb3ff carries the sharper code truth (features.rerank is a GET /v1/capabilities report field, not a config key; sidecar allowlist resolution at rerank.rs:152-155 when model is omitted), which this lane states more loosely via its runtime_config.rs:128-136 anchor; this lane adds the explicit 501 message text. Content overlap is near-total; this lane's distinct value is only the standalone page placement.
+Overlap line (2026-12-09, verified against 5feb3ff and this worktree): exists only here — the explicit 501 message text and the RERANK_BASE_URL consumer instruction; exists only in 5feb3ff — the sidecar-truth chain ([python] enabled + model_allowlist switch, rerank.rs:152-155 allowlist fallback, capabilities.rs:466-468 predicate) and the trailing-slash /v1/rerank/ twin (rerank.rs:202-216), which this lane has now adopted into docs/guide/consumer-contracts.md.

@@ -52,6 +52,19 @@ docs:check` EXIT 0, `bun run plan:index:validate` EXIT 0.
 
 git issue: 5747580
 
+## Verification (2026-12-09)
+
+Ran in this worktree: `bun run docs:check` EXIT 0 (18 files, links ok),
+`bun run plan:index:validate` EXIT 0 (33 epics, 478 tickets),
+`bun run plan:index:check` EXIT 0 (7 artifacts fresh). Every anchor in the
+`role-selection-stable-v1` section of `docs/guide/consumer-contracts.md` was
+re-verified against this worktree's code on 2026-12-09 and the stale ones were
+corrected (see the Overlap line below): `advertise_as` is implemented
+(`config/entries.rs:132-153`, served-id selection `bindings.rs:29-35`) and
+request resolution goes through `ModelCatalogEntry::matches_name`
+(`models.rs:221-229`, chat site `openai_chat.rs:75-80`). No code change.
+
 ## Overlap
 
 Commit 5feb3ff on branch codegen/drift-and-contract-guards-2026-12-09 implements this ticket in docs/guide/openai-compat.md and marks it done. This lane's copy (52084a66) documents the same stable subset, non-signals and alias rule in docs/guide/consumer-contracts.md. Differences: 5feb3ff's outcome carries two code-truth corrections this lane lacks (advertise_as is implemented, not proposed; request resolution goes through ModelCatalogEntry::matches_name, so some of this lane's openai_chat.rs/bindings.rs anchors are stale relative to 5feb3ff's catalog.rs/binds anchors); this lane's anchors cite .tmp/research files that are gitignored scratch, which 5feb3ff avoids. Neither is a strict subset: 5feb3ff has the corrected anchors, this lane has the standalone consumer-facing page (already linked from docs/README.md).
+Overlap line (2026-12-09, verified against 5feb3ff and this worktree): exists only here — the standalone page with the non-signals list (owned_by/max_output/thinking, vision-vs-image vocabulary) and the ModelInfo.raw debug-only claim with mapping evidence; exists only in 5feb3ff — the corrected code-truth anchors (advertise_as default id at bindings.rs:29-35, request resolution via ModelCatalogEntry::matches_name at models.rs:221-229), which this lane has now adopted into docs/guide/consumer-contracts.md; both lanes cite gitignored .tmp/research scratch, here only.
