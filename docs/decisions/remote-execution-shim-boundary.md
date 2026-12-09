@@ -12,8 +12,8 @@ model-serving mesh/worker protocol, not social federation.
 `crates/server/src/routes/apps.rs` exposes typed `/comfyui/*` reads and
 `POST /v1/jobs/comfyui` only; its module docs state the deliberate absence of
 a raw proxy (`crates/server/src/routes/apps.rs:1-9`), the upstream is
-validated loopback-only (`:178` `loopback_only: true`), and the job route is
-mounted at `:335-341`. Mesh reroute is a typed header/body seam with bounded
+validated loopback-only (`:178` `loopback_only: true`), and the typed job handler
+`POST /v1/jobs/comfyui` is declared at `:335-341`. Mesh reroute is a typed header/body seam with bounded
 attempts and named 400/409/502 outcomes
 (`crates/server/src/routes/mesh.rs:152-171,174-235`).
 

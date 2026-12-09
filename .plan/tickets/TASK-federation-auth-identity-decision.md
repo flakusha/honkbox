@@ -76,3 +76,26 @@ multi-peer deployment. No code, config, or route change landed.
 
 done (2026-12-08): decision record published in docs, acceptance criteria
 all satisfied, zero runtime changes.
+
+## Verification (2026-12-09)
+
+Re-verified in this worktree against the current code (no cargo: doc-only
+lane).
+
+- Anchor audit: every `file:line` anchor cited by
+  `docs/decisions/federation-auth-identity.md` and this ticket was checked
+  in-place and resolves correctly. Two stale claims fixed in this commit:
+  the rotation wording (env key and HS256 secret values are re-read per
+  request and JWKS refreshes through a TTL cache per
+  `crates/server/src/config/auth.rs:60-64` and
+  `crates/server/src/routes/middleware.rs:171-176`; only config pins, arm
+  toggles, and scope names need a restart) and the historical
+  `main.rs:540-543` anchor already marked superseded by `main.rs:564`.
+- Gates (bun only): `bun install --frozen-lockfile` 0; `bun run docs:check`
+  0 (21 files, links ok); `bun run audit:plan-refs` 0; `bun run plan:index`
+  0; `bun run plan:index:check` 0; `bun run plan:index:validate` 0;
+  `git diff --check` 0. `bunx markdownlint-cli2` on the changed docs: exit
+  1 with default-config MD013 line-length findings only (not a repo gate;
+  lines not reflowed).
+- No code, config, route, DTO, or generated `.plan/` artifact change;
+  generated `.plan/` files left unstaged.

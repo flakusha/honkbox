@@ -74,3 +74,24 @@ policy change). Explicitly observational: "observation is not reservation".
 
 done (2026-12-08): decision record published in docs, acceptance criteria
 all satisfied, zero runtime changes.
+
+## Verification (2026-12-09)
+
+Re-verified in this worktree against the current code (no cargo: doc-only
+lane).
+
+- Anchor audit: every `file:line` anchor cited by
+  `docs/decisions/federation-capacity-snapshot-schema.md` and this ticket
+  was checked in-place and resolves correctly (`admission.rs:73-75/:80`,
+  `routes/capabilities.rs:340,487-499`, api-types `capabilities.rs:470-505`
+  with no resources/committed field in `QueueCapabilities`,
+  `routes/queue.rs:53-67,106-119`, `residency/lib.rs:284-336,632-640,
+  1272-1311`, `mesh_discovery.rs:87-141,379-384`). No stale anchors found.
+- Gates (bun only): `bun install --frozen-lockfile` 0; `bun run docs:check`
+  0 (21 files, links ok); `bun run audit:plan-refs` 0; `bun run plan:index`
+  0; `bun run plan:index:check` 0; `bun run plan:index:validate` 0;
+  `git diff --check` 0. `bunx markdownlint-cli2` on the changed docs: exit
+  1 with default-config MD013 line-length findings only (not a repo gate;
+  lines not reflowed).
+- No code, config, route, DTO, or generated `.plan/` artifact change;
+  generated `.plan/` files left unstaged.

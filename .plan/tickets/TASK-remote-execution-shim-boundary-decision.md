@@ -64,3 +64,23 @@ introduced; no code change landed.
 
 done (2026-12-08): decision record published in docs, acceptance criteria
 all satisfied, doc-only change.
+
+## Verification (2026-12-09)
+
+Re-verified in this worktree against the current code (no cargo: doc-only
+lane).
+
+- Anchor audit: every `file:line` anchor cited by
+  `docs/decisions/remote-execution-shim-boundary.md` and this ticket was
+  checked in-place and resolves correctly (`routes/apps.rs:1-9,178,335-341`,
+  `routes/mesh.rs:152-171,174-235`, `mesh/proxy.rs:31-52,66-109`). One
+  wording fix in this commit: the apps.rs typed job route is *declared* at
+  `:335-341` (the utoipa handler), not mounted there.
+- Gates (bun only): `bun install --frozen-lockfile` 0; `bun run docs:check`
+  0 (21 files, links ok); `bun run audit:plan-refs` 0; `bun run plan:index`
+  0; `bun run plan:index:check` 0; `bun run plan:index:validate` 0;
+  `git diff --check` 0. `bunx markdownlint-cli2` on the changed docs: exit
+  1 with default-config MD013 line-length findings only (not a repo gate;
+  lines not reflowed).
+- No code, config, route, DTO, or generated `.plan/` artifact change;
+  generated `.plan/` files left unstaged.

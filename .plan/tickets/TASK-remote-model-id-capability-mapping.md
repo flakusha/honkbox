@@ -76,5 +76,23 @@ in that slice.
 done (2026-12-08): decision record published in docs, acceptance criteria
 all satisfied, doc-only change.
 
+## Verification (2026-12-09)
+
+Re-verified in this worktree against the current code (no cargo: doc-only
+lane).
+
+- Anchor audit: every `file:line` anchor cited by
+  `docs/decisions/remote-model-id-capability-mapping.md` and this ticket
+  was checked in-place and resolves correctly (`routes/mesh.rs:193-205,
+  224-235`, `mesh_discovery.rs:30-117,257-377,85-141`,
+  `backends.rs:61-91,172-260`). No stale anchors found.
+- Gates (bun only): `bun install --frozen-lockfile` 0; `bun run docs:check`
+  0 (21 files, links ok); `bun run audit:plan-refs` 0; `bun run plan:index`
+  0; `bun run plan:index:check` 0; `bun run plan:index:validate` 0;
+  `git diff --check` 0. `bunx markdownlint-cli2` on the changed docs: exit
+  1 with default-config MD013 line-length findings only (not a repo gate;
+  lines not reflowed).
+- No code, config, route, DTO, or generated `.plan/` artifact change;
+  generated `.plan/` files left unstaged.
 
 git issue: 5f52c00
