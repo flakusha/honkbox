@@ -1,6 +1,6 @@
 # TASK: Ash SD numeric-parity harness with tolerance bands
 
-Status: proposed
+Status: in-progress
 Priority: P1
 Epic: epic-sd-native-backend
 Owner: unassigned
@@ -25,3 +25,60 @@ Resources: `HONKBOX_ASH_PARITY_MODEL` + `HONKBOX_ASH_CLIP_VOCAB_DIR` (existing g
 [UNKNOWN] Real-checkpoint tolerance values until fixed against the pinned reference; synthetic-first, real bands set at implementation start.
 
 Licensing: neural-network weight/tokenizer license and inference-use applicability are the operator's responsibility; honkbox records digest/source and never clears, grants, or assumes a license.
+
+## Outcome
+
+Written, UNVERIFIED — operator order 2026-12-03: no cargo or bun commands in
+this lane, so nothing below was compiled or run. Only `rustfmt --edition
+2024` ran on the touched Rust files.
+
+- `crates/ash-backend/tests/ash_numeric_parity.rs` (new,
+  `#![cfg(feature = "ash-sd")]`): the real comparison is `#[ignore]` opt-in
+  behind the existing `HONKBOX_ASH_PARITY_MODEL` gate (unset = clean skip;
+  `HONKBOX_ASH_CLIP_VOCAB_DIR` as before). Both engines run the fixed
+  8x8 / one-step fixture: ash on the headless Vulkan device, the reference
+  through `SdCppPipeline` as compiled into this test build (the CPU engine —
+  the GPU-vs-CPU scope — unless `honkbox-sd-core/vulkan` is unified in).
+  Structural checks and same-seed repeatability are reused from
+  `ash_parity.rs`, not duplicated.
+- Metrics: relative L2, max-abs and MSE over normalized RGB samples plus
+  KLD over Laplace-smoothed 256-bin RGB histograms (finite for disjoint
+  histograms). No byte equality is asserted.
+- Tolerance band: `SD15_GPU_VS_CPP_CPU` at the top of the file — family
+  `SD 1.5`, scope ash-GPU vs sd.cpp-CPU, fixture 8x8 / one step — with one
+  named bound per metric, UNSET. `check` fails while any bound is unset
+  (printing the measured value to set it from) and names the breached bound
+  on drift; nothing widens a band automatically.
+- Operator timing (stderr, not asserted): total wall time per engine via
+  `timed`, plus per-stage spans from the new
+  `AshSdPipeline::generate_with_timings` / `StageTimings`
+  (`crates/ash-backend/src/sd/stage_timing.rs`): text-encoder, `UNet`
+  (weight loads + sampling) and VAE-decode. `SdPipeline::generate` delegates
+  to the same body with no sink, output unchanged.
+- Shared fixture: `crates/ash-backend/tests/common/sd_parity.rs` (fixed
+  prompt/seed request, model gate, structural checks, repeatability);
+  `ash_parity.rs` now includes it instead of its private copies.
+- Exclusive lease (`common::sd_lease_guard` + the residency `Sd` lease) and
+  a per-test output dir (`honkbox-ash-numeric-parity-<pid>`, both PNGs
+  written, removed on drop). No bundled weights, no new dependency.
+- `bun run test:ash:parity` now runs both harnesses
+  (`--test ash_parity --test ash_numeric_parity -- --include-ignored`).
+- Synthetic tests (no GPU, no checkpoint; run by
+  `cargo test --locked -p honkbox-ash-backend --features ash-sd`):
+  `identical_images_are_at_zero_distance`, `pixel_distances_grow_with_drift`,
+  `kld_is_finite_and_ordered_by_overlap`, `band_verdict_names_the_breached_bound`,
+  `unset_band_never_passes`, plus `clock_writes_only_through_an_attached_sink`
+  and `clock_without_sink_is_a_no_op`.
+
+Real bands stay [UNKNOWN]: the first recorded run with a local checkpoint
+prints the metrics each bound is set from; until then the opt-in comparison
+fails by design ("Unset tolerance fails rather than inventing a pass").
+
+Finalization must run, in order: `cargo test --locked -p honkbox-ash-backend
+--features ash-sd`; `cargo clippy --locked -p honkbox-ash-backend --features
+ash-sd --all-targets -- -D warnings` (workspace clippy only reaches these
+targets when `ash-sd` is in the resolved feature set); `bun run test:ash`;
+`bun run test:ash:parity` with and without `HONKBOX_ASH_PARITY_MODEL` (skip
+path; the real run is expected to fail UNSET until the band is fixed).
+
+`Status` stays `in-progress` and the boxes stay unticked until those pass.

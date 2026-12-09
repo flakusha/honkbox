@@ -35,6 +35,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 #[path = "sampler_defaults.rs"]
 mod sampler_defaults;
+#[path = "sd/stage_timing.rs"]
+mod stage_timing;
+use stage_timing::StageClock;
+pub use stage_timing::StageTimings;
 
 /// Sidecar/backend tag for the experimental direct-Vulkan SD path.
 pub const ASH_SD_BACKEND_ID: &str = "ash-sd";
@@ -436,11 +440,39 @@ impl SdPipeline for AshSdPipeline {
         )
     }
 
-    #[allow(clippy::too_many_lines)] // one linear load → encode → sample → decode pipeline
     fn generate(
         &self,
         req: &Txt2ImgRequest,
         cancel: &AtomicBool,
+    ) -> Result<GeneratedImage, SdError> {
+        self.run(req, cancel, None)
+    }
+}
+
+/// The stage-timed seam of [`AshSdPipeline`].
+impl AshSdPipeline {
+    /// [`SdPipeline::generate`] plus the wall-clock [`StageTimings`] of the
+    /// three pipeline stages: the same code path with identical output. The
+    /// spans are operator diagnostics (the parity harnesses print them),
+    /// never a gate.
+    pub fn generate_with_timings(
+        &self,
+        req: &Txt2ImgRequest,
+        cancel: &AtomicBool,
+    ) -> Result<(GeneratedImage, StageTimings), SdError> {
+        let mut timings = StageTimings::default();
+        let image = self.run(req, cancel, Some(&mut timings))?;
+        Ok((image, timings))
+    }
+
+    /// The `generate` body, recording each stage span into `timings` when a
+    /// sink is attached.
+    #[allow(clippy::too_many_lines)] // one linear load → encode → sample → decode pipeline
+    fn run(
+        &self,
+        req: &Txt2ImgRequest,
+        cancel: &AtomicBool,
+        mut timings: Option<&mut StageTimings>,
     ) -> Result<GeneratedImage, SdError> {
         reject_unsupported_conditioning(req)?;
         let edge = req.width.max(req.height);
@@ -482,6 +514,7 @@ impl SdPipeline for AshSdPipeline {
         if cancel.load(Ordering::Acquire) {
             return Err(SdError::Cancelled);
         }
+        let text_encoder_clock = StageClock::start(timings.as_deref_mut());
         let tokenizer = prompt::tokenizer_from(self.vocab_dir.as_deref()).map_err(backend_error)?;
         let positive = prompt::pad_ids(
             tokenizer
@@ -508,9 +541,11 @@ impl SdPipeline for AshSdPipeline {
         let context = conditioner
             .condition(&positive, &negative, &clip.weights(), CLIP_VOCAB, CLIP_DIM)
             .map_err(|e| backend_error(format!("conditioning: {e}")))?;
+        text_encoder_clock.stop(|spans, elapsed| spans.text_encoder = elapsed);
         if cancel.load(Ordering::Acquire) {
             return Err(SdError::Cancelled);
         }
+        let unet_clock = StageClock::start(timings.as_deref_mut());
         let unet_weights = UnetRealWeights::load(&map, &self.model_path).map_err(backend_error)?;
         let vae_weights = VaeRealWeights::load(&map, &self.model_path).map_err(backend_error)?;
         let unet = UnetReal::new(Arc::clone(&self.device))
@@ -552,9 +587,12 @@ impl SdPipeline for AshSdPipeline {
             )
             .map_err(|err| sampling_error(&err))?,
         };
+        unet_clock.stop(|spans, elapsed| spans.unet = elapsed);
+        let vae_decode_clock = StageClock::start(timings);
         let pixels = vae
             .decode(&latent, &vae_weights)
             .map_err(|e| backend_error(format!("vae: {e}")))?;
+        vae_decode_clock.stop(|spans, elapsed| spans.vae_decode = elapsed);
         Ok(GeneratedImage {
             width: req.width,
             height: req.height,

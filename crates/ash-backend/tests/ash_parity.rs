@@ -4,66 +4,30 @@
 //! and `HONKBOX_ASH_CLIP_VOCAB_DIR` (directory with CLIP `vocab.json` +
 //! `merges.txt`). Byte equality against sd.cpp is impossible without GPU
 //! determinism; this checks the contract and same-seed repeatability instead.
+//! The numeric comparison lives in `ash_numeric_parity.rs`; both harnesses
+//! reuse the fixture from `common/sd_parity.rs`.
 
 #![cfg(feature = "ash-sd")]
 
+#[path = "common/sd_parity.rs"]
+mod sd_parity;
+
 use honkbox_ash_backend::device::VulkanDevice;
 use honkbox_ash_backend::sd::AshSdPipeline;
-use honkbox_sd_core::{GeneratedImage, OutputFormat, SdPipeline, Txt2ImgRequest, encode_image};
+use honkbox_sd_core::SdPipeline;
+use sd_parity::{parity_model, request, same_seed_repeats, structural_checks};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-fn request(width: u32, height: u32) -> Txt2ImgRequest {
-    Txt2ImgRequest {
-        prompt: "a red cube on a blue table".to_owned(),
-        seed: 42,
-        steps: 1,
-        width,
-        height,
-        model_slug: "parity:ash.safetensors".to_owned(),
-        clip: None,
-        vae: None,
-        sampler: None,
-        scheduler: None,
-        cfg_scale: None,
-        negative_prompt: None,
-        loras: None,
-        init_image: None,
-        mask_image: None,
-        strength: None,
-        hires: None,
-        control_net: None,
-        control_image: None,
-        controlnet_strength: None,
-        control_type: None,
-    }
-}
-
-fn structural_checks(backend: &AshSdPipeline, image: &GeneratedImage, req: &Txt2ImgRequest) {
-    assert_eq!((image.width, image.height), (req.width, req.height));
-    assert_eq!(
-        image.rgba.len(),
-        req.width as usize * req.height as usize * 4
-    );
-    assert!(image.rgba.as_chunks::<4>().0.iter().all(|px| px[3] == 255));
-    let bytes = encode_image(image.clone(), OutputFormat::Png).expect("png encode");
-    assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
-    let width = u32::from_be_bytes(bytes[16..20].try_into().expect("IHDR width"));
-    let height = u32::from_be_bytes(bytes[20..24].try_into().expect("IHDR height"));
-    assert_eq!((width, height), (req.width, req.height));
-    assert_ne!(backend.backend_id(), "");
-}
-
 #[test]
 #[ignore = "opt-in: needs a local SD 1.5 checkpoint and CLIP vocab assets"]
 fn ash_sd_structural_and_repeatability_parity() {
-    let Some(model) = std::env::var("HONKBOX_ASH_PARITY_MODEL")
-        .ok()
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-    else {
-        eprintln!("skipping ash parity: set HONKBOX_ASH_PARITY_MODEL=<checkpoint>");
+    let Some(model) = parity_model() else {
+        eprintln!(
+            "skipping ash parity: set {}=<checkpoint>",
+            sd_parity::PARITY_MODEL_ENV
+        );
         return;
     };
     let vocab = std::env::var_os("HONKBOX_ASH_CLIP_VOCAB_DIR").map(PathBuf::from);
@@ -76,10 +40,7 @@ fn ash_sd_structural_and_repeatability_parity() {
         .generate(&req, &AtomicBool::new(false))
         .expect("ash generate failed");
     structural_checks(&pipeline, &first, &req);
-    let second = pipeline
-        .generate(&req, &AtomicBool::new(false))
-        .expect("ash repeat generate failed");
-    assert_eq!(first.rgba, second.rgba, "same seed must repeat");
+    same_seed_repeats(&pipeline, &req, &first);
     assert!(matches!(
         pipeline.generate(&request(63, 64), &AtomicBool::new(false)),
         Err(honkbox_sd_core::SdError::Backend(_))
