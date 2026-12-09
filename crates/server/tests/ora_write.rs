@@ -121,6 +121,8 @@ fn archive_entry_order_and_metadata_are_fixed() {
     assert_eq!(bytes, b"image/openraster");
     drop(mimetype);
 
+    // zip offers indexed mutable access only, so the index loop is intentional.
+    #[allow(clippy::needless_range_loop)]
     for index in 1..archive.len() {
         let entry = archive.by_index(index).expect("layer entry");
         assert_eq!(entry.compression(), zip::CompressionMethod::Deflated);
