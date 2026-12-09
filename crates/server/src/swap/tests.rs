@@ -222,6 +222,8 @@ fn trim_lru_keeps_session_pin_on_identity_key() {
         request_pin,
         slug: slug.to_owned(),
         prefix: None,
+        bytes: ResidentBytes::unknown(),
+        last_eviction: None,
     };
     #[allow(clippy::unchecked_time_subtraction)] // fixture: now - 1s cannot underflow
     entries.insert(
@@ -237,7 +239,8 @@ fn trim_lru_keeps_session_pin_on_identity_key() {
         entry("llm:other.gguf", Instant::now(), false),
     );
 
-    trim_lru(&mut entries, 1, &HashSet::new());
+    let manager = keep_alive_manager();
+    manager.trim_lru(&mut entries, 1);
 
     assert!(
         entries.contains_key("identity:pin"),
