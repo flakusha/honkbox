@@ -1,40 +1,37 @@
-//! eight-step CFG-0 Krea 2 Turbo schedule over the shared flow substrate.
+//! Eight-step CFG-0 Krea 2 Turbo schedule over the shared flow substrate.
 //!
-//! Only the token-dependent shift is Krea-specific. The sigma grid and
-//! explicit Euler update come from [`crate::dit::flow`]; there is no CFG
-//! branch, negative branch, `LoRA` path, or second scheduler.
+//! Pinned recipe: diffusers v0.39.0 `Krea2Pipeline.__call__` with the
+//! distilled checkpoint (`is_distilled`) takes `linspace(1, 1/8, 8)` as flow
+//! times, the fixed `mu = 1.15` and the scheduler's default exponential
+//! dynamic shift `exp(mu) / (exp(mu) + (1 / t - 1))`; the terminal sigma zero
+//! is appended, so one loop makes eight Euler updates. Each update is the
+//! shared [`crate::dit::flow::euler_step`]; there is no CFG branch, negative
+//! branch, `LoRA` path or second scheduler. The base checkpoint's 28-step /
+//! CFG 4.5 recipe with a resolution-dependent `mu` is Raw and is refused by
+//! name.
 
-// ponytail: synthetic fixture truncates a recorded token bound.
-#![allow(
-    clippy::cast_precision_loss,
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss
-)]
+// The step index is one of eight exact binary fractions.
+#![allow(clippy::cast_precision_loss)]
 
 use crate::VkError;
-use crate::dit::flow::{euler_step, shifted_schedule};
+use crate::dit::flow::euler_step;
 
 const STEPS: usize = 8;
-const LOW_TOKENS: f32 = 256.0;
-const HIGH_TOKENS: f32 = 6400.0;
-const SHIFT_LOW: f32 = 0.5;
+
+/// Fixed shift parameter of the distilled Turbo checkpoint.
+pub const DISTILLED_MU: f32 = 1.15;
 
 fn invalid(field: &str, detail: &str) -> VkError {
     VkError::Device(format!("krea2 turbo: {field} {detail}"))
 }
 
-/// Recorded Turbo recipe. `mu` is the shift at the high token bound; the
-/// low bound uses `0.5`. Both bounds come from the research candidate.
+/// Recorded Turbo recipe.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TurboConfig {
-    /// Eight sigma samples.
+    /// Eight sigma samples before the terminal zero.
     pub steps: usize,
     /// Turbo is CFG-0; any other value is refused.
     pub cfg: f32,
-    /// High-token shift (`mu` in the reference).
-    pub mu: f32,
-    /// Token count used to interpolate the shift.
-    pub tokens: usize,
 }
 
 impl Default for TurboConfig {
@@ -42,8 +39,6 @@ impl Default for TurboConfig {
         Self {
             steps: STEPS,
             cfg: 0.0,
-            mu: 1.15,
-            tokens: LOW_TOKENS as usize,
         }
     }
 }
@@ -57,39 +52,29 @@ impl TurboConfig {
         if self.cfg != 0.0 {
             return Err(invalid("cfg", "Turbo requires CFG 0"));
         }
-        if !self.mu.is_finite() || self.mu < SHIFT_LOW {
-            return Err(invalid("mu", "must be finite and at least 0.5"));
-        }
-        if self.tokens == 0 {
-            return Err(invalid("tokens", "must be non-zero"));
-        }
         Ok(())
     }
 }
 
-/// Linear interpolation `0.5 .. mu` over `256 .. 6400` tokens, clamped at
-/// both ends. ponytail: linear rule from the research note; replace with the
-/// pinned reference curve when exact tensor-level parity is required.
-pub fn token_shift(tokens: usize, mu: f32) -> Result<f32, VkError> {
-    if tokens == 0 {
-        return Err(invalid("tokens", "must be non-zero"));
-    }
-    if !mu.is_finite() || mu < SHIFT_LOW {
-        return Err(invalid("mu", "must be finite and at least 0.5"));
-    }
-    let count = (tokens as f32).clamp(LOW_TOKENS, HIGH_TOKENS);
-    let fraction = (count - LOW_TOKENS) / (HIGH_TOKENS - LOW_TOKENS);
-    let shift = SHIFT_LOW + (mu - SHIFT_LOW) * fraction;
-    if !shift.is_finite() || shift <= 0.0 {
-        return Err(invalid("shift", "must be finite and positive"));
-    }
-    Ok(shift)
+/// Exponential dynamic shift of a flow time `t` in `(0, 1]` at the distilled
+/// `mu`: `exp(mu) / (exp(mu) + (1 / t - 1))`.
+fn time_shift(t: f32) -> f32 {
+    // f64 intermediate: the terminal `t == 1` sample must land on exactly 1.0
+    // in f32, which `(weight + 1.0) - 1.0` rounding in f32 would miss.
+    let weight = f64::from(DISTILLED_MU).exp();
+    let time = f64::from(t);
+    (weight / (weight + (1.0 / time - 1.0))) as f32
 }
 
-/// Descending eight-step sigma grid with the token-dependent shift.
+/// Descending Turbo sigma grid: eight samples plus the terminal zero.
 pub fn turbo_sigmas(config: &TurboConfig) -> Result<Vec<f32>, VkError> {
     config.validate()?;
-    shifted_schedule(config.steps, token_shift(config.tokens, config.mu)?)
+    let mut sigmas = Vec::with_capacity(STEPS + 1);
+    for index in 0..STEPS {
+        sigmas.push(time_shift(1.0 - index as f32 / STEPS as f32));
+    }
+    sigmas.push(0.0);
+    Ok(sigmas)
 }
 
 /// One CFG-0 denoise loop: a single prediction and Euler update per interval.
