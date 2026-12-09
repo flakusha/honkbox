@@ -26,8 +26,10 @@ A plausible regression in the committed `gen/` files would slip through
 module import only guarantees valid JSON), a schema rename leaving a dangling
 `$ref` (openapi.json is data — tsc never reads it), a hand-edited
 `api-types.ts` losing the AUTO-GENERATED marker, or a raw unformatted ts-rs
-export committed to the tree (`codegen:check` only formats the working tree
-afterwards; this happened once the week of 2026-12-01).
+export left unstaged in a worktree's working tree on 2026-12-09
+(`codegen:check` formats the working tree only after the export step, so the
+committed files' formatting is otherwise unpinned; the file was never
+committed in that state).
 
 ## Inventory (2026-12-09, master e542a176)
 
