@@ -82,3 +82,20 @@ targets when `ash-sd` is in the resolved feature set); `bun run test:ash`;
 path; the real run is expected to fail UNSET until the band is fixed).
 
 `Status` stays `in-progress` and the boxes stay unticked until those pass.
+
+## Ported (2026-12-09)
+
+Cherry-picked fe2ca0f0 onto port/ash-dequant-budget-parity-2026-12-09
+(stacked on the q4k/tokenizer-hygiene branch), commit e2d231a9. Gates:
+cargo test -p honkbox-ash-backend --features ash-sd EXIT 0 (lib 392 passed,
+ash_numeric_parity 5 passed + 1 ignored opt-in, ash_parity 0 passed + 1
+ignored opt-in, no byte equality asserted); clippy ash-sd --all-targets
+-D warnings EXIT 0 apart from the two listed pre-existing findings
+(device.rs:273, pipeline_cache.rs:171); fmt 0; codegen:check EXIT 0 (87
+routes; no DTO change — the source commit adds no capability field, so
+api-types untouched); api-types tests 48 passed; docs:check 0; plan
+index/check/validate 0 (33 epics / 479 tickets). Port fixes: `mut timings`
+binding, `as usize` casts (usize: From<u32> not stable), Band derive drops
+Eq (f64), last StageClock borrows timings directly. Real band bounds stay
+UNSET by design; bun run test:ash:parity / typecheck for the real run remain
+for the finalize lane.
