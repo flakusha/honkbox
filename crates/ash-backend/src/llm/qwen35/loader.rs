@@ -402,10 +402,28 @@ fn fused_gate_up(
 ///
 /// # Errors
 ///
-/// [`LlmError::Load`] names the first missing/mistyped/misshapen metadata
+/// [`LlmError::Load`] names the overshoot when the f32 weights exceed the
+/// 24 GiB device budget ([`weights_bytes`], [`DEVICE_BUDGET_BYTES`]) and
+/// the first missing/mistyped/misshapen metadata
 /// field or tensor, any unsupported ggml dtype (the shared decoder admits
 /// F32/F16/BF16/Q8_0/Q4_K/Q5_K/Q6_K), and an absent tokenizer bundle.
 pub fn load(path: &Path) -> Result<(Qwen35Model, Qwen35Tokenizer), LlmError> {
+    load_with_budget(path, DEVICE_BUDGET_BYTES)
+}
+
+/// f32 residency budget of a single 24 GiB device.
+pub const DEVICE_BUDGET_BYTES: u64 = 24 << 30;
+
+/// [`load`] against an explicit f32 residency budget in bytes.
+///
+/// # Errors
+///
+/// As [`load`], plus [`LlmError::Load`] naming the overshoot when the
+/// decoded f32 weights exceed `budget_bytes`.
+pub fn load_with_budget(
+    path: &Path,
+    budget_bytes: u64,
+) -> Result<(Qwen35Model, Qwen35Tokenizer), LlmError> {
     let map = GgufMap::read(path).map_err(|error| load_error(path, error))?;
     if map.architecture() != ARCHITECTURE {
         return Err(load_error(
@@ -473,8 +491,112 @@ pub fn load(path: &Path) -> Result<(Qwen35Model, Qwen35Tokenizer), LlmError> {
         final_norm: values(path, &map, "output_norm.weight", &[hidden])?,
         output_head,
     };
-    Ok((
-        Qwen35Model { geometry, weights },
-        read_tokenizer(&map, path)?,
+    let model = Qwen35Model { geometry, weights };
+    check_budget(path, &model, budget_bytes)?;
+    Ok((model, read_tokenizer(&map, path)?))
+}
+
+/// Bytes the decoded f32 weights occupy (4 per value).
+#[must_use]
+pub fn weights_bytes(model: &Qwen35Model) -> u64 {
+    fn tensor(values: &[f32]) -> u64 {
+        u64::try_from(values.len()).expect("length fits u64") * 4
+    }
+    let weights = &model.weights;
+    let mut total = tensor(&weights.embedding)
+        + tensor(&weights.final_norm)
+        + weights
+            .output_head
+            .as_ref()
+            .map_or(0, |values| tensor(values));
+    for layer in &weights.layers {
+        total += tensor(&layer.pre_norm)
+            + tensor(&layer.ffn_norm)
+            + tensor(&layer.gate_up)
+            + tensor(&layer.down);
+        if let Some(gdn) = &layer.gdn {
+            total += tensor(&gdn.qkv)
+                + tensor(&gdn.conv)
+                + tensor(&gdn.gate)
+                + tensor(&gdn.beta)
+                + tensor(&gdn.alpha)
+                + tensor(&gdn.out);
+        }
+        if let Some(attention) = &layer.attention {
+            total += tensor(&attention.qkv)
+                + tensor(&attention.gate)
+                + tensor(&attention.q_norm)
+                + tensor(&attention.k_norm)
+                + tensor(&attention.out);
+        }
+    }
+    total
+}
+
+fn gib(bytes: u64) -> f64 {
+    f64::from(u32::try_from(bytes >> 20).unwrap_or(u32::MAX)) / 1024.0
+}
+
+fn check_budget(path: &Path, model: &Qwen35Model, budget_bytes: u64) -> Result<(), LlmError> {
+    let need = weights_bytes(model);
+    if need <= budget_bytes {
+        return Ok(());
+    }
+    Err(load_error(
+        path,
+        format!(
+            "weights exceed device budget: need ≈{:.1} GiB f32, have {:.1} GiB; requires \
+             quantized GPU matmul",
+            gib(need),
+            gib(budget_bytes)
+        ),
     ))
+}
+
+#[cfg(test)]
+mod budget_tests {
+    use super::*;
+
+    fn model() -> Qwen35Model {
+        Qwen35Model {
+            geometry: Qwen35Geometry {
+                hidden: 2,
+                heads: 1,
+                kv_heads: 1,
+                head_dim: 2,
+                rotary_dim: 2,
+                theta: 10_000.0,
+                eps: 1.0e-6,
+                gdn_kernel: 4,
+                ffn_width: 4,
+                max_tokens: 8,
+            },
+            weights: Qwen35DenseWeights {
+                embedding: vec![0.0; 8],
+                layers: Vec::new(),
+                final_norm: vec![0.0; 2],
+                output_head: None,
+            },
+        }
+    }
+
+    #[test]
+    fn weights_bytes_counts_four_bytes_per_value() {
+        assert_eq!(weights_bytes(&model()), 40);
+        assert_eq!(DEVICE_BUDGET_BYTES, 24 * (1 << 30));
+    }
+
+    #[test]
+    fn oversized_weights_fail_with_one_named_error() {
+        let path = Path::new("m.gguf");
+        assert!(check_budget(path, &model(), 40).is_ok());
+        match check_budget(path, &model(), 39) {
+            Err(LlmError::Load(text)) => assert_eq!(
+                text,
+                "ash-llm m.gguf: weights exceed device budget: need ≈0.0 GiB f32, have 0.0 GiB; \
+                 requires quantized GPU matmul"
+            ),
+            other => panic!("expected a named load error, got {other:?}"),
+        }
+    }
 }
