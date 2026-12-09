@@ -270,7 +270,7 @@ fn qwen35_gdn_state_save_restore_rewind_clear_and_isolation() {
     assert_eq!(alternate, expected);
 
     state.clear();
-    assert_eq!(state.len(), 0);
+    assert_eq!(state.tokens(), 0);
     assert!(
         state
             .matrix_states()
@@ -317,7 +317,7 @@ fn qwen35_gdn_cancel_and_context_are_atomic() {
         )
         .is_err()
     );
-    assert_eq!(state.len(), 0);
+    assert_eq!(state.tokens(), 0);
 
     let cancel = RequestCancel::new();
     gdn_decode(
