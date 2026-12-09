@@ -121,3 +121,7 @@ downloads or conversion; multi-GPU; availability, quality, latency or VRAM
 claims.
 
 git issue: 69824a4
+
+## Ported (2026-12-09)
+
+Q5_K/Q6_K decode ported from feat/ash-llm-e2e-decode (4a4910b5 + b3ae43ee q5/q6 parts) to port/ash-dequant-budget-parity-2026-12-09, commit 2a9369b0: decode_q5_k/decode_q6_k + storage-table rows 13=(256,176), 14=(256,210) + hand-computed tests. Gates: cargo test gguf_dequant 10 passed/0 failed; negative control (table row 14 => 211) fails gguf_reader, restored green; fmt/clippy pass (only pre-existing device.rs:273, pipeline_cache.rs:171); docs:check 0. Note: three master qwen35 tests renamed to tokens() to compile (pre-existing master len/tokens mismatch); q6k loader-test needle updated since dtype 14 is now admitted. Slice 3 (numeric parity harness fe2ca0f0) NOT ported — run budget exhausted.
