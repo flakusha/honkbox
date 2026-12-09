@@ -5,6 +5,7 @@
 
 use crate::{
     VkError,
+    block::{Block, CommandBuffer, TensorOutput, TensorView},
     conv2d::{Conv2d, ConvShape},
     device::VulkanDevice,
     group_norm::{GroupNorm, GroupNormShape},
@@ -72,6 +73,15 @@ pub struct UnetInputWeights<'a> {
     pub beta: &'a [f32],
 }
 
+/// Hyperparameters for [`Block`] dispatch on [`UnetInputBlock`].
+#[derive(Debug, Clone, Copy)]
+pub struct UnetInputParams {
+    /// NCHW convolution and group-norm geometry.
+    pub shape: UnetInputShape,
+    /// Group-norm epsilon.
+    pub eps: f32,
+}
+
 /// One `UNet` input block, built from three shared kernels.
 pub struct UnetInputBlock {
     conv: Conv2d,
@@ -98,6 +108,24 @@ impl UnetInputBlock {
         shape: UnetInputShape,
         eps: f32,
     ) -> Result<Vec<f32>, VkError> {
+        let dims = [shape.batch, shape.in_c, shape.in_h, shape.in_w];
+        let view = TensorView::from_raw(input, &dims);
+        let mut cmd = CommandBuffer::new();
+        let params = UnetInputParams { shape, eps };
+        let mut outputs = self.dispatch(weights, &params, &mut cmd, &[view])?;
+        outputs
+            .pop()
+            .map(TensorOutput::into_vec)
+            .ok_or_else(|| VkError::Device("unet input: block returned no output".into()))
+    }
+
+    fn execute(
+        &self,
+        input: &[f32],
+        weights: &UnetInputWeights<'_>,
+        shape: UnetInputShape,
+        eps: f32,
+    ) -> Result<(Vec<f32>, usize, usize), VkError> {
         let out_h = UnetInputShape::out_side(shape.in_h, shape.kernel, shape.stride, shape.padding)
             .ok_or_else(|| VkError::Device("unet input: invalid output height".into()))?;
         let out_w = UnetInputShape::out_side(shape.in_w, shape.kernel, shape.stride, shape.padding)
@@ -129,7 +157,41 @@ impl UnetInputBlock {
                 "unet input: normalized tensor has unexpected length".into(),
             ));
         }
-        self.silu.run(&normalized)
+        let activated = self.silu.run(&normalized)?;
+        Ok((activated, out_h, out_w))
+    }
+}
+
+impl Block for UnetInputBlock {
+    type Weights<'w> = UnetInputWeights<'w>;
+    type Params = UnetInputParams;
+    type Error = VkError;
+
+    fn name(&self) -> &'static str {
+        "unet_input"
+    }
+
+    fn dispatch(
+        &self,
+        weights: &Self::Weights<'_>,
+        params: &Self::Params,
+        cmd: &mut CommandBuffer,
+        inputs: &[TensorView<'_>],
+    ) -> Result<Vec<TensorOutput>, Self::Error> {
+        let [input] = inputs else {
+            return Err(VkError::Device(format!(
+                "unet input: expected 1 input tensor, got {}",
+                inputs.len()
+            )));
+        };
+        let (data, out_h, out_w) =
+            self.execute(input.as_slice(), weights, params.shape, params.eps)?;
+        let outputs = vec![TensorOutput::new(
+            data,
+            vec![params.shape.batch, params.shape.out_c, out_h, out_w],
+        )];
+        cmd.record(self.name(), inputs, &outputs);
+        Ok(outputs)
     }
 }
 

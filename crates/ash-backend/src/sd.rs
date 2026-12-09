@@ -589,14 +589,21 @@ impl AshSdPipeline {
         };
         unet_clock.stop(|spans, elapsed| spans.unet = elapsed);
         let vae_decode_clock = StageClock::start(timings);
-        let pixels = vae
-            .decode(&latent, &vae_weights)
+        let decoded = vae
+            .decode_with_retry(
+                &latent,
+                latent_height,
+                latent_width,
+                &vae_weights,
+                crate::vae_tiling::VaeTileConfig::default(),
+                crate::vae_tiling::VaeDecodeBudget::sd15(None),
+            )
             .map_err(|e| backend_error(format!("vae: {e}")))?;
         vae_decode_clock.stop(|spans, elapsed| spans.vae_decode = elapsed);
         Ok(GeneratedImage {
             width: req.width,
             height: req.height,
-            rgba: rgba(&pixels, latent_width * 8, latent_height * 8)?,
+            rgba: rgba(&decoded.pixels, latent_width * 8, latent_height * 8)?,
         })
     }
 }

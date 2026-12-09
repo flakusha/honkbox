@@ -316,6 +316,8 @@ pub mod relative_bias_stub;
 #[cfg(feature = "ash-compute")]
 pub mod text_tower_stub;
 
+pub mod block;
+
 #[cfg(all(feature = "ash-sd", feature = "ash-llm"))]
 pub mod moss_pipeline;
 #[cfg(feature = "ash-sd")]

@@ -7,6 +7,7 @@
 use crate::{
     VkError,
     attention::{Attention, AttentionShape},
+    block::{Block, CommandBuffer, TensorOutput, TensorView},
     compute::ElementwiseAdd,
     device::VulkanDevice,
     group_norm::{GroupNorm, GroupNormShape},
@@ -46,6 +47,15 @@ pub struct UnetAttentionWeights<'a> {
     pub wo: &'a [f32],
 }
 
+/// Hyperparameters for [`Block`] dispatch on [`UnetAttentionBlock`].
+#[derive(Debug, Clone, Copy)]
+pub struct UnetAttentionParams {
+    /// NCHW spatial-attention geometry.
+    pub shape: UnetAttentionShape,
+    /// Group-norm epsilon.
+    pub eps: f32,
+}
+
 /// Group norm → spatial attention → residual add over NCHW tensors.
 pub struct UnetAttentionBlock {
     norm: GroupNorm,
@@ -75,6 +85,24 @@ impl UnetAttentionBlock {
 
     /// Run the stage over `batch × channels × height × width` NCHW input.
     pub fn run(
+        &self,
+        input: &[f32],
+        weights: &UnetAttentionWeights<'_>,
+        shape: UnetAttentionShape,
+        eps: f32,
+    ) -> Result<Vec<f32>, VkError> {
+        let dims = [shape.batch, shape.channels, shape.height, shape.width];
+        let view = TensorView::from_raw(input, &dims);
+        let mut cmd = CommandBuffer::new();
+        let params = UnetAttentionParams { shape, eps };
+        let mut outputs = self.dispatch(weights, &params, &mut cmd, &[view])?;
+        outputs
+            .pop()
+            .map(TensorOutput::into_vec)
+            .ok_or_else(|| VkError::Device("unet attention: block returned no output".into()))
+    }
+
+    fn execute(
         &self,
         input: &[f32],
         weights: &UnetAttentionWeights<'_>,
@@ -135,6 +163,43 @@ impl UnetAttentionBlock {
             shape.channels,
             spatial,
         ))
+    }
+}
+
+impl Block for UnetAttentionBlock {
+    type Weights<'w> = UnetAttentionWeights<'w>;
+    type Params = UnetAttentionParams;
+    type Error = VkError;
+
+    fn name(&self) -> &'static str {
+        "unet_attention"
+    }
+
+    fn dispatch(
+        &self,
+        weights: &Self::Weights<'_>,
+        params: &Self::Params,
+        cmd: &mut CommandBuffer,
+        inputs: &[TensorView<'_>],
+    ) -> Result<Vec<TensorOutput>, Self::Error> {
+        let [input] = inputs else {
+            return Err(VkError::Device(format!(
+                "unet attention: expected 1 input tensor, got {}",
+                inputs.len()
+            )));
+        };
+        let data = self.execute(input.as_slice(), weights, params.shape, params.eps)?;
+        let outputs = vec![TensorOutput::new(
+            data,
+            vec![
+                params.shape.batch,
+                params.shape.channels,
+                params.shape.height,
+                params.shape.width,
+            ],
+        )];
+        cmd.record(self.name(), inputs, &outputs);
+        Ok(outputs)
     }
 }
 
