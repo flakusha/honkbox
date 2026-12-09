@@ -3580,6 +3580,75 @@
         }
       }
     },
+    "/v1/scene-specs/plan": {
+      "post": {
+        "tags": [],
+        "summary": "`POST /v1/scene-specs/plan`: validate, resolve and canonically persist a\n`scene-spec/v1` document without admitting any job.",
+        "operationId": "post_scene_spec_plan",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SceneSpecPlanRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The spec validated, every asset resolved, and the deterministic view/seed plan derived",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SceneSpecPlanResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The spec or an asset violates the closed scene-spec/v1 contract (named scene_spec_* code)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenAiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "A declared asset is not stored",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenAiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "An asset id does not equal its declared digest",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenAiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "A stored asset or the canonical bytes exceed the caps",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenAiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/shader-validate": {
       "post": {
         "tags": [],
@@ -13436,6 +13505,167 @@
             "type": "integer",
             "format": "int32",
             "description": "Scenario catalog schema version.",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "SceneSpecPlanRequest": {
+        "type": "object",
+        "description": "Admission request for `POST /v1/scene-specs/plan`\n(TASK-scene-spec-schema). `scene_spec` stays an untyped\n[`serde_json::Value`] on the wire so the closed `scene-spec/v1` validator\n— not this DTO — produces the exact named diagnostics at every nesting\nlevel (`deny_unknown_fields` here would only name the top level).",
+        "required": [
+          "scene_spec"
+        ],
+        "properties": {
+          "persist": {
+            "type": "boolean",
+            "description": "Persist the canonical bytes as a content-addressed artifact."
+          },
+          "scene_spec": {
+            "description": "A `scene-spec/v1` document, validated in full before any artifact read."
+          }
+        },
+        "additionalProperties": false
+      },
+      "SceneSpecPlanResponse": {
+        "type": "object",
+        "description": "`200` body of `POST /v1/scene-specs/plan`: the canonical scene digest, the\nresolved asset closure and the ordered per-view seed plan. No job id,\ntimestamp, duration or queue data ever appears here — the same input\nalways produces byte-identical canonical JSON, the same digest and the\nsame ordered plan, with zero LLM or Blender invocation.",
+        "required": [
+          "schema_version",
+          "engine_target",
+          "scene_sha256",
+          "canonical_bytes",
+          "assets",
+          "views"
+        ],
+        "properties": {
+          "assets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SceneSpecResolvedAsset"
+            },
+            "description": "Every declared asset, resolved against the artifact store."
+          },
+          "canonical_artifact_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Content-addressed id of the persisted canonical bytes\n(`persist: true` with a configured data dir only)."
+          },
+          "canonical_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Canonical JSON byte count.",
+            "minimum": 0
+          },
+          "engine_target": {
+            "type": "string",
+            "description": "Echoed closed engine target (`blender_cycles_cpu`)."
+          },
+          "scene_sha256": {
+            "type": "string",
+            "description": "Lowercase hex `SHA-256` of the canonical JSON bytes."
+          },
+          "schema_version": {
+            "type": "string",
+            "description": "Echoed schema identifier (`scene-spec/v1`)."
+          },
+          "views": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SceneSpecViewSeedPlan"
+            },
+            "description": "Ordered seed plan of every declared view."
+          }
+        },
+        "additionalProperties": false
+      },
+      "SceneSpecResolvedAsset": {
+        "type": "object",
+        "description": "One declared scene asset the server resolved against the artifact store.",
+        "required": [
+          "asset_id",
+          "sha256",
+          "role",
+          "bytes"
+        ],
+        "properties": {
+          "asset_id": {
+            "type": "string",
+            "description": "Stable id, equal to the [`SceneSpecResolvedAsset::sha256`]."
+          },
+          "bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Stored byte count.",
+            "minimum": 0
+          },
+          "role": {
+            "type": "string",
+            "description": "Snake-case semantic role (`mesh`, `albedo`, ...)."
+          },
+          "sha256": {
+            "type": "string",
+            "description": "Lowercase hex `SHA-256` of the stored bytes."
+          }
+        },
+        "additionalProperties": false
+      },
+      "SceneSpecViewSeedPlan": {
+        "type": "object",
+        "description": "Deterministic seed plan for one view (`POST /v1/scene-specs/plan`).\n\nThe three seeds are the first draws of the server's `stage_stream` KDF for\n`scene-spec/v1/<stage>/<view_id>` (stages `setup`, `render`, `post`), so\nthey match what the job layer derives without re-deriving anything.",
+        "required": [
+          "view_id",
+          "camera_id",
+          "width",
+          "height",
+          "output_name",
+          "setup_seed",
+          "render_seed",
+          "post_seed"
+        ],
+        "properties": {
+          "camera_id": {
+            "type": "string",
+            "description": "Id of the camera the view renders through."
+          },
+          "height": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Output height in pixels (1 through 8192).",
+            "minimum": 0
+          },
+          "output_name": {
+            "type": "string",
+            "description": "First ordered safe scene-relative output name of the view."
+          },
+          "post_seed": {
+            "type": "integer",
+            "format": "int64",
+            "description": "First draw of the view's `post` stage stream.",
+            "minimum": 0
+          },
+          "render_seed": {
+            "type": "integer",
+            "format": "int64",
+            "description": "First draw of the view's `render` stage stream.",
+            "minimum": 0
+          },
+          "setup_seed": {
+            "type": "integer",
+            "format": "int64",
+            "description": "First draw of the view's `setup` stage stream.",
+            "minimum": 0
+          },
+          "view_id": {
+            "type": "string",
+            "description": "Id of the view this plan belongs to."
+          },
+          "width": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Output width in pixels (1 through 8192).",
             "minimum": 0
           }
         },

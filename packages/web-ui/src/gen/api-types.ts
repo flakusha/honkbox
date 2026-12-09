@@ -3640,6 +3640,99 @@ export type EngineBundleReport = {
    */
   files_checked: bigint;
 };
+export type SceneSpecPlanRequest = {
+  /**
+   * A `scene-spec/v1` document, validated in full before any artifact read.
+   */
+  scene_spec: JsonValue;
+  /**
+   * Persist the canonical bytes as a content-addressed artifact.
+   */
+  persist: boolean;
+};
+export type SceneSpecViewSeedPlan = {
+  /**
+   * Id of the view this plan belongs to.
+   */
+  view_id: string;
+  /**
+   * Id of the camera the view renders through.
+   */
+  camera_id: string;
+  /**
+   * Output width in pixels (1 through 8192).
+   */
+  width: number;
+  /**
+   * Output height in pixels (1 through 8192).
+   */
+  height: number;
+  /**
+   * First ordered safe scene-relative output name of the view.
+   */
+  output_name: string;
+  /**
+   * First draw of the view's `setup` stage stream.
+   */
+  setup_seed: bigint;
+  /**
+   * First draw of the view's `render` stage stream.
+   */
+  render_seed: bigint;
+  /**
+   * First draw of the view's `post` stage stream.
+   */
+  post_seed: bigint;
+};
+export type SceneSpecResolvedAsset = {
+  /**
+   * Stable id, equal to the [`SceneSpecResolvedAsset::sha256`].
+   */
+  asset_id: string;
+  /**
+   * Lowercase hex `SHA-256` of the stored bytes.
+   */
+  sha256: string;
+  /**
+   * Snake-case semantic role (`mesh`, `albedo`, ...).
+   */
+  role: string;
+  /**
+   * Stored byte count.
+   */
+  bytes: bigint;
+};
+export type SceneSpecPlanResponse = {
+  /**
+   * Echoed schema identifier (`scene-spec/v1`).
+   */
+  schema_version: string;
+  /**
+   * Echoed closed engine target (`blender_cycles_cpu`).
+   */
+  engine_target: string;
+  /**
+   * Lowercase hex `SHA-256` of the canonical JSON bytes.
+   */
+  scene_sha256: string;
+  /**
+   * Canonical JSON byte count.
+   */
+  canonical_bytes: bigint;
+  /**
+   * Content-addressed id of the persisted canonical bytes
+   * (`persist: true` with a configured data dir only).
+   */
+  canonical_artifact_id: string | null;
+  /**
+   * Every declared asset, resolved against the artifact store.
+   */
+  assets: Array<SceneSpecResolvedAsset>;
+  /**
+   * Ordered seed plan of every declared view.
+   */
+  views: Array<SceneSpecViewSeedPlan>;
+};
 export type NsfwCapability = {
   /**
    * `true` when NSFW classification is available in this build.
