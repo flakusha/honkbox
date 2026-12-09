@@ -71,8 +71,10 @@ pub fn decode(bytes: &[u8], elements: usize) -> Result<Vec<f32>, VkError> {
         let d = half_bits_to_f32(u16::from_le_bytes([block[0], block[1]]));
         let dmin = half_bits_to_f32(u16::from_le_bytes([block[2], block[3]]));
         let scales = &block[4..16];
-        let ql = &block[16..144];
-        let qh = &block[144..176];
+        // `block_q5_K` stores the 32 `qh` high-bit bytes ahead of the 128 `qs` bytes.
+        // `block_q5_K` stores the 32 `qh` high-bit bytes ahead of the 128 `qs` bytes.
+        let qh = &block[16..48];
+        let ql = &block[48..176];
         for half in 0..4 {
             let offset = half * 32;
             let u1 = 1_u8 << (2 * half);

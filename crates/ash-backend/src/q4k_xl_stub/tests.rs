@@ -1,19 +1,20 @@
 use super::*;
 
-/// Hand-built block: d = dmin = 0.5 (0x3800), eight (scale, min) pairs
-/// (8,3), (4,1), (16,2), (32,0), (1,2), (3,4), (5,6), (7,0),
-/// low quants cycling over 0..16, high bits set every third position.
+/// Hand-built block in `block_q5_K` field order: `d = dmin = 0.5` (`0x3800`),
+/// eight (scale, min) pairs (8,3), (4,1), (16,2), (32,0), (1,2), (3,4), (5,6),
+/// (7,0), then 32 `qh` bytes and 128 `qs` bytes (low quants cycling over
+/// 0..16, high nibble set on every other run of 16).
 fn fixture_block() -> [u8; Q4_K_XL_BYTES] {
     let mut block = [0_u8; Q4_K_XL_BYTES];
     block[..2].copy_from_slice(&0x3800_u16.to_le_bytes());
     block[2..4].copy_from_slice(&0x3800_u16.to_le_bytes());
     block[4..16].copy_from_slice(&[8, 4, 16, 32, 3, 1, 2, 0, 0x21, 0x43, 0x65, 0x07]);
-    for l in 0..128 {
-        block[16 + l] = u8::try_from(l % 16).expect("nibble")
-            | u8::try_from(((l / 16) % 2) << 4).expect("high nibble");
-    }
     for l in 0..32 {
-        block[144 + l] = if l % 3 == 0 { 0b1010 } else { 0b0101 };
+        block[16 + l] = if l % 3 == 0 { 0b1010 } else { 0b0101 };
+    }
+    for l in 0..128 {
+        block[48 + l] = u8::try_from(l % 16).expect("nibble")
+            | u8::try_from(((l / 16) % 2) << 4).expect("high nibble");
     }
     block
 }
@@ -23,7 +24,8 @@ fn q4k_xl_block_matches_hand_computed_unpack() {
     let block = fixture_block();
     let values = decode(&block, Q4_K_XL_VALUES).expect("decode");
     // Independent reference: codes written out by hand, quant bits unpacked
-    // straight from the byte offsets rather than via the production helpers.
+    // straight from the `block_q5_K` field offsets (`ggml-common.h:344-356`)
+    // rather than via the production helpers.
     let pairs = [
         (8_u8, 3_u8),
         (4, 1),
@@ -41,15 +43,15 @@ fn q4k_xl_block_matches_hand_computed_unpack() {
         let pos = i % 32;
         let (scale, min) = pairs[half * 2 + lane];
         let q = if lane == 0 {
-            (block[16 + half * 32 + pos] & 0x0f)
-                + if block[144 + pos] & (1 << (2 * half)) != 0 {
+            (block[48 + half * 32 + pos] & 0x0f)
+                + if block[16 + pos] & (1 << (2 * half)) != 0 {
                     16
                 } else {
                     0
                 }
         } else {
-            (block[16 + half * 32 + pos] >> 4)
-                + if block[144 + pos] & (2 << (2 * half)) != 0 {
+            (block[48 + half * 32 + pos] >> 4)
+                + if block[16 + pos] & (2 << (2 * half)) != 0 {
                     16
                 } else {
                     0
@@ -63,6 +65,28 @@ fn q4k_xl_block_matches_hand_computed_unpack() {
             d * f32::from(scale) * f32::from(q) - dmin * f32::from(min),
             "value {i}"
         );
+    }
+    // Hand-computed spot values from the field order: they pin `qh` (bytes
+    // 16..48) ahead of `qs` (bytes 48..176), which a reference sharing the
+    // production offsets cannot see.
+    for (i, want) in [
+        (0, -1.5),
+        (1, 66.5),
+        (17, 66.5),
+        (32, 31.5),
+        (33, -0.5),
+        (49, 1.5),
+        (64, -1.0),
+        (65, 135.0),
+        (96, 256.0),
+        (128, -1.0),
+        (160, -2.0),
+        (192, -3.0),
+        (223, 34.5),
+        (224, 0.0),
+        (255, 3.5),
+    ] {
+        assert_eq!(values[i], want, "hand-computed value {i}");
     }
 }
 
