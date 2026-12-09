@@ -5,7 +5,9 @@
 //! opt-in real-weights fixture path (`#[ignore]`, env-gated). No GPU, no
 //! checkpoint download, no network fetch.
 
-use honkbox_llm_worker::{ChatImage, ChatMessage, ChatRequest, LlamaCppLlm, LlmError, LlmOptions};
+use honkbox_llm_worker::{
+    ChatImage, ChatMessage, ChatRequest, LlamaCppLlm, LlmError, LlmOptions, LlmPipeline,
+};
 
 /// A valid 1x1 transparent PNG (smallest meaningful fixture; embedded, so
 /// no binary file or download rides along).

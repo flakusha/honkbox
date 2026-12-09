@@ -14,6 +14,7 @@ const GOLDENS: &str = include_str!("fixtures/constrained_output_goldens.json");
 /// A pure-std SHA-256 (no new dev-dependencies). Verified against
 /// `sha256sum` for the golden vectors in this fixture.
 mod sha256 {
+    #![allow(clippy::many_single_char_names)] // FIPS 180-4 state names (a..h)
     const K: [u32; 64] = [
         0x428a_2f98,
         0x7137_4491,
@@ -43,7 +44,7 @@ mod sha256 {
         0xa831_c66d,
         0xb003_27c8,
         0xbf59_7fc7,
-        0xc6e0_bf3f,
+        0xc6e0_0bf3,
         0xd5a7_9147,
         0x06ca_6351,
         0x1429_2967,
@@ -104,10 +105,10 @@ mod sha256 {
         }
         padded.extend_from_slice(&bit_len.to_be_bytes());
 
-        for chunk in padded.chunks_exact(64) {
+        for (chunk, _) in padded.as_chunks::<64>() {
             let mut w = [0_u32; 64];
-            for (i, word) in chunk.chunks_exact(4).enumerate() {
-                w[i] = u32::from_be_bytes([word[0], word[1], word[2], word[3]]);
+            for (i, word) in chunk.as_chunks::<4>().0.iter().enumerate() {
+                w[i] = u32::from_be_bytes(*word);
             }
             for i in 16..64 {
                 let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
@@ -147,7 +148,8 @@ mod sha256 {
         let mut hex = String::with_capacity(64);
         for word in state {
             for byte in word.to_be_bytes() {
-                hex.push_str(&format!("{byte:02x}"));
+                use std::fmt::Write as _;
+                let _ = write!(hex, "{byte:02x}");
             }
         }
         hex
@@ -226,7 +228,8 @@ fn eval_goldens_match_on_stub() {
 #[test]
 fn sampler_extremes_keep_grammar_valid_and_output_schema_conformant() {
     let fixture: Value = serde_json::from_str(GOLDENS).expect("goldens fixture parses");
-    let extremes: Vec<(&str, Option<f32>, Option<f32>, Option<i32>)> = vec![
+    type Extreme = (&'static str, Option<f32>, Option<f32>, Option<i32>);
+    let extremes: Vec<Extreme> = vec![
         ("temp 0.0", Some(0.0), None, None),
         ("temp 2.0", Some(2.0), None, None),
         ("top_p 0.01", None, Some(0.01), None),
@@ -254,7 +257,8 @@ fn sampler_extremes_keep_grammar_valid_and_output_schema_conformant() {
             let parsed = canonical(&resp.text);
             assert!(
                 parsed.is_object(),
-                "{id} @ {label}: reply is not a JSON object: {resp.text}"
+                "{id} @ {label}: reply is not a JSON object: {}",
+                resp.text
             );
             // Independent oracle: every declared property is present with
             // the stub filler its declared JSON type demands.
@@ -317,13 +321,15 @@ fn real_backend_eval_matches_schema_contract() {
         let parsed = canonical(&resp.text);
         assert!(
             parsed.is_object(),
-            "{id}: real constrained reply is not a JSON object: {resp.text}"
+            "{id}: real constrained reply is not a JSON object: {}",
+            resp.text
         );
         if let Some(properties) = schema_parse(&schema, "properties") {
             for key in properties.keys() {
                 assert!(
                     parsed.get(key.as_str()).is_some(),
-                    "{id}: grammar-forced reply missing property `{key}`: {resp.text}"
+                    "{id}: grammar-forced reply missing property `{key}`: {}",
+                    resp.text
                 );
             }
         }

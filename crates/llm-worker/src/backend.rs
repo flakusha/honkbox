@@ -1010,12 +1010,13 @@ impl LlamaCppLlm {
         &self,
         _ctx: &mut LlamaContext<'_>,
         _prompt: &str,
-        _req: &ChatRequest,
+        req: &ChatRequest,
     ) -> Result<(i32, usize, u64), LlmError> {
         // Signature parity with the `vision` variant keeps the call site
         // cfg-free; `self` is deliberately unused here.
         let _ = self;
-        validate_vision_input(false, _req)
+        validate_vision_input(false, req)?;
+        Err(LlmError::Vision(VISION_REFUSAL.to_owned()))
     }
 
     /// The llama.cpp context params: the (clamped) context size, the
