@@ -85,6 +85,7 @@ fn plausible_repo(repo: &str) -> bool {
 /// [`EnqueueError::InvalidSource`] for an empty spec;
 /// [`EnqueueError::BadSpec`] for any unrecognized flag, dangling value,
 /// or the unsupported `-dr`/`--docker-repo` form.
+#[allow(clippy::too_many_lines)] // one documented decision branch per arm
 pub(super) fn parse_llama_source(spec: &str) -> Result<LlamaSource, EnqueueError> {
     let mut hf_quant: Option<(String, String)> = None;
     let mut hf_repo: Option<String> = None;
@@ -318,6 +319,7 @@ fn sha256_of(path: &Path) -> Result<String, String> {
 
 /// Resolved pre-staged manifest: verified components plus the paths the
 /// plan records.
+#[derive(Debug)]
 pub(super) struct PrestagedPlan {
     /// Verified components (digest-checked where the manifest pinned one).
     pub(super) comps: Vec<TreeComponent>,

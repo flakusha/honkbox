@@ -13,15 +13,14 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use honkbox_api_types::{DownloadFailureClass, DownloadStatus, DownloadVerificationState};
 use sha2::{Digest, Sha256};
 use tokio::sync::OwnedSemaphorePermit;
-use tokio_util::sync::CancellationToken;
 
-use super::fetch::{Outcome, fetch_one, finish_cancelled, finish_done, finish_failed};
-use super::state::{DownloadManager, FlightKey, Job};
+use super::fetch::{fetch_one, finish_cancelled, finish_done, finish_failed};
+use super::state::{DownloadManager, FlightKey, Job, Outcome};
 
 /// One component of a tree plan (or the single component of a staged
 /// single-file plan): destination-relative path plus the expected digest.
@@ -152,10 +151,10 @@ pub(super) fn plan_matches(dir: &Path, plan: &StagedPlan) -> bool {
 /// Delete a staging dir (best effort): `resume: false` discard, and every
 /// failure cleanup.
 pub(super) fn discard(dir: &Path) {
-    if let Err(err) = fs::remove_dir_all(dir) {
-        if err.kind() != std::io::ErrorKind::NotFound {
-            tracing::warn!(path = %dir.display(), %err, "staging cleanup failed");
-        }
+    if let Err(err) = fs::remove_dir_all(dir)
+        && err.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(path = %dir.display(), %err, "staging cleanup failed");
     }
 }
 
@@ -176,6 +175,8 @@ fn hash_file(path: &Path) -> Result<String, String> {
 }
 
 /// Does `rel` name a weight file the offline header probe applies to?
+// `rel` is lowercased first, so the literal compares are exact by design.
+#[allow(clippy::case_sensitive_file_extension_comparisons)]
 fn is_weight(rel: &str) -> bool {
     let lower = rel.to_ascii_lowercase();
     lower.ends_with(".gguf") || lower.ends_with(".safetensors")
@@ -320,6 +321,7 @@ fn stage_failure_class(failure: &StageFailure) -> DownloadFailureClass {
 /// Any failure (fetch, digest, probe, commit conflict) discards staging so
 /// no partial or unprobed tree is ever published; a target that appears
 /// mid-race is preserved, never overwritten.
+#[allow(clippy::too_many_lines)] // one linear stage → verify → commit pipeline
 pub(super) async fn run_tree_download(
     manager: Arc<DownloadManager>,
     job: Job,
@@ -339,7 +341,7 @@ pub(super) async fn run_tree_download(
     {
         Some(Ok(permit)) => permit,
         Some(Err(err)) => {
-            staged_tree::discard(&staging);
+            discard(&staging);
             finish_failed(
                 &manager,
                 &job,
@@ -352,26 +354,26 @@ pub(super) async fn run_tree_download(
         }
         // Cancelled while queued: never started, just clean up.
         None => {
-            staged_tree::discard(&staging);
+            discard(&staging);
             finish_cancelled(&manager, &job).await;
             return;
         }
     };
     for comp in &comps {
         let staged_path = staging.join(&comp.rel_path);
-        if let Some(parent) = staged_path.parent() {
-            if let Err(err) = fs::create_dir_all(parent) {
-                staged_tree::discard(&staging);
-                finish_failed(
-                    &manager,
-                    &job,
-                    "staging dir create failed",
-                    DownloadFailureClass::Unknown,
-                    false,
-                )
-                .await;
-                return;
-            }
+        if let Some(parent) = staged_path.parent()
+            && fs::create_dir_all(parent).is_err()
+        {
+            discard(&staging);
+            finish_failed(
+                &manager,
+                &job,
+                "staging dir create failed",
+                DownloadFailureClass::Unknown,
+                false,
+            )
+            .await;
+            return;
         }
         let url = component_url(&manager, &job, &comp.rel_path);
         let sub = Job {
@@ -393,7 +395,7 @@ pub(super) async fn run_tree_download(
         match fetch_one(&manager.client, &sub, &token).await {
             Outcome::Done | Outcome::AlreadyPresent => {}
             Outcome::Cancelled => {
-                staged_tree::discard(&staging);
+                discard(&staging);
                 finish_cancelled(&manager, &job).await;
                 return;
             }
@@ -402,13 +404,13 @@ pub(super) async fn run_tree_download(
                 keep_part,
                 failure_class,
             } => {
-                staged_tree::discard(&staging);
+                discard(&staging);
                 finish_failed(&manager, &job, &error, failure_class, keep_part).await;
                 return;
             }
             // Resolved inside `fetch`; unreachable here.
             Outcome::RetryCold { .. } => {
-                staged_tree::discard(&staging);
+                discard(&staging);
                 finish_failed(
                     &manager,
                     &job,
@@ -431,7 +433,7 @@ pub(super) async fn run_tree_download(
         {
             Ok(Ok(digests)) => digests,
             Ok(Err(failure)) => {
-                staged_tree::discard(&staging);
+                discard(&staging);
                 finish_failed(
                     &manager,
                     &job,
@@ -443,7 +445,7 @@ pub(super) async fn run_tree_download(
                 return;
             }
             Err(err) => {
-                staged_tree::discard(&staging);
+                discard(&staging);
                 finish_failed(
                     &manager,
                     &job,
@@ -455,24 +457,27 @@ pub(super) async fn run_tree_download(
                 return;
             }
         };
+    let rel_paths: Vec<String> = comps.iter().map(|comp| comp.rel_path.clone()).collect();
+    let all_components_have_digests = comps.iter().all(|comp| comp.expected_sha256.is_some());
     let commit_comps = comps;
     let commit_staging = staging.clone();
+    let dest_root_for_meta = dest_root.clone();
     let committed = tokio::task::spawn_blocking(move || {
         commit_tree(&commit_staging, &dest_root, &commit_comps).map(|outcome| (outcome, verified))
     })
     .await;
     match committed {
         Ok(Ok((CommitOutcome::Committed, digests))) => {
-            for (comp, digest) in comps.iter().zip(&digests) {
+            for (rel_path, digest) in rel_paths.iter().zip(&digests) {
                 if let Some(sha) = digest {
-                    super::write_artifact_meta(&dest_root.join(&comp.rel_path), sha);
+                    super::write_artifact_meta(&dest_root_for_meta.join(rel_path), sha);
                 }
             }
-            staged_tree::discard(&staging);
+            discard(&staging);
             finish_done(&manager, &job, false, None);
         }
         Ok(Ok((CommitOutcome::Preserved(rel), _))) => {
-            staged_tree::discard(&staging);
+            discard(&staging);
             finish_done(
                 &manager,
                 &job,
@@ -481,7 +486,7 @@ pub(super) async fn run_tree_download(
             );
         }
         Ok(Err(failure)) => {
-            staged_tree::discard(&staging);
+            discard(&staging);
             finish_failed(
                 &manager,
                 &job,
@@ -492,7 +497,7 @@ pub(super) async fn run_tree_download(
             .await;
         }
         Err(err) => {
-            staged_tree::discard(&staging);
+            discard(&staging);
             finish_failed(
                 &manager,
                 &job,
@@ -509,8 +514,7 @@ pub(super) async fn run_tree_download(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if guard.state == DownloadStatus::Done {
-        guard.verification_state = if guard.expected_sha256.is_some()
-            || comps.iter().all(|comp| comp.expected_sha256.is_some())
+        guard.verification_state = if guard.expected_sha256.is_some() || all_components_have_digests
         {
             DownloadVerificationState::Verified
         } else {

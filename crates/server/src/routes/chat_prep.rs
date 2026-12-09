@@ -218,15 +218,15 @@ pub(super) fn deps_ready(
     })?;
     let snapshot = Arc::clone(&*catalog);
     drop(catalog);
-    match config.downloads.check_model_ready(candidates, &snapshot) {
-        Ok(()) => Ok(()),
-        Err(deps) if !deps.downloading.is_empty() => {
-            Err((StatusCode::SERVICE_UNAVAILABLE, deps.to_string()))
-        }
+    let Err(deps) = config.downloads.check_model_ready(candidates, &snapshot) else {
+        return Ok(());
+    };
+    if deps.downloading.is_empty() {
         // Missing-only: leave the refusal shape to the route's model
         // resolution (unknown-model 400/404).
-        Err(_) => Ok(()),
+        return Ok(());
     }
+    Err((StatusCode::SERVICE_UNAVAILABLE, deps.to_string()))
 }
 
 /// REQ-8: image content on a model without a projector. Vision capability

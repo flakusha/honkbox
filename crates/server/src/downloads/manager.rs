@@ -9,11 +9,12 @@ use honkbox_api_types::{
     DownloadProvider, DownloadRefreshOutcome, DownloadRequest, DownloadState, DownloadStatus,
     DownloadVerificationState,
 };
+use sha2::{Digest, Sha256};
 use tokio::sync::{Notify, Semaphore};
 use tokio_util::sync::CancellationToken;
 
 use super::adapters;
-use super::fetch::{finish_cancelled, finish_done, finish_failed, run_download};
+use super::fetch::run_download;
 use super::options::{
     check_url_credentials, strip_query, validate_options, validate_relative, validate_revision,
     validate_sha256, validate_token_env,
@@ -116,7 +117,7 @@ impl DownloadManager {
     }
 
     /// Test-only override for the `HF` metadata/resolve bases (a local
-    /// TcpListener fixture base); absent from the shipped binary.
+    /// `TcpListener` fixture base); absent from the shipped binary.
     #[cfg(test)]
     #[allow(dead_code)]
     pub fn set_hf_fixture_base(&mut self, base: Option<String>) {
@@ -235,8 +236,7 @@ impl DownloadManager {
                 path: plan
                     .dest
                     .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_default(),
+                    .map_or_default(|name| name.to_string_lossy().into_owned()),
                 bytes_total: plan.expected_size,
                 expected_sha256: plan.expected_sha.clone(),
             }]
@@ -261,7 +261,7 @@ impl DownloadManager {
     /// Post-completion registry refresh reporting: every `done` entry whose
     /// refresh is still `queued` lands on `succeeded`/`failed`. A failed
     /// refresh NEVER touches the committed file (metadata only).
-    pub fn mark_refresh(&self, outcome: Result<(), String>) {
+    pub fn mark_refresh(&self, outcome: &Result<(), String>) {
         let entries = self
             .entries
             .lock()
@@ -275,7 +275,7 @@ impl DownloadManager {
             {
                 match outcome {
                     Ok(()) => guard.refresh_outcome = DownloadRefreshOutcome::Succeeded,
-                    Err(ref err) => {
+                    Err(err) => {
                         guard.refresh_outcome = DownloadRefreshOutcome::Failed;
                         guard.refresh_error = Some(err.clone());
                     }
@@ -289,7 +289,7 @@ impl DownloadManager {
     #[cfg(test)]
     #[allow(dead_code)]
     pub fn set_token_env_override(name: &str, value: Option<&str>) {
-        let mut slot = TOKEN_ENV_OVERRIDES
+        let mut slot = super::state::TOKEN_ENV_OVERRIDES
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let map = slot.get_or_insert_with(Default::default);
@@ -309,7 +309,7 @@ impl DownloadManager {
     /// integration suite calls it.
     #[cfg(test)]
     #[allow(dead_code)]
-    pub fn enqueue_with_sha(
+    pub async fn enqueue_with_sha(
         self: &Arc<Self>,
         kind: DownloadKind,
         url: String,
@@ -332,12 +332,12 @@ impl DownloadManager {
             dry_run: None,
             resume: None,
         };
-        let mut plan = self.prepare(request)?;
+        let mut plan = self.prepare(request).await?;
         // The caller's URL/`name` resolution outranks the helper's: keep
         // the exact target the test expects (identical here, but explicit).
         plan.dest = self.target_dir(kind)?.join(name);
         plan.key.destination = plan.dest.display().to_string();
-        self.launch(plan)
+        self.launch(plan).await
     }
 
     /// Validate the request against the option contract and resolve it to
@@ -396,10 +396,6 @@ impl DownloadManager {
                 return Err(EnqueueError::InvalidSource);
             }
             let prestaged = adapters::resolve_prestaged(&kind_dir, manifest_rel)?;
-            let verified = prestaged
-                .comps
-                .iter()
-                .all(|comp| comp.expected_sha256.is_some());
             expected_size = Some(
                 prestaged
                     .comps
@@ -475,10 +471,11 @@ impl DownloadManager {
                     let repo = request.repo.as_deref().ok_or(EnqueueError::InvalidSource)?;
                     Self::validate_repo(repo)?;
                     if let Some(file) = request.file.as_deref() {
+                        // Empty or `?`/`#`-carrying names are unusable:
                         // `?`/`#` would split the resolve URL (HF file
                         // names never contain them); reject instead of
                         // mangling the source.
-                        if file.contains(['?', '#']) {
+                        if file.is_empty() || file.contains(['?', '#']) {
                             return Err(EnqueueError::BadFileName(file.to_owned()));
                         }
                         let local = file.rsplit('/').next().unwrap_or(file).to_owned();
@@ -504,47 +501,44 @@ impl DownloadManager {
                     return Err(EnqueueError::InvalidSource);
                 }
             };
-            let (fetch_url, state_source) = match provider {
-                DownloadProvider::Hf => {
-                    let repo = request.repo.as_deref().unwrap_or_default();
-                    let rev = revision.as_deref().unwrap_or("main");
-                    let url = format!(
-                        "{}/{repo}/resolve/{rev}/{repo_path}",
-                        self.hf_resolve_base()
-                    );
-                    // Source-published digest must agree with a
-                    // caller-supplied one, and fills the gap otherwise.
-                    let info = hf_sibling_info(
-                        &self.client,
-                        &self.hf_api_base(),
-                        repo,
-                        revision.as_deref(),
-                        &repo_path,
-                    )
-                    .await;
-                    if let Some(published) = info.as_ref().and_then(|i| i.sha256.clone()) {
-                        match &expected {
-                            Some(want) if *want != published => {
-                                return Err(EnqueueError::Sha256Mismatch);
-                            }
-                            Some(_) => {
-                                digest_source = Some(DownloadDigestSource::Both);
-                            }
-                            None => {
-                                expected = Some(published);
-                                digest_source = Some(DownloadDigestSource::HfLfs);
-                            }
+            let (fetch_url, state_source) = if provider == DownloadProvider::Hf {
+                let repo = request.repo.as_deref().unwrap_or_default();
+                let rev = revision.as_deref().unwrap_or("main");
+                let url = format!(
+                    "{}/{repo}/resolve/{rev}/{repo_path}",
+                    self.hf_resolve_base()
+                );
+                // Source-published digest must agree with a
+                // caller-supplied one, and fills the gap otherwise.
+                let info = hf_sibling_info(
+                    &self.client,
+                    &self.hf_api_base(),
+                    repo,
+                    revision.as_deref(),
+                    &repo_path,
+                )
+                .await;
+                if let Some(published) = info.as_ref().and_then(|i| i.sha256.clone()) {
+                    match &expected {
+                        Some(want) if *want != published => {
+                            return Err(EnqueueError::Sha256Mismatch);
+                        }
+                        Some(_) => {
+                            digest_source = Some(DownloadDigestSource::Both);
+                        }
+                        None => {
+                            expected = Some(published);
+                            digest_source = Some(DownloadDigestSource::HfLfs);
                         }
                     }
-                    expected_size = info.and_then(|i| i.size);
-                    let redacted = strip_query(&url);
-                    (url, redacted)
                 }
-                _ => {
-                    let url = request.url.clone().unwrap_or_default();
-                    let redacted = strip_query(&url);
-                    (url, redacted)
-                }
+                expected_size = info.and_then(|i| i.size);
+                let redacted = strip_query(&url);
+                (url, redacted)
+            } else {
+                let url = request.url.clone().unwrap_or_default();
+                let redacted = strip_query(&url);
+                (url, redacted)
             };
             let staged = request.path.is_some() || request.destination_root.is_some();
             let dest = dest_root.join(&local);
@@ -584,6 +578,7 @@ impl DownloadManager {
             tree,
             tree_root,
             staged,
+            prestaged: false,
             expected_sha: expected,
             digest_source,
             expected_size,
@@ -596,6 +591,7 @@ impl DownloadManager {
     /// Launch a validated plan: resume policy, pre-existing target
     /// verification, single-flight join, then the spawned task (legacy
     /// `.part` flow or staged plan/commit boundary).
+    #[allow(clippy::too_many_lines)] // one linear resume → verify → launch pipeline
     async fn launch(self: &Arc<Self>, plan: Plan) -> Result<DownloadAccepted, EnqueueError> {
         // Single-flight: join only an IDENTICAL plan (identity includes
         // provider, source, revision, destination and expected digest).
@@ -656,8 +652,7 @@ impl DownloadManager {
                 let final_path = root.join(&comp.rel_path);
                 let present = final_path
                     .symlink_metadata()
-                    .map(|meta| meta.is_file())
-                    .unwrap_or(false);
+                    .is_ok_and(|meta| meta.is_file());
                 if !present {
                     fetch_list.push(comp.clone());
                     continue;
@@ -713,10 +708,10 @@ impl DownloadManager {
         }
         // The final directory is created here (not by the task) so an
         // unusable root fails the POST instead of the download.
-        if let Some(parent) = plan.dest.parent() {
-            if let Err(err) = std::fs::create_dir_all(parent) {
-                return Err(EnqueueError::CreateDir(err.to_string()));
-            }
+        if let Some(parent) = plan.dest.parent()
+            && let Err(err) = std::fs::create_dir_all(parent)
+        {
+            return Err(EnqueueError::CreateDir(err.to_string()));
         }
         let id = format!("dl_{}", ulid::Ulid::new());
         let verified_pending = plan.expected_sha.is_some()
@@ -800,8 +795,7 @@ impl DownloadManager {
                     rel_path: plan
                         .dest
                         .file_name()
-                        .map(|name| name.to_string_lossy().into_owned())
-                        .unwrap_or_default(),
+                        .map_or_default(|name| name.to_string_lossy().into_owned()),
                     expected_sha256: job.expected_sha.clone(),
                     size: plan.expected_size,
                 }]
@@ -832,8 +826,7 @@ impl DownloadManager {
         let name = plan
             .dest
             .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default();
+            .map_or_default(|name| name.to_string_lossy().into_owned());
         if let Some(expected) = plan.expected_sha.clone() {
             let got = self.hash_existing(&plan.dest).await?;
             if got.as_deref() == Some(expected.as_str()) {

@@ -78,6 +78,14 @@ pub(crate) fn validate_options(
     if request.file.is_some() && request.path.is_some() {
         return Err(EnqueueError::ConflictingFiles);
     }
+    // Exactly one source shape: `repo`+`file` (HF) or `url` (direct). A
+    // request carrying both is ambiguous — refuse instead of silently
+    // preferring one over the other.
+    let has_url = request.url.is_some();
+    let has_hf = request.repo.is_some() || request.file.is_some();
+    if has_url && has_hf {
+        return Err(EnqueueError::InvalidSource);
+    }
     let unsupported: &[(&'static str, bool)] = &[
         ("revision", request.revision.is_some()),
         ("path", request.path.is_some()),
@@ -189,7 +197,7 @@ pub(crate) fn check_url_credentials(url: &str) -> Result<(), EnqueueError> {
     if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err(EnqueueError::CredentialUrl("url_userinfo"));
     }
-    if parsed.fragment("").is_some() {
+    if parsed.fragment().is_some() {
         return Err(EnqueueError::CredentialUrl("url_fragment"));
     }
     for (name, _) in parsed.query_pairs() {

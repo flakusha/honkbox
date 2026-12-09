@@ -6,6 +6,7 @@
 //! Family + size + quant only, never a local weight file name. Every builder
 //! is deterministic: the same calls yield the same bytes.
 
+// Each harness includes only the fixtures it uses; dead builders are fine.
 #![allow(dead_code)]
 
 /// gguf type id of a string.

@@ -51,7 +51,7 @@ pub async fn rescan_on_downloads(config: AppConfig, signal: Arc<Notify>) {
             }
         };
         // Metadata only: a failed refresh never touches the committed file.
-        config.downloads.mark_refresh(outcome);
+        config.downloads.mark_refresh(&outcome);
     }
 }
 

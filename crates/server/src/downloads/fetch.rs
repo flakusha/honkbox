@@ -17,7 +17,7 @@ use super::resume::{
 use super::sidecars::{record_meta, remove_sidecars, with_suffix};
 use super::state::{
     ARTIFACT_META_SUFFIX, DownloadManager, Entry, Job, META_SUFFIX, Outcome, PART_FLUSH_FAILED,
-    PART_SUFFIX, resolve_token_env,
+    PART_SUFFIX,
 };
 
 /// Remove the single-flight mapping only when it is still ours (a newer

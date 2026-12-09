@@ -52,7 +52,7 @@ fn hf_repo_file_pair_maps_to_the_single_file_plan() {
     assert_eq!(norm.provider, Some(DownloadProvider::Hf));
     assert_eq!(norm.repo.as_deref(), Some("owner/model"));
     assert_eq!(norm.file.as_deref(), Some("models/Q4/gemma.gguf"));
-    assert!(norm.allow_patterns.is_empty());
+    assert_eq!(norm.allow_patterns, [] as [std::string::String; 0]);
 }
 
 #[test]
@@ -143,9 +143,7 @@ fn write_manifest(
     let parent = weights_dir.parent().expect("parent").to_path_buf();
     std::fs::create_dir_all(parent).expect("weights dir");
     std::fs::write(&weights_dir, bytes).expect("weight bytes");
-    let digest = sha
-        .map(str::to_owned)
-        .unwrap_or_else(|| sha256_of(&weights_dir).expect("digest"));
+    let digest = sha.map_or_else(|| sha256_of(&weights_dir).expect("digest"), str::to_owned);
     let mirrors: Vec<String> = mirror_env.iter().map(|s| (*s).to_owned()).collect();
     let manifest = format!(
         "{{\"source_root\":{source_root:?},\"weights\":[{{\"path\":{weight_rel:?},\"sha256\":{digest:?}}}],\"mirror_env\":{mirrors:?}}}"
@@ -160,15 +158,17 @@ fn write_manifest(
 fn prestaged_manifest_resolves_locally() {
     let root = std::env::temp_dir().join(format!("hb-adapters-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
+    // The manifest and its declared source_root both resolve under the
+    // managed kind dir.
+    let kind_dir = root.join("models/sd");
     write_manifest(
-        &root,
+        &kind_dir,
         "diffusion_models/flux.safetensors",
         b"prestaged-bytes",
         None,
         "comfy/models",
         &["COMFY_MIRROR"],
     );
-    let kind_dir = root.join("models/sd");
     let plan = resolve_prestaged(&kind_dir, "comfy/manifest.json").expect("resolves");
     assert_eq!(plan.comps.len(), 1);
     assert_eq!(plan.comps[0].rel_path, "diffusion_models/flux.safetensors");
@@ -185,15 +185,16 @@ fn prestaged_manifest_resolves_locally() {
 fn prestaged_missing_weight_is_a_refusal_not_a_fetch() {
     let root = std::env::temp_dir().join(format!("hb-adapters-miss-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
-    let manifest = root.join("comfy/manifest.json");
+    let kind_dir = root.join("models/sd");
+    let manifest = kind_dir.join("comfy/manifest.json");
     std::fs::create_dir_all(manifest.parent().expect("dir")).expect("dir");
     std::fs::write(
         &manifest,
         "{\"source_root\":\"comfy/models\",\"weights\":[{\"path\":\"gone.safetensors\"}]}",
     )
     .expect("manifest");
-    let err = resolve_prestaged(&root.join("models/sd"), "comfy/manifest.json")
-        .expect_err("missing weight refused");
+    let err =
+        resolve_prestaged(&kind_dir, "comfy/manifest.json").expect_err("missing weight refused");
     assert!(err.to_string().contains("pre-staged weight missing"));
     std::fs::remove_dir_all(&root).ok();
 }
@@ -202,29 +203,30 @@ fn prestaged_missing_weight_is_a_refusal_not_a_fetch() {
 fn prestaged_digest_mismatch_and_bad_mirror_are_refused() {
     let root = std::env::temp_dir().join(format!("hb-adapters-sha-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
+    let kind_dir = root.join("models/sd");
     write_manifest(
-        &root,
+        &kind_dir,
         "clip/t5.safetensors",
         b"actual-bytes",
         Some(&"a".repeat(64)),
         "comfy/models",
         &["bad-mirror-name"],
     );
-    let err = resolve_prestaged(&root.join("models/sd"), "comfy/manifest.json")
-        .expect_err("digest mismatch refused");
-    assert!(err.to_string().contains("digest mismatch"));
-    // With a valid NAME-shaped mirror the manifest itself still fails on
-    // the digest — proving both checks run independently.
+    // The mirror-env NAME check runs before the weight walk.
+    let err = resolve_prestaged(&kind_dir, "comfy/manifest.json").expect_err("bad mirror refused");
+    assert!(err.to_string().contains("is not an env var NAME"));
+    // With a valid NAME-shaped mirror the manifest still fails on the
+    // digest — proving both checks run independently.
     write_manifest(
-        &root,
+        &kind_dir,
         "clip/t5.safetensors",
         b"actual-bytes",
         Some(&"a".repeat(64)),
         "comfy/models",
         &["COMFY_MIRROR"],
     );
-    let err = resolve_prestaged(&root.join("models/sd"), "comfy/manifest.json")
-        .expect_err("digest mismatch refused");
+    let err =
+        resolve_prestaged(&kind_dir, "comfy/manifest.json").expect_err("digest mismatch refused");
     assert!(err.to_string().contains("digest mismatch"));
     std::fs::remove_dir_all(&root).ok();
 }
@@ -267,7 +269,8 @@ fn lfs_sha_and_size_extract_from_siblings() {
         "size": 10,
         "lfs": {"sha256": "a".repeat(64), "size": 99}
     });
-    assert_eq!(hf_lfs_sha(&sibling).as_deref(), Some(&"a".repeat(64)));
+    let want_sha = "a".repeat(64);
+    assert_eq!(hf_lfs_sha(&sibling).as_deref(), Some(want_sha.as_str()));
     assert_eq!(hf_sibling_size(&sibling), Some(10));
     let plain = serde_json::json!({"rfilename": "c.json"});
     assert_eq!(hf_lfs_sha(&plain), None);

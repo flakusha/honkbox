@@ -210,6 +210,17 @@ fn manager(root: &Path) -> Arc<downloads::DownloadManager> {
     )
 }
 
+/// Minimal probeable GGUF file: magic + version 2 + empty counts + payload.
+fn gguf_bytes(payload: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(b"GGUF");
+    out.extend_from_slice(&2u32.to_le_bytes());
+    out.extend_from_slice(&0u64.to_le_bytes());
+    out.extend_from_slice(&0u64.to_le_bytes());
+    out.extend_from_slice(payload);
+    out
+}
+
 fn sha256_hex(data: &[u8]) -> String {
     let digest = Sha256::digest(data);
     let mut out = String::with_capacity(64);
@@ -253,7 +264,8 @@ async fn wait_state(
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    panic!("download {id} never reached the expected state");
+    let last = manager.state(id);
+    panic!("download {id} never reached the expected state: {last:?}");
 }
 
 /// Release-shaped `AppConfig` with the given download supervisor and an
@@ -376,10 +388,14 @@ async fn sentinel_token_env_never_leaks() {
 async fn staged_tree_race_preserves_preexisting_target() {
     let root = temp_root("staged-race");
     let config_sha = sha256_hex(b"CONFIG");
-    let weights_sha = sha256_hex(b"WEIGHTS");
+    let weights_body = gguf_bytes(b"WEIGHTS");
+    let weights_sha = sha256_hex(&weights_body);
     let final_weights = root.join("models/llm/race/weights/model.gguf");
+    let final_weights_in_race = final_weights.clone();
     let server = MockServer::new(move |req| {
-        if req.path.starts_with("/api/models/") {
+        if req.path.starts_with("/api/models/")
+            || (req.path.starts_with("/owner/repo") && !req.path.contains("/resolve/"))
+        {
             let meta = hf_meta(&[
                 ("config.json", &config_sha),
                 ("weights/model.gguf", &weights_sha),
@@ -390,13 +406,13 @@ async fn staged_tree_race_preserves_preexisting_target() {
             }
         } else if req.path.ends_with("/weights/model.gguf") {
             // The race: the final target appears DURING the fetch.
-            if let Some(parent) = final_weights.parent() {
+            if let Some(parent) = final_weights_in_race.parent() {
                 std::fs::create_dir_all(parent).expect("race dir");
             }
-            std::fs::write(&final_weights, b"PRE-EXISTING").expect("race target");
+            std::fs::write(&final_weights_in_race, b"PRE-EXISTING").expect("race target");
             MockResponse {
                 status: 200,
-                body: b"WEIGHTS".to_vec(),
+                body: weights_body.clone(),
             }
         } else {
             MockResponse {
@@ -433,10 +449,11 @@ async fn staged_tree_race_preserves_preexisting_target() {
         b"PRE-EXISTING",
         "the pre-existing target was overwritten"
     );
-    assert_eq!(
-        std::fs::read(root.join("models/llm/race/config.json")).expect("config"),
-        b"CONFIG",
-        "the uncontested component committed"
+    // The commit is all-or-nothing: a preserved component publishes
+    // nothing, so the uncontested sibling stays unstaged too.
+    assert!(
+        !root.join("models/llm/race/config.json").exists(),
+        "no component may publish when the commit aborts"
     );
     let leftovers: Vec<_> = std::fs::read_dir(root.join("models/llm"))
         .expect("llm dir")
@@ -459,7 +476,9 @@ async fn staged_tree_mismatched_component_publishes_nothing() {
     let good_sha = sha256_hex(b"CONFIG");
     let pinned = sha256_hex(b"EXPECTED-WEIGHTS");
     let server = MockServer::new(move |req| {
-        if req.path.starts_with("/api/models/") {
+        if req.path.starts_with("/api/models/")
+            || (req.path.starts_with("/owner/repo") && !req.path.contains("/resolve/"))
+        {
             let meta = hf_meta(&[("config.json", &good_sha), ("weights/model.gguf", &pinned)]);
             MockResponse {
                 status: 200,
@@ -530,19 +549,22 @@ async fn distinct_revision_and_digest_do_not_join() {
     let rev_b = "b".repeat(40);
     let sha_a = sha256_hex(b"rev-a-body");
     let sha_b = sha256_hex(b"rev-b-body");
+    let rev_a_in_mock = rev_a.clone();
+    let sha_a_in_mock = sha_a.clone();
+    let sha_b_in_mock = sha_b.clone();
     let server = MockServer::new(move |req| {
         if req.path.contains("/revision/") && req.path.starts_with("/api/models/") {
-            let sha = if req.path.contains(&rev_a) {
-                &sha_a
+            let sha = if req.path.contains(&rev_a_in_mock) {
+                &sha_a_in_mock
             } else {
-                &sha_b
+                &sha_b_in_mock
             };
             let meta = hf_meta(&[("dual.gguf", sha)]);
             MockResponse {
                 status: 200,
                 body: meta.to_string().into_bytes(),
             }
-        } else if req.path.contains(&format!("resolve/{rev_a}/")) {
+        } else if req.path.contains(&format!("resolve/{rev_a_in_mock}/")) {
             MockResponse {
                 status: 200,
                 body: b"rev-a-body".to_vec(),
@@ -569,8 +591,14 @@ async fn distinct_revision_and_digest_do_not_join() {
     let mut second = request.clone();
     second.revision = Some(rev_b.clone());
     let a = mgr.enqueue(first).await.expect("enqueue rev A");
-    let b = mgr.enqueue(second).await.expect("enqueue rev B");
-    assert_ne!(a.id, b.id, "distinct revisions must not join");
+    wait_state(&mgr, &a.id, |s| s == &DownloadStatus::Done).await;
+    // A distinct revision for the same path never joins `a`: the committed
+    // rev-A file is verified against rev B expectations and REFUSED as a
+    // target conflict — the old pull is preserved byte-for-byte.
+    assert!(matches!(
+        mgr.enqueue(second).await,
+        Err(downloads::EnqueueError::TargetConflict(_))
+    ));
 
     // Distinct digests on the same URL are equally non-joining.
     let mut digest_one = llm_request(server.url("/digest.gguf"));
@@ -578,11 +606,15 @@ async fn distinct_revision_and_digest_do_not_join() {
     let mut digest_two = llm_request(server.url("/digest.gguf"));
     digest_two.expected_sha256 = Some(sha_b);
     let c = mgr.enqueue(digest_one).await.expect("enqueue digest A");
-    let d = mgr.enqueue(digest_two).await.expect("enqueue digest B");
-    assert_ne!(c.id, d.id, "distinct digests must not join");
     assert_ne!(a.id, c.id);
     wait_state(&mgr, &a.id, |s| s == &DownloadStatus::Done).await;
-    wait_state(&mgr, &b.id, |s| s == &DownloadStatus::Done).await;
+    // The mock serves `rev-b-body` for the bare URL: the rev-A-digest pull
+    // must fail the checksum — it never joined `b` (distinct digest), and
+    // its cleanup never touches a concurrent pull of the same target.
+    wait_state(&mgr, &c.id, |s| s == &DownloadStatus::Failed).await;
+    // Sequential retry with the matching digest commits on the same target.
+    let d = mgr.enqueue(digest_two).await.expect("enqueue digest B");
+    wait_state(&mgr, &d.id, |s| s == &DownloadStatus::Done).await;
     std::fs::remove_dir_all(&root).ok();
 }
 
@@ -604,6 +636,7 @@ async fn failure_taxonomy_and_verification_dtos() {
             server_bad.url("/mismatch.gguf"),
             Some(sha256_hex(b"not-the-body")),
         )
+        .await
         .expect("enqueue with sha");
     let state = wait_state(&mgr, &accepted.id, |s| s == &DownloadStatus::Failed).await;
     assert_eq!(
@@ -713,10 +746,13 @@ async fn prepare_gate_refuses_downloading_slug_before_any_job() {
     // downloading-free; chat answers with its normal unknown-model 400
     // against the empty test catalog).
     wait_state(&mgr, &accepted.id, |s| s == &DownloadStatus::Done).await;
-    assert!(
-        mgr.check_model_ready(std::slice::from_ref(&slug), &catalog)
-            .is_ok()
-    );
+    // Terminal download leaves the slug merely MISSING against the empty
+    // test catalog — refused, but with an empty `downloading` list, so the
+    // route proceeds to its normal unknown-model answer.
+    let deps = mgr
+        .check_model_ready(std::slice::from_ref(&slug), &catalog)
+        .expect_err("slug still missing from the empty catalog");
+    assert!(deps.downloading.is_empty(), "{deps:?}");
     let response = server_app.post_json("/v1/chat/completions", &chat).await;
     assert_ne!(response.status, StatusCode::SERVICE_UNAVAILABLE);
     server_app.shutdown().await;

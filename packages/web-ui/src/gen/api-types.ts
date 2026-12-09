@@ -2020,6 +2020,63 @@ export type RunningList = {
 };
 export type DownloadKind = "llm" | "sd" | "stt" | "tts";
 export type DownloadStatus = "queued" | "running" | "resuming" | "done" | "failed" | "cancelled";
+export type DownloadProvider = "hf" | "direct" | "comfyui_node" | "llama_server";
+
+export type DownloadFailureClass =
+  | "checksum_mismatch"
+  | "disk_full"
+  | "network_transient"
+  | "cancelled"
+  | "resume_not_possible"
+  | "target_conflict"
+  | "already_present"
+  | "invalid_request"
+  | "policy_refused"
+  | "unknown";
+export type DownloadVerificationState = "not_requested" | "pending" | "verified" | "failed";
+export type DownloadDigestSource = "request" | "hf_lfs" | "both";
+
+export type DownloadRefreshOutcome =
+  | "not_applicable"
+  | "queued"
+  | "succeeded"
+  | "failed"
+  | "skipped";
+
+export type DownloadDryRunFile = {
+  /**
+   * Repo-relative path (or the URL file name for direct sources).
+   */
+  path: string;
+  /**
+   * Expected size in bytes when the source reports one.
+   */
+  bytes_total?: bigint | null;
+  /**
+   * Expected sha256 when known or supplied (64 lowercase hex).
+   */
+  expected_sha256?: string | null;
+};
+
+export type DownloadDryRunPlan = {
+  /**
+   * Provider the request resolved to (always active: `hf` or `direct`).
+   */
+  provider: DownloadProvider;
+  /**
+   * Resolved revision; `None` means the mutable default (`main`) and no
+   * full commit SHA is invented.
+   */
+  revision?: string | null;
+  /**
+   * Files the plan would fetch.
+   */
+  files: Array<DownloadDryRunFile>;
+  /**
+   * Option rejections/warnings gathered while planning (never secrets).
+   */
+  notes: Array<string>;
+};
 export type DownloadRequest = {
   /**
    * `HuggingFace` repo id (`owner/name`); together with `file` it derives
@@ -2041,6 +2098,61 @@ export type DownloadRequest = {
    * Target modality (see `DownloadKind`).
    */
   kind: DownloadKind;
+  /**
+   * Provider selection. Omitted: inferred (`repo`+`file` → `hf`, `url`
+   * → `direct`). `comfyui_node`/`llama_server` are reserved and rejected
+   * before enqueue.
+   */
+  provider?: DownloadProvider | null;
+  /**
+   * `HF` revision. Must be exactly 40 lowercase hex characters (a full
+   * commit SHA) when supplied; omitted keeps the legacy `main` default
+   * (recorded as mutable, never invented into a SHA).
+   */
+  revision?: string | null;
+  /**
+   * Repo-relative file path under the destination. The new-style single
+   * file spelling; supplying both `file` and `path` is ambiguous and
+   * rejected. Confined to the managed subroot (no `..`, absolute paths,
+   * backslashes or control characters).
+   */
+  path?: string | null;
+  /**
+   * `HF` tree plans only: glob patterns selecting repo files to fetch.
+   */
+  allow_patterns?: Array<string>;
+  /**
+   * `HF` tree plans only: glob patterns excluding selected repo files.
+   */
+  ignore_patterns?: Array<string>;
+  /**
+   * Relative subdirectory under the managed kind root the target (or
+   * tree root) lands in. Confined like `path`; never an arbitrary caller
+   * path.
+   */
+  destination_root?: string | null;
+  /**
+   * NAME of the env var holding the bearer credential used at fetch
+   * time (`[A-Z_][A-Z0-9_]*`). The value is resolved only inside the
+   * fetch and never appears in DTOs, sidecars, logs or errors.
+   */
+  token_env?: string | null;
+  /**
+   * Expected sha256 of the fetched bytes (64 lowercase hex). Enforced
+   * for every provider; a mismatch deletes staging and never commits.
+   */
+  expected_sha256?: string | null;
+  /**
+   * Plan only: return the resolved plan without touching disk or
+   * creating a download id (HTTP 200 `DownloadDryRunPlan`).
+   */
+  dry_run?: boolean | null;
+  /**
+   * Resume policy: `false` discards stale staging before the pull;
+   * `true` reuses it only when source, revision, destination and
+   * expected digest all match. Omitted keeps the legacy behavior.
+   */
+  resume?: boolean | null;
 };
 export type DownloadAccepted = {
   /**
@@ -2094,6 +2206,47 @@ export type DownloadState = {
    * `done` because the target file already existed (no bytes fetched).
    */
   already_present?: boolean;
+  /**
+   * Provider this download runs under (absent for legacy states).
+   */
+  provider?: DownloadProvider | null;
+  /**
+   * Full revision the plan was pinned to (absent: mutable default).
+   */
+  revision?: string | null;
+  /**
+   * Failure taxonomy for `failed` states; absent otherwise.
+   */
+  failure_class?: DownloadFailureClass | null;
+  /**
+   * How far byte verification got (absent for legacy states).
+   */
+  verification_state?: DownloadVerificationState | null;
+  /**
+   * Source of the enforced digest, when one is enforced.
+   */
+  digest_source?: DownloadDigestSource | null;
+  /**
+   * Digest being enforced (64 lowercase hex), when known.
+   */
+  expected_sha256?: string | null;
+  /**
+   * Why the source is not resumable, when `resumable` is `false` and
+   * the reason is known (e.g. `no strong validator`).
+   */
+  resumable_reason?: string | null;
+  /**
+   * Post-completion registry refresh outcome.
+   */
+  refresh_outcome?: DownloadRefreshOutcome | null;
+  /**
+   * Refresh failure detail (never a secret, never a credential).
+   */
+  refresh_error?: string | null;
+  /**
+   * Why `already_present` is set (e.g. verified existing bytes).
+   */
+  already_present_reason?: string | null;
 };
 export type DownloadList = {
   /**

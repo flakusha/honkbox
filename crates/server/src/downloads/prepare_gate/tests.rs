@@ -3,9 +3,8 @@
 
 use super::*;
 use honkbox_api_types::{
-    DownloadDigestSource, DownloadFailureClass, DownloadKind, DownloadProvider,
-    DownloadRefreshOutcome, DownloadVerificationState, ModelCatalog, ModelCatalogEntry,
-    ModelKind as ApiModelKind,
+    DownloadDigestSource, DownloadKind, DownloadProvider, DownloadRefreshOutcome, DownloadStatus,
+    DownloadVerificationState, ModelCatalog, ModelCatalogEntry, ModelKind as ApiModelKind,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -177,7 +176,7 @@ fn deps_gate_names_downloading_and_missing_slugs() {
     {
         let entries = manager.entries.lock().expect("entries");
         let guard = entries
-            .get(&format!("dl_alpha.gguf"))
+            .get("dl_alpha.gguf")
             .expect("entry")
             .lock()
             .expect("entry lock");

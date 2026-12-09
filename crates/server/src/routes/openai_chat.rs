@@ -158,6 +158,13 @@ pub(crate) async fn post_chat_completions(config: AppConfig, body: Vec<u8>) -> R
         );
     };
     let catalog = config.catalog_snapshot();
+    // Prepare gate on the RAW model string: an in-flight download refuses
+    // 503 `deps_downloading` before resolution, lease or job record
+    // (TASK-model-component-prepare-gate); a merely-missing slug falls
+    // through to the unknown-model 404 below.
+    if let Err((status, message)) = super::chat_prep::deps_ready(&config, &[model]) {
+        return openai_error_response(status, message, Some("deps_downloading"));
+    }
     let Some(entry) = resolve_model_entry(model, &catalog) else {
         return openai_error_response(
             StatusCode::NOT_FOUND,

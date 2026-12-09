@@ -63,8 +63,12 @@ mod state;
 pub(crate) use metrics::exposition;
 #[allow(unused_imports)] // each path-include harness uses a different subset
 pub use prepare_gate::DepsDownloadingError;
+// Re-exported for the many `#[path]`-included test harnesses; several of
+// them reference these by the short `downloads::` path (which ones varies
+// per harness binary, hence the allow).
 #[allow(unused_imports)] // used by the bin and downloads harness, not every path-include
 pub use sidecars::count_stale_parts;
+#[allow(unused_imports)]
 pub use state::{CancelError, DownloadManager, EnqueueError};
 
 // Private imports keep the pre-cut `super::*` names available to the

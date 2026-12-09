@@ -22,7 +22,10 @@ fn temp_root(tag: &str) -> PathBuf {
 }
 
 fn manager(root: &std::path::Path) -> Arc<downloads::DownloadManager> {
-    Arc::new(downloads::DownloadManager::new(Some(root.join("models"))).expect("manager"))
+    // Fixture manager: loopback URLs pass the SSRF guard.
+    Arc::new(
+        downloads::DownloadManager::new_for_fixture(Some(root.join("models"))).expect("manager"),
+    )
 }
 
 fn request(provider: Option<DownloadProvider>) -> DownloadRequest {
@@ -148,14 +151,15 @@ async fn dry_run_touches_nothing() {
     assert_eq!(plan.files[0].path, "x.gguf");
     assert_eq!(
         plan.files[0].expected_sha256.as_deref(),
-        Some(&"b".repeat(64))
+        Some("b".repeat(64).as_str())
     );
     // No download id, no entry, no file written anywhere.
     assert!(mgr.states().is_empty(), "dry run allocated no id");
     let mut model_files = 0usize;
     for entry in std::fs::read_dir(root.join("models")).expect("models") {
-        if entry.expect("entry").path().is_dir() {
-            for inner in std::fs::read_dir(entry.expect("entry").path()).expect("kind") {
+        let entry = entry.expect("entry");
+        if entry.path().is_dir() {
+            for inner in std::fs::read_dir(entry.path()).expect("kind") {
                 if inner.expect("file").path().is_file() {
                     model_files += 1;
                 }
@@ -178,6 +182,7 @@ async fn resume_false_discards_stale_staging() {
     req.resume = Some(false);
     // Seed stale sidecars where the legacy flow would keep them.
     let target = root.join("models/llm/stale.gguf");
+    std::fs::create_dir_all(target.parent().expect("dir")).expect("target dir");
     std::fs::write(target.with_extension("gguf.part"), b"stale").expect("part");
     std::fs::write(target.with_extension("gguf.part.meta.json"), b"{}").expect("meta");
     let _ = mgr.enqueue(req).await;

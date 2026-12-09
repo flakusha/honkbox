@@ -103,9 +103,7 @@ pub(super) async fn join_shared_components(
             continue;
         };
         if wait_for_owner(manager, &owner).await {
-            let appeared = root
-                .map(|root| root.join(&comp.rel_path).is_file())
-                .unwrap_or(false);
+            let appeared = root.is_some_and(|root| root.join(&comp.rel_path).is_file());
             if appeared {
                 continue; // joined: the twin committed the component
             }
@@ -247,8 +245,7 @@ fn entry_matches_slug(entry: &Entry, models_root: &std::path::Path, slug: &str) 
     let kind_dir = rel
         .components()
         .next()
-        .map(|c| c.as_os_str().to_string_lossy().into_owned())
-        .unwrap_or_default();
+        .map_or_default(|c| c.as_os_str().to_string_lossy().into_owned());
     format!(
         "{kind_dir}:models/{}",
         rel.display().to_string().replace('\\', "/")

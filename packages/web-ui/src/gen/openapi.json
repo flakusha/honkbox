@@ -7522,6 +7522,96 @@
           }
         }
       },
+      "DownloadDigestSource": {
+        "type": "string",
+        "description": "Where the enforced digest came from. `request`: the caller supplied\n`expected_sha256`; `hf_lfs`: the `HuggingFace` repo API published one;\n`both`: both were present and agreed (a disagreement refuses enqueue).",
+        "enum": [
+          "request",
+          "hf_lfs",
+          "both"
+        ]
+      },
+      "DownloadDryRunFile": {
+        "type": "object",
+        "description": "One file inside a dry-run plan (`POST /v1/downloads` with\n`dry_run: true`): resolved repo-relative path, size when known, and the\nexpected digest when one is known or was supplied.",
+        "required": [
+          "path"
+        ],
+        "properties": {
+          "bytes_total": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Expected size in bytes when the source reports one.",
+            "minimum": 0
+          },
+          "expected_sha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Expected sha256 when known or supplied (64 lowercase hex)."
+          },
+          "path": {
+            "type": "string",
+            "description": "Repo-relative path (or the URL file name for direct sources)."
+          }
+        }
+      },
+      "DownloadDryRunPlan": {
+        "type": "object",
+        "description": "Dry-run plan (`POST /v1/downloads` with `dry_run: true`): everything the\nenqueue would do, without touching disk and without creating a download\nid. Option problems ride `notes` as rejections; a plan with notes is\nwhat WOULD have been attempted, not an acceptance.",
+        "required": [
+          "provider",
+          "files",
+          "notes"
+        ],
+        "properties": {
+          "files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DownloadDryRunFile"
+            },
+            "description": "Files the plan would fetch."
+          },
+          "notes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Option rejections/warnings gathered while planning (never secrets)."
+          },
+          "provider": {
+            "$ref": "#/components/schemas/DownloadProvider",
+            "description": "Provider the request resolved to (always active: `hf` or `direct`)."
+          },
+          "revision": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Resolved revision; `None` means the mutable default (`main`) and no\nfull commit SHA is invented."
+          }
+        }
+      },
+      "DownloadFailureClass": {
+        "type": "string",
+        "description": "Why a download reached `failed` (operator-visible taxonomy; additive).\nDerived from the underlying cause, never guessed: validation refusals\nnever create a download, so `invalid_request` appears only when a fetch\noption cannot be resolved at fetch time (e.g. an unset `token_env`).",
+        "enum": [
+          "checksum_mismatch",
+          "disk_full",
+          "network_transient",
+          "cancelled",
+          "resume_not_possible",
+          "target_conflict",
+          "already_present",
+          "invalid_request",
+          "policy_refused",
+          "unknown"
+        ]
+      },
       "DownloadKind": {
         "type": "string",
         "description": "Download modality target (`POST /v1/downloads`): picks the managed\n`<data_dir>/models` subdir the completed file lands in (and labels the\ndownload metrics). The on-disk `ModelKind` set is wider (`lora`,\n`embedding`, `vae` come from `ComfyUI` category dirs); downloads only\ntarget the four root modalities.",
@@ -7548,6 +7638,27 @@
           }
         }
       },
+      "DownloadProvider": {
+        "type": "string",
+        "description": "Download provider selected by a request (`POST /v1/downloads`). Legacy\nrequests omit it: `repo`+`file` infers `hf`, `url` infers `direct`.\n`comfyui_node` and `llama_server` are adapter-validated\n(`FEAT-download-provider-adapters`): a narrow, typed option subset is\nhonored, everything else is a named rejection — never a silent ignore\nand never a client string forwarded to a process argv.",
+        "enum": [
+          "hf",
+          "direct",
+          "comfyui_node",
+          "llama_server"
+        ]
+      },
+      "DownloadRefreshOutcome": {
+        "type": "string",
+        "description": "Post-completion registry refresh outcome (metadata only; the download\nstate machine itself never re-enters any state because of it).",
+        "enum": [
+          "not_applicable",
+          "queued",
+          "succeeded",
+          "failed",
+          "skipped"
+        ]
+      },
       "DownloadRequest": {
         "type": "object",
         "description": "Start one managed download (`POST /v1/downloads`).",
@@ -7555,6 +7666,34 @@
           "kind"
         ],
         "properties": {
+          "allow_patterns": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "`HF` tree plans only: glob patterns selecting repo files to fetch."
+          },
+          "destination_root": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Relative subdirectory under the managed kind root the target (or\ntree root) lands in. Confined like `path`; never an arbitrary caller\npath."
+          },
+          "dry_run": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Plan only: return the resolved plan without touching disk or\ncreating a download id (HTTP 200 `DownloadDryRunPlan`)."
+          },
+          "expected_sha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Expected sha256 of the fetched bytes (64 lowercase hex). Enforced\nfor every provider; a mismatch deletes staging and never commits."
+          },
           "file": {
             "type": [
               "string",
@@ -7562,9 +7701,34 @@
             ],
             "description": "File path inside `repo` (its last segment becomes the local file\nname)."
           },
+          "ignore_patterns": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "`HF` tree plans only: glob patterns excluding selected repo files."
+          },
           "kind": {
             "$ref": "#/components/schemas/DownloadKind",
             "description": "Target modality (see `DownloadKind`)."
+          },
+          "path": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Repo-relative file path under the destination. The new-style single\nfile spelling; supplying both `file` and `path` is ambiguous and\nrejected. Confined to the managed subroot (no `..`, absolute paths,\nbackslashes or control characters)."
+          },
+          "provider": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DownloadProvider",
+                "description": "Provider selection. Omitted: inferred (`repo`+`file` → `hf`, `url`\n→ `direct`). `comfyui_node`/`llama_server` are reserved and rejected\nbefore enqueue."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "repo": {
             "type": [
@@ -7572,6 +7736,27 @@
               "null"
             ],
             "description": "`HuggingFace` repo id (`owner/name`); together with `file` it derives\nthe source URL `https://huggingface.co/{repo}/resolve/main/{file}`\nand enables the LFS sha256 checksum check when the API reports one."
+          },
+          "resume": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Resume policy: `false` discards stale staging before the pull;\n`true` reuses it only when source, revision, destination and\nexpected digest all match. Omitted keeps the legacy behavior."
+          },
+          "revision": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`HF` revision. Must be exactly 40 lowercase hex characters (a full\ncommit SHA) when supplied; omitted keeps the legacy `main` default\n(recorded as mutable, never invented into a SHA)."
+          },
+          "token_env": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "NAME of the env var holding the bearer credential used at fetch\ntime (`[A-Z_][A-Z0-9_]*`). The value is resolved only inside the\nfetch and never appears in DTOs, sidecars, logs or errors."
           },
           "url": {
             "type": [
@@ -7597,6 +7782,13 @@
             "type": "boolean",
             "description": "`done` because the target file already existed (no bytes fetched)."
           },
+          "already_present_reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why `already_present` is set (e.g. verified existing bytes)."
+          },
           "bytes_done": {
             "type": "integer",
             "format": "int64",
@@ -7612,6 +7804,17 @@
             "description": "Expected total size; absent until the server reports a length\n(and on terminal states where none was ever learned).",
             "minimum": 0
           },
+          "digest_source": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DownloadDigestSource",
+                "description": "Source of the enforced digest, when one is enforced."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "error": {
             "type": [
               "string",
@@ -7619,13 +7822,74 @@
             ],
             "description": "Failure reason (only when `state` is `failed`)."
           },
+          "expected_sha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Digest being enforced (64 lowercase hex), when known."
+          },
+          "failure_class": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DownloadFailureClass",
+                "description": "Failure taxonomy for `failed` states; absent otherwise."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "id": {
             "type": "string",
             "description": "Download id (`dl_<ulid>`)."
           },
+          "provider": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DownloadProvider",
+                "description": "Provider this download runs under (absent for legacy states)."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "refresh_error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Refresh failure detail (never a secret, never a credential)."
+          },
+          "refresh_outcome": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DownloadRefreshOutcome",
+                "description": "Post-completion registry refresh outcome."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "resumable": {
             "type": "boolean",
             "description": "Ranged resume is possible for this source: the server supplied a\nstrong `ETag` (usable as `If-Range` validator) and advertised\n`Accept-Ranges: bytes`. `false` means the next pull cold-restarts."
+          },
+          "resumable_reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the source is not resumable, when `resumable` is `false` and\nthe reason is known (e.g. `no strong validator`)."
+          },
+          "revision": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Full revision the plan was pinned to (absent: mutable default)."
           },
           "source": {
             "type": "string",
@@ -7641,6 +7905,17 @@
               "null"
             ],
             "description": "Final file path under the managed models root."
+          },
+          "verification_state": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DownloadVerificationState",
+                "description": "How far byte verification got (absent for legacy states)."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -7654,6 +7929,16 @@
           "done",
           "failed",
           "cancelled"
+        ]
+      },
+      "DownloadVerificationState": {
+        "type": "string",
+        "description": "How far verification of the fetched bytes got. `pending` while a digest\nis being enforced, `verified` only after a match, `failed` on mismatch.",
+        "enum": [
+          "not_requested",
+          "pending",
+          "verified",
+          "failed"
         ]
       },
       "EmbeddingsData": {

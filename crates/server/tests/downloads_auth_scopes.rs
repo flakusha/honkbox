@@ -15,6 +15,7 @@ mod artifacts;
 #[allow(dead_code)]
 #[path = "../src/catalog.rs"]
 mod catalog;
+#[allow(dead_code)] // the config submodules have callers only in the bin
 #[path = "../src/config.rs"]
 mod config;
 #[allow(dead_code)]
@@ -45,8 +46,9 @@ mod raster;
 #[path = "../src/routes.rs"]
 mod routes;
 #[allow(dead_code)]
-#[path = "../src/runtime_config.rs"]
-mod runtime_config;
+// arrives through the included routes module (a second `mod` would load
+// the file twice)
+use routes::runtime_config;
 #[allow(dead_code)]
 #[path = "../src/svg.rs"]
 mod svg;

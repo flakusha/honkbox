@@ -776,6 +776,7 @@ async fn checksum_ok_completes() {
             server.url("checked.gguf"),
             Some(expected),
         )
+        .await
         .expect("enqueue with sha");
     wait_state(&mgr, &accepted.id, |s| s == &DownloadStatus::Done).await;
     std::fs::remove_dir_all(&root).ok();
@@ -792,6 +793,7 @@ async fn checksum_mismatch_deletes_sidecars() {
     let mgr = manager(&root);
     let accepted = mgr
         .enqueue_with_sha(DownloadKind::Llm, server.url("mismatch.gguf"), Some(wrong))
+        .await
         .expect("enqueue with sha");
     let state = wait_state(&mgr, &accepted.id, |s| s == &DownloadStatus::Failed).await;
     assert!(

@@ -46,7 +46,7 @@ pub enum DownloadStatus {
 /// (`FEAT-download-provider-adapters`): a narrow, typed option subset is
 /// honored, everything else is a named rejection — never a silent ignore
 /// and never a client string forwarded to a process argv.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum DownloadProvider {
     /// `HuggingFace` repo download (`owner/name` + file or tree).

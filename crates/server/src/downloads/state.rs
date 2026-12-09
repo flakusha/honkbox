@@ -54,6 +54,8 @@ pub enum EnqueueError {
     /// The URL is not a safe public http(s) destination. Carries no URL:
     /// it may embed credentials.
     UnsafeUrl,
+    /// The target directory under the managed root could not be created.
+    CreateDir(String),
     /// A `llama_server`/`comfyui_node` source spec could not be parsed
     /// into a validated provider-neutral plan (unknown flag, unsupported
     /// source form, missing pre-staged weight). Never a secret.

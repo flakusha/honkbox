@@ -48,14 +48,14 @@ fn revision_requires_40_lowercase_hex() {
     assert_eq!(validate_revision(Some(&sha)).expect("ok"), Some(sha));
     assert_eq!(validate_revision(None).expect("ok"), None);
     for bad in [
-        "main",
+        "main".to_owned(),
         "a".repeat(39),
         "A".repeat(40),
         "a".repeat(41),
-        " abcdefabc ",
+        " abcdefabc ".to_owned(),
     ] {
         assert!(matches!(
-            validate_revision(Some(bad)),
+            validate_revision(Some(bad.as_str())),
             Err(EnqueueError::BadRevision(_))
         ));
     }
@@ -65,9 +65,14 @@ fn revision_requires_40_lowercase_hex() {
 fn sha256_requires_64_lowercase_hex() {
     let sha = "b".repeat(64);
     assert_eq!(validate_sha256(Some(&sha)).expect("ok"), Some(sha));
-    for bad in ["c".repeat(63), "C".repeat(64), "z".repeat(64), ""] {
+    for bad in [
+        "c".repeat(63),
+        "C".repeat(64),
+        "z".repeat(64),
+        String::new(),
+    ] {
         assert!(matches!(
-            validate_sha256(Some(bad)),
+            validate_sha256(Some(bad.as_str())),
             Err(EnqueueError::BadSha256(_))
         ));
     }
