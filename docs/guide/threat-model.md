@@ -42,7 +42,7 @@ frames with `sha256`, the bundle manifests, the annotations on the
 events). A refusal you cannot find in the records did not happen;
 an allowance no record explains is the hole to close.
 
-## 6. Secret material in logs, records, and `Debug` output
+## 4. Secret material in logs, records, and `Debug` output
 
 Secret VALUES never live in config: `[auth]` stores env-var NAMES
 (`auth.rs:126-148`), and the only literal secret is
@@ -68,7 +68,7 @@ best-effort boundaries (transport error strings inside
 future producer writing a secret into `diagnostic`) are documented in
 `.tmp/research/secret-material-redaction-contract-2026-12-05.md`.
 
-## 4. Reference voices and face images need consent records
+## 5. Reference voices and face images need consent records
 
 Face detection requires an explicit per-subject consent assertion
 (`consent: true`, otherwise the named `face_consent_required` 403
@@ -80,7 +80,7 @@ surface inherits the same rule: the operator application collects
 consent out of band and asserts it per request; the consent record
 is load-bearing, not paperwork.
 
-## 5. `allow_unauthenticated_bind` stays fail-closed
+## 6. `allow_unauthenticated_bind` stays fail-closed
 
 The flag exists for exactly one case: a non-loopback bind the
 operator deliberately leaves unauthenticated (an isolated network,
