@@ -343,6 +343,9 @@ pub mod sd15_keys;
 mod sd2_step;
 #[cfg(feature = "ash-sd")]
 pub mod sdxl;
+
+#[cfg(feature = "ash-sd")]
+pub mod second_crossattn;
 #[cfg(feature = "ash-compute")]
 pub mod shape_infer;
 
