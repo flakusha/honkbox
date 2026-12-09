@@ -95,7 +95,7 @@ impl ReplacementDiagnostic {
 fn lift_device_bytes(inner: &mut super::Inner, bytes: u64) -> Vec<u64> {
     let mut lifted = Vec::with_capacity(inner.devices.len());
     let mut remaining = bytes;
-    for dev in inner.devices.iter_mut() {
+    for dev in &mut inner.devices {
         let take = dev.committed_vram_bytes.min(remaining);
         dev.committed_vram_bytes -= take;
         lifted.push(take);

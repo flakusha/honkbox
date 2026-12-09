@@ -447,8 +447,8 @@ pub struct ModelBusyError {
 }
 
 impl ModelBusyError {
-    /// The stable machine code (`"model_busy"`) the server surfaces in the
-    /// OpenAI error envelope.
+    /// The stable machine code (`"model_busy"`) the server surfaces in
+    /// the `OpenAI` error envelope.
     #[must_use]
     pub fn code(&self) -> &'static str {
         "model_busy"
@@ -521,14 +521,10 @@ impl Lease<'_> {
             if *previous == slug {
                 return;
             }
-            let released = inner
-                .model_leases
-                .get_mut(previous)
-                .map(|count| {
-                    *count = count.saturating_sub(1);
-                    *count
-                })
-                .unwrap_or(0);
+            let released = inner.model_leases.get_mut(previous).map_or(0, |count| {
+                *count = count.saturating_sub(1);
+                *count
+            });
             if released == 0 {
                 inner.model_leases.remove(previous);
             }
@@ -558,6 +554,8 @@ impl Drop for Lease<'_> {
             self.device_id,
             self.exclusive,
             self.since,
+            self.host.as_ref(),
+            self.model.as_deref(),
         );
     }
 }
@@ -819,6 +817,8 @@ impl Ledger {
                 last_release: [const { None }; 10],
                 counters: Counters::default(),
                 committed_by_kind: std::array::from_fn(|_| Committed::default()),
+                committed_by_host: HashMap::new(),
+                model_leases: HashMap::new(),
                 devices: states,
             }),
         }
@@ -1179,6 +1179,7 @@ impl Ledger {
     /// `host` is the lease's per-host VRAM commitment and `model` its bound
     /// slug — both are torn down under the same lock, so a dropped lease
     /// never leaks host bytes or keeps a mutation gate closed.
+    #[allow(clippy::too_many_arguments)] // device, host and model tags ride the release
     fn release_lease(
         &self,
         kind: ResourceKind,
@@ -1209,14 +1210,10 @@ impl Ledger {
         let held = u64::try_from(since.elapsed().as_nanos()).unwrap_or(u64::MAX);
         inner.counters.hold_ns[slot] = inner.counters.hold_ns[slot].saturating_add(held);
         if let Some((host_id, host_vram)) = host {
-            let remaining = inner
-                .committed_by_host
-                .get_mut(host_id)
-                .map(|bytes| {
-                    *bytes = bytes.saturating_sub(*host_vram);
-                    *bytes
-                })
-                .unwrap_or(0);
+            let remaining = inner.committed_by_host.get_mut(host_id).map_or(0, |bytes| {
+                *bytes = bytes.saturating_sub(*host_vram);
+                *bytes
+            });
             if remaining == 0 {
                 inner.committed_by_host.remove(host_id);
             }

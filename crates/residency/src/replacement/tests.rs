@@ -84,10 +84,15 @@ const REPLACEMENT_ROWS: &[Row] = &[
 fn replacement_budget_table() {
     for row in REPLACEMENT_ROWS {
         let ledger = budgeted_ledger();
+        // The resident leases must stay alive for the whole row: a dropped
+        // lease releases its per-host commitment by design.
+        let mut residents = Vec::new();
         for (host, vram) in row.residents {
-            ledger
-                .try_acquire_for_host(ResourceKind::Llm, vram_demand(*vram), host)
-                .unwrap_or_else(|err| panic!("{}: resident {host} refused: {err}", row.name));
+            residents.push(
+                ledger
+                    .try_acquire_for_host(ResourceKind::Llm, vram_demand(*vram), host)
+                    .unwrap_or_else(|err| panic!("{}: resident {host} refused: {err}", row.name)),
+            );
             assert_eq!(
                 ledger.committed_for_host(host),
                 *vram,
@@ -177,10 +182,14 @@ fn unmanaged_budget_never_rejects_a_replacement() {
 #[test]
 fn diagnostic_names_excluded_host_and_other_residents() {
     let ledger = budgeted_ledger();
-    ledger
+    // The resident leases must stay alive: dropping one releases its
+    // per-host commitment by design.
+    // Bound (not dropped): a dropped lease releases its per-host
+    // commitment, which would void the exclusion arithmetic under test.
+    let _resident_a = ledger
         .try_acquire_for_host(ResourceKind::Llm, vram_demand(12 * GIB), "host-a")
         .expect("resident admitted");
-    ledger
+    let _resident_b = ledger
         .try_acquire_for_host(ResourceKind::Llm, vram_demand(3 * GIB), "host-b")
         .expect("second resident admitted");
     let subject = LeaseSubject {
