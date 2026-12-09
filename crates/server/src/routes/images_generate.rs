@@ -858,7 +858,7 @@ pub(crate) async fn post_images_generations(
     // (TASK-model-component-prepare-gate).
     if let Some(model) = raw_model
         && let Err((status, message)) =
-            super::chat_prep::deps_ready(&config, std::slice::from_ref(&model))
+            super::chat_prep::deps_ready(config, std::slice::from_ref(&model))
     {
         return super::openai_error_response(status, message, Some("deps_downloading"));
     }
