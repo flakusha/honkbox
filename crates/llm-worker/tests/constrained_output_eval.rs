@@ -85,6 +85,7 @@ mod sha256 {
     /// SHA-256 digest of `data`, as lowercase hex.
     #[must_use]
     pub fn hex(data: &[u8]) -> String {
+        use std::fmt::Write as _;
         let mut state: [u32; 8] = [
             0x6a09_e667,
             0xbb67_ae85,
@@ -105,7 +106,7 @@ mod sha256 {
         }
         padded.extend_from_slice(&bit_len.to_be_bytes());
 
-        for (chunk, _) in padded.as_chunks::<64>() {
+        for chunk in padded.as_chunks::<64>().0 {
             let mut w = [0_u32; 64];
             for (i, word) in chunk.as_chunks::<4>().0.iter().enumerate() {
                 w[i] = u32::from_be_bytes(*word);
@@ -148,7 +149,6 @@ mod sha256 {
         let mut hex = String::with_capacity(64);
         for word in state {
             for byte in word.to_be_bytes() {
-                use std::fmt::Write as _;
                 let _ = write!(hex, "{byte:02x}");
             }
         }
@@ -227,8 +227,8 @@ fn eval_goldens_match_on_stub() {
 /// stay non-empty and valid, and the stub reply must stay schema-shaped.
 #[test]
 fn sampler_extremes_keep_grammar_valid_and_output_schema_conformant() {
-    let fixture: Value = serde_json::from_str(GOLDENS).expect("goldens fixture parses");
     type Extreme = (&'static str, Option<f32>, Option<f32>, Option<i32>);
+    let fixture: Value = serde_json::from_str(GOLDENS).expect("goldens fixture parses");
     let extremes: Vec<Extreme> = vec![
         ("temp 0.0", Some(0.0), None, None),
         ("temp 2.0", Some(2.0), None, None),
