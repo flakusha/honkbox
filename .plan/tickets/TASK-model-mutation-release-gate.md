@@ -39,3 +39,14 @@ Owed verification (not run here):
 - `cargo test --locked -p honkbox-server --test model_mutation_gate --test models --test residency`
 
 Ran gates (EXIT 0 unless noted): `rustfmt --edition 2024` + `--check` on all touched `.rs` files; `git diff --check`; `bun run audit:job-journal`. `bun run audit:plan-refs` exits 1 ONLY on pre-existing dangling refs to gitignored generated `.plan` artifacts absent in the worktree — none from this lane's two ticket files.
+
+## Owed gates (not run)
+
+- `cargo test --locked -p honkbox-residency --lib`
+- `cargo test --locked -p honkbox-server --test model_mutation_gate --test models --test residency`
+- `cargo clippy --locked -p honkbox-residency -p honkbox-server --all-targets -- -D warnings`
+- `bun run codegen:check` (409 OpenAPI response descriptions changed; no DTO/route set change expected to drift)
+
+## Review (2026-12-09)
+
+Static review of lib.rs, replacement.rs, routes/models.rs and the new integration test found no further defects beyond the replacement-device-exclusion bug recorded in `TASK-residency-vram-exclude-incoming.md` (fixed there). Verified: `AppConfig` literal in `tests/model_mutation_gate.rs` covers all 22 struct fields; the `#[path]` include set matches `tests/models.rs`; `openai_error_response`/`control_slug`/`entry.id` usages resolve; no new routes so OpenAPI coverage unaffected. rustfmt --check EXIT 0.

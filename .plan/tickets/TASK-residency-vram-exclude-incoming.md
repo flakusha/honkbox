@@ -40,3 +40,14 @@ Owed verification (not run here):
 - `cargo test --locked -p honkbox-server --test models`
 
 Ran gates (EXIT 0 unless noted): `rustfmt --edition 2024` + `--check` on all touched `.rs` files; `git diff --check`; `bun run audit:job-journal`. `bun run audit:plan-refs` exits 1 ONLY on 30 pre-existing dangling refs to gitignored generated `.plan` artifacts (code-map/feature-matrix/index.json) absent in the worktree — none from this lane's two ticket files.
+
+## Owed gates (not run)
+
+- `cargo test --locked -p honkbox-residency --lib`
+- `cargo test --locked -p honkbox-server --test residency`
+- `cargo test --locked -p honkbox-server --test models`
+- `cargo clippy --locked -p honkbox-residency --all-targets -- -D warnings` (never machine-checked; pedantic findings possible)
+
+## Review (2026-12-09)
+
+Static review found a real logic bug the compiler cannot catch: `try_acquire_replacement` excluded the incoming host's own VRAM only at the global `exhausted` budget check, but `pick_device` → `DeviceState::can_admit` still saw the host's bytes in per-device `committed_vram_bytes` (on the default single-device ledger the device budget mirrors `capacities.vram_bytes`), so the lane's own "sole-resident 12→14 GiB admitted" and "multi-resident exact fill admitted" table rows would have been rejected as Busy. Fixed: per-device committed VRAM is temporarily lifted by the excluded host bytes around the `pick_device` call and restored under the same lock before the grant (`lift_device_bytes`/`restore_device_bytes`, exact per-device inverse). rustfmt --check EXIT 0 on all touched files.

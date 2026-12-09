@@ -86,6 +86,35 @@ impl ReplacementDiagnostic {
     }
 }
 
+/// Temporarily lift up to `bytes` of per-device committed VRAM so a
+/// replacement's per-device admission check matches the global budget
+/// check's host exclusion. Returns the per-device amounts actually lifted;
+/// the caller MUST pass them to [`restore_device_bytes`] under the same
+/// lock before granting (or the lifted bytes would leak out of the
+/// committed state).
+fn lift_device_bytes(inner: &mut super::Inner, bytes: u64) -> Vec<u64> {
+    let mut lifted = Vec::with_capacity(inner.devices.len());
+    let mut remaining = bytes;
+    for dev in inner.devices.iter_mut() {
+        let take = dev.committed_vram_bytes.min(remaining);
+        dev.committed_vram_bytes -= take;
+        lifted.push(take);
+        remaining -= take;
+        if remaining == 0 {
+            break;
+        }
+    }
+    lifted
+}
+
+/// Exact inverse of [`lift_device_bytes`] (same iteration order, same
+/// lock held throughout).
+fn restore_device_bytes(inner: &mut super::Inner, lifted: &[u64]) {
+    for (dev, take) in inner.devices.iter_mut().zip(lifted) {
+        dev.committed_vram_bytes = dev.committed_vram_bytes.saturating_add(*take);
+    }
+}
+
 impl Ledger {
     /// Acquire `demand` for `kind` and tag the lease with `host_id`: the
     /// lease's VRAM estimate is tracked per host (freed exactly once on
@@ -148,7 +177,17 @@ impl Ledger {
             inner.counters.rejections_busy[kind.slot()] += 1;
             return Err(AcquireError::Busy);
         }
-        let Ok(picked) = Ledger::pick_device(&inner, kind, request) else {
+        // Exclude the incoming host's own bytes from the per-device
+        // admission check too: `pick_device` consults per-device committed
+        // VRAM, which still carries the same host bytes the global budget
+        // check above already excluded (on the default single-device
+        // ledger the device budget mirrors `capacities.vram_bytes`, so
+        // skipping this turns a ticket-admitted replacement into a busy
+        // rejection).
+        let lifted = lift_device_bytes(&mut inner, excluded_host_bytes);
+        let picked = Ledger::pick_device(&inner, kind, request);
+        restore_device_bytes(&mut inner, &lifted);
+        let Ok(picked) = picked else {
             inner.counters.rejections_busy[kind.slot()] += 1;
             return Err(AcquireError::Busy);
         };
