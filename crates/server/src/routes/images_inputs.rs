@@ -346,7 +346,7 @@ pub(super) fn resolve_loras(
         // Provenance gate: curated/policy-sensitive paths refuse unknown or
         // ambiguous identity (and refused policy) before bundle writes; a
         // local-only user_supplied file has no provenance and stays visible.
-        if let Err(refusal) = super::provenance::require_verified_provenance(&entry) {
+        if let Err(refusal) = super::provenance::require_verified_provenance(entry) {
             return Err((refusal.message(), refusal.code()));
         }
         let lora_base = match &entry.metadata {

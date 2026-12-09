@@ -37,7 +37,7 @@ fn territory_allowed(restriction: &str, declared: &str) -> bool {
 /// stays the sole policy implementation: its `check` supplies the serving
 /// refusal vocabulary and this evaluator only adds the structured
 /// revenue-band and authorization declarations the primary terms name
-/// (LTX-2.x paid authorization at least $10M annual revenue; MiniMax H3
+/// (LTX-2.x paid authorization at least $10M annual revenue; `MiniMax` H3
 /// over $20M yearly commercial revenue with EU/UK/KR/USA excluded).
 /// Unknown revenue, authorization or territory fails closed as `unknown`.
 #[allow(clippy::too_many_lines)] // closed policy ladder, kept linear
@@ -101,7 +101,7 @@ pub(crate) fn policy_verdict(
 
 /// Structured revenue-band/authorization ladder for the two policy-sensitive
 /// families. LTX-2.x: paid authorization at least $10M annual revenue
-/// (qualifying non-commercial use excepted). MiniMax H3: over $20M yearly
+/// (qualifying non-commercial use excepted). `MiniMax` H3: over $20M yearly
 /// commercial revenue and a declared territory outside the exclusion set.
 fn revenue_band_check(
     license: &str,
@@ -110,7 +110,7 @@ fn revenue_band_check(
     territory_restriction: &str,
     declared: &str,
 ) -> (ModelProvenancePolicyResult, Option<String>) {
-    let band = revenue_band.map(str::trim).unwrap_or("unknown");
+    let band = revenue_band.map_or("unknown", str::trim);
     let band_ok = match band {
         "at_least_10m" | "over_20m" if license.starts_with("ltx-2") => true,
         "over_20m" => true,

@@ -20,9 +20,10 @@ mod config;
 #[allow(dead_code)]
 #[path = "../src/container.rs"]
 mod container;
+// `determinism` arrives through the included `jobs` module (its production
+// home); a second top-level `mod` would load the file twice.
 #[allow(dead_code)]
-#[path = "../src/determinism.rs"]
-mod determinism;
+use jobs::determinism;
 #[allow(dead_code)]
 #[path = "../src/downloads.rs"]
 mod downloads;

@@ -65,6 +65,9 @@ impl ProvenanceRefusal {
 
     /// HTTP status for the refusal: always `412 Precondition Failed` — the
     /// serving/bundling precondition (verified provenance) is not met.
+    // Only the `model_provenance` harness asserts it today; production maps
+    // the refusal to its status inline.
+    #[allow(dead_code, clippy::unused_self)]
     pub(crate) fn status(&self) -> salvo::http::StatusCode {
         salvo::http::StatusCode::PRECONDITION_FAILED
     }
@@ -247,7 +250,7 @@ pub(crate) fn build_provenance(
         && record.base_model.is_none()
     {
         identity_status = ModelIdentityStatus::Ambiguous;
-        reason_code = "adapter_base_unknown".to_owned();
+        "adapter_base_unknown".clone_into(&mut reason_code);
     }
     let file_name = entry
         .path
