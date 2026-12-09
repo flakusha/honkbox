@@ -1,6 +1,6 @@
 # TASK: Admission dedupe analysis
 
-Status: done
+Status: Done
 Priority: P3
 Epic: epic-full-ai-cycle
 Owner: unassigned

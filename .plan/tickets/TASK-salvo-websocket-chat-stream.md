@@ -50,3 +50,11 @@ WebTransport (`TASK-salvo-webtransport-spike.md`), removing SSE.
 
 
 git issue: 6b4b8e1
+
+## Remaining
+
+Verified against master e542a176 in the docs/plan-header-reconcile-2026-12-09 worktree (header above already notes the salvo supersession). Met by code: the WS route is mounted at `GET /v1/chat/websocket` in `crates/server/src/salvo_routes/specials.rs:345` with the hooped router (bearer enforced upstream), the adapter lives in `crates/server/src/routes/ws_chat.rs` (`#[path]`-included at `specials.rs:19-20`), salvo `websocket` is in the feature set, and capabilities report `websocket: true` (`crates/server/src/routes/capabilities.rs:422`). Unmet / unverifiable:
+
+- Acceptance criterion 4 (integration test through a real port-0 listener asserting envelope parity with the SSE route) has no test file: `crates/server/tests/websocket_chat_stream.rs` does not exist on master, and no cargo test was run in this cargo-free lane. The parity/close-frame contract is therefore unproven by the ticket's own gate.
+
+Status stays `proposed` until that test lands and runs.

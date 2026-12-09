@@ -82,4 +82,8 @@ Known risks:
 - Code and tests are UNRUN; `packages/web-ui/src/gen/` requires `bun run codegen` at finalization for `BlockAvailability` and the optional `availability` field on `BlockDescriptor`/`ScenarioDescriptor`.
 - `BlockDescriptor::sha256` changes for `image.generate@1` and `image.edit@1` because `requirements` is now canonically sorted (`artifact_store`, `sd_pipeline`); any external pinned digest must recompute from canonical JSON.
 
+## Remaining
+
+Implementation surface confirmed on master e542a176 (file inspection only, cargo-free lane): `crates/api-types/src/api/blocks.rs`, `crates/server/src/command_blocks.rs` (+ `command_blocks/registry.rs`, `tests.rs`), `crates/server/src/routes/blocks.rs` mounted via `salvo_routes/blocks.rs`, and test files `crates/server/tests/blocks.rs` / api-types `command_blocks` tests. Unmet: all seven acceptance boxes are gated on `cargo test --locked -p honkbox-api-types command_blocks`, `--test blocks`, `bun run codegen:check`, and a workspace clippy run — none executed (Outcome marked UNVERIFIED). Notably unproven by execution: fail-closed rejection of unknown versions/fields/digest conflicts, digest stability across construction order, OpenAPI/TypeScript round-trip of closed tagged values (`packages/web-ui/src/gen/` regeneration for `BlockAvailability` is still required per the Outcome's own risk note), and the no-evidence-cannot-render-runtime-verified assertion. Status stays `in-progress`.
+
 git issue: 46ad19d

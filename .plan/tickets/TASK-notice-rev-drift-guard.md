@@ -2,7 +2,7 @@
 
 <!-- markdownlint-disable MD013 MD034 -->
 
-Status: proposed
+Status: done
 Priority: P2
 Epic: epic-docs-tooling
 Owner: unassigned
@@ -22,3 +22,14 @@ Resources: cargo-about + the already-pinned vendor scratch; no new tool or netwo
 
 - No vendor rev/crate bump, no patch edits, no applied-ledger assertion, no change to accepted license expressions (`about.toml`), and no expansion of the static block to every crate tarball or nested rev.
 - No change to `bun run deny` / `bun run spdx` policy or to the NOTICE format beyond rev/version sync.
+
+## Outcome
+
+Implemented on master e542a176; every acceptance criterion is met by code, verified statically in the docs/plan-header-reconcile-2026-12-09 worktree:
+
+- `NOTICE` regenerated to the 0.12.0 pins: `NOTICE:8199-8200` and `NOTICE:10101` name `llama-cpp-4`/`llama-cpp-sys-4` 0.12.0, matching `vendor.manifest.toml:59-64` (sys crate) and `:83-88` (safe wrapper).
+- The static "Vendored sources" block in `about.hbs:17-30` carries the manifest's current revs (diffusion-rs 89dcf93…, stable-diffusion.cpp 5dcfa79…, ggml eeda9ec…), mirrored into `NOTICE`.
+- `notice:check` runs `bun run notice && git diff --exit-code -- NOTICE` (`package.json:80`) and is chained into `bun run check` after `codegen:check` (`package.json:31`), same pattern.
+- The CI `notice` job runs `bun run notice:check` instead of bare generation (`.github/workflows/ci.yml:254,272`), so drift now fails locally and in CI; the job also gates the release build via `needs` (`ci.yml:363`).
+
+Gates NOT run: `bun run notice:check` (requires the CI-pinned cargo-about 0.9.3 tool and would rewrite NOTICE/vendor scratch), `bun run check` (cargo clippy chain). All claims above were verified by file inspection only.

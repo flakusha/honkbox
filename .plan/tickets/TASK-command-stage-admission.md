@@ -77,4 +77,8 @@ Known risks:
 - Code and tests are UNRUN; `crates/server/tests/command_stage_admission.rs` now `#[path]`-includes `routes.rs` (matching `tests/blocks.rs`) to test `routes::stage_admission` directly — verify all required sibling `#[path]` modules are present at compile time.
 - `POST /v1/commands` resolves per-stage profiles and acquires peak demand as one coarse P0 command lease; per-stage lease handoff for branching DAGs remains outside P0.
 
+## Remaining
+
+Implementation surface confirmed on master e542a176 (verified by file inspection in a cargo-free lane): `BlockResourceProfile`/`resolve_stage_profile`/`StageLease`/`admit_stage` in `crates/server/src/stage_admission.rs:33,199,277,337`; `try_acquire_with_demand` (`crates/residency/src/lib.rs:826`) and `enqueue_with_demand` (`lib.rs:878`) with `ResourceKind::Cpu` (`lib.rs:103`); the protocol test file `crates/server/tests/command_stage_admission.rs` exists. Unmet: all nine acceptance boxes require executing `cargo test --locked -p honkbox-residency demand_admission` and `--test command_stage_admission` / `--test command_execution`, none of which has ever run (the Outcome itself is marked UNVERIFIED). Notably unproven by execution: never-fitting 503 before loader invocation, queued-demand stability across capacity reconfiguration, exact release on every terminal path, CPU `gpu_slots=0`, and offloaded-byte conservation. Status stays `in-progress` until those gates run green.
+
 git issue: 3c14d44

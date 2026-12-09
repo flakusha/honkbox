@@ -41,3 +41,12 @@ moot (subprocess chosen).
 [UNKNOWN] Whether `llama-cpp-sys-4` exposes a library entry point (likely binary-only → subprocess); KLD logit storage budget per operator machine.
 
 Licensing: neural-network weight/tokenizer license and inference-use applicability are the operator's responsibility; honkbox records digest/source and never clears, grants, or assumes a license.
+
+## Remaining
+
+The implementation surface exists on master e542a176 (`crates/server/src/perplexity.rs`; `Perplexity(llama_cli::PerplexityArgs)` at `crates/server/src/main.rs:117`, dispatched at `main.rs:465`), but the ticket's verification gate is unmet and unverifiable in this lane:
+
+- Acceptance box "Scoreboard row for a tiny fixture reproduces the vendored binary's stdout numbers exactly" and the Verification gate `cargo test --locked -p honkbox-server --bin honkbox perplexity` were never run (the Outcome itself is marked UNVERIFIED by operator order; this lane is cargo-free). The hand-computed fixture expectations remain unproven until that test executes.
+- The `bunx markdownlint-cli2` doc gate was not run here (uncertain offline availability).
+
+Status therefore stays `in-progress`; only an executed test run can close it.
