@@ -396,3 +396,5 @@ pub mod vae_family;
 pub mod vae_family_adapters;
 #[cfg(feature = "ash-sd")]
 pub mod vae_real;
+#[cfg(feature = "ash-sd")]
+pub mod vae_tiling;

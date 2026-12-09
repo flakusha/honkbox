@@ -323,13 +323,41 @@ impl VaeReal {
         }
         let side = square_side(latent.len() / LATENT_CHANNELS)
             .ok_or_else(|| invalid("vae_real: latent plane is not square"))?;
-        let side2 = side
+        self.decode_rect(latent, side, side, weights)
+    }
+
+    /// Decode a rectangular latent NCHW `[1, 4, latent_h, latent_w]` into
+    /// image NCHW `[1, 3, 8 * latent_h, 8 * latent_w]`.
+    pub fn decode_rect(
+        &self,
+        latent: &[f32],
+        latent_h: usize,
+        latent_w: usize,
+        weights: &VaeRealWeights,
+    ) -> Result<Vec<f32>, VkError> {
+        let expected = LATENT_CHANNELS
+            .checked_mul(latent_h)
+            .and_then(|n| n.checked_mul(latent_w))
+            .ok_or_else(|| invalid("vae_real: latent size overflow"))?;
+        if latent_h == 0 || latent_w == 0 || latent.len() != expected {
+            return Err(invalid("vae_real: latent shape mismatch"));
+        }
+        let h2 = latent_h
             .checked_mul(2)
             .ok_or_else(|| invalid("vae_real: latent size overflow"))?;
-        let side4 = side2
+        let w2 = latent_w
             .checked_mul(2)
             .ok_or_else(|| invalid("vae_real: latent size overflow"))?;
-        let side8 = side4
+        let h4 = h2
+            .checked_mul(2)
+            .ok_or_else(|| invalid("vae_real: latent size overflow"))?;
+        let w4 = w2
+            .checked_mul(2)
+            .ok_or_else(|| invalid("vae_real: latent size overflow"))?;
+        let h8 = h4
+            .checked_mul(2)
+            .ok_or_else(|| invalid("vae_real: latent size overflow"))?;
+        let w8 = w4
             .checked_mul(2)
             .ok_or_else(|| invalid("vae_real: latent size overflow"))?;
 
@@ -338,32 +366,32 @@ impl VaeReal {
             &scaled,
             &weights.post_quant_weight,
             &weights.post_quant_bias,
-            conv1x1(LATENT_CHANNELS, LATENT_CHANNELS, side, side),
+            conv1x1(LATENT_CHANNELS, LATENT_CHANNELS, latent_h, latent_w),
         )?;
         let x = self.conv.run(
             &x,
             &weights.conv_in_weight,
             &weights.conv_in_bias,
-            conv3x3(LATENT_CHANNELS, WIDTH, side, side),
+            conv3x3(LATENT_CHANNELS, WIDTH, latent_h, latent_w),
         )?;
-        let x = self.run_resnet(&x, WIDTH, WIDTH, side, side, &weights.mid1)?;
-        let x = self.run_resnet(&x, WIDTH, WIDTH, side, side, &weights.mid2)?;
+        let x = self.run_resnet(&x, WIDTH, WIDTH, latent_h, latent_w, &weights.mid1)?;
+        let x = self.run_resnet(&x, WIDTH, WIDTH, latent_h, latent_w, &weights.mid2)?;
 
-        let x = nearest_upsample(&x, WIDTH, side, side);
-        let x = self.run_resnet(&x, WIDTH, WIDTH, side2, side2, &weights.up3)?;
+        let x = nearest_upsample(&x, WIDTH, latent_h, latent_w);
+        let x = self.run_resnet(&x, WIDTH, WIDTH, h2, w2, &weights.up3)?;
 
-        let x = nearest_upsample(&x, WIDTH, side2, side2);
-        let x = self.run_resnet(&x, WIDTH, WIDTH, side4, side4, &weights.up2)?;
+        let x = nearest_upsample(&x, WIDTH, h2, w2);
+        let x = self.run_resnet(&x, WIDTH, WIDTH, h4, w4, &weights.up2)?;
 
-        let x = nearest_upsample(&x, WIDTH, side4, side4);
-        let x = self.run_resnet(&x, WIDTH, 256, side8, side8, &weights.up1)?;
-        let x = self.run_resnet(&x, 256, 128, side8, side8, &weights.up0)?;
+        let x = nearest_upsample(&x, WIDTH, h4, w4);
+        let x = self.run_resnet(&x, WIDTH, 256, h8, w8, &weights.up1)?;
+        let x = self.run_resnet(&x, 256, 128, h8, w8, &weights.up0)?;
 
         let normed = self.norm.run(
             &x,
             &weights.norm_out_gamma,
             &weights.norm_out_beta,
-            group_shape(128, side8, side8),
+            group_shape(128, h8, w8),
             EPS,
         )?;
         let activated = self.silu.run(&normed)?;
@@ -371,7 +399,39 @@ impl VaeReal {
             &activated,
             &weights.conv_out_weight,
             &weights.conv_out_bias,
-            conv3x3(128, 3, side8, side8),
+            conv3x3(128, 3, h8, w8),
+        )
+    }
+
+    /// Decode with host-side spatial tiling retry on allocation failure or
+    /// pre-estimate budget overrun.
+    pub fn decode_with_retry(
+        &self,
+        latent: &[f32],
+        latent_h: usize,
+        latent_w: usize,
+        weights: &VaeRealWeights,
+        config: crate::vae_tiling::VaeTileConfig,
+        budget: crate::vae_tiling::VaeDecodeBudget,
+    ) -> Result<crate::vae_tiling::VaeDecodeOutcome, crate::vae_tiling::VaeTilingError> {
+        let layout = crate::vae_tiling::VaeLatentLayout {
+            latent_channels: LATENT_CHANNELS,
+            latent_h,
+            latent_w,
+            out_channels: 3,
+        };
+        crate::vae_tiling::decode_with_tiling_retry(
+            latent,
+            layout,
+            config,
+            budget,
+            |tile, th, tw| match self.decode_rect(tile, th, tw, weights) {
+                Ok(pixels) => Ok(pixels),
+                Err(VkError::OutOfMemory { .. }) => {
+                    Err(crate::vae_tiling::TileDecodeFailure::OutOfMemory { needed_bytes: None })
+                }
+                Err(err) => Err(crate::vae_tiling::TileDecodeFailure::Other(err.to_string())),
+            },
         )
     }
 }
