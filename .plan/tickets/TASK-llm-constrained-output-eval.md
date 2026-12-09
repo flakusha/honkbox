@@ -63,4 +63,11 @@ dependencies; a pure-std SHA-256 lives inside the test file).
 - Golden drift is intentional-change detection, not a bug: if the stub JSON contract
   changes on purpose, re-lock `constrained_output_goldens.json`.
 
+## Verification (2026-12-09)
+
+- `cargo test --locked -p honkbox-llm-worker` EXIT 0 (61 lib + eval/fixture suites, 0 failed).
+- `cargo clippy --locked -p honkbox-llm-worker --all-targets -- -D warnings` EXIT 0 (also with `--features vision`).
+- First cargo run found the golden-hash risk REAL but the defect was in the test file, not the fixture: the pure-std SHA-256 round-constant table had a transposed `K[28]` (`0xc6e0bf3f` instead of `0xc6e00bf3`), so every hash diverged. Fixed in-tree (commit `a906da7f`); the checked-in `canonical_json` + `sha256` goldens were correct all along.
+- `cargo fmt --all -- --check` EXIT 0; `bun run docs:check` EXIT 0.
+
 git issue: 33ad043

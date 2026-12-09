@@ -67,4 +67,10 @@ Implemented in `crates/llm-worker/tests/vision_ingest_contract.rs` with a tiny e
   and the code paths reuse the existing refusal seam, but first `cargo test` should
   confirm compile + assertions.
 
+## Verification (2026-12-09)
+
+- `cargo test --locked -p honkbox-llm-worker` EXIT 0 and `cargo test --locked -p honkbox-llm-worker --features vision` EXIT 0 (61 lib passed; vision build adds the 2 eval + 4 vision tests, env-gated real-model tests remain ignored without `HONKBOX_EVAL_LLM_MODEL`).
+- Repairs needed: non-`vision` `eval_images` returned `Result<(), _>` where the tuple type is required (now gates then fails closed with `VISION_REFUSAL`), and the test was missing the `LlmPipeline` trait import; both in commit `a906da7f`.
+- `cargo clippy -D warnings` EXIT 0 both with and without `--features vision`; `cargo fmt --all -- --check` EXIT 0.
+
 git issue: 9924d87
