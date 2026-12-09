@@ -2,6 +2,9 @@ import { expect, test } from "bun:test";
 import openapi from "./gen/openapi.json";
 
 const doc = openapi as unknown as {
+  openapi: string;
+  info: { title: string; };
+  paths: Record<string, unknown>;
   components: { schemas: Record<string, Record<string, unknown>>; };
 };
 
@@ -12,4 +15,60 @@ test("generated API artifacts expose the new image-ops contract", () => {
   expect(Object.keys(schemas.ImageOpOutput!.properties as object)).toContain(
     "artifact_id",
   );
+});
+
+// A truncated or hand-trimmed openapi.json still parses as JSON (the module
+// import only guarantees that), so pin the shape the web UI actually relies
+// on: a 3.x document, at least one documented path in server form, and at
+// least one schema.
+test("generated openapi.json is a structurally complete 3.x document", () => {
+  expect(doc.openapi).toMatch(/^3\./);
+  expect(doc.info.title).toContain("honkbox");
+  const pathKeys = Object.keys(doc.paths);
+  expect(pathKeys.length).toBeGreaterThan(0);
+  for (const key of pathKeys) {
+    expect(key.startsWith("/")).toBe(true);
+  }
+  expect(Object.keys(doc.components.schemas).length).toBeGreaterThan(0);
+});
+
+// A schema rename that misses one $ref leaves a dangling pointer the tsc gate
+// never sees (openapi.json is data). Resolve every reference in the document.
+function refs(node: unknown): string[] {
+  if (Array.isArray(node)) return node.flatMap(refs);
+  if (node && typeof node === "object") {
+    return Object.entries(node).flatMap(([key, value]) =>
+      key === "$ref" && typeof value === "string" ? [value] : refs(value)
+    );
+  }
+  return [];
+}
+
+test("every $ref in openapi.json resolves to a defined schema", () => {
+  const defined = new Set(Object.keys(doc.components.schemas));
+  const dangling = refs(doc)
+    .filter((ref) => ref.startsWith("#/components/schemas/"))
+    .map((ref) => ref.slice("#/components/schemas/".length))
+    .filter((name) => !defined.has(name));
+  expect(dangling).toEqual([]);
+});
+
+// ts-rs exports api-types.ts unformatted and `codegen:check` only fixes the
+// working tree afterwards — a raw export has been committed by hand before.
+// Pin both provenance markers cheaply: the AUTO-GENERATED header that marks
+// the file as untouchable, and dprint conformance of the two gen files using
+// the repo-pinned dprint and its dprint.json config.
+test("api-types.ts keeps its AUTO-GENERATED header", async () => {
+  const src = await Bun.file("packages/web-ui/src/gen/api-types.ts").text();
+  expect(src.split("\n")[0]).toContain("AUTO-GENERATED");
+});
+
+test("the generated files are dprint-formatted", async () => {
+  const proc = Bun.spawn(
+    ["bunx", "--no-install", "dprint", "check", "packages/web-ui/src/gen"],
+    { stdout: "pipe", stderr: "pipe" },
+  );
+  const [stderr, code] = await Promise.all([new Response(proc.stderr).text(), proc.exited]);
+  expect(stderr).toBe("");
+  expect(code).toBe(0);
 });
