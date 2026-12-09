@@ -1442,6 +1442,107 @@ export type ModelCatalog = {
    */
   data: Array<ModelCatalogEntry>;
 };
+export type AcceleratorKind = "cuda" | "rocm" | "metal" | "vulkan" | "cpu_only" | "unknown";
+
+export type MachineHardwareProfile = {
+  /**
+   * Total physical RAM in bytes; `null` when unmeasurable.
+   */
+  total_ram_bytes: bigint | null;
+  /**
+   * Currently available RAM in bytes; `null` when unreported.
+   */
+  available_ram_bytes: bigint | null;
+  /**
+   * Dedicated accelerator memory in bytes; `null` unless positively
+   * detected — never an invented number.
+   */
+  vram_bytes: bigint | null;
+  /**
+   * Logical CPU count; `null` when unavailable.
+   */
+  cpu_cores: number | null;
+  /**
+   * CPU architecture (`x86_64`, `aarch64`, …).
+   */
+  cpu_arch: string;
+  /**
+   * Detected accelerator family.
+   */
+  accelerator: AcceleratorKind;
+  /**
+   * `true` when CPU and GPU share one memory pool (Apple silicon).
+   */
+  unified_memory: boolean;
+};
+export type ModelFitLevel = "perfect" | "good" | "marginal" | "too_tight" | "unknown";
+export type ModelRunMode = "gpu" | "moe_offload" | "cpu_gpu" | "cpu" | "unknown";
+export type ModelFitConfidence = "measured" | "estimated" | "unknown";
+
+export type ModelFitReport = {
+  /**
+   * Registry slug analyzed.
+   */
+  slug: string;
+  /**
+   * Verdict band.
+   */
+  fit_level: ModelFitLevel;
+  /**
+   * Recommended execution mode.
+   */
+  run_mode: ModelRunMode;
+  /**
+   * How grounded the verdict is.
+   */
+  confidence: ModelFitConfidence;
+  /**
+   * Estimated resident bytes (weights + documented overhead share).
+   */
+  required_bytes: bigint;
+  /**
+   * Budget the verdict band was computed against; `null` when no budget
+   * could be asserted (split modes: the combined pool).
+   */
+  available_bytes: bigint | null;
+  /**
+   * Usable accelerator budget; `null` when no GPU budget is asserted.
+   */
+  vram_budget_bytes: bigint | null;
+  /**
+   * Usable RAM budget; `null` when RAM was never reported.
+   */
+  ram_budget_bytes: bigint | null;
+  /**
+   * Lower-rung quant to try; `null` unless the header names a known quant
+   * and the stepped size deterministically fits the binding budget.
+   */
+  recommended_quant: string | null;
+  /**
+   * Halved context to try; `null` unless the header carries a training
+   * context and the halved one deterministically fits.
+   */
+  recommended_context: bigint | null;
+  /**
+   * Every heuristic the verdict rests on, in words.
+   */
+  assumptions: Array<string>;
+  /**
+   * Why recommendations were withheld, and what drove the band.
+   */
+  reasons: Array<string>;
+};
+
+export type ModelFitCatalog = {
+  /**
+   * The machine the reports were computed against.
+   */
+  profile: MachineHardwareProfile;
+  /**
+   * One report per discovered model.
+   */
+  models: Array<ModelFitReport>;
+};
 export type UnloadResult = {
   /**
    * `true` when a resident entry was evicted.

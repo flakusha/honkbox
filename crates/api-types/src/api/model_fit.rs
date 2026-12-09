@@ -1,7 +1,7 @@
 //! Hardware-fit wire DTOs (`GET /v1/models/fit`, `GET /v1/models/{slug}/fit`).
 //!
 //! Mirror of the registry fit engine's verdict: advisory, deterministic, and
-//! honest about what was measured. Enums are stable snake_case wire names;
+//! honest about what was measured. Enums are stable `snake_case` wire names;
 //! no throughput (tok/s) field exists — the analysis never invents speed.
 
 use super::{Deserialize, Serialize, TS, ToSchema};
@@ -28,7 +28,7 @@ pub enum ModelFitLevel {
 pub enum ModelRunMode {
     /// Fully resident in accelerator memory with headroom.
     Gpu,
-    /// MoE: hot layers + KV in VRAM, expert weights served from RAM.
+    /// `MoE`: hot layers + KV in VRAM, expert weights served from RAM.
     MoeOffload,
     /// Partial VRAM residency plus RAM (split inference).
     CpuGpu,

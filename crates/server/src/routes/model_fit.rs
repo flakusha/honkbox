@@ -70,7 +70,7 @@ pub(crate) async fn get_model_fit(config: AppConfig, model: String) -> Response 
 }
 
 /// Analyze one catalog entry: quantization comes from a fresh GGUF header
-/// probe (the wire snapshot omits the quant label), the MoE signal from the
+/// probe (the wire snapshot omits the quant label), the `MoE` signal from the
 /// architecture id; absent headers leave both unset rather than guessed.
 fn fit_report_for_entry(
     profile: &honkbox_registry::MachineProfile,
@@ -78,11 +78,11 @@ fn fit_report_for_entry(
 ) -> ModelFitReport {
     let architecture = entry.metadata.as_ref().and_then(|meta| match meta {
         honkbox_api_types::ModelMetadata::Gguf(gguf) => gguf.architecture.clone(),
-        _ => None,
+        honkbox_api_types::ModelMetadata::Safetensors(_) => None,
     });
     let context_length = entry.metadata.as_ref().and_then(|meta| match meta {
         honkbox_api_types::ModelMetadata::Gguf(gguf) => gguf.context_length,
-        _ => None,
+        honkbox_api_types::ModelMetadata::Safetensors(_) => None,
     });
     let quantization =
         honkbox_registry::probe_quant_label(std::path::Path::new(&entry.path)).map(str::to_owned);

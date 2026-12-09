@@ -215,8 +215,11 @@ async fn fit_route_resolves_alias_and_slug() {
     let app = test_app(catalog_one());
     let server = start(&app).await;
     for name in ["qwen3-8b", "llm:models--org--M/snapshots/sha/Q8_0.gguf"] {
+        // Slashes inside a registry slug must be percent-encoded: the route
+        // parameter is one path segment.
+        let encoded = name.replace('/', "%2F");
         let response = server
-            .request(TestServer::client().get(server.url(&format!("/v1/models/{name}/fit"))))
+            .request(TestServer::client().get(server.url(&format!("/v1/models/{encoded}/fit"))))
             .await;
         assert_eq!(response.status, StatusCode::OK, "name {name}");
         let body: serde_json::Value = serde_json::from_slice(&response.body).expect("json");

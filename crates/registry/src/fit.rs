@@ -71,7 +71,7 @@ const LONG_CONTEXT_EXTRA_NUM: u64 = 25;
 const LONG_CONTEXT_EXTRA_DEN: u64 = 100;
 /// Context at/below which the plain overhead share already covers the KV cache.
 const MODEST_CONTEXT: u64 = 8_192;
-/// MoE share assumed resident in VRAM (active experts + attention + KV).
+/// `MoE` share assumed resident in VRAM (active experts + attention + KV).
 const MOE_HOT_NUM: u64 = 30;
 const MOE_HOT_DEN: u64 = 100;
 
@@ -126,7 +126,7 @@ pub struct ModelFitInput {
     /// Parameter-count hint in raw parameters, when derivable. Currently
     /// always `None` (GGUF headers do not carry a parameter count).
     pub parameter_count_hint: Option<u64>,
-    /// Mixture-of-experts signal: architecture ids that name MoE variants.
+    /// Mixture-of-experts signal: architecture ids that name `MoE` variants.
     pub is_moe: bool,
     /// Number of split-GGUF parts grouped into this entry (`1` when single).
     pub split_parts: u32,
@@ -134,7 +134,7 @@ pub struct ModelFitInput {
 
 impl ModelFitInput {
     /// Build an input from one scanned catalog entry. Quantization and the
-    /// MoE signal come from the probed GGUF header; absent headers leave both
+    /// `MoE` signal come from the probed GGUF header; absent headers leave both
     /// unset rather than guessing from file names.
     #[must_use]
     pub fn from_catalog_entry(entry: &crate::CatalogEntry) -> Self {
@@ -161,14 +161,15 @@ impl ModelFitInput {
         }
     }
 
-    /// Conservative MoE signal: the architecture id names an MoE variant
-    /// (`moe`/`mixture`). GGUF headers do not carry an expert count, so a
-    /// non-matching name is `false`, never a guess.
+    /// Conservative `MoE` signal: the architecture id names an `MoE` variant
+    /// (`moe`/`mixture`) or a known MoE-only family (`mixtral`). GGUF
+    /// headers do not carry an expert count, so a non-matching name is
+    /// `false`, never a guess.
     #[must_use]
     pub fn moe_from_architecture(architecture: Option<&str>) -> bool {
         architecture.is_some_and(|arch| {
             let arch = arch.to_ascii_lowercase();
-            arch.contains("moe") || arch.contains("mixture")
+            arch.contains("moe") || arch.contains("mixture") || arch.contains("mixtral")
         })
     }
 }
@@ -209,7 +210,7 @@ impl FitLevel {
 pub enum RunMode {
     /// Fully resident in accelerator memory with headroom.
     Gpu,
-    /// MoE: hot layers + KV in VRAM, expert weights served from RAM.
+    /// `MoE`: hot layers + KV in VRAM, expert weights served from RAM.
     MoeOffload,
     /// Partial VRAM residency plus RAM (split inference).
     CpuGpu,
@@ -326,7 +327,9 @@ pub fn analyze_fit(profile: &MachineProfile, input: &ModelFitInput) -> FitReport
     }
 
     let (level, mode, budget, confidence) = if let Some(gpu) = gpu_budget {
-        if required <= gpu {
+        // Admit the Marginal band: at most 15% over the VRAM budget still
+        // runs on the GPU; beyond it the split/offload paths decide.
+        if required * 100 <= gpu * 115 {
             (
                 band(required, gpu),
                 RunMode::Gpu,
@@ -387,7 +390,7 @@ pub fn analyze_fit(profile: &MachineProfile, input: &ModelFitInput) -> FitReport
     };
 
     let (recommended_quant, recommended_context) =
-        recommendations(input, budget, level, overhead, &mut reasons);
+        recommendations(input, budget, level, &mut reasons);
 
     FitReport {
         slug: input.slug.clone(),
@@ -405,7 +408,7 @@ pub fn analyze_fit(profile: &MachineProfile, input: &ModelFitInput) -> FitReport
     }
 }
 
-/// Conservative MoE check: hot share + KV in VRAM, remaining experts in RAM.
+/// Conservative `MoE` check: hot share + KV in VRAM, remaining experts in RAM.
 fn moe_fits(input: &ModelFitInput, gpu: u64, ram: Option<u64>, overhead: u64) -> bool {
     let Some(ram) = ram else { return false };
     let hot = input.bytes * MOE_HOT_NUM / MOE_HOT_DEN + overhead;
@@ -418,7 +421,7 @@ fn moe_fits(input: &ModelFitInput, gpu: u64, ram: Option<u64>, overhead: u64) ->
 /// VRAM too small for the whole model: CPU-only when RAM alone fits, else the
 /// CPU+GPU split when the combined pool fits (split inference is at best Good).
 fn cpu_split_verdict(
-    profile: &MachineProfile,
+    _profile: &MachineProfile,
     required: u64,
     gpu: u64,
     ram: u64,
@@ -446,7 +449,7 @@ fn cpu_split_verdict(
 }
 
 /// Band against one budget: Perfect with at least 15% headroom, Good within
-/// it, Marginal up to 15% over, TooTight beyond.
+/// it, Marginal up to 15% over, `TooTight` beyond.
 fn band(required: u64, budget: u64) -> FitLevel {
     if required * 100 <= budget * 85 {
         FitLevel::Perfect
@@ -497,7 +500,6 @@ fn recommendations(
     input: &ModelFitInput,
     budget: u64,
     level: FitLevel,
-    overhead: u64,
     reasons: &mut Vec<String>,
 ) -> (Option<String>, Option<u64>) {
     if level != FitLevel::TooTight || budget == 0 {
@@ -558,8 +560,8 @@ const ENV_UNIFIED_MEMORY: &str = "HONKBOX_FIT_UNIFIED_MEMORY";
 pub fn detect_local_machine_profile() -> MachineProfile {
     let (total, available) = read_proc_meminfo();
     let mut profile = MachineProfile {
-        total_ram_bytes: total,
-        available_ram_bytes: available,
+        total_ram_bytes: *total,
+        available_ram_bytes: *available,
         vram_bytes: None,
         cpu_cores: std::thread::available_parallelism()
             .ok()
@@ -777,7 +779,7 @@ mod tests {
 
     #[test]
     fn moe_offload_when_hot_layers_fit_vram() {
-        // 10 GiB MoE weights, 20% overhead -> hot 5 GiB fits the 6.8 GiB
+        // 10 GiB `MoE` weights, 20% overhead -> hot 5 GiB fits the 6.8 GiB
         // VRAM budget; cold 7 GiB fits the 22.4 GiB RAM budget.
         let profile = gpu_profile(8_000_000_000, 64_000_000_000, Some(32_000_000_000));
         let mut model = input(10_000_000_000);
