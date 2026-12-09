@@ -151,6 +151,7 @@ impl Diagnostics {
 
     /// Recent observations, oldest first (readout/tests).
     #[must_use]
+    #[allow(dead_code)] // readout/test seam; the plain bin never reads it
     pub fn recent(&self) -> Vec<PrefixLayoutObservation> {
         self.ring
             .lock()
@@ -161,6 +162,7 @@ impl Diagnostics {
     }
 
     /// Clear every stored fingerprint and observation (test isolation).
+    #[allow(dead_code)] // test-isolation seam; the plain bin never calls it
     pub fn reset(&self) {
         self.store
             .lock()
@@ -213,13 +215,13 @@ fn block_hash(message: &ChatMessage) -> Option<String> {
 
 /// Hash of the whole canonical block sequence (the `rendered_hash`).
 fn sequence_hash(hashes: &[String]) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(b"honkbox-prefix-layout-diag-v1\0");
+    let mut seq = Sha256::new();
+    seq.update(b"honkbox-prefix-layout-diag-v1\0");
     for hash in hashes {
-        hasher.update((hash.len() as u64).to_be_bytes());
-        hasher.update(hash.as_bytes());
+        seq.update((hash.len() as u64).to_be_bytes());
+        seq.update(hash.as_bytes());
     }
-    let digest = hasher.finalize();
+    let digest = seq.finalize();
     let mut hex = String::with_capacity(digest.len() * 2);
     for byte in digest {
         use std::fmt::Write;
@@ -231,7 +233,7 @@ fn sequence_hash(hashes: &[String]) -> String {
 /// Per-block token counts via the pipeline's own tokenizer seam (`None`
 /// when the backend has no local instrumentation — the excluded case).
 fn block_tokens(pipe: &dyn LlmPipeline, message: &ChatMessage) -> Option<u32> {
-    let text = message.content.as_str();
+    let text = message.content.text.as_deref().unwrap_or("");
     if text.is_empty() {
         return Some(0);
     }
@@ -317,17 +319,14 @@ pub fn capture(
         return None;
     };
 
-    let lcp_tokens = global()
-        .stored(key)
-        .map(|stored| {
-            stored
-                .iter()
-                .zip(blocks.iter())
-                .take_while(|(stored, block)| stored.hash == block.hash)
-                .map(|(stored, _)| stored.tokens)
-                .sum::<u32>()
-        })
-        .unwrap_or(0);
+    let lcp_tokens = global().stored(key).map_or(0, |stored| {
+        stored
+            .iter()
+            .zip(blocks.iter())
+            .take_while(|(stored, block)| stored.hash == block.hash)
+            .map(|(stored, _)| stored.tokens)
+            .sum::<u32>()
+    });
     let outcome = if lcp_tokens > 0 {
         DiagOutcome::Hit
     } else {

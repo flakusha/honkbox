@@ -16,8 +16,8 @@
 //! [`RECENT_EVICTIONS_CAP`]). In-flight `Arc` drain semantics are
 //! untouched: eviction still only drops the cache's own handle.
 
-use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::{Arc, Mutex, RwLock};
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, RwLock};
 
 use honkbox_api_types::{EvictionReason, ModelCatalog};
 
@@ -88,7 +88,7 @@ fn resident_total(entry: &Entry) -> u64 {
 /// `llm_max_loaded`). Stops when the cap is met, only pinned entries
 /// remain, or nothing more can be freed. Every eviction/drop is reported
 /// through `on_evict` (slug, reason).
-pub(crate) fn enforce_cap(
+pub(super) fn enforce_cap(
     entries: &mut HashMap<String, Entry>,
     cap: u64,
     pinned: &HashSet<String>,
@@ -207,7 +207,7 @@ impl SwapManager {
     /// Enforce the configured byte cap against the current residents.
     /// Called on the same paths as the count trim (before loads, idle
     /// sweeps, after insertions). No-op without a configured cap.
-    pub(crate) fn enforce_byte_cap(&self, entries: &mut HashMap<String, Entry>) {
+    pub(super) fn enforce_byte_cap(&self, entries: &mut HashMap<String, Entry>) {
         let Some(cap) = self.settings.max_resident_bytes else {
             return;
         };
@@ -223,6 +223,7 @@ impl SwapManager {
     /// Bounded recent-eviction ring (`GET /v1/memory` diagnostics and
     /// tests): the last [`RECENT_EVICTIONS_CAP`] transitions, oldest first.
     #[must_use]
+    #[allow(dead_code)] // readout/test seam; the plain bin never reads it
     pub fn recent_evictions(&self) -> Vec<EvictionEvent> {
         self.recent
             .lock()
@@ -235,6 +236,7 @@ impl SwapManager {
     /// Whether the opt-in rendered-prefix diagnostics are enabled
     /// (`[swap] prefix_layout_diagnostics`).
     #[must_use]
+    #[allow(dead_code)] // route/test seam; the plain bin never calls it
     pub fn prefix_layout_diagnostics_enabled(&self) -> bool {
         self.settings.prefix_layout_diagnostics
     }

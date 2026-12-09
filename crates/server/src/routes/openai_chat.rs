@@ -380,6 +380,7 @@ pub(crate) async fn post_chat_completions(config: AppConfig, body: Vec<u8>) -> R
 
 /// Non-streaming completion: one blocking worker call inside the GPU lease,
 /// mapped onto the exact `OpenAI` JSON shape.
+#[allow(clippy::too_many_arguments)] // diag capture rides the existing seam
 pub(super) async fn completions_json(
     lease: crate::admission::GpuLease,
     job: crate::jobs_registry::JobGuard,
@@ -413,7 +414,7 @@ pub(super) async fn completions_json(
         }
     };
     if let Some(capture) = diag {
-        capture.finish(u64::from(reply.prefill_ms));
+        capture.finish(reply.prefill_ms);
     }
     let usage = usage_of(&reply);
     let reply_text = reply.text.clone();

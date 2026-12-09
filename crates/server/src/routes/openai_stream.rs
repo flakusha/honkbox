@@ -42,6 +42,7 @@ pub(super) fn chunk_frame(frame: &OpenAiChunk) -> Result<String, std::io::Error>
 // 105 lines: the SSE translation (chunks, tool-call deltas, finish reasons,
 // [DONE]) is one linear pipeline; splitting it hurts readability.
 #[allow(clippy::too_many_lines)]
+#[allow(clippy::too_many_arguments)] // diag capture rides the existing seam
 pub(super) fn completions_stream(
     lease: crate::admission::GpuLease,
     job: crate::jobs_registry::JobGuard,
@@ -121,7 +122,7 @@ pub(super) fn completions_stream(
         match result {
             Ok(reply) => {
                 if let Some(capture) = diag.take() {
-                    capture.finish(u64::from(reply.prefill_ms));
+                    capture.finish(reply.prefill_ms);
                 }
                 let usage = usage_of(&reply);
                 let finish = if reply.tool_calls.is_empty() {

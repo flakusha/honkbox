@@ -318,9 +318,11 @@ pub struct ResidentEntry {
     pub in_use: bool,
     /// Per-entry byte estimate recorded at load (estimates; see
     /// [`bytes::ResidentBytes`]).
+    #[allow(dead_code)] // readout field consumed by the server bin
     pub bytes: ResidentBytes,
     /// Last transition of the current residency span; `None` while no
     /// transition happened (the readout keeps it absent otherwise).
+    #[allow(dead_code)] // readout field consumed by the server bin
     pub last_eviction: Option<EvictionReason>,
 }
 
@@ -928,6 +930,7 @@ impl SwapManager {
             loader,
             identity,
             entries: Mutex::new(HashMap::new()),
+            recent: Mutex::new(VecDeque::new()),
             load_gate: Arc::new(AsyncMutex::new(())),
         }
     }
@@ -964,10 +967,6 @@ impl SwapManager {
         entries.insert(identity.key.clone(), entry);
     }
 }
-
-/// Enforce one resident generation per public slug on both insert and
-/// identity-hit re-pointing. Pinning does not make an unreachable generation
-/// reachable, so stale identities are evicted regardless of pin status.
 
 impl SwapManager {
     /// Enforce one resident generation per public slug on both insert and

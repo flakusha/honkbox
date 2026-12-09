@@ -249,7 +249,9 @@ async fn identical_prompts_hash_identically_and_edits_cut_lcp() {
     assert_eq!(status, StatusCode::OK, "{body}");
     let recent = prompt_layout_diag::global().recent();
     let last = recent.last().expect("third observation");
-    assert_eq!(last.outcome.label(), "miss");
+    // The stable system block still matches, so the edit is a partial
+    // prefix hit (the bounded vocabulary has no partial-miss slot).
+    assert_eq!(last.outcome.label(), "hit");
     assert!(
         last.lcp_tokens < recent[1].lcp_tokens,
         "LCP cut at the changed block"
@@ -275,7 +277,9 @@ fn missing_identity_is_incomplete_not_sentinel() {
     // And the next request with an identity is still a plain miss: no
     // sentinel keyed the store.
     let second = prompt_layout_diag::capture(&messages, Some("key"), &pipe);
-    assert!(second.is_some());
+    // Hit/miss observations record only on `finish` (dropping a capture
+    // records nothing); the sealed miss must land in the ring.
+    second.expect("pending capture").finish(0);
     let recent = prompt_layout_diag::global().recent();
     assert_eq!(recent.last().expect("second").outcome.label(), "miss");
 }
@@ -285,6 +289,24 @@ fn missing_identity_is_incomplete_not_sentinel() {
 /// diagnostics flag off or no swap manager — nothing is recorded at all.
 #[tokio::test]
 async fn uninstrumented_backends_are_excluded() {
+    // Items hoisted above statements: the harness pipeline used below.
+    struct NoTokenize;
+    impl LlmPipeline for NoTokenize {
+        fn complete(&self, _req: &WorkerChatRequest) -> Result<ChatResponse, LlmError> {
+            Ok(ChatResponse::default())
+        }
+        fn complete_stream(
+            &self,
+            _req: &WorkerChatRequest,
+            _sink: &mut dyn FnMut(&str),
+        ) -> Result<ChatResponse, LlmError> {
+            Ok(ChatResponse::default())
+        }
+        fn backend_id(&self) -> &'static str {
+            "no-tokenize"
+        }
+    }
+
     let _guard = SLOT_LOCK.lock().await;
     prompt_layout_diag::global().reset();
     // The stub attached/startup pipeline has a tokenize seam; the route
@@ -315,23 +337,6 @@ async fn uninstrumented_backends_are_excluded() {
     );
     let _ = app; // swap-enabled exclusion covered at the module level below
 
-    // Module level: a pipeline with no tokenizer seam is excluded.
-    struct NoTokenize;
-    impl LlmPipeline for NoTokenize {
-        fn complete(&self, _req: &WorkerChatRequest) -> Result<ChatResponse, LlmError> {
-            Ok(ChatResponse::default())
-        }
-        fn complete_stream(
-            &self,
-            _req: &WorkerChatRequest,
-            _sink: &mut dyn FnMut(&str),
-        ) -> Result<ChatResponse, LlmError> {
-            Ok(ChatResponse::default())
-        }
-        fn backend_id(&self) -> &'static str {
-            "no-tokenize"
-        }
-    }
     let messages = two_messages("hi");
     let capture = prompt_layout_diag::capture(&messages, Some("key"), &NoTokenize);
     assert!(
@@ -371,11 +376,10 @@ async fn diagnostics_do_not_alter_responses_and_leak_nothing() {
     for body in [&body_on, &body_off] {
         assert!(!body.contains("rendered_hash"));
         assert!(!body.contains("lcp_tokens"));
-        assert!(
-            !body.contains("secret"),
-            "no prompt text in the response path"
-        );
     }
+    // The stub reply legitimately echoes the user turn, so the response
+    // body cannot be checked for prompt text; the readout path and the
+    // recorded observations below must stay clean.
     // Records carry only counts/hashes/durations — never the prompt.
     for observation in prompt_layout_diag::global().recent() {
         let debug = format!("{observation:?}");

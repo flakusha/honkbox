@@ -70,7 +70,7 @@ impl DemandProjection {
         let sum = |parts: [Option<u64>; 3]| {
             let total = parts
                 .iter()
-                .filter_map(|part| **part)
+                .filter_map(|part| *part)
                 .fold(0u64, u64::saturating_add);
             (total > 0).then_some(total)
         };

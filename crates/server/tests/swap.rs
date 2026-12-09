@@ -660,7 +660,10 @@ async fn swap_events_emit_kind_metrics() {
         "the LRU swap-out counted as an evict unload"
     );
     assert!(
-        metric_value(&body, "honkbox_swap_evictions_total{kind=\"llm\"}") >= 1,
+        metric_value(
+            &body,
+            "honkbox_swap_evictions_total{kind=\"llm\",reason=\"lru\"}",
+        ) >= 1,
         "the LRU swap-out counted on the evictions family"
     );
     std::thread::sleep(Duration::from_millis(20));
@@ -916,7 +919,7 @@ async fn ttl_above_cap_is_clamped_not_rejected() {
 }
 
 /// Byte estimator recording a fixed weights estimate for every slug
-/// (StubLlm only — no GPU, no model files).
+/// (`StubLlm` only — no GPU, no model files).
 fn fixed_estimator(weights_bytes: u64) -> Arc<dyn Fn(&str) -> swap::ResidentBytes + Send + Sync> {
     Arc::new(move |_: &str| swap::ResidentBytes {
         weights_bytes,
@@ -953,7 +956,6 @@ fn resident_bytes_recorded_with_measured_false() {
     let settings = SwapSettings {
         max_resident_bytes: None,
         prefix_layout_diagnostics: false,
-        estimator: None,
         estimator: Some(fixed_estimator(1234)),
         ..settings(Duration::from_secs(600), 4, Duration::from_secs(600), &[])
     };
@@ -976,7 +978,10 @@ fn resident_bytes_recorded_with_measured_false() {
     let kv = prefix_layout().bytes_per_token() * 10;
     assert_eq!(prefixed.bytes.kv_bytes, Some(kv));
     assert_eq!(prefixed.bytes.total_bytes(), 1234 + kv);
-    assert!(manager.recent_evictions().is_empty());
+    assert!(
+        manager.recent_evictions().is_empty(),
+        "seeding never evicts"
+    );
 }
 
 /// Byte-cap eviction order: idle-expired entries go first (`expired`),
@@ -990,7 +995,6 @@ fn byte_cap_evicts_expired_then_lru_then_kv_only() {
     let expired_settings = SwapSettings {
         max_resident_bytes: Some(150),
         prefix_layout_diagnostics: false,
-        estimator: None,
         estimator: Some(fixed_estimator(100)),
         ..settings(Duration::ZERO, 8, Duration::from_secs(600), &[])
     };
@@ -1017,7 +1021,6 @@ fn byte_cap_evicts_expired_then_lru_then_kv_only() {
     let lru_settings = SwapSettings {
         max_resident_bytes: Some(250),
         prefix_layout_diagnostics: false,
-        estimator: None,
         estimator: Some(fixed_estimator(100)),
         ..settings(Duration::from_secs(600), 8, Duration::from_secs(600), &[])
     };
@@ -1046,7 +1049,6 @@ fn byte_cap_evicts_expired_then_lru_then_kv_only() {
     let kv_settings = SwapSettings {
         max_resident_bytes: Some(100 * 2 + kv_bytes + 1),
         prefix_layout_diagnostics: false,
-        estimator: None,
         estimator: Some(fixed_estimator(100)),
         ..settings(
             Duration::from_secs(600),
@@ -1106,7 +1108,6 @@ async fn eviction_reasons_thread_through_all_paths() {
         SwapSettings {
             max_resident_bytes: None,
             prefix_layout_diagnostics: false,
-            estimator: None,
             estimator: Some(fixed_estimator(100)),
             ..settings(Duration::from_secs(600), 1, Duration::from_secs(600), &[])
         },
@@ -1142,9 +1143,13 @@ async fn eviction_reasons_thread_through_all_paths() {
         Some(&honkbox_api_types::EvictionReason::Explicit)
     );
     // Incompatible conflict replacement: same slug, different identity.
+    // (`b` was explicitly removed above and `a` was LRU-evicted by the
+    // count cap, so re-seed `a` first; the stale-generation sweep must
+    // then replace it with a Conflict event.)
+    manager.seed(&identity_of("llm:a.gguf"), stub_pipe());
     let conflict = swap::ResolvedIdentity {
         key: "key-other-generation".to_owned(),
-        slug: "llm:b.gguf".to_owned(),
+        slug: "llm:a.gguf".to_owned(),
     };
     manager.seed(&conflict, stub_pipe());
     let reasons: Vec<_> = manager

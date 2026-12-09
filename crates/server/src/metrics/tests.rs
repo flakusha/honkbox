@@ -145,6 +145,7 @@ fn kind_labeled_families_render_bounded_grids() {
     note_model_unload(ModelKind::Llm, UnloadReason::Ttl);
     note_model_unload(ModelKind::Sd, UnloadReason::Evict);
     note_swap_eviction(ModelKind::Llm, honkbox_api_types::EvictionReason::Lru);
+    note_prefix_layout(PrefixOutcome::Hit);
     note_cache_hit(ModelKind::Llm);
     note_cache_miss(ModelKind::Llm);
     note_model_load_duration(ModelKind::Llm, Duration::from_millis(25));
@@ -500,6 +501,7 @@ fn served_exposition_has_exact_family_set() {
 /// Closed label vocabularies from series lines only; the four `kind`
 /// namespaces stay disjoint.
 #[test]
+#[allow(clippy::too_many_lines)] // one exhaustive vocabulary table
 fn served_exposition_has_closed_label_vocabularies() {
     let body = served_exposition();
     let mut routes = EXPECTED_ROUTES.to_vec();
