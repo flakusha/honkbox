@@ -41,7 +41,7 @@ fn territory_allowed(restriction: &str, declared: &str) -> bool {
 /// over $20M yearly commercial revenue with EU/UK/KR/USA excluded).
 /// Unknown revenue, authorization or territory fails closed as `unknown`.
 #[allow(clippy::too_many_lines)] // closed policy ladder, kept linear
-pub(super) fn policy_verdict(
+pub(crate) fn policy_verdict(
     slug: &str,
     record: Option<&LicenseRecord>,
     declaration: &crate::config::Config,

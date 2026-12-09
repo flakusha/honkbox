@@ -71,6 +71,7 @@ function fixture(): Capabilities {
     tokenize: null,
     cancel_checkpoints: null,
     determinism: null,
+    provenance: null,
     openapi: "/v1/openapi.json",
     models: "/v1/models",
   };

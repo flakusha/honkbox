@@ -74,6 +74,12 @@ openscad_limits.max_segments
 openscad_limits.max_timeout_secs
 openscad_limits.min_dimension_mm
 openscad_limits.min_segments
+provenance.confidence_levels
+provenance.enforced_for_curated_bundling
+provenance.identity_statuses
+provenance.policy_results
+provenance.probe_version
+provenance.schema_version
 queue.devices
 queue.gpu_slots
 queue.kinds

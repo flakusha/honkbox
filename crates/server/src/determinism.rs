@@ -61,7 +61,7 @@ use honkbox_api_types::{BackendDeterminismEntry, BitExactVersionPin, Determinism
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::BundleInputs;
+use crate::jobs::BundleInputs;
 
 /// Schema version of [`bundle_record`]'s payload. Bump on any change to
 /// the key set so consumers can tell historical records apart.

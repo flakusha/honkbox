@@ -252,6 +252,7 @@ fn export_ts() {
         ArtifactInfo::decl(&config),
         ArtifactManifest::decl(&config),
         Capabilities::decl(&config),
+        CapabilitiesProvenance::decl(&config),
         BlenderLimitsCapability::decl(&config),
         OpenScadLimitsCapability::decl(&config),
         LicenseCapability::decl(&config),

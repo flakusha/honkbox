@@ -431,7 +431,7 @@ async fn salvo_bearer_negative_auth() {
             downloads::DownloadManager::new(None).expect("download manager"),
         ),
     });
-    let server = TestServer::start(salvo_app::router(app)).await;
+    let server = TestServer::start(salvo_app::router(&app)).await;
     let missing = server.get("/v1/models").await;
     assert_eq!(missing.status, StatusCode::UNAUTHORIZED);
     let client = TestServer::client();
@@ -456,7 +456,11 @@ async fn salvo_bearer_negative_auth() {
 
 /// One `AppConfig` for the bearer/JWT Salvo tests: empty scan roots, a
 /// seeded catalog snapshot, no data dir.
-fn auth_app(auth: AuthConfig, data: Vec<ModelCatalogEntry>) -> std::sync::Arc<AppConfig> {
+fn auth_app(
+    auth: AuthConfig,
+    data: Vec<ModelCatalogEntry>,
+    data_dir: Option<std::path::PathBuf>,
+) -> std::sync::Arc<AppConfig> {
     std::sync::Arc::new(AppConfig {
         recognition: std::sync::Arc::new(honkbox_recognition_worker::StubRecognition),
         auth,
@@ -484,7 +488,7 @@ fn auth_app(auth: AuthConfig, data: Vec<ModelCatalogEntry>) -> std::sync::Arc<Ap
         swap: None,
         embed: std::sync::Arc::new(swap::stub_embed_cache()),
         swap_max_ttl: std::time::Duration::from_hours(24),
-        data_dir: None,
+        data_dir,
         artifacts: std::sync::Arc::new(crate::artifacts::Registry::new(
             None.clone(),
             crate::config::DEFAULT_ARTIFACT_MAX_BYTES,
@@ -713,8 +717,8 @@ async fn salvo_jwt_negative_auth_matrix() {
             ..crate::config::JwtConfig::default()
         },
     };
-    let app = auth_app(auth, Vec::new());
-    let server = TestServer::start(salvo_app::router(app.clone())).await;
+    let app = auth_app(auth, Vec::new(), None);
+    let server = TestServer::start(salvo_app::router(&app.clone())).await;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .expect("clock")
@@ -906,6 +910,10 @@ async fn salvo_jwt_negative_auth_matrix() {
 async fn projections_never_leak_credentials_or_paths() {
     const KEY_ENV: &str = "HONKBOX_PROV_LEAK_KEY_TEST";
     routes::set_env_var(KEY_ENV, Some("prov-leak-secret"));
+    // Weights and the registry DB live in separate dirs: the model file path
+    // is legitimately served by `/v1/models`, only the DB dir must stay off
+    // the wire.
+    let db_dir = std::env::temp_dir().join("honkbox-prov-dbmarker-db");
     let secrets_dir = std::env::temp_dir().join("honkbox-prov-dbmarker-secrets");
     let weights = secrets_dir.join("weights.gguf");
     let entry = reg_entry("llm:leak.gguf", honkbox_registry::ModelKind::Llm, &weights);
@@ -922,10 +930,9 @@ async fn projections_never_leak_credentials_or_paths() {
         api_key_env: KEY_ENV.to_owned(),
         jwt: AuthConfig::default().jwt,
     };
-    let mut app = auth_app(auth, vec![wire]);
     // Caller-selected registry DB location must never reach the wire.
-    app.data_dir = Some(secrets_dir.clone());
-    let server = TestServer::start(salvo_app::router(app)).await;
+    let app = auth_app(auth, vec![wire], Some(db_dir.clone()));
+    let server = TestServer::start(salvo_app::router(&app)).await;
     for path in ["/v1/models", "/v1/capabilities"] {
         let mut request = TestServer::client().get(server.url(path));
         request = request.header("Authorization", "Bearer prov-leak-secret");
@@ -937,11 +944,12 @@ async fn projections_never_leak_credentials_or_paths() {
         assert!(!body.contains("user:secret"), "userinfo leaked");
         assert!(!body.contains("?token="), "query credential leaked");
         assert!(
-            !body.contains(&secrets_dir.display().to_string()),
+            !body.contains(&db_dir.display().to_string()),
             "registry DB path leaked"
         );
     }
     routes::set_env_var(KEY_ENV, None);
+    let _ = std::fs::remove_dir_all(&db_dir);
     let _ = std::fs::remove_dir_all(&secrets_dir);
     server.shutdown().await;
 }

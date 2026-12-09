@@ -1394,6 +1394,11 @@ export type ModelCatalogEntry = {
    * (`*-00001-of-000NN.gguf`); absent for single-file models.
    */
   components?: Array<ModelComponent>;
+  /**
+   * Offline identity and license provenance (`TASK-model-provenance-contract`);
+   * absent for local-only files the probe never verdicted.
+   */
+  provenance?: ModelProvenance | null;
 };
 export type ModelComponent = {
   /**
@@ -1416,6 +1421,194 @@ export type ModelComponent = {
    * Total number of parts in the split set.
    */
   part_total: number;
+};
+export type ModelIdentityStatus = "identified" | "ambiguous" | "unknown";
+export type ModelConfidence = "high" | "medium" | "low" | "unknown";
+
+export type ModelProvenanceRelation =
+  | "derived_from"
+  | "component_of"
+  | "projector_for"
+  | "adapter_for";
+
+export type ModelProvenanceComponent = {
+  /**
+   * Registry slug of the child artifact.
+   */
+  slug: string;
+  /**
+   * Pipeline role (`text_encoder`, `vae`, `tokenizer`, ...).
+   */
+  role: string;
+  /**
+   * Edge from this entry to the child artifact.
+   */
+  relation: ModelProvenanceRelation;
+  /**
+   * Whether the composite cannot serve without it.
+   */
+  required: boolean;
+  /**
+   * Child revision, when the evidence supplies one.
+   */
+  revision?: string | null;
+  /**
+   * Verified child digest, when one exists locally.
+   */
+  sha256?: string | null;
+  /**
+   * Child's own license binding, when curated.
+   */
+  license?: string | null;
+};
+export type ModelProvenancePolicyResult = "allowed" | "refused" | "unknown";
+
+export type ModelProvenancePolicy = {
+  /**
+   * Version of the gate implementation that produced the verdict.
+   */
+  gate_version: string;
+  /**
+   * Version of the curated license registry the record came from.
+   */
+  registry_version: number;
+  /**
+   * `SHA-256` over the canonical license-record projection evaluated.
+   */
+  evaluated_hash: string;
+  /**
+   * Operator-declared jurisdiction, when one is configured.
+   */
+  territory?: string | null;
+  /**
+   * Whether the deployment serves commercial traffic.
+   */
+  commercial_posture: string;
+  /**
+   * Operator-declared annual revenue band, when one is configured.
+   */
+  revenue_band?: string | null;
+  /**
+   * Operator-declared authorization, when one is configured.
+   */
+  authorization?: string | null;
+  /**
+   * The structured verdict.
+   */
+  result: ModelProvenancePolicyResult;
+  /**
+   * Stable reason for the verdict; `None` when `allowed`.
+   */
+  reason?: string | null;
+  /**
+   * Curated license identifier.
+   */
+  license?: string | null;
+  /**
+   * Human-readable terms `URL` from the curated record.
+   */
+  license_url?: string | null;
+  /**
+   * `SHA-256` of the exact license-document bytes, only when those bytes
+   * are locally curated; never fetched, so always `null` today.
+   */
+  license_sha256?: string | null;
+};
+
+export type ModelProvenance = {
+  /**
+   * Version of the persisted provenance record shape.
+   */
+  schema_version: number;
+  /**
+   * Version of the header/path probe logic.
+   */
+  probe_version: number;
+  /**
+   * Probe time (unix seconds); excluded from the canonical projection.
+   */
+  probed_at: bigint;
+  /**
+   * `true` when the verdict is served from cache while the file is
+   * offline-absent; a fresh scan never serves a stale verdict.
+   */
+  stale: boolean;
+  /**
+   * Probed file size in bytes.
+   */
+  file_size: bigint;
+  /**
+   * Verified digest, only when actually verified or locally supplied by
+   * trusted metadata; never derived from a name or header.
+   */
+  file_sha256?: string | null;
+  /**
+   * Source provider (`hf`, `user_supplied`, ...).
+   */
+  provider: string;
+  /**
+   * Redacted source `URL` (userinfo/query credentials stripped).
+   */
+  source_url?: string | null;
+  /**
+   * Upstream repository id, when the path shape reveals one.
+   */
+  repo_id?: string | null;
+  /**
+   * Upstream revision, when the path shape reveals one.
+   */
+  revision?: string | null;
+  /**
+   * File path within the upstream revision.
+   */
+  source_path?: string | null;
+  /**
+   * Download record id, when the file came from a managed download;
+   * excluded from the canonical projection.
+   */
+  download_id?: string | null;
+  /**
+   * Name declared by the file header.
+   */
+  declared_name?: string | null;
+  /**
+   * Architecture declared by the file header.
+   */
+  architecture?: string | null;
+  /**
+   * Raw base-model tag from the header (a family hint, never identity).
+   */
+  base_model?: string | null;
+  /**
+   * Identity verdict.
+   */
+  identity_status: ModelIdentityStatus;
+  /**
+   * Evidence strength.
+   */
+  confidence: ModelConfidence;
+  /**
+   * Stable machine-readable reason for the verdict.
+   */
+  reason_code: string;
+  /**
+   * Sorted evidence tokens supporting the verdict.
+   */
+  evidence_sources: Array<string>;
+  /**
+   * Component/base edges with their license bindings.
+   */
+  components: Array<ModelProvenanceComponent>;
+  /**
+   * Structured policy evaluation, when a curated record applies.
+   */
+  policy?: ModelProvenancePolicy | null;
+  /**
+   * `SHA-256` over the canonical projection: the verdict, immutable
+   * evidence, component digests, schema/probe/gate versions and policy
+   * result — excluding `probed_at` and `download_id`.
+   */
+  canonical_hash: string;
 };
 export type LlamaCacheStatus = {
   /**
@@ -2444,6 +2637,38 @@ export type Capabilities = {
    * Where the model catalog lives.
    */
   models: string;
+  /**
+   * Offline model provenance surface (`TASK-model-provenance-contract`).
+   */
+  provenance: CapabilitiesProvenance | null;
+};
+
+export type CapabilitiesProvenance = {
+  /**
+   * Version of the persisted provenance record shape.
+   */
+  schema_version: number;
+  /**
+   * Version of the header/path probe logic.
+   */
+  probe_version: number;
+  /**
+   * `ModelIdentityStatus` vocabulary.
+   */
+  identity_statuses: Array<string>;
+  /**
+   * `ModelConfidence` vocabulary.
+   */
+  confidence_levels: Array<string>;
+  /**
+   * `ModelProvenancePolicyResult` vocabulary.
+   */
+  policy_results: Array<string>;
+  /**
+   * Whether curated/bundle paths refuse unknown/ambiguous provenance
+   * with a named `model_provenance_*` error.
+   */
+  enforced_for_curated_bundling: boolean;
 };
 export type BlenderLimitsCapability = {
   /**

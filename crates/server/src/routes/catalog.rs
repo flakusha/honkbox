@@ -147,7 +147,7 @@ pub fn refresh_catalog(
         &bindings,
         &provenance,
         false,
-    ));
+    ))
 }
 
 /// Registry catalog entries (e.g. the SQLite cache) → `/v1/models` body.
@@ -258,7 +258,6 @@ pub(super) fn catalog_entry(
     let entry_provenance = provenance
         .map(|record| super::provenance::build_provenance(&entry, record, stale_provenance, None));
     ModelCatalogEntry {
-        provenance: None,
         id: bindings
             .display_alias(&entry.slug)
             .map_or_else(|| entry.slug.clone(), str::to_owned),

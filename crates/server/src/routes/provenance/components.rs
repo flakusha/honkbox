@@ -11,7 +11,7 @@ use honkbox_registry::provenance::ProvenanceRecord;
 /// adapter kinds are `adapter_for`. A component's own (permissive) license
 /// never relabels the composite: the composite's curated record stays
 /// authoritative, so components carry no license override of their parent.
-pub(super) fn components_for(
+pub(crate) fn components_for(
     entry: &honkbox_registry::CatalogEntry,
     record: &ProvenanceRecord,
 ) -> Vec<ModelProvenanceComponent> {
