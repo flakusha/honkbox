@@ -1816,13 +1816,14 @@ export type ResidentModel = {
    */
   weights_bytes: bigint | null;
   /**
-   * Projector (mmproj) bytes; always `null` today — no projector byte
-   * figure flows into the swap entry.
+   * Projector (mmproj) bytes as recorded at load (sibling-mmproj file
+   * size); `null` when absent or unknown.
    */
   projector_bytes: bigint | null;
   /**
-   * Current KV reservation; always `null` today — KV is request-local
-   * until prefix reuse lands.
+   * Recorded KV reservation bytes (the seeded prefix layout's implied
+   * footprint, dropped by the byte cap's KV-only step); `null` when the
+   * entry holds no recorded K/V.
    */
   kv_bytes: bigint | null;
   /**
@@ -1849,8 +1850,10 @@ export type ResidentModel = {
    */
   demand_source: DemandSource | null;
   /**
-   * Last eviction transition for this entry; `null` while resident (no
-   * transition yet in the current residency span).
+   * Last eviction transition inside the current residency span (today
+   * only the byte cap's KV-only drop keeps the entry resident);
+   * `null` while no transition happened. Entries that leave the map
+   * (explicit / LRU / expired / conflict) are no longer listed at all.
    */
   eviction_reason: EvictionReason | null;
 };
@@ -1976,11 +1979,12 @@ export type RunningModel = {
    */
   weights_bytes: bigint | null;
   /**
-   * Projector bytes; always `null` today.
+   * Projector bytes as recorded at load; `null` when absent or unknown.
    */
   projector_bytes: bigint | null;
   /**
-   * Current KV reservation; always `null` today.
+   * Recorded KV reservation; `null` when the entry holds no recorded
+   * K/V.
    */
   kv_bytes: bigint | null;
   /**

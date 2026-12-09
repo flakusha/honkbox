@@ -13727,7 +13727,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/EvictionReason",
-                "description": "Last eviction transition for this entry; `null` while resident (no\ntransition yet in the current residency span)."
+                "description": "Last eviction transition inside the current residency span (today\nonly the byte cap's KV-only drop keeps the entry resident);\n`null` while no transition happened. Entries that leave the map\n(explicit / LRU / expired / conflict) are no longer listed at all."
               },
               {
                 "type": "null"
@@ -13757,7 +13757,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "Current KV reservation; always `null` today — KV is request-local\nuntil prefix reuse lands.",
+            "description": "Recorded KV reservation bytes (the seeded prefix layout's implied\nfootprint, dropped by the byte cap's KV-only step); `null` when the\nentry holds no recorded K/V.",
             "minimum": 0
           },
           "loaded_at": {
@@ -13780,7 +13780,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "Projector (mmproj) bytes; always `null` today — no projector byte\nfigure flows into the swap entry.",
+            "description": "Projector (mmproj) bytes as recorded at load (sibling-mmproj file\nsize); `null` when absent or unknown.",
             "minimum": 0
           },
           "ram_bytes": {
@@ -13978,7 +13978,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "Current KV reservation; always `null` today.",
+            "description": "Recorded KV reservation; `null` when the entry holds no recorded\nK/V.",
             "minimum": 0
           },
           "measured": {
@@ -13999,7 +13999,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "Projector bytes; always `null` today.",
+            "description": "Projector bytes as recorded at load; `null` when absent or unknown.",
             "minimum": 0
           },
           "ram_bytes": {
