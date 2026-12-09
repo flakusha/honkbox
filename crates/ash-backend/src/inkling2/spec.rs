@@ -1,4 +1,4 @@
-//! Disconnected Inkling-2-Mini schedule and admission contracts.
+//! Inkling-2-Mini schedule and admission contracts.
 //!
 //! Host-side synthetic f32 metadata only: no GGUF payload, tokenizer, device,
 //! MoE, sampler or availability claim. The pinned Mini recipe places the loop

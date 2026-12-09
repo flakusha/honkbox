@@ -1,9 +1,9 @@
-//! Disconnected Inkling-2-Mini synthetic loop core.
+//! Synthetic Inkling-2-Mini loop core.
 //!
 //! Host-only f32 contracts for schedule derivation, shared-weight loop parity
-//! and tiny relative-bias GQA. There is deliberately no `mod` declaration in
-//! `lib.rs`, no new dependency, no checkpoint, tokenizer, sampler, route, DTO
-//! or availability claim. Nothing here is wired to an LLM pipeline.
+//! and tiny relative-bias GQA. There is no new dependency, checkpoint,
+//! tokenizer, sampler, route, DTO or availability claim, and nothing here is
+//! wired to an LLM pipeline; the module is compiled behind `ash-compute` only.
 
 mod attention;
 mod loop_core;
