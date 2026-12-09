@@ -52,3 +52,7 @@ Gates run: `rustfmt --edition 2024 --check` EXIT 0,
 `bun run docs:check` EXIT 0, `bun run plan:index:validate` EXIT 0.
 
 git issue: e36c58b
+
+## Overlap
+
+Commit 5feb3ff on branch codegen/drift-and-contract-guards-2026-12-09 is the landed-elsewhere implementation of this ticket: it adds the SystemOne non-parity doc section to docs/guide/openai-compat.md plus one guard fixture (response_keys_are_answers_and_usage) in dto_tests, and marks the ticket done. This lane's copy (52084a66) covers the same wire truth with a dedicated docs page section, four fixtures (response keys, unknown request fields, score/noul shapes, choice criteria String-only) — 5feb3ff's single fixture plus its pre-existing unknown-fields fixture is a strict subset of this lane's four. Doc content: same six mismatches, both anchored; 5feb3ff additionally names the 501 decision_unsupported route behavior, which this lane states only via a [D] research anchor.

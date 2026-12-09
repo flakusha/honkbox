@@ -49,3 +49,7 @@ config. No new config key, route, DTO, or model requirement. Gates:
 `bun run docs:check` EXIT 0, `bun run plan:index:validate` EXIT 0.
 
 git issue: 54f95d0
+
+## Overlap
+
+Commit 5feb3ff on branch codegen/drift-and-contract-guards-2026-12-09 implements this ticket in docs/guide/openai-compat.md and marks it done. This lane's copy (52084a66) covers the same embeddings/rerank preconditions in docs/guide/consumer-contracts.md. 5feb3ff carries the sharper code truth (features.rerank is a GET /v1/capabilities report field, not a config key; sidecar allowlist resolution at rerank.rs:152-155 when model is omitted), which this lane states more loosely via its runtime_config.rs:128-136 anchor; this lane adds the explicit 501 message text. Content overlap is near-total; this lane's distinct value is only the standalone page placement.

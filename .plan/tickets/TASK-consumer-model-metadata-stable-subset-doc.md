@@ -51,3 +51,7 @@ No DTO, route, config, generated TS, or runtime change. Gates: `bun run
 docs:check` EXIT 0, `bun run plan:index:validate` EXIT 0.
 
 git issue: 5747580
+
+## Overlap
+
+Commit 5feb3ff on branch codegen/drift-and-contract-guards-2026-12-09 implements this ticket in docs/guide/openai-compat.md and marks it done. This lane's copy (52084a66) documents the same stable subset, non-signals and alias rule in docs/guide/consumer-contracts.md. Differences: 5feb3ff's outcome carries two code-truth corrections this lane lacks (advertise_as is implemented, not proposed; request resolution goes through ModelCatalogEntry::matches_name, so some of this lane's openai_chat.rs/bindings.rs anchors are stale relative to 5feb3ff's catalog.rs/binds anchors); this lane's anchors cite .tmp/research files that are gitignored scratch, which 5feb3ff avoids. Neither is a strict subset: 5feb3ff has the corrected anchors, this lane has the standalone consumer-facing page (already linked from docs/README.md).
