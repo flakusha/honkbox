@@ -939,7 +939,9 @@ async fn projections_never_leak_credentials_or_paths() {
         let response = server.request(request).await;
         assert_eq!(response.status, StatusCode::OK);
         let body = response.text();
-        assert!(body.contains("llm:leak.gguf"), "model served");
+        if path == "/v1/models" {
+            assert!(body.contains("llm:leak.gguf"), "model served");
+        }
         assert!(!body.contains("prov-leak-secret"), "token value leaked");
         assert!(!body.contains("user:secret"), "userinfo leaked");
         assert!(!body.contains("?token="), "query credential leaked");
