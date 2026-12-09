@@ -20,7 +20,8 @@ use super::blender::MAX_INPUT_BYTES;
 use super::openai_constraints::{json_response, openai_error_response};
 use crate::routes::AppConfig;
 use honkbox_api_types::{
-    SceneSpecPlanRequest, SceneSpecPlanResponse, SceneSpecResolvedAsset, SceneSpecViewSeedPlan,
+    OpenAiError, SceneSpecPlanRequest, SceneSpecPlanResponse, SceneSpecResolvedAsset,
+    SceneSpecViewSeedPlan,
 };
 use honkbox_external_tools::scene_spec::{
     self as scene_spec_core, AssetRole, SceneSpecError, ValidatedScene,

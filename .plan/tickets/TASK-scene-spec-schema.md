@@ -135,6 +135,18 @@ Owed verification (box busy, CODEGEN ONLY):
 - `cargo test --locked -p honkbox-server --test scene_spec_admission --test blender_jobs`
 - `cargo clippy --locked -p honkbox-server -p honkbox-api-types --all-targets -- -D warnings`
 
+## Owed gates (not run)
+
+Same list as the Outcome section above, restated as the next cargo lane's queue:
+- `cargo test --locked -p honkbox-external-tools`
+- `cargo test --locked -p honkbox-api-types` (regenerates packages/web-ui/src/gen/api-types.ts) then `bun run codegen:check`
+- `cargo test --locked -p honkbox-server --test scene_spec_admission --test blender_jobs`
+- `cargo clippy --locked -p honkbox-server -p honkbox-api-types --all-targets -- -D warnings`
+
+## Review (2026-12-09)
+
+Static review found one definite compile error: routes/scene_spec.rs referenced `OpenAiError` in the `#[utoipa::path]` responses without importing it (the macro resolves the type in the handler's scope; every sibling route module imports it). Fixed by adding `OpenAiError` to the honkbox_api_types use. Everything else verified by reading: validator code strings match the `scene_rejection` mapping exactly; `ValidatedScene`/`ViewPlan`/`SceneSpec` field paths, `Registry::stored_blob`/`put_bytes` signatures, `respond`/`json_response` usage, the routes.rs module+symbol wiring (same `super::*` glob pattern as openscad), the salvo mount, and the OpenAPI paths/schemas entries all resolve. Test harness `#[path]` include set and the 22-field AppConfig literal verified. No new DTO field on existing types, so no TS drift beyond the four new declarations already listed in `export_ts`. rustfmt --check / git diff --check / docs:check EXIT 0.
+
 ## Non-goals
 
 No scene editor, arbitrary Python/GLSL, animation/timeline, camera-path UI,
