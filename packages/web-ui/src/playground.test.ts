@@ -140,6 +140,16 @@ describe("backendCards", () => {
       expect(card.reason.length).toBeGreaterThan(0);
     }
   });
+
+  test("an absent capabilities payload disables every card instead of throwing", () => {
+    const cards = backendCards({} as Capabilities);
+    expect(cards.map((card) => [card.id, card.enabled])).toEqual([
+      ["llm", false],
+      ["images", false],
+      ["threed", false],
+      ["audio", false],
+    ]);
+  });
 });
 
 describe("runCheck", () => {
@@ -200,6 +210,22 @@ describe("runCheck", () => {
     }
 
     throw new Error("unreachable");
+  });
+
+  test("a hung request aborts within the timeout and reports a bounded failure", async () => {
+    const hang =
+      ((_url: RequestInfo | URL, init?: RequestInit): Promise<Response> =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            "abort",
+            () => reject(new DOMException("aborted", "AbortError")),
+          );
+        })) as FetchLike;
+    const result = await runCheck("threed", hang, now, 10);
+    expect(result.state).toBe("fail");
+    expect(result.status).toBeNull();
+    expect(result.latencyMs).toBeNull();
+    expect(result.detail).toContain("timed out after 10 ms");
   });
 
   test("each backend targets its own advertised endpoint", async () => {
@@ -290,6 +316,27 @@ describe("mintSignedUrl", () => {
         ),
     );
     expect(url).toBe("/v1/jobs/x/content/y?sig=1");
+  });
+
+  test("javascript: or other dangerous schemes are rejected", async () => {
+    const evil = await mintSignedUrl(
+      "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+      "final_00.png",
+      () =>
+        Promise.resolve(
+          new Response(JSON.stringify({ url: "javascript:alert(1)" }), { status: 200 }),
+        ),
+    );
+    expect(evil).toBeNull();
+    const protoRel = await mintSignedUrl(
+      "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+      "final_00.png",
+      () =>
+        Promise.resolve(
+          new Response(JSON.stringify({ url: "//evil.example/x.png" }), { status: 200 }),
+        ),
+    );
+    expect(protoRel).toBeNull();
   });
 
   test("a disabled surface or junk payload returns null", async () => {

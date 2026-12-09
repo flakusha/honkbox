@@ -61,3 +61,36 @@ run size` EXIT 0 (both new TS files under budget; 143 offenders are
 all pre-existing Rust files, untouched); `git diff --check` EXIT 0.
 `bun run codegen:check` skipped only because zero Rust/DTO files were
 touched and the box is busy with other lanes.
+
+## Review (2026-12-09)
+
+Independent review found three real defects, fixed at the root cause in
+`playground-checks.ts` with regression tests in `playground.test.ts`
+(21 tests total):
+
+1. Fail-closed hole: a malformed-but-object capabilities payload
+   (`{"features":{}}`) threw in `backendCards` (`caps.formats.write` on
+   absent `formats`) — cards now derive with optional chaining and an
+   empty payload disables every card instead of crashing the mount.
+2. Smoke checks had no timeout, contradicting the "bounded" claim; a
+   hung request left the card stuck at "running…". `runCheck` now
+   passes an `AbortSignal` (15 s default) and reports
+   `timed out after N ms`.
+3. Minted signed URLs were used unvalidated in `img.src`/`a.href`; a
+   `javascript:` or protocol-relative URL from a compromised server
+   could execute on click. New `safeUrl()` allows only
+   same-origin-relative or http(s) URLs; `mintSignedUrl` returns null
+   otherwise (panel falls back to the validated content URL).
+
+No other claim/code mismatch found: no `innerHTML` with dynamic data,
+content paths ULID+safe-name validated, `gen/` untouched, routing
+malformed-hash safe.
+
+Gates (all in the worktree, exit codes): `bun install
+--frozen-lockfile` 0; `bun test --isolate
+packages/web-ui/src/playground.test.ts` 0 (21 pass / 0 fail); `bun run
+test:unit` 0 (187 pass / 0 fail, 18 files); `bun run typecheck` 0;
+`bun run lint` 0; `bun run format` 0 (after dprint fmt on the two
+changed files); `bun run lint:padding` 0 (0 sites); `bun run
+docs:check` 0; `git diff --check` 0. Cargo and codegen gates were NOT
+run (no Rust/DTO files touched; cargo lanes owned by siblings).

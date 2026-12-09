@@ -41,7 +41,7 @@ const SAFE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 // document advertises the surface; otherwise the card names the missing
 // flag and the runner refuses to fire a stubbed request.
 export function backendCards(caps: Capabilities): BackendCard[] {
-  const llm = caps.tools === null
+  const llm = caps.tools == null
     ? { enabled: false, reason: "capabilities.tools absent — chat routes not advertised" }
     : {
       enabled: true,
@@ -50,27 +50,28 @@ export function backendCards(caps: Capabilities): BackendCard[] {
       })`,
     };
 
-  const writes = caps.formats.write.length;
+  const writes = caps.formats?.write?.length ?? 0;
   const images = writes > 0
     ? { enabled: true, reason: `image outputs advertised (${writes})` }
     : { enabled: false, reason: "capabilities.formats.write empty — no image output advertised" };
 
   const engines = [
-    caps.features.blender ? "blender" : null,
-    caps.features.openscad ? "openscad" : null,
+    caps.features?.blender === true ? "blender" : null,
+    caps.features?.openscad === true ? "openscad" : null,
   ].filter((name): name is string => name !== null);
 
   const threed = engines.length > 0
     ? { enabled: true, reason: `3D engines advertised: ${engines.join(", ")}` }
     : { enabled: false, reason: "features.blender and features.openscad both false" };
 
-  const audio = caps.features.audio_cpp;
-  const audioCard = !audio.built
+  const audio = caps.features?.audio_cpp;
+  const audioCard = audio?.built !== true
     ? { enabled: false, reason: "features.audio_cpp.built false — audio.cpp not compiled in" }
     : {
       enabled: true,
       reason: `audio.cpp families: ${
-        [...audio.stt_families, ...audio.tts_families].join(", ") || "none listed"
+        [...(audio.stt_families ?? []), ...(audio.tts_families ?? [])].join(", ")
+        || "none listed"
       }`,
     };
 
@@ -97,12 +98,15 @@ export async function runCheck(
   id: BackendId,
   doFetch: FetchLike,
   now: Clock = () => performance.now(),
+  timeoutMs = 15_000,
 ): Promise<CheckResult> {
   const base: CheckResult = { id, state: "fail", status: null, latencyMs: null, detail: "" };
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const [url, init] = requestFor(id);
     const start = now();
-    const res = await doFetch(url, init);
+    const res = await doFetch(url, { ...init, signal: controller.signal });
     const latencyMs = now() - start;
     const body: unknown = await res.json().catch(() => null);
     return {
@@ -115,8 +119,14 @@ export async function runCheck(
   } catch (err: unknown) {
     return {
       ...base,
-      detail: err instanceof HttpError ? err.message : `network failure: ${errMessage(err)}`,
+      detail: controller.signal.aborted
+        ? `timed out after ${timeoutMs} ms`
+        : err instanceof HttpError
+        ? err.message
+        : `network failure: ${errMessage(err)}`,
     };
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -174,6 +184,17 @@ export function contentPath(jobId: string, name: string): ArtifactPreview {
   return { kind: "download", url, name };
 }
 
+/** Only same-origin-relative or http(s) URLs may reach the DOM (no javascript:/data:). */
+export function safeUrl(url: string): string | null {
+  if (url.startsWith("/") && !url.startsWith("//")) return url;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "https:" || parsed.protocol === "http:" ? url : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Mint a short-lived signed URL when the server advertises signed_urls. */
 export async function mintSignedUrl(
   jobId: string,
@@ -190,7 +211,7 @@ export async function mintSignedUrl(
     const body: unknown = await res.json();
     if (typeof body !== "object" || body === null || !("url" in body)) return null;
     const url: unknown = body.url;
-    return typeof url === "string" ? url : null;
+    return typeof url === "string" ? safeUrl(url) : null;
   } catch {
     return null;
   }
