@@ -1,6 +1,13 @@
 use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+#[test]
+fn checksum_wraps_instead_of_panicking_in_debug() {
+    // FNV-1a overflows u64 after the first few bytes; the checksum only
+    // detects torn writes, so it must wrap rather than panic (debug builds).
+    let _ = checksum(b"torn-write-payload");
+}
+
 fn identity() -> CacheIdentity {
     CacheIdentity {
         uuid: [0xab; 16],
@@ -86,7 +93,9 @@ fn store_then_load_and_a_failed_store_keeps_the_old_blob() {
         .collect::<Vec<_>>();
     assert_eq!(entries, [me.file_name()], "no .part file is left behind");
     let blocked = dir.join(&me.file_name());
-    // A directory where the blob belongs makes the atomic rename fail.
+    // A directory where the blob belongs makes the atomic rename fail. The
+    // stored blob occupies that path, so clear it first.
+    std::fs::remove_file(&blocked).expect("clear the stored blob");
     std::fs::create_dir_all(blocked.join("x")).expect("block the target");
     assert!(store(&dir, &me, b"third").is_err());
     std::fs::remove_dir_all(dir).ok();

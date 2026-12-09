@@ -215,6 +215,18 @@ impl AshLlmPipeline {
         let prompt = tokenizer
             .apply_chat_template(&messages, geometry.max_tokens)
             .map_err(|error| LlmError::ChatTemplate(error.to_string()))?;
+        if prompt.ids.is_empty() {
+            return Err(LlmError::InvalidRequest(
+                "prompt tokenized to zero tokens".to_owned(),
+            ));
+        }
+        if prompt.ids.len() >= geometry.max_tokens {
+            return Err(LlmError::Context(format!(
+                "prompt ({} tokens) fills the context ({})",
+                prompt.ids.len(),
+                geometry.max_tokens
+            )));
+        }
         let prompt_tokens = u32::try_from(prompt.ids.len())
             .map_err(|_| LlmError::Context("prompt token count exceeds u32".to_owned()))?;
         let mut sampler = TokenSampler::from_request(req)?;
