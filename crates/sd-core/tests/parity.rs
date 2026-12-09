@@ -19,6 +19,15 @@
 //! `-- --include-ignored` with the env unset skips the real backend with a
 //! clear message. Run everything with `bun run test:parity`.
 
+#[path = "parity/digest.rs"]
+mod digest;
+#[path = "parity/real_leg.rs"]
+mod real_leg;
+#[path = "parity/recipe_table.rs"]
+mod recipe_table;
+#[path = "parity/rng_guard.rs"]
+mod rng_guard;
+
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 
