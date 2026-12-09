@@ -293,7 +293,6 @@ fn debug_and_resolve_errors_redact_base_url_userinfo() {
         discovery_cap: Some(DEFAULT_DISCOVERY_CAP),
     };
     let err = MeshConfig::resolve(&bad).unwrap_err();
-    let err = err.to_string();
     assert!(
         !err.contains(USER) && !err.contains(PASS),
         "resolve error leaked userinfo: {err}"
