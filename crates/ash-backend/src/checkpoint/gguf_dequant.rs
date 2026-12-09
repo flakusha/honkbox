@@ -1,4 +1,5 @@
-//! Reference CPU decode for GGUF scalar, `Q8_0` and `Q4_K` tensors.
+//! Reference CPU decode for GGUF scalar, `Q8_0`, `Q4_K`, `Q5_K` and `Q6_K`
+//! tensors.
 //!
 //! Provenance: `Q4_K` layout and scale/min unpacking translated from pinned
 //! `vendor/llama-cpp-sys-4-0.11.0/llama.cpp/ggml/src/ggml-quants.c`
@@ -15,12 +16,16 @@ const Q8_0_VALUES: usize = 32;
 const Q8_0_BYTES: usize = 34;
 const Q4_K_VALUES: usize = 256;
 const Q4_K_BYTES: usize = 144;
+const Q5_K_VALUES: usize = 256;
+const Q5_K_BYTES: usize = 176;
+const Q6_K_VALUES: usize = 256;
+const Q6_K_BYTES: usize = 210;
 
 /// Decode one validated GGUF tensor payload to flat f32 in file `ne` order.
 ///
 /// Shape permutation belongs to the consumer; this function never infers a
 /// model family or rewrites dimensions. Supported ggml types are F32 (0),
-/// F16 (1), `Q8_0` (8), `Q4_K` (12) and BF16 (30).
+/// F16 (1), `Q8_0` (8), `Q4_K` (12), `Q5_K` (13), `Q6_K` (14) and BF16 (30).
 pub fn decode_gguf_tensor(bytes: &[u8], tensor: &GgufTensor) -> io::Result<Vec<f32>> {
     let elements = checked_elements(tensor)?;
     if bytes.len() != tensor.byte_len {
@@ -36,6 +41,8 @@ pub fn decode_gguf_tensor(bytes: &[u8], tensor: &GgufTensor) -> io::Result<Vec<f
         1 | 30 => (1, 2),
         8 => (Q8_0_VALUES, Q8_0_BYTES),
         12 => (Q4_K_VALUES, Q4_K_BYTES),
+        13 => (Q5_K_VALUES, Q5_K_BYTES),
+        14 => (Q6_K_VALUES, Q6_K_BYTES),
         other => {
             return Err(invalid(format!(
                 "GGUF tensor '{}': unsupported dtype {other}",
@@ -68,6 +75,12 @@ pub fn decode_gguf_tensor(bytes: &[u8], tensor: &GgufTensor) -> io::Result<Vec<f
     }
     if tensor.dtype == 12 {
         return decode_q4_k(bytes, elements, &tensor.name);
+    }
+    if tensor.dtype == 13 {
+        return decode_q5_k(bytes, elements, &tensor.name);
+    }
+    if tensor.dtype == 14 {
+        return decode_q6_k(bytes, elements, &tensor.name);
     }
     let mut out = Vec::new();
     out.try_reserve_exact(elements)
@@ -168,6 +181,111 @@ fn decode_q4_k(bytes: &[u8], elements: usize, name: &str) -> io::Result<Vec<f32>
             let scale = d * f32::from(scale);
             let min = dmin * f32::from(min);
             out.extend(quant.iter().map(|byte| scale * f32::from(byte >> 4) - min));
+        }
+    }
+    Ok(out)
+}
+
+fn reserve_out(elements: usize, name: &str) -> io::Result<Vec<f32>> {
+    let mut out = Vec::new();
+    out.try_reserve_exact(elements)
+        .map_err(|_| invalid(format!("GGUF tensor '{name}': allocation failed")))?;
+    Ok(out)
+}
+
+/// Decode `Q5_K` (`dequantize_row_q5_K`, ggml-quants.c of llama-cpp-sys-4
+/// 0.12.0; block layout `block_q5_K`, ggml-common.h).
+///
+/// A 256-value block is `d` (F16), `dmin` (F16), twelve scale/min bytes
+/// (`get_scale_min_k4`, as for `Q4_K`), 32 high-bit bytes `qh` and 128 low
+/// nibbles `qs`. Half `h` in `0..4` covers `qs[32h..32h+32]`; the masks start
+/// at `u1 = 1`, `u2 = 2` and shift left by two per half:
+///
+/// * low nibble: `d * sc * ((qs[l] & 0xF) + (qh[l] & u1 ? 16 : 0)) - dmin * m`
+/// * high nibble: `d * sc' * ((qs[l] >> 4) + (qh[l] & u2 ? 16 : 0)) - dmin * m'`
+fn decode_q5_k(bytes: &[u8], elements: usize, name: &str) -> io::Result<Vec<f32>> {
+    let mut out = reserve_out(elements, name)?;
+    for (block_index, block) in bytes.as_chunks::<Q5_K_BYTES>().0.iter().enumerate() {
+        let d = half_bits_to_f32(u16::from_le_bytes([block[0], block[1]]));
+        let dmin = half_bits_to_f32(u16::from_le_bytes([block[2], block[3]]));
+        if !d.is_finite() || !dmin.is_finite() {
+            return Err(invalid(format!(
+                "GGUF tensor '{name}': non-finite Q5_K scale in block {block_index}"
+            )));
+        }
+        let scales = &block[4..16];
+        let qh = &block[16..48];
+        let qs = &block[48..176];
+        for half in 0..4 {
+            let quant = &qs[half * 32..half * 32 + 32];
+            let high = qh;
+            let (u1, u2) = (1_u8 << (half * 2), 2_u8 << (half * 2));
+            let (scale, min) = scale_min(scales, half * 2);
+            let (scale, min) = (d * f32::from(scale), dmin * f32::from(min));
+            out.extend(quant.iter().zip(high).map(|(&low, &high)| {
+                scale * f32::from((low & 0x0f) + if high & u1 != 0 { 16 } else { 0 }) - min
+            }));
+            let (scale, min) = scale_min(scales, half * 2 + 1);
+            let (scale, min) = (d * f32::from(scale), dmin * f32::from(min));
+            out.extend(quant.iter().zip(high).map(|(&low, &high)| {
+                scale * f32::from((low >> 4) + if high & u2 != 0 { 16 } else { 0 }) - min
+            }));
+        }
+    }
+    Ok(out)
+}
+
+/// Decode `Q6_K` (`dequantize_row_q6_K`, same sources).
+///
+/// A 256-value block is `ql[128]` (low nibbles), `qh[64]` (two-bit highs),
+/// sixteen signed 8-bit scales and `d` (F16) at the end. For chunk `n` in
+/// `0..2` (`ql + 64n`, `qh + 32n`, `sc + 8n`) and `l` in `0..32`, `is = l/16`:
+///
+/// * `q1 = (ql[l] & 0xF) | (((qh[l] >> 0) & 3) << 4) - 32` -> `y[l]`
+/// * `q2 = (ql[l+32] & 0xF) | (((qh[l] >> 2) & 3) << 4) - 32` -> `y[l+32]`
+/// * `q3 = (ql[l] >> 4) | (((qh[l] >> 4) & 3) << 4) - 32` -> `y[l+64]`
+/// * `q4 = (ql[l+32] >> 4) | (((qh[l] >> 6) & 3) << 4) - 32` -> `y[l+96]`
+///
+/// each scaled by `d * sc[is + {0,2,4,6}]`.
+fn decode_q6_k(bytes: &[u8], elements: usize, name: &str) -> io::Result<Vec<f32>> {
+    let mut out = reserve_out(elements, name)?;
+    for (block_index, block) in bytes.as_chunks::<Q6_K_BYTES>().0.iter().enumerate() {
+        let d = half_bits_to_f32(u16::from_le_bytes([block[208], block[209]]));
+        if !d.is_finite() {
+            return Err(invalid(format!(
+                "GGUF tensor '{name}': non-finite Q6_K scale in block {block_index}"
+            )));
+        }
+        let ql = &block[..128];
+        let qh = &block[128..192];
+        let scales = &block[192..208];
+        let quant = |low: u8, bits: u8, shift: u32| -> f32 {
+            f32::from((low & 0x0f) | (((bits >> shift) & 3) << 4)) - 32.0
+        };
+        let quant_high = |low: u8, bits: u8, shift: u32| -> f32 {
+            f32::from((low >> 4) | (((bits >> shift) & 3) << 4)) - 32.0
+        };
+        let apply_scale =
+            |value: f32, group_scale: u8| d * f32::from(group_scale.cast_signed()) * value;
+        for chunk in 0..2 {
+            let ql = &ql[chunk * 64..chunk * 64 + 64];
+            let qh = &qh[chunk * 32..chunk * 32 + 32];
+            let sc = &scales[chunk * 8..chunk * 8 + 8];
+            for l in 0..32 {
+                out.push(apply_scale(quant(ql[l], qh[l], 0), sc[l / 16]));
+            }
+            for l in 0..32 {
+                out.push(apply_scale(quant(ql[l + 32], qh[l], 2), sc[l / 16 + 2]));
+            }
+            for l in 0..32 {
+                out.push(apply_scale(quant_high(ql[l], qh[l], 4), sc[l / 16 + 4]));
+            }
+            for l in 0..32 {
+                out.push(apply_scale(
+                    quant_high(ql[l + 32], qh[l], 6),
+                    sc[l / 16 + 6],
+                ));
+            }
         }
     }
     Ok(out)

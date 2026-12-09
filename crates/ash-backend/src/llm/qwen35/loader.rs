@@ -404,7 +404,7 @@ fn fused_gate_up(
 ///
 /// [`LlmError::Load`] names the first missing/mistyped/misshapen metadata
 /// field or tensor, any unsupported ggml dtype (the shared decoder admits
-/// F32/F16/BF16/Q8_0/Q4_K only), and an absent tokenizer bundle.
+/// F32/F16/BF16/Q8_0/Q4_K/Q5_K/Q6_K), and an absent tokenizer bundle.
 pub fn load(path: &Path) -> Result<(Qwen35Model, Qwen35Tokenizer), LlmError> {
     let map = GgufMap::read(path).map_err(|error| load_error(path, error))?;
     if map.architecture() != ARCHITECTURE {

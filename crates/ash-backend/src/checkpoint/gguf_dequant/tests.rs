@@ -27,6 +27,70 @@ fn q8_0_block(scale_bits: u16, quants: &[i8]) -> Vec<u8> {
 }
 
 #[test]
+fn gguf_dequant_q5_k_matches_hand_computed_values() {
+    // d = dmin = 1. `qh` stays put across the four halves while its masks
+    // shift left by two; `qs` advances 32 bytes per half.
+    let mut bytes = [0_u8; Q5_K_BYTES];
+    bytes[..4].copy_from_slice(&0x3c00_u16.to_le_bytes().repeat(2));
+    bytes[4..16].copy_from_slice(&[1, 0, 1, 2, 3, 0, 3, 1, 0, 0, 0, 0]);
+    // Half 0 (groups 0 / 1): the low nibble gains 16 through u1 = 1.
+    bytes[48] = 0x21;
+    bytes[16] = 0x01;
+    let values =
+        decode_gguf_tensor(&bytes, &tensor(13, &[Q5_K_VALUES], bytes.len())).expect("decode");
+    assert_eq!(values.len(), Q5_K_VALUES);
+    assert_eq!(&values[..3], &[14.0, -3.0, -3.0]);
+    // Half 1 (groups 2 / 3) reads qs[32..] against the same qh bytes with
+    // u1 = 4 and u2 = 8.
+    bytes[48] = 0;
+    bytes[16] = 0x0c;
+    bytes[80] = 0x21;
+    let values =
+        decode_gguf_tensor(&bytes, &tensor(13, &[Q5_K_VALUES], bytes.len())).expect("decode");
+    assert_eq!(&values[..3], &[-3.0, -3.0, -3.0]);
+    assert_eq!(&values[64..67], &[14.0, -3.0, -3.0]);
+    assert_eq!(&values[96..98], &[35.0, -1.0]);
+    assert!(decode_gguf_tensor(&bytes, &tensor(13, &[31], bytes.len())).is_err());
+    assert!(decode_gguf_tensor(&bytes, &tensor(13, &[Q5_K_VALUES], 175)).is_err());
+}
+
+#[test]
+fn gguf_dequant_q6_k_matches_hand_computed_values() {
+    // d = 1, every scale 1, quants zero: every value is -32.
+    let mut bytes = [0_u8; Q6_K_BYTES];
+    bytes[192..208].fill(1);
+    bytes[208..].copy_from_slice(&0x3c00_u16.to_le_bytes());
+    let values =
+        decode_gguf_tensor(&bytes, &tensor(14, &[Q6_K_VALUES], bytes.len())).expect("decode");
+    assert_eq!(values, vec![-32.0; Q6_K_VALUES]);
+    // q1 and q2 of l = 0: 0x0F | (3 << 4) = 63 -> 31; q3 reads the high
+    // nibble, 0. Each run of 32 lands in its own quarter of the chunk.
+    bytes[0] = 0x0f;
+    bytes[32] = 0x0f;
+    bytes[128] = 0x0f;
+    // chunk 1, q4 of l = 0: high nibble 1 | (2 << 4) = 33 -> 1, scale 2.
+    bytes[64 + 32] = 0x10;
+    bytes[128 + 32] = 0x80;
+    bytes[192 + 8 + 6] = 2;
+    let values =
+        decode_gguf_tensor(&bytes, &tensor(14, &[Q6_K_VALUES], bytes.len())).expect("decode");
+    assert_eq!(values[0], 31.0);
+    assert_eq!(values[32], 31.0);
+    assert_eq!(values[64], -32.0);
+    assert_eq!(values[128 + 96], 2.0);
+    assert!(decode_gguf_tensor(&bytes, &tensor(14, &[Q5_K_VALUES], 176)).is_err());
+    bytes[208..].copy_from_slice(&0x7e00_u16.to_le_bytes());
+    assert!(decode_gguf_tensor(&bytes, &tensor(14, &[Q6_K_VALUES], bytes.len())).is_err());
+    // Scales are signed: 0xFF is -1 and flips every value.
+    let mut bytes = [0_u8; Q6_K_BYTES];
+    bytes[192..208].fill(0xff);
+    bytes[208..].copy_from_slice(&0x3c00_u16.to_le_bytes());
+    let values =
+        decode_gguf_tensor(&bytes, &tensor(14, &[Q6_K_VALUES], bytes.len())).expect("decode");
+    assert_eq!(values, vec![32.0; Q6_K_VALUES]);
+}
+
+#[test]
 fn gguf_dequant_q8_0_matches_hand_computed_values() {
     let quants: Vec<i8> = (0..Q8_0_VALUES)
         .map(|i| i8::try_from(i % 5).expect("small") - 2)
@@ -199,11 +263,8 @@ fn gguf_dequant_rejects_malformed_metadata_and_payloads() {
             Vec::new(),
             "element count overflow",
         ),
-        (
-            tensor(13, &[256], 176),
-            vec![0; 176],
-            "unsupported dtype 13",
-        ),
+        // Q4_0 is outside the shared decoder's dtype set.
+        (tensor(2, &[256], 144), vec![0; 144], "unsupported dtype 2"),
         (
             tensor(12, &[257], 288),
             vec![0; 288],

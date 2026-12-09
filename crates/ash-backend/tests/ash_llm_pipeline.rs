@@ -589,7 +589,7 @@ fn ash_llm_loader_names_missing_tokenizer_foreign_architecture_and_q6_k() {
                 output_dtype: 14,
                 ..Fixture::default()
             },
-            "dtype 14",
+            "not a multiple",
         ),
     ] {
         let path = write_fixture(&dir, &fixture);
