@@ -13,6 +13,7 @@ Resources: upstream git clone + patch-stack regeneration; no model downloads; cr
 
 ## Change
 
+- Ledger/checklist half, done: `docs/guide/vendor-patch-stack.md` records the 19-entry applied-patch ledger at the current pin and the bump regression gate order; execute its checklist when running this bump.
 - Point the vendor manifest at upstream git ≥ 74e7f44 instead of the crates.io tarball; regenerate the 0000 C-ABI patch first, re-verify the 1000 mtmd vendor-hash and 2000-whisper patches.
 - Grep the new rev's `src/llama-arch.h` for Ernie5_5, Molmo3, olmicro and Nemotron-Labs-Sigma; record support or absence with commit hashes.
 - Record any new loader requirements (mmproj, draft sidecars) affecting the epic's smoke and capabilities tickets.

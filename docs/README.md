@@ -18,6 +18,7 @@ higher-authority source is wrong or aspirational and must be marked as such.
 | --- | --- |
 | `guide/configuration.md` | Data dir, config file, model roots, env overrides, auth, logs, registry cache |
 | `guide/operations.md` | Jobs, cancellation, SSE events, deployment topology, ComfyUI read surface |
+| `guide/vendor-patch-stack.md` | Vendored toolchain: sync command, applied-patch ledger at the current pin, bump regression checklist, incident classes |
 | `guide/openscad-jobs.md` | Typed OpenSCAD prop jobs, STL artifacts, manifests, cancellation, and loop-lore ownership |
 | `guide/tesseract-ocr.md` | External Tesseract OCR engine: provisioning, probes, request, process limits, cache identity, licenses |
 | `guide/media-capabilities.md` | ControlNet, vision chat (mmproj), audio formats |
