@@ -91,7 +91,7 @@ use routes::{AppConfig, AuthConfig};
 
 /// One test-scoped data dir (unique per test name + pid; pre-cleaned).
 fn tmp_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("honkbox-scene-spec-{name}",));
+    let dir = std::env::temp_dir().join(format!("honkbox-scene-spec-{name}"));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("create test data dir");
     dir
@@ -174,7 +174,9 @@ fn scene_spec(mesh: &str, albedo: &str) -> Value {
     })
 }
 
-/// Wrap a spec in the plan envelope.
+/// Wrap a spec in the plan envelope (the spec is cloned into the JSON
+/// literal, so the by-value move is deliberate for the call sites).
+#[allow(clippy::needless_pass_by_value)] // json! clones the spec value
 fn plan_request(spec: Value, persist: bool) -> Value {
     json!({"scene_spec": spec, "persist": persist})
 }
@@ -417,7 +419,11 @@ async fn a_role_format_mismatch_is_a_400() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body["error"]["code"], "scene_spec_asset_role_mismatch");
 
-    let mesh_as_texture = scene_spec(&glb, &glb);
+    // The reverse pose: the validation role check is per ASSET (declared
+    // role vs stored bytes), so declare the GLB bytes under the albedo
+    // role; the digest rule passes (id = digest) but the bytes are a GLB.
+    let mut mesh_as_texture = scene_spec(&glb, &png);
+    mesh_as_texture["assets"][0]["role"] = json!("albedo");
     let (status, body, _) = post_plan(&server, plan_request(mesh_as_texture, false)).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body["error"]["code"], "scene_spec_asset_role_mismatch");
@@ -484,10 +490,10 @@ async fn a_parenting_cycle_is_a_named_400() {
     let albedo = upload(&server, PNG).await;
     let mut spec = scene_spec(&mesh, &albedo);
     spec["objects"][0]["id"] = json!("parent");
-    spec["objects"].push(
+    spec["objects"].as_array_mut().expect("objects array").push(
         json!({"id": "child", "asset_id": mesh, "parent_id": "parent",
-        "material_id": null, "translation": [0.0, 0.0, 0.0], "rotation": [0.0, 0.0, 0.0],
-        "scale": [1.0, 1.0, 1.0]}),
+            "material_id": null, "translation": [0.0, 0.0, 0.0], "rotation": [0.0, 0.0, 0.0],
+            "scale": [1.0, 1.0, 1.0]}),
     );
     spec["objects"][0]["parent_id"] = json!("child");
     let (status, body, _) = post_plan(&server, plan_request(spec, false)).await;
@@ -523,9 +529,9 @@ async fn unsafe_view_targets_are_named_400s() {
     server.shutdown().await;
 }
 
-/// A non-finite transform never reaches admission: serde_json cannot carry
-/// one as a finite `Value`, so the parser or the finite check refuses it as
-/// a named 400 (whichever layer the installed serde_json rejects at).
+/// A non-finite transform never reaches admission: `serde_json` cannot
+/// carry one as a finite `Value`, so the parser or the finite check
+/// refuses it as a named 400 (whichever layer rejects it first).
 #[tokio::test]
 async fn a_non_finite_transform_is_a_named_400() {
     let server = app_with(Some(tmp_dir("nonfinite"))).await;

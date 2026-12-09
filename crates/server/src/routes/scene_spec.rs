@@ -202,7 +202,7 @@ fn scene_rejection(err: &SceneSpecError) -> Rejection {
         // keeps the match exhaustive without a panic path.
         _ => (StatusCode::BAD_REQUEST, "scene_spec_invalid"),
     };
-    (status, format!("{} ({code})", err), code)
+    (status, format!("{err} ({code})"), code)
 }
 
 /// The first bytes of a stored blob, for format sniffing.
@@ -240,7 +240,7 @@ fn format_matches(role: AssetRole, bytes: &[u8]) -> bool {
     }
 }
 
-/// The wire name of a declared role (`AssetRole`'s snake_case serde form).
+/// The wire name of a declared role: the serde form of `AssetRole`.
 fn role_name(role: AssetRole) -> &'static str {
     match role {
         AssetRole::Mesh => "mesh",
