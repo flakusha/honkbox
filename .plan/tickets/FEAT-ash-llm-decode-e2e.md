@@ -101,3 +101,12 @@ inapplicable. Also fixed the pre-existing `--features ash-llm` compile break
 (E0599, two Qwen35GdnState `.len()` calls in llm/qwen35/tests.rs from
 `5af01c54`, commit `4d2e6b2`). Clippy only pre-existing device.rs:273 /
 pipeline_cache.rs:171 findings; fmt 0; docs:check 0.
+
+Device-budget loader ported from aedac858 to
+port/ash-dequant-budget-parity-2026-12-09 (stacked on the tokenizer-hygiene
+branch): commit 61779419 — load_with_budget wraps the flat load(),
+DEVICE_BUDGET_BYTES 24 GiB, weights_bytes tally, gib/check_budget, budget
+tests (2 passed). Q5_K/Q6_K decode landed as 2a9369b0 (see
+TASK-ash-gguf-dequant.md); its tokens() test renames merged with the
+same fix here. Slice 3 (SD numeric parity harness fe2ca0f0) NOT ported —
+run budget exhausted.
