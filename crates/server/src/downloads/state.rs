@@ -370,6 +370,7 @@ pub struct DownloadManager {
 impl DownloadManager {
     /// `HF` metadata API base; tests point it at a loopback fixture.
     #[must_use]
+    #[allow(clippy::unused_self)] // self read only under cfg(test) (hf_fixture_base)
     pub(super) fn hf_api_base(&self) -> String {
         #[cfg(test)]
         if let Some(base) = &self.hf_fixture_base {
@@ -380,6 +381,7 @@ impl DownloadManager {
 
     /// `HF` resolve (file) base; tests point it at a loopback fixture.
     #[must_use]
+    #[allow(clippy::unused_self)] // self read only under cfg(test) (hf_fixture_base)
     pub(super) fn hf_resolve_base(&self) -> String {
         #[cfg(test)]
         if let Some(base) = &self.hf_fixture_base {
