@@ -5,7 +5,7 @@
 
 <!-- markdownlint-disable MD013 MD034 MD037 MD050 -->
 
-**Status:** Not Started
+**Status:** Done
 **Priority:** medium
 **Effort:** Medium
 **Caveats:** TOCTOU, security, authorization, parallelism, lock/unlock lifecycle, partial failure, rollback, stale state, data races, idempotency, observability
@@ -20,6 +20,16 @@ Define video upscale cancel semantics: VideoUpscaler::upscale (vendor/.../src/pi
 
 **Acceptance Criteria:**
 
-- [ ] Implementation complete
-- [ ] Tests passing
-- [ ] Documentation updated
+- [x] Implementation complete
+- [x] Tests passing
+- [x] Documentation updated
+
+**Outcome:** Cancel semantics are explicit. `UpscaleCancelSemantics`
+(`granularity` + `interruptible`) is exposed on `SdPipeline`; the default and
+the vendored `VideoUpscalePipeline` report `VENDOR` (`BetweenClips`,
+`interruptible: false`) because `upscale_video` is one blocking FFI call with
+no `get_cancel_flag` on the path, while `StubPipeline` reports `PER_FRAME`
+because it polls the flag before each frame. `upscale_video_chain` checks the
+flag before every clip and discards partial output on cancel, so a cancel
+lands before a call or between clips even for the vendor. A unit test pins
+both semantics and the chain tests pin the discard behavior.
