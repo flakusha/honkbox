@@ -41,3 +41,28 @@ fn budget_headroom_check_handles_max_u64_without_overflow() {
     assert!(!tight.exceeds_budget(800));
     assert!(tight.exceeds_budget(801));
 }
+
+#[test]
+fn validate_rejects_image_buffer_product_overflow() {
+    // 4x1x1 latent stays tiny, but 3 * scale * scale overflows usize.
+    let layout = VaeLatentLayout {
+        latent_channels: 4,
+        latent_h: 1,
+        latent_w: 1,
+        out_channels: 3,
+    };
+    let scale = usize::MAX / 2;
+    let config = VaeTileConfig {
+        tile: VaeTileSpec {
+            size: usize::MAX,
+            overlap: 0,
+        },
+        mode: VaeTileRetryMode::Auto,
+        spatial_scale: scale,
+    };
+    let err = validate(&[0.0; 4], layout, config).unwrap_err();
+    assert_eq!(
+        err,
+        VaeTilingError::InvalidConfig("image buffer overflow".into())
+    );
+}
