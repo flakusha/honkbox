@@ -57,3 +57,31 @@ Implemented on `feat/download-contract-ux-2026-12-08` (CODEGEN-ONLY, zero cargo)
   regenerated — codegen prohibited this round), `bun run test:core`. Fake-HF
   endpoint tree coverage additionally needs the `set_hf_fixture_base` seam
   added to `DownloadManager` (cfg(test)) in a cargo lane.
+
+## Outcome (R5b residual lane, 2026-12-10)
+
+- The named seam already exists on master: `DownloadManager::
+  set_hf_fixture_base` (`#[cfg(test)]`, `downloads/manager.rs`) backing
+  `hf_api_base()`/`hf_resolve_base()` (`downloads/state.rs`), absent from
+  the shipped binary.
+- Fake-HF endpoint coverage already exists on master in
+  `crates/server/tests/download_contract_http.rs` against a loopback
+  `TcpListener` fixture: `distinct_revision_and_digest_do_not_join`
+  (revision-pinned tree API + resolve, sha256 mismatch refusal),
+  `staged_tree_mismatched_component_publishes_nothing` (checksum
+  mismatch publishes nothing), `staged_tree_race_preserves_preexisting_
+  target`. Stage-2 llama `--model-url` and stage-3 ComfyUI pre-staged
+  manifest coverage remain the unit tests in `downloads/adapters/tests.rs`.
+- This lane (branch `feat/r5a-r5b-residuals-2026-12-10`) ran the same
+  scoped cargo gate as R5a: blocked 900s on the shared
+  `/tmp/cargo-honkbox` lock, then bindgen E0277 at compile time
+  (bindgen 0.73.2 vs syn 2/3) — exit 101, zero assertions executed.
+  Evidence: `.tmp/r5-contract.log` in the lane worktree; detail in
+  `.tmp/intercom/FIXED-r5a-r5b-2026-12-10.md`. Non-cargo gates:
+  `rustfmt --edition 2024 --check` EXIT 0 on the download files;
+  `bun run docs:check` EXIT 0; `codegen:check` SIGTERM at 600s behind
+  the same block.
+- Status stays `in-progress`: flip to done only after the bindgen lane
+  lands and `cargo test --locked -p honkbox-server --test
+  download_contract_http --test download_options --test downloads`
+  plus `bun run codegen:check` pass with counts recorded.
