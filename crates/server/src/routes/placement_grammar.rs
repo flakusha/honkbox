@@ -185,6 +185,7 @@ mod tests {
             recipe: None,
             hires: None,
             annotations,
+            provenance: None,
         }
     }
 
