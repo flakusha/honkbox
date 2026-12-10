@@ -35,6 +35,12 @@ Resources: `vendor/` re-sync (`rm -rf vendor/` + sync); GLSL build cost discipli
   0.12.0 bump working on the git checkout (build-script table + `[env]`).
 - Licensing note: llama.cpp stays MIT; model weights remain the operator's
   responsibility — honkbox records digest/source only.
+- Deferred (NOT in this bump): exposing the new upstream GGUF-quant knobs as
+  wrapper builder options (target_bpw/target_size target-driven
+  quantization, stats state_file, target_exclude, abort callback). The
+  1320 patch fills the 9 new llama_model_quantize_params fields with
+  inactive values (nulls, target_bpw: -1.0, target_size: -1, the upstream
+  unset sentinels); wiring them up is a follow-up.
 
 ## Acceptance criteria
 
