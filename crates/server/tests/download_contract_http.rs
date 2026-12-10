@@ -21,6 +21,7 @@ mod config;
 #[allow(dead_code)]
 #[path = "../src/container.rs"]
 mod container;
+#[allow(dead_code)]
 #[path = "../src/downloads.rs"]
 mod downloads;
 #[allow(dead_code)]
@@ -550,14 +551,14 @@ async fn distinct_revision_and_digest_do_not_join() {
     let sha_a = sha256_hex(b"rev-a-body");
     let sha_b = sha256_hex(b"rev-b-body");
     let rev_a_in_mock = rev_a.clone();
-    let sha_a_in_mock = sha_a.clone();
-    let sha_b_in_mock = sha_b.clone();
+    let mock_a = sha_a.clone();
+    let mock_b = sha_b.clone();
     let server = MockServer::new(move |req| {
         if req.path.contains("/revision/") && req.path.starts_with("/api/models/") {
             let sha = if req.path.contains(&rev_a_in_mock) {
-                &sha_a_in_mock
+                &mock_a
             } else {
-                &sha_b_in_mock
+                &mock_b
             };
             let meta = hf_meta(&[("dual.gguf", sha)]);
             MockResponse {

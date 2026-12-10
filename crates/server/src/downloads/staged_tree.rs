@@ -66,8 +66,6 @@ pub(super) enum StageFailure {
     },
     /// A weight component could not be header-probed offline.
     Unprobeable(String),
-    /// A final target already exists; it is preserved, never overwritten.
-    TargetConflict(String),
     /// Host IO failure (details logged server-side only).
     Io(String),
 }
@@ -83,9 +81,6 @@ impl std::fmt::Display for StageFailure {
                 )
             }
             Self::Unprobeable(rel) => write!(f, "staged component unprobeable: {rel}"),
-            Self::TargetConflict(rel) => {
-                write!(f, "target already exists; preserved: {rel}")
-            }
             Self::Io(err) => write!(f, "staging IO failed: {err}"),
         }
     }
@@ -265,7 +260,6 @@ pub(super) enum CommitOutcome {
 /// Sync (callers wrap in `spawn_blocking`).
 ///
 /// # Errors
-/// [`StageFailure::TargetConflict`] (target preserved),
 /// [`StageFailure::Io`] on host failures (staging cleanup is the caller's).
 pub(super) fn commit_tree(
     staging: &Path,
@@ -310,7 +304,6 @@ fn component_url(manager: &DownloadManager, job: &Job, rel: &str) -> String {
 fn stage_failure_class(failure: &StageFailure) -> DownloadFailureClass {
     match failure {
         StageFailure::DigestMismatch { .. } => DownloadFailureClass::ChecksumMismatch,
-        StageFailure::TargetConflict(_) => DownloadFailureClass::TargetConflict,
         _ => DownloadFailureClass::Unknown,
     }
 }

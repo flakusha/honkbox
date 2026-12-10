@@ -21,6 +21,7 @@ mod config;
 #[allow(dead_code)]
 #[path = "../src/container.rs"]
 mod container;
+#[allow(dead_code)]
 #[path = "../src/downloads.rs"]
 mod downloads;
 #[allow(dead_code)]
@@ -77,7 +78,6 @@ mod salvo_version;
 #[path = "support/listener.rs"]
 mod listener;
 
-use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
 use honkbox_api_types::ModelCatalog;

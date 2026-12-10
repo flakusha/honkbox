@@ -325,8 +325,6 @@ pub(super) struct PrestagedPlan {
     pub(super) comps: Vec<TreeComponent>,
     /// The manifest file itself (the plan's target/identity anchor).
     pub(super) manifest_path: PathBuf,
-    /// Declared pre-staged root under the managed kind dir.
-    pub(super) source_root: PathBuf,
 }
 
 /// Resolve a `comfyui_node` request's pre-staged manifest: pure local
@@ -406,7 +404,6 @@ pub(super) fn resolve_prestaged(
     Ok(PrestagedPlan {
         comps,
         manifest_path,
-        source_root,
     })
 }
 
