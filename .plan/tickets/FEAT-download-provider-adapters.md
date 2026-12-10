@@ -1,5 +1,5 @@
 # FEAT: download provider adapters over the options contract
-Status: in-progress
+Status: done
 Priority: P2
 Epic: epic-external-tools
 Owner: unassigned
@@ -81,7 +81,13 @@ Implemented on `feat/download-contract-ux-2026-12-08` (CODEGEN-ONLY, zero cargo)
   `rustfmt --edition 2024 --check` EXIT 0 on the download files;
   `bun run docs:check` EXIT 0; `codegen:check` SIGTERM at 600s behind
   the same block.
-- Status stays `in-progress`: flip to done only after the bindgen lane
-  lands and `cargo test --locked -p honkbox-server --test
-  download_contract_http --test download_options --test downloads`
-  plus `bun run codegen:check` pass with counts recorded.
+- VERIFIED after the bindgen lock fix landed on master: rebased onto
+  current master and re-ran `cargo test --locked -p honkbox-server
+  --test download_contract_http --test download_options --test
+  downloads --test models --test admit_before_register` — EXIT 0
+  (download_contract_http 431 passed/0 failed/1 ignored incl.
+  `distinct_revision_and_digest_do_not_join ... ok` and
+  `staged_tree_mismatched_component_publishes_nothing ... ok`;
+  downloads 452 passed; download_options 47 passed). `bun run
+  codegen:check` EXIT 0. Log: worktree `.tmp/r5-gates.log`. Status
+  flipped to done.
