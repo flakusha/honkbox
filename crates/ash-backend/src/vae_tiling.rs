@@ -176,13 +176,13 @@ fn decode_tiled<F>(
     layout: VaeLatentLayout,
     config: VaeTileConfig,
     budget: VaeDecodeBudget,
-    image_hw: (usize, usize),
+    dims: (usize, usize),
     mut decode_tile: F,
 ) -> Result<VaeDecodeOutcome, VaeTilingError>
 where
     F: FnMut(&[f32], usize, usize) -> Result<Vec<f32>, TileDecodeFailure>,
 {
-    let (image_h, image_w) = image_hw;
+    let (image_h, image_w) = dims;
     let scale = config.spatial_scale;
     let full_needed =
         estimate_decode_bytes(image_h, image_w, budget.bytes_per_pixel).unwrap_or(u64::MAX);

@@ -151,7 +151,7 @@ impl Sha256 {
 
     fn compress(&mut self, block: &[u8; 64]) {
         let mut schedule = [0_u32; 64];
-        for (word, chunk) in schedule.iter_mut().zip(block.chunks_exact(4)) {
+        for (word, chunk) in schedule.iter_mut().zip(block.as_chunks::<4>().0) {
             let mut bytes = [0_u8; 4];
             bytes.copy_from_slice(chunk);
             *word = u32::from_be_bytes(bytes);
@@ -213,7 +213,7 @@ pub(super) fn sha256_hex(data: &[u8]) -> String {
 pub(super) fn file_sha256(path: &Path) -> String {
     let mut file = fs::File::open(path).expect("open checkpoint");
     let mut hasher = Sha256::default();
-    let mut buffer = [0_u8; 64 * 1024];
+    let mut buffer = vec![0_u8; 64 * 1024];
     loop {
         let read = file.read(&mut buffer).expect("read checkpoint");
         if read == 0 {
