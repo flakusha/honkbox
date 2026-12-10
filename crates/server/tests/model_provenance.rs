@@ -1,6 +1,6 @@
 //! Model provenance contract tests (`TASK-model-provenance-contract`):
 //! persistence across DB close/reopen, offline stale marking, component
-//! edges, structured policy verdicts (LTX-2.x / MiniMax H3), named
+//! edges, structured policy verdicts (LTX-2.x / `MiniMax` H3), named
 //! `model_provenance_*` refusal before bundle writes, canonical
 //! `inputs_sha256` invariance, URL redaction, and bearer negative-auth.
 
@@ -243,7 +243,7 @@ fn component_edges_and_restrictive_parent_propagation() {
 }
 
 /// Structured policy fixtures: LTX-2.x paid authorization at least $10M,
-/// MiniMax H3 over $20M with EU/UK/KR/USA excluded, unknown fails closed.
+/// `MiniMax` H3 over $20M with EU/UK/KR/USA excluded, unknown fails closed.
 #[test]
 fn policy_ltx_and_minimax_revenue_territory() {
     let cfg = crate::config::Config::default();
@@ -300,7 +300,7 @@ fn policy_ltx_and_minimax_revenue_territory() {
 }
 
 /// The named refusal fires before any bundle/admission hook: unknown and
-/// ambiguous identity refuse; a local-only user_supplied file stays visible.
+/// ambiguous identity refuse; a local-only `user_supplied` file stays visible.
 #[test]
 fn provenance_refusal_before_bundle_hook() {
     let path = std::env::temp_dir().join("honkbox-prov-refusal.gguf");
@@ -517,13 +517,29 @@ async fn req(
 }
 
 /// Mint one HS256 token for the JWT negative matrix.
-fn hs256_token(claims: serde_json::Value, secret: &str) -> String {
+fn hs256_token(claims: &serde_json::Value, secret: &str) -> String {
     jsonwebtoken::encode(
         &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
-        &claims,
+        claims,
         &jsonwebtoken::EncodingKey::from_secret(secret.as_bytes()),
     )
     .expect("token encodes")
+}
+
+/// `canonical_projection` carries identity/digest/components/policy and
+/// never the volatile `probed_at`/`download_id`/`canonical_hash` fields.
+fn assert_bundle_projection_shape(projection: &serde_json::Value) {
+    let map = projection.as_object().expect("projection object");
+    assert!(map.contains_key("identity_status"));
+    assert!(map.contains_key("file_sha256"));
+    assert!(map.contains_key("components"));
+    assert!(map.contains_key("policy"));
+    assert!(
+        !map.contains_key("probed_at")
+            && !map.contains_key("download_id")
+            && !map.contains_key("canonical_hash"),
+        "volatile and derived fields stay out of the projection"
+    );
 }
 
 /// Bundle sidecar `inputs_sha256` invariance and sensitivity, driven through
@@ -538,17 +554,7 @@ fn bundle_inputs_sha256_invariance_and_sensitivity() {
     let record = routes::provenance::record_for(&entry);
     let prov = build_provenance(&entry, &record, false, Some("dl-1"));
     let projection = canonical_projection(&prov);
-    let map = projection.as_object().expect("projection object");
-    assert!(map.contains_key("identity_status"));
-    assert!(map.contains_key("file_sha256"));
-    assert!(map.contains_key("components"));
-    assert!(map.contains_key("policy"));
-    assert!(
-        !map.contains_key("probed_at")
-            && !map.contains_key("download_id")
-            && !map.contains_key("canonical_hash"),
-        "volatile and derived fields stay out of the projection"
-    );
+    assert_bundle_projection_shape(&projection);
     let inputs = |prov: Option<serde_json::Value>| crate::jobs::BundleInputs {
         model_slug: "llm:bundle.gguf".to_owned(),
         prompt: "p".to_owned(),
@@ -703,6 +709,7 @@ fn offline_refresh_makes_zero_network_and_bundle_writes() {
 /// insufficient scope all fail closed (401/403) before ANY registry read or
 /// mutation; the full-scope token passes.
 #[tokio::test]
+#[allow(clippy::too_many_lines)] // one sequential negative-auth matrix; splitting scatters token/failure pairing
 async fn salvo_jwt_negative_auth_matrix() {
     use std::sync::Arc;
     const SECRET_ENV: &str = "HONKBOX_PROV_JWT_SECRET_TEST";
@@ -726,7 +733,7 @@ async fn salvo_jwt_negative_auth_matrix() {
         .as_secs();
     let token = |scope: &str, exp: u64, iss: &str, aud: &str, secret: &str| {
         hs256_token(
-            serde_json::json!({"exp": exp, "iss": iss, "aud": aud, "scope": scope}),
+            &serde_json::json!({"exp": exp, "iss": iss, "aud": aud, "scope": scope}),
             secret,
         )
     };

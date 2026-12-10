@@ -1,6 +1,6 @@
 //! Hardware-fit routes (`FEAT-model-hardware-fit-analysis`): `GET
 //! /v1/models/fit`, `GET /v1/models/{slug}/fit`, and their contract —
-//! stable snake_case verdict enums, explicit assumptions, zero network, and
+//! stable `snake_case` verdict enums, explicit assumptions, zero network, and
 //! no invented throughput claims.
 
 // No lib target on this binary crate, so include the routes module directly.
@@ -242,7 +242,7 @@ async fn unknown_slug_is_named_404() {
     server.shutdown().await;
 }
 
-/// Wire contract: verdict enums are the stable snake_case names the web UI
+/// Wire contract: verdict enums are the stable `snake_case` names the web UI
 /// and loop-lore clients parse (`too_tight`, `moe_offload`, `estimated`).
 #[tokio::test]
 async fn fit_verdict_enums_are_stable_snake_case() {
