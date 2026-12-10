@@ -51,6 +51,17 @@ pub(crate) fn app_error(error: AppError) -> Response {
 
 pub(crate) fn require_admin(headers: &HeaderMap) -> Option<Response> {
     let (enabled, scopes) = super::super::runtime_config::scope_facts();
+    require_admin_with_scopes(headers, enabled, &scopes)
+}
+
+/// Pure scope check behind `require_admin`: the legacy single-key mode
+/// (disabled or empty scopes) skips the admin requirement. Takes facts as
+/// args so tests never read the process-global snapshot.
+pub(crate) fn require_admin_with_scopes(
+    headers: &HeaderMap,
+    enabled: bool,
+    scopes: &[(String, Vec<String>)],
+) -> Option<Response> {
     if !enabled || scopes.is_empty() {
         return None;
     }

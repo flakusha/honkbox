@@ -57,6 +57,15 @@ fn prompt_ids_and_view_names_are_allowlisted() {
 
 #[test]
 fn legacy_single_key_skips_admin_requirement() {
+    // Pure check: never reads the process-global snapshot, so a scoped config
+    // published by another harness in the same binary cannot flip this.
     let headers = HeaderMap::new();
-    assert!(require_admin(&headers).is_none());
+    assert!(require_admin_with_scopes(&headers, false, &[]).is_none());
+    assert!(require_admin_with_scopes(&headers, true, &[]).is_none());
+    // Scoped mode still enforces admin on empty headers.
+    let scopes = vec![(
+        "HONKBOX_TEST_ADMIN_KEY".to_owned(),
+        vec!["admin".to_owned()],
+    )];
+    assert!(require_admin_with_scopes(&headers, true, &scopes).is_some());
 }
