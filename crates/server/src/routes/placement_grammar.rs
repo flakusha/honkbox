@@ -87,7 +87,7 @@ fn residency(lease_id: &str) -> PlacementResidency {
 }
 
 /// The `placement` annotation recorded in the job bundle sidecar.
-pub(super) fn annotation(admission: &PlacementAdmission, lease_id: &str) -> BundleAnnotation {
+pub(super) fn annotation(admission: PlacementAdmission, lease_id: &str) -> BundleAnnotation {
     BundleAnnotation {
         name: PLACEMENT_ANNOTATION.to_owned(),
         value: admission.under(residency(lease_id)).to_json(),
@@ -268,7 +268,7 @@ mod tests {
         let admission = parse_request(&headers("te=cpu"), "sd-cpp-vulkan")
             .expect("the grammar parses")
             .expect("the header is present");
-        let inputs = bundle_inputs(vec![annotation(&admission, "job_1")]);
+        let inputs = bundle_inputs(vec![annotation(admission, "job_1")]);
         let record = crate::jobs::image_metadata::generation_record(&inputs);
         let annotations = record["annotations"].as_array().expect("annotations array");
         assert_eq!(annotations.len(), 1);
@@ -281,12 +281,7 @@ mod tests {
         assert_eq!(triple.residency.lease_id, "job_1");
         // No grammar, no annotation: the bundle stays byte-identical.
         let bare = crate::jobs::image_metadata::generation_record(&bundle_inputs(Vec::new()));
-        assert!(
-            bare["annotations"]
-                .as_array()
-                .expect("annotations array")
-                .is_empty()
-        );
+        assert_eq!(bare["annotations"], serde_json::json!([]));
     }
 
     #[test]

@@ -554,7 +554,7 @@ pub(crate) async fn post_images_edits(
     // The placement triple is recorded per job (bundle sidecar annotation).
     let placement_annotation = placement
         .as_ref()
-        .map(|admission| super::placement_grammar::annotation(admission, job.id()));
+        .map(|admission| super::placement_grammar::annotation(*admission, job.id()));
     // Safety audit trail (TASK-safety-audit-trail): record the prompt
     // decision under the job id now that the job exists.
     let mut policy = crate::jobs::policy_decisions::PolicyDecisionLog::new(job.id().to_owned());
