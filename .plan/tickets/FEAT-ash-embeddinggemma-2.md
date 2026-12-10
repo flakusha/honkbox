@@ -1,6 +1,6 @@
 # FEAT: Ash embeddinggemma-2 text proof and gated Gemma 4 E4B decoder
 
-Status: proposed
+Status: in-progress
 Priority: P1
 Epic: epic-ash-native-families
 Owner: unassigned
@@ -208,3 +208,56 @@ speculative decode; 26B-A4B/MoE; E4B vision/audio; F16 activation; benchmarks,
 quality claims, or HTTP/capability promotion owned elsewhere.
 
 git issue: af86f2f
+
+## Outcome — 2026-12-05 (lane `feat/p2-ash-family-proofs`)
+
+written, UNVERIFIED (no build/test by operator order).
+
+Intake: G1 already exists on master (`crates/ash-backend/src/gemma_embed/`,
+declared in `lib.rs` behind `ash-compute`) — strict admission, the synthetic
+encoder, valid-token mean pooling, the 512→768 projection, L2 norm and the four
+re-normalized MRL prefixes, compared with an in-module hand reference at
+reduced width. No production gap was found; this lane adds consumer-level
+evidence only and changes no source under `src/`.
+
+Added `crates/ash-backend/tests/gemma_embedding.rs` with an independent f64
+reference that shares only the synthetic weight *data* with the implementation:
+
+- `gemma_embedding_canonical_stack_matches_independent_f64_reference` — the
+  admitted 24-layer / width-512 / 4Q / 2-local-1-global shape, which the
+  in-module tests never execute (they use three layers of width 8), at every
+  layer boundary; tolerance `1e-4 · (1 + |reference|)`.
+- `gemma_embedding_canonical_head_pools_projects_and_truncates_mrl` — the real
+  512→768 projection, unit-norm MRL 128/256/512/768 as re-normalized
+  truncations, padding exclusion through all 24 layers, order invariance of the
+  non-causal mean-pooled embedding, and token-count sensitivity.
+- `gemma_embedding_zero_vector_takes_the_first_basis_at_every_mrl_dim`.
+- `gemma_embedding_five_to_one_schedule_hides_cross_window_keys_from_local_layers`
+  — the canonical 5:1 plus final-global rhythm at a 256/257 window boundary:
+  local layers cannot see the next block, the global layers 5 and 11 can.
+- `gemma_embedding_public_api_names_every_refusal`.
+
+Finalization commands (scoped):
+
+```sh
+cargo test --locked -p honkbox-ash-backend --features ash-llm --lib gemma_embed -- --test-threads=1
+cargo test --locked -p honkbox-ash-backend --features ash-llm --test gemma_embedding -- --test-threads=1
+cargo clippy --locked -p honkbox-ash-backend --features ash-llm --all-targets -- -D warnings
+```
+
+The recorded `--lib gemma_embedding` filter matches no lib test (lib paths are
+`gemma_embed::tests::*`); the two test commands above replace it. Acceptance
+boxes stay unticked until those commands pass.
+
+Known risks:
+
+- All five tests are UNRUN; one canonical encode is about 150M scalar
+  multiply-adds in f32 plus the same in f64 for the reference (seconds in a
+  debug build).
+- The reference reuses `synthetic_layer`, `synthetic_projection` and the
+  `Geometry` schedule accessors, so a defect inside those would be invisible to
+  the parity comparison; mask and schedule behaviour is asserted separately.
+- `1e-4` is a declared tolerance, not a measured error.
+- BF16 is admitted but computed in f32; nothing here measures BF16 rounding.
+- G2–G4 stay blocked: no real GGUF, tokenizer, digest, license or device
+  evidence exists, and the `[UNKNOWN]` constants above are unchanged.

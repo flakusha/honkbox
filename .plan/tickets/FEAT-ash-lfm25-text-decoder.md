@@ -1,6 +1,6 @@
 # FEAT: Ash LFM2.5 dense text decoder proof
 
-Status: proposed
+Status: in-progress
 Priority: P1
 Epic: epic-ash-native-families
 Owner: unassigned
@@ -193,3 +193,80 @@ mixed full/SWA RoPE and non-causal full-attention prompt pass. LFM3 Omni remains
 do-not-start until its text, SWA, modality, audio/codec and license gates pass.
 
 git issue: bf3c637
+
+## Outcome — 2026-12-05 (lane `feat/p2-ash-family-proofs`)
+
+written, UNVERIFIED (no build/test by operator order).
+
+Intake: L1 already exists on master (`crates/ash-backend/src/lfm2/`: `spec.rs`,
+`math.rs`, `shortconv.rs`, `gqa.rs`, declared in `lib.rs` behind
+`ash-compute`) and covers both block proofs. The L2 composition was missing:
+nothing ran the admitted 16-layer schedule end to end, and `gqa_block` used
+its input as both the attention input and the residual base, so the pinned
+`prev_cur + operator(rms_norm(prev_cur, attn_norm))` order could not be
+composed from it. This lane adds the composition and that one entry point.
+
+- `lfm2/stack.rs`, `lfm2/stack/weights.rs`, `lfm2/stack/layer.rs` (new):
+  `StackWeights::synthetic`, `StackWeights::validate` (layer count, per-layer
+  kind, every tensor shape and finiteness, refused by name before any math),
+  `StackState` (ten two-token convolution states plus six KV caches as one
+  unit: `new`, `reset`, `snapshot`, `restore`, `conv_state`, `kv_len`) and
+  `stack::forward`. Graph order is `llama_model_lfm2::graph<iswa>::graph`:
+  per layer `x + operator(rms_norm(x, attn_norm))`, then
+  `+ ffn(rms_norm(·, ffn_norm))`; final `token_embd_norm` RMS norm; the
+  8,192-token cap. Every check completes before any state element is written.
+- `lfm2/gqa.rs`: `gqa_block` is now `gqa_attention` (the bare operator: Q/K/V,
+  per-head Q/K norm, RoPE, causal grouped KV append, `wo`) plus the residual
+  and FFN block that calls it. Signature and numerics of `gqa_block` are
+  unchanged; its existing tests are untouched.
+- `lfm2/math.rs`: `next_u64` exposes the mixer step so every synthetic layer
+  owns a fixture stream; `next_f32` is built on it and yields the same values.
+- `lfm2/mod.rs`: declares and re-exports the stack.
+
+Inline tests in `lfm2/stack/tests.rs` (filter `lfm2_synthetic_decoder`), all
+against an f64 transcription of the same graph that keeps its own state:
+
+- `lfm2_synthetic_decoder_stack_matches_independent_f64_reference` — full
+  prompt, token by token and in `[2, 1, 2]` chunks at all 17 block boundaries
+  and the final norm, plus the convolution states; tolerance
+  `1e-4 · (1 + |reference|)`.
+- `lfm2_synthetic_decoder_stack_token_chunk_full_equivalence`.
+- `lfm2_synthetic_decoder_stack_reset_rollback_and_sequence_isolation`.
+- `lfm2_synthetic_decoder_stack_has_no_future_token_leakage` — bit-exact
+  untouched prefix rows at every layer.
+- `lfm2_synthetic_decoder_stack_names_every_refusal_before_touching_state` —
+  layer count, kind, width, zero KV heads, non-finite weight, `output_norm`,
+  token shape, output length, non-finite input, position/cache, context cap,
+  state geometry and a foreign snapshot.
+
+`crates/ash-backend/tests/lfm2_stack.rs` (behind `ash-compute`) drives the
+public API at a second geometry and schedule (ten convolution layers, then six
+attention layers): `lfm2_stack_public_token_chunk_and_full_prompt_agree`,
+`lfm2_stack_public_rollback_and_reset_isolate_sequences` and
+`lfm2_stack_public_refuses_by_name_before_touching_state`.
+
+Finalization commands (scoped; `ash-llm` implies `ash-compute`):
+
+```sh
+cargo test --locked -p honkbox-ash-backend --features ash-compute --lib lfm2_synthetic_decoder -- --test-threads=1
+cargo test --locked -p honkbox-ash-backend --features ash-compute --test lfm2_stack -- --test-threads=1
+cargo clippy --locked -p honkbox-ash-backend --features ash-llm --all-targets -- -D warnings
+```
+
+Acceptance boxes stay unticked until those commands pass. L2 still owes the
+shared tokenizer, sampler, `AshLlmPipeline` completion and 8K accounting; L3
+is untouched.
+
+Known risks:
+
+- All eight new tests are UNRUN; the new files were only formatted with
+  standalone `rustfmt --edition 2024`.
+- The reference transcribes the same pinned graph and shares the synthetic
+  weight data, `RMS_EPS` and `ROPE_BASE`; it is not a llama.cpp run.
+- `1e-4 · (1 + |reference|)` is a declared tolerance, not a measured error. The
+  bit-exact prefix claim relies on every `decoder_ops` kernel being row-local,
+  which was read in source, not measured.
+- `gqa_attention` keeps the former block's control flow, so its clippy
+  `cognitive_complexity` exposure is unchanged; clippy was not run here.
+- No GGUF, tokenizer, sampler or device evidence exists; the family-readiness
+  markers stay untouched.

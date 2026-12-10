@@ -10,13 +10,18 @@ fn invalid(field: &str) -> VkError {
     VkError::Device(format!("lfm2 math: {field}"))
 }
 
-/// Deterministic signed value in `[-1, 1)` for synthetic fixtures.
-#[allow(clippy::cast_precision_loss)] // the shift leaves 24 bits, exact in f32
-pub fn next_f32(seed: &mut u64) -> f32 {
+/// One splitmix64 mixer step; every synthetic fixture stream is built on it.
+pub fn next_u64(seed: &mut u64) -> u64 {
     *seed = seed
         .wrapping_mul(6_364_136_223_846_793_005)
         .wrapping_add(1_442_695_040_888_963_407);
-    ((*seed >> 40) as f32 / 16_777_216.0) * 2.0 - 1.0
+    *seed
+}
+
+/// Deterministic signed value in `[-1, 1)` for synthetic fixtures.
+#[allow(clippy::cast_precision_loss)] // the shift leaves 24 bits, exact in f32
+pub fn next_f32(seed: &mut u64) -> f32 {
+    (next_u64(seed) >> 40) as f32 / 16_777_216.0 * 2.0 - 1.0
 }
 
 /// `lhs[rows, inner] * rhs[out, inner]^T -> [rows, out]`.

@@ -3,7 +3,9 @@
 //! One attention layer: Q/K/V projections, per-head Q/K RMS norm, per-token
 //! RoPE, causal GQA with grouped KV heads, `wo` plus residual, then FFN RMS
 //! norm and bias-free SwiGLU residual. Every primitive except dense matmul and
-//! softmax comes from the landed `decoder_ops`.
+//! softmax comes from the landed `decoder_ops`. Both entry points take rows the
+//! caller already operator-normed; `gqa_attention` is the bare operator for a
+//! caller that owns the residual stream.
 
 use super::{
     math::{matmul, softmax},
@@ -132,10 +134,12 @@ impl KvScratch {
     }
 }
 
-/// Append one or more tokens at `position`; earlier KV stays untouched.
-// One public block entry point; head dimensions are small fixture sizes.
+/// Causal grouped attention over already-normed rows `x`: appends this call's
+/// K/V at `position`, then writes `wo(attended)` to `out` without a residual.
+/// Every check completes before the cache is changed.
+// One public operator entry point; head dimensions are small fixture sizes.
 #[allow(clippy::too_many_lines, clippy::cast_precision_loss)]
-pub fn gqa_block(
+pub fn gqa_attention(
     x: &[f32],
     position: u64,
     weights: &GqaWeights,
@@ -261,8 +265,24 @@ pub fn gqa_block(
     }
 
     let projected = matmul(&attended, &weights.wo, tokens, qw, width)?;
+    out.copy_from_slice(&projected);
+    Ok(())
+}
+
+/// Append already-normed rows at `position`: `x + wo(attended)`, then the FFN
+/// residual; earlier KV stays untouched.
+pub fn gqa_block(
+    x: &[f32],
+    position: u64,
+    weights: &GqaWeights,
+    kv: &mut KvScratch,
+    out: &mut [f32],
+) -> Result<(), VkError> {
+    gqa_attention(x, position, weights, kv, out)?;
+    let (width, ffn) = (weights.width, weights.ffn_width);
+    let tokens = x.len() / width;
     let mut residual = vec![0.0_f32; x.len()];
-    for (dst, (&source, &delta)) in residual.iter_mut().zip(x.iter().zip(&projected)) {
+    for (dst, (&source, &delta)) in residual.iter_mut().zip(x.iter().zip(out.iter())) {
         *dst = source + delta;
     }
     let mut normed = vec![0.0_f32; x.len()];

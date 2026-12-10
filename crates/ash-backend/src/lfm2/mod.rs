@@ -1,19 +1,21 @@
-//! Disconnected LFM2.5 dense text decoder proof — L1 only.
+//! Synthetic LFM2.5 dense text decoder proof.
 //!
-//! Synthetic f32 host code: no GGUF, tokenizer, sampler, device, pipeline or
-//! state-runtime work. The module is intentionally unwired from `lib.rs`; it is
-//! compiled by an isolated `rustc --test` harness until the shared foundation
-//! tickets land. L2 replaces the caller-owned scratch buffers here with the
-//! shared hybrid state runtime.
+//! Synthetic f32 host code: no GGUF, tokenizer, sampler, device or pipeline.
+//! The module is wired in `lib.rs` behind `ash-compute`. The block proofs
+//! (`shortconv`, `gqa`) and the composed 16-layer stack (`stack`) run as normal
+//! tests; the shared hybrid state runtime and real GGUF path remain follow-up
+//! work.
 
 pub mod gqa;
 pub mod math;
 pub mod shortconv;
 pub mod spec;
+pub mod stack;
 
-pub use gqa::{GqaWeights, KvScratch, gqa_block};
+pub use gqa::{GqaWeights, KvScratch, gqa_attention, gqa_block};
 pub use shortconv::{ConvScratch, ConvWeights};
 pub use spec::{LayerKind, Lfm2Metadata, Schedule, admit_tensors};
+pub use stack::{LayerWeights, StackGeometry, StackState, StackTrace, StackWeights};
 
 #[cfg(test)]
 pub(crate) mod test_support {
