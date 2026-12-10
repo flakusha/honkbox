@@ -318,6 +318,12 @@ fn debug_and_resolve_errors_redact_base_url_userinfo() {
     );
     // The field itself keeps its value (only display sinks are redacted).
     assert_eq!(resolved.upstreams[0].base_url.username(), USER);
+    // The file-stage Debug must mask userinfo too (same rule as resolved).
+    let file_debug = format!("{file:?}");
+    assert!(
+        !file_debug.contains(USER) && !file_debug.contains(PASS),
+        "file Debug leaked userinfo: {file_debug}"
+    );
 }
 
 /// One configured provider for the policy tests. Names are the scope /

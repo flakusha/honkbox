@@ -325,7 +325,10 @@ impl std::fmt::Debug for FileMeshUpstream {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("FileMeshUpstream")
             .field("name", &self.name)
-            .field("base_url", &self.base_url)
+            .field(
+                "base_url",
+                &self.base_url.as_ref().map(|u| redacted_url_text(u)),
+            )
             .field(
                 "bearer_token",
                 &self.bearer_token.as_ref().map(|_| "<redacted>"),

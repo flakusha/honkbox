@@ -52,7 +52,7 @@ redact it — the file-stage `FileMeshUpstream` and the resolved
 regression test pins both (`mesh/tests.rs`:
 `debug_redacts_bearer_token_at_file_and_resolved_stages`). URLs with
 embedded credentials (`https://user:pass@host` in `base_url`) are
-masked the same way in resolved `Debug` and in config-error messages,
+masked the same way in both `Debug` layers and in config-error messages,
 which echo the raw operator string (`mesh/tests.rs`:
 `debug_and_resolve_errors_redact_base_url_userinfo`).
 
