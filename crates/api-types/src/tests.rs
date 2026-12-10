@@ -662,7 +662,7 @@ fn tokenize_ts_contract() {
     assert!(capability.contains("path: string"), "{capability}");
 }
 
-/// Fit wire contract: verdict enums are stable snake_case, the report keeps
+/// Fit wire contract: verdict enums are stable `snake_case`, the report keeps
 /// `assumptions`/`reasons` arrays, and there is no throughput (tok/s) field
 /// — the fit analysis never invents speed.
 #[test]
