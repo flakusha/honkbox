@@ -185,7 +185,7 @@ fn check(
     if state
         .kv
         .iter()
-        .any(|cache| u64::try_from(cache.len()).map_or(true, |len| len != position))
+        .any(|cache| u64::try_from(cache.len()) != Ok(position))
     {
         return Err(named(
             "position/cache",

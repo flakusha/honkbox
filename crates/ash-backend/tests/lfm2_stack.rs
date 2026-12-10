@@ -283,7 +283,7 @@ fn lfm2_stack_public_refuses_by_name_before_touching_state() {
 
     assert!(
         refusal(
-            &tokens[..width + 1],
+            &tokens[..=width],
             0,
             &weights,
             &schedule,

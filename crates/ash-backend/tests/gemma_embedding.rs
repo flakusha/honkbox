@@ -147,7 +147,7 @@ fn ref_attention(
 }
 
 /// One f64 encoder layer: RMS norm, Q/K/V, windowed GQA, `wo`, residual, then
-/// RMS norm, SwiGLU, `wd` and residual.
+/// RMS norm, `SwiGLU`, `wd` and residual.
 fn ref_layer(
     x: &[f64],
     weights: &LayerWeights,

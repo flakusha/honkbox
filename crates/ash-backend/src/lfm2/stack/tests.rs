@@ -153,9 +153,11 @@ fn refusal(
 }
 
 /// Independent f64 state: two-token convolution rows and per-head KV lanes.
+type KvLanes = Vec<(Vec<Vec<f64>>, Vec<Vec<f64>>)>;
+
 struct RefState {
     conv: Vec<Vec<f64>>,
-    kv: Vec<(Vec<Vec<f64>>, Vec<Vec<f64>>)>,
+    kv: KvLanes,
 }
 
 impl RefState {
@@ -310,8 +312,8 @@ fn gqa_token(
     n: &[f64],
     position: u64,
     w: &GqaWeights,
-    keys: &mut Vec<Vec<f64>>,
-    values: &mut Vec<Vec<f64>>,
+    keys: &mut [Vec<f64>],
+    values: &mut [Vec<f64>],
 ) -> Vec<f64> {
     let (width, qh, kh, hd) = (w.width, w.q_heads, w.kv_heads, w.head_dim);
     let qw = qh * hd;
