@@ -51,3 +51,5 @@ nothing is downloaded.
 - [x] Implementation complete
 - [x] Tests passing
 - [x] Documentation updated
+
+**Resolved:** 2026-12-10 registry-driven close: git issue 1495843 (registry tip: 63242ff6 Konstantin Fedotov Close issue)
