@@ -304,9 +304,9 @@ pub struct VideoUpscaleRecord {
     pub frames: u32,
     /// Playback fps.
     pub fps: u32,
-    /// SeedVR2 temporal chunk size used.
+    /// `SeedVR2` temporal chunk size used.
     pub temporal_chunk_size: u32,
-    /// RelayVSR window size used.
+    /// `RelayVSR` window size used.
     pub window_size: u32,
     /// RNG seed.
     pub seed: i64,
@@ -398,6 +398,7 @@ pub fn write_bundle_with_media(
 /// video fields. Same byte cap and atomic-write discipline as
 /// [`write_bundle_into`]; the sidecar is written LAST so a crash leaves at
 /// most orphan frames (swept by GC), never a complete-looking bundle.
+#[allow(dead_code)] // called by the video upscale route once wired; exercised by tests
 pub fn write_video_upscale_bundle(
     data_dir: &Path,
     inputs: &BundleInputs,
