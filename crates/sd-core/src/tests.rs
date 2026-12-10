@@ -347,6 +347,7 @@ fn stub_ignores_image_inputs() {
             scale: 2.0,
             target: None,
             denoising_strength: 0.7,
+            upscaler_model: None,
         }),
         control_net: Some(PathBuf::from("/models/controlnet/c.safetensors")),
         control_image: Some(vec![0x89, b'P', b'N', b'G']),
@@ -373,26 +374,84 @@ fn hires_target_resolution() {
         scale: 2.0,
         target: None,
         denoising_strength: 0.7,
+        upscaler_model: None,
     };
     assert_eq!(hires_target((1024, 512), &scaled), (2048, 1024));
     let frac = HiresFix {
         scale: 1.25,
         target: None,
         denoising_strength: 0.7,
+        upscaler_model: None,
     };
     assert_eq!(hires_target((1024, 640), &frac), (1280, 800));
     let explicit = HiresFix {
         scale: 2.0,
         target: Some((640, 1536)),
         denoising_strength: 0.7,
+        upscaler_model: None,
     };
     assert_eq!(hires_target((1024, 1024), &explicit), (640, 1536));
     let tiny = HiresFix {
         scale: 0.001,
         target: None,
         denoising_strength: 0.7,
+        upscaler_model: None,
     };
     assert_eq!(hires_target((16, 16), &tiny), (1, 1));
+}
+
+/// Vendor hires bundle: modeled upscaler carries its path, latent carries
+/// none, and a missing modeled file is a loud refusal (never the vendor
+/// panic on MODEL-without-path).
+#[test]
+fn hires_vendor_params_modeled_latent_and_missing() {
+    let latent = hires_vendor_params(&Txt2ImgRequest {
+        hires: Some(HiresFix {
+            scale: 2.0,
+            target: None,
+            denoising_strength: 0.7,
+            upscaler_model: None,
+        }),
+        ..req(9, 16, 16)
+    })
+    .expect("latent params")
+    .expect("hires present");
+    assert_eq!(
+        latent.0,
+        diffusion_rs::api::Upscaler::SD_HIRES_UPSCALER_LATENT
+    );
+    assert_eq!(latent.2, None);
+    let weights =
+        std::env::temp_dir().join(format!("honkbox-hires-test-{}.pth", std::process::id()));
+    std::fs::write(&weights, b"fake").expect("temp weights");
+    let modeled = hires_vendor_params(&Txt2ImgRequest {
+        hires: Some(HiresFix {
+            scale: 2.0,
+            target: None,
+            denoising_strength: 0.7,
+            upscaler_model: Some(weights.clone()),
+        }),
+        ..req(9, 16, 16)
+    })
+    .expect("modeled params")
+    .expect("hires present");
+    assert_eq!(
+        modeled.0,
+        diffusion_rs::api::Upscaler::SD_HIRES_UPSCALER_MODEL
+    );
+    assert_eq!(modeled.2.as_deref(), Some(weights.as_path()));
+    std::fs::remove_file(&weights).ok();
+    let missing = PathBuf::from("/nonexistent/honkbox-hires-missing.pth");
+    let refused = hires_vendor_params(&Txt2ImgRequest {
+        hires: Some(HiresFix {
+            scale: 2.0,
+            target: None,
+            denoising_strength: 0.7,
+            upscaler_model: Some(missing),
+        }),
+        ..req(9, 16, 16)
+    });
+    assert!(matches!(refused, Err(SdError::Backend(_))), "{refused:?}");
 }
 
 /// Minimal safetensors prelude: 8 B LE header len plus a JSON header.

@@ -273,9 +273,9 @@ pub struct LoraRecord {
 /// Hires-fix second pass actually applied (sidecar record).
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct HiresRecord {
-    /// Upscaler used: always `"latent"` today (the vendor interpolation
-    /// pass; the model-backed ESRGAN variant is not wired).
-    pub upscaler: &'static str,
+    /// Upscaler used: `"latent"` for the vendor interpolation pass, or
+    /// `esrgan:<file>` naming the model-backed weight file that ran.
+    pub upscaler: String,
     /// Final output size `WxH` (base * scale, rounded).
     pub target: String,
     /// Upscale factor over the base size.

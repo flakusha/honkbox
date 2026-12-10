@@ -290,6 +290,10 @@ pub(super) fn validate_hires_fix(
         scale,
         target,
         denoising_strength,
+        // Resolution stays outside this pure validator (the generate
+        // route resolves the slug); None here is the latent default the
+        // route overwrites when a slug resolves.
+        upscaler_model: None,
     };
     let (target_width, target_height) = honkbox_sd_core::hires_target(base, &fix);
     let edge = base.0.max(base.1).max(target_width).max(target_height);

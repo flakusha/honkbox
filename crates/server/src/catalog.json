@@ -355,5 +355,39 @@
     "attribution_text": null,
     "verified_date": "2026-11",
     "notes": "Qwen Research License Agreement 2026-09-20; non-commercial unless separately licensed. Curated row; filename is a local alias, not a published HF filename."
+  },
+  {
+    "id": "realesrgan-x4plus",
+    "repo": "xinntao/Real-ESRGAN",
+    "file": "RealESRGAN_x4plus.pth",
+    "kind": "upscaler",
+    "quant": "pth-fp32",
+    "license": "BSD-3-Clause",
+    "license_url": "https://raw.githubusercontent.com/xinntao/Real-ESRGAN/master/LICENSE",
+    "territory": null,
+    "commercial_terms": "commercial",
+    "gated": false,
+    "source_url": "https://github.com/xinntao/Real-ESRGAN",
+    "sha256": null,
+    "attribution_text": "Real-ESRGAN (Wang et al.), BSD-3-Clause; weights operator-supplied.",
+    "verified_date": "2026-12",
+    "notes": "ESRGAN hires upscaler for the sd.cpp model-backed hires pass; place the .pth in a scanned upscale_models dir. Curated row; sha256 honest-null until a published digest is recorded."
+  },
+  {
+    "id": "realesrgan-x4plus-anime-6b",
+    "repo": "xinntao/Real-ESRGAN",
+    "file": "RealESRGAN_x4plus_anime_6B.pth",
+    "kind": "upscaler",
+    "quant": "pth-fp32",
+    "license": "BSD-3-Clause",
+    "license_url": "https://raw.githubusercontent.com/xinntao/Real-ESRGAN/master/LICENSE",
+    "territory": null,
+    "commercial_terms": "commercial",
+    "gated": false,
+    "source_url": "https://github.com/xinntao/Real-ESRGAN",
+    "sha256": null,
+    "attribution_text": "Real-ESRGAN (Wang et al.), BSD-3-Clause; weights operator-supplied.",
+    "verified_date": "2026-12",
+    "notes": "Anime-tuned ESRGAN hires upscaler for the sd.cpp model-backed hires pass; place the .pth in a scanned upscale_models dir. Curated row; sha256 honest-null until a published digest is recorded."
   }
 ]

@@ -34,7 +34,7 @@ fn inputs() -> BundleInputs {
         checkpoint_base_model: None,
         recipe: None,
         hires: Some(HiresRecord {
-            upscaler: "latent",
+            upscaler: "latent".to_owned(),
             target: "6x4".to_owned(),
             scale: 2.0,
             denoising_strength: 0.4,

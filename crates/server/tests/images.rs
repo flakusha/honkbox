@@ -1277,6 +1277,43 @@ async fn hires_fix_accepted_and_recorded() {
     assert!(recorded.contains(&json!("16x8")), "{recorded:?}");
     std::fs::remove_dir_all(&data_dir).ok();
 }
+/// Hires upscaler slug: an unknown or wrong-kind slug is a 400
+/// `unknown_upscaler`; a modeled slug on the stub backend (which cannot
+/// apply it) is a 501 `upscaler_unsupported` — never a silent latent
+/// render. The fake weights are an empty temp file: on the stub path the
+/// file is never read.
+#[tokio::test]
+async fn hires_upscaler_slug_unknown_400_and_stub_501() {
+    let _slot = SLOT_LOCK.lock().await;
+    let weights =
+        std::env::temp_dir().join(format!("honkbox-upscaler-test-{}.pth", ulid::Ulid::new()));
+    std::fs::write(&weights, b"fake").unwrap();
+    let mut upscaler = sd_entry("upscale:RealESRGAN_x4plus.pth");
+    upscaler.kind = ModelKind::Upscaler;
+    upscaler.path = weights.to_string_lossy().into_owned();
+    let app = app_with(
+        catalog_with(&[sd_entry("comfy:f.safetensors"), upscaler]),
+        None,
+    )
+    .await;
+    for slug in ["upscale:nope.pth", "comfy:f.safetensors"] {
+        let (status, body) = images(
+            &app,
+            json!({"prompt": "hi", "size": "8x8", "hires_fix": {"scale": 2.0, "upscaler": slug}}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{slug}: {body}");
+        assert_eq!(body["error"]["code"], "unknown_upscaler", "{body}");
+    }
+    let (status, body) = images(
+        &app,
+        json!({"prompt": "hi", "size": "8x8", "hires_fix": {"scale": 2.0, "upscaler": "upscale:RealESRGAN_x4plus.pth"}}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{body}");
+    assert_eq!(body["error"]["code"], "upscaler_unsupported", "{body}");
+    std::fs::remove_file(&weights).ok();
+}
 /// Decode one `b64_json` entry to raw bytes (magic + length checks).
 fn decode_entry(entry: &Value) -> Vec<u8> {
     let b64 = entry["b64_json"].as_str().expect("b64_json string");

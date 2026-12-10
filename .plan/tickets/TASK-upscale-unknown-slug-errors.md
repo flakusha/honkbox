@@ -5,7 +5,7 @@
 
 <!-- markdownlint-disable MD013 MD034 MD037 MD050 -->
 
-**Status:** Not Started
+**Status:** Done
 **Priority:** medium
 **Effort:** Medium
 **Caveats:** TOCTOU, security, authorization, parallelism, lock/unlock lifecycle, partial failure, rollback, stale state, data races, idempotency, observability
@@ -20,6 +20,10 @@ Add upscaler DTO field plus typed errors: ImagesHiresFix gains upscaler Option`<
 
 **Acceptance Criteria:**
 
-- [ ] Implementation complete
-- [ ] Tests passing
-- [ ] Documentation updated
+- [x] Implementation complete
+- [x] Tests passing
+- [x] Documentation updated
+
+## Outcome
+
+Implemented 2026-12-10 on branch feat/upscale-hires-r8r9-2026-12-10 (pending finalize; R8 commit SHA recorded in the follow-up docs commit on the same branch): ImagesHiresFix.upscaler DTO field; server resolve_upscaler mirroring resolve_controlnet — unknown or wrong-kind slug answers 400 unknown_upscaler, a modeled slug on a non-sd-cpp backend answers 501 upscaler_unsupported; resolution kept outside the pure validate_hires_fix (validator_properties mirror untouched). Covered by hires_upscaler_slug_unknown_400_and_stub_501 in crates/server/tests/images.rs with a fake Upscaler entry and temp weight file.

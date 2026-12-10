@@ -5,7 +5,7 @@
 
 <!-- markdownlint-disable MD013 MD034 MD037 MD050 -->
 
-**Status:** Not Started
+**Status:** Done
 **Priority:** medium
 **Effort:** Medium
 **Caveats:** TOCTOU, security, authorization, parallelism, lock/unlock lifecycle, partial failure, rollback, stale state, data races, idempotency, observability
@@ -20,6 +20,10 @@ Decide HiresRecord upscaler id typing: HiresRecord.upscaler is &'static str (cra
 
 **Acceptance Criteria:**
 
-- [ ] Implementation complete
-- [ ] Tests passing
-- [ ] Documentation updated
+- [x] Implementation complete
+- [x] Tests passing
+- [x] Documentation updated
+
+## Outcome
+
+Implemented 2026-12-10 on branch feat/upscale-hires-r8r9-2026-12-10 (pending finalize; R8 commit SHA recorded in the follow-up docs commit on the same branch): HiresRecord.upscaler changed from a static string slice to String, holding latent or esrgan:<file>; all constructors updated (jobs tests, image_metadata tests, determinism test, generate route sidecar). Latent sparse JSON value unchanged, so existing sidecar assertions hold.

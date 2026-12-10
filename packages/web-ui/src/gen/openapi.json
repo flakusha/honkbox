@@ -9592,6 +9592,13 @@
               "null"
             ],
             "description": "Explicit target size `\"WxH\"` (e.g. `\"2048x1152\"`); overrides\n`scale` when present."
+          },
+          "upscaler": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Catalog slug or alias of an `upscaler`-kind entry (e.g. an ESRGAN\nweight row) for the model-backed hires pass; `None` = the latent\ninterpolation upscaler. Unknown or wrong-kind slugs are a 400\n(`unknown_upscaler`); a modeled pass on a backend that cannot apply\nit is a 501 (`upscaler_unsupported`)."
           }
         }
       },

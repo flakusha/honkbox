@@ -5,7 +5,7 @@
 
 <!-- markdownlint-disable MD013 MD034 MD037 MD050 -->
 
-**Status:** Not Started
+**Status:** Done
 **Priority:** high
 **Effort:** Medium
 **Caveats:** TOCTOU, security, authorization, parallelism, lock/unlock lifecycle, partial failure, rollback, stale state, data races, idempotency, observability
@@ -20,6 +20,10 @@ Wire model-backed hires upscale on the generate path: add upscaler slug to Image
 
 **Acceptance Criteria:**
 
-- [ ] Implementation complete
-- [ ] Tests passing
-- [ ] Documentation updated
+- [x] Implementation complete
+- [x] Tests passing
+- [x] Documentation updated
+
+## Outcome
+
+Implemented 2026-12-10 on branch feat/upscale-hires-r8r9-2026-12-10 (pending finalize; R8 commit SHA recorded in the follow-up docs commit on the same branch): HiresFix.upscaler_model plus modeled/latent hires_vendor_params with a missing-file loud refusal in sd-core (never reaching the vendor MODEL+None panic); ImagesHiresFix.upscaler DTO with codegen regen (gen/api-types.ts + openapi.json via the codegen chain only); server resolve_upscaler threading the resolved path into HiresFix; sidecar esrgan:<file>; two ESRGAN catalog rows (BSD-3-Clause, sha256 honest-null). No real weights anywhere; download-kind satellite deferred untouched.

@@ -227,6 +227,7 @@ fn conditioning_guard_names_every_unsupported_field() {
         scale: 1.5,
         target: None,
         denoising_strength: 0.5,
+        upscaler_model: None,
     });
     let mut init = request(64, 64);
     init.init_image = Some(PathBuf::from("init.png"));

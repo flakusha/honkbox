@@ -169,7 +169,7 @@ fn sidecar_records_recipe_and_hires() {
     let mut bundle = inputs();
     bundle.recipe = Some("sdxl".to_string());
     bundle.hires = Some(HiresRecord {
-        upscaler: "latent",
+        upscaler: "latent".to_owned(),
         target: "2048x1024".to_string(),
         scale: 2.0,
         denoising_strength: 0.55,

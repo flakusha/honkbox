@@ -823,6 +823,14 @@ export type ImagesHiresFix = {
    * Second-pass denoising strength `(0, 1]`; default 0.7.
    */
   denoise?: number | null;
+  /**
+   * Catalog slug or alias of an `upscaler`-kind entry (e.g. an ESRGAN
+   * weight row) for the model-backed hires pass; `None` = the latent
+   * interpolation upscaler. Unknown or wrong-kind slugs are a 400
+   * (`unknown_upscaler`); a modeled pass on a backend that cannot apply
+   * it is a 501 (`upscaler_unsupported`).
+   */
+  upscaler?: string | null;
 };
 export type ImageB64 = {
   /**

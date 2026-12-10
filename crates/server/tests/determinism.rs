@@ -212,7 +212,7 @@ fn equal_full_requests_share_the_key() {
         strength: Some(0.6),
         recipe: Some("sdxl".to_string()),
         hires: Some(jobs::HiresRecord {
-            upscaler: "latent",
+            upscaler: "latent".to_owned(),
             target: "32x16".to_string(),
             scale: 2.0,
             denoising_strength: 0.55,

@@ -53,10 +53,14 @@ fn manifest_is_valid_and_bounded() {
         assert_ne!(entry.quant.len(), 0);
         assert_ne!(entry.license.len(), 0);
         assert_ne!(entry.notes.len(), 0);
-        assert_eq!(entry.verified_date, "2026-11", "verified this release");
+        assert!(
+            matches!(entry.verified_date.as_str(), "2026-11" | "2026-12"),
+            "verified this release: {}",
+            entry.verified_date
+        );
         assert!(matches!(
             entry.kind,
-            ModelKind::Llm | ModelKind::Sd | ModelKind::Stt | ModelKind::Tts
+            ModelKind::Llm | ModelKind::Sd | ModelKind::Stt | ModelKind::Tts | ModelKind::Upscaler
         ));
         ids.push(&entry.id);
     }

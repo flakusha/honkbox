@@ -5,7 +5,7 @@
 
 <!-- markdownlint-disable MD013 MD034 MD037 MD050 -->
 
-**Status:** Not Started
+**Status:** In Progress
 **Priority:** low
 **Effort:** Medium
 **Caveats:** TOCTOU, security, authorization, parallelism, lock/unlock lifecycle, partial failure, rollback, stale state, data races, idempotency, observability
@@ -23,3 +23,7 @@ Add upscaler license manifest rows: license records key on (kind, file name) via
 - [ ] Implementation complete
 - [ ] Tests passing
 - [ ] Documentation updated
+
+## Outcome (partial, 2026-12-10)
+
+On branch feat/upscale-hires-r8r9-2026-12-10 (pending finalize): the two ESRGAN rows landed in crates/server/src/catalog.json (kind upscaler, BSD-3-Clause plus attribution, sha256 honest-null) — per the R8/R9 design these rows are the manifest entries the license lookup keys on. Left In Progress, not Done: the remaining gate-wiring verification for the license lookup stays with this satellite and was not separately proven in the R8 lane.

@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use honkbox_api_types::{
     ImageArtifact, ImageB64, ImageVariantFailure, ImagesGenerationRequest,
-    ImagesGenerationResponse, OpenAiError,
+    ImagesGenerationResponse, ModelCatalog, ModelKind, OpenAiError,
 };
 use salvo::http::{HeaderMap, ResBody, StatusCode};
 use salvo::prelude::{Depot, Json, Request, Response};
@@ -248,6 +248,58 @@ pub(super) fn reject_unhonored_conditioning(
         ),
         Some("conditioning_unsupported"),
     ))
+}
+/// Resolve the optional hires-fix upscaler slug, mirroring
+/// `resolve_controlnet`: alias-or-slug against the catalog with
+/// `upscaler` kind only (400 `unknown_upscaler` otherwise), and an honest
+/// 501 `upscaler_unsupported` when the configured pipeline is not the
+/// sd-cpp backend that can apply a model-backed pass. `(None, None)` =
+/// no slug requested (latent hires, byte-identical to before). Resolution
+/// stays OUTSIDE the pure `validate_hires_fix` so that validator and its
+/// property harness remain untouched.
+pub(super) fn resolve_upscaler(
+    req: &ImagesGenerationRequest,
+    catalog: &ModelCatalog,
+    pipeline: &dyn honkbox_sd_core::SdPipeline,
+) -> (Option<std::path::PathBuf>, Option<Response>) {
+    let Some(slug) = req
+        .hires_fix
+        .as_ref()
+        .and_then(|hires| hires.upscaler.as_deref())
+        .map(str::trim)
+        .filter(|slug| !slug.is_empty())
+    else {
+        return (None, None);
+    };
+    let entry = match resolve_model_entry(slug, catalog) {
+        Some(entry) if entry.kind == ModelKind::Upscaler => entry,
+        _ => {
+            return (
+                None,
+                Some(super::openai_error_response(
+                    StatusCode::BAD_REQUEST,
+                    format!(
+                        "unknown upscaler {slug:?}: not an upscaler catalog slug or alias (see GET /v1/models)"
+                    ),
+                    Some("unknown_upscaler"),
+                )),
+            );
+        }
+    };
+    if pipeline.backend_id() != honkbox_sd_core::SD_CPP_BACKEND_ID {
+        return (
+            None,
+            Some(super::openai_error_response(
+                StatusCode::NOT_IMPLEMENTED,
+                format!(
+                    "upscaler {slug:?} is accepted and validated but not applied: the configured {:?} pipeline does not apply model-backed hires upscaling — the request is refused rather than rendered with the latent upscaler",
+                    pipeline.backend_id()
+                ),
+                Some("upscaler_unsupported"),
+            )),
+        );
+    }
+    (Some(std::path::PathBuf::from(&entry.path)), None)
 }
 /// Write one HTTP generation's job bundle with optional lossless PNG master
 /// (best-effort: a bundle-write failure never fails an otherwise successful generation).
@@ -664,7 +716,7 @@ pub(crate) async fn post_images_generations(
     ) {
         return response;
     }
-    let (width, height, n, recipe, hires, format, compression, delivery) =
+    let (width, height, n, recipe, mut hires, format, compression, delivery) =
         match validate_images_request(
             &req,
             headers
@@ -832,6 +884,16 @@ pub(crate) async fn post_images_generations(
     let (controlnet, controlnet_refusal) = resolve_controlnet(&req, &catalog, config.sd.as_ref());
     if let Some(response) = controlnet_refusal {
         return response;
+    }
+    // Hires upscaler slug: resolved here (outside the pure validator);
+    // the resolved weight path rides the HiresFix into the sd-core seam
+    // and the sidecar names it.
+    let (upscaler_path, upscaler_refusal) = resolve_upscaler(&req, &catalog, config.sd.as_ref());
+    if let Some(response) = upscaler_refusal {
+        return response;
+    }
+    if let Some(fix) = hires.as_mut() {
+        fix.upscaler_model = upscaler_path;
     }
     // Optional split-component files (vae/clip slugs): kind-agnostic,
     // license-gated, answered before the GPU slot — an unknown slug is a
@@ -1175,7 +1237,16 @@ pub(crate) async fn post_images_generations(
             checkpoint_base_model: checkpoint_base.map(str::to_owned),
             recipe: recipe.name.map(str::to_owned),
             hires: hires.as_ref().map(|fix| crate::jobs::HiresRecord {
-                upscaler: "latent",
+                upscaler: match &fix.upscaler_model {
+                    Some(path) => format!(
+                        "esrgan:{}",
+                        path.file_name().map_or_else(
+                            || path.display().to_string(),
+                            |name| name.to_string_lossy().into_owned()
+                        )
+                    ),
+                    None => "latent".to_owned(),
+                },
                 target: {
                     let (tw, th) = honkbox_sd_core::hires_target((width, height), fix);
                     format!("{tw}x{th}")

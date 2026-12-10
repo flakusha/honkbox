@@ -320,6 +320,9 @@ pub struct HiresFix {
     pub target: Option<(u32, u32)>,
     /// Second-pass denoising strength in `(0, 1]`.
     pub denoising_strength: f32,
+    /// ESRGAN weight file for the model-backed upscale;
+    /// `None` = latent interpolation (byte-identical to the latent-only pass).
+    pub upscaler_model: Option<PathBuf>,
 }
 
 /// Final hires-fix output `(width, height)`: the explicit target when set,
@@ -824,15 +827,35 @@ fn stage_control(
     Ok(Some(path))
 }
 
-/// Build the vendor hires-fix bundle for `req`: latent-interpolation
-/// upscaler plus target size (explicit target, else base * scale rounded)
-/// and second-pass denoise. `None` = single-pass generation.
+/// Build the vendor hires-fix bundle for `req`: the latent-interpolation
+/// upscaler, or the model-backed ESRGAN upscaler when
+/// [`HiresFix::upscaler_model`] names a weight file, plus target size
+/// (explicit target, else base * scale rounded) and second-pass denoise.
+/// `None` = single-pass generation. A modeled upscaler whose file does not
+/// exist is a loud refusal here: the vendor `hires_params` PANICS on
+/// `SD_HIRES_UPSCALER_MODEL` with no custom model path, so this check must
+/// never let that combination through.
 fn hires_vendor_params(
     req: &Txt2ImgRequest,
-) -> Result<Option<(diffusion_rs::api::Upscaler, diffusion_rs::api::HiresParams)>, SdError> {
+) -> Result<
+    Option<(
+        diffusion_rs::api::Upscaler,
+        diffusion_rs::api::HiresParams,
+        Option<PathBuf>,
+    )>,
+    SdError,
+> {
     let Some(hires) = &req.hires else {
         return Ok(None);
     };
+    if let Some(path) = &hires.upscaler_model
+        && !path.exists()
+    {
+        return Err(SdError::Backend(format!(
+            "upscaler model not found: {}",
+            path.display()
+        )));
+    }
     let (target_width, target_height) = hires_target((req.width, req.height), hires);
     let params = diffusion_rs::api::HiresParamsBuilder::default()
         .width(target_width.cast_signed())
@@ -840,10 +863,18 @@ fn hires_vendor_params(
         .denoising_strength(hires.denoising_strength)
         .build()
         .map_err(|e| SdError::Backend(e.to_string()))?;
-    Ok(Some((
-        diffusion_rs::api::Upscaler::SD_HIRES_UPSCALER_LATENT,
-        params,
-    )))
+    Ok(Some(match &hires.upscaler_model {
+        Some(path) => (
+            diffusion_rs::api::Upscaler::SD_HIRES_UPSCALER_MODEL,
+            params,
+            Some(path.clone()),
+        ),
+        None => (
+            diffusion_rs::api::Upscaler::SD_HIRES_UPSCALER_LATENT,
+            params,
+            None,
+        ),
+    }))
 }
 
 /// Per-request model-config wiring for [`SdCppPipeline::generate`]: the
@@ -856,7 +887,7 @@ fn hires_vendor_params(
 /// and the vendor-native hires-fix second pass (the latent is interpolated
 /// up to the target after the base pass, then re-denoised at
 /// `denoising_strength`; the interpolation-only upscaler needs no extra
-/// weights — the ESRGAN-backed variant is not wired).
+/// weights, while a modeled upscaler carries its ESRGAN weight file).
 fn wire_model(req: &Txt2ImgRequest, model: &mut ModelConfigBuilder) -> Result<(), SdError> {
     model.scheduler(match req.scheduler {
         Some(scheduler) => scheduler_vendor(scheduler),
@@ -891,8 +922,8 @@ fn wire_model(req: &Txt2ImgRequest, model: &mut ModelConfigBuilder) -> Result<()
             .collect();
         model.lora_models(dir, specs);
     }
-    if let Some((upscaler, params)) = hires_vendor_params(req)? {
-        model.hires_params(upscaler, params, None::<&std::path::Path>);
+    if let Some((upscaler, params, custom_model)) = hires_vendor_params(req)? {
+        model.hires_params(upscaler, params, custom_model.as_deref());
     }
     Ok(())
 }
