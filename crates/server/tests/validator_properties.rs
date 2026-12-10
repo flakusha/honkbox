@@ -376,11 +376,21 @@ fn images_app_with_dir(data_dir: PathBuf) -> Arc<AppConfig> {
     Arc::new(base_config(Vec::new(), Some(data_dir)))
 }
 
-/// Downloads fixture (`models_root: None` — only the repo-validation
-/// rejection path is asserted; a plausible repo would proceed to a real
-/// `HuggingFace` metadata fetch, which tests must not perform).
-static DOWNLOADS_APP: LazyLock<Arc<AppConfig>> =
-    LazyLock::new(|| Arc::new(base_config(Vec::new(), None)));
+/// Downloads fixture (a pid-unique tmp `models_root` — required so the
+/// repo-validation rejection path is reachable at all: a missing models
+/// root outranks payload checks and answers 500, not 400; a plausible repo
+/// would proceed to a real `HuggingFace` metadata fetch, which tests must
+/// not perform).
+static DOWNLOADS_APP: LazyLock<Arc<AppConfig>> = LazyLock::new(|| {
+    let mut config = base_config(Vec::new(), None);
+    config.downloads = Arc::new(
+        downloads::DownloadManager::new(Some(
+            std::env::temp_dir().join(format!("honkbox-downloads-fixture-{}", std::process::id())),
+        ))
+        .expect("download manager"),
+    );
+    Arc::new(config)
+});
 
 fn downloads_app() -> Arc<AppConfig> {
     DOWNLOADS_APP.clone()
