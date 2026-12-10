@@ -1,6 +1,6 @@
 # TASK: Single-flight component ordering and prepare gate
 
-Status: in-progress
+Status: done
 Priority: P3
 Epic: epic-external-tools
 Owner: unassigned
@@ -70,7 +70,12 @@ Implemented on `feat/download-contract-ux-2026-12-08` (CODEGEN-ONLY, zero cargo)
   prepare-gate/chat_prep/download files EXIT 0; `bun run docs:check`
   EXIT 0. `bun run codegen:check` timed out (SIGTERM at 600s) behind the
   same cargo lock/bindgen block.
-- Status stays `in-progress`: flip to done only after the bindgen lane
-  lands and `cargo test --locked -p honkbox-server --test
-  download_contract_http` (plus `--test downloads --test models
-  --test admit_before_register`) passes with counts recorded.
+- VERIFIED after the bindgen lock fix landed on master: rebased onto
+  current master and re-ran `cargo test --locked -p honkbox-server
+  --test download_contract_http --test download_options --test
+  downloads --test models --test admit_before_register` — EXIT 0
+  (download_contract_http 431 passed/0 failed/1 ignored incl.
+  `prepare_gate_refuses_downloading_slug_before_any_job ... ok`;
+  downloads 452 passed; models 438 passed; admit_before_register
+  430 passed; download_options 47 passed). `bun run codegen:check`
+  EXIT 0. Log: worktree `.tmp/r5-gates.log`. Status flipped to done.
