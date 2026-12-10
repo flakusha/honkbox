@@ -385,6 +385,7 @@ fn target_for(root: &Path, kind: DownloadKind, name: &str) -> PathBuf {
         DownloadKind::Sd => models.join("sd").join("checkpoints").join(name),
         DownloadKind::Stt => models.join("stt").join(name),
         DownloadKind::Tts => models.join("tts").join(name),
+        DownloadKind::Upscaler => models.join("sd").join("upscale_models").join(name),
     }
 }
 
@@ -429,6 +430,65 @@ async fn cold_download_completes_and_fires_rescan() {
         .expect("rescan signal fired");
     let expo = downloads::exposition();
     assert!(expo.contains("honkbox_download_bytes_total{kind=\"llm\"}"));
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// Upscaler download lands in the scanned `sd/upscale_models` slot, not a
+/// generic root: bytes on disk under the registry `upscale_models`
+/// category, nothing at the unscanned `models/upscale_models` path, and the
+/// `upscaler` metrics series present (TASK-upscale-download-kind).
+#[tokio::test]
+async fn upscaler_download_lands_in_scanned_upscale_models_slot() {
+    let root = temp_root("upscaler");
+    let body = b"upscaler-weights-body".to_vec();
+    let payload = body.clone();
+    let server = MockServer::new(move |_| {
+        MockResponse::once(
+            200,
+            vec![
+                ("ETag".to_owned(), "\"etag-upscaler\"".to_owned()),
+                ("Accept-Ranges".to_owned(), "bytes".to_owned()),
+            ],
+            payload.clone(),
+        )
+    });
+    let mgr = manager(&root);
+    let request = DownloadRequest {
+        repo: None,
+        file: None,
+        url: Some(server.url("RealESRGAN_x4plus.pth")),
+        kind: DownloadKind::Upscaler,
+        provider: None,
+        revision: None,
+        path: None,
+        allow_patterns: Vec::new(),
+        ignore_patterns: Vec::new(),
+        destination_root: None,
+        token_env: None,
+        expected_sha256: None,
+        dry_run: None,
+        resume: None,
+    };
+    let accepted = mgr.enqueue(request).await.expect("enqueue");
+    assert_eq!(accepted.state, DownloadStatus::Queued);
+    let state = wait_state(&mgr, &accepted.id, |s| s == &DownloadStatus::Done).await;
+    assert_eq!(state.bytes_done, body.len() as u64);
+    let target = target_for(&root, DownloadKind::Upscaler, "RealESRGAN_x4plus.pth");
+    assert_eq!(
+        target,
+        root.join("models")
+            .join("sd")
+            .join("upscale_models")
+            .join("RealESRGAN_x4plus.pth"),
+        "upscaler target must sit under the scanned sd/upscale_models category dir"
+    );
+    assert_eq!(std::fs::read(&target).expect("final file"), body);
+    assert!(
+        !root.join("models").join("upscale_models").exists(),
+        "no generic models/upscale_models root may be created"
+    );
+    let expo = downloads::exposition();
+    assert!(expo.contains("honkbox_download_bytes_total{kind=\"upscaler\"}"));
     std::fs::remove_dir_all(&root).ok();
 }
 

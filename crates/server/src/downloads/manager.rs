@@ -1020,6 +1020,10 @@ impl DownloadManager {
     /// Managed target directory for a kind. `sd` writes under
     /// `checkpoints/` so the registry classifies both `.safetensors` and
     /// `.gguf` SD weights (root-level `ComfyUI` `.gguf` files would not).
+    /// `upscaler` writes under `sd/upscale_models/`, the scanned `ComfyUI`
+    /// `upscale_models` category (`comfyui_dirs` covers `models/sd`), so the
+    /// rescan surfaces the weight; a `models/upscale_models` root is covered
+    /// by no scan root and would stay invisible to the catalog.
     fn target_dir(&self, kind: DownloadKind) -> Result<PathBuf, EnqueueError> {
         let root = self
             .models_root
@@ -1030,6 +1034,7 @@ impl DownloadManager {
             DownloadKind::Sd => root.join("sd").join("checkpoints"),
             DownloadKind::Stt => root.join("stt"),
             DownloadKind::Tts => root.join("tts"),
+            DownloadKind::Upscaler => root.join("sd").join("upscale_models"),
         })
     }
 

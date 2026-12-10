@@ -6,7 +6,7 @@ use super::{Deserialize, Serialize, TS, ToSchema};
 /// `<data_dir>/models` subdir the completed file lands in (and labels the
 /// download metrics). The on-disk `ModelKind` set is wider (`lora`,
 /// `embedding`, `vae` come from `ComfyUI` category dirs); downloads only
-/// target the four root modalities.
+/// target the five root modalities.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum DownloadKind {
@@ -19,6 +19,11 @@ pub enum DownloadKind {
     Stt,
     /// Text-to-speech weights (`<data_dir>/models/tts`).
     Tts,
+    /// ESRGAN-style upscaler weights (`<data_dir>/models/sd/upscale_models` —
+    /// the scanned `ComfyUI` `upscale_models` category, so the rescan picks
+    /// the file up; a `models/upscale_models` root is covered by no scan
+    /// root and would stay invisible to the catalog).
+    Upscaler,
 }
 
 /// Download lifecycle state (`GET /v1/downloads` polling).
