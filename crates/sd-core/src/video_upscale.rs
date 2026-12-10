@@ -126,7 +126,7 @@ impl VideoUpscaleRequest {
         let temporal_chunk_size = self
             .temporal_chunk_size
             .unwrap_or(DEFAULT_TEMPORAL_CHUNK_SIZE);
-        // SeedVR2 chunks are 1 or 4n+1 independent temporal chunks
+        // `SeedVR2` chunks are 1 or 4n+1 independent temporal chunks
         // (stable-diffusion.h sd_video_upscale_params_t).
         if temporal_chunk_size == 0 || !(temporal_chunk_size - 1).is_multiple_of(4) {
             return Err(VideoError::InvalidRequest(
@@ -143,7 +143,7 @@ impl VideoUpscaleRequest {
         // 0 keeps the engine default.
         if self.kind == VideoUpscaleKind::RelayVsr && !matches!(self.upscale_factor, 0 | 2 | 4) {
             return Err(VideoError::InvalidRequest(
-                "RelayVSR upscale_factor must be 0 (engine default), 2, or 4".into(),
+                "`RelayVSR` upscale_factor must be 0 (engine default), 2, or 4".into(),
             ));
         }
         Ok(ValidatedVideoUpscale {
@@ -167,12 +167,12 @@ pub struct ClipSpan {
     pub start: usize,
     /// Number of source frames in the clip.
     pub len: usize,
-    /// Frames padded by repeating the last source frame (SeedVR2 chunk
+    /// Frames padded by repeating the last source frame (`SeedVR2` chunk
     /// alignment); dropped again when results are concatenated.
     pub padding: usize,
 }
 
-/// Round a frame count up to the next SeedVR2 chunk length (1 or 4n+1).
+/// Round a frame count up to the next `SeedVR2` chunk length (1 or 4n+1).
 #[must_use]
 pub fn align_chunk_frames(frames: u32) -> u32 {
     if frames <= 1 {
@@ -183,8 +183,8 @@ pub fn align_chunk_frames(frames: u32) -> u32 {
 }
 
 /// Split `frame_count` frames into non-overlapping clips of at most
-/// `clip_frames`. For SeedVR2 (`align_last`) the final clip is padded to
-/// the next 1-or-4n+1 length; RelayVSR keeps the remainder as-is.
+/// `clip_frames`. For `SeedVR2` (`align_last`) the final clip is padded to
+/// the next 1-or-4n+1 length; `RelayVSR` keeps the remainder as-is.
 #[must_use]
 pub fn plan_clips(frame_count: usize, clip_frames: u32, align_last: bool) -> Vec<ClipSpan> {
     let clip_frames = clip_frames.max(1) as usize;
@@ -339,7 +339,7 @@ pub const VIDEO_LATENT_CHANNELS: u32 = 16;
 /// Activation multiplier `k` in the video-upscale VRAM estimate.
 ///
 /// UNMEASURED: no real `SeedVR2`/`RelayVSR` run exists in this tree, so this
-/// is a conservative placeholder covering DiT + VAE overlap, not a
+/// is a conservative placeholder covering `DiT` + VAE overlap, not a
 /// calibration. Re-measure with one real run before treating it as exact.
 pub const VIDEO_UPSCALE_ACTIVATION_K: u32 = 6;
 
@@ -347,8 +347,8 @@ pub const VIDEO_UPSCALE_ACTIVATION_K: u32 = 6;
 /// `weight_bytes + k * chunk_frames * (out_w / 16) * (out_h / 16) * C_latent * 4`.
 ///
 /// The weight term is the file size of the loaded checkpoint(s); the
-/// activation term scales with the vendor chunk (SeedVR2 `temporal_chunk_size`
-/// or RelayVSR `window_size`) and the output latent grid. Integer math only,
+/// activation term scales with the vendor chunk (`SeedVR2` `temporal_chunk_size`
+/// or `RelayVSR` `window_size`) and the output latent grid. Integer math only,
 /// saturating at `u64::MAX`.
 #[must_use]
 pub fn video_upscale_vram_bytes(
@@ -368,8 +368,8 @@ pub fn video_upscale_vram_bytes(
     weight_bytes.saturating_add(activations)
 }
 
-/// RelayVSR pair variant: the weight term is `wan_bytes + flash_bytes` and
-/// the activation term uses the reference window instead of a SeedVR2 chunk.
+/// `RelayVSR` pair variant: the weight term is `wan_bytes + flash_bytes` and
+/// the activation term uses the reference window instead of a `SeedVR2` chunk.
 #[must_use]
 pub fn relay_vsr_vram_bytes(
     wan_bytes: u64,
@@ -514,6 +514,8 @@ pub fn upscale_video(
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     fn frame(width: u32, height: u32) -> ClipFrame {
         ClipFrame {
             width,
@@ -692,15 +694,14 @@ mod tests {
 
     #[test]
     fn cancel_semantics_distinguish_vendor_from_stub() {
-        assert!(!UpscaleCancelSemantics::VENDOR.interruptible);
-        assert_eq!(
-            UpscaleCancelSemantics::VENDOR.granularity,
-            CancelGranularity::BetweenClips
-        );
-        assert_eq!(
-            StubVideoUpscaler.cancel_semantics(),
-            UpscaleCancelSemantics::PER_FRAME
-        );
+        let semantics = [
+            UpscaleCancelSemantics::VENDOR,
+            UpscaleCancelSemantics::PER_FRAME,
+        ];
+        assert!(!semantics[0].interruptible);
+        assert_eq!(semantics[0].granularity, CancelGranularity::BetweenClips);
+        assert!(semantics[1].interruptible);
+        assert_eq!(StubVideoUpscaler.cancel_semantics(), semantics[1]);
     }
 
     #[test]

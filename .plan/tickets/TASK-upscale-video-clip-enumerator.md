@@ -25,10 +25,12 @@ Build frames x chunks clip enumerator at route/orchestration layer: split input 
 - [x] Documentation updated
 
 **Outcome:** `video_upscale::upscale_video_chain` splits the frame list with
-`plan_clips` (SeedVR2 temporal chunks, tail padded to 1-or-4n+1 and dropped
-after; RelayVSR windows), runs one `SdPipeline::upscale_video` call per clip,
-maps per-clip progress onto the whole sequence and concatenates in order. A
-cancel before or between clips discards the partial result and answers
-`SdError::Cancelled`; a backend that polls per frame can cancel inside a clip
-(the stub does), the vendor call cannot. Three tests cover concatenation and
-padding, cancel between clips and the RelayVSR window path.
+`plan_clips` (`SeedVR2` temporal chunks, tail padded to 1-or-4n+1 and dropped
+after; `RelayVSR` windows), runs one `VideoUpscaleBackend::upscale_clip` call
+per clip over the entry seam from `TASK-upscale-video-entry`, maps per-clip
+progress onto the whole sequence and concatenates in order. A cancel before
+or between clips discards the partial result and answers
+`VideoError::Cancelled`; a backend that polls per frame can cancel inside a
+clip (`StubVideoUpscaler` does), the vendor call cannot. Tests cover
+concatenation and padding, cancel between clips, the `RelayVSR` window path
+and the clip plan.

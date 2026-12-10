@@ -46,6 +46,13 @@ nothing is downloaded.
   cancel-before-start); clippy `-D warnings` clean in both modes;
   fmt clean.
 
+**Chain follow-up (2026-12-11):** the clip enumerator, sidecar, VRAM and
+cancel tickets landed on top of this seam without changing it
+(`upscale_video_chain` + `VideoUpscaleBackend` in the same module,
+`HiresRecord.video` + `write_video_upscale_bundle` in the server,
+frame-scaled VRAM branch, and `UpscaleCancelSemantics`). The entry
+remains Done.
+
 **Acceptance Criteria:**
 
 - [x] Implementation complete
