@@ -937,7 +937,7 @@ mod tests {
     #[test]
     fn detection_never_panics_and_never_invents_vram() {
         let profile = detect_local_machine_profile();
-        assert!(!profile.cpu_arch.is_empty());
+        assert_ne!(profile.cpu_arch, "");
         // No sysfs/env VRAM probe can assert a byte count: only the override
         // hook may, and this test runs without it.
         if std::env::var("HONKBOX_FIT_VRAM_BYTES").is_err() {
