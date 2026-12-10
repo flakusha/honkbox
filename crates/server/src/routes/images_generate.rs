@@ -892,6 +892,24 @@ pub(crate) async fn post_images_generations(
     if let Some(response) = upscaler_refusal {
         return response;
     }
+    // Upscaler license gate (TASK-upscale-license-manifest): the resolved
+    // weight rides the same opt-in policy as the base model below. The two
+    // landed ESRGAN rows resolve to BSD-3-Clause records; an unlisted local
+    // file falls back to the gate's never-refused local-only record.
+    if upscaler_path.is_some()
+        && let Some(slug) = req
+            .hires_fix
+            .as_ref()
+            .and_then(|hires| hires.upscaler.as_deref())
+        && let Err(refusal) =
+            crate::catalog::license_gate::gate(slug, &catalog, crate::config::licenses())
+    {
+        return super::openai_error_response(
+            LicenseRefusal::status(),
+            refusal.message(),
+            Some(refusal.code()),
+        );
+    }
     if let Some(fix) = hires.as_mut() {
         fix.upscaler_model = upscaler_path;
     }

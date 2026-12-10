@@ -207,3 +207,27 @@ fn output_sorted_with_envelope() {
     ids.sort_unstable();
     assert_eq!(ids, sorted);
 }
+
+/// Upscaler license-manifest gate (TASK-upscale-license-manifest): the two
+/// landed ESRGAN rows resolve by (kind, file name) with BSD-3-Clause
+/// attribution; an unlisted weight has no record (local-only path, never a
+/// curated grant).
+#[test]
+fn upscaler_license_rows_key_on_landed_manifest() {
+    for file in ["RealESRGAN_x4plus.pth", "RealESRGAN_x4plus_anime_6B.pth"] {
+        let record = licenses::record_for_entry("upscaler", file)
+            .unwrap_or_else(|| panic!("upscaler row for {file} must resolve"));
+        assert_eq!(record.license, "BSD-3-Clause", "license for {file}");
+        assert!(
+            record
+                .attribution_text
+                .as_deref()
+                .is_some_and(|text| text.contains("Real-ESRGAN")),
+            "attribution for {file}"
+        );
+    }
+    assert!(
+        licenses::record_for_entry("upscaler", "UnlistedUpscaler_v9.pth").is_none(),
+        "unlisted upscaler must have no curated record"
+    );
+}
