@@ -3035,7 +3035,7 @@
             }
           },
           "409": {
-            "description": "Model is resident, pinned, or busy; unload it first",
+            "description": "Model is resident, pinned, busy, or held by a live residency lease; unload it first",
             "content": {
               "application/json": {
                 "schema": {
@@ -3125,7 +3125,7 @@
             }
           },
           "409": {
-            "description": "Model is pinned; explicit refusal"
+            "description": "Model is pinned or held by a live residency lease; explicit refusal"
           }
         }
       }
@@ -5559,6 +5559,17 @@
               }
             ]
           },
+          "provenance": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CapabilitiesProvenance",
+                "description": "Offline model provenance surface (`TASK-model-provenance-contract`)."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "queue": {
             "$ref": "#/components/schemas/QueueCapabilities",
             "description": "Resource-ledger admission knobs a client needs to plan retries:\nper-kind queue caps, the queue wait bound, and the `Retry-After`\nhint the server's 429s carry."
@@ -5643,6 +5654,57 @@
                 "type": "null"
               }
             ]
+          }
+        }
+      },
+      "CapabilitiesProvenance": {
+        "type": "object",
+        "description": "Provenance surface advertisement (`Capabilities::provenance`): the\nschema/probe versions in effect and the closed vocabularies the per-entry\n`ModelProvenance` block uses, so clients can decode additive fields\nwithout guessing. Additive optional field per the version policy above.",
+        "required": [
+          "schema_version",
+          "probe_version",
+          "identity_statuses",
+          "confidence_levels",
+          "policy_results",
+          "enforced_for_curated_bundling"
+        ],
+        "properties": {
+          "confidence_levels": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "`ModelConfidence` vocabulary."
+          },
+          "enforced_for_curated_bundling": {
+            "type": "boolean",
+            "description": "Whether curated/bundle paths refuse unknown/ambiguous provenance\nwith a named `model_provenance_*` error."
+          },
+          "identity_statuses": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "`ModelIdentityStatus` vocabulary."
+          },
+          "policy_results": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "`ModelProvenancePolicyResult` vocabulary."
+          },
+          "probe_version": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Version of the header/path probe logic.",
+            "minimum": 0
+          },
+          "schema_version": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Version of the persisted provenance record shape.",
+            "minimum": 0
           }
         }
       },
@@ -10586,6 +10648,17 @@
             "type": "string",
             "description": "Absolute path to the weight file."
           },
+          "provenance": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ModelProvenance",
+                "description": "Offline identity and license provenance (`TASK-model-provenance-contract`);\nabsent for local-only files the probe never verdicted."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "slug": {
             "type": "string",
             "description": "Registry slug (`llm:…` / `comfy:…`), always present regardless of `id`."
@@ -10638,6 +10711,16 @@
             "description": "Registry slug of this individual part."
           }
         }
+      },
+      "ModelConfidence": {
+        "type": "string",
+        "description": "Evidence-strength vocabulary for `ModelProvenance::confidence`.",
+        "enum": [
+          "high",
+          "medium",
+          "low",
+          "unknown"
+        ]
       },
       "ModelDeleteResult": {
         "type": "object",
@@ -10800,6 +10883,15 @@
           }
         }
       },
+      "ModelIdentityStatus": {
+        "type": "string",
+        "description": "Identity verdict vocabulary for `ModelProvenance::identity_status`.",
+        "enum": [
+          "identified",
+          "ambiguous",
+          "unknown"
+        ]
+      },
       "ModelKind": {
         "type": "string",
         "description": "Model modality as discovered on disk (`GET /v1/models` entries). Mirrors\nthe registry's on-disk kinds.",
@@ -10897,6 +10989,314 @@
             "description": "Produced output content kinds (`text`, `image`, `audio`)."
           }
         }
+      },
+      "ModelProvenance": {
+        "type": "object",
+        "description": "Additive per-entry provenance projection (`GET /v1/models`): the offline\nregistry verdict plus locally curated license facts. `canonical_hash`\ncovers everything except the volatile `probed_at`/`download_id`.",
+        "required": [
+          "schema_version",
+          "probe_version",
+          "probed_at",
+          "stale",
+          "file_size",
+          "provider",
+          "identity_status",
+          "confidence",
+          "reason_code",
+          "evidence_sources",
+          "components",
+          "canonical_hash"
+        ],
+        "properties": {
+          "architecture": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Architecture declared by the file header."
+          },
+          "base_model": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Raw base-model tag from the header (a family hint, never identity)."
+          },
+          "canonical_hash": {
+            "type": "string",
+            "description": "`SHA-256` over the canonical projection: the verdict, immutable\nevidence, component digests, schema/probe/gate versions and policy\nresult — excluding `probed_at` and `download_id`."
+          },
+          "components": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ModelProvenanceComponent"
+            },
+            "description": "Component/base edges with their license bindings."
+          },
+          "confidence": {
+            "$ref": "#/components/schemas/ModelConfidence",
+            "description": "Evidence strength."
+          },
+          "declared_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Name declared by the file header."
+          },
+          "download_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Download record id, when the file came from a managed download;\nexcluded from the canonical projection."
+          },
+          "evidence_sources": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Sorted evidence tokens supporting the verdict."
+          },
+          "file_sha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Verified digest, only when actually verified or locally supplied by\ntrusted metadata; never derived from a name or header."
+          },
+          "file_size": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Probed file size in bytes.",
+            "minimum": 0
+          },
+          "identity_status": {
+            "$ref": "#/components/schemas/ModelIdentityStatus",
+            "description": "Identity verdict."
+          },
+          "policy": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ModelProvenancePolicy",
+                "description": "Structured policy evaluation, when a curated record applies."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "probe_version": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Version of the header/path probe logic.",
+            "minimum": 0
+          },
+          "probed_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Probe time (unix seconds); excluded from the canonical projection.",
+            "minimum": 0
+          },
+          "provider": {
+            "type": "string",
+            "description": "Source provider (`hf`, `user_supplied`, ...)."
+          },
+          "reason_code": {
+            "type": "string",
+            "description": "Stable machine-readable reason for the verdict."
+          },
+          "repo_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Upstream repository id, when the path shape reveals one."
+          },
+          "revision": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Upstream revision, when the path shape reveals one."
+          },
+          "schema_version": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Version of the persisted provenance record shape.",
+            "minimum": 0
+          },
+          "source_path": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "File path within the upstream revision."
+          },
+          "source_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Redacted source `URL` (userinfo/query credentials stripped)."
+          },
+          "stale": {
+            "type": "boolean",
+            "description": "`true` when the verdict is served from cache while the file is\noffline-absent; a fresh scan never serves a stale verdict."
+          }
+        }
+      },
+      "ModelProvenanceComponent": {
+        "type": "object",
+        "description": "One component/base edge attached to a provenance record.",
+        "required": [
+          "slug",
+          "role",
+          "relation",
+          "required"
+        ],
+        "properties": {
+          "license": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Child's own license binding, when curated."
+          },
+          "relation": {
+            "$ref": "#/components/schemas/ModelProvenanceRelation",
+            "description": "Edge from this entry to the child artifact."
+          },
+          "required": {
+            "type": "boolean",
+            "description": "Whether the composite cannot serve without it."
+          },
+          "revision": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Child revision, when the evidence supplies one."
+          },
+          "role": {
+            "type": "string",
+            "description": "Pipeline role (`text_encoder`, `vae`, `tokenizer`, ...)."
+          },
+          "sha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Verified child digest, when one exists locally."
+          },
+          "slug": {
+            "type": "string",
+            "description": "Registry slug of the child artifact."
+          }
+        }
+      },
+      "ModelProvenancePolicy": {
+        "type": "object",
+        "description": "Persisted serving-policy evaluation for one entry: the license registry\nfacts plus the operator's structured declaration, judged by the same\ngate the serving routes use.",
+        "required": [
+          "gate_version",
+          "registry_version",
+          "evaluated_hash",
+          "commercial_posture",
+          "result"
+        ],
+        "properties": {
+          "authorization": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Operator-declared authorization, when one is configured."
+          },
+          "commercial_posture": {
+            "type": "string",
+            "description": "Whether the deployment serves commercial traffic."
+          },
+          "evaluated_hash": {
+            "type": "string",
+            "description": "`SHA-256` over the canonical license-record projection evaluated."
+          },
+          "gate_version": {
+            "type": "string",
+            "description": "Version of the gate implementation that produced the verdict."
+          },
+          "license": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Curated license identifier."
+          },
+          "license_sha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`SHA-256` of the exact license-document bytes, only when those bytes\nare locally curated; never fetched, so always `null` today."
+          },
+          "license_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Human-readable terms `URL` from the curated record."
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Stable reason for the verdict; `None` when `allowed`."
+          },
+          "registry_version": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Version of the curated license registry the record came from.",
+            "minimum": 0
+          },
+          "result": {
+            "$ref": "#/components/schemas/ModelProvenancePolicyResult",
+            "description": "The structured verdict."
+          },
+          "revenue_band": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Operator-declared annual revenue band, when one is configured."
+          },
+          "territory": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Operator-declared jurisdiction, when one is configured."
+          }
+        }
+      },
+      "ModelProvenancePolicyResult": {
+        "type": "string",
+        "description": "Structured policy verdict vocabulary (`allowed` | `refused` | `unknown`).",
+        "enum": [
+          "allowed",
+          "refused",
+          "unknown"
+        ]
+      },
+      "ModelProvenanceRelation": {
+        "type": "string",
+        "description": "Component/base edge vocabulary (`TASK-model-provenance-contract`).",
+        "enum": [
+          "derived_from",
+          "component_of",
+          "projector_for",
+          "adapter_for"
+        ]
       },
       "ModelRunMode": {
         "type": "string",

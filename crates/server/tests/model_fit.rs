@@ -102,6 +102,7 @@ fn entry_with(id: &str, slug: &str, bytes: u64) -> ModelCatalogEntry {
         path: format!("/models/{slug}"),
         bytes,
         metadata: None,
+        provenance: None,
         components: Vec::new(),
     }
 }

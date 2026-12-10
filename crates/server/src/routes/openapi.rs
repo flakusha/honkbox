@@ -12,8 +12,8 @@ use honkbox_api_types::{
     BlockDescriptorList, BlockEffect, BlockLimits, BlockPortType, BlockRef, BlockRequirement,
     BlockValue, BlockVerification, BlockVerificationState, CancelCheckpointClass,
     CancelCheckpointRow, CancelCheckpointsCapability, CancelDisposition, Capabilities,
-    CatalogEntry, CatalogList, CatalogLocal, ChatMessage, ChatRequest, ChatResponse, ChatRole,
-    ChatTool, ComfyUiHistory, ComfyUiProgress, ComfyUiQueue, ComfyUiStatus,
+    CapabilitiesProvenance, CatalogEntry, CatalogList, CatalogLocal, ChatMessage, ChatRequest,
+    ChatResponse, ChatRole, ChatTool, ComfyUiHistory, ComfyUiProgress, ComfyUiQueue, ComfyUiStatus,
     CommandBlocksCapability, CommandInput, CommandOptimization, CommandPlan, CommandPlanBoundInput,
     CommandPlanDescriptor, CommandPlanInput, CommandPlanNamedOutput, CommandPlanOutput,
     CommandPlanPolicy, CommandPlanReason, CommandPlanReasonCode, CommandPlanRequest,
@@ -35,9 +35,11 @@ use honkbox_api_types::{
     LlamaCacheStatus, LocationPanoramaAccepted, LocationPanoramaManifest, LocationPanoramaRequest,
     MachineHardwareProfile, ManagedApp, ManagedAppList, MemoryCapacity, MemoryGpu, MemoryInfo,
     MeshExternalCapability, ModelCapabilities, ModelCatalog, ModelCatalogEntry, ModelComponent,
-    ModelDeleteResult, ModelFitCatalog, ModelFitConfidence, ModelFitLevel, ModelFitReport,
-    ModelKind, ModelMetadata, ModelModalities, ModelRunMode, NamedFunction, NsfwAnnotation,
-    NsfwCapability, OcrEngineMeta, OcrIngestMode, OcrIngestRequest, OcrJobAccepted, OcrPage,
+    ModelConfidence, ModelDeleteResult, ModelFitCatalog, ModelFitConfidence, ModelFitLevel,
+    ModelFitReport, ModelIdentityStatus, ModelKind, ModelMetadata, ModelModalities,
+    ModelProvenance, ModelProvenanceComponent, ModelProvenancePolicy, ModelProvenancePolicyResult,
+    ModelProvenanceRelation, ModelRunMode, NamedFunction, NsfwAnnotation, NsfwCapability,
+    OcrEngineMeta, OcrIngestMode, OcrIngestRequest, OcrJobAccepted, OcrPage,
     OcrRecognitionCapability, OcrRegion, OcrResult, OpenAiChatCompletion, OpenAiChatRequest,
     OpenAiChoice, OpenAiChunk, OpenAiChunkChoice, OpenAiDelta, OpenAiError, OpenAiUsage,
     OpenScadEngine, OpenScadJobAccepted, OpenScadJobCompletion, OpenScadJobCompletionArtifact,
@@ -56,23 +58,9 @@ use honkbox_api_types::{
     ToolCallingCapability, ToolChoiceSpec, ToolType, Transcript, TranscriptSegment,
     TranscriptionText, TranscriptionVerbose, UnloadAllResult, UnloadResult, Version, VisionFeature,
     VlmOcrProfile, Voice, VoiceHold, VoiceList,
-    OcrIngestMode, OcrIngestRequest, OcrJobAccepted, OcrPage, OcrRecognitionCapability, OcrRegion,
-    CancelCheckpointsCapability, CancelDisposition, Capabilities, CapabilitiesProvenance,
-    ModelProvenanceRelation, NamedFunction, NsfwAnnotation, NsfwCapability, OcrEngineMeta,
-    ModelDeleteResult, ModelIdentityStatus, ModelKind, ModelMetadata, ModelModalities,
-    ManagedApp, ManagedAppList, MemoryCapacity, MemoryGpu, MemoryInfo, MeshExternalCapability,
-    ModelProvenance, ModelProvenanceComponent, ModelProvenancePolicy, ModelProvenancePolicyResult,
-    OcrResult, OpenAiChatCompletion, OpenAiChatRequest, OpenAiChoice, OpenAiChunk,
-    ModelCapabilities, ModelCatalog, ModelCatalogEntry, ModelComponent, ModelConfidence,
-    OpenAiChunkChoice, OpenAiDelta, OpenAiError, OpenAiUsage, OpenScadEngine, OpenScadJobAccepted,
 };
 use rust_embed::Embed;
 use utoipa::OpenApi;
-
-
-// The derive consumes every handler's generated `__path_*` symbol.
-#[allow(clippy::wildcard_imports)]
-};
 
 /// Compile-time UI bundle (release always embeds; dev serves from disk instead).
 #[derive(Embed)]

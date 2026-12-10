@@ -1424,13 +1424,11 @@ export type ModelComponent = {
 };
 export type ModelIdentityStatus = "identified" | "ambiguous" | "unknown";
 export type ModelConfidence = "high" | "medium" | "low" | "unknown";
-
 export type ModelProvenanceRelation =
   | "derived_from"
   | "component_of"
   | "projector_for"
   | "adapter_for";
-
 export type ModelProvenanceComponent = {
   /**
    * Registry slug of the child artifact.
@@ -1462,7 +1460,6 @@ export type ModelProvenanceComponent = {
   license?: string | null;
 };
 export type ModelProvenancePolicyResult = "allowed" | "refused" | "unknown";
-
 export type ModelProvenancePolicy = {
   /**
    * Version of the gate implementation that produced the verdict.
@@ -1514,7 +1511,6 @@ export type ModelProvenancePolicy = {
    */
   license_sha256?: string | null;
 };
-
 export type ModelProvenance = {
   /**
    * Version of the persisted provenance record shape.
@@ -1636,7 +1632,6 @@ export type ModelCatalog = {
   data: Array<ModelCatalogEntry>;
 };
 export type AcceleratorKind = "cuda" | "rocm" | "metal" | "vulkan" | "cpu_only" | "unknown";
-
 export type MachineHardwareProfile = {
   /**
    * Total physical RAM in bytes; `null` when unmeasurable.
@@ -1671,7 +1666,6 @@ export type MachineHardwareProfile = {
 export type ModelFitLevel = "perfect" | "good" | "marginal" | "too_tight" | "unknown";
 export type ModelRunMode = "gpu" | "moe_offload" | "cpu_gpu" | "cpu" | "unknown";
 export type ModelFitConfidence = "measured" | "estimated" | "unknown";
-
 export type ModelFitReport = {
   /**
    * Registry slug analyzed.
@@ -1725,7 +1719,6 @@ export type ModelFitReport = {
    */
   reasons: Array<string>;
 };
-
 export type ModelFitCatalog = {
   /**
    * The machine the reports were computed against.
@@ -2642,7 +2635,6 @@ export type Capabilities = {
    */
   provenance: CapabilitiesProvenance | null;
 };
-
 export type CapabilitiesProvenance = {
   /**
    * Version of the persisted provenance record shape.
