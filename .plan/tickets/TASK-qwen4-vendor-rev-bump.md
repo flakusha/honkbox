@@ -3,11 +3,15 @@
 Status: proposed
 Priority: P0
 Epic: epic-qwen4-support
-Owner: unassigned
+Owner: vendor-ledger owner (operator-confirmed 2026-12-11)
 Acceptance: `vendor.manifest.toml` pins an upstream llama.cpp git rev ≥ `74e7f44` (v1.1.1, PR #33626) instead of the crates.io `llama-cpp-sys-4` 0.12.0 tarball; the vendor patch stack regenerates and converges (`0000` C-ABI patch first, `1000` mtmd vendor-hash link patch re-verified, `2000` whisper localizations unaffected); the workspace builds Vulkan and existing LLM smoke passes with a Qwen3.5 GGUF unchanged.
 Verification: `bun scripts/vendor-patches.ts sync --dry-run`, `cargo build --locked -p honkbox-server`, `bun run test:server`, `cargo test --locked -p honkbox-llm-worker`, one lavapipe smoke build
 Links: `.tmp/research/qwen4-support-2026-12-05.md` §3 (crate bump is NOT the path) + §6 item 1; https://github.com/ggml-org/llama.cpp/pull/33626 (merged 2026-12-03 18:18:55Z as `74e7f44`); v1.1.1 via https://newreleases.io/project/github/ggml-org/llama.cpp/release/v1.1.1; `vendor.manifest.toml:41-62`; prior bump process `TASK-vendor-llama-cpp-sys-bump-0.12.0.md`
 Resources: `vendor/` re-sync (`rm -rf vendor/` + sync); GLSL build cost discipline per `AGENTS.md` glslc slot limiter; crates.io `llama-cpp-sys-4` 0.12.0 confirmed latest (API check 2026-12-05), so the rev move is mandatory, not optional
+## Pre-bump record (checklist step 1, operator-confirmed 2026-12-11)
+
+- Owner: vendor-ledger owner. Approver: operator. Trigger: family-watch tickets or a blocking arch gap (this ticket's case-40 gap is the trigger).
+- Old-pin baseline: `bun scripts/vendor-patches.ts sync` converged 19/19 on 2026-12-11; patch ledger blob SHAs recorded in `.tmp/intercom/FIXED-qwen4-bump-prep-2026-12-11.md` (gitignored scratch, not committed).
 
 ## Change
 
