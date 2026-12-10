@@ -114,6 +114,7 @@ fn stub_loader() -> LlmLoader {
 
 fn entry(id: &str, slug: &str) -> ModelCatalogEntry {
     ModelCatalogEntry {
+        provenance: None,
         aliases: Vec::new(),
         modality: honkbox_api_types::ModelModalities::empty(),
         id: id.to_owned(),
