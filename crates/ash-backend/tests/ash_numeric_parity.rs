@@ -40,24 +40,24 @@ const FIXTURE_EDGE: u32 = 8;
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Band {
     /// `||ash - sd_cpp||_2 / ||sd_cpp||_2` over normalized RGB samples.
-    rel_l2_max: Option<f64>,
+    rel_l2_cap: Option<f64>,
     /// `max |ash - sd_cpp|` over normalized RGB samples.
-    max_abs_max: Option<f64>,
+    max_abs_cap: Option<f64>,
     /// Mean squared error over normalized RGB samples.
-    mse_max: Option<f64>,
+    mse_cap: Option<f64>,
     /// `KLD(ash || sd_cpp)` over smoothed 256-bin RGB intensity histograms,
     /// in nats.
-    kld_max: Option<f64>,
+    kld_cap: Option<f64>,
 }
 
 /// Family SD 1.5, scope ash-GPU vs sd.cpp-CPU, fixture 8x8 / one step.
 /// UNSET until fixed against the pinned reference: the first recorded run
 /// prints the measured metrics each bound is set from.
 const SD15_GPU_VS_CPP_CPU: Band = Band {
-    rel_l2_max: None,
-    max_abs_max: None,
-    mse_max: None,
-    kld_max: None,
+    rel_l2_cap: None,
+    max_abs_cap: None,
+    mse_cap: None,
+    kld_cap: None,
 };
 
 /// Measured distances between the ash output and the sd.cpp reference.
@@ -170,10 +170,10 @@ fn measure(actual: &GeneratedImage, reference: &GeneratedImage) -> Metrics {
 /// always by its constant, so loosening is a deliberate edit of that band.
 fn check(metrics: &Metrics, band: Band, band_name: &str) -> Result<(), String> {
     let bounds = [
-        ("rel_l2_max", band.rel_l2_max, metrics.rel_l2),
-        ("max_abs_max", band.max_abs_max, metrics.max_abs),
-        ("mse_max", band.mse_max, metrics.mse),
-        ("kld_max", band.kld_max, metrics.kld),
+        ("rel_l2_cap", band.rel_l2_cap, metrics.rel_l2),
+        ("max_abs_cap", band.max_abs_cap, metrics.max_abs),
+        ("mse_cap", band.mse_cap, metrics.mse),
+        ("kld_cap", band.kld_cap, metrics.kld),
     ];
     for (bound, limit, value) in bounds {
         let Some(limit) = limit else {
@@ -321,19 +321,19 @@ fn band_verdict_names_the_breached_bound() {
         kld: 0.1,
     };
     let open = Band {
-        rel_l2_max: Some(1.0),
-        max_abs_max: Some(0.5),
-        mse_max: Some(0.02),
-        kld_max: Some(0.2),
+        rel_l2_cap: Some(1.0),
+        max_abs_cap: Some(0.5),
+        mse_cap: Some(0.02),
+        kld_cap: Some(0.2),
     };
     assert_eq!(check(&metrics, open, "BAND"), Ok(()));
     let tight = Band {
-        mse_max: Some(0.005),
+        mse_cap: Some(0.005),
         ..open
     };
     let verdict = check(&metrics, tight, "BAND").expect_err("breach");
     assert!(
-        verdict.contains("BAND.mse_max") && verdict.contains("BREACHED"),
+        verdict.contains("BAND.mse_cap") && verdict.contains("BREACHED"),
         "{verdict}"
     );
     let broken = Metrics {
@@ -342,7 +342,7 @@ fn band_verdict_names_the_breached_bound() {
     };
     let verdict = check(&broken, open, "BAND").expect_err("non-finite");
     assert!(
-        verdict.contains("BAND.mse_max") && verdict.contains("BREACHED"),
+        verdict.contains("BAND.mse_cap") && verdict.contains("BREACHED"),
         "{verdict}"
     );
 }
@@ -360,15 +360,15 @@ fn unset_band_never_passes() {
     let verdict =
         check(&metrics, SD15_GPU_VS_CPP_CPU, "SD15_GPU_VS_CPP_CPU").expect_err("unset band");
     assert!(
-        verdict.contains("SD15_GPU_VS_CPP_CPU.rel_l2_max is UNSET"),
+        verdict.contains("SD15_GPU_VS_CPP_CPU.rel_l2_cap is UNSET"),
         "{verdict}"
     );
     let partly = Band {
-        rel_l2_max: Some(1.0),
+        rel_l2_cap: Some(1.0),
         ..SD15_GPU_VS_CPP_CPU
     };
     let verdict = check(&metrics, partly, "PARTLY").expect_err("still unset");
-    assert!(verdict.contains("PARTLY.max_abs_max is UNSET"), "{verdict}");
+    assert!(verdict.contains("PARTLY.max_abs_cap is UNSET"), "{verdict}");
 }
 
 /// Opt-in real comparison: skips cleanly without `HONKBOX_ASH_PARITY_MODEL`,

@@ -105,11 +105,14 @@ fn record(values: &[f32]) -> Record {
         }
         hasher.update(&bytes);
     }
-    let sha256: String = hasher
+    let sha256 = hasher
         .finalize()
         .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
+        .fold(String::with_capacity(64), |mut hex, byte| {
+            use std::fmt::Write as _;
+            let _ = write!(hex, "{byte:02x}");
+            hex
+        });
     let count = values.len() as f64;
     let mean = values.iter().map(|&value| f64::from(value)).sum::<f64>() / count;
     let spread = values
@@ -144,13 +147,10 @@ fn first_divergence<'a>(
 ) -> Option<String> {
     let total = run.len();
     for (index, (key, values)) in run.enumerate() {
-        let want = match golden.get(index) {
-            Some(want) => want,
-            None => {
-                return Some(format!(
-                    "level \"second-cross-attn\": tensor {index} \"{key}\" has no golden"
-                ));
-            }
+        let Some(want) = golden.get(index) else {
+            return Some(format!(
+                "level \"second-cross-attn\": tensor {index} \"{key}\" has no golden"
+            ));
         };
         if want.key != key {
             return Some(format!(

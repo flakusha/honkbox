@@ -58,6 +58,7 @@ impl TurboConfig {
 
 /// Exponential dynamic shift of a flow time `t` in `(0, 1]` at the distilled
 /// `mu`: `exp(mu) / (exp(mu) + (1 / t - 1))`.
+#[allow(clippy::cast_possible_truncation)] // f32 sigma grid, checked against f64 pins
 fn time_shift(t: f32) -> f32 {
     // f64 intermediate: the terminal `t == 1` sample must land on exactly 1.0
     // in f32, which `(weight + 1.0) - 1.0` rounding in f32 would miss.

@@ -175,10 +175,10 @@ fn reference_run(
     for visit in &schedule.visits {
         let layer = &layers[visit.layer];
         if visit.layer == PRELUDE_END - 1 {
-            prelude = current.clone();
+            prelude.clone_from(&current);
         }
         if visit.pass.is_some() && visit.layer == CORE_START {
-            current = prelude.clone();
+            current.clone_from(&prelude);
             bank.clear();
             if let Some(pass) = visit.pass
                 && pass > 0
@@ -217,8 +217,8 @@ fn reference_run(
         current = out;
         traces.push(current.clone());
         if visit.pass.is_some() && visit.layer == CORE_END - 1 {
-            previous_bank = bank.clone();
-            previous_output = current.clone();
+            previous_bank.clone_from(&bank);
+            previous_output.clone_from(&current);
         }
     }
     (traces, slots, previous_bank)

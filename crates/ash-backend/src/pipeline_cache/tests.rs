@@ -92,7 +92,7 @@ fn store_then_load_and_a_failed_store_keeps_the_old_blob() {
         })
         .collect::<Vec<_>>();
     assert_eq!(entries, [me.file_name()], "no .part file is left behind");
-    let blocked = dir.join(&me.file_name());
+    let blocked = dir.join(me.file_name());
     // A directory where the blob belongs makes the atomic rename fail. The
     // stored blob occupies that path, so clear it first.
     std::fs::remove_file(&blocked).expect("clear the stored blob");
@@ -149,7 +149,7 @@ fn timed_reports_the_kernel_and_the_cache_state() {
     }));
     let value = timed("softmax", 12, true, || 7);
     assert_eq!(value, 7, "the creation's own result passes through");
-    let _ = timed("matmul", 30, false, || ());
+    timed("matmul", 30, false, || {});
     assert_eq!(SEEN.load(Ordering::SeqCst), 2);
     let names = NAMES
         .lock()

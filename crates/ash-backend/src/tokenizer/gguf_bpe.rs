@@ -416,7 +416,7 @@ mod tests {
         let partial = tokenizer(&["a"], &[&format!("{SPACE} a")], &[], &[]);
         let encoded = partial.encode(" a", 1 << 16).expect("encode");
         assert_eq!(encoded.ids, [0]);
-        assert_eq!(encoded.spans, [1..2]);
+        assert_eq!(encoded.spans, [std::ops::Range { start: 1, end: 2 }]);
     }
 
     #[test]
@@ -526,8 +526,10 @@ mod tests {
         .expect("a repeated piece is admitted");
         assert_eq!(ids(&repeated, "a"), [2]);
         assert_eq!(repeated.decode(&[0, 1, 2]).expect("decode"), "aba");
-        let mut metadata = TokenizerMetadata::default();
-        metadata.pre_tokenizer = Some(PreTokenizer::Unicode);
+        let metadata = TokenizerMetadata {
+            pre_tokenizer: Some(PreTokenizer::Unicode),
+            ..TokenizerMetadata::default()
+        };
         let override_rejected =
             Tokenizer::qwen35_bpe(BpeAsset::new(vec!["a".to_owned()], Vec::new()), metadata);
         assert_eq!(
