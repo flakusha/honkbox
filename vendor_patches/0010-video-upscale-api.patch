@@ -1,0 +1,191 @@
+--- a/vendor/diffusion-rs/src/api.rs
++++ b/vendor/diffusion-rs/src/api.rs
+@@ -56,6 +56,13 @@
+ use diffusion_rs_sys::sd_vid_gen_params_init;
+ use diffusion_rs_sys::sd_vid_gen_params_t;
+ use diffusion_rs_sys::sd_video_generation_result_t;
++use diffusion_rs_sys::free_video_upscaler_ctx;
++use diffusion_rs_sys::new_video_upscaler_ctx;
++use diffusion_rs_sys::sd_video_upscale_params_init;
++use diffusion_rs_sys::sd_video_upscale_params_t;
++use diffusion_rs_sys::sd_video_upscaler_ctx_params_init;
++use diffusion_rs_sys::sd_video_upscaler_ctx_params_t;
++use diffusion_rs_sys::upscale_video as sys_upscale_video;
+ use diffusion_rs_sys::str_to_sd_control_type;
+ use diffusion_rs_sys::upscaler_ctx_t;
+ use image::ImageBuffer;
+@@ -1841,6 +1848,174 @@
+     }
+ }
+ 
++/// Context params for video upscale (SeedVR2 / RelayVSR): the diffusion
++/// checkpoint + VAE paths are user-supplied local files; nothing is
++/// fetched. `upscale_factor` 0 lets the engine pick (SeedVR2 scale from
++/// the checkpoint; RelayVSR requires 2 or 4 matching both checkpoints).
++#[derive(Debug, Clone)]
++pub struct VideoUpscaleCtxParams {
++    /// Diffusion model checkpoint (SeedVR2 DiT or RelayVSR WAN).
++    pub diffusion_model_path: PathBuf,
++    /// Standalone VAE file.
++    pub vae_path: PathBuf,
++    /// Explicit output scale; 0 = engine default.
++    pub upscale_factor: i32,
++}
++
++/// One video-upscale call: RGBA8 frames in (converted to RGB for the
++/// engine), equal dimensions enforced here so the FFI never sees a
++/// ragged array. `window_size` is the RelayVSR reference window
++/// (vendor default 16); `temporal_chunk_size` the SeedVR2 chunk
++/// (vendor default 5, must be 1 or 4n+1).
++#[derive(Debug, Clone)]
++pub struct VideoUpscaleRequest {
++    /// Ordered input frames (RGBA8, all the same dimensions).
++    pub frames: Vec<VideoFrame>,
++    /// Frames per second (positive).
++    pub fps: i32,
++    /// RNG seed.
++    pub seed: i64,
++    /// RelayVSR reference window, endpoints included.
++    pub window_size: i32,
++    /// SeedVR2 independent temporal chunk in input frames.
++    pub temporal_chunk_size: i32,
++}
++
++/// Copy a video result into owned values and free it exactly once;
++/// shared shape with `gen_video` (frames expanded to RGBA8).
++fn take_video_result(result_out: *mut sd_video_generation_result_t) -> Result<VideoOutput, DiffusionError> {
++    unsafe {
++        let result = &*result_out;
++        let fps = result.fps;
++        let frame_count = result.frame_count.max(0) as usize;
++        let mut raw_frames = Vec::with_capacity(frame_count);
++        for index in 0..frame_count {
++            let frame = &*result.frames.add(index);
++            let byte_len = (frame.width as u64)
++                .checked_mul(frame.height as u64)
++                .and_then(|pixels| pixels.checked_mul(frame.channel as u64))
++                .and_then(|len| usize::try_from(len).ok());
++            let Some(byte_len) = byte_len else {
++                free_sd_video_generation_result(result_out);
++                return Err(DiffusionError::Forward);
++            };
++            if frame.data.is_null() {
++                free_sd_video_generation_result(result_out);
++                return Err(DiffusionError::Forward);
++            }
++            let bytes = slice::from_raw_parts(frame.data, byte_len).to_vec();
++            raw_frames.push((frame.width, frame.height, frame.channel, bytes));
++        }
++        let raw_audio = if result.audio.is_null() {
++            None
++        } else {
++            let audio = &*result.audio;
++            if audio.data.is_null() || audio.sample_count == 0 {
++                None
++            } else {
++                let count = usize::try_from(audio.sample_count).ok();
++                let Some(count) = count else {
++                    free_sd_video_generation_result(result_out);
++                    return Err(DiffusionError::Forward);
++                };
++                let samples = slice::from_raw_parts(audio.data, count).to_vec();
++                Some((audio.sample_rate, audio.channels, samples))
++            }
++        };
++        let generation_info = if result.generation_info.is_null() {
++            String::new()
++        } else {
++            CStr::from_ptr(result.generation_info).to_string_lossy().into_owned()
++        };
++        free_sd_video_generation_result(result_out);
++        if raw_frames.is_empty() {
++            return Err(DiffusionError::Forward);
++        }
++        let mut frames = Vec::with_capacity(raw_frames.len());
++        for (width, height, channel, bytes) in raw_frames {
++            let pixels = match channel {
++                3 => {
++                    let mut rgba = Vec::with_capacity(bytes.len() / 3 * 4);
++                    for rgb in bytes.chunks_exact(3) {
++                        rgba.extend_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
++                    }
++                    rgba
++                }
++                4 => bytes,
++                _ => return Err(DiffusionError::Forward),
++            };
++            frames.push(VideoFrame { width, height, pixels });
++        }
++        Ok(VideoOutput {
++            frames,
++            fps,
++            audio: raw_audio.map(|(sample_rate, channels, samples)| VideoAudio { sample_rate, channels, samples }),
++            generation_info,
++        })
++    }
++}
++
++/// Video upscale over a freshly built upscaler context (SeedVR2 first,
++/// RelayVSR window second; the engine picks by checkpoint). The vendor
++/// path has no mid-call cancel hook, so there is no cancel parameter:
++/// callers check their flag before calling. Context and result are
++/// freed exactly once on every path.
++pub fn upscale_video(
++    ctx_params: &VideoUpscaleCtxParams,
++    request: &VideoUpscaleRequest,
++) -> Result<VideoOutput, DiffusionError> {
++    let frame_count = i32::try_from(request.frames.len()).map_err(|_| DiffusionError::Forward)?;
++    let diffusion_model_path = CLibString::from(ctx_params.diffusion_model_path.to_string_lossy().as_ref());
++    let vae_path = CLibString::from(ctx_params.vae_path.to_string_lossy().as_ref());
++    unsafe {
++        let mut ctx_params_t = std::mem::zeroed::<sd_video_upscaler_ctx_params_t>();
++        sd_video_upscaler_ctx_params_init(&mut ctx_params_t);
++        ctx_params_t.diffusion_model_path = diffusion_model_path.as_ptr();
++        ctx_params_t.vae_path = vae_path.as_ptr();
++        ctx_params_t.upscale_factor = ctx_params.upscale_factor;
++        let ctx = new_video_upscaler_ctx(&ctx_params_t);
++        if ctx.is_null() {
++            return Err(DiffusionError::Forward);
++        }
++        // RGB buffers must outlive the FFI call: keep the Vec<u8>s alive
++        // in `rgb_frames` while `sd_frames` borrows them.
++        let mut rgb_frames: Vec<Vec<u8>> = Vec::with_capacity(request.frames.len());
++        for frame in &request.frames {
++            let mut rgb = Vec::with_capacity((frame.pixels.len() / 4) * 3);
++            for rgba in frame.pixels.chunks_exact(4) {
++                rgb.extend_from_slice(&rgba[..3]);
++            }
++            rgb_frames.push(rgb);
++        }
++        let sd_frames: Vec<sd_image_t> = request
++            .frames
++            .iter()
++            .zip(&rgb_frames)
++            .map(|(frame, rgb)| sd_image_t {
++                width: frame.width,
++                height: frame.height,
++                channel: 3,
++                data: rgb.as_ptr().cast_mut(),
++            })
++            .collect();
++        let mut params = std::mem::zeroed::<sd_video_upscale_params_t>();
++        sd_video_upscale_params_init(&mut params);
++        params.frames = sd_frames.as_ptr();
++        params.frame_count = frame_count;
++        params.fps = request.fps;
++        params.seed = request.seed;
++        params.window_size = request.window_size;
++        params.temporal_chunk_size = request.temporal_chunk_size;
++        let mut result_out: *mut sd_video_generation_result_t = null_mut();
++        let ok = sys_upscale_video(ctx, &params, &mut result_out);
++        free_video_upscaler_ctx(ctx);
++        if !ok || result_out.is_null() {
++            return Err(DiffusionError::Forward);
++        }
++        take_video_result(result_out)
++    }
++}
++
+ /// Parse a ControlNet type by the engine's name or alias (`none`,
+ /// `openpose`, `depth`, `scribble`, `canny`, `normal`, `segment`, `tile`,
+ /// `repaint`, plus the engine aliases like `lineart`/`hed`): `None` = the
