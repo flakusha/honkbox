@@ -91,6 +91,7 @@ function fixture(overrides: Partial<Capabilities> = {}): Capabilities {
     determinism: null,
     openapi: "/v1/openapi.json",
     models: "/v1/models",
+    provenance: null,
   };
 
   return { ...base, ...overrides };
