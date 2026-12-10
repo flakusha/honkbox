@@ -1,6 +1,6 @@
 # FEAT: Ash Krea 2 Turbo synthetic MMDiT proof
 
-Status: proposed
+Status: done
 Priority: high
 Epic: epic-ash-native-families
 Owner: unassigned
