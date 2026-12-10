@@ -105,6 +105,15 @@ appended as an LLM root. The registry understands
 `<owner>/<name>`; `hf download --local-dir` flat trees work under ordinary
 roots.
 
+Gated HuggingFace weights (for example the upscaler checkpoints) need a
+credential: pass `token_env` on `POST /v1/downloads` with the NAME of an env var
+holding the token (conventionally `HF_TOKEN`). The value is resolved only at
+fetch time, sent as a bearer header, and never stored, logged, or echoed; an
+unset variable is a fetch-time `invalid_request`. `expected_sha256` (or the
+source's published checksum) is still enforced on the fetched bytes. Without a
+token, download a gated file manually into the scanned root (for upscalers,
+`<data_dir>/models/sd/upscale_models/`) and let the registry scan pick it up.
+
 ## Curated-model VRAM budget
 
 `[models] vram_budget_bytes` sets the curated catalog's VRAM budget ceiling;

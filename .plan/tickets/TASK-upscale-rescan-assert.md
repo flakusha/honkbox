@@ -5,7 +5,7 @@
 
 <!-- markdownlint-disable MD013 MD034 MD037 MD050 -->
 
-**Status:** Not Started
+**Status:** Done
 **Priority:** low
 **Effort:** Medium
 **Caveats:** TOCTOU, security, authorization, parallelism, lock/unlock lifecycle, partial failure, rollback, stale state, data races, idempotency, observability
@@ -18,8 +18,26 @@ Assert-only: upscaler download targets land under a scanned root. Rescan hook al
 
 (fill in before starting: why this change, constraints, alternatives considered.)
 
+**Outcome:**
+
+- Verified 2026-12-11 on `feat/upscale-hf-rescan-2026-12-11`: no new wiring
+  was needed. `DownloadManager::rescan_signal` is notified on every committed
+  file (`downloads/fetch.rs`) and `routes::rescan_on_downloads` consumes it;
+  `DownloadKind::Upscaler` targets `models/sd/upscale_models`, inside the
+  managed `models/sd` ComfyUI scan root.
+- Test `upscaler_download_fires_rescan_and_registry_sees_it`
+  (`crates/server/tests/downloads.rs`): after a committed upscaler download
+  the rescan signal fires, `honkbox_registry::scan_roots` reports the file as
+  category `upscale_models` with slug
+  `comfy:upscale_models/RealESRGAN_x4plus_anime_6B.pth`, and
+  `routes::refresh_catalog` yields a `ModelKind::Upscaler` entry at the
+  downloaded path - the kind/path `resolve_upscaler` matches on (its 400/501
+  arms are already covered by `crates/server/tests/images.rs`).
+- `cargo test --locked -p honkbox-server --test downloads upscaler` EXIT 0
+  (5 passed / 0 failed).
+
 **Acceptance Criteria:**
 
-- [ ] Implementation complete
-- [ ] Tests passing
-- [ ] Documentation updated
+- [x] Implementation complete (assert-only; no wiring change)
+- [x] Tests passing
+- [x] Documentation updated (ticket Outcome; no user-facing surface changed)

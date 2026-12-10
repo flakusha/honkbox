@@ -492,6 +492,112 @@ async fn upscaler_download_lands_in_scanned_upscale_models_slot() {
     std::fs::remove_dir_all(&root).ok();
 }
 
+/// Rescan visibility (TASK-upscale-rescan-assert): a committed upscaler
+/// download fires the rescan signal, and the registry classifies the file as
+/// an `Upscaler` under the scanned `sd/upscale_models` category so the
+/// refreshed `/v1/models` catalog exposes it to `resolve_upscaler`.
+#[tokio::test]
+async fn upscaler_download_fires_rescan_and_registry_sees_it() {
+    honkbox_registry::db::set_db_override(None);
+    let root = temp_root("upscaler-rescan");
+    let body = b"upscaler-rescan-body".to_vec();
+    let payload = body.clone();
+    let server = MockServer::new(move |_| {
+        MockResponse::once(
+            200,
+            vec![
+                ("ETag".to_owned(), "\"etag-upscaler-rescan\"".to_owned()),
+                ("Accept-Ranges".to_owned(), "bytes".to_owned()),
+            ],
+            payload.clone(),
+        )
+    });
+    let mgr = manager(&root);
+    let rescan = mgr.rescan_signal();
+    let mut request = llm_request(server.url("RealESRGAN_x4plus_anime_6B.pth"));
+    request.kind = DownloadKind::Upscaler;
+    let accepted = mgr.enqueue(request).await.expect("enqueue");
+    let _ = wait_state(&mgr, &accepted.id, |s| s == &DownloadStatus::Done).await;
+    // The commit notified the loop `rescan_on_downloads` drives; a stored
+    // permit satisfies this even after the notify.
+    tokio::time::timeout(Duration::from_secs(1), rescan.notified())
+        .await
+        .expect("rescan signal fired on upscaler commit");
+    let target = target_for(
+        &root,
+        DownloadKind::Upscaler,
+        "RealESRGAN_x4plus_anime_6B.pth",
+    );
+    let roots = honkbox_registry::ModelRoots {
+        llm_dirs: Vec::new(),
+        comfyui_dirs: vec![root.join("models").join("sd")],
+        stt_dirs: Vec::new(),
+        tts_dirs: Vec::new(),
+        ocr_dirs: Vec::new(),
+    };
+    let found = honkbox_registry::scan_roots(&roots);
+    let hit = found
+        .iter()
+        .find(|m| m.path == target)
+        .expect("downloaded upscaler visible to the registry scan");
+    assert_eq!(hit.category, "upscale_models");
+    assert_eq!(
+        hit.slug,
+        "comfy:upscale_models/RealESRGAN_x4plus_anime_6B.pth"
+    );
+    let catalog = routes::refresh_catalog(&found, Some(&root), &[]).expect("refresh catalog");
+    let entry = catalog
+        .data
+        .iter()
+        .find(|e| e.path == target.to_string_lossy())
+        .expect("upscaler in the refreshed /v1/models catalog");
+    assert_eq!(entry.kind, honkbox_api_types::ModelKind::Upscaler);
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// `token_env` rides an upscaler download too (TASK-upscale-hf-token-knob):
+/// the bearer header is attached exactly once to the outbound fetch, and the
+/// sentinel value never appears in the DTO or the surviving sidecars.
+#[tokio::test]
+async fn upscaler_download_sends_token_env_bearer_without_leaking() {
+    const TOKEN_ENV: &str = "HONKBOX_DL_UPSCALER_TOKEN";
+    const SENTINEL: &str = "upscaler-sentinel-credential";
+    let root = temp_root("upscaler-token");
+    let body = b"upscaler-token-body".to_vec();
+    let payload = body.clone();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let seen_out = Arc::clone(&seen);
+    let server = MockServer::new(move |req| {
+        if let Some(auth) = req.header("authorization") {
+            seen_out.lock().expect("seen").push(auth.to_owned());
+        }
+        MockResponse::once(200, Vec::new(), payload.clone())
+    });
+    downloads::DownloadManager::set_token_env_override(TOKEN_ENV, Some(SENTINEL));
+    let mgr = manager(&root);
+    let mut request = llm_request(server.url("RealESRGAN_x4plus.pth"));
+    request.kind = DownloadKind::Upscaler;
+    request.token_env = Some(TOKEN_ENV.to_owned());
+    let accepted = mgr.enqueue(request).await.expect("enqueue");
+    let state = wait_state(&mgr, &accepted.id, |s| s == &DownloadStatus::Done).await;
+    let json = serde_json::to_string(&state).expect("state json");
+    assert!(!json.contains(SENTINEL), "sentinel leaked in DTO: {json}");
+    let target = target_for(&root, DownloadKind::Upscaler, "RealESRGAN_x4plus.pth");
+    assert_eq!(std::fs::read(&target).expect("final file"), body);
+    assert!(!with_meta(&target).exists(), "meta removed on commit");
+    if let Ok(raw) = std::fs::read_to_string(sibling(&target, ".sha256.json")) {
+        assert!(!raw.contains(SENTINEL), "sentinel leaked in sidecar: {raw}");
+    }
+    let seen = seen.lock().expect("seen").clone();
+    assert_eq!(
+        seen,
+        vec![format!("Bearer {SENTINEL}")],
+        "the bearer header is sent once, exactly as Bearer <value>"
+    );
+    downloads::DownloadManager::set_token_env_override(TOKEN_ENV, None);
+    std::fs::remove_dir_all(&root).ok();
+}
+
 /// Resume: seeded `.part` + meta ⇒ ranged GET with `Range`/`If-Range`; the
 /// 206 suffix appends and the file assembles whole.
 #[tokio::test]
