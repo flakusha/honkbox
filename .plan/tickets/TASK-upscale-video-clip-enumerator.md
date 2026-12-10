@@ -5,7 +5,7 @@
 
 <!-- markdownlint-disable MD013 MD034 MD037 MD050 -->
 
-**Status:** Not Started
+**Status:** Done
 **Priority:** medium
 **Effort:** Medium
 **Caveats:** TOCTOU, security, authorization, parallelism, lock/unlock lifecycle, partial failure, rollback, stale state, data races, idempotency, observability
@@ -20,6 +20,15 @@ Build frames x chunks clip enumerator at route/orchestration layer: split input 
 
 **Acceptance Criteria:**
 
-- [ ] Implementation complete
-- [ ] Tests passing
-- [ ] Documentation updated
+- [x] Implementation complete
+- [x] Tests passing
+- [x] Documentation updated
+
+**Outcome:** `video_upscale::upscale_video_chain` splits the frame list with
+`plan_clips` (SeedVR2 temporal chunks, tail padded to 1-or-4n+1 and dropped
+after; RelayVSR windows), runs one `SdPipeline::upscale_video` call per clip,
+maps per-clip progress onto the whole sequence and concatenates in order. A
+cancel before or between clips discards the partial result and answers
+`SdError::Cancelled`; a backend that polls per frame can cancel inside a clip
+(the stub does), the vendor call cannot. Three tests cover concatenation and
+padding, cancel between clips and the RelayVSR window path.

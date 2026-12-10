@@ -1,3 +1,4 @@
+// hint: Logic and cosmetic changes overlap. Resolve logic first, then reformat.
 //! Video-upscale entry seam (`TASK-upscale-video-entry`).
 //!
 //! Safe wrapper over the pinned stable-diffusion.cpp video-upscaler C
@@ -17,12 +18,9 @@
 
 #[cfg(feature = "video")]
 use std::path::PathBuf;
-#[cfg(feature = "video")]
 use std::sync::atomic::AtomicBool;
-#[cfg(feature = "video")]
 use std::sync::atomic::Ordering;
 
-#[cfg(feature = "video")]
 use crate::video::VideoClip;
 use crate::video::{ClipFrame, MAX_VIDEO_FRAMES, VideoError};
 
@@ -162,6 +160,236 @@ impl VideoUpscaleRequest {
     }
 }
 
+/// One contiguous clip of the input frame list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClipSpan {
+    /// Index of the first source frame.
+    pub start: usize,
+    /// Number of source frames in the clip.
+    pub len: usize,
+    /// Frames padded by repeating the last source frame (SeedVR2 chunk
+    /// alignment); dropped again when results are concatenated.
+    pub padding: usize,
+}
+
+/// Round a frame count up to the next SeedVR2 chunk length (1 or 4n+1).
+#[must_use]
+pub fn align_chunk_frames(frames: u32) -> u32 {
+    if frames <= 1 {
+        1
+    } else {
+        1 + frames.saturating_sub(1).div_ceil(4).saturating_mul(4)
+    }
+}
+
+/// Split `frame_count` frames into non-overlapping clips of at most
+/// `clip_frames`. For SeedVR2 (`align_last`) the final clip is padded to
+/// the next 1-or-4n+1 length; RelayVSR keeps the remainder as-is.
+#[must_use]
+pub fn plan_clips(frame_count: usize, clip_frames: u32, align_last: bool) -> Vec<ClipSpan> {
+    let clip_frames = clip_frames.max(1) as usize;
+    let mut spans = Vec::new();
+    let mut start = 0usize;
+    while start < frame_count {
+        let len = (frame_count - start).min(clip_frames);
+        let padding = if align_last && start + len == frame_count {
+            let aligned = align_chunk_frames(u32::try_from(len).unwrap_or(u32::MAX)) as usize;
+            aligned - len
+        } else {
+            0
+        };
+        spans.push(ClipSpan {
+            start,
+            len,
+            padding,
+        });
+        start += len;
+    }
+    spans
+}
+
+/// Frame buffer for one clip: the source span plus repeated final frames.
+fn clip_frames(frames: &[ClipFrame], span: ClipSpan) -> Vec<ClipFrame> {
+    let mut out: Vec<ClipFrame> = frames[span.start..span.start + span.len].to_vec();
+    if let Some(last) = out.last().cloned() {
+        out.extend(std::iter::repeat_n(last, span.padding));
+    }
+    out
+}
+
+/// Cancel granularity a video-upscale backend can offer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CancelGranularity {
+    /// Only before a call or between vendor chunks; the in-flight call runs
+    /// to completion.
+    BetweenClips,
+    /// The backend polls the flag per frame.
+    PerFrame,
+}
+
+/// Cancel capability a backend advertises for video upscale
+/// (`TASK-upscale-video-cancel`). The vendor entry is one blocking FFI call
+/// with no cancel check, so it is `interruptible: false` even though the
+/// honkbox-side clip driver stops between clips.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UpscaleCancelSemantics {
+    /// Granularity at which the flag is observed.
+    pub granularity: CancelGranularity,
+    /// `true` when a cancel can stop the call before it returns.
+    pub interruptible: bool,
+}
+
+impl UpscaleCancelSemantics {
+    /// The vendored `upscale_video` call: cancel lands before it or between
+    /// clips, never inside the blocking call.
+    pub const VENDOR: Self = Self {
+        granularity: CancelGranularity::BetweenClips,
+        interruptible: false,
+    };
+    /// A backend that polls the flag per frame (the stub).
+    pub const PER_FRAME: Self = Self {
+        granularity: CancelGranularity::PerFrame,
+        interruptible: true,
+    };
+}
+
+/// Backend seam for the clip enumerator: one call per chunk-aligned clip.
+pub trait VideoUpscaleBackend {
+    /// Upscale one clip. The request is validated and chunk-aligned.
+    fn upscale_clip(
+        &self,
+        request: &VideoUpscaleRequest,
+        cancel: &AtomicBool,
+    ) -> Result<VideoClip, VideoError>;
+    /// What a cancel can interrupt for this backend.
+    fn cancel_semantics(&self) -> UpscaleCancelSemantics {
+        UpscaleCancelSemantics::VENDOR
+    }
+}
+
+/// Upscale a whole frame sequence clip by clip. The input is split by
+/// [`plan_clips`] (`SeedVR2` temporal chunks with a padded tail, `RelayVSR`
+/// windows), one [`VideoUpscaleBackend::upscale_clip`] call runs per clip and
+/// the results are concatenated in order with padding dropped.
+///
+/// Cancel semantics: the flag is checked before every clip and passed into
+/// the call. The vendor call itself is one blocking FFI call with no cancel
+/// check, so a cancel lands before a clip or between clips; a cancel inside
+/// a clip can only be honored by a backend that polls it per frame. Any
+/// cancel discards the partial result and answers [`VideoError::Cancelled`]
+/// — never a short frame list.
+pub fn upscale_video_chain(
+    backend: &dyn VideoUpscaleBackend,
+    req: &VideoUpscaleRequest,
+    cancel: &AtomicBool,
+    progress: &dyn Fn(u32, u32),
+) -> Result<VideoClip, VideoError> {
+    let valid = req.validate()?;
+    if cancel.load(Ordering::Acquire) {
+        return Err(VideoError::Cancelled);
+    }
+    let clip = match req.kind {
+        VideoUpscaleKind::SeedVr2 => valid.temporal_chunk_size,
+        VideoUpscaleKind::RelayVsr => valid.window_size,
+    };
+    let spans = plan_clips(
+        req.frames.len(),
+        clip,
+        req.kind == VideoUpscaleKind::SeedVr2,
+    );
+    let total = valid.frame_count;
+    let mut output: Vec<ClipFrame> = Vec::with_capacity(req.frames.len());
+    let mut fps = valid.fps;
+    let mut done = 0u32;
+    for span in spans {
+        if cancel.load(Ordering::Acquire) {
+            return Err(VideoError::Cancelled);
+        }
+        let clip_request = VideoUpscaleRequest {
+            kind: req.kind,
+            frames: clip_frames(&req.frames, span),
+            fps: req.fps,
+            seed: req.seed,
+            temporal_chunk_size: req.temporal_chunk_size,
+            window_size: req.window_size,
+            upscale_factor: req.upscale_factor,
+        };
+        let result = backend.upscale_clip(&clip_request, cancel)?;
+        if result.frames.len() < span.len {
+            return Err(VideoError::GenerateFailed(
+                "backend returned fewer frames than the clip".into(),
+            ));
+        }
+        fps = result.fps;
+        output.extend(result.frames.into_iter().take(span.len));
+        done = done.saturating_add(u32::try_from(span.len).unwrap_or(u32::MAX));
+        progress(done.min(total), total);
+    }
+    Ok(VideoClip {
+        frames: output,
+        fps,
+        audio: None,
+        generation_info: String::new(),
+    })
+}
+
+/// Deterministic nearest-neighbour backend for tests and no-weights runs.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct StubVideoUpscaler;
+
+impl VideoUpscaleBackend for StubVideoUpscaler {
+    fn upscale_clip(
+        &self,
+        request: &VideoUpscaleRequest,
+        cancel: &AtomicBool,
+    ) -> Result<VideoClip, VideoError> {
+        let valid = request.validate()?;
+        if cancel.load(Ordering::Acquire) {
+            return Err(VideoError::Cancelled);
+        }
+        let factor = valid.upscale_factor.max(1);
+        let mut frames = Vec::with_capacity(request.frames.len());
+        for frame in &request.frames {
+            if cancel.load(Ordering::Acquire) {
+                return Err(VideoError::Cancelled);
+            }
+            frames.push(nearest_neighbour(frame, factor));
+        }
+        Ok(VideoClip {
+            frames,
+            fps: valid.fps,
+            audio: None,
+            generation_info: String::new(),
+        })
+    }
+
+    fn cancel_semantics(&self) -> UpscaleCancelSemantics {
+        UpscaleCancelSemantics::PER_FRAME
+    }
+}
+
+fn nearest_neighbour(frame: &ClipFrame, factor: u32) -> ClipFrame {
+    if factor <= 1 {
+        return frame.clone();
+    }
+    let width = frame.width * factor;
+    let height = frame.height * factor;
+    let mut rgba = Vec::with_capacity(width as usize * height as usize * 4);
+    for y in 0..height {
+        let src_y = (y / factor) as usize;
+        for x in 0..width {
+            let src_x = (x / factor) as usize;
+            let offset = (src_y * frame.width as usize + src_x) * 4;
+            rgba.extend_from_slice(&frame.rgba[offset..offset + 4]);
+        }
+    }
+    ClipFrame {
+        width,
+        height,
+        rgba,
+    }
+}
+
 /// User-supplied local weight paths for one upscaler context.
 #[cfg(feature = "video")]
 #[derive(Debug, Clone)]
@@ -233,8 +461,6 @@ pub fn upscale_video(
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(feature = "video")]
-    use std::sync::atomic::AtomicBool;
 
     fn frame(width: u32, height: u32) -> ClipFrame {
         ClipFrame {
@@ -326,5 +552,102 @@ mod tests {
         let err = upscale_video(&components, &request(VideoUpscaleKind::SeedVr2), &cancel)
             .expect_err("cancelled");
         assert_eq!(err, VideoError::Cancelled);
+    }
+
+    #[test]
+    fn plan_clips_splits_and_pads_the_seedvr2_tail() {
+        assert_eq!(
+            plan_clips(12, 5, true),
+            vec![
+                ClipSpan {
+                    start: 0,
+                    len: 5,
+                    padding: 0
+                },
+                ClipSpan {
+                    start: 5,
+                    len: 5,
+                    padding: 0
+                },
+                ClipSpan {
+                    start: 10,
+                    len: 2,
+                    padding: 3
+                },
+            ]
+        );
+        assert_eq!(
+            plan_clips(12, 16, false),
+            vec![ClipSpan {
+                start: 0,
+                len: 12,
+                padding: 0
+            }]
+        );
+    }
+
+    #[test]
+    fn chain_splits_into_clips_and_concatenates() {
+        let mut req = request(VideoUpscaleKind::SeedVr2);
+        req.frames = (0..12)
+            .map(|i| {
+                let mut f = frame(4, 4);
+                f.rgba.fill(u8::try_from(i).unwrap());
+                f
+            })
+            .collect();
+        req.upscale_factor = 2;
+        let cancel = AtomicBool::new(false);
+        let calls = std::cell::RefCell::new(Vec::new());
+        let progress = |done: u32, total: u32| calls.borrow_mut().push((done, total));
+        let out = upscale_video_chain(&StubVideoUpscaler, &req, &cancel, &progress).unwrap();
+        assert_eq!(out.frames.len(), 12);
+        assert_eq!(out.frames[0].width, 8);
+        let calls = calls.into_inner();
+        assert_eq!(calls, vec![(5, 12), (10, 12), (12, 12)]);
+        // Frames from different clips stay distinct, proving the results were
+        // concatenated rather than one clip reused.
+        assert_ne!(out.frames[0].rgba, out.frames[5].rgba);
+    }
+
+    #[test]
+    fn chain_cancel_between_clips_discards_partial_output() {
+        let mut req = request(VideoUpscaleKind::SeedVr2);
+        req.frames = (0..12).map(|_| frame(4, 4)).collect();
+        let cancel = AtomicBool::new(false);
+        let progress = |done: u32, _total: u32| {
+            if done >= 5 {
+                cancel.store(true, Ordering::Release);
+            }
+        };
+        let err = upscale_video_chain(&StubVideoUpscaler, &req, &cancel, &progress).unwrap_err();
+        assert_eq!(err, VideoError::Cancelled);
+    }
+
+    #[test]
+    fn chain_uses_the_relay_window_without_padding() {
+        let mut req = request(VideoUpscaleKind::RelayVsr);
+        req.frames = (0..20).map(|_| frame(4, 4)).collect();
+        let cancel = AtomicBool::new(false);
+        let calls = std::cell::RefCell::new(Vec::new());
+        let progress = |done: u32, total: u32| calls.borrow_mut().push((done, total));
+        let out = upscale_video_chain(&StubVideoUpscaler, &req, &cancel, &progress).unwrap();
+        assert_eq!(out.frames.len(), 20);
+        let calls = calls.into_inner();
+        assert!(calls.contains(&(16, 20)));
+        assert_eq!(calls.last(), Some(&(20, 20)));
+    }
+
+    #[test]
+    fn cancel_semantics_distinguish_vendor_from_stub() {
+        assert!(!UpscaleCancelSemantics::VENDOR.interruptible);
+        assert_eq!(
+            UpscaleCancelSemantics::VENDOR.granularity,
+            CancelGranularity::BetweenClips
+        );
+        assert_eq!(
+            StubVideoUpscaler.cancel_semantics(),
+            UpscaleCancelSemantics::PER_FRAME
+        );
     }
 }
