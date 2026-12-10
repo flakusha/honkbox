@@ -102,6 +102,65 @@ Risks: if loop-lore's parser asserts unknown events carry a `detail` field as
 REQUIRED, note honkbox makes no such promise (the DTO has no `detail` field
 today; the fixture's `detail` is illustrative only).
 
+
+## Honkbox-side anchor (2026-12-11)
+
+Append-only note. Status stays `in-progress` and every unchecked box above
+stays unchecked: this section records what honkbox has landed and what is
+owed elsewhere; it closes nothing.
+
+
+### Landed on honkbox master
+
+- Wire types: `crates/api-types/src/api/jobs.rs:138-159` (`JobEventType`,
+  exactly five labels: `job_registered`, `job_cancelled`, `job_finished`,
+  `job_progress`, `job_result`) and `:181-253` (`JobEvent`, a flat DTO with
+  `seq` plus optional progress/artifact fields; serde skips absent options,
+  so declaration order is the wire order).
+- Gap marker type: `crates/api-types/src/api/realtime.rs:32-51`
+  (`DroppedFrameType::EventsDropped`, `EventsDropped { event, skipped }`).
+- SSE emission: `crates/server/src/routes/jobs.rs:209-216`
+  (`event: <label>\nid: <seq>\ndata: <json>\n\n`) and `:221-225`
+  (`event: events_dropped\ndata: {"event":"events_dropped","skipped":N}\n\n`
+  — no `id:` line, no other field).
+- Cursor/replay: `crates/server/src/routes/jobs.rs:143-203` (`?since=` wins
+  over `Last-Event-ID`; an unparseable cursor resumes live-only, never 400;
+  replay precedes live; live filters `seq <= replayed_through`; retained
+  window 256, so an older cursor or a lagged subscriber gets one gap frame).
+- Byte-exact tests: `crates/server/src/routes/jobs/tests.rs:5-27` (every
+  label; gap-frame bytes) and `crates/server/tests/realtime_envelopes.rs:153-179`
+  (DTOs serialize byte-identical to the route frames).
+- Conformance fixture: inline in this ticket, lines 18-34 (four frames plus
+  the resume/id sequence) and line 36 (resume framing). There is no fixture
+  file on the honkbox side by design (`## Change`: "no new fixture file").
+- Named 403 (for the artifact-403 naming item):
+  `crates/server/src/routes/middleware.rs:162-169` returns the OpenAI
+  envelope with message `Missing required scope: <scope>` and code
+  `insufficient_scope`; no key value is echoed.
+
+
+### Handoff contract for loop-lore
+
+- Endpoint: `GET /v1/events` (SSE). Resume with `?since=<last-seq>` or the
+  `Last-Event-ID: <last-seq>` header; `?since=` wins when both are present.
+- Frame shape: `event: <label>\nid: <seq>\ndata: <JobEvent JSON>\n\n`; the
+  gap frame is `event: events_dropped\ndata: {"event":"events_dropped","skipped":N}\n\n`
+  with no `id:` (so it contributes no cursor).
+- Fixture path: copy this ticket's lines 18-34 verbatim into loop-lore
+  `src/integrations/honkbox/result-ingest.test.ts`; expected id order is
+  `17,18,19`, and the gap frame drives the reconcile path only.
+- Run there: `bun test src/integrations/honkbox/result-ingest.test.ts`, then
+  `bun run check`.
+
+
+### Remains external (not honkbox work)
+
+- Boxes 2, 3 and 5: loop-lore parser/fixture assertions (unknown event
+  tolerated, artifact refs preserved, last `id:` surfaced as cursor, gap path
+  on `events_dropped`).
+- 403 naming: whether loop-lore maps the named `insufficient_scope` 403 to
+  `HonkboxScopeError` (artifacts still throw a generic error today) is a
+  loop-lore consumer decision; honkbox's envelope shape above is stable.
 ## Outcome note (r11-r12 lane, 2026-12-10, honkbox side)
 
 Honkbox-side anchor published/refreshed at `.tmp/intercom/HONKBOX-SIDE-loop-lore-job-event-anchor-2026-12-10.md` (fixture bytes, emission anchors, and the loop-lore assertions to execute). No loop-lore repo edit, no honkbox route/DTO/code change, and acceptance boxes 2, 3, 5 stay unchecked until loop-lore runs them. Ticket Status stays in-progress.
