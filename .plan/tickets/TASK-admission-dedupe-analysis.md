@@ -1,6 +1,6 @@
 # TASK: Admission dedupe analysis
 
-Status: proposed
+Status: done
 Priority: P3
 Epic: epic-full-ai-cycle
 Owner: unassigned
@@ -50,6 +50,8 @@ The in-flight admission dedupe key is the tuple below. Every component is a real
 ## Outcome
 
 Design-only (2026-12-09, docs/plan-header-reconcile-2026-12-09 lane): dedupe-key field list, singleflight in-flight-only semantics, and four share/no-share counterexamples published above, each grounded to file:line on master e542a176. No product code written or modified in this ticket; implementation remains explicitly gated behind a separate ticket. Gates not run: none apply beyond `giwt plan check-links` (link check deferred to finalize); no cargo, no builds.
+
+Closed 2026-12-10 (Wave 1 R7): all acceptance boxes above were already [x]; Status flipped proposed -> done. The grounded analysis text also landed with the consumer-contracts lane (canonical `dfdb42b9`, see `docs/guide/consumer-contracts.md`); no implementation was done here, per the ticket gate.
 
 
 git issue: 292d8d1
