@@ -73,6 +73,8 @@
     "bench:llm:selftest": "bun scripts/llm-bench/selftest.ts",
     "audit:ash-lints": "bun scripts/check-ash-lint-tables.ts",
     "audit:ash-provenance": "bun scripts/check-ash-provenance.ts",
+    "audit:licenses:bun": "bun scripts/check-bun-licenses.ts",
+    "check-bun-licenses": "bun scripts/check-bun-licenses.ts",
     "test:ash": "cargo test --locked -p honkbox-ash-backend --features ash-compute && cargo test --locked -p honkbox-ash-backend --features ash-sd && cargo test --locked -p honkbox-ash-backend --features ash-llm",
     "test:ash:llm:parity": "bun scripts/llm-bench/ash-parity.ts",
     "test:ash:parity": "cargo test --locked -p honkbox-ash-backend --features ash-sd --test ash_parity --test ash_numeric_parity -- --include-ignored",

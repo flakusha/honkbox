@@ -66,6 +66,8 @@ jobs:
         run: bunx oxlint
       - name: Audit GPU slot serialization
         run: bun run audit:gpu-slot
+      - name: Audit Bun dependency licenses
+        run: bun run audit:licenses:bun
 
   typecheck:
     name: Typecheck
