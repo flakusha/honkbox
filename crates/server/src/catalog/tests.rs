@@ -69,7 +69,8 @@ fn manifest_is_valid_and_bounded() {
     assert_eq!(ids.len(), manifest.len(), "ids unique");
 }
 
-/// Per-kind estimate factors: llm ×1.35, sd +2.5 GiB, stt/tts ×1.25.
+/// Per-kind estimate factors: llm ×1.35, sd +2.5 GiB, stt/tts ×1.25,
+/// video upscaler = file size + frame-scaled activation term.
 #[test]
 fn est_vram_per_kind_factors() {
     assert_eq!(est_vram_bytes(ModelKind::Llm, 100), 135);
@@ -80,9 +81,22 @@ fn est_vram_per_kind_factors() {
         est_vram_bytes(ModelKind::Sd, 4 * GIB),
         4 * GIB + 2_684_354_560
     );
+    let upscaler = est_vram_bytes(ModelKind::Upscaler, 1000);
+    assert_eq!(
+        upscaler,
+        honkbox_sd_core::video_upscale::video_upscale_vram_bytes(
+            1000,
+            honkbox_sd_core::video_upscale::DEFAULT_TEMPORAL_CHUNK_SIZE,
+            1024,
+            1024,
+            honkbox_sd_core::video_upscale::VIDEO_LATENT_CHANNELS,
+        )
+    );
+    assert!(upscaler > 1000, "activation term is added");
     // Saturating, never wrapping/panicking.
     assert_eq!(est_vram_bytes(ModelKind::Llm, u64::MAX), u64::MAX);
     assert_eq!(est_vram_bytes(ModelKind::Sd, u64::MAX), u64::MAX);
+    assert_eq!(est_vram_bytes(ModelKind::Upscaler, u64::MAX), u64::MAX);
 }
 
 /// Pill boundaries: `est <= budget` ok, `bytes <= budget < est` slow,

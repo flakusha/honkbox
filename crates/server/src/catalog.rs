@@ -113,6 +113,16 @@ pub fn est_vram_bytes(kind: ModelKind, bytes: u64) -> u64 {
         ModelKind::Stt | ModelKind::Tts => bytes
             .checked_mul(125)
             .map_or(u64::MAX, |scaled| scaled / 100),
+        // Video upscaler weights carry a frame-scaled activation term on top
+        // of the file size (TASK-upscale-video-vram); `k` is an uncalibrated
+        // conservative placeholder until one real run measures it.
+        ModelKind::Upscaler => honkbox_sd_core::video_upscale::video_upscale_vram_bytes(
+            bytes,
+            honkbox_sd_core::video_upscale::DEFAULT_TEMPORAL_CHUNK_SIZE,
+            1024,
+            1024,
+            honkbox_sd_core::video_upscale::VIDEO_LATENT_CHANNELS,
+        ),
         // Non-download modalities never appear in the manifest; a 1:1
         // estimate is the honest neutral for anything that slips in.
         ModelKind::ControlNet
@@ -124,7 +134,6 @@ pub fn est_vram_bytes(kind: ModelKind, bytes: u64) -> u64 {
         | ModelKind::Tae
         | ModelKind::VisionProjector
         | ModelKind::SpeculativeDecoder
-        | ModelKind::Upscaler
         | ModelKind::ControlLora
         | ModelKind::IpAdapter
         | ModelKind::Unknown => bytes,

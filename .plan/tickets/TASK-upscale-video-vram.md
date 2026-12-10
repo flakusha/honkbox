@@ -5,7 +5,7 @@
 
 <!-- markdownlint-disable MD013 MD034 MD037 MD050 -->
 
-**Status:** Not Started
+**Status:** In Progress
 **Priority:** medium
 **Effort:** Medium
 **Caveats:** TOCTOU, security, authorization, parallelism, lock/unlock lifecycle, partial failure, rollback, stale state, data races, idempotency, observability
@@ -20,6 +20,17 @@ Add video-upscale VRAM estimator branch: est = (diffusion_bytes + vae_bytes) + k
 
 **Acceptance Criteria:**
 
-- [ ] Implementation complete
-- [ ] Tests passing
-- [ ] Documentation updated
+- [x] Implementation complete
+- [x] Tests passing
+- [x] Documentation updated
+- [ ] Calibrated from one real run
+
+**Outcome:** `video_upscale::video_upscale_vram_bytes` implements
+`weights + k * chunk * (out_w/16) * (out_h/16) * C_latent * 4` with
+`C_latent = 16`, and `relay_vsr_vram_bytes` sums the Wan + Flash weight pair
+and uses the window size. `server::catalog::est_vram_bytes` now routes
+`ModelKind::Upscaler` through it instead of the 1:1 pass-through. Unit tests
+cover chunk/edge scaling, saturation and the pair sum. **Unverified:** `k = 6`
+is a conservative placeholder, not a calibration — no real SeedVR2/RelayVSR
+run exists in this tree (weights are user-supplied), so the calibration box
+stays open and the ticket stays In Progress.

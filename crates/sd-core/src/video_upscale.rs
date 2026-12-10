@@ -333,6 +333,60 @@ pub fn upscale_video_chain(
     })
 }
 
+/// Latent channels of the video VAEs (`C_latent` in the VRAM formula).
+pub const VIDEO_LATENT_CHANNELS: u32 = 16;
+
+/// Activation multiplier `k` in the video-upscale VRAM estimate.
+///
+/// UNMEASURED: no real `SeedVR2`/`RelayVSR` run exists in this tree, so this
+/// is a conservative placeholder covering DiT + VAE overlap, not a
+/// calibration. Re-measure with one real run before treating it as exact.
+pub const VIDEO_UPSCALE_ACTIVATION_K: u32 = 6;
+
+/// Advisory VRAM estimate for one video-upscale call:
+/// `weight_bytes + k * chunk_frames * (out_w / 16) * (out_h / 16) * C_latent * 4`.
+///
+/// The weight term is the file size of the loaded checkpoint(s); the
+/// activation term scales with the vendor chunk (SeedVR2 `temporal_chunk_size`
+/// or RelayVSR `window_size`) and the output latent grid. Integer math only,
+/// saturating at `u64::MAX`.
+#[must_use]
+pub fn video_upscale_vram_bytes(
+    weight_bytes: u64,
+    chunk_frames: u32,
+    out_width: u32,
+    out_height: u32,
+    latent_channels: u32,
+) -> u64 {
+    let tiles = u64::from(out_width / 16).saturating_mul(u64::from(out_height / 16));
+    let per_frame = tiles
+        .saturating_mul(u64::from(latent_channels))
+        .saturating_mul(4);
+    let activations = u64::from(VIDEO_UPSCALE_ACTIVATION_K)
+        .saturating_mul(u64::from(chunk_frames))
+        .saturating_mul(per_frame);
+    weight_bytes.saturating_add(activations)
+}
+
+/// RelayVSR pair variant: the weight term is `wan_bytes + flash_bytes` and
+/// the activation term uses the reference window instead of a SeedVR2 chunk.
+#[must_use]
+pub fn relay_vsr_vram_bytes(
+    wan_bytes: u64,
+    flash_bytes: u64,
+    window_size: u32,
+    out_width: u32,
+    out_height: u32,
+) -> u64 {
+    video_upscale_vram_bytes(
+        wan_bytes.saturating_add(flash_bytes),
+        window_size,
+        out_width,
+        out_height,
+        VIDEO_LATENT_CHANNELS,
+    )
+}
+
 /// Deterministic nearest-neighbour backend for tests and no-weights runs.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct StubVideoUpscaler;
@@ -460,8 +514,6 @@ pub fn upscale_video(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     fn frame(width: u32, height: u32) -> ClipFrame {
         ClipFrame {
             width,
@@ -649,5 +701,27 @@ mod tests {
             StubVideoUpscaler.cancel_semantics(),
             UpscaleCancelSemantics::PER_FRAME
         );
+    }
+
+    #[test]
+    fn vram_estimate_scales_with_chunk_and_output_grid() {
+        let base = video_upscale_vram_bytes(1_000_000, 5, 512, 512, VIDEO_LATENT_CHANNELS);
+        assert!(base > 1_000_000);
+        let longer_chunk = video_upscale_vram_bytes(1_000_000, 9, 512, 512, VIDEO_LATENT_CHANNELS);
+        assert!(longer_chunk > base);
+        let double_edge = video_upscale_vram_bytes(1_000_000, 5, 1024, 1024, VIDEO_LATENT_CHANNELS);
+        assert_eq!(double_edge - 1_000_000, 4 * (base - 1_000_000));
+        assert_eq!(
+            video_upscale_vram_bytes(u64::MAX, u32::MAX, u32::MAX, u32::MAX, u32::MAX),
+            u64::MAX
+        );
+    }
+
+    #[test]
+    fn relay_pair_sums_both_weights() {
+        let pair = relay_vsr_vram_bytes(1000, 2000, 16, 256, 256);
+        let single = video_upscale_vram_bytes(3000, 16, 256, 256, VIDEO_LATENT_CHANNELS);
+        assert_eq!(pair, single);
+        assert!(pair > 3000);
     }
 }
