@@ -21,9 +21,9 @@ bun scripts/vendor-patches.ts sync --dry-run  # report only; no network, no muta
 
 - The manifest pins one git tree (`vendor/diffusion-rs` at a full-SHA `rev`,
   `vendor.manifest.toml:31-34`), five nested copies materialized inside it at
-  their own revs (`[[vendor.nested]]`, `vendor.manifest.toml:104-130`), and
-  four crates.io tarballs (`[[vendor.crate]]`, each with a 64-hex sha256 pin,
-  `vendor.manifest.toml:59-103`). A crate may instead pin a git checkout
+  their own revs (`[[vendor.nested]]`, `vendor.manifest.toml:115-140`), and
+  four crates (`[[vendor.crate]]`: three sha256 tarballs + `llama-cpp-sys-4`
+  as a git checkout, `vendor.manifest.toml:66-114`). A crate may instead pin a git checkout
   (`git-url`/`git-rev`/`git-subdir` + `git-submodules` overrides), stamped by
   `.crate-git-rev` (`scripts/vendor-patches.ts` `ensureCrateGit`).
 - Patches apply in declared manifest order with `git apply`. A missing file or
@@ -51,11 +51,11 @@ bun scripts/vendor-patches.ts sync --dry-run  # report only; no network, no muta
 
 Pins (all full-SHA / sha256, `vendor.manifest.toml`): diffusion-rs
 `89dcf933f754a173c31b2db30ca3df14ec899dac` (`:33`); nested audio.cpp
-`61c7838b` (`:104-108`), stable-diffusion.cpp `5dcfa798` (`:110-114`), ggml
-`eeda9ec4` (`:116-120`), libwebp `0c9546f7` (`:122-125`), libwebm `5bf12267`
-(`:127-130`); crates llama-cpp-sys-4 0.12.0 (`:59-64`), llama-cpp-4 0.12.0
-(`:83-88`), audio-cpp-sys 0.9.0 (`:90-95`), whisper-rs-sys 0.15.0
-(`:98-103`). Declared patch entries: **22** (11 diffusion-rs, 3
+`61c7838b` (`:115-119`), stable-diffusion.cpp `5dcfa798` (`:121-125`), ggml
+`eeda9ec4` (`:127-130`), libwebp `0c9546f7` (`:133`), libwebm `5bf12267`
+(`:138-140`); crates llama-cpp-sys-4 0.12.0 git (`:66-75`), llama-cpp-4 0.12.0
+tarball (`:94-99`), audio-cpp-sys 0.9.0 (`:101-106`), whisper-rs-sys 0.15.0
+(`:109-114`). Declared patch entries: **23** (12 diffusion-rs, 3
 llama-cpp-sys-4, 3 llama-cpp-4, 1 audio-cpp-sys, 4 whisper-rs-sys).
 
 "Reverse" = read-only `git apply --check --reverse` probes documented in
@@ -78,23 +78,26 @@ can re-apply `2100` a second time.
 | 9 | `0008-rename-sd-ggml-comdat.patch` | diffusion-rs/sys | F1: cxxflag-rename sd weak COMDAT C++ types so they stop folding with llama.cpp 0.12.0 (reverse OK) | Same default-feature link gate (`bun scripts/check-default-link.ts`) |
 | 10 | `0009-sd-link-source-selector.patch` | diffusion-rs/sys | build-script link-source selection (`HONKBOX_*_LINK_SOURCE` seams); landed after the 2026-12-05 audit, reverse-confirmed 2026-12-09 by `sync --dry-run` (already applied) | `HONKBOX_SD_LINK_SOURCE` selection; `cargo build --locked -p honkbox-server` |
 | 11 | `0009-video-generation-api.patch` | diffusion-rs | Video-generation result API symbols (`free_sd_video_generation_result` etc.); landed after the 2026-12-05 audit, reverse-confirmed 2026-12-09 by `sync --dry-run` (already applied) | sd path compile/link failure; `cargo test --workspace --locked` |
-| 12 | `1000-llama-cpp-sys-4-vendor-hash-link.patch` | llama-cpp-sys-4 0.12.0 | F1: emits missing `static=vendor-hash` link directive for `mtmd-helper.cpp` (reverse OK) | Undefined-symbol link error in any binary touching the mtmd/vision path (`vendor.manifest.toml:48-55`); `cargo build --locked -p honkbox-server` default features |
-| 13 | `1200-llama-cpp-sys-4-link-source.patch` | llama-cpp-sys-4 0.12.0 | F1: build-script `HONKBOX_LLAMA_LINK_SOURCE` identity validation, zero C++ change (header `# Layer: F1`; reverse-confirmed 2026-12-09 via `sync --dry-run`) | Link-source identity gate refuses a wrong prefix; `cargo build --locked -p honkbox-server` |
-| 14 | `1100-llama-cpp-4-moe-cache-cpu-share.patch` | llama-cpp-4 0.12.0 | F1: safe builder `with_moe_cache_cpu_share` (reverse OK) | Compile error in the llm-worker caller (no safe way to set the share, `vendor.manifest.toml:76-82`); `bun run lint:rs` |
-| 15 | `1200-audio-cpp-sys-lib-source-selector.patch` | audio-cpp-sys 0.9.0 | build-script lib-source selector (stored CRLF on purpose to match tarball bytes; landed 2026-12-05/06) | `--features audio-cpp` build compiles the unpatched build script; CRLF incident `.tmp/intercom/FIXED-vendor-sync-crlf-patch-2026-12-06.md:11-18`. Gate unverified: no CI job builds `audio-cpp` |
-| 16 | `2000-localize-whisper-ggml.patch` | whisper-rs-sys 0.15.0 | Localize whisper.cpp ggml globals (reverse OK) | Duplicate `ggml_*` symbols in default-feature test binaries: `bun scripts/check-default-link.ts`; named warning `honkbox[2000-localize-whisper-ggml]` (`vendor.manifest.toml:36-39`) |
-| 17 | `2100-rename-whisper-vk-instance.patch` | whisper-rs-sys 0.15.0 | Rename whisper `vk_instance_t` weak statics — fixes the teardown SIGSEGV (reverse OK, also forward-checks OK) | `vk_instance_t::~vk_instance_t()` SIGSEGV after all tests pass: `cargo test --locked -p honkbox-server` (`package.json:52`) must exit 0 with no teardown crash; incident receipt `native-vulkan-test-teardown-sigsegv` |
-| 18 | `2101-rename-whisper-ggml-comdat.patch` | whisper-rs-sys 0.15.0 | F1: rename remaining whisper ggml/vk weak COMDAT types (reverse OK; embeds the `2100` hunk — see overlap note above) | Default-feature link gate (`bun scripts/check-default-link.ts`) |
-| 19 | `2200-whisper-link-source.patch` | whisper-rs-sys 0.15.0 | F1: whisper build-script link-source gate (`honkbox-lib-identity.toml` identity manifest; reverse-confirmed 2026-12-09 via `sync --dry-run`) | Link-source identity gate; `cargo build --locked -p honkbox-server` |
-| 20 | `1300-llama-cpp-sys-4-chat-shim-oaicompat.patch` | llama-cpp-sys-4 0.12.0 (git @74e7f44) | F1: adapt chat_shim to the new `common/chat.h` API (tool_choice struct + 2-arg parse); behavior-preserving for in-contract inputs | chat_shim.cpp fails to compile vs new headers; `cargo build --locked -p honkbox-server` / codegen:check |
-| 21 | `1310-llama-cpp-4-drop-decision-order.patch` | llama-cpp-4 0.12.0 | F1: delete `LlamaDecisionOrder` + `set_decision_order` + dead test + dangling doc links (upstream removed the C API with no replacement); zero in-workspace users | E0425 `llama_decision_order` in wrapper build; `cargo build --locked -p honkbox-server` / codegen:check |
-| 22 | `1320-llama-cpp-4-quantize-params-defaults.patch` | llama-cpp-4 0.12.0 | F1: fill 9 new quantize-params fields (nulls, target_bpw -1.0 / target_size -1 unset sentinels); inactive fill preserves old behavior, knob exposure deferred (ticket) | E0063 missing-field error in wrapper build; `cargo build --locked -p honkbox-server` / codegen:check |
+| 12 | `0010-video-upscale-api.patch` | diffusion-rs | Video-upscale API over the sd.cpp video-upscaler C surface (`new_video_upscaler_ctx`/`upscale_video`/`free_video_upscaler_ctx`); landed on master `42b2aae0` (TASK-upscale-video-entry) | `cargo test --locked -p honkbox-sd-core video_upscale` fails to compile/link; `bun scripts/vendor-patches.ts sync --dry-run` |
+| 13 | `1000-llama-cpp-sys-4-vendor-hash-link.patch` | llama-cpp-sys-4 0.12.0 | F1: emits missing `static=vendor-hash` link directive for `mtmd-helper.cpp` (reverse OK) | Undefined-symbol link error in any binary touching the mtmd/vision path (`vendor.manifest.toml:48-55`); `cargo build --locked -p honkbox-server` default features |
+| 14 | `1200-llama-cpp-sys-4-link-source.patch` | llama-cpp-sys-4 0.12.0 | F1: build-script `HONKBOX_LLAMA_LINK_SOURCE` identity validation, zero C++ change (header `# Layer: F1`; reverse-confirmed 2026-12-09 via `sync --dry-run`) | Link-source identity gate refuses a wrong prefix; `cargo build --locked -p honkbox-server` |
+| 15 | `1100-llama-cpp-4-moe-cache-cpu-share.patch` | llama-cpp-4 0.12.0 | F1: safe builder `with_moe_cache_cpu_share` (reverse OK) | Compile error in the llm-worker caller (no safe way to set the share, `vendor.manifest.toml:76-82`); `bun run lint:rs` |
+| 16 | `1200-audio-cpp-sys-lib-source-selector.patch` | audio-cpp-sys 0.9.0 | build-script lib-source selector (stored CRLF on purpose to match tarball bytes; landed 2026-12-05/06) | `--features audio-cpp` build compiles the unpatched build script; CRLF incident `.tmp/intercom/FIXED-vendor-sync-crlf-patch-2026-12-06.md:11-18`. Gate unverified: no CI job builds `audio-cpp` |
+| 17 | `2000-localize-whisper-ggml.patch` | whisper-rs-sys 0.15.0 | Localize whisper.cpp ggml globals (reverse OK) | Duplicate `ggml_*` symbols in default-feature test binaries: `bun scripts/check-default-link.ts`; named warning `honkbox[2000-localize-whisper-ggml]` (`vendor.manifest.toml:36-39`) |
+| 18 | `2100-rename-whisper-vk-instance.patch` | whisper-rs-sys 0.15.0 | Rename whisper `vk_instance_t` weak statics — fixes the teardown SIGSEGV (reverse OK, also forward-checks OK) | `vk_instance_t::~vk_instance_t()` SIGSEGV after all tests pass: `cargo test --locked -p honkbox-server` (`package.json:52`) must exit 0 with no teardown crash; incident receipt `native-vulkan-test-teardown-sigsegv` |
+| 19 | `2101-rename-whisper-ggml-comdat.patch` | whisper-rs-sys 0.15.0 | F1: rename remaining whisper ggml/vk weak COMDAT types (reverse OK; embeds the `2100` hunk — see overlap note above) | Default-feature link gate (`bun scripts/check-default-link.ts`) |
+| 20 | `2200-whisper-link-source.patch` | whisper-rs-sys 0.15.0 | F1: whisper build-script link-source gate (`honkbox-lib-identity.toml` identity manifest; reverse-confirmed 2026-12-09 via `sync --dry-run`) | Link-source identity gate; `cargo build --locked -p honkbox-server` |
+| 21 | `1300-llama-cpp-sys-4-chat-shim-oaicompat.patch` | llama-cpp-sys-4 0.12.0 (git @74e7f44) | F1: adapt chat_shim to the new `common/chat.h` API (tool_choice struct + 2-arg parse); behavior-preserving for in-contract inputs | chat_shim.cpp fails to compile vs new headers; `cargo build --locked -p honkbox-server` / codegen:check |
+| 22 | `1310-llama-cpp-4-drop-decision-order.patch` | llama-cpp-4 0.12.0 | F1: delete `LlamaDecisionOrder` + `set_decision_order` + dead test + dangling doc links (upstream removed the C API with no replacement); zero in-workspace users | E0425 `llama_decision_order` in wrapper build; `cargo build --locked -p honkbox-server` / codegen:check |
+| 23 | `1320-llama-cpp-4-quantize-params-defaults.patch` | llama-cpp-4 0.12.0 | F1: fill 9 new quantize-params fields (nulls, target_bpw -1.0 / target_size -1 unset sentinels); inactive fill preserves old behavior, knob exposure deferred (ticket) | E0063 missing-field error in wrapper build; `cargo build --locked -p honkbox-server` / codegen:check |
 
 Loss of a whole crate pin is caught earlier than any patch gate: the
-`.crate-sha256` stamp under each vendored crate dir must match the manifest
-sha256 or sync re-fetches/refuses (`scripts/vendor-patches.ts:372-388`), and
-manifest validation rejects non-full-SHA revs and non-64-hex sha256
-(`scripts/vendor-patches.ts:122-131,180-193`).
+stamp under each vendored crate dir (`.crate-sha256` for tarball crates,
+`.crate-git-rev` for the git-source `llama-cpp-sys-4`) must match the
+manifest pin (sha256, or git rev + submodule revs + workspace-dep specs)
+or sync re-fetches/refuses (`scripts/vendor-patches.ts` `ensureCrate` /
+`ensureCrateGit`), and manifest validation rejects non-full-SHA revs and
+non-64-hex sha256 (`scripts/vendor-patches.ts` `parseCrate`).
 
 ## Bump checklist
 
@@ -114,7 +117,7 @@ Ordered cheapest-first within each phase. Anchors: gate definitions
    `sha256sum vendor_patches/*.patch`; record the hashes in the bump ticket.
 4. Record the applied prefix from a real sync's `patches already applied (N)`
    line (`scripts/vendor-patches.ts:741-743`) — N must equal the declared
-   entry count (21 today).
+   entry count (23 today).
 
 ### The bump
 
@@ -132,7 +135,7 @@ Ordered cheapest-first within each phase. Anchors: gate definitions
 2. Real sync ×2: the second run must apply 0 patches (CI runs sync twice for
    exactly this reason, `.github/workflows/ci.yml:329-333` per
    `vendor-applied-state-…-2026-12-05.md:52`). Applied count must equal the
-   declared count (19).
+   declared count (23).
 3. NOTICE / license: update the static rev lines in `about.hbs`, regenerate
    with `bun run notice`, then `bun run notice:check` (regenerates **and**
    diffs NOTICE, `package.json:79-80`; CI job `.github/workflows/ci.yml:272`).
