@@ -24,6 +24,8 @@
     "build:release": "cargo build --release --locked -p honkbox-server --features release",
     "clean:targets": "bun scripts/cleanup-cargo-targets.ts",
     "clean:targets:apply": "bun scripts/cleanup-cargo-targets.ts --apply",
+    "target:repair": "bun scripts/repair-cargo-target.ts",
+    "target:repair:apply": "bun scripts/repair-cargo-target.ts --apply",
     "install:local": "bun scripts/install.ts",
     "uninstall:local": "bun scripts/uninstall.ts",
     "hooks:install": "git config core.hooksPath .githooks",
