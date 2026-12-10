@@ -9099,11 +9099,8 @@ SOFTWARE.
 MIT License (MIT)
 ================================================================================
 - darling 0.20.11 (MIT) https://github.com/TedDriggs/darling
-- darling 0.24.1 (MIT) https://github.com/TedDriggs/darling
 - darling_core 0.20.11 (MIT) https://github.com/TedDriggs/darling
-- darling_core 0.24.1 (MIT) https://github.com/TedDriggs/darling
 - darling_macro 0.20.11 (MIT) https://github.com/TedDriggs/darling
-- darling_macro 0.24.1 (MIT) https://github.com/TedDriggs/darling
 
 MIT License
 
@@ -10794,7 +10791,6 @@ MIT License (MIT)
 - pin-project 1.1.13 (Apache-2.0 OR MIT) https://github.com/taiki-e/pin-project
 - portable-atomic 1.15.0 (Apache-2.0 OR MIT) https://github.com/taiki-e/portable-atomic
 - prettyplease 0.2.37 (MIT OR Apache-2.0) https://github.com/dtolnay/prettyplease
-- prettyplease 0.3.0 (MIT OR Apache-2.0) https://github.com/dtolnay/prettyplease
 - proc-macro-crate 3.5.0 (MIT OR Apache-2.0) https://github.com/bkchr/proc-macro-crate
 - proc-macro2 1.0.107 (MIT OR Apache-2.0) https://github.com/dtolnay/proc-macro2
 - quote 1.0.47 (MIT OR Apache-2.0) https://github.com/dtolnay/quote
@@ -12241,8 +12237,8 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ================================================================================
 MIT License (MIT)
 ================================================================================
-- bon-macros 3.10.3 (MIT OR Apache-2.0) https://github.com/elastio/bon
-- bon 3.10.3 (MIT OR Apache-2.0) https://github.com/elastio/bon
+- bon-macros 3.9.3 (MIT OR Apache-2.0) https://github.com/elastio/bon
+- bon 3.9.3 (MIT OR Apache-2.0) https://github.com/elastio/bon
 
 The MIT License (MIT)
 
