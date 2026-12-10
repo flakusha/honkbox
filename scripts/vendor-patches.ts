@@ -1,6 +1,8 @@
 // Dynamic fetch + patch stack for vendor/diffusion-rs (git mode) and
 // crates.io tarballs ([[vendor.crate]] — e.g. llama-cpp-sys-4, sha256-
-// pinned, extracted verbatim from the static CDN, no submodules).
+// pinned, extracted verbatim from the static CDN, no submodules) or git
+// checkouts ([[vendor.crate]] with git-* keys: crate repo at a pinned rev,
+// pinned submodule overrides, same extracted layout).
 //
 // vendor/ is gitignored scratch, never committed. `sync` converges it from
 // the pins in vendor.manifest.toml: shallow-fetch the diffusion-rs checkout
@@ -27,6 +29,7 @@
 
 import {
   chmodSync,
+  cpSync,
   existsSync,
   mkdirSync,
   readFileSync,
@@ -35,7 +38,7 @@ import {
   writeFileSync,
 } from "node:fs";
 
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { applyPatchBytes, type GitResult } from "./vendor-patch-bytes";
 
 const ROOT = join(import.meta.dir, "..");
@@ -65,11 +68,31 @@ interface Nested {
 
 // A crates.io tarball vendored verbatim (git-tag-less dependencies: the
 // tarball is the exact artifact cargo builds from and ships e.g. llama.cpp
-// sources inline, where the upstream git repo uses submodules).
+// sources inline, where the upstream git repo uses submodules), OR a git
+// checkout of the crate's upstream repo at a pinned rev with pinned
+// submodule overrides (same extracted layout under vendor/<dir>; the Rust
+// side can stay at its publish commit while a bundled C++ submodule moves
+// forward). Exactly one source per entry.
+interface CrateGitSubmodule {
+  // path relative to the upstream repo root, e.g. "llama-cpp-sys-4/llama.cpp"
+  path: string;
+  rev: string;
+}
+
+interface CrateGit {
+  url: string;
+  rev: string;
+  // crate dir inside the repo, e.g. "llama-cpp-sys-4"
+  subdir: string;
+  submodules: CrateGitSubmodule[];
+}
+
 interface Crate {
   name: string;
   version: string;
-  sha256: string;
+  // tarball source (static CDN checksum); exactly one of sha256/git is set.
+  sha256?: string;
+  git?: CrateGit;
   dir: string;
   patches: string[];
 }
@@ -164,13 +187,73 @@ function parseCrate(value: unknown): Crate[] {
   return value.map((entry: unknown, i: number) => {
     const where = `manifest: [vendor].crate[${i}]`;
     if (typeof entry !== "object" || entry === null) throw new Error(`${where} must be a table`);
-    const { name, version, sha256, dir, patches } = entry as Record<string, unknown>;
+    const {
+      name,
+      version,
+      sha256,
+      dir,
+      patches,
+      "git-url": gitUrl,
+      "git-rev": gitRev,
+      "git-subdir": gitSubdir,
+      "git-submodules": gitSubmodules,
+    } = entry as Record<string, unknown>;
     if (typeof name !== "string" || name === "") throw new Error(`${where}.name must be a string`);
     if (typeof version !== "string" || version === "") {
       throw new Error(`${where}.version must be a string`);
     }
 
-    if (typeof sha256 !== "string" || !/^[0-9a-f]{64}$/.test(sha256)) {
+    // Exactly one source: a crates.io tarball (sha256) or a git checkout
+    // (git-url/git-rev/git-subdir + optional git-submodules overrides).
+    const hasTarball = sha256 !== undefined;
+    const hasGit = gitUrl !== undefined
+      || gitRev !== undefined
+      || gitSubdir !== undefined
+      || gitSubmodules !== undefined;
+    if (hasTarball === hasGit) {
+      throw new Error(
+        `${where} must set exactly one source: sha256 (crates.io tarball) or git-* (git checkout)`,
+      );
+    }
+
+    let git: CrateGit | undefined;
+    if (hasGit) {
+      if (typeof gitUrl !== "string" || gitUrl === "") {
+        throw new Error(`${where}.git-url must be a string`);
+      }
+
+      if (typeof gitRev !== "string" || !isFullSha(gitRev)) {
+        throw new Error(`${where}.git-rev must be a full commit SHA`);
+      }
+
+      if (typeof gitSubdir !== "string" || gitSubdir === "" || gitSubdir.includes("..")) {
+        throw new Error(`${where}.git-subdir must be a safe path relative to the repo root`);
+      }
+
+      if (gitSubmodules !== undefined) {
+        const ok = Array.isArray(gitSubmodules) && gitSubmodules.every((s) => {
+          if (typeof s !== "object" || s === null) return false;
+          const t = s as Record<string, unknown>;
+          return typeof t.path === "string"
+            && !(t.path as string).includes("..")
+            && typeof t.rev === "string"
+            && isFullSha(t.rev as string);
+        });
+        if (!ok) {
+          throw new Error(`${where}.git-submodules must be a list of { path, rev } tables`);
+        }
+      }
+
+      git = {
+        url: gitUrl as string,
+        rev: gitRev as string,
+        subdir: gitSubdir as string,
+        submodules: ((gitSubmodules ?? []) as { path: string; rev: string; }[]).map((s) => ({
+          path: s.path,
+          rev: s.rev,
+        })),
+      };
+    } else if (typeof sha256 !== "string" || !/^[0-9a-f]{64}$/.test(sha256)) {
       throw new Error(`${where}.sha256 must be a 64-hex checksum of the crates.io tarball`);
     }
 
@@ -182,7 +265,14 @@ function parseCrate(value: unknown): Crate[] {
       throw new Error(`${where}.patches must be a list of strings`);
     }
 
-    return { name, version, sha256, dir, patches: [...patches] };
+    return {
+      name,
+      version,
+      sha256: hasTarball ? (sha256 as string) : undefined,
+      git,
+      dir,
+      patches: [...patches],
+    };
   });
 }
 
@@ -371,12 +461,95 @@ function crateUrl(c: Crate): string {
 // matching stamp is "same"; an absent or mismatched stamp (version bump,
 // interrupted run) is a clean re-fetch + re-extract. Returns "same" |
 // "created", or "would-fetch" under --dry-run (no network, no mutation).
-function ensureCrate(c: Crate, dryRun: boolean): string {
+function crateStampFile(c: Crate): string {
+  return join(ROOT, VENDOR_DIR, c.dir, c.git !== undefined ? ".crate-git-rev" : ".crate-sha256");
+}
+
+// Tarball stamp: the sha256. Git stamp: the super rev + submodule revs, so a
+// rev move (either side) refetches while an untouched entry stays "same".
+function crateStampWant(c: Crate): string {
+  if (c.git === undefined) return `${c.sha256}\n`;
+  return `${c.git.rev}\n${c.git.submodules.map((s) => `${s.path}=${s.rev}`).join("\n")}\n`;
+}
+
+// Git-source crate vendoring: shallow-clone the crate repo at git-rev, init
+// submodules, move pinned submodule overrides to their revs, then copy
+// git-subdir (minus .git entries) into vendor/<dir> so the layout matches a
+// tarball extraction and the declared patches apply unchanged. The override
+// checkout runs under the LF config, so overridden C++ bytes match tarball LF
+// the same way ensureRepo checkouts do. Dry-run is network- and
+// mutation-free (stamp comparison only).
+function ensureCrateGit(c: Crate, dryRun: boolean): string {
+  const spec = c.git;
+  if (spec === undefined) fail(`crate ${c.name}: no git source`);
   const dir = join(ROOT, VENDOR_DIR, c.dir);
-  const stamp = join(dir, ".crate-sha256");
-  if (existsSync(stamp) && readFileSync(stamp, "utf8").trim() === c.sha256) {
-    return "same";
+  const stamp = crateStampFile(c);
+  const want = crateStampWant(c);
+  if (existsSync(stamp) && readFileSync(stamp, "utf8") === want) return "same";
+  if (dryRun) return "would-fetch";
+
+  const tmp = join(ROOT, VENDOR_DIR, `.${c.name}-git.tmp`);
+  const drop = (why: string): never => {
+    rmSync(tmp, { recursive: true, force: true });
+    fail(why);
+  };
+  rmSync(tmp, { recursive: true, force: true });
+  mkdirSync(tmp, { recursive: true });
+  let r = gitLf(tmp, ["init", "-q", "-b", "main"]);
+  if (r.rc !== 0) drop(`cannot init ${c.name} git checkout: ${r.err || r.out}`);
+  r = git(tmp, ["remote", "add", "origin", spec.url]);
+  if (r.rc !== 0) drop(`cannot set origin for ${c.name}: ${r.err || r.out}`);
+  r = gitLf(tmp, ["fetch", "--depth", "1", "origin", spec.rev]);
+  if (r.rc !== 0) {
+    drop(`cannot fetch ${spec.url}@${spec.rev.slice(0, 12)} (network?): ${r.err || r.out}`);
   }
+
+  r = gitLf(tmp, ["checkout", "-q", spec.rev]);
+  if (r.rc !== 0) drop(`cannot check out ${spec.rev} for ${c.name}: ${r.err || r.out}`);
+  r = gitLf(tmp, ["submodule", "update", "--init", "--depth", "1"]);
+  if (r.rc !== 0) drop(`cannot init submodules for ${c.name}: ${r.err || r.out}`);
+  for (const s of spec.submodules) {
+    const sub = join(tmp, s.path);
+    if (!existsSync(sub)) drop(`crate ${c.name}: submodule path missing after update: ${s.path}`);
+    r = gitLf(sub, ["fetch", "--depth", "1", "origin", s.rev]);
+    if (r.rc !== 0) {
+      drop(`cannot fetch ${s.path}@${s.rev.slice(0, 12)} (network?): ${r.err || r.out}`);
+    }
+
+    r = gitLf(sub, ["checkout", "-q", s.rev]);
+    if (r.rc !== 0) drop(`cannot check out ${s.rev} in ${s.path}: ${r.err || r.out}`);
+  }
+
+  const src = join(tmp, spec.subdir);
+  if (!existsSync(join(src, "Cargo.toml"))) {
+    drop(`git crate ${c.name} has no ${spec.subdir}/Cargo.toml at ${spec.rev.slice(0, 12)}`);
+  }
+
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true });
+  try {
+    cpSync(src, dir, {
+      recursive: true,
+      filter: (p) => !p.split(sep).includes(".git"),
+    });
+  } catch (error) {
+    drop(
+      `cannot copy ${spec.subdir} into ${c.dir}: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    );
+  }
+
+  rmSync(tmp, { recursive: true, force: true });
+  writeFileSync(stamp, want);
+  return "created";
+}
+
+function ensureCrate(c: Crate, dryRun: boolean): string {
+  if (c.git !== undefined) return ensureCrateGit(c, dryRun);
+  const dir = join(ROOT, VENDOR_DIR, c.dir);
+  const stamp = crateStampFile(c);
+  if (existsSync(stamp) && readFileSync(stamp, "utf8") === crateStampWant(c)) return "same";
 
   if (dryRun) return "would-fetch";
   rmSync(dir, { recursive: true, force: true });
@@ -432,7 +605,7 @@ function ensureCrate(c: Crate, dryRun: boolean): string {
   renameSync(inner, dir);
   rmSync(extract, { recursive: true, force: true });
   rmSync(tmp, { force: true });
-  writeFileSync(stamp, `${c.sha256}\n`);
+  writeFileSync(stamp, crateStampWant(c));
   return "created";
 }
 

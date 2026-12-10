@@ -23,7 +23,9 @@ bun scripts/vendor-patches.ts sync --dry-run  # report only; no network, no muta
   `vendor.manifest.toml:31-34`), five nested copies materialized inside it at
   their own revs (`[[vendor.nested]]`, `vendor.manifest.toml:104-130`), and
   four crates.io tarballs (`[[vendor.crate]]`, each with a 64-hex sha256 pin,
-  `vendor.manifest.toml:59-103`).
+  `vendor.manifest.toml:59-103`). A crate may instead pin a git checkout
+  (`git-url`/`git-rev`/`git-subdir` + `git-submodules` overrides), stamped by
+  `.crate-git-rev` (`scripts/vendor-patches.ts` `ensureCrateGit`).
 - Patches apply in declared manifest order with `git apply`. A missing file or
   a failed hunk is a loud error naming the patch, never a silent skip
   (`vendor.manifest.toml:10-17`; `scripts/vendor-patches.ts:15-18`).
