@@ -2021,7 +2021,6 @@ export type RunningList = {
 export type DownloadKind = "llm" | "sd" | "stt" | "tts";
 export type DownloadStatus = "queued" | "running" | "resuming" | "done" | "failed" | "cancelled";
 export type DownloadProvider = "hf" | "direct" | "comfyui_node" | "llama_server";
-
 export type DownloadFailureClass =
   | "checksum_mismatch"
   | "disk_full"
@@ -2035,14 +2034,12 @@ export type DownloadFailureClass =
   | "unknown";
 export type DownloadVerificationState = "not_requested" | "pending" | "verified" | "failed";
 export type DownloadDigestSource = "request" | "hf_lfs" | "both";
-
 export type DownloadRefreshOutcome =
   | "not_applicable"
   | "queued"
   | "succeeded"
   | "failed"
   | "skipped";
-
 export type DownloadDryRunFile = {
   /**
    * Repo-relative path (or the URL file name for direct sources).
@@ -2057,7 +2054,6 @@ export type DownloadDryRunFile = {
    */
   expected_sha256?: string | null;
 };
-
 export type DownloadDryRunPlan = {
   /**
    * Provider the request resolved to (always active: `hf` or `direct`).
