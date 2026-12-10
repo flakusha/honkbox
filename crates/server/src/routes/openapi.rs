@@ -20,24 +20,26 @@ use honkbox_api_types::{
     CommandPlanScenario, CommandPlanSlot, CommandPlanSource, CommandPlanStage, CommandPriority,
     CommandRequest, CommandResponse, CommandRuntime, CommandStage, CommandStageRecord,
     CommandStageResult, CompressionRange, ControlNetFeature, DeltaFunction, DeltaToolCall,
-    DeterminismCapability, DeterminismProfile, Diarization, DownloadAccepted, DownloadKind,
-    DownloadList, DownloadRequest, DownloadState, DownloadStatus, EmbeddingsData, EmbeddingsInput,
-    EmbeddingsRequest, EmbeddingsResponse, EmbeddingsUsage, ExternalTool, ExternalToolsCapability,
-    FeatureFlags, FinishReason, FizgigTrainAccepted, FizgigTrainRequest, FizgigTrainStatus,
-    FormatLimits, Formats, FunctionCall, FunctionDefinition, GenerationRecord,
-    GenerationRecordList, GgufMetadata, GridAxisKind, GridAxisValue, GridSweepAxis, Health,
-    ImageArtifact, ImageB64, ImageCaptionRequest, ImageCaptionResponse, ImageOpArtifact,
-    ImageOpCommand, ImageOpCrop, ImageOpIdempotencyConflict, ImageOpInput, ImageOpKind,
-    ImageOpOutput, ImageOpRequest, ImageOpResize, ImageOpResponse, ImageOpRotate,
-    ImageOpsCapability, ImagesGenerationRequest, ImagesGenerationResponse, ImagesHiresFix,
-    ImagesLora, JobArtifactRef, JobCancelResult, JobEvent, JobEventType, JobInfo, JobList,
-    JobReplayRequest, JobReplayResponse, JsonSchemaSpec, LicenseCapability, LicenseSummaryRow,
-    LlamaCacheStatus, LocationPanoramaAccepted, LocationPanoramaManifest, LocationPanoramaRequest,
-    MachineHardwareProfile, ManagedApp, ManagedAppList, MemoryCapacity, MemoryGpu, MemoryInfo,
-    MeshExternalCapability, ModelCapabilities, ModelCatalog, ModelCatalogEntry, ModelComponent,
-    ModelConfidence, ModelDeleteResult, ModelFitCatalog, ModelFitConfidence, ModelFitLevel,
-    ModelFitReport, ModelIdentityStatus, ModelKind, ModelMetadata, ModelModalities,
-    ModelProvenance, ModelProvenanceComponent, ModelProvenancePolicy, ModelProvenancePolicyResult,
+    DeterminismCapability, DeterminismProfile, Diarization, DownloadAccepted, DownloadDigestSource,
+    DownloadDryRunFile, DownloadDryRunPlan, DownloadFailureClass, DownloadKind, DownloadList,
+    DownloadProvider, DownloadRefreshOutcome, DownloadRequest, DownloadState, DownloadStatus,
+    DownloadVerificationState, EmbeddingsData, EmbeddingsInput, EmbeddingsRequest,
+    EmbeddingsResponse, EmbeddingsUsage, ExternalTool, ExternalToolsCapability, FeatureFlags,
+    FinishReason, FizgigTrainAccepted, FizgigTrainRequest, FizgigTrainStatus, FormatLimits,
+    Formats, FunctionCall, FunctionDefinition, GenerationRecord, GenerationRecordList,
+    GgufMetadata, GridAxisKind, GridAxisValue, GridSweepAxis, Health, ImageArtifact, ImageB64,
+    ImageCaptionRequest, ImageCaptionResponse, ImageOpArtifact, ImageOpCommand, ImageOpCrop,
+    ImageOpIdempotencyConflict, ImageOpInput, ImageOpKind, ImageOpOutput, ImageOpRequest,
+    ImageOpResize, ImageOpResponse, ImageOpRotate, ImageOpsCapability, ImagesGenerationRequest,
+    ImagesGenerationResponse, ImagesHiresFix, ImagesLora, JobArtifactRef, JobCancelResult,
+    JobEvent, JobEventType, JobInfo, JobList, JobReplayRequest, JobReplayResponse, JsonSchemaSpec,
+    LicenseCapability, LicenseSummaryRow, LlamaCacheStatus, LocationPanoramaAccepted,
+    LocationPanoramaManifest, LocationPanoramaRequest, MachineHardwareProfile, ManagedApp,
+    ManagedAppList, MemoryCapacity, MemoryGpu, MemoryInfo, MeshExternalCapability,
+    ModelCapabilities, ModelCatalog, ModelCatalogEntry, ModelComponent, ModelConfidence,
+    ModelDeleteResult, ModelFitCatalog, ModelFitConfidence, ModelFitLevel, ModelFitReport,
+    ModelIdentityStatus, ModelKind, ModelMetadata, ModelModalities, ModelProvenance,
+    ModelProvenanceComponent, ModelProvenancePolicy, ModelProvenancePolicyResult,
     ModelProvenanceRelation, ModelRunMode, NamedFunction, NsfwAnnotation, NsfwCapability,
     OcrEngineMeta, OcrIngestMode, OcrIngestRequest, OcrJobAccepted, OcrPage,
     OcrRecognitionCapability, OcrRegion, OcrResult, OpenAiChatCompletion, OpenAiChatRequest,
@@ -58,18 +60,9 @@ use honkbox_api_types::{
     ToolCallingCapability, ToolChoiceSpec, ToolType, Transcript, TranscriptSegment,
     TranscriptionText, TranscriptionVerbose, UnloadAllResult, UnloadResult, Version, VisionFeature,
     VlmOcrProfile, Voice, VoiceHold, VoiceList,
-    DownloadVerificationState, EmbeddingsData, EmbeddingsInput, EmbeddingsRequest,
-    DownloadDryRunPlan, DownloadFailureClass, DownloadKind, DownloadList, DownloadProvider,
-    DeterminismProfile, Diarization, DownloadAccepted, DownloadDigestSource, DownloadDryRunFile,
-    DownloadRefreshOutcome, DownloadRequest, DownloadState, DownloadStatus,
 };
 use rust_embed::Embed;
 use utoipa::OpenApi;
-
-
-// The derive consumes every handler's generated `__path_*` symbol.
-#[allow(clippy::wildcard_imports)]
-};
 
 /// Compile-time UI bundle (release always embeds; dev serves from disk instead).
 #[derive(Embed)]

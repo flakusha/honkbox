@@ -103,6 +103,7 @@ fn catalog_with(slug: &str) -> ModelCatalog {
             path: String::new(),
             bytes: 1,
             metadata: None,
+            provenance: None,
             components: Vec::new(),
         }],
     }
