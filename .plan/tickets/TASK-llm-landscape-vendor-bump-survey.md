@@ -27,3 +27,7 @@ Resources: upstream git clone + patch-stack regeneration; no model downloads; cr
 ## Non-goals
 
 No loader code authored in-repo; no model weight downloads; no Qwen4-specific work (owned by epic-qwen4-support) beyond noting the shared rev.
+
+## Outcome (survey half, 2026-12-10)
+
+Survey complete on branch feat/upscale-hires-r8r9-2026-12-10 (R9 docs lane, pending finalize): .tmp/research/vendor-bump-survey-2026-12-10.md (gitignored scratch, identical copies in the worktree and the dev checkout) covers the manifest-verified pin table (19 patches), current-pin arch verdicts (Ernie5_5/Molmo3/olmicro/Nemotron-Labs-Sigma all absent at 1c2adc75f), the Qwen4 case-48-only blocker verified in-tree, patch-rebase risk by layer, the ordered bump checklist and gates adopted from docs/guide/vendor-patch-stack.md, rollback triggers, and the undecided cadence/ownership question. STOPPED BEFORE ANY BUMP as instructed: no manifest or patch edits, no sync against a new pin. New-rev arch verdicts and case-40 presence are UNVERIFIED-offline (no fetch in this lane). Status stays proposed because this ticket acceptance is the bump itself, which has not run; the bump lane completes the UNVERIFIED-offline items.

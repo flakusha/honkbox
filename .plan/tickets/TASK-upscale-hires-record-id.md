@@ -26,4 +26,4 @@ Decide HiresRecord upscaler id typing: HiresRecord.upscaler is &'static str (cra
 
 ## Outcome
 
-Implemented 2026-12-10 on branch feat/upscale-hires-r8r9-2026-12-10 (pending finalize; R8 commit SHA recorded in the follow-up docs commit on the same branch): HiresRecord.upscaler changed from a static string slice to String, holding latent or esrgan:<file>; all constructors updated (jobs tests, image_metadata tests, determinism test, generate route sidecar). Latent sparse JSON value unchanged, so existing sidecar assertions hold.
+Implemented 2026-12-10 on branch feat/upscale-hires-r8r9-2026-12-10 (R8 commit 6072945dc, pending finalize): HiresRecord.upscaler changed from a static string slice to String, holding latent or esrgan:<file>; all constructors updated (jobs tests, image_metadata tests, determinism test, generate route sidecar). Latent sparse JSON value unchanged, so existing sidecar assertions hold.
