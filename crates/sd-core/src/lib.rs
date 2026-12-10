@@ -1225,6 +1225,9 @@ pub mod video;
 /// Deterministic CPU frame interpolation (FEAT-video-i2v-frames).
 pub mod video_cpu;
 
+/// Video-upscale entry seam (TASK-upscale-video-entry); see [video_upscale].
+pub mod video_upscale;
+
 /// Per-module placement grammar (`te=`/`vae=`/`diffusion=`/`all=`), its
 /// single-device admission policy and the per-job placement record.
 pub mod placement;

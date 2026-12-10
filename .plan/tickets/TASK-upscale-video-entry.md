@@ -5,8 +5,7 @@
 
 <!-- markdownlint-disable MD013 MD034 MD037 MD050 -->
 
-**Status:** In Progress
-**Scope:** R8 satellites: video upscale entry seam in sd-core
+**Status:** Done
 **Priority:** high
 **Effort:** Medium
 **Caveats:** TOCTOU, security, authorization, parallelism, lock/unlock lifecycle, partial failure, rollback, stale state, data races, idempotency, observability
@@ -17,10 +16,38 @@ Add sd-core upscale_video entry: SeedVR2 first, RelayVSR window second, over vid
 
 **Context:**
 
-(fill in before starting: why this change, constraints, alternatives considered.)
+Implemented 2026-12-10 (lane `feat/r8-satellites-video-entry-2026-12-10`):
+the sd-core entry seam over the vendor video-upscaler C API
+(`new_video_upscaler_ctx`/`upscale_video`). SeedVR2 first, RelayVSR
+window second — the engine picks by checkpoint; honkbox only names
+which vendor knob applies. Alternatives: a route/DTO entry (rejected:
+clip enumerator/sidecar/VRAM/cancel tickets own those layers; entry
+is the library seam like `video::generate_clip`), calling the sys
+crate directly from sd-core (rejected: mirrors `gen_video`, FFI stays
+behind the diffusion-rs wrapper captured as vendor patch 0010).
+Weights are user-supplied local paths, existence-checked loudly;
+nothing is downloaded.
+
+**Outcome:**
+
+- `crates/sd-core/src/video_upscale.rs`: `VideoUpscaleRequest::validate`
+  (nonempty frames, equal dimensions, RGBA len check, fps > 0,
+  SeedVR2 chunk 1-or-4n+1 default 5, RelayVSR window default 16,
+  RelayVSR factor 0/2/4) always compiled; `upscale_video(components,
+  request, &AtomicBool)` loads weights only behind the `video`
+  feature and answers `VideoError::Cancelled` on a pre-set flag
+  without touching weights or engine (vendor has no mid-call cancel
+  hook — the cancel ticket owns that seam).
+- Vendor patch `0010-video-upscale-api.patch` (+ manifest entry):
+  `diffusion_rs::api::upscale_video` wrapper owning ctx/result
+  lifetimes; `sync --dry-run` converged including 0010.
+- Tests: pure contract 6 passed (`cargo test -p honkbox-sd-core
+  video_upscale`), 7 passed with `--features video` (adds
+  cancel-before-start); clippy `-D warnings` clean in both modes;
+  fmt clean.
 
 **Acceptance Criteria:**
 
-- [ ] Implementation complete
-- [ ] Tests passing
-- [ ] Documentation updated
+- [x] Implementation complete
+- [x] Tests passing
+- [x] Documentation updated
