@@ -2,7 +2,7 @@
 
 <!-- markdownlint-disable MD013 MD034 -->
 
-Status: in-progress
+Status: done
 Priority: P2
 Epic: epic-model-discovery
 Owner: unassigned
@@ -56,6 +56,8 @@ The supervisor is functionally solid but its operator-visible job state is thin.
 
 ## Outcome (download-contract-ux, 2026-12-08)
 
+Landed on master `b72975b6` (download-contract-ux finalize, 2026-12-10; see `.tmp/intercom/FIXED-finalize-download-2026-12-10.md`). Status swept done 2026-12-10 (R5); cargo HTTP verification remains owed under R3.
+
 Delivered additively together with `TASK-download-options-contract` (see that outcome for the full file list and owed cargo commands; CODEGEN-ONLY round, no cargo gates run):
 
 - `DownloadState` additive fields (`crates/api-types/src/api/downloads.rs`): `provider`, `revision`, `failure_class` (taxonomy: checksum_mismatch, disk_full, network_transient, cancelled, resume_not_possible, target_conflict, already_present, invalid_request, policy_refused, unknown), `verification_state` (not_requested/pending/verified/failed), `digest_source` (request/hf_lfs/both), `expected_sha256`, `resumable_reason`, `refresh_outcome` (not_applicable/queued/succeeded/failed/skipped), `refresh_error`, `already_present_reason` — all serde-default/skip-if-none so legacy consumers are unaffected.
@@ -69,7 +71,7 @@ Owed cargo verification: `bun run test:server`, `bun run codegen:check` (exact c
 
 ## Wave 2 follow-up (2026-12-08, same worktree)
 
-Status: in-progress. The failure-taxonomy/verification DTO fields shipped in
+Status: done (2026-12-10 R5 sweep; landed `b72975b6`). The failure-taxonomy/verification DTO fields shipped in
 commit `9d9a89fc` remain UNVERIFIED by cargo; the owed HTTP assertions
 (checksum mismatch → `failure_class: checksum_mismatch` + `verification_state:
 failed`; non-resumable 200 fallback → `resumable: false` + `resumable_reason`;

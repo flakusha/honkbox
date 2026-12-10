@@ -1,6 +1,6 @@
 # TASK: Vision-ingest tested contract (fixture + mmproj-less refusal)
 
-Status: in-progress
+Status: done
 Priority: P2
 Epic: epic-llm-expansion
 Owner: unassigned
@@ -26,6 +26,8 @@ Requirement pattern from `Niko1221/Strata` (MIT), which ships optional image inp
 - [ ] No GPU, checkpoint, download, or network fetch in any test.
 
 ## Outcome (llm-worker-contracts, 2026-12-08)
+
+Landed on master `74c482ac` (llm-worker-contracts finalize, 2026-12-10; see `.tmp/intercom/FIXED-finalize-A-2026-12-10.md`). Status swept done 2026-12-10 (R5).
 
 Implemented in `crates/llm-worker/tests/vision_ingest_contract.rs` with a tiny embedded
 70-byte valid 1x1 transparent PNG (no binary fixture file, no download).

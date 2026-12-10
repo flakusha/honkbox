@@ -5,7 +5,7 @@
 > and runs in the Salvo bearer hoop. Text below is retained as history and
 > corrected where its current-state claim no longer holds.
 
-Status: in_progress
+Status: done
 
 ## Remaining
 
@@ -145,6 +145,8 @@ supplies it. Future tenancy requires explicit per-resource authorization.
 git issue: b02d3a2
 
 ## Outcome (model-provenance-api, 2026-12-08)
+
+Landed on master `ea9c1531` (model-provenance-api finalize, 2026-12-10; see `.tmp/intercom/FIXED-finalize-B-prov-landed-2026-12-10.md`). Status swept done 2026-12-10 (R5).
 
 Codegen-only lane (operator order: ZERO cargo builds/tests/clippy on this box). All
 additive; no existing wire field changed; `packages/web-ui/src/gen/*` untouched

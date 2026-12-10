@@ -1,6 +1,6 @@
 # TASK: Constrained-output eval with checked-in goldens
 
-Status: in-progress
+Status: done
 Priority: P2
 Epic: epic-llm-expansion
 Owner: unassigned
@@ -26,6 +26,8 @@ Parity-by-benchmark practice from `Niko1221/Strata` (MIT, GSM8K/MMLU-Pro parity 
 - [ ] No GPU, checkpoint, download, or network in any test.
 
 ## Outcome (llm-worker-contracts, 2026-12-08)
+
+Landed on master `74c482ac` (llm-worker-contracts finalize, 2026-12-10; see `.tmp/intercom/FIXED-finalize-A-2026-12-10.md`). Status swept done 2026-12-10 (R5).
 
 Implemented in `crates/llm-worker/tests/constrained_output_eval.rs` plus the checked-in
 fixture `crates/llm-worker/tests/fixtures/constrained_output_goldens.json` (zero new

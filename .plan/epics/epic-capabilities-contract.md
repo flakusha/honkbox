@@ -1,6 +1,6 @@
 # EPIC: Truthful capabilities and version contract
 
-Status: proposed
+Status: in-progress
 Priority: P0
 Owner: unassigned
 Research: `.tmp/research/model-identity-license-download-2026-11-25.md`,
@@ -32,6 +32,8 @@ Keep the existing `/api/version` response byte-compatible.
 - `TASK-determinism-profile-surface.md` — determinism profile surface wave-1 follow-up.
 - `TASK-cancel-checkpoint-taxonomy.md` — cancel checkpoint taxonomy wave-1 follow-up.
 - `TASK-api-compat-matrix.md` — API compat matrix wave-1 follow-up.
+
+Remaining open children (2026-12-10 R13 sweep): `TASK-cancel-checkpoint-taxonomy.md`, `TASK-determinism-profile-surface.md`.
 
 ## Acceptance
 

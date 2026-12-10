@@ -1,6 +1,6 @@
 # TASK: Release-before-mutate model gate
 
-Status: in-progress
+Status: done
 Priority: P3
 Epic: epic-full-ai-cycle
 Owner: unassigned
@@ -26,6 +26,8 @@ No new HTTP route, dependency, model format, weight file, GPU measurement or cha
 git issue: e49eab5
 
 ## Outcome (residency-mutation-gates, 2026-12-08)
+
+Landed on master `8d82ff8d` (residency-mutation-gates finalize, 2026-12-10; see `.tmp/intercom/FIXED-finalize-A-2026-12-10.md`). Status swept done 2026-12-10 (R5).
 
 Implemented in the same lane as `TASK-residency-vram-exclude-incoming` (commit below). Codegen only: no cargo build/test/clippy ran (box busy; per operator constraint), so the gates below are OWED, not claimed.
 

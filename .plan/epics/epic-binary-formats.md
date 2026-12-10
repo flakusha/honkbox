@@ -1,6 +1,6 @@
 # EPIC: Binary formats and containers
 
-Status: proposed
+Status: in-progress
 Priority: P1
 Owner: unassigned
 Research: `.tmp/research/media-handling-consolidated-2026-11-24.md`,
@@ -24,6 +24,8 @@ capabilities from compiled code and configured tools, not from README prose.
 - `TASK-nc-weight-gate.md` — refuse NC-flagged artifacts + stamp manifests (done 2026-11-20).
 - `TASK-model-provenance-contract.md` — header/path/digest identity, persisted confidence/reason, component graph, exact license binding and existing-gate territory/revenue result (P1).
 - `TASK-download-options-contract.md` — cross-epic dependency from `epic-external-tools`: full revisions, expected digests, staged-tree probe/commit and secret-safe provider options (P1).
+
+Remaining open children (2026-12-10 R13 sweep): `TASK-exr-format-support.md`, `TASK-split-gguf-group-merge.md`. In-progress only — provenance-adjacent follow-up keeps this epic open.
 
 ## Acceptance
 

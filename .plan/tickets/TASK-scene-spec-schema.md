@@ -1,6 +1,6 @@
 # TASK: Versioned deterministic scene-spec schema
 
-Status: in-progress
+Status: done
 Priority: P2
 Epic: epic-model-feedback
 Owner: unassigned
@@ -75,6 +75,8 @@ Resources: per-test temp fixture/staging dirs; one Blender process per job under
   plan are testable without a model.
 
 ## Outcome (scene-spec-server-wiring, 2026-12-08)
+
+Landed on master `04e51b66` (scene-spec-server-wiring finalize, 2026-12-10; see `.tmp/intercom/FIXED-finalize-A-2026-12-10.md`). Status swept done 2026-12-10 (R5).
 
 Landed in worktree `tree/feat-scene-spec-server-wiring-2026-12-08` (branch
 `feat/scene-spec-server-wiring-2026-12-08`), on top of the already-landed

@@ -5,7 +5,7 @@
 > runs in the Salvo bearer hoop. Text below is retained as history and
 > corrected where its current-state claim no longer holds.
 
-Status: in-progress
+Status: done
 Priority: P1
 Epic: epic-external-tools
 Owner: unassigned
@@ -133,6 +133,8 @@ downloads --test download_options`, `cargo check --locked -p honkbox-server`,
 `cargo test --locked -p honkbox-api-types`, `bun run codegen:check`. 40ad941
 
 ## Outcome (download-contract-ux, 2026-12-08)
+
+Landed on master `b72975b6` (download-contract-ux finalize, 2026-12-10; see `.tmp/intercom/FIXED-finalize-download-2026-12-10.md`). Status swept done 2026-12-10 (R5).
 
 Lane `feat-download-contract-ux-2026-12-08` (worktree `tree/feat-download-contract-ux-2026-12-08`), CODEGEN-ONLY round: NO cargo build/test/clippy was run (box busy); only cargo-free gates.
 

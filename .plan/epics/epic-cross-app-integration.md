@@ -1,6 +1,6 @@
 # EPIC: Cross-app heavy-lifting contract
 
-Status: proposed
+Status: in-progress
 Priority: P2
 Owner: unassigned
 Research: `.tmp/research/llama-swap-loop-lore-gaps-2026-11-22.md`,
@@ -17,6 +17,8 @@ provider routing, engine projects, and MCP calls. No MCP surface in honkbox.
 ## Tickets
 
 - `TASK-loop-lore-provider-smoke.md` — one end-to-end provider/job smoke path.
+
+Remaining open children (2026-12-10 R13 sweep): `TASK-loop-lore-job-event-fixture-conformance.md` (honkbox side done; boxes 2/3/5 are cross-repo loop-lore parser/fixture work — epic stays in-progress, not done, until loop-lore confirms).
 
 ## Acceptance
 

@@ -1,6 +1,6 @@
 # EPIC: LLM surface expansion
 
-Status: proposed
+Status: in-progress
 Priority: P1
 Owner: unassigned
 Research: `.tmp/research/llm-runtime-memory-2026-11-25.md`,
@@ -61,6 +61,8 @@ belong to `epic-ash-native-families.md`; retrieval/rerank stays in
 - `epic-prompt-layout-cache.md` — ordered content-part preservation,
   prefix-layout diagnostics, deterministic shadow transform, and a blocked
   opt-in canary (P2/P3).
+
+Remaining open children (2026-12-10 R13 sweep): `FEAT-decision-systemone-endpoint.md`, `FEAT-llm-bounded-full-prompt-fallback.md`, `FEAT-llm-paged-kv-restore.md`, `TASK-ash-shared-qwen35-prefill.md`, `TASK-batched-bench-baseline.md`, `TASK-cache-unknown-identity-miss.md`, `TASK-embed-cache-parity.md`, `TASK-llm-kv-loss-contract-e2e.md`, `TASK-llm-moe-tier-offload.md`, `TASK-llm-prefix-kv-reuse.md`, `TASK-llm-speculative-decoding-spike.md`, `TASK-memory-readout-bytes.md`, `TASK-perplexity-scoreboard-cli.md`, `TASK-remote-vision-url-fetch.md`.
 
 ## Current status (2026-11-25)
 

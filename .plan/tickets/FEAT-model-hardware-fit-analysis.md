@@ -2,7 +2,7 @@
 
 <!-- markdownlint-disable MD013 MD034 -->
 
-Status: in-progress
+Status: done
 Priority: P2
 Epic: epic-model-discovery
 Owner: unassigned
@@ -54,6 +54,8 @@ Operators need a pre-download/pre-load answer for local models: whether a select
 - Hugging Face Hub metadata/file context (model size/format inputs): https://huggingface.co/docs/huggingface_hub/main/guides/metadata
 
 ## Outcome (model-hardware-fit, 2026-12-08)
+
+Landed on master `ad7f4f0b` (model-hardware-fit finalize, 2026-12-10; see `.tmp/intercom/FIXED-finalize-B-2026-12-10.md`). Status swept done 2026-12-10 (R5).
 
 Implemented by lane `feat/model-hardware-fit-2026-12-08` (codegen-only pass; cargo gates deferred — box busy).
 

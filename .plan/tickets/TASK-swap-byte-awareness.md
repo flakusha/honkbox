@@ -1,6 +1,6 @@
 # TASK: Swap entry byte awareness with reasoned eviction
 
-Status: in-progress
+Status: done
 Priority: P2
 Epic: epic-llm-expansion
 Owner: unassigned
@@ -31,6 +31,8 @@ Licensing: neural-network weight/tokenizer license and inference-use applicabili
 git issue: 5c350bd
 
 ## Outcome (swap-bytes-prefix-diag, 2026-12-08)
+
+Landed on master `f7824c6d` (swap-bytes-prefix-diag finalize, 2026-12-10; see `.tmp/intercom/FIXED-finalize-swap-2026-12-10.md`). Status swept done 2026-12-10 (R5).
 
 Implemented on `feat/swap-bytes-prefix-diag-2026-12-08` (worktree
 `tree/feat-swap-bytes-prefix-diag-2026-12-08`), together with

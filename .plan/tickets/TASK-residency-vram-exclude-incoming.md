@@ -1,6 +1,6 @@
 # TASK: VRAM budget excludes incoming host
 
-Status: in-progress
+Status: done
 Priority: P3
 Epic: epic-full-ai-cycle
 Owner: unassigned
@@ -26,6 +26,8 @@ No new HTTP route, dependency, physical-device probe, GPU benchmark or change to
 git issue: ad8c18c
 
 ## Outcome (residency-mutation-gates, 2026-12-08)
+
+Landed on master `8d82ff8d` (residency-mutation-gates finalize, 2026-12-10; see `.tmp/intercom/FIXED-finalize-A-2026-12-10.md`). Status swept done 2026-12-10 (R5).
 
 Implemented in the same lane as `TASK-model-mutation-release-gate` (commit below). Codegen only: no cargo build/test/clippy ran (box busy; per operator constraint), so the gates below are OWED, not claimed.
 
