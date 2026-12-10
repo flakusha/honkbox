@@ -17,7 +17,7 @@ use crate::device::VulkanDevice;
 use crate::llm::qwen35::loader::{self, Qwen35Model, Qwen35Tokenizer};
 use crate::llm::qwen35::{Qwen35DenseState, project_logits};
 use crate::llm::sampling::{StopRules, TokenSampler, validate_request};
-use crate::tokenizer::{ChatMessage as TemplateMessage, ChatRole};
+use crate::tokenizer::{ChatMessage as TemplateMessage, ChatRole, Tokenizer};
 use honkbox_llm_worker::{
     ChatMessage, ChatRequest, ChatResponse, LlmError, LlmPipeline, LogitsDump, LogitsStep,
     RequestCancel, Role,
@@ -123,6 +123,48 @@ fn chat_messages(messages: &[ChatMessage]) -> Result<Vec<TemplateMessage>, LlmEr
             })
         })
         .collect()
+}
+
+/// Per-token piece assembly over a byte-level vocabulary. A token can carry
+/// the leading bytes of a codepoint, so an incomplete UTF-8 tail is held
+/// back until the codepoint completes, the way llama.cpp's detokenizer
+/// concatenates pieces before decoding them. A tail still incomplete when
+/// generation ends is dropped.
+struct PieceBuffer<'a> {
+    tokenizer: &'a Tokenizer,
+    pending: Vec<u8>,
+}
+
+impl<'a> PieceBuffer<'a> {
+    fn new(tokenizer: &'a Tokenizer) -> Self {
+        Self {
+            tokenizer,
+            pending: Vec::new(),
+        }
+    }
+
+    fn push(&mut self, token: u32) -> Result<String, LlmError> {
+        let mut bytes = std::mem::take(&mut self.pending);
+        bytes.extend(
+            self.tokenizer
+                .decode_bytes(&[token])
+                .map_err(|error| LlmError::Decode(error.to_string()))?,
+        );
+        let error = match String::from_utf8(bytes) {
+            Ok(text) => return Ok(text),
+            Err(error) => error,
+        };
+        let utf8 = error.utf8_error();
+        if utf8.error_len().is_some() {
+            return Err(LlmError::Decode(
+                "generated pieces are not valid UTF-8".to_owned(),
+            ));
+        }
+        let valid = utf8.valid_up_to();
+        let mut bytes = error.into_bytes();
+        self.pending = bytes.split_off(valid);
+        Ok(String::from_utf8(bytes).expect("validated UTF-8 prefix"))
+    }
 }
 
 /// A fresh request-local decode state positioned after the prompt.
@@ -243,19 +285,15 @@ impl AshLlmPipeline {
             }
             Ok(session.logits.clone())
         };
-        let decode = |token: u32| -> Result<String, LlmError> {
-            tokenizer
-                .decode(&[token])
-                .map_err(|error| LlmError::Decode(error.to_string()))
-        };
         // The sampled token feeds the next step's decode, not this one's piece.
         let rules = StopRules {
             context_limit: context_limit(geometry)?,
             eos: &runtime.tokenizer.eos,
         };
+        let mut pieces = PieceBuffer::new(tokenizer);
         let mut decode_then_hold = |token: u32| -> Result<String, LlmError> {
             pending.set(Some(token));
-            decode(token)
+            pieces.push(token)
         };
         let decode_start = Instant::now();
         let generated = sampler.generate(
