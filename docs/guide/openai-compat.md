@@ -53,6 +53,17 @@ the payload of the `wav` response without its 44-byte RIFF header. A
 client that expects a WAV file, big-endian samples or stereo must ask for
 `wav`.
 
+## SystemOne: named 501 `decision_unsupported`
+
+Only the stub deployment answers `POST /v1/systemone`; every other
+deployment returns the named 501 `decision_unsupported`
+(`crates/server/src/routes/systemone.rs:27`), and both 501 and 400 are
+terminal for clients. The full wire mismatch (response keys, strict
+request fields, string/bool answer shapes) is documented in
+[Consumer contracts](consumer-contracts.md) (`/v1/systemone` section);
+the wire truth is pinned by the serde fixtures in
+`crates/api-types/src/api/systemone.rs` (`dto_tests`).
+
 Error bodies are described in
 [API error envelopes](api-error-envelopes.md). Which catalog fields a
 generic consumer may select roles on (and which it may not) is pinned in
