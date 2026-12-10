@@ -1,6 +1,6 @@
 # FEAT: Ash LFM2.5 dense text decoder proof
 
-Status: in-progress
+Status: done
 Priority: P1
 Epic: epic-ash-native-families
 Owner: unassigned

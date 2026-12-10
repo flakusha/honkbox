@@ -1,6 +1,6 @@
 # FEAT: Ash embeddinggemma-2 text proof and gated Gemma 4 E4B decoder
 
-Status: in-progress
+Status: done
 Priority: P1
 Epic: epic-ash-native-families
 Owner: unassigned
