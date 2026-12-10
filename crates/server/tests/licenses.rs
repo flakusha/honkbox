@@ -167,6 +167,35 @@ fn lookups_join_on_kind_and_file_name() {
     assert!(record_for_slug("not-a-model", &catalog).is_none());
 }
 
+/// A catalog alias must reach the same curated record as its `id` and
+/// `slug`: matching only id/slug let a secondary alias fall through to the
+/// never-refused local-only record and serve a gated/non-commercial model
+/// without a refusal (TASK-upscale-license-manifest).
+#[test]
+fn secondary_alias_resolves_to_the_curated_record_and_refuses() {
+    let mut catalog = inline_catalog();
+    let entry = catalog
+        .data
+        .iter_mut()
+        .find(|e| e.id == "flux2-dev-vae")
+        .expect("curated gated VAE");
+    let id = entry.id.clone();
+    entry.aliases = vec![id, "flux-vae-secondary".to_owned()];
+    assert!(
+        catalog
+            .data
+            .iter()
+            .any(|e| e.matches_name("flux-vae-secondary"))
+    );
+
+    let alias = record_for_slug("flux-vae-secondary", &catalog).expect("alias record");
+    assert_eq!(alias.license, "flux-non-commercial-license");
+    assert!(alias.gated);
+
+    let refusal = gate("flux-vae-secondary", &catalog, &enforcing("us", true)).unwrap_err();
+    assert_eq!(refusal.code(), "model_license_gated");
+}
+
 #[test]
 fn missing_record_refusal_is_named_412() {
     let refusal = check(

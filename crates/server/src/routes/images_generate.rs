@@ -253,15 +253,21 @@ pub(super) fn reject_unhonored_conditioning(
 /// `resolve_controlnet`: alias-or-slug against the catalog with
 /// `upscaler` kind only (400 `unknown_upscaler` otherwise), and an honest
 /// 501 `upscaler_unsupported` when the configured pipeline is not the
-/// sd-cpp backend that can apply a model-backed pass. `(None, None)` =
-/// no slug requested (latent hires, byte-identical to before). Resolution
+/// sd-cpp backend that can apply a model-backed pass. `(None, None, None)` =
+/// no slug requested (latent hires, byte-identical to before); on success the
+/// second item is the resolved catalog slug the license gate must use (a raw
+/// request alias would miss `record_for_slug` id/slug join). Resolution
 /// stays OUTSIDE the pure `validate_hires_fix` so that validator and its
 /// property harness remain untouched.
-pub(super) fn resolve_upscaler(
+pub(super) fn resolve_upscaler<'a>(
     req: &ImagesGenerationRequest,
-    catalog: &ModelCatalog,
+    catalog: &'a ModelCatalog,
     pipeline: &dyn honkbox_sd_core::SdPipeline,
-) -> (Option<std::path::PathBuf>, Option<Response>) {
+) -> (
+    Option<std::path::PathBuf>,
+    Option<&'a str>,
+    Option<Response>,
+) {
     let Some(slug) = req
         .hires_fix
         .as_ref()
@@ -269,12 +275,13 @@ pub(super) fn resolve_upscaler(
         .map(str::trim)
         .filter(|slug| !slug.is_empty())
     else {
-        return (None, None);
+        return (None, None, None);
     };
     let entry = match resolve_model_entry(slug, catalog) {
         Some(entry) if entry.kind == ModelKind::Upscaler => entry,
         _ => {
             return (
+                None,
                 None,
                 Some(super::openai_error_response(
                     StatusCode::BAD_REQUEST,
@@ -289,6 +296,7 @@ pub(super) fn resolve_upscaler(
     if pipeline.backend_id() != honkbox_sd_core::SD_CPP_BACKEND_ID {
         return (
             None,
+            None,
             Some(super::openai_error_response(
                 StatusCode::NOT_IMPLEMENTED,
                 format!(
@@ -299,7 +307,11 @@ pub(super) fn resolve_upscaler(
             )),
         );
     }
-    (Some(std::path::PathBuf::from(&entry.path)), None)
+    (
+        Some(std::path::PathBuf::from(&entry.path)),
+        Some(entry.slug.as_str()),
+        None,
+    )
 }
 /// Write one HTTP generation's job bundle with optional lossless PNG master
 /// (best-effort: a bundle-write failure never fails an otherwise successful generation).
@@ -888,19 +900,17 @@ pub(crate) async fn post_images_generations(
     // Hires upscaler slug: resolved here (outside the pure validator);
     // the resolved weight path rides the HiresFix into the sd-core seam
     // and the sidecar names it.
-    let (upscaler_path, upscaler_refusal) = resolve_upscaler(&req, &catalog, config.sd.as_ref());
+    let (upscaler_path, upscaler_license_slug, upscaler_refusal) =
+        resolve_upscaler(&req, &catalog, config.sd.as_ref());
     if let Some(response) = upscaler_refusal {
         return response;
     }
     // Upscaler license gate (TASK-upscale-license-manifest): the resolved
-    // weight rides the same opt-in policy as the base model below. The two
-    // landed ESRGAN rows resolve to BSD-3-Clause records; an unlisted local
-    // file falls back to the gate's never-refused local-only record.
-    if upscaler_path.is_some()
-        && let Some(slug) = req
-            .hires_fix
-            .as_ref()
-            .and_then(|hires| hires.upscaler.as_deref())
+    // catalog slug rides the same opt-in policy as the base model below.
+    // The two landed ESRGAN rows resolve to BSD-3-Clause records; an
+    // unlisted local file falls back to the gate's never-refused local-only
+    // record.
+    if let Some(slug) = upscaler_license_slug
         && let Err(refusal) =
             crate::catalog::license_gate::gate(slug, &catalog, crate::config::licenses())
     {

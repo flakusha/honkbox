@@ -5,7 +5,7 @@
 
 <!-- markdownlint-disable MD013 MD034 MD037 MD050 -->
 
-**Status:** In Progress
+**Status:** Done
 **Priority:** low
 **Effort:** Medium
 **Caveats:** TOCTOU, security, authorization, parallelism, lock/unlock lifecycle, partial failure, rollback, stale state, data races, idempotency, observability
@@ -20,9 +20,9 @@ Add upscaler license manifest rows: license records key on (kind, file name) via
 
 **Acceptance Criteria:**
 
-- [ ] Implementation complete
-- [ ] Tests passing
-- [ ] Documentation updated
+- [x] Implementation complete
+- [x] Tests passing
+- [x] Documentation updated
 
 ## Outcome (partial, 2026-12-10)
 
@@ -31,3 +31,12 @@ On branch feat/upscale-hires-r8r9-2026-12-10 (R8 commit 6072945dc, pending final
 ## Outcome (2026-12-11, still In Progress — execution env-blocked)
 
 Lane upscale-licensemanifest-2026-12-11: SKIP check failed (lookup reachable but unpinned, upscaler slug never gated), so wired + tested: resolved upscaler slug now rides license_gate::gate in routes/images_generate.rs (same refusal mapping as the base-model gate; unlisted local files fall back to the never-refused local-only record; enforce=false no-op); catalog/tests.rs gains upscaler_license_rows_key_on_landed_manifest (both ESRGAN rows resolve BSD-3-Clause + attribution, unlisted file is None). cargo fmt --check 0 on touched files. Scoped cargo test + clippy BLOCKED by pre-existing registry breakage (bindgen-0.73.2 vs syn-2.0.119/3.0.10 via whisper-rs-sys build.rs; no dep changes in diff) — rerun owed on a healthy registry. Evidence .tmp/intercom/FIXED-upscale-licensemanifest-2026-12-11.md.
+
+## Outcome (2026-12-11, verified + fixed)
+
+Correction to the note above: the upscaler call site passed the RAW request slug to the license gate, not the resolved slug. Verdict on that UNVERIFIED concern: the alias fail-open was REAL. `resolve_upscaler` (routes/images_generate.rs:262-307) resolves any declared name via `resolve_model_entry` -> `ModelCatalogEntry::matches_name` (id/slug/aliases, api-types models.rs:231-233), but `record_for_slug` matched only id/slug plus manifest id/file-name fallbacks (licenses.rs:112-129). A secondary alias therefore resolved to no record, and the gate fell back to the never-refused local-only record (license_gate.rs:130-141,151), so a gated, territory-restricted or non-commercial upscaler row would not be refused. The base-model gate passes the resolved `entry.slug` (images_recipe.rs:12-16, images_generate.rs:963), which masked the gap there. The first alias or `advertise_as` name is the served `id` and was already safe; later aliases were not.
+
+Fixed at both layers: (1) `resolve_upscaler` now returns the resolved catalog slug and the gate uses it, matching the base-model pattern; (2) `record_for_slug` matches every declared name through `matches_name`, closing the same gap for every other gate that takes a request name (grid, edit, panorama, replay, chat, vae/clip, bundle sidecars).
+
+Tests: crates/server/tests/licenses.rs `secondary_alias_resolves_to_the_curated_record_and_refuses` (gated non-commercial FLUX VAE requested by a secondary alias is refused `model_license_gated`); catalog/tests.rs `upscaler_alias_resolves_the_landed_manifest_row` (ESRGAN alias resolves BSD-3-Clause). Gates: licenses suite 185 passed / 0 failed; catalog upscaler filter 2 passed / 0 failed / 484 filtered; rustfmt --check EXIT 0 on the four touched files; scoped `cargo clippy -p honkbox-server --all-targets -- -D warnings` EXIT 101 with ZERO diagnostics in touched files (six pre-existing findings in untouched crates/server/tests/model_provenance.rs, plus whisper bindings and the unused workspace dep); `bun run deny` EXIT 0 (advisories ok, bans ok, licenses ok). Evidence .tmp/intercom/FIXED-upscale-license-verify-2026-12-11.md.
+

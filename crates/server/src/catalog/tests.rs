@@ -231,3 +231,20 @@ fn upscaler_license_rows_key_on_landed_manifest() {
         "unlisted upscaler must have no curated record"
     );
 }
+
+/// The lookup matches every name an entry declares, so a secondary upscaler
+/// alias resolves the landed ESRGAN row instead of the local-only fallback.
+#[test]
+fn upscaler_alias_resolves_the_landed_manifest_row() {
+    let mut entry = snapshot_entry(
+        ModelKind::Upscaler,
+        "/models/upscale_models/RealESRGAN_x4plus.pth",
+        1,
+    );
+    entry.id = "realesrgan-x4plus".to_owned();
+    entry.slug = "comfy:upscale_models/RealESRGAN_x4plus.pth".to_owned();
+    entry.aliases = vec!["realesrgan-x4plus".to_owned(), "esrgan".to_owned()];
+    let catalog = snapshot(vec![entry]);
+    let alias = licenses::record_for_slug("esrgan", &catalog).expect("alias record");
+    assert_eq!(alias.license, "BSD-3-Clause");
+}

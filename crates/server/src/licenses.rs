@@ -106,11 +106,12 @@ pub(crate) fn record_for_weight_file(file_name: &str) -> Option<LicenseRecord> {
 }
 
 /// Resolve a request slug to its curated record. Prefers the live catalog
-/// entry's `(kind, path)`; falls back to a curated manifest id or a slug that
-/// embeds the weight file name (callers without a scan catalog).
+/// entry's `(kind, path)` for any name the entry declares (`id`, registry
+/// `slug`, or an operator alias); falls back to a curated manifest id or a
+/// slug that embeds the weight file name (callers without a scan catalog).
 pub(crate) fn record_for_slug(slug: &str, catalog: &ModelCatalog) -> Option<LicenseRecord> {
     let slug = slug.trim();
-    if let Some(entry) = catalog.data.iter().find(|e| e.id == slug || e.slug == slug)
+    if let Some(entry) = catalog.data.iter().find(|e| e.matches_name(slug))
         && let Some(record) = record_for_entry(kind_name(entry.kind), file_name_of(&entry.path))
     {
         return Some(record);
