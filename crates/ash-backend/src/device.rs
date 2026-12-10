@@ -270,9 +270,7 @@ fn device_name(properties: &vk::PhysicalDeviceProperties) -> String {
         // Bit-copy `i8` -> `u8` without a `as` cast (clippy cast_sign_loss).
         *dst = u8::from_le_bytes(src.to_le_bytes());
     }
-    CStr::from_bytes_until_nul(&bytes)
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default()
+    CStr::from_bytes_until_nul(&bytes).map_or_default(|name| name.to_string_lossy().into_owned())
 }
 
 /// Query the capability bits the ledger gates on. Same 1:1 audited-query

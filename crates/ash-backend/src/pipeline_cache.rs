@@ -168,7 +168,13 @@ pub fn set_creation_observer(observer: Observer) {
 #[cfg(feature = "ash-compute")]
 #[must_use]
 pub(crate) fn kernel_name(words: &[u32]) -> &'static str {
-    use crate::compute::*;
+    use crate::compute::{
+        CFG_GUIDANCE_SPIRV, CONV_TRANSPOSE_SPIRV, CONV2D_SPIRV, DDIM_STEP_SPIRV,
+        DEQUANT_Q8_0_SPIRV, ELEMENTWISE_SPIRV, EMBEDDING_GATHER_SPIRV, GELU_SPIRV,
+        GROUP_NORM_SPIRV, LAYER_NORM_SPIRV, LEAKY_RELU_SPIRV, MATMUL_SPIRV, QUICK_GELU_SPIRV,
+        RMS_NORM_SPIRV, ROPE_SPIRV, SHORT_CONV_SPIRV, SILU_SPIRV, SOFTMAX_SPIRV, SWIGLU_SPIRV,
+        TRANSPOSE_SPIRV,
+    };
     let table: &[(&'static str, &[u8])] = &[
         ("elementwise_add", ELEMENTWISE_SPIRV),
         ("matmul", MATMUL_SPIRV),
