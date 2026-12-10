@@ -7614,12 +7614,13 @@
       },
       "DownloadKind": {
         "type": "string",
-        "description": "Download modality target (`POST /v1/downloads`): picks the managed\n`<data_dir>/models` subdir the completed file lands in (and labels the\ndownload metrics). The on-disk `ModelKind` set is wider (`lora`,\n`embedding`, `vae` come from `ComfyUI` category dirs); downloads only\ntarget the four root modalities.",
+        "description": "Download modality target (`POST /v1/downloads`): picks the managed\n`<data_dir>/models` subdir the completed file lands in (and labels the\ndownload metrics). The on-disk `ModelKind` set is wider (`lora`,\n`embedding`, `vae` come from `ComfyUI` category dirs); downloads only\ntarget the five root modalities.",
         "enum": [
           "llm",
           "sd",
           "stt",
-          "tts"
+          "tts",
+          "upscaler"
         ]
       },
       "DownloadList": {

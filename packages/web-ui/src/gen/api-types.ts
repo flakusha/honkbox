@@ -2026,7 +2026,7 @@ export type RunningList = {
    */
   running: Array<RunningModel>;
 };
-export type DownloadKind = "llm" | "sd" | "stt" | "tts";
+export type DownloadKind = "llm" | "sd" | "stt" | "tts" | "upscaler";
 export type DownloadStatus = "queued" | "running" | "resuming" | "done" | "failed" | "cancelled";
 export type DownloadProvider = "hf" | "direct" | "comfyui_node" | "llama_server";
 export type DownloadFailureClass =
