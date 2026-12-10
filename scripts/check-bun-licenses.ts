@@ -71,9 +71,11 @@ function tokenize(expr: string): Token[] {
       } else {
         tokens.push({ kind: "id", value: word });
       }
+
       i = j;
     }
   }
+
   return tokens;
 }
 
@@ -93,26 +95,32 @@ export function isAllowed(expr: string): boolean {
       pos += 1;
       return value;
     }
+
     if (token.kind !== "id") throw new Error(`unexpected ${token.value} in: ${expr}`);
     pos += 1;
     return token.value in ALLOW;
   };
+
   const parseAnd = (): boolean => {
     let value = parseAtom();
     while (peek()?.kind === "and") {
       pos += 1;
       value = parseAtom() && value;
     }
+
     return value;
   };
+
   const parseOr = (): boolean => {
     let value = parseAnd();
     while (peek()?.kind === "or") {
       pos += 1;
       value = parseAnd() || value;
     }
+
     return value;
   };
+
   const result = parseOr();
   if (pos !== tokens.length) throw new Error(`trailing tokens in: ${expr}`);
   return result;
@@ -125,6 +133,7 @@ function licenseOf(pkg: Record<string, unknown>): string | undefined {
     const type = (license as Record<string, unknown>)["type"];
     if (typeof type === "string" && type.trim() !== "") return type.trim();
   }
+
   const licenses = pkg["licenses"];
   if (Array.isArray(licenses) && licenses.length > 0) {
     const types = licenses.map((entry) =>
@@ -132,8 +141,10 @@ function licenseOf(pkg: Record<string, unknown>): string | undefined {
         ? String((entry as Record<string, unknown>)["type"] ?? "")
         : String(entry ?? "")
     );
+
     if (types.every((t) => t !== "")) return types.map((t) => `(${t})`).join(" OR ");
   }
+
   return undefined;
 }
 
@@ -150,6 +161,7 @@ export function main(root = "node_modules"): number {
     console.error(`${root}: not found (run bun install first)`);
     return 1;
   }
+
   const files: string[] = [];
   packageJsons(root, files);
   const seen = new Set<string>();
@@ -178,6 +190,7 @@ export function main(root = "node_modules"): number {
       failures.push(`${key}: missing license field (${file})`);
       continue;
     }
+
     let allowed = false;
     try {
       allowed = isAllowed(license);
@@ -185,13 +198,16 @@ export function main(root = "node_modules"): number {
       failures.push(`${key}: unparseable license "${license}" (${String(error)})`);
       continue;
     }
+
     if (!allowed) failures.push(`${key}: license "${license}" not in allowlist`);
   }
+
   if (checked === 0 || failures.length > 0) {
     if (checked === 0 && failures.length === 0) console.error(`${root}: no packages found`);
     for (const failure of failures) console.error(failure);
     return 1;
   }
+
   console.log(`${checked} bun packages satisfy the license allowlist`);
   return 0;
 }
