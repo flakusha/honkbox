@@ -20,6 +20,23 @@ preprocessed, e.g. a depth or edge map; the engine resizes it) steers the
 render. A backend that cannot apply control returns an explicit unsupported
 response rather than silently ignoring it.
 
+## Placement headers
+
+`POST /v1/images/generations` and `POST /v1/images/edits` accept an
+optional `X-Honkbox-Placement` header with the per-module grammar
+`te=<device>,vae=<device>,diffusion=<device>` or the `all=<device>`
+shorthand. Devices are `cpu` and `vulkan0`; modules other than `te`,
+`vae`, and `diffusion` are refused. The header is admitted before the
+GPU lease: a refused placement is a `409` naming the offending key
+(codes `placement_unknown_module`, `placement_duplicate_module`,
+`placement_unknown_device`, `placement_malformed`,
+`placement_device_unavailable`, `placement_unsupported`), with no lease
+and no job. An accepted placement changes nothing about admission (one
+lease, one device); it is recorded per job as the `placement` bundle
+annotation carrying the requested/admitted/residency triple. Without
+the header, or with a blank one, the routes run their exact
+pre-existing path.
+
 ## Vision chat (mmproj, REQ-8)
 
 An LLM weights file with a sibling mmproj
