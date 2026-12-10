@@ -55,8 +55,8 @@ Pins (all full-SHA / sha256, `vendor.manifest.toml`): diffusion-rs
 `eeda9ec4` (`:116-120`), libwebp `0c9546f7` (`:122-125`), libwebm `5bf12267`
 (`:127-130`); crates llama-cpp-sys-4 0.12.0 (`:59-64`), llama-cpp-4 0.12.0
 (`:83-88`), audio-cpp-sys 0.9.0 (`:90-95`), whisper-rs-sys 0.15.0
-(`:98-103`). Declared patch entries: **19** (11 diffusion-rs, 2
-llama-cpp-sys-4, 1 llama-cpp-4, 1 audio-cpp-sys, 4 whisper-rs-sys).
+(`:98-103`). Declared patch entries: **22** (11 diffusion-rs, 3
+llama-cpp-sys-4, 3 llama-cpp-4, 1 audio-cpp-sys, 4 whisper-rs-sys).
 
 "Reverse" = read-only `git apply --check --reverse` probes documented in
 `.tmp/research/vendor-applied-state-bump-contract-2026-12-05.md:28-43`
@@ -86,6 +86,9 @@ can re-apply `2100` a second time.
 | 17 | `2100-rename-whisper-vk-instance.patch` | whisper-rs-sys 0.15.0 | Rename whisper `vk_instance_t` weak statics — fixes the teardown SIGSEGV (reverse OK, also forward-checks OK) | `vk_instance_t::~vk_instance_t()` SIGSEGV after all tests pass: `cargo test --locked -p honkbox-server` (`package.json:52`) must exit 0 with no teardown crash; incident receipt `native-vulkan-test-teardown-sigsegv` |
 | 18 | `2101-rename-whisper-ggml-comdat.patch` | whisper-rs-sys 0.15.0 | F1: rename remaining whisper ggml/vk weak COMDAT types (reverse OK; embeds the `2100` hunk — see overlap note above) | Default-feature link gate (`bun scripts/check-default-link.ts`) |
 | 19 | `2200-whisper-link-source.patch` | whisper-rs-sys 0.15.0 | F1: whisper build-script link-source gate (`honkbox-lib-identity.toml` identity manifest; reverse-confirmed 2026-12-09 via `sync --dry-run`) | Link-source identity gate; `cargo build --locked -p honkbox-server` |
+| 20 | `1300-llama-cpp-sys-4-chat-shim-oaicompat.patch` | llama-cpp-sys-4 0.12.0 (git @74e7f44) | F1: adapt chat_shim to the new `common/chat.h` API (tool_choice struct + 2-arg parse); behavior-preserving for in-contract inputs | chat_shim.cpp fails to compile vs new headers; `cargo build --locked -p honkbox-server` / codegen:check |
+| 21 | `1310-llama-cpp-4-drop-decision-order.patch` | llama-cpp-4 0.12.0 | F1: delete `LlamaDecisionOrder` + `set_decision_order` + dead test + dangling doc links (upstream removed the C API with no replacement); zero in-workspace users | E0425 `llama_decision_order` in wrapper build; `cargo build --locked -p honkbox-server` / codegen:check |
+| 22 | `1320-llama-cpp-4-quantize-params-defaults.patch` | llama-cpp-4 0.12.0 | F1: fill 9 new quantize-params fields (nulls, target_bpw -1.0 / target_size -1 unset sentinels); inactive fill preserves old behavior, knob exposure deferred (ticket) | E0063 missing-field error in wrapper build; `cargo build --locked -p honkbox-server` / codegen:check |
 
 Loss of a whole crate pin is caught earlier than any patch gate: the
 `.crate-sha256` stamp under each vendored crate dir must match the manifest
@@ -111,7 +114,7 @@ Ordered cheapest-first within each phase. Anchors: gate definitions
    `sha256sum vendor_patches/*.patch`; record the hashes in the bump ticket.
 4. Record the applied prefix from a real sync's `patches already applied (N)`
    line (`scripts/vendor-patches.ts:741-743`) — N must equal the declared
-   entry count (19 today).
+   entry count (21 today).
 
 ### The bump
 

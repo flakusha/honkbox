@@ -54,14 +54,25 @@ patches = ["0000-sd-cpp-5dcfa79-ffi-port.patch", "0001-no-free-of-null-context.p
 # directive (build-tree search + `static=vendor-hash`), the same pattern as
 # the crate's own `llama-common-base` special case.
 #
-# Patch-stack layering (vendor_patches/README.md): 1000 and 1200 are F1
-# (plumbing — build.rs link directive and link-source validation).
+# Patch-stack layering (vendor_patches/README.md): 1000, 1200 and 1300 are F1
+# (plumbing — build.rs link directive, link-source validation, chat_shim API
+# adaptation).
+# Git source (TASK-qwen4-vendor-rev-bump): crate repo eugenehp/llama-cpp-rs at
+# the v0.12.0 publish commit 1260c8b47ac201361c0eb5fa82f08b5e43f2ed73 (Rust
+# side byte-identical to the 0.12.0 tarball); bundled llama.cpp submodule
+# overridden to ggml-org/llama.cpp 74e7f44650e264c311e777cd894e24f9847dc050
+# (PR #33626, v1.1.1: case-40 Qwen4 support). crates.io max_stable is still
+# 0.12.0, so no newer tarball exists.
 [[vendor.crate]]
 name = "llama-cpp-sys-4"
 version = "0.12.0"
-sha256 = "c682290d4dc7eeda1d446ffdd4cf471a830dc0ac16493972abe13e5b74b604a7"
 dir = "llama-cpp-sys-4-0.12.0"
-patches = ["1000-llama-cpp-sys-4-vendor-hash-link.patch", "1200-llama-cpp-sys-4-link-source.patch"]
+patches = ["1000-llama-cpp-sys-4-vendor-hash-link.patch", "1200-llama-cpp-sys-4-link-source.patch", "1300-llama-cpp-sys-4-chat-shim-oaicompat.patch"]
+git-url = "https://github.com/eugenehp/llama-cpp-rs"
+git-rev = "1260c8b47ac201361c0eb5fa82f08b5e43f2ed73"
+git-subdir = "llama-cpp-sys-4"
+git-submodules = [{ path = "llama-cpp-sys-4/llama.cpp", rev = "74e7f44650e264c311e777cd894e24f9847dc050" }]
+git-workspace-deps = [{ name = "bindgen", spec = "0.73.2" }, { name = "cc", spec = "1.2.63" }]
 
 # audio-cpp-sys 0.9.0's build script (`ensure_audio_src`) clones UNPINNED
 # upstream `main` when the audio.cpp tree is absent (crates.io tarballs carry
@@ -85,7 +96,7 @@ name = "llama-cpp-4"
 version = "0.12.0"
 sha256 = "8f8a9e10a54b9075fa920b06f8677a3e2c5c0ac2b1fae4385551b0f65eef56e2"
 dir = "llama-cpp-4-0.12.0"
-patches = ["1100-llama-cpp-4-moe-cache-cpu-share.patch"]
+patches = ["1100-llama-cpp-4-moe-cache-cpu-share.patch", "1310-llama-cpp-4-drop-decision-order.patch", "1320-llama-cpp-4-quantize-params-defaults.patch"]
 
 [[vendor.crate]]
 name = "audio-cpp-sys"

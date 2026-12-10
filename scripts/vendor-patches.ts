@@ -79,12 +79,22 @@ interface CrateGitSubmodule {
   rev: string;
 }
 
+interface CrateGitWorkspaceDep {
+  // `name = { workspace = true, ... }` in the crate manifest resolves to
+  // this version; extra keys (e.g. features) are preserved. Verified against
+  // the upstream root `[workspace.dependencies]` at git-rev; any unlisted
+  // survivor fails the sync loudly so the next rev bump re-checks the mapping.
+  name: string;
+  spec: string;
+}
+
 interface CrateGit {
   url: string;
   rev: string;
   // crate dir inside the repo, e.g. "llama-cpp-sys-4"
   subdir: string;
   submodules: CrateGitSubmodule[];
+  workspaceDeps: CrateGitWorkspaceDep[];
 }
 
 interface Crate {
@@ -197,6 +207,7 @@ function parseCrate(value: unknown): Crate[] {
       "git-rev": gitRev,
       "git-subdir": gitSubdir,
       "git-submodules": gitSubmodules,
+      "git-workspace-deps": gitWorkspaceDeps,
     } = entry as Record<string, unknown>;
     if (typeof name !== "string" || name === "") throw new Error(`${where}.name must be a string`);
     if (typeof version !== "string" || version === "") {
@@ -244,6 +255,20 @@ function parseCrate(value: unknown): Crate[] {
         }
       }
 
+      if (gitWorkspaceDeps !== undefined) {
+        const okDeps = Array.isArray(gitWorkspaceDeps) && gitWorkspaceDeps.every((d) => {
+          if (typeof d !== "object" || d === null) return false;
+          const t = d as Record<string, unknown>;
+          return typeof t.name === "string"
+            && (t.name as string) !== ""
+            && typeof t.spec === "string"
+            && (t.spec as string) !== "";
+        });
+        if (!okDeps) {
+          throw new Error(`${where}.git-workspace-deps must be a list of { name, spec } tables`);
+        }
+      }
+
       git = {
         url: gitUrl as string,
         rev: gitRev as string,
@@ -251,6 +276,10 @@ function parseCrate(value: unknown): Crate[] {
         submodules: ((gitSubmodules ?? []) as { path: string; rev: string; }[]).map((s) => ({
           path: s.path,
           rev: s.rev,
+        })),
+        workspaceDeps: ((gitWorkspaceDeps ?? []) as { name: string; spec: string; }[]).map((d) => ({
+          name: d.name,
+          spec: d.spec,
         })),
       };
     } else if (typeof sha256 !== "string" || !/^[0-9a-f]{64}$/.test(sha256)) {
@@ -469,7 +498,12 @@ function crateStampFile(c: Crate): string {
 // rev move (either side) refetches while an untouched entry stays "same".
 function crateStampWant(c: Crate): string {
   if (c.git === undefined) return `${c.sha256}\n`;
-  return `${c.git.rev}\n${c.git.submodules.map((s) => `${s.path}=${s.rev}`).join("\n")}\n`;
+  const lines = [
+    c.git.rev,
+    ...c.git.submodules.map((s) => `${s.path}=${s.rev}`),
+    ...c.git.workspaceDeps.map((d) => `dep:${d.name}=${d.spec}`),
+  ];
+  return `${lines.join("\n")}\n`;
 }
 
 // Git-source crate vendoring: shallow-clone the crate repo at git-rev, init
@@ -540,6 +574,29 @@ function ensureCrateGit(c: Crate, dryRun: boolean): string {
     );
   }
 
+  // Standalone checkout: resolve `name = { workspace = true, ... }` deps from
+  // the manifest mapping (a tarball ships them pre-resolved by cargo package).
+  // Any unlisted survivor fails loudly so the next rev bump re-checks the map.
+  const manifestFile = join(dir, "Cargo.toml");
+  let manifestText = readFileSync(manifestFile, "utf8");
+  for (const d of spec.workspaceDeps) {
+    const pattern = new RegExp(
+      `^([ \t]*${d.name}[ \t]*=[ \t]*\\{[^}]*?)workspace[ \t]*=[ \t]*true([ \t]*,[ \t]*|([ \t]*\\}))`,
+      "m",
+    );
+    const replaced = manifestText.replace(pattern, `$1version = "${d.spec}"$2`);
+    if (replaced === manifestText) {
+      drop(`crate ${c.name}: workspace dep ${d.name} not found in ${spec.subdir}/Cargo.toml`);
+    }
+
+    manifestText = replaced;
+  }
+
+  if (manifestText.includes("workspace = true")) {
+    drop(`crate ${c.name}: unmapped workspace deps remain; extend git-workspace-deps`);
+  }
+
+  writeFileSync(manifestFile, manifestText);
   rmSync(tmp, { recursive: true, force: true });
   writeFileSync(stamp, want);
   return "created";

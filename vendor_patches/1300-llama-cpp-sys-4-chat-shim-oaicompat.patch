@@ -1,0 +1,35 @@
+# Layer: F1 (plumbing — chat_shim adaptation to the new upstream chat API; behavior-preserving for in-contract inputs)
+# Upstream-PR: none (honkbox-side adaptation; no eugenehp/llama-cpp-rs release carries ggml-org/llama.cpp@74e7f44 yet)
+# Provenance: honkbox; adapted against ggml-org/llama.cpp 74e7f44650e264c311e777cd894e24f9847dc050 (v1.1.1, PR #33626):
+#   `common_chat_tool_choice` enum -> struct with explicit mode ctor
+#   (chat.h:241-248; mode order AUTO=0/REQUIRED=1/NONE=2 unchanged from the
+#   1c2adc75f enum, matching chat_shim_tool_choice and the Rust ToolChoice
+#   mapping); `common_chat_tool_choice_parse_oaicompat` gained a tools
+#   parameter (chat.h:484) the three bare modes never consult — the old
+#   1c2adc75f implementation threw on every other input, so passing an empty
+#   list preserves behavior for all in-contract inputs.
+# KLD: pending — bench:llm:kld in the phase-2 gate chain (see .tmp/intercom/FIXED-qwen4-bump-phase2-2026-12-11.md).
+diff --git a/vendor/llama-cpp-sys-4-0.12.0/chat_shim/chat_shim.cpp b/vendor/llama-cpp-sys-4-0.12.0/chat_shim/chat_shim.cpp
+--- a/vendor/llama-cpp-sys-4-0.12.0/chat_shim/chat_shim.cpp
++++ b/vendor/llama-cpp-sys-4-0.12.0/chat_shim/chat_shim.cpp
+@@ -247,7 +247,7 @@
+         inputs.enable_thinking       = params->enable_thinking;
+         inputs.add_bos               = params->add_bos;
+         inputs.add_eos               = params->add_eos;
+-        inputs.tool_choice     = static_cast<common_chat_tool_choice>(params->tool_choice);
++        inputs.tool_choice     = common_chat_tool_choice(static_cast<common_chat_tool_choice_mode>(params->tool_choice));
+         inputs.reasoning_format = static_cast<common_reasoning_format>(params->reasoning_format);
+         inputs.force_pure_content = params->force_pure_content;
+ 
+@@ -396,7 +396,10 @@
+         return LLAMA_SHIM_INVALID_ARG;
+     }
+     return guard([&]() -> int32_t {
+-        *out_choice = static_cast<int32_t>(common_chat_tool_choice_parse_oaicompat(value));
++        // Upstream 74e7f44 takes the declared tool list for named/allowed choices; this entry point only parses the
++        // three bare modes ("auto"/"required"/"none"), which never consult it -- the old implementation threw on
++        // every other input, so an empty list preserves behavior for all in-contract inputs.
++        *out_choice = static_cast<int32_t>(common_chat_tool_choice_parse_oaicompat(value, {}).mode);
+         return LLAMA_SHIM_OK;
+     });
+ }

@@ -1,0 +1,45 @@
+# Layer: F1 (plumbing - fill 9 new upstream llama_model_quantize_params fields
+# with inactive values preserving the old struct behavior; old literal ended at
+# max_buf_size, every new field was absent=inactive; no builder knobs exposed)
+# Upstream-PR: none (honkbox-side fill for upstream expansion 1c2adc75f..74e7f44)
+# Provenance: honkbox, upstream ggml-org/llama.cpp 74e7f44 struct expansion;
+# new-field semantics verified in the 0.12.0 synced tree (NOT against the new
+# upstream tree): 7 pointers null-guarded at llama-quant.cpp:196,3275,3292,
+# :1078,:1110,:921,:3604; target_bpw/target_size sentinels -1.0/-1 per
+# llama-quant.cpp:792 + tools/quantize/quantize.cpp:623-624 (0.0/0 would engage
+# the target-driven bypass); decision_labels() surface survived
+# (llama_model_decision_label moved llama.h -> llama-ext.h, still bound).
+# KLD: n/a - deletion-adjacent fill of dead-at-build code (wrapper lib target
+# does not compile without it); full-chain stock-vs-new KLD still runs in the gate chain.
+--- a/vendor/llama-cpp-4-0.12.0/src/quantize.rs
++++ b/vendor/llama-cpp-4-0.12.0/src/quantize.rs
+@@ -23,7 +23,7 @@
+ //! [`LlamaContextParams::with_attn_rot_disabled`]: crate::context::params::LlamaContextParams::with_attn_rot_disabled
+ 
+ use std::ffi::{CString, NulError};
+-use std::ptr::null;
++use std::ptr::{null, null_mut};
+ 
+ // ─────────────────────────────────────────────────────────────────────────────
+ // LlamaFtype
+@@ -1021,6 +1021,20 @@
+             } else {
+                 prune_c.as_ptr()
+             },
++            // Upstream 74e7f44 added these after max_buf_size; the old struct
++            // ended here, so inactive preserves the old behavior. -1.0 and -1
++            // are the upstream unset sentinels (llama-quant.cpp:792,
++            // tools/quantize/quantize.cpp:623-624); 0.0 and 0 would engage the
++            // target-driven path. Knob exposure is a deferred follow-up (ticket).
++            activations: null(),
++            statistics: null(),
++            stats_schema: null(),
++            target_bpw: -1.0,
++            target_size: -1,
++            state_file: null(),
++            target_exclude: null(),
++            abort_callback: None,
++            abort_callback_data: null_mut(),
+         };
+ 
+         RawQuantizeParamsGuard {

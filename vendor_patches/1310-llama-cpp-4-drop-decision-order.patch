@@ -1,0 +1,144 @@
+# Layer: F1 (plumbing — drop wrapper API for the upstream-removed decision-model C surface; dead code, zero in-workspace users)
+# Upstream-PR: none (honkbox-side deletion; no eugenehp/llama-cpp-rs release carries ggml-org/llama.cpp@74e7f44 yet)
+# Provenance: honkbox; upstream ggml-org/llama.cpp 74e7f44650e264c311e777cd894e24f9847dc050 (v1.1.1) removed
+#   `llama_decision_order` / `LLAMA_DECISION_ORDER_*` /
+#   `llama_batch_ext_set_decision_order` with no replacement (zero `decision_order`
+#   hits in the new `llama.h`; `common/` keeps only decision-type *detection*).
+#   Deletes `LlamaDecisionOrder` + its `From` impl + `LlamaBatchExt::set_decision_order`
+#   + the dead `decision_order_maps_onto_the_sys_constants` test + dangling doc links.
+#   Verified: no honkbox crate references the deleted surface; the wrapper's remaining
+#   batch-ext tests never touch decision-order.
+# KLD: n/a — deletion of dead code unreachable from any in-workspace caller (no numeric
+#   surface); full-chain stock-vs-stock KLD still runs in the gate chain.
+diff --git a/vendor/llama-cpp-4-0.12.0/src/llama_batch_ext.rs b/vendor/llama-cpp-4-0.12.0/src/llama_batch_ext.rs
+--- a/vendor/llama-cpp-4-0.12.0/src/llama_batch_ext.rs
++++ b/vendor/llama-cpp-4-0.12.0/src/llama_batch_ext.rs
+@@ -188,37 +188,6 @@
+     }
+ }
+ 
+-/// What a joint decision head (`clef` and friends) reads an entry as.
+-///
+-/// Mirrors `llama_decision_order`
+-/// ([llama.cpp #29831](https://github.com/ggml-org/llama.cpp/pull/29831)). A
+-/// run of entries sharing a value is one span, spans are separated by entries
+-/// marked [`Self::None`], and an option belongs to the last question before it.
+-/// Only decision models read this; everything else leaves it at
+-/// [`Self::None`].
+-#[allow(clippy::unnecessary_cast)]
+-#[repr(u32)]
+-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+-pub enum LlamaDecisionOrder {
+-    /// Not read by the decision head. The default.
+-    #[default]
+-    None = llama_cpp_sys_4::LLAMA_DECISION_ORDER_NONE as u32,
+-    /// Text of a question.
+-    QuestionNoul = llama_cpp_sys_4::LLAMA_DECISION_ORDER_QUESTION_NOUL as u32,
+-    /// Question asking for a choice between the options that follow.
+-    QuestionChoice = llama_cpp_sys_4::LLAMA_DECISION_ORDER_QUESTION_CHOICE as u32,
+-    /// Question asking for a score.
+-    QuestionScore = llama_cpp_sys_4::LLAMA_DECISION_ORDER_QUESTION_SCORE as u32,
+-    /// Text of an option belonging to the preceding question.
+-    Option = llama_cpp_sys_4::LLAMA_DECISION_ORDER_OPTION as u32,
+-}
+-
+-impl From<LlamaDecisionOrder> for llama_cpp_sys_4::llama_decision_order {
+-    fn from(value: LlamaDecisionOrder) -> Self {
+-        value as u32 as Self
+-    }
+-}
+-
+ /// Errors from building a [`LlamaBatchExt`].
+ ///
+ /// llama.cpp reports most of these as a bare `false` with the detail in its
+@@ -916,37 +885,6 @@
+         Ok(())
+     }
+ 
+-    /// Mark what a joint decision head should read this entry as.
+-    ///
+-    /// Only decision models (`clef` and friends) look at this; see
+-    /// [`LlamaDecisionOrder`].
+-    ///
+-    /// # Errors
+-    ///
+-    /// [`BatchExtError::NoSuchEntry`] for a stale handle.
+-    pub fn set_decision_order(
+-        &mut self,
+-        entry: BatchEntry,
+-        order: LlamaDecisionOrder,
+-    ) -> Result<(), BatchExtError> {
+-        self.check_entry(entry)?;
+-        // SAFETY: `self.raw` is live, `check_entry` proved `entry.0` exists,
+-        // and `order.into()` can only produce one of the `llama_decision_order`
+-        // discriminants.
+-        let ok = unsafe {
+-            llama_cpp_sys_4::llama_batch_ext_set_decision_order(
+-                self.raw.as_ptr(),
+-                entry.0,
+-                order.into(),
+-            )
+-        };
+-        debug_assert!(
+-            ok,
+-            "set_decision_order rejected an entry that check_entry accepted"
+-        );
+-        Ok(())
+-    }
+-
+     /// Validate an entry handle against this batch, returning its state.
+     fn check_entry(&self, entry: BatchEntry) -> Result<Entry, BatchExtError> {
+         usize::try_from(entry.0)
+@@ -1051,16 +989,4 @@
+             llama_cpp_sys_4::LLAMA_PROCESS_TYPE_DECODE
+         );
+     }
+-
+-    #[test]
+-    fn decision_order_maps_onto_the_sys_constants() {
+-        assert_eq!(
+-            llama_cpp_sys_4::llama_decision_order::from(LlamaDecisionOrder::None),
+-            llama_cpp_sys_4::LLAMA_DECISION_ORDER_NONE
+-        );
+-        assert_eq!(
+-            llama_cpp_sys_4::llama_decision_order::from(LlamaDecisionOrder::Option),
+-            llama_cpp_sys_4::LLAMA_DECISION_ORDER_OPTION
+-        );
+-    }
+ }
+diff --git a/vendor/llama-cpp-4-0.12.0/src/model.rs b/vendor/llama-cpp-4-0.12.0/src/model.rs
+--- a/vendor/llama-cpp-4-0.12.0/src/model.rs
++++ b/vendor/llama-cpp-4-0.12.0/src/model.rs
+@@ -2087,9 +2087,8 @@
+     ///
+     /// Decision models (`clef`, `nimble`, `pplx-decider`, the `d1` family)
+     /// score a list of options rather than generating text: you mark each
+-    /// option's span with
+-    /// [`LlamaBatchExt::set_decision_order`](crate::llama_batch_ext::LlamaBatchExt::set_decision_order),
+-    /// decode, and read one score per option out of the embeddings. These are
++    /// option's span, decode, and read one score per option out of the
++    /// embeddings. These are
+     /// the names those scores belong to — without them you have a vector of
+     /// numbers and no way to say which option each is for.
+     ///
+diff --git a/vendor/llama-cpp-4-0.12.0/src/prelude.rs b/vendor/llama-cpp-4-0.12.0/src/prelude.rs
+--- a/vendor/llama-cpp-4-0.12.0/src/prelude.rs
++++ b/vendor/llama-cpp-4-0.12.0/src/prelude.rs
+@@ -22,7 +22,7 @@
+ //! |---|---|
+ //! | Backend & model | [`LlamaBackend`], [`LlamaModel`], [`LlamaModelParams`], [`LlamaBackendDevice`], [`LlamaBackendDeviceType`], [`LlamaLoraAdapter`] |
+ //! | Context | [`LlamaContext`], [`GraphReservation`], [`LlamaContextParams`], [`LlamaContextType`], [`LlamaAttentionType`], [`LlamaFlashAttnType`], [`LlamaPoolingType`], [`RopeScalingType`], [`ParamOverrideValue`] |
+-//! | Batching | [`LlamaBatch`] for token batches; [`LlamaBatchExt`] with [`BatchEntry`], [`EmbeddingRows`], [`LlamaProcessType`], [`LlamaDecisionOrder`] and [`MROPE_SECTIONS`] for per-entry embeddings and M-RoPE |
++//! | Batching | [`LlamaBatch`] for token batches; [`LlamaBatchExt`] with [`BatchEntry`], [`EmbeddingRows`], [`LlamaProcessType`] and [`MROPE_SECTIONS`] for per-entry embeddings and M-RoPE |
+ //! | Tokens | [`LlamaToken`], [`LlamaTokenData`], [`LlamaTokenDataArray`], [`AddBos`], [`Special`], [`StreamDetokenizer`] |
+ //! | Sampling | [`LlamaSampler`], [`LlamaSamplerParams`], [`CommonSampler`], [`CommonSamplerParams`], [`CommonSamplerType`], [`GrammarSource`], [`ReasoningBudget`], [`ReasoningBudgetState`] |
+ //! | Chat & tools | [`LlamaChatMessage`], [`ChatTemplates`], [`ChatApplyParams`], [`ChatParams`], [`GrammarTrigger`], [`ReasoningFormat`], [`ToolChoice`], [`PromptPart`], [`json_schema_to_grammar`] |
+@@ -171,7 +171,7 @@
+ pub use crate::llama_backend::LlamaBackend;
+ pub use crate::llama_batch::{BatchAddError, LlamaBatch};
+ pub use crate::llama_batch_ext::{
+-    BatchEntry, BatchExtError, EmbeddingRows, LlamaBatchExt, LlamaDecisionOrder, LlamaProcessType,
++    BatchEntry, BatchExtError, EmbeddingRows, LlamaBatchExt, LlamaProcessType,
+     MROPE_SECTIONS,
+ };
+ pub use crate::model::params::kv_overrides::ParamOverrideValue;
