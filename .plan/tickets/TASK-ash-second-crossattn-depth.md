@@ -1,6 +1,6 @@
 # TASK: Ash second cross-attention growth level (G2)
 
-Status: proposed
+Status: done
 Priority: P2
 Epic: epic-ash-native-families
 Owner: unassigned

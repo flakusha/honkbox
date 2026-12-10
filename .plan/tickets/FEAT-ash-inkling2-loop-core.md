@@ -1,6 +1,6 @@
 # FEAT: Ash Inkling-2-Mini synthetic loop core
 
-Status: proposed
+Status: done
 Priority: high
 Epic: epic-ash-native-families
 Owner: unassigned
