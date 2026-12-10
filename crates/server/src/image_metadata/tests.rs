@@ -38,6 +38,7 @@ fn inputs() -> BundleInputs {
             target: "6x4".to_owned(),
             scale: 2.0,
             denoising_strength: 0.4,
+            video: None,
         }),
         annotations: vec![BundleAnnotation {
             name: "test".to_owned(),

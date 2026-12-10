@@ -1294,6 +1294,7 @@ pub(crate) async fn post_images_generations(
                 },
                 scale: fix.scale,
                 denoising_strength: fix.denoising_strength,
+                video: None,
             }),
             annotations: bundle_annotations,
             provenance: model_provenance.clone(),

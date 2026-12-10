@@ -282,6 +282,40 @@ pub struct HiresRecord {
     pub scale: f32,
     /// Second-pass denoising strength actually used.
     pub denoising_strength: f32,
+    /// Video-upscale geometry and model metadata; `None` for a still-image
+    /// hires pass (the key is omitted, so existing sidecars and their
+    /// `inputs_sha256` are unchanged).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub video: Option<VideoUpscaleRecord>,
+}
+
+/// Video-upscale parameters recorded alongside the still-image hires fields
+/// (`TASK-upscale-video-sidecar`): which upscaler family/model ran and the
+/// frame geometry the vendor chunking used.
+#[derive(Debug, Clone, serde::Serialize, PartialEq, Eq)]
+pub struct VideoUpscaleRecord {
+    /// Upscaler family (`"seedvr2"` or `"relayvsr"`).
+    pub upscaler: String,
+    /// Catalog slug or checkpoint name of the loaded weights.
+    pub model: String,
+    /// Output scale factor.
+    pub scale: u32,
+    /// Output frame count.
+    pub frames: u32,
+    /// Playback fps.
+    pub fps: u32,
+    /// SeedVR2 temporal chunk size used.
+    pub temporal_chunk_size: u32,
+    /// RelayVSR window size used.
+    pub window_size: u32,
+    /// RNG seed.
+    pub seed: i64,
+    /// Input frame count before chunk padding.
+    pub source_frames: u32,
+    /// Input frame width in pixels.
+    pub source_width: u32,
+    /// Input frame height in pixels.
+    pub source_height: u32,
 }
 
 /// Parse `WxH` (e.g. `1024x1024`) into `(width, height)`; zero dims rejected.
@@ -355,6 +389,62 @@ pub fn write_bundle_with_media(
         elapsed_ms,
         media,
         pointer.as_ref(),
+    )?;
+    Ok(dir)
+}
+
+/// Write a video-upscale job bundle: one `frame_{nnnn}.png` per output
+/// frame plus a `timeline.json` sidecar carrying the `HiresRecord` and its
+/// video fields. Same byte cap and atomic-write discipline as
+/// [`write_bundle_into`]; the sidecar is written LAST so a crash leaves at
+/// most orphan frames (swept by GC), never a complete-looking bundle.
+pub fn write_video_upscale_bundle(
+    data_dir: &Path,
+    inputs: &BundleInputs,
+    frames: &[Vec<u8>],
+    elapsed_ms: u64,
+) -> Result<PathBuf, String> {
+    if frames.is_empty() {
+        return Err("video upscale bundle needs at least one frame".to_owned());
+    }
+    let total = frames.iter().fold(0u64, |sum, frame| {
+        sum.saturating_add(u64::try_from(frame.len()).unwrap_or(u64::MAX))
+    });
+    if total > media_manifest::MAX_BUNDLE_BYTES {
+        return Err(format!(
+            "video bundle ({total} bytes) exceeds cap of {} bytes — rejected, not truncated",
+            media_manifest::MAX_BUNDLE_BYTES
+        ));
+    }
+    let dir = data_dir.join("jobs").join(ulid::Ulid::new().to_string());
+    fs::create_dir_all(&dir)
+        .map_err(|e| format!("cannot create job dir {}: {e}", dir.display()))?;
+    let mut names = Vec::with_capacity(frames.len());
+    for (index, frame) in frames.iter().enumerate() {
+        let name = format!("frame_{index:04}.png");
+        write_atomic(&dir, &name, frame)?;
+        names.push(name);
+    }
+    let video = inputs.hires.as_ref().and_then(|hires| hires.video.as_ref());
+    let sidecar = serde_json::json!({
+        "mode": "video_upscale",
+        "frame_count": frames.len(),
+        "fps": video.map(|video| video.fps),
+        "size": format!("{}x{}", inputs.width, inputs.height),
+        "model_slug": inputs.model_slug,
+        "backend_id": inputs.backend_id,
+        "hires": inputs.hires,
+        "annotations": inputs.annotations,
+        "frames": names,
+        "inputs_sha256": determinism::bundle_record_hash(inputs),
+        "elapsed_ms": elapsed_ms,
+    });
+    write_atomic(
+        &dir,
+        "timeline.json",
+        serde_json::to_string_pretty(&sidecar)
+            .map_err(|e| format!("cannot encode timeline.json: {e}"))?
+            .as_bytes(),
     )?;
     Ok(dir)
 }

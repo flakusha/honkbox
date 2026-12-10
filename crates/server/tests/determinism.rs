@@ -216,6 +216,7 @@ fn equal_full_requests_share_the_key() {
             target: "32x16".to_string(),
             scale: 2.0,
             denoising_strength: 0.55,
+            video: None,
         }),
         ..fixture()
     };

@@ -5,7 +5,7 @@
 
 <!-- markdownlint-disable MD013 MD034 MD037 MD050 -->
 
-**Status:** Not Started
+**Status:** Done
 **Priority:** medium
 **Effort:** Medium
 **Caveats:** TOCTOU, security, authorization, parallelism, lock/unlock lifecycle, partial failure, rollback, stale state, data races, idempotency, observability
@@ -20,6 +20,15 @@ Extend sidecar and artifact layout for video upscale, no new route: HiresRecord{
 
 **Acceptance Criteria:**
 
-- [ ] Implementation complete
-- [ ] Tests passing
-- [ ] Documentation updated
+- [x] Implementation complete
+- [x] Tests passing
+- [x] Documentation updated
+
+**Outcome:** `HiresRecord` gains an optional `video: VideoUpscaleRecord`
+(family, model, scale, frames, fps, chunk, window, seed, source geometry),
+serialized only when present so existing sidecars and their `inputs_sha256`
+are unchanged. `jobs::write_video_upscale_bundle` writes the multi-frame
+layout (`frame_{nnnn}.png` per output frame) plus a `timeline.json` sidecar
+with the same byte cap and atomic-write discipline as the single-image
+bundle, sidecar last. No new route or response DTO. The jobs unit test
+writes two frames and asserts the timeline record.

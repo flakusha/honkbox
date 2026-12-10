@@ -173,6 +173,7 @@ fn sidecar_records_recipe_and_hires() {
         target: "2048x1024".to_string(),
         scale: 2.0,
         denoising_strength: 0.55,
+        video: None,
     });
     write_bundle_into(&dir, &bundle, &[0u8; 8], 7).expect("bundle");
     let side: serde_json::Value =
@@ -190,6 +191,54 @@ fn sidecar_records_recipe_and_hires() {
             .expect("sidecar json");
     assert!(side["recipe"].is_null());
     assert!(side["hires"].is_null());
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// Video-upscale bundles write one PNG per frame and a timeline sidecar
+/// carrying the hires record with its video geometry.
+#[test]
+fn video_upscale_bundle_writes_frames_and_timeline() {
+    let dir = scratch_dir("jobs-video-upscale").expect("test dir");
+    let mut bundle = inputs();
+    bundle.hires = Some(HiresRecord {
+        upscaler: "seedvr2:seedvr2-3b".to_owned(),
+        target: "8x8".to_owned(),
+        scale: 2.0,
+        denoising_strength: 1.0,
+        video: Some(VideoUpscaleRecord {
+            upscaler: "seedvr2".to_owned(),
+            model: "seedvr2-3b".to_owned(),
+            scale: 2,
+            frames: 2,
+            fps: 24,
+            temporal_chunk_size: 5,
+            window_size: 16,
+            seed: 7,
+            source_frames: 2,
+            source_width: 4,
+            source_height: 4,
+        }),
+    });
+    let bundle_dir = write_video_upscale_bundle(&dir, &bundle, &[vec![1u8; 4], vec![2u8; 4]], 9)
+        .expect("video bundle");
+    assert_eq!(
+        fs::read(bundle_dir.join("frame_0000.png")).expect("frame 0"),
+        vec![1u8; 4]
+    );
+    assert_eq!(
+        fs::read(bundle_dir.join("frame_0001.png")).expect("frame 1"),
+        vec![2u8; 4]
+    );
+    let side: serde_json::Value =
+        serde_json::from_slice(&fs::read(bundle_dir.join("timeline.json")).expect("timeline"))
+            .expect("timeline json");
+    assert_eq!(side["mode"], "video_upscale");
+    assert_eq!(side["frame_count"], 2);
+    assert_eq!(side["fps"], 24);
+    assert_eq!(side["hires"]["video"]["upscaler"], "seedvr2");
+    assert_eq!(side["hires"]["video"]["temporal_chunk_size"], 5);
+    assert_eq!(side["frames"][1], "frame_0001.png");
+    assert!(write_video_upscale_bundle(&dir, &bundle, &[], 0).is_err());
     fs::remove_dir_all(&dir).ok();
 }
 
