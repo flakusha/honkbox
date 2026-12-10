@@ -25,7 +25,7 @@ Resources: in-memory config structs and error strings only; no network, GPU, por
 
 ## Outcome
 
-Sink audit + one minimal redaction hook + test with negative control + threat-model doc section.
+Sink audit + one minimal redaction hook + test with negative control + threat-model doc section. Closeout (2026-12-11, R11 decision): branch redaction/residual-gaps-2026-12-09 confirmed absent with no landing on master - no landing owed because every residual gap is verified on master: userinfo redaction in MeshUpstream Debug (crates/server/src/mesh.rs:280,360-380,424), regression test debug_and_resolve_errors_redact_base_url_userinfo (crates/server/src/mesh/tests.rs:279), threat-model section 6 verdicts (docs/guide/threat-model.md:45-69); bearer file-stage redaction pinned by TASK-mesh-bearer-debug-redaction-test (landed 108deded). Fresh tracing-sink audit (.tmp/research/redaction-residual-2026-12-11.md) found no raw secret-bearing struct reaching any tracing sink. Verdict (a): already covered - no new ticket.
 
 
 git issue: f8333bb
