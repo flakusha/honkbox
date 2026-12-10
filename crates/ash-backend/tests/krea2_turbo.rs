@@ -129,7 +129,12 @@ fn mat(lhs: &[f64], rhs: &[f64], rows: usize, inner: usize, cols: usize) -> Vec<
 /// `RMSNorm`, row-mean subtraction and per-channel gain in f64.
 fn zero_center(values: &[f64], gain: &[f64]) -> Vec<f64> {
     let mut out = vec![0.0; values.len()];
-    for (row, target) in values.chunks_exact(W).zip(out.chunks_exact_mut(W)) {
+    for (row, target) in values
+        .as_chunks::<W>()
+        .0
+        .iter()
+        .zip(out.as_chunks_mut::<W>().0.iter_mut())
+    {
         let energy: f64 = row.iter().map(|value| value * value).sum::<f64>() / (W as f64);
         let inverse = 1.0 / (energy + RMS_EPS).sqrt();
         let scaled: Vec<f64> = row.iter().map(|value| value * inverse).collect();
@@ -178,7 +183,7 @@ fn reference_velocity(
         }
     }
     let mut x = mat(&flat, &patch_embed, tokens, CHANNELS * 4, W);
-    for values in x.chunks_exact_mut(W) {
+    for values in x.as_chunks_mut::<W>().0.iter_mut() {
         for (value, &bias) in values.iter_mut().zip(&patch_bias) {
             *value += bias;
         }
@@ -250,11 +255,11 @@ fn reference_velocity(
                 let base = (token * heads + head) * HEAD_DIM;
                 for i in 0..HEAD_DIM / 2 {
                     let frequency = ROPE_THETA.powf(-2.0 * (i as f64) / (HEAD_DIM as f64));
-                    let (sin, cos) = (position[i % 3] * frequency).sin_cos();
+                    let (sine, cosine) = (position[i % 3] * frequency).sin_cos();
                     let first = values[base + i];
                     let second = values[base + HEAD_DIM / 2 + i];
-                    values[base + i] = first * cos - second * sin;
-                    values[base + HEAD_DIM / 2 + i] = second * cos + first * sin;
+                    values[base + i] = first * cosine - second * sine;
+                    values[base + HEAD_DIM / 2 + i] = second * cosine + first * sine;
                 }
             }
         }
@@ -285,7 +290,7 @@ fn reference_velocity(
                 *slot = (0..tokens)
                     .map(|column| {
                         mixture[column] / total
-                            * qkv[column * QKV + (Q_HEADS + kv) * HEAD_DIM + dim]
+                            * qkv[column * QKV + (Q_HEADS + KV_HEADS + kv) * HEAD_DIM + dim]
                     })
                     .sum();
             }
@@ -447,7 +452,7 @@ fn krea2_turbo_public_zero_qk_spreads_one_value_over_every_token() {
         (f64::from(first) - expected).abs() < 1e-5,
         "{first} vs {expected}"
     );
-    for index in 0..latent.len() {
+    for (index, &actual) in velocity.iter().enumerate().take(latent.len()) {
         let token = (index % spatial / spec.width / 2) * cols + index % spatial % spec.width / 2;
         // Only `head[0]` is non-zero: channel 0 repeats its token value over
         // the patch and every other channel is exactly zero.
@@ -457,9 +462,8 @@ fn krea2_turbo_public_zero_qk_spreads_one_value_over_every_token() {
             0.0
         };
         assert!(
-            (velocity[index] - want).abs() < 1e-5,
-            "index {index}: {} vs {want}",
-            velocity[index]
+            (actual - want).abs() < 1e-5,
+            "index {index}: {actual} vs {want}"
         );
     }
 }

@@ -203,8 +203,20 @@ fn krea2_synthetic_block_matches_independent_cpu_reference() {
     let qkv = multiply(&modulated, &qkv_doc, tokens, WIDTH, QKV_COLS);
     let per = tokens * WIDTH;
     let kv_len = tokens * KV_HEADS * HEAD_DIM;
-    let (q, rem) = qkv.split_at(per);
-    let (k, v) = rem.split_at(kv_len);
+    // Per-token `[Q | K | V]` rows: gather the planar blocks (mirrors the
+    // production layout contract, written independently here).
+    let kv_per = KV_HEADS * HEAD_DIM;
+    let mut q = vec![0.0_f64; per];
+    let mut k = vec![0.0_f64; kv_len];
+    let mut v = vec![0.0_f64; kv_len];
+    for token in 0..tokens {
+        let row = token * QKV_COLS;
+        q[token * WIDTH..(token + 1) * WIDTH].copy_from_slice(&qkv[row..row + WIDTH]);
+        k[token * kv_per..(token + 1) * kv_per]
+            .copy_from_slice(&qkv[row + WIDTH..row + WIDTH + kv_per]);
+        v[token * kv_per..(token + 1) * kv_per]
+            .copy_from_slice(&qkv[row + WIDTH + kv_per..row + QKV_COLS]);
+    }
     let norm_heads = |values: &[f64], heads: usize| {
         let mut result = vec![0.0_f64; values.len()];
         for row in 0..tokens {
@@ -221,8 +233,8 @@ fn krea2_synthetic_block_matches_independent_cpu_reference() {
         }
         result
     };
-    let qn = norm_heads(q, Q_HEADS);
-    let kn = norm_heads(k, KV_HEADS);
+    let qn = norm_heads(&q, Q_HEADS);
+    let kn = norm_heads(&k, KV_HEADS);
     let mut attended = vec![0.0_f64; per];
     for row in 0..tokens {
         for head in 0..Q_HEADS {

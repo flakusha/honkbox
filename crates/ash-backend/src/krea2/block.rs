@@ -310,13 +310,25 @@ pub fn krea2_velocity(
     matmul_rows(&modulated, &weights.qkv, &mut qkv, tokens, WIDTH, QKV_COLS)?;
     let per = tokens * WIDTH;
     let kv_len = tokens * KV_HEADS * HEAD_DIM;
-    let (q, rest) = qkv.split_at(per);
-    let (k, v) = rest.split_at(kv_len);
+    // `matmul_rows` emits one `[Q | K | V]` row per token; gather the three
+    // planar blocks attention expects instead of splitting the flat buffer.
+    let kv_per = KV_HEADS * HEAD_DIM;
+    let mut q = vec![0.0; per];
+    let mut k = vec![0.0; kv_len];
+    let mut v = vec![0.0; kv_len];
+    for token in 0..tokens {
+        let row = token * QKV_COLS;
+        q[token * WIDTH..(token + 1) * WIDTH].copy_from_slice(&qkv[row..row + WIDTH]);
+        k[token * kv_per..(token + 1) * kv_per]
+            .copy_from_slice(&qkv[row + WIDTH..row + WIDTH + kv_per]);
+        v[token * kv_per..(token + 1) * kv_per]
+            .copy_from_slice(&qkv[row + WIDTH + kv_per..row + QKV_COLS]);
+    }
 
     let mut q_norm = vec![0.0; per];
     let mut k_norm = vec![0.0; kv_len];
     qk_norm(
-        q,
+        &q,
         &mut q_norm,
         tokens,
         Q_HEADS,
@@ -326,7 +338,7 @@ pub fn krea2_velocity(
     )
     .map_err(|error| invalid("qk_gain", &error.to_string()))?;
     qk_norm(
-        k,
+        &k,
         &mut k_norm,
         tokens,
         KV_HEADS,
@@ -344,7 +356,7 @@ pub fn krea2_velocity(
         &k_norm, &positions, &mut k_rot, tokens, KV_HEADS, HEAD_DIM, axes, ROPE_THETA,
     )?;
 
-    let attended = gqa_attention(&q_rot, &k_rot, v, tokens)?;
+    let attended = gqa_attention(&q_rot, &k_rot, &v, tokens)?;
     let mut gated = vec![0.0; per];
     for (row, values) in attended.chunks_exact(WIDTH).enumerate() {
         for (column, value) in values.iter().enumerate() {
