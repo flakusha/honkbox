@@ -1,0 +1,218 @@
+# Layer: F1 (plumbing — build.rs folds + localizes archives, zero C++ change)
+# Upstream-PR: none (honkbox-only multi-copy ggml linking fix)
+# Provenance: honkbox, 2026-12-11. Mirror of 0007 (sd.cpp) / 2000 (whisper.cpp)
+#   localize patches, inverted keep-set: llama IS the reference ggml for
+#   sd/whisper, so its Rust FFI surface (bindings pub fns incl. ggml_*/gguf_*)
+#   stays global plus llama_*/mtmd_* prefixes and every symbol the
+#   non-folded archives (llama-common, ggml-rpc, tools impls) need undefined;
+#   all other strong globals in the folded archives (llama, ggml, ggml-base,
+#   ggml-cpu, ggml-vulkan, mtmd) are localized. Weak/COMDAT (W/V) and
+#   GNU-unique (u) stay global.
+# Context: at ggml-org/llama.cpp d3178706 the honkbox binary heap-corrupts
+#   every Vulkan model load (SIGSEGV/SIGABRT in load_tensors) while standalone
+#   llama-completion built from the same objects loads Vulkan EXIT 0; at the
+#   previous pin 74e7f44 the same loads died std::bad_alloc -> loud CPU
+#   fallback. Removing every non-FFI cross-copy ggml global is the durable
+#   fix candidate (see FIXED-llama-submodule-bump-2026-12-11.md).
+# KLD: n/a — link-time only, no numeric surface.
+diff --git a/vendor/llama-cpp-sys-4-0.12.0/build.rs b/vendor/llama-cpp-sys-4-0.12.0/build.rs
+--- a/vendor/llama-cpp-sys-4-0.12.0/build.rs
++++ b/vendor/llama-cpp-sys-4-0.12.0/build.rs
+@@ -631,6 +631,150 @@
+ ///
+ /// `target` is the Rust target triple of the *cross-compilation target* so
+ /// that the correct file extensions are chosen even when cross-compiling.
++// honkbox vendor patch 1400: mirror 0007 (sd.cpp) / 2000 (whisper.cpp) for
++// llama.cpp own ggml. Fold the ggml archives into one relocatable object,
++// localize strong globals except the Rust FFI surface (generated bindings
++// pub fn names — for llama that INCLUDES ggml_*/gguf_* which the wrapper
++// binds directly) plus llama_*/mtmd_* prefixes; weak/COMDAT (W/V) and
++// GNU-unique (u) globals stay global. At submodule d3178706 the multi-copy
++// honkbox binary heap-corrupts Vulkan model loads while standalone
++// llama-completion from the same objects works; removing every non-FFI
++// cross-copy ggml global eliminates the interposition surface. Other
++// archives (llama-common, tools impls, vendor-hash, shims) stay linked as
++// upstream emits them. Linux/binutils only.
++#[cfg(target_os = "linux")]
++fn honkbox_localize_llama_ggml(
++    cmake_out_dir: &Path,
++    out_dir: &Path,
++    fold_libs: &[String],
++    other_libs: &[String],
++) {
++    use std::process::Command;
++
++    let lib_root = cmake_out_dir.join("lib64");
++    let mut archives = Vec::new();
++    for name in fold_libs {
++        let path = lib_root.join(format!("lib{name}.a"));
++        if path.exists() {
++            archives.push(path);
++        } else {
++            println!(
++                "cargo:warning=honkbox[1400-localize-llama-ggml]: lib{name}.a missing under {}; duplicate ggml symbols remain possible",
++                lib_root.display()
++            );
++        }
++    }
++    if archives.is_empty() {
++        return;
++    }
++
++    let obj = out_dir.join("honkbox-llama-local.o");
++    let combined = out_dir.join("libhonkbox-llama-local.a");
++    let symbols = out_dir.join("honkbox-llama-localize.syms");
++    let mut ld = Command::new("ld");
++    ld.arg("-r").arg("-o").arg(&obj).arg("--whole-archive");
++    for archive in &archives {
++        ld.arg(archive);
++    }
++    assert!(
++        ld.arg("--no-whole-archive")
++            .status()
++            .expect("honkbox: ld -r failed to start")
++            .success(),
++        "honkbox: ld -r failed while localizing llama.cpp ggml"
++    );
++
++    let listed = Command::new("nm")
++        .arg("-g")
++        .arg("--defined-only")
++        .arg("--format=posix")
++        .arg(&obj)
++        .output()
++        .expect("honkbox: nm failed to start");
++    assert!(listed.status.success(), "honkbox: nm failed");
++    let text = String::from_utf8(listed.stdout).expect("honkbox: nm emitted non-UTF8");
++    // Keep weak/COMDAT (W/V) and GNU-unique (u) globals (localizing those
++    // leaves relocations into discarded sections) plus the full Rust FFI
++    // surface from the generated bindings (llama_*, mtmd_*, ggml_*, gguf_*).
++    let bindings = std::fs::read_to_string(out_dir.join("bindings.rs"))
++        .expect("honkbox: cannot read generated bindings.rs");
++    let ffi: std::collections::HashSet<&str> = bindings
++        .lines()
++        .filter_map(|line| line.trim().strip_prefix("pub fn "))
++        .filter_map(|rest| rest.split('(').next())
++        .map(str::trim)
++        .collect();
++    // Non-folded archives still link separately (llama-common, ggml-rpc,
++    // tools impls) and reference ggml internals beyond the FFI surface
++    // (e.g. ggml_log_internal from rpc transport.cpp). Keep every symbol
++    // they need undefined global, or the final link fails.
++    let mut external: std::collections::HashSet<String> = std::collections::HashSet::new();
++    for name in other_libs {
++        let path = lib_root.join(format!("lib{name}.a"));
++        if !path.exists() {
++            continue;
++        }
++        let undef = Command::new("nm")
++            .arg("-u")
++            .arg("--format=posix")
++            .arg(&path)
++            .output()
++            .expect("honkbox: nm failed to start");
++        if !undef.status.success() {
++            continue;
++        }
++        let undef_text = String::from_utf8_lossy(&undef.stdout);
++        external.extend(
++            undef_text
++                .lines()
++                .filter_map(|line| line.split_whitespace().next())
++                .map(str::to_string),
++        );
++    }
++    let local: Vec<&str> = text
++        .lines()
++        .filter_map(|line| {
++            let mut parts = line.split_whitespace();
++            let name = parts.next()?;
++            let kind = parts.next()?;
++            if matches!(kind, "W" | "V" | "u")
++                || ffi.contains(name)
++                || external.contains(name)
++                || name.starts_with("llama_")
++                || name.starts_with("mtmd_")
++            {
++                None
++            } else {
++                Some(name)
++            }
++        })
++        .collect();
++    std::fs::write(&symbols, local.join("\n")).expect("honkbox: cannot write llama.cpp symbol list");
++    assert!(
++        Command::new("objcopy")
++            .arg("--localize-symbols")
++            .arg(&symbols)
++            .arg(&obj)
++            .status()
++            .expect("honkbox: objcopy failed to start")
++            .success(),
++        "honkbox: objcopy failed while localizing llama.cpp ggml"
++    );
++    let _ = std::fs::remove_file(&combined);
++    assert!(
++        Command::new("ar")
++            .arg("rcs")
++            .arg(&combined)
++            .arg(&obj)
++            .status()
++            .expect("honkbox: ar failed to start")
++            .success(),
++        "honkbox: ar failed while localizing llama.cpp ggml"
++    );
++    println!("cargo:rustc-link-search=native={}", out_dir.display());
++    println!("cargo:rustc-link-lib=static=honkbox-llama-local");
++}
++
+ fn extract_lib_names(out_dir: &Path, build_shared_libs: bool, target: &str) -> Vec<String> {
+     // MSVC produces `.lib` for both static archives and import libraries.
+     // MinGW/GCC (windows-gnu / windows-gnullvm) produces `.a` for static
+@@ -3747,7 +3891,24 @@
+     let llama_libs = extract_lib_names(&cmake_out_dir, build_shared_libs, &target);
+     assert_ne!(llama_libs.len(), 0);
+ 
++    // honkbox vendor patch 1400: fold the ggml archives into one relocatable
++    // object with non-FFI strong globals localized (see
++    // honkbox_localize_llama_ggml below); skip their individual link
++    // directives. Linux/static only; other configs keep upstream directives.
++    let honkbox_fold_libs: Vec<String> = if !build_shared_libs && cfg!(target_os = "linux") {
++        ["llama", "ggml", "ggml-base", "ggml-cpu", "ggml-vulkan", "mtmd"]
++            .iter()
++            .filter(|n| llama_libs.iter().any(|l| l == *n))
++            .map(|s| s.to_string())
++            .collect()
++    } else {
++        Vec::new()
++    };
++
+     for lib in &llama_libs {
++        if honkbox_fold_libs.contains(lib) {
++            continue;
++        }
+         debug_log!(
+             "LINK {}",
+             format!("cargo:rustc-link-lib={}={}", llama_libs_kind, lib)
+@@ -3755,6 +3916,21 @@
+         println!("cargo:rustc-link-lib={llama_libs_kind}={lib}");
+     }
+ 
++    #[cfg(target_os = "linux")]
++    if !honkbox_fold_libs.is_empty() {
++        let honkbox_other_libs: Vec<String> = llama_libs
++            .iter()
++            .filter(|l| !honkbox_fold_libs.contains(l))
++            .cloned()
++            .collect();
++        honkbox_localize_llama_ggml(
++            &cmake_out_dir,
++            &out_dir,
++            &honkbox_fold_libs,
++            &honkbox_other_libs,
++        );
++    }
++
+     // llama-common-base contains build-info symbols (llama_build_number,
+     // llama_commit, etc.) required by llama-common.  CMake builds it but
+     // does not install it (no install(TARGETS ...) directive), so it lives
