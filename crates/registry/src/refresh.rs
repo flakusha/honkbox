@@ -169,11 +169,11 @@ fn merge_found(record: &mut ProvenanceRecord, source: &IdentifiedSource) -> Refr
         return RefreshOutcome::LocalConflictKept;
     }
     if record.provider == "user_supplied" {
-        record.provider = source.provider.clone();
+        record.provider.clone_from(&source.provider);
     }
     record.repo_id = Some(source.repo_id.clone());
-    record.revision = source.revision.clone();
-    record.source_path = source.source_path.clone();
+    record.revision.clone_from(&source.revision);
+    record.source_path.clone_from(&source.source_path);
     if !record.evidence.iter().any(|e| e == REMOTE_HASH_LOOKUP) {
         record.evidence.push(REMOTE_HASH_LOOKUP.to_owned());
         record.evidence.sort();
@@ -263,10 +263,10 @@ pub fn refresh_provenance(
             match answer {
                 LookupOutcome::Found(source) => {
                     let outcome = merge_found(record, &source);
-                    if outcome == RefreshOutcome::Updated {
-                        if let Some(digest) = record.file_sha256.clone() {
-                            known.insert(digest, source.repo_id.clone());
-                        }
+                    if outcome == RefreshOutcome::Updated
+                        && let Some(digest) = record.file_sha256.clone()
+                    {
+                        known.insert(digest, source.repo_id.clone());
                     }
                     outcome
                 }
