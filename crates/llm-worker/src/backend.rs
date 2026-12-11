@@ -681,7 +681,9 @@ impl LlamaCppLlm {
         }
         let mut backend = LlamaBackend::init()
             .map_err(|e| LlmError::Load(format!("backend init failed: {e:?}")))?;
-        backend.void_logs();
+        if std::env::var_os("HONKBOX_LLAMA_LOG").is_none() {
+            backend.void_logs();
+        }
         let params = LlamaModelParams::default().with_n_gpu_layers(opts.n_gpu_layers);
         // Speculative decoding (TASK-llm-speculative-model-draft): load the
         // model's built-in MTP head whenever a spec session could use it

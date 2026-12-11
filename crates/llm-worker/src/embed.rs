@@ -50,7 +50,9 @@ impl LlamaCppEmbed {
         }
         let mut backend = LlamaBackend::init()
             .map_err(|err| LlmError::Load(format!("backend init failed: {err:?}")))?;
-        backend.void_logs();
+        if std::env::var_os("HONKBOX_LLAMA_LOG").is_none() {
+            backend.void_logs();
+        }
         let params = LlamaModelParams::default().with_n_gpu_layers(opts.n_gpu_layers);
         let model = LlamaModel::load_from_file(&backend, model_path, &params).map_err(|err| {
             LlmError::Load(format!("load {} failed: {err:?}", model_path.display()))
