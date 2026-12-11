@@ -1,8 +1,8 @@
 use super::tools::{Usage, apply_tool_call};
 use super::{
-    BACKEND_ID, CANCEL_POLL, ChatResponse, Instant, LlmError, MAX_RESPONSE_BYTES, MAX_SSE_LINE,
-    RequestCancel, ToolCallOut, Value, bounded_async_body, bounded_message, bounded_text,
-    classify_status, json, mpsc, reply, upstream,
+    CANCEL_POLL, ChatResponse, Instant, LlmError, MAX_RESPONSE_BYTES, MAX_SSE_LINE, RequestCancel,
+    ToolCallOut, Value, bounded_async_body, bounded_message, bounded_text, classify_status, json,
+    mpsc, reply, upstream,
 };
 
 /// One message from the async SSE reader to the sync caller.
@@ -38,6 +38,7 @@ pub(super) async fn stream_sse(
     cancel: RequestCancel,
     tx: mpsc::Sender<StreamMsg>,
     started: Instant,
+    backend_id: &'static str,
 ) -> Result<ChatResponse, LlmError> {
     let mut cancel_rx = cancel_signal(&cancel);
     let response = tokio::select! {
@@ -106,7 +107,7 @@ pub(super) async fn stream_sse(
         .map(|(_, _, name, arguments)| ToolCallOut { name, arguments })
         .collect();
     reply(
-        BACKEND_ID,
+        backend_id,
         &json!({
             "usage": usage.to_json(),
             "choices": [{"message": {"content": text}}],

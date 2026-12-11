@@ -25,6 +25,9 @@ pub enum LlmBackend {
     /// Consume an already-running, health-proved `llama-server` over loopback.
     /// The endpoint comes from `[tools] llama_server_url`; no process is started.
     Attached,
+    /// Consume the honkbox-managed `llama-server` child (`[apps.llama_server]`)
+    /// lazily per request; no probe at construction, honest 503 until Ready.
+    LlamaServer,
     /// Direct-Vulkan LLM via `honkbox-ash-backend` (opt-in `ash-llm` cargo
     /// feature; loud exit-1 naming the absence when compiled out, mirroring
     /// `SttBackend::AudioCpp`).
@@ -120,6 +123,13 @@ pub fn make_llm(
             Arc::new(crate::or_exit(crate::llm_attached::AttachedLlm::new(
                 url, model,
             )))
+        }
+        LlmBackend::LlamaServer => {
+            let manager = crate::routes::manager().unwrap_or_else(|| {
+                eprintln!("error: --llm-backend llama-server requires the serve() managed-apps manager, which is not installed in this context");
+                std::process::exit(1);
+            });
+            Arc::new(crate::llm_attached::ManagedLlm::new(manager, model))
         }
         LlmBackend::Ash => {
             #[cfg(not(feature = "ash-llm"))]

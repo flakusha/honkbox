@@ -13,12 +13,17 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use honkbox_llm_worker::{
-    ChatRequest, ChatResponse, LlmError, LlmPipeline, RequestCancel, Role, ToolCallOut,
+    ChatRequest, ChatResponse, EmbedPipeline, LlmError, LlmPipeline, RequestCancel, Role,
+    TokenizeRequest, TokenizeResult, ToolCallOut,
 };
 use serde_json::{Value, json};
 
 /// Backend id reported to callers and capabilities.
 pub const BACKEND_ID: &str = "llama-server-http";
+/// Backend id for the honkbox-spawned managed child (design \u00a75).
+pub const MANAGED_BACKEND_ID: &str = "llama-server-managed";
+/// Backend id for `POST /v1/embeddings` on the managed child.
+pub const MANAGED_EMBED_BACKEND_ID: &str = "llama-server-managed-embed";
 
 const MAX_RESPONSE_BYTES: u64 = 1 << 20;
 const MAX_SSE_LINE: usize = 64 * 1024;
@@ -37,6 +42,8 @@ use sse::{StreamMsg, stream_sse};
 pub struct AttachedLlm {
     base: String,
     model: String,
+    backend_id: &'static str,
+    supports_vision: bool,
     client: reqwest::blocking::Client,
     /// Async twin used only for SSE: its read future can be dropped on
     /// cancellation, which closes the upstream socket immediately.
@@ -77,30 +84,10 @@ impl AttachedLlm {
             ));
         }
         let base = parsed.to_string().trim_end_matches('/').to_owned();
-        let mut headers = reqwest::header::HeaderMap::new();
-        if let Ok(key) = std::env::var("LLAMA_API_KEY")
-            && !key.is_empty()
-        {
-            let value = reqwest::header::HeaderValue::from_str(&format!("Bearer {key}"))
-                .map_err(|err| upstream(502, err.to_string()))?;
-            headers.insert(reqwest::header::AUTHORIZATION, value);
-        }
-        // No redirects: a loopback 3xx must never move a probe or a prompt
-        // to another host, and readiness must answer from this listener.
-        let client = reqwest::blocking::Client::builder()
-            .timeout(TIMEOUT)
-            .connect_timeout(Duration::from_secs(3))
-            .redirect(reqwest::redirect::Policy::none())
-            .default_headers(headers.clone())
-            .build()
-            .map_err(|err| upstream(502, err.to_string()))?;
-        let async_client = reqwest::Client::builder()
-            .timeout(TIMEOUT)
-            .connect_timeout(Duration::from_secs(3))
-            .redirect(reqwest::redirect::Policy::none())
-            .default_headers(headers)
-            .build()
-            .map_err(|err| upstream(502, err.to_string()))?;
+        let env_key = std::env::var("LLAMA_API_KEY")
+            .ok()
+            .filter(|key| !key.is_empty());
+        let (client, async_client) = Self::clients(env_key.as_deref())?;
         let ready = client
             .get(format!("{base}/health"))
             .send()
@@ -130,6 +117,56 @@ impl AttachedLlm {
         Ok(Self {
             base,
             model: model.unwrap_or_default().to_owned(),
+            backend_id: BACKEND_ID,
+            supports_vision: false,
+            client,
+            async_client,
+        })
+    }
+
+    fn clients(
+        key: Option<&str>,
+    ) -> Result<(reqwest::blocking::Client, reqwest::Client), LlmError> {
+        let mut headers = reqwest::header::HeaderMap::new();
+        if let Some(key) = key {
+            let value = reqwest::header::HeaderValue::from_str(&format!("Bearer {key}"))
+                .map_err(|err| upstream(502, err.to_string()))?;
+            headers.insert(reqwest::header::AUTHORIZATION, value);
+        }
+        // No redirects: a loopback 3xx must never move a probe or a prompt
+        // to another host, and readiness must answer from this listener.
+        let client = reqwest::blocking::Client::builder()
+            .timeout(TIMEOUT)
+            .connect_timeout(Duration::from_secs(3))
+            .redirect(reqwest::redirect::Policy::none())
+            .default_headers(headers.clone())
+            .build()
+            .map_err(|err| upstream(502, err.to_string()))?;
+        let async_client = reqwest::Client::builder()
+            .timeout(TIMEOUT)
+            .connect_timeout(Duration::from_secs(3))
+            .redirect(reqwest::redirect::Policy::none())
+            .default_headers(headers)
+            .build()
+            .map_err(|err| upstream(502, err.to_string()))?;
+        Ok((client, async_client))
+    }
+
+    /// No-probe construction for the managed child: endpoint and key are
+    /// resolved per request by `ManagedLlm`, which gates on Ready first.
+    pub fn from_parts(
+        base: &str,
+        model: &str,
+        api_key: Option<&str>,
+        backend_id: &'static str,
+        supports_vision: bool,
+    ) -> Result<Self, LlmError> {
+        let (client, async_client) = Self::clients(api_key)?;
+        Ok(Self {
+            base: base.trim_end_matches('/').to_owned(),
+            model: model.to_owned(),
+            backend_id,
+            supports_vision,
             client,
             async_client,
         })
@@ -138,19 +175,31 @@ impl AttachedLlm {
     /// Map the worker request onto the upstream OpenAI-compatible body.
     fn body(&self, req: &ChatRequest, stream: bool) -> Result<Value, LlmError> {
         if req.sampler.top_p.is_some() {
-            return Err(LlmError::InvalidRequest(
-                "top_p is not supported by the attached llama-server backend".to_owned(),
-            ));
+            // Q2: keep the local top_p rejection in phase 1.
+            return Err(LlmError::InvalidRequest(format!(
+                "top_p is not supported by the {} backend",
+                self.backend_id
+            )));
         }
         let mut messages = Vec::with_capacity(req.messages.len());
         for message in &req.messages {
-            // Marker-based vision is llama.cpp-native; this backend has no
-            // way to carry decoded attachments, so refuse instead of dropping.
-            if !message.images.is_empty() {
-                return Err(LlmError::Vision(
-                    "image parts cannot cross the attached llama-server backend".to_owned(),
-                ));
-            }
+            // Vision: only the managed backend with a resolved mmproj may
+            // carry decoded attachments (as OpenAI image_url data-URI parts);
+            // BYO attached refuses instead of dropping.
+            let content = if message.images.is_empty() {
+                json!(message.content)
+            } else if self.supports_vision {
+                let mut parts = vec![json!({"type": "text", "text": message.content})];
+                for image in &message.images {
+                    parts.push(json!({"type": "image_url", "image_url": {"url": image_data_uri(&image.bytes)}}));
+                }
+                Value::Array(parts)
+            } else {
+                return Err(LlmError::Vision(format!(
+                    "image parts cannot cross the {} backend",
+                    self.backend_id
+                )));
+            };
             let mut entry = json!({
                 "role": match message.role {
                     Role::User => "user",
@@ -158,7 +207,7 @@ impl AttachedLlm {
                     Role::System => "system",
                     Role::Tool => "tool",
                 },
-                "content": message.content,
+                "content": content,
             });
             if let Some(id) = &message.tool_call_id {
                 entry["tool_call_id"] = json!(id);
@@ -248,7 +297,7 @@ impl LlmPipeline for AttachedLlm {
         let bytes = bounded_body(self.post(&body)?)?;
         let value: Value =
             serde_json::from_slice(&bytes).map_err(|err| upstream(502, err.to_string()))?;
-        reply(BACKEND_ID, &value, String::new(), &[], started)
+        reply(self.backend_id, &value, String::new(), &[], started)
     }
 
     fn complete_stream(
@@ -272,6 +321,7 @@ impl LlmPipeline for AttachedLlm {
         let body = self.body(req, true)?;
         let url = format!("{}/v1/chat/completions", self.base);
         let client = self.async_client.clone();
+        let backend_id = self.backend_id;
         let task_cancel = cancel.clone();
         let (tx, rx) = mpsc::channel::<StreamMsg>();
         let done_tx = tx.clone();
@@ -286,7 +336,7 @@ impl LlmPipeline for AttachedLlm {
             .build()
             .map_err(|err| upstream(502, format!("stream runtime: {err}")))?;
         runtime.spawn(async move {
-            let result = stream_sse(client, url, body, task_cancel, tx, started).await;
+            let result = stream_sse(client, url, body, task_cancel, tx, started, backend_id).await;
             let _ = done_tx.send(StreamMsg::Done(result));
         });
         loop {
@@ -306,7 +356,7 @@ impl LlmPipeline for AttachedLlm {
     }
 
     fn backend_id(&self) -> &'static str {
-        BACKEND_ID
+        self.backend_id
     }
 }
 
@@ -382,6 +432,29 @@ fn bounded_text(text: &str) -> String {
     text.chars().take(512).collect()
 }
 
+fn image_mime(bytes: &[u8]) -> &'static str {
+    if bytes.starts_with(b"\x89PNG") {
+        "image/png"
+    } else if bytes.starts_with(&[0xff, 0xd8]) {
+        "image/jpeg"
+    } else if bytes.starts_with(b"GIF8") {
+        "image/gif"
+    } else if bytes.starts_with(b"BM") {
+        "image/bmp"
+    } else {
+        "image/png"
+    }
+}
+
+fn image_data_uri(bytes: &[u8]) -> String {
+    use base64::Engine as _;
+    format!(
+        "data:{};base64,{}",
+        image_mime(bytes),
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    )
+}
+
 fn upstream(status: u16, message: impl Into<String>) -> LlmError {
     LlmError::Upstream {
         status,
@@ -450,6 +523,252 @@ fn reply(
         drafted: 0,
         accepted: 0,
     })
+}
+
+/// Lazy managed-child client (design \u00a73.1): no probe at construction;
+/// endpoint + key resolve from the supervisor per request, and a not-Ready
+/// child is an honest 503, never a stub fallback. Owns no child/lease.
+pub struct ManagedLlm {
+    manager: std::sync::Arc<crate::routes::ManagedAppManager>,
+    model: String,
+}
+
+impl std::fmt::Debug for ManagedLlm {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ManagedLlm")
+            .field("model", &self.model)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ManagedLlm {
+    pub fn new(
+        manager: std::sync::Arc<crate::routes::ManagedAppManager>,
+        model: Option<&str>,
+    ) -> Self {
+        Self {
+            manager,
+            model: model.unwrap_or_default().to_owned(),
+        }
+    }
+
+    fn served_model(&self) -> String {
+        self.manager
+            .llama_model_path()
+            .map_or_else(|| self.model.clone(), |p| p.to_string_lossy().into_owned())
+    }
+
+    fn inner(&self, req_model: &str) -> Result<AttachedLlm, LlmError> {
+        let status = self
+            .manager
+            .status("llama_server")
+            .ok_or_else(|| upstream(503, "managed llama-server not configured"))?;
+        if status.state != crate::routes::AppState::Ready {
+            return Err(upstream(
+                503,
+                format!("managed llama-server not ready ({})", status.state.as_str()),
+            ));
+        }
+        let endpoint = status
+            .endpoint
+            .ok_or_else(|| upstream(503, "managed llama-server not ready (no endpoint)"))?;
+        let served = self.served_model();
+        if !req_model.is_empty() && req_model != self.model && req_model != served {
+            let stem = std::path::Path::new(&served)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or_default();
+            if req_model != stem {
+                return Err(LlmError::InvalidRequest(format!(
+                    "model {req_model:?} is not the managed llama-server model ({served})"
+                )));
+            }
+        }
+        let key = self.manager.api_key("llama_server");
+        AttachedLlm::from_parts(
+            &endpoint,
+            &served,
+            key.as_deref(),
+            MANAGED_BACKEND_ID,
+            self.manager.llama_mmproj().is_some(),
+        )
+    }
+
+    fn owned_req(req: &ChatRequest) -> ChatRequest {
+        let mut owned = req.clone();
+        owned.model.clear();
+        owned
+    }
+}
+
+impl LlmPipeline for ManagedLlm {
+    fn complete(&self, req: &ChatRequest) -> Result<ChatResponse, LlmError> {
+        self.inner(&req.model)?.complete(&Self::owned_req(req))
+    }
+    fn complete_stream(
+        &self,
+        req: &ChatRequest,
+        sink: &mut dyn FnMut(&str),
+    ) -> Result<ChatResponse, LlmError> {
+        self.complete_stream_cancellable(req, sink, &RequestCancel::default())
+    }
+    fn complete_stream_cancellable(
+        &self,
+        req: &ChatRequest,
+        sink: &mut dyn FnMut(&str),
+        cancel: &RequestCancel,
+    ) -> Result<ChatResponse, LlmError> {
+        let owned = Self::owned_req(req);
+        self.inner(&req.model)?
+            .complete_stream_cancellable(&owned, sink, cancel)
+    }
+    fn tokenize(&self, request: &TokenizeRequest) -> Result<TokenizeResult, LlmError> {
+        // /tokenize is raw-text only; messages form stays honest Unsupported.
+        let Some(text) = request
+            .prompt
+            .as_deref()
+            .filter(|_| request.messages.is_empty())
+        else {
+            return Err(LlmError::Unsupported(format!(
+                "tokenize messages form is not supported by backend `{MANAGED_BACKEND_ID}`"
+            )));
+        };
+        let inner = self.inner(&request.model)?;
+        let response = inner
+            .client
+            .post(format!("{}/tokenize", inner.base))
+            .json(&json!({"content": text}))
+            .send()
+            .map_err(|err| upstream(502, err.to_string()))?;
+        let bytes = bounded_body(classify(response)?)?;
+        let value: Value =
+            serde_json::from_slice(&bytes).map_err(|err| upstream(502, err.to_string()))?;
+        let tokens: Vec<u32> = value
+            .get("tokens")
+            .and_then(Value::as_array)
+            .map_or_default(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_u64)
+                    .map(|n| u32::try_from(n).unwrap_or(u32::MAX))
+                    .collect()
+            });
+        Ok(TokenizeResult {
+            count: u32::try_from(tokens.len()).unwrap_or(u32::MAX),
+            tokens,
+        })
+    }
+    fn backend_id(&self) -> &'static str {
+        MANAGED_BACKEND_ID
+    }
+}
+
+/// `POST /v1/embeddings` on the managed child (design \u00a74): only wired
+/// when `[apps.llama_server] embedding = true`.
+pub struct ManagedEmbed {
+    manager: std::sync::Arc<crate::routes::ManagedAppManager>,
+}
+
+impl ManagedEmbed {
+    pub fn new(manager: std::sync::Arc<crate::routes::ManagedAppManager>) -> Self {
+        Self { manager }
+    }
+    /// Embed-cache loader gated on the entry being the managed model file.
+    pub fn loader(
+        manager: std::sync::Arc<crate::routes::ManagedAppManager>,
+    ) -> crate::swap::EmbedLoader {
+        let model_path = manager.llama_model_path();
+        std::sync::Arc::new(move |entry: &honkbox_api_types::ModelCatalogEntry| {
+            let served = model_path
+                .clone()
+                .ok_or("managed embed: no [apps.llama_server] model configured")?;
+            let canon =
+                |p: &std::path::Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+            if canon(&served) != canon(std::path::Path::new(&entry.path)) {
+                return Err(format!(
+                    "model {:?} is not the managed llama-server embedding model",
+                    entry.id
+                ));
+            }
+            Ok(
+                std::sync::Arc::new(Self::new(std::sync::Arc::clone(&manager)))
+                    as std::sync::Arc<dyn EmbedPipeline>,
+            )
+        })
+    }
+}
+
+impl EmbedPipeline for ManagedEmbed {
+    #[allow(clippy::cast_possible_truncation)] // upstream f64 vectors narrowed to the trait's f32
+    fn embed(&self, inputs: &[String]) -> Result<Vec<Vec<f32>>, LlmError> {
+        let status = self
+            .manager
+            .status("llama_server")
+            .ok_or_else(|| upstream(503, "managed llama-server not configured"))?;
+        if status.state != crate::routes::AppState::Ready {
+            return Err(upstream(
+                503,
+                format!("managed llama-server not ready ({})", status.state.as_str()),
+            ));
+        }
+        let endpoint = status
+            .endpoint
+            .ok_or_else(|| upstream(503, "managed llama-server not ready (no endpoint)"))?;
+        let served = self
+            .manager
+            .llama_model_path()
+            .map_or_default(|p| p.to_string_lossy().into_owned());
+        let key = self.manager.api_key("llama_server");
+        let inner = AttachedLlm::from_parts(
+            &endpoint,
+            &served,
+            key.as_deref(),
+            MANAGED_EMBED_BACKEND_ID,
+            false,
+        )?;
+        let response = inner
+            .client
+            .post(format!("{}/v1/embeddings", inner.base))
+            .json(&json!({"model": served, "input": inputs}))
+            .send()
+            .map_err(|err| upstream(502, err.to_string()))?;
+        let bytes = bounded_body(classify(response)?)?;
+        let value: Value =
+            serde_json::from_slice(&bytes).map_err(|err| upstream(502, err.to_string()))?;
+        let data = value
+            .get("data")
+            .and_then(Value::as_array)
+            .ok_or_else(|| upstream(502, "upstream embeddings reply has no data"))?;
+        let mut out = Vec::with_capacity(data.len());
+        for row in data {
+            let vec: Vec<f32> = row
+                .get("embedding")
+                .and_then(Value::as_array)
+                .map_or_default(|a| {
+                    a.iter()
+                        .filter_map(Value::as_f64)
+                        .map(|n| n as f32)
+                        .collect()
+                });
+            let norm = vec.iter().map(|n| n * n).sum::<f32>().sqrt();
+            if norm > 0.0 {
+                out.push(vec.into_iter().map(|n| n / norm).collect());
+            } else {
+                let mut unit = vec![0.0f32; 1];
+                unit[0] = 1.0;
+                out.push(unit);
+            }
+        }
+        Ok(out)
+    }
+    fn prompt_tokens(&self, inputs: &[String]) -> u32 {
+        inputs
+            .iter()
+            .map(|s| u32::try_from(s.split_whitespace().count()).unwrap_or(u32::MAX))
+            .sum()
+    }
+    fn backend_id(&self) -> &'static str {
+        MANAGED_EMBED_BACKEND_ID
+    }
 }
 
 #[cfg(test)]

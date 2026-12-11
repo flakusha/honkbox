@@ -696,12 +696,81 @@ async fn serve(args: ServeArgs, config: Option<PathBuf>, data_dir_flag: Option<P
     // Managed CLI apps are declare-only at startup: no process starts until an
     // admin calls POST /v1/apps/{id}/start. The manager owns readiness, logs,
     // process-group teardown and the ledger lease for each app lifetime.
-    let apps = Arc::new(or_exit(routes::ManagedAppManager::new(
+    // Managed llama-server ownership (design 3.1/3.5): one ownership mode.
+    let managed_chat = matches!(llm_backend, backends::LlmBackend::LlamaServer);
+    let managed_apps_enabled = loaded.apps.llama_server.enabled;
+    let managed_auto_start = loaded.apps.llama_server.auto_start;
+    let managed_embedding = loaded.apps.llama_server.embedding;
+    let managed_health_timeout = loaded.apps.llama_server.health_timeout_secs;
+    let managed_port_desc = loaded
+        .apps
+        .llama_server
+        .port
+        .map_or_else(|| "ephemeral".to_owned(), |p| p.to_string());
+    if managed_chat {
+        if attach_url.is_some() {
+            eprintln!(
+                "error: --llm-backend llama-server (managed [apps.llama_server]) conflicts with [tools] llama_server_url (BYO attached): set one ownership mode"
+            );
+            std::process::exit(1);
+        }
+        if !managed_apps_enabled {
+            eprintln!(
+                "error: --llm-backend llama-server requires [apps.llama_server] enabled = true (managed ownership); for a BYO server use [tools] llama_server_url with --llm-backend attached: set one ownership mode"
+            );
+            std::process::exit(1);
+        }
+        if loaded.apps.llama_server.host == "unix" {
+            eprintln!(
+                "error: managed chat requires a TCP loopback host; [apps.llama_server] host = \"unix\" is usable only for standalone managed apps, not --llm-backend llama-server"
+            );
+            std::process::exit(1);
+        }
+    } else if matches!(llm_backend, backends::LlmBackend::Attached)
+        && attach_url.is_none()
+        && managed_apps_enabled
+    {
+        eprintln!(
+            "error: --llm-backend attached requires [tools] llama_server_url, but only managed [apps.llama_server] enabled = true is configured: set one ownership mode (use --llm-backend llama-server for managed)"
+        );
+        std::process::exit(1);
+    }
+    let apps = Arc::new(or_exit(routes::ManagedAppManager::new_with_gpu_slot_flag(
         loaded.apps.clone(),
         data_dir.clone(),
         &comfyui_url,
+        !managed_chat,
     )));
     routes::install_manager(Arc::clone(&apps));
+    if managed_chat && managed_auto_start {
+        if let Err(err) = apps.start("llama_server").await {
+            eprintln!(
+                "error: managed llama-server auto_start failed to start (port {managed_port_desc}): {}",
+                err.message
+            );
+            std::process::exit(1);
+        }
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(managed_health_timeout);
+        loop {
+            let status = apps.status("llama_server");
+            if matches!(
+                status.as_ref().map(|s| s.state),
+                Some(crate::routes::AppState::Ready)
+            ) {
+                break;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                let detail = status
+                    .and_then(|s| s.error)
+                    .unwrap_or_else(|| "readiness timed out".to_owned());
+                eprintln!(
+                    "error: managed llama-server auto_start did not become Ready within {managed_health_timeout}s (port {managed_port_desc}): {detail}"
+                );
+                std::process::exit(1);
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
     // Mesh discovery observes configured upstreams; it never reserves a slot.
     let (mesh_enabled, _, mesh_ttl, mesh_cap) = routes::runtime_config::mesh_facts();
     if mesh_enabled {
@@ -886,7 +955,14 @@ async fn serve(args: ServeArgs, config: Option<PathBuf>, data_dir_flag: Option<P
     // POST /v1/embeddings (REQ-4): load-once cache keyed by verified
     // identity; the idle reuse window reuses `[swap] max_ttl` (see
     // `EmbedCache::catalog`).
-    let embed = Arc::new(crate::swap::EmbedCache::catalog(swap_cfg.max_ttl));
+    let embed = if managed_chat && managed_embedding {
+        Arc::new(crate::swap::EmbedCache::new(
+            crate::llm_attached::ManagedEmbed::loader(Arc::clone(&apps)),
+            swap_cfg.max_ttl,
+        ))
+    } else {
+        Arc::new(crate::swap::EmbedCache::catalog(swap_cfg.max_ttl))
+    };
     // Managed download supervisor: fetches into <data_dir>/models and fires
     // a rescan on every commit (stale *.part files are kept for resume; the
     // count is logged so leftovers stay visible).
@@ -1135,7 +1211,7 @@ fn chat(args: ChatArgs, config: Option<PathBuf>, data_dir_flag: Option<PathBuf>)
     llm_cache.n_gpu_layers = n_gpu_layers.or(llm_cache.n_gpu_layers);
     let vram_budget = cfg.vram_budget_bytes;
     let found = match llm_backend {
-        LlmBackend::Stub | LlmBackend::Attached => Vec::new(),
+        LlmBackend::Stub | LlmBackend::Attached | LlmBackend::LlamaServer => Vec::new(),
         LlmBackend::LlamaCpp | LlmBackend::Ash => scan_models(cfg),
     };
     let resolve = |slug: &str| resolve_model(&found, slug);

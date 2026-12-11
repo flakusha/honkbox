@@ -89,6 +89,8 @@ fn offline() -> AttachedLlm {
     AttachedLlm {
         base: "http://127.0.0.1:1".to_owned(),
         model: "local".to_owned(),
+        backend_id: BACKEND_ID,
+        supports_vision: false,
         client: reqwest::blocking::Client::new(),
         async_client: reqwest::Client::new(),
     }
@@ -291,6 +293,61 @@ fn probe_does_not_follow_redirects() {
         Err(err) => panic!("unexpected target accept error: {err}"),
     }
     server.join().expect("server");
+}
+
+#[test]
+fn managed_not_ready_is_honest_503() {
+    let manager = Arc::new(
+        crate::routes::ManagedAppManager::new(
+            crate::config::ManagedAppsConfig::default(),
+            None,
+            "http://127.0.0.1:8188",
+        )
+        .unwrap(),
+    );
+    let pipe = ManagedLlm::new(manager, Some("slug"));
+    assert_eq!(pipe.backend_id(), MANAGED_BACKEND_ID);
+    let req = ChatRequest {
+        model: "slug".into(),
+        messages: vec![ChatMessage {
+            role: Role::User,
+            content: "hi".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    match pipe.complete(&req) {
+        Err(LlmError::Upstream { status: 503, .. }) => {}
+        other => panic!("expected honest 503, got {other:?}"),
+    }
+    // logits stay honest Unsupported naming the managed id.
+    match pipe.logits_topk("hi", 1, 1) {
+        Err(LlmError::Unsupported(msg)) => assert!(msg.contains(MANAGED_BACKEND_ID), "{msg}"),
+        other => panic!("expected Unsupported, got {other:?}"),
+    }
+}
+
+#[test]
+fn managed_vision_body_carries_data_uri_parts() {
+    let mut llm = offline();
+    llm.backend_id = MANAGED_BACKEND_ID;
+    llm.supports_vision = true;
+    let png = [0x89, b'P', b'N', b'G', 1, 2, 3];
+    let req = ChatRequest {
+        messages: vec![ChatMessage {
+            role: Role::User,
+            content: "look".into(),
+            images: vec![honkbox_llm_worker::ChatImage::new(png.to_vec())],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let body = llm.body(&req, false).unwrap();
+    let content = &body["messages"][0]["content"];
+    let parts = content.as_array().expect("parts array");
+    assert_eq!(parts[1]["type"], "image_url");
+    let url = parts[1]["image_url"]["url"].as_str().unwrap();
+    assert!(url.starts_with("data:image/png;base64,"), "{url}");
 }
 
 #[test]

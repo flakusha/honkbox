@@ -29,11 +29,15 @@ use self::apps::{
 pub(crate) use self::apps::Manager as ManagedAppManager;
 #[path = "command_blocks.rs"]
 pub(crate) mod command_blocks;
+#[allow(unused_imports)] // managed llama-server client + serve() poll
+pub(crate) use self::apps::AppState;
 #[allow(unused_imports)] // main.rs installs the managed app manager at startup
 pub(crate) use self::apps::install_manager;
+#[allow(unused_imports)] // backends::make_llm resolves the lazy managed client
+pub(crate) use self::apps::manager;
 #[cfg(test)]
 #[allow(dead_code, unused_imports)]
-pub(crate) use self::apps::{AppState, set_manager_for_tests};
+pub(crate) use self::apps::set_manager_for_tests;
 #[allow(unused_imports)] // main.rs is the only caller; #[path] test harnesses omit it
 pub(crate) use self::external_tools::init_external_tools;
 #[cfg(test)] // the fn itself is test-gated; the plain bin build must not see this

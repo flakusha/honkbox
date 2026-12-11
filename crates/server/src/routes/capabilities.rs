@@ -216,6 +216,23 @@ pub(crate) fn llama_cpp_serves(backend_id: &str, swap_active: bool) -> bool {
     backend_id.starts_with("llama-cpp") || swap_active
 }
 
+/// Managed llama-server chat: backend id is `llama-server-managed`.
+#[must_use]
+pub(crate) fn managed_llama_serves(backend_id: &str) -> bool {
+    // Literal, not the llm_attached const: standalone route test harnesses
+    // include this file without that module (same local-const pattern as
+    // ASH_SD_COMPILED in backends.rs).
+    backend_id == "llama-server-managed"
+}
+
+/// Vision advertisement (design \u00a75): in-process mtmd only when compiled and
+/// not Ash/managed; otherwise only a managed child with a resolved mmproj.
+#[must_use]
+#[allow(clippy::fn_params_excessive_bools)] // four independent compile/backend facts
+pub(crate) fn vision_built(compiled: bool, ash: bool, managed: bool, mmproj: bool) -> bool {
+    (compiled && !ash && !managed) || (managed && mmproj)
+}
+
 /// Whether the direct-Vulkan Ash LLM pipeline backs this build's chat routes
 /// (no llama.cpp swap manager overriding it).
 pub(crate) fn ash_llm_serves_chat(config: &super::AppConfig) -> bool {
@@ -342,6 +359,14 @@ pub(crate) fn capabilities_document(config: &super::AppConfig) -> Capabilities {
     // configures material, the env-key arm counts while its env var holds a
     // value — so rotation/unset flips `both` to `jwt` with no restart.
     let ash_llm = ash_llm_serves_chat(config);
+    let managed_llm = managed_llama_serves(config.llm.backend_id());
+    let managed_mmproj = managed_llm && super::manager().and_then(|m| m.llama_mmproj()).is_some();
+    let vision_is_built = vision_built(
+        honkbox_llm_worker::VISION_COMPILED,
+        ash_llm,
+        managed_llm,
+        managed_mmproj,
+    );
     let auth_mode = match config.auth.mode {
         super::AuthMode::None => "none",
         super::AuthMode::Bearer => match (env_key_usable(config), config.auth.jwt.enabled()) {
@@ -363,8 +388,8 @@ pub(crate) fn capabilities_document(config: &super::AppConfig) -> Capabilities {
             // LLM backend advertises no vision support until its multimodal
             // path lands.
             vision: VisionFeature {
-                built: honkbox_llm_worker::VISION_COMPILED && !ash_llm,
-                models: if ash_llm { 0 } else { vision_models },
+                built: vision_is_built,
+                models: if ash_llm || (managed_llm && !managed_mmproj) { 0 } else { vision_models },
                 // The fetch posture mirrors the route gate predicate: the
                 // flag never promises answers the gate refuses (a
                 // vision-less model 400s before any fetch).
@@ -634,10 +659,33 @@ pub(crate) fn capabilities_document(config: &super::AppConfig) -> Capabilities {
                     config.sd.backend_id(),
                     honkbox_sd_core::engine_version_for(config.sd.backend_id()).map(str::to_owned),
                 ),
-                crate::jobs::determinism::backend_entry("llm", config.llm.backend_id(), None),
+                crate::jobs::determinism::backend_entry("llm", config.llm.backend_id(), if managed_llama_serves(config.llm.backend_id()) { super::manager().and_then(|m| m.status("llama_server")).and_then(|s| s.version) } else { None }),
                 crate::jobs::determinism::backend_entry("image_ops", "image-rs", None),
             ],
         }),
+    }
+}
+
+#[cfg(test)]
+mod managed_tests {
+    use super::*;
+
+    #[test]
+    fn managed_vision_built_only_with_mmproj() {
+        assert!(vision_built(true, false, false, false));
+        assert!(!vision_built(true, true, false, false));
+        assert!(!vision_built(true, false, true, false));
+        assert!(vision_built(false, false, true, true));
+        assert!(managed_llama_serves("llama-server-managed"));
+        assert!(!managed_llama_serves("llama-server-http"));
+        assert!(!managed_llama_serves("stub-llm"));
+    }
+
+    #[test]
+    fn managed_stays_fail_closed_for_llama_only_features() {
+        assert!(!llama_cpp_serves("llama-server-managed", false));
+        assert_eq!(kv_quant_types(false), ["f16"]);
+        assert_eq!(spec_decode_modes(true, false).len(), 0);
     }
 }
 
