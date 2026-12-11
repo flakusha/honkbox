@@ -4,10 +4,10 @@
 > Salvo serves all traffic, and WS chat is already mounted in
 > `salvo_routes/specials.rs`. Text below is retained as history.
 
-Status: proposed
+Status: in-progress
 Priority: P2
 Epic: epic-full-ai-cycle
-Owner: unassigned
+Owner: ws-chat-closeout (epic-full-ai-cycle)
 Acceptance: one WS route served through salvo emitting the same token stream
 as `POST /v1/chat/stream` SSE — same chunk envelope, same bearer/JWT/scopes
 contract enforced before the upgrade, same cooperative-cancel semantics; SSE
@@ -20,6 +20,10 @@ loop-lore `.tmp/research/ws-wt-realtime-honkbox-salvo-addendum-2026-11-24.md`;
 `TASK-salvo-migration-decision.md` (revisit trigger 2)
 Resources: per-test port 0, owned in-memory DB, deterministic teardown in
 `finally`/`Drop`; no shared ports.
+## Gates owed
+
+- `bun run check` — not run by this lane: workspace-wide (clippy all targets + tsc + codegen:check); no product code changed in this commit.
+- `bun run codegen:check` — not run by this lane: builds `honkbox-server` against the contended shared target dir; no DTO or OpenAPI surface touched.
 
 ## Precondition
 
@@ -52,9 +56,13 @@ WebTransport (`TASK-salvo-webtransport-spike.md`), removing SSE.
 git issue: 6b4b8e1
 
 ## Remaining
+Close-out (2026-12-11, ws-chat-closeout lane, branch `feat/salvo-websocket-chat-stream-2026-12-11` off master `6b799990`): the earlier "no test file" note was stale. The parity test landed on master under a different name than this tickets Verification line:
 
-Verified against master e542a176 in the docs/plan-header-reconcile-2026-12-09 worktree (header above already notes the salvo supersession). Met by code: the WS route is mounted at `GET /v1/chat/websocket` in `crates/server/src/salvo_routes/specials.rs:345` with the hooped router (bearer enforced upstream), the adapter lives in `crates/server/src/routes/ws_chat.rs` (`#[path]`-included at `specials.rs:19-20`), salvo `websocket` is in the feature set, and capabilities report `websocket: true` (`crates/server/src/routes/capabilities.rs:422`). Unmet / unverifiable:
+- `crates/server/tests/realtime_envelopes.rs::ws_route_emits_identical_payloads_to_sse` — real port-0 listener (`tests/support/listener.rs` binds `127.0.0.1:0`; graceful `shutdown` plus `Drop` abort fallback; per-instance, no shared ports), same stub run over `POST /v1/chat/stream` SSE and `GET /v1/chat/websocket` WS through `salvo_app::router()`, asserting byte-for-byte payload parity including the `[DONE]` sentinel.
+- `crates/server/tests/ws_chat.rs` — adapter contract (cancel on client disconnect, error markers preserved, non-`data:` lines skipped) plus a real-transport Salvo WS round-trip on a port-0 listener.
+- Mount + auth: route inside the hooped router (`salvo_routes/specials.rs:345`), bearer enforced upstream of the upgrade; capabilities advertise `features.realtime.websocket: true` (asserted by `realtime_envelopes.rs::capabilities_advertises_realtime_carriers`).
 
-- Acceptance criterion 4 (integration test through a real port-0 listener asserting envelope parity with the SSE route) has no test file: `crates/server/tests/websocket_chat_stream.rs` does not exist on master, and no cargo test was run in this cargo-free lane. The parity/close-frame contract is therefore unproven by the ticket's own gate.
+Gate mapping: Verification names `cargo test --locked -p honkbox-server --test websocket_chat_stream`; that binary does not exist — the landed equivalents are `--test realtime_envelopes` and `--test ws_chat`, which the close-out lane ran green (see Fixed).
 
-Status stays `proposed` until that test lands and runs.
+Status stays `in-progress` only because `bun run check` and `bun run codegen:check` were not re-run by this lane (see Gates owed). The acceptance criteria themselves are met by existing code and green tests.
+
