@@ -1,6 +1,6 @@
 # TASK: E2E contract validation for KV loss reporting
 
-Status: proposed
+Status: in-progress
 Priority: P2
 Epic: epic-llm-expansion
 Owner: unassigned
@@ -34,3 +34,5 @@ Implemented as a stub-backed contract module in the worker crate: `crates/llm-wo
 - [ ] HTTP-level check - NOT implemented: surfacing the loss on the wire needs a `crates/api-types` DTO change, which is out of scope for this ticket (the worker response keeps the loss on the response-path warning only).
 
 UNVERIFIED: no compile/test/clippy gate was run (director order: tests busy). `cargo test --locked -p honkbox-llm-worker --lib` still has to be run by the owner.
+
+Gates owed: the stub-backed `cargo test --locked -p honkbox-llm-worker --lib` run (plus clippy/fmt on the touched files) must pass before this ticket can move to done.
