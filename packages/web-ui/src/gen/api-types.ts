@@ -2578,6 +2578,145 @@ export type CatalogList = {
    */
   data: Array<CatalogEntry>;
 };
+export type CatalogSource = "hf";
+export type ModelCatalogSearchRequest = {
+  /**
+   * Free-text search term (forwarded to the provider search endpoint).
+   */
+  query: string;
+  /**
+   * Provider to query. Omitted means `hf` (the only implemented source).
+   */
+  source?: CatalogSource | null;
+  /**
+   * Maximum models to return. Clamped to the route bound; the route
+   * reports the effective limit in the response.
+   */
+  limit?: number | null;
+};
+export type RemoteCatalogDownloadRef = {
+  /**
+   * Provider the artifact lives on.
+   */
+  source: CatalogSource;
+  /**
+   * Repo id (`owner/name` for HF).
+   */
+  repo: string;
+  /**
+   * Repo-relative file path.
+   */
+  file: string;
+  /**
+   * Revision the metadata was observed at (HF commit SHA when the
+   * provider reported one; mutable ref names like `main` are recorded
+   * as-is by the download contract, never invented into a SHA).
+   */
+  revision: string | null;
+};
+export type RemoteCatalogFile = {
+  /**
+   * Repo-relative file path as the provider reports it.
+   */
+  path: string;
+  /**
+   * Reported size in bytes when known.
+   */
+  size_bytes: bigint | null;
+  /**
+   * Provider-published content digest, namespaced by its hash family
+   * (HF LFS `sha256`). Never fabricated.
+   */
+  sha256: string | null;
+  /**
+   * Quantization/format tag parsed from the file name when present
+   * (e.g. `Q4_K_M` in `model-Q4_K_M.gguf`); absent when unknown.
+   */
+  quant: string | null;
+  /**
+   * Handoff reference understood by the existing download contract.
+   */
+  download_ref: RemoteCatalogDownloadRef;
+};
+export type RemoteCatalogModel = {
+  /**
+   * Provider the entry came from (source attribution).
+   */
+  source: CatalogSource;
+  /**
+   * Provider-native model id (`owner/name` for HF).
+   */
+  model_id: string;
+  /**
+   * Human-readable name when the provider reports one (HF list pages
+   * do not; absent there).
+   */
+  name: string | null;
+  /**
+   * Provider-native modality tag (HF `pipeline_tag`).
+   */
+  kind: string | null;
+  /**
+   * SPDX-ish license tag when the provider reports one.
+   */
+  license: string | null;
+  /**
+   * Whether downloads are gated behind accepted terms/credentials.
+   */
+  gated: boolean | null;
+  /**
+   * Reported download count (popularity signal only, provider-native).
+   */
+  downloads: bigint | null;
+  /**
+   * Reported like count (popularity signal only, provider-native).
+   */
+  likes: bigint | null;
+  /**
+   * Last modification timestamp as the provider reports it (ISO-8601).
+   */
+  last_modified: string | null;
+  /**
+   * Files of this model when the response carries them (detail view);
+   * list views leave this empty.
+   */
+  files?: Array<RemoteCatalogFile>;
+  /**
+   * Provider-specific fields that did not map to a normalized column,
+   * namespaced under the provider key (`hf`).
+   */
+  provider_extras?: { [key in string]: string; };
+};
+export type ModelCatalogSearchResponse = {
+  /**
+   * Provider the results came from (source attribution).
+   */
+  source: CatalogSource;
+  /**
+   * The search term as received.
+   */
+  query: string;
+  /**
+   * Normalized results, provider-native ordering (HF: most downloads).
+   */
+  results: Array<RemoteCatalogModel>;
+  /**
+   * The effective limit applied (after clamping the request limit).
+   */
+  limit: number;
+  /**
+   * `true` when the provider reported more matches than `limit` — the
+   * client narrows the query rather than paging a cursor (v1 has no
+   * cursor mapping).
+   */
+  truncated: boolean;
+};
+export type ModelCatalogSearchCapability = {
+  /**
+   * Implemented providers — exactly what the routes accept today.
+   */
+  sources: Array<CatalogSource>;
+};
 export type ArtifactChunk = {
   /**
    * 0-based chunk index within the upload.
@@ -2795,6 +2934,12 @@ export type Capabilities = {
    * Offline model provenance surface (`TASK-model-provenance-contract`).
    */
   provenance: CapabilitiesProvenance | null;
+  /**
+   * Read-only remote model catalog search (`GET /v1/model-catalog/search`):
+   * the providers this server can query. Additive optional field per the
+   * version policy above.
+   */
+  model_catalog_search?: ModelCatalogSearchCapability | null;
 };
 export type CapabilitiesProvenance = {
   /**
