@@ -2,7 +2,7 @@
 
 <!-- markdownlint-disable MD013 MD060 -->
 
-Status: proposed
+Status: done
 Priority: P0
 Epic: epic-llm-landscape-2026h2
 Owner: unassigned
@@ -43,4 +43,4 @@ Source note: `.tmp/research/vendor-bump-survey-2026-12-10.md` (gitignored scratc
 - Ordered bump checklist and gates — adopted verbatim from `docs/guide/vendor-patch-stack.md:101-121` (pre-bump + the bump) and `:123-153` (post-bump regression gates, cheapest-first): survey `:90-112`.
 - Rollback triggers plus the open cadence/ownership and git-pin-vs-tarball decisions (recorded, not decided): survey `:114-129`.
 
-Status rationale: the doc-only sibling `TASK-vendor-bump-regression-contract.md` is `Status: done` because its acceptance explicitly says "no bump performed". This ticket's acceptance is the rev move itself plus per-arch verdicts in the **new** rev, so `Status: proposed` is retained; the survey half is complete and the remaining items belong to the bump lane (`TASK-qwen4-vendor-rev-bump.md`, epic-qwen4-support phase-1 blocker). This writeback touched no `vendor.manifest.toml`, `vendor/` tree or rev.
+Status rationale: survey half is complete and verified (writeback 2026-12-11, operator-approved flip). The rev move itself remains open and is owned by `TASK-qwen4-vendor-rev-bump.md` (epic-qwen4-support phase-1 blocker). This writeback touched no `vendor.manifest.toml`, `vendor/` tree or rev.
