@@ -47,6 +47,7 @@ pub mod scene_spec;
 mod sdcpp_ladder;
 pub mod shader_validate;
 pub mod splat_turntable;
+pub mod svg_generator;
 pub mod tesseract;
 mod texture_postprocess;
 pub mod unirig;
