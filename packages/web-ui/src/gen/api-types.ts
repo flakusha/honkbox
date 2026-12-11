@@ -1751,6 +1751,53 @@ export type UnloadResult = {
    */
   reason: string;
 };
+export type ProvenanceRefreshRequest = {
+  /**
+   * Registry slugs to refresh; `None` means all catalog entries.
+   */
+  slugs?: Array<string> | null;
+  /**
+   * Only look up entries whose provenance is not yet identified.
+   */
+  missing_only: boolean;
+};
+export type ProvenanceRefreshOutcome =
+  | "updated"
+  | "same_known_artifact"
+  | "local_conflict_kept"
+  | "no_match"
+  | "rate_limited"
+  | "unavailable"
+  | "ambiguous"
+  | "skipped_no_digest"
+  | "skipped_invalid_digest"
+  | "skipped_identified"
+  | "skipped_known"
+  | "unknown_slug";
+export type ProvenanceRefreshSlugResult = {
+  /**
+   * Registry slug the row describes.
+   */
+  slug: string;
+  /**
+   * What happened to this slug in the batch.
+   */
+  outcome: ProvenanceRefreshOutcome;
+};
+export type ProvenanceRefreshReport = {
+  /**
+   * One row per considered slug, in registry order.
+   */
+  results: Array<ProvenanceRefreshSlugResult>;
+  /**
+   * Number of provider lookups actually performed.
+   */
+  looked_up: number;
+  /**
+   * `true` when the consecutive-failure threshold aborted the batch.
+   */
+  aborted_after_consecutive_failures: boolean;
+};
 export type UnloadAllResult = {
   /**
    * Number of resident entries evicted.

@@ -1115,6 +1115,43 @@
         }
       }
     },
+    "/v1/catalog/provenance/refresh": {
+      "post": {
+        "tags": [
+          "crate::routes::provenance_refresh"
+        ],
+        "summary": "`POST /v1/catalog/provenance/refresh`: admin-gated, manual, bounded.",
+        "operationId": "refresh_provenance_route",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProvenanceRefreshRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Bounded refresh report",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProvenanceRefreshReport"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request body"
+          },
+          "403": {
+            "description": "Admin scope required"
+          }
+        }
+      }
+    },
     "/v1/chat": {
       "post": {
         "tags": [],
@@ -13087,6 +13124,90 @@
           "quant": {
             "type": "string",
             "description": "K/V element type: `\"f16\"` or `\"q8_0\"`. Unknown values are rejected."
+          }
+        }
+      },
+      "ProvenanceRefreshOutcome": {
+        "type": "string",
+        "description": "Per-slug outcome of one provenance refresh batch.",
+        "enum": [
+          "updated",
+          "same_known_artifact",
+          "local_conflict_kept",
+          "no_match",
+          "rate_limited",
+          "unavailable",
+          "ambiguous",
+          "skipped_no_digest",
+          "skipped_invalid_digest",
+          "skipped_identified",
+          "skipped_known",
+          "unknown_slug"
+        ]
+      },
+      "ProvenanceRefreshReport": {
+        "type": "object",
+        "description": "Structured report for `POST /v1/catalog/provenance/refresh`. The refresh\nis manual and bounded: there is no background crawl, and a batch aborts\nafter consecutive rate-limit/unavailable answers (rows after the abort\npoint are absent from `results`).",
+        "required": [
+          "results",
+          "looked_up",
+          "aborted_after_consecutive_failures"
+        ],
+        "properties": {
+          "aborted_after_consecutive_failures": {
+            "type": "boolean",
+            "description": "`true` when the consecutive-failure threshold aborted the batch."
+          },
+          "looked_up": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Number of provider lookups actually performed.",
+            "minimum": 0
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProvenanceRefreshSlugResult"
+            },
+            "description": "One row per considered slug, in registry order."
+          }
+        }
+      },
+      "ProvenanceRefreshRequest": {
+        "type": "object",
+        "description": "Operator request for `POST /v1/catalog/provenance/refresh` (manual,\nbounded remote metadata refresh by verified local hash). `slugs` selects\nspecific registry slugs; omit it (or pass `null`) to consider every\ncatalog entry. `missing_only` (default `true`) restricts lookups to\nentries whose identity is not yet established.",
+        "properties": {
+          "missing_only": {
+            "type": "boolean",
+            "description": "Only look up entries whose provenance is not yet identified."
+          },
+          "slugs": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Registry slugs to refresh; `None` means all catalog entries."
+          }
+        }
+      },
+      "ProvenanceRefreshSlugResult": {
+        "type": "object",
+        "description": "One slug's row in a [`ProvenanceRefreshReport`].",
+        "required": [
+          "slug",
+          "outcome"
+        ],
+        "properties": {
+          "outcome": {
+            "$ref": "#/components/schemas/ProvenanceRefreshOutcome",
+            "description": "What happened to this slug in the batch."
+          },
+          "slug": {
+            "type": "string",
+            "description": "Registry slug the row describes."
           }
         }
       },

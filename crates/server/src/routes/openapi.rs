@@ -85,6 +85,7 @@ pub struct EmbeddedUi;
         refresh_models,
         crate::routes::model_catalog_search::get_model_catalog_search,
         crate::routes::model_catalog_search::get_remote_catalog_model,
+        crate::routes::provenance_refresh::refresh_provenance_route,
         post_model_unload,
         get_memory,
         openapi_json,
