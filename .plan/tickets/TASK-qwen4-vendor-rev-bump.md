@@ -1,6 +1,6 @@
 # TASK: Vendor llama.cpp rev bump to ≥ 74e7f44 (v1.1.1)
 
-Status: proposed
+Status: in-progress (bump landed; KLD/GPU smoke deferred - see Outcome)
 Priority: P0
 Epic: epic-qwen4-support
 Owner: vendor-ledger owner (operator-confirmed 2026-12-11)
@@ -44,8 +44,23 @@ Resources: `vendor/` re-sync (`rm -rf vendor/` + sync); GLSL build cost discipli
 
 ## Acceptance criteria
 
-- [ ] `vendor.manifest.toml` pins a full-SHA git rev ≥ `74e7f44`; `bun scripts/vendor-patches.ts sync` converges and `--dry-run` reports the tree converged.
-- [ ] Regenerated patch stack: every patch applies with provenance header; `1000` mtmd vendor-hash link patch re-verified against the new tree (or retired with evidence it is no longer needed).
-- [ ] `cargo build --locked -p honkbox-server` links (Vulkan) and `--no-default-features` CPU check passes.
+- [x] `vendor.manifest.toml` pins a full-SHA git rev ≥ `74e7f44`; `bun scripts/vendor-patches.ts sync` converges and `--dry-run` reports the tree converged.
+- [x] Regenerated patch stack: every patch applies with provenance header; `1000` mtmd vendor-hash link patch re-verified against the new tree (or retired with evidence it is no longer needed).
+- [x] `cargo build --locked -p honkbox-server` links (Vulkan) and `--no-default-features` CPU check passes.
 - [ ] Existing LLM smoke unchanged: a Qwen3.5 GGUF still loads and produces self-KLD-0 logits vs the 0.12.0 build on the same inputs.
-- [ ] `vendor/.../src/models/qwen4exp.cpp` in the synced git tree accepts `case 40` and the dense-FFN branch.
+- [x] `vendor/.../src/models/qwen4exp.cpp` in the synced git tree accepts `case 40` and the dense-FFN branch.
+
+## Outcome (finalizer lane, 2026-12-11; rebased onto master 74600b7a)
+
+Landed post-rebase gates (all with CARGO_TARGET_DIR=/tmp/cargo-honkbox):
+vendor sync EXIT 0 plus --dry-run converged 23/23 (0010 applied on top of the bump);
+default-link gate EXIT 0 (141 test binaries, no duplicate symbols, cold build);
+codegen:check EXIT 0 (api-types 54 pass, openapi 90 routes);
+notice:check/deny/spdx EXIT 0; cargo test -p honkbox-llm-worker EXIT 0 (67 pass/1 ignored);
+clippy -p honkbox-llm-worker -D warnings EXIT 0; CPU check
+(--no-default-features -p honkbox-server) EXIT 0.
+Patch-ledger guide counts corrected to 23 (12 diffusion-rs incl. master 0010).
+
+DEFERRED (box 4 stays unchecked, Status stays in-progress): Qwen3.5 self-KLD-0 smoke
+(bench:llm:kld) and Qwen4 GPU load smoke - no GGUF weights available in this
+environment (no models/ tree). The KLD-pending note in patch 1300 stays until that run.
