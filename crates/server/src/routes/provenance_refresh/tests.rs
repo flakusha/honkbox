@@ -82,7 +82,7 @@ fn two_matches_are_ambiguous_and_non_lfs_files_never_match() {
         "[{}, {}, {}]",
         tree_entry("a.gguf", DIGEST),
         tree_entry("b.gguf", DIGEST),
-        format!(r#"{{"type": "file", "path": "plain.bin", "size": 1}}"#),
+        r#"{"type": "file", "path": "plain.bin", "size": 1}"#,
     );
     let (addr, handle) = serve_once(&http_response("200 OK", &body));
     let outcome = adapter(addr).lookup(DIGEST, Some("owner/model"));
