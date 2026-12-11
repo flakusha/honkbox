@@ -223,5 +223,5 @@ fn established_local_identity_is_never_overwritten() {
     assert_eq!(report.slugs[0].outcome, RefreshOutcome::SameKnownArtifact);
     assert_eq!(report.slugs[1].outcome, RefreshOutcome::LocalConflictKept);
     assert_eq!(updated[1].repo_id.as_deref(), Some("other/elsewhere"));
-    assert!(updated[1].evidence.is_empty());
+    assert_eq!(updated[1].evidence, [] as [std::string::String; 0]);
 }
