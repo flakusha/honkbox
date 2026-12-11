@@ -5,7 +5,8 @@
 //!
 //! - the response-path report NAMES the permanently dropped tokens (never
 //!   a restored prefix), and its counts match the plan,
-//! - the retired `spill_ram` label is rejected,
+//! - the retired `spill_ram` label is rejected (already asserted in
+//!   `kv_spill.rs` by `spill_policy_round_trips_lossy_config_label`),
 //! - the default `Refuse` still fails by name, byte-identical to the
 //!   historical `prompt (N tokens) fills n_ctx (M)` message,
 //! - the diagnostic snapshot is diagnostic only: it is deleted with the
@@ -25,15 +26,6 @@ fn default_refuse_fails_by_name_unchanged() {
     assert_eq!(LlmOptions::default().kv_spill, KvSpill::Refuse);
     let err = plan_prompt_kv(KvSpill::Refuse, 600, 512, 64, 0).expect_err("over budget");
     assert_eq!(err, "prompt (600 tokens) fills n_ctx (512)");
-}
-
-/// The retired `spill_ram` label is rejected: it implied a restore that
-/// never happened.
-#[test]
-fn old_spill_ram_label_is_rejected() {
-    assert_eq!(KvSpill::parse("spill_ram"), None);
-    assert_eq!(KvSpill::parse("drop_oldest"), Some(KvSpill::DropOldest));
-    assert_eq!(KvSpill::parse("refuse"), Some(KvSpill::Refuse));
 }
 
 /// The `DropOldest` response-path report names the permanently dropped
