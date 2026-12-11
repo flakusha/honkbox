@@ -631,6 +631,31 @@ fn install_resource_ledger(ledger: &config::LedgerSettings, queue_wait: Duration
     }
 }
 
+/// Resolve on the first SIGINT (`ctrl_c`, all platforms) or SIGTERM (unix).
+/// Registration failure degrades to SIGINT-only with a warning, never a crash.
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        match signal(SignalKind::terminate()) {
+            Ok(mut term) => {
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {}
+                    _ = term.recv() => {}
+                }
+            }
+            Err(err) => {
+                warn!("SIGTERM handler unavailable ({err}); SIGINT only");
+                let _ = tokio::signal::ctrl_c().await;
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 // Startup wiring reads long but stays linear: args → config → pipelines → router.
 #[allow(clippy::too_many_lines)]
@@ -1016,7 +1041,14 @@ async fn serve(args: ServeArgs, config: Option<PathBuf>, data_dir_flag: Option<P
         app_config.clone(),
         rescan_signal,
     ));
-    salvo::Server::new(acceptor)
+    let server = salvo::Server::new(acceptor);
+    let handle = server.handle();
+    tokio::spawn(async move {
+        shutdown_signal().await;
+        info!("shutdown signal received: draining HTTP, then stopping managed apps");
+        handle.stop_graceful(Some(Duration::from_secs(30)));
+    });
+    server
         .serve(salvo_app::router(&std::sync::Arc::new(app_config)))
         .await;
     // Every managed app dies with the server; no helper survives shutdown.
