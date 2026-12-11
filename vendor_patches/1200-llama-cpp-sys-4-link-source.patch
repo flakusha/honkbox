@@ -6,6 +6,10 @@
 #   anchors come from .tmp/research/llama-cpp-sys-linkage-options-2026-12-05.md
 #   and .tmp/research/llama-cpp-sys-system-lib-feasibility-2026-12-05.md.
 # KLD: n/a - build-script input selection only; no numeric or shader surface.
+# Revalidated 2026-12-11 @ ggml-org/llama.cpp d3178706c44cca43ac5f4c37b60715f9aa254938
+#   (HEAD, was 74e7f44650e264c311e777cd894e24f9847dc050): build.rs hunks apply
+#   clean; SOURCE_REV identity bumped 1c2adc75f6 -> d3178706c4 (the prebuilt
+#   identity envelope must name the pinned submodule rev). REFRESHED.
 diff --git a/vendor/llama-cpp-sys-4-0.12.0/build.rs b/vendor/llama-cpp-sys-4-0.12.0/build.rs
 index fb46b9f6..cf854edb 100644
 --- a/vendor/llama-cpp-sys-4-0.12.0/build.rs
@@ -160,7 +164,7 @@ index 00000000..4d65263d
 +use std::path::{Path, PathBuf};
 +
 +pub const ABI_SENTINEL: &str = "llama_cpp_rs_decode_hooks_abi_v1";
-+const SOURCE_REV: &str = "1c2adc75f6";
++const SOURCE_REV: &str = "d3178706c4";
 +const VERSION: &str = "1.0.0-dev";
 +const PATCH_0003: &str = "ac1ee50db25ac20e897987984c5bf86daa833b221bbc16448cc297c62966effc";
 +const PATCH_0004: &str = "7b9458bb538ed63184498b21bbfcdad62d8fab7945ee5924d5bf177a116f6718";

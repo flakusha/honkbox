@@ -9,6 +9,11 @@
 #   1c2adc75f implementation threw on every other input, so passing an empty
 #   list preserves behavior for all in-contract inputs.
 # KLD: pending — bench:llm:kld in the phase-2 gate chain (see .tmp/intercom/FIXED-qwen4-bump-phase2-2026-12-11.md).
+# Revalidated 2026-12-11 @ ggml-org/llama.cpp d3178706c44cca43ac5f4c37b60715f9aa254938
+#   (HEAD): tool_choice struct+mode ctor unchanged (chat.h:241-248),
+#   parse_oaicompat signature unchanged (chat.h:495, tools arg from @74e7f44),
+#   but common_chat_prompt_part.is_input is now a method is_input()
+#   (chat.h:309-315, mark != 0) — shim call updated below. REFRESHED.
 diff --git a/vendor/llama-cpp-sys-4-0.12.0/chat_shim/chat_shim.cpp b/vendor/llama-cpp-sys-4-0.12.0/chat_shim/chat_shim.cpp
 --- a/vendor/llama-cpp-sys-4-0.12.0/chat_shim/chat_shim.cpp
 +++ b/vendor/llama-cpp-sys-4-0.12.0/chat_shim/chat_shim.cpp
@@ -33,3 +38,10 @@ diff --git a/vendor/llama-cpp-sys-4-0.12.0/chat_shim/chat_shim.cpp b/vendor/llam
          return LLAMA_SHIM_OK;
      });
  }
+@@ -65,5 +65,5 @@
+         auto entry = common_json::object();
+         entry["text"]     = part.text;
+-        entry["is_input"] = part.is_input;
++        entry["is_input"] = part.is_input();
+         arr.push_back(entry);
+     }

@@ -10,6 +10,9 @@
 #   batch-ext tests never touch decision-order.
 # KLD: n/a — deletion of dead code unreachable from any in-workspace caller (no numeric
 #   surface); full-chain stock-vs-stock KLD still runs in the gate chain.
+# Revalidated 2026-12-11 @ ggml-org/llama.cpp d3178706c44cca43ac5f4c37b60715f9aa254938
+#   (HEAD): zero decision_order hits in include/+src/ — API not restored.
+#   KEEP-AS-IS.
 diff --git a/vendor/llama-cpp-4-0.12.0/src/llama_batch_ext.rs b/vendor/llama-cpp-4-0.12.0/src/llama_batch_ext.rs
 --- a/vendor/llama-cpp-4-0.12.0/src/llama_batch_ext.rs
 +++ b/vendor/llama-cpp-4-0.12.0/src/llama_batch_ext.rs

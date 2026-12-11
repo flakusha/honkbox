@@ -7,6 +7,9 @@
 #   the install tree and mtmd bitmap loaders fail with
 #   `undefined symbol: hash_sha256_hex` without this directive.
 # KLD: n/a — link-time only, no numeric surface.
+# Revalidated 2026-12-11 @ ggml-org/llama.cpp d3178706c44cca43ac5f4c37b60715f9aa254938
+#   (HEAD): mtmd still links vendor::hash PRIVATE (tools/mtmd/CMakeLists.txt:129)
+#   and installs only mtmd (:162); build emits static=vendor-hash. KEEP-AS-IS.
 diff --git a/vendor/llama-cpp-sys-4-0.12.0/build.rs b/vendor/llama-cpp-sys-4-0.12.0/build.rs
 --- a/vendor/llama-cpp-sys-4-0.12.0/build.rs
 +++ b/vendor/llama-cpp-sys-4-0.12.0/build.rs

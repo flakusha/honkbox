@@ -15,6 +15,9 @@
 # KLD: n/a — load-parameter plumbing only; no numeric surface. The
 #   fallback that consumes it is loud (tracing::warn) and reports
 #   `backend_id = llama-cpp-cpu`.
+# Revalidated 2026-12-11 @ ggml-org/llama.cpp d3178706c44cca43ac5f4c37b60715f9aa254938
+#   (HEAD, wrapper tarball unchanged): llama_split_mode + split_mode field
+#   still present (llama.h:201,339); builder compiles. KEEP-AS-IS.
 diff --git a/vendor/llama-cpp-4-0.12.0/src/model/params.rs b/vendor/llama-cpp-4-0.12.0/src/model/params.rs
 --- a/vendor/llama-cpp-4-0.12.0/src/model/params.rs
 +++ b/vendor/llama-cpp-4-0.12.0/src/model/params.rs
