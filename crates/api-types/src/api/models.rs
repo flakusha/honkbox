@@ -474,3 +474,79 @@ pub struct ModelProvenance {
     /// result — excluding `probed_at` and `download_id`.
     pub canonical_hash: String,
 }
+
+/// Operator request for `POST /v1/catalog/provenance/refresh` (manual,
+/// bounded remote metadata refresh by verified local hash). `slugs` selects
+/// specific registry slugs; omit it (or pass `null`) to consider every
+/// catalog entry. `missing_only` (default `true`) restricts lookups to
+/// entries whose identity is not yet established.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
+pub struct ProvenanceRefreshRequest {
+    /// Registry slugs to refresh; `None` means all catalog entries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slugs: Option<Vec<String>>,
+    /// Only look up entries whose provenance is not yet identified.
+    #[serde(default = "default_true")]
+    pub missing_only: bool,
+}
+
+/// `Default` backing for [`ProvenanceRefreshRequest::missing_only`].
+#[must_use]
+fn default_true() -> bool {
+    true
+}
+
+/// Per-slug outcome of one provenance refresh batch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ProvenanceRefreshOutcome {
+    /// A `found` lookup filled previously-unknown identity fields.
+    Updated,
+    /// The lookup resolved to the identity the local evidence already
+    /// established; nothing was written.
+    SameKnownArtifact,
+    /// The lookup contradicted established local evidence; the local verdict
+    /// is kept and nothing was written.
+    LocalConflictKept,
+    /// Definitive `not_found`; the prior verdict is kept.
+    NoMatch,
+    /// The provider rate-limited the lookup; the prior verdict is kept.
+    RateLimited,
+    /// The provider or transport was unavailable; the prior verdict is kept.
+    Unavailable,
+    /// Multiple remote candidates matched; nothing was written.
+    Ambiguous,
+    /// No verified SHA-256 digest on the record; no lookup was performed.
+    SkippedNoDigest,
+    /// The record's digest is not a valid SHA-256 hex string.
+    SkippedInvalidDigest,
+    /// `missing_only` scope: identity already established; untouched.
+    SkippedIdentified,
+    /// The digest was already resolved for another slug in this batch.
+    SkippedKnown,
+    /// The requested slug does not exist in the registry cache.
+    UnknownSlug,
+}
+
+/// One slug's row in a [`ProvenanceRefreshReport`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS, ToSchema)]
+pub struct ProvenanceRefreshSlugResult {
+    /// Registry slug the row describes.
+    pub slug: String,
+    /// What happened to this slug in the batch.
+    pub outcome: ProvenanceRefreshOutcome,
+}
+
+/// Structured report for `POST /v1/catalog/provenance/refresh`. The refresh
+/// is manual and bounded: there is no background crawl, and a batch aborts
+/// after consecutive rate-limit/unavailable answers (rows after the abort
+/// point are absent from `results`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS, ToSchema)]
+pub struct ProvenanceRefreshReport {
+    /// One row per considered slug, in registry order.
+    pub results: Vec<ProvenanceRefreshSlugResult>,
+    /// Number of provider lookups actually performed.
+    pub looked_up: u32,
+    /// `true` when the consecutive-failure threshold aborted the batch.
+    pub aborted_after_consecutive_failures: bool,
+}

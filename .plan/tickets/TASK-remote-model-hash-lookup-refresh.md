@@ -30,11 +30,17 @@ Local files may exist without enough provenance to connect them to a known upstr
 
 ## Acceptance criteria / tests
 
-- [ ] Fixture test: SHA256-known local model resolves via fake HF lookup to a normalized `found` record that updates provenance without fabricating revision/license.
-- [ ] Fixture tests cover `not_found`, `rate_limited`, `unavailable`, and `ambiguous` (multiple candidates) outcomes with no destructive metadata overwrite.
-- [ ] Refresh is manual/bounded: no background crawl; consecutive failure threshold aborts batch refresh with a structured report.
-- [ ] User-authored metadata/provenance fields are preserved across refresh.
-- [ ] No network call occurs when digest evidence is missing/invalid; no license text is fetched.
+- [x] Fixture test: SHA256-known local model resolves via fake HF lookup to a normalized `found` record that updates provenance without fabricating revision/license.
+- [x] Fixture tests cover `not_found`, `rate_limited`, `unavailable`, and `ambiguous` (multiple candidates) outcomes with no destructive metadata overwrite.
+- [x] Refresh is manual/bounded: no background crawl; consecutive failure threshold aborts batch refresh with a structured report.
+- [x] User-authored metadata/provenance fields are preserved across refresh.
+- [x] No network call occurs when digest evidence is missing/invalid; no license text is fetched.
+
+## Outcome (2026-12-11)
+
+- `crates/registry/src/refresh.rs`: pure bounded-batch planner — `HashLookup` adapter seam, `LookupOutcome` taxonomy (`found`/`not_found`/`rate_limited`/`unavailable`/`ambiguous`), conservative merge (never overwrites established local evidence, never invents revision/license), digest dedupe (same-known artifact), consecutive-failure abort with structured `RefreshReport`; `merge_remote_fields` keeps enrichment durable across rescans.
+- `crates/server/src/routes/provenance_refresh.rs`: HF adapter over the documented repository-tree API (LFS `sha256` match; hintless digests refuse rather than crawl), admin-gated `POST /v1/catalog/provenance/refresh` on `spawn_blocking`, persisting through the existing registry-db provenance flow.
+- Wire DTOs: `ProvenanceRefreshRequest`/`ProvenanceRefreshReport` in `crates/api-types` (TS/OpenAPI regen owed).
 
 ## Non-goals
 

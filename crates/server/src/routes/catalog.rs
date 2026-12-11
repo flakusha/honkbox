@@ -128,7 +128,7 @@ pub fn refresh_catalog(
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    let provenance_records = super::provenance::records_for(&entries, now);
+    let mut provenance_records = super::provenance::records_for(&entries, now);
     match honkbox_registry::Db::open_from_env(db_default.as_deref()) {
         Ok(Some(db)) => {
             if let Err(err) = db.upsert_entries(&entries, now) {
@@ -136,6 +136,13 @@ pub fn refresh_catalog(
             }
             if let Err(err) = db.sync_bindings(&bindings.alias_rows(), &bindings.override_rows()) {
                 tracing::warn!(%err, "registry cache binding sync failed");
+            }
+            // Remote-lookup enrichment must survive a rescan: the offline
+            // verdicts above were recomputed from local evidence alone, so
+            // refill the identity slots a provenance refresh established.
+            match db.load_provenance() {
+                Ok(prior) => honkbox_registry::merge_remote_fields(&mut provenance_records, &prior),
+                Err(err) => tracing::warn!(%err, "registry cache prior provenance read failed"),
             }
             if let Err(err) = db.upsert_provenance(&provenance_records) {
                 tracing::warn!(%err, "registry cache provenance upsert failed");

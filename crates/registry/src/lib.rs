@@ -22,6 +22,7 @@ pub mod fixtures;
 pub mod kv_guidance;
 mod metadata;
 pub mod provenance;
+pub mod refresh;
 mod shared_library;
 pub mod split_gguf;
 // hint: Structural and logic conflict. Both design and behavior differ.
@@ -42,6 +43,11 @@ pub use metadata::{
 pub use provenance::{
     CONVERTER_REVISION_MISMATCH, Confidence, ConversionProvenance, CuratedIdentity, IdentityStatus,
     PROBE_VERSION, PROVENANCE_SCHEMA_VERSION, ProvenanceRecord, evaluate, evaluate_converted,
+};
+pub use refresh::{
+    DEFAULT_MAX_CONSECUTIVE_FAILURES, HashLookup, IdentifiedSource, LookupOutcome,
+    REMOTE_HASH_LOOKUP, RefreshOptions, RefreshOutcome, RefreshReport, is_sha256_digest,
+    merge_remote_fields, refresh_provenance,
 };
 pub use shared_library::{
     LibraryCatalog, LibraryError, LibraryMethod, LibraryPlan, LibrarySidecar, ResolvedLibraryModel,

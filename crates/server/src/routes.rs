@@ -120,6 +120,8 @@ pub(crate) mod model_catalog_search;
 #[path = "routes/provenance.rs"]
 pub(crate) mod provenance;
 
+#[path = "routes/provenance_refresh.rs"]
+pub(crate) mod provenance_refresh;
 #[path = "routes/downloads.rs"]
 pub(super) mod downloads;
 

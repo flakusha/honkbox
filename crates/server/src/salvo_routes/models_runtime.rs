@@ -45,6 +45,12 @@ async fn refresh_models_endpoint(_req: &mut Request, depot: &mut Depot, res: &mu
     *res = crate::routes::models::refresh_models(config(depot)).await;
 }
 
+/// POST /v1/catalog/provenance/refresh: admin-gated bounded metadata refresh.
+#[salvo::handler]
+async fn refresh_provenance_endpoint(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    *res = crate::routes::provenance_refresh::refresh_provenance_route(config(depot), req).await;
+}
+
 /// POST /v1/models/{slug}/unload
 /// GET /v1/model-catalog/search: read-only remote catalog search (HF).
 #[salvo::handler]
@@ -156,6 +162,7 @@ pub fn router() -> Router {
         .push(Router::with_path("/v1/models/{slug}/fit").get(get_model_fit_endpoint))
         .push(Router::with_path("/v1/catalog").get(get_catalog_endpoint))
         .push(Router::with_path("/v1/models/refresh").post(refresh_models_endpoint))
+        .push(Router::with_path("/v1/catalog/provenance/refresh").post(refresh_provenance_endpoint))
         .push(Router::with_path("/v1/models/{slug}/unload").post(model_unload_endpoint))
         .push(Router::with_path("/v1/models/{slug}").delete(delete_model_endpoint))
         .push(Router::with_path("/v1/memory").get(get_memory_endpoint))
