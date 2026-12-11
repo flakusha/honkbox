@@ -243,7 +243,10 @@ pub struct SynthesizedAudio {
 
 /// Blocking speech-to-text pipeline over mono PCM16 audio.
 ///
-/// Backend ids: `"stub-stt"` | `"whisper-vulkan"` | `"whisper-cpu"`.
+/// Backend ids: `"stub-stt"` | `"whisper-vulkan-compiled"` | `"whisper-cpu"`.
+/// No runtime Vulkan-use claim exists for whisper: vendored
+/// whisper-rs-sys 0.15 exports no `ggml_backend_vk_*` enumeration, so
+/// the Vulkan label states compiled truth only (see `stt.rs`).
 pub trait SttPipeline: Send + Sync {
     /// Transcribe mono PCM16 at `sample_rate` Hz.
     fn transcribe(

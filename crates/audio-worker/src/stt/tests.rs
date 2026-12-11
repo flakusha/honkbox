@@ -33,3 +33,13 @@ fn whisper_load_missing_file_errors() {
     let err = WhisperStt::load(Path::new("/nonexistent/ggml-tiny.bin")).unwrap_err();
     assert!(matches!(err, SttError::Io(_)));
 }
+
+#[test]
+fn whisper_label_is_compiled_truth_never_a_runtime_vulkan_claim() {
+    // Runtime device probe unavailable in vendored whisper-rs-sys 0.15:
+    // the label must say "compiled", never plain "whisper-vulkan".
+    assert_eq!(whisper_backend_id(true, false), "whisper-vulkan-compiled");
+    assert_eq!(whisper_backend_id(true, true), "whisper-cpu");
+    assert_eq!(whisper_backend_id(false, false), "whisper-cpu");
+    assert_eq!(whisper_backend_id(false, true), "whisper-cpu");
+}

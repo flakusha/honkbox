@@ -55,6 +55,26 @@ impl SttPipeline for StubStt {
 #[derive(Debug)]
 pub struct WhisperStt {
     ctx: Mutex<WhisperContext>,
+    /// Honest label fixed at load (see `whisper_backend_id`):
+    /// `whisper-vulkan-compiled` / `whisper-cpu`, never a runtime claim.
+    backend_id: &'static str,
+}
+
+/// Backend label. Runtime device truth is UNAVAILABLE in this stack:
+/// `whisper_rs::vulkan::list_devices()` (whisper-rs 0.16) references
+/// `ggml_backend_vk_*`, which the vendored whisper-rs-sys 0.15 native
+/// lib does not export (link-verified undefined symbols), and the
+/// context exposes no device info. So the advertisement is
+/// compiled-feature truth stated as such: `"whisper-vulkan-compiled"`
+/// (never a claim Vulkan ran), degrading to `"whisper-cpu"` when not
+/// compiled with Vulkan or when Vulkan is env-hidden
+/// (`GGML_VK_VISIBLE_DEVICES=` exact-empty, chat parity).
+fn whisper_backend_id(vulkan_compiled: bool, vk_devices_hidden: bool) -> &'static str {
+    if vulkan_compiled && !vk_devices_hidden {
+        "whisper-vulkan-compiled"
+    } else {
+        "whisper-cpu"
+    }
 }
 
 impl WhisperStt {
@@ -68,8 +88,16 @@ impl WhisperStt {
         }
         let ctx = WhisperContext::new_with_params(model_path, WhisperContextParameters::default())
             .map_err(|e| SttError::Model(e.to_string()))?;
+        let vk_hidden = std::env::var_os("GGML_VK_VISIBLE_DEVICES").is_some_and(|v| v.is_empty());
+        let backend_id = whisper_backend_id(cfg!(feature = "stt-vulkan"), vk_hidden);
+        if cfg!(feature = "stt-vulkan") {
+            tracing::warn!(
+                "whisper Vulkan runtime probe unavailable (vendored whisper-rs-sys 0.15 lacks ggml_backend_vk_* enumeration); advertising {backend_id}, not a Vulkan-use claim"
+            );
+        }
         Ok(Self {
             ctx: Mutex::new(ctx),
+            backend_id,
         })
     }
 }
@@ -147,14 +175,7 @@ impl SttPipeline for WhisperStt {
     }
 
     fn backend_id(&self) -> &'static str {
-        #[cfg(feature = "stt-vulkan")]
-        {
-            "whisper-vulkan"
-        }
-        #[cfg(not(feature = "stt-vulkan"))]
-        {
-            "whisper-cpu"
-        }
+        self.backend_id
     }
 }
 

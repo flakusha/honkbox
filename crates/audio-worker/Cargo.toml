@@ -22,6 +22,7 @@ audio-cpp-sortformer-diar-v2 = ["audio-cpp?/model-sortformer-diar-v2"]
 
 
 [dependencies]
+tracing.workspace = true
 whisper-rs = "0.16"
 any-tts = { version = "0.2", default-features = false, features = ["kokoro"] }
 ort = { version = "=2.0.0-rc.15", optional = true }
