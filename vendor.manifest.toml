@@ -60,9 +60,12 @@ patches = ["0000-sd-cpp-5dcfa79-ffi-port.patch", "0001-no-free-of-null-context.p
 # Git source (TASK-qwen4-vendor-rev-bump): crate repo eugenehp/llama-cpp-rs at
 # the v0.12.0 publish commit 1260c8b47ac201361c0eb5fa82f08b5e43f2ed73 (Rust
 # side byte-identical to the 0.12.0 tarball); bundled llama.cpp submodule
-# overridden to ggml-org/llama.cpp 74e7f44650e264c311e777cd894e24f9847dc050
-# (PR #33626, v1.1.1: case-40 Qwen4 support). crates.io max_stable is still
-# 0.12.0, so no newer tarball exists.
+# overridden to ggml-org/llama.cpp d3178706c44cca43ac5f4c37b60715f9aa254938
+# (upstream HEAD resolved 2026-12-11 via `git ls-remote`; previous pin
+# 74e7f44650e264c311e777cd894e24f9847dc050 (v1.1.1, PR #33626, case-40
+# Qwen4) died `std::bad_alloc` in load_tensors for ALL models on Vulkan).
+# Reason: fix Vulkan load_tensors bad_alloc @74e7f44 / revalidation.
+# crates.io max_stable is still 0.12.0, so no newer tarball exists.
 [[vendor.crate]]
 name = "llama-cpp-sys-4"
 version = "0.12.0"
@@ -71,7 +74,7 @@ patches = ["1000-llama-cpp-sys-4-vendor-hash-link.patch", "1200-llama-cpp-sys-4-
 git-url = "https://github.com/eugenehp/llama-cpp-rs"
 git-rev = "1260c8b47ac201361c0eb5fa82f08b5e43f2ed73"
 git-subdir = "llama-cpp-sys-4"
-git-submodules = [{ path = "llama-cpp-sys-4/llama.cpp", rev = "74e7f44650e264c311e777cd894e24f9847dc050" }]
+git-submodules = [{ path = "llama-cpp-sys-4/llama.cpp", rev = "d3178706c44cca43ac5f4c37b60715f9aa254938" }]
 git-workspace-deps = [{ name = "bindgen", spec = "0.73.2" }, { name = "cc", spec = "1.2.63" }]
 
 # audio-cpp-sys 0.9.0's build script (`ensure_audio_src`) clones UNPINNED
