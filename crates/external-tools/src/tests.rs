@@ -202,6 +202,7 @@ fn empty_config() -> Config {
         comfyui_url: Some("http://127.0.0.1:1".to_string()),
         llama_server_url: None,
         tesseract_path: Some(PathBuf::from("/nonexistent/honkbox-tesseract")),
+        imagemagick_path: None,
         tessdata_dir: None,
         timeout: Duration::from_secs(2),
     }
@@ -299,6 +300,7 @@ async fn the_tool_probes_run_concurrently() {
         sbsrender_path: Some(PathBuf::from("/nonexistent/honkbox-sbsrender")),
         llama_server_url: None,
         tesseract_path: Some(PathBuf::from("/nonexistent/honkbox-tesseract")),
+        imagemagick_path: None,
         tessdata_dir: None,
         timeout: Duration::from_secs(30),
     };

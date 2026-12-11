@@ -362,14 +362,6 @@ impl Config {
             .clone()
             .unwrap_or_else(|| PathBuf::from(tesseract::DEFAULT_BINARY))
     }
-
-    /// The `ImageMagick` executable: the configured path, or `magick`
-    /// resolved on `PATH`. Jobs run the same binary that was probed.
-    fn imagemagick_binary(&self) -> PathBuf {
-        self.imagemagick_path
-            .clone()
-            .unwrap_or_else(|| PathBuf::from(imagemagick::DEFAULT_BINARY))
-    }
 }
 
 /// Registry of the external engines honkbox can drive.

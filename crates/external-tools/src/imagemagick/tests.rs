@@ -47,7 +47,6 @@ const FAKE_MAGICK_HANGING: &str = "#!/usr/bin/env python3\nimport sys, time\nif 
 fn dir(tag: &str) -> PathBuf {
     let path =
         std::env::temp_dir().join(format!("honkbox-imagemagick-{}-{tag}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&path);
     std::fs::create_dir_all(&path).expect("scratch");
     path
 }

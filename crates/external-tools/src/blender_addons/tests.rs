@@ -111,6 +111,7 @@ fn probed_addons_and_operators_become_capabilities() {
         sbsrender_path: None,
         llama_server_url: None,
         tesseract_path: None,
+        imagemagick_path: None,
         tessdata_dir: None,
         timeout: Duration::from_secs(5),
     };
@@ -152,6 +153,7 @@ fn the_local_blender_reports_addons_and_operators() {
         sbsrender_path: None,
         llama_server_url: None,
         tesseract_path: None,
+        imagemagick_path: None,
         tessdata_dir: None,
         timeout: Duration::from_secs(120),
     };
