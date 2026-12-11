@@ -3,7 +3,7 @@
 Status: in-progress
 Priority: P0
 Owner: unassigned
-Research: `.tmp/research/qwen4-support-2026-12-05.md` (§1 model facts, §2 arch deltas vs qwen35/qwen4exp, §3 llama.cpp status, §5 honkbox-side implications, §6 ticket breakdown)
+Research: `.tmp/research/qwen4-support-2026-12-05.md` (family facts and ticket breakdown); `.tmp/research/ash-moe-engram-cpu-offload-2026-12-11.md` (host sparse weights, routed-expert CPU placement, DeepSeek Engram comparison)
 
 ## Scope
 
@@ -38,8 +38,8 @@ MoE 256 routed / 8 active + 1 shared expert with sigmoid output gate, the
    fixture-driven registry/worker acceptance, capabilities advertisement,
    chat-template parity, and a conditional MTP-sidecar classification fix.
 2. **ash-native path** — `ash-backend::llm::qwen4` skeleton with synthetic
-   CPU proofs (independent of phase 1), then QSA sparse attention, MoE, PLE
-   table, and optional MTP drafting.
+   CPU proofs (independent of phase 1), then QSA sparse attention, MoE, shared
+   sparse host storage/PLE, routed-expert CPU offload, and optional MTP drafting.
 3. **docs/research** — successor-watch note and the post-bump Vulkan perf
    baseline that decides whether the ash path goes beyond correctness.
 
@@ -70,10 +70,11 @@ MoE 256 routed / 8 active + 1 shared expert with sigmoid output gate, the
 | 6 | [FEAT-qwen4-ash-skeleton-synthetic-proofs.md](../tickets/FEAT-qwen4-ash-skeleton-synthetic-proofs.md) | FEAT | P1 | L | open | none |
 | 7 | [FEAT-qwen4-ash-qsa-sparse-attention.md](../tickets/FEAT-qwen4-ash-qsa-sparse-attention.md) | FEAT | P1 | L | open | 6 |
 | 8 | [FEAT-qwen4-ash-moe-shared-sigmoid.md](../tickets/FEAT-qwen4-ash-moe-shared-sigmoid.md) | FEAT | P1 | M | open | 6 |
-| 9 | [FEAT-qwen4-ash-ple-ngram-table.md](../tickets/FEAT-qwen4-ash-ple-ngram-table.md) | FEAT | P2 | M | open | 6 |
-| 10 | [FEAT-qwen4-ash-mtp-draft.md](../tickets/FEAT-qwen4-ash-mtp-draft.md) | FEAT | P2 | M | open | 7, 8 |
-| 11 | [TASK-qwen4-successors-watch.md](../tickets/TASK-qwen4-successors-watch.md) | TASK | P3 | S | in-progress | none |
-| 12 | [TASK-qwen4-vulkan-perf-baseline.md](../tickets/TASK-qwen4-vulkan-perf-baseline.md) | TASK | P2 | S | open | 1 |
+| 9 | [FEAT-qwen4-ash-ple-ngram-table.md](../tickets/FEAT-qwen4-ash-ple-ngram-table.md) | FEAT | P1 | M | open | 6 |
+| 10 | [FEAT-qwen4-ash-moe-cpu-offload.md](../tickets/FEAT-qwen4-ash-moe-cpu-offload.md) | FEAT | P1 | M | open | 8, 9 |
+| 11 | [FEAT-qwen4-ash-mtp-draft.md](../tickets/FEAT-qwen4-ash-mtp-draft.md) | FEAT | P2 | M | open | 7, 8 |
+| 12 | [TASK-qwen4-successors-watch.md](../tickets/TASK-qwen4-successors-watch.md) | TASK | P3 | S | in-progress | none |
+| 13 | [TASK-qwen4-vulkan-perf-baseline.md](../tickets/TASK-qwen4-vulkan-perf-baseline.md) | TASK | P2 | S | open | 1 |
 
 ## Gates
 
@@ -84,7 +85,8 @@ MoE 256 routed / 8 active + 1 shared expert with sigmoid output gate, the
 - Phase 2 gates: synthetic-GGUF e2e mirrors `tests/ash_llm_pipeline.rs`;
   causal/state-isolation tests pass; each kernel matches a CPU golden or
   independent reference numerics (vLLM/SGLang/oMLX cited); memory bounded
-  (PLE must not load 20.5B rows eagerly).
+  (PLE must not load 20.5B rows eagerly; routed-expert CPU placement must not
+  double-count host/device bytes or allocate the full expert set as f32).
 - Per-vendor-patch discipline follows `epic-llamacpp-vulkan-perf`: layered
   patches, provenance header + NOTICE entry, KLD gate vs the unpatched build.
 - Licensing: Qwen4 weights/code are Apache-2.0, but all weight use remains the
