@@ -99,6 +99,7 @@ fn openscad_path_defaults_none_and_reaches_probe_config() {
         comfyui_url: file.comfyui_url,
         llama_server_url: file.llama_server_url,
         tesseract_path: file.tesseract_path.map(|path| expand_home(&path)),
+        imagemagick_path: file.imagemagick_path.map(|path| expand_home(&path)),
         tessdata_dir: file.tessdata_dir.map(|path| expand_home(&path)),
         timeout: Duration::from_secs(file.timeout_secs.unwrap_or(5).clamp(1, 3600)),
     };
