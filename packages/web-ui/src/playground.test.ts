@@ -105,11 +105,15 @@ describe("backendCards", () => {
       ["images", true],
       ["threed", true],
       ["audio", true],
+      ["models", true],
+      ["downloads", true],
+      ["queue", true],
     ]);
     expect(cards.find((card) => card.id === "threed")?.reason).toBe(
       "3D engines advertised: blender",
     );
     expect(cards.find((card) => card.id === "audio")?.reason).toContain("whisper");
+    expect(cards.find((card) => card.id === "models")?.reason).toContain("core endpoint");
   });
 
   test("partially-enabled capabilities disable only the missing backends", () => {
@@ -119,13 +123,21 @@ describe("backendCards", () => {
     });
     caps.features.blender = false;
     const cards = backendCards(caps);
-    expect(cards.map((card) => card.enabled)).toEqual([false, false, false, true]);
+    expect(cards.map((card) => card.enabled)).toEqual([
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+    ]);
     expect(cards.find((card) => card.id === "llm")?.reason).toContain("tools absent");
     expect(cards.find((card) => card.id === "images")?.reason).toContain("formats.write empty");
     expect(cards.find((card) => card.id === "threed")?.reason).toContain("both false");
   });
 
-  test("all-disabled capabilities disable every card without stubbing", () => {
+  test("all-disabled feature flags disable only feature-gated cards", () => {
     const caps = fixture({ tools: null, signed_urls: null });
     caps.formats.write = [];
     caps.features.blender = false;
@@ -137,7 +149,8 @@ describe("backendCards", () => {
     };
     const cards = backendCards(caps);
     for (const card of cards) {
-      expect(card.enabled).toBe(false);
+      const core = card.id === "models" || card.id === "downloads" || card.id === "queue";
+      expect(card.enabled).toBe(core);
       expect(card.reason.length).toBeGreaterThan(0);
     }
   });
@@ -149,6 +162,9 @@ describe("backendCards", () => {
       ["images", false],
       ["threed", false],
       ["audio", false],
+      ["models", false],
+      ["downloads", false],
+      ["queue", false],
     ]);
   });
 });
@@ -236,11 +252,17 @@ describe("runCheck", () => {
     await runCheck("images", double, now);
     await runCheck("threed", double, now);
     await runCheck("audio", double, now);
+    await runCheck("models", double, now);
+    await runCheck("downloads", double, now);
+    await runCheck("queue", double, now);
     expect(calls.map(([url, method]) => `${method} ${url}`)).toEqual([
       "POST /v1/chat",
       "POST /v1/images/generations",
       "GET /v1/external-tools",
       "GET /v1/audio/voices",
+      "GET /v1/models",
+      "GET /v1/downloads",
+      "GET /v1/queue",
     ]);
   });
 });
@@ -363,9 +385,19 @@ describe("routeFromHash", () => {
     expect(routeFromHash("#playground")).toBe("playground");
   });
 
+  test("maps models, downloads, and residency routes", () => {
+    expect(routeFromHash("#/models")).toBe("models");
+    expect(routeFromHash("/models")).toBe("models");
+    expect(routeFromHash("#/downloads")).toBe("downloads");
+    expect(routeFromHash("/downloads")).toBe("downloads");
+    expect(routeFromHash("#/residency")).toBe("residency");
+    expect(routeFromHash("/residency")).toBe("residency");
+  });
+
   test("empty hash falls back to the pathname for direct visits", () => {
     expect(routeFromHash("", "/playground")).toBe("playground");
     expect(routeFromHash("", "/jobs")).toBe("jobs");
+    expect(routeFromHash("", "/models")).toBe("models");
     expect(routeFromHash("", "/")).toBe("chat");
     expect(routeFromHash("", "/unknown")).toBe("chat");
   });

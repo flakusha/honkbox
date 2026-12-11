@@ -5,7 +5,7 @@ import { el } from "./chat";
 import type { Capabilities } from "./gen/api-types";
 import { errMessage, HttpError, jsonInit } from "./util";
 
-export type BackendId = "llm" | "images" | "threed" | "audio";
+export type BackendId = "llm" | "images" | "threed" | "audio" | "models" | "downloads" | "queue";
 // Duck-typed fetch: tests inject doubles without the DOM lib preconnect
 // baggage, callers pass the real fetch.
 export type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
@@ -75,6 +75,10 @@ export function backendCards(caps: Capabilities): BackendCard[] {
       }`,
     };
 
+  const server = caps.server != null
+    ? { enabled: true, reason: "capabilities.server advertised (core endpoint)" }
+    : { enabled: false, reason: "capabilities.server missing — server not advertised" };
+
   return [
     { id: "llm", title: "LLM chat", endpoints: "POST /v1/chat", ...llm },
     {
@@ -90,6 +94,9 @@ export function backendCards(caps: Capabilities): BackendCard[] {
       ...threed,
     },
     { id: "audio", title: "Audio", endpoints: "GET /v1/audio/voices", ...audioCard },
+    { id: "models", title: "Models catalog", endpoints: "GET /v1/models", ...server },
+    { id: "downloads", title: "Downloads", endpoints: "GET /v1/downloads", ...server },
+    { id: "queue", title: "Queue", endpoints: "GET /v1/queue", ...server },
   ];
 }
 
@@ -156,6 +163,12 @@ function requestFor(id: BackendId): [string, RequestInit] {
       return ["/v1/external-tools", {}];
     case "audio":
       return ["/v1/audio/voices", {}];
+    case "models":
+      return ["/v1/models", {}];
+    case "downloads":
+      return ["/v1/downloads", {}];
+    case "queue":
+      return ["/v1/queue", {}];
   }
 }
 
@@ -240,7 +253,18 @@ export async function loadCapabilities(
  */
 export function routeFromHash(hash: string, pathname = ""): string {
   const path = (hash || pathname).replace(/^#/, "").replace(/^\//, "");
-  const known = ["chat", "voice", "playground", "review", "capabilities", "jobs", "probe"];
+  const known = [
+    "chat",
+    "voice",
+    "playground",
+    "review",
+    "capabilities",
+    "models",
+    "downloads",
+    "residency",
+    "jobs",
+    "probe",
+  ];
   return known.includes(path) ? path : "chat";
 }
 

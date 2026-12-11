@@ -1,10 +1,14 @@
 import { mountCapabilities } from "./capabilities";
 import { mountChat } from "./chat";
+import { mountDownloads } from "./downloads";
+import type { DownloadsPanel } from "./downloads";
 import type { Version } from "./gen/api-types";
 import { mountJobs } from "./jobs";
+import { mountModels } from "./models";
 import { mountPlayground } from "./playground";
 import { routeFromHash } from "./playground-checks";
 import { mountProbe } from "./probe";
+import { mountResidency } from "./residency";
 import { mountReview } from "./review";
 import { mountVoice } from "./voice";
 
@@ -89,6 +93,12 @@ function render(version: Version | null): void {
   tab("playground", "Playground", mountPlayground);
   tab("review", "Review", mountReview);
   tab("capabilities", "Capabilities", mountCapabilities);
+  let downloadsPanel: DownloadsPanel | null = null;
+  tab("downloads", "Downloads", (host) => {
+    downloadsPanel = mountDownloads(host);
+  });
+  tab("models", "Models", (host) => mountModels(host, downloadsPanel ?? undefined));
+  tab("residency", "Residency", mountResidency);
   tab("jobs", "Jobs", mountJobs);
   tab("probe", "Probe", mountProbe);
   window.addEventListener(
