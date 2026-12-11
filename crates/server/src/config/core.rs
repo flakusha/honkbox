@@ -173,6 +173,8 @@ pub struct ExternalToolsConfig {
     pub llama_server_url: Option<String>,
     /// `Tesseract` executable; `None` resolves `tesseract` on `PATH`.
     pub tesseract_path: Option<PathBuf>,
+    /// ImageMagick executable; `None` resolves `magick` on `PATH`.
+    pub imagemagick_path: Option<PathBuf>,
     /// Traineddata directory the OCR cache identity hashes; `None` falls
     /// back to `TESSDATA_PREFIX`, then conventional system locations.
     pub tessdata_dir: Option<PathBuf>,
@@ -191,6 +193,7 @@ impl ExternalToolsConfig {
             openscad_path: self.openscad_path,
             llama_server_url: self.llama_server_url,
             tesseract_path: self.tesseract_path,
+            imagemagick_path: self.imagemagick_path,
             tessdata_dir: self.tessdata_dir,
             timeout: self.timeout,
         }
@@ -207,6 +210,7 @@ pub(super) fn resolve_tools(file: FileTools) -> ExternalToolsConfig {
         comfyui_url: file.comfyui_url,
         llama_server_url: file.llama_server_url,
         tesseract_path: file.tesseract_path.map(|p| expand_home(&p)),
+        imagemagick_path: file.imagemagick_path.map(|p| expand_home(&p)),
         tessdata_dir: file.tessdata_dir.map(|p| expand_home(&p)),
         timeout: Duration::from_secs(file.timeout_secs.unwrap_or(5).clamp(1, 3600)),
     }

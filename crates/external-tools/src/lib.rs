@@ -328,6 +328,8 @@ pub struct Config {
     pub llama_server_url: Option<String>,
     /// `Tesseract` executable (`None` → resolved on `PATH`).
     pub tesseract_path: Option<PathBuf>,
+    /// `ImageMagick` executable (`None` → resolved on `PATH`).
+    pub imagemagick_path: Option<PathBuf>,
     /// Traineddata directory whose files the OCR cache identity hashes
     /// (`None` → `TESSDATA_PREFIX`, then conventional system locations).
     pub tessdata_dir: Option<PathBuf>,
@@ -345,6 +347,7 @@ impl Default for Config {
             openscad_path: None,
             llama_server_url: None,
             tesseract_path: None,
+            imagemagick_path: None,
             tessdata_dir: None,
             timeout: Duration::from_secs(5),
         }
@@ -358,6 +361,14 @@ impl Config {
         self.tesseract_path
             .clone()
             .unwrap_or_else(|| PathBuf::from(tesseract::DEFAULT_BINARY))
+    }
+
+    /// The `ImageMagick` executable: the configured path, or `magick`
+    /// resolved on `PATH`. Jobs run the same binary that was probed.
+    fn imagemagick_binary(&self) -> PathBuf {
+        self.imagemagick_path
+            .clone()
+            .unwrap_or_else(|| PathBuf::from(imagemagick::DEFAULT_BINARY))
     }
 }
 

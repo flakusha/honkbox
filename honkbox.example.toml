@@ -164,6 +164,7 @@ api_key_env = "HONKBOX_API_KEY"   # NAME of the env var holding the bearer key
 # comfyui_url = "http://127.0.0.1:8188"
 # llama_server_url = "http://127.0.0.1:8080"
 # tesseract_path = "/usr/bin/tesseract"
+# imagemagick_path = "/usr/bin/magick"
 # tessdata_dir = "/usr/share/tesseract-ocr/5/tessdata"
 # timeout_secs = 5
 

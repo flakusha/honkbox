@@ -453,7 +453,7 @@ Defaults and env overrides (file → env, env wins when parseable):
   file value.
 - `[tools]`: `blender_path`, `openscad_path`, `materialmaker_path`,
   `sbsrender_path`, `comfyui_url`, `llama_server_url`, `tesseract_path`,
-  `tessdata_dir`, `timeout_secs` (default 5).
+  `imagemagick_path`, `tessdata_dir`, `timeout_secs` (default 5).
 - `[licenses]`: `enforce` (default false), `territory` (default `unknown`;
   `HONKBOX_LICENSES_TERRITORY`), `commercial` (default true;
   `HONKBOX_LICENSES_COMMERCIAL`; `HONKBOX_LICENSES_ENFORCE`).

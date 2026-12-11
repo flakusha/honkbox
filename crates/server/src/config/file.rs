@@ -290,6 +290,7 @@ pub(super) struct FileTools {
     pub(super) comfyui_url: Option<String>,
     pub(super) llama_server_url: Option<String>,
     pub(super) tesseract_path: Option<String>,
+    pub(super) imagemagick_path: Option<String>,
     pub(super) tessdata_dir: Option<String>,
     pub(super) timeout_secs: Option<u64>,
 }
