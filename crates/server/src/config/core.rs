@@ -173,7 +173,7 @@ pub struct ExternalToolsConfig {
     pub llama_server_url: Option<String>,
     /// `Tesseract` executable; `None` resolves `tesseract` on `PATH`.
     pub tesseract_path: Option<PathBuf>,
-    /// ImageMagick executable; `None` resolves `magick` on `PATH`.
+    /// `ImageMagick` executable; `None` resolves `magick` on `PATH`.
     pub imagemagick_path: Option<PathBuf>,
     /// Traineddata directory the OCR cache identity hashes; `None` falls
     /// back to `TESSDATA_PREFIX`, then conventional system locations.

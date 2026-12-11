@@ -39,10 +39,10 @@ fn serve_recording(status_line: &str, body: &str) -> (String, std::thread::JoinH
             let mut buf = [0u8; 4096];
             if let Ok(read) = stream.read(&mut buf) {
                 let text = String::from_utf8_lossy(&buf[..read]).into_owned();
-                if let Some(rest) = text.split_once(' ') {
-                    if let Some((path, _)) = rest.1.split_once(' ') {
-                        seen = path.to_owned();
-                    }
+                if let Some(rest) = text.split_once(' ')
+                    && let Some((path, _)) = rest.1.split_once(' ')
+                {
+                    seen = path.to_owned();
                 }
             }
             let _ = stream.write_all(response.as_bytes());
