@@ -209,6 +209,7 @@ function parseCrate(value: unknown): Crate[] {
       "git-submodules": gitSubmodules,
       "git-workspace-deps": gitWorkspaceDeps,
     } = entry as Record<string, unknown>;
+
     if (typeof name !== "string" || name === "") throw new Error(`${where}.name must be a string`);
     if (typeof version !== "string" || version === "") {
       throw new Error(`${where}.version must be a string`);
@@ -221,6 +222,7 @@ function parseCrate(value: unknown): Crate[] {
       || gitRev !== undefined
       || gitSubdir !== undefined
       || gitSubmodules !== undefined;
+
     if (hasTarball === hasGit) {
       throw new Error(
         `${where} must set exactly one source: sha256 (crates.io tarball) or git-* (git checkout)`,
@@ -250,6 +252,7 @@ function parseCrate(value: unknown): Crate[] {
             && typeof t.rev === "string"
             && isFullSha(t.rev as string);
         });
+
         if (!ok) {
           throw new Error(`${where}.git-submodules must be a list of { path, rev } tables`);
         }
@@ -264,6 +267,7 @@ function parseCrate(value: unknown): Crate[] {
             && typeof t.spec === "string"
             && (t.spec as string) !== "";
         });
+
         if (!okDeps) {
           throw new Error(`${where}.git-workspace-deps must be a list of { name, spec } tables`);
         }
@@ -503,6 +507,7 @@ function crateStampWant(c: Crate): string {
     ...c.git.submodules.map((s) => `${s.path}=${s.rev}`),
     ...c.git.workspaceDeps.map((d) => `dep:${d.name}=${d.spec}`),
   ];
+
   return `${lines.join("\n")}\n`;
 }
 
@@ -527,6 +532,7 @@ function ensureCrateGit(c: Crate, dryRun: boolean): string {
     rmSync(tmp, { recursive: true, force: true });
     fail(why);
   };
+
   rmSync(tmp, { recursive: true, force: true });
   mkdirSync(tmp, { recursive: true });
   let r = gitLf(tmp, ["init", "-q", "-b", "main"]);
@@ -584,6 +590,7 @@ function ensureCrateGit(c: Crate, dryRun: boolean): string {
       `^([ \t]*${d.name}[ \t]*=[ \t]*\\{[^}]*?)workspace[ \t]*=[ \t]*true([ \t]*,[ \t]*|([ \t]*\\}))`,
       "m",
     );
+
     const replaced = manifestText.replace(pattern, `$1version = "${d.spec}"$2`);
     if (replaced === manifestText) {
       drop(`crate ${c.name}: workspace dep ${d.name} not found in ${spec.subdir}/Cargo.toml`);
