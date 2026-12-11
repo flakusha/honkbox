@@ -129,10 +129,20 @@ ash-sd = ["dep:honkbox-ash-backend", "honkbox-ash-backend/ash-sd"]
 ash-llm = ["dep:honkbox-ash-backend", "honkbox-ash-backend/ash-llm"]
 ash-stt = ["dep:honkbox-ash-backend", "honkbox-ash-backend/ash-stt"]
 ash-tts = ["dep:honkbox-ash-backend", "honkbox-ash-backend/ash-tts"]
-# Vulkan for sd-cpp (→ diffusion-rs/vulkan), llama.cpp and whisper; these
-# forwards replace the workers’ former implicit Vulkan defaults.
-# Default-on: `--backend sd-cpp` (itself the default) is only a fast default on Vulkan.
-vulkan = ["honkbox-sd-core/vulkan", "honkbox-llm-worker/llm-vulkan", "honkbox-audio-worker/stt-vulkan"]
+# Vulkan for sd-cpp (→ diffusion-rs/vulkan) and whisper. Default-on:
+# `--backend sd-cpp` (itself the default) is only a fast default on Vulkan.
+# llama.cpp is deliberately NOT forwarded here anymore (2026-12-11): it has
+# its own opt-in `llm-vulkan` feature below.
+vulkan = ["honkbox-sd-core/vulkan", "honkbox-audio-worker/stt-vulkan"]
+# Opt-in in-process llama.cpp Vulkan (GGML_VULKAN). NOT in `default` and NOT
+# in `vulkan`: the native Vulkan LLM path in the full server binary is
+# broken (bad_alloc/crash in load_tensors; see GPU-STABILIZATION-PLAN), and
+# compiling it costs every default build/test the ggml-vulkan shader build.
+# Under defaults the in-process backend is CPU (honest `llama-cpp-cpu` ids);
+# the supported Vulkan LLM route is the managed external llama-server
+# ([apps.llama_server], one instance/model). `--features llm-vulkan`
+# (or the `release` set) restores the native behavior exactly.
+llm-vulkan = ["honkbox-llm-worker/llm-vulkan"]
 # Vision chat (mtmd/mmproj): compiles the worker's mtmd path and derives
 # `capabilities.vision` from sibling-mmproj discovery. Default-on: the
 # [patch.crates-io] llama-cpp-sys-4 vendor patch (workspace Cargo.toml,
@@ -196,8 +206,11 @@ ocr-ocrs = ["honkbox-recognition-worker/ocr-ocrs"]
 # `audio-cpp` -> `features.audio_cpp`; `llm-vision`, `vulkan`, `barcode`
 # ride the defaults). Kept OUT of `default`: audio-cpp is a heavy CMake
 # build, so dev builds stay fast. ONE release command:
+# `llm-vulkan` is listed explicitly so the release set keeps the
+# pre-downgrade native Vulkan LLM build: operators who opted into `release`
+# keep exactly the old binary; default builds no longer compile it.
 # `bun run install:local` (build:release carries `--features release`).
-release = ["ocr-ocrs", "audio-vad", "audio-cpp"]
+release = ["ocr-ocrs", "audio-vad", "audio-cpp", "llm-vulkan"]
 # Native video generation seam (TASK-video-ffi-spike / FEAT-video-i2v-frames):
 # compiles the weight-loading FFI path in sd-core. Default-off: the CPU
 # frame path needs no weights, and no route constructs a video job yet.

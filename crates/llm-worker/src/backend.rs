@@ -1801,8 +1801,10 @@ impl LlmPipeline for LlamaCppLlm {
             "llama-cpp-cpu"
         } else if cfg!(feature = "llm-cuda") {
             "llama-cpp-cuda"
-        } else {
+        } else if cfg!(feature = "llm-vulkan") {
             "llama-cpp-vulkan"
+        } else {
+            "llama-cpp-cpu"
         }
     }
 }

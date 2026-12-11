@@ -134,6 +134,11 @@ api_key_env = "HONKBOX_API_KEY"   # NAME of the env var holding the bearer key
 
 [apps]
 # [apps.llama_server]
+# NOTE: exactly ONE managed llama-server instance/model is supported
+# (single `model` path below). For Vulkan LLM under default builds this
+# managed external server is the supported route; additional models need
+# separate attached servers via [tools] llama_server_url. Multi-model
+# managed instances are a design ticket (epic-external-tools), not config.
 # enabled = false
 # launch = "path"              # path only for llama-server (installation|script rejected)
 # binary = "/usr/bin/llama-server"   # else HONKBOX_LLAMA_SERVER, else PATH

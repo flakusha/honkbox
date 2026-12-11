@@ -1016,7 +1016,7 @@ pub trait EmbedPipeline: Send + Sync {
     /// surface): the real tokenizer on the llama.cpp path, a deterministic
     /// word count on the stub.
     fn prompt_tokens(&self, inputs: &[String]) -> u32;
-    /// Backend id (`stub-embed` | `llama-cpp-embed-vulkan` | `llama-cpp-embed-cuda`).
+    /// Backend id (`stub-embed` | `llama-cpp-embed-vulkan` | `llama-cpp-embed-cuda` | `llama-cpp-embed-cpu`).
     fn backend_id(&self) -> &'static str;
 }
 

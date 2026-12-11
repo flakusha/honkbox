@@ -124,6 +124,11 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Clippy (CPU-only)
         run: cargo clippy --workspace --all-targets --no-default-features -- -D warnings
+      # Coverage note (2026-12-11): llama Vulkan left the defaults, so the
+      # opt-in path needs this explicit step or it silently stops compiling
+      # in CI. SD/whisper Vulkan still ride the default `vulkan` feature.
+      - name: Clippy (llm-vulkan opt-in)
+        run: cargo clippy --locked -p honkbox-llm-worker -p honkbox-server --features llm-vulkan --all-targets -- -D warnings
 
   test-rs:
     name: Test Rust (${{ matrix.os }})
@@ -160,6 +165,13 @@ jobs:
       - name: Test (Vulkan)
         if: runner.os == 'Linux'
         run: cargo test --workspace --locked
+      # llama Vulkan is opt-in since 2026-12-11 (broken in the full server
+      # binary; managed external llama-server is the supported route).
+      # Keep the native path compiling/testing explicitly so the opt-in
+      # cannot silently rot. SD/whisper Vulkan still run via defaults above.
+      - name: Test llm-worker (llm-vulkan opt-in)
+        if: runner.os == 'Linux'
+        run: cargo test --locked -p honkbox-llm-worker --features llm-vulkan
       - name: Test (CPU-only)
         if: runner.os != 'Linux'
         run: cargo test --workspace --locked --no-default-features

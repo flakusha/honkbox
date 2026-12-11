@@ -183,8 +183,10 @@ impl EmbedPipeline for LlamaCppEmbed {
             "llama-cpp-cpu"
         } else if cfg!(feature = "llm-cuda") {
             "llama-cpp-embed-cuda"
-        } else {
+        } else if cfg!(feature = "llm-vulkan") {
             "llama-cpp-embed-vulkan"
+        } else {
+            "llama-cpp-embed-cpu"
         }
     }
 }
