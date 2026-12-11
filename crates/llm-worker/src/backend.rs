@@ -52,6 +52,31 @@ fn speculative_token(tok: LlamaToken) -> Result<SpecToken, LlmError> {
     u32::try_from(tok.0).map_err(|_| LlmError::Decode(format!("negative token id {}", tok.0)))
 }
 
+/// Detokenize one sampled token to its text piece.
+///
+/// Plaintext conversion refuses CONTROL/UNKNOWN-attr tokens upstream
+/// (`llama_token_to_piece` returns 0 with `special = false`,
+/// llama-vocab.cpp @74e7f44), and chat models legitimately sample
+/// structural control tokens first (e.g. Qwen4 `<think>`). Those render
+/// as their literal piece via the raw, attribute-bypassing conversion
+/// so downstream reasoning/tool parsing still sees the tags; a token
+/// failing both conversions is a loud decode error naming id + attrs.
+fn token_piece(model: &LlamaModel, tok: LlamaToken) -> Result<Vec<u8>, LlmError> {
+    match model.token_to_bytes(tok, Special::Plaintext) {
+        Ok(bytes) => Ok(bytes),
+        Err(llama_cpp_4::TokenToStringError::UnknownTokenType) => {
+            model.token_to_raw_bytes(tok, Special::Tokenize).map_err(|e| {
+                LlmError::Decode(format!(
+                    "token {} attrs {:?}: plaintext detokenize UnknownTokenType; raw piece also failed: {e:?}",
+                    tok.0,
+                    model.token_attr(tok)
+                ))
+            })
+        }
+        Err(e) => Err(LlmError::Decode(format!("token {}: {e:?}", tok.0))),
+    }
+}
+
 /// Reporter bound into the opt-in hook: emits the accepted draft prefix and
 /// the first named rejection, never the drafted tokens as output.
 fn report_speculative(outcome: &DraftOutcome) {
@@ -362,10 +387,7 @@ impl LlamaCppLlm {
             if self.model.is_eog_token(tok) {
                 break;
             }
-            let bytes = self
-                .model
-                .token_to_bytes(tok, Special::Plaintext)
-                .map_err(|e| LlmError::Decode(format!("{e:?}")))?;
+            let bytes = token_piece(&self.model, tok)?;
             let piece = String::from_utf8_lossy(&bytes);
             text.push_str(&piece);
             if let Some(s) = sink.as_deref_mut() {
@@ -455,10 +477,7 @@ impl LlamaCppLlm {
                     stop = true;
                     break;
                 }
-                let bytes = self
-                    .model
-                    .token_to_bytes(d, Special::Plaintext)
-                    .map_err(|e| LlmError::Decode(format!("{e:?}")))?;
+                let bytes = token_piece(&self.model, d)?;
                 let piece = String::from_utf8_lossy(&bytes);
                 text.push_str(&piece);
                 if let Some(s) = sink.as_deref_mut() {
@@ -1455,10 +1474,7 @@ impl LlamaCppLlm {
                 observe_speculative(hook.as_mut(), &mut pending, tok)?;
             drafted = drafted.saturating_add(step_drafted);
             accepted = accepted.saturating_add(step_accepted);
-            let bytes = self
-                .model
-                .token_to_bytes(tok, Special::Plaintext)
-                .map_err(|e| LlmError::Decode(format!("{e:?}")))?;
+            let bytes = token_piece(&self.model, tok)?;
             let piece = String::from_utf8_lossy(&bytes);
             text.push_str(&piece);
             if let Some(s) = sink.as_deref_mut() {
