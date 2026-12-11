@@ -186,6 +186,54 @@ fn the_deadline_kills_a_hanging_binary() {
 }
 
 #[test]
+fn a_bare_binary_name_probes_from_the_current_directory() {
+    // A bare name (the operator default) has an empty parent; an empty
+    // working directory would fail the spawn, so the probe must fall back
+    // to the current one.
+    assert_eq!(
+        super::probe_cwd(std::path::Path::new("magick")),
+        PathBuf::from(".")
+    );
+    assert_eq!(
+        super::probe_cwd(std::path::Path::new("/usr/bin/magick")),
+        PathBuf::from("/usr/bin")
+    );
+}
+
+/// `PATH` cannot be changed in-process (edition 2024 makes `set_var` unsafe
+/// and the workspace forbids `unsafe`), so the bare-name probe runs in a
+/// child test binary whose `PATH` carries the fake binary.
+#[cfg(unix)]
+#[test]
+fn a_bare_binary_name_is_probed() {
+    const MARKER: &str = "HONKBOX_MAGICK_BARE_PROBE";
+    if std::env::var_os(MARKER).is_some() {
+        let status = probe(std::path::Path::new("magick")).expect("bare name probe");
+        assert!(status.version.contains("ImageMagick"), "{}", status.version);
+        return;
+    }
+    let binary = fake("bare", FAKE_MAGICK);
+    let bin_dir = binary.parent().expect("fake dir").to_owned();
+    let path = format!(
+        "{}:{}",
+        bin_dir.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
+        .arg("a_bare_binary_name_is_probed")
+        .env("PATH", path)
+        .env(MARKER, "1")
+        .output()
+        .expect("child test");
+    assert!(
+        output.status.success(),
+        "child failed: {}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
 fn an_absent_binary_is_named() {
     let root = dir("absent");
     let error = probe(&root.join("magick")).expect_err("missing binary");

@@ -123,6 +123,16 @@ fn map_process(error: ProcessError) -> ImagemagickError {
     }
 }
 
+/// The working directory for the version probe. A bare binary name (the
+/// operator default) has an empty parent, which is not a usable working
+/// directory, so it falls back to the current one.
+fn probe_cwd(binary: &Path) -> PathBuf {
+    binary
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
+}
+
 /// Probe one binary by name. A missing binary is reported by that name, and
 /// a binary that does not prove the montage capability is unavailable too.
 pub fn probe(binary: &Path) -> Result<ImagemagickStatus, ImagemagickError> {
@@ -133,9 +143,7 @@ pub fn probe(binary: &Path) -> Result<ImagemagickStatus, ImagemagickError> {
         &RunRequest {
             binary: binary.to_path_buf(),
             args: vec!["-version".to_owned()],
-            cwd: binary
-                .parent()
-                .map_or_else(|| PathBuf::from("."), Path::to_path_buf),
+            cwd: probe_cwd(binary),
             deadline: Duration::from_secs(15),
             cancel: None,
         },
