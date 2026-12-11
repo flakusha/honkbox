@@ -2,6 +2,7 @@
 //! HTTP server replays recorded HF-shaped JSON — no live provider calls.
 
 use std::io::{Read, Write};
+use std::net::TcpListener;
 
 use super::*;
 
@@ -199,10 +200,13 @@ fn handoff_builds_a_valid_download_request() {
         Some("a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0")
     );
     // The existing contract accepts this request via serde and infers the
-    // HF resolve URL from repo + file + revision.
+    // HF resolve URL from repo + file + revision (`DownloadRequest` is not
+    // `PartialEq`, so compare the wire shapes).
     let json = serde_json::to_string(&request).expect("serializes");
     let round_trip: DownloadRequest = serde_json::from_str(&json).expect("deserializes");
-    assert_eq!(round_trip, request);
+    let origin = serde_json::to_value(&request).expect("origin serializes");
+    let parsed = serde_json::to_value(&round_trip).expect("round-trip serializes");
+    assert_eq!(parsed, origin);
 }
 
 #[test]

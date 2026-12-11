@@ -108,7 +108,9 @@ struct HfModel {
 #[serde(untagged)]
 enum HfGated {
     Bool(bool),
-    Tag(String),
+    /// The policy tag text is consumed by deserialization but never read;
+    /// a tag is deliberately not a definite gating answer.
+    Tag(#[allow(dead_code)] String),
 }
 
 #[derive(Deserialize)]
@@ -153,7 +155,7 @@ pub(crate) async fn search_models(
     let url = format!(
         "{base}/api/models?search={}&limit={}&sort=downloads&direction=-1",
         urlencode(trimmed),
-        u32::from(limit) + 1,
+        limit + 1,
     );
     let models: Vec<HfModel> = fetch_json(&url).await?;
     let truncated = models.len() > page_cap;
@@ -185,14 +187,17 @@ pub(crate) async fn get_model_detail(
         )));
     }
     let id = model_id.trim();
-    if id.is_empty() || !id.contains('/') || id.split('/').any(|part| part.is_empty()) {
+    if id.is_empty() || !id.contains('/') || id.split('/').any(str::is_empty) {
         return Err(CatalogSearchError::BadRequest(format!(
             "model id {id:?} is not an owner/name pair"
         )));
     }
     let url = format!("{base}/api/models/{}?blobs=true", urlencode(id));
     let model: HfModel = fetch_json(&url).await?;
-    Ok(normalize_model(model, Some(model_id)))
+    // The handoff revision is the commit the metadata was observed at:
+    // the provider-reported SHA, falling back to the requested id.
+    let revision = model.sha.clone().or_else(|| Some(id.to_owned()));
+    Ok(normalize_model(model, revision.as_deref()))
 }
 
 /// Map one provider response onto the route contract: 429 is the named
@@ -334,8 +339,11 @@ fn urldecode(value: &str) -> Option<String> {
             b'%' => {
                 let hi = chars.next()?;
                 let lo = chars.next()?;
-                let hex = |b: u8| (b as char).to_digit(16);
-                bytes.push((hex(hi)? * 16 + hex(lo)?) as u8);
+                let digit = |b: u8| -> Option<u8> {
+                    let value = (b as char).to_digit(16)?;
+                    u8::try_from(value).ok()
+                };
+                bytes.push(digit(hi)? * 16 + digit(lo)?);
             }
             other => bytes.push(other),
         }
@@ -385,7 +393,10 @@ pub(crate) fn parse_search_params(
 /// Handoff: map a selected artifact onto the existing `POST /v1/downloads`
 /// request shape. The revision rides along only when it is a full 40-hex
 /// commit SHA (the contract rejects anything else); mutable ref names are
-/// dropped, never invented into a SHA.
+/// dropped, never invented into a SHA. The routes themselves never call
+/// this: the client builds the `POST /v1/downloads` body from the
+/// `download_ref`, so the mapping ships as the tested reference.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn handoff_request(
     reference: &RemoteCatalogDownloadRef,
     kind: DownloadKind,
