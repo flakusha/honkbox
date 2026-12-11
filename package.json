@@ -48,6 +48,7 @@
     "test:api-types": "cargo test --locked -p honkbox-api-types",
     "test:core": "cargo test --locked -p honkbox-sd-core",
     "test:llm": "cargo test --locked -p honkbox-llm-worker",
+    "test:llm-vulkan": "cargo test --locked -p honkbox-llm-worker --features llm-vulkan",
     "test:audio": "cargo test --locked -p honkbox-audio-worker",
     "test:residency": "cargo test --locked -p honkbox-residency",
     "test:registry": "cargo test --locked -p honkbox-registry",
