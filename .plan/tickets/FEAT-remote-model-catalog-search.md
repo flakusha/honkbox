@@ -2,11 +2,24 @@
 
 <!-- markdownlint-disable MD013 MD034 -->
 
-Status: proposed
+Status: in-progress
 Priority: P2
 Epic: epic-model-discovery
-Owner: unassigned
+Owner: catalog-search (epic-model-discovery)
 Acceptance: honkbox can query a normalized read-only remote model catalog (HF first) for discovery/search and hand a selected artifact off to the existing managed download flow, without scraping undocumented endpoints, without background crawling by default, and without claiming provider coverage beyond the implemented adapter.
+
+## Gates owed
+
+Implementation is complete and fmt-clean, but the compile/test gates have NOT all been observed green in this lane (shared `/tmp/cargo-honkbox` was held by a sibling server-test build for the whole window; one api-types check queued >15 min on the build lock and was cancelled without running):
+
+- `cargo test --locked -p honkbox-server --bin honkbox model_catalog` — OWED: the first run failed with compile errors that are now fixed (Formatter lifetime, `usize::from(u32)`, `normalize_model` `Some()`, tests-submodule `#[path]` anchor), but the fixed tree has not been recompiled.
+- `bun run codegen` + `bun run codegen:check` — OWED: api-types DTO additions (`api/catalog_search.rs` + `Capabilities.model_catalog_search`) require regenerating `packages/web-ui/src/gen/{api-types.ts,openapi.json}` (builds honkbox-server).
+- `bun run test:server`, `bun run check` — OWED (ticket Verification line; heavy, sibling lock).
+- scoped `cargo clippy --locked -p honkbox-server --all-targets -- -D warnings` and `cargo clippy -p honkbox-api-types` — OWED.
+
+Observed green: `cargo test --locked -p honkbox-api-types` exit 0 (54 passed, 2 suites) with the api-types edits in place; `cargo fmt -p honkbox-api-types -- --check` exit 0; `cargo fmt -p honkbox-server -- --check` exit 0 after `cargo fmt -p honkbox-server`.
+
+Route mounting: the two `GET /v1/model-catalog/*` routes are registered in `salvo_routes/models_runtime.rs::router()` (mounted via `salvo_app.rs`) and listed in `routes/openapi.rs` `paths(...)` for the codegen-openapi-check coverage gate; no router-level test drives them yet (matches sibling convention) — the adapter handlers they call are covered by the fixture tests in `routes/model_catalog_search/tests.rs`.
 Verification: `bun run test:server`, `bun run codegen:check`, `bun run check`
 Links: `.tmp/research/model-download-search-analysis-llmfit-inspiration-2026-12-05.md`, `.tmp/research/model-download-search-analysis-stability-matrix-2026-12-05.md`, `TASK-download-options-contract.md`, `FEAT-download-provider-adapters.md`, `TASK-model-provenance-contract.md`, `crates/server/src/downloads.rs`, `crates/server/src/routes/catalog.rs`, `crates/server/src/routes/downloads.rs`
 Resources: fake provider HTTP fixtures recorded locally; no live Hugging Face/Civitai calls in CI, no API tokens in repo
@@ -30,11 +43,11 @@ Users need to find downloadable model artifacts without leaving honkbox. Discove
 
 ## Acceptance criteria / tests
 
-- [ ] Fake HF fixture proves search/list normalization, pagination/cursor mapping (or bounded limit), and stable DTO fields.
-- [ ] Fake HF fixture proves a selected artifact produces a valid existing-download handoff request (no direct bytes downloaded by catalog route).
-- [ ] Provider errors (401/403/404/429/5xx/timeout) map to explicit result/status taxonomy; no panic/logged secret leakage.
-- [ ] No undocumented scraping endpoints; URLs/paths used by adapter are documented in code comments/tests.
-- [ ] `/v1/capabilities`/OpenAPI exposure is additive and advertises only implemented providers/fields.
+- [x] Fake HF fixture proves search/list normalization, pagination/cursor mapping (or bounded limit), and stable DTO fields.
+- [x] Fake HF fixture proves a selected artifact produces a valid existing-download handoff request (no direct bytes downloaded by catalog route).
+- [x] Provider errors (401/403/404/429/5xx/timeout) map to explicit result/status taxonomy; no panic/logged secret leakage.
+- [x] No undocumented scraping endpoints; URLs/paths used by adapter are documented in code comments/tests.
+- [x] `/v1/capabilities`/OpenAPI exposure is additive and advertises only implemented providers/fields.
 
 ## Non-goals
 

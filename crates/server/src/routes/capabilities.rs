@@ -619,6 +619,9 @@ pub(crate) fn capabilities_document(config: &super::AppConfig) -> Capabilities {
             })
         },
         texture_postprocess: Some(crate::texture_postprocess::capability()),
+        // Read-only remote catalog search: exactly the implemented source
+        // (`FEAT-remote-model-catalog-search`).
+        model_catalog_search: Some(crate::routes::model_catalog_search::search_capability()),
         // Curated license records are the authoritative, review-controlled
         // catalog: the same rows the model-license gate and bundle sidecars
         // read. Additive so older clients ignore the block entirely.

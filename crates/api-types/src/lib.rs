@@ -67,6 +67,10 @@ pub use jobs_3d::*;
 mod catalog;
 
 pub use catalog::*;
+#[path = "api/catalog_search.rs"]
+mod catalog_search;
+
+pub use catalog_search::*;
 
 #[path = "api/blocks.rs"]
 mod blocks;

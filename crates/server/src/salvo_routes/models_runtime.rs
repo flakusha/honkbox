@@ -46,6 +46,22 @@ async fn refresh_models_endpoint(_req: &mut Request, depot: &mut Depot, res: &mu
 }
 
 /// POST /v1/models/{slug}/unload
+/// GET /v1/model-catalog/search: read-only remote catalog search (HF).
+#[salvo::handler]
+async fn model_catalog_search_endpoint(req: &mut Request, _depot: &mut Depot, res: &mut Response) {
+    *res = crate::routes::model_catalog_search::get_model_catalog_search(req.uri().query()).await;
+}
+
+/// GET /v1/model-catalog/{source}/{id}: one remote model, normalized.
+#[salvo::handler]
+async fn model_catalog_detail_endpoint(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    let (source, id) = match (path::<String>(req, "source"), path::<String>(req, "id")) {
+        (Ok(source), Ok(id)) => (source, id),
+        (Err(error), _) | (_, Err(error)) => return res.render(error),
+    };
+    let _ = config(depot);
+    *res = crate::routes::model_catalog_search::get_remote_catalog_model(&source, &id).await;
+}
 #[salvo::handler]
 async fn model_unload_endpoint(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     let model = match path::<String>(req, "slug") {
@@ -146,6 +162,10 @@ pub fn router() -> Router {
         .push(Router::with_path("/running").get(get_running_endpoint))
         .push(Router::with_path("/api/models/unload").post(unload_all_endpoint))
         .push(Router::with_path("/api/models/unload/{model}").post(unload_one_endpoint))
+        .push(Router::with_path("/v1/model-catalog/search").get(model_catalog_search_endpoint))
+        .push(
+            Router::with_path("/v1/model-catalog/{source}/{id}").get(model_catalog_detail_endpoint),
+        )
         .push(
             Router::with_path(crate::routes::mesh::MESH_REROUTE_PATH)
                 .hoop(affix_state::inject(mesh_state))

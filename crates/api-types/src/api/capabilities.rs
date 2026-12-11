@@ -160,6 +160,11 @@ pub struct Capabilities {
     // Additive optional field per the version policy above.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provenance: Option<CapabilitiesProvenance>,
+    /// Read-only remote model catalog search (`GET /v1/model-catalog/search`):
+    /// the providers this server can query. Additive optional field per the
+    /// version policy above.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_catalog_search: Option<super::catalog_search::ModelCatalogSearchCapability>,
 }
 
 /// Machine-readable model/asset license surface (`Capabilities::licenses`):
