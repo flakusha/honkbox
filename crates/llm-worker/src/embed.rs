@@ -25,6 +25,10 @@ pub struct LlamaCppEmbed {
     backend: LlamaBackend,
     model: LlamaModel,
     opts: LlmOptions,
+    /// True when the CPU retry produced this model, or Vulkan was hidden
+    /// (`GGML_VK_VISIBLE_DEVICES=`); drives the honest `llama-cpp-cpu`
+    /// `backend_id` (chat parity, backend.rs).
+    cpu_fallback: bool,
 }
 
 impl std::fmt::Debug for LlamaCppEmbed {
@@ -53,14 +57,32 @@ impl LlamaCppEmbed {
         if std::env::var_os("HONKBOX_LLAMA_LOG").is_none() {
             backend.void_logs();
         }
-        let params = LlamaModelParams::default().with_n_gpu_layers(opts.n_gpu_layers);
-        let model = LlamaModel::load_from_file(&backend, model_path, &params).map_err(|err| {
-            LlmError::Load(format!("load {} failed: {err:?}", model_path.display()))
-        })?;
+        // Same loud one-retry CPU fallback as the chat path (backend.rs):
+        // NullResult with GPU layers requested retries once, CPU-only.
+        let (model, mut cpu_fallback) = load_with_cpu_fallback(
+            |cpu: bool| {
+                let params = if cpu {
+                    LlamaModelParams::default()
+                        .with_n_gpu_layers(0)
+                        .with_main_gpu(-1)
+                        .with_split_mode(llama_cpp_4::model::params::LlamaSplitMode::None)
+                } else {
+                    LlamaModelParams::default().with_n_gpu_layers(opts.n_gpu_layers)
+                };
+                LlamaModel::load_from_file(&backend, model_path, &params)
+            },
+            opts.n_gpu_layers,
+            model_path,
+        )?;
+        #[cfg(not(feature = "llm-cuda"))]
+        if std::env::var_os("GGML_VK_VISIBLE_DEVICES").is_some_and(|v| v.is_empty()) {
+            cpu_fallback = true;
+        }
         Ok(Self {
             backend,
             model,
             opts: opts.clone(),
+            cpu_fallback,
         })
     }
 
@@ -157,10 +179,128 @@ impl EmbedPipeline for LlamaCppEmbed {
     }
 
     fn backend_id(&self) -> &'static str {
-        if cfg!(feature = "llm-cuda") {
+        if self.cpu_fallback {
+            "llama-cpp-cpu"
+        } else if cfg!(feature = "llm-cuda") {
             "llama-cpp-embed-cuda"
         } else {
             "llama-cpp-embed-vulkan"
         }
+    }
+}
+
+/// One loader seam over the chat fallback contract: run `try_load(false)`;
+/// on `NullResult` with GPU layers requested, WARN and retry exactly once
+/// via `try_load(true)` (CPU params, chosen by the caller). Any other
+/// failure — or a failed retry — is a loud `LlmError::Load` naming both
+/// attempts. Returns the model plus whether the CPU retry produced it.
+fn load_with_cpu_fallback<M>(
+    mut try_load: impl FnMut(bool) -> Result<M, llama_cpp_4::LlamaModelLoadError>,
+    n_gpu_layers: u32,
+    model_path: &Path,
+) -> Result<(M, bool), LlmError> {
+    match try_load(false) {
+        Ok(model) => Ok((model, false)),
+        Err(e) if matches!(e, llama_cpp_4::LlamaModelLoadError::NullResult) && n_gpu_layers > 0 => {
+            tracing::warn!(
+                "llama embed model load {} failed: {e:?}; falling back to CPU (n_gpu_layers=0)",
+                model_path.display()
+            );
+            try_load(true).map(|model| (model, true)).map_err(|cpu_e| {
+                LlmError::Load(format!(
+                    "load {} failed: {e:?}; CPU fallback (n_gpu_layers=0) also failed: {cpu_e:?}",
+                    model_path.display()
+                ))
+            })
+        }
+        Err(e) => Err(LlmError::Load(format!(
+            "load {} failed: {e:?}",
+            model_path.display()
+        ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use llama_cpp_4::LlamaModelLoadError;
+    use std::cell::RefCell;
+
+    fn assert_loud_load(err: LlmError, needle: &str) {
+        match err {
+            LlmError::Load(msg) => assert!(msg.contains(needle), "{msg} lacks {needle}"),
+            other => panic!("expected LlmError::Load, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn nullresult_retries_once_on_cpu() {
+        let calls = RefCell::new(Vec::new());
+        let (model, cpu) = load_with_cpu_fallback(
+            |is_cpu| {
+                calls.borrow_mut().push(is_cpu);
+                if is_cpu {
+                    Ok("cpu-model")
+                } else {
+                    Err(LlamaModelLoadError::NullResult)
+                }
+            },
+            99,
+            Path::new("embed.gguf"),
+        )
+        .unwrap();
+        assert_eq!(model, "cpu-model");
+        assert!(cpu);
+        assert_eq!(*calls.borrow(), [false, true]);
+    }
+
+    #[test]
+    fn cpu_retry_failure_is_loud_and_names_both() {
+        let calls = RefCell::new(Vec::new());
+        let err = load_with_cpu_fallback::<&str>(
+            |is_cpu| {
+                calls.borrow_mut().push(is_cpu);
+                Err(LlamaModelLoadError::NullResult)
+            },
+            99,
+            Path::new("embed.gguf"),
+        )
+        .unwrap_err();
+        assert_loud_load(err, "CPU fallback");
+        assert_eq!(*calls.borrow(), [false, true]);
+    }
+
+    #[test]
+    fn other_errors_never_retry() {
+        let calls = RefCell::new(Vec::new());
+        let err = load_with_cpu_fallback::<&str>(
+            |is_cpu| {
+                calls.borrow_mut().push(is_cpu);
+                Err(LlamaModelLoadError::PathToStrError(
+                    Path::new("embed.gguf").to_path_buf(),
+                ))
+            },
+            99,
+            Path::new("embed.gguf"),
+        )
+        .unwrap_err();
+        assert_loud_load(err, "PathToStrError");
+        assert_eq!(*calls.borrow(), [false]);
+    }
+
+    #[test]
+    fn already_cpu_load_never_retries() {
+        let calls = RefCell::new(Vec::new());
+        let err = load_with_cpu_fallback::<&str>(
+            |is_cpu| {
+                calls.borrow_mut().push(is_cpu);
+                Err(LlamaModelLoadError::NullResult)
+            },
+            0,
+            Path::new("embed.gguf"),
+        )
+        .unwrap_err();
+        assert_loud_load(err, "NullResult");
+        assert_eq!(*calls.borrow(), [false]);
     }
 }
