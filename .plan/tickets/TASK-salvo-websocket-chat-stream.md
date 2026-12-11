@@ -20,6 +20,7 @@ loop-lore `.tmp/research/ws-wt-realtime-honkbox-salvo-addendum-2026-11-24.md`;
 `TASK-salvo-migration-decision.md` (revisit trigger 2)
 Resources: per-test port 0, owned in-memory DB, deterministic teardown in
 `finally`/`Drop`; no shared ports.
+
 ## Gates owed
 
 - `bun run check` — not run by this lane: workspace-wide (clippy all targets + tsc + codegen:check); no product code changed in this commit.
