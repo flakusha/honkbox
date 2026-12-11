@@ -64,3 +64,5 @@ Patch-ledger guide counts corrected to 23 (12 diffusion-rs incl. master 0010).
 DEFERRED (box 4 stays unchecked, Status stays in-progress): Qwen3.5 self-KLD-0 smoke
 (bench:llm:kld) and Qwen4 GPU load smoke - no GGUF weights available in this
 environment (no models/ tree). The KLD-pending note in patch 1300 stays until that run.
+
+Update 2026-12-11 (chat-token-fix lane): (a) Qwen4-35B-A3B case-40 load+logits+chat PROVEN via the landed loud CPU fallback (Vulkan upstream `std::bad_alloc` in `load_tensors` @74e7f44 still open; `backend_id: llama-cpp-cpu`); (b) chat `UnknownTokenType` (CONTROL-token detokenize) fixed in `a6b894700` — Qwen4 chat EXIT 0 with literal `<think>` piece; (c) self-KLD-0 same-build PASS (Qwen3.5-9B dumps byte-identical, KLD 0.000000 via `scripts/llm-bench/kld.ts`) — box 4 vs-the-0.12.0-baseline as written remains unchecked (no 0.12.0 baseline binary/dump in this environment); (d) `n_gpu_layers` knob exposed in `cfa21e979` (CLI `--n-gpu-layers` + `cache.n_gpu_layers` config; absent = all-layers default unchanged; `0` still pays the Vulkan attempt and fails loudly at this rev). GPU load smoke remains deferred pending the upstream Vulkan fix.
