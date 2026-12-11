@@ -186,6 +186,29 @@ set, is sent only to that server; honkbox's own bearer is never forwarded.
 The key is read when the attached client is constructed, not per request;
 see [runtime-read environment](#runtime-read-environment-not-config-keys).
 
+## Managed `llama-server` (`--llm-backend llama-server`)
+
+The managed variant consumes the honkbox-spawned child declared under
+`[apps.llama_server]` (backend id `llama-server-managed`; BYO stays
+`llama-server-http`). It is lazy: no probe at startup, endpoint and the
+generated child api-key resolve per request, and requests before Ready get
+an honest 503. With `auto_start = true`, `serve()` starts the child and
+waits for Ready (within `health_timeout_secs`) before advertising chat;
+start failure is a loud startup exit-1. Managed chat requires a TCP
+loopback host (`unix` remains for standalone managed apps only) and exactly
+one ownership mode: setting both `[tools] llama_server_url` and managed
+`--llm-backend llama-server` refuses startup. The supervisor holds a
+zero-GPU-slot lease in chat-consuming managed mode, so per-request chat
+leases remain the GPU gate; standalone managed apps keep the full-slot
+lease. Requests naming a model other than the served one get a 400. Vision
+image parts are forwarded as `image_url` data URIs only when an mmproj
+projector resolved (explicit `mmproj` or sibling discovery); the BYO
+attached backend still refuses image parts. `top_p` stays locally rejected
+in phase 1, `logits_topk` stays unsupported (the `honkbox logits` CLI keeps
+its in-process GGUF path), and the swap manager is not built for the
+managed backend. Embeddings run on the managed process only when
+`embedding = true` (backend id `llama-server-managed-embed`).
+
 ## Auth (`[server] auth`, REQ-7)
 
 With `auth = "bearer"`, every route except
@@ -412,9 +435,22 @@ Defaults and env overrides (file → env, env wins when parseable):
   `discovery_ttl_secs` (default 300), `discovery_cap` (default 256, min 1),
   and `[[mesh.upstreams]]` (`name`, `base_url`, optional `bearer_token`).
 - `[apps]`: `llama_server` / `comfyui` managed app declarations (off by
-  default; no auto-start). Keys: `enabled`, `launch` (`path`/`installation`/
-  `script`), `binary`, `installation`, `script`, `model`, `host` (loopback or
-  `unix`), `port`, `health_timeout_secs` (default 120, floor 15), `disk_prompt_cache`.
+  default; no auto-start unless `auto_start` below). Keys: `enabled`, `launch`
+  (`path`/`installation`/`script`; llama-server accepts `path` only),
+  `binary`, `installation`, `script`, `model`, `host` (loopback or `unix`),
+  `port`, `health_timeout_secs` (default 120, floor 15), `disk_prompt_cache`,
+  and llama-server-only `auto_start` (default false; `serve()` starts and
+  waits for Ready before advertising chat when `--llm-backend llama-server`
+  is set), `n_gpu_layers` (`--n-gpu-layers`; omit = all layers, `0` = CPU;
+  `HONKBOX_LLAMA_SERVER_N_GPU_LAYERS`), `n_ctx` (`--ctx-size`;
+  `HONKBOX_LLAMA_SERVER_CTX_SIZE`), `threads` (`--threads`;
+  `HONKBOX_LLAMA_SERVER_THREADS`), `mmproj` (`--mmproj`; omit = sibling
+  `mmproj*.gguf` discovery; `HONKBOX_LLAMA_SERVER_MMPROJ`), `embedding`
+  (`--embedding`, serves `POST /v1/embeddings` on the managed process;
+  `HONKBOX_LLAMA_SERVER_AUTO_START` overrides `auto_start`). Binary
+  discovery is `[apps.llama_server] binary`, then `HONKBOX_LLAMA_SERVER`,
+  then `PATH` — no other probe dirs. Invalid env values warn and keep the
+  file value.
 - `[tools]`: `blender_path`, `openscad_path`, `materialmaker_path`,
   `sbsrender_path`, `comfyui_url`, `llama_server_url`, `tesseract_path`,
   `tessdata_dir`, `timeout_secs` (default 5).
@@ -437,5 +473,5 @@ note and include `HONKBOX_API_KEY`, `HONKBOX_SIGNED_URL_SECRET`,
 `HONKBOX_LOG_FILE`, `HONKBOX_REGISTRY_DB`, `HONKBOX_FACE_ENABLED`,
 `HONKBOX_MATTING_URL`, `HONKBOX_VAD_MODEL`, `HONKBOX_ASH_CLIP_VOCAB_DIR`,
 `HONKBOX_OIIO_BIN`, `HONKBOX_MAKETX_BIN`, `HONKBOX_ASSET_PACK_MIRROR`,
-`LLAMA_API_KEY`, `HONKBOX_LLAMA_SERVER_BIN`, `GGML_VK_VISIBLE_DEVICES`,
+`LLAMA_API_KEY`, `HONKBOX_LLAMA_SERVER`, `GGML_VK_VISIBLE_DEVICES`,
 `RUST_LOG`.
