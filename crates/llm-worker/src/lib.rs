@@ -1,6 +1,7 @@
 //! LLM sessions (llama-cpp flavors, token streaming); sync only, no HTTP/DB.
 
 mod backend;
+pub mod bounded_prompt;
 mod embed;
 pub mod kv_spill;
 pub mod load_plan;
