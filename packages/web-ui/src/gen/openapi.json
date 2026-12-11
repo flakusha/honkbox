@@ -2940,6 +2940,126 @@
         }
       }
     },
+    "/v1/model-catalog/search": {
+      "get": {
+        "tags": [
+          "crate::routes::model_catalog_search"
+        ],
+        "summary": "`GET /v1/model-catalog/search` handler body (the Salvo wrapper extracts\nthe query string and renders the response).",
+        "operationId": "get_model_catalog_search",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "description": "Free-text search term",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "source",
+            "in": "query",
+            "description": "Provider; omitted or `hf` (the only implemented source)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Maximum models (clamped to 50, default 20)",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Normalized provider page",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelCatalogSearchResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Empty query, bad limit, or unimplemented source"
+          },
+          "429": {
+            "description": "Provider rate-limited the server"
+          },
+          "502": {
+            "description": "Provider unavailable or unusable body"
+          },
+          "504": {
+            "description": "Provider exceeded the outbound timeout"
+          }
+        }
+      }
+    },
+    "/v1/model-catalog/{source}/{id}": {
+      "get": {
+        "tags": [
+          "crate::routes::model_catalog_search"
+        ],
+        "summary": "`GET /v1/model-catalog/{source}/{id}` handler body.",
+        "operationId": "get_remote_catalog_model",
+        "parameters": [
+          {
+            "name": "source",
+            "in": "path",
+            "description": "Provider (`hf`)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Provider-native model id (`owner/name`)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Normalized model with files",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteCatalogModel"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Unimplemented source or malformed model id"
+          },
+          "404": {
+            "description": "Provider answered 404 for the id"
+          },
+          "429": {
+            "description": "Provider rate-limited the server"
+          },
+          "502": {
+            "description": "Provider unavailable or unusable body"
+          },
+          "504": {
+            "description": "Provider exceeded the outbound timeout"
+          }
+        }
+      }
+    },
     "/v1/models": {
       "get": {
         "tags": [],
@@ -5529,6 +5649,17 @@
               }
             ]
           },
+          "model_catalog_search": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ModelCatalogSearchCapability",
+                "description": "Read-only remote model catalog search (`GET /v1/model-catalog/search`):\nthe providers this server can query. Additive optional field per the\nversion policy above."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "models": {
             "type": "string",
             "description": "Where the model catalog lives."
@@ -5827,6 +5958,13 @@
             "description": "Matched catalog slug (`llm:…` / `comfy:…` / `stt:…` / `tts:…`)."
           }
         }
+      },
+      "CatalogSource": {
+        "type": "string",
+        "description": "Remote catalog provider implemented by this server. v1 ships `hf` only;\nCivitai is a follow-up behind a policy/ToS review and must not be\nadvertised before an adapter exists.",
+        "enum": [
+          "hf"
+        ]
       },
       "ChatMessage": {
         "type": "object",
@@ -10966,6 +11104,60 @@
           }
         }
       },
+      "ModelCatalogSearchCapability": {
+        "type": "object",
+        "description": "`Capabilities.model_catalog_search`: the read-only remote catalog\nsources this server can actually query. Additive optional field.",
+        "required": [
+          "sources"
+        ],
+        "properties": {
+          "sources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CatalogSource"
+            },
+            "description": "Implemented providers — exactly what the routes accept today."
+          }
+        }
+      },
+      "ModelCatalogSearchResponse": {
+        "type": "object",
+        "description": "One provider-native list page: normalized models plus paging facts.",
+        "required": [
+          "source",
+          "query",
+          "results",
+          "limit",
+          "truncated"
+        ],
+        "properties": {
+          "limit": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The effective limit applied (after clamping the request limit).",
+            "minimum": 0
+          },
+          "query": {
+            "type": "string",
+            "description": "The search term as received."
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RemoteCatalogModel"
+            },
+            "description": "Normalized results, provider-native ordering (HF: most downloads)."
+          },
+          "source": {
+            "$ref": "#/components/schemas/CatalogSource",
+            "description": "Provider the results came from (source attribution)."
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "`true` when the provider reported more matches than `limit` — the\nclient narrows the query rather than paging a cursor (v1 has no\ncursor mapping)."
+          }
+        }
+      },
       "ModelComponent": {
         "type": "object",
         "description": "One part of a grouped multi-file model (`TASK-split-gguf-group-merge`).",
@@ -13762,6 +13954,165 @@
               "$ref": "#/components/schemas/RecognitionPage"
             },
             "description": "One entry per processed page."
+          }
+        }
+      },
+      "RemoteCatalogDownloadRef": {
+        "type": "object",
+        "description": "Handoff token for the existing `POST /v1/downloads` contract: the typed\nprovider coordinates of one artifact. The client posts `{repo, file,\nrevision?, kind}` built from this — the catalog route itself never\ndownloads bytes.",
+        "required": [
+          "source",
+          "repo",
+          "file"
+        ],
+        "properties": {
+          "file": {
+            "type": "string",
+            "description": "Repo-relative file path."
+          },
+          "repo": {
+            "type": "string",
+            "description": "Repo id (`owner/name` for HF)."
+          },
+          "revision": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Revision the metadata was observed at (HF commit SHA when the\nprovider reported one; mutable ref names like `main` are recorded\nas-is by the download contract, never invented into a SHA)."
+          },
+          "source": {
+            "$ref": "#/components/schemas/CatalogSource",
+            "description": "Provider the artifact lives on."
+          }
+        }
+      },
+      "RemoteCatalogFile": {
+        "type": "object",
+        "description": "One downloadable file of a remote model, normalized.",
+        "required": [
+          "path",
+          "download_ref"
+        ],
+        "properties": {
+          "download_ref": {
+            "$ref": "#/components/schemas/RemoteCatalogDownloadRef",
+            "description": "Handoff reference understood by the existing download contract."
+          },
+          "path": {
+            "type": "string",
+            "description": "Repo-relative file path as the provider reports it."
+          },
+          "quant": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Quantization/format tag parsed from the file name when present\n(e.g. `Q4_K_M` in `model-Q4_K_M.gguf`); absent when unknown."
+          },
+          "sha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Provider-published content digest, namespaced by its hash family\n(HF LFS `sha256`). Never fabricated."
+          },
+          "size_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Reported size in bytes when known.",
+            "minimum": 0
+          }
+        }
+      },
+      "RemoteCatalogModel": {
+        "type": "object",
+        "description": "One normalized remote model entry. Fields the provider did not report\nstay absent — never fabricated.",
+        "required": [
+          "source",
+          "model_id"
+        ],
+        "properties": {
+          "downloads": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Reported download count (popularity signal only, provider-native).",
+            "minimum": 0
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RemoteCatalogFile"
+            },
+            "description": "Files of this model when the response carries them (detail view);\nlist views leave this empty."
+          },
+          "gated": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether downloads are gated behind accepted terms/credentials."
+          },
+          "kind": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Provider-native modality tag (HF `pipeline_tag`)."
+          },
+          "last_modified": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Last modification timestamp as the provider reports it (ISO-8601)."
+          },
+          "license": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "SPDX-ish license tag when the provider reports one."
+          },
+          "likes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Reported like count (popularity signal only, provider-native).",
+            "minimum": 0
+          },
+          "model_id": {
+            "type": "string",
+            "description": "Provider-native model id (`owner/name` for HF)."
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Human-readable name when the provider reports one (HF list pages\ndo not; absent there)."
+          },
+          "provider_extras": {
+            "type": "object",
+            "description": "Provider-specific fields that did not map to a normalized column,\nnamespaced under the provider key (`hf`).",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "source": {
+            "$ref": "#/components/schemas/CatalogSource",
+            "description": "Provider the entry came from (source attribution)."
           }
         }
       },
