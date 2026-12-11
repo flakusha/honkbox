@@ -277,7 +277,43 @@ pub fn load(
     );
     let mesh = mesh::MeshConfig::resolve(&file_mesh)?;
     let tools = resolve_tools(file_tools);
-    let apps = managed_apps_config(file_apps)?;
+    let mut apps = managed_apps_config(file_apps)?;
+    // Managed llama-server env overrides (design 1.3): invalid env keeps the file value.
+    {
+        let ls = &mut apps.llama_server;
+        if let Ok(v) = std::env::var("HONKBOX_LLAMA_SERVER")
+            && !v.is_empty()
+        {
+            ls.binary = Some(PathBuf::from(v));
+        }
+        for (name, slot) in [
+            ("HONKBOX_LLAMA_SERVER_N_GPU_LAYERS", &mut ls.n_gpu_layers),
+            ("HONKBOX_LLAMA_SERVER_CTX_SIZE", &mut ls.n_ctx),
+            ("HONKBOX_LLAMA_SERVER_THREADS", &mut ls.threads),
+        ] {
+            if let Ok(v) = std::env::var(name)
+                && !v.is_empty()
+            {
+                match v.parse::<u32>() {
+                    Ok(n) => *slot = Some(n),
+                    Err(_) => warnings.push(format!(
+                        "[apps.llama_server] ignoring invalid {name} {v:?}: not a u32"
+                    )),
+                }
+            }
+        }
+        if let Ok(v) = std::env::var("HONKBOX_LLAMA_SERVER_MMPROJ")
+            && !v.is_empty()
+        {
+            ls.mmproj = Some(PathBuf::from(v));
+        }
+        match std::env::var("HONKBOX_LLAMA_SERVER_AUTO_START").ok().as_deref() {
+            Some("true" | "1") => ls.auto_start = true,
+            Some("false" | "0") => ls.auto_start = false,
+            Some("") | None => {}
+            Some(other) => warnings.push(format!("[apps.llama_server] ignoring invalid HONKBOX_LLAMA_SERVER_AUTO_START {other:?}: not a bool")),
+        }
+    }
     let vision = resolve_vision(&file_vision);
     Ok(LoadedConfig {
         models,

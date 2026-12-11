@@ -133,6 +133,21 @@ struct Resolved {
     version_file: Option<PathBuf>,
     /// Persistent prompt-cache outcome of this launch (feature-detected).
     cache: llama_cache::CacheReport,
+    /// Generated `--api-key` for `llama_server` launches (in-process only).
+    api_key: Option<String>,
+    /// Resolved mmproj projector for `llama_server` launches, if any.
+    mmproj: Option<PathBuf>,
+}
+
+/// Generated child api-key: never in status, logs or `Debug` output.
+#[derive(Clone)]
+#[allow(dead_code)] // read via Manager::api_key in the bin; #[path] harnesses omit it
+struct ApiKey(String);
+
+impl std::fmt::Debug for ApiKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ApiKey(REDACTED)")
+    }
 }
 
 /// Mutable per-app record. The `Child` itself lives in the supervisor task so
@@ -147,6 +162,8 @@ struct Entry {
     endpoint: Option<String>,
     /// Prompt-cache outcome of the latest start (additive status field).
     prompt_cache: Option<llama_cache::CacheReport>,
+    api_key: Option<ApiKey>,
+    mmproj: Option<PathBuf>,
     pid: Option<u32>,
     token: Option<CancellationToken>,
 }
@@ -165,6 +182,10 @@ pub struct Manager {
     client: Client,
     data_dir: Option<PathBuf>,
     comfyui_url: String,
+    /// Q1 (design 3.3): when false, a chat-consuming managed llama-server
+    /// holds a zero-GPU-slot supervisor lease (per-request leases gate);
+    /// standalone managed apps keep the full-slot lease.
+    managed_owns_gpu_slot: bool,
 }
 
 impl Manager {
@@ -196,6 +217,8 @@ impl Manager {
                     error: None,
                     endpoint: None,
                     prompt_cache: None,
+                    api_key: None,
+                    mmproj: None,
                     pid: None,
                     token: None,
                 })),
@@ -207,7 +230,22 @@ impl Manager {
             client,
             data_dir,
             comfyui_url,
+            managed_owns_gpu_slot: true,
         })
+    }
+
+    /// Build with the Q1 zero-slot supervisor demand for chat-consuming
+    /// managed mode (`managed_owns_gpu_slot = false`).
+    #[allow(dead_code)] // bin wiring (main) calls it; #[path] harnesses may omit
+    pub fn new_with_gpu_slot_flag(
+        apps: ManagedAppsConfig,
+        data_dir: Option<PathBuf>,
+        comfyui_url: &str,
+        managed_owns_gpu_slot: bool,
+    ) -> Result<Self, String> {
+        let mut manager = Self::new(apps, data_dir, comfyui_url)?;
+        manager.managed_owns_gpu_slot = managed_owns_gpu_slot;
+        Ok(manager)
     }
 
     /// Whether an app was declared and enabled by the operator.
@@ -232,6 +270,30 @@ impl Manager {
         self.entries
             .get(id)
             .is_some_and(|entry| entry_lock(entry).state == AppState::Ready)
+    }
+
+    /// Generated child api-key for a running app (in-process only; never
+    /// surfaced in status/logs). `None` when not running.
+    #[allow(dead_code)] // bin ManagedLlm calls it; #[path] harnesses may omit
+    pub fn api_key(&self, id: &str) -> Option<String> {
+        self.entries
+            .get(id)
+            .and_then(|entry| entry_lock(entry).api_key.as_ref().map(|key| key.0.clone()))
+    }
+
+    /// Resolved mmproj projector of the managed llama-server, if any.
+    pub fn llama_mmproj(&self) -> Option<PathBuf> {
+        self.entries
+            .get("llama_server")
+            .and_then(|entry| entry_lock(entry).mmproj.clone())
+    }
+
+    /// Configured managed llama-server model path, if any.
+    #[allow(dead_code)] // bin ManagedLlm/ManagedEmbed call it; #[path] harnesses may omit
+    pub fn llama_model_path(&self) -> Option<PathBuf> {
+        self.entries
+            .get("llama_server")
+            .and_then(|entry| entry_lock(entry).config.model.clone())
     }
 
     /// Snapshot of one declared app, or `None` for an unknown id.
@@ -303,11 +365,18 @@ impl Manager {
                 .await;
             }
             let kind = entry_lock(entry).config.resource_kind;
-            let lease = admission::acquire(match kind {
+            let resource_kind = match kind {
                 ManagedAppResource::Llm => honkbox_residency::ResourceKind::Llm,
                 ManagedAppResource::Comfy => honkbox_residency::ResourceKind::Comfy,
-            })
-            .await
+            };
+            // Q1: chat-consuming managed mode uses a zero-GPU-slot demand;
+            // per-request chat leases remain the real GPU gate.
+            let lease = if id == "llama_server" && !self.managed_owns_gpu_slot {
+                admission::acquire_with_demand(resource_kind, honkbox_residency::Demand::default())
+                    .await
+            } else {
+                admission::acquire(resource_kind).await
+            }
             .map_err(|(status, message)| AppError::new(status, message))?;
             let mut command = Command::new(&resolved.program);
             command
@@ -342,6 +411,8 @@ impl Manager {
                 state.error = None;
                 state.endpoint = Some(resolved.endpoint.clone());
                 state.prompt_cache = Some(resolved.cache);
+                state.api_key = resolved.api_key.clone().map(ApiKey);
+                state.mmproj.clone_from(&resolved.mmproj);
                 state.pid = Some(child.id());
                 state.token = Some(token.clone());
             }
@@ -584,6 +655,27 @@ fn resolve(entry: &Arc<Mutex<Entry>>, data_dir: Option<&Path>) -> Result<Resolve
         }
     };
     let mut args = script_args;
+    // One generated key per launch: stored on the Entry for ManagedLlm,
+    // never logged or put in status. Mmproj: explicit config (must exist)
+    // or sibling discovery beside the model.
+    let api_key = generated_key();
+    let mmproj: Option<PathBuf> = if is_llama {
+        match &config.mmproj {
+            Some(path) if path.exists() => Some(path.clone()),
+            Some(path) => {
+                return Err(format!(
+                    "apps.llama_server.mmproj not found: {}",
+                    path.display()
+                ));
+            }
+            None => config
+                .model
+                .as_deref()
+                .and_then(honkbox_registry::sibling_mmproj),
+        }
+    } else {
+        None
+    };
     let (health, endpoint) = if is_llama {
         if config.host == "unix" {
             #[cfg(unix)]
@@ -604,11 +696,12 @@ fn resolve(entry: &Arc<Mutex<Entry>>, data_dir: Option<&Path>) -> Result<Resolve
                     "--host".into(),
                     path.clone(),
                     "--api-key".into(),
-                    generated_key(),
+                    api_key.clone(),
                     "--cors-origins".into(),
                     "localhost".into(),
                     "--no-webui".into(),
                 ]);
+                llama_extra_args(&mut args, config, mmproj.as_deref());
                 (Health::Unix(socket), format!("unix:{path}"))
             }
             #[cfg(not(unix))]
@@ -625,11 +718,12 @@ fn resolve(entry: &Arc<Mutex<Entry>>, data_dir: Option<&Path>) -> Result<Resolve
                 "--port".into(),
                 port.to_string(),
                 "--api-key".into(),
-                generated_key(),
+                api_key.clone(),
                 "--cors-origins".into(),
                 "localhost".into(),
                 "--no-webui".into(),
             ]);
+            llama_extra_args(&mut args, config, mmproj.as_deref());
             let url = format!("http://{}:{}", config.host, port);
             (Health::Tcp(url.clone(), "/health"), url)
         }
@@ -656,7 +750,33 @@ fn resolve(entry: &Arc<Mutex<Entry>>, data_dir: Option<&Path>) -> Result<Resolve
         endpoint,
         version_file,
         cache,
+        api_key: if is_llama { Some(api_key) } else { None },
+        mmproj,
     })
+}
+
+/// Allowlisted managed llama-server argv extensions (design 3.2): each flag
+/// only when configured. No `extra_args` escape hatch (Q7).
+fn llama_extra_args(args: &mut Vec<String>, config: &ManagedAppConfig, mmproj: Option<&Path>) {
+    if let Some(n) = config.n_gpu_layers {
+        args.push("--n-gpu-layers".into());
+        args.push(n.to_string());
+    }
+    if let Some(n) = config.n_ctx {
+        args.push("--ctx-size".into());
+        args.push(n.to_string());
+    }
+    if let Some(n) = config.threads {
+        args.push("--threads".into());
+        args.push(n.to_string());
+    }
+    if let Some(path) = mmproj {
+        args.push("--mmproj".into());
+        args.push(path.to_string_lossy().into_owned());
+    }
+    if config.embedding {
+        args.push("--embedding".into());
+    }
 }
 
 /// `--help` is the source of truth for the one allowlisted cache flag. No
@@ -880,6 +1000,7 @@ async fn supervise(
     let mut state = entry_lock(&entry);
     // No endpoint, pid or token outlives a dead app.
     state.endpoint = None;
+    state.api_key = None;
     state.pid = None;
     state.token = None;
     match outcome {

@@ -71,6 +71,7 @@ impl ManagedAppResource {
 /// One managed CLI app. Present in config does not mean running: `enabled`
 /// must be `true` and `POST /v1/apps/{id}/start` must be called explicitly.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)] // flat operator declaration, like FileApp
 pub struct ManagedAppConfig {
     pub enabled: bool,
     pub launch: ManagedAppLaunch,
@@ -89,6 +90,19 @@ pub struct ManagedAppConfig {
     pub port: Option<u16>,
     pub health_timeout_secs: u64,
     pub resource_kind: ManagedAppResource,
+    /// llama-server managed backend (phase 1): `serve()` starts the child
+    /// before advertising chat when `--llm-backend llama-server` is set.
+    pub auto_start: bool,
+    /// --n-gpu-layers N (0 = CPU); absent = binary default (all layers).
+    pub n_gpu_layers: Option<u32>,
+    /// --ctx-size N; absent = omit.
+    pub n_ctx: Option<u32>,
+    /// --threads N; absent = omit.
+    pub threads: Option<u32>,
+    /// --mmproj PATH; absent = sibling mmproj*.gguf discovery.
+    pub mmproj: Option<PathBuf>,
+    /// --embedding: serve POST /v1/embeddings on the same process.
+    pub embedding: bool,
 }
 
 impl ManagedAppConfig {
@@ -107,6 +121,12 @@ impl ManagedAppConfig {
             port: None,
             health_timeout_secs: 120,
             resource_kind,
+            auto_start: false,
+            n_gpu_layers: None,
+            n_ctx: None,
+            threads: None,
+            mmproj: None,
+            embedding: false,
         }
     }
 }
@@ -150,6 +170,12 @@ pub(crate) struct FileApp {
     pub(crate) health_timeout_secs: Option<u64>,
     pub(crate) disk_prompt_cache: Option<bool>,
     pub(crate) resource_kind: Option<String>,
+    pub(crate) auto_start: Option<bool>,
+    pub(crate) n_gpu_layers: Option<u32>,
+    pub(crate) n_ctx: Option<u32>,
+    pub(crate) threads: Option<u32>,
+    pub(crate) mmproj: Option<String>,
+    pub(crate) embedding: Option<bool>,
 }
 
 /// Resolve the two optional app tables. Invalid mode/kind/host values are
@@ -199,5 +225,11 @@ pub(super) fn managed_app_config(
     out.port = raw.port;
     // llama-swap-style health budget: 120 s default, 15 s floor, 1 h ceiling.
     out.health_timeout_secs = raw.health_timeout_secs.unwrap_or(120).clamp(15, 3600);
+    out.auto_start = raw.auto_start.unwrap_or(false);
+    out.n_gpu_layers = raw.n_gpu_layers;
+    out.n_ctx = raw.n_ctx;
+    out.threads = raw.threads;
+    out.mmproj = raw.mmproj.as_deref().map(expand_home);
+    out.embedding = raw.embedding.unwrap_or(false);
     Ok(out)
 }

@@ -53,3 +53,72 @@ fn health_timeout_floor_is_applied() {
     assert_eq!(apps.comfyui.health_timeout_secs, MIN_HEALTH_SECS);
     assert!(!apps.llama_server.enabled);
 }
+
+#[test]
+fn managed_llama_keys_parse_and_default_off() {
+    let file = crate::config::FileApps {
+        llama_server: Some(crate::config::FileApp {
+            enabled: Some(true),
+            auto_start: Some(true),
+            n_gpu_layers: Some(99),
+            n_ctx: Some(8192),
+            threads: Some(8),
+            mmproj: Some("/tmp/mmproj.gguf".into()),
+            embedding: Some(true),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let apps = crate::config::managed_apps_config(file).unwrap();
+    let cfg = &apps.llama_server;
+    assert!(cfg.enabled && cfg.auto_start && cfg.embedding);
+    assert_eq!(cfg.n_gpu_layers, Some(99));
+    assert_eq!(cfg.n_ctx, Some(8192));
+    assert_eq!(cfg.threads, Some(8));
+    assert_eq!(
+        cfg.mmproj.as_deref(),
+        Some(std::path::Path::new("/tmp/mmproj.gguf"))
+    );
+    let off = ManagedAppsConfig::default().llama_server;
+    assert!(
+        !off.auto_start && !off.embedding && off.n_gpu_layers.is_none() && off.mmproj.is_none()
+    );
+}
+
+#[test]
+fn llama_extra_args_only_when_configured() {
+    let mut cfg = ManagedAppConfig::new(ManagedAppResource::Llm);
+    let mut args: Vec<String> = Vec::new();
+    llama_extra_args(&mut args, &cfg, None);
+    assert_eq!(args.len(), 0);
+    cfg.n_gpu_layers = Some(0);
+    cfg.n_ctx = Some(4096);
+    cfg.threads = Some(4);
+    cfg.embedding = true;
+    llama_extra_args(
+        &mut args,
+        &cfg,
+        Some(std::path::Path::new("/m/mmproj.gguf")),
+    );
+    assert_eq!(
+        args,
+        [
+            "--n-gpu-layers",
+            "0",
+            "--ctx-size",
+            "4096",
+            "--threads",
+            "4",
+            "--mmproj",
+            "/m/mmproj.gguf",
+            "--embedding"
+        ]
+    );
+}
+
+#[test]
+fn api_key_debug_is_redacted() {
+    let rendered = format!("{:?}", ApiKey("secret-value".into()));
+    assert!(!rendered.contains("secret-value"), "{rendered}");
+    assert!(rendered.contains("REDACTED"));
+}

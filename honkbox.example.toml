@@ -135,10 +135,17 @@ api_key_env = "HONKBOX_API_KEY"   # NAME of the env var holding the bearer key
 [apps]
 # [apps.llama_server]
 # enabled = false
-# launch = "path"              # path|installation|script
-# binary = "/usr/bin/llama-server"
-# host = "127.0.0.1"
-# port = 8080
+# launch = "path"              # path only for llama-server (installation|script rejected)
+# binary = "/usr/bin/llama-server"   # else HONKBOX_LLAMA_SERVER, else PATH
+# model = "/abs/path/model.gguf"    # required
+# host = "127.0.0.1"           # or "unix" (standalone manual apps only; managed chat needs TCP loopback)
+# port = 18080                 # omit = ephemeral
+# auto_start = false           # true: serve() starts it for --llm-backend llama-server
+# n_gpu_layers = 99            # omit = all; 0 = CPU  (HONKBOX_LLAMA_SERVER_N_GPU_LAYERS)
+# n_ctx = 8192                 # --ctx-size            (HONKBOX_LLAMA_SERVER_CTX_SIZE)
+# threads = 8                  # --threads             (HONKBOX_LLAMA_SERVER_THREADS)
+# mmproj = "/abs/path/mmproj.gguf"  # omit = sibling mmproj*.gguf discovery (HONKBOX_LLAMA_SERVER_MMPROJ)
+# embedding = false            # --embedding: serve POST /v1/embeddings on same process
 # health_timeout_secs = 120
 # disk_prompt_cache = false
 # [apps.comfyui]
