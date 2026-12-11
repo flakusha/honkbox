@@ -6,6 +6,13 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+// E2E auto-download support (`tests/support/` harness helpers), used
+// only by the opt-in live gate below.
+#[path = "../../tests/support/fixture_model.rs"]
+pub(crate) mod fixture_model;
+#[path = "../../tests/support/listener.rs"]
+pub(crate) mod listener;
+
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
 struct Fixture(PathBuf);
@@ -289,12 +296,113 @@ fn perplexity_offline_scores_fixture_and_appends_scoreboard() {
     let stored = fs::read_to_string(&scoreboard).expect("scoreboard written");
     assert_eq!(stored.trim(), printed.trim(), "appended row matches stdout");
 }
+/// Operator data dir (mirrors the config load precedence: env data dir,
+/// then the XDG state home).
+fn live_data_dir() -> PathBuf {
+    if let Some(dir) = std::env::var_os("HONKBOX_DATA_DIR") {
+        return PathBuf::from(dir);
+    }
+    let state = match std::env::var_os("XDG_STATE_HOME") {
+        Some(home) => PathBuf::from(home),
+        None => PathBuf::from(std::env::var_os("HOME").expect("HOME or XDG_STATE_HOME"))
+            .join(".local")
+            .join("state"),
+    };
+    state.join("honkbox")
+}
+
+/// Release-shaped config rooted at the operator data dir with the managed
+/// model folders as scan roots, so an auto-downloaded fixture is
+/// re-discoverable by `GET /v1/models` after the rescan.
+fn live_config(
+    data_dir: &Path,
+    mgr: std::sync::Arc<crate::downloads::DownloadManager>,
+) -> crate::routes::AppConfig {
+    let models = data_dir.join("models");
+    crate::routes::AppConfig {
+        auth: crate::routes::AuthConfig::default(),
+        recognition: std::sync::Arc::new(honkbox_recognition_worker::StubRecognition),
+        dev: false,
+        web_dist_dir: "web-dist".into(),
+        catalog: std::sync::Arc::new(std::sync::RwLock::new(std::sync::Arc::new(
+            honkbox_api_types::ModelCatalog {
+                object: "list".to_owned(),
+                data: Vec::new(),
+            },
+        ))),
+        roots: honkbox_registry::ModelRoots {
+            llm_dirs: vec![models.join("llm")],
+            comfyui_dirs: vec![models.join("sd")],
+            stt_dirs: vec![models.join("stt")],
+            tts_dirs: vec![models.join("tts")],
+            ocr_dirs: Vec::new(),
+        },
+        llm_model: None,
+        stt_model: None,
+        tts_model: None,
+        sd_model: None,
+        llm: std::sync::Arc::new(honkbox_llm_worker::StubLlm::default()),
+        stt: std::sync::Arc::new(honkbox_audio_worker::StubStt),
+        tts: std::sync::Arc::new(honkbox_audio_worker::StubTts),
+        sd: std::sync::Arc::new(honkbox_sd_core::StubPipeline),
+        swap: None,
+        embed: std::sync::Arc::new(crate::swap::stub_embed_cache()),
+        swap_max_ttl: std::time::Duration::from_secs(60),
+        data_dir: Some(data_dir.to_path_buf()),
+        artifacts: std::sync::Arc::new(crate::artifacts::Registry::new(
+            Some(data_dir.to_path_buf()),
+            crate::config::DEFAULT_ARTIFACT_MAX_BYTES,
+        )),
+        vram_budget: None,
+        model_entries: Vec::new(),
+        downloads: mgr,
+    }
+}
+
+/// Fallback when `HONKBOX_LIVE_GGUF` is unset: fetch the tiny pinned LLM
+/// fixture through honkbox's own `POST /v1/downloads` path (gated by
+/// `HONKBOX_E2E_AUTO_DOWNLOAD=1` + `HONKBOX_E2E_DOWNLOAD_MAX_BYTES`; with
+/// the flags off the helper refuses, so the gate stays skip-by-default).
+fn auto_download_live_model() -> PathBuf {
+    let data_dir = live_data_dir();
+    let mgr = std::sync::Arc::new(
+        crate::downloads::DownloadManager::new(Some(data_dir.join("models")))
+            .expect("download manager"),
+    );
+    let config = std::sync::Arc::new(live_config(&data_dir, std::sync::Arc::clone(&mgr)));
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    runtime.block_on(async move {
+        tokio::spawn(crate::routes::rescan_on_downloads(
+            (*config).clone(),
+            mgr.rescan_signal(),
+        ));
+        let server = listener::TestServer::start(crate::salvo_app::router(&config)).await;
+        let fx = fixture_model::known_model("tiny-llm-stories260k")
+            .expect("tiny LLM fixture entry");
+        let outcome = fixture_model::ensure_model(&server, fx, &data_dir).await;
+        server.shutdown().await;
+        outcome.unwrap_or_else(|err| {
+            panic!(
+                "auto-download fixture unavailable: {err}; set HONKBOX_LIVE_GGUF to a local GGUF instead"
+            )
+        })
+    })
+}
+
 /// Live gate: the real vendored tool on a real GGUF (`HONKBOX_LIVE_GGUF`).
-/// Ignored by default: needs the binary on `PATH` and a model file.
+/// Ignored by default: needs the binary on `PATH` and a model file. With no
+/// path set, the e2e auto-download flags fetch the pinned tiny LLM fixture
+/// through honkbox's own download endpoint.
 #[test]
-#[ignore = "needs HONKBOX_LIVE_GGUF + vendored llama-perplexity"]
+#[ignore = "needs HONKBOX_LIVE_GGUF + vendored llama-perplexity, or the e2e auto-download flags"]
 fn live_perplexity_passthrough_smoke() {
-    let model = std::env::var("HONKBOX_LIVE_GGUF").expect("live model path");
+    let model = match std::env::var_os("HONKBOX_LIVE_GGUF") {
+        Some(path) => PathBuf::from(path),
+        None => auto_download_live_model(),
+    };
     let _fixture = Fixture::new();
     let mut stdout = Vec::new();
     perplexity_to(

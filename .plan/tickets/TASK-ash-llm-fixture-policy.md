@@ -61,3 +61,5 @@ entries) lists exactly one Qwen3.5 text GGUF locally: the 9B Q4_K_M artifact;
 no tiny Qwen3.5-shaped GGUF exists on this host. `bun run audit:ash-provenance`
 exit 0. The dtype/tensor-role facts come from a read-only header dump of that
 artifact (Q4_K ×225, Q5_K ×3, Q6_K ×22, F32 ×177; 427 tensors).
+
+2026-12-11 (e2e-auto-download lane, tree/feat-e2e-auto-download-2026-12-11): the Ash policy above is unchanged — Ash fixtures still never download. A separate server-side e2e helper now exists for the generic (Llama-arch) GGUF slot of the matrix: `crates/server/tests/support/fixture_model.rs` fetches a pinned tiny GGUF through honkbox's own `POST /v1/downloads` path, strictly opt-in via `HONKBOX_E2E_AUTO_DOWNLOAD=1` + `HONKBOX_E2E_DOWNLOAD_MAX_BYTES` (CI never sets either; default stays download-nothing/skip). Verified pinned candidate: `ggml-org/models` `tinyllamas/stories260K.gguf` @ `499bc8821c6b12b4e53c5bffcb21ec206f212d81` (sha256 recorded in the helper table; usable as a generic `llm:` fixture, still NOT qwen35-shaped per the matrix row above).

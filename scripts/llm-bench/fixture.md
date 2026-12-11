@@ -1,6 +1,6 @@
 # Tiny GGUF fixture plan (no downloads, no binaries in git)
 
-CI downloads nothing and this repo carries no GGUF in git. The bench
+CI downloads nothing and this repo carries no GGUF in git. That is still the default for every test: no test fetches a model. A local run may opt in with `HONKBOX_E2E_AUTO_DOWNLOAD=1` plus a mandatory `HONKBOX_E2E_DOWNLOAD_MAX_BYTES` ceiling; then the `ensure_model` helper (`crates/server/tests/support/fixture_model.rs`) fetches a pinned tiny fixture through honkbox's own `POST /v1/downloads` path into the managed models folder and re-discovers it by slug. CI never sets either flag. The bench
 harness and the `logits` debug subcommand take a model selected with
 `honkbox models show` (a registry slug like `llm:<path>` or the path it
 prints; the `HONKBOX_BENCH_MODEL` environment variable overrides with an
