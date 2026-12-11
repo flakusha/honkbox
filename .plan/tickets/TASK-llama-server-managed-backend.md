@@ -1,6 +1,6 @@
 # TASK: Managed external llama-server chat backend (phase 1)
 
-Status: done (2026-12-11, branch feat/llama-server-managed-2026-12-11; not finalized)
+Status: done (2026-12-11, branch feat/llama-server-managed-2026-12-11)
 Priority: P1
 Epic: epic-external-tools
 Owner: unassigned
