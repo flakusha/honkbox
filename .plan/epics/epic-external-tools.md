@@ -34,6 +34,9 @@ H-DCC3); aspirational tools are never advertised.
 - `TASK-external-tool-registry.md` — capability discovery + 501 on missing tool.
 - `FEAT-openscad-parametric-prop-jobs.md` — typed, supervised OpenSCAD prop jobs for the loop-lore consumer; no raw SCAD/argv or printer actuation.
 - `TASK-process-supervisor.md` — lifecycle, limits, cancel, artifact dir.
+- `TASK-llama-server-multi-model.md` — design: more than one model through
+  managed llama-server instances (per-model entries vs switching, `-hf`
+  passthrough, ports, per-model mmproj). Proposed; design only.
 - `TASK-llama-server-attach.md` — attach a user-installed `llama-server`
   (landed; six-tool capability contract green).
 - `FEAT-cli-app-manager.md` — managed start/stop lifecycle (landed 2026-11-22).

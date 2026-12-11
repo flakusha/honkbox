@@ -21,6 +21,10 @@ baseline until step 1 runs (research §1, §5 item 9).
 
 ## Ordered steps
 
+0. `TASK-llama-vulkan-default-downgrade.md` (P1, done 2026-12-11) — native
+   llama Vulkan out of all default features; opt-in `llm-vulkan` (and the
+   `release` set) restores it. Managed external llama-server is the
+   supported Vulkan LLM route under defaults.
 0. `TASK-llm-fallback-contract-p0.md` (P0, done 2026-12-11) — GPU P0 honesty:
    embed CPU-fallback parity with a deterministic contract test, and the
    whisper compiled-truth label (runtime Vulkan probe unavailable in vendored
@@ -73,3 +77,5 @@ Per-ticket commands first (`bun run test:server`, `cargo test --locked -p
 honkbox-llm-worker`, `bun run codegen:check`, `bun scripts/vendor-patches.ts
 sync --dry-run`, lavapipe build), then `bun run ci`. Real-GPU runs isolated
 to one selected device; no CI downloads; `.tmp/` scratch only.
+
+git issue: c62a6cb
