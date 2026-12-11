@@ -41,8 +41,14 @@ Resources: no new crate, no new dependency (reqwest + base64 already linked).
   (serve-only phase 1); `kv_quant`/`offload_kqv` not mapped to spawn argv.
 - [x] Real-binary smoke verdicts recorded in the FIXED doc: stories260K PASS
   (real reply via llama-server-managed); Qwen4-35B IQ4_XS bounded PASS (ready
-  ~35 s, 4-token chat length-capped, no crash). Known issue: SIGTERM to honkbox
-  orphans the child (teardown is API/graceful-path only) - see FIXED doc.
+  ~35 s, 4-token chat length-capped, no crash). Known issue at the time: SIGTERM
+  to honkbox orphans the child (teardown is API/graceful-path only) - see FIXED doc.
+- [x] SIGTERM/SIGINT teardown (2026-12-11, branch feat/sigterm-p0-2026-12-11,
+  GPU-stabilization P0): `serve()` now races the Salvo graceful drain
+  (30 s bound) against ctrl_c + unix SIGTERM, then runs the existing
+  `apps.shutdown()` (process-group kill + reap, lease drop) and exits 0.
+  Smoke (managed stories260K, real binary): child dead, honkbox port free,
+  exit 0 — `.tmp/intercom/FIXED-sigterm-p0-2026-12-11.md`.
 
 ## Director decisions applied
 

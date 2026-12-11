@@ -21,6 +21,10 @@ baseline until step 1 runs (research §1, §5 item 9).
 
 ## Ordered steps
 
+0. `TASK-llm-fallback-contract-p0.md` (P0, done 2026-12-11) — GPU P0 honesty:
+   embed CPU-fallback parity with a deterministic contract test, and the
+   whisper compiled-truth label (runtime Vulkan probe unavailable in vendored
+   whisper-rs-sys 0.15). Evidence: `.tmp/intercom/FIXED-sigterm-p0-2026-12-11.md`.
 1. `TASK-llm-bench-harness.md` (P0) — ceiling roofline, interleaved
    control/candidate bench, needle + full-KV soak, logits dump for the KLD
    gate. Gate for all later steps.
