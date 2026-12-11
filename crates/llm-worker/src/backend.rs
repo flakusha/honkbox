@@ -23,7 +23,7 @@ use llama_cpp_4::eagle::{Eagle3Session, Eagle3SessionConfig};
 use llama_cpp_4::model::LlamaChatMessage;
 #[cfg(feature = "vision")]
 use llama_cpp_4::mtmd::{
-    MtmdBitmap, MtmdContext, MtmdContextParams, MtmdInputChunks, MtmdInputText,
+    MtmdBitmap, MtmdContext, MtmdContextParams, MtmdError, MtmdInputChunks, MtmdInputText,
 };
 #[cfg(feature = "spec-decode")]
 use llama_cpp_4::mtp::{MtpSession, MtpSessionConfig};
@@ -625,8 +625,10 @@ pub struct LlamaCppLlm {
     backend: LlamaBackend,
     model: LlamaModel,
     opts: LlmOptions,
-    /// True when the GPU load failed with `NullResult` and the CPU retry
-    /// (`n_gpu_layers=0`) produced this pipeline; drives the honest
+    /// True when any part of this pipeline is served by the CPU: the GPU
+    /// model load failed with `NullResult` and the CPU retry produced it,
+    /// the mmproj projector fell back to CPU (`use_gpu=false`), or Vulkan
+    /// was hidden entirely (`GGML_VK_VISIBLE_DEVICES=`). Drives the honest
     /// `llama-cpp-cpu` `backend_id` instead of the compile-time GPU label.
     cpu_fallback: bool,
     /// Multimodal projector when one was configured ([`LlmOptions::
@@ -701,8 +703,9 @@ impl LlamaCppLlm {
         // every GGUF on the GPU path while CPU loads the same bytes. Retry
         // ONCE on CPU (n_gpu_layers=0), loudly — never silent, never a lie
         // about which backend served the session (see cpu_fallback/backend_id).
-        let (model, cpu_fallback) = match LlamaModel::load_from_file(&backend, model_path, &params)
-        {
+        let (model, mut cpu_fallback) = match LlamaModel::load_from_file(
+            &backend, model_path, &params,
+        ) {
             Ok(model) => (model, false),
             Err(e)
                 if matches!(e, llama_cpp_4::LlamaModelLoadError::NullResult)
@@ -739,6 +742,14 @@ impl LlamaCppLlm {
                 )));
             }
         };
+        // Operator hid Vulkan entirely (GGML_VK_VISIBLE_DEVICES=): the load
+        // above "succeeded" on CPU — say so instead of reporting the
+        // compile-time Vulkan label. Exact-empty only (ggml-vulkan parses
+        // an empty visible-device list as zero devices); CUDA unaffected.
+        #[cfg(not(feature = "llm-cuda"))]
+        if std::env::var_os("GGML_VK_VISIBLE_DEVICES").is_some_and(|v| v.is_empty()) {
+            cpu_fallback = true;
+        }
         // A model chosen for MTP must actually carry the head; refuse at
         // load, never per request (honest refusal, not silent ignoring).
         #[cfg(feature = "spec-decode")]
@@ -800,15 +811,57 @@ impl LlamaCppLlm {
         #[cfg(feature = "vision")]
         let mtmd = match opts.mmproj_path.as_deref() {
             Some(mmproj_path) => {
-                MtmdContext::void_logs();
-                let mtmd =
-                    MtmdContext::init_from_file(mmproj_path, &model, MtmdContextParams::default())
-                        .map_err(|e| {
-                            LlmError::Load(format!(
+                if std::env::var_os("HONKBOX_LLAMA_LOG").is_none() {
+                    MtmdContext::void_logs();
+                }
+                // Upstream mtmd picks its device via `use_gpu` alone
+                // (`mtmd_select_device`: false means no GPU device, hence
+                // CPU), so the text-model CPU fallback does not carry
+                // over: a projector created with GPU params still dies on
+                // the broken Vulkan backend (`ContextCreateFailed`). When
+                // the main load already fell back, go straight to CPU
+                // params; otherwise retry ONCE on CPU, loudly.
+                let cpu_params = MtmdContextParams::default().use_gpu(false);
+                let mtmd = if cpu_fallback {
+                    tracing::warn!(
+                        "mmproj load {}; using CPU params (use_gpu=false) because the main model fell back to CPU",
+                        mmproj_path.display()
+                    );
+                    MtmdContext::init_from_file(mmproj_path, &model, cpu_params).map_err(|e| {
+                        LlmError::Load(format!(
+                            "mmproj load {} failed: {e:?}",
+                            mmproj_path.display()
+                        ))
+                    })?
+                } else {
+                    match MtmdContext::init_from_file(
+                        mmproj_path,
+                        &model,
+                        MtmdContextParams::default(),
+                    ) {
+                        Ok(mtmd) => mtmd,
+                        Err(e) if matches!(e, MtmdError::ContextCreateFailed) => {
+                            tracing::warn!(
+                                "mmproj load {} failed: {e:?}; falling back to CPU (use_gpu=false)",
+                                mmproj_path.display()
+                            );
+                            cpu_fallback = true;
+                            MtmdContext::init_from_file(mmproj_path, &model, cpu_params)
+                                .map_err(|cpu_e| {
+                                    LlmError::Load(format!(
+                                        "mmproj load {} failed: {e:?}; CPU fallback (use_gpu=false) also failed: {cpu_e:?}",
+                                        mmproj_path.display()
+                                    ))
+                                })?
+                        }
+                        Err(e) => {
+                            return Err(LlmError::Load(format!(
                                 "mmproj load {} failed: {e:?}",
                                 mmproj_path.display()
-                            ))
-                        })?;
+                            )));
+                        }
+                    }
+                };
                 if !mtmd.supports_vision() {
                     return Err(LlmError::Load(format!(
                         "mmproj {} carries no vision encoder",
