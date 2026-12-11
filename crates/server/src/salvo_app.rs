@@ -27,7 +27,8 @@ pub fn router(config: &Arc<AppConfig>) -> Router {
         .push(salvo_routes::health_downloads::router())
         .push(salvo_routes::models_runtime::router())
         .push(salvo_routes::specials::router())
-        .push(salvo_routes::tools_audio::router());
+        .push(salvo_routes::tools_audio::router())
+        .push(crate::routes::docs::router());
     for hoop in salvo_middleware::api_hoops(config.clone()) {
         api = api.hoop(hoop);
     }

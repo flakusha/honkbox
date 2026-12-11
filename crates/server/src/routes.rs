@@ -339,6 +339,8 @@ pub(crate) mod ocr_tesseract;
 #[path = "routes/openapi.rs"]
 mod openapi;
 
+#[path = "routes/docs.rs"]
+pub(super) mod docs;
 #[path = "routes/state.rs"]
 mod state;
 
