@@ -35,6 +35,7 @@ pub mod critique;
 pub mod external_edit;
 pub mod external_process;
 pub mod external_upscale;
+pub mod imagemagick;
 pub mod llama_server;
 mod lod;
 pub mod model_bundle;
@@ -131,6 +132,10 @@ pub enum ToolId {
     /// Operator-provisioned `Tesseract` OCR, driven through its CLI as a
     /// supervised external process (never linked).
     Tesseract,
+    /// Operator-installed `ImageMagick` CLI, driven through its command line
+    /// as a supervised external process (never linked). It is a job tool with
+    /// its own probe, not a registry-discovered capability.
+    ImageMagick,
 }
 
 impl ToolId {
@@ -162,6 +167,7 @@ impl ToolId {
             Self::SbsRender => "sbsrender",
             Self::LlamaServer => "llama_server",
             Self::Tesseract => "tesseract",
+            Self::ImageMagick => "imagemagick",
         }
     }
 }
@@ -212,6 +218,9 @@ pub enum Capability {
     OpenAiCompat,
     /// A probed detail string (for example the sequencefile contract).
     Detail(String),
+    /// The operator-installed `ImageMagick` CLI answered a version probe.
+    /// Only the CLI itself is claimed; no composition operation is.
+    ImageMagick,
 }
 
 impl Capability {
@@ -232,6 +241,7 @@ impl Capability {
             Self::ParametricMesh => "parametric_mesh",
             Self::Ocr => "ocr",
             Self::OpenAiCompat => "openai_compat",
+            Self::ImageMagick => "imagemagick",
         }
     }
 
@@ -543,6 +553,9 @@ impl Registry {
                 // OIIO is a job tool with its own probe (`texture_tools_status`),
                 // not a registry-discovered capability; it is never in `ALL`.
                 ToolId::Oiio => unreachable!("OIIO is not registry-discovered"),
+                // ImageMagick is a job tool with its own probe
+                // (`imagemagick::status`), not a registry-discovered capability.
+                ToolId::ImageMagick => unreachable!("ImageMagick is not registry-discovered"),
             });
         }
         self.statuses = statuses;
