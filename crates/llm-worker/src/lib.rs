@@ -212,7 +212,7 @@ pub struct SamplerParams {
 /// Chat completion response.
 #[derive(Debug, Clone, Default)]
 pub struct ChatResponse {
-    /// Which backend produced this (`stub-llm` | `llama-cpp-vulkan` | `llama-cpp-cuda`).
+    /// Which backend produced this (`stub-llm` | `llama-cpp-vulkan` | `llama-cpp-cuda` | `llama-cpp-cpu`).
     pub backend_id: String,
     /// Generated text (assistant `content`; empty when the reply is only
     /// tool calls).
@@ -720,7 +720,7 @@ pub trait LlmPipeline: Send + Sync {
             self.backend_id()
         )))
     }
-    /// Backend id (`stub-llm` | `llama-cpp-vulkan` | `llama-cpp-cuda` | `ash-llm`).
+    /// Backend id (`stub-llm` | `llama-cpp-vulkan` | `llama-cpp-cuda` | `llama-cpp-cpu` | `ash-llm`).
     fn backend_id(&self) -> &'static str;
 }
 

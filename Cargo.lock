@@ -2497,6 +2497,7 @@ dependencies = [
  "honkbox-residency",
  "llama-cpp-4",
  "serde_json",
+ "tracing",
 ]
 
 [[package]]

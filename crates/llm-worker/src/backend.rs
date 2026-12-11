@@ -625,6 +625,10 @@ pub struct LlamaCppLlm {
     backend: LlamaBackend,
     model: LlamaModel,
     opts: LlmOptions,
+    /// True when the GPU load failed with `NullResult` and the CPU retry
+    /// (`n_gpu_layers=0`) produced this pipeline; drives the honest
+    /// `llama-cpp-cpu` `backend_id` instead of the compile-time GPU label.
+    cpu_fallback: bool,
     /// Multimodal projector when one was configured ([`LlmOptions::
     /// mmproj_path`]); behind a `Mutex` because `eval_chunks` mutates the
     /// projector's internal encode state (`tokenize` alone would only need
@@ -684,15 +688,57 @@ impl LlamaCppLlm {
         if std::env::var_os("HONKBOX_LLAMA_LOG").is_none() {
             backend.void_logs();
         }
-        let params = LlamaModelParams::default().with_n_gpu_layers(opts.n_gpu_layers);
+        let mut n_gpu_layers = opts.n_gpu_layers;
+        let params = LlamaModelParams::default().with_n_gpu_layers(n_gpu_layers);
         // Speculative decoding (TASK-llm-speculative-model-draft): load the
         // model's built-in MTP head whenever a spec session could use it
         // (MTP chosen, or EAGLE-3/DFlash without a draft GGUF = the
         // documented MTP fallback).
         #[cfg(feature = "spec-decode")]
         let params = params.with_load_mtp(opts.spec_decode.is_some());
-        let model = LlamaModel::load_from_file(&backend, model_path, &params)
-            .map_err(|e| LlmError::Load(format!("load {} failed: {e:?}", model_path.display())))?;
+        // Upstream Vulkan load regression (llama.cpp 74e7f44: `llama_model_load:
+        // error loading model: std::bad_alloc` in load_tensors → NULL) refuses
+        // every GGUF on the GPU path while CPU loads the same bytes. Retry
+        // ONCE on CPU (n_gpu_layers=0), loudly — never silent, never a lie
+        // about which backend served the session (see cpu_fallback/backend_id).
+        let (model, cpu_fallback) = match LlamaModel::load_from_file(&backend, model_path, &params)
+        {
+            Ok(model) => (model, false),
+            Err(e)
+                if matches!(e, llama_cpp_4::LlamaModelLoadError::NullResult)
+                    && n_gpu_layers > 0 =>
+            {
+                tracing::warn!(
+                    "llama model load {} failed: {e:?}; falling back to CPU (n_gpu_layers=0)",
+                    model_path.display()
+                );
+                n_gpu_layers = 0;
+                // n_gpu_layers=0 alone is not CPU-only upstream (default
+                // LAYER split still allocates on the GPU device and
+                // reproduces the bad_alloc); NONE + main_gpu<0 is the
+                // only selection that clears the device list.
+                let cpu_params = LlamaModelParams::default()
+                    .with_n_gpu_layers(0)
+                    .with_main_gpu(-1)
+                    .with_split_mode(llama_cpp_4::model::params::LlamaSplitMode::None);
+                #[cfg(feature = "spec-decode")]
+                let cpu_params = cpu_params.with_load_mtp(opts.spec_decode.is_some());
+                let model = LlamaModel::load_from_file(&backend, model_path, &cpu_params)
+                    .map_err(|cpu_e| {
+                        LlmError::Load(format!(
+                            "load {} failed: {e:?}; CPU fallback (n_gpu_layers=0) also failed: {cpu_e:?}",
+                            model_path.display()
+                        ))
+                    })?;
+                (model, true)
+            }
+            Err(e) => {
+                return Err(LlmError::Load(format!(
+                    "load {} failed: {e:?}",
+                    model_path.display()
+                )));
+            }
+        };
         // A model chosen for MTP must actually carry the head; refuse at
         // load, never per request (honest refusal, not silent ignoring).
         #[cfg(feature = "spec-decode")]
@@ -722,7 +768,7 @@ impl LlamaCppLlm {
                         draft_path.display()
                     )));
                 }
-                let draft_params = LlamaModelParams::default().with_n_gpu_layers(opts.n_gpu_layers);
+                let draft_params = LlamaModelParams::default().with_n_gpu_layers(n_gpu_layers);
                 Some(
                     LlamaModel::load_from_file(&backend, draft_path, &draft_params).map_err(
                         |e| {
@@ -741,6 +787,7 @@ impl LlamaCppLlm {
         // budget the operator set. The model is loaded already, so its real
         // dimensions are known - the clamp is exact, not a guess.
         let mut opts = opts.clone();
+        opts.n_gpu_layers = n_gpu_layers;
         if let Some(budget) = opts.vram_budget_bytes {
             let n_embd = u32::try_from(model.n_embd()).unwrap_or(0);
             let n_layer = u32::try_from(model.n_layer()).unwrap_or(0);
@@ -801,6 +848,7 @@ impl LlamaCppLlm {
         Ok(Self {
             backend,
             model,
+            cpu_fallback,
             #[cfg(feature = "vision")]
             mtmd,
             #[cfg(feature = "spec-decode")]
@@ -1685,7 +1733,9 @@ impl LlmPipeline for LlamaCppLlm {
         Ok(TokenizeResult { tokens: ids, count })
     }
     fn backend_id(&self) -> &'static str {
-        if cfg!(feature = "llm-cuda") {
+        if self.cpu_fallback {
+            "llama-cpp-cpu"
+        } else if cfg!(feature = "llm-cuda") {
             "llama-cpp-cuda"
         } else {
             "llama-cpp-vulkan"

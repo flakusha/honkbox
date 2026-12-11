@@ -1,0 +1,60 @@
+# Layer: F1 (plumbing — safe wrapper builder, no C++ change)
+# Upstream-PR: none (llama.cpp ships `llama_split_mode` +
+#   `LLAMA_SPLIT_MODE_NONE`/`main_gpu < 0` CPU-only load since long ago,
+#   but llama-cpp-rs 0.12.0 exposes neither a split-mode enum nor a
+#   builder; this adds `LlamaSplitMode` + `with_split_mode` in the
+#   crate's own chainable style, mirroring `LlamaLoadMode`).
+# Provenance: honkbox, against llama-cpp-4 0.12.0 (tarball sha256
+#   8f8a9e10a54b9075fa920b06f8677a3e2c5c0ac2b1fae4385551b0f65eef56e2,
+#   src/model/params.rs). Needed by the llm-worker NullResult CPU
+#   fallback: upstream `llama_prepare_model_devices` (llama.cpp @
+#   74e7f44) only clears the GPU device list under
+#   `LLAMA_SPLIT_MODE_NONE && main_gpu < 0`; `n_gpu_layers=0` alone
+#   (default LAYER split) still allocates on Vulkan1 and reproduces
+#   `llama_model_load: error loading model: std::bad_alloc`.
+# KLD: n/a — load-parameter plumbing only; no numeric surface. The
+#   fallback that consumes it is loud (tracing::warn) and reports
+#   `backend_id = llama-cpp-cpu`.
+diff --git a/vendor/llama-cpp-4-0.12.0/src/model/params.rs b/vendor/llama-cpp-4-0.12.0/src/model/params.rs
+--- a/vendor/llama-cpp-4-0.12.0/src/model/params.rs
++++ b/vendor/llama-cpp-4-0.12.0/src/model/params.rs
+@@ -112,6 +112,25 @@
+     On = llama_cpp_sys_4::LLAMA_LAZY_MODE_ON as _,
+ }
+ 
++/// How and across which devices a model is split at load
++/// (`llama_split_mode`).
++///
++/// `LLAMA_SPLIT_MODE_NONE` with `main_gpu < 0` is upstream's CPU-only load:
++/// `llama_prepare_model_devices` clears the device list, so no GPU buffer
++/// type participates in `load_tensors` at all.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++#[repr(i32)]
++pub enum LlamaSplitMode {
++    /// Single device (the main GPU, or CPU when `main_gpu < 0`).
++    None = llama_cpp_sys_4::LLAMA_SPLIT_MODE_NONE as _,
++    /// Split layers and KV across GPUs.
++    Layer = llama_cpp_sys_4::LLAMA_SPLIT_MODE_LAYER as _,
++    /// Split layers and KV across GPUs, tensor parallelism if supported.
++    Row = llama_cpp_sys_4::LLAMA_SPLIT_MODE_ROW as _,
++    /// Tensor parallelism across devices.
++    Tensor = llama_cpp_sys_4::LLAMA_SPLIT_MODE_TENSOR as _,
++}
++
+ /// A safe wrapper around `llama_model_params`.
+ #[allow(clippy::module_name_repetitions)]
+ pub struct LlamaModelParams {
+@@ -314,6 +333,13 @@
+         self
+     }
+ 
++    /// sets the split mode (`llama_split_mode`)
++    #[must_use]
++    pub fn with_split_mode(mut self, split_mode: LlamaSplitMode) -> Self {
++        self.params.split_mode = split_mode as llama_cpp_sys_4::llama_split_mode;
++        self
++    }
++
+     /// sets `vocab_only`
+     #[must_use]
+     pub fn with_vocab_only(mut self, vocab_only: bool) -> Self {

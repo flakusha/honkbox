@@ -55,8 +55,8 @@ Pins (all full-SHA / sha256, `vendor.manifest.toml`): diffusion-rs
 `eeda9ec4` (`:127-130`), libwebp `0c9546f7` (`:133`), libwebm `5bf12267`
 (`:138-140`); crates llama-cpp-sys-4 0.12.0 git (`:66-75`), llama-cpp-4 0.12.0
 tarball (`:94-99`), audio-cpp-sys 0.9.0 (`:101-106`), whisper-rs-sys 0.15.0
-(`:109-114`). Declared patch entries: **23** (12 diffusion-rs, 3
-llama-cpp-sys-4, 3 llama-cpp-4, 1 audio-cpp-sys, 4 whisper-rs-sys).
+(`:109-114`). Declared patch entries: **24** (12 diffusion-rs, 3
+llama-cpp-sys-4, 4 llama-cpp-4, 1 audio-cpp-sys, 4 whisper-rs-sys).
 
 "Reverse" = read-only `git apply --check --reverse` probes documented in
 `.tmp/research/vendor-applied-state-bump-contract-2026-12-05.md:28-43`
@@ -90,6 +90,7 @@ can re-apply `2100` a second time.
 | 21 | `1300-llama-cpp-sys-4-chat-shim-oaicompat.patch` | llama-cpp-sys-4 0.12.0 (git @74e7f44) | F1: adapt chat_shim to the new `common/chat.h` API (tool_choice struct + 2-arg parse); behavior-preserving for in-contract inputs | chat_shim.cpp fails to compile vs new headers; `cargo build --locked -p honkbox-server` / codegen:check |
 | 22 | `1310-llama-cpp-4-drop-decision-order.patch` | llama-cpp-4 0.12.0 | F1: delete `LlamaDecisionOrder` + `set_decision_order` + dead test + dangling doc links (upstream removed the C API with no replacement); zero in-workspace users | E0425 `llama_decision_order` in wrapper build; `cargo build --locked -p honkbox-server` / codegen:check |
 | 23 | `1320-llama-cpp-4-quantize-params-defaults.patch` | llama-cpp-4 0.12.0 | F1: fill 9 new quantize-params fields (nulls, target_bpw -1.0 / target_size -1 unset sentinels); inactive fill preserves old behavior, knob exposure deferred (ticket) | E0063 missing-field error in wrapper build; `cargo build --locked -p honkbox-server` / codegen:check |
+| 24 | `1330-llama-cpp-4-split-mode-builder.patch` | llama-cpp-4 0.12.0 | F1: `LlamaSplitMode` enum + `with_split_mode` builder (mirrors `LlamaLoadMode`); consumed by the llm-worker NullResult CPU fallback (`NONE` + `main_gpu=-1` is the only CPU-only device selection upstream) | Compile error in the llm-worker fallback caller; `cargo build --locked -p honkbox-server`; Vulkan repro must exit 0 via the loud CPU fallback |
 
 Loss of a whole crate pin is caught earlier than any patch gate: the
 stamp under each vendored crate dir (`.crate-sha256` for tarball crates,
