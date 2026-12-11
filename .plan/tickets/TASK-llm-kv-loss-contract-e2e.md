@@ -21,3 +21,16 @@ Contract owner: `TASK-llm-kv-spill-policy.md` documents the landed lossy mode; t
 - `crates/llm-worker/src/backend.rs:1258-1264` emits the response-path warning; `drop_oldest_drops_the_oldest_prefix_permanently` and `tests::kv_spill_seam_refuse_default_drop_oldest_opt_in` pin the lossy opt-in and unchanged default `Refuse`.
 - `crates/llm-worker/src/kv_spill.rs:160-162` stores a diagnostic snapshot only; no test may treat it as a restored prefix.
 - When `FEAT-llm-paged-kv-restore.md` lands, flip this contract (warn only on genuinely lost tokens, fail when restore is unavailable) rather than keeping silent truncation under the old name.
+
+## Outcome
+
+Implemented as a stub-backed contract module in the worker crate: `crates/llm-worker/src/kv_loss_contract.rs` (wired at `crates/llm-worker/src/lib.rs:1081-1083`).
+
+- [x] `DropOldest` responses name the permanently dropped tokens - `crates/llm-worker/src/kv_loss_contract.rs:43-59` (`drop_oldest_report_names_the_permanently_dropped_tokens`): the report counts match the plan and the warning text names `permanently dropped 88 oldest prompt token(s)`, `not restored` and the spilled bytes.
+- [x] The old `spill_ram` label is rejected - `crates/llm-worker/src/kv_loss_contract.rs:33-37` (`old_spill_ram_label_is_rejected`).
+- [x] The default `Refuse` still fails by name unchanged - `crates/llm-worker/src/kv_loss_contract.rs:24-28` (`default_refuse_fails_by_name_unchanged`): exact message `prompt (600 tokens) fills n_ctx (512)`.
+- [x] The diagnostic snapshot is diagnostic only (never a restored prefix) - `crates/llm-worker/src/kv_loss_contract.rs:64-77` (`diagnostic_snapshot_is_never_a_restored_prefix`): the file exists during the run and is deleted with it.
+- [x] The contract is in ONE place and flips when restore lands - the plan-to-report mapping moved into `SpillPlan::stats()` (`crates/llm-worker/src/kv_spill.rs:109-123`), used by the backend (`crates/llm-worker/src/backend.rs:1349`), so the assertion and the production report cannot drift apart.
+- [ ] HTTP-level check - NOT implemented: surfacing the loss on the wire needs a `crates/api-types` DTO change, which is out of scope for this ticket (the worker response keeps the loss on the response-path warning only).
+
+UNVERIFIED: no compile/test/clippy gate was run (director order: tests busy). `cargo test --locked -p honkbox-llm-worker --lib` still has to be run by the owner.

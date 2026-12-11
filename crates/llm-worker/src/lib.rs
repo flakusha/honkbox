@@ -1078,3 +1078,7 @@ const _: fn() = || {
 #[cfg(test)]
 #[path = "tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "kv_loss_contract.rs"]
+mod kv_loss_contract;

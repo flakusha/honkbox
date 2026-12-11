@@ -1346,12 +1346,7 @@ impl LlamaCppLlm {
         // The newest resident window, fresh at relative positions 0..
         let resident = &prompt_tokens[spilled..];
         Self::decode_span(ctx, resident, 0)?;
-        report.spill = Some(kv_spill::SpillStats {
-            events: 1,
-            bytes: plan.spill_bytes,
-            pages: plan.pages,
-            tokens_spilled: plan.tokens_spilled,
-        });
+        report.spill = Some(plan.stats());
         report.spill_path = Some(spill_file.path().display().to_string());
         Ok(i32::try_from(resident.len()).unwrap_or(i32::MAX))
     }

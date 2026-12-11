@@ -106,6 +106,22 @@ pub struct SpillPlan {
     pub spill_bytes: u64,
 }
 
+impl SpillPlan {
+    /// The response-path accounting for one drop-oldest event: the
+    /// permanently dropped token count, the processing pages and the
+    /// diagnostic KV bytes written. Counts only - never a KV payload and
+    /// never a restore handle (the dropped prefix is not restorable).
+    #[must_use]
+    pub fn stats(&self) -> SpillStats {
+        SpillStats {
+            events: 1,
+            bytes: self.spill_bytes,
+            pages: self.pages,
+            tokens_spilled: self.tokens_spilled,
+        }
+    }
+}
+
 /// Decide the over-budget prompt handling at the [`super::clamp_n_ctx`]
 /// seam.
 ///
