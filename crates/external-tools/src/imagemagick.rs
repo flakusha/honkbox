@@ -1,6 +1,6 @@
-//! Bounded ImageMagick contact-sheet job (`TASK-imagemagick-cli-spike`).
+//! Bounded `ImageMagick` contact-sheet job (`TASK-imagemagick-cli-spike`).
 //!
-//! One operator-installed ImageMagick CLI is discovered by name, probed for a
+//! One operator-installed `ImageMagick` CLI is discovered by name, probed for a
 //! version, then driven through the shared process supervisor to tile a
 //! bounded PNG frame sequence into one contact sheet. Nothing is linked:
 //! `MagickWand`/`MagickCore` are never used, the argv is fixed by this
@@ -8,7 +8,7 @@
 //! arbitrary delegate can be reached.
 //!
 //! The job is deliberately narrow: one many-to-one operation, PNG in, one
-//! PNG out. There is no generic "ImageMagick command" API, no caller-chosen
+//! PNG out. There is no generic "`ImageMagick` command" API, no caller-chosen
 //! filter expression, no shell, and no caller-chosen binary or output path —
 //! the binary is the probed operator binary and the output is derived from
 //! the staged job directory. A missing tool is a named unavailable error,
@@ -230,7 +230,7 @@ pub fn check_job(job: &ContactSheetJob) -> Result<(u32, u32), ImagemagickError> 
     Ok((width, height))
 }
 
-/// The exact argv handed to the ImageMagick binary. Every element is built
+/// The exact argv handed to the `ImageMagick` binary. Every element is built
 /// here: the PNG coder is forced on the inputs and the output, the tile grid
 /// and geometry come from the typed request, and no filter expression or
 /// operator string can reach the command line.
@@ -326,7 +326,7 @@ pub fn run(
     Ok(manifest)
 }
 
-/// A registry-shaped status for the ImageMagick CLI, so a caller can reuse the
+/// A registry-shaped status for the `ImageMagick` CLI, so a caller can reuse the
 /// existing capability gate. Only the CLI itself is claimed: no composition
 /// operation is advertised by the probe.
 #[must_use]

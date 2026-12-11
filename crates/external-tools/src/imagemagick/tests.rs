@@ -12,7 +12,7 @@ const PNG_1X1: &[u8] = &[
     0x44, 0xae, 0x42, 0x60, 0x82,
 ];
 
-/// Fake ImageMagick: answers `-version`, otherwise writes a PNG whose
+/// Fake `ImageMagick`: answers `-version`, otherwise writes a PNG whose
 /// dimensions are the tile grid the request asked for.
 #[cfg(unix)]
 const FAKE_MAGICK: &str = r#"#!/usr/bin/env python3
@@ -36,11 +36,11 @@ png = (b'\x89PNG\r\n\x1a\n'
 open(out, 'wb').write(png)
 "#;
 
-/// Fake ImageMagick that exits successfully without writing an output.
+/// Fake `ImageMagick` that exits successfully without writing an output.
 #[cfg(unix)]
 const FAKE_MAGICK_NO_OUTPUT: &str = "#!/usr/bin/env python3\nimport sys\nif '-version' in sys.argv:\n    print('Version: ImageMagick 7.1.1-0')\n";
 
-/// Fake ImageMagick that never returns.
+/// Fake `ImageMagick` that never returns.
 #[cfg(unix)]
 const FAKE_MAGICK_HANGING: &str = "#!/usr/bin/env python3\nimport sys, time\nif '-version' in sys.argv:\n    print('Version: ImageMagick 7.1.1-0')\nelse:\n    time.sleep(60)\n";
 
@@ -267,7 +267,7 @@ fn live_contact_sheet() {
     assert_eq!(manifest["output"]["height"], 2);
 }
 
-/// Fake ImageMagick that waits for the cancel marker and then fails.
+/// Fake `ImageMagick` that waits for the cancel marker and then fails.
 #[cfg(unix)]
 const FAKE_MAGICK_CANCELLED: &str = "#!/usr/bin/env python3\nimport os, sys, time\nif '-version' in sys.argv:\n    print('Version: ImageMagick 7.1.1-0')\nelse:\n    for _ in range(200):\n        if os.path.exists('contact_sheet.cancel'):\n            print('cancelled', file=sys.stderr)\n            sys.exit(3)\n        time.sleep(0.05)\n    sys.exit(4)\n";
 
