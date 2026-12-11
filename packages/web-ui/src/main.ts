@@ -1,13 +1,16 @@
 import "./style.css";
+import { createAppShell, resolveRoute } from "./app-shell";
 import { mountCapabilities } from "./capabilities";
 import { mountChat } from "./chat";
+import { mountDocs, splitDocArg } from "./docs";
+import type { DocsTab } from "./docs";
 import { mountDownloads } from "./downloads";
 import type { DownloadsPanel } from "./downloads";
 import type { Version } from "./gen/api-types";
 import { mountJobs } from "./jobs";
 import { mountModels } from "./models";
+import { PANELS } from "./panels";
 import { mountPlayground } from "./playground";
-import { routeFromHash } from "./playground-checks";
 import { mountProbe } from "./probe";
 import { mountResidency } from "./residency";
 import { mountReview } from "./review";
@@ -43,65 +46,59 @@ function render(version: Version | null): void {
   }
 
   const status = version === null ? "unreachable" : `${version.name} ${version.version}`;
-  app.innerHTML = "";
-  const heading = document.createElement("h1");
-  heading.textContent = "honkbox";
-  const para = document.createElement("p");
-  para.textContent = `server: ${status}`;
-  const nav = document.createElement("nav");
-  const health = document.createElement("a");
-  health.href = "/health";
-  health.textContent = "health";
-  const openapi = document.createElement("a");
-  openapi.href = "/v1/openapi.json";
-  openapi.textContent = "openapi";
-  const docs = document.createElement("a");
-  docs.href = "/api-docs/index.html";
-  docs.textContent = "docs";
-  nav.append(health, " · ", openapi, " · ", docs);
-  const tabs = document.createElement("div");
-  const panel = document.createElement("div");
-  const surfaces = new Map<string, HTMLElement>();
-  function show(name: string, mount: (host: HTMLElement) => void): void {
-    let surface = surfaces.get(name);
-    if (surface === undefined) {
-      surface = document.createElement("div");
-      mount(surface);
-      surfaces.set(name, surface);
-    }
-    panel.replaceChildren(surface);
-  }
-  const routes = new Map<string, () => void>();
-  function tab(name: string, text: string, mount: (host: HTMLElement) => void): void {
-    const button = document.createElement("button");
-    button.textContent = text;
-    const route = (): void => {
-      history.replaceState(null, "", `#${name}`);
-      show(name, mount);
-    };
-    button.addEventListener("click", route);
-    routes.set(name, route);
-    tabs.append(button);
-  }
-  tab("chat", "Chat", mountChat);
-  tab("voice", "Voice", mountVoice);
-  tab("playground", "Playground", mountPlayground);
-  tab("review", "Review", mountReview);
-  tab("capabilities", "Capabilities", mountCapabilities);
+  const shell = createAppShell(`server: ${status}`);
+  app.replaceChildren(shell.root);
+
   let downloadsPanel: DownloadsPanel | null = null;
-  tab("downloads", "Downloads", (host) => {
-    downloadsPanel = mountDownloads(host);
+  let docsTab: DocsTab | null = null;
+
+  shell.register({ id: "chat", label: "Chat", mount: mountChat });
+  shell.register({ id: "voice", label: "Voice", mount: mountVoice });
+  shell.register({ id: "playground", label: "Playground", mount: mountPlayground });
+  shell.register({ id: "review", label: "Review", mount: mountReview });
+  shell.register({ id: "capabilities", label: "Capabilities", mount: mountCapabilities });
+  shell.register({
+    id: "downloads",
+    label: "Downloads",
+    mount: (host) => {
+      downloadsPanel = mountDownloads(host);
+    },
   });
-  tab("models", "Models", (host) => mountModels(host, downloadsPanel ?? undefined));
-  tab("residency", "Residency", mountResidency);
-  tab("jobs", "Jobs", mountJobs);
-  tab("probe", "Probe", mountProbe);
-  window.addEventListener(
-    "hashchange",
-    () => routes.get(routeFromHash(window.location.hash, window.location.pathname))?.(),
-  );
-  app.append(heading, para, nav, tabs, panel);
-  routes.get(routeFromHash(window.location.hash, window.location.pathname))?.();
+
+  shell.register({
+    id: "models",
+    label: "Models",
+    mount: (host) => mountModels(host, downloadsPanel ?? undefined),
+  });
+
+  shell.register({ id: "residency", label: "Residency", mount: mountResidency });
+  shell.register({ id: "jobs", label: "Jobs", mount: mountJobs });
+  shell.register({ id: "probe", label: "Probe", mount: mountProbe });
+  shell.register({
+    id: "docs",
+    label: "Docs",
+    mount: (host) => {
+      docsTab = mountDocs(host);
+    },
+  });
+
+  for (const panel of PANELS) {
+    shell.register({ id: panel.id, label: panel.label, mount: panel.mount });
+  }
+
+  function route(): void {
+    const target = resolveRoute(window.location.hash, window.location.pathname, shell.tabIds());
+    shell.show(target.tab);
+    if (target.tab === "docs" && target.arg !== "") {
+      const path = splitDocArg(target.arg).path;
+      if (docsTab?.selectedPath() !== path) {
+        docsTab?.select(target.arg);
+      }
+    }
+  }
+
+  window.addEventListener("hashchange", route);
+  route();
 }
 
 await loadVersion().then(render);
