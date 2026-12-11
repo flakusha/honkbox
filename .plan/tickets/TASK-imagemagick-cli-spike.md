@@ -14,8 +14,8 @@ missing/malformed output and absent tool; one opt-in local CLI fixture proves
 contact-sheet geometry and deterministic manifest ordering. NOT RUN in this
 lane: no compile/test/clippy gate (director order: tests busy).
 Outcome: `crates/external-tools::imagemagick` probes an operator-installed
-`magick` binary by name through the shared supervisor (`crates/external-tools/src/imagemagick.rs:112`
-`probe`, `:159` `check_job`, `:211` `argv`, `:243` `run`), forces the PNG coder
+`magick` binary by name through the shared supervisor (`crates/external-tools/src/imagemagick.rs:138`
+`probe`, `:182` `check_job`, `:237` `argv`, `:258` `run`), forces the PNG coder
 on inputs and output, caps frames (<=64), columns (<=16), tile edge (<=1024),
 sheet edge (<=8192), frame bytes and frame pixels, derives the output path
 from the staged job directory, records binary/version/license/exact argv and
@@ -26,7 +26,12 @@ vocabulary added as `ToolId::ImageMagick` and `Capability::ImageMagick` with a
 job-tool `status()` (not in `ToolId::ALL`, like OIIO), so no route or
 capability advertisement changed. No MagickWand/MagickCore linkage, no raw
 argv/filter API, no shell, no caller-selected binary or output path, no
-PDF/SVG/document coder and no arbitrary delegate. UNVERIFIED: no
+PDF/SVG/document coder and no arbitrary delegate. Follow-up fix: the probe
+working directory is `probe_cwd(binary)` (`imagemagick.rs:126-134`), so the
+default bare name `magick` (empty parent) falls back to the current directory
+instead of an empty one that made the supervisor fail the spawn and report an
+installed ImageMagick as unavailable; covered by a unit test and a fake-binary
+bare-name probe in a child test binary. UNVERIFIED: no
 compile/test/clippy gate was run (director order: tests busy).
 Links: `.tmp/research/ash-vulkan-consolidation-2026-12-10.md` §"ImageMagick:
 narrow supervised integration, not another media framework";
