@@ -15,7 +15,7 @@ const PNG_1X1: &[u8] = &[
 /// Fake `ImageMagick`: answers `-version`, otherwise writes a PNG whose
 /// dimensions are the tile grid the request asked for.
 #[cfg(unix)]
-const FAKE_MAGICK: &str = r#"#!/usr/bin/env python3
+const FAKE_MAGICK: &str = r"#!/usr/bin/env python3
 import struct, sys, zlib
 a = sys.argv[1:]
 if '-version' in a:
@@ -34,7 +34,7 @@ png = (b'\x89PNG\r\n\x1a\n'
        + chunk(b'IDAT', zlib.compress(raw))
        + chunk(b'IEND', b''))
 open(out, 'wb').write(png)
-"#;
+";
 
 /// Fake `ImageMagick` that exits successfully without writing an output.
 #[cfg(unix)]
