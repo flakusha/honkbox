@@ -1,3 +1,4 @@
+import "./style.css";
 import { mountCapabilities } from "./capabilities";
 import { mountChat } from "./chat";
 import { mountDownloads } from "./downloads";
@@ -54,12 +55,13 @@ function render(version: Version | null): void {
   const openapi = document.createElement("a");
   openapi.href = "/v1/openapi.json";
   openapi.textContent = "openapi";
-  nav.append(health, " · ", openapi);
+  const docs = document.createElement("a");
+  docs.href = "/api-docs/index.html";
+  docs.textContent = "docs";
+  nav.append(health, " · ", openapi, " · ", docs);
   const tabs = document.createElement("div");
   const panel = document.createElement("div");
   const surfaces = new Map<string, HTMLElement>();
-  // Mount each surface once: tab switches reuse its host so poll loops and
-  // document listeners are not duplicated on every click.
   function show(name: string, mount: (host: HTMLElement) => void): void {
     let surface = surfaces.get(name);
     if (surface === undefined) {
@@ -67,13 +69,8 @@ function render(version: Version | null): void {
       mount(surface);
       surfaces.set(name, surface);
     }
-
     panel.replaceChildren(surface);
   }
-
-  // Tab buttons + `/name` / `#/name` hash routing select the same surface:
-  // buttons record the route so a reload lands back on the same tab, and a
-  // hand-entered `/playground` URL selects Playground on first paint.
   const routes = new Map<string, () => void>();
   function tab(name: string, text: string, mount: (host: HTMLElement) => void): void {
     const button = document.createElement("button");
@@ -82,12 +79,10 @@ function render(version: Version | null): void {
       history.replaceState(null, "", `#${name}`);
       show(name, mount);
     };
-
     button.addEventListener("click", route);
     routes.set(name, route);
     tabs.append(button);
   }
-
   tab("chat", "Chat", mountChat);
   tab("voice", "Voice", mountVoice);
   tab("playground", "Playground", mountPlayground);
@@ -105,7 +100,6 @@ function render(version: Version | null): void {
     "hashchange",
     () => routes.get(routeFromHash(window.location.hash, window.location.pathname))?.(),
   );
-
   app.append(heading, para, nav, tabs, panel);
   routes.get(routeFromHash(window.location.hash, window.location.pathname))?.();
 }
