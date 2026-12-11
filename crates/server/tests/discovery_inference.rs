@@ -299,10 +299,10 @@ async fn discovery_then_stub_inference_round_trip() {
     let (status, text) = chat(app.clone(), LLM_SLUG).await;
     assert_eq!(status, StatusCode::OK, "chat: {text}");
     let body: Value = serde_json::from_str(&text).expect("chat json");
-    assert_eq!(
-        body["choices"][0]["message"]["content"], "stub reply to: hi",
-        "chat body: {text}"
-    );
+    // Native `/v1/chat` shape (not the OpenAI `choices` envelope): the
+    // stub reply rides in `text` next to its `backend_id`.
+    assert_eq!(body["backend_id"], "stub-llm", "chat body: {text}");
+    assert_eq!(body["text"], "stub reply to: hi", "chat body: {text}");
 
     // Inference via the discovered SD slug (stub image pipeline): the
     // seeded stub renders deterministic RGBA, encoded as a b64 PNG.
