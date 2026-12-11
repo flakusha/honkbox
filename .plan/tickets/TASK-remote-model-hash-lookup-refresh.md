@@ -2,10 +2,10 @@
 
 <!-- markdownlint-disable MD013 MD034 -->
 
-Status: proposed
+Status: in-progress
 Priority: P3
 Epic: epic-model-discovery
-Owner: unassigned
+Owner: remote-hash-refresh (epic-model-discovery)
 Acceptance: an operator-triggered, bounded metadata refresh can resolve remote model identity by verified local hash (provider-documented lookup APIs) and write normalized provenance candidates into the existing provenance/registry record flow; ambiguous/no-match/rate-limited results are explicit and never overwrite user-authored metadata.
 Verification: `bun run test:registry`, `bun run test:server`, `bun run codegen:check`
 Links: `.tmp/research/model-download-search-analysis-llmfit-inspiration-2026-12-05.md`, `.tmp/research/model-download-search-analysis-stability-matrix-2026-12-05.md`, `TASK-model-provenance-contract.md`, `TASK-shared-model-library.md`, `TASK-download-options-contract.md`, `FEAT-remote-model-catalog-search.md`, `crates/registry/src/provenance.rs`, `crates/registry/src/db.rs`, `crates/registry/src/metadata.rs`, `crates/server/src/downloads.rs`
@@ -41,6 +41,12 @@ Local files may exist without enough provenance to connect them to a known upstr
 - `crates/registry/src/refresh.rs`: pure bounded-batch planner — `HashLookup` adapter seam, `LookupOutcome` taxonomy (`found`/`not_found`/`rate_limited`/`unavailable`/`ambiguous`), conservative merge (never overwrites established local evidence, never invents revision/license), digest dedupe (same-known artifact), consecutive-failure abort with structured `RefreshReport`; `merge_remote_fields` keeps enrichment durable across rescans.
 - `crates/server/src/routes/provenance_refresh.rs`: HF adapter over the documented repository-tree API (LFS `sha256` match; hintless digests refuse rather than crawl), admin-gated `POST /v1/catalog/provenance/refresh` on `spawn_blocking`, persisting through the existing registry-db provenance flow.
 - Wire DTOs: `ProvenanceRefreshRequest`/`ProvenanceRefreshReport` in `crates/api-types` (TS/OpenAPI regen owed).
+
+## Gates owed
+
+- Scoped `cargo clippy --locked -p honkbox-registry -p honkbox-server --all-targets -- -D warnings`: two attempts, both ENOSPC on the shared `/tmp/cargo-honkbox` zram target dir (os error 28; the one approved `cargo clean` freed 78.1 GiB and the rebuild refilled it).
+- `bun run codegen` + `bun run codegen:check`: new `ProvenanceRefresh*` DTOs need `packages/web-ui/src/gen/*` + `openapi.json` regeneration (gen is hand-edit-forbidden and sibling-dirty in the dev checkout).
+- `bun run test:server` (ticket Verification line). The focused fixture gates that DID run: `cargo test --locked -p honkbox-registry refresh` exit 0 (8 passed/0 failed) and `cargo test --locked -p honkbox-server provenance_refresh` exit 0 (6 passed/0 failed per binary), `cargo fmt` check exit 0 on both crates.
 
 ## Non-goals
 
