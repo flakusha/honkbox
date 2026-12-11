@@ -10,14 +10,17 @@ Acceptance: honkbox can query a normalized read-only remote model catalog (HF fi
 
 ## Gates owed
 
-Implementation is complete and fmt-clean, but the compile/test gates have NOT all been observed green in this lane (shared `/tmp/cargo-honkbox` was held by a sibling server-test build for the whole window; one api-types check queued >15 min on the build lock and was cancelled without running):
+Director-review round (2026-12-11) observed green in this worktree, one gate at a time:
 
-- `cargo test --locked -p honkbox-server --bin honkbox model_catalog` — OWED: the first run failed with compile errors that are now fixed (Formatter lifetime, `usize::from(u32)`, `normalize_model` `Some()`, tests-submodule `#[path]` anchor), but the fixed tree has not been recompiled.
-- `bun run codegen` + `bun run codegen:check` — OWED: api-types DTO additions (`api/catalog_search.rs` + `Capabilities.model_catalog_search`) require regenerating `packages/web-ui/src/gen/{api-types.ts,openapi.json}` (builds honkbox-server).
-- `bun run test:server`, `bun run check` — OWED (ticket Verification line; heavy, sibling lock).
-- scoped `cargo clippy --locked -p honkbox-server --all-targets -- -D warnings` and `cargo clippy -p honkbox-api-types` — OWED.
+- `cargo test --locked -p honkbox-server --bin honkbox model_catalog` — **EXIT 0, 9 passed / 0 failed** (after the approved single `cargo clean` for a zram ENOSPC on the shared dir; rerun once post-clean, passed).
+- `cargo clippy --locked -p honkbox-server --bin honkbox -- -D warnings` — **EXIT 0** after fixing all 5 findings in the new module (dead Tag field, unused handoff helper marked reference-only, useless u32 conversion, redundant closure, truncation-safe hex digit parse). Remaining warnings are pre-existing/environmental (vendored bindgen transmutes, llama-cpp fn-pointer comparison, unused workspace dep `honkbox-ash-backend`).
+- `cargo fmt -p honkbox-server -- --check` — EXIT 0.
 
-Observed green: `cargo test --locked -p honkbox-api-types` exit 0 (54 passed, 2 suites) with the api-types edits in place; `cargo fmt -p honkbox-api-types -- --check` exit 0; `cargo fmt -p honkbox-server -- --check` exit 0 after `cargo fmt -p honkbox-server`.
+Still unrun (owed):
+
+- `bun run codegen` + `bun run codegen:check` — api-types DTO additions (`api/catalog_search.rs` + `Capabilities.model_catalog_search`) require regenerating `packages/web-ui/src/gen/{api-types.ts,openapi.json}` (builds honkbox-server).
+- `bun run test:server`, `bun run check` — heavy ticket-Verification gates.
+- scoped `cargo clippy -p honkbox-api-types`.
 
 Route mounting: the two `GET /v1/model-catalog/*` routes are registered in `salvo_routes/models_runtime.rs::router()` (mounted via `salvo_app.rs`) and listed in `routes/openapi.rs` `paths(...)` for the codegen-openapi-check coverage gate; no router-level test drives them yet (matches sibling convention) — the adapter handlers they call are covered by the fixture tests in `routes/model_catalog_search/tests.rs`.
 Verification: `bun run test:server`, `bun run codegen:check`, `bun run check`
