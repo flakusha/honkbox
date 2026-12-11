@@ -1081,6 +1081,7 @@ pub(crate) fn llm_options(
             .or(llm_kv_quant)
             .map_or(defaults.kv_quant, kv_quant_of),
         offload_kqv: cache.offload.unwrap_or(defaults.offload_kqv),
+        n_gpu_layers: cache.n_gpu_layers.unwrap_or(defaults.n_gpu_layers),
         vram_budget_bytes,
         moe_cache: moe,
         prefix_kv: honkbox_llm_worker::PrefixKvConfig {

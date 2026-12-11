@@ -12,6 +12,7 @@ fn cache_policy_keys_the_knobs_by_slug() {
             n_ctx: Some(4096),
             kv_quant: Some(KvQuantConfig::Q8_0),
             offload: Some(false),
+            n_gpu_layers: None,
         },
     );
     let policy = CachePolicy::new(knobs, Some(8_000_000_000));

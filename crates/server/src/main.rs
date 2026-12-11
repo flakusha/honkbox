@@ -277,6 +277,11 @@ struct ChatArgs {
     /// Sampling temperature (default 0.7).
     #[arg(long)]
     temperature: Option<f32>,
+    /// GPU layers to offload (default: all layers). Overrides the
+    /// model cache config when set. `0` requests CPU placement
+    /// (still pays the Vulkan-attempt fallback at this rev).
+    #[arg(long)]
+    n_gpu_layers: Option<u32>,
     /// Which pipeline answers (`stub` needs no model/GPU).
     #[arg(long, value_enum, default_value = "stub")]
     llm_backend: LlmBackend,
@@ -304,6 +309,10 @@ struct LogitsArgs {
     /// Which pipeline computes the logits (`llama-cpp` by default).
     #[arg(long, value_enum, default_value = "llama-cpp")]
     llm_backend: LlmBackend,
+    /// GPU layers to offload (default: all layers). `0` requests CPU
+    /// placement (still pays the Vulkan-attempt fallback at this rev).
+    #[arg(long)]
+    n_gpu_layers: Option<u32>,
 }
 /// `transcribe` flags: wav file in, transcript JSON out.
 #[derive(Debug, clap::Args)]
@@ -1115,13 +1124,15 @@ fn chat(args: ChatArgs, config: Option<PathBuf>, data_dir_flag: Option<PathBuf>)
         prompt,
         max_tokens,
         temperature,
+        n_gpu_layers,
         llm_backend,
     } = args;
     info!("honkbox chat model={model} backend={llm_backend:?}");
     // The cache knobs for the requested model (the CLI addresses the model
     // by its registry slug; an alias gets the backend defaults) plus the
     // global VRAM ceiling.
-    let llm_cache = cfg.cache.get(model.as_str()).copied().unwrap_or_default();
+    let mut llm_cache = cfg.cache.get(model.as_str()).copied().unwrap_or_default();
+    llm_cache.n_gpu_layers = n_gpu_layers.or(llm_cache.n_gpu_layers);
     let vram_budget = cfg.vram_budget_bytes;
     let found = match llm_backend {
         LlmBackend::Stub | LlmBackend::Attached => Vec::new(),
@@ -1191,6 +1202,7 @@ fn logits(args: LogitsArgs, config: Option<PathBuf>, data_dir_flag: Option<PathB
         max_tokens,
         out,
         llm_backend,
+        n_gpu_layers,
     } = args;
     info!(
         "honkbox logits model={} backend={llm_backend:?} top_k={top_k} max_tokens={max_tokens}",
@@ -1218,7 +1230,10 @@ fn logits(args: LogitsArgs, config: Option<PathBuf>, data_dir_flag: Option<PathB
         Some(model_label.as_str()),
         loaded.tools.llama_server_url.as_deref(),
         &resolve,
-        crate::config::CacheConfig::default(),
+        crate::config::CacheConfig {
+            n_gpu_layers,
+            ..Default::default()
+        },
         None,
         loaded.llm.moe_settings(),
         loaded.llm.kv_cache_quant,

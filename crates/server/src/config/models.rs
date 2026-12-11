@@ -96,6 +96,12 @@ pub struct CacheConfig {
     /// Whether the KV cache is offloaded to the GPU (`offload`); `false`
     /// keeps the cache in RAM.
     pub offload: Option<bool>,
+    /// GPU layers to offload at load (`n_gpu_layers`); absent = backend
+    /// default (all layers). `0` requests CPU placement without the
+    /// split-none fallback wiring: at llama.cpp 74e7f44 that still
+    /// pays one failed Vulkan attempt before the loud CPU fallback.
+    /// The knob targets the post-upstream-fix smoke matrix.
+    pub n_gpu_layers: Option<u32>,
 }
 
 /// The element type an LLM's KV cache is stored in (config spelling).

@@ -727,6 +727,7 @@ fn models_entry_cache_knobs_parse() {
          [models.entry.cache]\n\
          n_ctx = 4096\n\
          kv_quant = \"q8_0\"\n\
+         n_gpu_layers = 0\n\
          offload = false\n",
     )
     .expect("load config");
@@ -738,6 +739,7 @@ fn models_entry_cache_knobs_parse() {
     assert_eq!(knobs.n_ctx, Some(4096));
     assert_eq!(knobs.kv_quant, Some(KvQuantConfig::Q8_0));
     assert_eq!(knobs.offload, Some(false));
+    assert_eq!(knobs.n_gpu_layers, Some(0));
 
     let loaded = load_toml(
         "cache-absent",

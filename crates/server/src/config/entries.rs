@@ -66,13 +66,20 @@ struct FileCacheConfig {
     /// Whether the KV cache is offloaded to the GPU.
     #[serde(default)]
     offload: Option<bool>,
+    /// GPU layers to offload at load.
+    #[serde(default)]
+    n_gpu_layers: Option<u32>,
 }
 
 impl FileCacheConfig {
     /// The knobs, or `None` when the entry declares no cache block (the
     /// backend defaults then apply).
     fn config(&self) -> Result<Option<CacheConfig>, String> {
-        if self.n_ctx.is_none() && self.kv_quant.is_none() && self.offload.is_none() {
+        if self.n_ctx.is_none()
+            && self.kv_quant.is_none()
+            && self.offload.is_none()
+            && self.n_gpu_layers.is_none()
+        {
             return Ok(None);
         }
         if self.n_ctx == Some(0) {
@@ -82,6 +89,7 @@ impl FileCacheConfig {
             n_ctx: self.n_ctx,
             kv_quant: self.kv_quant,
             offload: self.offload,
+            n_gpu_layers: self.n_gpu_layers,
         }))
     }
 }

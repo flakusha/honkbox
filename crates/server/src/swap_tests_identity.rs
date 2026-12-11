@@ -109,6 +109,7 @@ fn knobs(
             n_ctx,
             kv_quant,
             offload: None,
+            n_gpu_layers: None,
         },
     );
     CachePolicy::new(by_slug, None)
