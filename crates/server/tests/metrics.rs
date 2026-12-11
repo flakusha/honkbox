@@ -189,13 +189,13 @@ async fn metrics_lines_present_after_request() {
     assert!(body.contains("# TYPE honkbox_model_unloads_total counter"));
     assert!(body.contains("honkbox_model_unloads_total{kind=\"llm\",reason=\"ttl\"}"));
     assert!(body.contains("# TYPE honkbox_swap_evictions_total counter"));
-    assert!(body.contains("honkbox_swap_evictions_total{kind=\"llm\"}"));
+    assert!(body.contains("honkbox_swap_evictions_total{kind=\"llm\",reason=\"lru\"}"));
     assert!(body.contains("# TYPE honkbox_model_load_duration_seconds histogram"));
     assert!(body.contains("honkbox_model_load_duration_seconds_bucket{kind=\"llm\",le=\"+Inf\"}"));
     assert!(body.contains("honkbox_model_load_duration_seconds_count{kind=\"llm\"}"));
     // Slots nothing in this process can touch stay at exact zero.
     assert!(body.contains("honkbox_model_loads_total{kind=\"vae\",reason=\"manual\"} 0"));
-    assert!(body.contains("honkbox_swap_evictions_total{kind=\"vae\"} 0"));
+    assert!(body.contains("honkbox_swap_evictions_total{kind=\"vae\",reason=\"lru\"} 0"));
     assert!(body.ends_with('\n'));
     server.shutdown().await;
 }
