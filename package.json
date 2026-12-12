@@ -41,7 +41,7 @@
     "lint:padding": "bun scripts/check-padding.ts",
     "lint:padding:fix": "bun scripts/check-padding.ts --fix",
     "typecheck": "tsc --noEmit",
-    "test": "bun run test:unit && bun run test:rs && bun run test:no-vulkan && dprint fmt packages/web-ui/src/gen >/dev/null",
+    "test": "bun run test:unit && bun run test:rs && bun run test:no-vulkan",
     "test:unit": "bun test --isolate --pass-with-no-tests scripts packages",
     "test:rs": "cargo test --workspace --locked",
     "test:no-vulkan": "cargo test --locked -p honkbox-server --no-default-features --features llm-vision,barcode,no-vulkan-tests --test comfy_workflows --test completions",

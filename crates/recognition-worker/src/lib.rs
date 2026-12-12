@@ -237,27 +237,32 @@ pub struct OcrCacheKey {
 }
 
 impl OcrCacheKey {
-    /// Unambiguous single-string cache key. Unit-separator delimiters keep
-    /// free-form `language`/`mode` values from colliding with a field break;
-    /// absent optional fields are empty. The model identity is tagged (`v`
-    /// for a known version, `?` when unknown) so no literal version string
-    /// can equal an unknown engine identity.
+    /// Unambiguous single-string cache key. Every field is length-prefixed
+    /// (`<byte length>:<value>`), so a free-form `language`/`mode` value can
+    /// never imitate a field break and two different field tuples always
+    /// render different keys. Absent optional fields are empty. The model
+    /// identity is tagged (`v` for a known version, `?` when unknown) so no
+    /// literal version string can equal an unknown engine identity.
     #[must_use]
     pub fn as_key(&self) -> String {
         let (identity_tag, model_version) = match &self.model_version {
             Some(version) => ("v", version.as_str()),
             None => ("?", ""),
         };
-        format!(
-            "{}\u{1f}{}\u{1f}{}{}\u{1f}{}\u{1f}{}\u{1f}{}",
-            self.source_sha256,
+        let identity = format!("{identity_tag}{model_version}");
+        let dpi = self.dpi.map_or_else(String::new, |d| d.to_string());
+        [
+            self.source_sha256.as_str(),
             self.engine,
-            identity_tag,
-            model_version,
+            identity.as_str(),
             self.language.as_deref().unwrap_or(""),
-            self.dpi.map_or_else(String::new, |d| d.to_string()),
+            dpi.as_str(),
             self.mode.as_deref().unwrap_or(""),
-        )
+        ]
+        .iter()
+        .map(|field| format!("{}:{field}", field.len()))
+        .collect::<Vec<_>>()
+        .join("\u{1f}")
     }
 
     /// Complete server-side persistent key: release prefix + worker key.

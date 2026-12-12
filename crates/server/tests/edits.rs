@@ -1,7 +1,8 @@
 //! `POST /v1/images/edits`: honkbox img2img/inpaint multipart shape over the
-//! startup-configured SD pipeline (stub in tests). The stub honestly ignores
-//! image inputs — pixels never depend on the upload — so these tests cover
-//! the wire/validation paths: required `image` (PNG magic-sniffed), optional
+//! startup-configured SD pipeline. The real `StubPipeline` REFUSES image
+//! inputs (`UnsupportedConditioning`), so the wire/validation paths run on an
+//! img2img-capable double and the stub's named 501 is asserted on its own:
+//! required `image` (PNG magic-sniffed), optional
 //! `mask` (present/absent paths), `prompt`, `strength` range checks, `size`
 //! handling, multipart parity of the shared recipe validation, unknown-model
 //! 404, and the job bundle recording the denoise strength.
@@ -140,8 +141,34 @@ impl honkbox_sd_core::SdPipeline for AshLikeSd {
         "ash-sd"
     }
 }
+/// img2img-capable double: deterministic pixels honoring `width`/`height`.
+/// The real `StubPipeline` refuses image inputs, so the wire/validation
+/// coverage rides this pipeline and the stub refusal has its own test.
+struct Img2ImgSd;
+
+impl honkbox_sd_core::SdPipeline for Img2ImgSd {
+    fn generate(
+        &self,
+        req: &honkbox_sd_core::Txt2ImgRequest,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<honkbox_sd_core::GeneratedImage, honkbox_sd_core::SdError> {
+        if cancel.load(Ordering::Acquire) {
+            return Err(honkbox_sd_core::SdError::Cancelled);
+        }
+        Ok(honkbox_sd_core::GeneratedImage {
+            width: req.width,
+            height: req.height,
+            rgba: vec![0x5a; (req.width * req.height * 4) as usize],
+        })
+    }
+
+    fn backend_id(&self) -> &'static str {
+        "edits-test-img2img"
+    }
+}
+
 async fn app_with(catalog: ModelCatalog, data_dir: Option<std::path::PathBuf>) -> TestServer {
-    app_with_sd(catalog, data_dir, Arc::new(honkbox_sd_core::StubPipeline)).await
+    app_with_sd(catalog, data_dir, Arc::new(Img2ImgSd)).await
 }
 
 #[allow(clippy::needless_pass_by_value)] // mirrors the other test helpers' owned-argument style
@@ -358,6 +385,37 @@ async fn ash_backend_refuses_image_inputs() {
         );
     }
 }
+/// The real stub pipeline refuses the edit with the named 501
+/// `conditioning_unsupported` — never a plain txt2img render, never a 500.
+#[tokio::test]
+async fn stub_backend_refuses_image_inputs() {
+    let _slot = SLOT_LOCK.lock().await;
+    let app = app_with_sd(
+        catalog_with(&[sd_entry("comfy:f.safetensors")]),
+        None,
+        Arc::new(honkbox_sd_core::StubPipeline),
+    )
+    .await;
+    for parts in [
+        vec![png_part("image", png_bytes(4, 4)), part("prompt", "redo")],
+        vec![
+            png_part("image", png_bytes(4, 4)),
+            png_part("mask", png_bytes(4, 4)),
+            part("prompt", "inpaint"),
+        ],
+    ] {
+        let (status, body) = edits(&app, &parts).await;
+        assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{body}");
+        assert_eq!(body["error"]["code"], "conditioning_unsupported", "{body}");
+        assert!(
+            body["error"]["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("init_image")),
+            "{body}"
+        );
+    }
+}
+
 /// Non-PNG `image` bytes (magic sniff) are a 400 — the declared content
 /// type is not trusted.
 #[tokio::test]
@@ -891,7 +949,7 @@ async fn edits_vae_clip_unknown_is_404_and_stub_is_501() {
     let _slot = SLOT_LOCK.lock().await;
     let mut catalog = catalog_with(&[sd_entry("comfy:f.safetensors")]);
     catalog.data.push(vae_entry("comfy:vae/vae.safetensors"));
-    let app = app_with(catalog, None).await;
+    let app = app_with_sd(catalog, None, Arc::new(honkbox_sd_core::StubPipeline)).await;
     let image = || png_part("image", png_bytes(4, 4));
     let (status, body) = edits(
         &app,

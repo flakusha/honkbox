@@ -1093,66 +1093,6 @@ impl LlamaCppLlm {
         })
     }
 
-    /// Vision prefill (mtmd): decode the request's image attachments into
-    /// bitmaps, tokenize the marker-bearing prompt into text+image chunks,
-    /// and evaluate them into `ctx` (logits left on the final token, so
-    /// sampling starts immediately). Returns the KV position after the
-    /// prompt. Requires an mmproj projector; image content on a text-only
-    /// model is the explicit [`LlmError::Vision`] refusal — never a
-    /// flattened or silently dropped image (`REQ-8`).
-    #[cfg(feature = "vision")]
-    fn eval_images(
-        &self,
-        ctx: &mut LlamaContext<'_>,
-        prompt: &str,
-        req: &ChatRequest,
-    ) -> Result<(i32, usize, u64), LlmError> {
-        validate_vision_input(self.mtmd.is_some(), req)?;
-        let Some(mtmd) = self.mtmd.as_ref() else {
-            // The gate above guarantees `Some` here; this arm keeps the
-            // compiler happy without a panic path.
-            return Err(LlmError::Vision(VISION_REFUSAL.to_owned()));
-        };
-        let mut mtmd = mtmd
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut bitmaps = Vec::new();
-        for message in &req.messages {
-            for image in &message.images {
-                if image.is_empty() {
-                    return Err(LlmError::InvalidRequest(
-                        "empty image attachment".to_owned(),
-                    ));
-                }
-                // `from_buf` sniffs the container format (stb_image);
-                // a client-sent payload the projector cannot decode is a
-                // request problem, not a server one.
-                bitmaps.push(MtmdBitmap::from_buf(&mtmd, &image.bytes).map_err(|e| {
-                    LlmError::InvalidRequest(format!("image attachment not decodable: {e}"))
-                })?);
-            }
-        }
-        let refs: Vec<&MtmdBitmap> = bitmaps.iter().collect();
-        // `add_special = true` matches the text path's `AddBos::Always`;
-        // `parse_special = true` so chat-template specials in the rendered
-        // prompt tokenize as specials, exactly as `str_to_token` did.
-        let text = MtmdInputText::new(prompt, true, true);
-        let mut chunks = MtmdInputChunks::new();
-        mtmd.tokenize(&text, &refs, &mut chunks)
-            .map_err(|e| LlmError::Tokenizer(format!("vision tokenize failed: {e:?}")))?;
-        let mut n_past = 0i32;
-        let n_batch = i32::try_from(ctx.n_batch()).unwrap_or(i32::MAX);
-        let projector_start = Instant::now();
-        mtmd.eval_chunks(ctx, &chunks, 0, 0, n_batch, true, &mut n_past)
-            .map_err(|e| LlmError::Context(format!("vision eval failed: {e:?}")))?;
-        let projector_ms = duration_ms(projector_start.elapsed()).max(1);
-        Ok((
-            n_past,
-            usize::try_from(n_past).unwrap_or(usize::MAX),
-            projector_ms,
-        ))
-    }
-
     /// Non-`vision` build: every image request is the explicit refusal
     /// (feature documented in `Cargo.toml`; no image is ever flattened or
     /// dropped silently).
@@ -1269,26 +1209,44 @@ impl LlamaCppLlm {
                     let restore_micros =
                         u64::try_from(restore_start.elapsed().as_micros()).unwrap_or(u64::MAX);
                     if copied == state.len() {
-                        // Restoring sequence state does not restore logits:
-                        // decode the final prompt token so row 0 holds them.
+                        // Restoring sequence state does not restore logits, so
+                        // the final prompt token must be decoded again — but
+                        // the restore already holds the cache cell for that
+                        // position, and `llama_decode` rejects a batch that
+                        // does not continue the cache
+                        // (`seq_pos_min == seq_pos_max + 1`, llama-batch.cpp).
+                        // Drop just that one cell (`[p0, p1)` range removal)
+                        // so the re-decode lands on the next free position.
                         let last = prompt_tokens.len().saturating_sub(1);
-                        Self::decode_span(ctx, &prompt_tokens[last..], last)?;
-                        let (hits, misses) = (store.hits(), store.misses());
-                        return Ok(prefill_outcome(
-                            i32::try_from(prompt_tokens.len()).unwrap_or(i32::MAX),
-                            1,
-                            prompt_tokens,
-                            PrefillReport {
-                                prefix_hit: true,
-                                hits,
-                                misses,
-                                restore_micros,
-                                ..PrefillReport::default()
-                            },
-                        ));
+                        let dropped = u32::try_from(last)
+                            .ok()
+                            .and_then(|p0| p0.checked_add(1).map(|p1| (p0, p1)))
+                            .is_some_and(|(p0, p1)| {
+                                ctx.clear_kv_cache_seq(Some(0), Some(p0), Some(p1))
+                                    .unwrap_or(false)
+                            });
+                        if dropped {
+                            Self::decode_span(ctx, &prompt_tokens[last..], last)?;
+                            let (hits, misses) = (store.hits(), store.misses());
+                            return Ok(prefill_outcome(
+                                i32::try_from(prompt_tokens.len()).unwrap_or(i32::MAX),
+                                1,
+                                prompt_tokens,
+                                PrefillReport {
+                                    prefix_hit: true,
+                                    hits,
+                                    misses,
+                                    restore_micros,
+                                    ..PrefillReport::default()
+                                },
+                            ));
+                        }
+                        // The cache refused the narrow removal: clear the
+                        // sequence and prefill in full instead (a miss).
                     }
-                    // A partial restore is a silent corruption risk: drop
-                    // what it wrote before the full decode (report as a miss).
+                    // A partial restore — or a hit whose last cell could not
+                    // be removed — is a silent corruption risk: drop what it
+                    // wrote before the full decode (reported as a miss).
                     let _ = ctx.clear_kv_cache_seq(Some(0), None, None);
                 }
                 let decode_start = Instant::now();

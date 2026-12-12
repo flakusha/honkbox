@@ -88,6 +88,7 @@ export function mountVoice(host: HTMLElement): void {
   // backend's voice set; empty when that backend cannot enumerate voices).
   // Left empty = backend default voice.
   const voice = document.createElement("select");
+  voice.setAttribute("aria-label", "voice");
   voice.append(new Option("voice (default)", ""));
   fetch("/v1/audio/voices")
     .then((res) => (res.ok ? res.json() : { data: [] }))

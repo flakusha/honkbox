@@ -8,13 +8,14 @@ import type {
   ModelCapabilities,
   ModelCatalog,
   ModelCatalogEntry,
-  Pill,
 } from "./gen/api-types";
 
 import { errMessage, httpJson, humanBytes, jsonInit, num } from "./util";
 
-const PILL_COLOR: Record<Pill, string> = { ok: "#1a7f37", slow: "#9a6700", fail: "#cf222e" };
-const PILL_LABEL: Record<Pill, string> = { ok: "fits", slow: "tight", fail: "over" };
+// Keyed loosely: a server-side enum addition renders its raw value instead of
+// a blank pill (the union type cannot be trusted at runtime).
+const PILL_COLOR: Record<string, string> = { ok: "#1a7f37", slow: "#9a6700", fail: "#cf222e" };
+const PILL_LABEL: Record<string, string> = { ok: "fits", slow: "tight", fail: "over" };
 
 function baseName(path: string): string {
   const idx = path.lastIndexOf("/");
@@ -60,8 +61,8 @@ function curatedRow(
 ): HTMLElement {
   const row = el("div");
   if (entry.local?.pill != null) {
-    const pill = el("span", PILL_LABEL[entry.local.pill]);
-    pill.style.color = PILL_COLOR[entry.local.pill];
+    const pill = el("span", PILL_LABEL[entry.local.pill] ?? entry.local.pill);
+    pill.style.color = PILL_COLOR[entry.local.pill] ?? "";
     pill.style.fontWeight = "600";
     row.append(pill, " ");
   }

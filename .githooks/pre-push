@@ -6,21 +6,34 @@
 # POSIX sh so `sh -n .githooks/pre-push` passes cleanly.
 set -u
 
-# Range being pushed: everything not yet on the remote.
+# Ranges being pushed: everything not yet on the remote.
 # stdin lines: <local-ref> <local-oid> <remote-ref> <remote-oid>
-local=""
-range=""
+# Every pushed ref contributes a range and the union is gated, so a
+# multi-ref push cannot smuggle one ref past the gates. A deletion
+# (all-zero local oid) contributes no range but must not skip the gates
+# of the refs pushed alongside it.
+zero=0000000000000000000000000000000000000000
+# New remote ref: the whole branch is new, diff it against the empty tree.
+empty_tree=$(git hash-object -t tree /dev/null)
+ranges=""
 while read -r lref loid rref roid; do
-  local="$loid"
-  range="$roid..$loid"
+  [ "$loid" = "$zero" ] && continue
+  if [ "$roid" = "$zero" ]; then
+    ranges="$ranges $empty_tree..$loid"
+  else
+    ranges="$ranges $roid..$loid"
+  fi
 done
-# Pushing a deletion or nothing: nothing to check.
-[ -n "$local" ] || exit 0
-[ "$local" != "0000000000000000000000000000000000000000" ] || exit 0
+# Pushing only deletions, or nothing: nothing to check.
+[ -n "$ranges" ] || exit 0
 
 failures=0
 
-changed() { git diff --name-only "$range" -- "$@"; }
+changed() {
+  for r in $ranges; do
+    git diff --name-only "$r" -- "$@"
+  done
+}
 
 # --- tsc: whole-project typecheck (~5-10 s) -------------------------------
 if [ -n "$(changed '*.ts' '*.tsx')" ]; then

@@ -43,7 +43,7 @@ use honkbox_residency::{Capacities, Committed, ResourceSnapshot};
 /// Known route labels (bounded cardinality); parameterized control routes
 /// collapse to their template, everything else counts under `"other"` so
 /// arbitrary fallback paths cannot explode the series set.
-const ROUTES: [&str; 43] = [
+const ROUTES: [&str; 94] = [
     "/health",
     "/api/version",
     "/v1/openapi.json",
@@ -87,6 +87,64 @@ const ROUTES: [&str; 43] = [
     "/v1/jobs/records",
     "/v1/jobs/records/{id}",
     "/v1/jobs/{id}/replay",
+    // models_runtime
+    "/v1/models/fit",
+    "/v1/models/{slug}",
+    "/v1/models/{slug}/fit",
+    "/v1/catalog/provenance/refresh",
+    "/v1/model-catalog/search",
+    "/v1/model-catalog/{source}/{id}",
+    "/v1/mesh/reroute",
+    // generation
+    "/v1/rerank",
+    "/v1/rerank/",
+    "/v1/embeddings",
+    "/v1/tokenize",
+    "/v1/rag/ingest",
+    "/v1/rag/query",
+    "/v1/rag/eval",
+    "/v1/rag/indexes/{id}",
+    "/v1/image-ops",
+    "/v1/images/caption",
+    "/v1/commands",
+    "/v1/commands/plan",
+    "/v1/images/generations",
+    "/v1/jobs/comfyui",
+    "/v1/jobs/openscad",
+    "/v1/scene-specs/plan",
+    "/v1/texture-postprocess",
+    "/v1/shader-validate",
+    "/v1/recognize",
+    // specials
+    "/v1/jobs",
+    "/v1/jobs/{id}",
+    "/v1/jobs/{id}/cancel",
+    "/v1/events",
+    "/v1/chat/websocket",
+    "/v1/systemone",
+    "/v1/audio/transcriptions",
+    "/v1/audio/translations",
+    "/v1/audio/diarize",
+    "/v1/images/edits",
+    // tools_audio
+    "/v1/fizgig/train",
+    "/v1/fizgig/jobs/{id}",
+    "/v1/fizgig/jobs/{id}/cancel",
+    "/v1/asset-packs/fetch",
+    "/v1/audio/speech",
+    "/v1/audio/voices",
+    "/v1/jobs/location-panorama",
+    "/v1/ocr/ingest",
+    // blocks
+    "/v1/blocks",
+    "/v1/scenarios",
+    "/v1/blocks/{id}",
+    "/v1/blocks/{id}/{version}",
+    "/v1/scenarios/{id}/{version}",
+    // health_downloads
+    "/v1/content-urls",
+    // apps_ui
+    "/comfyui/start",
 ];
 
 /// Status codes tracked verbatim; any other code counts under `"other"`.
@@ -441,72 +499,135 @@ static GC_ENTRIES: LazyLock<[AtomicU64; GC_REASON_SLOTS]> =
 static LOAD_DURATION: LazyLock<[Histogram; KIND_SLOTS]> =
     LazyLock::new(|| [const { Histogram::new() }; KIND_SLOTS]);
 
-/// Request route label for a raw URI path: the path itself for known
-/// routes, the template for parameterized routes, and `"other"` for
-/// anything else (fallback hits, escapes, probes). Dynamic ids and file
-/// names never reach a label.
+/// True when `path` is `prefix` followed by exactly one non-empty
+/// segment (no further slashes).
 fn has_single_id(path: &str, prefix: &str) -> bool {
     path.strip_prefix(prefix)
         .is_some_and(|rest| !rest.is_empty() && !rest.contains('/'))
 }
 
+/// Request route label for a raw URI path: the path itself for known
+/// routes, the template for parameterized routes, and `"other"` for
+/// anything else (fallback hits, escapes, probes). Dynamic ids and file
+/// names never reach a label.
 pub(crate) fn route_label(path: &str) -> &'static str {
     ROUTES
         .iter()
         .find(|route| **route == path)
         .copied()
-        .or_else(|| {
-            if path.starts_with("/v1/models/") && path.ends_with("/unload") {
-                Some("/v1/models/{slug}/unload")
-            } else if path.starts_with("/api/models/unload/") {
-                Some("/api/models/unload/{model}")
-            } else if path.starts_with("/v1/apps/") && path.ends_with("/start") {
-                Some("/v1/apps/{id}/start")
-            } else if path.starts_with("/v1/apps/") && path.ends_with("/stop") {
-                Some("/v1/apps/{id}/stop")
-            } else if has_single_id(path, "/v1/apps/") {
-                Some("/v1/apps/{id}")
-            } else if path.starts_with("/comfyui/history/") {
-                Some("/comfyui/history/{id}")
-            } else if has_single_id(path, "/v1/presets/") {
-                Some("/v1/presets/{id}")
-            } else if has_single_id(path, "/v1/external-tools/") {
-                Some("/v1/external-tools/{id}")
-            } else if has_single_id(path, "/v1/downloads/") {
-                Some("/v1/downloads/{id}")
-            } else if has_single_id(path, "/v1/jobs/records/") {
-                Some("/v1/jobs/records/{id}")
-            } else if path
-                .strip_prefix("/v1/artifacts/")
-                .and_then(|rest| rest.strip_suffix("/bytes"))
-                .is_some_and(|id| !id.is_empty() && !id.contains('/'))
-            {
-                Some("/v1/artifacts/{id}/bytes")
-            } else if path
-                .strip_prefix("/v1/jobs/")
-                .and_then(|rest| rest.strip_suffix("/bundle.zip"))
-                .is_some_and(|id| !id.is_empty() && !id.contains('/'))
-            {
-                Some("/v1/jobs/{id}/bundle.zip")
-            } else if path
-                .strip_prefix("/v1/jobs/")
-                .and_then(|rest| rest.strip_suffix("/replay"))
-                .is_some_and(|id| !id.is_empty() && !id.contains('/'))
-            {
-                Some("/v1/jobs/{id}/replay")
-            } else if path
-                .strip_prefix("/v1/jobs/")
-                .and_then(|rest| rest.split_once("/content/"))
-                .is_some_and(|(id, name)| {
-                    !id.is_empty() && !id.contains('/') && !name.is_empty() && !name.contains('/')
-                })
-            {
-                Some("/v1/jobs/{id}/content/{name}")
-            } else {
-                None
-            }
-        })
+        .or_else(|| template_route(path))
+        .or_else(|| dynamic_route(path))
         .unwrap_or("other")
+}
+
+/// Template route for a parameterized path: the registered template of the
+/// matched shape, `None` when the path matches no dynamic route.
+fn template_route(path: &str) -> Option<&'static str> {
+    if path.starts_with("/v1/models/") && path.ends_with("/unload") {
+        Some("/v1/models/{slug}/unload")
+    } else if path.starts_with("/api/models/unload/") {
+        Some("/api/models/unload/{model}")
+    } else if path.starts_with("/v1/apps/") && path.ends_with("/start") {
+        Some("/v1/apps/{id}/start")
+    } else if path.starts_with("/v1/apps/") && path.ends_with("/stop") {
+        Some("/v1/apps/{id}/stop")
+    } else if has_single_id(path, "/v1/apps/") {
+        Some("/v1/apps/{id}")
+    } else if path.starts_with("/comfyui/history/") {
+        Some("/comfyui/history/{id}")
+    } else if has_single_id(path, "/v1/presets/") {
+        Some("/v1/presets/{id}")
+    } else if has_single_id(path, "/v1/external-tools/") {
+        Some("/v1/external-tools/{id}")
+    } else if has_single_id(path, "/v1/downloads/") {
+        Some("/v1/downloads/{id}")
+    } else if has_single_id(path, "/v1/jobs/records/") {
+        Some("/v1/jobs/records/{id}")
+    } else if path
+        .strip_prefix("/v1/artifacts/")
+        .and_then(|rest| rest.strip_suffix("/bytes"))
+        .is_some_and(|id| !id.is_empty() && !id.contains('/'))
+    {
+        Some("/v1/artifacts/{id}/bytes")
+    } else if path
+        .strip_prefix("/v1/jobs/")
+        .and_then(|rest| rest.strip_suffix("/bundle.zip"))
+        .is_some_and(|id| !id.is_empty() && !id.contains('/'))
+    {
+        Some("/v1/jobs/{id}/bundle.zip")
+    } else if path
+        .strip_prefix("/v1/jobs/")
+        .and_then(|rest| rest.strip_suffix("/replay"))
+        .is_some_and(|id| !id.is_empty() && !id.contains('/'))
+    {
+        Some("/v1/jobs/{id}/replay")
+    } else if path
+        .strip_prefix("/v1/jobs/")
+        .and_then(|rest| rest.split_once("/content/"))
+        .is_some_and(|(id, name)| {
+            !id.is_empty() && !id.contains('/') && !name.is_empty() && !name.contains('/')
+        })
+    {
+        Some("/v1/jobs/{id}/content/{name}")
+    } else {
+        None
+    }
+}
+
+/// Template route for the remaining dynamic shapes: models, jobs, fizgig
+/// jobs, blocks, scenarios, rag indexes and the model catalog.
+fn dynamic_route(path: &str) -> Option<&'static str> {
+    if path.starts_with("/v1/models/") && path.ends_with("/fit") {
+        Some("/v1/models/{slug}/fit")
+    } else if has_single_id(path, "/v1/models/") {
+        Some("/v1/models/{slug}")
+    } else if path
+        .strip_prefix("/v1/jobs/")
+        .and_then(|rest| rest.strip_suffix("/cancel"))
+        .is_some_and(|id| !id.is_empty() && !id.contains('/'))
+    {
+        Some("/v1/jobs/{id}/cancel")
+    } else if has_single_id(path, "/v1/jobs/") {
+        Some("/v1/jobs/{id}")
+    } else if path
+        .strip_prefix("/v1/fizgig/jobs/")
+        .and_then(|rest| rest.strip_suffix("/cancel"))
+        .is_some_and(|id| !id.is_empty() && !id.contains('/'))
+    {
+        Some("/v1/fizgig/jobs/{id}/cancel")
+    } else if has_single_id(path, "/v1/fizgig/jobs/") {
+        Some("/v1/fizgig/jobs/{id}")
+    } else if path
+        .strip_prefix("/v1/blocks/")
+        .and_then(|rest| rest.split_once('/'))
+        .is_some_and(|(id, version)| {
+            !id.is_empty() && !version.is_empty() && !version.contains('/')
+        })
+    {
+        Some("/v1/blocks/{id}/{version}")
+    } else if has_single_id(path, "/v1/blocks/") {
+        Some("/v1/blocks/{id}")
+    } else if path
+        .strip_prefix("/v1/scenarios/")
+        .and_then(|rest| rest.split_once('/'))
+        .is_some_and(|(id, version)| {
+            !id.is_empty() && !version.is_empty() && !version.contains('/')
+        })
+    {
+        Some("/v1/scenarios/{id}/{version}")
+    } else if has_single_id(path, "/v1/rag/indexes/") {
+        Some("/v1/rag/indexes/{id}")
+    } else if path
+        .strip_prefix("/v1/model-catalog/")
+        .and_then(|rest| rest.split_once('/'))
+        .is_some_and(|(source, id)| {
+            !source.is_empty() && !source.contains('/') && !id.is_empty() && !id.contains('/')
+        })
+    {
+        Some("/v1/model-catalog/{source}/{id}")
+    } else {
+        None
+    }
 }
 
 fn route_slot(route: &str) -> usize {

@@ -241,13 +241,20 @@ pub(super) fn reject_unhonored_conditioning(
     } else {
         return None;
     };
-    Some(super::openai_error_response(
+    Some(conditioning_unsupported_response(field, backend_id))
+}
+
+/// The one honest 501 for conditioning a pipeline refuses: the pre-flight
+/// guard, the generation path and the edit route answer the same named
+/// `conditioning_unsupported` shape.
+pub(super) fn conditioning_unsupported_response(field: &str, backend_id: &str) -> Response {
+    super::openai_error_response(
         StatusCode::NOT_IMPLEMENTED,
         format!(
             "{field} is accepted and validated but not applied: the configured {backend_id:?} pipeline ignores it — the request is refused rather than rendered without it"
         ),
         Some("conditioning_unsupported"),
-    ))
+    )
 }
 /// Resolve the optional hires-fix upscaler slug, mirroring
 /// `resolve_controlnet`: alias-or-slug against the catalog with
@@ -451,9 +458,10 @@ pub(super) enum GenerateFailure {
     Failed(String),
 }
 
-/// Generation-route failure: the shared `GenerateFailure` has no case for
-/// conditioning a pipeline refuses, so this typed form keeps that answer out
-/// of the generic 500 path without changing the edit-route contract.
+/// Route failure for the image routes: the shared `GenerateFailure` has no
+/// case for conditioning a pipeline refuses, so this typed form keeps that
+/// answer out of the generic 500 path — a named 501 `conditioning_unsupported`
+/// on both `/v1/images/generations` and `/v1/images/edits`.
 pub(super) enum GenerationFailure {
     Cancelled,
     Failed(String),
@@ -471,7 +479,7 @@ impl GenerationFailure {
         }
     }
 
-    /// Keeps the edit-route wrapper's `GenerateFailure` signature intact.
+    /// Keeps the untyped byte wrapper's `GenerateFailure` signature intact.
     fn into_generate_failure(self) -> GenerateFailure {
         match self {
             Self::Cancelled => GenerateFailure::Cancelled,
@@ -553,8 +561,9 @@ pub(super) async fn generate_image_bytes_typed(
         .map(|pair| pair.final_bytes)
 }
 
-/// Edit-route helper: returns both the requested final and (for lossy JPEG)
-/// the lossless PNG master encoded from the same borrowed RGBA8 buffer.
+/// Untyped helper for `generate_image_bytes`: returns both the requested
+/// final and (for lossy JPEG) the lossless PNG master encoded from the same
+/// borrowed RGBA8 buffer.
 pub(super) async fn generate_image_pair(
     pipeline: std::sync::Arc<dyn honkbox_sd_core::SdPipeline>,
     txt2img: honkbox_sd_core::Txt2ImgRequest,
@@ -1195,14 +1204,7 @@ pub(crate) async fn post_images_generations(
             Ok(pair) => (pair.final_bytes, pair.master_png),
             Err(GenerationFailure::UnsupportedConditioning(field)) => {
                 return with_job_id(
-                    super::openai_error_response(
-                        StatusCode::NOT_IMPLEMENTED,
-                        format!(
-                            "{field} is accepted and validated but not applied: the configured {:?} pipeline ignores it — the request is refused rather than rendered without it",
-                            pipeline.backend_id()
-                        ),
-                        Some("conditioning_unsupported"),
-                    ),
+                    conditioning_unsupported_response(field, pipeline.backend_id()),
                     job.id(),
                 );
             }

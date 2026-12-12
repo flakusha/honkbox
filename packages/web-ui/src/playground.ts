@@ -49,6 +49,7 @@ export function mountPlayground(host: HTMLElement): void {
   const status = el("p", "loading catalog…");
   let catalogOk = false;
   const modelSelect = el("select");
+  modelSelect.setAttribute("aria-label", "model");
   // Ids of catalog entries declaring `capabilities.vision` (REQ-8): the
   // composer's image-attach affordance tracks the selected model's
   // declared support.

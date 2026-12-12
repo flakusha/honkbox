@@ -68,6 +68,9 @@ impl SileroVad {
         let mut state = vec![0.0f32; 2 * 128];
         let mut spans = Vec::new();
         let mut open: Option<u32> = None;
+        // The exact resampled duration in ms. The last chunk is zero-padded,
+        // so a frame timestamp never exceeds it.
+        let total_ms = (audio.len() as u64 * 1000 / u64::from(SAMPLE_RATE)) as u32;
         let mut chunks = audio.chunks(WINDOW).enumerate();
         while let Some((idx, chunk)) = chunks.next() {
             let mut window = vec![0.0f32; WINDOW];
@@ -99,7 +102,9 @@ impl SileroVad {
                 return Err(VadError::Format("unexpected vad state shape".into()));
             }
             state = next;
-            let t = idx as u32 * 32; // 512 samples @16 kHz = 32 ms
+            // 512 samples @16 kHz = 32 ms; the zero-padded tail cannot push a
+            // frame past the resampled audio duration.
+            let t = (idx as u32 * 32).min(total_ms);
             if prob >= THRESHOLD {
                 if open.is_none() {
                     open = Some(t);
@@ -112,10 +117,9 @@ impl SileroVad {
             }
         }
         if let Some(start) = open.take() {
-            let total = (audio.len() as u64 * 1000 / u64::from(SAMPLE_RATE)) as u32;
             spans.push(VadSpan {
                 start_ms: start,
-                end_ms: total,
+                end_ms: total_ms,
             });
         }
         Ok(spans)

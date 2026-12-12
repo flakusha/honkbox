@@ -19,8 +19,9 @@ use salvo::prelude::{Depot, Json, Request, Response};
 
 use super::chat_prep::{admit_then_register, with_job_id};
 use super::images_generate::{
-    GenerateFailure, generate_image_pair, image_scheduler_name,
-    write_generation_bundle_strict_with_media, write_generation_bundle_with_media,
+    GenerationFailure, conditioning_unsupported_response, generate_image_pair_typed,
+    image_scheduler_name, write_generation_bundle_strict_with_media,
+    write_generation_bundle_with_media,
 };
 use super::images_inputs::{
     DeliveryMode, parse_output_format, resolve_loras, resolve_vae_clip, validate_prompt_safety,
@@ -280,13 +281,15 @@ fn set_edit_field(edit: &mut ImageEditUpload, name: &str, text: &str) -> Result<
 /// [`resolve_loras`] as `generations` — max 2, strength `[-2, 2]`
 /// reject-not-clamp, catalog lookup, single directory — with license notes
 /// surfaced as response `warnings` and the resolved slugs/strengths recorded
-/// in the bundle sidecar. The stub
-/// backend honestly ignores image inputs, so its pixels never depend on
-/// the upload; tests cover the wire/validation paths. Errors are `OpenAI`
+/// in the bundle sidecar. A pipeline that
+/// cannot apply the edit (the stub refuses image inputs) answers the named
+/// 501 `conditioning_unsupported`, never a plain txt2img render; tests cover
+/// the wire/validation paths. Errors are `OpenAI`
 /// envelopes: 400 (missing image/prompt, non-PNG bytes, bad
 /// `strength`/`size`/`recipe`/`output_format`/`output_compression`/`loras`
 /// fields), 404
-/// unknown model, 429 busy, 500 staging or generation failure. `X-Honkbox-Delivery:
+/// unknown model, 429 busy, 501 conditioning the pipeline refuses,
+/// 500 staging or generation failure. `X-Honkbox-Delivery:
 /// artifact` stores the image in the artifact registry and answers descriptors,
 /// `bundle` and `job_id` instead of base64; `inline` (default) keeps the
 /// historical base64 `data` response.
@@ -604,7 +607,7 @@ pub(crate) async fn post_images_edits(
     let engine_version = honkbox_sd_core::engine_version_for(backend_id);
     let init_image_sha256 = crate::jobs::media_manifest::sha256_hex(&image_bytes);
     let started = Instant::now();
-    let generated = generate_image_pair(
+    let generated = generate_image_pair_typed(
         pipeline,
         honkbox_sd_core::Txt2ImgRequest {
             prompt: prompt.clone(),
@@ -649,12 +652,22 @@ pub(crate) async fn post_images_edits(
     }
     let (bytes, master_png) = match generated {
         Ok(pair) => (pair.final_bytes, pair.master_png),
+        // A pipeline that cannot apply what the edit asked for (the stub
+        // refuses image inputs) answers the named 501 — never a plain
+        // txt2img render and never a generic 500.
+        Err(GenerationFailure::UnsupportedConditioning(field)) => {
+            return with_job_id(
+                conditioning_unsupported_response(field, backend_id),
+                job.id(),
+            );
+        }
         Err(failure) => {
             // `Cancelled` cannot happen with a never-set flag; the arm
             // keeps the match exhaustive without inventing a success.
             let message = match failure {
-                GenerateFailure::Failed(message) => message,
-                GenerateFailure::Cancelled => String::from("generation cancelled"),
+                GenerationFailure::Failed(message) => message,
+                GenerationFailure::Cancelled => String::from("generation cancelled"),
+                GenerationFailure::UnsupportedConditioning(field) => field,
             };
             return with_job_id(
                 openai_error_response(

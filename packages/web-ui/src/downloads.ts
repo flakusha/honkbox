@@ -26,25 +26,23 @@ function progress(state: DownloadState): string {
   return `${humanBytes(done)} / ${humanBytes(total)}${pct}`;
 }
 
-// Safe optional-field accessor: the server may expose enrichment fields
-// (failure_class, verification_state, …) before gen/api-types.ts is
-// regenerated, so they are read through a guarded record view instead of
-// untyped property access. `tsc --noEmit` stays clean either way.
-function optField(state: DownloadState, key: string): string | null {
-  const value = (state as unknown as Record<string, unknown>)[key];
-  return typeof value === "string" && value.length > 0 ? value : null;
-}
-
 // One-line enrichment summary for a download row (only present fields).
+// The fields are typed optionals on DownloadState, so they are read
+// directly: a renamed server enum surfaces in `tsc` instead of silently
+// blanking the row.
 function enrichment(state: DownloadState): string | null {
-  const parts = [
-    optField(state, "failure_class"),
-    optField(state, "verification_state"),
-    optField(state, "refresh_outcome"),
-    optField(state, "resumable_reason"),
-    optField(state, "already_present_reason"),
-  ]
-    .filter((part) => part !== null);
+  const parts: string[] = [];
+  for (
+    const part of [
+      state.failure_class,
+      state.verification_state,
+      state.refresh_outcome,
+      state.resumable_reason,
+      state.already_present_reason,
+    ]
+  ) {
+    if (typeof part === "string" && part.length > 0) parts.push(part);
+  }
 
   return parts.length === 0 ? null : parts.join(" · ");
 }
@@ -81,6 +79,7 @@ export function mountDownloads(host: HTMLElement): DownloadsPanel {
   file.placeholder = "file path in repo";
   file.required = true;
   const kind = el("select");
+  kind.setAttribute("aria-label", "kind");
   for (const value of KINDS) {
     const option = el("option", value);
     option.value = value;

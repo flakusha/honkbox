@@ -531,7 +531,9 @@ fn llm_category(path: &Path, rel: &str) -> String {
 
 /// Category for a file in the `huggingface_hub` cache layout
 /// `hub/models--<owner>--<name>/snapshots/<sha>/...`: the decoded repo id
-/// (`<owner>/<name>`, `--` decoded to `/`). `None` for any other layout.
+/// (`<owner>/<name>`; only the first `--` after `models--` separates owner
+/// from name, so a name that contains `--` stays intact). `None` for any
+/// other layout.
 fn hf_repo_category(rel: &str) -> Option<String> {
     let segs: Vec<&str> = rel.split('/').collect();
     let idx = segs.iter().position(|s| s.starts_with("models--"))?;
@@ -543,10 +545,13 @@ fn hf_repo_category(rel: &str) -> Option<String> {
         return None;
     }
     let repo = segs[idx].strip_prefix("models--")?;
-    if repo.is_empty() {
+    // `owner--name`: only the first `--` separates owner from name, so a
+    // name that contains `--` stays intact.
+    let (owner, name) = repo.split_once("--")?;
+    if owner.is_empty() || name.is_empty() {
         return None;
     }
-    Some(repo.replace("--", "/"))
+    Some(format!("{owner}/{name}"))
 }
 
 /// `true` for a cache-internal dir (`blobs`, `refs`) inside a `models--*`

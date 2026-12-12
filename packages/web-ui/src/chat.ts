@@ -328,8 +328,12 @@ export function mountChatCore(host: HTMLElement, controls: ChatControls): ChatCo
   host.append(list, form);
 
   const history: ChatMessage[] = [];
+  // One turn at a time: a second submit must not start a second generation
+  // over the same history.
+  let inFlight = false;
   form.addEventListener("submit", (ev) => {
     ev.preventDefault();
+    if (inFlight) return;
     const text = input.value.trim();
     const images = [...pendingImages];
     // Text alone or images alone ("describe this") — never both empty.
@@ -365,12 +369,25 @@ export function mountChatCore(host: HTMLElement, controls: ChatControls): ChatCo
       reply.textContent = `error: ${err instanceof Error ? err.message : err}`;
     };
 
-    stream(model, history, append, params).then(finish).catch((err: unknown) => {
-      // Never re-run the whole generation over partial output: it doubles GPU
-      // work and replaces what the user is already reading.
-      if (streamed) return fail(err);
-      post(model, history, params).then(finish).catch(fail);
-    });
+    inFlight = true;
+    send.disabled = true;
+    const release = (): void => {
+      inFlight = false;
+      send.disabled = false;
+    };
+
+    stream(model, history, append, params)
+      .then(finish)
+      .catch(async (err: unknown) => {
+        // Never re-run the whole generation over partial output: it doubles GPU
+        // work and replaces what the user is already reading.
+        if (streamed) {
+          fail(err);
+          return;
+        }
+        await post(model, history, params).then(finish).catch(fail);
+      })
+      .finally(release);
   });
 
   return { refreshAttach };

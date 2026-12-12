@@ -360,7 +360,7 @@ const EXPECTED_FAMILIES: [&str; 29] = [
 
 /// Independent copy of the closed route vocabulary: drift in `ROUTES` must
 /// fail this golden, not silently update it.
-const EXPECTED_ROUTES: [&str; 43] = [
+const EXPECTED_ROUTES: [&str; 94] = [
     "/health",
     "/api/version",
     "/v1/openapi.json",
@@ -404,6 +404,64 @@ const EXPECTED_ROUTES: [&str; 43] = [
     "/v1/jobs/{id}/replay",
     "/v1/jobs/records",
     "/v1/jobs/records/{id}",
+    // models_runtime
+    "/v1/models/fit",
+    "/v1/models/{slug}",
+    "/v1/models/{slug}/fit",
+    "/v1/catalog/provenance/refresh",
+    "/v1/model-catalog/search",
+    "/v1/model-catalog/{source}/{id}",
+    "/v1/mesh/reroute",
+    // generation
+    "/v1/rerank",
+    "/v1/rerank/",
+    "/v1/embeddings",
+    "/v1/tokenize",
+    "/v1/rag/ingest",
+    "/v1/rag/query",
+    "/v1/rag/eval",
+    "/v1/rag/indexes/{id}",
+    "/v1/image-ops",
+    "/v1/images/caption",
+    "/v1/commands",
+    "/v1/commands/plan",
+    "/v1/images/generations",
+    "/v1/jobs/comfyui",
+    "/v1/jobs/openscad",
+    "/v1/scene-specs/plan",
+    "/v1/texture-postprocess",
+    "/v1/shader-validate",
+    "/v1/recognize",
+    // specials
+    "/v1/jobs",
+    "/v1/jobs/{id}",
+    "/v1/jobs/{id}/cancel",
+    "/v1/events",
+    "/v1/chat/websocket",
+    "/v1/systemone",
+    "/v1/audio/transcriptions",
+    "/v1/audio/translations",
+    "/v1/audio/diarize",
+    "/v1/images/edits",
+    // tools_audio
+    "/v1/fizgig/train",
+    "/v1/fizgig/jobs/{id}",
+    "/v1/fizgig/jobs/{id}/cancel",
+    "/v1/asset-packs/fetch",
+    "/v1/audio/speech",
+    "/v1/audio/voices",
+    "/v1/jobs/location-panorama",
+    "/v1/ocr/ingest",
+    // blocks
+    "/v1/blocks",
+    "/v1/scenarios",
+    "/v1/blocks/{id}",
+    "/v1/blocks/{id}/{version}",
+    "/v1/scenarios/{id}/{version}",
+    // health_downloads
+    "/v1/content-urls",
+    // apps_ui
+    "/comfyui/start",
 ];
 const EXPECTED_CODES: [&str; 7] = ["200", "400", "404", "415", "429", "500", "503"];
 

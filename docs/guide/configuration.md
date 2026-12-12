@@ -350,9 +350,9 @@ The `kind` label is FOUR disjoint namespaces that must not be joined:
 
 | Namespace | Size | Closed set defined at |
 | --- | --- | --- |
-| model (`api-types::ModelKind`) | 17 | `metrics.rs:127-145` (`KIND_LABELS`; enum in `crates/api-types`) |
+| model (`api-types::ModelKind`) | 17 | `metrics.rs:185-203` (`KIND_LABELS`; enum in `crates/api-types`) |
 | ledger (`ResourceKind`) | 10 | `crates/residency/src/lib.rs:61-119` (`ALL`, `label`) |
-| job (`JobKind`) | 14 | `metrics.rs:150-165` (`JOB_KIND_LABELS`) |
+| job (`JobKind`) | 14 | `metrics.rs:208-223` (`JOB_KIND_LABELS`) |
 | download (`DownloadKind`) | 5 | `crates/server/src/downloads/metrics.rs:7-25` (`KIND_LABELS`, `kind_slot`) |
 
 `embedding` is a model kind while `embed` is the ledger kind, and the `ocr`
@@ -363,12 +363,12 @@ Drift rules when something new is added:
 
 - A new route must enter the `ROUTES` table; a dynamic route also needs a
   `route_label` template arm, or its traffic counts under `other`
-  (`metrics.rs:46-90,448-513`). Unlisted status codes also collapse to
-  `other` (`metrics.rs:92-93`).
+  (`metrics.rs:46-148,513-631`). Unlisted status codes also collapse to
+  `other` (`metrics.rs:151`).
 - A new `ModelKind` or `DownloadKind` needs a `kind_slot` arm; the label
   arrays are the cardinality bound, so series counts stay fixed.
 - A new `JobKind` label is only a string filter in `note_job_started`
-  (`metrics.rs:582`): a caller passing an unlisted string is silently
+  (`metrics.rs:700-704`): a caller passing an unlisted string is silently
   uncounted.
 
 The ledger `reason="committed"` series is the sum of admission-time estimates
