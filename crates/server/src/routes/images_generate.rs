@@ -455,7 +455,7 @@ pub(super) const IMAGE_STEPS: u32 = 20;
 /// of a generic 500.
 pub(super) enum GenerateFailure {
     Cancelled,
-    Failed(String),
+    Failed,
 }
 
 /// Route failure for the image routes: the shared `GenerateFailure` has no
@@ -483,9 +483,7 @@ impl GenerationFailure {
     fn into_generate_failure(self) -> GenerateFailure {
         match self {
             Self::Cancelled => GenerateFailure::Cancelled,
-            Self::Failed(message) | Self::UnsupportedConditioning(message) => {
-                GenerateFailure::Failed(message)
-            }
+            Self::Failed(_) | Self::UnsupportedConditioning(_) => GenerateFailure::Failed,
         }
     }
 }
