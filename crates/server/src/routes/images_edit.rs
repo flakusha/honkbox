@@ -148,7 +148,7 @@ async fn parse_image_edit_upload(req: &mut Request) -> Result<ImageEditUpload, R
         clip: None,
     };
     let payload = req
-        .payload_with_max_size(usize::MAX)
+        .payload_with_max_size(crate::routes::AUDIO_BODY_LIMIT_BYTES)
         .await
         .map_err(|err| bad_edit_multipart(format!("invalid multipart body: {err}")))?
         .clone();
@@ -573,14 +573,16 @@ pub(crate) async fn post_images_edits(
         std::process::id()
     ));
     let staged_mask = edit.mask.is_some();
-    let staging =
-        std::fs::write(&init_path, &image_bytes).and_then(|()| match edit.mask.as_ref() {
-            Some((_, mask_bytes)) => std::fs::write(&mask_path, mask_bytes),
+    let staging = match tokio::fs::write(&init_path, &image_bytes).await {
+        Ok(()) => match edit.mask.as_ref() {
+            Some((_, mask_bytes)) => tokio::fs::write(&mask_path, mask_bytes).await,
             None => Ok(()),
-        });
+        },
+        Err(err) => Err(err),
+    };
     if let Err(err) = staging {
-        let _ = std::fs::remove_file(&init_path);
-        let _ = std::fs::remove_file(&mask_path);
+        let _ = tokio::fs::remove_file(&init_path).await;
+        let _ = tokio::fs::remove_file(&mask_path).await;
         drop(lease);
         return with_job_id(
             openai_error_response(

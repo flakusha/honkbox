@@ -463,7 +463,12 @@ pub(super) async fn run_tree_download(
         Ok(Ok((CommitOutcome::Committed, digests))) => {
             for (rel_path, digest) in rel_paths.iter().zip(&digests) {
                 if let Some(sha) = digest {
-                    super::write_artifact_meta(&dest_root_for_meta.join(rel_path), sha);
+                    let path = dest_root_for_meta.join(rel_path);
+                    let sha = sha.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        super::write_artifact_meta(&path, &sha)
+                    })
+                    .await;
                 }
             }
             discard(&staging);

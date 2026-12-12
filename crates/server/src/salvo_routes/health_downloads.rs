@@ -7,9 +7,10 @@ use salvo::prelude::*;
 use crate::routes::content_urls::ContentUrlRequest;
 use crate::salvo_support;
 
-/// Raw body with a lifted ceiling (salvo's 64 KiB default would truncate).
+/// Bounded body: a download control request is a few hundred bytes; 1 MiB
+/// leaves headroom for long URLs without buffering a 64 MiB payload.
 async fn raw_body(req: &mut Request) -> Result<Vec<u8>, StatusError> {
-    req.payload_with_max_size(64 * 1024 * 1024)
+    req.payload_with_max_size(1024 * 1024)
         .await
         .map(|bytes| bytes.to_vec())
         .map_err(|error| StatusError::bad_request().detail(error.to_string()))

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::fmt;
 use std::path::PathBuf;
@@ -86,6 +86,10 @@ pub enum EnqueueError {
     /// A pre-existing target conflicts with the requested plan and was
     /// preserved (verified digest did not match).
     TargetConflict(String),
+    /// Another live legacy download already owns this destination (same file
+    /// name from a different source or revision); refused so two writers
+    /// never share one `.part`.
+    TargetBusy(String),
     /// Source metadata (repo tree listing) could not be fetched/decoded;
     /// a plan without digests cannot be verified, so it is refused.
     Metadata(String),
@@ -150,6 +154,9 @@ impl fmt::Display for EnqueueError {
                     f,
                     "existing target does not match the requested plan; preserved: {name}"
                 )
+            }
+            Self::TargetBusy(target) => {
+                write!(f, "target is already being downloaded: {target}")
             }
             Self::Metadata(err) => {
                 write!(f, "source metadata unavailable (plan refused): {err}")
@@ -349,6 +356,10 @@ pub struct DownloadManager {
     pub(super) entries: Mutex<HashMap<String, Arc<Mutex<Entry>>>>,
     /// In-flight single-flight identity → id (only identical plans join).
     pub(super) in_flight: Mutex<HashMap<FlightKey, String>>,
+    /// Destinations owned by a live legacy `.part` download. Keyed on the
+    /// target alone so two plans that differ only in source/revision cannot
+    /// interleave writes to one `.part`.
+    pub(super) dest_claims: Mutex<HashSet<PathBuf>>,
     /// Global concurrency cap (2 permits).
     pub(super) sem: Arc<Semaphore>,
     /// Shared HTTP client (rustls; direct connections, no proxy).

@@ -389,7 +389,7 @@ async fn execute_blender_job(
     plan.job_id.clone_from(&job_id);
     let bundle_id = ulid::Ulid::new().to_string();
     let bundle = data_dir.join("jobs").join(&bundle_id);
-    if let Err(err) = std::fs::create_dir_all(&bundle) {
+    if let Err(err) = tokio::fs::create_dir_all(&bundle).await {
         return Err((
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("cannot create the job bundle: {err}"),

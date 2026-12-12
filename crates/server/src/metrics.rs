@@ -496,12 +496,9 @@ pub(crate) fn route_label(path: &str) -> &'static str {
                 Some("/v1/jobs/{id}/replay")
             } else if path
                 .strip_prefix("/v1/jobs/")
-                .and_then(|rest| rest.strip_suffix("/content/"))
-                .is_some_and(|rest| {
-                    let mut parts = rest.split('/');
-                    parts.next().is_some_and(|id| !id.is_empty())
-                        && parts.next().is_some_and(|name| !name.is_empty())
-                        && parts.next().is_none()
+                .and_then(|rest| rest.split_once("/content/"))
+                .is_some_and(|(id, name)| {
+                    !id.is_empty() && !id.contains('/') && !name.is_empty() && !name.contains('/')
                 })
             {
                 Some("/v1/jobs/{id}/content/{name}")

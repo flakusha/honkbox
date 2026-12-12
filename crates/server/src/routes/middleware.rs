@@ -150,6 +150,8 @@ pub(crate) fn required_scope(method: &salvo::http::Method, path: &str) -> &'stat
         || path == "/v1/models/refresh"
         || path.starts_with("/api/config")
         || path.starts_with("/v1/config")
+        || (method == salvo::http::Method::DELETE && path.starts_with("/v1/models/"))
+        || path.starts_with("/api/models/unload")
     {
         return "admin";
     }

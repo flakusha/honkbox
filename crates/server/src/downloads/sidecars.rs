@@ -18,7 +18,7 @@ pub(super) fn with_suffix(target: &Path, suffix: &str) -> PathBuf {
 
 /// Persist/refresh the meta sidecar after the headers land (so a crash
 /// mid-body is resumable against the negotiated validator + total).
-pub(super) fn record_meta(meta_path: &Path, job: &Job, negotiated: &Negotiated) {
+pub(super) async fn record_meta(meta_path: &Path, job: &Job, negotiated: &Negotiated) {
     write_meta(
         meta_path,
         &PartMeta {
@@ -30,7 +30,8 @@ pub(super) fn record_meta(meta_path: &Path, job: &Job, negotiated: &Negotiated) 
             bytes_total: negotiated.total,
             sha256: negotiated.expected_sha.clone(),
         },
-    );
+    )
+    .await;
 }
 
 /// Read + parse the meta sidecar; any failure means "no usable resume
@@ -42,10 +43,10 @@ pub(super) async fn read_meta(path: &Path) -> Option<PartMeta> {
 
 /// Persist the meta sidecar (tiny file, sync write; failure only loses
 /// resumability of a *future* crash and is logged).
-pub(super) fn write_meta(path: &Path, meta: &PartMeta) {
+pub(super) async fn write_meta(path: &Path, meta: &PartMeta) {
     match serde_json::to_string(meta) {
         Ok(json) => {
-            if let Err(err) = std::fs::write(path, json) {
+            if let Err(err) = tokio::fs::write(path, json).await {
                 tracing::warn!(path = %path.display(), %err, "download meta write failed");
             }
         }

@@ -16,6 +16,9 @@ use tokio_stream::StreamExt as _;
 use crate::routes::audio_transcriptions::AudioSampleRateQuery;
 use crate::salvo_support::{config, path, query, respond};
 
+/// Bounded body ceilings for this batch (salvo's default is 64 KiB).
+const CHAT_BODY_LIMIT_BYTES: usize = 1024 * 1024;
+
 #[path = "../routes/ws_chat.rs"]
 mod ws_chat;
 
@@ -73,7 +76,7 @@ async fn events(req: &mut Request, _depot: &mut Depot, res: &mut Response) {
 #[salvo::handler]
 async fn chat(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     let request = match req
-        .parse_json_with_max_size::<ChatRequest>(usize::MAX)
+        .parse_json_with_max_size::<ChatRequest>(CHAT_BODY_LIMIT_BYTES)
         .await
     {
         Ok(request) => request,
@@ -88,7 +91,7 @@ async fn chat(req: &mut Request, depot: &mut Depot, res: &mut Response) {
 #[salvo::handler]
 async fn chat_stream(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     let request = match req
-        .parse_json_with_max_size::<ChatRequest>(usize::MAX)
+        .parse_json_with_max_size::<ChatRequest>(CHAT_BODY_LIMIT_BYTES)
         .await
     {
         Ok(request) => request,
@@ -103,7 +106,7 @@ async fn chat_stream(req: &mut Request, depot: &mut Depot, res: &mut Response) {
 #[salvo::handler]
 async fn systemone(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     let request = match req
-        .parse_json_with_max_size::<SystemOneRequest>(usize::MAX)
+        .parse_json_with_max_size::<SystemOneRequest>(CHAT_BODY_LIMIT_BYTES)
         .await
     {
         Ok(request) => request,
@@ -119,7 +122,7 @@ async fn systemone(req: &mut Request, depot: &mut Depot, res: &mut Response) {
 
 #[salvo::handler]
 async fn chat_completions(req: &mut Request, depot: &mut Depot, res: &mut Response) {
-    let bytes = match req.payload_with_max_size(usize::MAX).await {
+    let bytes = match req.payload_with_max_size(CHAT_BODY_LIMIT_BYTES).await {
         Ok(payload) => payload.to_vec(),
         Err(err) => return bad_request(res, format!("unreadable request body: {err}")),
     };
@@ -205,7 +208,14 @@ async fn job_content(req: &mut Request, depot: &mut Depot, res: &mut Response) {
 
 #[salvo::handler]
 async fn artifact_post(req: &mut Request, depot: &mut Depot, res: &mut Response) {
-    let bytes = match req.payload_with_max_size(usize::MAX).await {
+    let max = usize::try_from(
+        config(depot)
+            .artifacts
+            .max_artifact_bytes()
+            .saturating_add(1024 * 1024),
+    )
+    .unwrap_or(usize::MAX);
+    let bytes = match req.payload_with_max_size(max).await {
         Ok(payload) => Bytes::from(payload.to_vec()),
         Err(err) => return bad_request(res, format!("unreadable request body: {err}")),
     };

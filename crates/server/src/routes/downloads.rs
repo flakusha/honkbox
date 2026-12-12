@@ -21,6 +21,7 @@ fn enqueue_rejection(err: &crate::downloads::EnqueueError) -> (StatusCode, Strin
         crate::downloads::EnqueueError::NoModelsRoot
         | crate::downloads::EnqueueError::CreateDir(_)
         | crate::downloads::EnqueueError::Metadata(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        crate::downloads::EnqueueError::TargetBusy(_) => StatusCode::CONFLICT,
         _ => StatusCode::BAD_REQUEST,
     };
     (status, message)

@@ -12,6 +12,9 @@ use crate::routes::{
 };
 use crate::salvo_support::{config, json, path, query};
 
+/// Training payload ceiling (a JSON job spec, not model weights).
+const TRAIN_BODY_LIMIT_BYTES: usize = 16 * 1024 * 1024;
+
 /// Route table for this batch. Static paths precede `/{id}` so a POST to
 /// `/v1/external-tools/reload` never falls through to the dynamic GET route.
 pub fn router() -> Router {
@@ -62,7 +65,7 @@ async fn get_external_tool(req: &mut Request, _depot: &mut Depot, res: &mut Resp
 async fn post_fizgig_train(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     // The handler parses and validates JSON itself; hand it the raw bounded
     // bytes so its named 400 envelope stays in one place.
-    let bytes = match req.payload_with_max_size(usize::MAX).await {
+    let bytes = match req.payload_with_max_size(TRAIN_BODY_LIMIT_BYTES).await {
         Ok(bytes) => bytes.to_vec(),
         Err(err) => {
             res.render(StatusError::bad_request().detail(err.to_string()));

@@ -95,6 +95,7 @@ impl DownloadManager {
         Ok(Self {
             entries: Mutex::new(HashMap::new()),
             in_flight: Mutex::new(HashMap::new()),
+            dest_claims: Mutex::new(std::collections::HashSet::new()),
             sem: Arc::new(Semaphore::new(MAX_CONCURRENT)),
             client,
             models_root,
@@ -712,6 +713,17 @@ impl DownloadManager {
             && let Err(err) = std::fs::create_dir_all(parent)
         {
             return Err(EnqueueError::CreateDir(err.to_string()));
+        }
+        // Legacy `.part` flow only: one writer per destination. Staged/tree
+        // plans land per-file through no-replace commits and stay shareable.
+        if staging.is_none() {
+            let mut claims = self
+                .dest_claims
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !claims.insert(plan.dest.clone()) {
+                return Err(EnqueueError::TargetBusy(plan.dest.display().to_string()));
+            }
         }
         let id = format!("dl_{}", ulid::Ulid::new());
         let verified_pending = plan.expected_sha.is_some()

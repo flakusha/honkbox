@@ -32,6 +32,17 @@ fn release_target(manager: &DownloadManager, key: &super::state::FlightKey, id: 
     }
 }
 
+/// Drop the destination claim of a terminal legacy (non-staged) download.
+fn release_dest(manager: &DownloadManager, job: &Job) {
+    if job.staging.is_none() {
+        manager
+            .dest_claims
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&job.target);
+    }
+}
+
 /// Release every per-component single-flight mapping owned by this job
 /// (tree plans register one key per fetched component; shared-component
 /// joiners derive the same keys).
@@ -126,6 +137,7 @@ pub(super) fn finish_done(
 ) {
     release_component_keys(manager, job);
     release_target(manager, &job.key, &job.id);
+    release_dest(manager, job);
     patch_entry(&job.entry, |e| {
         e.state = DownloadStatus::Done;
         e.already_present = already_present;
@@ -168,6 +180,7 @@ pub(super) async fn finish_failed(
     DOWNLOAD_FAILURES[kind_slot(job.kind)].fetch_add(1, Ordering::Relaxed);
     release_component_keys(manager, job);
     release_target(manager, &job.key, &job.id);
+    release_dest(manager, job);
     patch_entry(&job.entry, |e| {
         e.state = DownloadStatus::Failed;
         e.error = Some(error.to_owned());
@@ -186,6 +199,7 @@ pub(super) async fn finish_cancelled(manager: &DownloadManager, job: &Job) {
     }
     release_component_keys(manager, job);
     release_target(manager, &job.key, &job.id);
+    release_dest(manager, job);
     patch_entry(&job.entry, |e| {
         e.state = DownloadStatus::Cancelled;
         e.failure_class = Some(DownloadFailureClass::Cancelled);
@@ -208,7 +222,12 @@ async fn commit(job: &Job, part: &Path, verified: Option<String>) -> Outcome {
     }
     let _ = tokio::fs::remove_file(with_suffix(&job.target, META_SUFFIX)).await;
     if let Some(sha256) = verified {
-        write_artifact_meta(&job.target, &sha256);
+        let target = job.target.clone();
+        let written =
+            tokio::task::spawn_blocking(move || write_artifact_meta(&target, &sha256)).await;
+        if let Err(err) = written {
+            tracing::warn!(%err, "artifact meta task failed");
+        }
     }
     Outcome::Done
 }
@@ -223,12 +242,24 @@ async fn finalize(
     hasher: Option<Sha256>,
     expected: Option<String>,
     done: u64,
+    total: Option<u64>,
 ) -> Outcome {
     if let Err(err) = file.sync_all().await {
         tracing::warn!(path = %part.display(), %err, "part flush failed");
         return Outcome::failed(PART_FLUSH_FAILED.to_owned());
     }
     drop(file);
+    // A short-but-clean stream must never be committed as complete: with no
+    // published digest, only the negotiated total can catch truncation.
+    if let Some(total) = total
+        && done != total
+    {
+        return Outcome::Failed {
+            error: format!("incomplete body: got {done} of {total} bytes"),
+            keep_part: true,
+            failure_class: DownloadFailureClass::Unknown,
+        };
+    }
     let mut verified: Option<String> = None;
     if let (Some(expected), Some(hash)) = (expected, hasher) {
         let got = hex_lower(&hash.finalize());
@@ -369,7 +400,7 @@ async fn fetch_attempt(
             e.verification_state = DownloadVerificationState::Pending;
         }
     });
-    record_meta(meta_path, job, &negotiated);
+    record_meta(meta_path, job, &negotiated).await;
 
     let (mut file, mut hasher) = match open_part(
         part,
@@ -431,6 +462,7 @@ async fn fetch_attempt(
         hasher,
         negotiated.expected_sha.clone(),
         done,
+        negotiated.total,
     )
     .await
 }

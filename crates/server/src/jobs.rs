@@ -1330,30 +1330,37 @@ pub fn write_ops_bundle_with_masters(
     Ok(dir)
 }
 
-/// Write `bytes` to `dir/name` via `<name>.part` + best-effort fsync + rename.
-/// Public: every bundle writer commits the same way (the artifact first,
-/// the sidecars after), so a crash never leaves a half-written file that
-/// looks complete.
+/// Write `bytes` to `dir/name` via `<name>.part` + fsync + rename + directory
+/// fsync. Public: every bundle writer commits the same way (the artifact
+/// first, the sidecars after), so a crash never leaves a half-written file
+/// that looks complete.
 pub fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
     let tmp = dir.join(format!("{name}.part"));
     fs::write(&tmp, bytes).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
-    if let Ok(f) = fs::File::open(&tmp) {
-        let _ = f.sync_all();
-    }
-    fs::rename(&tmp, dir.join(name)).map_err(|e| format!("cannot commit {name}: {e}"))?;
-    Ok(())
+    fsync_commit(dir, name, &tmp)
 }
 
-/// Copy `src` into `dir/name` via `<name>.part` + fsync + rename; returns the
-/// copied byte count. Streamed, so a large artifact never lands in memory.
+/// Copy `src` into `dir/name` via `<name>.part` + fsync + rename + directory
+/// fsync; returns the copied byte count. Streamed, so a large artifact never
+/// lands in memory.
 pub fn copy_file_atomic(dir: &Path, name: &str, src: &Path) -> Result<u64, String> {
     let tmp = dir.join(format!("{name}.part"));
     let bytes = fs::copy(src, &tmp).map_err(|e| format!("cannot copy {}: {e}", src.display()))?;
-    if let Ok(f) = fs::File::open(&tmp) {
-        let _ = f.sync_all();
-    }
-    fs::rename(&tmp, dir.join(name)).map_err(|e| format!("cannot commit {name}: {e}"))?;
+    fsync_commit(dir, name, &tmp)?;
     Ok(bytes)
+}
+
+/// Flush the temp file, rename it into place, then flush the directory entry
+/// so the rename itself survives a crash. Every error is propagated: a
+/// swallowed flush error would publish bytes that never reached the platter.
+fn fsync_commit(dir: &Path, name: &str, tmp: &Path) -> Result<(), String> {
+    fs::File::open(tmp)
+        .and_then(|file| file.sync_all())
+        .map_err(|e| format!("cannot flush {name}: {e}"))?;
+    fs::rename(tmp, dir.join(name)).map_err(|e| format!("cannot commit {name}: {e}"))?;
+    fs::File::open(dir)
+        .and_then(|directory| directory.sync_all())
+        .map_err(|e| format!("cannot flush {}: {e}", dir.display()))
 }
 
 /// Startup garbage collection over `<data_dir>/jobs` and the temp dir.
