@@ -414,7 +414,7 @@ fn live_perplexity_passthrough_smoke() {
             quant: None,
             size_bytes: None,
             scoreboard: None,
-            model: Some(PathBuf::from(model)),
+            model: Some(model),
             prompt: None,
             ctx_size: Some(32),
             batch_size: None,
