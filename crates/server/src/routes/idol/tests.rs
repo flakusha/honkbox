@@ -167,13 +167,21 @@ fn no_orphan(marker: &str) -> bool {
     true
 }
 
+struct SlotsGuard;
+impl Drop for SlotsGuard {
+    fn drop(&mut self) {
+        honkbox_residency::global().configure(honkbox_residency::LedgerConfig::new());
+    }
+}
+
 /// Widen the global ledger's GPU slots for the lease-bearing tests (the
-/// default single slot is contended by sibling suites in one binary), then
-/// restore the default afterwards.
-fn widen_slots() {
+/// default single slot is contended by sibling suites in one binary). The
+/// returned guard restores the default on drop, including panic unwind.
+fn widen_slots() -> SlotsGuard {
     let mut config = honkbox_residency::LedgerConfig::new();
     config.capacities.gpu_slots = 8;
     honkbox_residency::global().configure(config);
+    SlotsGuard
 }
 
 #[test]
@@ -268,12 +276,11 @@ async fn missing_artifact_is_named_and_leaves_no_bundle() {
 #[tokio::test]
 async fn a_pinned_run_syncs_the_env_renders_and_packs_the_sha_chain() {
     let _gate = LEASE_GATE.lock().await;
-    widen_slots();
+    let _slots = widen_slots();
     let f = fixture("happy", true);
     let manifest = run(&f.job, &f.registry, &f.settings, CancellationToken::new())
         .await
         .expect("happy run");
-    honkbox_residency::global().configure(honkbox_residency::LedgerConfig::new());
 
     // The fake uv materialized the interpreter through `sync --frozen`.
     assert!(f.env_dir.join(".venv/bin/python").is_file(), "synced env");
@@ -339,7 +346,7 @@ async fn a_pinned_run_syncs_the_env_renders_and_packs_the_sha_chain() {
 #[tokio::test]
 async fn a_deadline_kills_the_group_and_never_advertises_the_bundle() {
     let _gate = LEASE_GATE.lock().await;
-    widen_slots();
+    let _slots = widen_slots();
     let f = fixture("deadline", false);
     let mut settings = f.settings.clone();
     settings.timeout = Duration::from_secs(1);
@@ -349,7 +356,6 @@ async fn a_deadline_kills_the_group_and_never_advertises_the_bundle() {
     let error = run(&f.job, &f.registry, &settings, CancellationToken::new())
         .await
         .expect_err("deadline");
-    honkbox_residency::global().configure(honkbox_residency::LedgerConfig::new());
     assert!(matches!(
         error,
         IdolError::Deadline {
@@ -371,7 +377,7 @@ async fn a_deadline_kills_the_group_and_never_advertises_the_bundle() {
 #[tokio::test]
 async fn a_cancelled_run_kills_the_group_and_never_advertises_the_bundle() {
     let _gate = LEASE_GATE.lock().await;
-    widen_slots();
+    let _slots = widen_slots();
     let f = fixture("cancel", false);
     let interpreter = f.env_dir.join(".venv/bin/python");
     make_exe(&interpreter, FAKE_SIDECAR_HANGING);
@@ -381,7 +387,6 @@ async fn a_cancelled_run_kills_the_group_and_never_advertises_the_bundle() {
     let error = run(&f.job, &f.registry, &f.settings, token)
         .await
         .expect_err("cancelled");
-    honkbox_residency::global().configure(honkbox_residency::LedgerConfig::new());
     assert!(matches!(
         error,
         IdolError::Cancelled {
