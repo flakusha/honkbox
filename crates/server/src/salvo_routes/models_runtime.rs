@@ -174,7 +174,7 @@ pub fn router() -> Router {
             Router::with_path("/v1/model-catalog/{source}/{id}").get(model_catalog_detail_endpoint),
         )
         .push(
-            Router::with_path(crate::routes::mesh::MESH_REROUTE_PATH)
+            Router::with_path("/v1/mesh/reroute")
                 .hoop(affix_state::inject(mesh_state))
                 .post(mesh_reroute_endpoint),
         )

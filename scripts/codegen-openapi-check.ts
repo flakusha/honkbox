@@ -1,4 +1,5 @@
 import { readdirSync } from "node:fs";
+import { scanMountedRoutes } from "./openapi-route-scan";
 
 // Regenerates packages/web-ui/src/gen/openapi.json from the server's
 // OpenAPI export. Drift is gated by the `git diff --exit-code` step in
@@ -47,9 +48,28 @@ const salvoSources = await Promise.all(
     .map((name) => Bun.file(`${salvoDir}/${name}`).text()),
 );
 
-const salvoMounted = salvoSources.flatMap((src) =>
-  [...src.matchAll(/Router::with_path\(\s*"([^"]+)"\s*\)/g)].map((m) => m[1] as string)
-);
+// Const-mounted paths (`Router::with_path(crate::…::CONST)`) are invisible to
+// a literal-only regex; resolve `const NAME: &str = "…"` across the server
+// source so such a mount is either covered or fails loudly below.
+const consts = new Map<string, string>();
+for (const path of new Bun.Glob("crates/server/src/**/*.rs").scanSync()) {
+  const src = await Bun.file(path).text();
+  for (const m of src.matchAll(/const\s+([A-Z][A-Z0-9_]*)\s*:\s*&str\s*=\s*"([^"]+)"/g)) {
+    consts.set(m[1] as string, m[2] as string);
+  }
+}
+
+const { mounted: salvoMounted, unresolved } = scanMountedRoutes(salvoSources, consts);
+if (unresolved.length > 0) {
+  console.error(
+    `honkbox codegen: mounted route(s) not resolvable to a path: ${unresolved.join(", ")}`,
+  );
+  console.error(
+    "spell the path as a string literal or a named `const NAME: &str` under crates/server/src",
+  );
+  process.exit(1);
+}
+
 // Normalize Salvo `<name>` params to the `{name}` spelling used in OpenAPI.
 const normalize = (path: string) => {
   const braced = path.replace(/<([^<>]+)>/g, "{$1}");

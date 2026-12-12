@@ -1,8 +1,8 @@
 //! Model catalog and model-lifecycle routes, extracted from `routes.rs`.
 //!
-//! The router registrations stay in `routes.rs`: the `OpenAPI` coverage gate
-//! scans that file for `.route()` calls. Only handlers and their helpers live
-//! here.
+//! Only handlers and their helpers live here: production routes are mounted
+//! in `salvo_routes/*.rs`, and the `OpenAPI` coverage gate reads those
+//! `Router::with_path(...)` builders.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

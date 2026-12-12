@@ -21,7 +21,9 @@ use crate::config::mesh::{
     RerouteHints, model_group, parse_name_list, parse_scope, record_mesh_metric, select_upstreams,
 };
 
-/// Route path the orchestrator mounts this handler on.
+/// Route path of the mesh reroute handler. The Salvo mount spells the
+/// literal so the `OpenAPI` coverage gate can see it; integration tests use
+/// this constant.
 pub(crate) const MESH_REROUTE_PATH: &str = "/v1/mesh/reroute";
 
 /// Resolved `[mesh]` config installed once at startup. `AppConfig` is the

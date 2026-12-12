@@ -1,8 +1,8 @@
 //! Managed-download routes, extracted from `routes.rs`.
 //!
-//! The router registrations stay in `routes.rs`: the `OpenAPI` coverage gate
-//! scans that file for `.route()` calls. Only the handlers and their private
-//! helpers live here.
+//! Only the handlers and their private helpers live here: production routes
+//! are mounted in `salvo_routes/*.rs`, and the `OpenAPI` coverage gate reads
+//! those `Router::with_path(...)` builders.
 
 use salvo::http::StatusCode;
 use salvo::prelude::{Response, Text};
