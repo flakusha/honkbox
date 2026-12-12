@@ -22,12 +22,19 @@ let saved: {
   error: typeof console.error;
   exit: typeof process.exit;
   cwd: string;
+  argv: string[];
 } | null = null;
 
 async function runPadding(args: string[] = []): Promise<string> {
   const state = { logs: [] as string[], errors: [] as string[], exitCode: null as number | null };
   captured = state;
-  saved = { log: console.log, error: console.error, exit: process.exit, cwd: process.cwd() };
+  saved = {
+    log: console.log,
+    error: console.error,
+    exit: process.exit,
+    cwd: process.cwd(),
+    argv: process.argv,
+  };
   console.log = (msg) => state.logs.push(String(msg));
   console.error = (msg) => state.errors.push(String(msg));
   process.exit = ((code?: number) => {
@@ -71,6 +78,7 @@ describe("check-padding", () => {
       console.error = saved.error;
       process.exit = saved.exit;
       process.chdir(saved.cwd);
+      process.argv = saved.argv;
     }
   });
 
