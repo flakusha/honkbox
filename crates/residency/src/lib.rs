@@ -927,11 +927,25 @@ impl Ledger {
         request: DeviceDemand,
     ) -> Result<Lease<'_>, AcquireError> {
         let mut inner = lock(&self.inner);
-        if let Some(what) = Self::oversized_request(&inner, request) {
+        self.try_acquire_locked(&mut inner, kind, request, None)
+    }
+
+    /// The fast path under an already-held lock, shared with
+    /// [`Self::try_acquire_for_model`] so acquire-then-bind is one atomic
+    /// step (no window where a grant is live but unbound). `bind_model`
+    /// binds the granted lease to that slug before the lock is released.
+    fn try_acquire_locked<'a>(
+        &'a self,
+        inner: &mut Inner,
+        kind: ResourceKind,
+        request: DeviceDemand,
+        bind_model: Option<&str>,
+    ) -> Result<Lease<'a>, AcquireError> {
+        if let Some(what) = Self::oversized_request(inner, request) {
             inner.counters.rejections_capacity[kind.slot()] += 1;
             return Err(AcquireError::Oversized { what });
         }
-        if Self::exclusive_conflict(&inner, kind) {
+        if Self::exclusive_conflict(inner, kind) {
             inner.counters.rejections_busy[kind.slot()] += 1;
             return Err(AcquireError::Busy);
         }
@@ -943,11 +957,16 @@ impl Ledger {
             inner.counters.rejections_busy[kind.slot()] += 1;
             return Err(AcquireError::Busy);
         }
-        let Ok(picked) = Self::pick_device(&inner, kind, request) else {
+        let Ok(picked) = Self::pick_device(inner, kind, request) else {
             inner.counters.rejections_busy[kind.slot()] += 1;
             return Err(AcquireError::Busy);
         };
-        Ok(Self::grant(self, &mut inner, kind, request.demand, picked))
+        let mut lease = Self::grant(self, &mut *inner, kind, request.demand, picked);
+        if let Some(slug) = bind_model {
+            *inner.model_leases.entry(slug.to_owned()).or_insert(0) += 1;
+            lease.model = Some(slug.to_owned());
+        }
+        Ok(lease)
     }
 
     /// Join the bounded admission queue for `kind`: `Ok(Ticket)` to poll
@@ -1309,9 +1328,9 @@ impl Ledger {
         demand: Demand,
         model_slug: impl Into<String>,
     ) -> Result<Lease<'_>, AcquireError> {
-        let mut lease = self.try_acquire_with_demand(kind, demand)?;
-        lease.bind_model(model_slug);
-        Ok(lease)
+        let slug = model_slug.into();
+        let mut inner = lock(&self.inner);
+        self.try_acquire_locked(&mut inner, kind, DeviceDemand::from(demand), Some(&slug))
     }
 
     /// Number of live leases bound to `slug` ([`Lease::bind_model`]).

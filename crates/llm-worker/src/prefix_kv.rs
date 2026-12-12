@@ -173,8 +173,8 @@ impl PrefixKvStore {
         self.order.push_back(key);
     }
 
-    /// Drop every entry of one identity (the lease-release path: releasing
-    /// a lease drops its cache).
+    /// Drop every entry of one identity (no production caller yet: the
+    /// store evicts by LRU; this is the explicit identity-reset hook).
     pub fn forget_identity(&mut self, identity: &str) {
         let id = hash_identity(identity);
         let mut removed = 0u64;

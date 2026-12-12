@@ -398,12 +398,22 @@ fn ordinary_llm_layout_keeps_parent_category() {
     assert_eq!(entries[1].kind, ModelKind::Llm);
 }
 
-/// The repo id decodes `--` to `/` (`Qwen--Qwen2.5-7B-Instruct`).
+/// The repo id decodes the first `--` to `/` (`Qwen--Qwen2.5-7B-Instruct`);
+/// a name that contains `--` keeps it.
 #[test]
 fn hf_repo_category_decodes_repo_id() {
     assert_eq!(
         hf_repo_category("hub/models--Qwen--Qwen2.5-7B-Instruct/snapshots/sha/m.gguf").as_deref(),
         Some("Qwen/Qwen2.5-7B-Instruct")
+    );
+    assert_eq!(
+        hf_repo_category("hub/models--owner--my--model/snapshots/sha/m.gguf").as_deref(),
+        Some("owner/my--model")
+    );
+    // A repo dir without the `--` separator has no decoded id.
+    assert_eq!(
+        hf_repo_category("hub/models--noseparator/snapshots/sha/m.gguf"),
+        None
     );
     // Not the HF layout: no category override.
     assert_eq!(hf_repo_category("org/model/q.gguf"), None);

@@ -1324,7 +1324,7 @@ impl LlamaCppLlm {
     ) -> Result<i32, LlmError> {
         let label = self.backend_id();
         let spill_file = SpillFile::create(label)?;
-        let n_ctx = self.opts.n_ctx as usize;
+        let n_ctx = (self.opts.n_ctx as usize).max(1);
         let spilled = usize::try_from(plan.tokens_spilled).unwrap_or(0);
         // The oldest prefix, in processing pages: the KV cache is cleared
         // between pages, and the diagnostic snapshot is taken after the last
@@ -1332,7 +1332,11 @@ impl LlamaCppLlm {
         for op in kv_spill::spill_ops(spilled, n_ctx) {
             match op {
                 kv_spill::SpillOp::Decode { start, end } => {
-                    Self::decode_span(ctx, &prompt_tokens[start..end], start)?;
+                    // Each page reuses the same n_ctx cells (cleared between
+                    // pages), so decode at relative positions `0..`: an
+                    // absolute position would fall outside the context on
+                    // the second page and fail the decode.
+                    Self::decode_span(ctx, &prompt_tokens[start..end], 0)?;
                 }
                 kv_spill::SpillOp::Clear => {
                     let _ = ctx.clear_kv_cache_seq(Some(0), None, None);
