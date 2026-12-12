@@ -184,6 +184,14 @@ fn widen_slots() -> SlotsGuard {
     SlotsGuard
 }
 
+/// Zero GPU slots: admission refuses oversized immediately instead of queueing.
+fn zero_slots() -> SlotsGuard {
+    let mut config = honkbox_residency::LedgerConfig::new();
+    config.capacities.gpu_slots = 0;
+    honkbox_residency::global().configure(config);
+    SlotsGuard
+}
+
 #[test]
 fn refusals_carry_their_names_before_any_process() {
     let f = fixture("refusals", false);
@@ -431,6 +439,80 @@ async fn cancelling_during_the_turntable_stops_the_pack_and_names_it() {
         "watcher stopped the pack: {:?}",
         started.elapsed()
     );
+    assert!(!f.job.bundle_dir.join(MANIFEST_NAME).exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn admission_refusal_is_named_and_leaves_no_manifest() {
+    let _gate = LEASE_GATE.lock().await;
+    let _slots = zero_slots();
+    let f = fixture("admission-refusal", false);
+    let error = run(&f.job, &f.registry, &f.settings, CancellationToken::new())
+        .await
+        .expect_err("admission refusal");
+    assert!(matches!(error, IdolError::Admission(_)), "{error}");
+    assert!(!f.job.bundle_dir.join(MANIFEST_NAME).exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn sidecar_exiting_zero_without_outputs_is_missing_output() {
+    let _gate = LEASE_GATE.lock().await;
+    let _slots = widen_slots();
+    let f = fixture("missing-output", false);
+    make_exe(
+        &f.env_dir.join(".venv/bin/python"),
+        "#!/usr/bin/env python3\nimport sys; sys.exit(0)\n",
+    );
+    let error = run(&f.job, &f.registry, &f.settings, CancellationToken::new())
+        .await
+        .expect_err("missing output");
+    assert!(
+        matches!(error, IdolError::MissingOutput(ref name) if name == OUTPUT_PLY),
+        "{error}"
+    );
+    assert!(!f.job.bundle_dir.join(MANIFEST_NAME).exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn sidecar_nonzero_exit_is_sidecar_failed_with_tail() {
+    let _gate = LEASE_GATE.lock().await;
+    let _slots = widen_slots();
+    let f = fixture("sidecar-failed", false);
+    make_exe(
+        &f.env_dir.join(".venv/bin/python"),
+        "#!/usr/bin/env python3\nimport sys; print('boom-marker', file=sys.stderr); sys.exit(3)\n",
+    );
+    let error = run(&f.job, &f.registry, &f.settings, CancellationToken::new())
+        .await
+        .expect_err("sidecar failed");
+    match error {
+        IdolError::SidecarFailed {
+            stage: "idol.sample",
+            code: 3,
+            detail,
+        } => assert!(detail.contains("boom-marker"), "{detail}"),
+        other => panic!("expected SidecarFailed idol.sample/3, got {other}"),
+    }
+    assert!(!f.job.bundle_dir.join(MANIFEST_NAME).exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn turntable_failure_is_named_and_leaves_no_manifest() {
+    let _gate = LEASE_GATE.lock().await;
+    let _slots = widen_slots();
+    let f = fixture("turntable-failure", false);
+    make_exe(
+        &f.settings.vkgs,
+        "#!/usr/bin/env python3\nimport sys; sys.exit(1)\n",
+    );
+    let error = run(&f.job, &f.registry, &f.settings, CancellationToken::new())
+        .await
+        .expect_err("turntable failure");
+    assert!(matches!(error, IdolError::Turntable(_)), "{error}");
     assert!(!f.job.bundle_dir.join(MANIFEST_NAME).exists());
 }
 
