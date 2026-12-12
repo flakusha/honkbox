@@ -6,7 +6,8 @@ import { mountJobs } from "./jobs";
 class FakeEl {
   textContent = "";
   style: Record<string, string> = {};
-  children: FakeEl[] = [];
+  children: Array<FakeEl | FakeText> = [];
+  parent: FakeEl | null = null;
   private html = "";
   private handlers = new Map<string, Array<() => void>>();
 
@@ -21,10 +22,13 @@ class FakeEl {
     if (value === "") this.children = [];
   }
 
-  append(...nodes: Array<FakeEl | string>): void {
+  append(...nodes: Array<FakeEl | FakeText | string>): void {
     for (const node of nodes) {
       if (typeof node === "string") this.textContent += node;
-      else this.children.push(node);
+      else {
+        if (node instanceof FakeEl) node.parent = this;
+        this.children.push(node);
+      }
     }
   }
 
@@ -35,16 +39,32 @@ class FakeEl {
   click(): void {
     for (const fn of this.handlers.get("click") ?? []) fn();
   }
+
+  remove(): void {
+    if (this.parent === null) return;
+    const index = this.parent.children.indexOf(this);
+    if (index >= 0) this.parent.children.splice(index, 1);
+    this.parent = null;
+  }
 }
 
-function textOf(node: FakeEl): string {
-  return node.textContent + node.children.map(textOf).join("");
+class FakeText {
+  constructor(public data: string) {}
+  get textContent(): string {
+    return this.data;
+  }
+}
+
+function textOf(node: FakeEl | FakeText): string {
+  return node instanceof FakeText
+    ? node.data
+    : node.textContent + node.children.map(textOf).join("");
 }
 
 function buttons(node: FakeEl): FakeEl[] {
   return [
     ...(node.tag === "button" ? [node] : []),
-    ...node.children.flatMap(buttons),
+    ...node.children.filter((child): child is FakeEl => child instanceof FakeEl).flatMap(buttons),
   ];
 }
 
@@ -53,6 +73,9 @@ const doc = {
   handlers: new Map<string, Array<() => void>>(),
   createElement(tag: string): FakeEl {
     return new FakeEl(tag);
+  },
+  createTextNode(text: string): FakeText {
+    return new FakeText(text);
   },
   addEventListener(type: string, fn: () => void): void {
     this.handlers.set(type, [...(this.handlers.get(type) ?? []), fn]);
@@ -130,7 +153,10 @@ test("polls /v1/jobs every 2s and renders one row per job", async () => {
 
   expect(pollCount()).toBe(1);
   const box = host.children[2];
-  expect(box?.children.length).toBe(2);
+  const rowCount = box instanceof FakeEl
+    ? box.children.filter((child) => child instanceof FakeEl && child.tag === "div").length
+    : 0;
+  expect(rowCount).toBe(2);
   expect(textOf(box!)).toContain("job_a");
   expect(textOf(box!)).toContain("job_b");
   expect(buttons(host).length).toBe(2);
