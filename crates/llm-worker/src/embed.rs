@@ -26,7 +26,7 @@ pub struct LlamaCppEmbed {
     model: LlamaModel,
     opts: LlmOptions,
     /// True when the CPU retry produced this model, or Vulkan was hidden
-    /// (`GGML_VK_VISIBLE_DEVICES=`); drives the honest `llama-cpp-cpu`
+    /// (`GGML_VK_VISIBLE_DEVICES=`); drives the honest `llama-cpp-embed-cpu`
     /// `backend_id` (chat parity, backend.rs).
     cpu_fallback: bool,
 }
@@ -180,7 +180,7 @@ impl EmbedPipeline for LlamaCppEmbed {
 
     fn backend_id(&self) -> &'static str {
         if self.cpu_fallback {
-            "llama-cpp-cpu"
+            "llama-cpp-embed-cpu"
         } else if cfg!(feature = "llm-cuda") {
             "llama-cpp-embed-cuda"
         } else if cfg!(feature = "llm-vulkan") {

@@ -123,8 +123,8 @@ document lists the family under `features.audio_cpp.diarization`.
 
 
 `bun run install:local` builds the server with Cargo feature `release`
-(`ocr-ocrs` + `audio-vad` + `audio-cpp` + `llm-vulkan`), while `llm-vision`, `vulkan`, and
-`barcode` remain default-on. A successful release build reports these
+(`ocr-ocrs` + `audio-vad` + `audio-cpp` + `llm-vulkan`), while
+`llm-vision`, `vulkan`, and `barcode` remain default-on. A successful release build reports these
 compile-time `/v1/capabilities` flags as true:
 
 - `features.vision.built` — vision chat support is compiled.
