@@ -114,6 +114,12 @@ pub fn run(req: &RunRequest, cancel: &AtomicBool) -> Result<RunResult, ProcessEr
             ProcessError::Spawn(format!("{}: {e}", req.binary.display()))
         }
     })?;
+    // Drain both pipes from the start: a child that fills the OS pipe
+    // buffer would otherwise block in write() and never exit.
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let out_thread = stdout_pipe.map(|pipe| thread::spawn(move || drain(pipe)));
+    let err_thread = stderr_pipe.map(|pipe| thread::spawn(move || drain(pipe)));
     let mut argv = vec![program.display().to_string()];
     if prefix {
         argv.push(req.binary.display().to_string());
@@ -137,13 +143,22 @@ pub fn run(req: &RunRequest, cancel: &AtomicBool) -> Result<RunResult, ProcessEr
         }
         if started.elapsed() >= req.deadline {
             kill_group(child.id());
+            // Bounded TERM grace, then SIGKILL the direct child so the reap
+            // below can never block forever (no setsid, or a TERM-ignoring child).
+            let grace = Instant::now();
+            while grace.elapsed() < Duration::from_secs(5)
+                && child.try_wait().ok().flatten().is_none()
+            {
+                thread::sleep(Duration::from_millis(20));
+            }
+            let _ = child.kill();
             let _ = child.wait();
             break (None, true);
         }
         thread::sleep(Duration::from_millis(20));
     };
-    let stdout = child.stdout.take().map_or_else(String::new, drain);
-    let stderr = child.stderr.take().map_or_else(String::new, drain);
+    let stdout = out_thread.map_or_else(String::new, |handle| handle.join().unwrap_or_default());
+    let stderr = err_thread.map_or_else(String::new, |handle| handle.join().unwrap_or_default());
     Ok(RunResult {
         argv,
         status,

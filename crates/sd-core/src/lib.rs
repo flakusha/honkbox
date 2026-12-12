@@ -529,11 +529,12 @@ pub trait SdPipeline: Send + Sync {
 /// (`sampler`/`scheduler`/`cfg_scale`/`negative_prompt`), the
 /// hires-fix pass, and the image inputs
 /// (`loras`/`init_image`/`mask_image`/`strength`/`control_net`/
-/// `control_image`/`controlnet_strength`/`control_type`) are honestly
-/// ignored: the stub has no sampler, no img2img branch, and no `ControlNet`
-/// — they only affect the real `SdCppPipeline` backend. Callers that need
-/// control inputs applied must check the backend (the HTTP surface answers
-/// `controlnet_unsupported` instead of rendering uncontrolled).
+/// `control_image`/`controlnet_strength`/`control_type`) are REFUSED
+/// (`UnsupportedConditioning`): the stub has no sampler, no img2img branch,
+/// and no `ControlNet` — they only affect the real `SdCppPipeline` backend.
+/// Callers that need control inputs applied must check the backend (the HTTP
+/// surface answers `controlnet_unsupported` instead of rendering
+/// uncontrolled).
 /// Split-component files (`vae`/`clip`) are REFUSED, not ignored: a stub
 /// render cannot apply them, and a silent ignore would misrepresent the
 /// output — [`SdError::UnsupportedConditioning`] names the field.
@@ -558,17 +559,21 @@ impl SdPipeline for StubPipeline {
         if cancel.load(Ordering::Acquire) {
             return Err(SdError::Cancelled);
         }
-        // Engine-side selection: only the real backend has a
-        // split-component branch, so the stub refuses rather than silently
-        // rendering without the requested files.
-        if req.vae.is_some() {
+        // The stub cannot apply this conditioning, so it refuses rather
+        // than silently rendering without what the request asked for.
+        let unsupported = [
+            ("vae", req.vae.is_some()),
+            ("clip", req.clip.is_some()),
+            ("loras", req.loras.is_some()),
+            ("init_image", req.init_image.is_some()),
+            ("mask_image", req.mask_image.is_some()),
+            ("hires_fix", req.hires.is_some()),
+            ("control_net", req.control_net.is_some()),
+            ("control_image", req.control_image.is_some()),
+        ];
+        if let Some((field, _)) = unsupported.into_iter().find(|(_, present)| *present) {
             return Err(SdError::UnsupportedConditioning {
-                field: "vae".to_owned(),
-            });
-        }
-        if req.clip.is_some() {
-            return Err(SdError::UnsupportedConditioning {
-                field: "clip".to_owned(),
+                field: field.to_owned(),
             });
         }
         let mut rgba = vec![0u8; req.width as usize * req.height as usize * 4];

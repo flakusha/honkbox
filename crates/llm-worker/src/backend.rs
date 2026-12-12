@@ -1216,7 +1216,10 @@ impl LlamaCppLlm {
         if let Some(plan) = spill {
             let mut report = PrefillReport::default();
             let pos = self.drop_oldest_prefix(ctx, prompt_tokens, &plan, &mut report)?;
-            return Ok((pos, prompt_tokens.len(), report));
+            // The last decode batch holds only the resident window: sample its
+            // last row, never a row derived from the pre-spill prompt length.
+            let resident_len = usize::try_from(pos).unwrap_or(0);
+            return Ok((pos, resident_len, report));
         }
 
         // Prefix/KV reuse lookup: only with a verified identity key and an
@@ -1237,10 +1240,14 @@ impl LlamaCppLlm {
                     let restore_micros =
                         u64::try_from(restore_start.elapsed().as_micros()).unwrap_or(u64::MAX);
                     if copied == state.len() {
+                        // Restoring sequence state does not restore logits:
+                        // decode the final prompt token so row 0 holds them.
+                        let last = prompt_tokens.len().saturating_sub(1);
+                        Self::decode_span(ctx, &prompt_tokens[last..], last)?;
                         let (hits, misses) = (store.hits(), store.misses());
                         return Ok((
                             i32::try_from(prompt_tokens.len()).unwrap_or(i32::MAX),
-                            prompt_tokens.len(),
+                            1,
                             PrefillReport {
                                 prefix_hit: true,
                                 hits,
@@ -1250,8 +1257,9 @@ impl LlamaCppLlm {
                             },
                         ));
                     }
-                    // A partial restore is a silent corruption risk: fall
-                    // back to the full decode (and report it as a miss).
+                    // A partial restore is a silent corruption risk: drop
+                    // what it wrote before the full decode (report as a miss).
+                    let _ = ctx.clear_kv_cache_seq(Some(0), None, None);
                 }
                 let decode_start = Instant::now();
                 Self::decode_span(ctx, prompt_tokens, 0)?;
@@ -1333,6 +1341,8 @@ impl LlamaCppLlm {
         while processed < spilled {
             let end = (processed + n_ctx).min(spilled);
             Self::decode_span(ctx, &prompt_tokens[processed..end], processed)?;
+            // Each page reuses the same n_ctx cells: clear before the next.
+            let _ = ctx.clear_kv_cache_seq(Some(0), None, None);
             processed = end;
         }
         // Write a diagnostic snapshot of the dropped prefix (never read

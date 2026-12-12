@@ -153,9 +153,25 @@ impl Ledger {
             inner.counters.rejections_busy[slot] += 1;
             return Err(JointError::Busy);
         }
+        // Joint GPU members must be accounted per device. Device-aware joint
+        // admission does not exist yet, so on a multi-device inventory refuse
+        // rather than let a later `pick_device` double-book a device.
+        let joint_gpu = members.iter().any(|member| member.demand.gpu_slots > 0);
+        if joint_gpu && inner.devices.len() > 1 {
+            inner.counters.rejections_busy[members[0].kind.slot()] += 1;
+            return Err(JointError::Busy);
+        }
+        let single_device = (inner.devices.len() == 1).then_some(0);
         let leases = members
             .iter()
-            .map(|member| Self::grant(self, &mut inner, member.kind, member.demand, None))
+            .map(|member| {
+                let device = if member.demand.gpu_slots > 0 {
+                    single_device
+                } else {
+                    None
+                };
+                Self::grant(self, &mut inner, member.kind, member.demand, device)
+            })
             .collect();
         Ok(MultiLease { leases })
     }

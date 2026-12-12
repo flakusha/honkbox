@@ -4,8 +4,8 @@
 //! (`state_seq_get_data_ext`) and restores it on a later request whose
 //! verified identity key AND hashed token prefix match
 //! (`state_seq_set_data_ext`), skipping the prefill of the cached prefix.
-//! The store is bounded LRU inside the operator's VRAM budget, the lease
-//! release path drops entries (`forget_identity`), and every lookup reports
+//! The store is bounded LRU inside the operator's VRAM budget; entries age
+//! out by LRU (`forget_identity` has no production caller yet), and every lookup reports
 //! hit/miss + prefill-latency delta on the response path the way
 //! `spec_decode` stats do. Default OFF: absent configuration means
 //! per-request fresh contexts; it also stays off for speculative runs
