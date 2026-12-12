@@ -5,6 +5,7 @@ fn slots_map_known_and_unknown() {
     assert_eq!(route_label("/v1/chat"), "/v1/chat");
     assert_eq!(route_label("/nope/xyz"), "other");
     assert_eq!(route_slot("other"), ROUTES.len());
+    assert_eq!(code_slot(401), 2);
     assert_eq!(code_slot(429), 8);
     assert_eq!(code_slot(418), CODES.len());
 }
