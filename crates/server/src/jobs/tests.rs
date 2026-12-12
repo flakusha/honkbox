@@ -796,3 +796,23 @@ fn speech_bundle_streams_wav_master_records_derived_final_and_rejects_over_cap()
     assert!(err.contains("exceeds cap"), "{err}");
     fs::remove_dir_all(&root).ok();
 }
+
+/// F1 (BUG-jobs-fsync-dir-windows): a directory-flush failure after the
+/// rename succeeded must not surface as Err — the artifact is committed.
+#[test]
+fn fsync_commit_dir_flush_failure_after_rename_is_not_an_error() {
+    fn failing_dir_sync(_dir: &Path) -> Result<(), String> {
+        Err("simulated dir flush failure".to_owned())
+    }
+    let root = fresh_root("fsync-commit");
+    fs::create_dir_all(&root).expect("dir");
+    let tmp = root.join("artifact.bin.part");
+    fs::write(&tmp, b"payload").expect("tmp");
+    fsync_commit_with(&root, "artifact.bin", &tmp, failing_dir_sync)
+        .expect("post-rename dir flush failure must not fail a committed artifact");
+    assert_eq!(
+        fs::read(root.join("artifact.bin")).expect("committed"),
+        b"payload"
+    );
+    fs::remove_dir_all(&root).ok();
+}

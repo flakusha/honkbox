@@ -1,6 +1,6 @@
 # BUG: Windows dir-fsync after rename reports committed artifact as error
 
-Status: In Progress
+Status: done
 **Scope:** F1 windows dir-fsync + F2 prompt_tokens true length
 Priority: P2
 Epic: epic-persistent-inference-cache
@@ -22,9 +22,9 @@ Severity: CORRECTNESS (med). Filed by lane followups-tickets-drift (2026-12-12) 
 
 ## Acceptance criteria
 
-- [ ] fsync_commit compiles/behaves on Windows: dir-fsync is cfg-gated or post-rename failures are logged, not propagated.
-- [ ] A committed (renamed) artifact is never reported as Err solely due to dir-fsync failure, on any platform.
-- [ ] Unix durability intent preserved: dir-fsync still attempted where supported.
+- [x] fsync_commit compiles/behaves on Windows: dir-fsync is cfg-gated or post-rename failures are logged, not propagated.
+- [x] A committed (renamed) artifact is never reported as Err solely due to dir-fsync failure, on any platform.
+- [x] Unix durability intent preserved: dir-fsync still attempted where supported.
 
 
 git issue: ace09bd

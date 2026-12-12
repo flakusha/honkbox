@@ -637,6 +637,35 @@ struct PrefillReport {
     spill: Option<kv_spill::SpillStats>,
     spill_path: Option<String>,
 }
+
+/// Counts carried out of a text prefill, kept separate by design
+/// (BUG-llm-prefill-prompt-tokens-report): `logits_len` is the number of
+/// rows in the last decode batch, so the sample row is `logits_len - 1`
+/// (prefix-hit re-decode: 1; spill: the resident window). `prompt_len` is
+/// the true prompt token count reported as `ChatResponse::prompt_tokens`
+/// on every path. The two must never be conflated.
+struct PrefillOutcome {
+    pos: i32,
+    logits_len: usize,
+    prompt_len: usize,
+    report: PrefillReport,
+}
+
+/// Build a [`PrefillOutcome`]: `logits_len` is the processed-window length
+/// of the last decode batch, `prompt_len` is always the full prompt length.
+fn prefill_outcome(
+    pos: i32,
+    logits_len: usize,
+    prompt_tokens: &[LlamaToken],
+    report: PrefillReport,
+) -> PrefillOutcome {
+    PrefillOutcome {
+        pos,
+        logits_len,
+        prompt_len: prompt_tokens.len(),
+        report,
+    }
+}
 /// GGUF model session. Owns the llama backend guard, so it is `Send + Sync`.
 /// A fresh context is built per request (cheap next to decode; avoids
 /// self-referential struct). Sync only, tokio-free.
@@ -1196,7 +1225,7 @@ impl LlamaCppLlm {
         ctx: &mut LlamaContext<'_>,
         req: &ChatRequest,
         prompt_tokens: &[LlamaToken],
-    ) -> Result<(i32, usize, PrefillReport), LlmError> {
+    ) -> Result<PrefillOutcome, LlmError> {
         let per_token = kv_cache_bytes_per_token(
             u32::try_from(self.model.n_embd()).unwrap_or(0),
             u32::try_from(self.model.n_layer()).unwrap_or(0),
@@ -1219,7 +1248,7 @@ impl LlamaCppLlm {
             // The last decode batch holds only the resident window: sample its
             // last row, never a row derived from the pre-spill prompt length.
             let resident_len = usize::try_from(pos).unwrap_or(0);
-            return Ok((pos, resident_len, report));
+            return Ok(prefill_outcome(pos, resident_len, prompt_tokens, report));
         }
 
         // Prefix/KV reuse lookup: only with a verified identity key and an
@@ -1245,9 +1274,10 @@ impl LlamaCppLlm {
                         let last = prompt_tokens.len().saturating_sub(1);
                         Self::decode_span(ctx, &prompt_tokens[last..], last)?;
                         let (hits, misses) = (store.hits(), store.misses());
-                        return Ok((
+                        return Ok(prefill_outcome(
                             i32::try_from(prompt_tokens.len()).unwrap_or(i32::MAX),
                             1,
+                            prompt_tokens,
                             PrefillReport {
                                 prefix_hit: true,
                                 hits,
@@ -1273,9 +1303,10 @@ impl LlamaCppLlm {
                 buf.truncate(captured);
                 store.put(identity, prefix_hash, count, buf);
                 let (hits, misses) = (store.hits(), store.misses());
-                return Ok((
+                return Ok(prefill_outcome(
                     i32::try_from(prompt_tokens.len()).unwrap_or(i32::MAX),
                     prompt_tokens.len(),
+                    prompt_tokens,
                     PrefillReport {
                         prefix_hit: false,
                         hits,
@@ -1289,9 +1320,10 @@ impl LlamaCppLlm {
 
         // The historical path, byte-for-byte: one decode over the prompt.
         Self::decode_span(ctx, prompt_tokens, 0)?;
-        Ok((
+        Ok(prefill_outcome(
             i32::try_from(prompt_tokens.len()).unwrap_or(i32::MAX),
             prompt_tokens.len(),
+            prompt_tokens,
             PrefillReport::default(),
         ))
     }
@@ -1414,12 +1446,18 @@ impl LlamaCppLlm {
         // through the projector (tokenize + eval chunks in one call).
         // `pos` continues from wherever the prefill left the KV cache.
         let prefill_start = Instant::now();
-        let (mut pos, prompt_len, prefill, projector_ms) = if n_images == 0 {
-            let (pos, len, report) = self.prefill_text(&mut ctx, req, &plan.tokens)?;
-            (pos, len, report, None)
+        let (mut pos, logits_len, prompt_len, prefill, projector_ms) = if n_images == 0 {
+            let outcome = self.prefill_text(&mut ctx, req, &plan.tokens)?;
+            (
+                outcome.pos,
+                outcome.logits_len,
+                outcome.prompt_len,
+                outcome.report,
+                None,
+            )
         } else {
             let (pos, len, projector_ms) = self.eval_images(&mut ctx, &plan.prompt, req)?;
-            (pos, len, PrefillReport::default(), Some(projector_ms))
+            (pos, len, len, PrefillReport::default(), Some(projector_ms))
         };
         let prefill_ms = duration_ms(prefill_start.elapsed()).max(projector_ms.unwrap_or(0));
         // Response-path reporting (mirrors the spec stats): spill events
@@ -1456,9 +1494,11 @@ impl LlamaCppLlm {
         let mut step = LlamaBatch::new(1, 1);
         let decode_start = Instant::now();
         let mut sampler_elapsed = Duration::ZERO;
-        // Prefill marks only the last prompt token for logits; later
-        // single-token decodes expose their logits at row 0.
-        let mut sample_idx = i32::try_from(prompt_len.saturating_sub(1)).unwrap_or(i32::MAX);
+        // Prefill marks only the last token of its final decode batch for
+        // logits; later single-token decodes expose their logits at row 0.
+        // The sample row derives from the logits-window length, never the
+        // true prompt length (the two differ on spill/prefix-hit paths).
+        let mut sample_idx = i32::try_from(logits_len.saturating_sub(1)).unwrap_or(i32::MAX);
         while generated < max_tokens {
             // Abort checkpoint: the per-token decode returns to this loop, so
             // checking here stops generation one token after `abort` fires —
@@ -1816,5 +1856,32 @@ impl LlmPipeline for LlamaCppLlm {
         } else {
             "llama-cpp-cpu"
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// F2 (BUG-llm-prefill-prompt-tokens-report): the reported prompt
+    /// length is the true prompt length on the prefix-hit (logits window
+    /// 1) and spill (resident window) paths, distinct from the
+    ///    processed-window length that selects the sample row.
+    #[test]
+    fn prefill_outcome_reports_true_prompt_len_not_logits_window() {
+        let prompt: Vec<LlamaToken> = (0..7).map(LlamaToken::new).collect();
+        // Prefix-hit path: only the final token was re-decoded for logits.
+        let hit = prefill_outcome(7, 1, &prompt, PrefillReport::default());
+        assert_eq!(hit.logits_len, 1);
+        assert_eq!(hit.prompt_len, 7);
+        assert_eq!(hit.pos, 7);
+        // Spill path: only the resident window was decoded last.
+        let spill = prefill_outcome(3, 3, &prompt, PrefillReport::default());
+        assert_eq!(spill.logits_len, 3);
+        assert_eq!(spill.prompt_len, 7);
+        // Cold path: the whole prompt was decoded in one batch.
+        let cold = prefill_outcome(7, 7, &prompt, PrefillReport::default());
+        assert_eq!(cold.logits_len, 7);
+        assert_eq!(cold.prompt_len, 7);
     }
 }

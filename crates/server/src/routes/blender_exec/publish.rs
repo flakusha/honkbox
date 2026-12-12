@@ -68,11 +68,21 @@ fn publish_bundle(staged: &Path, bundle: &Path) -> Result<(), String> {
 }
 
 /// Fsync directory entries, matching the file fsync of `jobs::write_atomic`.
+/// `#[cfg(unix)]`-gated: directories are not openable that way on Windows,
+/// where this is a no-op (BUG-jobs-fsync-dir-windows).
 fn sync_dir(dir: &Path) -> Result<(), String> {
-    let file =
-        std::fs::File::open(dir).map_err(|e| format!("cannot open the bundle directory: {e}"))?;
-    file.sync_all()
-        .map_err(|e| format!("cannot sync the bundle directory: {e}"))
+    #[cfg(unix)]
+    {
+        let file = std::fs::File::open(dir)
+            .map_err(|e| format!("cannot open the bundle directory: {e}"))?;
+        file.sync_all()
+            .map_err(|e| format!("cannot sync the bundle directory: {e}"))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+        Ok(())
+    }
 }
 
 /// A fresh, never-reused staging directory beside the bundle (same

@@ -1351,16 +1351,48 @@ pub fn copy_file_atomic(dir: &Path, name: &str, src: &Path) -> Result<u64, Strin
 }
 
 /// Flush the temp file, rename it into place, then flush the directory entry
-/// so the rename itself survives a crash. Every error is propagated: a
-/// swallowed flush error would publish bytes that never reached the platter.
+/// so the rename itself survives a crash. A flush error before the rename
+/// propagates (nothing was committed), but the directory flush runs only
+/// after the rename succeeded, so its failure is logged, never propagated:
+/// a committed artifact must never be reported as failed
+/// (BUG-jobs-fsync-dir-windows). The directory flush itself is
+/// `#[cfg(unix)]`-gated in [`sync_directory`] (directories are not openable
+/// that way on Windows).
 fn fsync_commit(dir: &Path, name: &str, tmp: &Path) -> Result<(), String> {
+    fsync_commit_with(dir, name, tmp, sync_directory)
+}
+
+fn fsync_commit_with(
+    dir: &Path,
+    name: &str,
+    tmp: &Path,
+    dir_sync: fn(&Path) -> Result<(), String>,
+) -> Result<(), String> {
     fs::File::open(tmp)
         .and_then(|file| file.sync_all())
         .map_err(|e| format!("cannot flush {name}: {e}"))?;
     fs::rename(tmp, dir.join(name)).map_err(|e| format!("cannot commit {name}: {e}"))?;
+    if let Err(e) = dir_sync(dir) {
+        warn!(
+            "cannot flush {} after committing {name}: {e}",
+            dir.display()
+        );
+    }
+    Ok(())
+}
+
+/// Directory-entry flush. On Unix a directory can be opened and synced;
+/// elsewhere (Windows) this is a no-op.
+#[cfg(unix)]
+fn sync_directory(dir: &Path) -> Result<(), String> {
     fs::File::open(dir)
         .and_then(|directory| directory.sync_all())
         .map_err(|e| format!("cannot flush {}: {e}", dir.display()))
+}
+
+#[cfg(not(unix))]
+fn sync_directory(_dir: &Path) -> Result<(), String> {
+    Ok(())
 }
 
 /// Startup garbage collection over `<data_dir>/jobs` and the temp dir.

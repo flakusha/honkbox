@@ -1,6 +1,6 @@
 # BUG: prompt_tokens reports resident-window length, not true prompt length, on spill/prefix paths
 
-Status: In Progress
+Status: done
 **Scope:** F1 windows dir-fsync + F2 prompt_tokens true length
 Priority: P2
 Epic: epic-llm-expansion
@@ -21,9 +21,9 @@ Severity: CONTRACT (med). Filed by lane followups-tickets-drift (2026-12-12) fro
 
 ## Acceptance criteria
 
-- [ ] prompt_tokens on a prefix-hit response equals the full prompt length (not 1).
-- [ ] prompt_tokens on a spill response equals the full prompt length (not only the resident window).
-- [ ] Sampling still uses the corrected last-row index (sample_idx = len-1 semantics preserved); cold-path counts unchanged.
+- [x] prompt_tokens on a prefix-hit response equals the full prompt length (not 1).
+- [x] prompt_tokens on a spill response equals the full prompt length (not only the resident window).
+- [x] Sampling still uses the corrected last-row index (sample_idx = len-1 semantics preserved); cold-path counts unchanged.
 
 
 git issue: e729953
