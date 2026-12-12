@@ -238,15 +238,18 @@ fn validate_staging(job: &MaterialJob) -> Result<StagedMaps, MaterialGeneratorEr
     let mut digests = Vec::with_capacity(REQUIRED_ROLES.len());
     for role in REQUIRED_ROLES {
         let path = job.staging().join(format!("{}.png", role.as_str()));
-        let bytes = std::fs::read(&path).map_err(|_| {
+        let meta = std::fs::metadata(&path).map_err(|_| {
             MaterialGeneratorError::Output(format!("incomplete map set: {} missing", role.as_str()))
         })?;
-        if bytes.len() as u64 > MAX_MAP_BYTES {
+        if meta.len() > MAX_MAP_BYTES {
             return Err(MaterialGeneratorError::Output(format!(
                 "{} map over the byte cap",
                 role.as_str()
             )));
         }
+        let bytes = std::fs::read(&path).map_err(|_| {
+            MaterialGeneratorError::Output(format!("incomplete map set: {} missing", role.as_str()))
+        })?;
         let (width, height) = png_dimensions(&bytes).ok_or_else(|| {
             MaterialGeneratorError::Output(format!("{} map is not a PNG", role.as_str()))
         })?;

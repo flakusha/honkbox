@@ -295,6 +295,43 @@ fn a_late_publish_failure_rolls_back_earlier_maps() {
     assert!(!job.sidecar().exists(), "no sidecar");
 }
 
+#[cfg(unix)]
+const FAKE_MAKER_OVERSIZE: &str = r"#!/usr/bin/env python3
+import os, struct, sys, zlib
+a = sys.argv[1:]
+if '--version' in a:
+    print('Material Maker 0.4.3')
+    sys.exit(0)
+out = a[a.index('--output') + 1]
+def chunk(tag, data):
+    body = tag + data
+    return struct.pack('>I', len(data)) + body + struct.pack('>I', zlib.crc32(body) & 0xffffffff)
+png = (b'\x89PNG\r\n\x1a\n'
+       + chunk(b'IHDR', struct.pack('>IIBBBBB', 1, 1, 8, 2, 0, 0, 0))
+       + chunk(b'IDAT', zlib.compress(b'\x00\x00\x00\x00'))
+       + chunk(b'IEND', b''))
+for role in ['albedo','normal','rough','metal','ao']:
+    with open(os.path.join(out, role + '.png'), 'wb') as f:
+        f.write(png)
+with open(os.path.join(out, 'albedo.png'), 'r+b') as f:
+    f.truncate(67108865)
+";
+
+#[cfg(unix)]
+#[test]
+fn an_oversize_map_is_rejected_over_the_byte_cap() {
+    let binary = fake("oversize", FAKE_MAKER_OVERSIZE);
+    let job = job("oversize", 7);
+    let error = run(&binary, &job, &AtomicBool::new(false)).expect_err("oversize");
+    assert!(
+        matches!(error, MaterialGeneratorError::Output(_)),
+        "{error}"
+    );
+    assert!(error.to_string().contains("over the byte cap"), "{error}");
+    assert!(!job.staging().exists(), "staging removed");
+    assert!(!job.sidecar().exists(), "no sidecar");
+}
+
 #[test]
 #[ignore = "opt-in local Material Maker CLI; no network and no fixture graph"]
 fn live_export() {
