@@ -1,0 +1,109 @@
+// Tests for scripts/codegen-openapi-check.ts. The script has no exports: it
+// runs its checks at import time, so every test dynamically imports a
+// cache-busted copy — this test intentionally exercises the module-loading
+// boundary, which a static import cannot do — with mocked boundaries
+// (node:fs readdirSync, Bun.spawn for the cargo codegen subprocess, Bun.file
+// for the salvo route sources) and a scratch cwd so the generated
+// openapi.json lands in a temp dir. Deterministic, isolated, no network, no
+// cargo.
+import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { mkdtempSync } from "node:fs";
+import * as realFs from "node:fs";
+import { tmpdir } from "node:os";
+
+let _caseCounter = 0; // read only via the ++ in the cache-busting specifier
+let captured: { logs: string[]; errors: string[]; exitCode: number | null; } = {
+  logs: [],
+  errors: [],
+  exitCode: null,
+};
+let saved: {
+  log: typeof console.log;
+  error: typeof console.error;
+  exit: typeof process.exit;
+  spawn: typeof Bun.spawn;
+  file: typeof Bun.file;
+  cwd: string;
+} | null = null;
+
+async function runScript(routerSrc: string, payload: object): Promise<void> {
+  const state = { logs: [] as string[], errors: [] as string[], exitCode: null as number | null };
+  captured = state;
+  saved = {
+    log: console.log,
+    error: console.error,
+    exit: process.exit,
+    spawn: Bun.spawn,
+    file: Bun.file,
+    cwd: process.cwd(),
+  };
+  console.log = (msg) => state.logs.push(String(msg));
+  console.error = (msg) => state.errors.push(String(msg));
+  process.exit = ((code?: number) => {
+    state.exitCode = code ?? 0;
+    throw new Error(`__exit_${code ?? 0}`);
+  }) as typeof process.exit;
+  (Bun as Record<string, unknown>).spawn = () => ({
+    stdout: new Response(JSON.stringify(payload)).body,
+    exited: Promise.resolve(0),
+  });
+  (Bun as Record<string, unknown>).file = () => ({ text: async () => routerSrc });
+  // Only readdirSync is overridden; every other fs binding stays real so the
+  // script's own Bun.write keeps working.
+  mock.module("node:fs", () => ({ ...realFs, readdirSync: () => ["routes.rs"] }));
+  try {
+    await import(`./codegen-openapi-check.ts?case=${++_caseCounter}`);
+  } catch (error) {
+    if (!(error instanceof Error) || !error.message.startsWith("__exit_")) throw error;
+  }
+}
+
+const doc = (paths: string[]) => ({
+  utoipa: JSON.stringify({
+    paths: Object.fromEntries(paths.map((p) => [p, {}])),
+    components: { schemas: {} },
+  }),
+  salvo: JSON.stringify({ paths: {}, components: { schemas: {} } }),
+});
+
+describe("codegen-openapi-check", () => {
+  beforeEach(() => {
+    process.chdir(mkdtempSync(`${tmpdir()}/codegen-check-`));
+  });
+
+  afterEach(() => {
+    if (saved) {
+      console.log = saved.log;
+      console.error = saved.error;
+      process.exit = saved.exit;
+      Bun.spawn = saved.spawn;
+      Bun.file = saved.file;
+      process.chdir(saved.cwd);
+    }
+  });
+
+  test("mounted literal route missing from the OpenAPI doc fails the gate", async () => {
+    await runScript(`let r = Router::with_path("/v1/missing");`, doc([]));
+    expect(captured.exitCode).toBe(1);
+    expect(captured.errors.join("\n")).toContain(
+      "1 mounted route(s) missing from the OpenAPI document",
+    );
+    expect(captured.errors.join("\n")).toContain("/v1/missing");
+  });
+
+  test("mounted literal route present in the OpenAPI doc passes", async () => {
+    await runScript(`let r = Router::with_path("/v1/present");`, doc(["/v1/present"]));
+    expect(captured.exitCode).toBeNull();
+    expect(captured.logs.join("\n")).toContain("openapi covers all 1 mounted routes");
+  });
+
+  test("known gap: const mount (Router::with_path(SOME_CONST)) is silently skipped", async () => {
+    // The literal-path regex `Router::with_path(\s*"([^"]+)"\s*\)` cannot
+    // resolve Rust consts, so a const-mounted route never reaches the
+    // coverage comparison. This pins the CURRENT behavior honestly: the
+    // gate passes with 0 routes even though a router was mounted.
+    await runScript(`let r = Router::with_path(SOME_CONST);`, doc([]));
+    expect(captured.exitCode).toBeNull();
+    expect(captured.logs.join("\n")).toContain("openapi covers all 0 mounted routes");
+  });
+});
