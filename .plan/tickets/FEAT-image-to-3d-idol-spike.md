@@ -51,12 +51,17 @@ Run in the worktree on the final committed code (env
 | Gate | Exit | Result | Log |
 |---|---|---|---|
 | `cargo test --locked -p honkbox-server --bin honkbox idol` | 0 | 6 passed / 0 failed | `.tmp/gates-g3h.log` |
-| `cargo clippy --locked -p honkbox-server --all-targets -- -D warnings` | 101 | single finding `routes/idol`-adjacent pre-existing: `crates/server/src/llama_cli/tests.rs:417:25` `clippy::useless_conversion` (local clippy 1.100 vs pinned 1.99; not a branch file) | `.tmp/gates-c2.log` |
+| `cargo clippy --locked -p honkbox-server --all-targets -- -D warnings` | 0 | clean after `e8fdb0c9f` (test-only idol re-exports gated behind `cfg(test)`) | `.tmp/prep-server-clippy.log` |
+| `cargo clippy --locked -p honkbox-external-tools --all-targets -- -D warnings` | 0 | clean | `.tmp/prep-ext-tools-clippy.log` |
 | `cargo fmt --all -- --check` | 0 | clean | — |
 | `bun run deny` | 0 | licenses/bans/advisories clean | — |
 | `bun run size` | 0 | within budgets; no size-allow needed | — |
 | `bun run test:unit` | 0 | 265 passed / 0 failed, 28 files | — |
-| `bun run lint:padding` | 1 | pre-existing, `packages/web-ui/src/playground-checks.ts:268` byte-identical to master | — |
+| `bun run lint:padding` | 0 | clean | — |
+| `bun run codegen:check` | 0 | no drift | — |
+| `bun run plan:index:validate` | 0 | valid | — |
+
+Rebased onto master `3dc85e5` (which fixed the server clippy `useless_conversion` and lint:padding findings); results above are on the rebased tip.
 
 Post-split effective code lines (non-blank, non-comment): `routes/idol.rs` 120,
 `idol/error.rs` 92, `idol/check.rs` 49, `idol/stage.rs` 56, `idol/bundle.rs` 50,

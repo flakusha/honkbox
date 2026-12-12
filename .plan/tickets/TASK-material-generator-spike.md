@@ -41,14 +41,15 @@ Run in the worktree on the final committed code (env
 |---|---|---|---|
 | `cargo test --locked -p honkbox-external-tools material_generator` | 0 | 8 passed / 0 failed / 1 ignored (`live_export`, opt-in via `HONKBOX_MATERIALMAKER_BINARY`/`_GRAPH`) | `.tmp/gates-r1.log` |
 | `bun run deny` | 0 | licenses/bans/advisories clean | — |
+| `cargo clippy --locked -p honkbox-external-tools --all-targets -- -D warnings` | 0 | clean | `.tmp/prep-ext-tools-clippy.log` |
+| `cargo fmt --all -- --check` | 0 | clean | — |
+| `bun run lint:padding` | 0 | clean | — |
+| `bun run size` | 0 | within budgets | — |
+| `bun run test:unit` | 0 | 265 passed / 0 failed | — |
+| `bun run codegen:check` | 0 | no drift | — |
+| `bun run plan:index:validate` | 0 | valid | — |
 
-Pre-existing reds, byte-identical to master and not branch-introduced:
-
-- `bun run lint:padding`: 1 finding on
-  `packages/web-ui/src/playground-checks.ts:268` (file untouched by this lane).
-- `bun run lint:rs` is subsumed by the lane-wide server clippy finding
-  `crates/server/src/llama_cli/tests.rs:417:25` (`clippy::useless_conversion`,
-  local clippy 1.100 vs pinned 1.99; not a branch file, `.tmp/gates-c2.log`).
+Rebased onto master `3dc85e5` (which fixed the server clippy `useless_conversion` and lint:padding findings); results above are on the rebased tip.
 
 ## Still outstanding
 
