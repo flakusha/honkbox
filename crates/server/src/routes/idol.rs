@@ -33,8 +33,10 @@ use crate::artifacts::Registry;
 #[cfg(all(test, unix))]
 use tokio_util::sync::CancellationToken;
 
+#[cfg(test)]
 pub use self::check::check;
 pub use self::error::IdolError;
+#[cfg(test)]
 pub use self::run::run;
 // the sha-chain tests reach the helper through `super::*`
 #[cfg(all(test, unix))]
