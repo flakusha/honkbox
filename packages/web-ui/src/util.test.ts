@@ -71,14 +71,14 @@ test("httpJson keeps the server 501/404 error.message", async () => {
   }
 });
 
-test("httpJson leaves other failures as plain status errors", async () => {
+test("httpJson keeps the server message for every failure status", async () => {
   let caught: unknown;
   try {
     await httpJson(testUrl("/bad"));
   } catch (err) {
     caught = err;
   }
-  expect(errMessage(caught)).toBe(`GET ${testUrl("/bad")} → 500`);
+  expect(errMessage(caught)).toBe(`GET ${testUrl("/bad")} → 500 · plain failure`);
 });
 
 test("httpJson still returns JSON bodies on success", async () => {

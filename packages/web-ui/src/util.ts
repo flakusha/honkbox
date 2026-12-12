@@ -55,12 +55,9 @@ export function jsonInit(method: string, body: unknown): RequestInit {
 export async function httpJson<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, init);
   if (!res.ok) {
-    // 501/404 carry the server's named reason in the OpenAI error envelope;
-    // keep it so panels print that message instead of a bare status.
-    const detail = res.status === 501 || res.status === 404
-      ? openaiErrorMessage(await res.json().catch(() => null))
-      : null;
-
+    // The server answers errors in the OpenAI envelope: keep its message for
+    // every status so panels print the named reason, not a bare status.
+    const detail = openaiErrorMessage(await res.json().catch(() => null));
     throw new HttpError(res.status, url, init?.method ?? "GET", detail ?? undefined);
   }
 

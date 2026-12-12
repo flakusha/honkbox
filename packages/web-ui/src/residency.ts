@@ -11,8 +11,7 @@ function ttlLabel(seconds: number): string {
   return `${Math.floor(seconds / 3600)}h${Math.round((seconds % 3600) / 60)}m`;
 }
 
-function residentRow(entry: ResidentModel, unload: (slug: string) => void): HTMLElement {
-  const row = el("div");
+function residentText(entry: ResidentModel): string {
   const flags: string[] = [];
   if (entry.pinned) flags.push("pinned");
   if (entry.in_use) flags.push("in_use");
@@ -20,18 +19,9 @@ function residentRow(entry: ResidentModel, unload: (slug: string) => void): HTML
     ? "no ttl"
     : ttlLabel(num(entry.expires_at) - Date.now() / 1000);
 
-  const button = el("button", "Unload");
-  button.addEventListener("click", () => unload(entry.slug));
-  row.append(
-    el("strong", entry.alias ?? entry.slug),
-    entry.alias == null ? "" : ` (${entry.slug})`,
-    flags.length === 0 ? "" : ` [${flags.join(", ")}]`,
-    ` · ttl ${ttl} · loaded ${new Date(num(entry.loaded_at) * 1000).toLocaleString()}`,
-    " ",
-    button,
-  );
-
-  return row;
+  return `${entry.alias ?? entry.slug}${entry.alias == null ? "" : ` (${entry.slug})`}`
+    + `${flags.length === 0 ? "" : ` [${flags.join(", ")}]`}`
+    + ` · ttl ${ttl} · loaded ${new Date(num(entry.loaded_at) * 1000).toLocaleString()}`;
 }
 
 export function mountResidency(host: HTMLElement): void {
@@ -44,23 +34,50 @@ export function mountResidency(host: HTMLElement): void {
   let actionError = "";
   host.append(el("h2", "Residency"), status, box, errorLine);
 
+  const rows = new Map<string, { row: HTMLElement; text: Text; }>();
+  const emptyLine = el("p", "nothing resident");
+  box.append(emptyLine);
+
+  function renderResident(entries: ResidentModel[]): void {
+    emptyLine.hidden = entries.length > 0;
+    const seen = new Set<string>();
+    for (const entry of entries) {
+      seen.add(entry.slug);
+      let item = rows.get(entry.slug);
+      if (item === undefined) {
+        const row = el("div");
+        const text = document.createTextNode("");
+        const button = el("button", "Unload");
+        button.addEventListener("click", () => void unload(entry.slug));
+        row.append(text, " ", button);
+        box.append(row);
+        item = { row, text };
+        rows.set(entry.slug, item);
+      }
+
+      item.text.data = residentText(entry);
+    }
+
+    for (const [slug, item] of rows) {
+      if (!seen.has(slug)) {
+        item.row.remove();
+        rows.delete(slug);
+      }
+    }
+  }
+
   async function pollOnce(): Promise<void> {
     try {
       const info = await httpJson<MemoryInfo>("/v1/memory");
       errorLine.textContent = actionError;
-      box.innerHTML = "";
       status.textContent = `${actionStatus ? `${actionStatus} · ` : ""}`
         + `${info.resident.length} resident · capacity ${info.capacity.llm_max_loaded}`
         + ` · ttl ${info.capacity.llm_ttl_secs}s · gpu slot ${
           info.gpu.slot_busy ? "busy" : "free"
         }`;
 
-      if (info.resident.length === 0) box.append(el("p", "nothing resident"));
-      for (const entry of info.resident) {
-        box.append(residentRow(entry, (slug) => void unload(slug)));
-      }
+      renderResident(info.resident);
     } catch (err) {
-      box.innerHTML = "";
       errorLine.textContent = `memory: ${errMessage(err)}`;
     }
   }

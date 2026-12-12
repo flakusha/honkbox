@@ -49,16 +49,7 @@ function enrichment(state: DownloadState): string | null {
   return parts.length === 0 ? null : parts.join(" · ");
 }
 
-function activeRow(state: DownloadState, cancel: (id: string) => void): HTMLElement {
-  const row = el("div");
-  const button = el("button", "Cancel");
-  button.addEventListener("click", () => cancel(state.id));
-  row.append(el("strong", state.id), ` ${state.state} · ${progress(state)} `, button);
-  if (state.error !== null) row.append(` — ${state.error}`);
-  const extra = enrichment(state);
-  if (extra !== null) row.append(` [${extra}]`);
-  return row;
-}
+// Active rows are reconciled in place by renderActive().
 
 // Terminal downloads stay for history but collapse into one <details>.
 function collapsed(done: DownloadState[]): HTMLElement | null {
@@ -146,27 +137,65 @@ export function mountDownloads(host: HTMLElement): DownloadsPanel {
     nudge();
   }
 
+  const activeRows = new Map<string, { row: HTMLElement; text: Text; }>();
+  const emptyActive = el("p", "no active downloads");
+  activeBox.append(emptyActive);
+  let doneSig = "";
+
+  function renderActive(active: DownloadState[]): void {
+    emptyActive.hidden = active.length > 0;
+    const seen = new Set<string>();
+    for (const state of active) {
+      seen.add(state.id);
+      let item = activeRows.get(state.id);
+      if (item === undefined) {
+        const row = el("div");
+        const text = document.createTextNode("");
+        const button = el("button", "Cancel");
+        button.addEventListener("click", () => void cancel(state.id));
+        row.append(el("strong", state.id), text, " ", button);
+        activeBox.append(row);
+        item = { row, text };
+        activeRows.set(state.id, item);
+      }
+
+      const extra = enrichment(state);
+      item.text.data = ` ${state.state} · ${progress(state)}`
+        + (state.error === null ? "" : ` — ${state.error}`)
+        + (extra === null ? "" : ` [${extra}]`);
+    }
+
+    for (const [id, item] of activeRows) {
+      if (!seen.has(id)) {
+        item.row.remove();
+        activeRows.delete(id);
+      }
+    }
+  }
+
   // One pass over GET /v1/downloads; true while a non-terminal row remains.
   async function pollOnce(): Promise<boolean> {
     let list: DownloadList;
     try {
       list = await httpJson<DownloadList>("/v1/downloads");
     } catch (err) {
-      activeBox.innerHTML = "";
-      doneBox.innerHTML = "";
+      // Keep polling: one transient failure must not freeze the panel.
       errorLine.textContent = `downloads: ${errMessage(err)}`;
-      return false;
+      return true;
     }
 
     errorLine.textContent = "";
     const active = list.downloads.filter((state) => ACTIVE.has(state.state));
     const done = list.downloads.filter((state) => !ACTIVE.has(state.state));
-    activeBox.innerHTML = "";
-    doneBox.innerHTML = "";
-    for (const state of active) activeBox.append(activeRow(state, (id) => void cancel(id)));
-    if (active.length === 0) activeBox.append(el("p", "no active downloads"));
-    const history = collapsed(done);
-    if (history !== null) doneBox.append(history);
+    renderActive(active);
+    const sig = done.map((state) => `${state.id}:${state.state}:${state.error ?? ""}`).join("|");
+    if (sig !== doneSig) {
+      doneSig = sig;
+      doneBox.innerHTML = "";
+      const history = collapsed(done);
+      if (history !== null) doneBox.append(history);
+    }
+
     return active.length > 0;
   }
 

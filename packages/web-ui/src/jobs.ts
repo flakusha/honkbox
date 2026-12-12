@@ -21,24 +21,47 @@ export function mountJobs(host: HTMLElement): void {
   let cancelError = "";
   host.append(el("h2", "Jobs"), status, box, errorLine);
 
+  const rows = new Map<string, { row: HTMLElement; text: Text; }>();
+  const emptyLine = el("p", "no active jobs");
+  box.append(emptyLine);
+
+  function renderJobs(data: JobInfo[]): void {
+    emptyLine.hidden = data.length > 0;
+    const seen = new Set<string>();
+    for (const job of data) {
+      seen.add(job.id);
+      let item = rows.get(job.id);
+      if (item === undefined) {
+        const row = el("div");
+        const text = document.createTextNode("");
+        const button = el("button", "Cancel");
+        button.addEventListener("click", () => void cancel(job.id));
+        row.append(text, " ", button);
+        box.append(row);
+        item = { row, text };
+        rows.set(job.id, item);
+      }
+
+      item.text.data = jobLine(job);
+    }
+
+    for (const [id, item] of rows) {
+      if (!seen.has(id)) {
+        item.row.remove();
+        rows.delete(id);
+      }
+    }
+  }
+
   async function pollOnce(): Promise<void> {
     try {
       const list = await httpJson<JobList>("/v1/jobs");
       errorLine.textContent = cancelError;
-      box.innerHTML = "";
       status.textContent = `${list.data.length} active job${list.data.length === 1 ? "" : "s"}`
         + `${notice === "" ? "" : ` · ${notice}`}`;
 
-      if (list.data.length === 0) box.append(el("p", "no active jobs"));
-      for (const job of list.data) {
-        const row = el("div", jobLine(job));
-        const button = el("button", "Cancel");
-        button.addEventListener("click", () => void cancel(job.id));
-        row.append(" ", button);
-        box.append(row);
-      }
+      renderJobs(list.data);
     } catch (err) {
-      box.innerHTML = "";
       errorLine.textContent = `jobs: ${errMessage(err)}`;
     }
   }

@@ -109,13 +109,20 @@ async function streamChat(
       event = "message";
       if (data === "[DONE]") return out;
       if (name === "error") throw new Error(data);
+      let frame: { token?: string; error?: unknown; };
       try {
-        const frame = JSON.parse(data) as { token: string; };
-        out += frame.token;
-        onToken(frame.token);
+        frame = JSON.parse(data);
       } catch {
         // Skip keep-alive / partial frames.
+        continue;
       }
+      if (typeof frame.token !== "string") {
+        // The server's terminal error frame is a plain data: frame.
+        if ("error" in frame) throw new Error(String(frame.error));
+        continue;
+      }
+      out += frame.token;
+      onToken(frame.token);
     }
   }
 
@@ -343,10 +350,15 @@ export function mountChatCore(host: HTMLElement, controls: ChatControls): ChatCo
     const openai = controls.useOpenAI?.() === true;
     const stream = openai ? streamChatOpenAI : streamChat;
     const post = openai ? postChatOpenAI : postChat;
-    stream(model, history, append, params).then(finish).catch(() => {
-      post(model, history, params).then(finish).catch((err: unknown) => {
-        reply.textContent = `error: ${err instanceof Error ? err.message : err}`;
-      });
+    const fail = (err: unknown): void => {
+      reply.textContent = `error: ${err instanceof Error ? err.message : err}`;
+    };
+
+    stream(model, history, append, params).then(finish).catch((err: unknown) => {
+      // Never re-run the whole generation over partial output: it doubles GPU
+      // work and replaces what the user is already reading.
+      if (reply.textContent !== "assistant: ") return fail(err);
+      post(model, history, params).then(finish).catch(fail);
     });
   });
 
