@@ -56,3 +56,6 @@ Rebased onto master `b3e40621` (which fixed the server clippy `useless_conversio
 
 - The material generator argv has never been run against a real Material Maker
   CLI (`live_export` stays ignored without `HONKBOX_MATERIALMAKER_BINARY`).
+- argv flag spelling `--export-material` is UNVERIFIED-REAL-CLI (no binary
+  available to probe at patch time; spelling follows upstream/lib.rs
+  `probe_materialmaker`). Verify at mount/wiring time.

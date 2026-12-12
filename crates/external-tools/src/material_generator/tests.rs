@@ -93,7 +93,7 @@ fn the_argv_is_an_explicit_array_with_no_shell_string() {
             "argv carries {shell_marker}: {joined}"
         );
     }
-    assert_eq!(args[0], "--export");
+    assert_eq!(args[0], "--export-material");
     assert!(args.contains(&"7".to_owned()), "{args:?}");
     assert!(
         args.iter()
@@ -137,7 +137,7 @@ fn a_probed_binary_publishes_a_complete_set_with_sidecar_hashes() {
     }
     assert_eq!(manifest["input"]["sha256"].as_str().map(str::len), Some(64));
     let argv_json = manifest["tool"]["argv"].to_string();
-    assert!(argv_json.contains("--export"), "{argv_json}");
+    assert!(argv_json.contains("--export-material"), "{argv_json}");
     assert!(argv_json.contains("--seed"), "{argv_json}");
     assert!(
         manifest["tool"]["version"]

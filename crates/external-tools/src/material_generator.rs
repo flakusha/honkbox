@@ -26,7 +26,7 @@ use crate::external_process::{ProcessError, RunRequest, run as run_process};
 use crate::recipe::tail as stderr_tail;
 use crate::recipe::{png_dimensions, sha256_hex};
 use crate::texture_postprocess::MapRole;
-use crate::{Capability, Status, ToolId, Unavailable};
+// ponytail: capability claim lives solely in lib probe_materialmaker; no duplicate probe here.
 
 /// Sidecar schema.
 pub const MATERIAL_GENERATOR_SCHEMA: &str = "material-generator/v1";
@@ -142,6 +142,8 @@ fn probe_cwd(binary: &Path) -> PathBuf {
 
 /// Probe one binary by name. A missing binary is reported by that name, and
 /// a binary whose probe output does not name Material Maker is unavailable.
+/// Version-only sanity for `run()`; the `MaterialMakerExport` capability claim
+/// lives solely in lib `probe_materialmaker`.
 pub fn probe(binary: &Path) -> Result<MaterialGeneratorStatus, MaterialGeneratorError> {
     if !crate::external_process::binary_available(binary) {
         return Err(MaterialGeneratorError::Unavailable(
@@ -208,7 +210,7 @@ pub fn check_job(job: &MaterialJob) -> Result<(), MaterialGeneratorError> {
 #[must_use]
 pub fn argv(job: &MaterialJob) -> Vec<String> {
     vec![
-        "--export".to_owned(),
+        "--export-material".to_owned(),
         "--seed".to_owned(),
         job.seed.to_string(),
         "--output".to_owned(),
@@ -344,29 +346,6 @@ pub fn run(
     )
     .map_err(|e| MaterialGeneratorError::Io(e.to_string()))?;
     Ok(manifest)
-}
-
-/// A registry-shaped status for the Material Maker CLI, so a caller can
-/// reuse the existing capability gate. Only the CLI's headless export is
-/// claimed; no material content is advertised by the probe.
-#[must_use]
-pub fn status(binary: &Path) -> Status {
-    match probe(binary) {
-        Ok(probed) => Status {
-            id: ToolId::MaterialMaker,
-            version: Some(probed.version),
-            capabilities: vec![Capability::MaterialMakerExport],
-            devices: Vec::new(),
-            unavailable: None,
-        },
-        Err(MaterialGeneratorError::Unavailable(_)) => {
-            crate::unavailable_status(ToolId::MaterialMaker, Unavailable::NotInstalled)
-        }
-        Err(other) => crate::unavailable_status(
-            ToolId::MaterialMaker,
-            Unavailable::ProbeFailed(other.to_string()),
-        ),
-    }
 }
 
 #[cfg(test)]
