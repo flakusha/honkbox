@@ -38,6 +38,7 @@ pub mod external_upscale;
 pub mod imagemagick;
 pub mod llama_server;
 mod lod;
+pub mod material_generator;
 pub mod model_bundle;
 pub mod openscad;
 pub mod polyhaven;
