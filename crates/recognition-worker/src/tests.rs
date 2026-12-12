@@ -85,7 +85,7 @@ fn ocr_cache_key_inputs() {
     let rendered = key.as_key();
     assert_eq!(
         rendered,
-        "abc123\u{1f}ocrs\u{1f}v0.14.0\u{1f}en-US\u{1f}300\u{1f}full_page"
+        "6:abc123\u{1f}4:ocrs\u{1f}6:v0.14.0\u{1f}5:en-US\u{1f}3:300\u{1f}9:full_page"
     );
     let mut other = key.clone();
     other.mode = Some("layout_regions".to_owned());
@@ -100,6 +100,16 @@ fn ocr_cache_key_inputs() {
     let mut literal_question_mark = unknown.clone();
     literal_question_mark.model_version = Some("?".to_owned());
     assert_ne!(unknown.as_key(), literal_question_mark.as_key());
+
+    // A free-form field can no longer imitate a field break: these two
+    // tuples rendered the same key before.
+    let mut aliased = key.clone();
+    aliased.language = Some("en-US\u{1f}300".to_owned());
+    aliased.dpi = None;
+    aliased.mode = Some("full_page".to_owned());
+    let mut other = key.clone();
+    other.mode = Some("\u{1f}full_page".to_owned());
+    assert_ne!(aliased.as_key(), other.as_key());
 
     assert_eq!(
         key.as_persistent_key("9.8.7"),
