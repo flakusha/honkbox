@@ -116,11 +116,13 @@ async function streamChat(
         // Skip keep-alive / partial frames.
         continue;
       }
+
       if (typeof frame.token !== "string") {
         // The server's terminal error frame is a plain data: frame.
         if ("error" in frame) throw new Error(String(frame.error));
         continue;
       }
+
       out += frame.token;
       onToken(frame.token);
     }
