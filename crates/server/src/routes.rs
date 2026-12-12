@@ -382,6 +382,13 @@ pub(super) mod rerank;
 #[path = "routes/python_sidecar.rs"]
 mod python_sidecar;
 
+// IDOL image-to-3D spike (FEAT-image-to-3d-idol-spike): a job-level adapter
+// over the sidecar seam above (pinned uv env, leased sample stage, splat
+// turntable bundle). No route mounts it yet — the DTO/api-types surface is
+// out of scope for this lane.
+#[path = "routes/idol.rs"]
+mod idol;
+
 #[path = "routes/fizgig.rs"]
 pub(super) mod fizgig;
 
