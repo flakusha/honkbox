@@ -265,6 +265,7 @@ export function routeFromHash(hash: string, pathname = ""): string {
     "jobs",
     "probe",
   ];
+
   return known.includes(path) ? path : "chat";
 }
 
