@@ -466,7 +466,7 @@ pub(super) async fn run_tree_download(
                     let path = dest_root_for_meta.join(rel_path);
                     let sha = sha.clone();
                     let _ = tokio::task::spawn_blocking(move || {
-                        super::write_artifact_meta(&path, &sha)
+                        super::write_artifact_meta(&path, &sha);
                     })
                     .await;
                 }

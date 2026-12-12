@@ -328,42 +328,64 @@ fn different_seeds_differ() {
     assert_ne!(a.rgba, b.rgba);
 }
 
-/// Image-input fields never change the stub output: same seed with and
-/// without img2img/mask/`LoRA`/`ControlNet` fields is byte-identical
-/// (honest ignore; the HTTP surface refuses control inputs on non-sd-cpp
-/// backends instead of relying on this).
+/// The stub cannot apply img2img/mask/`LoRA`/hires/`ControlNet` conditioning,
+/// so it refuses instead of silently rendering a plain txt2img image.
 #[test]
-fn stub_ignores_image_inputs() {
-    let plain = req(9, 16, 16);
-    let with = Txt2ImgRequest {
-        loras: Some(vec![LoraRef {
-            path: PathBuf::from("/models/loras/x.safetensors"),
-            strength: 0.8,
-        }]),
-        init_image: Some(PathBuf::from("/tmp/in.png")),
-        mask_image: Some(PathBuf::from("/tmp/mask.png")),
-        strength: Some(0.5),
-        hires: Some(HiresFix {
-            scale: 2.0,
-            target: None,
-            denoising_strength: 0.7,
-            upscaler_model: None,
-        }),
-        control_net: Some(PathBuf::from("/models/controlnet/c.safetensors")),
-        control_image: Some(vec![0x89, b'P', b'N', b'G']),
-        controlnet_strength: Some(0.5),
-        ..req(9, 16, 16)
-    };
-    let a = StubPipeline
-        .generate(&plain, &AtomicBool::new(false))
-        .expect("gen");
-    let b = StubPipeline
-        .generate(&with, &AtomicBool::new(false))
-        .expect("gen");
-    assert_eq!(a.rgba, b.rgba);
-    // The stub ignores the hires pass, so the output stays at the base
-    // size (the real backend would land at the hires target).
-    assert_eq!((b.width, b.height), (16, 16));
+fn stub_refuses_unhonored_conditioning() {
+    let cases = [
+        (
+            Txt2ImgRequest {
+                loras: Some(vec![LoraRef {
+                    path: PathBuf::from("/models/loras/x.safetensors"),
+                    strength: 0.8,
+                }]),
+                ..req(9, 16, 16)
+            },
+            "loras",
+        ),
+        (
+            Txt2ImgRequest {
+                init_image: Some(PathBuf::from("/tmp/in.png")),
+                strength: Some(0.5),
+                ..req(9, 16, 16)
+            },
+            "init_image",
+        ),
+        (
+            Txt2ImgRequest {
+                mask_image: Some(PathBuf::from("/tmp/mask.png")),
+                ..req(9, 16, 16)
+            },
+            "mask_image",
+        ),
+        (
+            Txt2ImgRequest {
+                hires: Some(HiresFix {
+                    scale: 2.0,
+                    target: None,
+                    denoising_strength: 0.7,
+                    upscaler_model: None,
+                }),
+                ..req(9, 16, 16)
+            },
+            "hires_fix",
+        ),
+        (
+            Txt2ImgRequest {
+                control_net: Some(PathBuf::from("/models/controlnet/c.safetensors")),
+                control_image: Some(vec![0x89, b'P', b'N', b'G']),
+                controlnet_strength: Some(0.5),
+                ..req(9, 16, 16)
+            },
+            "control_net",
+        ),
+    ];
+    for (request, field) in cases {
+        match StubPipeline.generate(&request, &AtomicBool::new(false)) {
+            Err(SdError::UnsupportedConditioning { field: got }) => assert_eq!(got, field),
+            other => panic!("{field}: expected UnsupportedConditioning, got {other:?}"),
+        }
+    }
 }
 
 /// Hires-fix target resolution: explicit target wins; scaling rounds to
