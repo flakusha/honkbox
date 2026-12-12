@@ -311,11 +311,21 @@ pub fn run(
         }
     };
     let mut maps = Vec::with_capacity(digests.len());
+    // Track this run's published paths so a late failure can roll them back.
+    // Rename onto an existing file replaces it on unix; rollback removes the
+    // published name but cannot restore overwritten bytes.
+    let mut published_paths: Vec<PathBuf> = Vec::with_capacity(digests.len());
     for (role, digest) in digests {
         let staged = job.staging().join(format!("{}.png", role.as_str()));
         let published = job.output_dir.join(format!("{}.png", role.as_str()));
-        std::fs::rename(&staged, &published)
-            .map_err(|e| MaterialGeneratorError::Io(e.to_string()))?;
+        if let Err(e) = std::fs::rename(&staged, &published) {
+            for path in &published_paths {
+                let _ = std::fs::remove_file(path);
+            }
+            discard_staging(job);
+            return Err(MaterialGeneratorError::Io(e.to_string()));
+        }
+        published_paths.push(published.clone());
         maps.push(serde_json::json!({
             "role": role.as_str(),
             "path": published.display().to_string(),
@@ -343,11 +353,16 @@ pub fn run(
         "verdict": "complete",
         "byte_equality_claim": false,
     });
-    std::fs::write(
+    if let Err(e) = std::fs::write(
         job.sidecar(),
         serde_json::to_vec_pretty(&manifest).expect("sidecar serializes"),
-    )
-    .map_err(|e| MaterialGeneratorError::Io(e.to_string()))?;
+    ) {
+        for path in &published_paths {
+            let _ = std::fs::remove_file(path);
+        }
+        discard_staging(job);
+        return Err(MaterialGeneratorError::Io(e.to_string()));
+    }
     Ok(manifest)
 }
 

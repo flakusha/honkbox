@@ -271,6 +271,30 @@ fn a_cancelled_run_is_bounded_by_the_deadline_not_by_cancel() {
     assert!(!job.sidecar().exists(), "no sidecar");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_late_publish_failure_rolls_back_earlier_maps() {
+    let binary = fake("rollback", FAKE_MAKER);
+    let job = job("rollback", 7);
+    std::fs::create_dir(job.output_dir.join("rough.png")).expect("blocking dir");
+    let error = run(&binary, &job, &AtomicBool::new(false)).expect_err("rename fails");
+    assert!(matches!(error, MaterialGeneratorError::Io(_)), "{error}");
+    assert!(
+        !job.output_dir.join("albedo.png").exists(),
+        "albedo rolled back"
+    );
+    assert!(
+        !job.output_dir.join("normal.png").exists(),
+        "normal rolled back"
+    );
+    assert!(
+        job.output_dir.join("rough.png").is_dir(),
+        "pre-existing dir kept"
+    );
+    assert!(!job.staging().exists(), "staging removed");
+    assert!(!job.sidecar().exists(), "no sidecar");
+}
+
 #[test]
 #[ignore = "opt-in local Material Maker CLI; no network and no fixture graph"]
 fn live_export() {
