@@ -78,6 +78,10 @@ describe("codegen-openapi-check", () => {
       process.exit = saved.exit;
       Bun.spawn = saved.spawn;
       Bun.file = saved.file;
+      // mock.module is process-global and outlives the describe block: without
+      // this rebinding, the overridden readdirSync leaks into later test files
+      // in the same non-isolated bun test run.
+      mock.module("node:fs", () => realFs);
       process.chdir(saved.cwd);
     }
   });

@@ -6,6 +6,9 @@ use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 #[cfg(unix)]
+use std::path::Path;
+
+#[cfg(unix)]
 use serde_json::json;
 
 use super::{IdolError, IdolJob, IdolSettings};
@@ -108,12 +111,28 @@ pub async fn run(
     }
 
     let turntable = pack_turntable(&bundle, settings, &cancel).await?;
+    let manifest = manifest(job, &staged, &bundle, &turntable)?;
+    std::fs::write(
+        bundle.join(MANIFEST_NAME),
+        serde_json::to_vec_pretty(&manifest).map_err(|err| IdolError::Io(err.to_string()))?,
+    )
+    .map_err(|err| IdolError::Io(format!("write manifest: {err}")))?;
+    Ok(manifest)
+}
 
-    let manifest = json!({
+/// Assemble the published bundle manifest: staged input provenance, the
+/// pinned model seam, the license decision and per-output SHA-256 records.
+fn manifest(
+    job: &IdolJob,
+    staged: &Path,
+    bundle: &Path,
+    turntable: &Value,
+) -> Result<Value, IdolError> {
+    Ok(json!({
         "schema": MANIFEST_SCHEMA,
         "input": {
             "artifact_id": job.input_id,
-            "staged": record(&staged)?,
+            "staged": record(staged)?,
         },
         "model": { "repository": DEFAULT_REPOSITORY, "rev": job.pinned_rev },
         "seed": job.seed,
@@ -132,15 +151,9 @@ pub async fn run(
         "turntable": {
             "dir": "turntable",
             "webp": record(&bundle.join("turntable").join("output_turntable.webp"))?,
-            "manifest": turntable,
+            "manifest": turntable.clone(),
         },
-    });
-    std::fs::write(
-        bundle.join(MANIFEST_NAME),
-        serde_json::to_vec_pretty(&manifest).map_err(|err| IdolError::Io(err.to_string()))?,
-    )
-    .map_err(|err| IdolError::Io(format!("write manifest: {err}")))?;
-    Ok(manifest)
+    }))
 }
 
 /// The supervisor is a unix mechanism; other platforms get the named gap

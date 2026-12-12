@@ -222,12 +222,13 @@ fn discard_staging(job: &MaterialJob) {
     let _ = std::fs::remove_dir_all(job.staging());
 }
 
+/// A validated staged map set: dimensions plus the per-role SHA-256 digests.
+type StagedMaps = (u32, u32, Vec<(MapRole, String)>);
+
 /// Validate the generated staging directory: every required role present as
 /// a decodable PNG, all maps the same dimensions, none over the byte cap.
 /// Returns `(width, height, per-role digests)` on success.
-fn validate_staging(
-    job: &MaterialJob,
-) -> Result<(u32, u32, Vec<(MapRole, String)>), MaterialGeneratorError> {
+fn validate_staging(job: &MaterialJob) -> Result<StagedMaps, MaterialGeneratorError> {
     let mut dimensions: Option<(u32, u32)> = None;
     let mut digests = Vec::with_capacity(REQUIRED_ROLES.len());
     for role in REQUIRED_ROLES {
@@ -273,7 +274,7 @@ pub fn run(
     check_job(job)?;
     let status = probe(binary)?;
     let input = std::fs::read(&job.graph).map_err(|e| MaterialGeneratorError::Io(e.to_string()))?;
-    std::fs::create_dir_all(&job.staging())
+    std::fs::create_dir_all(job.staging())
         .map_err(|e| MaterialGeneratorError::Io(e.to_string()))?;
     let result = run_process(
         &RunRequest {

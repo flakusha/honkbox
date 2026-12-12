@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use tokio_util::sync::CancellationToken;
 
-use super::supervisor::{self, Spec, Termination};
+use super::super::supervisor::{self, Spec, Termination};
 use super::{HF_TOKEN_ENV, IdolError, IdolSettings};
 
 /// Run one stage under the supervisor: explicit argv, no shell, the HF

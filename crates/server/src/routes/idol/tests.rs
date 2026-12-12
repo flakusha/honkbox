@@ -30,7 +30,7 @@ const FAKE_UV: &str = r#"#!/usr/bin/env python3
 import os, shutil, sys
 from pathlib import Path
 assert sys.argv[1:3] == ["sync", "--frozen"], sys.argv
-assert Path.cwd().join("uv.lock").is_file(), "uv.lock missing"
+assert Path("uv.lock").is_file(), "uv.lock missing"
 dst = Path.cwd() / ".venv" / "bin" / "python"
 dst.parent.mkdir(parents=True, exist_ok=True)
 shutil.copy(Path.cwd() / "sidecar.py", dst)
@@ -157,7 +157,10 @@ fn no_orphan(marker: &str) -> bool {
         let Ok(cmdline) = std::fs::read(entry.path().join("cmdline")) else {
             continue;
         };
-        if cmdline.split(b"\0").any(|arg| arg == marker.as_bytes()) {
+        if cmdline
+            .split(|b| *b == 0)
+            .any(|arg| arg == marker.as_bytes())
+        {
             return false;
         }
     }
@@ -226,6 +229,7 @@ fn refusals_carry_their_names_before_any_process() {
     ));
 
     let mut settings = f.settings.clone();
+    settings.sync_enabled = true; // the interpreter was removed above
     settings.hf_token = None;
     assert!(matches!(
         check(&f.job, &settings),

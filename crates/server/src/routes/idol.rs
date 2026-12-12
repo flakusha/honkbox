@@ -33,7 +33,7 @@ use crate::artifacts::Registry;
 #[cfg(all(test, unix))]
 use tokio_util::sync::CancellationToken;
 
-pub use self::check::{PinnedEnv, check};
+pub use self::check::check;
 pub use self::error::IdolError;
 pub use self::run::run;
 // the sha-chain tests reach the helper through `super::*`
@@ -73,7 +73,7 @@ pub const DEFAULT_FFMPEG: &str = "ffmpeg";
 /// The weights repository (Apache-2.0 SDK + Idol weights).
 pub const DEFAULT_REPOSITORY: &str = "speridlabs/idol";
 /// Peak VRAM estimate declared on the `3d` job kind: IDOL peaks at 7.2 GB
-/// (DINOv3 ViT-H+/16 + FLUX.2-dev VAE + the 1.8B denoiser/decoder stack).
+/// (`DINOv3` ViT-H+/16 + FLUX.2-dev VAE + the 1.8B denoiser/decoder stack).
 const GIB: u64 = 1_073_741_824;
 /// The exact 7.2 GiB demand bytes handed to admission.
 pub const VRAM_ESTIMATE_BYTES: u64 = 7 * GIB + 2 * GIB / 10;
@@ -91,7 +91,7 @@ pub const OUTPUT_CAMERA: &str = "object_camera.json";
 pub const MANIFEST_NAME: &str = "manifest.json";
 /// Turntable ring size (within `splat_turntable`'s 2..=16 bounds).
 pub const TURNTABLE_VIEWS: u32 = 8;
-/// Turntable frame edge (within `splat_turntable`'s MAX_EDGE).
+/// Turntable frame edge (within `splat_turntable`'s `MAX_EDGE`).
 pub const TURNTABLE_EDGE: u32 = 512;
 /// License note for the gated encoders, recorded in every manifest.
 pub const ENCODER_LICENSE_NOTE: &str = "DINOv3 (Meta) + FLUX.2-dev VAE are HF-gated \
@@ -190,19 +190,19 @@ impl IdolSettings {
     /// binary seams and the operator env.
     #[must_use]
     pub fn from_runtime() -> Self {
-        let venv = crate::runtime_config::python_venv();
+        let venv = crate::routes::runtime_config::python_venv();
         let env_root = venv
-            .as_ref()
+            .as_deref()
             .and_then(Path::parent)
             .map(|parent| parent.join("idol"));
         Self {
-            python_enabled: crate::runtime_config::python_enabled(),
+            python_enabled: crate::routes::runtime_config::python_enabled(),
             env_root,
             uv_bin: std::env::var_os(UV_ENV)
                 .map_or_else(|| PathBuf::from(DEFAULT_UV), PathBuf::from),
             hf_token: std::env::var(HF_TOKEN_ENV).ok().filter(|t| !t.is_empty()),
             sync_enabled: std::env::var(SYNC_ENV).is_ok_and(|v| v == "1"),
-            timeout: Duration::from_secs(crate::runtime_config::python_timeout_secs()),
+            timeout: Duration::from_secs(crate::routes::runtime_config::python_timeout_secs()),
             vkgs: honkbox_external_tools::splat_turntable::binary(),
             ffmpeg: std::env::var_os(FFMPEG_ENV)
                 .map_or_else(|| PathBuf::from(DEFAULT_FFMPEG), PathBuf::from),
