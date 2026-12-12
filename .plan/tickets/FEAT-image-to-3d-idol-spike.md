@@ -1,5 +1,7 @@
 # FEAT: Image-to-3D object spike (IDOL sidecar)
 
+<!-- markdownlint-disable MD013 MD060 -->
+
 Status: in-progress (code half delivered 2026-12-12; license decision + real run outstanding)
 Priority: P2
 Epic: epic-3d-capture
@@ -41,11 +43,24 @@ Resources: per-test tmp dirs; gated encoders absent → named error, never stub
   argv contract), deadline kill, cancel kill (both assert no orphan and no
   manifest), VRAM constant.
 
-## Gates owed
+## Gates (2026-12-12)
 
-- [ ] `cargo test --locked -p honkbox-server idol` (no cargo run in this lane)
-- [ ] `cargo clippy --locked -p honkbox-server --all-targets -- -D warnings`
-- [ ] `cargo deny check licenses bans advisories`
+Run in the worktree on the final committed code (env
+`CARGO_TARGET_DIR=/tmp/cargo-honkbox`, clang 23.1.6, vendor sync 0):
+
+| Gate | Exit | Result | Log |
+|---|---|---|---|
+| `cargo test --locked -p honkbox-server --bin honkbox idol` | 0 | 6 passed / 0 failed | `.tmp/gates-g3h.log` |
+| `cargo clippy --locked -p honkbox-server --all-targets -- -D warnings` | 101 | single finding `routes/idol`-adjacent pre-existing: `crates/server/src/llama_cli/tests.rs:417:25` `clippy::useless_conversion` (local clippy 1.100 vs pinned 1.99; not a branch file) | `.tmp/gates-c2.log` |
+| `cargo fmt --all -- --check` | 0 | clean | — |
+| `bun run deny` | 0 | licenses/bans/advisories clean | — |
+| `bun run size` | 0 | within budgets; no size-allow needed | — |
+| `bun run test:unit` | 0 | 265 passed / 0 failed, 28 files | — |
+| `bun run lint:padding` | 1 | pre-existing, `packages/web-ui/src/playground-checks.ts:268` byte-identical to master | — |
+
+Post-split effective code lines (non-blank, non-comment): `routes/idol.rs` 120,
+`idol/error.rs` 92, `idol/check.rs` 49, `idol/stage.rs` 56, `idol/bundle.rs` 50,
+`idol/run.rs` 143, `idol/tests.rs` 337 (test-exempt).
 
 ## Still outstanding
 

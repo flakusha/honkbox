@@ -1,5 +1,7 @@
 # TASK: Material generator spike
 
+<!-- markdownlint-disable MD013 MD060 -->
+
 Status: in-progress
 Priority: P3
 Epic: epic-vector-materials
@@ -30,11 +32,25 @@ Resources: per-test output dirs; process group killed in `finally`/drop
   (maps are staged, validated, then published; failures remove the staging
   directory and return a named error).
 
-## Gates owed
+## Gates (2026-12-12)
 
-Not run in the shared worktree (no cargo permitted on this lane):
+Run in the worktree on the final committed code (env
+`CARGO_TARGET_DIR=/tmp/cargo-honkbox`, clang 23.1.6, vendor sync 0):
 
-- `cargo test --locked -p honkbox-external-tools material_generator` (tests
-  compile by inspection only; not executed)
-- `bun run lint:rs`
-- `bun run deny`
+| Gate | Exit | Result | Log |
+|---|---|---|---|
+| `cargo test --locked -p honkbox-external-tools material_generator` | 0 | 8 passed / 0 failed / 1 ignored (`live_export`, opt-in via `HONKBOX_MATERIALMAKER_BINARY`/`_GRAPH`) | `.tmp/gates-r1.log` |
+| `bun run deny` | 0 | licenses/bans/advisories clean | — |
+
+Pre-existing reds, byte-identical to master and not branch-introduced:
+
+- `bun run lint:padding`: 1 finding on
+  `packages/web-ui/src/playground-checks.ts:268` (file untouched by this lane).
+- `bun run lint:rs` is subsumed by the lane-wide server clippy finding
+  `crates/server/src/llama_cli/tests.rs:417:25` (`clippy::useless_conversion`,
+  local clippy 1.100 vs pinned 1.99; not a branch file, `.tmp/gates-c2.log`).
+
+## Still outstanding
+
+- The material generator argv has never been run against a real Material Maker
+  CLI (`live_export` stays ignored without `HONKBOX_MATERIALMAKER_BINARY`).
