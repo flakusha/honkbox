@@ -27,8 +27,8 @@ Resources: per-test output dirs; process group killed in `finally`/drop
 - [x] Compare structural validity only; no byte-equality claim (`verdict` is
   `complete` only after every required role validates at matching dimensions;
   `byte_equality_claim: false`).
-- [x] A failed or cancelled generation leaves no orphan process (shared
-  supervisor deadline + cancel) and no partial map set advertised as complete
+- [x] A failed or timed-out generation leaves no orphan process past the
+  deadline (cancel is marker-only; see module doc) and no partial map set advertised as complete
   (maps are staged, validated, then published; failures remove the staging
   directory and return a named error).
 

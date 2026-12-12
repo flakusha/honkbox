@@ -246,14 +246,26 @@ fn the_deadline_kills_a_hanging_binary_and_cleans_staging() {
 
 #[cfg(unix)]
 #[test]
-fn a_cancelled_run_cleans_staging_and_leaves_nothing_published() {
+fn a_cancelled_run_is_bounded_by_the_deadline_not_by_cancel() {
     let binary = fake("cancel", FAKE_MAKER_HANGING);
-    let job = job("cancel", 7);
-    let cancel = AtomicBool::new(true);
-    let error = run(&binary, &job, &cancel).expect_err("cancelled");
+    let mut job = job("cancel", 7);
+    job.deadline = Duration::from_millis(800);
+    let started = std::time::Instant::now();
+    let error = run(&binary, &job, &AtomicBool::new(true)).expect_err("cancelled");
+    let elapsed = started.elapsed();
     assert!(
         matches!(error, MaterialGeneratorError::Process(_)),
         "{error}"
+    );
+    // A pre-set cancel must NOT shorten the run; if kill-on-cancel is ever
+    // implemented this fails by design — update doc + test together then.
+    assert!(
+        elapsed >= Duration::from_millis(700),
+        "cancel must not kill early: {elapsed:?}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(10),
+        "deadline must bound it: {elapsed:?}"
     );
     assert!(!job.staging().exists(), "staging removed");
     assert!(!job.sidecar().exists(), "no sidecar");

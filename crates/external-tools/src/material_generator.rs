@@ -5,9 +5,12 @@
 //! a staged graph file. The map set is written into a per-job *staging*
 //! directory, screened structurally (every required role present, every map
 //! a decodable PNG, all maps the same dimensions), and only then published
-//! next to the sidecar. A failed, timed-out or cancelled run removes the
-//! staging directory and reports a named error, so no partial map set is
-//! ever advertised as complete and no orphan process survives the job.
+//! next to the sidecar. A failed or timed-out run removes staging and
+//! reports a named error, so no partial map set is advertised. Cancel is
+//! weaker: the supervisor only writes a `material.cancel` marker into
+//! staging, which Material Maker does not read, so a cancelled export keeps
+//! running until the job deadline kills the process group. No orphan
+//! survives past the deadline; none is prevented before it.
 //! Nothing is linked: the argv is fixed by this module, the binary is the
 //! probed operator binary, and no shell string reaches the command line.
 //!
@@ -99,7 +102,7 @@ pub enum MaterialGeneratorError {
     Unavailable(String),
     /// Bounds or staged inputs are invalid.
     Job(String),
-    /// A supervised process failed (including deadline and cancel).
+    /// A supervised process failed (deadline kill; cancel is marker-only — see module doc).
     Process(String),
     /// Output verification failed (incomplete set, bad PNG, dimensions).
     Output(String),
