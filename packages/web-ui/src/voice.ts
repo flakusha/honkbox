@@ -165,6 +165,7 @@ export function mountVoice(host: HTMLElement): void {
 
         if (!sres.ok) throw new Error(`synthesize ${sres.status}`);
         const wav = new Blob([await sres.arrayBuffer()], { type: "audio/wav" });
+        if (player.src) URL.revokeObjectURL(player.src);
         player.src = URL.createObjectURL(wav);
         await player.play();
         status.textContent = "done";
