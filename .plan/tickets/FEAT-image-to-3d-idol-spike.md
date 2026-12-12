@@ -51,6 +51,7 @@ Run in the worktree on the final committed code (env
 | Gate | Exit | Result | Log |
 |---|---|---|---|
 | `cargo test --locked -p honkbox-server --bin honkbox idol` | 0 | 6 passed / 0 failed | `.tmp/gates-g3h.log` |
+| `cargo test --locked -p honkbox-external-tools --lib external_process` | 0 | 4 passed / 0 failed (supervisor re-verified on the rebased tip) | `.tmp/reb2-ext-process.log` |
 | `cargo clippy --locked -p honkbox-server --all-targets -- -D warnings` | 0 | clean after `e8fdb0c9f` (test-only idol re-exports gated behind `cfg(test)`) | `.tmp/prep-server-clippy.log` |
 | `cargo clippy --locked -p honkbox-external-tools --all-targets -- -D warnings` | 0 | clean | `.tmp/prep-ext-tools-clippy.log` |
 | `cargo fmt --all -- --check` | 0 | clean | — |
@@ -61,7 +62,7 @@ Run in the worktree on the final committed code (env
 | `bun run codegen:check` | 0 | no drift | — |
 | `bun run plan:index:validate` | 0 | valid | — |
 
-Rebased onto master `3dc85e5` (which fixed the server clippy `useless_conversion` and lint:padding findings); results above are on the rebased tip.
+Rebased onto master `b3e40621` (which fixed the server clippy `useless_conversion` and lint:padding findings, then landed the 2026-12-12 review fixes through `839a3dea` — server downloads/routes, workers + `external_process` pipe draining/`kill_group`, web/ci/workflow, docs, sd-core/server clippy, web tests — plus three follow-up plan/llm-worker commits); all gates re-run green on the rebased tip.
 
 Post-split effective code lines (non-blank, non-comment): `routes/idol.rs` 120,
 `idol/error.rs` 92, `idol/check.rs` 49, `idol/stage.rs` 56, `idol/bundle.rs` 50,

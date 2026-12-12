@@ -40,6 +40,7 @@ Run in the worktree on the final committed code (env
 | Gate | Exit | Result | Log |
 |---|---|---|---|
 | `cargo test --locked -p honkbox-external-tools material_generator` | 0 | 8 passed / 0 failed / 1 ignored (`live_export`, opt-in via `HONKBOX_MATERIALMAKER_BINARY`/`_GRAPH`) | `.tmp/gates-r1.log` |
+| `cargo test --locked -p honkbox-external-tools --lib external_process` | 0 | 4 passed / 0 failed (supervisor re-verified on the rebased tip) | `.tmp/reb2-ext-process.log` |
 | `bun run deny` | 0 | licenses/bans/advisories clean | — |
 | `cargo clippy --locked -p honkbox-external-tools --all-targets -- -D warnings` | 0 | clean | `.tmp/prep-ext-tools-clippy.log` |
 | `cargo fmt --all -- --check` | 0 | clean | — |
@@ -49,7 +50,7 @@ Run in the worktree on the final committed code (env
 | `bun run codegen:check` | 0 | no drift | — |
 | `bun run plan:index:validate` | 0 | valid | — |
 
-Rebased onto master `3dc85e5` (which fixed the server clippy `useless_conversion` and lint:padding findings); results above are on the rebased tip.
+Rebased onto master `b3e40621` (which fixed the server clippy `useless_conversion` and lint:padding findings, then landed the 2026-12-12 review fixes through `839a3dea` — server downloads/routes, workers + `external_process` pipe draining/`kill_group`, web/ci/workflow, docs, sd-core/server clippy, web tests — plus three follow-up plan/llm-worker commits); all gates re-run green on the rebased tip.
 
 ## Still outstanding
 
