@@ -63,8 +63,8 @@ for the `/v1/capabilities` values.
 | `dev`           | Vite + server together                              |
 | `build`         | Full build (vendor + web + server)                  |
 | `install:local` | Release build + install under XDG data dir + `~/.local/bin` link |
-| `check`         | format + lint + typecheck + lint:rs + gpu-slot audit + codegen + hooks + docs gates |
-| `test`          | `bun test` + `cargo test` workspace                 |
+| `check`         | hooks, format, lint, padding, typecheck, lint:rs, gpu-slot/job-journal/ash audits, codegen, NOTICE, API + docs checks |
+| `test`          | `bun test` (scripts + packages), `cargo test` workspace, no-vulkan suite |
 | `ci`            | `check` + `test` + `build`                          |
 
 Full list with flags lives in [`package.json`](package.json) `scripts`.

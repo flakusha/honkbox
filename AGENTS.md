@@ -11,7 +11,7 @@ CLI (clap) / HTTP (salvo; shared handlers in routes/)
   → config::load                    crates/server/src/config.rs   (one data_dir knob: --data-dir > HONKBOX_DATA_DIR > [core] data_dir > $XDG_STATE_HOME/honkbox; config at <data_dir>/honkbox.toml → HONKBOX_* env)
   → registry::scan_roots             crates/registry/src/lib.rs    (model-dir scan; slugs llm:<rel> / comfy:<rel>)
   → residency::global().try_reserve  crates/residency/src/lib.rs   (process-wide single GPU slot, RAII Lease)
-  → dyn SdPipeline                   crates/sd-core/src/lib.rs:84  (StubPipeline | SdCppPipeline via diffusion-rs)
+  → dyn SdPipeline                   crates/sd-core/src/lib.rs:479  (StubPipeline | SdCppPipeline via diffusion-rs)
   → encode_image → jobs::write_bundle crates/server/src/jobs.rs    (<data_dir>/jobs/<ulid>/, .part + fsync + rename)
 ```
 
@@ -39,8 +39,8 @@ CLI (clap) / HTTP (salvo; shared handlers in routes/)
 
 ```bash
 bun run dev            # Vite + cargo-watch server together
-bun run check          # dprint + oxlint + tsc + clippy + codegen:check + hooks:check
-bun run test           # bun test --isolate && cargo test --workspace --locked
+bun run check          # hooks, dprint, oxlint, padding, tsc, clippy, gpu-slot/job-journal/ash audits, codegen, NOTICE, API+docs checks
+bun run test           # bun test --isolate (scripts+packages) && cargo test --workspace --locked && test:no-vulkan
 bun run ci             # check + test + build (full local gate)
 bun run lint:rs        # cargo clippy --workspace --all-targets -- -D warnings
 bun run deny           # cargo deny check licenses bans advisories
@@ -64,8 +64,8 @@ Linux native deps (CI parity): `cmake clang libvulkan-dev glslang-tools glslc sp
 - `Cargo.toml` — workspace (edition 2024, resolver 3, `crates/*`), pins `diffusion-rs ="=0.1.20"` via `[patch.crates-io]` → `vendor/`
 - `package.json` — all Bun scripts (single entry point for dev/QA commands)
 - `rust-toolchain.toml` — Rust 1.99.0 (minimal profile + clippy/rustfmt/rust-analyzer)
-- `crates/sd-core/src/lib.rs:84` — `SdPipeline` trait (the seam)
-- `crates/server/src/main.rs` — CLI, pipeline construction, and Salvo server assembly (`serve` at ~491)
+- `crates/sd-core/src/lib.rs:479` — `SdPipeline` trait (the seam)
+- `crates/server/src/main.rs` — CLI, pipeline construction, and Salvo server assembly (`serve` at 662)
 - `crates/server/src/salvo_app.rs` — production router; `salvo_routes/` mounts the shared handlers in `routes/`
 - `vendor.manifest.toml` — fetch pins (full-SHA revs) + ordered vendor patch stack
 - `.github/workflows/ci.yml` — gate job list; release build requires all gates green

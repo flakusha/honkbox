@@ -30,6 +30,9 @@ higher-authority source is wrong or aspirational and must be marked as such.
 | `guide/openai-compat.md` | OpenAI-compatible request quirks: required model, ignored keys, images n clamp vs batch reject, speech pcm |
 | `guide/threat-model.md` | Operator threat model: bearer-key boundary, cleartext scope, gate split, consent, fail-closed bind |
 | `guide/migrating.md` | Moving state from sd-rip / `~/.honkbox` layouts |
+| `guide/llm-conversion.md` | LLM weight conversion and loading notes |
+| `guide/outbound-timeouts.md` | Outbound HTTP timeout budgets per client |
+| `guide/prompt-prefix-layout.md` | Prompt/KV prefix layout and reuse contract |
 | `decisions/federation-auth-identity.md` | Federation auth/identity contract per deployment mode (LAN, tailnet, public gateway) |
 | `decisions/federation-capacity-snapshot-schema.md` | `honkbox.mesh.load.v1` observational peer-capacity snapshot schema |
 | `decisions/remote-execution-shim-boundary.md` | Verdicts on AI Horde / remote ComfyUI shims and typed seams |

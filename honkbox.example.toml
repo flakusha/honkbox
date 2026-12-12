@@ -7,8 +7,9 @@
 # docs/guide/configuration.md#runtime-read-environment-not-config-keys.
 #
 # loop-lore 1.0.0 build: `bun run install:local` — the release binary ships
-# with every capability flag on (`--features release`: ocr-ocrs + audio-vad
-# + audio-cpp; llm-vision/vulkan/barcode are default-on). Verify with
+# with every non-default, non-Ash capability flag on (`--features release`:
+# ocr-ocrs + audio-vad + audio-cpp + llm-vulkan; llm-vision/vulkan/barcode are
+# default-on). Verify with
 # `GET /v1/capabilities` (`features.vision.built`, `features.vad`,
 # `features.audio_cpp.built`, `recognition.ocr`) after
 # `bun run codegen:check` + `bun run audit:gpu-slot`.
@@ -43,12 +44,14 @@ comfyui_dir = "~/git-ai/ai-models/Data/Models"
 # slug = "llm:org/model"          # exact registry slug (mutually exclusive with match)
 # # match = "Model-Q8_0.gguf"     # or match by weight file name
 # aliases = ["my-model"]          # first is the served id
+# advertise_as = "public-name"    # optional served-name override
 # capabilities = { chat = true, embeddings = false, tool_calling = true, vision = false }
 # [[models.entry.cache]]?  use [models.entry] with a cache table:
 # [models.entry.cache]
 # n_ctx = 8192
 # kv_quant = "q8_0"               # f16|q8_0|q4_0|bf16|iq4_nl
 # offload = true
+# n_gpu_layers = -1              # absent = all layers; 0 = none
 
 [discovery]
 # Extra roots appended to the [models] lists (all roots are scanned):

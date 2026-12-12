@@ -118,7 +118,7 @@ Ordered cheapest-first within each phase. Anchors: gate definitions
    `sha256sum vendor_patches/*.patch`; record the hashes in the bump ticket.
 4. Record the applied prefix from a real sync's `patches already applied (N)`
    line (`scripts/vendor-patches.ts:741-743`) — N must equal the declared
-   entry count (23 today).
+   entry count (24 today).
 
 ### The bump
 
@@ -136,7 +136,7 @@ Ordered cheapest-first within each phase. Anchors: gate definitions
 2. Real sync ×2: the second run must apply 0 patches (CI runs sync twice for
    exactly this reason, `.github/workflows/ci.yml:329-333` per
    `vendor-applied-state-…-2026-12-05.md:52`). Applied count must equal the
-   declared count (23).
+   declared count (24).
 3. NOTICE / license: update the static rev lines in `about.hbs`, regenerate
    with `bun run notice`, then `bun run notice:check` (regenerates **and**
    diffs NOTICE, `package.json:79-80`; CI job `.github/workflows/ci.yml:272`).

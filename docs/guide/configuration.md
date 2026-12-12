@@ -243,7 +243,7 @@ configured, the arm is off and the existing env-key bearer path is unchanged.
 `GET /v1/capabilities` publishes a small set of shared "runtime facts". The
 interface split is intentional, not a missing gate: `LoadedConfig` resolves
 `nsfw`/`python`/`auth_facts` once at startup
-(`crates/server/src/config/load.rs:238-276`), `runtime_config::configure`
+(`crates/server/src/config/load.rs:206-207,247-259`), `runtime_config::configure`
 publishes them into a process-global first-wins `OnceLock` snapshot — later
 calls are ignored, so facts are NOT reloadable
 (`crates/server/src/runtime_config.rs:40-46,56-70`) — and `AppConfig` carries
@@ -255,7 +255,7 @@ what actually enforces it today.
 
 | Fact | Config source → accessor | Capability field (`/v1/capabilities`) | Enforcement site | Classification | Refusal as implemented |
 | --- | --- | --- | --- | --- | --- |
-| NSFW | `[nsfw]` → `runtime_config::nsfw_facts` (`runtime_config.rs:80-102`) | `nsfw` (`routes/capabilities.rs:557-566`) | Single classifier path `nsfw::classify` (`nsfw.rs:90-113`) via `classify_for_image` (`nsfw.rs:119-137`), called by both image routes (`routes/images_generate.rs:1096`, `routes/images_edit.rs:651`) | **enforced** | Policy `block` over threshold → 422 `nsfw_blocked` "image blocked by the configured NSFW policy"; classifier binary missing or out-of-range score → 501 `nsfw_classifier_unavailable` with named reason ("nsfw classifier binary is not configured" / "nsfw classifier returned an out-of-range score: N"). `policy = "off"` or surface disabled → `Decision::Skipped`: no annotation, no refusal (`nsfw.rs:62-64,92-94`). |
+| NSFW | `[safety.nsfw]` → `runtime_config::nsfw_facts` (`runtime_config.rs:80-102`) | `nsfw` (`routes/capabilities.rs:557-566`) | Single classifier path `nsfw::classify` (`nsfw.rs:90-113`) via `classify_for_image` (`nsfw.rs:119-137`), called by both image routes (`routes/images_generate.rs:1096`, `routes/images_edit.rs:651`) | **enforced** | Policy `block` over threshold → 422 `nsfw_blocked` "image blocked by the configured NSFW policy"; classifier binary missing or out-of-range score → 501 `nsfw_classifier_unavailable` with named reason ("nsfw classifier binary is not configured" / "nsfw classifier returned an out-of-range score: N"). `policy = "off"` or surface disabled → `Decision::Skipped`: no annotation, no refusal (`nsfw.rs:62-64,92-94`). |
 | Python sidecar | `[python] enabled` → `runtime_config::python_enabled` (`runtime_config.rs:105-107`) | `features.python_sidecar` (`routes/capabilities.rs:469`) | Sidecar job gate `python_sidecar.rs:53` (disabled), allowlist `:56-58`, venv `:59-61`; the `python sidecar unavailable:` prefix maps to 501 (`python_sidecar.rs:22,28-30`, mapped at `routes/rerank.rs:173-175`) | **enforced** | 501 `python sidecar unavailable: <detail>; see GET /v1/capabilities python` (details: `disabled`, `model <slug> is not allowlisted`, `no sidecar venv configured`). |
 | Rerank | Same python switch + allowlist → `runtime_config::rerank_supported` (`runtime_config.rs:134-135`) | `features.rerank` (`routes/capabilities.rs:467`) | Route guard `routes/rerank.rs:152-154` → `no_ranker` (`rerank.rs:107-113`) | **enforced** (same predicate as the route 501, per `BUG-capabilities-rerank-flag-without-ranker`) | 501 `rerank unavailable: no ranker model configured; see GET /v1/capabilities rerank`. Distinct from `python_sidecar`: the flag requires the ranker predicate, not just the python switch. |
 | Signed URLs | `[auth] signed_url_secret_env` NAME + TTL → `runtime_config::signed_url_facts` (`runtime_config.rs:156-172`; a NAME, never the secret value) | `signed_urls` (`routes/capabilities.rs:568-571`) | Mint gate `routes/content_urls.rs:77-91`; re-read at content serve `routes/job_content.rs:271` | **enforced** | Disabled → 503 `signed_urls_disabled`; secret env var unset/empty → 503 `signed_url_unavailable` (`content_urls.rs:78-91`). |
@@ -350,9 +350,9 @@ The `kind` label is FOUR disjoint namespaces that must not be joined:
 
 | Namespace | Size | Closed set defined at |
 | --- | --- | --- |
-| model (`api-types::ModelKind`) | 17 | `metrics.rs:125-143` (`KIND_LABELS`; enum in `crates/api-types`) |
+| model (`api-types::ModelKind`) | 17 | `metrics.rs:127-145` (`KIND_LABELS`; enum in `crates/api-types`) |
 | ledger (`ResourceKind`) | 10 | `crates/residency/src/lib.rs:61-119` (`ALL`, `label`) |
-| job (`JobKind`) | 14 | `metrics.rs:149-164` (`JOB_KIND_LABELS`) |
+| job (`JobKind`) | 14 | `metrics.rs:150-165` (`JOB_KIND_LABELS`) |
 | download (`DownloadKind`) | 5 | `crates/server/src/downloads/metrics.rs:7-25` (`KIND_LABELS`, `kind_slot`) |
 
 `embedding` is a model kind while `embed` is the ledger kind, and the `ocr`
@@ -363,12 +363,12 @@ Drift rules when something new is added:
 
 - A new route must enter the `ROUTES` table; a dynamic route also needs a
   `route_label` template arm, or its traffic counts under `other`
-  (`metrics.rs:42-88,400-453`). Unlisted status codes also collapse to
-  `other` (`metrics.rs:90-91`).
+  (`metrics.rs:46-90,448-513`). Unlisted status codes also collapse to
+  `other` (`metrics.rs:92-93`).
 - A new `ModelKind` or `DownloadKind` needs a `kind_slot` arm; the label
   arrays are the cardinality bound, so series counts stay fixed.
 - A new `JobKind` label is only a string filter in `note_job_started`
-  (`metrics.rs:506-513`): a caller passing an unlisted string is silently
+  (`metrics.rs:582`): a caller passing an unlisted string is silently
   uncounted.
 
 The ledger `reason="committed"` series is the sum of admission-time estimates
@@ -411,7 +411,8 @@ Defaults and env overrides (file → env, env wins when parseable):
 - `[models]`: `llm_dirs`, `comfyui_dir` (legacy singular), `comfyui_dirs`,
   `stt_dirs`, `tts_dirs`, `ocr_dirs`, `vram_budget_bytes`
   (`HONKBOX_VRAM_BUDGET`), and file-only `[[models.entry]]` (slug/match,
-  aliases, capabilities, cache: `n_ctx`, `kv_quant`, `offload`).
+  aliases, `advertise_as`, capabilities, cache: `n_ctx`, `kv_quant`,
+  `offload`, `n_gpu_layers`).
 - `[discovery]`: `llm_dirs`, `comfyui_dirs`, `stt_dirs`, `tts_dirs`,
   `ocr_dirs` (appended to base roots). Env: `HONKBOX_*_DIRS` and
   `HONKBOX_DISCOVERY_*_DIRS` (see model roots table).
