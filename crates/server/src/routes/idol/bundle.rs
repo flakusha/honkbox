@@ -59,11 +59,23 @@ pub(super) async fn pack_turntable(
         binary: settings.vkgs.clone(),
         ffmpeg: settings.ffmpeg.clone(),
     };
-    let flags = std::sync::atomic::AtomicBool::new(cancel.is_cancelled());
-    tokio::task::spawn_blocking(move || {
-        honkbox_external_tools::splat_turntable::run(&splat_job, &flags)
+    let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(cancel.is_cancelled()));
+    let watcher = {
+        let flag = flag.clone();
+        let cancel = cancel.clone();
+        tokio::spawn(async move {
+            while !cancel.is_cancelled() {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        })
+    };
+    let packed = tokio::task::spawn_blocking(move || {
+        honkbox_external_tools::splat_turntable::run(&splat_job, &flag)
     })
-    .await
-    .map_err(|err| IdolError::Io(format!("turntable task failed: {err}")))?
-    .map_err(|err| IdolError::Turntable(err.to_string()))
+    .await;
+    watcher.abort();
+    packed
+        .map_err(|err| IdolError::Io(format!("turntable task failed: {err}")))?
+        .map_err(|err| IdolError::Turntable(err.to_string()))
 }

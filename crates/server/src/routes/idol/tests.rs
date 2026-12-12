@@ -400,6 +400,40 @@ async fn a_cancelled_run_kills_the_group_and_never_advertises_the_bundle() {
     assert!(!f.job.bundle_dir.join(MANIFEST_NAME).exists());
 }
 
+const FAKE_VKGS_SLOW_MARKER: &str = "#!/usr/bin/env python3\nimport sys, time\nfrom pathlib import Path\nprint('vk_gaussian_splatting fake 1.4.0')\nfor _ in range(600):\n    if Path('cancel').exists():\n        sys.exit(3)\n    time.sleep(0.05)\n";
+
+#[cfg(unix)]
+#[tokio::test]
+async fn cancelling_during_the_turntable_stops_the_pack_and_names_it() {
+    let _gate = LEASE_GATE.lock().await;
+    let _slots = widen_slots();
+    let f = fixture("turntable-cancel", false);
+    make_exe(&f.settings.vkgs, FAKE_VKGS_SLOW_MARKER);
+    let token = CancellationToken::new();
+    let canceller = {
+        let token = token.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            token.cancel();
+        })
+    };
+    let started = std::time::Instant::now();
+    let error = run(&f.job, &f.registry, &f.settings, token)
+        .await
+        .expect_err("cancel during turntable");
+    canceller.await.expect("canceller");
+    assert!(
+        matches!(error, IdolError::Turntable(_)),
+        "turntable error named: {error}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "watcher stopped the pack: {:?}",
+        started.elapsed()
+    );
+    assert!(!f.job.bundle_dir.join(MANIFEST_NAME).exists());
+}
+
 #[test]
 fn the_vram_estimate_is_the_declared_seven_point_two_gib() {
     assert_eq!(VRAM_ESTIMATE_BYTES, 7_730_941_132);

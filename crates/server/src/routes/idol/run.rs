@@ -25,6 +25,21 @@ use super::{
     OUTPUT_INPUT, OUTPUT_PLY, STAGED_INPUT, VRAM_ESTIMATE_BYTES,
 };
 
+#[cfg(unix)]
+async fn acquire_threed() -> Result<crate::admission::GpuLease, IdolError> {
+    use honkbox_residency::{Demand, ResourceKind};
+    crate::admission::acquire_with_demand(
+        ResourceKind::ThreeD,
+        Demand {
+            gpu_slots: 1,
+            vram_bytes: VRAM_ESTIMATE_BYTES,
+            ..Demand::default()
+        },
+    )
+    .await
+    .map_err(|(_, message)| IdolError::Admission(message))
+}
+
 /// Run the job end to end: refusals, staging, the pinned sync (only when
 /// enabled), the leased sample stage, the turntable ring, and the manifest
 /// written LAST — so a killed run never advertises a complete bundle.
@@ -38,8 +53,6 @@ pub async fn run(
     settings: &IdolSettings,
     cancel: CancellationToken,
 ) -> Result<Value, IdolError> {
-    use honkbox_residency::{Demand, ResourceKind};
-
     let pinned = check(job, settings)?;
     let Some((blob, _)) = registry.stored_blob(&job.input_id) else {
         return Err(IdolError::InputArtifactMissing {
@@ -83,16 +96,7 @@ pub async fn run(
         "--weights".to_owned(),
         DEFAULT_REPOSITORY.to_owned(),
     ];
-    let lease = crate::admission::acquire_with_demand(
-        ResourceKind::ThreeD,
-        Demand {
-            gpu_slots: 1,
-            vram_bytes: VRAM_ESTIMATE_BYTES,
-            ..Demand::default()
-        },
-    )
-    .await
-    .map_err(|(_, message)| IdolError::Admission(message))?;
+    let lease = acquire_threed().await?;
     run_stage(
         "idol.sample",
         pinned.interpreter.clone(),
@@ -110,6 +114,8 @@ pub async fn run(
         }
     }
 
+    // Second lease held across the pack (named binding lives until run returns).
+    let _turntable_lease = acquire_threed().await?;
     let turntable = pack_turntable(&bundle, settings, &cancel).await?;
     let manifest = manifest(job, &staged, &bundle, &turntable)?;
     std::fs::write(
