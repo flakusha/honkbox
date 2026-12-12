@@ -1204,7 +1204,7 @@ pub(crate) async fn post_images_generations(
             Ok(pair) => (pair.final_bytes, pair.master_png),
             Err(GenerationFailure::UnsupportedConditioning(field)) => {
                 return with_job_id(
-                    conditioning_unsupported_response(field, pipeline.backend_id()),
+                    conditioning_unsupported_response(&field, pipeline.backend_id()),
                     job.id(),
                 );
             }

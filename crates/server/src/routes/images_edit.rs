@@ -657,7 +657,7 @@ pub(crate) async fn post_images_edits(
         // txt2img render and never a generic 500.
         Err(GenerationFailure::UnsupportedConditioning(field)) => {
             return with_job_id(
-                conditioning_unsupported_response(field, backend_id),
+                conditioning_unsupported_response(&field, backend_id),
                 job.id(),
             );
         }
