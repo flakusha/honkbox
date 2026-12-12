@@ -44,7 +44,7 @@ fn canonical_root() -> Option<PathBuf> {
 
 /// `GET /v1/docs`: every markdown file under the docs root.
 #[salvo::handler]
-async fn docs_index(res: &mut Response) {
+fn docs_index(res: &mut Response) {
     let entries = match canonical_root() {
         Some(root) => list_entries(&root),
         None => Vec::new(),
@@ -74,7 +74,7 @@ async fn docs_index(res: &mut Response) {
 
 /// `GET /v1/docs/{**path}`: the raw markdown bytes of one file.
 #[salvo::handler]
-async fn docs_file(req: &mut Request, res: &mut Response) {
+fn docs_file(req: &mut Request, res: &mut Response) {
     let Some(requested) = requested_path(req) else {
         *res = not_found();
         return;
@@ -126,10 +126,10 @@ fn not_found() -> Response {
 
 /// The requested relative path: the wildcard parameter, else the raw URI.
 fn requested_path(req: &Request) -> Option<String> {
-    if let Some(value) = req.param::<String>("path") {
-        if !value.is_empty() {
-            return Some(value);
-        }
+    if let Some(value) = req.param::<String>("path")
+        && !value.is_empty()
+    {
+        return Some(value);
     }
     // Fallback: the raw URI path without the `/v1/docs/` prefix, decoded
     // per segment so a percent-encoded separator cannot smuggle a path.
@@ -245,8 +245,7 @@ fn title_of(path: &Path) -> String {
         }
     }
     path.file_stem()
-        .map(|stem| stem.to_string_lossy().into_owned())
-        .unwrap_or_default()
+        .map_or_default(|stem| stem.to_string_lossy().into_owned())
 }
 
 /// The docs browse routes.
