@@ -387,6 +387,8 @@ mod python_sidecar;
 // turntable bundle). No route mounts it yet — the DTO/api-types surface is
 // out of scope for this lane.
 #[path = "routes/idol.rs"]
+// job-level spike module: no route mounts it yet (DTO/api-types changes out of scope per the ticket lane).
+#[allow(dead_code)]
 mod idol;
 
 #[path = "routes/fizgig.rs"]
