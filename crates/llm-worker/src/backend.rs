@@ -1093,6 +1093,66 @@ impl LlamaCppLlm {
         })
     }
 
+    /// Vision prefill (mtmd): decode the request's image attachments into
+    /// bitmaps, tokenize the marker-bearing prompt into text+image chunks,
+    /// and evaluate them into `ctx` (logits left on the final token, so
+    /// sampling starts immediately). Returns the KV position after the
+    /// prompt. Requires an mmproj projector; image content on a text-only
+    /// model is the explicit [`LlmError::Vision`] refusal — never a
+    /// flattened or silently dropped image (`REQ-8`).
+    #[cfg(feature = "vision")]
+    fn eval_images(
+        &self,
+        ctx: &mut LlamaContext<'_>,
+        prompt: &str,
+        req: &ChatRequest,
+    ) -> Result<(i32, usize, u64), LlmError> {
+        validate_vision_input(self.mtmd.is_some(), req)?;
+        let Some(mtmd) = self.mtmd.as_ref() else {
+            // The gate above guarantees `Some` here; this arm keeps the
+            // compiler happy without a panic path.
+            return Err(LlmError::Vision(VISION_REFUSAL.to_owned()));
+        };
+        let mut mtmd = mtmd
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut bitmaps = Vec::new();
+        for message in &req.messages {
+            for image in &message.images {
+                if image.is_empty() {
+                    return Err(LlmError::InvalidRequest(
+                        "empty image attachment".to_owned(),
+                    ));
+                }
+                // `from_buf` sniffs the container format (stb_image);
+                // a client-sent payload the projector cannot decode is a
+                // request problem, not a server one.
+                bitmaps.push(MtmdBitmap::from_buf(&mtmd, &image.bytes).map_err(|e| {
+                    LlmError::InvalidRequest(format!("image attachment not decodable: {e}"))
+                })?);
+            }
+        }
+        let refs: Vec<&MtmdBitmap> = bitmaps.iter().collect();
+        // `add_special = true` matches the text path's `AddBos::Always`;
+        // `parse_special = true` so chat-template specials in the rendered
+        // prompt tokenize as specials, exactly as `str_to_token` did.
+        let text = MtmdInputText::new(prompt, true, true);
+        let mut chunks = MtmdInputChunks::new();
+        mtmd.tokenize(&text, &refs, &mut chunks)
+            .map_err(|e| LlmError::Tokenizer(format!("vision tokenize failed: {e:?}")))?;
+        let mut n_past = 0i32;
+        let n_batch = i32::try_from(ctx.n_batch()).unwrap_or(i32::MAX);
+        let projector_start = Instant::now();
+        mtmd.eval_chunks(ctx, &chunks, 0, 0, n_batch, true, &mut n_past)
+            .map_err(|e| LlmError::Context(format!("vision eval failed: {e:?}")))?;
+        let projector_ms = duration_ms(projector_start.elapsed()).max(1);
+        Ok((
+            n_past,
+            usize::try_from(n_past).unwrap_or(usize::MAX),
+            projector_ms,
+        ))
+    }
+
     /// Non-`vision` build: every image request is the explicit refusal
     /// (feature documented in `Cargo.toml`; no image is ever flattened or
     /// dropped silently).
