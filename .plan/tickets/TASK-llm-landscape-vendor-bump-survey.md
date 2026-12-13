@@ -24,13 +24,15 @@ Resources: upstream git clone + patch-stack regeneration; no model downloads; cr
 - [ ] Survey note lists per-arch verdicts with upstream commit references.
 - [ ] Existing LLM smoke and `bun run check` stay green.
 
+Box status (2026-12-13 writeback): all three stay unticked — they are the rev-move acceptance, which has not run (the survey stopped before any bump). What the survey did deliver is recorded in the `Outcome`/`Verified` sections below: the manifest-verified pin table and 19-patch ledger, the current-pin per-arch verdicts at `1c2adc75f` with upstream commit references, the Qwen4 case-48-only blocker verified in-tree, the ordered bump checklist and gates, and the rollback triggers. The new-rev sync/link, the post-bump arch re-survey (still UNVERIFIED-offline) and the green LLM smoke/`bun run check` all belong to the bump lane (`TASK-qwen4-vendor-rev-bump.md`).
+
 ## Non-goals
 
 No loader code authored in-repo; no model weight downloads; no Qwen4-specific work (owned by epic-qwen4-support) beyond noting the shared rev.
 
 ## Outcome (survey half, 2026-12-10)
 
-Survey complete on branch feat/upscale-hires-r8r9-2026-12-10 (R9 docs lane, landed on master in 114637f8): .tmp/research/vendor-bump-survey-2026-12-10.md (gitignored scratch, identical copies in the worktree and the dev checkout) covers the manifest-verified pin table (19 patches), current-pin arch verdicts (Ernie5_5/Molmo3/olmicro/Nemotron-Labs-Sigma all absent at 1c2adc75f), the Qwen4 case-48-only blocker verified in-tree, patch-rebase risk by layer, the ordered bump checklist and gates adopted from docs/guide/vendor-patch-stack.md, rollback triggers, and the undecided cadence/ownership question. STOPPED BEFORE ANY BUMP as instructed: no manifest or patch edits, no sync against a new pin. New-rev arch verdicts and case-40 presence are UNVERIFIED-offline (no fetch in this lane). Status stays proposed because this ticket acceptance is the bump itself, which has not run; the bump lane completes the UNVERIFIED-offline items.
+Survey complete on branch feat/upscale-hires-r8r9-2026-12-10 (R9 docs lane, landed on master in 114637f8): .tmp/research/vendor-bump-survey-2026-12-10.md (gitignored scratch, identical copies in the worktree and the dev checkout) covers the manifest-verified pin table (19 patches), current-pin arch verdicts (Ernie5_5/Molmo3/olmicro/Nemotron-Labs-Sigma all absent at 1c2adc75f), the Qwen4 case-48-only blocker verified in-tree, patch-rebase risk by layer, the ordered bump checklist and gates adopted from docs/guide/vendor-patch-stack.md, rollback triggers, and the undecided cadence/ownership question. STOPPED BEFORE ANY BUMP as instructed: no manifest or patch edits, no sync against a new pin. New-rev arch verdicts and case-40 presence are UNVERIFIED-offline (no fetch in this lane). Status was flipped to done for the survey half (2026-12-11 writeback); the rev-move acceptance itself has not run and remains owned by TASK-qwen4-vendor-rev-bump.md.
 
 ## Verified (survey writeback, 2026-12-11)
 
@@ -44,3 +46,9 @@ Source note: `.tmp/research/vendor-bump-survey-2026-12-10.md` (gitignored scratc
 - Rollback triggers plus the open cadence/ownership and git-pin-vs-tarball decisions (recorded, not decided): survey `:114-129`.
 
 Status rationale: survey half is complete and verified (writeback 2026-12-11, operator-approved flip). The rev move itself remains open and is owned by `TASK-qwen4-vendor-rev-bump.md` (epic-qwen4-support phase-1 blocker). This writeback touched no `vendor.manifest.toml`, `vendor/` tree or rev.
+
+## Outcome (writeback, 2026-12-13)
+
+The survey half is done and is recorded in `.tmp/research/vendor-bump-survey-2026-12-10.md` (gitignored scratch): manifest-verified pin table and 19-patch ledger, current-pin per-arch verdicts at `1c2adc75f` (Ernie5_5/Molmo3/olmicro/Nemotron-Labs-Sigma all absent), the Qwen4 case-48-only blocker verified in-tree, patch-rebase risk by layer, the ordered bump checklist and gates, and the rollback triggers.
+
+Open decision (Q3): bump cadence/ownership — no standing cadence exists and the owner/approver/trigger for the next llama.cpp move is still undecided (survey `:122-129`; `vendor-applied-state-bump-contract-2026-12-05.md` §9). The actual rev bump is not done here and is owned by `TASK-qwen4-vendor-rev-bump.md` (epic-qwen4-support phase-1 blocker); this writeback changed no `vendor.manifest.toml`, no `vendor/` tree and no rev.
