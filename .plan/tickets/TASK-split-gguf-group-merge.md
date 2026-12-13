@@ -42,3 +42,12 @@ written, UNVERIFIED (no build/test by operator order).
 - Added `honkbox_registry::probe_tensor_count` (`crates/registry/src/metadata.rs`) for the merged-file union tensor-count re-probe.
 - Tests: always-run shim tests (`merge_tool_args_passes_only_first_part_and_output`, `non_first_part_is_refused_before_spawn`, `missing_first_part_is_a_named_error`, `shim_merge_passes_stdout_through_and_reprobes_union_tensor_count`, `nonzero_tool_status_is_a_named_error`) and the opt-in `real_binary_merges_split_fixtures_into_union_tensor_count` (`#[ignore]`, `HONKBOX_GGUF_SPLIT_BIN`).
 - Known risks: uncompiled/unrun under no-cargo operator order.
+
+## Verified (2026-12-13)
+
+Worktree `tree/fix-gap-registry-sidecar-scan-2026-12-13` (branch `fix/gap-registry-sidecar-scan-2026-12-13`, cut from master `3456efc1`), `CARGO_TARGET_DIR=/tmp/honkbox-gap-a-2026-12-13`, `LIBCLANG_PATH=/usr/lib/llvm/23/lib64`:
+
+- `cargo test --locked -p honkbox-registry` (= `bun run test:registry`): 120 lib + 6 integration passed / 0 failed, including `catalog_groups_complete_split_gguf_sets` (box 1: three parts -> one entry, ordered components, summed bytes, header probed; removing a part reverts to ungrouped) and the `split_gguf` unit tests (lone-part fallback, `.part1of3` refusal, part-1 requirement for `merge_output_path`).
+- `cargo fmt --all -- --check`: exit 0. `cargo clippy --locked -p honkbox-registry --all-targets -- -D warnings`: exit 0.
+
+Not run here: the `honkbox gguf-merge` shim tests live under `crates/server/src/gguf_merge_cli/` (server bin build); the attempted `cargo test --locked -p honkbox-server --bin honkbox gguf_merge` was aborted when an external cleanup removed the target dir mid-build during a transient /tmp ENOSPC (60G free afterwards). Box 2 therefore stays unticked; the workspace `bun run lint:rs` gate is also still owed. Remaining known gaps (unchanged): SQLite offline fallback does not persist `components`; TS codegen owed; real-binary merge leg `#[ignore]`-gated.
