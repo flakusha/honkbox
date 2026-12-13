@@ -1,6 +1,6 @@
 # BUG: Windows dir-fsync after rename reports committed artifact as error
 
-Status: done
+Status: Done
 **Scope:** F1 windows dir-fsync + F2 prompt_tokens true length
 Priority: P2
 Epic: epic-persistent-inference-cache
@@ -28,3 +28,5 @@ Severity: CORRECTNESS (med). Filed by lane followups-tickets-drift (2026-12-12) 
 
 
 git issue: ace09bd
+
+**Resolved:** 2026-12-13 registry-driven close: git issue ace09bd (registry tip: a04ca232 Konstantin Fedotov Close issue)

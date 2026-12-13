@@ -1,6 +1,6 @@
 # BUG: prompt_tokens reports resident-window length, not true prompt length, on spill/prefix paths
 
-Status: done
+Status: Done
 **Scope:** F1 windows dir-fsync + F2 prompt_tokens true length
 Priority: P2
 Epic: epic-llm-expansion
@@ -27,3 +27,5 @@ Severity: CONTRACT (med). Filed by lane followups-tickets-drift (2026-12-12) fro
 
 
 git issue: e729953
+
+**Resolved:** 2026-12-13 registry-driven close: git issue e729953 (registry tip: ba2cce36 Konstantin Fedotov Close issue)
