@@ -112,10 +112,13 @@ mod tests {
     use crate::fixtures::{GgufHeader, qwen4_35b_a3b};
 
     fn probe(header: &GgufHeader) -> GgufMetadata {
+        static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!(
-            "honkbox-kv-guidance-{}-{}.gguf",
+            "honkbox-kv-guidance-{}-{}-{}.gguf",
             std::process::id(),
-            header.kvs.len()
+            header.kvs.len(),
+            seq
         ));
         std::fs::write(&path, header.bytes()).expect("write fixture");
         let metadata = crate::probe_model_file(&path);
