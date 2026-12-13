@@ -5,7 +5,7 @@
 
 <!-- markdownlint-disable MD013 MD034 -->
 
-Status: done
+Status: in-progress
 Priority: P2
 Epic: epic-managed-model-acquisition
 Owner: unassigned
@@ -46,8 +46,10 @@ excluded from bundle provenance by `artifact_sha256`.
 Gates: `cargo test --locked -p honkbox-server --test downloads` 518 passed/0 failed/1
 ignored; clippy api-types + server `-D warnings` 0; fmt 0; typecheck/padding/size 0;
 api-types ts-rs export 0; `bun scripts/codegen-openapi-check.ts` 0.
-`bun run test:server` aborted by ENOSPC on the shared `/tmp/cargo-honkbox` — per-target
-gates ran green individually.
+`bun run test:server` (this ticket's own Verification command) WAS NOT RUN: the shared
+`/tmp/cargo-honkbox` had no space left (85G tmpfs at 100%). It is the REMAINING GATE;
+the ticket stays `in-progress` until it runs. The per-target gates it subsumes ran
+green individually.
 
 
 ## Non-goals
