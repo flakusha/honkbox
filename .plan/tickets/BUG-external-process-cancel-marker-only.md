@@ -1,6 +1,7 @@
 # BUG: external_process cancel is marker-only; drain join can hang past deadline (RF-F4)
 
-Status: proposed
+Status: done (2026-12-13)
+- Verified: `cargo test --locked -p honkbox-external-tools` (206 passed / 0 failed, 13 ignored); `cargo test --locked -p honkbox-server --bin honkbox idol` (11 passed / 0 failed — full-target idol run blocked twice by /tmp ENOSPC link Bus error on unrelated integration targets, bin scope is the idol scope); `cargo clippy --locked -p honkbox-external-tools --all-targets -- -D warnings` 0; `cargo fmt --check -p honkbox-external-tools` 0; `bun run plan:index:validate` PASS.
 Priority: P1
 Epic: epic-external-tools
 Owner: unassigned
