@@ -1,6 +1,6 @@
 # FEAT: Typed Blender job route
 
-Status: done
+Status: in-progress
 
 Status evidence: FIXED-FEAT-blender-job-route.md, commits f710cfa/8367b42 (reconciled 2026-11-29)
 **Priority:** P1
@@ -26,6 +26,11 @@ Status evidence: FIXED-FEAT-blender-job-route.md, commits f710cfa/8367b42 (recon
 - Emit lifecycle through the existing jobs/events surface; metrics use bounded `kind=blender` labels with no user IDs, paths or prompts; enforce poly-count and byte caps at the route.
 - Gate the route on `FeatureFlags`, not on reserved queue rows in `GET /v1/capabilities` (see `TASK-truthful-reserved-capability-rows.md`).
 - Pipeline stays local-first: an on-host/LAN Blender process. A hosted endpoint is a later BYO-key fallback, never the default.
+
+## Gates owed
+
+The three acceptance boxes above are still unticked and unverified by this filing
+lane; ticking them needs a test lane that this lane cannot run.
 
 ## Acceptance detail
 

@@ -1,6 +1,6 @@
 # EPIC: Mesh integration and external routing
 
-Status: proposed
+Status: in progress
 Priority: P2
 Owner: unassigned
 Research: `.tmp/research/media-transport-federation-2026-11-20.md`,
@@ -22,6 +22,9 @@ is not a honkbox runtime feature by default.
 - `TASK-proxy-stream-safety.md` — one connection/request, SSE, cancel (P2).
 - `TASK-external-api-catalog-links.md` — RFC 8631/9727 links (P3).
 - `TASK-honkbox-federated-provider-assessment.md` — mesh-lane, likely non-feature (P3).
+- `TASK-mesh-provider-manifest-readonly.md` — candidate child: it carries
+  **no** `Epic:` header, so it is listed here as a candidate only and is not
+  silently reassigned (P2, Not Started).
 
 ## Acceptance
 

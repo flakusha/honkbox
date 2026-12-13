@@ -1,6 +1,6 @@
 # TASK: Splat turntable job (vkgs preset ring)
 
-Status: Done
+Status: in-progress
 **Scope:** 3D/assets external-tool jobs and bundles: render-critique-loop, splat-turntable-job, model-bundle-validation, blender-rigging, polyhaven-cc0-seed-library
 Priority: P2
 Epic: epic-3d-capture
@@ -19,6 +19,11 @@ Resources: per-job tmp dirs; frames disposed after webp pack unless kept
 - `_camera.json` (IDOL output) seeds preset 0 = the input view; novel-view
   angle packs reuse the same path with fixed azimuths (E4 anchor pattern).
 - Artifacts hashed into the manifest; ffmpeg/webp assembly argv recorded.
+
+## Remaining
+
+The server job kind/route is not wired or executed; the tool exists at
+`crates/external-tools/src/splat_turntable.rs`.
 
 ## Acceptance detail
 

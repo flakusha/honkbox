@@ -161,9 +161,17 @@ HONKBOX_COMFY_LIVE=1 cargo test --locked -p honkbox-server \
 ```
 
 
+## Gates owed
+
+- `cargo test --locked -p honkbox-server --test comfy_workflows`
+- `cargo test --locked -p honkbox-server --test apps`
+- `cargo clippy --workspace --all-targets -- -D warnings`
+- `bun run codegen:check`
+- `bun run check`
+
 ## Outcome
 
-Status: written, UNVERIFIED (no build/test by operator order).
+Outcome: written, UNVERIFIED (no build/test by operator order).
 
 - Enforced fail-closed `runtime_policy: { auto_install: false, runtime_fetch: false }` in `crates/server/src/routes/apps/workflow_templates.rs` (`RuntimePolicyFile`, `TemplateError::DisallowedRuntimePolicy`), rejecting omitted or non-false values at manifest load before any upstream request.
 - Added `"runtime_policy": { "auto_install": false, "runtime_fetch": false }` to the curated operator-install manifest `crates/server/assets/comfy_workflows/templates.json` (graph hashes in `templates.lock.json` are unaffected because `graph_sha256` hashes `api_graph` only).

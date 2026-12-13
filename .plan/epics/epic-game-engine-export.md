@@ -1,6 +1,6 @@
 # EPIC: Game-engine export bundles
 
-Status: proposed
+Status: in progress
 Priority: P2
 Owner: unassigned
 Research: `.tmp/research/loop-lore-godot-actionables.md`,

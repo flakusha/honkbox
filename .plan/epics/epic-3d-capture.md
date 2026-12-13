@@ -1,6 +1,6 @@
 # EPIC: 3D capture and splat viewing
 
-Status: proposed
+Status: in progress
 Priority: P2
 Owner: unassigned
 Research: `.tmp/research/splat-generation-rendering-idol-vkgs-2026-11-20.md`,
@@ -15,8 +15,10 @@ separate long-running GPU reservation class.
 ## Tickets
 
 - `TASK-splat-viewer-spike.md` — WebGL viewer, no training (first slice).
-- `TASK-splat-render-vkgs-probe.md` — prebuilt vkgs headless render + capability probe (P2, in progress: real binary unverified).
-- `TASK-splat-turntable-job.md` — sequencefile-driven turntable job (P2, follows the vkgs probe).
+- `TASK-splat-render-vkgs-probe.md` — prebuilt vkgs headless render +
+  capability probe (P2, in progress: real binary unverified).
+- `TASK-splat-turntable-job.md` — sequencefile-driven turntable job (P2,
+  in progress: server job kind/route not wired).
 - `FEAT-image-to-3d-idol-spike.md` — image-to-3DGS fixture spike (P2, license decision open).
 - `FEAT-3d-training-jobs.md` — postponed pending validated demand.
 

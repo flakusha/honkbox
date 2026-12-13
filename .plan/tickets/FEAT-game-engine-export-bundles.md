@@ -17,12 +17,24 @@ Resources: per-test bundle dirs; no shared glTF cache
   `KHR_animation_pointer`/`KHR_gaussian_splatting` for the Bevy profile);
   splats ride web/Godot profiles only.
 - DTO for bundle request/result in `crates/api-types`; regenerate TS/OpenAPI.
+- Extend `EngineBundleManifest` **additively** with `units`, `up_axis`,
+  `origin`, an `lod_set` reference, `provenance` and `animation_readiness`,
+  following the versioned-fragment-beside pattern of
+  `crates/external-tools/src/lod.rs:14-17`; no field is renamed and no second
+  manifest schema appears.
 
 ## Acceptance detail
 
 No engine SDK, engine build command, or MCP concept in honkbox code or DTOs.
 Godot headless import is demonstrated externally with `godot --headless
 --path <proj> --import`; loop-lore owns export profiles and MCP calls.
+
+- [ ] A bundle whose manifest carries `units`, `up_axis`, `origin`, `lod_set`,
+  `provenance` and `animation_readiness` validates (one fixture).
+- [ ] A bundle written before those fields existed still validates (one
+  fixture).
+- [ ] The verifier still fails whole on a bad value in one of the new fields
+  (one fixture).
 
 ## OpenSCAD producer addendum (2026-11-26)
 
