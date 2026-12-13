@@ -16,6 +16,14 @@ fn signed_exemption_parses_query_pairs_not_substrings() {
     assert!(is_signed_content_request(&request(
         "/v1/jobs/01J/content/out.png?expires=1&sig=deadbeef"
     )));
+    // A bearer client may forward the optional scope (or a partial set);
+    // that must not enter signed mode and reject an otherwise valid bearer.
+    assert!(!is_signed_content_request(&request(
+        "/v1/jobs/01J/content/out.png?scope=read"
+    )));
+    assert!(!is_signed_content_request(&request(
+        "/v1/jobs/01J/content/out.png?expires=1"
+    )));
 }
 
 #[test]

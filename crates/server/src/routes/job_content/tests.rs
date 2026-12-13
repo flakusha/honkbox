@@ -83,3 +83,14 @@ fn publication_incomplete_without_manifest_but_success_with_it() {
     }
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn scope_only_query_keeps_bearer_path() {
+    // `scope` alone is not a signature: a bearer client forwarding it must
+    // not be rejected as an invalid signed URL.
+    let query = crate::routes::signed_urls::SignedQuery {
+        scope: Some("read".to_owned()),
+        ..crate::routes::signed_urls::SignedQuery::default()
+    };
+    assert!(check_signed("01J00000000000000000000000", "out.png", &query).is_ok());
+}

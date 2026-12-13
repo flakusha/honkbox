@@ -54,9 +54,11 @@ pub(crate) fn is_probe_exempt(method: &salvo::http::Method, path: &str) -> bool 
 }
 
 /// Signed content requests carry their credential in additive query params.
-/// Presence alone grants passage through this layer: `job_content` verifies
-/// the HMAC and expiry before any file read, so a forged set still gets the
-/// named `invalid_signed_url` 401. Only the two content routes qualify.
+/// Both mandatory params (`expires`, `sig`) must be present for this layer to
+/// step aside: `job_content` then verifies the HMAC and expiry before any file
+/// read, so a forged pair still gets the named `invalid_signed_url` 401. A
+/// partial set stays on the bearer path, never a silent bypass. Only the two
+/// content routes qualify.
 pub(crate) fn is_signed_content_request(req: &Request) -> bool {
     if req.method() != salvo::http::Method::GET {
         return false;
@@ -76,7 +78,7 @@ pub(crate) fn is_signed_content_request(req: &Request) -> bool {
                 (name == key && !value.is_empty()).then_some(value)
             })
         };
-        value("expires").is_some() && value("sig").is_some()
+        super::signed_urls::signature_present(value("expires"), value("sig"))
     })
 }
 

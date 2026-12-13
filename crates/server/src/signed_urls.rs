@@ -32,11 +32,19 @@ pub(crate) struct SignedQuery {
 }
 
 impl SignedQuery {
-    /// True when any signed param is present: the route then REQUIRES a valid
-    /// signature (a partial or tampered set is a 401, never a bearer fallback).
+    /// True only when both mandatory params are present: the route then
+    /// REQUIRES a valid signature (a tampered set is a 401, never a bearer
+    /// fallback). `scope` is optional and alone never enters signed mode.
     pub(crate) fn is_present(&self) -> bool {
-        self.expires.is_some() || self.sig.is_some() || self.scope.is_some()
+        signature_present(self.expires.as_deref(), self.sig.as_deref())
     }
+}
+
+/// True when both mandatory signature components are present and non-empty.
+/// `scope` is optional (it defaults to `read` at verification), so forwarding
+/// it alone keeps the bearer path in charge.
+pub(crate) fn signature_present(expires: Option<&str>, sig: Option<&str>) -> bool {
+    expires.is_some_and(|value| !value.is_empty()) && sig.is_some_and(|value| !value.is_empty())
 }
 
 /// Unix seconds at the moment of the call; pre-epoch clocks clamp to 0.

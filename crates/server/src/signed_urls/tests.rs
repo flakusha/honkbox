@@ -36,3 +36,17 @@ fn roundtrip_tamper_and_expiry() {
         &SignedQuery::default()
     ));
 }
+
+#[test]
+fn presence_requires_both_mandatory_params() {
+    let query = |expires: Option<&str>, sig: Option<&str>, scope: Option<&str>| SignedQuery {
+        expires: expires.map(str::to_owned),
+        sig: sig.map(str::to_owned),
+        scope: scope.map(str::to_owned),
+    };
+    // `scope` alone is forwarded by bearer clients: never signed mode.
+    assert!(!query(None, None, Some(READ_SCOPE)).is_present());
+    assert!(!query(Some("4102444800"), None, None).is_present());
+    assert!(!query(Some(""), Some("aa"), None).is_present());
+    assert!(query(Some("4102444800"), Some("aa"), None).is_present());
+}
