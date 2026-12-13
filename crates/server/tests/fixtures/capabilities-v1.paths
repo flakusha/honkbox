@@ -62,6 +62,7 @@ mesh.last_observation_ms
 mesh.models
 mesh.stale
 mesh.upstreams
+model_catalog_search.sources
 models
 nsfw.available
 nsfw.model_version

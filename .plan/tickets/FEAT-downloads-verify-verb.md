@@ -41,13 +41,11 @@ Gates: `cargo test --locked -p honkbox-server --test downloads` 518 passed/0 fai
 ignored (7 new tests incl. the observables above); clippy api-types + server
 `-D warnings` 0; `cargo fmt --all -- --check` 0; api-types ts-rs export 0;
 `bun scripts/codegen-openapi-check.ts` 0; typecheck/padding/size 0.
-`bun run test:server` (this ticket's own Verification command) WAS NOT RUN: the shared
-`/tmp/cargo-honkbox` had no space left (85G tmpfs at 100%). It is the REMAINING GATE;
-the ticket stays `in-progress` until it runs. The per-target gates it subsumes ran
-green individually.
-The no-sidecar case returns `verified` with `expected_sha256` absent (the fresh local
-digest is the only recorded truth); no sidecar is ever rewritten by the verb.
-
+`bun run test:server` ATTEMPTED 2026-12-13 on the lane tip, did NOT pass for an
+environment reason: two runs both failed at the link step (`ld terminated with
+signal 7 [Bus error]`; first on test `location_panorama`, then `fizgig`) with the
+shared 85G /tmp zram at 100% while concurrent lanes were building. It remains the
+one outstanding gate; the ticket stays `in-progress`.
 
 ## Non-goals
 
