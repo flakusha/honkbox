@@ -72,7 +72,7 @@ async function postChat(
 
 // Streams SSE `data: {"token":"..."}` frames, `event: error` frames and
 // `data: [DONE]`; throws if unusable so the caller falls back to POST /v1/chat.
-async function streamChat(
+export async function streamChat(
   model: string,
   messages: ChatMessage[],
   onToken: (token: string) => void,
@@ -109,7 +109,7 @@ async function streamChat(
       event = "message";
       if (data === "[DONE]") return out;
       if (name === "error") throw new Error(data);
-      let frame: { token?: string; error?: unknown; };
+      let frame: unknown;
       try {
         frame = JSON.parse(data);
       } catch {
@@ -117,14 +117,18 @@ async function streamChat(
         continue;
       }
 
-      if (typeof frame.token !== "string") {
+      // A frame is a JSON object: null, arrays and scalars are not frames
+      // and must not throw (RF-F9).
+      if (typeof frame !== "object" || frame === null) continue;
+      const obj = frame as { token?: string; error?: unknown; };
+      if (typeof obj.token !== "string") {
         // The server's terminal error frame is a plain data: frame.
-        if ("error" in frame) throw new Error(String(frame.error));
+        if ("error" in obj) throw new Error(String(obj.error));
         continue;
       }
 
-      out += frame.token;
-      onToken(frame.token);
+      out += obj.token;
+      onToken(obj.token);
     }
   }
 
@@ -340,7 +344,11 @@ export function mountChatCore(host: HTMLElement, controls: ChatControls): ChatCo
     list.append(el("p", `you: ${"[image] ".repeat(images.length)}${text}`));
     const reply = el("p", "assistant: ");
     list.append(reply);
+    // Partial output is tracked by a flag, not by the rendered text: the
+    // guard below must not depend on the assistant label (RF-F9).
+    let streamed = false;
     const append = (token: string): void => {
+      streamed = true;
       reply.textContent += token;
     };
 
@@ -359,7 +367,7 @@ export function mountChatCore(host: HTMLElement, controls: ChatControls): ChatCo
     stream(model, history, append, params).then(finish).catch((err: unknown) => {
       // Never re-run the whole generation over partial output: it doubles GPU
       // work and replaces what the user is already reading.
-      if (reply.textContent !== "assistant: ") return fail(err);
+      if (streamed) return fail(err);
       post(model, history, params).then(finish).catch(fail);
     });
   });

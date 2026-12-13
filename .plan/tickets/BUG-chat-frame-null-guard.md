@@ -1,6 +1,7 @@
 # BUG: streamChat throws TypeError on non-object JSON frames (RF-F9)
 
-Status: proposed
+Status: done (2026-12-13)
+- Verified: `packages/web-ui/src/chat.test.ts` 2 passed, web typecheck 0, padding 0 (rf-f3-f9 lane gates at handoff; takeover lane made no F9 code change and verified the diff as-is). chat.ts effective lines 302 to 306, pre-existing over-ceiling under the non-strict padding gate — recorded, not split.
 Priority: P2
 Epic: epic-full-ai-cycle
 Owner: unassigned
