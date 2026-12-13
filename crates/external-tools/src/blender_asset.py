@@ -39,6 +39,14 @@ BAKE_TYPES = {
 }
 
 
+# The view/device settings every PBR map bake runs under. Baking a data map
+# under a filmic or AgX view transform bakes the curve into the pixels, and
+# no downstream consumer can detect or undo it; the recipe therefore pins the
+# data (Standard) transform and records what it used per baked map.
+BAKE_VIEW_TRANSFORM = "Standard"
+BAKE_DISPLAY_DEVICE = "sRGB"
+
+
 class RecipeError(RuntimeError):
     """A named, reportable failure."""
 
@@ -166,13 +174,25 @@ def attach_texture(obj, image_path, node_name):
     return node
 
 
+def bake_view_settings(scene):
+    """The view/device/cage settings the bake ran under (recorded per map)."""
+    return {
+        "view_transform": scene.view_settings.view_transform,
+        "display_device": scene.view_settings.display_device,
+        "use_cage": False,
+        "ray_distance": 0.0,
+    }
+
+
 def bake_maps(obj, maps, resolution, output_dir, prefix):
-    """Bake the requested maps to PNG files; return their paths."""
+    """Bake the requested maps to PNG files; return their paths and settings."""
     scene = bpy.context.scene
     scene.render.engine = "CYCLES"
     scene.cycles.device = "CPU"
     scene.cycles.samples = 1
     scene.cycles.use_denoising = False
+    scene.view_settings.view_transform = BAKE_VIEW_TRANSFORM
+    scene.view_settings.display_device = BAKE_DISPLAY_DEVICE
     ensure_uv(obj)
     bpy.ops.object.select_all(action="DESELECT")
     obj.select_set(True)
@@ -198,7 +218,7 @@ def bake_maps(obj, maps, resolution, output_dir, prefix):
         image.file_format = "PNG"
         image.save()
         written.append(path)
-    return written
+    return written, bake_view_settings(scene)
 
 
 def voxel_remesh(obj, voxel_size):
@@ -269,14 +289,14 @@ def stage_attach_texture(obj, op):
 
 def stage_bake(obj, op, job):
     """Bake the requested maps to PNG files."""
-    paths = bake_maps(
+    paths, view = bake_maps(
         obj,
         op.get("maps", ["color"]),
         int(op.get("resolution", 256)),
         job["output_dir"],
         job.get("prefix", "honkbox_asset"),
     )
-    return [{"path": path, "kind": "map"} for path in paths]
+    return [dict({"path": path, "kind": "map"}, **view) for path in paths]
 
 
 def stage_export_glb(obj, op, job):

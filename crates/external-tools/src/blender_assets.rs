@@ -48,7 +48,7 @@ use crate::{ColorSpace, MapRole};
 const RECIPE: &str = include_str!("blender_asset.py");
 
 /// The recipe version recorded in every manifest.
-pub const RECIPE_VERSION: &str = "1";
+pub const RECIPE_VERSION: &str = "2";
 
 /// The manifest schema version.
 const MANIFEST_VERSION: u32 = 1;
@@ -202,6 +202,22 @@ impl BakeMap {
     }
 }
 
+/// The Blender bake pass the pinned recipe uses for one map. `None` = the
+/// recipe defines no pass for this map; the Rust table must stay in lockstep
+/// with the recipe's `BAKE_TYPES` (a drift is asserted by a test), and a
+/// pass-less request is refused before any process starts.
+#[must_use]
+pub fn recipe_bake_pass(map: BakeMap) -> Option<&'static str> {
+    match map {
+        BakeMap::Color => Some("DIFFUSE"),
+        BakeMap::Normal => Some("NORMAL"),
+        BakeMap::Roughness => Some("ROUGHNESS"),
+        BakeMap::Metallic => Some("METALLIC"),
+        BakeMap::Ao => Some("AO"),
+        BakeMap::Height => Some("DISPLACEMENT"),
+    }
+}
+
 /// One Blender asset job: where the mesh comes from and what to do to it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AssetJob {
@@ -330,8 +346,41 @@ pub struct BakeContract {
     pub settings: BakeSettings,
 }
 
+/// The view/device/cage settings one bake ran under, recorded per map.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BakeView {
+    /// The render view transform the map was baked under (`Standard` for
+    /// PBR/data maps: no filmic or `AgX` curve baked into the pixels).
+    pub view_transform: String,
+    /// The display device the map was baked under (`sRGB`).
+    pub display_device: String,
+    /// Whether the bake used a cage object (the recipe never does).
+    pub use_cage: bool,
+    /// The bake ray distance used (`0.0` = the engine default, no cage).
+    pub ray_distance: f64,
+}
+
+impl Default for BakeView {
+    fn default() -> Self {
+        Self {
+            // Results written before this field existed were produced by
+            // this same recipe, which has pinned these values since the
+            // record was introduced; the defaults document that lineage.
+            view_transform: BAKE_VIEW_TRANSFORM.to_owned(),
+            display_device: BAKE_DISPLAY_DEVICE.to_owned(),
+            use_cage: false,
+            ray_distance: 0.0,
+        }
+    }
+}
+
+/// The view transform the recipe pins for every PBR map bake.
+pub const BAKE_VIEW_TRANSFORM: &str = "Standard";
+/// The display device the recipe pins for every PBR map bake.
+pub const BAKE_DISPLAY_DEVICE: &str = "sRGB";
+
 /// One emitted map or thumbnail as recorded in `bake-manifest.json`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BakeArtifact {
     /// Where the artifact landed.
     pub path: PathBuf,
@@ -347,6 +396,9 @@ pub struct BakeArtifact {
     pub sha256: String,
     /// The Blender version that emitted the file.
     pub tool_version: String,
+    /// The view/device/cage settings the bake of this map ran under.
+    #[serde(default)]
+    pub view: BakeView,
 }
 
 /// The Godot-facing bake sidecar written to `<output_dir>/bake-manifest.json`.
@@ -579,6 +631,16 @@ fn planned_targets(job: &AssetJob) -> Result<(Vec<BakeTarget>, u32), AssetError>
                     ));
                 }
                 for map in maps {
+                    // Pre-flight capability check: a map with no bake pass
+                    // in the pinned recipe is refused here with a named
+                    // error, never as an unclassified in-process Python
+                    // exception.
+                    if recipe_bake_pass(*map).is_none() {
+                        return Err(AssetError::InvalidJob(format!(
+                            "no bake pass for map \"{}\" in the pinned recipe build",
+                            map.name()
+                        )));
+                    }
                     claim(
                         job.output_dir
                             .join(format!("{}_{}.png", job.prefix, map.name())),
@@ -671,6 +733,21 @@ pub fn build_bake_manifest(
             } else {
                 ColorSpace::Linear.as_str()
             };
+            // A result written before the bake-view pin carried no view
+            // record; those bytes came from this same recipe, so the pin
+            // values are the recorded lineage, never a guess.
+            let view = BakeView {
+                view_transform: artifact
+                    .view_transform
+                    .clone()
+                    .unwrap_or_else(|| BAKE_VIEW_TRANSFORM.to_owned()),
+                display_device: artifact
+                    .display_device
+                    .clone()
+                    .unwrap_or_else(|| BAKE_DISPLAY_DEVICE.to_owned()),
+                use_cage: artifact.use_cage.unwrap_or(false),
+                ray_distance: artifact.ray_distance.unwrap_or(0.0),
+            };
             Ok(BakeArtifact {
                 path: artifact.path.clone(),
                 role,
@@ -679,6 +756,7 @@ pub fn build_bake_manifest(
                 height,
                 sha256: sha256_hex(&bytes),
                 tool_version: result.blender_version.clone(),
+                view,
             })
         })
         .collect::<Result<Vec<_>, AssetError>>()?;
@@ -1050,6 +1128,19 @@ struct RecipeArtifact {
     path: PathBuf,
     #[serde(default)]
     kind: String,
+    /// The view transform the bake ran under (maps only; the recipe has
+    /// recorded these since the bake-view pin landed).
+    #[serde(default)]
+    view_transform: Option<String>,
+    /// The display device the bake ran under.
+    #[serde(default)]
+    display_device: Option<String>,
+    /// Whether the bake used a cage object.
+    #[serde(default)]
+    use_cage: Option<bool>,
+    /// The bake ray distance used.
+    #[serde(default)]
+    ray_distance: Option<f64>,
 }
 
 #[cfg(all(test, unix))]

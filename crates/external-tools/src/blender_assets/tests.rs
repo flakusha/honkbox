@@ -47,15 +47,23 @@ fn map_path(job: &AssetJob, map: BakeMap) -> PathBuf {
         .join(format!("{}_{}.png", job.prefix, map.name()))
 }
 
-/// The result JSON a fake recipe writes for the given files.
+/// The result JSON a fake recipe writes for the given files. Map artifacts
+/// carry the view record the real recipe attaches to every baked map.
 fn result(files: &[(&Path, &str)], cancelled: bool) -> String {
     let artifacts: Vec<_> = files
         .iter()
         .map(|(path, kind)| {
-            serde_json::json!({
+            let mut artifact = serde_json::json!({
                 "path": path.display().to_string(),
                 "kind": kind,
-            })
+            });
+            if *kind == "map" {
+                artifact["view_transform"] = serde_json::json!("Standard");
+                artifact["display_device"] = serde_json::json!("sRGB");
+                artifact["use_cage"] = serde_json::json!(false);
+                artifact["ray_distance"] = serde_json::json!(0.0);
+            }
+            artifact
         })
         .collect();
     serde_json::json!({
@@ -437,6 +445,81 @@ fn every_extended_map_and_thumbnail_has_a_role() {
             .iter()
             .all(|item| item.width == 8 && item.height == 8)
     );
+}
+
+#[test]
+fn the_bake_manifest_records_the_view_settings_per_map() {
+    let dir = scratch("view");
+    let job = job_for(&dir);
+    std::fs::create_dir_all(&job.output_dir).expect("out dir");
+    let map = map_path(&job, BakeMap::Color);
+    std::fs::write(&map, png(16, 16)).expect("map");
+    let bin = writing_blender(&dir, &result(&[(&map, "map")], false));
+    run(&job, &bin, Duration::from_secs(5), &AtomicBool::new(false)).expect("run");
+
+    let raw = std::fs::read_to_string(job.output_dir.join("bake-manifest.json"))
+        .expect("bake sidecar on disk");
+    let bake: BakeManifest = serde_json::from_str(&raw).expect("decode sidecar");
+    let artifact = &bake.artifacts[0];
+    assert_eq!(artifact.view.view_transform, "Standard");
+    assert_eq!(artifact.view.display_device, "sRGB");
+    assert!(!artifact.view.use_cage);
+    assert_eq!(artifact.view.ray_distance, 0.0);
+    assert!(
+        raw.contains("\"view_transform\": \"Standard\""),
+        "recorded on disk"
+    );
+}
+
+#[test]
+fn a_result_without_a_view_record_keeps_the_pinned_lineage() {
+    let dir = scratch("view-default");
+    let job = job_for(&dir);
+    std::fs::create_dir_all(&job.output_dir).expect("out dir");
+    let map = map_path(&job, BakeMap::Color);
+    std::fs::write(&map, png(16, 16)).expect("map");
+    let body = serde_json::json!({
+        "artifacts": [{"path": map.display().to_string(), "kind": "map"}],
+        "warnings": [],
+        "cancelled": false,
+        "blender_version": "fake 4.5",
+    })
+    .to_string();
+    let bin = writing_blender(&dir, &body);
+    run(&job, &bin, Duration::from_secs(5), &AtomicBool::new(false)).expect("run");
+
+    let bake: BakeManifest = serde_json::from_str(
+        &std::fs::read_to_string(job.output_dir.join("bake-manifest.json")).expect("sidecar"),
+    )
+    .expect("decode sidecar");
+    assert_eq!(bake.artifacts[0].view.view_transform, BAKE_VIEW_TRANSFORM);
+    assert_eq!(bake.artifacts[0].view.display_device, BAKE_DISPLAY_DEVICE);
+    assert!(!bake.artifacts[0].view.use_cage);
+}
+
+#[test]
+fn every_bake_map_has_a_pass_in_the_embedded_recipe() {
+    for map in [
+        BakeMap::Color,
+        BakeMap::Normal,
+        BakeMap::Roughness,
+        BakeMap::Metallic,
+        BakeMap::Ao,
+        BakeMap::Height,
+    ] {
+        let pass = recipe_bake_pass(map)
+            .unwrap_or_else(|| panic!("no bake pass for map {} in the pinned recipe", map.name()));
+        let needle = format!("\"{}\": \"{}\",", map.name(), pass);
+        assert!(
+            RECIPE.contains(&needle),
+            "recipe BAKE_TYPES misses {needle}"
+        );
+    }
+    // The recipe pins the data view transform for every bake.
+    assert!(RECIPE.contains("BAKE_VIEW_TRANSFORM = \"Standard\""));
+    assert!(RECIPE.contains("BAKE_DISPLAY_DEVICE = \"sRGB\""));
+    assert!(RECIPE.contains("view_settings.view_transform = BAKE_VIEW_TRANSFORM"));
+    assert!(RECIPE.contains("view_settings.display_device = BAKE_DISPLAY_DEVICE"));
 }
 
 #[test]

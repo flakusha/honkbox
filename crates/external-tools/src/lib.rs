@@ -59,10 +59,10 @@ pub mod vkgs;
 pub use blender_addons::{AddonInfo, AddonTier, BlenderAddons, OperatorInfo};
 pub use blender_assets::{
     AssetArtifact, AssetError, AssetJob, AssetManifest, AssetSource, AssetStage, BakeArtifact,
-    BakeContract, BakeManifest, BakeMap, BakeSettings, BakeTarget, BakeType, MeshFormat, Primitive,
-    ProgressEvent, RECIPE_VERSION, RecipeFiles, build_bake_manifest, build_manifest, plan_bake,
-    prepare, recipe_sha256, run as run_asset_job, scratch_dir, structured_error,
-    write_bake_manifest,
+    BakeContract, BakeManifest, BakeMap, BakeSettings, BakeTarget, BakeType, BakeView, MeshFormat,
+    Primitive, ProgressEvent, RECIPE_VERSION, RecipeFiles, build_bake_manifest, build_manifest,
+    plan_bake, prepare, recipe_bake_pass, recipe_sha256, run as run_asset_job, scratch_dir,
+    structured_error, write_bake_manifest,
 };
 pub use critique::{
     CRITIQUE_SCHEMA, CritiqueError, CritiqueV1, EnginePins, RenderRef, RenderSet, apply_edits,
