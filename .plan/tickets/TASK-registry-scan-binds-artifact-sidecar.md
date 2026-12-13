@@ -30,8 +30,8 @@ is documented at `artifact_digest.rs:40-44` and must stay documented.
 
 ## Acceptance criteria
 
-- [ ] A scan of a file whose sidecar stamp matches reuses the sidecar digest (fixture written but never executed: `artifact_meta::tests::scan_surfaces_matching_sidecar_digest`).
-- [ ] A same-path replacement with a changed stamp invalidates the cached digest and triggers a recompute (fixtures written but never executed: `artifact_meta::tests::size_mismatch_yields_no_digest`, `mtime_mismatch_yields_no_digest` — the scan claims NO digest for a stale stamp, so the next verified hash in the server recomputes; the scan itself never hashes a weight by default).
+- [x] A scan of a file whose sidecar stamp matches reuses the sidecar digest (code + fixture present on master: `artifact_meta::tests::scan_surfaces_matching_sidecar_digest`; fixture not executed this session, no-build lane).
+- [x] A same-path replacement with a changed stamp invalidates the cached digest and triggers a recompute (code + fixtures present on master: `artifact_meta::tests::size_mismatch_yields_no_digest`, `mtime_mismatch_yields_no_digest`; fixtures not executed this session, no-build lane). The scan claims no digest for a stale stamp (never hashes the weight); the next verified hash in the server recomputes.
 - [x] The length+mtime-preserving replacement gap is documented in the ticket and in code comments (`crates/registry/src/artifact_meta.rs` module docs), not claimed closed.
 - [ ] `cargo test --locked -p honkbox-registry` is green and no scan fixture starts hashing a large weight by default.
 
@@ -51,6 +51,15 @@ NOT RUN (named per operator priority):
 - tests written, not executed; DIGEST fixture length corrected in 621f1255a
 
 Implementation: `crates/registry/src/artifact_meta.rs` (sidecar digest lookup mirroring the server stamp rule) + `FoundModel::sha256`/`sidecar_sha256`, `CatalogEntry::sha256` accessors in `crates/registry/src/lib.rs`. Compile-correctness by reading only; rustc has NOT seen this code.
+
+## Closeout (2026-12-14, no-build reconciliation, master `1fe248b8`)
+
+Reconciled this ticket against master reality (no code change, no builds):
+
+- Feature is present on master (commits `ff3e9c22`, `8c1163a1`, `93bee67d`, `1fe248b8`): `crates/registry/src/artifact_meta.rs` (`sidecar_sha256()` prefers matching sidecar digest, rejects `local` origin/non-hex/stale stamp; stamp = size+mtime; module docs record the length+mtime-preserving replacement gap) and `crates/registry/src/lib.rs` accessors `FoundModel::sha256()`/`sidecar_sha256()` and `CatalogEntry::sha256()`/`sidecar_sha256()` (lines ~123-143,264-268 in this tree).
+- Six tests exist in `crates/registry/src/artifact_meta/tests.rs` (`scan_surfaces_matching_sidecar_digest`, `size_mismatch_yields_no_digest`, `mtime_mismatch_yields_no_digest`, `no_sidecar_yields_no_digest`, `malformed_sidecar_is_ignored`, `origin_and_shape_rules_match_the_server`); they cover acceptance criteria 1-2 and the no-sidecar/malformed/origin/shape cases.
+- Status kept `in-progress` (honest): ticket Verification gates were NOT run this session (`cargo test --locked -p honkbox-registry`, `cargo clippy --locked -p honkbox-registry --all-targets -- -D warnings`, `bun run test:registry`, `bun run test:server`). No gate was claimed green by this session.
+- Gates run this session (no-build): `bun run docs:check` (see FIXED/LANE), `bun run plan:index:validate`, `bun run audit:plan-refs`.
 
 ## Non-goals
 

@@ -122,6 +122,9 @@ binding at `bindings.rs:209-213`).
 - Point `RERANK_BASE_URL` at the honkbox `/v1` base (the client appends
   `/rerank`) and supply a rerank model/role
   (`[D] .tmp/research/honkbox-loop-lore-media-parity-2026-12-06.md:96-100`).
+- The route is served at both `/v1/rerank` and `/v1/rerank/`
+  (`[V] crates/server/src/routes/rerank.rs:198-216`; mounted in
+  `crates/server/src/salvo_routes/generation.rs:25`).
 
 ### Audio boundary
 
@@ -142,7 +145,10 @@ code-level mismatches:
 
 - `SystemOneResponse` has no `model` field — the top-level response keys
   are exactly `answers` and `usage`
-  (`[V] crates/api-types/src/api/systemone.rs:118-125`).
+  (`[V] crates/api-types/src/api/systemone.rs:118-125`). The request
+  accepts an optional `model` (registry slug/alias or the startup model;
+  absent keeps the configured model) but the response never echoes it
+  (`[V] crates/api-types/src/api/systemone.rs:67-76`).
 - The request uses `deny_unknown_fields`; extra fields such as
   `temperature` fail deserialization with a 400
   (`[V] systemone.rs:64-76`).
@@ -154,8 +160,10 @@ code-level mismatches:
   (`[V] systemone.rs:86-92`).
 - A `noul` answer is `abstain: bool` plus `confidence` — not a numeric
   in `0..=1` (`[V] systemone.rs:98-103`).
-- Non-stub deployments return a named 501: only the stub static pipeline
-  serves the route today (`[D] .tmp/research/honkbox-loop-lore-media-parity-2026-12-06.md:104-108`).
+- Non-stub deployments return a named 501 prefixed `decision_unsupported`
+  (`[V] crates/server/src/routes/systemone.rs:27,177-180`); only the stub
+  static pipeline serves the route today
+  (`[D] .tmp/research/honkbox-loop-lore-media-parity-2026-12-06.md:104-108`).
 
 Whether honkbox adds `model` to the response or the consumer relaxes its
 validator is a wire-contract decision, deliberately not made here.
