@@ -85,7 +85,7 @@ fn ocr_cache_key_inputs() {
     let rendered = key.as_key();
     assert_eq!(
         rendered,
-        "6:abc123\u{1f}4:ocrs\u{1f}6:v0.14.0\u{1f}5:en-US\u{1f}3:300\u{1f}9:full_page"
+        "6:abc123\u{1f}4:ocrs\u{1f}7:v0.14.0\u{1f}5:en-US\u{1f}3:300\u{1f}9:full_page"
     );
     let mut other = key.clone();
     other.mode = Some("layout_regions".to_owned());
