@@ -989,15 +989,25 @@ async fn serve(args: ServeArgs, config: Option<PathBuf>, data_dir_flag: Option<P
         Arc::new(crate::swap::EmbedCache::catalog(swap_cfg.max_ttl))
     };
     // Managed download supervisor: fetches into <data_dir>/models and fires
-    // a rescan on every commit (stale *.part files are kept for resume; the
-    // count is logged so leftovers stay visible).
+    // a rescan on every commit. Orphaned *.part files past the age threshold
+    // are swept at startup; live-job partials stay for resume.
     let models_root = data_dir.as_deref().map(|base| base.join("models"));
     let downloads = std::sync::Arc::new(
         crate::downloads::DownloadManager::new(models_root.clone()).expect("download manager"),
     );
+    let counted = crate::downloads::count_stale_parts(models_root.as_deref());
+    let sweep = crate::downloads::sweep_stale_parts(
+        models_root.as_deref(),
+        Some(crate::downloads::STALE_PART_MAX_AGE),
+        &downloads.live_destinations(),
+        std::time::SystemTime::now(),
+    );
     info!(
-        stale = crate::downloads::count_stale_parts(models_root.as_deref()),
-        "stale download *.part files (kept for resume)"
+        counted,
+        swept = sweep.removed.len(),
+        kept_live = sweep.kept_live,
+        kept_young = sweep.kept_young,
+        "download *.part files (resume kept; orphans swept past the age threshold)"
     );
     // Binary artifact store (TASK-binary-artifact-api): content-addressed
     // blobs + resumable chunk uploads under `<data_dir>/artifacts`.

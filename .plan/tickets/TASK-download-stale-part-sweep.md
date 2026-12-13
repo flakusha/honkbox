@@ -5,7 +5,7 @@
 
 <!-- markdownlint-disable MD013 MD034 -->
 
-Status: proposed
+Status: in-progress
 Priority: P2
 Epic: epic-managed-model-acquisition
 Owner: unassigned
@@ -29,12 +29,30 @@ never reclaimed. No ticket exists (inventory §6 row 4).
 
 ## Acceptance criteria
 
-- [ ] A fixture with an aged orphan `.part` shows it removed and the removed count reported.
-- [ ] A `.part` belonging to a running job survives the sweep (fixture).
-- [ ] With no configured age threshold, the sweep returns an empty removal list and removes no file (fixture in `crates/server/src/downloads/sidecars.rs`).
-- [ ] The startup log distinguishes "counted" from "swept".
+- [x] A fixture with an aged orphan `.part` shows it removed and the removed count reported.
+- [x] A `.part` belonging to a running job survives the sweep (fixture).
+- [x] With no configured age threshold, the sweep returns an empty removal list and removes no file (fixture in `crates/server/src/downloads/sidecars.rs`).
+- [x] The startup log distinguishes "counted" from "swept".
 - [ ] `bun run test:server` is green and no existing resume fixture regresses.
 
 ## Non-goals
 
 - No quota, eviction or pinning policy (OD-01), no deletion of committed model bytes, no cross-process locking.
+
+## Outcome
+
+Implemented 2026-12-13 (`crates/server/src/downloads/sidecars.rs`, `state.rs`, `main.rs`):
+
+- `sweep_stale_parts(root, max_age, live, now) -> SweepReport` removes aged orphan `.part` +
+  `.part.meta.json` pairs, keeps partials whose destination a live job claims, keeps young
+  partials (or ones whose age cannot be read), and reports `removed` / `kept_live` /
+  `kept_young`.
+- `STALE_PART_MAX_AGE` (one week, explicit constant) is the startup policy; `max_age = None`
+  removes nothing (no implicit default ever deletes bytes).
+- Startup logs `counted` and `swept` separately, plus the kept counts.
+- `DownloadManager::live_destinations()` exposes the destination claims the sweep consults.
+
+Gates: `cargo test ... --bin honkbox downloads` 49 passed; `--test downloads` 503 passed /
+1 ignored; `cargo clippy -p honkbox-server --no-default-features --all-targets -D warnings`
+exit 0; `cargo fmt --all -- --check` exit 0. One broad gate remains unchecked: full
+`bun run test:server` (default features) was not run in this focused lane.

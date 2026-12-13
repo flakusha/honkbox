@@ -67,7 +67,7 @@ pub use prepare_gate::DepsDownloadingError;
 // them reference these by the short `downloads::` path (which ones varies
 // per harness binary, hence the allow).
 #[allow(unused_imports)] // used by the bin and downloads harness, not every path-include
-pub use sidecars::count_stale_parts;
+pub use sidecars::{STALE_PART_MAX_AGE, SweepReport, count_stale_parts, sweep_stale_parts};
 #[allow(unused_imports)]
 pub use state::{CancelError, DownloadManager, EnqueueError};
 

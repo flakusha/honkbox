@@ -1,8 +1,10 @@
 use super::{
-    ARTIFACT_META_SUFFIX, ArtifactDigestError, StampDigestMemo, artifact_sha256,
-    verified_artifact_sha256, write_artifact_meta,
+    ARTIFACT_META_SUFFIX, ArtifactDigestError, STALE_PART_MAX_AGE, StampDigestMemo, SweepReport,
+    artifact_sha256, count_stale_parts, sweep_stale_parts, verified_artifact_sha256,
+    write_artifact_meta,
 };
 use sha2::{Digest, Sha256};
+use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::fs;
 use std::io::Write as _;
@@ -298,4 +300,84 @@ fn memo_rejects_a_same_stamp_replacement() {
         memo.verified(&target).expect("replaced"),
         digest_of(b"weights-v3")
     );
+}
+
+/// Aged orphan partials are reclaimed with their meta sidecar; the sweep
+/// reports exactly what it removed.
+#[test]
+fn aged_orphan_partial_is_swept_with_its_meta() {
+    let dir = scratch_dir("sweep-aged");
+    let target = dir.join("model.gguf");
+    let part = dir.join("model.gguf.part");
+    let meta = dir.join("model.gguf.part.meta.json");
+    write_model(&part, b"partial");
+    write_model(&meta, b"{}");
+    set_mtime(&part, SystemTime::now() - Duration::from_hours(8 * 24));
+    let report = sweep_stale_parts(
+        Some(&dir),
+        Some(STALE_PART_MAX_AGE),
+        &HashSet::new(),
+        SystemTime::now(),
+    );
+    assert_eq!(report.removed, vec![target]);
+    assert!(!part.exists() && !meta.exists());
+}
+
+/// A partial owned by a live job survives whatever its age.
+#[test]
+fn live_job_partial_survives_any_age() {
+    let dir = scratch_dir("sweep-live");
+    let target = dir.join("model.gguf");
+    let part = dir.join("model.gguf.part");
+    write_model(&part, b"partial");
+    set_mtime(&part, SystemTime::now() - Duration::from_hours(8 * 24));
+    let live: HashSet<PathBuf> = [target].into_iter().collect();
+    let report = sweep_stale_parts(
+        Some(&dir),
+        Some(Duration::from_secs(1)),
+        &live,
+        SystemTime::now(),
+    );
+    assert_eq!(report.kept_live, 1);
+    assert_eq!(report.removed, Vec::<PathBuf>::new());
+    assert!(part.exists());
+}
+
+/// No configured threshold disables the sweep: nothing is removed silently.
+#[test]
+fn no_age_threshold_removes_nothing() {
+    let dir = scratch_dir("sweep-none");
+    let part = dir.join("model.gguf.part");
+    let meta = dir.join("model.gguf.part.meta.json");
+    write_model(&part, b"partial");
+    write_model(&meta, b"{}");
+    set_mtime(&part, SystemTime::now() - Duration::from_hours(8 * 24));
+    let report = sweep_stale_parts(Some(&dir), None, &HashSet::new(), SystemTime::now());
+    assert_eq!(report, SweepReport::default());
+    assert!(part.exists() && meta.exists());
+}
+
+/// A young orphan stays: only partials past the threshold are reclaimed.
+#[test]
+fn young_orphan_partial_survives() {
+    let dir = scratch_dir("sweep-young");
+    let part = dir.join("model.gguf.part");
+    write_model(&part, b"partial");
+    let report = sweep_stale_parts(
+        Some(&dir),
+        Some(STALE_PART_MAX_AGE),
+        &HashSet::new(),
+        SystemTime::now(),
+    );
+    assert_eq!(report.kept_young, 1);
+    assert!(part.exists());
+}
+
+/// The startup counter still sees every `.part` (meta sidecars excluded).
+#[test]
+fn count_sees_parts_but_not_meta_sidecars() {
+    let dir = scratch_dir("sweep-count");
+    write_model(&dir.join("model.gguf.part"), b"partial");
+    write_model(&dir.join("model.gguf.part.meta.json"), b"{}");
+    assert_eq!(count_stale_parts(Some(&dir)), 1);
 }

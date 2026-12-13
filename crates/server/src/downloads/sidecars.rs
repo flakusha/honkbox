@@ -1,4 +1,6 @@
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use super::resume::Negotiated;
 use super::state::{Job, META_SUFFIX, PART_SUFFIX, PartMeta};
@@ -54,19 +56,86 @@ pub(super) async fn write_meta(path: &Path, meta: &PartMeta) {
     }
 }
 
-/// Count stale `*.part` files under the managed models root (startup log
-/// only — they are deliberately kept for resume, never swept).
+/// Count stale `*.part` files under the managed models root (startup log;
+/// the age-bounded sweep is [`sweep_stale_parts`]).
+#[must_use]
 pub fn count_stale_parts(root: Option<&Path>) -> usize {
-    let Some(root) = root else {
-        return 0;
-    };
-    let mut count = 0;
-    walk_parts(root, 0, &mut count);
-    count
+    parts_under(root).len()
 }
 
-/// Recursive `*.part` counter (bounded depth; `models/{kind}/file.part`).
-fn walk_parts(dir: &Path, depth: usize, out: &mut usize) {
+/// Startup sweep age for orphaned `.part` partials: one week. The threshold
+/// is an explicit policy constant, not an implicit default: nothing is ever
+/// removed when [`sweep_stale_parts`] is given `None`.
+pub const STALE_PART_MAX_AGE: Duration = Duration::from_hours(7 * 24);
+
+/// Outcome of one [`sweep_stale_parts`] pass.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct SweepReport {
+    /// Removed `.part` targets (the final path; its meta sibling went too).
+    pub removed: Vec<PathBuf>,
+    /// Partials kept because a live job owns their destination.
+    pub kept_live: usize,
+    /// Partials kept because they are younger than the threshold, or their
+    /// age could not be read (an unprovable age never deletes bytes).
+    pub kept_young: usize,
+}
+
+/// Sweep orphaned `.part` + `.part.meta.json` pairs under the managed models
+/// root. `max_age = None` disables the sweep entirely (no file is removed);
+/// a partial whose destination is claimed by a live job always survives,
+/// whatever its age. Destination identity is the lexical target path, the
+/// same key `DownloadManager`'s destination claims use.
+pub fn sweep_stale_parts(
+    root: Option<&Path>,
+    max_age: Option<Duration>,
+    live: &HashSet<PathBuf>,
+    now: SystemTime,
+) -> SweepReport {
+    let mut report = SweepReport::default();
+    let (Some(root), Some(max_age)) = (root, max_age) else {
+        return report;
+    };
+    for part in parts_under(Some(root)) {
+        let Some(target) = part
+            .file_name()
+            .and_then(std::ffi::OsStr::to_str)
+            .and_then(|name| name.strip_suffix(PART_SUFFIX))
+            .map(|stem| part.with_file_name(stem))
+        else {
+            continue;
+        };
+        if live.contains(&target) {
+            report.kept_live += 1;
+            continue;
+        }
+        let aged = std::fs::metadata(&part)
+            .and_then(|meta| meta.modified())
+            .ok()
+            .and_then(|mtime| now.duration_since(mtime).ok())
+            .is_some_and(|age| age >= max_age);
+        if !aged {
+            report.kept_young += 1;
+            continue;
+        }
+        if std::fs::remove_file(&part).is_ok() {
+            let _ = std::fs::remove_file(with_suffix(&target, META_SUFFIX));
+            report.removed.push(target);
+        }
+    }
+    report
+}
+
+/// Every `*.part` file under `root` (bounded depth).
+fn parts_under(root: Option<&Path>) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Some(root) = root {
+        walk_parts(root, 0, &mut out);
+    }
+    out
+}
+
+/// Recursive `*.part` collector (bounded depth; `models/{kind}/file.part`).
+fn walk_parts(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     if depth > 4 {
         return;
     }
@@ -82,7 +151,7 @@ fn walk_parts(dir: &Path, depth: usize, out: &mut usize) {
             .and_then(std::ffi::OsStr::to_str)
             .is_some_and(|name| name.ends_with(PART_SUFFIX))
         {
-            *out += 1;
+            out.push(path);
         }
     }
 }

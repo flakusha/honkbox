@@ -400,6 +400,17 @@ impl DownloadManager {
         }
         HF_RESOLVE_BASE.to_owned()
     }
+
+    /// Destinations owned by live legacy `.part` downloads (the key of the
+    /// stale-part sweep: a partial for one of these is never removed).
+    #[allow(dead_code)] // used by main.rs; path-included test harnesses have no startup
+    #[must_use]
+    pub fn live_destinations(&self) -> std::collections::HashSet<PathBuf> {
+        self.dest_claims
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
 }
 
 /// Test-only override seam for the `token_env` lookup (integration tests
