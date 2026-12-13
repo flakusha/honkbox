@@ -398,8 +398,8 @@ mod tests {
     #[test]
     fn over_budget_gpu_tier_is_refused_by_name() {
         // KV eats 500 of the 700 budget: 200 bytes left = 2 experts.
-        let err = plan_tiers(3, 0, true, 8, PER_EXPERT, Some(500), Some(700))
-            .expect_err("must refuse");
+        let err =
+            plan_tiers(3, 0, true, 8, PER_EXPERT, Some(500), Some(700)).expect_err("must refuse");
         assert!(err.contains("moe tier budget exceeded"), "{err}");
         assert!(err.contains("kv_cache_bytes=500"), "{err}");
         assert!(err.contains("vram_budget_bytes=700"), "{err}");
@@ -407,8 +407,8 @@ mod tests {
 
     #[test]
     fn budget_smaller_than_kv_refuses() {
-        let err = plan_tiers(1, 0, true, 8, PER_EXPERT, Some(500), Some(400))
-            .expect_err("must refuse");
+        let err =
+            plan_tiers(1, 0, true, 8, PER_EXPERT, Some(500), Some(400)).expect_err("must refuse");
         assert!(err.contains("no bytes remain"), "{err}");
     }
 
@@ -416,8 +416,8 @@ mod tests {
     fn tiny_budget_keeps_one_expert_like_clamp_n_ctx() {
         // Budget leaves less than one expert: the GPU tier keeps exactly 1
         // instead of collapsing to zero.
-        let plan = plan_tiers(4, 0, true, 8, PER_EXPERT, Some(500), Some(550))
-            .expect("plan keeps one");
+        let plan =
+            plan_tiers(4, 0, true, 8, PER_EXPERT, Some(500), Some(550)).expect("plan keeps one");
         assert_eq!(plan.gpu_experts, 1);
         assert_eq!(plan.kv_bytes, 500);
     }

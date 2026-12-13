@@ -929,6 +929,15 @@ impl LlamaCppLlm {
                 "[llm] moe_cache configured but this build lacks the llm-worker `moe-cache` feature (rebuild with --features llm-moe-cache)".to_owned(),
             ));
         }
+        // Honest refusal, not silent ignoring: the tiered offload knobs ride
+        // the same llama.cpp expert-cache wiring as `moe_cache`, so a build
+        // without the feature cannot honor them (TASK-llm-moe-tier-offload).
+        #[cfg(not(feature = "moe-cache"))]
+        if opts.moe_tier.is_configured() {
+            return Err(LlmError::Load(
+                "[llm] moe_tier configured but this build lacks the llm-worker `moe-cache` feature (rebuild with --features llm-moe-cache)".to_owned(),
+            ));
+        }
         // Honest refusal, not silent ignoring: the operator configured the
         // spec-decode block but this build compiled the wiring out - the
         // knobs would otherwise be dropped on the floor.
@@ -1192,7 +1201,16 @@ impl LlamaCppLlm {
     /// `with_moe_cache_cpu_share`.
     #[cfg(feature = "moe-cache")]
     fn apply_moe_cache(&self, params: LlamaContextParams) -> LlamaContextParams {
-        let moe = self.opts.moe_cache;
+        let mut moe = self.opts.moe_cache;
+        // Tiered offload (TASK-llm-moe-tier-offload): the host tiers
+        // (cpu_hot_experts / disk_spill) ride the existing CPU-compute knob
+        // — a configured tier plan with no explicit share sends every cache
+        // miss outside the GPU tier to the CPU (share = 1.0), so a cold
+        // expert completes instead of failing the request. The GPU tier is
+        // the existing `n_gpu_layers` split knob; no new vendor surface.
+        if self.opts.moe_tier.is_configured() && moe.cpu_share.is_none() {
+            moe.cpu_share = Some(1.0);
+        }
         let bytes = moe
             .bytes
             .and_then(|value| usize::try_from(value).ok())

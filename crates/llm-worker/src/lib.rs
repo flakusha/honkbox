@@ -5,6 +5,7 @@ pub mod bounded_prompt;
 mod embed;
 pub mod kv_spill;
 pub mod load_plan;
+pub mod moe_tier;
 pub mod prefix_kv;
 pub mod spec_decode;
 pub mod speculative;
@@ -410,6 +411,12 @@ pub struct LlmOptions {
     /// wired when this build compiles the `moe-cache` feature; a build
     /// without it refuses a configured value loudly (see `LlamaCppLlm::load`).
     pub moe_cache: MoeCacheSettings,
+    /// Tiered MoE expert offload (TASK-llm-moe-tier-offload). `n_gpu_layers`
+    /// above is the GPU tier; [`moe_tier::MoeTierSettings`] carries the
+    /// host tiers. Defaults unconfigured: byte-identical behavior. A
+    /// configured value on a build without the `moe-cache` feature refuses
+    /// loudly at load (same honest-refusal rule as [`Self::moe_cache`]).
+    pub moe_tier: moe_tier::MoeTierSettings,
 }
 
 impl Default for LlmOptions {
@@ -429,6 +436,7 @@ impl Default for LlmOptions {
             kv_spill: kv_spill::KvSpill::Refuse,
             prefix_kv: prefix_kv::PrefixKvConfig::default(),
             moe_cache: MoeCacheSettings::default(),
+            moe_tier: moe_tier::MoeTierSettings::default(),
         }
     }
 }

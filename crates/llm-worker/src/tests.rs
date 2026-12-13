@@ -25,6 +25,62 @@ fn req() -> ChatRequest {
 
 const TOOLS_JSON: &str = r#"[{"type":"function","function":{"name":"lookup_weather","description":"weather","parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}}]"#;
 
+/// Tiered MoE offload (TASK-llm-moe-tier-offload): with the tier knobs
+/// configured, a stub request completes without failure and the expert
+/// ledger's placement lands in the cache hit/miss metric-grid vocabulary.
+/// Stub-only: no GPU, no checkpoint, no download.
+#[test]
+fn moe_tier_configured_stub_completes_and_places_in_metrics() {
+    let opts = LlmOptions {
+        moe_tier: moe_tier::MoeTierSettings {
+            cpu_hot_experts: 4,
+            disk_spill: true,
+        },
+        ..LlmOptions::default()
+    };
+    assert!(opts.moe_tier.is_configured());
+    let stub = StubLlm::default();
+    let resp = stub.complete(&req()).expect("stub completes with tiers on");
+    assert_eq!(resp.backend_id, "stub-llm");
+
+    // The tier plan keyed by the kv_cache_bytes estimator family: the plan
+    // fits the budget and partitions tiers in order.
+    let per_token = kv_cache_bytes_per_token(8, 1, KvQuant::F16);
+    let kv = kv_cache_bytes(4, 8, 1, KvQuant::F16);
+    let plan = moe_tier::plan_tiers(2, 4, true, 8, 256, Some(kv), Some(kv + 2 * 256))
+        .expect("plan fits the budget");
+    assert_eq!(plan.gpu_experts, 2);
+    assert_eq!(plan.tier_of(2), moe_tier::ExpertTier::CpuHot);
+    assert_eq!(plan.tier_of(7), moe_tier::ExpertTier::Disk);
+    assert_eq!(per_token, 32); // estimator family unchanged
+
+    let ledger = moe_tier::ExpertLedger::new();
+    for expert in 0..8u32 {
+        ledger.admit(
+            moe_tier::ExpertKey {
+                model: "stub".to_owned(),
+                layer: 0,
+                expert,
+            },
+            plan.tier_of(expert),
+            256,
+            Some(2 * 256),
+        );
+    }
+    assert_eq!(ledger.misses(), 8);
+    assert_eq!(ledger.hits(), 0);
+    assert_eq!(ledger.placements(moe_tier::ExpertTier::CpuHot), 4);
+    let body = ledger.prometheus();
+    assert!(
+        body.contains(r#"honkbox_cache_hits_total{kind="moe_tier_cpu_hot"} 4"#),
+        "{body}"
+    );
+    assert!(
+        body.contains(r#"honkbox_cache_misses_total{kind="moe_tier"} 8"#),
+        "{body}"
+    );
+}
+
 /// The KV cache's byte math: one token costs the K and the V cache per
 /// layer, and `Q8_0` halves it.
 /// The KV spill seam: the same over-budget prompt fails under the default
