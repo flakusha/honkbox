@@ -1,10 +1,8 @@
 use super::*;
 
-const DIGEST: &str = "64_lowercase_hex_abcdefghijklmnopqrstuvwxyz012345";
+const DIGEST: &str = "a3f8c291d6b04e5781cf2ab9e04d67c5f1308ab52ce9d4b76f8e1a0c9d5b3e47";
 
-fn assert_digest(v: &Option<String>) -> &str {
-    v.as_deref().expect("digest expected")
-}
+const _: () = assert!(DIGEST.len() == 64, "DIGEST must be 64 lowercase hex chars");
 
 /// Write `body` beside `path` as its sidecar.
 fn write_sidecar(path: &std::path::Path, body: &str) {
@@ -47,8 +45,8 @@ fn scan_surfaces_matching_sidecar_digest() {
     let found = crate::scan_roots(&roots);
     std::fs::remove_dir_all(&base).unwrap();
     assert_eq!(found.len(), 1);
-    assert_eq!(assert_digest(&found[0].sha256()), DIGEST);
-    assert_eq!(assert_digest(&found[0].sidecar_sha256()), DIGEST);
+    assert_eq!(found[0].sha256().as_deref(), Some(DIGEST));
+    assert_eq!(found[0].sidecar_sha256().as_deref(), Some(DIGEST));
 }
 
 /// A sidecar whose recorded size no longer matches is stale: no digest is
@@ -175,6 +173,6 @@ fn origin_and_shape_rules_match_the_server() {
     write_sidecar(&model, "not-a-hash");
     assert_eq!(sidecar_sha256(&model), None);
     write_sidecar(&model, &format!("{{\"sha256\":\"{DIGEST}\"}}"));
-    assert_eq!(assert_digest(&sidecar_sha256(&model)), DIGEST);
+    assert_eq!(sidecar_sha256(&model).as_deref(), Some(DIGEST));
     std::fs::remove_dir_all(&base).unwrap();
 }

@@ -30,8 +30,8 @@ is documented at `artifact_digest.rs:40-44` and must stay documented.
 
 ## Acceptance criteria
 
-- [x] A scan of a file whose sidecar stamp matches reuses the sidecar digest (fixture: `artifact_meta::tests::scan_surfaces_matching_sidecar_digest`).
-- [x] A same-path replacement with a changed stamp invalidates the cached digest and triggers a recompute (fixture: `artifact_meta::tests::size_mismatch_yields_no_digest`, `mtime_mismatch_yields_no_digest` — the scan claims NO digest for a stale stamp, so the next verified hash in the server recomputes; the scan itself never hashes a weight by default).
+- [ ] A scan of a file whose sidecar stamp matches reuses the sidecar digest (fixture written but never executed: `artifact_meta::tests::scan_surfaces_matching_sidecar_digest`).
+- [ ] A same-path replacement with a changed stamp invalidates the cached digest and triggers a recompute (fixtures written but never executed: `artifact_meta::tests::size_mismatch_yields_no_digest`, `mtime_mismatch_yields_no_digest` — the scan claims NO digest for a stale stamp, so the next verified hash in the server recomputes; the scan itself never hashes a weight by default).
 - [x] The length+mtime-preserving replacement gap is documented in the ticket and in code comments (`crates/registry/src/artifact_meta.rs` module docs), not claimed closed.
 - [ ] `cargo test --locked -p honkbox-registry` is green and no scan fixture starts hashing a large weight by default.
 
@@ -48,6 +48,7 @@ NOT RUN (named per operator priority):
 - `cargo test --locked -p honkbox-registry` (six new tests in `crates/registry/src/artifact_meta/tests.rs` written, never executed)
 - `cargo clippy --locked -p honkbox-registry --all-targets -- -D warnings`
 - `bun run test:registry`, `bun run test:server` (ticket Verification line)
+- tests written, not executed; DIGEST fixture length corrected in the follow-up commit
 
 Implementation: `crates/registry/src/artifact_meta.rs` (sidecar digest lookup mirroring the server stamp rule) + `FoundModel::sha256`/`sidecar_sha256`, `CatalogEntry::sha256` accessors in `crates/registry/src/lib.rs`. Compile-correctness by reading only; rustc has NOT seen this code.
 
