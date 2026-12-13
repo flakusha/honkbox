@@ -11,7 +11,8 @@ import { mkdtempSync } from "node:fs";
 import * as realFs from "node:fs";
 import { tmpdir } from "node:os";
 
-let _caseCounter = 0; // read only via the ++ in the cache-busting specifier
+// eslint-disable-next-line no-underscore-dangle -- read only via the ++ below
+let _caseCounter = 0;
 let captured: { logs: string[]; errors: string[]; exitCode: number | null; } = {
   logs: [],
   errors: [],

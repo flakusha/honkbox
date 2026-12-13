@@ -233,7 +233,7 @@ function parseCrate(value: unknown): Crate[] {
       );
     }
 
-    let git: CrateGit | undefined;
+    let gitSource: CrateGit | undefined;
     if (hasGit) {
       if (typeof gitUrl !== "string" || gitUrl === "") {
         throw new Error(`${where}.git-url must be a string`);
@@ -277,7 +277,7 @@ function parseCrate(value: unknown): Crate[] {
         }
       }
 
-      git = {
+      gitSource = {
         url: gitUrl as string,
         rev: gitRev as string,
         subdir: gitSubdir as string,
@@ -306,7 +306,7 @@ function parseCrate(value: unknown): Crate[] {
       name,
       version,
       sha256: hasTarball ? (sha256 as string) : undefined,
-      git,
+      git: gitSource,
       dir,
       patches: [...patches],
     };

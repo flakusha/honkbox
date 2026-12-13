@@ -35,7 +35,7 @@
     "audit:job-journal": "bun scripts/check-job-journal-includes.ts",
     "format": "dprint check",
     "format:fix": "dprint fmt",
-    "lint": "oxlint scripts packages",
+    "lint": "oxlint --max-warnings=0 scripts packages",
     "size": "bun scripts/check-file-size.ts",
     "size:strict": "bun scripts/check-file-size.ts --strict",
     "lint:padding": "bun scripts/check-padding.ts",
