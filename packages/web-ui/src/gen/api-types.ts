@@ -908,7 +908,6 @@ export type ImagesGenerationResponse = {
    */
   job_id: string | null;
 };
-
 export type ImageCaptionRequest = {
   /**
    * Base64-encoded image bytes (raw base64 or `data:<mime>;base64,<data>`).
@@ -923,7 +922,6 @@ export type ImageCaptionRequest = {
    */
   job_id?: string | null;
 };
-
 export type ImageCaptionResponse = {
   /**
    * Job bundle id where `caption.json` was written (or allocated).
@@ -970,7 +968,6 @@ export type TranscriptionVerbose = {
    */
   segments: Array<TranscriptSegment>;
 };
-
 export type SpeakerTurn = {
   /**
    * Speaker label (e.g. `"speaker_0"`).
@@ -989,7 +986,6 @@ export type SpeakerTurn = {
    */
   confidence: number;
 };
-
 export type Diarization = {
   /**
    * Worker backend id (`"audiocpp-diar:sortformer_diar_v2"`).
@@ -2216,7 +2212,6 @@ export type DownloadDryRunPlan = {
    */
   notes: Array<string>;
 };
-
 export type DownloadVerifyRequest = {
   /**
    * Target modality; its managed subroot the path is relative to.
@@ -2228,7 +2223,6 @@ export type DownloadVerifyRequest = {
    */
   path: string;
 };
-
 export type DownloadVerifyResult = {
   /**
    * Target modality (echo of the request).
@@ -2260,7 +2254,6 @@ export type DownloadVerifyResult = {
    */
   bytes: bigint;
 };
-
 export type ModelImportRequest = {
   /**
    * Target modality; its managed subroot the destination is relative to.
@@ -2276,7 +2269,6 @@ export type ModelImportRequest = {
    */
   source_path: string;
 };
-
 export type ModelImportResult = {
   /**
    * Target modality (echo of the request).
@@ -2575,7 +2567,6 @@ export type JobCancelResult = {
    */
   cancelled: boolean;
 };
-
 export type JobReplayRequest = {
   /**
    * Prompt override (subject to the same safety gate as `/v1/images/generations`).
@@ -2622,7 +2613,6 @@ export type JobReplayRequest = {
    */
   model?: string | null;
 };
-
 export type JobReplayResponse = {
   /**
    * Original bundle ULID that was replayed (left untouched on disk).
@@ -2677,7 +2667,6 @@ export type JobReplayResponse = {
    */
   cache_hit: boolean;
 };
-
 export type LocationPanoramaRequest = {
   /**
    * Scene prompt. Empty or whitespace-only prompts are a named 400.
@@ -2701,7 +2690,6 @@ export type LocationPanoramaRequest = {
    */
   seam_blend_px?: number | null;
 };
-
 export type LocationPanoramaAccepted = {
   /**
    * Registry id of the accepted job.
@@ -2725,7 +2713,6 @@ export type LocationPanoramaAccepted = {
    */
   projection: string;
 };
-
 export type LocationPanoramaManifest = {
   /**
    * Projection identifier (`"equirect_seam_blend_v1"`).
@@ -2957,7 +2944,6 @@ export type RealtimeTransport = {
 export type Pill = "ok" | "slow" | "fail";
 export type VoiceStage = "stt" | "llm" | "tts";
 export type StageCancelReason = "barge_in" | "turn_ended";
-
 export type BargeInVerdict =
   | "cancel_tts_and_llm"
   | "cancel_tts"
@@ -2965,7 +2951,6 @@ export type BargeInVerdict =
   | "ignore_backchannel"
   | "not_during_playback";
 export type VoiceEventType = "barge_in_decision" | "stage_cancelled" | "played_audio";
-
 export type VoiceEvent = {
   /**
    * Monotonic sequence number within the stream (1, 2, 3, …).
@@ -3217,7 +3202,6 @@ export type ModelCatalogSearchCapability = {
    */
   sources: Array<CatalogSource>;
 };
-
 export type RagDocument = {
   /**
    * Stable id, unique inside the index; chunk ids are `<id>#<ordinal>`.
@@ -3232,7 +3216,6 @@ export type RagDocument = {
    */
   text: string;
 };
-
 export type RagEmbeddingIdentity = {
   /**
    * Registry slug or model name.
@@ -3243,7 +3226,6 @@ export type RagEmbeddingIdentity = {
    */
   backend: string;
 };
-
 export type RagIndexStatus = {
   /**
    * Index id.
@@ -3278,7 +3260,6 @@ export type RagIndexStatus = {
    */
   chunks: number;
 };
-
 export type RagIngestRequest = {
   /**
    * Lowercase index id (`a-z`, `0-9`, `-`, at most 64 characters).
@@ -3289,7 +3270,6 @@ export type RagIngestRequest = {
    */
   documents: Array<RagDocument>;
 };
-
 export type RagIngestResponse = {
   /**
    * Index id from the request.
@@ -3308,7 +3288,6 @@ export type RagIngestResponse = {
    */
   embedding: RagEmbeddingIdentity;
 };
-
 export type RagQueryRequest = {
   /**
    * Index to search.
@@ -3331,7 +3310,6 @@ export type RagQueryRequest = {
    */
   max_tokens?: number | null;
 };
-
 export type RagAnswer = {
   /**
    * Answer text, with `[n]` citations where the model used them.
@@ -3346,7 +3324,6 @@ export type RagAnswer = {
    */
   tokens: number;
 };
-
 export type RagCitation = {
   /**
    * Rank for this question, starting at 1 (its `[n]`).
@@ -3389,7 +3366,6 @@ export type RagCitation = {
    */
   excluded_reason: string | null;
 };
-
 export type RagQueryResponse = {
   /**
    * Index that was searched.
@@ -3424,14 +3400,12 @@ export type RagQueryResponse = {
    */
   embedding: RagEmbeddingIdentity;
 };
-
 export type RagEvalRequest = {
   /**
    * Whether to measure the stub reranker too.
    */
   rerank: boolean;
 };
-
 export type RagEvalStage = {
   /**
    * Share of graded documents found in the top 10.
@@ -3447,7 +3421,6 @@ export type RagEvalStage = {
   mean_latency_ms: number;
 };
 export type RagEvalGate = "not_evaluated" | "failed" | "passed";
-
 export type RagEvalReport = {
   /**
    * Suite name.
@@ -3709,14 +3682,12 @@ export type Capabilities = {
    */
   downloads?: DownloadCapability | null;
 };
-
 export type DownloadCapability = {
   /**
    * One row per `DownloadProvider` variant, in vocabulary order.
    */
   providers: Array<DownloadProviderCapability>;
 };
-
 export type DownloadProviderCapability = {
   /**
    * Provider id (`hf`, `direct`, `comfyui_node`, `llama_server`).
