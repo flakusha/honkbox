@@ -27,6 +27,10 @@ Neural-network weight/tokenizer license and inference-use applicability are the 
 
 git issue: e48a188
 
+## Verified (2026-12-13, partial — cargo owed)
+
+Green in worktree tree/fix-closeout-sweep-2026-12-13 (master 3456efc1): `bun run typecheck` 0, `bun run lint` 0, `bun run lint:padding` 0. The Rust gates this ticket names (`--test image_ops_idempotency`, `--test image_ops`, `--test auth`, `--test salvo_middleware`, `image_ops_dedup` unit tests, clippy, codegen:check`) were NOT run: /tmp (85G zram) stayed under the 40G free stop rule all lane. Status stays in-progress until they run.
+
 ## Outcome
 
 written, UNVERIFIED (no build/test by operator order 2026-12-05). Only `rustfmt --edition 2024` ran; no cargo, no bun. `Status` is `in-progress`; the boxes above stay unticked until the finalization commands below pass.

@@ -25,6 +25,10 @@ Neural-network weight/tokenizer license and inference-use applicability are the 
 
 git issue: 9f46285
 
+## Verified (2026-12-13, partial — cargo owed)
+
+Green in worktree tree/fix-closeout-sweep-2026-12-13 (master 3456efc1): `bun run typecheck` 0, `bun run lint` 0, `bun run lint:padding` 0, `bun test --isolate packages/web-ui` 150 pass / 0 fail (includes the updated `capabilities.test.ts` fixture against the regenerated master gen TS). The Rust gates this ticket names (`cargo test --locked -p honkbox-server --test cancel_checkpoints` + `--test capabilities`, clippy`) were NOT run: /tmp (85G zram) stayed under the 40G free stop rule all lane. Status stays in-progress until they run.
+
 ## Outcome
 
 written, UNVERIFIED (no build/test by operator order).
