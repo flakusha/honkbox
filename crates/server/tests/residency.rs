@@ -406,6 +406,13 @@ async fn unload_pinned_is_409_and_stays_resident() {
     let (status, body, drain) = post_control_drain(&app, "/v1/models/llm:pinned.gguf/unload").await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert!(drain.is_none(), "refusal never claims a drain: {drain:?}");
+    let envelope: Value = serde_json::from_str(&body).expect("openai error envelope");
+    assert!(
+        envelope["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("pinned")),
+        "{body}"
+    );
 
     let (_, running) = get_json(&app, "/running").await;
     let models: Vec<&str> = running["running"]

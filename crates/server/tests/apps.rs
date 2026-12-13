@@ -512,7 +512,16 @@ async fn comfyui_start_alias_matches_the_managed_start_branches() {
             )
             .await;
         assert_eq!(response.status, StatusCode::NOT_IMPLEMENTED, "{uri}");
-        assert!(response.text().contains(voice), "{uri}");
+        let body = response.text();
+        assert!(body.contains(voice), "{uri}");
+        let envelope: serde_json::Value =
+            serde_json::from_str(&body).expect("openai error envelope");
+        assert!(
+            envelope["error"]["message"]
+                .as_str()
+                .is_some_and(|message| message.contains(voice)),
+            "{uri}: {body}"
+        );
     }
 
     server.shutdown().await;

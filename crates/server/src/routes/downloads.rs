@@ -5,7 +5,6 @@
 //! those `Router::with_path(...)` builders.
 
 use salvo::http::StatusCode;
-use salvo::prelude::{Response, Text};
 
 use super::openai_constraints::json_response;
 use honkbox_api_types::{
@@ -15,6 +14,14 @@ use honkbox_api_types::{
 };
 
 use super::AppConfig;
+
+
+//! Managed-download routes, extracted from `routes.rs`.
+//!
+//! Only the handlers and their private helpers live here: production routes
+//! are mounted in `salvo_routes/*.rs`, and the `OpenAPI` coverage gate reads
+//! those `Router::with_path(...)` builders.
+};
 
 /// Map an enqueue error onto the HTTP contract: caller payload problems are
 /// 400, server-side root/IO problems are 500 (same split as
@@ -31,12 +38,9 @@ pub(super) fn enqueue_rejection(err: &crate::downloads::EnqueueError) -> (Status
     (status, message)
 }
 
-/// Plain-text error body with the legacy status/message shape.
+/// Error body in the documented `OpenAI` envelope (status codes unchanged).
 fn text_response(status: StatusCode, message: String) -> Response {
-    let mut response = Response::new();
-    response.status_code(status);
-    response.render(Text::Plain(message));
-    response
+    super::openai_constraints::openai_error_response(status, message, None)
 }
 
 /// `POST /v1/downloads`: start one managed download into the configured

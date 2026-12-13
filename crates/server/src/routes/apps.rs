@@ -12,7 +12,7 @@
 use std::sync::OnceLock;
 
 use salvo::http::{HeaderMap, HeaderValue, ResBody, header};
-use salvo::prelude::{Depot, Request, Response, Text};
+use salvo::prelude::{Depot, Request, Response};
 
 use super::openai_constraints::json_response;
 use honkbox_api_types::{

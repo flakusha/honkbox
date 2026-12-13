@@ -28,12 +28,9 @@ pub(crate) fn app_dto(status: AppStatus) -> ManagedApp {
     }
 }
 
-/// Plain-text response, matching the `(StatusCode, String)` wire shape.
+/// Error body in the documented `OpenAI` envelope (status codes unchanged).
 pub(crate) fn text_response(status: StatusCode, message: String) -> Response {
-    let mut response = Response::new();
-    response.status_code(status);
-    response.render(Text::Plain(message));
-    response
+    crate::routes::openai_constraints::openai_error_response(status, message, None)
 }
 
 pub(crate) fn named_501(what: &str, reason: &str) -> Response {

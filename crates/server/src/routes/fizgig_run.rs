@@ -192,7 +192,12 @@ pub(super) async fn run_fizgig_job(plan: Plan, jobs: &'static Jobs, id: String) 
         return;
     }
     // One exclusive training lease spans the whole run: no interactive job
-    // can start beside it, even when the box has spare GPU slots.
+    // can start beside it, even when the box has spare GPU slots. It is
+    // deliberately NOT routed through `admit_then_register`: a training run
+    // is a long-lived Fizgig job with its own `/v1/fizgig/jobs/{id}` status
+    // surface and no registry `JobKind`, so `GET /v1/jobs` stays free of it
+    // (pinned by `tests/fizgig.rs`). The lease itself is still visible as
+    // committed `training` demand in the `/v1/queue` resources snapshot.
     let lease = match admission::acquire(ResourceKind::Training).await {
         Ok(lease) => lease,
         Err((_, message)) => {

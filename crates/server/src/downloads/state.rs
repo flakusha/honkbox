@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -284,14 +284,19 @@ pub(super) struct Entry {
 
 impl Entry {
     /// Wire DTO projection.
-    pub(super) fn dto(&self, id: &str) -> DownloadState {
+    pub(super) fn dto(&self, id: &str, models_root: Option<&Path>) -> DownloadState {
         DownloadState {
             id: id.to_owned(),
             state: self.state,
             bytes_done: self.bytes_done,
             bytes_total: self.bytes_total,
             source: self.source.clone(),
-            target_path: Some(self.target.display().to_string()),
+            // Models-root-relative, never the host absolute path; a target
+            // outside the root degrades to its file name.
+            target_path: models_root
+                .and_then(|root| self.target.strip_prefix(root).ok())
+                .or_else(|| self.target.file_name().map(Path::new))
+                .map(|path| path.display().to_string()),
             error: self.error.clone(),
             resumable: self.resumable,
             already_present: self.already_present,

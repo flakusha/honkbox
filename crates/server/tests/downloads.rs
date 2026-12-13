@@ -1085,6 +1085,85 @@ async fn single_flight_joins_in_flight() {
     std::fs::remove_dir_all(&root).ok();
 }
 
+/// Two plans that differ only in source but name the same destination file
+/// never interleave on one `.part`: the second POST is a 409 `TargetBusy`,
+/// and the committed file is exactly the first source's bytes.
+#[tokio::test]
+async fn second_source_same_destination_is_target_busy() {
+    let root = temp_root("dest-claim");
+    let body = vec![0xAB_u8; 8 * 1024];
+    let payload = body.clone();
+    let slow =
+        MockServer::new(move |_| MockResponse::drip(200, Vec::new(), payload.clone(), 512, 40));
+    let other = MockServer::new(|_| MockResponse::once(200, Vec::new(), b"other-source".to_vec()));
+    let mgr = manager(&root);
+    let server = TestServer::start(salvo_app::router(&Arc::new(app_config(
+        &root,
+        Arc::clone(&mgr),
+    ))))
+    .await;
+    let first = post_json(
+        &server,
+        &serde_json::json!({"url": slow.url("shared.gguf"), "kind": "llm"}),
+    )
+    .await;
+    assert_eq!(first.status, StatusCode::ACCEPTED, "{}", first.text());
+    let accepted: honkbox_api_types::DownloadAccepted = first.json().expect("accepted");
+    let second = post_json(
+        &server,
+        &serde_json::json!({"url": other.url("shared.gguf"), "kind": "llm"}),
+    )
+    .await;
+    assert_eq!(second.status, StatusCode::CONFLICT, "{}", second.text());
+    wait_state(&mgr, &accepted.id, |s| s == &DownloadStatus::Done).await;
+    assert_eq!(
+        std::fs::read(target_for(&root, DownloadKind::Llm, "shared.gguf")).expect("final"),
+        body
+    );
+    server.shutdown().await;
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// A ranged body shorter than the total it declares is never committed:
+/// the download fails as incomplete, the `.part` survives for resume, and
+/// no final model file appears.
+#[tokio::test]
+async fn truncated_ranged_body_fails_and_keeps_part() {
+    let root = temp_root("short-range");
+    let prefix = b"PREFIX".to_vec();
+    let server = MockServer::new(|req| {
+        assert_eq!(req.header("range"), Some("bytes=6-"));
+        MockResponse::once(
+            206,
+            vec![
+                ("ETag".to_owned(), "\"etag-short\"".to_owned()),
+                ("Accept-Ranges".to_owned(), "bytes".to_owned()),
+                ("Content-Range".to_owned(), "bytes 6-10/100".to_owned()),
+            ],
+            b"SHORT".to_vec(),
+        )
+    });
+    let url = server.url("short.gguf");
+    let target = target_for(&root, DownloadKind::Llm, "short.gguf");
+    seed_part(&target, &prefix, &url, Some("\"etag-short\""));
+    let mgr = manager(&root);
+    let accepted = mgr.enqueue(llm_request(url)).await.expect("enqueue");
+    let state = wait_state(&mgr, &accepted.id, |s| *s == DownloadStatus::Failed).await;
+    assert!(
+        state
+            .error
+            .as_deref()
+            .is_some_and(|err| err.contains("incomplete body")),
+        "{:?}",
+        state.error
+    );
+    assert_eq!(
+        std::fs::read(with_part(&target)).expect("part kept").len(),
+        prefix.len() + 5
+    );
+    assert!(!target.exists(), "a short body must never be committed");
+    std::fs::remove_dir_all(&root).ok();
+}
 /// A target file that already exists resolves as `done` + `already_present`
 /// without fetching anything.
 #[tokio::test]
@@ -1691,11 +1770,10 @@ async fn downloads_route_flow() {
     }
     let state = done.expect("download done via route polling");
     assert_eq!(state.bytes_done, body.len() as u64);
-    assert!(
-        state
-            .target_path
-            .as_deref()
-            .is_some_and(|p| p.contains("models/llm"))
+    assert_eq!(
+        state.target_path.as_deref(),
+        Some("llm/route.gguf"),
+        "target_path is models-root-relative, never a host path"
     );
 
     // List contains the download.
@@ -1717,6 +1795,13 @@ async fn downloads_route_flow() {
     );
     let response = get_uri(&server, "/v1/downloads/dl_unknown".to_owned()).await;
     assert_eq!(response.status, StatusCode::NOT_FOUND);
+    let envelope: serde_json::Value = response.json().expect("openai error envelope");
+    assert_eq!(envelope["error"]["type"], "invalid_request_error");
+    assert!(
+        envelope["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("dl_unknown"))
+    );
     server.shutdown().await;
     std::fs::remove_dir_all(&root).ok();
 }

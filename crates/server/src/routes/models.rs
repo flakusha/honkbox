@@ -14,12 +14,9 @@ use salvo::prelude::Response;
 use super::AppConfig;
 use super::openai_constraints::json_response;
 
-/// Plain-text error body, byte-identical to the former `(status, String)`.
+/// Error body in the documented `OpenAI` envelope (status codes unchanged).
 fn text_response(status: StatusCode, body: String) -> Response {
-    let mut response = Response::new();
-    response.status_code(status);
-    response.render(body);
-    response
+    super::openai_error_response(status, body, None)
 }
 
 /// `GET /v1/catalog`: the raw catalog list, serialized from the shared

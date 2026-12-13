@@ -1045,7 +1045,7 @@ impl DownloadManager {
                 entry
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .dto(id)
+                    .dto(id, self.models_root.as_deref())
             })
             .collect();
         out.sort_by(|a, b| a.id.cmp(&b.id));
@@ -1062,7 +1062,7 @@ impl DownloadManager {
             entry
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .dto(id)
+                .dto(id, self.models_root.as_deref())
         })
     }
 
