@@ -1,6 +1,6 @@
 # TASK: Engine bundle verification fixtures
 
-Status: done
+Status: in-progress
 Priority: P2
 Epic: epic-game-engine-export
 Owner: unassigned
@@ -52,4 +52,4 @@ no RenPy/SDK pinning here (external to honkbox per the ticket).
 - `cargo test --locked -p honkbox-server --test engine_bundle_verify`: EXIT 0 (11 passed / 2 ignored; the ignored tests are the opt-in live `godot --headless` import and external-engine checks, still requiring pinned SDKs per the ticket).
 - `cargo fmt --all -- --check`: EXIT 0.
 - 2026-12-13 follow-up: `cargo clippy --locked -p honkbox-residency --all-targets -- -D warnings` EXIT 0; `cargo clippy --locked -p honkbox-api-types --all-targets -- -D warnings` EXIT 0; `cargo clippy --locked -p honkbox-server --all-targets -- -D warnings` EXIT 0 (no findings); `bun run codegen:check` EXIT 0 with zero `packages/web-ui/src/gen/` drift.
-- No acceptance box ticked: live-engine acceptance (Godot import verdict, RenPy pinned-SDK distribute, gltf-transform validate) remains external to honkbox and unexecuted here.
+- Offline verify suite is executed and green (11 passed / 2 ignored); the external acceptance (Godot import verdict, RenPy pinned-SDK distribute, gltf-transform validate) remains open and unexecuted here, so the ticket stays blocked per its own 2026-11-20 note.

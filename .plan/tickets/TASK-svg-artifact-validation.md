@@ -1,6 +1,6 @@
 # TASK: Safe SVG artifact validation
 
-Status: done
+Status: in-progress
 Priority: P2
 Epic: epic-vector-materials
 Owner: unassigned
@@ -48,4 +48,4 @@ Finalization: `giwt commit-wt feat/p3-editor-media --no-verify` per ticket.
 - `cargo test --locked -p honkbox-server --test svg_rejections`: EXIT 0 (474 passed / 1 ignored — the five previously-UNVERIFIED HTTP-layer rejection pins now executed; the target compiles the full bin unittest via `#[path]` includes).
 - `cargo fmt --all -- --check`: EXIT 0.
 - 2026-12-13 follow-up: `cargo clippy --locked -p honkbox-residency --all-targets -- -D warnings` EXIT 0; `cargo clippy --locked -p honkbox-api-types --all-targets -- -D warnings` EXIT 0; `cargo clippy --locked -p honkbox-server --all-targets -- -D warnings` EXIT 0 (no findings); `bun run codegen:check` EXIT 0 with zero `packages/web-ui/src/gen/` drift.
-- Still unmet (unchanged): the `resolution` knob and raw-SVG-blob-in-bundle pieces remain unimplemented (residual work noted despite the closed status per the 2026-12-13 closeout instruction).
+- Still unmet, blocked by lane rules (2026-12-13): the `resolution` knob needs a new `ImageOpRequest`/`OutputSpec` field in `crates/api-types` (a DTO change that regenerates `packages/web-ui/src/gen/`), and keeping the raw SVG in the job bundle requires extending `write_ops_bundle_with_masters` in `crates/server/src/jobs.rs` (manifest-last invariant — a post-manifest append from the settle path would publish a bundle the manifest does not cover), and `jobs.rs` is in the unlanded `fix/review-fixes-2026-12-12` diff, so both stay out of this lane.
