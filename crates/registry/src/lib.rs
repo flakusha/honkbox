@@ -117,6 +117,32 @@ pub struct FoundModel {
     pub components: Vec<split_gguf::SplitGgufComponent>,
 }
 
+impl FoundModel {
+    /// The verified SHA-256 recorded beside this file by the download
+    /// commit, when its size+mtime stamp still describes the file on disk:
+    /// [`artifact_meta::sidecar_sha256`]. `None` claims nothing — a stale
+    /// or missing sidecar is today behaviour, and the scan never hashes
+    /// the weight. The known length+mtime-preserving replacement gap is
+    /// documented there, not closed.
+    /// A grouped split-GGUF set is a digest of part 1 only, so no digest
+    /// is claimed for the set.
+    #[must_use]
+    pub fn sha256(&self) -> Option<String> {
+        if self.components.is_empty() {
+            artifact_meta::sidecar_sha256(&self.path)
+        } else {
+            None
+        }
+    }
+
+    /// [`Self::sha256`] without the grouped-set guard, for callers that
+    /// know the path they are asking about.
+    #[must_use]
+    pub fn sidecar_sha256(&self) -> Option<String> {
+        artifact_meta::sidecar_sha256(&self.path)
+    }
+}
+
 impl serde::Serialize for RootKind {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         s.serialize_str(match self {
@@ -230,6 +256,16 @@ pub struct CatalogEntry {
     /// entry then IS the set: `path` is part 1, `bytes` the sum of all parts).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub components: Vec<split_gguf::SplitGgufComponent>,
+}
+
+impl CatalogEntry {
+    /// The verified SHA-256 recorded beside this file by the download
+    /// commit, when its size+mtime stamp still describes the file on disk:
+    /// [`artifact_meta::sidecar_sha256`]. `None` claims nothing.
+    #[must_use]
+    pub fn sha256(&self) -> Option<String> {
+        artifact_meta::sidecar_sha256(&self.path)
+    }
 }
 
 /// Reads a few KB of header per file (GGUF/safetensors probing, see
@@ -737,6 +773,8 @@ fn scan_one(
         }
     }
 }
+
+pub mod artifact_meta;
 
 #[cfg(test)]
 mod landscape_tests;
