@@ -79,12 +79,11 @@ fn a_deadline_kills_the_whole_process_group() {
 
 #[cfg(unix)]
 #[test]
-fn cancel_writes_the_marker_at_the_next_boundary() {
-    let (bin, root) = fake(
-        "cancel",
-        "#!/bin/sh\nwhile [ ! -f cancel ]; do sleep 0.02; done\necho stopped\n",
-    );
-    let mut req = request(bin, root.clone(), Duration::from_secs(5));
+fn cancel_kills_the_group_long_before_the_deadline() {
+    // Sleeper that never reads the marker: only a real group kill stops it
+    // well before the 30 s deadline (marker-only semantics would run to it).
+    let (bin, root) = fake("cancel", "#!/bin/sh\nexec sleep 30\n");
+    let mut req = request(bin, root.clone(), Duration::from_secs(30));
     req.cancel = Some(root.join("cancel"));
     let flag = std::sync::Arc::new(AtomicBool::new(false));
     let writer = flag.clone();
@@ -92,7 +91,37 @@ fn cancel_writes_the_marker_at_the_next_boundary() {
         std::thread::sleep(Duration::from_millis(120));
         writer.store(true, Ordering::Release);
     });
+    let started = Instant::now();
     let result = run(&req, &flag).expect("supervised run");
-    assert!(result.cancelled, "{result:?}");
-    assert!(req.cancel.expect("marker").is_file());
+    let elapsed = started.elapsed();
+    assert!(result.cancelled && !result.timed_out, "{result:?}");
+    assert!(
+        req.cancel.expect("marker").is_file(),
+        "marker still written"
+    );
+    assert!(
+        elapsed < Duration::from_secs(5),
+        "cancel must kill fast, not at the deadline: {elapsed:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_grandchild_holding_the_pipe_cannot_hang_past_the_deadline() {
+    // RF-F4: the grandchild inherits stdout and keeps the pipe open after
+    // the direct child dies. The group kill plus the bounded drain join
+    // must still return within deadline + grace + margin.
+    let (bin, root) = fake("grandchild", "#!/bin/sh\nsleep 30 &\nwait\n");
+    let started = Instant::now();
+    let result = run(
+        &request(bin, root, Duration::from_millis(800)),
+        &AtomicBool::new(false),
+    )
+    .expect("supervised run");
+    let elapsed = started.elapsed();
+    assert!(result.timed_out, "{result:?}");
+    assert!(
+        elapsed < Duration::from_secs(15),
+        "deadline+grace+bounded-join must bound the run: {elapsed:?}"
+    );
 }

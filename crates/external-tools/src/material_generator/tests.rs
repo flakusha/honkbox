@@ -246,7 +246,7 @@ fn the_deadline_kills_a_hanging_binary_and_cleans_staging() {
 
 #[cfg(unix)]
 #[test]
-fn a_cancelled_run_is_bounded_by_the_deadline_not_by_cancel() {
+fn a_cancelled_run_is_killed_long_before_the_deadline() {
     let binary = fake("cancel", FAKE_MAKER_HANGING);
     let mut job = job("cancel", 7);
     job.deadline = Duration::from_millis(800);
@@ -257,15 +257,12 @@ fn a_cancelled_run_is_bounded_by_the_deadline_not_by_cancel() {
         matches!(error, MaterialGeneratorError::Process(_)),
         "{error}"
     );
-    // A pre-set cancel must NOT shorten the run; if kill-on-cancel is ever
-    // implemented this fails by design — update doc + test together then.
+    // Kill-on-cancel: a pre-set cancel terminates the group at the first
+    // poll, far before the 800 ms deadline (the old marker-only semantics
+    // ran to >= 700 ms here). Distinguishing bound: elapsed < deadline.
     assert!(
-        elapsed >= Duration::from_millis(700),
-        "cancel must not kill early: {elapsed:?}"
-    );
-    assert!(
-        elapsed < Duration::from_secs(10),
-        "deadline must bound it: {elapsed:?}"
+        elapsed < Duration::from_millis(700),
+        "cancel must kill long before the deadline: {elapsed:?}"
     );
     assert!(!job.staging().exists(), "staging removed");
     assert!(!job.sidecar().exists(), "no sidecar");

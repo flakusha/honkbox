@@ -12,7 +12,7 @@
 
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -71,7 +71,7 @@ pub struct RunResult {
     pub stderr: String,
     /// Whether the deadline forced a kill.
     pub timed_out: bool,
-    /// Whether a cancel marker was written.
+    /// Whether cancel terminated the run (marker written, group killed).
     pub cancelled: bool,
 }
 
@@ -83,9 +83,12 @@ impl RunResult {
     }
 }
 
-/// Run one process in its own session and reap it, killing the group only on
-/// deadline. A cancel request lands as a marker file at the next poll; the
-/// child decides where its own stage boundary is.
+/// Run one process in its own session and reap it. Reaching the deadline
+/// or observing cancel both terminate the whole process group (SIGTERM,
+/// bounded grace, then SIGKILL); cancel additionally writes its marker
+/// file first so cooperative children can exit at their stage boundary
+/// during the grace. Drain threads are joined with a bounded wait, so a
+/// grandchild holding a pipe open cannot hang the run past the kill.
 pub fn run(req: &RunRequest, cancel: &AtomicBool) -> Result<RunResult, ProcessError> {
     std::fs::create_dir_all(&req.cwd).map_err(|e| ProcessError::Io(e.to_string()))?;
     if !binary_available(&req.binary) {
@@ -140,25 +143,23 @@ pub fn run(req: &RunRequest, cancel: &AtomicBool) -> Result<RunResult, ProcessEr
                 let _ = std::fs::write(path, b"cancelled");
             }
             marker_written = true;
+            // Kill-on-cancel: same group termination as the deadline path.
+            // The marker above lets a cooperative child exit during the
+            // TERM grace; a child that never reads it still dies here.
+            let status = terminate_group(&mut child);
+            break (status, false);
         }
         if started.elapsed() >= req.deadline {
-            kill_group(child.id());
-            // Bounded TERM grace, then SIGKILL the direct child so the reap
-            // below can never block forever (no setsid, or a TERM-ignoring child).
-            let grace = Instant::now();
-            while grace.elapsed() < Duration::from_secs(5)
-                && child.try_wait().ok().flatten().is_none()
-            {
-                thread::sleep(Duration::from_millis(20));
-            }
-            let _ = child.kill();
-            let _ = child.wait();
+            let _ = terminate_group(&mut child);
             break (None, true);
         }
         thread::sleep(Duration::from_millis(20));
     };
-    let stdout = out_thread.map_or_else(String::new, |handle| handle.join().unwrap_or_default());
-    let stderr = err_thread.map_or_else(String::new, |handle| handle.join().unwrap_or_default());
+    // RF-F4: bounded drain joins — a grandchild holding a pipe open past
+    // the group kill must not hang the supervisor (see `join_bounded`).
+    let join_deadline = Instant::now() + Duration::from_secs(2);
+    let stdout = join_bounded(out_thread, join_deadline);
+    let stderr = join_bounded(err_thread, join_deadline);
     Ok(RunResult {
         argv,
         status,
@@ -187,13 +188,50 @@ fn session_program() -> Option<PathBuf> {
     setsid.is_file().then_some(setsid)
 }
 
-/// Terminate the child's process group without `unsafe` or a new dependency.
-fn kill_group(pid: u32) {
+/// Send a signal to the child's process group without `unsafe` or a new
+/// dependency. No-op without a `setsid` session (direct child only).
+fn signal_group(pid: u32, signal: &str) {
     if session_program().is_some() {
         let _ = Command::new("/bin/kill")
-            .arg("-TERM")
+            .arg(signal)
             .arg(format!("-{pid}"))
             .status();
+    }
+}
+
+/// Terminate the whole group: SIGTERM, bounded grace (a cooperative child
+/// may still exit on its own and report its status), then SIGKILL the
+/// group and the direct child so the reap can never block forever.
+fn terminate_group(child: &mut Child) -> Option<i32> {
+    signal_group(child.id(), "-TERM");
+    let grace = Instant::now();
+    while grace.elapsed() < Duration::from_secs(5) {
+        if let Ok(Some(status)) = child.try_wait() {
+            return Some(status.code().unwrap_or(-1));
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    signal_group(child.id(), "-KILL");
+    let _ = child.kill();
+    let _ = child.wait();
+    None
+}
+
+/// Join a drain thread with a bounded wait (RF-F4). On timeout the handle
+/// is dropped, detaching the thread, and that pipe's output is discarded.
+// ponytail: one lingering thread per abandoned pipe until its holder
+// exits; the group SIGKILL makes this the rare no-setsid fallback path.
+fn join_bounded(handle: Option<thread::JoinHandle<String>>, deadline: Instant) -> String {
+    let Some(handle) = handle else {
+        return String::new();
+    };
+    while !handle.is_finished() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(5));
+    }
+    if handle.is_finished() {
+        handle.join().unwrap_or_default()
+    } else {
+        String::new()
     }
 }
 
