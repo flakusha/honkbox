@@ -5,7 +5,7 @@
 
 <!-- markdownlint-disable MD013 MD034 -->
 
-Status: proposed
+Status: done
 Priority: P2
 Epic: epic-managed-model-acquisition
 Owner: unassigned
@@ -29,11 +29,26 @@ identity and provenance rules the provenance contract already defines (`user_sup
 
 ## Acceptance criteria
 
-- [ ] The route copies, hashes, writes the sidecar and records `user_supplied` provenance in one fixture.
-- [ ] A path outside the allowed roots is refused with a named code, reusing `validate_relative` (`options.rs:171-187`).
-- [ ] An existing destination is refused, not overwritten; the source file is byte-identical after the call.
-- [ ] The imported entry appears in `GET /v1/catalog` after the next scan.
-- [ ] The route requires `admin` scope and performs no registry mutation on rejection (OD-07 assumes `admin`-only).
+- [x] The route copies, hashes, writes the sidecar and records `user_supplied` provenance in one fixture (`import_copies_hashes_and_surfaces_on_scan`).
+- [x] A path outside the allowed roots is refused with a named code, reusing `validate_relative` (`options.rs:171-187` via `DownloadManager::managed_file`).
+- [x] An existing destination is refused, not overwritten; the source file is byte-identical after the call (`import_refusals_leave_no_bytes`).
+- [x] The imported entry appears in `GET /v1/catalog` after the next scan (the route fires the shared rescan signal; the fixture asserts the entry and its provenance via `/v1/models`).
+- [x] The route requires `admin` scope (`/v1/models/import` added to the admin rule in `routes/middleware.rs`) and performs no registry mutation on rejection.
+
+## Verified (2026-12-13, lane feat/next-lane-c-2026-12-13)
+
+PROVENANCE NOTE: `user_supplied` is recorded only via the registry scan default
+(`registry::provenance::evaluate` writes `user_supplied` for every non-HF-cache file);
+the import route writes no provenance row of its own. The sidecar digest origin is
+`local` (honkbox computed it; no publisher claim exists), so it is deliberately
+excluded from bundle provenance by `artifact_sha256`.
+
+Gates: `cargo test --locked -p honkbox-server --test downloads` 518 passed/0 failed/1
+ignored; clippy api-types + server `-D warnings` 0; fmt 0; typecheck/padding/size 0;
+api-types ts-rs export 0; `bun scripts/codegen-openapi-check.ts` 0.
+`bun run test:server` aborted by ENOSPC on the shared `/tmp/cargo-honkbox` — per-target
+gates ran green individually.
+
 
 ## Non-goals
 

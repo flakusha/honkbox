@@ -45,6 +45,21 @@ async fn refresh_models_endpoint(_req: &mut Request, depot: &mut Depot, res: &mu
     *res = crate::routes::models::refresh_models(config(depot)).await;
 }
 
+/// POST /v1/models/import: admin-gated local-path import into the managed
+/// root (FEAT-models-local-path-import).
+#[salvo::handler]
+async fn post_model_import_endpoint(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    let Ok(body) = req
+        .payload_with_max_size(crate::routes::model_import::IMPORT_BODY_CAP)
+        .await
+    else {
+        res.status_code(salvo::http::StatusCode::BAD_REQUEST);
+        res.render("request body missing or too large");
+        return;
+    };
+    *res = crate::routes::model_import::post_model_import(config(depot), body.to_vec()).await;
+}
+
 /// POST /v1/catalog/provenance/refresh: admin-gated bounded metadata refresh.
 #[salvo::handler]
 async fn refresh_provenance_endpoint(req: &mut Request, depot: &mut Depot, res: &mut Response) {
@@ -162,6 +177,7 @@ pub fn router() -> Router {
         .push(Router::with_path("/v1/models/{slug}/fit").get(get_model_fit_endpoint))
         .push(Router::with_path("/v1/catalog").get(get_catalog_endpoint))
         .push(Router::with_path("/v1/models/refresh").post(refresh_models_endpoint))
+        .push(Router::with_path("/v1/models/import").post(post_model_import_endpoint))
         .push(Router::with_path("/v1/catalog/provenance/refresh").post(refresh_provenance_endpoint))
         .push(Router::with_path("/v1/models/{slug}/unload").post(model_unload_endpoint))
         .push(Router::with_path("/v1/models/{slug}").delete(delete_model_endpoint))

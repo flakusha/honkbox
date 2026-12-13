@@ -150,6 +150,7 @@ pub(crate) fn required_scope(method: &salvo::http::Method, path: &str) -> &'stat
     if path.starts_with("/v1/downloads")
         || path.starts_with("/v1/external-tools")
         || path == "/v1/models/refresh"
+        || path == "/v1/models/import"
         || path.starts_with("/api/config")
         || path.starts_with("/v1/config")
         || (method == salvo::http::Method::DELETE && path.starts_with("/v1/models/"))
