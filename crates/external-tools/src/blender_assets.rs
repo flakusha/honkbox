@@ -399,9 +399,10 @@ impl std::error::Error for AssetError {}
 
 /// Run one asset job in a headless Blender.
 ///
-/// The Blender process group is killed when the job outlives `timeout` or
-/// receives a cancel request; cancellation no longer waits for a stage
-/// boundary. The manifests are written to `<output_dir>/manifest.json` and
+/// Cancel is cooperative here, not a kill: the runner drops a marker file
+/// and the recipe stops at its next stage boundary, so a bake in flight is
+/// never interrupted half-written. Only the `timeout` deadline kills the
+/// process. The manifests are written to `<output_dir>/manifest.json` and
 /// `<output_dir>/bake-manifest.json`.
 pub fn run(
     job: &AssetJob,
