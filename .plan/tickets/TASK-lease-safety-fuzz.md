@@ -1,6 +1,6 @@
 # TASK: Lease safety fuzz
 
-Status: in-progress
+Status: done
 Priority: P2
 Epic: epic-full-ai-cycle
 Owner: unassigned
@@ -18,9 +18,9 @@ Resources: per-test ledger instances; no global slot reused across tests; port 0
 
 ## Acceptance criteria
 
-- [ ] Every F1-F9 sequence ends with all demand counters at baseline.
-- [ ] Oversized/QueueFull paths leave queue state/order unchanged with the specified errors.
-- [ ] No changes to the audit-hook static gate.
+- [x] Every F1-F9 sequence ends with all demand counters at baseline.
+- [x] Oversized/QueueFull paths leave queue state/order unchanged with the specified errors.
+- [x] No changes to the audit-hook static gate.
 
 
 git issue: ef5d1d6
@@ -33,3 +33,15 @@ written, UNVERIFIED (no build/test by operator order).
 - Fixed `PollOutcome::Granted` / `Ticket<'a>::poll` signatures in `crates/residency/src/audio_contention.rs`.
 - Finalization commands: `cargo test --locked -p honkbox-residency --test lease_fuzz`, `cargo test --locked -p honkbox-residency`, `bun run audit:gpu-slot`.
 - Known risks: uncompiled/unrun under no-cargo operator order.
+
+## Verified (2026-12-13)
+
+Worktree `tree/fix-gap-residency-lease-fuzz-2026-12-13` (branch `fix/gap-residency-lease-fuzz-2026-12-13`, cut from master `3456efc1`), `CARGO_TARGET_DIR=/tmp/honkbox-gap-a-2026-12-13`, `LIBCLANG_PATH=/usr/lib/llvm/23/lib64`:
+
+- `cargo test --locked -p honkbox-residency --test lease_fuzz`: 2 passed / 0 failed (F1-F8 deterministic + F9 across 64 seeds).
+- `cargo test --locked -p honkbox-residency`: 74 lib tests + 2 integration, all passed (includes the in-lib F1-F9 duplicates).
+- `cargo fmt --all -- --check`: exit 0.
+- `cargo clippy --locked -p honkbox-residency --all-targets -- -D warnings`: exit 0.
+- `bun run audit:gpu-slot`: exit 0 ("OK: every GPU-requesting test is serialized by a lock").
+
+No code change: the test/driver code already on master compiles, runs and holds the contract. Boxes ticked against these runs.
