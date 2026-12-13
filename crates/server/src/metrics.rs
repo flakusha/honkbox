@@ -148,7 +148,9 @@ const ROUTES: [&str; 94] = [
 ];
 
 /// Status codes tracked verbatim; any other code counts under `"other"`.
-const CODES: [&str; 7] = ["200", "400", "404", "415", "429", "500", "503"];
+const CODES: [&str; 11] = [
+    "200", "400", "401", "403", "404", "409", "413", "415", "429", "500", "503",
+];
 
 /// Histogram bucket edges in nanoseconds (Prometheus-client defaults).
 const BUCKET_EDGES_NS: [u64; 11] = [

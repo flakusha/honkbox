@@ -5,7 +5,7 @@ fn slots_map_known_and_unknown() {
     assert_eq!(route_label("/v1/chat"), "/v1/chat");
     assert_eq!(route_label("/nope/xyz"), "other");
     assert_eq!(route_slot("other"), ROUTES.len());
-    assert_eq!(code_slot(429), 4);
+    assert_eq!(code_slot(429), 8);
     assert_eq!(code_slot(418), CODES.len());
 }
 
@@ -463,7 +463,9 @@ const EXPECTED_ROUTES: [&str; 94] = [
     // apps_ui
     "/comfyui/start",
 ];
-const EXPECTED_CODES: [&str; 7] = ["200", "400", "404", "415", "429", "500", "503"];
+const EXPECTED_CODES: [&str; 11] = [
+    "200", "400", "401", "403", "404", "409", "413", "415", "429", "500", "503",
+];
 
 const EXPECTED_MODEL_KINDS: [&str; 17] = [
     "llm",
