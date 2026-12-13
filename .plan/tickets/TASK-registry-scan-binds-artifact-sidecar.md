@@ -48,7 +48,7 @@ NOT RUN (named per operator priority):
 - `cargo test --locked -p honkbox-registry` (six new tests in `crates/registry/src/artifact_meta/tests.rs` written, never executed)
 - `cargo clippy --locked -p honkbox-registry --all-targets -- -D warnings`
 - `bun run test:registry`, `bun run test:server` (ticket Verification line)
-- tests written, not executed; DIGEST fixture length corrected in the follow-up commit
+- tests written, not executed; DIGEST fixture length corrected in 621f1255a
 
 Implementation: `crates/registry/src/artifact_meta.rs` (sidecar digest lookup mirroring the server stamp rule) + `FoundModel::sha256`/`sidecar_sha256`, `CatalogEntry::sha256` accessors in `crates/registry/src/lib.rs`. Compile-correctness by reading only; rustc has NOT seen this code.
 
