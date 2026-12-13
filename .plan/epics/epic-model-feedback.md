@@ -46,9 +46,9 @@ future agent policy; neither side needs an agent framework to replay a bundle.
 - `TASK-blender-bake-extended-maps.md` — metallic/AO/height + thumbnail delta (P0, in progress; public DTO/real-recipe reconciliation remains as recorded above).
 - `TASK-texture-postprocess-oiio.md` — mip/tile/colorspace/ORM sidecar (P0, done in crate/tooling; upstream of scene materials).
 - `TASK-material-map-validation.md` — map roles/dimensions/colorspaces/hashes (P2, done in crate/tooling; consume rather than duplicate).
-- `TASK-scene-spec-schema.md` — `scene-spec/v1`, semantic pre-admission validation, canonical persistence, deterministic view/seed plan (P2, proposed).
-- `TASK-render-critique-loop.md` — bounded fixed views + `critique/v1` typed edits and no-LLM replay (P1, proposed).
-- `TASK-model-bundle-validation.md` — `gltf-transform` gate + extension allowlist (P2, proposed).
+- `TASK-scene-spec-schema.md` — `scene-spec/v1`, semantic pre-admission validation, canonical persistence, deterministic view/seed plan (P2, done).
+- `TASK-render-critique-loop.md` — bounded fixed views + `critique/v1` typed edits and no-LLM replay (P1, done).
+- `TASK-model-bundle-validation.md` — `gltf-transform` gate + extension allowlist (P2, done).
 - `TASK-lod-naming-contract.md` — deterministic LOD names/metadata (P3, proposed).
 - `FEAT-game-engine-export-bundles.md` — engine-agnostic bundle packaging (P2, proposed; `epic-game-engine-export`).
 

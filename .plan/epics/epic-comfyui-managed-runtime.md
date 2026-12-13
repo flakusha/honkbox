@@ -69,7 +69,7 @@ protocol details never become public honkbox routes.
   This is the single ticket; `epic-full-ai-cycle` references the same feature.
 - `TASK-comfy-custom-node-capability-gate.md` — P0, proposed; class visibility
   versus pack/ref/digest truth and no auto-install/runtime fetch.
-- `FEAT-comfy-video-audio-templates.md` — P1, proposed; pinned native
+- `FEAT-comfy-video-audio-templates.md` — P1, done; pinned native
   LTX-2.5/H3 audio-video graphs and LTX-2.3 Foley V2A through the typed pipeline.
 
 ## Native H3/LTX adapter path

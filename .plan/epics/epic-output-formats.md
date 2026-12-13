@@ -23,7 +23,7 @@ external ComfyUI workflows do not change that truth.
 - `FEAT-job-bundle-zip.md` — done: downloadable deterministic flat job ZIP and manifest-listed single-file content.
 - `FEAT-response-compression.md` — gzip/brotli layer, SSE excluded (S).
 - `TASK-texture-postprocess-oiio.md` — OIIO mip/tile/colorspace/ORM post-process + per-map sidecar (P0).
-- `FEAT-comfy-video-audio-templates.md` — proposed external ComfyUI media templates; owned by `epic-comfyui-managed-runtime`, not native video support.
+- `FEAT-comfy-video-audio-templates.md` — done: external ComfyUI media templates; owned by `epic-comfyui-managed-runtime`, not native video support.
 
 ## Acceptance
 

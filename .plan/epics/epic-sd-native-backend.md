@@ -44,9 +44,9 @@ it proves the current pin before any video surface is admitted.
   shader provenance gates restored.
 - `TASK-ash-backend-promote.md` — P0, done; compile-reachable shared
  CLI/HTTP constructor and truthful capability output.
-- `TASK-ash-unsupported-conditioning-guards.md` — P1, proposed; typed refusal at
+- `TASK-ash-unsupported-conditioning-guards.md` — P1, done; typed refusal at
   the direct pipeline boundary, reusing the landed route error code.
-- `FEAT-ash-sd2-spec.md` — P1, proposed; source-cited SD2 spec plus one synthetic
+- `FEAT-ash-sd2-spec.md` — P1, done; source-cited SD2 spec plus one synthetic
   predictor/DDIM step, not full generation.
 - `TASK-ash-family-readiness-markers.md` — P2, proposed; execution-scope markers
   without a whole-family availability boolean.

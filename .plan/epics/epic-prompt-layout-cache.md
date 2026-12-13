@@ -15,12 +15,12 @@ review.
 
 ## Ordered dependencies
 
-1. `TASK-chat-content-part-preservation.md` (P2, in progress) retains ordered
+1. `TASK-chat-content-part-preservation.md` (P2, done) retains ordered
    parts additively while keeping the existing `string | null` wire shape.
-2. `TASK-llm-prefix-layout-diagnostics.md` (P2, proposed) measures rendered
+2. `TASK-llm-prefix-layout-diagnostics.md` (P2, done) measures rendered
    hashes, longest cached prefix, prefill tokens, and TTFT without changing
    serving behavior.
-3. `TASK-prompt-layout-shadow-transform.md` (P2, in progress) validates and
+3. `TASK-prompt-layout-shadow-transform.md` (P2, done) validates and
    canonicalizes only caller-declared contiguous groups; it serves nothing and
    writes no cache.
 4. `FEAT-prompt-layout-opt-in-canary.md` (P3, blocked) requires shadow evidence,

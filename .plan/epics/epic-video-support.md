@@ -48,9 +48,9 @@ the external workflow path for video-to-audio, Foley, source-audio reuse and
 custom-node workflows; those templates do not unblock native video. FFmpeg and
 FFprobe remain supervised external media tools, not inference backends.
 
-- `FEAT-comfy-video-audio-templates.md` — proposed external ComfyUI adapter for
+- `FEAT-comfy-video-audio-templates.md` — done: external ComfyUI adapter for
   V2A/TV2A; no native video engine.
-- `FEAT-video-source-audio-reuse.md` — proposed mix/context reuse of
+- `FEAT-video-source-audio-reuse.md` — done: mix/context reuse of
   engine-provided audio, with provenance.
 
 ## Acceptance

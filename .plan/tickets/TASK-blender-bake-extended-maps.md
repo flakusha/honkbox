@@ -1,6 +1,6 @@
 # TASK: Blender bake extension (metallic/AO/height + thumbnail)
 
-Status: Done
+Status: in-progress (reopened 2026-12-13: the bake-manifest.json sidecar is still unwired in crates/server and the metallic/height bake-pass proofs are missing; see "What is still open" below)
 Priority: P0
 Epic: epic-model-feedback (see also `epic-blender-assets.md`)
 Owner: main session

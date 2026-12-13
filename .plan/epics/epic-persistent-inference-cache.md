@@ -17,14 +17,14 @@ conventions, and artifact store; do not create a second service or database.
 1. `TASK-inference-cache-correctness.md` (P0, active sibling lane) verifies
    weight/tokenizer/template/projector identity and same-path replacement safety.
    Any model-backed cache lookup remains blocked until that work lands.
-2. `TASK-persistent-cache-store.md` (P0, in progress) supplies the private
+2. `TASK-persistent-cache-store.md` (P0, done) supplies the private
    schema/checksum/TTL/quota/atomic-write foundation.
 3. `TASK-ocr-persistent-result-cache.md` (P1, in progress) is the first
    end-to-end consumer because its source/engine/version/parameter key is
    already complete and does not depend on model-weight identity.
 4. `TASK-durable-inference-job-journal.md` (P0, proposed) adds restart-safe
    stage recovery without promoting partial output.
-5. `TASK-managed-llama-server-persistent-cache.md` (P1, proposed) is version
+5. `TASK-managed-llama-server-persistent-cache.md` (P1, done) is version
    probed before any engine-owned disk cache is enabled.
 
 ## Tickets

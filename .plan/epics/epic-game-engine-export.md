@@ -21,7 +21,7 @@ external-only. Yield after those five.
 - `TASK-godot-importer-fixture.md` — engine-owned `EditorImportPlugin` fixture
   (cross-app; honkbox emits the manifest, it does not ship editor code).
 - `TASK-cc0-pack-fetch.md` — curated CC0 pack fetch + local sha/license rows (P1, done 2026-11-20).
-- `TASK-shader-validate-hook.md` — headless `.gdshader` compile hook + 501 (P3, in progress: real Godot binary unverified).
+- `TASK-shader-validate-hook.md` — headless `.gdshader` compile hook + 501 (P3, done 2026-11-24: real Godot 4.7.2 emitted SHADER ERROR for an invalid shader and stayed clean for a valid one).
 - `TASK-qal-guard.md` — refuse no-redistribution packs before any request (done 2026-11-20).
 
 ## Acceptance

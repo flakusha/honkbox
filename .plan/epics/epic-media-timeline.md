@@ -32,5 +32,5 @@ external FFmpeg fixture only with recorded binary version and exact args.
 ## Non-goals
 
 Timeline UI, track model in the DTOs, embedding MLT/FFmpeg as crates, and any
-render job class until the spike is green (`FEAT-timeline-render-job.md` remains
+render job class until the spike is green (FEAT-timeline-render-job, ticket not yet filed, remains
 research-only).
