@@ -206,9 +206,12 @@ pub struct Placement {
 /// Small expert-load ledger beside the residency crate: `(model, layer,
 /// expert)` to tier, LRU-evicted under VRAM pressure. In-crate (the
 /// residency crate is upstream of admission and stays Lease-first); this
-/// ledger only records placement, it never reserves GPU slots. Hits/misses
-/// are counted in the [`ExpertTier::label`] vocabulary of the
-/// `honkbox_cache_hits_total` / `honkbox_cache_misses_total` grid pattern.
+/// ledger only records placement, it never reserves GPU slots. Its render
+/// labels every series by what it counts: aggregate hits/misses under
+/// `honkbox_cache_hits_total{kind="moe_tier"}` /
+/// `honkbox_cache_misses_total{kind="moe_tier"}`, per-tier placements under
+/// `honkbox_cache_placements{tier=<label>}`, evictions under
+/// `honkbox_cache_evictions_total`.
 #[derive(Debug, Default)]
 pub struct ExpertLedger {
     inner: Mutex<Inner>,
@@ -352,39 +355,40 @@ impl ExpertLedger {
             .count() as u64
     }
 
-    /// The kind-labeled series in the established
-    /// `honkbox_cache_hits_total` / `honkbox_cache_misses_total` grid
-    /// pattern: per-tier placement counts plus the aggregate hit/miss
-    /// counters. The server's `/v1/metrics` grid consumes these counters;
-    /// this render is the crate-side observation surface.
+    /// The crate-side observation surface. Truthful families only: the
+    /// aggregate hit/miss counters use the established
+    /// `honkbox_cache_hits_total` / `honkbox_cache_misses_total` families
+    /// with `kind="moe_tier"`; per-tier placement counts and GPU evictions
+    /// are what they are — their own `honkbox_cache_placements{tier}`
+    /// (gauge) and `honkbox_cache_evictions_total` (counter) families. The
+    /// server grid's own vocabulary is untouched. Every family's samples
+    /// sit grouped under their own `# TYPE` header.
     #[must_use]
     pub fn prometheus(&self) -> String {
         let mut out = String::new();
         let _ = writeln!(out, "# TYPE honkbox_cache_hits_total counter");
-        for tier in [ExpertTier::Gpu, ExpertTier::CpuHot, ExpertTier::Disk] {
-            let _ = writeln!(
-                out,
-                "honkbox_cache_hits_total{{kind=\"{}\"}} {}",
-                tier.label(),
-                self.placements(tier)
-            );
-        }
+        let _ = writeln!(
+            out,
+            "honkbox_cache_hits_total{{kind=\"moe_tier\"}} {}",
+            self.hits()
+        );
         let _ = writeln!(out, "# TYPE honkbox_cache_misses_total counter");
         let _ = writeln!(
             out,
             "honkbox_cache_misses_total{{kind=\"moe_tier\"}} {}",
             self.misses()
         );
-        let _ = writeln!(
-            out,
-            "honkbox_cache_hits_total{{kind=\"moe_tier\"}} {}",
-            self.hits()
-        );
-        let _ = writeln!(
-            out,
-            "honkbox_cache_misses_total{{kind=\"moe_tier_evictions\"}} {}",
-            self.evictions()
-        );
+        let _ = writeln!(out, "# TYPE honkbox_cache_placements gauge");
+        for tier in [ExpertTier::Gpu, ExpertTier::CpuHot, ExpertTier::Disk] {
+            let _ = writeln!(
+                out,
+                "honkbox_cache_placements{{tier=\"{}\"}} {}",
+                tier.label(),
+                self.placements(tier)
+            );
+        }
+        let _ = writeln!(out, "# TYPE honkbox_cache_evictions_total counter");
+        let _ = writeln!(out, "honkbox_cache_evictions_total {}", self.evictions());
         out
     }
 }
@@ -501,7 +505,7 @@ mod tests {
     }
 
     #[test]
-    fn ledger_prometheus_follows_the_cache_grid_pattern() {
+    fn ledger_prometheus_labels_every_series_by_what_it_counts() {
         let ledger = ExpertLedger::new();
         ledger.admit(
             ExpertKey {
@@ -514,9 +518,38 @@ mod tests {
             None,
         );
         let body = ledger.prometheus();
-        assert!(body.contains("# TYPE honkbox_cache_hits_total counter"));
-        assert!(body.contains("honkbox_cache_hits_total{kind=\"moe_tier_gpu\"} 1"));
-        assert!(body.contains("# TYPE honkbox_cache_misses_total counter"));
-        assert!(body.contains("honkbox_cache_misses_total{kind=\"moe_tier\"} 1"));
+        // Exact render: every family's samples grouped under its own TYPE
+        // header; each series named by what it counts.
+        assert_eq!(
+            body,
+            concat!(
+                "# TYPE honkbox_cache_hits_total counter\n",
+                "honkbox_cache_hits_total{kind=\"moe_tier\"} 0\n",
+                "# TYPE honkbox_cache_misses_total counter\n",
+                "honkbox_cache_misses_total{kind=\"moe_tier\"} 1\n",
+                "# TYPE honkbox_cache_placements gauge\n",
+                "honkbox_cache_placements{tier=\"moe_tier_gpu\"} 1\n",
+                "honkbox_cache_placements{tier=\"moe_tier_cpu_hot\"} 0\n",
+                "honkbox_cache_placements{tier=\"moe_tier_disk\"} 0\n",
+                "# TYPE honkbox_cache_evictions_total counter\n",
+                "honkbox_cache_evictions_total 0\n",
+            )
+        );
+        // No sample may appear under a different family's TYPE header.
+        let mut current_family: Option<String> = None;
+        for line in body.lines() {
+            if line.starts_with("honkbox_") {
+                let family = line.split(['{', ' ']).next().unwrap_or(line);
+                assert_eq!(
+                    current_family.as_deref(),
+                    Some(family),
+                    "sample {line:?} appears under the wrong TYPE header"
+                );
+            }
+            if let Some(rest) = line.strip_prefix("# TYPE ") {
+                let family = rest.split(' ').next().unwrap_or(rest);
+                current_family = Some(family.to_owned());
+            }
+        }
     }
 }

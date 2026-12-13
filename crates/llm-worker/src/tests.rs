@@ -72,7 +72,7 @@ fn moe_tier_configured_stub_completes_and_places_in_metrics() {
     assert_eq!(ledger.placements(moe_tier::ExpertTier::CpuHot), 4);
     let body = ledger.prometheus();
     assert!(
-        body.contains(r#"honkbox_cache_hits_total{kind="moe_tier_cpu_hot"} 4"#),
+        body.contains(r#"honkbox_cache_placements{tier="moe_tier_cpu_hot"} 4"#),
         "{body}"
     );
     assert!(
