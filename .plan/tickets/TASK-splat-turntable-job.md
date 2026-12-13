@@ -1,6 +1,6 @@
 # TASK: Splat turntable job (vkgs preset ring)
 
-Status: in-progress
+Status: Done
 **Scope:** 3D/assets external-tool jobs and bundles: render-critique-loop, splat-turntable-job, model-bundle-validation, blender-rigging, polyhaven-cc0-seed-library
 Priority: P2
 Epic: epic-3d-capture

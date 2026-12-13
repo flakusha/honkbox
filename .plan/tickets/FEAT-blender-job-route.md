@@ -1,6 +1,6 @@
 # FEAT: Typed Blender job route
 
-Status: in-progress
+Status: Done
 
 Status evidence: FIXED-FEAT-blender-job-route.md, commits f710cfa/8367b42 (reconciled 2026-11-29)
 **Priority:** P1
@@ -110,3 +110,5 @@ A queued job reaches a terminal state with `output.glb`, `manifest.json` and `ou
   -D warnings` — 0 errors. The bounded `honkbox_jobs_total` grid is covered
   by an inline test in `crates/server/src/metrics.rs`, and the route-side
   duplicate increment is gone (one count per admitted job).
+
+**Resolved:** 2026-12-13 registry-driven close: git issue 14c32c4 (registry tip: 1cccdedd Konstantin Fedotov Auto-closed: ticket FEAT-BLENDER-JOB-ROUTE marked done in index.json)
