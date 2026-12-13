@@ -109,7 +109,16 @@ Gated HuggingFace weights (for example the upscaler checkpoints) need a
 credential: pass `token_env` on `POST /v1/downloads` with the NAME of an env var
 holding the token (conventionally `HF_TOKEN`). The value is resolved only at
 fetch time, sent as a bearer header, and never stored, logged, or echoed; an
-unset variable is a fetch-time `invalid_request`. `expected_sha256` (or the
+unset variable is a fetch-time `invalid_request`. The bearer is host-scoped:
+it is sent to the provider host only, so a redirect to a different host (the
+usual HF LFS resolve to a CDN) continues unauthenticated and the download
+state names the drop as `auth_dropped: "cross_host_redirect"` (`GET
+/v1/downloads`, additive field; never the credential value). The resolve hop
+is a single explicit redirect re-validated under the SSRF guard; a second
+hop is `redirect_limit_exceeded`, a missing `Location` is
+`redirect_without_location`, and a non-public target is
+`redirect_target_refused` — all fetch-time `invalid_request` failures
+(`crates/server/src/downloads/resume.rs:164-253`). `expected_sha256` (or the
 source's published checksum) is still enforced on the fetched bytes. Without a
 token, download a gated file manually into the scanned root (for upscalers,
 `<data_dir>/models/sd/upscale_models/`) and let the registry scan pick it up.
