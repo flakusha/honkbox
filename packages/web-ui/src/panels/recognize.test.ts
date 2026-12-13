@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Capabilities } from "../gen/api-types";
-import { recognitionRefusal, resultLines } from "./recognize";
+import { panel, recognitionRefusal, resultLines } from "./recognize";
 
 function caps(feature: Capabilities["recognition"]): Capabilities {
   return { recognition: feature } as unknown as Capabilities;
@@ -59,5 +59,69 @@ describe("resultLines", () => {
         ],
       }),
     ).toEqual(["page 1: hello · 1 regions", "page 2: (no text) · 0 regions"]);
+  });
+});
+
+// Minimal element double for the mount path: the panel only builds nodes and
+// registers listeners, so no browser engine is needed.
+class FakeEl {
+  style: Record<string, string> = {};
+  textContent = "";
+  type = "";
+  accept = "";
+  disabled = false;
+  children: unknown[] = [];
+  private attrs = new Map<string, string>();
+  private markup = "";
+
+  constructor(readonly tag: string) {}
+
+  get innerHTML(): string {
+    return this.markup;
+  }
+
+  set innerHTML(value: string) {
+    this.markup = value;
+  }
+
+  append(...nodes: unknown[]): void {
+    this.children.push(...nodes);
+  }
+
+  addEventListener(): void {}
+
+  setAttribute(name: string, value: string): void {
+    this.attrs.set(name, value);
+  }
+
+  getAttribute(name: string): string | null {
+    return this.attrs.get(name) ?? null;
+  }
+}
+
+describe("panel mount", () => {
+  test("the recognition kind select carries an accessible name", () => {
+    const originalDocument = globalThis.document;
+    const originalOption = globalThis.Option;
+    const created: FakeEl[] = [];
+    globalThis.document = {
+      createElement: (tag: string): HTMLElement => {
+        const node = new FakeEl(tag);
+        created.push(node);
+        return node as unknown as HTMLElement;
+      },
+    } as unknown as Document;
+    globalThis.Option = class {
+      constructor(readonly text: string, readonly value: string) {}
+    } as unknown as typeof Option;
+
+    try {
+      panel.mount(new FakeEl("div") as unknown as HTMLElement);
+      const select = created.find((node) => node.tag === "select");
+      expect(select?.getAttribute("aria-label")).toBe("recognition kind");
+    } finally {
+      globalThis.document = originalDocument;
+      globalThis.Option = originalOption;
+    }
   });
 });

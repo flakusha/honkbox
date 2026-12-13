@@ -40,6 +40,7 @@ export const panel: Panel = {
     file.accept = "image/*";
 
     const kind = document.createElement("select");
+    kind.setAttribute("aria-label", "recognition kind");
     for (const option of ["barcode", "ocr", "face"]) {
       kind.append(new Option(option, option));
     }
