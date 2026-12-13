@@ -84,10 +84,12 @@ use reqwest::StatusCode;
 use reqwest::header::{CONTENT_DISPOSITION, CONTENT_TYPE, HeaderMap};
 use serde_json::Value;
 
-use routes::{AppConfig, AuthConfig};
+use routes::{AppConfig, AuthConfig, AuthMode, set_env_var};
 
 const ID_A: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
 const ID_B: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
+/// Per-test env-var NAME: process env is global across parallel tests.
+const AUTH_KEY_ENV: &str = "HONKBOX_TEST_JOB_CONTENT_KEY";
 
 /// One test-scoped data dir (unique per test name + pid; pre-cleaned).
 fn tmp_dir(name: &str) -> PathBuf {
@@ -99,8 +101,12 @@ fn tmp_dir(name: &str) -> PathBuf {
 }
 
 async fn app_with(data_dir: Option<PathBuf>) -> TestServer {
+    app_with_auth(data_dir, AuthConfig::default()).await
+}
+
+async fn app_with_auth(data_dir: Option<PathBuf>, auth: AuthConfig) -> TestServer {
     let config = Arc::new(AppConfig {
-        auth: AuthConfig::default(),
+        auth,
         dev: false,
         web_dist_dir: "web-dist".into(),
         catalog: Arc::new(RwLock::new(Arc::new(ModelCatalog {
@@ -267,6 +273,34 @@ async fn content_route_serves_only_allowlisted_names() {
         assert_eq!(status, StatusCode::BAD_REQUEST, "rejected {name}");
         assert_eq!(code(&body), "invalid_job_content_name");
         assert_no_host_path(&body, &root);
+    }
+}
+
+/// A stray additive param must not switch the content route into signed
+/// mode: the middleware keeps the bearer check for a partial set, so the
+/// handler must serve content instead of answering `invalid_signed_url`.
+#[tokio::test]
+async fn stray_signed_params_keep_the_bearer_path() {
+    set_env_var(AUTH_KEY_ENV, Some("sekrit-job-content-key"));
+    let root = tmp_dir("stray-signed-params");
+    bundle(&root, ID_A, &[("status.json", br#"{"status":"done"}"#)]);
+    let auth = AuthConfig {
+        mode: AuthMode::Bearer,
+        api_key_env: AUTH_KEY_ENV.to_owned(),
+        jwt: crate::config::JwtConfig::default(),
+    };
+    let server = app_with_auth(Some(root), auth).await;
+    for query in ["scope=read", "expires=4102444800", "sig=deadbeef"] {
+        let request = TestServer::client()
+            .get(server.url(&format!("/v1/jobs/{ID_A}/content/status.json?{query}")))
+            .header("authorization", "Bearer sekrit-job-content-key");
+        let response = server.request(request).await;
+        assert_eq!(
+            response.status,
+            StatusCode::OK,
+            "{query}: {}",
+            String::from_utf8_lossy(&response.body)
+        );
     }
 }
 
