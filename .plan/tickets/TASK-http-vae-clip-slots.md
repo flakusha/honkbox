@@ -1,6 +1,6 @@
 # TASK: Optional vae/clip slugs on HTTP image endpoints
 
-Status: in-progress
+Status: done
 Priority: P2
 Epic: epic-sd-native-backend
 Owner: unassigned
@@ -16,9 +16,9 @@ Resources: per-test temp dirs, port 0, `StubSd`; no GPU, no model downloads
 
 ## Acceptance criteria
 
-- [ ] Request without slugs renders identically to before (existing tests unchanged).
-- [ ] Unknown slug → 404 naming the slug before any engine admission; no engine started.
-- [ ] VAE tiling behavior unchanged; no new dependency, no bundled weights.
+- [x] Request without slugs renders identically to before (existing tests unchanged).
+- [x] Unknown slug → 404 naming the slug before any engine admission; no engine started.
+- [x] VAE tiling behavior unchanged; no new dependency, no bundled weights.
 
 [UNKNOWN] Whether `clip` override is honored by all backends — pass through where supported, named 501 where the backend refuses.
 
@@ -43,3 +43,12 @@ hash). Verify with: `cargo test --locked -p honkbox-server --bin honkbox`,
 — resolved as 501 for every non-sd-cpp backend including ash; `clip` kind
 is deliberately unrestricted (CLI parity); GDScript-adjacent spellings
 n/a.
+
+
+## Gates run (2026-12-13, gap-closing lane)
+
+- `cargo test --locked -p honkbox-server --no-default-features --test images vae` EXIT 0 (3 passed).
+- `cargo test --locked -p honkbox-server --no-default-features --test edits vae` EXIT 0 (1 passed).
+- `cargo test --locked -p honkbox-server --no-default-features --test capabilities vae_clip` EXIT 0 (1 passed).
+- `bunx tsc --noEmit` EXIT 0; the generated `vae`/`clip` fields and `vae_clip` flag are already present in `packages/web-ui/src/gen/`.
+- Not run in this focused lane: `bun run codegen:check`, `bun run check` (heavy default-feature integration gates; see the gate log).
