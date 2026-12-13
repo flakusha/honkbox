@@ -11,7 +11,7 @@ Epic: epic-managed-model-acquisition
 Owner: unassigned
 Acceptance: a provider bearer header is only sent to the provider's own host; a redirect to a different host drops the header and records that it did.
 Verification: `cargo test --locked -p honkbox-server --test downloads`, `bun run test:server`, `bun run check`
-Links: `.plan/tickets/TASK-upscale-hf-token-knob.md:8,39`, `crates/server/src/downloads/resume.rs:159-163`, `.tmp/intercom/INVENTORY-plan-3d-downloads-2026-12-13.md` (§7 row), `.tmp/intercom/RECONCILE-ticket-candidates-2026-12-13.md` (C16)
+Links: `.plan/tickets/TASK-upscale-hf-token-knob.md:8,40-43`, `crates/server/src/downloads/resume.rs:159-163`, `.tmp/intercom/INVENTORY-plan-3d-downloads-2026-12-13.md` (§7 row), `.tmp/intercom/RECONCILE-ticket-candidates-2026-12-13.md` (C16)
 Resources: local `TcpListener` fixtures with two distinct hosts; sentinel credential values, never real tokens
 
 ## Context

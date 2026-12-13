@@ -11,7 +11,7 @@ Epic: epic-binary-formats
 Owner: unassigned
 Acceptance: the OpenSCAD path's hand-rolled STL check is replaced by `stl_io` behind the `model_formats` vocabulary, with the existing `MAX_COORDINATE_MM` bound and reject codes unchanged.
 Verification: `cargo test --locked -p honkbox-external-tools`, `cargo test --locked -p honkbox-server --test openscad`, `bun run test:server`
-Links: `.tmp/research/procedural-modeling-io-sidecar-to-rust-2026-12-13.md` (STL section, step 5), `.tmp/intercom/RECONCILE-ticket-candidates-2026-12-13.md` (C34), `crates/external-tools/src/openscad.rs:15-17`, `.plan/tickets/FEAT-openscad-parametric-prop-jobs.md` (done)
+Links: `.tmp/research/procedural-modeling-io-sidecar-to-rust-2026-12-13.md` (STL section, step 5), `.tmp/intercom/RECONCILE-ticket-candidates-2026-12-13.md` (C34), `crates/external-tools/src/openscad.rs:129`, `crates/external-tools/src/openscad.rs:16`, `.plan/tickets/FEAT-openscad-parametric-prop-jobs.md` (done)
 Resources: small ASCII and binary STL fixtures; no external tools beyond the existing OpenSCAD probe
 
 ## Context

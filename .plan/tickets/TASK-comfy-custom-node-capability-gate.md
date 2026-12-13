@@ -44,7 +44,7 @@ Resources: isolated fake catalogs/templates and operator-owned pack/weight polic
 ## Context
 
 [FACT] `probe_comfyui` currently treats `/system_stats` plus non-empty
-`/object_info` as `Capability::Workflow` (`external-tools/src/lib.rs:508-594`).
+`/object_info` as `Capability::Workflow` (`crates/external-tools/src/lib.rs:867-901`).
 That coarse row says a workflow surface exists; it does not certify a graph.
 
 [FACT] `/object_info` exposes registered node classes and their input specs.

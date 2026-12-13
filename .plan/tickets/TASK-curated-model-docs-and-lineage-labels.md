@@ -11,7 +11,7 @@ Epic: epic-docs-tooling
 Owner: unassigned
 Acceptance: `docs/guide/recommended-models.md` is generated from `catalog.json` plus curated role metadata, a check fails when they drift, and the legal/lineage fields a reader needs are exposed on `CatalogEntry`.
 Verification: `bun run docs:check`, `bun run plan:index:validate`, `bun run audit:plan-refs`, `bunx markdownlint-cli2 docs/guide/recommended-models.md`, `bun run codegen:check`
-Links: `.tmp/research/ModelLoadingManagement.md` (§6 docs, §8 wave 1), `.tmp/intercom/RECONCILE-ticket-candidates-2026-12-13.md` (C15), `.plan/tickets/TASK-notice-rev-drift-guard.md` (done — the drift-guard pattern), `.plan/tickets/TASK-model-license-registry.md` (done), `crates/api-types/src/api/catalog.rs:41` (`CatalogEntry` DTO), `crates/registry/src/lib.rs:214` (construction), `crates/server/src/catalog.rs:189`
+Links: `.tmp/research/ModelLoadingManagement.md` (§6 docs, §8 wave 1), `.tmp/intercom/RECONCILE-ticket-candidates-2026-12-13.md` (C15), `.plan/tickets/TASK-notice-rev-drift-guard.md` (done — the drift-guard pattern), `.plan/tickets/TASK-model-license-registry.md` (done), `crates/api-types/src/api/catalog.rs:41` (`CatalogEntry` DTO), `crates/registry/src/lib.rs:239-254` (construction), `crates/server/src/catalog.rs:189`
 Resources: the existing catalog manifest; no network
 
 ## Context
