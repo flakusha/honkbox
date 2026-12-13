@@ -23,6 +23,17 @@ pub fn respond(res: &mut Response, value: Response) {
     *res = value;
 }
 
+/// The shared response for an over-limit request body: 413 in the `OpenAI`
+/// error envelope (`payload_too_large`), matching the command-plan
+/// endpoint's precedent so every bounded surface answers the same shape.
+pub fn body_too_large(limit: usize) -> Response {
+    crate::routes::openai_error_response(
+        StatusCode::PAYLOAD_TOO_LARGE,
+        format!("request body exceeds {limit} bytes"),
+        Some("payload_too_large"),
+    )
+}
+
 /// JSON request body; malformed JSON is a 400.
 pub async fn json<T: DeserializeOwned>(req: &mut Request) -> Result<T, StatusError> {
     req.parse_json::<T>()

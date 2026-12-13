@@ -10,9 +10,10 @@ use serde::de::DeserializeOwned;
 use crate::routes::audio_upload::AudioTranscribeQuery;
 use crate::routes::job_records::RecordQuery;
 use crate::routes::{
-    apps, audio_upload, blender, command_plan, commands, embeddings, image_caption,
-    image_ops_route, images_generate, job_records, job_replay, openscad, presets, rag, recognition,
-    rerank, scene_spec, shader_validate, texture_postprocess, tokenize,
+    API_BODY_LIMIT_BYTES, AUDIO_BODY_LIMIT_BYTES, apps, audio_upload, blender, command_plan,
+    commands, embeddings, image_caption, image_ops_route, images_generate, job_records, job_replay,
+    openscad, presets, rag, recognition, rerank, scene_spec, shader_validate, texture_postprocess,
+    tokenize,
 };
 use crate::salvo_support::{config, json, path, query, respond};
 
@@ -54,10 +55,10 @@ pub fn router() -> Router {
         .push(Router::with_path("/v1/jobs/{id}/replay").post(post_job_replay))
 }
 
-/// Owned body bytes: salvo's 64 KiB default would truncate uploads that the
-/// the previous extractors accepted.
-async fn raw_body(req: &mut Request) -> Result<Vec<u8>, StatusError> {
-    req.payload_with_max_size(64 * 1024 * 1024)
+/// Owned body bytes bounded to `limit`: salvo's 64 KiB default would
+/// truncate uploads that the previous extractors accepted.
+async fn raw_body(req: &mut Request, limit: usize) -> Result<Vec<u8>, StatusError> {
+    req.payload_with_max_size(limit)
         .await
         .map_err(|error| StatusError::bad_request().detail(error.to_string()))
         .map(|payload| payload.to_vec())
@@ -85,7 +86,7 @@ async fn post_transcribe(req: &mut Request, depot: &mut Depot, res: &mut Respons
         Ok(query) => query,
         Err(error) => return bad_request(res, error),
     };
-    let body = match raw_body(req).await {
+    let body = match raw_body(req, AUDIO_BODY_LIMIT_BYTES).await {
         Ok(body) => body,
         Err(error) => return bad_request(res, error),
     };
@@ -108,7 +109,7 @@ async fn post_synthesize(req: &mut Request, depot: &mut Depot, res: &mut Respons
 
 #[salvo::handler]
 async fn post_rerank(req: &mut Request, _depot: &mut Depot, res: &mut Response) {
-    let body = match raw_body(req).await {
+    let body = match raw_body(req, API_BODY_LIMIT_BYTES).await {
         Ok(body) => body,
         Err(error) => return bad_request(res, error),
     };
@@ -117,7 +118,7 @@ async fn post_rerank(req: &mut Request, _depot: &mut Depot, res: &mut Response) 
 
 #[salvo::handler]
 async fn post_rerank_slash(req: &mut Request, _depot: &mut Depot, res: &mut Response) {
-    let body = match raw_body(req).await {
+    let body = match raw_body(req, API_BODY_LIMIT_BYTES).await {
         Ok(body) => body,
         Err(error) => return bad_request(res, error),
     };
@@ -126,7 +127,7 @@ async fn post_rerank_slash(req: &mut Request, _depot: &mut Depot, res: &mut Resp
 
 #[salvo::handler]
 async fn post_embeddings(req: &mut Request, depot: &mut Depot, res: &mut Response) {
-    let body = match raw_body(req).await {
+    let body = match raw_body(req, API_BODY_LIMIT_BYTES).await {
         Ok(body) => body,
         Err(error) => return bad_request(res, error),
     };
@@ -135,7 +136,7 @@ async fn post_embeddings(req: &mut Request, depot: &mut Depot, res: &mut Respons
 
 #[salvo::handler]
 async fn post_blender_job(req: &mut Request, depot: &mut Depot, res: &mut Response) {
-    let body = match raw_body(req).await {
+    let body = match raw_body(req, API_BODY_LIMIT_BYTES).await {
         Ok(body) => body,
         Err(error) => return bad_request(res, error),
     };
@@ -147,7 +148,7 @@ async fn post_blender_job(req: &mut Request, depot: &mut Depot, res: &mut Respon
 
 #[salvo::handler]
 async fn post_scene_spec_plan(req: &mut Request, depot: &mut Depot, res: &mut Response) {
-    let body = match raw_body(req).await {
+    let body = match raw_body(req, API_BODY_LIMIT_BYTES).await {
         Ok(body) => body,
         Err(error) => return bad_request(res, error),
     };
@@ -159,7 +160,7 @@ async fn post_scene_spec_plan(req: &mut Request, depot: &mut Depot, res: &mut Re
 
 #[salvo::handler]
 async fn post_openscad_job(req: &mut Request, depot: &mut Depot, res: &mut Response) {
-    let body = match raw_body(req).await {
+    let body = match raw_body(req, API_BODY_LIMIT_BYTES).await {
         Ok(body) => body,
         Err(error) => return bad_request(res, error),
     };
@@ -251,7 +252,7 @@ async fn post_job_replay(req: &mut Request, depot: &mut Depot, res: &mut Respons
 }
 #[salvo::handler]
 async fn post_tokenize_endpoint(req: &mut Request, depot: &mut Depot, res: &mut Response) {
-    let body = match raw_body(req).await {
+    let body = match raw_body(req, API_BODY_LIMIT_BYTES).await {
         Ok(body) => body,
         Err(error) => return bad_request(res, error),
     };
@@ -260,7 +261,7 @@ async fn post_tokenize_endpoint(req: &mut Request, depot: &mut Depot, res: &mut 
 
 #[salvo::handler]
 async fn post_rag_ingest(req: &mut Request, depot: &mut Depot, res: &mut Response) {
-    let body = match raw_body(req).await {
+    let body = match raw_body(req, API_BODY_LIMIT_BYTES).await {
         Ok(body) => body,
         Err(error) => return bad_request(res, error),
     };
@@ -269,7 +270,7 @@ async fn post_rag_ingest(req: &mut Request, depot: &mut Depot, res: &mut Respons
 
 #[salvo::handler]
 async fn post_rag_query(req: &mut Request, depot: &mut Depot, res: &mut Response) {
-    let body = match raw_body(req).await {
+    let body = match raw_body(req, API_BODY_LIMIT_BYTES).await {
         Ok(body) => body,
         Err(error) => return bad_request(res, error),
     };
@@ -278,7 +279,7 @@ async fn post_rag_query(req: &mut Request, depot: &mut Depot, res: &mut Response
 
 #[salvo::handler]
 async fn post_rag_eval(req: &mut Request, depot: &mut Depot, res: &mut Response) {
-    let body = match raw_body(req).await {
+    let body = match raw_body(req, API_BODY_LIMIT_BYTES).await {
         Ok(body) => body,
         Err(error) => return bad_request(res, error),
     };

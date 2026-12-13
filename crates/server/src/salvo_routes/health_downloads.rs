@@ -2,18 +2,20 @@
 //! and content URLs. Each wrapper extracts request parts with `salvo_support`
 //! and calls a native handler that renders straight into a Salvo response.
 
+use salvo::http::ParseError;
 use salvo::prelude::*;
 
+use crate::routes::DOWNLOAD_CONTROL_BODY_LIMIT_BYTES;
 use crate::routes::content_urls::ContentUrlRequest;
 use crate::salvo_support;
 
-/// Bounded body: a download control request is a few hundred bytes; 1 MiB
-/// leaves headroom for long URLs without buffering a 64 MiB payload.
-async fn raw_body(req: &mut Request) -> Result<Vec<u8>, StatusError> {
-    req.payload_with_max_size(1024 * 1024)
+/// Bounded body: a download control request is a few hundred bytes; the
+/// shared 1 MiB control limit leaves headroom for long URLs without
+/// buffering a 64 MiB payload.
+async fn raw_body(req: &mut Request) -> Result<Vec<u8>, ParseError> {
+    req.payload_with_max_size(DOWNLOAD_CONTROL_BODY_LIMIT_BYTES)
         .await
         .map(|bytes| bytes.to_vec())
-        .map_err(|error| StatusError::bad_request().detail(error.to_string()))
 }
 
 /// GET /health: content negotiation stays in the handler.
@@ -42,7 +44,14 @@ async fn post_download(
     res: &mut Response,
 ) -> Result<(), StatusError> {
     let config = salvo_support::config(depot);
-    let body = raw_body(req).await?;
+    let body = match raw_body(req).await {
+        Ok(body) => body,
+        Err(ParseError::PayloadTooLarge) => {
+            *res = salvo_support::body_too_large(DOWNLOAD_CONTROL_BODY_LIMIT_BYTES);
+            return Ok(());
+        }
+        Err(error) => return Err(StatusError::bad_request().detail(error.to_string())),
+    };
     *res = crate::routes::downloads::post_download(config, body).await;
     Ok(())
 }

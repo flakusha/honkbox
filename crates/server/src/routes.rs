@@ -424,7 +424,9 @@ pub use self::openapi::{ApiDoc, EmbeddedUi};
 pub use self::state::AppConfig;
 #[allow(unused_imports)] // which constant is used varies per #[path] harness
 pub(crate) use self::state::{
-    AUDIO_BODY_LIMIT_BYTES, COMPRESSION_MIN_BYTES, SPEECH_INPUT_MAX_CHARS,
+    API_BODY_LIMIT_BYTES, ARTIFACT_BODY_SLACK_BYTES, AUDIO_BODY_LIMIT_BYTES, CHAT_BODY_LIMIT_BYTES,
+    COMPRESSION_MIN_BYTES, DOWNLOAD_CONTROL_BODY_LIMIT_BYTES, OCR_INGEST_BODY_LIMIT_BYTES,
+    SPEECH_INPUT_MAX_CHARS, TRAIN_BODY_LIMIT_BYTES,
 };
 
 #[allow(unused_imports)]

@@ -1933,6 +1933,29 @@ fn app_config(root: &Path, mgr: Arc<downloads::DownloadManager>) -> AppConfig {
     }
 }
 
+/// A control body over the shared 1 MiB ceiling is refused during the
+/// bounded read: 413 with the shared envelope, never a 64 MiB buffer.
+#[tokio::test]
+async fn oversized_download_body_is_413() {
+    let root = temp_root("oversized-body");
+    let server = TestServer::start(salvo_app::router(&Arc::new(app_config(
+        &root,
+        manager(&root),
+    ))))
+    .await;
+    let response = server
+        .request(
+            TestServer::client()
+                .post(server.url("/v1/downloads"))
+                .header("content-type", "application/json")
+                .body(vec![b' '; routes::DOWNLOAD_CONTROL_BODY_LIMIT_BYTES + 1024]),
+        )
+        .await;
+    assert_eq!(response.status, StatusCode::PAYLOAD_TOO_LARGE);
+    let value: serde_json::Value = response.json().expect("413 envelope");
+    assert_eq!(value["error"]["code"], "payload_too_large");
+}
+
 // ------------------------------------------------------- verify + import
 // FEAT-downloads-verify-verb / FEAT-models-local-path-import.
 

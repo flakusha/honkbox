@@ -499,6 +499,29 @@ async fn oversized_chunk_is_named_413() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// The wrapper's body ceiling (artifact cap + slack) is enforced before the
+/// handler parses multipart: exceeding it is the shared 413 envelope, not a
+/// whole-body buffer followed by a 400.
+#[tokio::test]
+async fn oversized_artifact_body_is_413() {
+    let dir = tmp_dir("body-cap");
+    let cap = 1024u64;
+    let app = app_with(Some(dir.clone()), cap).await;
+    let max = usize::try_from(cap + routes::ARTIFACT_BODY_SLACK_BYTES).expect("cap fits usize");
+    let (status, _, body) = raw_request(
+        app,
+        "POST",
+        "/v1/artifacts",
+        &[("content-type", "application/octet-stream".to_owned())],
+        vec![0u8; max + 1],
+    )
+    .await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    let parsed: Value = serde_json::from_slice(&body).expect("envelope");
+    assert_eq!(error_code(&parsed), Some("payload_too_large"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// The configurable total cap rejects both a raw single-shot body (with a
 /// declared Content-Length, pre-stream) and a chunked total (mid-stream),
 /// each with the named `artifact_too_large` 413.

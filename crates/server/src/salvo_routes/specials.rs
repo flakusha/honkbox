@@ -8,16 +8,14 @@ use std::collections::HashMap;
 
 use bytes::Bytes;
 use honkbox_api_types::{ChatRequest, SystemOneRequest};
-use salvo::http::{Method, StatusCode};
+use salvo::http::{Method, ParseError, StatusCode};
 use salvo::prelude::{Depot, Request, Response, Router, Text};
 use salvo::websocket::{Message, WebSocket, WebSocketUpgrade};
 use tokio_stream::StreamExt as _;
 
 use crate::routes::audio_transcriptions::AudioSampleRateQuery;
-use crate::salvo_support::{config, path, query, respond};
-
-/// Bounded body ceilings for this batch (salvo's default is 64 KiB).
-const CHAT_BODY_LIMIT_BYTES: usize = 1024 * 1024;
+use crate::routes::{ARTIFACT_BODY_SLACK_BYTES, CHAT_BODY_LIMIT_BYTES};
+use crate::salvo_support::{body_too_large, config, path, query, respond};
 
 #[path = "../routes/ws_chat.rs"]
 mod ws_chat;
@@ -80,6 +78,9 @@ async fn chat(req: &mut Request, depot: &mut Depot, res: &mut Response) {
         .await
     {
         Ok(request) => request,
+        Err(ParseError::PayloadTooLarge) => {
+            return respond(res, body_too_large(CHAT_BODY_LIMIT_BYTES));
+        }
         Err(err) => return bad_request(res, err.to_string()),
     };
     match crate::routes::chat::post_chat(config(depot), request).await {
@@ -95,6 +96,9 @@ async fn chat_stream(req: &mut Request, depot: &mut Depot, res: &mut Response) {
         .await
     {
         Ok(request) => request,
+        Err(ParseError::PayloadTooLarge) => {
+            return respond(res, body_too_large(CHAT_BODY_LIMIT_BYTES));
+        }
         Err(err) => return bad_request(res, err.to_string()),
     };
     match crate::routes::chat::post_chat_stream(config(depot), request).await {
@@ -110,6 +114,9 @@ async fn systemone(req: &mut Request, depot: &mut Depot, res: &mut Response) {
         .await
     {
         Ok(request) => request,
+        Err(ParseError::PayloadTooLarge) => {
+            return respond(res, body_too_large(CHAT_BODY_LIMIT_BYTES));
+        }
         Err(err) => {
             return bad_request(res, format!("systemone_invalid_request: {err}"));
         }
@@ -124,6 +131,9 @@ async fn systemone(req: &mut Request, depot: &mut Depot, res: &mut Response) {
 async fn chat_completions(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     let bytes = match req.payload_with_max_size(CHAT_BODY_LIMIT_BYTES).await {
         Ok(payload) => payload.to_vec(),
+        Err(ParseError::PayloadTooLarge) => {
+            return respond(res, body_too_large(CHAT_BODY_LIMIT_BYTES));
+        }
         Err(err) => return bad_request(res, format!("unreadable request body: {err}")),
     };
     respond(
@@ -212,11 +222,12 @@ async fn artifact_post(req: &mut Request, depot: &mut Depot, res: &mut Response)
         config(depot)
             .artifacts
             .max_artifact_bytes()
-            .saturating_add(1024 * 1024),
+            .saturating_add(ARTIFACT_BODY_SLACK_BYTES),
     )
     .unwrap_or(usize::MAX);
     let bytes = match req.payload_with_max_size(max).await {
         Ok(payload) => Bytes::from(payload.to_vec()),
+        Err(ParseError::PayloadTooLarge) => return respond(res, body_too_large(max)),
         Err(err) => return bad_request(res, format!("unreadable request body: {err}")),
     };
     let headers = req.headers().clone();

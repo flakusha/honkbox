@@ -127,6 +127,34 @@ impl AppConfig {
 /// the contract test cross-checks the two against each other.
 pub(crate) const AUDIO_BODY_LIMIT_BYTES: usize = 64 * 1024 * 1024;
 
+/// Default cap for JSON/text API request bodies on the Salvo wrappers
+/// (F6/F7): 16 MiB is orders of magnitude above any real DTO while still
+/// bounding what a client can force the process to buffer before
+/// validation. Surfaces with a genuine larger need declare their own.
+pub(crate) const API_BODY_LIMIT_BYTES: usize = 16 * 1024 * 1024;
+
+/// `/v1/chat*` and `/v1/systemone` bodies: a prompt with history and tool
+/// schemas fits well under 1 MiB.
+pub(crate) const CHAT_BODY_LIMIT_BYTES: usize = 1024 * 1024;
+
+/// `/v1/fizgig/train`: a training config with dataset patterns and
+/// hyperparameters; 16 MiB leaves room for long pattern lists.
+pub(crate) const TRAIN_BODY_LIMIT_BYTES: usize = 16 * 1024 * 1024;
+
+/// `POST /v1/downloads` control bodies: a few hundred bytes of
+/// repo/file/url/kind/patterns; 1 MiB covers very long URLs.
+pub(crate) const DOWNLOAD_CONTROL_BODY_LIMIT_BYTES: usize = 1024 * 1024;
+
+/// `POST /v1/ocr/ingest`: the JSON carries a base64 data URI whose decoded
+/// document the handler caps at 16 MiB (base64 is ~4/3 plus JSON escaping),
+/// so this surface genuinely needs more than the API default.
+pub(crate) const OCR_INGEST_BODY_LIMIT_BYTES: usize = 64 * 1024 * 1024;
+
+/// Headroom on top of `[artifacts] max_artifact_bytes` for the multipart
+/// framing and headers of one `POST /v1/artifacts` body; the handler still
+/// enforces the artifact cap itself.
+pub(crate) const ARTIFACT_BODY_SLACK_BYTES: u64 = 1024 * 1024;
+
 /// Response-compression size floor (FEAT-response-compression; the ticket
 /// names no number, this is the pick): bodies SMALLER than this are passed
 /// through uncompressed — a sub-1 KiB JSON costs more codec time than the

@@ -7,8 +7,10 @@
 use std::sync::Arc;
 
 use salvo::affix_state;
+use salvo::http::ParseError;
 use salvo::prelude::*;
 
+use crate::routes::API_BODY_LIMIT_BYTES;
 use crate::salvo_support::{config, path};
 
 /// GET /v1/models
@@ -141,8 +143,13 @@ async fn mesh_reroute_endpoint(req: &mut Request, depot: &mut Depot, res: &mut R
         .clone();
     // Mirror the handler's own body ceiling instead of salvo's 64 KiB default;
     // a read failure becomes the same named error the handler uses.
-    let body = match req.payload_with_max_size(64 * 1024 * 1024).await {
+    let body = match req.payload_with_max_size(API_BODY_LIMIT_BYTES).await {
         Ok(payload) => payload.clone(),
+        Err(ParseError::PayloadTooLarge) => {
+            crate::config::mesh::record_mesh_metric(crate::config::mesh::MeshMetricKind::Rejected);
+            *res = crate::salvo_support::body_too_large(API_BODY_LIMIT_BYTES);
+            return;
+        }
         Err(_) => {
             let err = crate::config::mesh::MeshError::InvalidBody;
             crate::config::mesh::record_mesh_metric(crate::config::mesh::MeshMetricKind::Rejected);

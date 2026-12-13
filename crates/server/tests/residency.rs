@@ -844,3 +844,23 @@ async fn control_routes_take_no_gpu_slot() {
     assert_eq!(after.running, before.running);
     assert_eq!(after.rejections_busy, before.rejections_busy);
 }
+
+/// An over-limit chat body is refused during the bounded read: the shared
+/// 413 envelope, never a whole-body buffer or an admission attempt.
+#[tokio::test]
+async fn chat_body_over_limit_is_413() {
+    let app = residency_app(
+        catalog_with(&[entry("llm:fake.gguf", "llm:fake.gguf", ModelKind::Llm)]),
+        settings(Duration::from_secs(3600), 2, &[]),
+    );
+    let server = TestServer::start(salvo_app::router(&app)).await;
+    let request = serde_json::json!({
+        "model": "llm:fake.gguf",
+        "messages": [{"role": "user", "content": "x".repeat(routes::CHAT_BODY_LIMIT_BYTES)}]
+    });
+    let response = server.post_json("/v1/chat", &request).await;
+    assert_eq!(response.status, StatusCode::PAYLOAD_TOO_LARGE);
+    let parsed: Value = response.json().expect("413 envelope");
+    assert_eq!(parsed["error"]["code"], "payload_too_large");
+    server.shutdown().await;
+}

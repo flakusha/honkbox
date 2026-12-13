@@ -482,3 +482,23 @@ async fn fizgig_train_lifecycle_with_fake_cli() {
         "hard stop keeps no LoRA"
     );
 }
+
+/// A training body over the shared ceiling is refused before it is buffered
+/// or parsed: 413 with the shared envelope, not a 400 from the JSON parser.
+#[tokio::test]
+async fn oversized_train_body_is_413() {
+    let data_dir = tmp_dir("oversized-train");
+    let app = app_with(&data_dir).await;
+    let response = app
+        .request(
+            TestServer::client()
+                .post(app.url("/v1/fizgig/train"))
+                .header("content-type", "application/json")
+                .body(vec![b' '; routes::TRAIN_BODY_LIMIT_BYTES + 1024]),
+        )
+        .await;
+    assert_eq!(response.status, StatusCode::PAYLOAD_TOO_LARGE);
+    let value: Value = serde_json::from_slice(&response.body).expect("413 envelope");
+    assert_eq!(value["error"]["code"], "payload_too_large");
+    let _ = std::fs::remove_dir_all(&data_dir);
+}

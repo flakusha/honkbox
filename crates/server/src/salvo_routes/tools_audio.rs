@@ -4,16 +4,15 @@
 //! `Response` directly, so no framework bridge is involved.
 
 use honkbox_api_types::SpeechRequest;
+use salvo::http::ParseError;
 use salvo::prelude::*;
 
 use crate::catalog::asset_packs::FetchRequest;
 use crate::routes::{
-    asset_packs, audio_speech, audio_voices, external_tools, fizgig, ocr_ingest, panorama,
+    OCR_INGEST_BODY_LIMIT_BYTES, TRAIN_BODY_LIMIT_BYTES, asset_packs, audio_speech, audio_voices,
+    external_tools, fizgig, ocr_ingest, panorama,
 };
-use crate::salvo_support::{config, json, path, query};
-
-/// Training payload ceiling (a JSON job spec, not model weights).
-const TRAIN_BODY_LIMIT_BYTES: usize = 16 * 1024 * 1024;
+use crate::salvo_support::{body_too_large, config, json, path, query};
 
 /// Route table for this batch. Static paths precede `/{id}` so a POST to
 /// `/v1/external-tools/reload` never falls through to the dynamic GET route.
@@ -67,6 +66,10 @@ async fn post_fizgig_train(req: &mut Request, depot: &mut Depot, res: &mut Respo
     // bytes so its named 400 envelope stays in one place.
     let bytes = match req.payload_with_max_size(TRAIN_BODY_LIMIT_BYTES).await {
         Ok(bytes) => bytes.to_vec(),
+        Err(ParseError::PayloadTooLarge) => {
+            *res = body_too_large(TRAIN_BODY_LIMIT_BYTES);
+            return;
+        }
         Err(err) => {
             res.render(StatusError::bad_request().detail(err.to_string()));
             return;
@@ -139,10 +142,10 @@ async fn post_location_panorama(req: &mut Request, depot: &mut Depot, res: &mut 
 
 #[salvo::handler]
 async fn post_ocr_ingest(req: &mut Request, depot: &mut Depot, res: &mut Response) {
-    // OCR carries a data URI up to the router-wide 64 MiB ceiling; the
+    // OCR carries a data URI up to the shared 64 MiB ingest ceiling; the
     // handler owns the 16 MiB decoded-byte cap and its named 413.
     let body = req
-        .parse_json_with_max_size(64 * 1024 * 1024)
+        .parse_json_with_max_size(OCR_INGEST_BODY_LIMIT_BYTES)
         .await
         .map_err(|err| err.to_string());
     *res = ocr_ingest::post_ocr_ingest(config(depot), body).await;
