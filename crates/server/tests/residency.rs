@@ -90,10 +90,30 @@ use salvo::http::StatusCode;
 use serde_json::Value;
 use swap::{EvictOutcome, LlmLoader, SwapManager, SwapSettings};
 
-/// Serializes the residency-slot tests: they share the process-global GPU
-/// slot, and cargo runs test fns in parallel threads. Async mutex so the
-/// guard may be held across `.await`.
-static SLOT_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// Serializes every test in this binary that touches the process-global
+/// residency ledger. This is the SAME lock the idol/admission suites take
+/// (`admission::TEST_LEDGER_LOCK`): `routes` (and its `idol` tests) compile
+/// into this binary too, and idol tests widen the ledger to eight GPU slots
+/// and hold real leases - a separate lock let them run concurrently and the
+/// busy-429 tests saw a free slot. Restores the default ledger configuration
+/// on drop (panic-safe), so capacity is one slot for whoever locks next.
+struct LedgerGuard {
+    _lock: std::sync::MutexGuard<'static, ()>,
+}
+
+impl Drop for LedgerGuard {
+    fn drop(&mut self) {
+        honkbox_residency::global().configure(honkbox_residency::LedgerConfig::new());
+    }
+}
+
+fn ledger_slot() -> LedgerGuard {
+    let lock = admission::TEST_LEDGER_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    honkbox_residency::global().configure(honkbox_residency::LedgerConfig::new());
+    LedgerGuard { _lock: lock }
+}
 
 /// Construction/drop counters shared by the pipelines a test builds:
 /// `loads` counts constructions, `live` the pipelines not yet dropped
@@ -316,7 +336,7 @@ async fn warm(app: &Arc<AppConfig>, model: &str) {
 /// (the cache `Arc` drop) once the request is done.
 #[tokio::test]
 async fn unload_resident_evicts_and_frees() {
-    let _slot = SLOT_LOCK.lock().await;
+    let _slot = ledger_slot();
     let probe = Arc::new(Probe::default());
     let app = residency_app_with(
         catalog_with(&[entry("llm:fake.gguf", "llm:fake.gguf", ModelKind::Llm)]),
@@ -351,7 +371,7 @@ async fn unload_resident_evicts_and_frees() {
 /// `{unloaded:false, reason:"not_loaded"}` — never a 404.
 #[tokio::test]
 async fn unload_not_resident_is_idempotent_200() {
-    let _slot = SLOT_LOCK.lock().await;
+    let _slot = ledger_slot();
     let app = residency_app(
         catalog_with(&[entry("llm:fake.gguf", "llm:fake.gguf", ModelKind::Llm)]),
         settings(Duration::from_secs(3600), 2, &[]),
@@ -377,7 +397,7 @@ async fn unload_not_resident_is_idempotent_200() {
 /// literal `model not found` (loop-lore's classifier substring-matches it).
 #[tokio::test]
 async fn compat_unload_unknown_is_404_model_not_found() {
-    let _slot = SLOT_LOCK.lock().await;
+    let _slot = ledger_slot();
     let app = residency_app(
         catalog_with(&[entry("llm:fake.gguf", "llm:fake.gguf", ModelKind::Llm)]),
         settings(Duration::from_secs(3600), 2, &[]),
@@ -394,7 +414,7 @@ async fn compat_unload_unknown_is_404_model_not_found() {
 /// the pinned-but-absent case is the idempotent no-op instead.
 #[tokio::test]
 async fn unload_pinned_is_409_and_stays_resident() {
-    let _slot = SLOT_LOCK.lock().await;
+    let _slot = ledger_slot();
     let app = residency_app(
         catalog_with(&[
             entry("llm:pinned.gguf", "llm:pinned.gguf", ModelKind::Llm),
@@ -435,7 +455,7 @@ async fn unload_pinned_is_409_and_stays_resident() {
 /// still completes after eviction.
 #[tokio::test]
 async fn in_flight_pipeline_survives_eviction() {
-    let _slot = SLOT_LOCK.lock().await;
+    let _slot = ledger_slot();
     let probe = Arc::new(Probe::default());
     let manager = Arc::new(SwapManager::new(
         settings(Duration::from_secs(3600), 2, &[]),
@@ -490,7 +510,7 @@ async fn in_flight_pipeline_survives_eviction() {
 /// entry key `model`, `state: "running"`.
 #[tokio::test]
 async fn running_envelope_shape() {
-    let _slot = SLOT_LOCK.lock().await;
+    let _slot = ledger_slot();
     let app = residency_app(
         catalog_with(&[
             entry("llm:a.gguf", "llm:a.gguf", ModelKind::Llm),
@@ -521,7 +541,7 @@ async fn running_envelope_shape() {
 /// carry no `expires_at`.
 #[tokio::test]
 async fn memory_readout_fields() {
-    let _slot = SLOT_LOCK.lock().await;
+    let _slot = ledger_slot();
     let app = residency_app(
         catalog_with(&[
             entry("qwen3", "llm:qwen.gguf", ModelKind::Llm),
@@ -580,7 +600,7 @@ async fn memory_readout_fields() {
 /// pinned ones; one model per call compat unload accepts aliases.
 #[tokio::test]
 async fn bulk_unload_skips_pinned() {
-    let _slot = SLOT_LOCK.lock().await;
+    let _slot = ledger_slot();
     let probe = Arc::new(Probe::default());
     let app = residency_app_with(
         catalog_with(&[
@@ -624,7 +644,7 @@ async fn bulk_unload_skips_pinned() {
 /// HTTP 429 with `Retry-After` — never a 200 with an error frame.
 #[tokio::test]
 async fn native_stream_busy_is_429() {
-    let _slot = SLOT_LOCK.lock().await;
+    let _slot = ledger_slot();
     let _held = honkbox_residency::global()
         .try_reserve()
         .expect("hold the slot");
@@ -658,7 +678,7 @@ async fn native_stream_busy_is_429() {
 /// clean empty completion).
 #[tokio::test]
 async fn completions_stream_busy_is_429_envelope() {
-    let _slot = SLOT_LOCK.lock().await;
+    let _slot = ledger_slot();
     let _held = honkbox_residency::global()
         .try_reserve()
         .expect("hold the slot");
@@ -694,7 +714,7 @@ async fn completions_stream_busy_is_429_envelope() {
 /// until the FIFO queue lands).
 #[tokio::test]
 async fn busy_rejection_reason_labels_render() {
-    let _slot = SLOT_LOCK.lock().await;
+    let _slot = ledger_slot();
     let _held = honkbox_residency::global()
         .try_reserve()
         .expect("hold the slot");
@@ -731,7 +751,7 @@ async fn busy_rejection_reason_labels_render() {
 /// response says `in-flight`, and the holder still finishes — no abort.
 #[tokio::test]
 async fn drain_timeout_reports_in_flight_without_killing() {
-    let _slot = SLOT_LOCK.lock().await;
+    let _slot = ledger_slot();
     let probe = Arc::new(Probe::default());
     // A direct manager clone stands in for an in-flight request's `Arc`;
     // build the app around that same manager so eviction sees the holder.
@@ -771,7 +791,7 @@ async fn drain_timeout_reports_in_flight_without_killing() {
 /// load gate), so the warm set stays a single resident pipeline.
 #[tokio::test]
 async fn warm_set_serializes_concurrent_requests() {
-    let _slot = SLOT_LOCK.lock().await;
+    let _slot = ledger_slot();
     let probe = Arc::new(Probe::default());
     // Exercise the manager's load gate directly: two HTTP chat calls would
     // contend for the single GPU slot (a 429), which is a separate gate.
@@ -806,7 +826,7 @@ async fn residency_control_flag_follows_swap_presence() {
 /// Readout + unload routes are read-only with respect to the GPU ledger.
 #[tokio::test]
 async fn control_routes_take_no_gpu_slot() {
-    let _slot = SLOT_LOCK.lock().await;
+    let _slot = ledger_slot();
     let app = residency_app(
         catalog_with(&[entry("llm:fake.gguf", "llm:fake.gguf", ModelKind::Llm)]),
         settings(Duration::from_secs(3600), 2, &[]),
