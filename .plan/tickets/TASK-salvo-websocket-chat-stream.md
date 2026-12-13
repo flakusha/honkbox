@@ -4,7 +4,7 @@
 > Salvo serves all traffic, and WS chat is already mounted in
 > `salvo_routes/specials.rs`. Text below is retained as history.
 
-Status: done
+Status: Done
 **Scope:** Closeout: run named gates for landed WS chat stream, update ticket honestly
 Priority: P2
 Epic: epic-full-ai-cycle
@@ -74,3 +74,4 @@ Gate mapping: Verification names `cargo test --locked -p honkbox-server --test w
 
 Superseded by the 2026-12-13 Verified block above: acceptance met, tests re-run green in this lane's worktree, and the workspace-wide gates' latest runs on the same master content are green.
 
+**Resolved:** 2026-12-13 registry-driven close: git issue 6b4b8e1 (registry tip: c7bc104a Konstantin Fedotov Close issue)
