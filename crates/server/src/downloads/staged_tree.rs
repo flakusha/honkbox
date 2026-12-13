@@ -383,6 +383,7 @@ pub(super) async fn run_tree_download(
             component_keys: Vec::new(),
             key: job.key.clone(),
             staging: Some(staging.clone()),
+            allow_loopback_redirect: job.allow_loopback_redirect,
             entry: Arc::clone(&job.entry),
         };
         match fetch_one(&manager.client, &sub, &token).await {

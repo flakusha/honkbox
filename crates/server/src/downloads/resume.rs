@@ -6,7 +6,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::options::redact_error;
 use super::sidecars::read_meta;
-use super::state::{Job, Outcome, PART_OPEN_FAILED, PartMeta, resolve_token_env};
+use super::state::{DownloadManager, Job, Outcome, PART_OPEN_FAILED, PartMeta, resolve_token_env};
 use honkbox_api_types::DownloadFailureClass;
 
 /// Post-header negotiation result (what to write, from where, with which
@@ -72,12 +72,17 @@ pub(super) fn negotiate_response(
     status: reqwest::StatusCode,
     headers: &reqwest::header::HeaderMap,
     content_length: Option<u64>,
+    pinned_etag: Option<&str>,
     inputs: &ResumeInputs,
 ) -> Result<Negotiated, Outcome> {
-    let etag = headers
-        .get(reqwest::header::ETAG)
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_owned);
+    // The pinned identity (X-Linked-ETag from the resolve hop) wins over the
+    // CDN response's own ETag: the saved prefix was fetched under it.
+    let etag = pinned_etag.map(str::to_owned).or_else(|| {
+        headers
+            .get(reqwest::header::ETAG)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned)
+    });
     let accept_ranges = headers
         .get(reqwest::header::ACCEPT_RANGES)
         .and_then(|value| value.to_str().ok())
@@ -136,8 +141,45 @@ pub(super) fn negotiate_response(
     })
 }
 
-/// Send the GET (with `Range`/`If-Range` when resuming); `None` from the
-/// cancel race maps to `Outcome::Cancelled`.
+/// One-hop redirect resolution result: the response that serves bytes plus
+/// the identity pinned from the resolve hop.
+pub(super) struct Resolved {
+    /// Final (non-redirect) response.
+    pub(super) response: reqwest::Response,
+    /// `X-Linked-ETag` published by the resolve hop (HF LFS identity).
+    pub(super) pinned_etag: Option<String>,
+    /// URL the bytes are actually fetched from.
+    pub(super) url: String,
+    /// Named reason the provider credential was dropped (cross-host
+    /// redirect); never the value.
+    pub(super) auth_dropped: Option<String>,
+}
+
+/// Named fetch-time cause: the resolve hop redirected without a `Location`.
+const REDIRECT_WITHOUT_LOCATION: &str = "redirect_without_location";
+/// Named fetch-time cause: the redirect target is not a public address.
+const REDIRECT_TARGET_REFUSED: &str = "redirect_target_refused";
+/// Named fetch-time cause: the resolved URL redirected again (one hop only).
+const REDIRECT_LIMIT_EXCEEDED: &str = "redirect_limit_exceeded";
+/// Named state reason: the bearer credential was dropped because the
+/// resolved host is not the provider host.
+const AUTH_DROPPED_CROSS_HOST: &str = "cross_host_redirect";
+
+/// Lowercased host of `url`, for bearer scoping across a redirect.
+fn host_of(url: &str) -> Option<String> {
+    reqwest::Url::parse(url)
+        .ok()?
+        .host_str()
+        .map(str::to_ascii_lowercase)
+}
+
+/// Send the GET (with `Range`/`If-Range` when resuming), resolving at most
+/// ONE redirect explicitly under the SSRF guard: the target is re-validated
+/// before any byte is fetched, the resolved URL serves the bytes, and the
+/// hop's `X-Linked-ETag` is pinned as the download identity. A bearer
+/// credential is only re-attached when the target host is the original one.
+/// `None` from the cancel race maps to `Outcome::Cancelled`.
+#[allow(clippy::too_many_lines)]
 pub(super) async fn send_get(
     client: &reqwest::Client,
     job: &Job,
@@ -145,39 +187,108 @@ pub(super) async fn send_get(
     saved: Option<&PartMeta>,
     resumed_size: u64,
     resume: bool,
-) -> Result<reqwest::Response, Outcome> {
-    let mut request = client.get(&job.url);
-    if resume {
-        request = request.header(reqwest::header::RANGE, format!("bytes={resumed_size}-"));
-        if let Some(etag) = saved.and_then(|meta| meta.etag.as_deref()) {
-            request = request.header(reqwest::header::IF_RANGE, etag);
-        }
-    }
-    // The credential VALUE is resolved here (fetch time only) from the
-    // `token_env` NAME; it is sent as a bearer header and never stored,
-    // logged or echoed. An unset name is a fetch-time `invalid_request`.
-    if let Some(name) = &job.token_env {
-        match resolve_token_env(name) {
-            Some(value) => {
-                request = request.header(reqwest::header::AUTHORIZATION, format!("Bearer {value}"));
+) -> Result<Resolved, Outcome> {
+    let origin_host = host_of(&job.url);
+    let mut url = job.url.clone();
+    let mut first = true;
+    let mut pinned_etag = None;
+    let mut auth_dropped = None;
+    loop {
+        let mut request = client.get(&url);
+        if resume {
+            request = request.header(reqwest::header::RANGE, format!("bytes={resumed_size}-"));
+            if let Some(etag) = saved.and_then(|meta| meta.etag.as_deref()) {
+                request = request.header(reqwest::header::IF_RANGE, etag);
             }
-            None => {
-                return Err(Outcome::failed_as(
-                    "token_env names a variable that is not set".to_owned(),
+        }
+        // The credential VALUE is resolved here (fetch time only) from the
+        // `token_env` NAME; it is sent as a bearer header and never stored,
+        // logged or echoed. A cross-host redirect drops it (the CDN needs no
+        // provider credential) and records the named reason.
+        if let Some(name) = &job.token_env {
+            if first || host_of(&url) == origin_host {
+                match resolve_token_env(name) {
+                    Some(value) => {
+                        request = request
+                            .header(reqwest::header::AUTHORIZATION, format!("Bearer {value}"));
+                    }
+                    None => {
+                        return Err(Outcome::failed_as(
+                            "token_env names a variable that is not set".to_owned(),
+                            DownloadFailureClass::InvalidRequest,
+                        ));
+                    }
+                }
+            } else {
+                auth_dropped.get_or_insert_with(|| AUTH_DROPPED_CROSS_HOST.to_owned());
+                tracing::warn!(
+                    reason = AUTH_DROPPED_CROSS_HOST,
+                    "provider credential dropped on cross-host redirect"
+                );
+            }
+        }
+        let response = match token.run_until_cancelled(request.send()).await {
+            None => return Err(Outcome::Cancelled),
+            // Transport errors can embed the fetched URL; redact it (query
+            // and fragment stripped) before the text reaches a DTO or log.
+            Some(Err(err)) => {
+                return Err(Outcome::failed(redact_error(
+                    format!("request failed: {err}"),
+                    &job.url,
+                )));
+            }
+            Some(Ok(response)) => response,
+        };
+        if !response.status().is_redirection() {
+            return Ok(Resolved {
+                response,
+                pinned_etag,
+                url,
+                auth_dropped,
+            });
+        }
+        if !first {
+            return Err(Outcome::failed_as(
+                REDIRECT_LIMIT_EXCEEDED.to_owned(),
+                DownloadFailureClass::InvalidRequest,
+            ));
+        }
+        let location = response
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|value| value.to_str().ok())
+            .ok_or_else(|| {
+                Outcome::failed_as(
+                    REDIRECT_WITHOUT_LOCATION.to_owned(),
                     DownloadFailureClass::InvalidRequest,
-                ));
-            }
-        }
-    }
-    match token.run_until_cancelled(request.send()).await {
-        None => Err(Outcome::Cancelled),
-        // Transport errors can embed the fetched URL; redact it (query and
-        // fragment stripped) before the text reaches a DTO or the log.
-        Some(Err(err)) => Err(Outcome::failed(redact_error(
-            format!("request failed: {err}"),
-            &job.url,
-        ))),
-        Some(Ok(response)) => Ok(response),
+                )
+            })?;
+        let target = reqwest::Url::parse(&url)
+            .ok()
+            .and_then(|base| base.join(location).ok())
+            .ok_or_else(|| {
+                Outcome::failed_as(
+                    REDIRECT_TARGET_REFUSED.to_owned(),
+                    DownloadFailureClass::InvalidRequest,
+                )
+            })?;
+        // Re-validate BEFORE any byte is fetched: a private/loopback target
+        // is refused with a named code and never followed.
+        DownloadManager::validate_url(target.as_str(), job.allow_loopback_redirect)
+            .await
+            .map_err(|_| {
+                Outcome::failed_as(
+                    REDIRECT_TARGET_REFUSED.to_owned(),
+                    DownloadFailureClass::InvalidRequest,
+                )
+            })?;
+        pinned_etag = response
+            .headers()
+            .get("x-linked-etag")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
+        url = target.to_string();
+        first = false;
     }
 }
 
@@ -266,4 +377,53 @@ pub(super) fn hex_lower(digest: &[u8]) -> String {
         let _ = write!(out, "{byte:02x}");
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use reqwest::header::{ACCEPT_RANGES, CONTENT_RANGE, ETAG, HeaderMap, HeaderValue};
+
+    fn inputs(resume: bool) -> ResumeInputs {
+        ResumeInputs {
+            resume,
+            resumed_size: 4,
+            saved_total: None,
+            saved_etag: Some("\"linked\"".to_owned()),
+            saved_sha: None,
+            fresh_sha: None,
+        }
+    }
+
+    #[test]
+    fn pinned_etag_wins_over_response_etag() {
+        let mut headers = HeaderMap::new();
+        headers.insert(ETAG, HeaderValue::from_static("\"cdn\""));
+        headers.insert(ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+        let negotiated = negotiate_response(
+            reqwest::StatusCode::OK,
+            &headers,
+            Some(12),
+            Some("\"linked\""),
+            &inputs(false),
+        )
+        .expect("negotiated");
+        assert_eq!(negotiated.etag.as_deref(), Some("\"linked\""));
+        assert!(negotiated.can_resume);
+    }
+
+    #[test]
+    fn resume_rejects_mismatched_pinned_etag() {
+        let mut headers = HeaderMap::new();
+        headers.insert(ETAG, HeaderValue::from_static("\"cdn\""));
+        headers.insert(CONTENT_RANGE, HeaderValue::from_static("bytes 4-11/12"));
+        let outcome = negotiate_response(
+            reqwest::StatusCode::PARTIAL_CONTENT,
+            &headers,
+            None,
+            None,
+            &inputs(true),
+        );
+        assert!(matches!(outcome, Err(Outcome::RetryCold { .. })));
+    }
 }

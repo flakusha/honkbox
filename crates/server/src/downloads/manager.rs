@@ -137,10 +137,20 @@ impl DownloadManager {
     /// resolved with tokio and every answer must be public. Resolution errors
     /// and empty answers are refusals — validation never falls open.
     async fn validate_source_url(url: &str) -> Result<(), EnqueueError> {
+        Self::validate_url(url, false).await
+    }
+
+    /// Shared SSRF guard for enqueue and one-hop redirect resolution: reject
+    /// URLs that could reach a non-public network before any request is
+    /// made. `allow_loopback` is the fixture-only relaxation (never true in
+    /// the shipped binary).
+    pub(super) async fn validate_url(url: &str, allow_loopback: bool) -> Result<(), EnqueueError> {
         let parsed = reqwest::Url::parse(url).map_err(|_| EnqueueError::UnsafeUrl)?;
         if !matches!(parsed.scheme(), "http" | "https") {
             return Err(EnqueueError::UnsafeUrl);
         }
+        let accepted =
+            |ip: IpAddr| Self::is_public_address(ip) || (allow_loopback && ip.is_loopback());
         let host = parsed.host_str().ok_or(EnqueueError::UnsafeUrl)?;
         if parsed.domain().is_some() {
             // ponytail: DNS rebinding ceiling; pin resolved IP + Host header if adversarial DNS matters.
@@ -149,11 +159,7 @@ impl DownloadManager {
                 .await
                 .map_err(|_| EnqueueError::UnsafeUrl)?
                 .collect();
-            if addresses.is_empty()
-                || addresses
-                    .iter()
-                    .any(|socket| !Self::is_public_address(socket.ip()))
-            {
+            if addresses.is_empty() || addresses.iter().any(|socket| !accepted(socket.ip())) {
                 return Err(EnqueueError::UnsafeUrl);
             }
         } else {
@@ -163,7 +169,7 @@ impl DownloadManager {
                 .trim_end_matches(']')
                 .parse()
                 .map_err(|_| EnqueueError::UnsafeUrl)?;
-            if !Self::is_public_address(ip) {
+            if !accepted(ip) {
                 return Err(EnqueueError::UnsafeUrl);
             }
         }
@@ -776,6 +782,10 @@ impl DownloadManager {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(plan.key.clone(), id.clone());
+        #[cfg(test)]
+        let allow_loopback_redirect = self.allow_non_public_hosts;
+        #[cfg(not(test))]
+        let allow_loopback_redirect = false;
         let job = Job {
             id: id.clone(),
             kind: plan.kind,
@@ -790,6 +800,7 @@ impl DownloadManager {
             component_keys,
             key: plan.key,
             staging: staging.clone(),
+            allow_loopback_redirect,
             entry,
         };
         // Detached for the download's lifetime (it outlives the POST that

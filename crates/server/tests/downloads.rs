@@ -81,7 +81,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use honkbox_api_types::{DownloadKind, DownloadRequest, DownloadStatus};
+use honkbox_api_types::{DownloadFailureClass, DownloadKind, DownloadRequest, DownloadStatus};
 use listener::{ResponseEnvelope, TestServer};
 use reqwest::StatusCode;
 use routes::{AppConfig, AuthConfig};
@@ -89,9 +89,10 @@ use sha2::{Digest, Sha256};
 
 // ---------------------------------------------------------------- fixture
 
-/// One parsed request (lowercased-name headers; the fixture handler only
-/// inspects headers).
+/// One parsed request (request path + lowercased-name headers).
 struct MockRequest {
+    /// Path component of the request line (query included when present).
+    path: String,
     /// Header `(name, value)` pairs, names lowercased.
     headers: Vec<(String, String)>,
 }
@@ -160,9 +161,17 @@ struct MockServer {
 }
 
 impl MockServer {
-    /// Bind an ephemeral port and spawn per-connection threads.
+    /// Bind an ephemeral port on loopback and spawn per-connection threads.
     fn new(handler: impl Fn(&MockRequest) -> MockResponse + Send + Sync + 'static) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
+        Self::new_on("127.0.0.1:0", handler)
+    }
+
+    /// Bind a specific address (a second loopback host for scoping tests).
+    fn new_on(
+        addr: &str,
+        handler: impl Fn(&MockRequest) -> MockResponse + Send + Sync + 'static,
+    ) -> Self {
+        let listener = TcpListener::bind(addr).expect("bind mock server");
         let base = format!("http://{}", listener.local_addr().expect("mock addr"));
         let handler: Arc<dyn Fn(&MockRequest) -> MockResponse + Send + Sync> = Arc::new(handler);
         std::thread::spawn(move || {
@@ -239,6 +248,7 @@ fn read_request(stream: &mut TcpStream) -> Option<MockRequest> {
     if request_line.split_whitespace().count() < 2 {
         return None;
     }
+    let path = request_line.split_whitespace().nth(1)?.to_owned();
     let headers = lines
         .map(|line| String::from_utf8_lossy(line).trim().to_owned())
         .filter(|line| !line.is_empty())
@@ -247,7 +257,7 @@ fn read_request(stream: &mut TcpStream) -> Option<MockRequest> {
             Some((name.trim().to_ascii_lowercase(), value.trim().to_owned()))
         })
         .collect();
-    Some(MockRequest { headers })
+    Some(MockRequest { path, headers })
 }
 
 // ---------------------------------------------------------------- helpers
@@ -1286,18 +1296,59 @@ async fn unsafe_urls_are_refused_before_http() {
     std::fs::remove_dir_all(&root).ok();
 }
 
-/// Redirects are not followed: a 302 stays a terminal failure and the
-/// fixture sees exactly one request (reqwest's default follows redirects).
+/// Exactly one redirect is resolved explicitly: the resolve hop is followed
+/// once, then the bytes stream from the resolved URL.
 #[tokio::test]
-async fn redirects_are_not_followed() {
-    let root = temp_root("no-redirect");
+async fn redirect_is_resolved_once_then_completes() {
+    let root = temp_root("redirect-once");
+    let hits = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&hits);
+    let server = MockServer::new(move |req| {
+        counter.fetch_add(1, Ordering::SeqCst);
+        if req.path == "/origin.gguf" {
+            MockResponse::once(
+                302,
+                vec![
+                    ("Location".to_owned(), "/target.gguf".to_owned()),
+                    ("X-Linked-ETag".to_owned(), "\"linked-etag\"".to_owned()),
+                ],
+                Vec::new(),
+            )
+        } else {
+            MockResponse::once(200, Vec::new(), b"redirected-body".to_vec())
+        }
+    });
+    let mgr = manager(&root);
+    let accepted = mgr
+        .enqueue(llm_request(server.url("origin.gguf")))
+        .await
+        .expect("enqueue");
+    let state = wait_state(&mgr, &accepted.id, |s| *s == DownloadStatus::Done).await;
+    assert_eq!(state.error, None);
+    assert_eq!(hits.load(Ordering::SeqCst), 2, "resolve hop + byte fetch");
+    let target = target_for(&root, DownloadKind::Llm, "origin.gguf");
+    assert_eq!(
+        std::fs::read(&target).expect("target bytes"),
+        b"redirected-body"
+    );
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// A `Location` pointing at a private/metadata address is refused with a
+/// named code and never contacted (SSRF guard runs before any byte).
+#[tokio::test]
+async fn redirect_to_private_target_is_refused() {
+    let root = temp_root("redirect-private");
     let hits = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&hits);
     let server = MockServer::new(move |_| {
         counter.fetch_add(1, Ordering::SeqCst);
         MockResponse::once(
             302,
-            vec![("Location".to_owned(), "/target.gguf".to_owned())],
+            vec![(
+                "Location".to_owned(),
+                "http://169.254.169.254/latest/meta-data/".to_owned(),
+            )],
             Vec::new(),
         )
     });
@@ -1306,16 +1357,250 @@ async fn redirects_are_not_followed() {
         .enqueue(llm_request(server.url("origin.gguf")))
         .await
         .expect("enqueue");
-    let state = wait_state(&mgr, &accepted.id, |s| {
-        matches!(s, DownloadStatus::Failed | DownloadStatus::Done)
-    })
-    .await;
+    let state = wait_state(&mgr, &accepted.id, |s| *s == DownloadStatus::Failed).await;
     assert_eq!(
-        state.state,
-        DownloadStatus::Failed,
-        "302 must not be followed"
+        state.failure_class,
+        Some(DownloadFailureClass::InvalidRequest)
     );
-    assert_eq!(hits.load(Ordering::SeqCst), 1, "no redirect request");
+    assert_eq!(state.error.as_deref(), Some("redirect_target_refused"));
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        1,
+        "the private target was never contacted"
+    );
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// A redirect on the resolved URL is not followed again: one hop only.
+#[tokio::test]
+async fn second_redirect_is_not_followed() {
+    let root = temp_root("redirect-limit");
+    let hits = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&hits);
+    let server = MockServer::new(move |_| {
+        counter.fetch_add(1, Ordering::SeqCst);
+        MockResponse::once(
+            302,
+            vec![("Location".to_owned(), "/again.gguf".to_owned())],
+            Vec::new(),
+        )
+    });
+    let mgr = manager(&root);
+    let accepted = mgr
+        .enqueue(llm_request(server.url("origin.gguf")))
+        .await
+        .expect("enqueue");
+    let state = wait_state(&mgr, &accepted.id, |s| *s == DownloadStatus::Failed).await;
+    assert_eq!(
+        state.failure_class,
+        Some(DownloadFailureClass::InvalidRequest)
+    );
+    assert_eq!(state.error.as_deref(), Some("redirect_limit_exceeded"));
+    assert_eq!(hits.load(Ordering::SeqCst), 2, "exactly one hop followed");
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// The resolve hop's `X-Linked-ETag` is persisted as the resume validator.
+#[tokio::test]
+async fn redirect_pins_linked_etag_in_sidecar() {
+    let root = temp_root("redirect-etag");
+    let hits = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&hits);
+    let server = MockServer::new(move |_| {
+        let hit = counter.fetch_add(1, Ordering::SeqCst);
+        if hit == 0 {
+            MockResponse::once(
+                302,
+                vec![
+                    ("Location".to_owned(), "/target.gguf".to_owned()),
+                    ("X-Linked-ETag".to_owned(), "\"linked-etag\"".to_owned()),
+                ],
+                Vec::new(),
+            )
+        } else {
+            // Slow body: the sidecar is observable while bytes stream.
+            MockResponse::drip(200, Vec::new(), vec![b'x'; 4096], 1, 5)
+        }
+    });
+    let mgr = manager(&root);
+    let accepted = mgr
+        .enqueue(llm_request(server.url("origin.gguf")))
+        .await
+        .expect("enqueue");
+    let meta_path = with_meta(&target_for(&root, DownloadKind::Llm, "origin.gguf"));
+    let mut persisted = None;
+    for _ in 0..250 {
+        if let Ok(raw) = std::fs::read_to_string(&meta_path)
+            && let Ok(meta) = serde_json::from_str::<serde_json::Value>(&raw)
+        {
+            persisted = meta
+                .get("etag")
+                .and_then(|etag| etag.as_str())
+                .map(str::to_owned);
+            if persisted.as_deref() == Some("\"linked-etag\"") {
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        persisted.as_deref(),
+        Some("\"linked-etag\""),
+        "X-Linked-ETag must be persisted as the validator"
+    );
+    mgr.cancel(&accepted.id).expect("cancel");
+    wait_state(&mgr, &accepted.id, |s| *s == DownloadStatus::Cancelled).await;
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// The staged-tree path resolves a redirect per component: the metadata API
+/// lists two files, each resolve URL redirects once, and the tree commits.
+#[tokio::test]
+async fn staged_tree_resolves_redirect_per_component() {
+    let root = temp_root("tree-redirect");
+    let config_sha = sha256_hex(b"CONFIG");
+    let tokenizer_sha = sha256_hex(b"TOKENIZER");
+    let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen_out = Arc::clone(&seen);
+    let server = MockServer::new(move |req| {
+        seen_out.lock().expect("seen").push(req.path.clone());
+        if req.path.contains("blobs=true") {
+            let meta = format!(
+                "{{\"siblings\":[{{\"rfilename\":\"config.json\",\"size\":6,\"lfs\":{{\"sha256\":\"{config_sha}\"}}}},{{\"rfilename\":\"tokenizer.json\",\"size\":9,\"lfs\":{{\"sha256\":\"{tokenizer_sha}\"}}}}]}}"
+            );
+            MockResponse::once(200, Vec::new(), meta.into_bytes())
+        } else if req.path.starts_with("/cdn/") {
+            let body = if req.path.ends_with("config.json") {
+                b"CONFIG".to_vec()
+            } else {
+                b"TOKENIZER".to_vec()
+            };
+            MockResponse::once(200, Vec::new(), body)
+        } else {
+            let name = req.path.rsplit('/').next().unwrap_or("").to_owned();
+            MockResponse::once(
+                302,
+                vec![("Location".to_owned(), format!("/cdn/{name}"))],
+                Vec::new(),
+            )
+        }
+    });
+    let mut dl = downloads::DownloadManager::new_for_fixture(Some(root.join("models")))
+        .expect("download manager");
+    downloads::DownloadManager::set_hf_fixture_base(&mut dl, Some(server.base.clone()));
+    let mgr = Arc::new(dl);
+    let request = DownloadRequest {
+        repo: Some("owner/repo".to_owned()),
+        file: None,
+        url: None,
+        kind: DownloadKind::Llm,
+        provider: None,
+        revision: None,
+        path: None,
+        allow_patterns: vec!["*.json".to_owned()],
+        ignore_patterns: Vec::new(),
+        destination_root: Some("redirect-tree".to_owned()),
+        token_env: None,
+        expected_sha256: None,
+        dry_run: None,
+        resume: None,
+    };
+    let accepted = mgr.enqueue(request).await.expect("enqueue");
+    let state = wait_state(&mgr, &accepted.id, |s| *s == DownloadStatus::Done).await;
+    assert_eq!(state.error, None);
+    assert_eq!(
+        std::fs::read(root.join("models/llm/redirect-tree/config.json")).expect("config"),
+        b"CONFIG"
+    );
+    assert_eq!(
+        std::fs::read(root.join("models/llm/redirect-tree/tokenizer.json")).expect("tokenizer"),
+        b"TOKENIZER"
+    );
+    let seen = seen.lock().expect("seen").clone();
+    assert!(
+        seen.iter()
+            .filter(|path| path.contains("/resolve/"))
+            .count()
+            >= 2,
+        "each component hit the resolve hop: {seen:?}"
+    );
+    assert!(
+        seen.iter().any(|path| path.starts_with("/cdn/config.json")),
+        "the component was fetched from the resolved URL: {seen:?}"
+    );
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// The provider bearer is scoped to the provider host: a cross-host redirect
+/// drops it, records the named reason in the sidecar, and never leaks the
+/// sentinel value into the DTO or the sidecar.
+#[tokio::test]
+async fn bearer_is_scoped_to_provider_host_across_redirect() {
+    const TOKEN_NAME: &str = "HONKBOX_DL_SCOPE_TOKEN";
+    const SENTINEL: &str = "scope-sentinel-value";
+    let root = temp_root("bearer-scope");
+    let provider_seen = Arc::new(Mutex::new(Vec::new()));
+    let redirect_seen = Arc::new(Mutex::new(Vec::new()));
+    let provider_out = Arc::clone(&provider_seen);
+    let redirect_out = Arc::clone(&redirect_seen);
+    // A second loopback HOST (different address, not just port).
+    let redirect = MockServer::new_on("127.0.0.2:0", move |req| {
+        redirect_out
+            .lock()
+            .expect("seen")
+            .push(req.header("authorization").map(str::to_owned));
+        // Slow body keeps the sidecar observable while bytes stream.
+        MockResponse::drip(200, Vec::new(), vec![b'x'; 4096], 1, 5)
+    });
+    let target = redirect.url("target.gguf");
+    let provider = MockServer::new(move |req| {
+        provider_out
+            .lock()
+            .expect("seen")
+            .push(req.header("authorization").map(str::to_owned));
+        MockResponse::once(
+            302,
+            vec![("Location".to_owned(), target.clone())],
+            Vec::new(),
+        )
+    });
+    downloads::DownloadManager::set_token_env_override(TOKEN_NAME, Some(SENTINEL));
+    let mgr = manager(&root);
+    let mut request = llm_request(provider.url("origin.gguf"));
+    request.token_env = Some(TOKEN_NAME.to_owned());
+    let accepted = mgr.enqueue(request).await.expect("enqueue");
+    let meta_path = with_meta(&target_for(&root, DownloadKind::Llm, "origin.gguf"));
+    let mut raw_meta = None;
+    for _ in 0..250 {
+        if let Ok(raw) = std::fs::read_to_string(&meta_path)
+            && let Ok(meta) = serde_json::from_str::<serde_json::Value>(&raw)
+            && meta.get("auth_dropped").and_then(|v| v.as_str()) == Some("cross_host_redirect")
+        {
+            raw_meta = Some(raw);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    mgr.cancel(&accepted.id).expect("cancel");
+    let state = wait_state(&mgr, &accepted.id, |s| *s == DownloadStatus::Cancelled).await;
+    downloads::DownloadManager::set_token_env_override(TOKEN_NAME, None);
+    assert_eq!(
+        provider_seen.lock().expect("seen").as_slice(),
+        [Some(format!("Bearer {SENTINEL}"))],
+        "provider host receives the bearer"
+    );
+    assert_eq!(
+        redirect_seen.lock().expect("seen").as_slice(),
+        [None],
+        "redirect host must not receive the bearer"
+    );
+    let raw_meta = raw_meta.expect("cross-host drop recorded in the sidecar");
+    assert!(
+        !raw_meta.contains(SENTINEL),
+        "sentinel leaked in sidecar: {raw_meta}"
+    );
+    let json = serde_json::to_string(&state).expect("state json");
+    assert!(!json.contains(SENTINEL), "sentinel leaked in DTO: {json}");
     std::fs::remove_dir_all(&root).ok();
 }
 

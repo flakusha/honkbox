@@ -554,7 +554,7 @@ async fn distinct_revision_and_digest_do_not_join() {
     let mock_a = sha_a.clone();
     let mock_b = sha_b.clone();
     let server = MockServer::new(move |req| {
-        if req.path.contains("/revision/") && req.path.starts_with("/api/models/") {
+        if req.path.contains("/revision/") {
             let sha = if req.path.contains(&rev_a_in_mock) {
                 &mock_a
             } else {

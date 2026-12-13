@@ -363,14 +363,15 @@ async fn fetch_attempt(
         };
     });
 
-    let response = match send_get(client, job, token, saved.as_ref(), resumed_size, resume).await {
-        Ok(response) => response,
+    let resolved = match send_get(client, job, token, saved.as_ref(), resumed_size, resume).await {
+        Ok(resolved) => resolved,
         Err(outcome) => return outcome,
     };
     let negotiated = match negotiate_response(
-        response.status(),
-        response.headers(),
-        response.content_length(),
+        resolved.response.status(),
+        resolved.response.headers(),
+        resolved.response.content_length(),
+        resolved.pinned_etag.as_deref(),
         &ResumeInputs {
             resume,
             resumed_size,
@@ -400,7 +401,14 @@ async fn fetch_attempt(
             e.verification_state = DownloadVerificationState::Pending;
         }
     });
-    record_meta(meta_path, job, &negotiated).await;
+    record_meta(
+        meta_path,
+        job,
+        &negotiated,
+        &resolved.url,
+        resolved.auth_dropped.as_deref(),
+    )
+    .await;
 
     let (mut file, mut hasher) = match open_part(
         part,
@@ -414,7 +422,7 @@ async fn fetch_attempt(
         Err(outcome) => return outcome,
     };
 
-    let stream = response.bytes_stream();
+    let stream = resolved.response.bytes_stream();
     tokio::pin!(stream);
     let mut done = negotiated.start_done;
     loop {

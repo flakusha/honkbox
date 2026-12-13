@@ -204,6 +204,15 @@ pub(super) struct PartMeta {
     /// Expected sha256 when the source published one (HF LFS).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) sha256: Option<String>,
+    /// URL the fetch actually streamed from after one-hop redirect
+    /// resolution (provenance only: signed CDN URLs rotate, so resume
+    /// identity stays `url` + the pinned validator).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) resolved_url: Option<String>,
+    /// Named reason the provider credential was dropped for this fetch
+    /// (cross-host redirect); never the value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) auth_dropped: Option<String>,
 }
 
 /// Single-flight identity: only IDENTICAL plans join an in-flight
@@ -345,6 +354,9 @@ pub(super) struct Job {
     pub(super) component_keys: Vec<FlightKey>,
     /// Staging directory for staged plans (`None`: legacy `.part` flow).
     pub(super) staging: Option<PathBuf>,
+    /// Fixture-only SSRF relaxation: loopback redirect targets are accepted
+    /// (always false in the shipped binary).
+    pub(super) allow_loopback_redirect: bool,
     /// Shared supervisor record.
     pub(super) entry: Arc<Mutex<Entry>>,
 }

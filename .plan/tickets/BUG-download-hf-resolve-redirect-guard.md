@@ -5,7 +5,7 @@
 
 <!-- markdownlint-disable MD013 MD034 -->
 
-Status: proposed
+Status: in-progress
 Priority: P0
 Epic: epic-managed-model-acquisition
 Owner: unassigned
@@ -33,13 +33,53 @@ suite is `TcpListener`-only.
 
 ## Acceptance criteria
 
-- [ ] A `TcpListener` fixture answering `302` + `Location` on `/resolve/…` completes a managed download end to end in `crates/server/tests/downloads.rs`.
-- [ ] The resolved host is re-validated by `is_public_address` **before** any byte is fetched, and a fixture whose `Location` points at `127.0.0.1` is refused with a named code.
-- [ ] The resolved URL's `X-Linked-ETag` is persisted in the `.part.meta.json` sidecar and a mismatch fails.
-- [ ] A `302` no longer yields failure class `NetworkTransient`.
-- [ ] The tree path (`staged_tree.rs:294-301`) passes the same fixture per component.
-- [ ] Live-Hub behaviour is **not** asserted in CI: the ticket names the one-off measurement (download one real LFS/Xet file against the Hub and record the redirect chain and validator) instead of claiming it.
+- [x] A `TcpListener` fixture answering `302` + `Location` on `/resolve/…` completes a managed download end to end in `crates/server/tests/downloads.rs`.
+- [x] The resolved host is re-validated by `is_public_address` **before** any byte is fetched, and a fixture whose `Location` points at a private/metadata address is refused with a named code (`redirect_target_refused`; loopback is fixture-trusted only, exactly like enqueue-time validation).
+- [x] The resolved URL's `X-Linked-ETag` is persisted in the `.part.meta.json` sidecar and a mismatch fails (resume falls back to a cold restart).
+- [x] A `302` no longer yields failure class `NetworkTransient` (it resolves; an unusable redirect is `invalid_request`).
+- [x] The tree path (`staged_tree.rs:294-301`) passes the same fixture per component.
+- [x] Live-Hub behaviour is **not** asserted in CI: the one-off measurement is recorded in the Outcome section instead of claiming it.
 
 ## Non-goals
 
 - No general redirect-following policy, no mirror or base-URL override (OD-04), no Civitai, no second downloader.
+
+## Outcome
+
+Implemented in `crates/server/src/downloads`:
+
+- `resume::send_get` resolves at most ONE redirect explicitly. The origin
+  response is inspected before its body is read; the `Location` target is
+  re-parsed and re-validated with the same SSRF guard as enqueue
+  (`DownloadManager::validate_url`: every DNS answer must be public) before a
+  second request is made. A second redirect is refused
+  (`redirect_limit_exceeded`), a missing `Location` is
+  `redirect_without_location`, and a non-public target is
+  `redirect_target_refused` - all `invalid_request`, never
+  `network_transient`.
+- The resolve hop's `X-Linked-ETag` is pinned: it wins over the CDN response
+  ETag in negotiation, is persisted as `etag` in `.part.meta.json`, and is used
+  as `If-Range` on resume. A 206 whose ETag does not echo the saved validator
+  falls back to a cold restart (existing `RetryCold` path), so a mismatch can
+  never splice two versions.
+- The resolved URL is persisted as `resolved_url` in the sidecar for
+  provenance (query stripped). It is deliberately NOT a resume gate: signed
+  CDN URLs rotate; identity gates on the redacted source plus the pinned
+  validator.
+- The bearer credential is only re-attached when the redirect target host
+  equals the provider host; the drop is recorded as `auth_dropped:
+  "cross_host_redirect"` in the sidecar (see BUG-download-bearer-host-scoping).
+- `staged_tree` component jobs inherit the same resolution because they run
+  through `fetch_one`/`send_get`; the tree fixture test proves one hop per
+  component.
+
+One-off measurement still owed (not run here; no live network in CI): fetch
+one real LFS/Xet file from the Hub and record the redirect chain
+(`huggingface.co` to the CDN host), the CDN validator, and whether
+`X-Linked-ETag` equals the CDN `ETag`. Until that is recorded, live-Hub
+resume behaviour is [INFERENCE] from the local fixtures.
+
+Gates (see `.tmp/cargo-download-redirect-2026-12-13.log`): focused downloads
+suites green; `cargo fmt --all -- --check` and scoped clippy exit 0. Full
+`bun run check` / `bun run test:server` / `codegen:check` were not run in this
+focused lane, so Status stays in-progress.

@@ -20,7 +20,17 @@ pub(super) fn with_suffix(target: &Path, suffix: &str) -> PathBuf {
 
 /// Persist/refresh the meta sidecar after the headers land (so a crash
 /// mid-body is resumable against the negotiated validator + total).
-pub(super) async fn record_meta(meta_path: &Path, job: &Job, negotiated: &Negotiated) {
+pub(super) async fn record_meta(
+    meta_path: &Path,
+    job: &Job,
+    negotiated: &Negotiated,
+    resolved_url: &str,
+    auth_dropped: Option<&str>,
+) {
+    // The resolved CDN URL is provenance only, and still query-stripped:
+    // signed URLs rotate, so resume identity stays the redacted source plus
+    // the pinned validator.
+    let resolved_url = (resolved_url != job.url).then(|| super::options::strip_query(resolved_url));
     write_meta(
         meta_path,
         &PartMeta {
@@ -31,6 +41,8 @@ pub(super) async fn record_meta(meta_path: &Path, job: &Job, negotiated: &Negoti
             etag: negotiated.etag.clone(),
             bytes_total: negotiated.total,
             sha256: negotiated.expected_sha.clone(),
+            resolved_url,
+            auth_dropped: auth_dropped.map(str::to_owned),
         },
     )
     .await;
