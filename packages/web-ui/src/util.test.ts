@@ -1,5 +1,13 @@
 import { afterAll, expect, test } from "bun:test";
-import { errMessage, HttpError, httpJson, humanBytes, num, openaiErrorMessage } from "./util";
+import {
+  errMessage,
+  HttpError,
+  httpJson,
+  humanBytes,
+  num,
+  openaiErrorMessage,
+  swapObjectUrl,
+} from "./util";
 
 // Local transport, not a global fetch stub: files run in parallel in one
 // process, so a shared global fetch replacement would race.
@@ -79,6 +87,23 @@ test("httpJson keeps the server message for every failure status", async () => {
     caught = err;
   }
   expect(errMessage(caught)).toBe(`GET ${testUrl("/bad")} → 500 · plain failure`);
+});
+
+test("swapObjectUrl revokes the previous blob URL", () => {
+  const originalCreate = URL.createObjectURL;
+  const originalRevoke = URL.revokeObjectURL;
+  const revoked: string[] = [];
+  URL.createObjectURL = () => "blob:new";
+  URL.revokeObjectURL = (url: string) => revoked.push(url);
+  try {
+    expect(swapObjectUrl(null, new Blob())).toBe("blob:new");
+    expect(revoked).toEqual([]);
+    expect(swapObjectUrl("blob:old", new Blob())).toBe("blob:new");
+    expect(revoked).toEqual(["blob:old"]);
+  } finally {
+    URL.createObjectURL = originalCreate;
+    URL.revokeObjectURL = originalRevoke;
+  }
 });
 
 test("httpJson still returns JSON bodies on success", async () => {

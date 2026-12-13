@@ -44,6 +44,13 @@ export class HttpError extends Error {
   }
 }
 
+/// Swap a media element's object URL: revoke the previous blob URL so the
+/// browser can free it, then mint the new one.
+export function swapObjectUrl(previous: string | null, blob: Blob): string {
+  if (previous !== null) URL.revokeObjectURL(previous);
+  return URL.createObjectURL(blob);
+}
+
 export function jsonInit(method: string, body: unknown): RequestInit {
   return {
     method,

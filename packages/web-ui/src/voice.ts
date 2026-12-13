@@ -1,3 +1,5 @@
+import { swapObjectUrl } from "./util";
+
 const MODEL_KEY = "honkbox.voice.model";
 
 function loadModel(): string {
@@ -107,6 +109,7 @@ export function mountVoice(host: HTMLElement): void {
   host.append(slug, lang, voice, btn, status, player);
 
   let stopFn: (() => void) | null = null;
+  let objectUrl: string | null = null;
   btn.addEventListener("click", () => {
     if (stopFn) {
       stopFn();
@@ -165,8 +168,8 @@ export function mountVoice(host: HTMLElement): void {
 
         if (!sres.ok) throw new Error(`synthesize ${sres.status}`);
         const wav = new Blob([await sres.arrayBuffer()], { type: "audio/wav" });
-        if (player.src) URL.revokeObjectURL(player.src);
-        player.src = URL.createObjectURL(wav);
+        objectUrl = swapObjectUrl(objectUrl, wav);
+        player.src = objectUrl;
         await player.play();
         status.textContent = "done";
       })
