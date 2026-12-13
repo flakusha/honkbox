@@ -2,7 +2,7 @@
 
 <!-- markdownlint-disable MD013 -->
 
-Status: proposed
+Status: done
 Priority: P2
 Epic: epic-llamacpp-vulkan-perf
 Owner: unassigned
@@ -112,3 +112,15 @@ Replay on the pristine `build.rs` (tarball copy, each patch fed to
   are), to `vendor.manifest.toml` pins, or to the diffusion-rs main stack.
 - Not the CRLF patch-bytes bug: that one is `5a7a3c32f`
   (`scripts/vendor-patch-bytes.ts`), and this ticket does not depend on it.
+
+## Outcome
+
+Fixed 2026-12-13 in `scripts/vendor-patches.ts`: the crate patch pass now computes the
+largest reverse-applying prefix (`crateAppliedPrefix`) exactly like the main diffusion-rs
+stack's `appliedPrefix()`, so a later patch that shadows an earlier one's context no longer
+makes the earlier patch look unapplied. Verified from an empty `vendor/`: two `sync` runs
+then `sync --dry-run` reports `vendor: dry-run: tree is converged`; the second sync prints
+`whisper-rs-sys-0.15.0: patches already applied (4), applied now (0)`;
+`rg -c 'Dvk_instance_t=honkbox_whisper_vk_instance_t' vendor/whisper-rs-sys-0.15.0/build.rs`
+is `1`; `bun test --isolate scripts/vendor-patches.test.ts` 5 pass / 0 fail;
+`bunx tsc --noEmit` and `bunx dprint check scripts/vendor-patches.ts` exit 0.

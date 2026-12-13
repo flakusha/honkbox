@@ -673,11 +673,26 @@ function ensureCrate(c: Crate, dryRun: boolean): string {
   return "created";
 }
 
+// Largest applied prefix of a crate's patch stack, scanned top-down for the
+// same reason as the main stack's appliedPrefix(): a later patch landing on
+// an earlier one's added lines shadows its reverse context, so a bottom-up
+// "is it applied?" check misfires on overlapping stacks.
+function crateAppliedPrefix(c: Crate): number {
+  for (let i = c.patches.length - 1; i >= 0; i--) {
+    const patch = c.patches[i];
+    if (patch === undefined) continue;
+    const file = patch.startsWith("/") ? patch : join(PATCHES_DIR, patch);
+    if (applyPatch(file, ["--check", "--reverse"]).rc === 0) return i + 1;
+  }
+
+  return 0;
+}
+
 // Apply one crate's patch stack at the repo root (repo-root-relative
 // headers, the diffusion-patch convention). Same semantics as the main
-// stack: a reverse-applying patch is already applied (skip); a forward
-// check that fails is a loud refusal naming the patch — never a silent
-// skip. Returns { applied, skipped } ("applied" = would-apply under
+// stack: the largest reverse-applying prefix is already applied (skip); a
+// forward check that fails is a loud refusal naming the patch — never a
+// silent skip. Returns { applied, skipped } ("applied" = would-apply under
 // --dry-run).
 function applyCratePatches(
   c: Crate,
@@ -686,20 +701,20 @@ function applyCratePatches(
 ): { applied: number; skipped: number; } {
   let applied = 0;
   let skipped = 0;
-  for (const patch of c.patches) {
+  // A crate that would be fetched has no extracted tree yet, so its
+  // patches are pending by definition (nothing to reverse-check).
+  const prefix = willFetch ? 0 : crateAppliedPrefix(c);
+  for (const [index, patch] of c.patches.entries()) {
     const file = patch.startsWith("/") ? patch : join(PATCHES_DIR, patch);
     if (!existsSync(file.startsWith("/") ? file : join(ROOT, file))) {
       fail(`declared patch file not found: ${file}`);
     }
-    // A crate that would be fetched has no extracted tree yet, so its
-    // patches are pending by definition (nothing to reverse-check).
+    if (index < prefix) {
+      if (dryRun) console.log(`${NODE}: already applied: ${file}`);
+      skipped++;
+      continue;
+    }
     if (!willFetch) {
-      if (applyPatch(file, ["--check", "--reverse"]).rc === 0) {
-        if (dryRun) console.log(`${NODE}: already applied: ${file}`);
-        skipped++;
-        continue;
-      }
-
       const check = applyPatch(file, ["--check"]);
       if (check.rc !== 0) {
         fail(`patch failed to apply: ${file}: ${check.err || check.out}`);
