@@ -101,13 +101,15 @@ describe("codegen-openapi-check", () => {
     expect(captured.logs.join("\n")).toContain("openapi covers all 1 mounted routes");
   });
 
-  test("known gap: const mount (Router::with_path(SOME_CONST)) is silently skipped", async () => {
-    // The literal-path regex `Router::with_path(\s*"([^"]+)"\s*\)` cannot
-    // resolve Rust consts, so a const-mounted route never reaches the
-    // coverage comparison. This pins the CURRENT behavior honestly: the
-    // gate passes with 0 routes even though a router was mounted.
+  test("const mount with no resolvable const fails loudly", async () => {
+    // scanMountedRoutes resolves `Router::with_path(SOME_CONST)` only via a
+    // `const SOME_CONST: &str = "…"` under crates/server/src; the mocked
+    // scratch cwd has none, so the mount is unresolved and the gate exits 1
+    // instead of silently dropping the route (previous known-gap behavior).
     await runScript(`let r = Router::with_path(SOME_CONST);`, doc([]));
-    expect(captured.exitCode).toBeNull();
-    expect(captured.logs.join("\n")).toContain("openapi covers all 0 mounted routes");
+    expect(captured.exitCode).toBe(1);
+    expect(captured.errors.join("\n")).toContain(
+      "mounted route(s) not resolvable to a path: SOME_CONST",
+    );
   });
 });

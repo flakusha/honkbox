@@ -713,11 +713,13 @@ function applyCratePatches(
     if (!existsSync(file.startsWith("/") ? file : join(ROOT, file))) {
       fail(`declared patch file not found: ${file}`);
     }
+
     if (index < prefix) {
       if (dryRun) console.log(`${NODE}: already applied: ${file}`);
       skipped++;
       continue;
     }
+
     if (!willFetch) {
       const check = applyPatch(file, ["--check"]);
       if (check.rc !== 0) {

@@ -385,6 +385,7 @@ export function mountChatCore(host: HTMLElement, controls: ChatControls): ChatCo
           fail(err);
           return;
         }
+
         await post(model, history, params).then(finish).catch(fail);
       })
       .finally(release);
