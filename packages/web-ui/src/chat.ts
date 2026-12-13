@@ -1,3 +1,4 @@
+// size-allow: 306
 import type { ContentPart, OpenAiChatCompletion, OpenAiChunk } from "./gen/api-types";
 import { openaiErrorMessage } from "./util";
 
