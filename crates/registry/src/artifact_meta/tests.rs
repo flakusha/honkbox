@@ -43,10 +43,12 @@ fn scan_surfaces_matching_sidecar_digest() {
         ocr_dirs: Vec::new(),
     };
     let found = crate::scan_roots(&roots);
+    let digest = found[0].sha256();
+    let direct = found[0].sidecar_sha256();
     std::fs::remove_dir_all(&base).unwrap();
     assert_eq!(found.len(), 1);
-    assert_eq!(found[0].sha256().as_deref(), Some(DIGEST));
-    assert_eq!(found[0].sidecar_sha256().as_deref(), Some(DIGEST));
+    assert_eq!(digest.as_deref(), Some(DIGEST));
+    assert_eq!(direct.as_deref(), Some(DIGEST));
 }
 
 /// A sidecar whose recorded size no longer matches is stale: no digest is
