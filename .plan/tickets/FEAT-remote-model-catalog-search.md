@@ -24,7 +24,7 @@ Still unrun (owed):
 - `bun run test:server`, `bun run check` — heavy ticket-Verification gates.
 - scoped `cargo clippy -p honkbox-api-types`.
 
-Codegen artifacts observed (2026-12-12): the api-types DTOs (`api/catalog_search.rs` + `Capabilities.model_catalog_search`) are already present in the tracked generated files (`packages/web-ui/src/gen/api-types.ts:2629,2737,2761,2989`; `gen/openapi.json:2980,3044` carries both routes), so `bun run codegen` is no longer owed. The `bun run codegen:check` **exit status is still not captured** for this ticket: re-run it on a clean tree before claiming it green.
+Codegen artifacts observed (2026-12-12): the api-types DTOs (`api/catalog_search.rs` + `Capabilities.model_catalog_search`) are already present in the tracked generated files (`packages/web-ui/src/gen/api-types.ts:2629,2737,2761,2989`; `gen/openapi.json:2980,3044` carries both routes), so `bun run codegen` is no longer owed. `bun run codegen:check` recorded **EXIT 0** on 2026-12-13 (next-lane-b run; re-confirmed EXIT 0 during the exec-sequence step-1 landing).
 
 Route mounting: the two `GET /v1/model-catalog/*` routes are registered in `salvo_routes/models_runtime.rs::router()` (mounted via `salvo_app.rs`) and listed in `routes/openapi.rs` `paths(...)` for the codegen-openapi-check coverage gate; no router-level test drives them yet (matches sibling convention) — the adapter handlers they call are covered by the fixture tests in `routes/model_catalog_search/tests.rs`.
 
