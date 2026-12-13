@@ -1,4 +1,4 @@
-import { swapObjectUrl } from "./util";
+import { errMessage, openaiErrorMessage, swapObjectUrl } from "./util";
 
 const MODEL_KEY = "honkbox.voice.model";
 
@@ -35,6 +35,12 @@ function encodeWav(samples: Float32Array): Blob {
   }
 
   return new Blob([buf], { type: "audio/wav" });
+}
+
+// Non-ok response → the server's OpenAI envelope message when present.
+async function responseError(res: Response, what: string): Promise<never> {
+  const detail = openaiErrorMessage(await res.json().catch(() => null));
+  throw new Error(`${what} ${res.status}${detail ? `: ${detail}` : ""}`);
 }
 
 // Records 16kHz mono float chunks via AudioContext; downsamples on the
@@ -117,16 +123,22 @@ export function mountVoice(host: HTMLElement): void {
     }
 
     localStorage.setItem(MODEL_KEY, slug.value);
+    // One controller per turn: its signal covers every fetch in the
+    // transcribe → chat → synthesize chain, so Cancel frees the GPU slot
+    // instead of letting the chain run on.
+    const controller = new AbortController();
+    const { signal } = controller;
     btn.textContent = "Stop";
     status.textContent = "recording…";
-    let resolveStop: () => void;
-    const stopped = new Promise<void>((r) => {
-      resolveStop = r;
-    });
+    const { promise: stopped, resolve: resolveStop } = Promise.withResolvers<void>();
 
+    // While recording the button ends capture; once recording is done it
+    // cancels the in-flight chain.
     stopFn = () => resolveStop();
     record16k(() => stopped)
       .then(async (samples) => {
+        btn.textContent = "Cancel";
+        stopFn = () => controller.abort();
         status.textContent = "transcribing…";
         const q = new URLSearchParams({ model: slug.value });
         if (lang.value.trim()) q.set("language", lang.value.trim());
@@ -134,9 +146,10 @@ export function mountVoice(host: HTMLElement): void {
           method: "POST",
           headers: { "content-type": "audio/wav" },
           body: encodeWav(samples),
+          signal,
         });
 
-        if (!tres.ok) throw new Error(`transcribe ${tres.status}`);
+        if (!tres.ok) await responseError(tres, "transcribe");
         const t = (await tres.json()) as { text: string; };
         host.append(Object.assign(document.createElement("p"), { textContent: `you: ${t.text}` }));
         status.textContent = "chatting…";
@@ -147,9 +160,10 @@ export function mountVoice(host: HTMLElement): void {
             model: slug.value,
             messages: [{ role: "user", content: t.text }],
           }),
+          signal,
         });
 
-        if (!cres.ok) throw new Error(`chat ${cres.status}`);
+        if (!cres.ok) await responseError(cres, "chat");
         const c = (await cres.json()) as { text: string; };
         host.append(
           Object.assign(document.createElement("p"), { textContent: `assistant: ${c.text}` }),
@@ -164,9 +178,10 @@ export function mountVoice(host: HTMLElement): void {
             text: c.text,
             voice: voice.value || undefined,
           }),
+          signal,
         });
 
-        if (!sres.ok) throw new Error(`synthesize ${sres.status}`);
+        if (!sres.ok) await responseError(sres, "synthesize");
         const wav = new Blob([await sres.arrayBuffer()], { type: "audio/wav" });
         objectUrl = swapObjectUrl(objectUrl, wav);
         player.src = objectUrl;
@@ -174,7 +189,8 @@ export function mountVoice(host: HTMLElement): void {
         status.textContent = "done";
       })
       .catch((err: unknown) => {
-        status.textContent = `error: ${err instanceof Error ? err.message : err}`;
+        // Cancel is the operator's abort, not a failure.
+        status.textContent = signal.aborted ? "cancelled" : `error: ${errMessage(err)}`;
       })
       .finally(() => {
         stopFn = null;

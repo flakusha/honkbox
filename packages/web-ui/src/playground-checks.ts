@@ -323,7 +323,9 @@ function artifactPanel(caps: Capabilities): HTMLElement {
   name.placeholder = "artifact name (final_00.png, mesh.glb, cloud.splat)";
   const out = el("div");
   const show = el("button", "Preview");
+  let previewSeq = 0;
   show.addEventListener("click", () => {
+    const seq = ++previewSeq;
     const preview = contentPath(job.value.trim(), name.value.trim());
     out.innerHTML = "";
     if (preview.kind === "invalid") {
@@ -336,6 +338,8 @@ function artifactPanel(caps: Capabilities): HTMLElement {
     const { jobId, artifact } = { jobId: job.value.trim(), artifact: name.value.trim() };
     void (async () => {
       const minted = signedEnabled ? await mintSignedUrl(jobId, artifact, fetch) : null;
+      // A newer click superseded this one while the mint was in flight.
+      if (seq !== previewSeq) return;
       const url = minted ?? preview.url;
       if (preview.kind === "png") {
         const img = el("img");

@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import type { Capabilities } from "./gen/api-types";
 import {
   backendCards,
@@ -7,6 +7,7 @@ import {
   type FetchLike,
   loadCapabilities,
   mintSignedUrl,
+  mountPlaygroundChecks,
   routeFromHash,
   runCheck,
 } from "./playground-checks";
@@ -405,5 +406,151 @@ describe("routeFromHash", () => {
   test("unknown or empty routes default to chat", () => {
     expect(routeFromHash("#nope")).toBe("chat");
     expect(routeFromHash("#/jobs")).toBe("jobs");
+  });
+});
+
+// The artifact panel reaches the DOM, so these drive the mounted panel with
+// minimal element doubles and deferred mint responses.
+class FakeEl {
+  textContent = "";
+  value = "";
+  placeholder = "";
+  disabled = false;
+  src = "";
+  alt = "";
+  href = "";
+  download = "";
+  style: Record<string, string> = {};
+  children: FakeEl[] = [];
+  private html = "";
+  private handlers = new Map<string, Array<() => void>>();
+
+  constructor(readonly tag: string) {}
+
+  get innerHTML(): string {
+    return this.html;
+  }
+
+  set innerHTML(value: string) {
+    this.html = value;
+    if (value === "") this.children = [];
+  }
+
+  append(...nodes: FakeEl[]): void {
+    this.children.push(...nodes);
+  }
+
+  addEventListener(type: string, fn: () => void): void {
+    this.handlers.set(type, [...(this.handlers.get(type) ?? []), fn]);
+  }
+
+  click(): void {
+    for (const fn of this.handlers.get("click") ?? []) fn();
+  }
+}
+
+describe("artifactPanel", () => {
+  const JOB = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+  const doc = { createElement: (tag: string): FakeEl => new FakeEl(tag) };
+  const mintDefs: Array<{ promise: Promise<Response>; resolve: (value: Response) => void; }> = [];
+  let originalDocument: Document;
+  let originalFetch: typeof fetch;
+
+  function collect(node: FakeEl, tag: string): FakeEl[] {
+    return [
+      ...(node.tag === tag ? [node] : []),
+      ...node.children.flatMap((child) => collect(child, tag)),
+    ];
+  }
+
+  function buttonByText(node: FakeEl, text: string): FakeEl {
+    const found = collect(node, "button").find((button) => button.textContent === text);
+    if (found === undefined) throw new Error(`no button ${text}`);
+    return found;
+  }
+
+  async function flush(): Promise<void> {
+    for (let i = 0; i < 30; i += 1) await Promise.resolve();
+  }
+
+  async function mount(): Promise<FakeEl> {
+    const host = new FakeEl("div");
+    mountPlaygroundChecks(host as unknown as HTMLElement);
+    await flush();
+    return host;
+  }
+
+  beforeAll(() => {
+    originalDocument = globalThis.document;
+    originalFetch = globalThis.fetch;
+    globalThis.document = doc as unknown as Document;
+    globalThis.fetch = ((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/v1/capabilities") {
+        const caps = JSON.parse(
+          JSON.stringify(
+            fixture(),
+            (_key, value) => (typeof value === "bigint" ? Number(value) : value),
+          ),
+        );
+        return Promise.resolve(Response.json(caps));
+      }
+      if (url === "/v1/content-urls") {
+        const { promise, resolve } = Promise.withResolvers<Response>();
+        mintDefs.push({ promise, resolve });
+        return promise;
+      }
+
+      return Promise.reject(new Error(`unexpected fetch ${url}`));
+    }) as typeof fetch;
+  });
+
+  afterAll(() => {
+    globalThis.document = originalDocument;
+    globalThis.fetch = originalFetch;
+  });
+
+  beforeEach(() => {
+    mintDefs.length = 0;
+  });
+
+  test("rapid double Preview renders only the second artifact", async () => {
+    const host = await mount();
+    const [job, name] = collect(host, "input");
+    job!.value = JOB;
+    name!.value = "a.png";
+    const preview = buttonByText(host, "Preview");
+
+    preview.click();
+    await flush();
+    preview.click();
+    await flush();
+    expect(mintDefs.length).toBe(2);
+
+    mintDefs[1]?.resolve(Response.json({ url: "/v1/second.png" }));
+    await flush();
+    mintDefs[0]?.resolve(Response.json({ url: "/v1/first.png" }));
+    await flush();
+
+    expect(collect(host, "img").map((img) => img.src)).toEqual(["/v1/second.png"]);
+  });
+
+  test("a valid click followed by an invalid one leaves only the invalid message", async () => {
+    const host = await mount();
+    const [job, name] = collect(host, "input");
+    job!.value = JOB;
+    name!.value = "a.png";
+    const preview = buttonByText(host, "Preview");
+
+    preview.click();
+    await flush();
+    job!.value = "not-a-ulid";
+    preview.click();
+    await flush();
+
+    expect(collect(host, "p").some((p) => p.textContent.includes("ULID"))).toBe(true);
+    mintDefs[0]?.resolve(Response.json({ url: "/v1/first.png" }));
+    await flush();
+    expect(collect(host, "img")).toEqual([]);
   });
 });

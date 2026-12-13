@@ -17,6 +17,12 @@ import { errMessage, httpJson, humanBytes, jsonInit, num } from "./util";
 const PILL_COLOR: Record<string, string> = { ok: "#1a7f37", slow: "#9a6700", fail: "#cf222e" };
 const PILL_LABEL: Record<string, string> = { ok: "fits", slow: "tight", fail: "over" };
 
+// DownloadKind is the request-side modality union; the catalog's ModelKind
+// is wider, so gate on this exact set instead of a hand-written comparison.
+const DOWNLOADABLE = new Set<string>(
+  ["llm", "sd", "stt", "tts", "upscaler"] satisfies DownloadKind[],
+);
+
 function baseName(path: string): string {
   const idx = path.lastIndexOf("/");
   return idx >= 0 ? path.slice(idx + 1) : path;
@@ -85,12 +91,12 @@ function curatedRow(
   if (downloads === null) return row;
   const pull = el("button", "Pull");
   const note = el("span");
-  // DownloadRequest.kind only admits the four root modalities; the checked-in
-  // manifest test enforces that, but narrow here instead of trusting it.
-  const kind =
-    entry.kind === "llm" || entry.kind === "sd" || entry.kind === "stt" || entry.kind === "tts"
-      ? (entry.kind as DownloadKind)
-      : null;
+  // DownloadRequest.kind admits every root modality, upscaler included; the
+  // checked-in manifest test enforces it, but narrow here instead of
+  // trusting the catalog text.
+  const kind: DownloadKind | null = DOWNLOADABLE.has(entry.kind)
+    ? (entry.kind as DownloadKind)
+    : null;
 
   if (kind === null) {
     pull.disabled = true;
@@ -126,12 +132,18 @@ export function mountModels(host: HTMLElement, downloads?: DownloadsPanel): void
   const curatedBox = el("div");
   host.append(el("h2", "Models"), rescan, status, budget, localBox, curatedBox);
 
+  let refreshSeq = 0;
   async function refresh(): Promise<void> {
+    const seq = ++refreshSeq;
     status.textContent = "loading…";
     const [models, curated] = await Promise.allSettled([
       httpJson<ModelCatalog>("/v1/models"),
       httpJson<CatalogList>("/v1/catalog"),
     ]);
+
+    // A Rescan started while these were in flight supersedes this run: drop
+    // the stale results instead of painting them over the newer ones.
+    if (seq !== refreshSeq) return;
 
     localBox.innerHTML = "";
     curatedBox.innerHTML = "";
