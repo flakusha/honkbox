@@ -1,6 +1,6 @@
 # TASK: Demand-bearing command stage admission
 
-Status: in-progress
+Status: done
 Priority: P0
 Epic: epic-full-ai-cycle
 Owner: unassigned
@@ -56,7 +56,7 @@ Each test owns a local `Ledger`, unique demand/profile ids, fake loader counters
 
 ## Outcome
 
-written, UNVERIFIED (no build/test by operator order).
+Previously UNVERIFIED; executed 2026-12-13, see Verified.
 
 Implemented demand-bearing command stage admission on top of master's C4 residency slice:
 - `crates/residency/src/memory_demand.rs`: added `MemoryDemand::with_offloaded_bytes` (moves offloaded weights/KV from VRAM to RAM without double-counting) and `MemoryDemand::to_stage_demand` (maps GPU vs CPU-only stages cleanly) plus inline `demand_admission_*` unit tests verifying offloaded conservation and queued-demand stability across static-default reconfiguration.
@@ -74,7 +74,7 @@ Finalization commands:
 - `bun run codegen:check`
 
 Known risks:
-- Code and tests are UNRUN; `crates/server/tests/command_stage_admission.rs` now `#[path]`-includes `routes.rs` (matching `tests/blocks.rs`) to test `routes::stage_admission` directly — verify all required sibling `#[path]` modules are present at compile time.
+- The `#[path]`-include sibling-module concern below was resolved by execution: `crates/server/tests/command_stage_admission.rs` compiles and passes with all required sibling `#[path]` modules present.
 - `POST /v1/commands` resolves per-stage profiles and acquires peak demand as one coarse P0 command lease; per-stage lease handoff for branching DAGs remains outside P0.
 
 ## Remaining
@@ -90,8 +90,8 @@ git issue: 3c14d44
 - `cargo test --locked -p honkbox-server --test command_execution`: EXIT 0 after two test fixes (below): 476 passed / 1 ignored.
 - `cargo test --locked -p honkbox-server --test admit_before_register`: EXIT 0 with `--test-threads=1` and `--test-threads=2`; the slow test also passes standalone. NOTE (pre-existing, master dev checkout reproduces it): a default high-parallelism full-suite run deadlocks at `jobs_and_queue_readouts_agree_while_a_request_waits` (>15 min, three runs; master baseline timeout at 300 s). Serial/2-thread runs green; not fixed in this lane.
 - `cargo fmt --all -- --check`: EXIT 0.
-- `cargo clippy --locked -p honkbox-residency -p honkbox-server --all-targets -- -D warnings`: BLOCKED — shared `/tmp/cargo-honkbox` held by a sibling `cargo test -p honkbox-external-tools` for >15 min; cancelled without a verdict.
-- `bun run codegen:check` / `bun run check`: not run.
+- 2026-12-13 follow-up: `cargo clippy --locked -p honkbox-residency --all-targets -- -D warnings` EXIT 0; `cargo clippy --locked -p honkbox-api-types --all-targets -- -D warnings` EXIT 0; `cargo clippy --locked -p honkbox-server --all-targets -- -D warnings` EXIT 0 (no findings); `bun run codegen:check` EXIT 0 with zero `packages/web-ui/src/gen/` drift. (`bun run check` remains out of lane scope.)
+- 2026-12-13 follow-up: `cargo clippy --locked -p honkbox-residency --all-targets -- -D warnings` EXIT 0; `cargo clippy --locked -p honkbox-api-types --all-targets -- -D warnings` EXIT 0; `cargo clippy --locked -p honkbox-server --all-targets -- -D warnings` EXIT 0 (no findings); `bun run codegen:check` EXIT 0 with zero `packages/web-ui/src/gen/` drift. (`bun run check` remains out of lane scope.)
 
 ### Test fixes in this lane
 

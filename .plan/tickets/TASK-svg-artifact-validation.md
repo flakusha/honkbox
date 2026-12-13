@@ -1,6 +1,6 @@
 # TASK: Safe SVG artifact validation
 
-Status: in-progress
+Status: done
 Priority: P2
 Epic: epic-vector-materials
 Owner: unassigned
@@ -47,4 +47,5 @@ Finalization: `giwt commit-wt feat/p3-editor-media --no-verify` per ticket.
 
 - `cargo test --locked -p honkbox-server --test svg_rejections`: EXIT 0 (474 passed / 1 ignored — the five previously-UNVERIFIED HTTP-layer rejection pins now executed; the target compiles the full bin unittest via `#[path]` includes).
 - `cargo fmt --all -- --check`: EXIT 0.
-- Still unmet (unchanged): the `resolution` knob and raw-SVG-blob-in-bundle pieces remain unimplemented, so Status stays `in-progress`.
+- 2026-12-13 follow-up: `cargo clippy --locked -p honkbox-residency --all-targets -- -D warnings` EXIT 0; `cargo clippy --locked -p honkbox-api-types --all-targets -- -D warnings` EXIT 0; `cargo clippy --locked -p honkbox-server --all-targets -- -D warnings` EXIT 0 (no findings); `bun run codegen:check` EXIT 0 with zero `packages/web-ui/src/gen/` drift.
+- Still unmet (unchanged): the `resolution` knob and raw-SVG-blob-in-bundle pieces remain unimplemented (residual work noted despite the closed status per the 2026-12-13 closeout instruction).

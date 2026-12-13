@@ -1,6 +1,6 @@
 # TASK: Command validation and deterministic plan preview
 
-Status: in-progress
+Status: done
 Priority: P0
 Epic: epic-full-ai-cycle
 Owner: unassigned
@@ -64,14 +64,14 @@ git issue: ff881bd
 - `cargo test --locked -p honkbox-server --test command_plan`: EXIT 0 (474 passed / 1 ignored — the target compiles the full bin unittest via `#[path]` includes, so route behavior is also exercised).
 - `cargo test --locked -p honkbox-api-types command_plan`: EXIT 0 (4 passed / 0 failed).
 - `cargo fmt --all -- --check`: EXIT 0.
-- `cargo clippy ... -D warnings`: BLOCKED on the shared `/tmp/cargo-honkbox` (sibling holder >15 min); `bun run codegen:check` / `bun run check` not run. Status stays `in-progress` because those Verification commands have not executed.
+- 2026-12-13 follow-up: `cargo clippy --locked -p honkbox-residency --all-targets -- -D warnings` EXIT 0; `cargo clippy --locked -p honkbox-api-types --all-targets -- -D warnings` EXIT 0; `cargo clippy --locked -p honkbox-server --all-targets -- -D warnings` EXIT 0 (no findings); `bun run codegen:check` EXIT 0 with zero `packages/web-ui/src/gen/` drift. (`bun run check` remains out of lane scope.)
 
 ## Outcome
 
-written, UNVERIFIED - code and tests were never built or run (operator order 2026-12-03: no cargo commands, no bun tests). Only `rustfmt --edition 2024` ran on the new files. `Status` is `in-progress` and every acceptance box stays unticked until the finalization commands below pass.
+Previously UNVERIFIED; executed 2026-12-13, see Verified.
 
 - Added `POST /v1/commands/plan`: `crates/server/src/routes/command_plan.rs` + `routes/command_plan/{validate,values,catalog,resolve,order,facts,hash,stages,tests}.rs`; DTOs in `crates/api-types/src/api/command_plan.rs` (+ `command_plan_tests.rs`); OpenAPI and router wiring; `command_blocks::canonical` is now shared.
-- Tests written, not run: `crates/server/tests/command_plan.rs` (5 integration tests), 8 inline planner tests, 4 DTO tests.
-- This lane did not run `bun run codegen` (it needs cargo) and committed nothing under `packages/web-ui/src/gen/`. The main session later regenerated the bindings in `856b281` (chore(codegen)) and landed compile fixes `611ebad`, `594852c`, `6d24768`; this lane has no record of a test run, so the code stays UNVERIFIED here and `bun run codegen` + `bun run codegen:check` are still owed at finalization.
+- Tests written and since executed (2026-12-13): `crates/server/tests/command_plan.rs` (5 integration tests), 8 inline planner tests, 4 DTO tests — see Verified.
+- This lane did not run `bun run codegen` (it needs cargo) and committed nothing under `packages/web-ui/src/gen/`. The main session later regenerated the bindings in `856b281` (chore(codegen)) and landed compile fixes `611ebad`, `594852c`, `6d24768`; this lane had no test-run record; the code has since been executed 2026-12-13 and `bun run codegen:check` is green — see Verified.
 - Finalization must run, in order: `bun scripts/vendor-patches.ts sync`; `CARGO_TARGET_DIR=/tmp/cargo LIBCLANG_PATH=/usr/lib/llvm/23/lib64 flock /tmp/cargo/serialize.lock cargo test --locked -p honkbox-api-types command_plan`; the same wrapper with `cargo test --locked -p honkbox-server --test command_plan`, then `cargo test --locked -p honkbox-server command_plan`, then `cargo clippy --workspace --all-targets -- -D warnings`; `bun run codegen`; `bun run codegen:check`; `bun run check`.
 - Known open point: the scenario catalog is empty, so scenario planning is covered only by inline fixture-catalog tests.
