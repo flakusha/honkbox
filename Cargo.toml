@@ -62,7 +62,6 @@ rustix = { version = "1.1", features = ["process"] }
 glob = "0.3"
 honkbox-residency = { path = "crates/residency" }
 honkbox-sd-core = { path = "crates/sd-core" }
-honkbox-ash-backend = { path = "crates/ash-backend" }
 # Experimental direct-Vulkan bindings (crates/ash-backend): `loaded` dlopens
 # libvulkan at runtime, so loader-less machines build and tests skip
 # gracefully; `debug` derives Debug on the vk types we expose.
