@@ -237,6 +237,50 @@ impl SpillFile {
     }
 }
 
+/// One step of the lossy drop-oldest paging: decode a page of the dropped
+/// prefix, clear the resident KV cache, or take the diagnostic snapshot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpillOp {
+    /// Decode the prompt tokens in `start..end` into the KV cache.
+    Decode {
+        /// First token index (inclusive).
+        start: usize,
+        /// Last token index (exclusive).
+        end: usize,
+    },
+    /// Clear the resident KV cache (between pages only).
+    Clear,
+    /// Capture the diagnostic KV snapshot of the dropped prefix.
+    Snapshot,
+}
+
+/// The paging schedule for a spilled prefix of `spilled` tokens in
+/// `n_ctx`-sized pages.
+///
+/// The resident KV cache is cleared *between* pages (each page reuses the
+/// same `n_ctx` cells) but never after the last one: the snapshot is taken
+/// while the last page KV state is still resident, so the diagnostic file
+/// holds real KV bytes instead of an already-cleared cache.
+#[must_use]
+pub fn spill_ops(spilled: usize, n_ctx: usize) -> Vec<SpillOp> {
+    let mut ops = Vec::new();
+    let mut processed = 0_usize;
+    while processed < spilled {
+        let end = (processed + n_ctx).min(spilled);
+        ops.push(SpillOp::Decode {
+            start: processed,
+            end,
+        });
+        processed = end;
+        if processed < spilled {
+            ops.push(SpillOp::Clear);
+        }
+    }
+
+    ops.push(SpillOp::Snapshot);
+    ops
+}
+
 impl Drop for SpillFile {
     fn drop(&mut self) {
         // Best-effort deletion: a leftover temp file is not an error the
@@ -329,5 +373,50 @@ mod tests {
         );
         assert!(warning.contains("not restored"), "{warning}");
         assert!(warning.contains("4096 bytes"), "{warning}");
+    }
+
+    #[test]
+    fn spill_ops_snapshot_holds_the_last_page_kv_state() {
+        // Two pages: the cache is cleared between them, and the snapshot is
+        // taken after the last decode, while its KV state is resident.
+        let ops = spill_ops(600, 512);
+        assert_eq!(
+            ops,
+            vec![
+                SpillOp::Decode { start: 0, end: 512 },
+                SpillOp::Clear,
+                SpillOp::Decode {
+                    start: 512,
+                    end: 600
+                },
+                SpillOp::Snapshot,
+            ]
+        );
+        // A single page is decoded and snapshotted without any clear.
+        assert_eq!(
+            spill_ops(88, 512),
+            vec![SpillOp::Decode { start: 0, end: 88 }, SpillOp::Snapshot,]
+        );
+    }
+
+    #[test]
+    fn spill_ops_snapshot_is_not_empty() {
+        // A fake KV cache: a decode fills it, a clear empties it, the
+        // snapshot captures what is resident. The diagnostic file must not
+        // be empty - the cleared-cache order produced an empty file.
+        let mut resident: Vec<u8> = Vec::new();
+        let mut snapshot: Vec<u8> = Vec::new();
+        for op in spill_ops(600, 512) {
+            match op {
+                SpillOp::Decode { start, end } => {
+                    resident = vec![1_u8; end - start];
+                }
+                SpillOp::Clear => resident.clear(),
+                SpillOp::Snapshot => snapshot = resident.clone(),
+            }
+        }
+
+        assert!(!snapshot.is_empty(), "the diagnostic snapshot is empty");
+        assert_eq!(snapshot.len(), 88);
     }
 }

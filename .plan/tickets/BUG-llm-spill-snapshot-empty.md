@@ -1,6 +1,7 @@
 # BUG: llm spill diagnostic snapshot is always empty (RF-F3)
 
-Status: proposed
+Status: done (2026-12-13)
+- Verified: `cargo test --locked -p honkbox-llm-worker` (82 passed / 1 ignored); `cargo clippy --locked -p honkbox-llm-worker --all-targets -- -D warnings` 0; `cargo fmt --check -p honkbox-llm-worker` 0; `bun run plan:index:validate` PASS. Completed by takeover lane after rf-f3-f9 provider 429 exhaustion; takeover gate fix limited to `SpillOp::Decode` field docs + fmt in kv_spill.rs.
 Priority: P2
 Epic: epic-llm-expansion
 Owner: unassigned

@@ -1368,22 +1368,28 @@ impl LlamaCppLlm {
         let spill_file = SpillFile::create(label)?;
         let n_ctx = self.opts.n_ctx as usize;
         let spilled = usize::try_from(plan.tokens_spilled).unwrap_or(0);
-        // The oldest prefix, in processing pages.
-        let mut processed = 0_usize;
-        while processed < spilled {
-            let end = (processed + n_ctx).min(spilled);
-            Self::decode_span(ctx, &prompt_tokens[processed..end], processed)?;
-            // Each page reuses the same n_ctx cells: clear before the next.
-            let _ = ctx.clear_kv_cache_seq(Some(0), None, None);
-            processed = end;
+        // The oldest prefix, in processing pages: the KV cache is cleared
+        // between pages, and the diagnostic snapshot is taken after the last
+        // page - while its KV state is still resident (RF-F3).
+        for op in kv_spill::spill_ops(spilled, n_ctx) {
+            match op {
+                kv_spill::SpillOp::Decode { start, end } => {
+                    Self::decode_span(ctx, &prompt_tokens[start..end], start)?;
+                }
+                kv_spill::SpillOp::Clear => {
+                    let _ = ctx.clear_kv_cache_seq(Some(0), None, None);
+                }
+                kv_spill::SpillOp::Snapshot => {
+                    // Diagnostic snapshot of the dropped prefix (never read
+                    // back).
+                    let size = ctx.state_seq_get_size_ext(0, 0);
+                    let mut buf = vec![0_u8; size];
+                    let copied = ctx.state_seq_get_data_ext(&mut buf, 0, 0);
+                    buf.truncate(copied);
+                    spill_file.write(&buf)?;
+                }
+            }
         }
-        // Write a diagnostic snapshot of the dropped prefix (never read
-        // back), then clear the resident cache.
-        let size = ctx.state_seq_get_size_ext(0, 0);
-        let mut buf = vec![0_u8; size];
-        let copied = ctx.state_seq_get_data_ext(&mut buf, 0, 0);
-        buf.truncate(copied);
-        spill_file.write(&buf)?;
         let _ = ctx.clear_kv_cache_seq(Some(0), None, None);
         // The newest resident window, fresh at relative positions 0..
         let resident = &prompt_tokens[spilled..];
