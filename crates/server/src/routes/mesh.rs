@@ -23,7 +23,9 @@ use crate::config::mesh::{
 
 /// Route path of the mesh reroute handler. The Salvo mount spells the
 /// literal so the `OpenAPI` coverage gate can see it; integration tests use
-/// this constant.
+/// this constant. (`allow(dead_code)`: test binaries that include this
+/// module without the mesh-reroute test would otherwise flag it unused.)
+#[allow(dead_code)]
 pub(crate) const MESH_REROUTE_PATH: &str = "/v1/mesh/reroute";
 
 /// Resolved `[mesh]` config installed once at startup. `AppConfig` is the
