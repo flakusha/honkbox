@@ -8113,6 +8113,13 @@
             ],
             "description": "Why `already_present` is set (e.g. verified existing bytes)."
           },
+          "auth_dropped": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Named reason the provider credential was dropped for this download\n(e.g. `cross_host_redirect`); absent when it was never dropped.\nNever the credential value."
+          },
           "bytes_done": {
             "type": "integer",
             "format": "int64",

@@ -908,6 +908,52 @@ export type ImagesGenerationResponse = {
    */
   job_id: string | null;
 };
+
+export type ImageCaptionRequest = {
+  /**
+   * Base64-encoded image bytes (raw base64 or `data:<mime>;base64,<data>`).
+   */
+  image_b64: string;
+  /**
+   * Optional prompt hint for caption context.
+   */
+  prompt_hint?: string | null;
+  /**
+   * Optional existing job bundle id; when omitted a fresh ULID is allocated.
+   */
+  job_id?: string | null;
+};
+
+export type ImageCaptionResponse = {
+  /**
+   * Job bundle id where `caption.json` was written (or allocated).
+   */
+  job_id: string;
+  /**
+   * Sidecar schema version.
+   */
+  schema_version: number;
+  /**
+   * Bounded, single-line alt-text description.
+   */
+  description: string;
+  /**
+   * Captioner backend identifier.
+   */
+  backend_id: string;
+  /**
+   * `true` when the raw caption exceeded the character cap and was truncated.
+   */
+  truncated: boolean;
+  /**
+   * Lowercase hex SHA-256 of the decoded image bytes.
+   */
+  image_sha256: string;
+  /**
+   * `true` when `caption.json` was persisted under `data_dir/jobs/job_id/`.
+   */
+  sidecar_written: boolean;
+};
 export type TranscriptionText = {
   /**
    * The transcript text.
@@ -923,6 +969,48 @@ export type TranscriptionVerbose = {
    * Timestamped segments from the STT worker.
    */
   segments: Array<TranscriptSegment>;
+};
+
+export type SpeakerTurn = {
+  /**
+   * Speaker label (e.g. `"speaker_0"`).
+   */
+  speaker: string;
+  /**
+   * Turn start in milliseconds from the start of the upload.
+   */
+  start_ms: bigint;
+  /**
+   * Turn end (exclusive) in milliseconds.
+   */
+  end_ms: bigint;
+  /**
+   * Upstream confidence, `0.0..=1.0`.
+   */
+  confidence: number;
+};
+
+export type Diarization = {
+  /**
+   * Worker backend id (`"audiocpp-diar:sortformer_diar_v2"`).
+   */
+  backend_id: string;
+  /**
+   * Length of the upload in milliseconds.
+   */
+  duration_ms: bigint;
+  /**
+   * Wall-clock inference time in milliseconds.
+   */
+  millis: bigint;
+  /**
+   * Distinct speaker labels, in order of first speech.
+   */
+  speakers: Array<string>;
+  /**
+   * Speech spans over the upload.
+   */
+  turns: Array<SpeakerTurn>;
 };
 export type ImageOpKind = "resize" | "crop" | "rotate" | "grayscale" | "format" | "matting";
 export type ImageOpCommand =
@@ -2487,6 +2575,232 @@ export type JobCancelResult = {
    */
   cancelled: boolean;
 };
+
+export type JobReplayRequest = {
+  /**
+   * Prompt override (subject to the same safety gate as `/v1/images/generations`).
+   */
+  prompt?: string | null;
+  /**
+   * RNG seed override.
+   */
+  seed?: bigint | null;
+  /**
+   * Diffusion steps override (`[1, 100]`, rejected not clamped).
+   */
+  steps?: number | null;
+  /**
+   * Image size override (`"WxH"`).
+   */
+  size?: string | null;
+  /**
+   * Sampler override (validated against sd-core `SAMPLER_NAMES`).
+   */
+  sampler?: string | null;
+  /**
+   * Scheduler override (validated against sd-core `SCHEDULER_NAMES`).
+   */
+  scheduler?: string | null;
+  /**
+   * CFG scale override (`[1.0, 30.0]`, rejected not clamped).
+   */
+  cfg_scale?: number | null;
+  /**
+   * Negative prompt override.
+   */
+  negative_prompt?: string | null;
+  /**
+   * Named recipe override.
+   */
+  recipe?: string | null;
+  /**
+   * Output format override (`png`, `jpeg`, `webp`).
+   */
+  output_format?: string | null;
+  /**
+   * Optional model slug/alias override (validated against SD catalog).
+   */
+  model?: string | null;
+};
+
+export type JobReplayResponse = {
+  /**
+   * Original bundle ULID that was replayed (left untouched on disk).
+   */
+  original_bundle_id: string;
+  /**
+   * Fresh registry job id (`job_<ulid>`) minted for the replay run.
+   */
+  job_id: string;
+  /**
+   * Fresh bundle ULID directory written for the replay output.
+   */
+  bundle_id: string;
+  /**
+   * Canonical input hash (`inputs_sha256`) of the original bundle.
+   */
+  original_inputs_sha256: string;
+  /**
+   * Canonical input hash (`inputs_sha256`) of the replayed bundle.
+   */
+  replayed_inputs_sha256: string;
+  /**
+   * SHA-256 hex digest of the original bundle's primary output bytes
+   * (`final_00.<ext>`), when present on disk.
+   */
+  original_output_sha256?: string | null;
+  /**
+   * SHA-256 hex digest of the newly rendered primary output bytes.
+   */
+  replayed_output_sha256: string;
+  /**
+   * `true` when both output digests are known and byte-identical.
+   * Never a cross-backend equality claim; compare `original_backend_id`
+   * and `replayed_backend_id` alongside it.
+   */
+  output_hash_match: boolean;
+  /**
+   * Backend id recorded on the original bundle, when present.
+   */
+  original_backend_id?: string | null;
+  /**
+   * Backend id that executed this replay.
+   */
+  replayed_backend_id: string;
+  /**
+   * Reproducibility profile recorded for the replay.
+   */
+  determinism_profile: string;
+  /**
+   * Always `false` on the default replay path: replay re-executes rather
+   * than serving a cached response.
+   */
+  cache_hit: boolean;
+};
+
+export type LocationPanoramaRequest = {
+  /**
+   * Scene prompt. Empty or whitespace-only prompts are a named 400.
+   */
+  prompt: string;
+  /**
+   * RNG seed; omitted = the fixed panorama default so a prompt replays.
+   */
+  seed?: bigint | null;
+  /**
+   * Negative prompt; `None` = none.
+   */
+  negative_prompt?: string | null;
+  /**
+   * Diffusion steps; omitted = 20, bounded to `1..=50`.
+   */
+  steps?: number | null;
+  /**
+   * Width of the wrap-around blend band in pixels; omitted = 64, at most
+   * 256 (a quarter of the panorama width).
+   */
+  seam_blend_px?: number | null;
+};
+
+export type LocationPanoramaAccepted = {
+  /**
+   * Registry id of the accepted job.
+   */
+  job_id: string;
+  /**
+   * Fixed `"queued"` acceptance state.
+   */
+  status: string;
+  /**
+   * Equirect output width in pixels (always 1024).
+   */
+  width: number;
+  /**
+   * Equirect output height in pixels (always 512).
+   */
+  height: number;
+  /**
+   * Projection identifier written to the manifest
+   * (`"equirect_seam_blend_v1"`).
+   */
+  projection: string;
+};
+
+export type LocationPanoramaManifest = {
+  /**
+   * Projection identifier (`"equirect_seam_blend_v1"`).
+   */
+  projection: string;
+  /**
+   * Pipeline actually run: `"sd_wrap_blend"` (never a bundled model name).
+   */
+  method: string;
+  /**
+   * Equirect width in pixels.
+   */
+  width: number;
+  /**
+   * Equirect height in pixels.
+   */
+  height: number;
+  /**
+   * Blend band width in pixels.
+   */
+  seam_blend_px: number;
+  /**
+   * Wrap-around column jump before the blend, times 100.
+   */
+  seam_delta_before_x100: number;
+  /**
+   * Wrap-around column jump after the blend, times 100.
+   */
+  seam_delta_after_x100: number;
+  /**
+   * Always `"none"` in this pipeline.
+   */
+  pole_treatment: string;
+  /**
+   * RNG seed actually used.
+   */
+  seed: bigint;
+  /**
+   * Registry slug of the SD checkpoint requested (empty when the server
+   * has no startup SD model — the stub pipeline answered).
+   */
+  model_slug: string;
+  /**
+   * `SdPipeline::backend_id` that rendered the source frame.
+   */
+  backend_id: string;
+  /**
+   * Vendored engine identity; `None` when the backend has no engine.
+   */
+  engine_version: string | null;
+  /**
+   * Verified weight digest; `None` = unknown, never fabricated.
+   */
+  model_sha256: string | null;
+  /**
+   * Lowercase sha256 of the source SD RGBA frame, before projection.
+   */
+  source_sha256: string;
+  /**
+   * Lowercase sha256 of the equirect PNG (`final_00.png`).
+   */
+  equirect_sha256: string;
+  /**
+   * Lowercase sha256 of the preview PNG (`panorama_preview.png`).
+   */
+  preview_sha256: string;
+  /**
+   * `"sha256:<source> -> sha256:<equirect> -> sha256:<preview>"`.
+   */
+  sha_chain: string;
+  /**
+   * Always `"none"`: no PanoDiT-class panorama model ran.
+   */
+  panorama_model: string;
+};
 export type JobEventType =
   | "job_registered"
   | "job_cancelled"
@@ -2641,6 +2955,60 @@ export type RealtimeTransport = {
   datagrams: boolean;
 };
 export type Pill = "ok" | "slow" | "fail";
+export type VoiceStage = "stt" | "llm" | "tts";
+export type StageCancelReason = "barge_in" | "turn_ended";
+
+export type BargeInVerdict =
+  | "cancel_tts_and_llm"
+  | "cancel_tts"
+  | "cancel_llm"
+  | "ignore_backchannel"
+  | "not_during_playback";
+export type VoiceEventType = "barge_in_decision" | "stage_cancelled" | "played_audio";
+
+export type VoiceEvent = {
+  /**
+   * Monotonic sequence number within the stream (1, 2, 3, …).
+   */
+  seq: bigint;
+  /**
+   * Record kind.
+   */
+  event: VoiceEventType;
+  /**
+   * Observed sustained speech, in milliseconds (`barge_in_decision`).
+   */
+  speech_ms?: number | null;
+  /**
+   * Decision outcome (`barge_in_decision`).
+   */
+  verdict?: BargeInVerdict | null;
+  /**
+   * Stage this record names (`stage_cancelled`).
+   */
+  stage?: VoiceStage | null;
+  /**
+   * Why the stage was cancelled (`stage_cancelled`).
+   */
+  reason?: StageCancelReason | null;
+  /**
+   * Turn-relative playback start of the chunk, in milliseconds.
+   */
+  played_from_ms?: number | null;
+  /**
+   * Turn-relative playback end of the chunk, in milliseconds.
+   */
+  played_to_ms?: number | null;
+  /**
+   * Zero-based chunk index in playback order.
+   */
+  chunk?: number | null;
+  /**
+   * Always `true` on `played_audio`: consumer-side echo cancellation is
+   * required; server-side echo removal is not provided.
+   */
+  aec_required?: boolean | null;
+};
 export type CatalogLocal = {
   /**
    * Matched catalog slug (`llm:…` / `comfy:…` / `stt:…` / `tts:…`).
@@ -2848,6 +3216,267 @@ export type ModelCatalogSearchCapability = {
    * Implemented providers — exactly what the routes accept today.
    */
   sources: Array<CatalogSource>;
+};
+
+export type RagDocument = {
+  /**
+   * Stable id, unique inside the index; chunk ids are `<id>#<ordinal>`.
+   */
+  id: string;
+  /**
+   * Citation source (URI, path or title), carried verbatim.
+   */
+  source: string;
+  /**
+   * Plain text to chunk and embed.
+   */
+  text: string;
+};
+
+export type RagEmbeddingIdentity = {
+  /**
+   * Registry slug or model name.
+   */
+  model: string;
+  /**
+   * Backend that ran the model (`stub-embed` on the local stub seam).
+   */
+  backend: string;
+};
+
+export type RagIndexStatus = {
+  /**
+   * Index id.
+   */
+  index: string;
+  /**
+   * On-disk format version; another version is rejected, never migrated.
+   */
+  format_version: number;
+  /**
+   * Parser version recorded at build time.
+   */
+  parser: string;
+  /**
+   * Chunker version recorded at build time.
+   */
+  chunker: string;
+  /**
+   * Embedder identity recorded at build time.
+   */
+  embedding: RagEmbeddingIdentity;
+  /**
+   * Evaluated reranker identity, when one was recorded.
+   */
+  reranker: string | null;
+  /**
+   * Number of documents.
+   */
+  documents: number;
+  /**
+   * Number of chunks.
+   */
+  chunks: number;
+};
+
+export type RagIngestRequest = {
+  /**
+   * Lowercase index id (`a-z`, `0-9`, `-`, at most 64 characters).
+   */
+  index: string;
+  /**
+   * One or more source documents.
+   */
+  documents: Array<RagDocument>;
+};
+
+export type RagIngestResponse = {
+  /**
+   * Index id from the request.
+   */
+  index: string;
+  /**
+   * Number of accepted documents.
+   */
+  documents: number;
+  /**
+   * Number of embedded chunks.
+   */
+  chunks: number;
+  /**
+   * Identity of the embedder the index records.
+   */
+  embedding: RagEmbeddingIdentity;
+};
+
+export type RagQueryRequest = {
+  /**
+   * Index to search.
+   */
+  index: string;
+  /**
+   * Question; retrieved text never becomes a system instruction.
+   */
+  query: string;
+  /**
+   * Citation count, `1..=20`; five when omitted.
+   */
+  top_k?: number | null;
+  /**
+   * Explicit rerank choice; eval evidence decides when omitted.
+   */
+  rerank?: boolean | null;
+  /**
+   * Answer token budget, `1..=2048`; 512 when omitted.
+   */
+  max_tokens?: number | null;
+};
+
+export type RagAnswer = {
+  /**
+   * Answer text, with `[n]` citations where the model used them.
+   */
+  text: string;
+  /**
+   * Backend identity; a `stub-` prefix means placeholder output.
+   */
+  backend: string;
+  /**
+   * Tokens generated.
+   */
+  tokens: number;
+};
+
+export type RagCitation = {
+  /**
+   * Rank for this question, starting at 1 (its `[n]`).
+   */
+  rank: number;
+  /**
+   * Chunk id (`<document id>#<ordinal>`).
+   */
+  chunk_id: string;
+  /**
+   * Document the chunk came from.
+   */
+  document_id: string;
+  /**
+   * Source reference as ingested.
+   */
+  source: string;
+  /**
+   * Chunk position within its document.
+   */
+  ordinal: number;
+  /**
+   * Character start of the exact span.
+   */
+  char_start: number;
+  /**
+   * Character end (exclusive) of the exact span.
+   */
+  char_end: number;
+  /**
+   * Fused or reranked score.
+   */
+  score: number;
+  /**
+   * Whether the chunk text entered the prompt.
+   */
+  in_context: boolean;
+  /**
+   * Why it was left out (`null` when it entered).
+   */
+  excluded_reason: string | null;
+};
+
+export type RagQueryResponse = {
+  /**
+   * Index that was searched.
+   */
+  index: string;
+  /**
+   * Question exactly as received.
+   */
+  query: string;
+  /**
+   * Top chunks in final rank order.
+   */
+  citations: Array<RagCitation>;
+  /**
+   * Generated answer, when a backend answered.
+   */
+  answer: RagAnswer | null;
+  /**
+   * Citation numbers the answer text actually uses.
+   */
+  cited: Array<number>;
+  /**
+   * `stub`, `unevaluated`, `evaluated:passed` or `evaluated:failed`.
+   */
+  label: string;
+  /**
+   * Whether a reranker reordered the candidates.
+   */
+  reranked: boolean;
+  /**
+   * Embedder identity the index and query used.
+   */
+  embedding: RagEmbeddingIdentity;
+};
+
+export type RagEvalRequest = {
+  /**
+   * Whether to measure the stub reranker too.
+   */
+  rerank: boolean;
+};
+
+export type RagEvalStage = {
+  /**
+   * Share of graded documents found in the top 10.
+   */
+  recall_at_10: number;
+  /**
+   * Normalized discounted cumulative gain at 10.
+   */
+  ndcg_at_10: number;
+  /**
+   * Mean wall-clock milliseconds per question.
+   */
+  mean_latency_ms: number;
+};
+export type RagEvalGate = "not_evaluated" | "failed" | "passed";
+
+export type RagEvalReport = {
+  /**
+   * Suite name.
+   */
+  suite: string;
+  /**
+   * Number of labelled questions.
+   */
+  queries: number;
+  /**
+   * Embedder the suite ran with.
+   */
+  embedding: RagEmbeddingIdentity;
+  /**
+   * Plain hybrid retrieval.
+   */
+  hybrid: RagEvalStage;
+  /**
+   * Hybrid plus reranker, when one ran.
+   */
+  rerank: RagEvalStage | null;
+  /**
+   * Reranker identity, when one ran.
+   */
+  reranker: string | null;
+  /**
+   * Verdict.
+   */
+  gate: RagEvalGate;
 };
 export type ArtifactChunk = {
   /**
