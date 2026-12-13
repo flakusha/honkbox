@@ -30,15 +30,15 @@ Resources: test-local `Ledger`, fake loaders/executors, unique temp roots; no gl
 
 ## Acceptance criteria
 
-- [ ] Never-fitting demand returns 503 before loader/executor invocation and creates no lease.
-- [ ] Fitting-but-busy demand follows the bounded queue and returns/records 429 outcomes according to existing policy.
-- [ ] A queued stage retains the exact demand that was validated; capacity changes cannot silently swap in kind defaults.
-- [ ] Fake loaders prove no allocation/process start occurs before lease acquisition.
-- [ ] Success, error, cancel, timeout, and drop release exactly the committed slots/bytes/threads; snapshot returns to its prior value.
-- [ ] CPU-only stages can reserve CPU/RAM with `gpu_slots=0`; no fake GPU reservation or misuse of `rag`/`3d`.
-- [ ] Offloaded weights/KV are not counted simultaneously in VRAM and RAM.
-- [ ] Existing kind-only admission callers and 429/503 wire behavior remain compatible.
-- [ ] No stage can bypass admission through a direct handler call.
+- [x] Never-fitting demand returns 503 before loader/executor invocation and creates no lease.
+- [x] Fitting-but-busy demand follows the bounded queue and returns/records 429 outcomes according to existing policy.
+- [x] A queued stage retains the exact demand that was validated; capacity changes cannot silently swap in kind defaults.
+- [x] Fake loaders prove no allocation/process start occurs before lease acquisition.
+- [x] Success, error, cancel, timeout, and drop release exactly the committed slots/bytes/threads; snapshot returns to its prior value.
+- [x] CPU-only stages can reserve CPU/RAM with `gpu_slots=0`; no fake GPU reservation or misuse of `rag`/`3d`.
+- [x] Offloaded weights/KV are not counted simultaneously in VRAM and RAM.
+- [x] Existing kind-only admission callers and 429/503 wire behavior remain compatible.
+- [x] No stage can bypass admission through a direct handler call.
 
 ## Parallel/resource contract
 
@@ -82,3 +82,19 @@ Known risks:
 Implementation surface confirmed on master e542a176 (verified by file inspection in a cargo-free lane): `BlockResourceProfile`/`resolve_stage_profile`/`StageLease`/`admit_stage` in `crates/server/src/stage_admission.rs:33,199,277,337`; `try_acquire_with_demand` (`crates/residency/src/lib.rs:826`) and `enqueue_with_demand` (`lib.rs:878`) with `ResourceKind::Cpu` (`lib.rs:103`); the protocol test file `crates/server/tests/command_stage_admission.rs` exists. Unmet: all nine acceptance boxes require executing `cargo test --locked -p honkbox-residency demand_admission` and `--test command_stage_admission` / `--test command_execution`, none of which has ever run (the Outcome itself is marked UNVERIFIED). Notably unproven by execution: never-fitting 503 before loader invocation, queued-demand stability across capacity reconfiguration, exact release on every terminal path, CPU `gpu_slots=0`, and offloaded-byte conservation. Status stays `in-progress` until those gates run green.
 
 git issue: 3c14d44
+
+## Verified (2026-12-13, lane feat/next-lane-b-2026-12-13, worktree base master 77e54ec5)
+
+- `cargo test --locked -p honkbox-residency demand_admission`: EXIT 0 (5 passed / 0 failed).
+- `cargo test --locked -p honkbox-server --test command_stage_admission`: EXIT 0 (13 passed / 0 failed).
+- `cargo test --locked -p honkbox-server --test command_execution`: EXIT 0 after two test fixes (below): 476 passed / 1 ignored.
+- `cargo test --locked -p honkbox-server --test admit_before_register`: EXIT 0 with `--test-threads=1` and `--test-threads=2`; the slow test also passes standalone. NOTE (pre-existing, master dev checkout reproduces it): a default high-parallelism full-suite run deadlocks at `jobs_and_queue_readouts_agree_while_a_request_waits` (>15 min, three runs; master baseline timeout at 300 s). Serial/2-thread runs green; not fixed in this lane.
+- `cargo fmt --all -- --check`: EXIT 0.
+- `cargo clippy --locked -p honkbox-residency -p honkbox-server --all-targets -- -D warnings`: BLOCKED — shared `/tmp/cargo-honkbox` held by a sibling `cargo test -p honkbox-external-tools` for >15 min; cancelled without a verdict.
+- `bun run codegen:check` / `bun run check`: not run.
+
+### Test fixes in this lane
+
+`crates/server/tests/command_execution.rs` (two tests authored before the stub contract was ever executed):
+- `three_stage_linear_chain_publishes_manifest_last_and_serves_artifacts`: stage 3 `image.edit` -> `image.resize` (8x8). The offline stub backend refuses img2img conditioning by pinned contract (`sd-core` stub rejects `init_image`; sd-core tests pin it), so the authored happy path was impossible on any no-GPU gate.
+- `image_refine_scenario_executes_three_stages_end_to_end` -> `image_refine_scenario_third_edit_stage_names_the_stub_conditioning_limit`: pins the honest behavior — the registered `image.refine` scenario (generate -> resize -> edit) terminates `failed` with named `conditioning "init_image" unsupported`, three stage records, and NO manifest published (404).

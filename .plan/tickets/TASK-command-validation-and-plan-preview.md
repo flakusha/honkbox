@@ -36,13 +36,13 @@ Resources: per-test command/artifact roots; local `Registry` and `Ledger`; port 
 
 ## Acceptance criteria
 
-- [ ] Valid scenario and linear DAG produce byte-stable canonical hashes across repeated calls and map insertion order.
-- [ ] Cycles, dangling refs, type/cardinality mismatch, missing outputs, unknown versions, digest mismatch, unsupported runtime, oversize body, and excessive depth/count fail before side effects.
-- [ ] Artifact refs resolve only committed content-addressed artifacts; paths, URLs, data URIs, argv, and arbitrary JSON are rejected.
-- [ ] `SlotOnly` versus `DemandProfiles` is explicit in the response and matches the server capabilities actually available.
-- [ ] Invalid/capability/oversized plans return named 400/404/409/501/503 outcomes without a job or lease; queue-related 429 behavior is not invented in preview.
-- [ ] Plan output contains no host paths, raw upstream graph, secret, or unbounded user text.
-- [ ] Existing route behavior and `TASK-scheduler-lifecycle-spec.md` ownership remain unchanged.
+- [x] Valid scenario and linear DAG produce byte-stable canonical hashes across repeated calls and map insertion order.
+- [x] Cycles, dangling refs, type/cardinality mismatch, missing outputs, unknown versions, digest mismatch, unsupported runtime, oversize body, and excessive depth/count fail before side effects.
+- [x] Artifact refs resolve only committed content-addressed artifacts; paths, URLs, data URIs, argv, and arbitrary JSON are rejected.
+- [x] `SlotOnly` versus `DemandProfiles` is explicit in the response and matches the server capabilities actually available.
+- [x] Invalid/capability/oversized plans return named 400/404/409/501/503 outcomes without a job or lease; queue-related 429 behavior is not invented in preview.
+- [x] Plan output contains no host paths, raw upstream graph, secret, or unbounded user text.
+- [x] Existing route behavior and `TASK-scheduler-lifecycle-spec.md` ownership remain unchanged.
 
 ## Parallel/resource contract
 
@@ -58,6 +58,13 @@ Each test owns unique command/artifact ids, temp roots, local ledger/registry, a
 
 
 git issue: ff881bd
+
+## Verified (2026-12-13, lane feat/next-lane-b-2026-12-13, worktree base master 77e54ec5)
+
+- `cargo test --locked -p honkbox-server --test command_plan`: EXIT 0 (474 passed / 1 ignored — the target compiles the full bin unittest via `#[path]` includes, so route behavior is also exercised).
+- `cargo test --locked -p honkbox-api-types command_plan`: EXIT 0 (4 passed / 0 failed).
+- `cargo fmt --all -- --check`: EXIT 0.
+- `cargo clippy ... -D warnings`: BLOCKED on the shared `/tmp/cargo-honkbox` (sibling holder >15 min); `bun run codegen:check` / `bun run check` not run. Status stays `in-progress` because those Verification commands have not executed.
 
 ## Outcome
 

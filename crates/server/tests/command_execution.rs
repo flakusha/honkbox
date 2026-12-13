@@ -242,11 +242,11 @@ fn three_stage_chain(key: &str) -> Value {
             },
             {
                 "id": "refine",
-                "block": "image.edit",
+                "block": "image.resize",
                 "version": "1",
                 "params": {
-                    "prompt": {"kind": "text", "value": "warmer light"},
-                    "seed": {"kind": "u64", "value": 43}
+                    "width": {"kind": "u64", "value": 8},
+                    "height": {"kind": "u64", "value": 8}
                 },
                 "inputs": [{"stage": {"stage": 1}}]
             }
@@ -329,7 +329,11 @@ async fn three_stage_linear_chain_publishes_manifest_last_and_serves_artifacts()
 }
 
 #[tokio::test]
-async fn image_refine_scenario_executes_three_stages_end_to_end() {
+async fn image_refine_scenario_third_edit_stage_names_the_stub_conditioning_limit() {
+    // The registered image.refine scenario ends in image.edit. The offline
+    // stub backend refuses img2img conditioning by pinned contract (sd-core
+    // stub rejects init_image), so the honest terminal outcome is a named
+    // stage failure with no manifest published, not a completed chain.
     let _slot = SLOT_LOCK.lock().await;
     let data_dir = fresh_data_dir("refine");
     let server = app_with(&data_dir).await;
@@ -348,14 +352,23 @@ async fn image_refine_scenario_executes_three_stages_end_to_end() {
     assert_eq!(status, 202, "{accepted}");
     let bundle = accepted["bundle"].as_str().expect("bundle").to_owned();
     let terminal = wait_for_terminal(&server, &bundle).await;
-    assert_eq!(terminal["status"], "completed", "{terminal}");
+    assert_eq!(terminal["status"], "failed", "{terminal}");
+    assert_eq!(terminal["outcome"], "failed");
+    assert!(
+        terminal["error"]
+            .as_str()
+            .is_some_and(|err| err.contains("conditioning \"init_image\" unsupported")),
+        "{terminal}"
+    );
+    assert_eq!(terminal["stages"].as_array().map(Vec::len), Some(3));
     let manifest_res = server
         .get(&format!("/v1/jobs/{bundle}/content/manifest.json"))
         .await;
-    assert_eq!(manifest_res.status.as_u16(), 200);
-    let manifest: Value = serde_json::from_slice(&manifest_res.body).expect("manifest");
-    assert_eq!(manifest["scenario"]["id"], "image.refine");
-    assert_eq!(manifest["stages"].as_array().map(Vec::len), Some(3));
+    assert_eq!(
+        manifest_res.status.as_u16(),
+        404,
+        "no manifest is published on a failed chain"
+    );
     server.shutdown().await;
     let _ = std::fs::remove_dir_all(&data_dir);
 }

@@ -42,3 +42,9 @@ Per-gate results (run 2026-12-05, worktree `feat/p3-editor-media`,
   scope; sidecar already records source `sha256`).
 
 Finalization: `giwt commit-wt feat/p3-editor-media --no-verify` per ticket.
+
+## Verified (2026-12-13, lane feat/next-lane-b-2026-12-13, worktree base master 77e54ec5)
+
+- `cargo test --locked -p honkbox-server --test svg_rejections`: EXIT 0 (474 passed / 1 ignored — the five previously-UNVERIFIED HTTP-layer rejection pins now executed; the target compiles the full bin unittest via `#[path]` includes).
+- `cargo fmt --all -- --check`: EXIT 0.
+- Still unmet (unchanged): the `resolution` knob and raw-SVG-blob-in-bundle pieces remain unimplemented, so Status stays `in-progress`.

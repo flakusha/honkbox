@@ -46,3 +46,9 @@ engine_bundle_verify` (+ `-- --ignored` with `godot` on PATH for the live
 import), `bun run check`. Risks: minimal-GLB import success and
 `gltf-transform`/Godot CLI flag spellings assumed from docs, not observed;
 no RenPy/SDK pinning here (external to honkbox per the ticket).
+
+## Verified (2026-12-13, lane feat/next-lane-b-2026-12-13, worktree base master 77e54ec5)
+
+- `cargo test --locked -p honkbox-server --test engine_bundle_verify`: EXIT 0 (11 passed / 2 ignored; the ignored tests are the opt-in live `godot --headless` import and external-engine checks, still requiring pinned SDKs per the ticket).
+- `cargo fmt --all -- --check`: EXIT 0.
+- No acceptance box ticked: live-engine acceptance (Godot import verdict, RenPy pinned-SDK distribute, gltf-transform validate) remains external to honkbox and unexecuted here.
