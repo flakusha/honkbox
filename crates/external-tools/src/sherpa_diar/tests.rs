@@ -115,7 +115,14 @@ fn a_fake_adapter_round_trips_into_the_sidecar() {
     );
     let config = write_config("roundtrip", r#"{"cluster": "cosine"}"#);
     std::fs::write(dir.join("clip.wav"), b"fake wav bytes").expect("wav");
-    let result = diarize(&bin, &dir, &config, Path::new("clip.wav")).expect("run");
+    let result = diarize(
+        &bin,
+        &dir,
+        &config,
+        Path::new("clip.wav"),
+        &AtomicBool::new(false),
+    )
+    .expect("run");
     assert_eq!(result.engine_id, ENGINE_ID);
     assert_eq!(result.config_hash, config_identity(&config).expect("hash"));
     assert_eq!(result.speakers, vec!["speaker_1", "speaker_0"]);
@@ -144,8 +151,43 @@ fn a_failing_adapter_is_a_named_failure() {
     let dir = scratch("failing");
     let bin = fake_binary("failing", "#!/bin/sh\necho 'model missing' >&2\nexit 3\n");
     let config = write_config("failing", "{}");
-    let err = diarize(&bin, &dir, &config, Path::new("clip.wav")).expect_err("named");
+    let err = diarize(
+        &bin,
+        &dir,
+        &config,
+        Path::new("clip.wav"),
+        &AtomicBool::new(false),
+    )
+    .expect_err("named");
     assert!(matches!(err, SherpaDiarError::Failed(3)), "{err}");
+}
+
+#[cfg(unix)]
+#[test]
+fn cancelling_a_hanging_adapter_returns_far_before_the_deadline() {
+    // Sleeper that never reads the marker: only the wired cancel flag
+    // (kill-on-cancel) stops it well before the 120 s deadline.
+    let dir = scratch("cancel");
+    let bin = fake_binary("cancel", "#!/bin/sh\nexec sleep 30\n");
+    let config = write_config("cancel", "{}");
+    let flag = std::sync::Arc::new(AtomicBool::new(false));
+    let writer = flag.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(120));
+        writer.store(true, Ordering::Release);
+    });
+    let started = Instant::now();
+    let err = diarize(&bin, &dir, &config, Path::new("clip.wav"), &flag).expect_err("cancelled");
+    let elapsed = started.elapsed();
+    assert!(
+        matches!(err, SherpaDiarError::Failed(_)),
+        "{err} after {elapsed:?}"
+    );
+    assert!(dir.join("cancel").is_file(), "marker still written");
+    assert!(
+        elapsed < Duration::from_secs(5),
+        "cancel must kill fast, not at the deadline: {elapsed:?}"
+    );
 }
 
 #[test]
@@ -153,7 +195,14 @@ fn a_missing_adapter_is_a_process_error() {
     let dir = scratch("missing");
     let config = write_config("missing", "{}");
     let bin = dir.join("no-such-adapter");
-    let err = diarize(&bin, &dir, &config, Path::new("clip.wav")).expect_err("named");
+    let err = diarize(
+        &bin,
+        &dir,
+        &config,
+        Path::new("clip.wav"),
+        &AtomicBool::new(false),
+    )
+    .expect_err("named");
     assert!(
         matches!(err, SherpaDiarError::Process(ProcessError::Unavailable(_))),
         "{err}"
@@ -167,8 +216,14 @@ fn a_missing_adapter_is_a_process_error() {
 fn live_adapter_round_trip() {
     let dir = scratch("live");
     let config = write_config("live", "{}");
-    let result =
-        diarize(&adapter(), &dir, &config, Path::new("bounded-sample.wav")).expect("live run");
+    let result = diarize(
+        &adapter(),
+        &dir,
+        &config,
+        Path::new("bounded-sample.wav"),
+        &AtomicBool::new(false),
+    )
+    .expect("live run");
     let path = write_sidecar(&dir, &result).expect("sidecar");
     println!("sidecar: {}", path.display());
 }

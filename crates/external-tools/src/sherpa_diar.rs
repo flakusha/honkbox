@@ -19,6 +19,7 @@
 
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -189,12 +190,15 @@ pub fn parse_output(stdout: &str) -> Result<(Option<String>, Vec<DiarSegment>), 
 
 /// Run the adapter once under the supervisor and assemble the result. The
 /// config hash is taken from the file bytes before the process starts, so a
-/// cancelled run still records the identity it would have carried.
+/// cancelled run still records the identity it would have carried. Setting
+/// `cancel` writes the `cancel` marker in `cwd` and terminates the adapter
+/// process group promptly (kill-on-cancel), not at the deadline.
 pub fn diarize(
     binary: &Path,
     cwd: &Path,
     config: &Path,
     wav: &Path,
+    cancel: &AtomicBool,
 ) -> Result<SherpaDiarization, SherpaDiarError> {
     let config_hash = config_identity(config)?;
     let started = Instant::now();
@@ -203,10 +207,9 @@ pub fn diarize(
         args: diarize_args(config, wav),
         cwd: cwd.to_path_buf(),
         deadline: DEFAULT_DEADLINE,
-        cancel: None,
+        cancel: Some(cwd.join("cancel")),
     };
-    let result = run_process(&req, &std::sync::atomic::AtomicBool::new(false))
-        .map_err(SherpaDiarError::Process)?;
+    let result = run_process(&req, cancel).map_err(SherpaDiarError::Process)?;
     if !result.ok() {
         return Err(SherpaDiarError::Failed(result.status.unwrap_or(-1)));
     }

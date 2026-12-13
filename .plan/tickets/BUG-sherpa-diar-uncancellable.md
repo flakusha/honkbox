@@ -1,6 +1,7 @@
 # BUG: sherpa_diar passes a hard-false cancel flag; diarization is supervisor-uncancellable
 
-Status: proposed
+Status: done (2026-12-13)
+- Verified: `cargo test --locked -p honkbox-external-tools` (207 passed / 0 failed, 13 ignored, incl. new `cancelling_a_hanging_adapter_returns_far_before_the_deadline`); `cargo clippy --locked -p honkbox-external-tools --all-targets -- -D warnings` 0; `cargo fmt --check -p honkbox-external-tools` 0; `bun run plan:index:validate` PASS.
 Priority: P2
 Epic: epic-external-tools
 Owner: unassigned
