@@ -145,7 +145,8 @@ pub(crate) fn mints_read_credential(method: &salvo::http::Method, path: &str) ->
 
 /// Route-family → required scope. Admin families are checked first for every
 /// verb, then all non-GET verbs are writes, then GET is a read. Family-level
-/// only: no per-route special cases.
+/// only: no per-route special cases. Destructive model verbs (delete, unload)
+/// are admin on both the v1 and the llama-swap-compat surfaces.
 pub(crate) fn required_scope(method: &salvo::http::Method, path: &str) -> &'static str {
     if path.starts_with("/v1/downloads")
         || path.starts_with("/v1/external-tools")
@@ -153,7 +154,8 @@ pub(crate) fn required_scope(method: &salvo::http::Method, path: &str) -> &'stat
         || path == "/v1/models/import"
         || path.starts_with("/api/config")
         || path.starts_with("/v1/config")
-        || (method == salvo::http::Method::DELETE && path.starts_with("/v1/models/"))
+        || (path.starts_with("/v1/models/")
+            && (method == salvo::http::Method::DELETE || path.ends_with("/unload")))
         || path.starts_with("/api/models/unload")
     {
         return "admin";

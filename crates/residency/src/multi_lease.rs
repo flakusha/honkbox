@@ -195,7 +195,7 @@ impl Ledger {
 
 #[cfg(test)]
 mod tests {
-    use super::super::Committed;
+    use super::super::{AcquireError, Committed, DeviceSlot, LedgerConfig};
     use super::*;
 
     fn members() -> [Member; 3] {
@@ -268,5 +268,43 @@ mod tests {
             })
         );
         assert_eq!(ledger.resource_snapshot().committed.gpu_slots, 0);
+    }
+
+    #[test]
+    fn joint_gpu_grant_never_double_books_a_device() {
+        let gpu = [Member {
+            kind: ResourceKind::Llm,
+            demand: Demand {
+                gpu_slots: 1,
+                ..Demand::default()
+            },
+        }];
+        // Multi-device inventory: joint GPU admission is not device-aware,
+        // so it refuses rather than let a later pick double-book a device.
+        let ledger = Ledger::with_devices(
+            LedgerConfig::new(),
+            vec![DeviceSlot::single(0), DeviceSlot::single(1)],
+        );
+        assert_eq!(ledger.try_acquire_joint(&gpu).err(), Some(JointError::Busy));
+        assert!(
+            ledger
+                .devices()
+                .iter()
+                .all(|slot| slot.committed_gpu_slots == 0 && slot.running_leases == 0)
+        );
+
+        // Single-device inventory: the joint grant pins device 0, and no
+        // second acquire can take that slot until the joint lease drops.
+        let single = Ledger::with_devices(LedgerConfig::new(), vec![DeviceSlot::single(0)]);
+        let joint = single.try_acquire_joint(&gpu).expect("slot free");
+        assert_eq!(
+            single.try_acquire(ResourceKind::Sd).err(),
+            Some(AcquireError::Busy)
+        );
+        let occupied = single.devices();
+        assert_eq!(occupied[0].committed_gpu_slots, 1);
+        assert_eq!(occupied[0].running_leases, 1);
+        drop(joint);
+        assert_eq!(single.devices()[0].committed_gpu_slots, 0);
     }
 }

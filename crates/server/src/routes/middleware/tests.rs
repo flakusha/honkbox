@@ -32,6 +32,23 @@ fn minting_a_read_credential_requires_read_scope() {
     assert!(!mints_read_credential(&Method::GET, "/v1/content-urls"));
     assert!(!mints_read_credential(&Method::POST, "/v1/jobs"));
 }
+
+/// Destructive model verbs are admin-gated: a read/write consumer key must
+/// never delete a model or unload a resident one, on either surface.
+#[test]
+fn destructive_model_verbs_require_admin() {
+    assert_eq!(required_scope(&Method::GET, "/v1/models"), "read");
+    assert_eq!(
+        required_scope(&Method::DELETE, "/v1/models/llm:x.gguf"),
+        "admin"
+    );
+    assert_eq!(
+        required_scope(&Method::POST, "/v1/models/llm:x.gguf/unload"),
+        "admin"
+    );
+    assert_eq!(required_scope(&Method::POST, "/api/models/unload"), "admin");
+    assert_eq!(required_scope(&Method::POST, "/v1/chat"), "write");
+}
 /// HS256 helper: config pinning `secret_env` to a per-test env NAME
 /// (parallel-safe: `ENV_OVERRIDES` is keyed by name) plus optional
 /// `iss`/`aud` pins.

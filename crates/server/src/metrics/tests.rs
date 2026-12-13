@@ -9,6 +9,17 @@ fn slots_map_known_and_unknown() {
     assert_eq!(code_slot(418), CODES.len());
 }
 
+/// The job-content mount is a template route: the ULID and the file name
+/// must never reach a label, and a nested name is not a content hit.
+#[test]
+fn route_label_templates_job_content_paths() {
+    assert_eq!(
+        route_label("/v1/jobs/01JABCDEFGHJKMNPQRSTVWXYZ00/content/a.png"),
+        "/v1/jobs/{id}/content/{name}"
+    );
+    assert_eq!(route_label("/v1/jobs/01J/content/a/b.png"), "other");
+}
+
 /// Numeric tail of the first exposition line with the given prefix.
 fn series_value(body: &str, prefix: &str) -> u64 {
     body.lines()

@@ -205,6 +205,31 @@ fn assert_no_files(dir: &std::path::Path) {
     }
 }
 
+/// A read/write key is 403 (`insufficient_scope` naming `admin`) on every
+/// destructive model verb, on both the v1 and the compat surfaces.
+async fn assert_destructive_model_verbs_forbidden(server: &TestServer) {
+    for (method, path) in [
+        ("DELETE", "/v1/models/llm:any.gguf"),
+        ("POST", "/v1/models/llm:any.gguf/unload"),
+        ("POST", "/api/models/unload"),
+    ] {
+        let request = if method == "DELETE" {
+            TestServer::client().delete(server.url(path))
+        } else {
+            TestServer::client().post(server.url(path))
+        };
+        let request = request.header("authorization", format!("Bearer {RW_KEY}"));
+        let response = server.request(request).await;
+        let status = response.status;
+        let body = response.text();
+        assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path}: {body}");
+        assert!(
+            body.contains("insufficient_scope") && body.contains("admin"),
+            "{method} {path}: {body}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn downloads_reject_missing_invalid_and_non_admin_scopes() {
     let dir = std::env::temp_dir().join(format!("hb-dl-auth-scopes-{}", std::process::id()));
@@ -267,6 +292,8 @@ async fn downloads_reject_missing_invalid_and_non_admin_scopes() {
         response.text()
     );
     assert_zero_disk_and_registry(&app, &root);
+
+    assert_destructive_model_verbs_forbidden(&server).await;
 
     // Admin scope passes the bearer layer on read AND write verbs.
     let (status, _) = get(

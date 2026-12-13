@@ -125,3 +125,38 @@ fn a_grandchild_holding_the_pipe_cannot_hang_past_the_deadline() {
         "deadline+grace+bounded-join must bound the run: {elapsed:?}"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn a_child_writing_past_pipe_capacity_still_completes() {
+    // 1 MiB is far past the OS pipe buffer: without the drain threads the
+    // child would block in write() and never exit before the deadline.
+    let (bin, root) = fake("pipe-capacity", "#!/bin/sh\nyes | head -c 1048576\n");
+    let result = run(
+        &request(bin, root, Duration::from_secs(10)),
+        &AtomicBool::new(false),
+    )
+    .expect("supervised run");
+    assert!(!result.timed_out, "{result:?}");
+    assert_eq!(result.stdout.len(), 1_048_576);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_child_ignoring_sigterm_still_returns_bounded_after_the_deadline() {
+    // SIG_IGN survives `exec`, so the sleeper ignores TERM; only the grace
+    // expiry + SIGKILL can end it. The run must still be bounded.
+    let (bin, root) = fake("ignore-term", "#!/bin/sh\ntrap '' TERM\nexec sleep 30\n");
+    let started = Instant::now();
+    let result = run(
+        &request(bin, root, Duration::from_millis(250)),
+        &AtomicBool::new(false),
+    )
+    .expect("supervised run");
+    let elapsed = started.elapsed();
+    assert!(result.timed_out, "{result:?}");
+    assert!(
+        elapsed < Duration::from_secs(15),
+        "deadline+grace+kill must bound a TERM-ignoring child: {elapsed:?}"
+    );
+}
