@@ -466,7 +466,10 @@ async fn failed_stage_releases_lease_and_yields_publication_incomplete() {
     let calls = Arc::new(AtomicUsize::new(0));
     let pipeline = Arc::new(HookPipeline {
         calls: Arc::clone(&calls),
-        fail_on_call: Some(1), // fail on stage 2 (edit) after stage 0 + 1 ran
+        // Fail the first (and only) pipeline call: stage 0 is the sole
+        // `image.generate`; the resize stages run ImageOpCommand ops and
+        // never reach the SdPipeline, so there is no later call to fail on.
+        fail_on_call: Some(0),
         cancel_after_call: None,
         cancel_in_call: None,
     });
