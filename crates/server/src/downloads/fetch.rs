@@ -217,7 +217,7 @@ async fn commit(job: &Job, part: &Path, verified: Option<String>) -> Outcome {
         let _ = tokio::fs::remove_file(with_suffix(&job.target, ARTIFACT_META_SUFFIX)).await;
         return Outcome::AlreadyPresent;
     }
-    if let Err(err) = tokio::fs::rename(part, &job.target).await {
+    if let Err(err) = commit_rename(part, &job.target, sync_directory).await {
         return Outcome::failed(format!("commit rename failed: {err}"));
     }
     let _ = tokio::fs::remove_file(with_suffix(&job.target, META_SUFFIX)).await;
@@ -230,6 +230,40 @@ async fn commit(job: &Job, part: &Path, verified: Option<String>) -> Outcome {
         }
     }
     Outcome::Done
+}
+
+/// Rename the fetched `.part` into place, then flush the target directory's
+/// entry so the rename itself survives a crash (the bytes were already
+/// fsynced). The flush is best-effort: the file is committed, so a flush
+/// failure is logged, never reported as a failed download (mirrors
+/// `jobs::write_atomic` / BUG-jobs-fsync-dir-windows).
+async fn commit_rename(
+    part: &Path,
+    target: &Path,
+    dir_sync: fn(&Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    tokio::fs::rename(part, target).await?;
+    if let Some(dir) = target.parent() {
+        let dir = dir.to_path_buf();
+        match tokio::task::spawn_blocking(move || dir_sync(&dir)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => tracing::warn!(%err, "commit directory flush failed"),
+            Err(err) => tracing::warn!(%err, "commit directory flush task failed"),
+        }
+    }
+    Ok(())
+}
+
+/// Directory-entry flush: Unix can open and sync a directory; elsewhere
+/// (Windows) this is a no-op.
+#[cfg(unix)]
+fn sync_directory(dir: &Path) -> std::io::Result<()> {
+    std::fs::File::open(dir)?.sync_all()
+}
+
+#[cfg(not(unix))]
+fn sync_directory(_dir: &Path) -> std::io::Result<()> {
+    Ok(())
 }
 
 /// Terminal tail of a fetched stream: fsync, checksum enforcement (only
@@ -480,4 +514,64 @@ async fn fetch_attempt(
         negotiated.total,
     )
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use std::sync::Mutex;
+
+    static FLUSHED: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+    fn scratch(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("honkbox-fetch-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("scratch dir created");
+        dir
+    }
+
+    #[allow(clippy::unnecessary_wraps)]
+    fn recording(dir: &Path) -> std::io::Result<()> {
+        *FLUSHED.lock().expect("flush lock") = Some(dir.to_path_buf());
+        Ok(())
+    }
+
+    fn failing(_dir: &Path) -> std::io::Result<()> {
+        Err(std::io::Error::other("simulated dir flush failure"))
+    }
+
+    #[tokio::test]
+    async fn commit_rename_flushes_the_target_directory() {
+        let dir = scratch("flush");
+        let part = dir.join("model.gguf.part");
+        let target = dir.join("model.gguf");
+        std::fs::write(&part, b"weights").expect("part written");
+
+        commit_rename(&part, &target, recording)
+            .await
+            .expect("commit");
+
+        assert_eq!(std::fs::read(&target).expect("committed"), b"weights");
+        assert_eq!(
+            FLUSHED.lock().expect("flush lock").as_deref(),
+            Some(dir.as_path())
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn commit_rename_tolerates_a_directory_flush_failure() {
+        let dir = scratch("flush-fail");
+        let part = dir.join("model.gguf.part");
+        let target = dir.join("model.gguf");
+        std::fs::write(&part, b"weights").expect("part written");
+
+        commit_rename(&part, &target, failing)
+            .await
+            .expect("a committed file is never reported as failed");
+
+        assert!(target.is_file());
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }
