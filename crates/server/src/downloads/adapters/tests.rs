@@ -263,16 +263,28 @@ fn tree_filter_maps_confined_local_paths() {
 }
 
 #[test]
-fn lfs_sha_and_size_extract_from_siblings() {
+fn lfs_digest_and_size_extract_from_siblings() {
     let sibling = serde_json::json!({
         "rfilename": "m.gguf",
         "size": 10,
         "lfs": {"sha256": "a".repeat(64), "size": 99}
     });
     let want_sha = "a".repeat(64);
-    assert_eq!(hf_lfs_sha(&sibling).as_deref(), Some(want_sha.as_str()));
+    assert_eq!(hf_lfs_digest(&sibling).as_deref(), Some(want_sha.as_str()));
     assert_eq!(hf_sibling_size(&sibling), Some(10));
+    // Some repos publish only the git-lfs object id (also a sha256).
+    let oid_only = serde_json::json!({
+        "rfilename": "o.gguf",
+        "lfs": {"oid": "b".repeat(64), "size": 7}
+    });
+    let want_oid = "b".repeat(64);
+    assert_eq!(hf_lfs_digest(&oid_only).as_deref(), Some(want_oid.as_str()));
+    assert_eq!(hf_sibling_size(&oid_only), Some(7));
+    // `sha256` wins when both spellings are present.
+    let both = serde_json::json!({"lfs": {"sha256": "c".repeat(64), "oid": "d".repeat(64)}});
+    let want_both = "c".repeat(64);
+    assert_eq!(hf_lfs_digest(&both).as_deref(), Some(want_both.as_str()));
     let plain = serde_json::json!({"rfilename": "c.json"});
-    assert_eq!(hf_lfs_sha(&plain), None);
+    assert_eq!(hf_lfs_digest(&plain), None);
     assert_eq!(hf_sibling_size(&plain), None);
 }

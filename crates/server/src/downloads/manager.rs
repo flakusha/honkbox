@@ -518,7 +518,7 @@ impl DownloadManager {
                     revision.as_deref(),
                     &repo_path,
                 )
-                .await;
+                .await?;
                 if let Some(published) = info.as_ref().and_then(|i| i.sha256.clone()) {
                     match &expected {
                         Some(want) if *want != published => {
@@ -958,7 +958,7 @@ impl DownloadManager {
                 Some((
                     rel,
                     adapters::hf_sibling_size(sibling),
-                    adapters::hf_lfs_sha(sibling),
+                    adapters::hf_lfs_digest(sibling),
                 ))
             })
             .collect())
@@ -1090,61 +1090,52 @@ impl DownloadManager {
 }
 
 /// Fetch the HF repo metadata and return the file's published digest and
-/// size when the API reports them. Absent/unavailable metadata never fails
-/// the plan — the checksum policy is "enforce when the source provides one"
-/// (a caller-supplied digest is enforced regardless).
+/// size when the API reports them. Metadata that is UNAVAILABLE (HTTP
+/// error, network error, undecodable body) FAILS the plan: a download must
+/// never silently degrade to unverified. Metadata that is available but
+/// publishes no digest for the file yields `Ok(None)` and proceeds
+/// unverified under the existing vocabulary (`digest_source: None`).
 async fn hf_sibling_info(
     client: &reqwest::Client,
     api_base: &str,
     repo: &str,
     revision: Option<&str>,
     file: &str,
-) -> Option<SiblingInfo> {
+) -> Result<Option<SiblingInfo>, EnqueueError> {
     let url = match revision {
         Some(rev) => format!("{api_base}/{repo}/revision/{rev}?blobs=true"),
         None => format!("{api_base}/{repo}?blobs=true"),
     };
-    let response = match client.get(&url).timeout(METADATA_TIMEOUT).send().await {
-        Ok(response) if response.status().is_success() => response,
-        Ok(response) => {
-            tracing::warn!(
-                %repo,
-                status = %response.status(),
-                "HF metadata unavailable; downloading without checksum"
-            );
-            return None;
-        }
-        Err(err) => {
-            tracing::warn!(%repo, %err, "HF metadata lookup failed; downloading without checksum");
-            return None;
-        }
-    };
-    let body: serde_json::Value = match response.json().await {
-        Ok(body) => body,
-        Err(err) => {
-            tracing::warn!(%repo, %err, "HF metadata decode failed; downloading without checksum");
-            return None;
-        }
-    };
-    let sibling = body
+    let response = client
+        .get(&url)
+        .timeout(METADATA_TIMEOUT)
+        .send()
+        .await
+        .map_err(|err| EnqueueError::Metadata(format!("HF metadata lookup failed: {err}")))?;
+    if !response.status().is_success() {
+        return Err(EnqueueError::Metadata(format!(
+            "HF metadata lookup failed: HTTP {}",
+            response.status()
+        )));
+    }
+    let body: serde_json::Value = response
+        .json()
+        .await
+        .map_err(|err| EnqueueError::Metadata(format!("HF metadata decode failed: {err}")))?;
+    let Some(sibling) = body
         .get("siblings")
         .and_then(serde_json::Value::as_array)
         .and_then(|siblings| {
             siblings
                 .iter()
                 .find(|s| s.get("rfilename").and_then(serde_json::Value::as_str) == Some(file))
-        })?;
-    let sha256 = sibling
-        .pointer("/lfs/sha256")
-        .and_then(serde_json::Value::as_str)
-        .map(str::to_owned);
-    let size = sibling
-        .get("size")
-        .and_then(serde_json::Value::as_u64)
-        .or_else(|| {
-            sibling
-                .pointer("/lfs/size")
-                .and_then(serde_json::Value::as_u64)
-        });
-    Some(SiblingInfo { sha256, size })
+        })
+    else {
+        // Metadata is available; it simply publishes nothing for this file.
+        return Ok(None);
+    };
+    Ok(Some(SiblingInfo {
+        sha256: adapters::hf_lfs_digest(sibling),
+        size: adapters::hf_sibling_size(sibling),
+    }))
 }

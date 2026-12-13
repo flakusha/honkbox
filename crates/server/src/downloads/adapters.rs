@@ -407,12 +407,19 @@ pub(super) fn resolve_prestaged(
     })
 }
 
-/// Extract the LFS `sha256` from one HF tree-API sibling entry.
+/// Extract the published LFS digest from one HF tree-API sibling entry:
+/// the API reports it as `lfs.sha256` on most repos and `lfs.oid` (the
+/// git-lfs object id, a sha256 of the content) on others.
 #[must_use]
-pub(super) fn hf_lfs_sha(sibling: &serde_json::Value) -> Option<String> {
+pub(super) fn hf_lfs_digest(sibling: &serde_json::Value) -> Option<String> {
     sibling
         .pointer("/lfs/sha256")
         .and_then(serde_json::Value::as_str)
+        .or_else(|| {
+            sibling
+                .pointer("/lfs/oid")
+                .and_then(serde_json::Value::as_str)
+        })
         .map(str::to_owned)
 }
 

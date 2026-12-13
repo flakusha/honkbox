@@ -759,3 +759,114 @@ async fn prepare_gate_refuses_downloading_slug_before_any_job() {
     server_app.shutdown().await;
     std::fs::remove_dir_all(&root).ok();
 }
+
+/// An unavailable HF metadata call FAILS the enqueue with the named
+/// `Metadata` class instead of silently proceeding unverified.
+#[tokio::test]
+async fn hf_metadata_unavailable_fails_enqueue() {
+    let root = temp_root("hf-meta-unavailable");
+    let server = MockServer::new(|_| MockResponse {
+        status: 500,
+        body: b"boom".to_vec(),
+    });
+    let mut dl = downloads::DownloadManager::new_for_fixture(Some(root.join("models")))
+        .expect("download manager");
+    downloads::DownloadManager::set_hf_fixture_base(&mut dl, Some(server.base.clone()));
+    let mgr = Arc::new(dl);
+    let mut request = llm_request(String::new());
+    request.repo = Some("owner/repo".to_owned());
+    request.file = Some("m.gguf".to_owned());
+    request.provider = Some(honkbox_api_types::DownloadProvider::Hf);
+    request.url = None;
+    let err = mgr.enqueue(request).await.expect_err("metadata 500 fails");
+    assert!(
+        matches!(err, downloads::EnqueueError::Metadata(_)),
+        "want named metadata class, got {err:?}"
+    );
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// Metadata that is available but publishes no digest proceeds unverified:
+/// `digest_source` stays `None` / `NotRequested`, distinct from unavailable.
+#[tokio::test]
+async fn hf_metadata_without_digest_proceeds_unverified() {
+    let root = temp_root("hf-meta-nodigest");
+    let server = MockServer::new(|req| {
+        if req.path.contains("/resolve/") {
+            MockResponse {
+                status: 200,
+                body: b"plain-body".to_vec(),
+            }
+        } else {
+            let meta = serde_json::json!({
+                "siblings": [{"rfilename": "m.gguf", "size": 10}]
+            });
+            MockResponse {
+                status: 200,
+                body: meta.to_string().into_bytes(),
+            }
+        }
+    });
+    let mut dl = downloads::DownloadManager::new_for_fixture(Some(root.join("models")))
+        .expect("download manager");
+    downloads::DownloadManager::set_hf_fixture_base(&mut dl, Some(server.base.clone()));
+    let mgr = Arc::new(dl);
+    let mut request = llm_request(String::new());
+    request.repo = Some("owner/repo".to_owned());
+    request.file = Some("m.gguf".to_owned());
+    request.provider = Some(honkbox_api_types::DownloadProvider::Hf);
+    request.url = None;
+    let accepted = mgr.enqueue(request).await.expect("enqueue without digest");
+    let state = wait_state(&mgr, &accepted.id, |s| s == &DownloadStatus::Done).await;
+    assert_eq!(state.digest_source, None);
+    // `NotRequested` is the DTO spelling of `None` (nothing to verify).
+    assert_eq!(state.verification_state, None);
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// A tree component whose repo publishes only `lfs.oid` carries that digest
+/// into verification (it must not land as `NotRequested`): wrong bytes fail
+/// the whole staged plan.
+#[tokio::test]
+async fn hf_tree_component_oid_digest_is_enforced() {
+    let root = temp_root("hf-tree-oid");
+    let good = gguf_bytes(b"WEIGHTS");
+    let oid = sha256_hex(&good);
+    let server = MockServer::new(move |req| {
+        if req.path.contains("/resolve/") {
+            MockResponse {
+                status: 200,
+                body: b"WRONG-BYTES".to_vec(),
+            }
+        } else {
+            let meta = serde_json::json!({
+                "siblings": [{
+                    "rfilename": "weights/model.gguf",
+                    "size": good.len(),
+                    "lfs": {"oid": oid, "size": good.len()}
+                }]
+            });
+            MockResponse {
+                status: 200,
+                body: meta.to_string().into_bytes(),
+            }
+        }
+    });
+    let mut dl = downloads::DownloadManager::new_for_fixture(Some(root.join("models")))
+        .expect("download manager");
+    downloads::DownloadManager::set_hf_fixture_base(&mut dl, Some(server.base.clone()));
+    let mgr = Arc::new(dl);
+    let mut request = llm_request(String::new());
+    request.repo = Some("owner/repo".to_owned());
+    request.provider = Some(honkbox_api_types::DownloadProvider::Hf);
+    request.url = None;
+    request.allow_patterns = vec!["*.gguf".to_owned()];
+    request.destination_root = Some("oid-tree".to_owned());
+    let accepted = mgr.enqueue(request).await.expect("enqueue tree");
+    let state = wait_state(&mgr, &accepted.id, |s| s == &DownloadStatus::Failed).await;
+    assert_eq!(
+        state.failure_class,
+        Some(DownloadFailureClass::ChecksumMismatch)
+    );
+    std::fs::remove_dir_all(&root).ok();
+}
