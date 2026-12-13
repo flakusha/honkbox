@@ -1,6 +1,6 @@
 # EPIC: llama.cpp Vulkan performance
 
-Status: proposed
+Status: in-progress
 Priority: P1
 Owner: unassigned
 Research: `.tmp/research/llamacpp-forks-vulkan-approach-2026-12-02.md` (§1 ranked table, §3 Vulkan-build track, §4 own-side track),

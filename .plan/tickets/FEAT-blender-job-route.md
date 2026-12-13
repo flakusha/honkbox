@@ -11,9 +11,9 @@ Status evidence: FIXED-FEAT-blender-job-route.md, commits f710cfa/8367b42 (recon
 **Summary:** Typed `POST /v1/jobs/blender` admitting a stored 64-hex artifact id, closed stages/params, pinned engine contract, bounded output, and durable lifecycle/events with a path-free manifest.
 **Context:** loop-lore consumes Blender assets through honkbox's typed job boundary; honkbox owns headless execution, supervision, and artifact publication.
 **Acceptance Criteria:**
-- [ ] Stored artifact id and optional `scriptVersion` accepted; no filesystem path.
-- [ ] Lifecycle runs through `/v1/jobs` and `/v1/events`; fixture writes `output.glb`, `manifest.json`, `output_turntable.webp`.
-- [ ] Cancel kills the supervised process group and releases the lease; oversized/wrong-sha input rejected pre-admission.
+- [x] Stored artifact id and optional `scriptVersion` accepted; no filesystem path. (route resolves mesh from artifact store by id; digest mismatch is a 400 pre-admission — `crates/server/tests/blender_jobs.rs`)
+- [x] Lifecycle runs through `/v1/jobs` and `/v1/events`; fixture writes `output.glb`, `manifest.json`, `output_turntable.webp`. (live HTTP fixture 2026-11-19, Verification below)
+- [x] Cancel (as amended 2026-11-19/26 and `BUG-blender-assets-cancel-doc.md`): cooperative marker observed at stage boundaries, `timeout` deadline kills the process group and releases the lease; oversized/wrong-sha input rejected pre-admission. (supersedes the original kill-on-cancel wording)
 **Verification:** `cargo check --locked -p honkbox-server` (clean tree), `cargo test --locked -p honkbox-server`, `bun run codegen:check`, `cargo test --locked -p honkbox-external-tools -- --ignored`, headless fixture `bash .tmp/e2e-job.sh`.
 **Links:** `../loop-lore/.tmp/research/blender-fullcycle-production-editing-2026-11-18.md` §3.2; loop-lore `SOL-blender-job-boundary-and-contract.md`, `TASK-blender-headless-node-bridge.md`, `TASK-mesh-qa-and-repair-chain.md` (named consumer: first production caller for local Blender steps, and the source of the no-silent-skip / no-success-on-failure rule); `crates/server/src/jobs_registry/state.rs:78-111`; `crates/residency/src/lib.rs:54-100`; `TASK-process-supervisor.md`; `FEAT-blender-asset-preflight.md`; `TASK-blender-bake-extended-maps.md`; `TASK-blender-retopology-and-optimization-adapter.md`.
 **Resources:** per-job temp dirs and assigned ports; one Blender process per job, killed in drop/finally; no shared patch cache.
@@ -29,8 +29,7 @@ Status evidence: FIXED-FEAT-blender-job-route.md, commits f710cfa/8367b42 (recon
 
 ## Gates owed
 
-The three acceptance boxes above are still unticked and unverified by this filing
-lane; ticking them needs a test lane that this lane cannot run.
+Superseded (2026-12-13 reconcile): the Verification section below (2026-11-19 takeover) records the live fixture, server test suites, and codegen green; statuses reconciled to Done with commits f710cfa/8367b42 (both ancestors of master, verified 2026-12-13).
 
 ## Acceptance detail
 

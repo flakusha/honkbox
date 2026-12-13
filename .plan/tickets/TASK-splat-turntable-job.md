@@ -31,6 +31,7 @@ The server job kind/route is not wired or executed; the tool exists at
   mirrors the Blender job (`output_turntable.webp` + `manifest.json`).
 
 ## Blocked
+> Superseded 2026-12-13: the block below is the dated 2026-12-05 state. The tool landed in `crates/external-tools/src/splat_turntable.rs` (see Outcome above; registry close f61dfb82, 2026-12-06); the server kind/route remains unwired per `## Remaining`. Kept as history.
 
 No code is written (2026-12-05, lane `feat/p3-comfy-media`). The driver's
 `job.cfg` and argv cannot be authored from a verified source:

@@ -17,6 +17,7 @@ Director-review round (2026-12-11) observed green in this worktree, one gate at 
 
 - `cargo test --locked -p honkbox-server --bin honkbox model_catalog` — **EXIT 0, 9 passed / 0 failed** (after the approved single `cargo clean` for a zram ENOSPC on the shared dir; rerun once post-clean, passed).
 - `cargo clippy --locked -p honkbox-server --bin honkbox -- -D warnings` — **EXIT 0** after fixing all 5 findings in the new module (dead Tag field, unused handoff helper marked reference-only, useless u32 conversion, redundant closure, truncation-safe hex digit parse). Remaining warnings are pre-existing/environmental (vendored bindgen transmutes, llama-cpp fn-pointer comparison, unused workspace dep `honkbox-ash-backend`).
+  (Superseded 2026-12-13: the unused `honkbox-ash-backend` workspace dep was removed 2026-12-12 in 0e4f9078 — root `Cargo.toml` carries no such entry; the 2026-12-11 warning list above is a dated observation.)
 - `cargo fmt -p honkbox-server -- --check` — EXIT 0.
 
 Still unrun (owed):
