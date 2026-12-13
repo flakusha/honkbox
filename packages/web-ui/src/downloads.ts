@@ -15,7 +15,7 @@ import { errMessage, httpJson, humanBytes, jsonInit, num } from "./util";
 export type DownloadsPanel = { nudge: () => void; };
 
 const ACTIVE: ReadonlySet<DownloadStatus> = new Set(["queued", "running", "resuming"]);
-const KINDS: DownloadKind[] = ["llm", "sd", "stt", "tts"];
+const KINDS: DownloadKind[] = ["llm", "sd", "stt", "tts", "upscaler"];
 const POLL_MS = 1000;
 
 function progress(state: DownloadState): string {
@@ -39,6 +39,7 @@ function enrichment(state: DownloadState): string | null {
       state.refresh_outcome,
       state.resumable_reason,
       state.already_present_reason,
+      state.auth_dropped,
     ]
   ) {
     if (typeof part === "string" && part.length > 0) parts.push(part);

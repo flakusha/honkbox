@@ -5,7 +5,7 @@
 
 <!-- markdownlint-disable MD013 MD034 -->
 
-Status: in-progress
+Status: done
 Priority: P1
 Epic: epic-managed-model-acquisition
 Owner: unassigned
@@ -56,6 +56,21 @@ receive the operator's provider credential.
   entry and from each attempt's resolve hop; `packages/web-ui/src/gen/
   api-types.ts` is regenerated, never hand-edited. The `token_env` name-only rule
   and the admin-scope boundary are untouched.
+
+## Verified (2026-12-14, no-build UI slice)
+
+- Web UI binding landed: the downloads panel enrichment line now surfaces
+  `DownloadState.auth_dropped` (e.g. `cross_host_redirect`) and the download
+  form offers every `DownloadKind` including `upscaler`
+  (`packages/web-ui/src/downloads.ts`); `packages/web-ui/src/downloads.test.ts`
+  pins both bindings (3 pass / 0 fail).
+- Gates this slice: `bun run typecheck`, `bun run lint`, `bun run lint:padding`,
+  `bun run format`, `bun test --isolate packages/web-ui` (153 pass / 0 fail),
+  `bun run size` (report-only, pre-existing over-budget files unchanged) — all
+  EXIT 0 in feat/downloads-auth-dropped-ui-2026-12-14.
+- Code-side gates were run by the auth-drop-dto lane (see Outcome; log
+  `.tmp/cargo-auth-drop-dto-2026-12-13.log` in the fix/next-items-2 worktree),
+  not re-run here (operator ordered no builds).
 - Gates (this lane): `cargo test --locked -p honkbox-server --no-default-features
   --bin honkbox` EXIT 0 (535 passed / 0 failed / 5 ignored);
   `cargo test --locked -p honkbox-server --no-default-features --test downloads
