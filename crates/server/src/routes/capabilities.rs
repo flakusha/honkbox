@@ -622,6 +622,9 @@ pub(crate) fn capabilities_document(config: &super::AppConfig) -> Capabilities {
         // Read-only remote catalog search: exactly the implemented source
         // (`FEAT-remote-model-catalog-search`).
         model_catalog_search: Some(crate::routes::model_catalog_search::search_capability()),
+        // Per-provider download facts (FEAT-downloads-provider-capability-
+        // surface): what the download routes enforce, never a wish list.
+        downloads: Some(crate::routes::downloads::download_capability()),
         // Curated license records are the authoritative, review-controlled
         // catalog: the same rows the model-license gate and bundle sidecars
         // read. Additive so older clients ignore the block entirely.

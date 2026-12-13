@@ -977,6 +977,40 @@ impl DownloadManager {
             .collect())
     }
 
+    /// Resolve a confined relative path under a kind's managed subroot.
+    /// Shared by the verify verb and the local import route: every caller
+    /// payload path runs `validate_relative` before any filesystem access.
+    pub(crate) fn managed_file(
+        &self,
+        kind: DownloadKind,
+        sub: &str,
+    ) -> Result<PathBuf, EnqueueError> {
+        validate_relative(sub, "path")?;
+        self.target_dir(kind).map(|dir| dir.join(sub))
+    }
+
+    /// Record a verification verdict on every entry whose final target is
+    /// `target`. Terminal entries are updated too: a re-hash verdict is
+    /// valid history about the committed file. Returns how many entries
+    /// were updated (0: no tracked download owns that file).
+    pub fn set_verification_state(&self, target: &Path, state: DownloadVerificationState) -> usize {
+        let entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut updated = 0;
+        for entry in entries.values() {
+            let mut guard = entry
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if guard.target == target {
+                guard.verification_state = state;
+                updated += 1;
+            }
+        }
+        updated
+    }
+
     /// Cancel a download: triggers its token; the task stops at the next
     /// chunk boundary, deletes `.part` + meta, and lands in `cancelled`.
     /// A `queued` download never starts. Errors once terminal (409).

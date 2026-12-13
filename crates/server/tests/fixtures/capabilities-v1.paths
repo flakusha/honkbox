@@ -10,6 +10,7 @@ command_blocks.blocks
 command_blocks.scenarios
 command_blocks.schema_version
 determinism.backends
+downloads.providers
 external_tools.tools
 features.artifact_delivery
 features.audio_cpp.built

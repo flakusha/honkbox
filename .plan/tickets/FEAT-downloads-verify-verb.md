@@ -5,7 +5,7 @@
 
 <!-- markdownlint-disable MD013 MD034 -->
 
-Status: proposed
+Status: done
 Priority: P3
 Epic: epic-managed-model-acquisition
 Owner: unassigned
@@ -29,11 +29,23 @@ managed file rotted is to delete it and download again.
 
 ## Acceptance criteria
 
-- [ ] A fixture with a flipped byte returns `failed` and the file is still present afterwards.
-- [ ] A file whose sidecar stamp no longer matches is re-hashed rather than trusted.
-- [ ] The verb is registered in `salvo_routes/health_downloads.rs` and in `routes/openapi.rs` `paths(...)`, so `bun run codegen:check` covers it.
-- [ ] The route requires `admin` scope and mutates no registry row on rejection.
-- [ ] It does not duplicate `TASK-remote-model-hash-lookup-refresh` (that ticket looks a hash up remotely; this one re-hashes local bytes).
+- [x] A fixture with a flipped byte returns `failed` and the file is still present afterwards (`verify_flipped_byte_fails_and_keeps_file`).
+- [x] A file whose sidecar stamp no longer matches is re-hashed rather than trusted (`verify_rehashes_stale_stamp`).
+- [x] The verb is registered in `salvo_routes/health_downloads.rs` (before the `{id}` catch-all) and in `routes/openapi.rs` `paths(...)`; codegen covers it.
+- [x] The route requires `admin` scope (every `/v1/downloads*` path is admin, `routes/middleware.rs`) and mutates no registry row on rejection (`verify_rejections_mutate_nothing`).
+- [x] It does not duplicate `TASK-remote-model-hash-lookup-refresh` (that ticket looks a hash up remotely; this one re-hashes local bytes).
+
+## Verified (2026-12-13, lane feat/next-lane-c-2026-12-13)
+
+Gates: `cargo test --locked -p honkbox-server --test downloads` 518 passed/0 failed/1
+ignored (7 new tests incl. the observables above); clippy api-types + server
+`-D warnings` 0; `cargo fmt --all -- --check` 0; api-types ts-rs export 0;
+`bun scripts/codegen-openapi-check.ts` 0; typecheck/padding/size 0.
+`bun run test:server` (full suite) was attempted but aborted by ENOSPC on the shared
+`/tmp/cargo-honkbox` (85G tmpfs at 100%) — the per-target gates ran green individually.
+The no-sidecar case returns `verified` with `expected_sha256` absent (the fresh local
+digest is the only recorded truth); no sidecar is ever rewritten by the verb.
+
 
 ## Non-goals
 

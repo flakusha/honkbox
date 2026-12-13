@@ -81,7 +81,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use honkbox_api_types::{DownloadFailureClass, DownloadKind, DownloadRequest, DownloadStatus};
+use honkbox_api_types::{
+    DownloadFailureClass, DownloadKind, DownloadRequest, DownloadStatus, DownloadVerificationState,
+};
 use listener::{ResponseEnvelope, TestServer};
 use reqwest::StatusCode;
 use routes::{AppConfig, AuthConfig};
@@ -1844,4 +1846,278 @@ fn app_config(root: &Path, mgr: Arc<downloads::DownloadManager>) -> AppConfig {
         model_entries: Vec::new(),
         downloads: mgr,
     }
+}
+
+// ------------------------------------------------------- verify + import
+// FEAT-downloads-verify-verb / FEAT-models-local-path-import.
+
+/// POST a JSON body at `/v1/downloads/verify`.
+async fn post_verify(server: &TestServer, body: &serde_json::Value) -> ResponseEnvelope {
+    server.post_json("/v1/downloads/verify", body).await
+}
+
+/// POST a JSON body at `/v1/models/import`.
+async fn post_import(server: &TestServer, body: &serde_json::Value) -> ResponseEnvelope {
+    server.post_json("/v1/models/import", body).await
+}
+
+/// A flipped byte against a recorded sidecar claim returns `failed`, the
+/// file is still present, the sidecar is untouched, and the tracked
+/// download entry carries the failed verdict.
+#[tokio::test]
+async fn verify_flipped_byte_fails_and_keeps_file() {
+    let root = temp_root("verify-flip");
+    let body = b"verify-body".to_vec();
+    let mock = MockServer::new(move |_| MockResponse::once(200, Vec::new(), body.clone()));
+    let mgr = manager(&root);
+    let server =
+        TestServer::start(salvo_app::router(&Arc::new(app_config(&root, mgr.clone())))).await;
+    let response = post_json(
+        &server,
+        &serde_json::json!({"url": mock.url("v.gguf"), "kind": "llm"}),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::ACCEPTED);
+    let accepted: honkbox_api_types::DownloadAccepted = response.json().expect("accepted dto");
+    let target = root.join("models/llm/v.gguf");
+    wait_state(&mgr, &accepted.id, |s| *s == DownloadStatus::Done).await;
+
+    let original = std::fs::read(&target).expect("committed file");
+    let claim = sha256_hex(&original);
+    let sidecar = sibling(&target, ".sha256.json");
+    std::fs::write(&sidecar, format!("{{\"sha256\":\"{claim}\"}}")).expect("sidecar");
+
+    // Flip one byte: a mismatch must never delete or repair anything.
+    let mut corrupted = original.clone();
+    corrupted[0] ^= 0xFF;
+    std::fs::write(&target, &corrupted).expect("flip");
+
+    let response = post_verify(
+        &server,
+        &serde_json::json!({"kind": "llm", "path": "v.gguf"}),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK);
+    let result: honkbox_api_types::DownloadVerifyResult = response.json().expect("verify dto");
+    assert_eq!(result.state, DownloadVerificationState::Failed);
+    assert_eq!(result.expected_sha256.as_deref(), Some(claim.as_str()));
+    assert_eq!(result.sha256, sha256_hex(&corrupted));
+    assert_eq!(result.bytes, corrupted.len() as u64);
+    assert_eq!(std::fs::read(&target).expect("file kept"), corrupted);
+    assert_eq!(
+        std::fs::read_to_string(&sidecar).expect("sidecar kept"),
+        format!("{{\"sha256\":\"{claim}\"}}")
+    );
+    // The tracked download entry carries the same verdict.
+    let state = mgr.state(&accepted.id).expect("entry");
+    assert_eq!(
+        state.verification_state,
+        Some(DownloadVerificationState::Failed)
+    );
+    server.shutdown().await;
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// A sidecar whose recorded stamp no longer describes the file is
+/// re-hashed, never trusted: the returned digest is the digest of the
+/// actual bytes, not the stale claim.
+#[tokio::test]
+async fn verify_rehashes_stale_stamp() {
+    let root = temp_root("verify-stale");
+    std::fs::create_dir_all(root.join("models/llm")).expect("kind dir");
+    let target = root.join("models/llm/stale.gguf");
+    let bytes = b"stale-body".to_vec();
+    std::fs::write(&target, &bytes).expect("file");
+    // Stale claim + a stamp that describes some other file shape.
+    let stale = sha256_hex(b"never-the-real-bytes");
+    let sidecar = sibling(&target, ".sha256.json");
+    std::fs::write(
+        &sidecar,
+        format!("{{\"sha256\":\"{stale}\",\"origin\":\"source\",\"bytes\":999,\"mtime_secs\":1,\"mtime_nanos\":0}}"),
+    )
+    .expect("stale sidecar");
+
+    let server = TestServer::start(salvo_app::router(&Arc::new(app_config(
+        &root,
+        manager(&root),
+    ))))
+    .await;
+    let response = post_verify(
+        &server,
+        &serde_json::json!({"kind": "llm", "path": "stale.gguf"}),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK);
+    let result: honkbox_api_types::DownloadVerifyResult = response.json().expect("verify dto");
+    assert_eq!(
+        result.sha256,
+        sha256_hex(&bytes),
+        "fresh digest wins over the stale claim"
+    );
+    assert_eq!(result.expected_sha256.as_deref(), Some(stale.as_str()));
+    assert_eq!(result.state, DownloadVerificationState::Failed);
+    server.shutdown().await;
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// No recorded claim: the fresh digest is the only recorded truth, so the
+/// verdict is `verified` with `expected_sha256` absent, and the sidecar is
+/// not rewritten by the verify verb.
+#[tokio::test]
+async fn verify_without_sidecar_is_verified_with_no_claim() {
+    let root = temp_root("verify-nosidecar");
+    std::fs::create_dir_all(root.join("models/llm")).expect("kind dir");
+    let bytes = b"plain-body";
+    std::fs::write(root.join("models/llm/plain.gguf"), bytes).expect("file");
+    let server = TestServer::start(salvo_app::router(&Arc::new(app_config(
+        &root,
+        manager(&root),
+    ))))
+    .await;
+    let response = post_verify(
+        &server,
+        &serde_json::json!({"kind": "llm", "path": "plain.gguf"}),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK);
+    let result: honkbox_api_types::DownloadVerifyResult = response.json().expect("verify dto");
+    assert_eq!(result.state, DownloadVerificationState::Verified);
+    assert_eq!(result.expected_sha256, None);
+    assert_eq!(result.sha256, sha256_hex(bytes));
+    assert!(!sibling(&root.join("models/llm/plain.gguf"), ".sha256.json").exists());
+    server.shutdown().await;
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// Rejections mutate nothing: escaping paths are 400, unknown files 404,
+/// and no registry row or sidecar appears.
+#[tokio::test]
+async fn verify_rejections_mutate_nothing() {
+    let root = temp_root("verify-reject");
+    std::fs::create_dir_all(root.join("models/llm")).expect("kind dir");
+    let server = TestServer::start(salvo_app::router(&Arc::new(app_config(
+        &root,
+        manager(&root),
+    ))))
+    .await;
+    let response = post_verify(
+        &server,
+        &serde_json::json!({"kind": "llm", "path": "../escape.gguf"}),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::BAD_REQUEST);
+    let response = post_verify(
+        &server,
+        &serde_json::json!({"kind": "llm", "path": "absent.gguf"}),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::NOT_FOUND);
+    let response = post_verify(&server, &serde_json::json!({"kind": "llm"})).await;
+    assert_eq!(response.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        std::fs::read_dir(root.join("models/llm"))
+            .expect("dir")
+            .count(),
+        0
+    );
+    server.shutdown().await;
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// Import copies (never moves) the caller's file into the managed root,
+/// hashes it, writes a sidecar, and the entry surfaces on the next scan
+/// with the default `user_supplied` provenance.
+#[tokio::test]
+async fn import_copies_hashes_and_surfaces_on_scan() {
+    let root = temp_root("import-ok");
+    let source_dir = temp_root("import-src");
+    let source = source_dir.join("mine.gguf");
+    let bytes = b"imported-weights".to_vec();
+    std::fs::write(&source, &bytes).expect("source file");
+
+    let mut config = app_config(&root, manager(&root));
+    config.roots.llm_dirs = vec![root.join("models/llm")];
+    let server = TestServer::start(salvo_app::router(&Arc::new(config))).await;
+
+    let response = post_import(
+        &server,
+        &serde_json::json!({"kind": "llm", "path": "imported/mine.gguf", "source_path": source.display().to_string()}),
+    ).await;
+    assert_eq!(response.status, StatusCode::OK);
+    let result: honkbox_api_types::ModelImportResult = response.json().expect("import dto");
+    assert_eq!(result.bytes, bytes.len() as u64);
+    assert_eq!(result.sha256, sha256_hex(&bytes));
+
+    let dest = root.join("models/llm/imported/mine.gguf");
+    assert_eq!(std::fs::read(&dest).expect("copied"), bytes);
+    assert_eq!(std::fs::read(&source).expect("source untouched"), bytes);
+    assert!(sibling(&dest, ".sha256.json").exists(), "sidecar written");
+
+    // The imported entry appears in the model catalog after the next scan.
+    let response = server
+        .post_json("/v1/models/refresh", &serde_json::json!(null))
+        .await;
+    assert_eq!(response.status, StatusCode::OK);
+    let response = server.get("/v1/models").await;
+    assert_eq!(response.status, StatusCode::OK);
+    let catalog: serde_json::Value = response.json().expect("catalog");
+    let data = catalog["data"].as_array().expect("catalog data");
+    let entry = data
+        .iter()
+        .find(|entry| entry["path"] == serde_json::json!(dest.display().to_string()))
+        .expect("imported entry scanned");
+    assert_eq!(
+        entry["provenance"]["provider"],
+        serde_json::json!("user_supplied")
+    );
+    server.shutdown().await;
+    std::fs::remove_dir_all(&root).ok();
+    std::fs::remove_dir_all(&source_dir).ok();
+}
+
+/// Import refusals: existing destination 409 (never overwritten), escaping
+/// path 400, missing source 404; a rejected import leaves no bytes behind.
+#[tokio::test]
+async fn import_refusals_leave_no_bytes() {
+    let root = temp_root("import-refuse");
+    let source_dir = temp_root("import-src2");
+    let source = source_dir.join("x.gguf");
+    let bytes = b"payload".to_vec();
+    std::fs::write(&source, &bytes).expect("source file");
+    std::fs::create_dir_all(root.join("models/llm")).expect("kind dir");
+    std::fs::write(root.join("models/llm/taken.gguf"), b"existing").expect("dest");
+
+    let server = TestServer::start(salvo_app::router(&Arc::new(app_config(
+        &root,
+        manager(&root),
+    ))))
+    .await;
+    let response = post_import(
+        &server,
+        &serde_json::json!({"kind": "llm", "path": "taken.gguf", "source_path": source.display().to_string()}),
+    ).await;
+    assert_eq!(response.status, StatusCode::CONFLICT);
+    assert_eq!(
+        std::fs::read(root.join("models/llm/taken.gguf")).expect("dest kept"),
+        b"existing"
+    );
+    let response = post_import(
+        &server,
+        &serde_json::json!({"kind": "llm", "path": "../out.gguf", "source_path": source.display().to_string()}),
+    ).await;
+    assert_eq!(response.status, StatusCode::BAD_REQUEST);
+    let response = post_import(
+        &server,
+        &serde_json::json!({"kind": "llm", "path": "new.gguf", "source_path": source_dir.join("absent.gguf").display().to_string()}),
+    ).await;
+    assert_eq!(response.status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        std::fs::read_dir(root.join("models/llm"))
+            .expect("dir")
+            .count(),
+        1
+    );
+    server.shutdown().await;
+    std::fs::remove_dir_all(&root).ok();
+    std::fs::remove_dir_all(&source_dir).ok();
 }

@@ -2128,6 +2128,85 @@ export type DownloadDryRunPlan = {
    */
   notes: Array<string>;
 };
+
+export type DownloadVerifyRequest = {
+  /**
+   * Target modality; its managed subroot the path is relative to.
+   */
+  kind: DownloadKind;
+  /**
+   * Confined relative path under the kind subroot (no `..`, absolute
+   * paths, backslashes or control characters).
+   */
+  path: string;
+};
+
+export type DownloadVerifyResult = {
+  /**
+   * Target modality (echo of the request).
+   */
+  kind: DownloadKind;
+  /**
+   * Confined relative path (echo of the request).
+   */
+  path: string;
+  /**
+   * `verified` when the recomputed digest matches the recorded claim
+   * (or no claim existed, so the fresh digest is the only recorded
+   * truth); `failed` on a recorded-claim mismatch. No other state is
+   * produced: the hash either agrees with a claim or disagrees.
+   */
+  state: DownloadVerificationState;
+  /**
+   * The freshly computed SHA-256 (64 lowercase hex).
+   */
+  sha256: string;
+  /**
+   * The digest claim the fresh hash was compared against, when the
+   * file carries a well-formed sidecar digest (`None`: nothing was
+   * recorded, so the re-hash only produced a local fact).
+   */
+  expected_sha256?: string | null;
+  /**
+   * File size in bytes (the fingerprinted length).
+   */
+  bytes: bigint;
+};
+
+export type ModelImportRequest = {
+  /**
+   * Target modality; its managed subroot the destination is relative to.
+   */
+  kind: DownloadKind;
+  /**
+   * Confined relative destination path under the kind subroot. An
+   * existing destination is refused, never overwritten.
+   */
+  path: string;
+  /**
+   * Absolute path of the file on the server host to copy FROM.
+   */
+  source_path: string;
+};
+
+export type ModelImportResult = {
+  /**
+   * Target modality (echo of the request).
+   */
+  kind: DownloadKind;
+  /**
+   * Confined relative destination path (echo of the request).
+   */
+  path: string;
+  /**
+   * Copied byte count.
+   */
+  bytes: bigint;
+  /**
+   * SHA-256 of the copied bytes (64 lowercase hex).
+   */
+  sha256: string;
+};
 export type DownloadRequest = {
   /**
    * `HuggingFace` repo id (`owner/name`); together with `file` it derives
@@ -2993,7 +3072,47 @@ export type Capabilities = {
    * version policy above.
    */
   model_catalog_search?: ModelCatalogSearchCapability | null;
+  /**
+   * Managed-download capability (`FEAT-downloads-provider-capability-surface`): per provider, what integrity, resume and rate-limit
+   * behaviour the download routes actually have — including the reserved
+   * providers, honestly marked not implemented. Additive optional field
+   * per the version policy above.
+   */
+  downloads?: DownloadCapability | null;
 };
+
+export type DownloadCapability = {
+  /**
+   * One row per `DownloadProvider` variant, in vocabulary order.
+   */
+  providers: Array<DownloadProviderCapability>;
+};
+
+export type DownloadProviderCapability = {
+  /**
+   * Provider id (`hf`, `direct`, `comfyui_node`, `llama_server`).
+   */
+  provider: DownloadProvider;
+  /**
+   * Whether the download routes accept this provider today.
+   */
+  implemented: boolean;
+  /**
+   * Integrity the provider path enforces (see [`DownloadIntegrity`]).
+   */
+  integrity: DownloadIntegrity;
+  /**
+   * Whether interrupted pulls can resume from stored sidecars.
+   */
+  resume: boolean;
+  /**
+   * Rate-limit behaviour honkbox itself applies. `"none"`: the
+   * download supervisor does no client-side throttling; provider-side
+   * limits are the source's own and are never worked around.
+   */
+  rate_limit_policy: string;
+};
+export type DownloadIntegrity = "digest" | "etag_only" | "none";
 export type CapabilitiesProvenance = {
   /**
    * Version of the persisted provenance record shape.

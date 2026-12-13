@@ -122,6 +122,10 @@ pub(crate) mod provenance;
 
 #[path = "routes/downloads.rs"]
 pub(super) mod downloads;
+#[path = "routes/model_import.rs"]
+pub(super) mod model_import;
+#[allow(unused_imports)]
+use self::model_import::{__path_post_model_import, post_model_import};
 #[path = "routes/provenance_refresh.rs"]
 pub(crate) mod provenance_refresh;
 
@@ -210,7 +214,8 @@ pub use self::catalog::{refresh_catalog, rescan_catalog, rescan_on_downloads};
 #[allow(unused_imports)]
 use self::downloads::{
     __path_delete_download, __path_get_download, __path_list_downloads, __path_post_download,
-    delete_download, get_download, list_downloads, post_download,
+    __path_post_download_verify, delete_download, get_download, list_downloads, post_download,
+    post_download_verify,
 };
 #[allow(unused_imports)] // shared by later route slices and the UI fallback registration
 pub(super) use self::ui::{fallback, resolve_model_slug, validate_model};

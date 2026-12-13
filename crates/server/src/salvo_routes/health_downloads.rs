@@ -80,6 +80,21 @@ async fn delete_download(
     Ok(())
 }
 
+/// POST /v1/downloads/verify: re-hash one managed file (FEAT-downloads-
+/// verify-verb). Registered BEFORE the `{id}` catch-all so the static
+/// segment always wins.
+#[salvo::handler]
+async fn post_download_verify(
+    req: &mut Request,
+    depot: &mut Depot,
+    res: &mut Response,
+) -> Result<(), StatusError> {
+    let config = salvo_support::config(depot);
+    let body = raw_body(req).await?;
+    *res = crate::routes::downloads::post_download_verify(config, body).await;
+    Ok(())
+}
+
 /// GET /v1/status/warnings: same bounded document as the API contract.
 #[salvo::handler]
 async fn status_warnings(res: &mut Response) {
@@ -112,6 +127,7 @@ pub fn router() -> Router {
                 .get(list_downloads)
                 .post(post_download),
         )
+        .push(Router::with_path("v1/downloads/verify").post(post_download_verify))
         .push(
             Router::with_path("v1/downloads/{id}")
                 .get(get_download)

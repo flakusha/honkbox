@@ -58,6 +58,11 @@ mod sidecars;
 mod staged_tree;
 #[path = "downloads/state.rs"]
 mod state;
+#[path = "downloads/verify.rs"]
+mod verify;
+
+#[allow(unused_imports)] // used by the bin routes and the downloads harness, not every harness
+pub(crate) use verify::{VerifyError, verify_managed_file};
 
 #[allow(unused_imports)] // exposition is wired only by the metrics harness
 pub(crate) use metrics::exposition;

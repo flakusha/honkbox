@@ -165,6 +165,52 @@ pub struct Capabilities {
     /// version policy above.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_catalog_search: Option<super::catalog_search::ModelCatalogSearchCapability>,
+    /// Managed-download capability (`FEAT-downloads-provider-capability-surface`): per provider, what integrity, resume and rate-limit
+    /// behaviour the download routes actually have — including the reserved
+    /// providers, honestly marked not implemented. Additive optional field
+    /// per the version policy above.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub downloads: Option<DownloadCapability>,
+}
+
+/// `Capabilities.downloads`: one row per download provider, implemented or
+/// reserved. Everything here is a fact about the compiled routes — a
+/// reserved provider is listed so a client can distinguish "not yet"
+/// from "hidden".
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS, ToSchema)]
+pub struct DownloadCapability {
+    /// One row per `DownloadProvider` variant, in vocabulary order.
+    pub providers: Vec<DownloadProviderCapability>,
+}
+
+/// Integrity guarantee one provider actually enforces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DownloadIntegrity {
+    /// A source-published SHA-256 is enforced on commit (HF LFS metadata).
+    Digest,
+    /// The only automatic validator is the response validator (`ETag`);
+    /// a digest is enforced only when the caller supplies one.
+    EtagOnly,
+    /// No integrity claim is available.
+    None,
+}
+
+/// One provider row of [`DownloadProviderCapability`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS, ToSchema)]
+pub struct DownloadProviderCapability {
+    /// Provider id (`hf`, `direct`, `comfyui_node`, `llama_server`).
+    pub provider: super::downloads::DownloadProvider,
+    /// Whether the download routes accept this provider today.
+    pub implemented: bool,
+    /// Integrity the provider path enforces (see [`DownloadIntegrity`]).
+    pub integrity: DownloadIntegrity,
+    /// Whether interrupted pulls can resume from stored sidecars.
+    pub resume: bool,
+    /// Rate-limit behaviour honkbox itself applies. `"none"`: the
+    /// download supervisor does no client-side throttling; provider-side
+    /// limits are the source's own and are never worked around.
+    pub rate_limit_policy: String,
 }
 
 /// Machine-readable model/asset license surface (`Capabilities::licenses`):

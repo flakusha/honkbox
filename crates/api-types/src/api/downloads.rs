@@ -314,6 +314,72 @@ pub struct DownloadState {
     pub auth_dropped: Option<String>,
 }
 
+/// Re-hash request (`POST /v1/downloads/verify`): one managed file, named
+/// by its kind subroot and a confined relative path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
+pub struct DownloadVerifyRequest {
+    /// Target modality; its managed subroot the path is relative to.
+    pub kind: DownloadKind,
+    /// Confined relative path under the kind subroot (no `..`, absolute
+    /// paths, backslashes or control characters).
+    pub path: String,
+}
+
+/// Verdict of one managed-file re-hash (`POST /v1/downloads/verify`). The
+/// bytes are always streamed fresh — a sidecar whose fingerprint no longer
+/// describes the file is never trusted — and a mismatch never deletes or
+/// repairs anything.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
+pub struct DownloadVerifyResult {
+    /// Target modality (echo of the request).
+    pub kind: DownloadKind,
+    /// Confined relative path (echo of the request).
+    pub path: String,
+    /// `verified` when the recomputed digest matches the recorded claim
+    /// (or no claim existed, so the fresh digest is the only recorded
+    /// truth); `failed` on a recorded-claim mismatch. No other state is
+    /// produced: the hash either agrees with a claim or disagrees.
+    pub state: DownloadVerificationState,
+    /// The freshly computed SHA-256 (64 lowercase hex).
+    pub sha256: String,
+    /// The digest claim the fresh hash was compared against, when the
+    /// file carries a well-formed sidecar digest (`None`: nothing was
+    /// recorded, so the re-hash only produced a local fact).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_sha256: Option<String>,
+    /// File size in bytes (the fingerprinted length).
+    pub bytes: u64,
+}
+
+/// Import request (`POST /v1/models/import`): copy a local file into the
+/// managed root. The source file is never moved, renamed or deleted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
+pub struct ModelImportRequest {
+    /// Target modality; its managed subroot the destination is relative to.
+    pub kind: DownloadKind,
+    /// Confined relative destination path under the kind subroot. An
+    /// existing destination is refused, never overwritten.
+    pub path: String,
+    /// Absolute path of the file on the server host to copy FROM.
+    pub source_path: String,
+}
+
+/// Import result (`POST /v1/models/import`): what was copied and how it
+/// was recorded. The digest is computed from the copied bytes in bounded
+/// 1 MiB chunks and persisted beside the file as a locally computed
+/// digest; provenance stays `user_supplied` by the scan default — no
+/// provider, revision or licence is ever inferred from the file name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
+pub struct ModelImportResult {
+    /// Target modality (echo of the request).
+    pub kind: DownloadKind,
+    /// Confined relative destination path (echo of the request).
+    pub path: String,
+    /// Copied byte count.
+    pub bytes: u64,
+    /// SHA-256 of the copied bytes (64 lowercase hex).
+    pub sha256: String,
+}
 /// Download list envelope (`GET /v1/downloads`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
 pub struct DownloadList {

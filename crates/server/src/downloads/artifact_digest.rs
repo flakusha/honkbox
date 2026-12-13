@@ -44,9 +44,9 @@ pub(crate) enum ArtifactOrigin {
 /// [`StampDigestMemo`] adds the identity a replacement cannot preserve.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct FileStamp {
-    bytes: u64,
-    mtime_secs: u64,
-    mtime_nanos: u32,
+    pub(crate) bytes: u64,
+    pub(crate) mtime_secs: u64,
+    pub(crate) mtime_nanos: u32,
 }
 
 impl FileStamp {
@@ -72,6 +72,19 @@ impl FileStamp {
 }
 
 impl ArtifactMeta {
+    /// The recorded digest claim as written, `Some` only when it is a
+    /// well-formed 64-lowercase-hex digest, whatever its origin. The verify
+    /// verb compares this claim against freshly hashed bytes; the sidecar
+    /// fields stay private to this module.
+    pub(crate) fn claim(&self) -> Option<String> {
+        let looks_like_sha = self.sha256.len() == 64
+            && self
+                .sha256
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase());
+        looks_like_sha.then(|| self.sha256.clone())
+    }
+
     /// True when every stamp field is recorded in the sidecar and equal
     /// to the current file's — i.e. the recorded digest is plausibly
     /// still a digest of *these* bytes.

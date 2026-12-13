@@ -1530,6 +1530,44 @@
         }
       }
     },
+    "/v1/downloads/verify": {
+      "post": {
+        "tags": [],
+        "summary": "`POST /v1/downloads/verify`: re-hash one managed file and record the\nverdict (FEAT-downloads-verify-verb). The bytes are streamed fresh in\n1 MiB chunks — a sidecar whose fingerprint no longer describes the\nfile is re-hashed, never trusted — a mismatch lands in `failed` with\nthe file and its sidecar untouched, and any tracked download entry\nfor the same target gets the same verdict. No registry row is mutated\non a rejected request.",
+        "operationId": "post_download_verify",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DownloadVerifyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Re-hash verdict (verified or failed)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DownloadVerifyResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Unusable path (not confined) or invalid JSON body"
+          },
+          "404": {
+            "description": "No managed file at the named path"
+          },
+          "500": {
+            "description": "No managed models root or re-hash IO failure"
+          }
+        }
+      }
+    },
     "/v1/downloads/{id}": {
       "get": {
         "tags": [],
@@ -3131,6 +3169,47 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/v1/models/import": {
+      "post": {
+        "tags": [],
+        "summary": "`POST /v1/models/import`: copy a local file into an allowlisted managed\nsubroot, hash it with the downloads supervisor's bounded streamer, and\nwrite the artifact sidecar. The destination is confined by\n`validate_relative` (no `..`, absolute paths, backslashes or control\ncharacters); an existing destination is refused with 409; the source is\nnever modified. The registry scan defaults the imported entry to\n`user_supplied` provenance; the shared rescan signal is fired so the\nentry surfaces on the next scan.",
+        "operationId": "post_model_import",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ModelImportRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Copied, hashed and sidecar written",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelImportResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Unusable path/source shape or invalid JSON body"
+          },
+          "404": {
+            "description": "Source file not found"
+          },
+          "409": {
+            "description": "Destination already exists (never overwritten)"
+          },
+          "500": {
+            "description": "No managed models root or copy IO failure"
           }
         }
       }
@@ -5623,6 +5702,17 @@
               }
             ]
           },
+          "downloads": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DownloadCapability",
+                "description": "Managed-download capability (`FEAT-downloads-provider-capability-surface`): per provider, what integrity, resume and rate-limit\nbehaviour the download routes actually have — including the reserved\nproviders, honestly marked not implemented. Additive optional field\nper the version policy above."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "external_tools": {
             "oneOf": [
               {
@@ -7697,6 +7787,22 @@
           }
         }
       },
+      "DownloadCapability": {
+        "type": "object",
+        "description": "`Capabilities.downloads`: one row per download provider, implemented or\nreserved. Everything here is a fact about the compiled routes — a\nreserved provider is listed so a client can distinguish \"not yet\"\nfrom \"hidden\".",
+        "required": [
+          "providers"
+        ],
+        "properties": {
+          "providers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DownloadProviderCapability"
+            },
+            "description": "One row per `DownloadProvider` variant, in vocabulary order."
+          }
+        }
+      },
       "DownloadDigestSource": {
         "type": "string",
         "description": "Where the enforced digest came from. `request`: the caller supplied\n`expected_sha256`; `hf_lfs`: the `HuggingFace` repo API published one;\n`both`: both were present and agreed (a disagreement refuses enqueue).",
@@ -7787,6 +7893,15 @@
           "unknown"
         ]
       },
+      "DownloadIntegrity": {
+        "type": "string",
+        "description": "Integrity guarantee one provider actually enforces.",
+        "enum": [
+          "digest",
+          "etag_only",
+          "none"
+        ]
+      },
       "DownloadKind": {
         "type": "string",
         "description": "Download modality target (`POST /v1/downloads`): picks the managed\n`<data_dir>/models` subdir the completed file lands in (and labels the\ndownload metrics). The on-disk `ModelKind` set is wider (`lora`,\n`embedding`, `vae` come from `ComfyUI` category dirs); downloads only\ntarget the five root modalities.",
@@ -7823,6 +7938,39 @@
           "comfyui_node",
           "llama_server"
         ]
+      },
+      "DownloadProviderCapability": {
+        "type": "object",
+        "description": "One provider row of [`DownloadProviderCapability`].",
+        "required": [
+          "provider",
+          "implemented",
+          "integrity",
+          "resume",
+          "rate_limit_policy"
+        ],
+        "properties": {
+          "implemented": {
+            "type": "boolean",
+            "description": "Whether the download routes accept this provider today."
+          },
+          "integrity": {
+            "$ref": "#/components/schemas/DownloadIntegrity",
+            "description": "Integrity the provider path enforces (see [`DownloadIntegrity`])."
+          },
+          "provider": {
+            "$ref": "#/components/schemas/DownloadProvider",
+            "description": "Provider id (`hf`, `direct`, `comfyui_node`, `llama_server`)."
+          },
+          "rate_limit_policy": {
+            "type": "string",
+            "description": "Rate-limit behaviour honkbox itself applies. `\"none\"`: the\ndownload supervisor does no client-side throttling; provider-side\nlimits are the source's own and are never worked around."
+          },
+          "resume": {
+            "type": "boolean",
+            "description": "Whether interrupted pulls can resume from stored sidecars."
+          }
+        }
       },
       "DownloadRefreshOutcome": {
         "type": "string",
@@ -8116,6 +8264,66 @@
           "verified",
           "failed"
         ]
+      },
+      "DownloadVerifyRequest": {
+        "type": "object",
+        "description": "Re-hash request (`POST /v1/downloads/verify`): one managed file, named\nby its kind subroot and a confined relative path.",
+        "required": [
+          "kind",
+          "path"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/DownloadKind",
+            "description": "Target modality; its managed subroot the path is relative to."
+          },
+          "path": {
+            "type": "string",
+            "description": "Confined relative path under the kind subroot (no `..`, absolute\npaths, backslashes or control characters)."
+          }
+        }
+      },
+      "DownloadVerifyResult": {
+        "type": "object",
+        "description": "Verdict of one managed-file re-hash (`POST /v1/downloads/verify`). The\nbytes are always streamed fresh — a sidecar whose fingerprint no longer\ndescribes the file is never trusted — and a mismatch never deletes or\nrepairs anything.",
+        "required": [
+          "kind",
+          "path",
+          "state",
+          "sha256",
+          "bytes"
+        ],
+        "properties": {
+          "bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "File size in bytes (the fingerprinted length).",
+            "minimum": 0
+          },
+          "expected_sha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The digest claim the fresh hash was compared against, when the\nfile carries a well-formed sidecar digest (`None`: nothing was\nrecorded, so the re-hash only produced a local fact)."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/DownloadKind",
+            "description": "Target modality (echo of the request)."
+          },
+          "path": {
+            "type": "string",
+            "description": "Confined relative path (echo of the request)."
+          },
+          "sha256": {
+            "type": "string",
+            "description": "The freshly computed SHA-256 (64 lowercase hex)."
+          },
+          "state": {
+            "$ref": "#/components/schemas/DownloadVerificationState",
+            "description": "`verified` when the recomputed digest matches the recorded claim\n(or no claim existed, so the fresh digest is the only recorded\ntruth); `failed` on a recorded-claim mismatch. No other state is\nproduced: the hash either agrees with a claim or disagrees."
+          }
+        }
       },
       "EmbeddingsData": {
         "type": "object",
@@ -11413,6 +11621,59 @@
           "ambiguous",
           "unknown"
         ]
+      },
+      "ModelImportRequest": {
+        "type": "object",
+        "description": "Import request (`POST /v1/models/import`): copy a local file into the\nmanaged root. The source file is never moved, renamed or deleted.",
+        "required": [
+          "kind",
+          "path",
+          "source_path"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/DownloadKind",
+            "description": "Target modality; its managed subroot the destination is relative to."
+          },
+          "path": {
+            "type": "string",
+            "description": "Confined relative destination path under the kind subroot. An\nexisting destination is refused, never overwritten."
+          },
+          "source_path": {
+            "type": "string",
+            "description": "Absolute path of the file on the server host to copy FROM."
+          }
+        }
+      },
+      "ModelImportResult": {
+        "type": "object",
+        "description": "Import result (`POST /v1/models/import`): what was copied and how it\nwas recorded. The digest is computed from the copied bytes in bounded\n1 MiB chunks and persisted beside the file as a locally computed\ndigest; provenance stays `user_supplied` by the scan default — no\nprovider, revision or licence is ever inferred from the file name.",
+        "required": [
+          "kind",
+          "path",
+          "bytes",
+          "sha256"
+        ],
+        "properties": {
+          "bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Copied byte count.",
+            "minimum": 0
+          },
+          "kind": {
+            "$ref": "#/components/schemas/DownloadKind",
+            "description": "Target modality (echo of the request)."
+          },
+          "path": {
+            "type": "string",
+            "description": "Confined relative destination path (echo of the request)."
+          },
+          "sha256": {
+            "type": "string",
+            "description": "SHA-256 of the copied bytes (64 lowercase hex)."
+          }
+        }
       },
       "ModelKind": {
         "type": "string",

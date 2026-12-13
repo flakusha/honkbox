@@ -8,14 +8,18 @@ use salvo::http::StatusCode;
 use salvo::prelude::{Response, Text};
 
 use super::openai_constraints::json_response;
-use honkbox_api_types::{DownloadAccepted, DownloadList, DownloadRequest, DownloadState};
+use honkbox_api_types::{
+    DownloadAccepted, DownloadCapability, DownloadIntegrity, DownloadList, DownloadProvider,
+    DownloadProviderCapability, DownloadRequest, DownloadState, DownloadVerifyRequest,
+    DownloadVerifyResult,
+};
 
 use super::AppConfig;
 
 /// Map an enqueue error onto the HTTP contract: caller payload problems are
 /// 400, server-side root/IO problems are 500 (same split as
 /// `swap_rejection`'s unknown-vs-failed).
-fn enqueue_rejection(err: &crate::downloads::EnqueueError) -> (StatusCode, String) {
+pub(super) fn enqueue_rejection(err: &crate::downloads::EnqueueError) -> (StatusCode, String) {
     let message = err.to_string();
     let status = match err {
         crate::downloads::EnqueueError::NoModelsRoot
@@ -138,6 +142,125 @@ pub(crate) async fn delete_download(config: AppConfig, id: String) -> Response {
         }
         Err(crate::downloads::CancelError::Terminal) => {
             text_response(StatusCode::CONFLICT, "download already finished".to_owned())
+        }
+    }
+}
+
+/// Per-provider download capability rows (FEAT-downloads-provider-
+/// capability-surface): what the download routes actually do per provider —
+/// implemented vs reserved, enforced integrity, resume support, and the
+/// rate-limit policy honkbox itself applies. Reserved providers are listed
+/// as NOT implemented so a client can distinguish "not yet" from "hidden";
+/// the block rides `GET /v1/capabilities` and never sits under the
+/// all-admin `/v1/downloads*` prefix.
+#[must_use]
+pub(crate) fn download_capability() -> DownloadCapability {
+    let row = |provider: DownloadProvider,
+               implemented: bool,
+               integrity: DownloadIntegrity,
+               resume: bool| {
+        DownloadProviderCapability {
+            provider,
+            implemented,
+            integrity,
+            resume,
+            rate_limit_policy: "none".to_owned(),
+        }
+    };
+    DownloadCapability {
+        providers: vec![
+            // `hf`: the repo API's published LFS sha256 is enforced on
+            // commit when present; interrupted pulls resume from the
+            // sidecar + `If-Range`.
+            row(DownloadProvider::Hf, true, DownloadIntegrity::Digest, true),
+            // `direct`: no source-published checksum exists; the only
+            // automatic validator is the response `ETag` (a caller-supplied
+            // `expected_sha256` is enforced, but that is a caller claim).
+            row(
+                DownloadProvider::Direct,
+                true,
+                DownloadIntegrity::EtagOnly,
+                true,
+            ),
+            row(
+                DownloadProvider::ComfyuiNode,
+                false,
+                DownloadIntegrity::None,
+                false,
+            ),
+            row(
+                DownloadProvider::LlamaServer,
+                false,
+                DownloadIntegrity::None,
+                false,
+            ),
+        ],
+    }
+}
+
+/// `POST /v1/downloads/verify`: re-hash one managed file and record the
+/// verdict (FEAT-downloads-verify-verb). The bytes are streamed fresh in
+/// 1 MiB chunks — a sidecar whose fingerprint no longer describes the
+/// file is re-hashed, never trusted — a mismatch lands in `failed` with
+/// the file and its sidecar untouched, and any tracked download entry
+/// for the same target gets the same verdict. No registry row is mutated
+/// on a rejected request.
+#[utoipa::path(
+    post,
+    path = "/v1/downloads/verify",
+    request_body = DownloadVerifyRequest,
+    responses(
+        (status = 200, description = "Re-hash verdict (verified or failed)", body = DownloadVerifyResult),
+        (status = 400, description = "Unusable path (not confined) or invalid JSON body"),
+        (status = 404, description = "No managed file at the named path"),
+        (status = 500, description = "No managed models root or re-hash IO failure")
+    )
+)]
+pub(crate) async fn post_download_verify(config: AppConfig, body: Vec<u8>) -> Response {
+    let request: DownloadVerifyRequest = match serde_json::from_slice(&body) {
+        Ok(request) => request,
+        Err(err) => {
+            return text_response(StatusCode::BAD_REQUEST, format!("invalid JSON body: {err}"));
+        }
+    };
+    let target = match config.downloads.managed_file(request.kind, &request.path) {
+        Ok(target) => target,
+        Err(err) => {
+            let (status, message) = enqueue_rejection(&err);
+            return text_response(status, message);
+        }
+    };
+    let hash_target = target.clone();
+    let verdict =
+        tokio::task::spawn_blocking(move || crate::downloads::verify_managed_file(&hash_target))
+            .await
+            .unwrap_or_else(|err| Err(crate::downloads::VerifyError::Io(err.to_string())));
+    match verdict {
+        Err(crate::downloads::VerifyError::Missing) => {
+            text_response(StatusCode::NOT_FOUND, "managed file not found".to_owned())
+        }
+        Err(crate::downloads::VerifyError::Io(msg)) => {
+            tracing::warn!(%msg, "download verify re-hash failed");
+            text_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "verify re-hash failed".to_owned(),
+            )
+        }
+        Ok(verdict) => {
+            config
+                .downloads
+                .set_verification_state(&target, verdict.state);
+            json_response(
+                StatusCode::OK,
+                &DownloadVerifyResult {
+                    kind: request.kind,
+                    path: request.path,
+                    state: verdict.state,
+                    sha256: verdict.sha256,
+                    expected_sha256: verdict.expected_sha256,
+                    bytes: verdict.bytes,
+                },
+            )
         }
     }
 }

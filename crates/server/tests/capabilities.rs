@@ -1634,3 +1634,46 @@ async fn landscape_multimodal_capabilities_are_honest() {
         );
     }
 }
+
+/// The downloads capability rows (FEAT-downloads-provider-capability-
+/// surface): implemented providers carry their real integrity/resume
+/// facts, reserved providers are honestly marked not implemented, and the
+/// block is published only on `/v1/capabilities` (the `/v1/downloads*`
+/// prefix stays all-admin verb routes, never a capability document).
+#[tokio::test]
+async fn downloads_capability_rows_are_honest() {
+    let _guard = SLOT_LOCK.lock().await;
+    let doc = get_capabilities(&app_with(catalog_with(&[]))).await;
+    let rows = doc
+        .get("downloads")
+        .and_then(|block| block.get("providers"))
+        .and_then(|providers| providers.as_array())
+        .expect("downloads.providers array");
+    let by_provider: std::collections::HashMap<&str, &Value> = rows
+        .iter()
+        .map(|row| (row["provider"].as_str().expect("provider id"), row))
+        .collect();
+    assert_eq!(
+        by_provider.len(),
+        4,
+        "every DownloadProvider variant has a row"
+    );
+
+    let hf = by_provider["hf"];
+    assert_eq!(hf["implemented"], json!(true));
+    assert_eq!(hf["integrity"], json!("digest"));
+    assert_eq!(hf["resume"], json!(true));
+    assert_eq!(hf["rate_limit_policy"], json!("none"));
+
+    let direct = by_provider["direct"];
+    assert_eq!(direct["implemented"], json!(true));
+    assert_eq!(direct["integrity"], json!("etag_only"));
+    assert_eq!(direct["resume"], json!(true));
+
+    for reserved in ["comfyui_node", "llama_server"] {
+        let row = by_provider[reserved];
+        assert_eq!(row["implemented"], json!(false), "{reserved} is reserved");
+        assert_eq!(row["integrity"], json!("none"));
+        assert_eq!(row["resume"], json!(false));
+    }
+}
