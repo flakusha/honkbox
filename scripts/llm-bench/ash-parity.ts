@@ -28,7 +28,12 @@
 //
 // Exit codes: 0 = pass, 1 = gate failure or Ash decode unavailable, 2 = usage.
 
+import { object } from "@optique/core/constructs";
+import { optional, withDefault } from "@optique/core/modifiers";
+import { option } from "@optique/core/primitives";
+import { string } from "@optique/core/valueparser";
 import { spawn } from "node:child_process";
+import { kldGateOptions, positiveNumber, runCli } from "../lib/cli";
 import { kldGate, type KldResult } from "./kld";
 import type { KldOptions, LogitsDump } from "./kld";
 
@@ -163,24 +168,27 @@ function usage(): number {
 }
 
 async function main(): Promise<number> {
-  const argv = Bun.argv.slice(2);
-  const take = (flag: string): string | undefined => {
-    const index = argv.indexOf(flag);
-    return index >= 0 ? argv[index + 1] : undefined;
-  };
+  const args = runCli(
+    object({
+      model: optional(option("--model", string({ metavar: "FILE" }))),
+      prompt: optional(option("--prompt", string({ metavar: "FILE|TEXT" }))),
+      topK: withDefault(option("--top-k", positiveNumber("K")), 20),
+      maxTokens: withDefault(option("--max-tokens", positiveNumber("N")), 16),
+      ...kldGateOptions(CALIBRATED_KLD_BOUND),
+      outDir: optional(option("--out-dir", string({ metavar: "DIR" }))),
+      bin: optional(option("--bin", string({ metavar: "HONKBOX" }))),
+    }),
+    { programName: "bun scripts/llm-bench/ash-parity.ts", errorExitCode: 2 },
+  );
 
-  const model = take("--model") ?? process.env.HONKBOX_ASH_QWEN35_MODEL;
+  const model = args.model ?? process.env.HONKBOX_ASH_QWEN35_MODEL;
   if (model === undefined) return usage();
-  const prompt = take("--prompt") ?? process.env.HONKBOX_LLM_PARITY_PROMPT ?? DEFAULT_PROMPT;
-  const topK = Number(take("--top-k") ?? 20);
-  const maxTokens = Number(take("--max-tokens") ?? 16);
-  const options: KldOptions = {
-    maxKld: Number(take("--max-kld") ?? CALIBRATED_KLD_BOUND),
-    minCovered: Number(take("--min-covered") ?? 0.95),
-  };
-
-  const outDir = take("--out-dir") ?? `${process.cwd()}/.tmp/ash-llm-parity`;
-  const bin = take("--bin") ?? process.env.HONKBOX_BIN ?? "honkbox";
+  const prompt = args.prompt ?? process.env.HONKBOX_LLM_PARITY_PROMPT ?? DEFAULT_PROMPT;
+  const topK = args.topK;
+  const maxTokens = args.maxTokens;
+  const options: KldOptions = { maxKld: args.maxKld, minCovered: args.minCovered };
+  const outDir = args.outDir ?? `${process.cwd()}/.tmp/ash-llm-parity`;
+  const bin = args.bin ?? process.env.HONKBOX_BIN ?? "honkbox";
   await Bun.write(`${outDir}/.keep`, "");
 
   // One `honkbox logits` dump; `dump` is read only after a zero exit.

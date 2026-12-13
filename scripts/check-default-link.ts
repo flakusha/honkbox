@@ -11,8 +11,11 @@
 // Usage: bun scripts/check-default-link.ts [--dry-run | --help]
 // Exit 0 = clean link (or dry-run); 1 = link failure; 2 = bad usage.
 
+import { object } from "@optique/core/constructs";
+import { option } from "@optique/core/primitives";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { runCli } from "./lib/cli";
 
 const ROOT = join(import.meta.dir, "..");
 const MANIFEST = join(ROOT, "Cargo.toml");
@@ -142,20 +145,10 @@ function duplicateSymbols(log: string): string[] {
   return [...names].sort();
 }
 
-const USAGE = "usage: bun scripts/check-default-link.ts [--dry-run | --help]";
-const args = process.argv.slice(2);
-if (args.length === 1 && (args[0] === "--help" || args[0] === "-h")) {
-  console.log(USAGE);
-  console.log("Link all default-feature workspace test binaries without running them.");
-  console.log("--dry-run  discover test targets and print the cargo command without linking");
-  process.exit(0);
-}
-
-const dryRun = args.length === 1 && args[0] === "--dry-run";
-if (args.length > 1 || (args.length === 1 && !dryRun)) {
-  console.error(USAGE);
-  process.exit(2);
-}
+const { dryRun } = runCli(
+  object({ dryRun: option("--dry-run") }),
+  { programName: "bun scripts/check-default-link.ts", errorExitCode: 2 },
+);
 
 const crates = discover();
 if (crates.length === 0) {

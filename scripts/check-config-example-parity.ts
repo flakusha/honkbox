@@ -9,8 +9,13 @@
 // Usage: bun scripts/check-config-example-parity.ts [repo-root]
 // Exit 0 = all sections present, 1 = at least one missing, 2 = bad usage.
 
+import { object } from "@optique/core/constructs";
+import { optional } from "@optique/core/modifiers";
+import { argument } from "@optique/core/primitives";
+import { string } from "@optique/core/valueparser";
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { runCli } from "./lib/cli";
 
 // Top-level sections of `FileConfig` (crates/server/src/config/file.rs).
 // Keep this list in sync with the struct fields; the guard below is what
@@ -35,7 +40,12 @@ const SECTIONS = [
   "vision",
 ] as const;
 
-const root = resolve(process.argv[2] ?? join(import.meta.dir, ".."));
+const { root: rootArg } = runCli(
+  object({ root: optional(argument(string({ metavar: "ROOT" }))) }),
+  { programName: "bun scripts/check-config-example-parity.ts" },
+);
+
+const root = resolve(rootArg ?? join(import.meta.dir, ".."));
 const examplePath = join(root, "honkbox.example.toml");
 
 if (!existsSync(examplePath)) {

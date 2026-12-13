@@ -14,7 +14,12 @@
 //   bun scripts/plan-index.ts --validate [--root <dir>]   # validate headers & epic links
 //   bun scripts/plan-index.ts --find <path> [--root <dir>]# query owning tickets/epics
 
+import { object } from "@optique/core/constructs";
+import { optional } from "@optique/core/modifiers";
+import { option } from "@optique/core/primitives";
+import { string } from "@optique/core/valueparser";
 import { resolve } from "node:path";
+import { runCli } from "./lib/cli";
 import { readPlanSnapshot, validateSnapshot } from "./plan-index-parse";
 import {
   buildPlanArtifacts,
@@ -29,46 +34,39 @@ interface CliArgs {
   findPath: string | null;
 }
 
-function parseArgs(argv: string[]): CliArgs {
-  let mode: CliArgs["mode"] = "write";
-  let root = resolve(import.meta.dir, "..");
-  let findPath: string | null = null;
+function parseArgs(): CliArgs {
+  const args = runCli(
+    object({
+      check: optional(option("--check")),
+      validate: optional(option("--validate")),
+      find: optional(option("--find", string({ metavar: "PATH" }))),
+      root: optional(option("--root", string({ metavar: "DIR" }))),
+    }),
+    { programName: "bun scripts/plan-index.ts" },
+  );
 
-  for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i];
-    if (arg === "--check") {
-      mode = "check";
-    } else if (arg === "--validate") {
-      mode = "validate";
-    } else if (arg === "--find") {
-      mode = "find";
-      findPath = argv[i + 1] ?? null;
-      i++;
-    } else if (arg === "--root") {
-      const next = argv[i + 1];
-      if (!next) throw new Error("--root requires a directory path");
-      root = resolve(next);
-      i++;
-    } else if (arg === "-h" || arg === "--help") {
-      console.log(
-        "Usage: bun scripts/plan-index.ts [--check | --validate | --find <path>] [--root <dir>]",
-      );
+  const mode: CliArgs["mode"] = args.validate
+    ? "validate"
+    : args.check
+    ? "check"
+    : args.find !== undefined
+    ? "find"
+    : "write";
 
-      process.exit(0);
-    } else {
-      throw new Error(`unknown argument: ${arg}`);
-    }
-  }
-
+  const findPath = args.find ?? null;
   if (mode === "find" && !findPath) {
     throw new Error("--find requires a repository path (e.g. crates/server/src/swap.rs)");
   }
 
-  return { mode, root, findPath };
+  return {
+    mode,
+    root: args.root === undefined ? resolve(import.meta.dir, "..") : resolve(args.root),
+    findPath,
+  };
 }
 
 function main(): void {
-  const args = parseArgs(process.argv.slice(2));
+  const args = parseArgs();
   const snapshot = readPlanSnapshot(args.root);
 
   if (args.mode === "find") {

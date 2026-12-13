@@ -2,8 +2,11 @@
 // scripts/check-file-size.ts. Blank and comment-only lines are free; a
 // `// size-allow: N` header replaces the budget. Tests/generated are exempt.
 // `--strict` makes overruns fail.
+import { object } from "@optique/core/constructs";
+import { option } from "@optique/core/primitives";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { runCli } from "./lib/cli";
 
 const DEFAULT_BUDGET = 250;
 const CEILING = 300;
@@ -117,7 +120,11 @@ function files(dir: string): string[] {
   return entries.flatMap((entry) => /\.(rs|ts|tsx|js|mjs)$/.test(entry) ? [entry] : files(entry));
 }
 
-const strict = process.argv.includes("--strict");
+const { strict } = runCli(
+  object({ strict: option("--strict") }),
+  { programName: "bun scripts/check-file-size.ts" },
+);
+
 const offenders: string[] = [];
 let scanned = 0;
 for (const root of ROOTS) {

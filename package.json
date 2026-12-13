@@ -86,6 +86,8 @@
     "ci": "bun run check && bun run test && bun run build"
   },
   "devDependencies": {
+    "@optique/core": "1.4.0",
+    "@optique/run": "1.4.0",
     "@types/bun": "^1.4.5",
     "dprint": "^0.67.1",
     "oxlint": "^1.97.0",

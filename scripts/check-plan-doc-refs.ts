@@ -26,10 +26,20 @@
 // disposable fixture tree; a fixed-path fixture would race under a
 // parallel runner.
 
+import { object } from "@optique/core/constructs";
+import { optional } from "@optique/core/modifiers";
+import { argument } from "@optique/core/primitives";
+import { string } from "@optique/core/valueparser";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { relative, resolve } from "node:path";
+import { runCli } from "./lib/cli";
 
-const root = resolve(process.argv[2] ?? resolve(import.meta.dir, ".."));
+const { root: rootArg } = runCli(
+  object({ root: optional(argument(string({ metavar: "ROOT" }))) }),
+  { programName: "bun scripts/check-plan-doc-refs.ts" },
+);
+
+const root = resolve(rootArg ?? resolve(import.meta.dir, ".."));
 const planDir = resolve(root, ".plan");
 
 function walk(dir: string): string[] {

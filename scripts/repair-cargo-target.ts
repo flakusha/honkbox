@@ -8,8 +8,13 @@
 // for each debug/.fingerprint/<crate>-<hash>/, if debug/build/<crate>/<hash> is missing,
 // the fingerprint dir and matching debug/deps/<crate>-<hash>* artifacts are stale.
 
+import { object } from "@optique/core/constructs";
+import { optional } from "@optique/core/modifiers";
+import { option } from "@optique/core/primitives";
+import { string } from "@optique/core/valueparser";
 import { existsSync, lstatSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { runCli } from "./lib/cli";
 
 export type RepairCounts = {
   target: string;
@@ -136,19 +141,15 @@ function resolveTarget(explicit?: string): string {
   return target;
 }
 
-export async function main(argv: string[] = Bun.argv.slice(2)): Promise<RepairCounts> {
-  let apply = false;
-  let forceActive = false;
-  let explicit: string | undefined;
-
-  for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i]!;
-
-    if (arg === "--apply") apply = true;
-    else if (arg === "--force-active") forceActive = true;
-    else if (arg === "--target") explicit = argv[++i];
-    else throw new Error(`repair-cargo-target: unknown option ${arg}`);
-  }
+export async function main(): Promise<RepairCounts> {
+  const { apply, forceActive, target: explicit } = runCli(
+    object({
+      apply: option("--apply"),
+      forceActive: option("--force-active"),
+      target: optional(option("--target", string({ metavar: "PATH" }))),
+    }),
+    { programName: "bun scripts/repair-cargo-target.ts" },
+  );
 
   if (explicit !== undefined && !explicit) {
     throw new Error("repair-cargo-target: --target requires a path");

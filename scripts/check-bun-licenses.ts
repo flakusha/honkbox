@@ -5,8 +5,13 @@
 // Exit 0 = all packages allowed, 1 = offenders found.
 // Usage: bun scripts/check-bun-licenses.ts [node_modules_dir]
 
+import { object } from "@optique/core/constructs";
+import { optional } from "@optique/core/modifiers";
+import { argument } from "@optique/core/primitives";
+import { string } from "@optique/core/valueparser";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { runCli } from "./lib/cli";
 
 export const ALLOW: Record<string, true> = {
   "AGPL-3.0-or-later": true,
@@ -212,4 +217,11 @@ export function main(root = "node_modules"): number {
   return 0;
 }
 
-if (import.meta.main) process.exit(main(process.argv[2]));
+if (import.meta.main) {
+  const { root } = runCli(
+    object({ root: optional(argument(string({ metavar: "ROOT" }))) }),
+    { programName: "bun scripts/check-bun-licenses.ts" },
+  );
+
+  process.exit(main(root));
+}

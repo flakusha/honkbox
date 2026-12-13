@@ -5,8 +5,13 @@
 // Only dirs with CACHEDIR.TAG, idle for N hours and absent from any live
 // cargo/rustc command line are candidates.
 
+import { object } from "@optique/core/constructs";
+import { multiple, withDefault } from "@optique/core/modifiers";
+import { argument, option } from "@optique/core/primitives";
+import { string } from "@optique/core/valueparser";
 import { existsSync, lstatSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { resolve } from "node:path";
+import { nonNegativeNumber, runCli } from "./lib/cli";
 
 const HOUR = 3_600_000;
 
@@ -46,21 +51,15 @@ function inUse(dir: string): boolean {
   return false;
 }
 
-export async function main(argv: string[] = Bun.argv.slice(2)): Promise<void> {
-  let apply = false;
-  let hours = 24;
-  const dirs: string[] = [];
-  for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i]!;
-    if (arg === "--apply") apply = true;
-    else if (arg === "--hours") hours = Number(argv[++i]);
-    else if (!arg.startsWith("--")) dirs.push(arg);
-    else throw new Error(`cleanup-cargo-targets: unknown option ${arg}`);
-  }
-
-  if (!Number.isFinite(hours) || hours < 0) {
-    throw new Error("cleanup-cargo-targets: --hours must be >= 0");
-  }
+export async function main(): Promise<void> {
+  const { apply, hours, dirs } = runCli(
+    object({
+      apply: option("--apply"),
+      hours: withDefault(option("--hours", nonNegativeNumber("N")), 24),
+      dirs: multiple(argument(string({ metavar: "DIR" }))),
+    }),
+    { programName: "bun scripts/cleanup-cargo-targets.ts" },
+  );
 
   for (const raw of dirs.length ? dirs : ["target", ".tmp/target"]) {
     const dir = resolve(raw);

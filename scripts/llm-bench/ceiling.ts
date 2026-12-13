@@ -17,6 +17,11 @@
 
 import { statSync } from "node:fs";
 
+import { object } from "@optique/core/constructs";
+import { optional } from "@optique/core/modifiers";
+import { option } from "@optique/core/primitives";
+import { string } from "@optique/core/valueparser";
+import { positiveNumber, runCli } from "../lib/cli";
 import { kvBytesPerElem, kvCacheBytes, maxKvCtx, theoreticalCeiling } from "./lib";
 
 interface Args {
@@ -35,36 +40,42 @@ interface Args {
   kvBudgetBytes?: number;
 }
 
-function numFlag(argv: string[], name: string): number | undefined {
-  const idx = argv.indexOf(name);
-  if (idx < 0) return undefined;
+const ceilingOptions = object({
+  modelBytes: optional(option("--model-bytes", positiveNumber("BYTES"))),
+  modelFile: optional(option("--model-file", string({ metavar: "FILE" }))),
+  activeParams: optional(option("--active-params", positiveNumber("N"))),
+  bandwidthGBs: optional(option("--bandwidth-gbs", positiveNumber("GB/S"))),
+  peakTflops: optional(option("--tflops", positiveNumber("TFLOPS"))),
+  flopsUtil: optional(option("--flops-util", positiveNumber("0-1"))),
+  kvLayers: optional(option("--kv-layers", positiveNumber("N"))),
+  kvEmbd: optional(option("--kv-embd", positiveNumber("N"))),
+  kvBytesPerElem: optional(option("--kv-bytes-per-elem", positiveNumber("BYTES"))),
+  kvQuant: optional(option("--kv-quant", string({ metavar: "NAME" }))),
+  ctxTokens: optional(option("--ctx", positiveNumber("TOKENS"))),
+  capabilitiesUrl: optional(option("--capabilities-url", string({ metavar: "URL" }))),
+});
 
-  const raw = argv[idx + 1];
-  if (raw === undefined) {
-    console.error("missing value for " + name);
-    process.exit(1);
+function parseArgs(): Args {
+  const parsed = runCli(ceilingOptions, { programName: "bun scripts/llm-bench/ceiling.ts" });
+  const args: Args = {
+    modelBytes: parsed.modelBytes,
+    activeParams: parsed.activeParams,
+    bandwidthGBs: parsed.bandwidthGBs,
+    peakTflops: parsed.peakTflops,
+    flopsUtil: parsed.flopsUtil,
+    kvLayers: parsed.kvLayers,
+    kvEmbd: parsed.kvEmbd,
+    kvBytesPerElem: parsed.kvBytesPerElem,
+    kvQuant: parsed.kvQuant,
+    ctxTokens: parsed.ctxTokens,
+    capabilitiesUrl: parsed.capabilitiesUrl,
+  };
+
+  if (parsed.modelFile !== undefined) {
+    args.modelBytes = statSync(parsed.modelFile).size;
   }
 
-  const value = Number(raw);
-  if (!Number.isFinite(value) || value <= 0) {
-    console.error("bad value for " + name + ": " + raw);
-    process.exit(1);
-  }
-
-  return value;
-}
-
-function strFlag(argv: string[], name: string): string | undefined {
-  const idx = argv.indexOf(name);
-  if (idx < 0) return undefined;
-
-  const value = argv[idx + 1];
-  if (value === undefined) {
-    console.error("missing value for " + name);
-    process.exit(1);
-  }
-
-  return value;
+  return args;
 }
 
 /** Capability keys the server may expose; absent keys stay undefined. */
@@ -97,26 +108,7 @@ async function fetchCapabilities(url: string): Promise<Partial<Args>> {
 }
 
 async function main(): Promise<void> {
-  const argv = process.argv.slice(2);
-  const capsUrl = strFlag(argv, "--capabilities-url");
-  let args: Args = {
-    modelBytes: numFlag(argv, "--model-bytes"),
-    activeParams: numFlag(argv, "--active-params"),
-    bandwidthGBs: numFlag(argv, "--bandwidth-gbs"),
-    peakTflops: numFlag(argv, "--tflops"),
-    flopsUtil: numFlag(argv, "--flops-util"),
-    kvLayers: numFlag(argv, "--kv-layers"),
-    kvEmbd: numFlag(argv, "--kv-embd"),
-    kvBytesPerElem: numFlag(argv, "--kv-bytes-per-elem"),
-    kvQuant: strFlag(argv, "--kv-quant"),
-    ctxTokens: numFlag(argv, "--ctx"),
-    capabilitiesUrl: capsUrl,
-  };
-
-  const modelFile = strFlag(argv, "--model-file");
-  if (modelFile !== undefined) {
-    args.modelBytes = statSync(modelFile).size;
-  }
+  let args: Args = parseArgs();
   // A named quant is the checked spelling; the raw byte flag stays the
   // escape hatch and wins when both are given.
   if (args.kvBytesPerElem === undefined && args.kvQuant !== undefined) {

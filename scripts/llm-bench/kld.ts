@@ -28,6 +28,12 @@
 //   bun scripts/llm-bench/kld.ts --baseline base.json --candidate cand.json \
 //     [--step N] [--max-kld 0.05] [--min-covered 0.95]
 //
+import { object } from "@optique/core/constructs";
+import { optional } from "@optique/core/modifiers";
+import { option } from "@optique/core/primitives";
+import { integer, string } from "@optique/core/valueparser";
+import { kldGateOptions, runCli } from "../lib/cli";
+
 // Exit codes: 0 = pass, 1 = gate failure (KLD too high OR low coverage OR
 // structurally incomparable dumps).
 
@@ -231,31 +237,24 @@ function printTable(result: KldResult): void {
 }
 
 async function main(): Promise<number> {
-  const argv = Bun.argv.slice(2);
-  const take = (flag: string): string | undefined => {
-    const index = argv.indexOf(flag);
-    return index >= 0 ? argv[index + 1] : undefined;
-  };
+  const args = runCli(
+    object({
+      baseline: option("--baseline", string({ metavar: "DUMP.json" })),
+      candidate: option("--candidate", string({ metavar: "DUMP.json" })),
+      step: optional(option("--step", integer({ metavar: "N" }))),
+      ...kldGateOptions(0.05),
+    }),
+    { programName: "bun scripts/llm-bench/kld.ts", errorExitCode: 2 },
+  );
 
-  const baselinePath = take("--baseline");
-  const candidatePath = take("--candidate");
-  if (baselinePath === undefined || candidatePath === undefined) {
-    console.error(
-      "usage: kld.ts --baseline <dump.json> --candidate <dump.json> [--step N] [--max-kld K] [--min-covered C]",
-    );
+  const options: KldOptions = { maxKld: args.maxKld, minCovered: args.minCovered };
+  const baseline = parseDump(await Bun.file(args.baseline).text(), `baseline ${args.baseline}`);
+  const candidate = parseDump(
+    await Bun.file(args.candidate).text(),
+    `candidate ${args.candidate}`,
+  );
 
-    return 2;
-  }
-
-  const options: KldOptions = {
-    maxKld: Number(take("--max-kld") ?? 0.05),
-    minCovered: Number(take("--min-covered") ?? 0.95),
-  };
-
-  const baseline = parseDump(await Bun.file(baselinePath).text(), `baseline ${baselinePath}`);
-  const candidate = parseDump(await Bun.file(candidatePath).text(), `candidate ${candidatePath}`);
-
-  const stepFilter = take("--step");
+  const stepFilter = args.step !== undefined ? String(args.step) : undefined;
   if (stepFilter !== undefined) {
     const wanted = Number(stepFilter);
     baseline.steps = baseline.steps.slice(wanted, wanted + 1);

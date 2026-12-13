@@ -64,9 +64,11 @@ if (unresolved.length > 0) {
   console.error(
     `honkbox codegen: mounted route(s) not resolvable to a path: ${unresolved.join(", ")}`,
   );
+
   console.error(
     "spell the path as a string literal or a named `const NAME: &str` under crates/server/src",
   );
+
   process.exit(1);
 }
 

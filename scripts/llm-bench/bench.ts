@@ -13,6 +13,11 @@
 //   bun scripts/llm-bench/bench.ts --url http://127.0.0.1:8080 \
 //     --candidate-url http://127.0.0.1:8081 --n 7 --threshold 10
 
+import { object } from "@optique/core/constructs";
+import { optional, withDefault } from "@optique/core/modifiers";
+import { option } from "@optique/core/primitives";
+import { string } from "@optique/core/valueparser";
+import { maxTokensOption, modelOption, positiveNumber, runCli, urlOption } from "../lib/cli";
 import { median, relNoisePct } from "./lib";
 
 interface RunResult {
@@ -31,42 +36,29 @@ interface BenchOptions {
   thresholdPct: number;
 }
 
-function flag(argv: string[], name: string): string | undefined {
-  const idx = argv.indexOf(name);
-  if (idx < 0) return undefined;
+const benchOptions = object({
+  url: urlOption(),
+  candidateUrl: optional(option("--candidate-url", string())),
+  model: modelOption(),
+  n: withDefault(option("--n", positiveNumber("N")), 5),
+  maxTokens: maxTokensOption(128),
+  prompt: withDefault(
+    option("--prompt", string()),
+    "Write a stable, deterministic four-sentence paragraph about the weather.",
+  ),
+  thresholdPct: withDefault(option("--threshold", positiveNumber()), 10),
+});
 
-  const value = argv[idx + 1];
-  if (value === undefined) {
-    console.error("missing value for " + name);
-    process.exit(1);
-  }
-
-  return value;
-}
-
-function numFlag(argv: string[], name: string, fallback: number): number {
-  const raw = flag(argv, name);
-  if (raw === undefined) return fallback;
-
-  const value = Number(raw);
-  if (!Number.isFinite(value) || value <= 0) {
-    console.error("bad value for " + name + ": " + raw);
-    process.exit(1);
-  }
-
-  return value;
-}
-
-function parseOptions(argv: string[]): BenchOptions {
+function parseOptions(): BenchOptions {
+  const args = runCli(benchOptions, { programName: "bun scripts/llm-bench/bench.ts" });
   return {
-    url: flag(argv, "--url") ?? "http://127.0.0.1:8080",
-    candidateUrl: flag(argv, "--candidate-url") ?? flag(argv, "--url") ?? "http://127.0.0.1:8080",
-    model: flag(argv, "--model"),
-    n: numFlag(argv, "--n", 5),
-    maxTokens: numFlag(argv, "--max-tokens", 128),
-    prompt: flag(argv, "--prompt")
-      ?? "Write a stable, deterministic four-sentence paragraph about the weather.",
-    thresholdPct: numFlag(argv, "--threshold", 10),
+    url: args.url,
+    candidateUrl: args.candidateUrl ?? args.url,
+    model: args.model,
+    n: args.n,
+    maxTokens: args.maxTokens,
+    prompt: args.prompt,
+    thresholdPct: args.thresholdPct,
   };
 }
 
@@ -153,7 +145,7 @@ function tps(run: RunResult): number {
 }
 
 async function main(): Promise<void> {
-  const opts = parseOptions(process.argv.slice(2));
+  const opts = parseOptions();
   const control: RunResult[] = [];
   const candidate: RunResult[] = [];
   // Interleaved: alternation defeats thermals/caches that plague blocked runs.

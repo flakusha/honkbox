@@ -9,6 +9,10 @@
 //   bun scripts/llm-bench/soak.ts --model <slug> --ctx-tokens 131072 \
 //     --needle-trials 5 --soak-minutes 5
 
+import { object } from "@optique/core/constructs";
+import { withDefault } from "@optique/core/modifiers";
+import { option } from "@optique/core/primitives";
+import { maxTokensOption, modelOption, positiveNumber, runCli, urlOption } from "../lib/cli";
 import { buildNeedlePrompt, fmtNum, median, relNoisePct } from "./lib";
 
 interface SoakOptions {
@@ -21,30 +25,18 @@ interface SoakOptions {
   maxTokens: number;
 }
 
-function flag(argv: string[], name: string): string | undefined {
-  const idx = argv.indexOf(name);
-  if (idx < 0) return undefined;
+const soakOptions = object({
+  url: urlOption(),
+  model: modelOption(),
+  ctxTokens: withDefault(option("--ctx-tokens", positiveNumber("N")), 8192),
+  needleTrials: withDefault(option("--needle-trials", positiveNumber("N")), 5),
+  needleWords: withDefault(option("--needle-words", positiveNumber("N")), 8192),
+  soakMinutes: withDefault(option("--soak-minutes", positiveNumber("N")), 5),
+  maxTokens: maxTokensOption(64),
+});
 
-  const value = argv[idx + 1];
-  if (value === undefined) {
-    console.error("missing value for " + name);
-    process.exit(1);
-  }
-
-  return value;
-}
-
-function numFlag(argv: string[], name: string, fallback: number): number {
-  const raw = flag(argv, name);
-  if (raw === undefined) return fallback;
-
-  const value = Number(raw);
-  if (!Number.isFinite(value) || value <= 0) {
-    console.error("bad value for " + name + ": " + raw);
-    process.exit(1);
-  }
-
-  return value;
+function parseOptions(): SoakOptions {
+  return runCli(soakOptions, { programName: "bun scripts/llm-bench/soak.ts" });
 }
 
 async function chat(
@@ -178,16 +170,7 @@ async function soakPhase(
 }
 
 async function main(): Promise<void> {
-  const argv = process.argv.slice(2);
-  const opts: SoakOptions = {
-    url: flag(argv, "--url") ?? "http://127.0.0.1:8080",
-    model: flag(argv, "--model"),
-    ctxTokens: numFlag(argv, "--ctx-tokens", 8192),
-    needleTrials: numFlag(argv, "--needle-trials", 5),
-    needleWords: numFlag(argv, "--needle-words", 8192),
-    soakMinutes: numFlag(argv, "--soak-minutes", 5),
-    maxTokens: numFlag(argv, "--max-tokens", 64),
-  };
+  const opts = parseOptions();
 
   if (opts.ctxTokens < 131072) {
     console.error(

@@ -2,14 +2,25 @@
 // rule: one blank line after every multiline statement. honkbox has no ESLint,
 // so this uses the already-installed TypeScript compiler API. `--fix` inserts
 // the missing blank lines.
+import { object } from "@optique/core/constructs";
+import { multiple } from "@optique/core/modifiers";
+import { argument, option } from "@optique/core/primitives";
+import { string } from "@optique/core/valueparser";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import ts from "typescript";
+import { runCli } from "./lib/cli";
 
 const ROOTS = ["scripts", "packages/web-ui/src"];
 const EXEMPT = /(^|\/)gen\//;
-const fix = process.argv.includes("--fix");
-const targets = process.argv.slice(2).filter((arg) => !arg.startsWith("--"));
+const { fix, targets } = runCli(
+  object({
+    fix: option("--fix"),
+    targets: multiple(argument(string({ metavar: "TARGET" }))),
+  }),
+  { programName: "bun scripts/check-padding.ts" },
+);
+
 type Offense = { line: number; pos: number; };
 
 function findOffenses(file: string, text: string): Offense[] {

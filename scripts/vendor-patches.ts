@@ -38,7 +38,11 @@ import {
   writeFileSync,
 } from "node:fs";
 
+import { object } from "@optique/core/constructs";
+import { argument } from "@optique/core/primitives";
+import { choice } from "@optique/core/valueparser";
 import { join, sep } from "node:path";
+import { dryRunFlag, runCli } from "./lib/cli";
 import { applyPatchBytes, type GitResult } from "./vendor-patch-bytes";
 
 const ROOT = join(import.meta.dir, "..");
@@ -738,13 +742,10 @@ function applyCratePatches(
   return { applied, skipped };
 }
 
-const argv = Bun.argv.slice(2);
-const command = argv[0];
-const dryRun = argv.includes("--dry-run");
-if (command !== "sync" || argv.some((a) => a !== "sync" && a !== "--dry-run")) {
-  console.error("usage: bun scripts/vendor-patches.ts sync [--dry-run]");
-  process.exit(2);
-}
+const { dryRun } = runCli(
+  object({ command: argument(choice(["sync"])), dryRun: dryRunFlag() }),
+  { programName: "bun scripts/vendor-patches.ts", errorExitCode: 2 },
+);
 
 const manifestPath = join(ROOT, MANIFEST_NAME);
 if (!existsSync(manifestPath)) fail(`manifest not found: ${MANIFEST_NAME}`);

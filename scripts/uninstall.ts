@@ -3,19 +3,27 @@
 //
 // Usage: bun scripts/uninstall.ts [--prefix DIR] [--bindir DIR] [--dry-run] [--purge]
 
-import { parseLayout, uninstallFiles } from "./install";
+import { merge, object } from "@optique/core/constructs";
+import { message } from "@optique/core/message";
+import { option } from "@optique/core/primitives";
+import { layoutFromArgs, layoutOptions, uninstallFiles } from "./install";
+import { runCli } from "./lib/cli";
 
-export async function main(argv: string[] = Bun.argv.slice(2)): Promise<void> {
-  const { layout, dryRun, rest } = parseLayout(argv, process.env);
-  let purge = false;
-  for (const arg of rest) {
-    if (arg === "--purge") {
-      purge = true;
-    } else {
-      throw new Error(`uninstall: unknown option ${arg}`);
-    }
-  }
+export async function main(): Promise<void> {
+  const args = runCli(
+    merge(
+      layoutOptions,
+      object({
+        purge: option("--purge", {
+          description: message`Also remove the install prefix (never runtime state).`,
+        }),
+      }),
+    ),
+    { programName: "bun scripts/uninstall.ts" },
+  );
 
+  const { layout, dryRun } = layoutFromArgs(args, process.env);
+  const purge = args.purge;
   uninstallFiles(layout, { dryRun, purge });
   if (!dryRun) {
     console.log(`uninstalled ${layout.link}`);

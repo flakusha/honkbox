@@ -21,6 +21,14 @@ import {
 
 import { dirname, isAbsolute, join, resolve } from "node:path";
 
+import { merge, object } from "@optique/core/constructs";
+import { message } from "@optique/core/message";
+import { optional } from "@optique/core/modifiers";
+import type { InferValue } from "@optique/core/parser";
+import { option } from "@optique/core/primitives";
+import { string } from "@optique/core/valueparser";
+import { dryRunFlag, runCli } from "./lib/cli";
+
 const ROOT = join(import.meta.dir, "..");
 const BIN = process.platform === "win32" ? "honkbox.exe" : "honkbox";
 const COPY_MARKER = ".honkbox-link-copy";
@@ -62,42 +70,47 @@ export function defaultLayout(env: NodeJS.ProcessEnv): Layout {
   return { prefix, bindir, binary: join(prefix, "bin", BIN), link: join(bindir, BIN) };
 }
 
-/** Parse the shared layout flags; extra flags are left to the caller. */
-export function parseLayout(
-  argv: string[],
+// Shared install/uninstall flag grammar (the scripts/ parsing convention,
+// built on @optique): --prefix, --bindir and --dry-run.
+export const layoutOptions = object({
+  prefix: optional(
+    option("--prefix", string(), { description: message`Absolute install prefix.` }),
+  ),
+  bindir: optional(
+    option("--bindir", string(), {
+      description: message`Absolute directory for the command link.`,
+    }),
+  ),
+  dryRun: dryRunFlag(),
+});
+
+export type LayoutArgs = InferValue<typeof layoutOptions>;
+
+/** Apply the parsed layout flags onto the HOME/XDG-derived default layout. */
+export function layoutFromArgs(
+  args: LayoutArgs,
   env: NodeJS.ProcessEnv,
-): { layout: Layout; dryRun: boolean; rest: string[]; } {
+): { layout: Layout; dryRun: boolean; } {
   const layout = defaultLayout(env);
-  const rest: string[] = [];
-  let dryRun = false;
-  for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i] ?? "";
-    if (arg === "--dry-run") {
-      dryRun = true;
-      continue;
+  if (args.prefix !== undefined) {
+    if (!isAbsolute(args.prefix)) {
+      throw new Error("install: --prefix needs an absolute path");
     }
 
-    if (arg === "--prefix" || arg === "--bindir") {
-      const value = argv[++i];
-      if (!value || !isAbsolute(value)) {
-        throw new Error(`install: ${arg} needs an absolute path`);
-      }
-
-      if (arg === "--prefix") {
-        layout.prefix = value;
-        layout.binary = join(value, "bin", BIN);
-      } else {
-        layout.bindir = value;
-        layout.link = join(value, BIN);
-      }
-
-      continue;
-    }
-
-    rest.push(arg);
+    layout.prefix = args.prefix;
+    layout.binary = join(args.prefix, "bin", BIN);
   }
 
-  return { layout, dryRun, rest };
+  if (args.bindir !== undefined) {
+    if (!isAbsolute(args.bindir)) {
+      throw new Error("install: --bindir needs an absolute path");
+    }
+
+    layout.bindir = args.bindir;
+    layout.link = join(args.bindir, BIN);
+  }
+
+  return { layout, dryRun: args.dryRun };
 }
 
 /** Where cargo puts the release binary (honours CARGO_TARGET_DIR). */
@@ -274,19 +287,25 @@ export function uninstallFiles(
   }
 }
 
-export async function main(argv: string[] = Bun.argv.slice(2)): Promise<void> {
-  const { layout, dryRun, rest } = parseLayout(argv, process.env);
-  let build = true;
-  let force = false;
-  for (const arg of rest) {
-    if (arg === "--no-build") {
-      build = false;
-    } else if (arg === "--force") {
-      force = true;
-    } else {
-      throw new Error(`install: unknown option ${arg}`);
-    }
-  }
+export async function main(): Promise<void> {
+  const args = runCli(
+    merge(
+      layoutOptions,
+      object({
+        noBuild: option("--no-build", {
+          description: message`Skip building the release binary.`,
+        }),
+        force: option("--force", {
+          description: message`Overwrite foreign links and symlinked binaries.`,
+        }),
+      }),
+    ),
+    { programName: "bun scripts/install.ts" },
+  );
+
+  const { layout, dryRun } = layoutFromArgs(args, process.env);
+  const build = !args.noBuild;
+  const force = args.force;
 
   if (build && !dryRun) {
     await buildRelease();
