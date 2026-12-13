@@ -52,6 +52,21 @@ static QUEUE_WAIT: LazyLock<RwLock<Duration>> = LazyLock::new(|| RwLock::new(Dur
 /// ticket, so a wrong-kind wake costs one poll, never correctness).
 static LEDGER_NOTIFY: LazyLock<Notify> = LazyLock::new(Notify::new);
 
+/// Serializes every cfg(test) suite in this crate that reconfigures or
+/// leases the process-wide residency ledger (`residency::global()`):
+/// `Ledger::configure` swaps capacities for the WHOLE process, so a
+/// sibling test holding a lease or enqueueing a ticket during another
+/// suite's reconfiguration observes the wrong capacities (seen as
+/// `queued` collapsing to 0 in `admit_before_register`). Integration
+/// test binaries that include this module take the same lock through
+/// their own `mod admission`. Lock order: acquire `TEST_LEDGER_LOCK`
+/// before any lease/slot wait; the `admit_before_register` binary takes
+/// its `SLOT_LOCK` FIRST and this lock SECOND, and no holder takes the
+/// two in the opposite order.
+#[cfg(test)]
+pub(crate) static TEST_LEDGER_LOCK: LazyLock<std::sync::Mutex<()>> =
+    LazyLock::new(|| std::sync::Mutex::new(()));
+
 /// Install the resolved `[server] queue_wait_secs` (called once at serve
 /// startup; `Duration::ZERO` keeps the immediate-429 behavior).
 pub(crate) fn configure(wait: Duration) {
@@ -318,8 +333,18 @@ mod tests;
 mod demand_admission_tests {
     use super::*;
 
+    // The guard is deliberately held across the acquire await: the lock is
+    // the point (no sibling configure() may change capacities while the
+    // demand is classified), so the await-holding-lock lint is suppressed.
+    #[allow(clippy::await_holding_lock)]
     #[tokio::test]
     async fn never_fitting_demand_maps_to_503_before_any_lease() {
+        // The shared test-ledger lock keeps sibling configure() calls away
+        // (with widened sibling capacities this demand would fit and
+        // acquire, breaking the expected 503).
+        let _ledger = TEST_LEDGER_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let demand = Demand {
             gpu_slots: 2,
             ..Demand::default()

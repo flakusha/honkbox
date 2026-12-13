@@ -327,6 +327,18 @@ impl Gate {
         }
     }
 }
+/// Opens the gate on EVERY exit path. A's `complete` parks on a std
+/// condvar inside `spawn_blocking`; if the test body panics first (a
+/// contention-sensitive assertion), the `#[tokio::test]` runtime drop
+/// blocks in `BlockingPool::shutdown` waiting for that parked task, and
+/// nothing would ever call `open` — a failed assertion becomes a
+/// whole-process hang. The guard releases A even during unwinding.
+struct GateGuard<'a>(&'a Gate);
+impl Drop for GateGuard<'_> {
+    fn drop(&mut self) {
+        self.0.open();
+    }
+}
 
 impl LlmPipeline for ParkOnceLlm {
     fn complete(&self, _req: &WorkerChatRequest) -> Result<ChatResponse, LlmError> {
@@ -468,9 +480,19 @@ async fn post_chat(
 /// While A parks on the slot and B waits in the admission queue, B must NOT
 /// appear in `GET /v1/jobs`; the readouts agree; `queued` reports B; after
 /// release both requests complete and both readouts drain to empty.
+// The test-ledger guard is deliberately held across awaits: whole-body
+// isolation from sibling configure() calls IS the point of the lock, so
+// the await-holding-lock lint is suppressed (same for the sibling test).
+#[allow(clippy::await_holding_lock)]
 #[tokio::test]
 async fn jobs_and_queue_readouts_agree_while_a_request_waits() {
+    // Lock order (documented on TEST_LEDGER_LOCK): SLOT_LOCK first, the
+    // shared test-ledger lock second; idol/demand suites take only the
+    // ledger lock, so no holder takes the pair in the opposite order.
     let _slot = SLOT_LOCK.lock().await;
+    let _ledger = admission::TEST_LEDGER_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     admission::configure(Duration::from_secs(10));
 
     let gate = Arc::new(Gate {
@@ -481,6 +503,7 @@ async fn jobs_and_queue_readouts_agree_while_a_request_waits() {
         gate: Arc::clone(&gate),
         parked: AtomicBool::new(false),
     });
+    let _gate_guard = GateGuard(&gate);
     let cfg = salvo_cfg(llm.clone(), None);
     let server = TestServer::start(salvo_app::router(&cfg)).await;
 
@@ -491,6 +514,22 @@ async fn jobs_and_queue_readouts_agree_while_a_request_waits() {
     let first = tokio::spawn(post_chat(addr, chat_body()));
     wait_parked(&llm.parked).await;
     let second = tokio::spawn(post_chat(addr, chat_body()));
+
+    // Wait until B is actually queued before observing: B's enqueue races
+    // the first readout under CPU contention, and an observation that
+    // precedes it is a scheduler artifact, not an invariant breach.
+    let queued_deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let queue: serde_json::Value = server.get("/v1/queue").await.json().expect("queue json");
+        if queue["queued"].as_u64() == Some(1) {
+            break;
+        }
+        assert!(
+            Instant::now() < queued_deadline,
+            "waiting request B never appeared in the queue: {queue}"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
 
     // Poll while B waits: A registered exactly once, B nowhere.
     for _ in 0..5 {
@@ -572,9 +611,16 @@ impl LlmPipeline for LabelledLlm {
     }
 }
 
+#[allow(clippy::await_holding_lock)] // whole-body ledger isolation is the point
 #[tokio::test]
 async fn prefix_layout_admission_hit_miss_and_mismatch() {
+    // Lock order (documented on TEST_LEDGER_LOCK): SLOT_LOCK first, the
+    // shared test-ledger lock second; idol/demand suites take only the
+    // ledger lock, so no holder takes the pair in the opposite order.
     let _slot = SLOT_LOCK.lock().await;
+    let _ledger = admission::TEST_LEDGER_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     admission::configure(Duration::from_secs(10));
 
     let loader: swap::LlmLoader =

@@ -167,7 +167,10 @@ fn no_orphan(marker: &str) -> bool {
     true
 }
 
-struct SlotsGuard;
+/// Holds the shared test-ledger lock (see `crate::admission::
+/// TEST_LEDGER_LOCK`) for the whole test and restores the default ledger
+/// configuration on drop, including panic unwind.
+struct SlotsGuard(std::sync::MutexGuard<'static, ()>);
 impl Drop for SlotsGuard {
     fn drop(&mut self) {
         honkbox_residency::global().configure(honkbox_residency::LedgerConfig::new());
@@ -176,20 +179,28 @@ impl Drop for SlotsGuard {
 
 /// Widen the global ledger's GPU slots for the lease-bearing tests (the
 /// default single slot is contended by sibling suites in one binary). The
-/// returned guard restores the default on drop, including panic unwind.
+/// returned guard keeps the shared test-ledger lock until the test ends
+/// (no sibling suite may configure or lease the process-wide ledger in
+/// between) and restores the default on drop, including panic unwind.
 fn widen_slots() -> SlotsGuard {
+    let lock = crate::admission::TEST_LEDGER_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut config = honkbox_residency::LedgerConfig::new();
     config.capacities.gpu_slots = 8;
     honkbox_residency::global().configure(config);
-    SlotsGuard
+    SlotsGuard(lock)
 }
 
 /// Zero GPU slots: admission refuses oversized immediately instead of queueing.
 fn zero_slots() -> SlotsGuard {
+    let lock = crate::admission::TEST_LEDGER_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut config = honkbox_residency::LedgerConfig::new();
     config.capacities.gpu_slots = 0;
     honkbox_residency::global().configure(config);
-    SlotsGuard
+    SlotsGuard(lock)
 }
 
 #[test]
