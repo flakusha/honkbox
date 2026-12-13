@@ -1,4 +1,4 @@
-//! Tiered MoE expert offload (TASK-llm-moe-tier-offload).
+//! Tiered `MoE` expert offload (TASK-llm-moe-tier-offload).
 //!
 //! White-room reimplementation of the Strata tier idea (hot experts on the
 //! device, cache misses computed on the CPU): MIT-licensed
@@ -20,6 +20,7 @@
 //! KV clamp ([`clamp_n_ctx`](super::clamp_n_ctx)) already respects.
 
 use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -134,11 +135,22 @@ pub fn plan_tiers(
                      the KV cache estimate ({reserved}); no bytes remain for expert tiers"
                 ));
             };
-            if per_expert_bytes == 0 {
-                (gpu_requested, reserved)
-            } else {
-                let affordable = u32::try_from(available / per_expert_bytes).unwrap_or(u32::MAX);
-                if gpu_requested > affordable {
+            let affordable = available
+                .checked_div(per_expert_bytes)
+                .and_then(|bytes| u32::try_from(bytes).ok());
+            match affordable {
+                None => {
+                    // Per-expert bytes are unknown (0): the tier request is
+                    // taken verbatim, never a guess.
+                    (gpu_requested, reserved)
+                }
+                Some(0) => {
+                    // The budget cannot afford even one expert: the
+                    // budget-too-small contract keeps one, exactly like
+                    // clamp_n_ctx keeps one token.
+                    (1, reserved)
+                }
+                Some(affordable) if gpu_requested > affordable => {
                     let needed = u64::from(gpu_requested) * per_expert_bytes;
                     return Err(format!(
                         "moe tier budget exceeded: GPU tier requests {gpu_requested} \
@@ -147,9 +159,7 @@ pub fn plan_tiers(
                          (kv_cache_bytes={reserved}, vram_budget_bytes={budget})"
                     ));
                 }
-                // The budget-too-small contract keeps one expert, exactly
-                // like clamp_n_ctx keeps one token.
-                (gpu_requested.max(1), reserved)
+                Some(_) => (gpu_requested, reserved),
             }
         }
         (None, kv) => (gpu_requested, kv.unwrap_or(0)),
@@ -276,16 +286,13 @@ impl ExpertLedger {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let tick = inner.bump();
-        let hit = match inner.entries.get_mut(&key) {
-            Some((entry_tier, entry_tick)) => {
-                *entry_tier = tier;
-                *entry_tick = tick;
-                true
-            }
-            None => {
-                inner.entries.insert(key, (tier, tick));
-                false
-            }
+        let hit = if let Some((entry_tier, entry_tick)) = inner.entries.get_mut(&key) {
+            *entry_tier = tier;
+            *entry_tick = tick;
+            true
+        } else {
+            inner.entries.insert(key, (tier, tick));
+            false
         };
         let evicted = match (tier, gpu_budget_bytes) {
             (ExpertTier::Gpu, Some(limit)) => {
@@ -353,27 +360,31 @@ impl ExpertLedger {
     #[must_use]
     pub fn prometheus(&self) -> String {
         let mut out = String::new();
-        out.push_str("# TYPE honkbox_cache_hits_total counter\n");
+        let _ = writeln!(out, "# TYPE honkbox_cache_hits_total counter");
         for tier in [ExpertTier::Gpu, ExpertTier::CpuHot, ExpertTier::Disk] {
-            out.push_str(&format!(
-                "honkbox_cache_hits_total{{kind=\"{}\"}} {}\n",
+            let _ = writeln!(
+                out,
+                "honkbox_cache_hits_total{{kind=\"{}\"}} {}",
                 tier.label(),
                 self.placements(tier)
-            ));
+            );
         }
-        out.push_str("# TYPE honkbox_cache_misses_total counter\n");
-        out.push_str(&format!(
-            "honkbox_cache_misses_total{{kind=\"moe_tier\"}} {}\n",
+        let _ = writeln!(out, "# TYPE honkbox_cache_misses_total counter");
+        let _ = writeln!(
+            out,
+            "honkbox_cache_misses_total{{kind=\"moe_tier\"}} {}",
             self.misses()
-        ));
-        out.push_str(&format!(
-            "honkbox_cache_hits_total{{kind=\"moe_tier\"}} {}\n",
+        );
+        let _ = writeln!(
+            out,
+            "honkbox_cache_hits_total{{kind=\"moe_tier\"}} {}",
             self.hits()
-        ));
-        out.push_str(&format!(
-            "honkbox_cache_misses_total{{kind=\"moe_tier_evictions\"}} {}\n",
+        );
+        let _ = writeln!(
+            out,
+            "honkbox_cache_misses_total{{kind=\"moe_tier_evictions\"}} {}",
             self.evictions()
-        ));
+        );
         out
     }
 }
@@ -420,6 +431,17 @@ mod tests {
             plan_tiers(4, 0, true, 8, PER_EXPERT, Some(500), Some(550)).expect("plan keeps one");
         assert_eq!(plan.gpu_experts, 1);
         assert_eq!(plan.kv_bytes, 500);
+        // Zero requested GPU layers under a declared budget still keeps the
+        // contract minimum of one expert.
+        let plan =
+            plan_tiers(0, 2, true, 8, PER_EXPERT, Some(500), Some(550)).expect("plan keeps one");
+        assert_eq!(plan.gpu_experts, 1);
+        // A budget that affords experts but fewer than requested refuses
+        // (the named over-budget path), never silently shrinks. The 700
+        // budget affords 2 experts; 4 are requested.
+        let err =
+            plan_tiers(4, 0, true, 8, PER_EXPERT, Some(500), Some(700)).expect_err("must refuse");
+        assert!(err.contains("moe tier budget exceeded"), "{err}");
     }
 
     #[test]

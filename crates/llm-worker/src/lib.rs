@@ -411,7 +411,7 @@ pub struct LlmOptions {
     /// wired when this build compiles the `moe-cache` feature; a build
     /// without it refuses a configured value loudly (see `LlamaCppLlm::load`).
     pub moe_cache: MoeCacheSettings,
-    /// Tiered MoE expert offload (TASK-llm-moe-tier-offload). `n_gpu_layers`
+    /// Tiered `MoE` expert offload (TASK-llm-moe-tier-offload). `n_gpu_layers`
     /// above is the GPU tier; [`moe_tier::MoeTierSettings`] carries the
     /// host tiers. Defaults unconfigured: byte-identical behavior. A
     /// configured value on a build without the `moe-cache` feature refuses

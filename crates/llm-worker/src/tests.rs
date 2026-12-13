@@ -25,7 +25,7 @@ fn req() -> ChatRequest {
 
 const TOOLS_JSON: &str = r#"[{"type":"function","function":{"name":"lookup_weather","description":"weather","parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}}]"#;
 
-/// Tiered MoE offload (TASK-llm-moe-tier-offload): with the tier knobs
+/// Tiered `MoE` offload (TASK-llm-moe-tier-offload): with the tier knobs
 /// configured, a stub request completes without failure and the expert
 /// ledger's placement lands in the cache hit/miss metric-grid vocabulary.
 /// Stub-only: no GPU, no checkpoint, no download.
