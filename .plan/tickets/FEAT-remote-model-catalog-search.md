@@ -20,14 +20,27 @@ Director-review round (2026-12-11) observed green in this worktree, one gate at 
   (Superseded 2026-12-13: the unused `honkbox-ash-backend` workspace dep was removed 2026-12-12 in 0e4f9078 — root `Cargo.toml` carries no such entry; the 2026-12-11 warning list above is a dated observation.)
 - `cargo fmt -p honkbox-server -- --check` — EXIT 0.
 
-Still unrun (owed):
+Scoped `cargo clippy -p honkbox-api-types` — resolved (2026-12-13, closeout lane): EXIT 0 (`cargo clippy --locked -p honkbox-api-types --all-targets -- -D warnings`, worktree off master `8c2efbe5`; only ts-rs serde-attribute parse notes, one pre-existing `cargo::unused_dependencies` warning on `salvo`, no clippy findings).
 
-- `bun run test:server`, `bun run check` — heavy ticket-Verification gates.
-- scoped `cargo clippy -p honkbox-api-types`.
+`bun run test:server` — attempted 2026-12-13 (closeout lane, worktree off master `8c2efbe5`), NOT passed: three environment failures, no test assertion ran. Run 1 failed in `whisper-rs-sys` bindgen (lane env bug: LIBCLANG_PATH pointed at the clang bin dir, not lib64). Run 2 (correct `LIBCLANG_PATH=/usr/lib/llvm/23/lib64`) compiled all ~629 crates over ~31 min, then failed at link: `collect2: fatal error: ld terminated with signal 7 [Bus error]` while linking test `health` (zram-backed target dir; same env-class failure as the recorded ci-enospc receipt). Run 3 then failed rebuilding `llama-cpp-sys-4` (`llama-ext.h not found`) because a concurrent lane cleanup removed the shared build dirs mid-flight. Re-attempt owed with a stable disk-backed target dir.
+
+`bun run check` — not re-run by this lane (workspace-wide gate, out of lane scope per lane rules); last recorded EXIT 0 on this same master `8c2efbe5` by the confirm-gates lane (2026-12-13: all 14 stages individually and the full `bun run check` EXIT 0), which also covers `bun run codegen:check`.
 
 Codegen artifacts observed (2026-12-12): the api-types DTOs (`api/catalog_search.rs` + `Capabilities.model_catalog_search`) are already present in the tracked generated files (`packages/web-ui/src/gen/api-types.ts:2629,2737,2761,2989`; `gen/openapi.json:2980,3044` carries both routes), so `bun run codegen` is no longer owed. `bun run codegen:check` recorded **EXIT 0** on 2026-12-13 (next-lane-b run; re-confirmed EXIT 0 during the exec-sequence step-1 landing).
 
 Route mounting: the two `GET /v1/model-catalog/*` routes are registered in `salvo_routes/models_runtime.rs::router()` (mounted via `salvo_app.rs`) and listed in `routes/openapi.rs` `paths(...)` for the codegen-openapi-check coverage gate; no router-level test drives them yet (matches sibling convention) — the adapter handlers they call are covered by the fixture tests in `routes/model_catalog_search/tests.rs`.
+
+
+## Verified (2026-12-13)
+
+Closeout lane (branch `docs/catalog-search-closeout-2026-12-13`, worktree off master `8c2efbe5`; vendor sync applied, LLVM 23.1.6 on PATH, `LIBCLANG_PATH=/usr/lib/llvm/23/lib64`):
+
+- `cargo clippy --locked -p honkbox-api-types --all-targets -- -D warnings` — **EXIT 0** (1m44s; ts-rs attribute notes + pre-existing unused-dep manifest warning only).
+- `cargo test --locked -p honkbox-server` — **EXIT 101, environment**: compile of ~629 crates succeeded over ~31 min, link of test binary `health` died with `collect2: fatal error: ld terminated with signal 7 [Bus error]` (zram-backed target dir; matches the ci-enospc receipt class); an immediate retry hit `llama-ext.h not found` after a concurrent lane cleanup removed the shared build dirs mid-run. No test binary ever ran. **Re-attempt owed.**
+- `bun install --frozen-lockfile` + `bun scripts/vendor-patches.ts sync` — EXIT 0 (12 patches).
+- `bun run codegen:check` — not re-run here; recorded **EXIT 0** on 2026-12-13 (next-lane-b + exec-sequence step-1 landings, same master lineage) and covered by the confirm-gates lane full `bun run check` **EXIT 0** on master `8c2efbe5` (2026-12-13).
+
+Status stays `in-progress` solely because the `bun run test:server` re-attempt on a stable disk-backed target dir is still owed; all five acceptance boxes are met by the landed code and recorded green gates.
 
 ## Context
 
