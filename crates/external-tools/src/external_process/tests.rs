@@ -107,6 +107,40 @@ fn cancel_kills_the_group_long_before_the_deadline() {
 
 #[cfg(unix)]
 #[test]
+fn a_child_ignoring_sigterm_is_still_killed_by_the_deadline() {
+    // The group SIGTERM is ignored (the ignored disposition survives the
+    // exec), so only the bounded grace + SIGKILL can stop it.
+    let (bin, root) = fake("ignore-term", "#!/bin/sh\ntrap '' TERM\nexec sleep 30\n");
+    let started = Instant::now();
+    let result = run(
+        &request(bin, root, Duration::from_millis(250)),
+        &AtomicBool::new(false),
+    )
+    .expect("supervised run");
+    let elapsed = started.elapsed();
+    assert!(result.timed_out, "{result:?}");
+    assert!(
+        elapsed < Duration::from_secs(15),
+        "grace + SIGKILL must bound a TERM-ignoring child: {elapsed:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_child_flooding_the_pipe_still_completes() {
+    // More than one pipe buffer on stdout: without the concurrent drain
+    // threads the child would block on a full pipe and hit the deadline.
+    let (bin, root) = fake("flood", "#!/bin/sh\nyes x | head -c 1048576\n");
+    let result = run(
+        &request(bin, root, Duration::from_secs(10)),
+        &AtomicBool::new(false),
+    )
+    .expect("supervised run");
+    assert!(result.ok(), "{result:?}");
+    assert_eq!(result.stdout.len(), 1_048_576);
+}
+#[cfg(unix)]
+#[test]
 fn a_grandchild_holding_the_pipe_cannot_hang_past_the_deadline() {
     // RF-F4: the grandchild inherits stdout and keeps the pipe open after
     // the direct child dies. The group kill plus the bounded drain join
