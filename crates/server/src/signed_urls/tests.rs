@@ -50,3 +50,20 @@ fn presence_requires_both_mandatory_params() {
     assert!(!query(Some(""), Some("aa"), None).is_present());
     assert!(query(Some("4102444800"), Some("aa"), None).is_present());
 }
+
+/// Only the mandatory `expires` + `sig` pair marks a signed request; a
+/// stray `scope` (or one half) must leave the bearer path in charge.
+#[test]
+fn is_present_requires_the_mandatory_pair() {
+    let query = |expires: Option<&str>, sig: Option<&str>, scope: Option<&str>| SignedQuery {
+        expires: expires.map(str::to_owned),
+        sig: sig.map(str::to_owned),
+        scope: scope.map(str::to_owned),
+    };
+    assert!(!SignedQuery::default().is_present());
+    assert!(!query(None, None, Some(READ_SCOPE)).is_present());
+    assert!(!query(Some("1"), None, None).is_present());
+    assert!(!query(None, Some("deadbeef"), None).is_present());
+    assert!(query(Some("1"), Some("deadbeef"), None).is_present());
+    assert!(query(Some("1"), Some("deadbeef"), Some(READ_SCOPE)).is_present());
+}

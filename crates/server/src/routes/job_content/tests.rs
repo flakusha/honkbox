@@ -94,3 +94,14 @@ fn scope_only_query_keeps_bearer_path() {
     };
     assert!(check_signed("01J00000000000000000000000", "out.png", &query).is_ok());
 }
+
+/// A valid bearer plus a stray `scope` query param must not be forced down
+/// the signed-URL path (which would answer a named `invalid_signed_url`).
+#[test]
+fn stray_scope_param_leaves_the_bearer_path_in_charge() {
+    let query = signed_urls::SignedQuery {
+        scope: Some("read".to_owned()),
+        ..Default::default()
+    };
+    assert!(check_signed("01J00000000000000000000000", "out.png", &query).is_ok());
+}
