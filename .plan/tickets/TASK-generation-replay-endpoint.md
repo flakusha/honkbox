@@ -66,4 +66,4 @@ Known risks:
   sampler/scheduler/cfg/steps/size/format without re-resolving historical LoRAs
   (keep in mind if full LoRA replay is later requested).
 - `job_replay.rs` exceeds the ~250 code-line soft file budget slightly (~350 lines);
-  verify `scripts/size-lint` or split sidecar loading into a submodule if flagged.
+  verify `bun run size` / `bun run size:strict` or split sidecar loading into a submodule if flagged.

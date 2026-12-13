@@ -33,7 +33,7 @@ Route mounting: the two `GET /v1/model-catalog/*` routes are registered in `salv
 
 ## Verified (2026-12-13)
 
-Closeout lane (branch `docs/catalog-search-closeout-2026-12-13`, worktree off master `8c2efbe5`; vendor sync applied, LLVM 23.1.6 on PATH, `LIBCLANG_PATH=/usr/lib/llvm/23/lib64`):
+Closeout lane (branch docs/catalog-search-closeout-2026-12-13, worktree off master `8c2efbe5`; vendor sync applied, LLVM 23.1.6 on PATH, `LIBCLANG_PATH=/usr/lib/llvm/23/lib64`):
 
 - `cargo clippy --locked -p honkbox-api-types --all-targets -- -D warnings` — **EXIT 0** (1m44s; ts-rs attribute notes + pre-existing unused-dep manifest warning only).
 - `cargo test --locked -p honkbox-server` — **EXIT 101, environment**: compile of ~629 crates succeeded over ~31 min, link of test binary `health` died with `collect2: fatal error: ld terminated with signal 7 [Bus error]` (zram-backed target dir; matches the ci-enospc receipt class); an immediate retry hit `llama-ext.h not found` after a concurrent lane cleanup removed the shared build dirs mid-run. No test binary ever ran. **Re-attempt owed.**

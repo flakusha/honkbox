@@ -49,7 +49,7 @@ it.
 
 Sources consulted: the ticket's own mesh-lane draft; the federation
 auth/identity decision directions on master
-(`docs/federation-api-decisions-2026-12-08` branch work: accepted
+(the docs/federation-api-decisions-2026-12-08 branch work: accepted
 LAN/tailnet/public auth tiers, typed-shim-only boundary — raw proxying
 refused); `crates/server/src/mesh.rs` (upstream hop trust boundary,
 header stripping, stream rules). No
