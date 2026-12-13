@@ -557,6 +557,32 @@ fn omitted_wire_fields_are_optional_in_ts() {
     );
 }
 
+/// Additive optional field: an older client JSON without `auth_dropped`
+/// still parses, and `None` is omitted from the wire while `Some` is named.
+#[test]
+fn download_state_auth_dropped_is_additive_and_omitted_when_absent() {
+    let old = serde_json::json!({
+        "id": "dl_x",
+        "state": "queued",
+        "bytes_done": 0,
+        "source": "https://example.invalid/model.gguf",
+        "resumable": false,
+    });
+    let state: DownloadState = serde_json::from_value(old).expect("old client JSON parses");
+    assert_eq!(state.auth_dropped, None);
+    let wire = serde_json::to_value(&state).expect("serialize");
+    assert!(
+        wire.get("auth_dropped").is_none(),
+        "None is omitted: {wire}"
+    );
+    let named = DownloadState {
+        auth_dropped: Some("cross_host_redirect".to_owned()),
+        ..state
+    };
+    let wire = serde_json::to_value(&named).expect("serialize");
+    assert_eq!(wire["auth_dropped"], "cross_host_redirect");
+}
+
 #[test]
 fn command_blocks_values_are_closed_and_finite() {
     let id = "a".repeat(64);

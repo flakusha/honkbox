@@ -2298,6 +2298,12 @@ export type DownloadState = {
    * Why `already_present` is set (e.g. verified existing bytes).
    */
   already_present_reason?: string | null;
+  /**
+   * Named reason the provider credential was dropped for this download
+   * (e.g. `cross_host_redirect`); absent when it was never dropped.
+   * Never the credential value.
+   */
+  auth_dropped?: string | null;
 };
 export type DownloadList = {
   /**

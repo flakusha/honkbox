@@ -1599,6 +1599,11 @@ async fn bearer_is_scoped_to_provider_host_across_redirect() {
         !raw_meta.contains(SENTINEL),
         "sentinel leaked in sidecar: {raw_meta}"
     );
+    assert_eq!(
+        state.auth_dropped.as_deref(),
+        Some("cross_host_redirect"),
+        "the DTO surfaces the named drop reason"
+    );
     let json = serde_json::to_string(&state).expect("state json");
     assert!(!json.contains(SENTINEL), "sentinel leaked in DTO: {json}");
     std::fs::remove_dir_all(&root).ok();

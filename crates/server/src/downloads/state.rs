@@ -270,6 +270,9 @@ pub(super) struct Entry {
     pub(super) expected_sha256: Option<String>,
     /// Why the source is not resumable, when known.
     pub(super) resumable_reason: Option<String>,
+    /// Named reason the provider credential was dropped (cross-host
+    /// redirect); never the value.
+    pub(super) auth_dropped: Option<String>,
     /// Post-completion registry refresh outcome.
     pub(super) refresh_outcome: DownloadRefreshOutcome,
     /// Refresh failure detail (never a secret).
@@ -302,6 +305,7 @@ impl Entry {
             digest_source: self.digest_source,
             expected_sha256: self.expected_sha256.clone(),
             resumable_reason: self.resumable_reason.clone(),
+            auth_dropped: self.auth_dropped.clone(),
             refresh_outcome: match self.refresh_outcome {
                 DownloadRefreshOutcome::NotApplicable => None,
                 outcome => Some(outcome),

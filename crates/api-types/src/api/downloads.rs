@@ -307,6 +307,11 @@ pub struct DownloadState {
     /// Why `already_present` is set (e.g. verified existing bytes).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub already_present_reason: Option<String>,
+    /// Named reason the provider credential was dropped for this download
+    /// (e.g. `cross_host_redirect`); absent when it was never dropped.
+    /// Never the credential value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_dropped: Option<String>,
 }
 
 /// Download list envelope (`GET /v1/downloads`).

@@ -361,6 +361,10 @@ async fn fetch_attempt(
         } else {
             None
         };
+        // Keep the recorded drop reason visible across a resume until this
+        // attempt resolves its own (the sidecar is the only carrier from a
+        // previous process).
+        e.auth_dropped = saved.as_ref().and_then(|meta| meta.auth_dropped.clone());
     });
 
     let resolved = match send_get(client, job, token, saved.as_ref(), resumed_size, resume).await {
@@ -400,6 +404,9 @@ async fn fetch_attempt(
         if negotiated.expected_sha.is_some() {
             e.verification_state = DownloadVerificationState::Pending;
         }
+        // This attempt's own reason (or None when it did not drop the
+        // credential): the DTO reports the current fetch, not stale provenance.
+        e.auth_dropped.clone_from(&resolved.auth_dropped);
     });
     record_meta(
         meta_path,
