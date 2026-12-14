@@ -33,6 +33,7 @@ higher-authority source is wrong or aspirational and must be marked as such.
 | `guide/llm-conversion.md` | LLM weight conversion and loading notes |
 | `guide/outbound-timeouts.md` | Outbound HTTP timeout budgets per client |
 | `guide/prompt-prefix-layout.md` | Prompt/KV prefix layout and reuse contract |
+| `guide/recommended-models.md` | Curated model guide generated from the manifest + role metadata: roles, tiers, legal/lineage fields, unattended-install status (OD-31/OD-32) |
 | `decisions/federation-auth-identity.md` | Federation auth/identity contract per deployment mode (LAN, tailnet, public gateway) |
 | `decisions/federation-capacity-snapshot-schema.md` | `honkbox.mesh.load.v1` observational peer-capacity snapshot schema |
 | `decisions/remote-execution-shim-boundary.md` | Verdicts on AI Horde / remote ComfyUI shims and typed seams |

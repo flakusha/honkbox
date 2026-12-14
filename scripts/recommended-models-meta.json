@@ -1,0 +1,166 @@
+{
+  "$comment": "Curated role metadata for crates/server/src/catalog.json rows. One entry per catalog id, no more, no fewer - scripts/generate-recommended-models.ts fails on missing or stale ids. tier: default | alternative | experimental. reduced_refusal rows must be tier=experimental AND opt_in=true (OD-32) - none today; do NOT fabricate one without review. revision is a pinned immutable commit/tag, or null - NEVER fabricated. Unattended install requires revision + sha256 (64 lowercase hex) + !gated + !opt_in (OD-31).",
+  "rows": {
+    "llama-3.2-1b-q4": {
+      "role": "Edge chat (CPU / iGPU)",
+      "tier": "alternative",
+      "reduced_refusal": false,
+      "opt_in": false,
+      "revision": null
+    },
+    "llama-3.2-3b-q4": {
+      "role": "General chat",
+      "tier": "default",
+      "reduced_refusal": false,
+      "opt_in": false,
+      "revision": null
+    },
+    "llama-3.1-8b-q4": {
+      "role": "Workhorse chat",
+      "tier": "alternative",
+      "reduced_refusal": false,
+      "opt_in": false,
+      "revision": null
+    },
+    "qwen2.5-0.5b-q4": {
+      "role": "Smallest useful chat (near-instant load)",
+      "tier": "alternative",
+      "reduced_refusal": false,
+      "opt_in": false,
+      "revision": null
+    },
+    "qwen2.5-1.5b-q4": {
+      "role": "Small multilingual chat",
+      "tier": "alternative",
+      "reduced_refusal": false,
+      "opt_in": false,
+      "revision": null
+    },
+    "qwen2.5-7b-q4": {
+      "role": "Workhorse chat",
+      "tier": "alternative",
+      "reduced_refusal": false,
+      "opt_in": false,
+      "revision": null
+    },
+    "mistral-7b-v0.3-q4": {
+      "role": "Classic 7B instruct baseline",
+      "tier": "alternative",
+      "reduced_refusal": false,
+      "opt_in": false,
+      "revision": null
+    },
+    "phi-3.5-mini-q4": {
+      "role": "Small strong-reasoning chat",
+      "tier": "alternative",
+      "reduced_refusal": false,
+      "opt_in": false,
+      "revision": null
+    },
+    "gemma-2-2b-q4": {
+      "role": "Small quality chat",
+      "tier": "alternative",
+      "reduced_refusal": false,
+      "opt_in": false,
+      "revision": null
+    },
+    "sd15-emaonly-fp16": {
+      "role": "Fastest diffusion baseline",
+      "tier": "default",
+      "reduced_refusal": false,
+      "opt_in": false,
+      "revision": null
+    },
+    "sdxl-base-fp16": {
+      "role": "High-resolution image generation",
+      "tier": "alternative",
+      "reduced_refusal": false,
+      "opt_in": false,
+      "revision": null
+    },
+    "flux1-schnell-bf16": {
+      "role": "4-step distilled image generation (gated repo)",
+      "tier": "alternative",
+      "reduced_refusal": false,
+      "opt_in": false,
+      "revision": null
+    },
+    "flux2-dev-vae": {
+      "role": "FLUX.2 dev VAE component (non-commercial, gated repo)",
+      "tier": "alternative",
+      "reduced_refusal": false,
+      "opt_in": false,
+      "revision": null
+    },
+    "hunyuan3d-2.1": {
+      "role": "3D shape generation (no EU/UK/KR use)",
+      "tier": "experimental",
+      "reduced_refusal": false,
+      "opt_in": false,
+      "revision": null
+    },
+    "zero123plus-v1.2": {
+      "role": "Single-image 3D (research-only weights)",
+      "tier": "experimental",
+      "reduced_refusal": false,
+      "opt_in": false,
+      "revision": null
+    },
+    "qwen-image-21": {
+      "role": "Image generation (non-commercial research license)",
+      "tier": "experimental",
+      "reduced_refusal": false,
+      "opt_in": false,
+      "revision": null
+    },
+    "whisper-base": {
+      "role": "Speech-to-text (realtime)",
+      "tier": "default",
+      "reduced_refusal": false,
+      "opt_in": false,
+      "revision": null
+    },
+    "whisper-small-q5": {
+      "role": "Speech-to-text (accuracy/speed middle ground)",
+      "tier": "alternative",
+      "reduced_refusal": false,
+      "opt_in": false,
+      "revision": null
+    },
+    "whisper-large-v3-turbo": {
+      "role": "Speech-to-text (highest accuracy)",
+      "tier": "alternative",
+      "reduced_refusal": false,
+      "opt_in": false,
+      "revision": null
+    },
+    "kokoro-82m-onnx": {
+      "role": "Text-to-speech (native backend format)",
+      "tier": "default",
+      "reduced_refusal": false,
+      "opt_in": false,
+      "revision": null
+    },
+    "piper-en-us-amy": {
+      "role": "Text-to-speech (fast US-English voice)",
+      "tier": "alternative",
+      "reduced_refusal": false,
+      "opt_in": false,
+      "revision": null
+    },
+    "realesrgan-x4plus": {
+      "role": "Photo hires upscaler (x4)",
+      "tier": "default",
+      "reduced_refusal": false,
+      "opt_in": false,
+      "revision": null
+    },
+    "realesrgan-x4plus-anime-6b": {
+      "role": "Anime hires upscaler (x4)",
+      "tier": "alternative",
+      "reduced_refusal": false,
+      "opt_in": false,
+      "revision": null
+    }
+  }
+}

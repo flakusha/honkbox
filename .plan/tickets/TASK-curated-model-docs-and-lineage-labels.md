@@ -40,3 +40,46 @@ reduced-refusal rows may appear at all is OD-32; whether a curated default may a
 ## Non-goals
 
 - No second licence registry, no licence determination, no model ranking ML, no marketplace accounts.
+
+## Verified (2026-12-14)
+
+Branch `feat/curated-model-docs-lineage-2026-12-14` (worktree
+`tree/feat-curated-model-docs-lineage-2026-12-14`, cut from master `46cb0922`).
+
+- `cargo test --locked -p honkbox-api-types` — 55 passed / 0 failed
+  (regenerates `packages/web-ui/src/gen/api-types.ts`; `dprint fmt` applied).
+- `bun run codegen:check` — additive CatalogEntry schema diff is exactly the
+  7 new fields in `api-types.ts` + `openapi.json` (96 mounted routes covered);
+  `git diff --exit-code -- packages/web-ui/src/gen/` goes green once the
+  generated files are committed with this branch.
+- `env -u CARGO_TARGET_DIR cargo test --locked -p honkbox-server
+  --no-default-features --bin honkbox catalog` — 20 passed / 0 failed,
+  including the new `catalog::tests::lineage_fields_project_onto_catalog_entry`.
+- `env -u CARGO_TARGET_DIR cargo clippy --locked -p honkbox-server
+  --no-default-features --bin honkbox -- -D warnings` — exit 0 (warnings only
+  in vendored whisper-rs-sys/llama-cpp-sys-4 bindgen output).
+- `env -u CARGO_TARGET_DIR cargo clippy --locked -p honkbox-api-types
+  --all-targets -- -D warnings` — exit 0.
+- `cargo fmt --all -- --check` — exit 0.
+- `bun test --isolate scripts/generate-recommended-models.test.ts` —
+  12 pass / 0 fail (missing/stale metadata, OD-32 reduced-refusal rule,
+  blocked vs eligible unattended-install rendering, deterministic lineage
+  rendering, drift-detectable deterministic render).
+- Drift E2E: appended junk to the guide → `bun run docs:models:check` exit 1;
+  `bun run docs:models` → check exit 0.
+- `bun run docs:models:check` — exit 0; `bun run docs:check` — exit 0
+  (26 files, links ok); `bunx markdownlint-cli2
+  docs/guide/recommended-models.md` — 0 issues.
+- `bun run plan:index:validate` — exit 0 (34 epics / 539 tickets);
+  `bun run plan:index` + `plan:index:check` — exit 0; `bun run audit:plan-refs`
+  — exit 0 after regenerating the gitignored plan artifacts (the 32 dangling
+  refs seen on the fresh worktree were stale generated artifacts, none in
+  `docs/`).
+- `bun run format`, `bun run lint`, `bun run lint:padding`, `bun run typecheck`,
+  `bun run size` — all exit 0 (`size` advisory overruns are pre-existing).
+
+Notes: no catalog.json entry carries a revision/sha256 today, so every row
+honestly renders `blocked (no pinned revision/digest; OD-31 open)`; gated rows
+render `blocked (gated)`. No reduced-refusal row exists (OD-32 respected; the
+validator + tests enforce the rule for future rows). `docs:check` stays focused
+on links; `docs:models:check` is a separate script.

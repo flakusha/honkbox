@@ -56,6 +56,28 @@ pub struct CatalogEntry {
     pub verified_date: String,
     /// Short human note (why this entry is curated).
     pub notes: String,
+    /// Human-readable terms URL, when the source publishes one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license_url: Option<String>,
+    /// Territory restriction (`excludes-eu-uk-kr`) or `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub territory: Option<String>,
+    /// `commercial` | `non-commercial` | `all-rights-reserved`; absent when
+    /// the manifest leaves it blank.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commercial_terms: Option<String>,
+    /// HF repo-level gating (`auto` | `manual`); needs an accepted token.
+    #[serde(default)]
+    pub gated: bool,
+    /// Canonical source (HF repo) URL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_url: Option<String>,
+    /// Published sha256, when the source publishes one (never fabricated).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    /// Mandatory attribution text for CC-BY-family sources.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attribution_text: Option<String>,
     /// Local scan presence + fit pill; absent when not found under the
     /// scanned roots.
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -262,3 +262,52 @@ fn upscaler_alias_resolves_the_landed_manifest_row() {
     let alias = licenses::record_for_slug("esrgan", &catalog).expect("alias record");
     assert_eq!(alias.license, "BSD-3-Clause");
 }
+
+/// The 7 legal/lineage fields project verbatim from the manifest onto the
+/// public DTO (TASK-curated-model-docs-and-lineage-labels), including the
+/// empty-`commercial_terms` -> `None` mapping.
+#[test]
+fn lineage_fields_project_onto_catalog_entry() {
+    let list = build(&snapshot(Vec::new()), None);
+    let find = |id: &str| {
+        list.data
+            .iter()
+            .find(|e| e.id == id)
+            .unwrap_or_else(|| panic!("{id} missing"))
+    };
+
+    let llama = find("llama-3.2-1b-q4");
+    assert_eq!(llama.license_url, None);
+    assert_eq!(llama.territory, None);
+    assert_eq!(llama.commercial_terms.as_deref(), Some("commercial"));
+    assert!(!llama.gated);
+    assert_eq!(
+        llama.source_url.as_deref(),
+        Some("https://huggingface.co/bartowski/Llama-3.2-1B-Instruct-GGUF")
+    );
+    assert_eq!(llama.sha256, None);
+    assert_eq!(llama.attribution_text, None);
+
+    let qwen = find("qwen2.5-0.5b-q4");
+    assert_eq!(
+        qwen.license_url.as_deref(),
+        Some("https://spdx.org/licenses/Apache-2.0.html")
+    );
+
+    let hunyuan = find("hunyuan3d-2.1");
+    assert_eq!(hunyuan.territory.as_deref(), Some("excludes-eu-uk-kr"));
+
+    let flux2 = find("flux2-dev-vae");
+    assert!(flux2.gated);
+    assert_eq!(flux2.commercial_terms.as_deref(), Some("non-commercial"));
+
+    let zero = find("zero123plus-v1.2");
+    assert_eq!(
+        zero.attribution_text.as_deref(),
+        Some("Zero123++ (sudo-ai/zero123plus-v1.2), CC BY-NC 4.0")
+    );
+    assert_eq!(
+        zero.license_url.as_deref(),
+        Some("https://creativecommons.org/licenses/by-nc/4.0/")
+    );
+}

@@ -195,6 +195,18 @@ pub fn build(snapshot: &ModelCatalog, budget: Option<u64>) -> CatalogList {
                 license: m.license.clone(),
                 verified_date: m.verified_date.clone(),
                 notes: m.notes.clone(),
+                license_url: m.license_url.clone(),
+                territory: m.territory.clone(),
+                // Empty manifest string means "unset", not "no terms".
+                commercial_terms: if m.commercial_terms.is_empty() {
+                    None
+                } else {
+                    Some(m.commercial_terms.clone())
+                },
+                gated: m.gated,
+                source_url: m.source_url.clone(),
+                sha256: m.sha256.clone(),
+                attribution_text: m.attribution_text.clone(),
                 local,
             }
         })

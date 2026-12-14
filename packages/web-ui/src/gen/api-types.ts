@@ -3048,6 +3048,35 @@ export type CatalogEntry = {
    */
   notes: string;
   /**
+   * Human-readable terms URL, when the source publishes one.
+   */
+  license_url?: string | null;
+  /**
+   * Territory restriction (`excludes-eu-uk-kr`) or `None`.
+   */
+  territory?: string | null;
+  /**
+   * `commercial` | `non-commercial` | `all-rights-reserved`; absent when
+   * the manifest leaves it blank.
+   */
+  commercial_terms?: string | null;
+  /**
+   * HF repo-level gating (`auto` | `manual`); needs an accepted token.
+   */
+  gated: boolean;
+  /**
+   * Canonical source (HF repo) URL.
+   */
+  source_url?: string | null;
+  /**
+   * Published sha256, when the source publishes one (never fabricated).
+   */
+  sha256?: string | null;
+  /**
+   * Mandatory attribution text for CC-BY-family sources.
+   */
+  attribution_text?: string | null;
+  /**
    * Local scan presence + fit pill; absent when not found under the
    * scanned roots.
    */

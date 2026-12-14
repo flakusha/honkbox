@@ -5980,9 +5980,27 @@
           "notes"
         ],
         "properties": {
+          "attribution_text": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Mandatory attribution text for CC-BY-family sources."
+          },
+          "commercial_terms": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`commercial` | `non-commercial` | `all-rights-reserved`; absent when\nthe manifest leaves it blank."
+          },
           "file": {
             "type": "string",
             "description": "File path inside `repo` (last segment is the local file name)."
+          },
+          "gated": {
+            "type": "boolean",
+            "description": "HF repo-level gating (`auto` | `manual`); needs an accepted token."
           },
           "id": {
             "type": "string",
@@ -5995,6 +6013,13 @@
           "license": {
             "type": "string",
             "description": "Model license tag (e.g. `apache-2.0`, `llama3.2`)."
+          },
+          "license_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Human-readable terms URL, when the source publishes one."
           },
           "local": {
             "oneOf": [
@@ -6018,6 +6043,27 @@
           "repo": {
             "type": "string",
             "description": "`HuggingFace` repo id the file downloads from (`owner/name`)."
+          },
+          "sha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Published sha256, when the source publishes one (never fabricated)."
+          },
+          "source_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Canonical source (HF repo) URL."
+          },
+          "territory": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Territory restriction (`excludes-eu-uk-kr`) or `None`."
           },
           "verified_date": {
             "type": "string",
