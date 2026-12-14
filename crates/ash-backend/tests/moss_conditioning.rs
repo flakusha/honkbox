@@ -236,9 +236,12 @@ fn qwen_weights() -> Qwen35DenseWeights {
             gdn: Some(Qwen35GdnWeights {
                 qkv: values(4 * 12, 2),
                 conv: values(12 * 3, 3),
+                conv_bias: values(12, 10),
                 gate: values(4 * 4, 4),
                 beta: values(4 * 4, 5),
                 alpha: values(4 * 4, 6),
+                a: vec![-1.0],
+                dt: values(1, 11),
                 out: values(4 * 4, 7),
             }),
             attention: None,

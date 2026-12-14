@@ -10,8 +10,9 @@
 //! every other `[in, out]` projection (`[hidden, vocab]` for `project_logits`).
 //!
 //! Tensor roles follow the reference operator set, not the llama.cpp `ssm_*`
-//! set: a GDN layer carries `ssm_qkv.weight`, `ssm_conv1d.weight`, `ssm_gate.weight`,
-//! `ssm_beta.weight`, `ssm_alpha.weight`, `ssm_out.weight`; an attention layer carries
+//! set: a GDN layer carries `ssm_qkv.weight`, `ssm_conv1d.weight` (with an optional
+//! `ssm_conv1d.bias`), `ssm_gate.weight`, `ssm_beta.weight`, `ssm_alpha.weight`,
+//! `ssm_a`, `ssm_dt.bias`, `ssm_out.weight`; an attention layer carries
 //! `attn_qkv.weight`, `attn_gate.weight`, `attn_q_norm.weight`, `attn_k_norm.weight`,
 //! `attn_out.weight`. Shared roles are `attn_norm`,
 //! `post_attention_norm`, `ffn_gate`, `ffn_up`, `ffn_down`, `token_embd`,
@@ -329,6 +330,15 @@ fn gdn_layer(
 ) -> Result<Qwen35GdnWeights, LlmError> {
     let hidden = geometry.hidden;
     let channels = 3 * hidden;
+    let conv_bias = match map.get(&format!("blk.{index}.ssm_conv1d.bias")) {
+        Some(_) => values(
+            path,
+            map,
+            &format!("blk.{index}.ssm_conv1d.bias"),
+            &[channels],
+        )?,
+        None => vec![0.0; channels],
+    };
     Ok(Qwen35GdnWeights {
         qkv: layer_matrix(path, map, index, "ssm_qkv.weight", hidden, channels)?,
         conv: values(
@@ -337,9 +347,17 @@ fn gdn_layer(
             &format!("blk.{index}.ssm_conv1d.weight"),
             &[geometry.gdn_kernel, channels],
         )?,
+        conv_bias,
         gate: layer_matrix(path, map, index, "ssm_gate.weight", hidden, hidden)?,
         beta: layer_matrix(path, map, index, "ssm_beta.weight", hidden, hidden)?,
         alpha: layer_matrix(path, map, index, "ssm_alpha.weight", hidden, hidden)?,
+        a: values(path, map, &format!("blk.{index}.ssm_a"), &[geometry.heads])?,
+        dt: values(
+            path,
+            map,
+            &format!("blk.{index}.ssm_dt.bias"),
+            &[geometry.heads],
+        )?,
         out: layer_matrix(path, map, index, "ssm_out.weight", hidden, hidden)?,
     })
 }

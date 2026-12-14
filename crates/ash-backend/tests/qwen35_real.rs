@@ -52,9 +52,12 @@ impl From<Geometry> for Qwen35Geometry {
 struct Gdn {
     qkv: Vec<f32>,
     conv: Vec<f32>,
+    conv_bias: Vec<f32>,
     gate: Vec<f32>,
     beta: Vec<f32>,
     alpha: Vec<f32>,
+    a: Vec<f32>,
+    dt: Vec<f32>,
     out: Vec<f32>,
 }
 
@@ -63,9 +66,12 @@ impl From<Gdn> for Qwen35GdnWeights {
         Self {
             qkv: value.qkv,
             conv: value.conv,
+            conv_bias: value.conv_bias,
             gate: value.gate,
             beta: value.beta,
             alpha: value.alpha,
+            a: value.a,
+            dt: value.dt,
             out: value.out,
         }
     }

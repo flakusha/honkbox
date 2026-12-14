@@ -27,9 +27,10 @@ Note: sibling branch `feat/ash-llm-impl` was not present locally
    `LlmPipeline` trait; `logits` subcommand routed via `make_llm`/
    `--llm-backend`. Enabler for every gate below.
 2. `FEAT-ash-llm-decode-e2e.md` (P0) — A2: real Qwen3.5 prefill + greedy
-   decode behind `AshLlmPipeline`, from loaded GGUF weights (blocked by
-   `TASK-ash-gguf-reader` + Q4_K dequant or Q8_0/F32-only fixtures); abort
-   wired to state-runtime cancellation.
+   decode behind `AshLlmPipeline`, from loaded GGUF weights (GDN reference now
+   carries `ssm_a`/`ssm_dt.bias`/conv1d; still blocked by `ssm_norm`, the gguf
+   reader + Q4_K dequant or Q8_0/F32-only fixtures); abort wired to
+   state-runtime cancellation.
 3. `TASK-llm-backend-ash-arm.md` (P1) — A3: `LlmBackend::Ash` + `make_llm`
    arm behind the server `ash-llm` feature; loud feature-off error. Can run
    in parallel with step 1 once step 2 has a constructible pipeline.

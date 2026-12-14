@@ -140,12 +140,18 @@ pub struct Qwen35GdnWeights {
     pub qkv: Vec<f32>,
     /// `[3D, kernel]` depthwise causal convolution.
     pub conv: Vec<f32>,
+    /// `[3D]` convolution bias (zeros when the checkpoint has none).
+    pub conv_bias: Vec<f32>,
     /// `[D, D]` output gate projection; SiLU is applied per element.
     pub gate: Vec<f32>,
     /// `[D, D]` beta projection; sigmoid is applied per head mean.
     pub beta: Vec<f32>,
-    /// `[D, D]` decay projection; exponent is applied per head mean.
+    /// `[D, D]` decay projection; softplus of its head mean plus `dt` is scaled by `a`.
     pub alpha: Vec<f32>,
+    /// `[heads]` per-head decay scale `-exp(A_log)` (`ssm_a`).
+    pub a: Vec<f32>,
+    /// `[heads]` per-head time-step bias (`ssm_dt.bias`).
+    pub dt: Vec<f32>,
     /// `[D, D]` output projection over gated recurrent reads.
     pub out: Vec<f32>,
 }
@@ -193,6 +199,19 @@ fn head_scalar(values: &[f32], head: usize, head_dim: usize) -> f32 {
     let start = head * head_dim;
     let sum: f32 = values[start..start + head_dim].iter().sum();
     sum / head_dim as f32
+}
+
+fn silu(value: f32) -> f32 {
+    value / (1.0 + (-value).exp())
+}
+
+/// Numerically stable `ln(1 + exp(value))`.
+fn softplus(value: f32) -> f32 {
+    if value > 20.0 {
+        value
+    } else {
+        value.exp().ln_1p()
+    }
 }
 
 fn masked_attention(
@@ -404,16 +423,22 @@ fn validate_gdn_weights(
         area(channels, geometry.gdn_kernel, "conv")?,
         "conv",
     )?;
+    require_len(weights.conv_bias.len(), channels, "conv_bias")?;
     require_len(weights.gate.len(), area(hidden, hidden, "gate")?, "gate")?;
     require_len(weights.beta.len(), area(hidden, hidden, "beta")?, "beta")?;
     require_len(weights.alpha.len(), area(hidden, hidden, "alpha")?, "alpha")?;
+    require_len(weights.a.len(), geometry.heads, "a")?;
+    require_len(weights.dt.len(), geometry.heads, "dt")?;
     require_len(weights.out.len(), area(hidden, hidden, "out")?, "out")?;
     for (name, values) in [
         ("qkv", &weights.qkv),
         ("conv", &weights.conv),
+        ("conv_bias", &weights.conv_bias),
         ("gate", &weights.gate),
         ("beta", &weights.beta),
         ("alpha", &weights.alpha),
+        ("a", &weights.a),
+        ("dt", &weights.dt),
         ("out", &weights.out),
     ] {
         require_finite(values, name)?;
@@ -442,12 +467,7 @@ fn project_gdn(
     }
     let mut alpha = vec![0.0; area(tokens, hidden, "alpha")?];
     matmul_rows(x, &weights.alpha, &mut alpha, tokens, hidden, hidden)?;
-    for value in &mut alpha {
-        *value = value.exp();
-        if !value.is_finite() {
-            return Err(invalid("alpha", "decay must be finite"));
-        }
-    }
+    require_finite(&alpha, "alpha")?;
     Ok(GdnProjections {
         qkv,
         gate,
@@ -464,6 +484,8 @@ fn update_gdn(
     gate: &[f32],
     beta: &[f32],
     alpha: &[f32],
+    a: &[f32],
+    dt: &[f32],
     states: &mut [Vec<f32>],
     read: &mut [f32],
     token: usize,
@@ -475,7 +497,8 @@ fn update_gdn(
     let scale = 1.0 / (head_dim as f32).sqrt();
     for head in 0..heads {
         let head_base = head * head_dim;
-        let decay = head_scalar(&alpha[row..row + hidden], head, head_dim);
+        let step_size = head_scalar(&alpha[row..row + hidden], head, head_dim) + dt[head];
+        let decay = (a[head] * softplus(step_size)).exp();
         let step = head_scalar(&beta[row..row + hidden], head, head_dim);
         let state = &mut states[head];
         let mut write = vec![0.0; head_dim];
@@ -550,7 +573,8 @@ pub fn gdn_prefill(
     let mut conv = vec![0.0; conv_time.len()];
     for token in 0..tokens {
         for channel in 0..channels {
-            conv[token * channels + channel] = conv_time[channel * tokens + token];
+            conv[token * channels + channel] =
+                silu(conv_time[channel * tokens + token] + weights.conv_bias[channel]);
         }
     }
     let mut q = vec![0.0; tokens * hidden];
@@ -584,6 +608,8 @@ pub fn gdn_prefill(
                 &projections.gate,
                 &projections.beta,
                 &projections.alpha,
+                &weights.a,
+                &weights.dt,
                 &mut matrices,
                 &mut read,
                 token,
@@ -667,7 +693,7 @@ pub fn gdn_decode(
             };
             sum += weight * input;
         }
-        conv[channel] = sum;
+        conv[channel] = silu(sum + weights.conv_bias[channel]);
     }
     let mut q = vec![0.0; hidden];
     let mut k = vec![0.0; hidden];
@@ -690,6 +716,8 @@ pub fn gdn_decode(
             &projections.gate,
             &projections.beta,
             &projections.alpha,
+            &weights.a,
+            &weights.dt,
             &mut matrices,
             &mut read,
             0,

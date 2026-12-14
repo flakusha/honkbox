@@ -34,9 +34,12 @@ fn gdn_weights() -> Qwen35GdnWeights {
     Qwen35GdnWeights {
         qkv: values(16 * 48, 1),
         conv: values(48 * 3, 2),
+        conv_bias: values(48, 7),
         gate: values(16 * 16, 3),
         beta: values(16 * 16, 4),
         alpha: values(16 * 16, 5),
+        a: vec![-1.0; 2],
+        dt: values(2, 8),
         out: values(16 * 16, 6),
     }
 }
@@ -98,9 +101,12 @@ fn qwen35_gdn_decode_matches_prefill_at_context_boundaries() {
         let weights = Qwen35GdnWeights {
             qkv: values(4 * 12, 1),
             conv: values(12 * 4, 2),
+            conv_bias: values(12, 7),
             gate: values(4 * 4, 3),
             beta: values(4 * 4, 4),
             alpha: values(4 * 4, 5),
+            a: vec![-1.0],
+            dt: values(1, 8),
             out: values(4 * 4, 6),
         };
         let x = values(len * geometry.hidden, 16 + len);
@@ -160,9 +166,12 @@ fn qwen35_gdn_decode_masked_rows_match_prefill() {
     let weights = Qwen35GdnWeights {
         qkv: values(4 * 12, 1),
         conv: values(12 * 3, 2),
+        conv_bias: values(12, 7),
         gate: values(4 * 4, 3),
         beta: values(4 * 4, 4),
         alpha: values(4 * 4, 5),
+        a: vec![-1.0],
+        dt: values(1, 8),
         out: values(4 * 4, 6),
     };
     let x = values(4 * geometry.hidden, 29);
@@ -932,4 +941,115 @@ fn qwen35_grouped_kv_head_mapping_matches_repeat_order() {
     assert_eq!(kv_head_for(32, 8, 7), 1);
     assert_eq!(kv_head_for(32, 8, 8), 2);
     assert_eq!(kv_head_for(32, 8, 31), 7);
+}
+
+#[test]
+fn qwen35_gdn_one_step_update_matches_hand_computation() {
+    // One head, head_dim 1: S' = decay * S + k * (beta * (v - S * k));
+    // read = S' * q * silu(gate) / sqrt(head_dim).
+    let q = [0.5_f32];
+    let k = [-1.5_f32];
+    let v = [2.0_f32];
+    let gate = [0.25_f32];
+    let beta = [0.75_f32];
+    let alpha = [0.5_f32];
+    let a = [-2.0_f32];
+    let dt = [0.1_f32];
+    let mut states = vec![vec![3.0_f32]];
+    let mut read = vec![0.0_f32];
+    update_gdn(
+        &q,
+        &k,
+        &v,
+        &gate,
+        &beta,
+        &alpha,
+        &a,
+        &dt,
+        &mut states,
+        &mut read,
+        0,
+        1,
+        1,
+        1,
+    );
+    let decay = (a[0] * softplus(alpha[0] + dt[0])).exp();
+    let delta = (v[0] - 3.0 * k[0]) * beta[0];
+    let expected_state = decay * 3.0 + k[0] * delta;
+    let gated = gate[0] / (1.0 + (-gate[0]).exp());
+    assert!((states[0][0] - expected_state).abs() < 1e-6);
+    assert!((read[0] - expected_state * q[0] * gated).abs() < 1e-6);
+}
+
+#[test]
+fn qwen35_gdn_decay_is_applied_per_head() {
+    // k = 0 isolates the decay term: each head's state is scaled independently.
+    let q = [1.0_f32, 1.0_f32];
+    let k = [0.0_f32, 0.0_f32];
+    let v = [0.0_f32, 0.0_f32];
+    let gate = [0.0_f32, 0.0_f32];
+    let beta = [1.0_f32, 1.0_f32];
+    let alpha = [0.0_f32, 0.0_f32];
+    let a = [-1.0_f32, -3.0_f32];
+    let dt = [0.0_f32, 0.0_f32];
+    let mut states = vec![vec![1.0_f32], vec![1.0_f32]];
+    let mut read = vec![0.0_f32; 2];
+    update_gdn(
+        &q,
+        &k,
+        &v,
+        &gate,
+        &beta,
+        &alpha,
+        &a,
+        &dt,
+        &mut states,
+        &mut read,
+        0,
+        2,
+        2,
+        1,
+    );
+    let step = softplus(0.0);
+    assert!((states[0][0] - (-step).exp()).abs() < 1e-6);
+    assert!((states[1][0] - (-3.0 * step).exp()).abs() < 1e-6);
+    assert_ne!(states[0][0], states[1][0]);
+}
+
+#[test]
+fn qwen35_gdn_dt_bias_shifts_step_size() {
+    let run = |dt: f32| {
+        let mut states = vec![vec![1.0_f32]];
+        let mut read = vec![0.0_f32];
+        update_gdn(
+            &[0.0],
+            &[0.0],
+            &[0.0],
+            &[0.0],
+            &[1.0],
+            &[1.0],
+            &[-1.0],
+            &[dt],
+            &mut states,
+            &mut read,
+            0,
+            1,
+            1,
+            1,
+        );
+        states[0][0]
+    };
+    assert!((run(0.0) - (-softplus(1.0)).exp()).abs() < 1e-6);
+    assert!((run(2.0) - (-softplus(3.0)).exp()).abs() < 1e-6);
+    assert!(run(2.0) < run(0.0));
+}
+
+#[test]
+fn qwen35_gdn_conv_window_uses_kernel_taps_in_order() {
+    // Taps [1, 10, 100] are applied causally: out[t] = sum_k w[k] * x[t + k - 2].
+    let taps = [1.0_f32, 10.0, 100.0];
+    let input = [0.0_f32, 1.0, 2.0, 3.0];
+    let mut out = [0.0_f32; 4];
+    short_conv(&input, &mut out, &taps, 1, 1, 4, 3).expect("conv");
+    assert_eq!(out, [0.0, 100.0, 210.0, 321.0]);
 }

@@ -34,9 +34,12 @@ fn gdn_weights() -> Qwen35GdnWeights {
     Qwen35GdnWeights {
         qkv: values(4 * 12, 1),
         conv: values(12 * 2, 2),
+        conv_bias: values(12, 7),
         gate: values(4 * 4, 3),
         beta: values(4 * 4, 4),
         alpha: values(4 * 4, 5),
+        a: vec![-1.0],
+        dt: values(1, 8),
         out: values(4 * 4, 6),
     }
 }

@@ -69,11 +69,11 @@ GPU kernels land):
    tensors (dtype 14) including `output.weight` and every `ffn_down`;
    `checkpoint::decode_gguf_tensor` admits F32/F16/BF16/Q8_0/Q4_K only →
    `TASK-ash-gguf-dequant.md`.
-2. **The GDN reference cannot represent the real operator.** `Qwen35GdnWeights` is
-   `{qkv, conv, gate, beta, alpha, out}`; the real file has `ssm_a`, `ssm_dt.bias`,
-   `ssm_norm` and `ssm_alpha`/`ssm_beta` projections. The 9B gate of
-   `FEAT-ash-qwen35-dense.md` is unchecked (never validated on real weights) →
-   `FEAT-ash-qwen35-dense.md`.
+2. **The GDN reference cannot represent the real operator.** `Qwen35GdnWeights`
+   now carries `ssm_a`, `ssm_dt.bias` and the conv1d weights/bias (2026-12-14, see
+   below), but still lacks `ssm_norm` (the gated output norm) and there are no
+   real weights to validate against. The 9B gate of `FEAT-ash-qwen35-dense.md` is
+   unchecked (never validated on real weights) → `FEAT-ash-qwen35-dense.md`.
 3. **f32 weights do not fit and quantized kernels do not exist.** 9B params as f32
    is ~38 GB, above the 24 GB RX 7900 XTX and the ~20 GB available host RAM; the only
    compute path is the CPU scalar reference, and quantized GPU matmul is a kernel-epic
@@ -110,3 +110,23 @@ tests (2 passed). Q5_K/Q6_K decode landed as 2a9369b0 (see
 TASK-ash-gguf-dequant.md); its tokens() test renames merged with the
 same fix here. Slice 3 (SD numeric parity harness fe2ca0f0) NOT ported —
 run budget exhausted.
+
+## GDN reference completion (2026-12-14)
+
+- `Qwen35GdnWeights` (`crates/ash-backend/src/llm/qwen35.rs`) now carries `a`
+  (`ssm_a`, per head), `dt` (`ssm_dt.bias`, per head) and `conv_bias` (optional
+  `ssm_conv1d.bias`, zeros when absent), plus the existing qkv/conv/gate/beta/
+  alpha/out. The loader (`qwen35/loader.rs`) maps all of them with exact shape
+  checks.
+- The recurrence follows the vendored llama.cpp GDN kernel: per head
+  `decay = exp(a * softplus(alpha_head_mean + dt))`, state
+  `S = decay * S`, `delta = beta * (v - S k)`, `S += k delta`, read
+  `= S q / sqrt(head_dim) * silu(gate)`; the causal conv output is now
+  `silu(conv + conv_bias)` before the q/k/v split.
+- New focused tests: `qwen35_gdn_one_step_update_matches_hand_computation`,
+  `qwen35_gdn_decay_is_applied_per_head`, `qwen35_gdn_dt_bias_shifts_step_size`,
+  `qwen35_gdn_conv_window_uses_kernel_taps_in_order`.
+- Verified only on synthetic tensors: `cargo test -p honkbox-ash-backend
+  --features ash-llm qwen35` (40 passed, 1 ignored), `cargo check` and scoped
+  `cargo clippy -D warnings` 0 errors, `cargo fmt --check` 0. Not verified on real
+  Qwen3.5 weights (no model download); `ssm_norm` remains unimplemented.
