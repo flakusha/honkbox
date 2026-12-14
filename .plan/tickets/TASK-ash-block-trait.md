@@ -1,6 +1,8 @@
 # TASK: Formal Block trait for chain-of-blocks dispatch
 
-Status: proposed
+Status: done
+
+Status evidence: `crates/ash-backend/src/lib.rs:319` `pub mod block;`; `crates/ash-backend/src/block.rs:171` `pub trait Block`; the first impls are `crates/ash-backend/src/unet_input.rs:165` `impl Block for UnetInputBlock` and `crates/ash-backend/src/unet_attention.rs:169` `impl Block for UnetAttentionBlock`. Landed f2db6acd. Clippy history: the port landed with no new clippy findings; the only open ash clippy findings remain the pre-existing `device.rs:273` / `pipeline_cache.rs:171` pair outside this ticket.
 Priority: P3
 Epic: epic-ash-native-families
 Owner: unassigned

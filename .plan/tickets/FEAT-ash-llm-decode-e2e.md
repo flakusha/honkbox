@@ -65,15 +65,26 @@ Real-model leg — exact blockers (operator decision 2026-12-03: do not build a
 CPU streaming f32 reference; the on-device tok/s acceptance is met once quantized
 GPU kernels land):
 
-1. **Q6_K decode unsupported.** The local Qwen3.5-9B Q4_K_M GGUF carries 22 Q6_K
-   tensors (dtype 14) including `output.weight` and every `ffn_down`;
-   `checkpoint::decode_gguf_tensor` admits F32/F16/BF16/Q8_0/Q4_K only →
-   `TASK-ash-gguf-dequant.md`.
-2. **The GDN reference cannot represent the real operator.** `Qwen35GdnWeights`
-   now carries `ssm_a`, `ssm_dt.bias` and the conv1d weights/bias (2026-12-14, see
-   below), but still lacks `ssm_norm` (the gated output norm) and there are no
-   real weights to validate against. The 9B gate of `FEAT-ash-qwen35-dense.md` is
-   unchecked (never validated on real weights) → `FEAT-ash-qwen35-dense.md`.
+1. **Q6_K decode now exists; the residual refusal is shape, not dtype.**
+   `checkpoint::decode_q6_k` landed (`crates/ash-backend/src/checkpoint/gguf_dequant.rs:250`,
+   commit 982db2b8) and the shared storage table admits dtype 14
+   (`gguf_dequant.rs:45`, `14 => (Q6_K_VALUES=256, Q6_K_BYTES=210)`), so the
+   earlier "Q6_K unsupported" statement is stale. The local Qwen3.5-9B Q4_K_M
+   GGUF still carries Q6_K tensors (dtype 14) including `output.weight` and every
+   `ffn_down`; a vocab-sized `output.weight` is not a multiple of the 256-value
+   Q6_K block, so the loader still refuses it by the block-multiple check
+   (`crates/ash-backend/tests/ash_llm_pipeline.rs:586-593` expects the
+   `not a multiple` refusal for `output_dtype: 14`). The remaining work is the
+   vocab-row Q6_K shape plus a real-artifact run → `TASK-ash-gguf-dequant.md`.
+2. **The GDN reference is partially closed but still cannot represent the real
+   operator.** Commit c8526d21 (`feat(ash): complete GDN reference weights and
+   recurrence`) landed `ssm_a`, `ssm_dt.bias` and the conv1d weights/bias, and
+   the per-head decay/step-size recurrence and conv window order are now
+   implemented and unit-tested on synthetic tensors (see below). What is still
+   missing: `ssm_norm` (the gated output norm) — no `ssm_norm` symbol exists
+   anywhere under `crates/ash-backend/src/llm/` — and there are no real weights to
+   validate against. The 9B gate of `FEAT-ash-qwen35-dense.md` is unchecked
+   (never validated on real weights) → `FEAT-ash-qwen35-dense.md`.
 3. **f32 weights do not fit and quantized kernels do not exist.** 9B params as f32
    is ~38 GB, above the 24 GB RX 7900 XTX and the ~20 GB available host RAM; the only
    compute path is the CPU scalar reference, and quantized GPU matmul is a kernel-epic

@@ -42,7 +42,7 @@ git issue: 1c797b7
 
 ## Implementation status 2026-11-30 (synthetic proof only)
 
-- **[FACT]** Disconnected proof files exist at `crates/ash-backend/src/krea2/{mod,block,turbo,admission}.rs`; no `lib.rs` module declaration, route, DTO, dependency, device lease or checkpoint reader was added. Status stays **proposed** until wiring exists.
+- **[FACT]** The proof files at `crates/ash-backend/src/krea2/{mod,block,turbo,admission}.rs` are now wired into the crate: `crates/ash-backend/src/lib.rs:291` declares `pub mod krea2;`. The Turbo CFG-0 schedule landed in 372eceb3, the per-token QKV gather fix in 38791653 and the preserved clippy hunks in ad43de43. No route, DTO, dependency, device lease or checkpoint reader was added; the header status (`done`) is authoritative.
 - **[FACT]** `block.rs` implements one width-64 single-stream block over the shared DiT substrate: patch-2 over 16 channels, zero-centre RMSNorm, QK-norm, 4/2-head GQA with sigmoid gate, 3D axial RoPE, per-block time modulation, SwiGLU and a velocity head.
 - **[FACT]** `turbo.rs` uses shared `shifted_schedule`/`euler_step`; the Turbo recipe refuses any non-zero CFG and non-8 step count. Token shift is the research-note linear interpolation `0.5 .. mu` over `256 .. 6400` tokens (`[INFERENCE]`: exact Krea curve not pinned).
 - **[FACT]** `admission.rs` is a pure preflight over operator-declared revenue decision, filter configuration, notice acknowledgement and four component digests; it refuses by field name before any device/checkpoint work and does not replace the existing server license gate.

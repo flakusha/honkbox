@@ -39,10 +39,11 @@ Resources: CPU-only synthetic fixtures in a unique `.tmp/ash-gemma.*` directory;
 
 ## Verified 2026-11-30 — G1 synthetic proof (disconnected)
 
-- **[FACT]** G1 is implemented only in new, unwired files
-  `crates/ash-backend/src/gemma_embed/mod.rs` and `tests.rs`; no `lib.rs` mod
-  declaration, route, DTO, dependency, tokenizer, GGUF reader, cache or device
-  lease was added. G2/G3/G4 remain untouched and blocked.
+- **[FACT]** G1 is implemented in `crates/ash-backend/src/gemma_embed/mod.rs` and
+  `tests.rs`, and the module is now wired: `crates/ash-backend/src/lib.rs:285`
+  declares `pub mod gemma_embed;` behind `ash-compute`. No route, DTO,
+  dependency, tokenizer, GGUF reader, cache or device lease was added.
+  G2/G3/G4 remain untouched and blocked.
 - **[FACT]** Strict admission checks 24 layers, width 512, 4 query heads,
   2 local / 1 global KV heads, 5:1 plus final-global schedule, 1024 window,
   non-causal block masking, and BF16/F32; F16 is refused by name. Every
@@ -63,10 +64,12 @@ Resources: CPU-only synthetic fixtures in a unique `.tmp/ash-gemma.*` directory;
   embedding_pool and new module → exit 0; `.tmp/ash-gemma-g1-test
   --test-threads=1` → exit 0, 24 passed / 0 failed (8 new gemma_embed tests,
   16 reused-module tests), ~2s.
-- **[DEFERRED]** The ticket cargo command is not runnable because the module is
-  intentionally unwired (no mod declaration); G1 verification uses the
-  isolated harness above. Real-weight, reference JSON, license and device
-  evidence for G2 remains unproduced; the `[UNKNOWN]` items above are unchanged.
+- **[DEFERRED]** The ticket cargo command was not runnable in the filing lane,
+  when the module was still unwired; G1 verification there used the isolated
+  harness above. The module is wired since, so the commands now resolve, but no
+  run is recorded in this ticket. Real-weight, reference JSON, license and
+  device evidence for G2 remains unproduced; the `[UNKNOWN]` items above are
+  unchanged.
 
 ## Dependencies
 
