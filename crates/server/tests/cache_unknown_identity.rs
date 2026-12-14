@@ -146,7 +146,13 @@ impl honkbox_sd_core::SdPipeline for CountingSd {
         cancel: &std::sync::atomic::AtomicBool,
     ) -> Result<honkbox_sd_core::GeneratedImage, honkbox_sd_core::SdError> {
         self.renders.fetch_add(1, Ordering::SeqCst);
-        honkbox_sd_core::SdPipeline::generate(&honkbox_sd_core::StubPipeline, req, cancel)
+        // Render through StubPipeline for deterministic pixels, but strip LoRA
+        // refs: StubPipeline (correctly) refuses unsupported conditioning, while
+        // this test double models a non-stub backend that applies LoRAs. The route
+        // has already resolved/digested LoRAs for cache identity before this call.
+        let mut owned = req.clone();
+        owned.loras = None;
+        honkbox_sd_core::SdPipeline::generate(&honkbox_sd_core::StubPipeline, &owned, cancel)
     }
 
     fn backend_id(&self) -> &'static str {

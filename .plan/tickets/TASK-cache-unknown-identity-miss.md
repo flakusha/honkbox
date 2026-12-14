@@ -25,3 +25,9 @@ Resources: bounded fake deps only — counting `SdPipeline`, temp checkpoint/ada
 
 - Persistent cache store, ControlNet image digests, and `swap.rs` adoption of `StampDigestMemo` (other tickets).
 - Vendoring/repairing missing build dependencies or running the full workspace suite (outside this lane's bound).
+
+## 2026-12-14 root cause + fix
+
+- Root cause (test fixture, not product regression): `StubPipeline::generate` now correctly refuses LoRA conditioning with `SdError::UnsupportedConditioning { field: \"loras\" }` (`crates/sd-core/src/lib.rs`, intentional safety guard — stub cannot apply LoRAs). The test's `CountingSd` double (backend_id `count-sd`, non-stub so verified checkpoint digest path is exercised) delegated to `StubPipeline`, so the route pre-flight (which only blocks `ash-sd`) passed but the pipeline returned `conditioning_unsupported` → 501. The cache/LoRA-digest logic was not at fault.
+- Fix: `CountingSd` renders via `StubPipeline` with `loras` stripped from the cloned request (route has already resolved/digested LoRAs for cache identity before pipeline call). This keeps the double's meaning (\"a backend that applies LoRAs\") honest without weakening the StubPipeline guard.
+- Verification (tree/fix-cache-lora-501-2026-12-14, off master d7f6c9ee, fin dir /tmp/cargo-honkbox-fin, CARGO_TARGET_DIR=/tmp/cargo-honkbox-fin LIBCLANG_PATH=/usr/lib/llvm/23/lib64): repro before fix = FAIL `lora_digest_changes_and_missing_adapter_bypass` (501 != 200 at crates/server/tests/cache_unknown_identity.rs:355); after fix `--test cache_unknown_identity lora_digest_changes_and_missing_adapter_bypass -- --nocapture` PASS (1 passed, 485 filtered, 0.17s) ×2; full `--test cache_unknown_identity` PASS (486 passed, 1 ignored, 0 failed, 2 suites, 2.16s); `cargo fmt -p honkbox-server -- --check` clean; `cargo clippy --locked -p honkbox-server --test cache_unknown_identity -- -D warnings` 0 errors (bindgen-generated warnings only).
