@@ -51,16 +51,19 @@ pub(crate) struct VerifyVerdict {
 /// the fresh digest is the only recorded truth). `failed`: a claim exists
 /// and disagrees.
 pub(crate) fn verify_managed_file(target: &Path) -> Result<VerifyVerdict, VerifyError> {
-    let stamp = match FileStamp::stamp_of(target) {
-        Ok(stamp) => stamp,
-        Err(err) => {
-            return Err(if err.kind() == std::io::ErrorKind::NotFound {
-                VerifyError::Missing
-            } else {
-                VerifyError::Io(err.to_string())
-            });
+    // One stat: a missing path and a directory both map to 404 `Missing`
+    // (hashing a directory would fail with EISDIR and surface as a 500).
+    let meta = match std::fs::metadata(target) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Err(VerifyError::Missing);
         }
+        Err(err) => return Err(VerifyError::Io(err.to_string())),
     };
+    if !meta.is_file() {
+        return Err(VerifyError::Missing);
+    }
+    let stamp = FileStamp::from_metadata(&meta).map_err(|err| VerifyError::Io(err.to_string()))?;
     let expected_sha256 = read_artifact_meta(target).and_then(|meta| meta.claim());
     let sha256 = match hash_file(target, &stamp) {
         Ok(digest) => hex_lower(&digest),

@@ -9,28 +9,32 @@
 use std::fmt;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use honkbox_api_types::{ModelImportRequest, ModelImportResult};
 use salvo::http::StatusCode;
-use salvo::prelude::{Response, Text};
+use salvo::prelude::Response;
 
 use super::AppConfig;
 use super::downloads::enqueue_rejection;
-use super::openai_constraints::json_response;
+use super::openai_constraints::{json_response, openai_error_response};
 use crate::downloads::{FileStamp, hash_and_persist};
 
-fn text_response(status: StatusCode, message: String) -> Response {
-    let mut response = Response::new();
-    response.status_code(status);
-    response.render(Text::Plain(message));
-    response
-}
+/// Monotonic suffix of the staging file name: `<name>.import.<pid>.<n>.part`.
+/// The pid separates processes, the counter separates concurrent imports in
+/// one process, and `create_new` refuses an existing path, so no import can
+/// clobber another's partial file (or a stale `<dest>.part`).
+static STAGING_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+/// Bounded retries when a staging name is (unexpectedly) already taken.
+const STAGING_ATTEMPTS: u32 = 16;
 
 /// Why a copy produced no import. `SourceMissing` maps to 404 (the caller
 /// named a file that is not there), the rest to 400/500 by shape.
 #[derive(Debug, PartialEq, Eq)]
 enum ImportError {
     SourceMissing,
+    SourceNotFile,
     SourceIo(String),
     DestinationExists,
     CopyFailed(String),
@@ -40,10 +44,46 @@ impl fmt::Display for ImportError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::SourceMissing => write!(f, "source_path: not found"),
+            Self::SourceNotFile => write!(f, "source_path: not a regular file"),
             Self::SourceIo(msg) => write!(f, "source_path: {msg}"),
             Self::DestinationExists => write!(f, "destination already exists"),
             Self::CopyFailed(msg) => write!(f, "import copy failed: {msg}"),
         }
+    }
+}
+
+impl ImportError {
+    /// `OpenAI`-envelope response with a stable machine-readable code.
+    fn into_response(self) -> Response {
+        let (status, code) = match &self {
+            Self::SourceMissing => (StatusCode::NOT_FOUND, "source_not_found"),
+            Self::SourceNotFile => (StatusCode::BAD_REQUEST, "source_not_regular_file"),
+            Self::SourceIo(_) => (StatusCode::INTERNAL_SERVER_ERROR, "source_io_error"),
+            Self::DestinationExists => (StatusCode::CONFLICT, "destination_exists"),
+            Self::CopyFailed(_) => (StatusCode::INTERNAL_SERVER_ERROR, "import_copy_failed"),
+        };
+        openai_error_response(status, self.to_string(), Some(code))
+    }
+}
+
+/// Named code for an `enqueue_rejection` status (path confinement/root errors).
+fn rejection_code(status: StatusCode) -> &'static str {
+    match status {
+        StatusCode::CONFLICT => "target_busy",
+        StatusCode::INTERNAL_SERVER_ERROR => "internal_error",
+        _ => "invalid_request",
+    }
+}
+
+/// Error mapping shared by the async pre-check and the blocking re-state:
+/// a missing path is 404, a non-file (directory, FIFO, device) is 400, and
+/// any other stat failure is a source IO 500.
+fn check_source(meta: std::io::Result<std::fs::Metadata>) -> Result<(), ImportError> {
+    match meta {
+        Ok(meta) if meta.is_file() => Ok(()),
+        Ok(_) => Err(ImportError::SourceNotFile),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Err(ImportError::SourceMissing),
+        Err(err) => Err(ImportError::SourceIo(err.to_string())),
     }
 }
 
@@ -75,71 +115,42 @@ pub(crate) async fn post_model_import(config: AppConfig, body: Vec<u8>) -> Respo
     let request: ModelImportRequest = match serde_json::from_slice(&body) {
         Ok(request) => request,
         Err(err) => {
-            return text_response(StatusCode::BAD_REQUEST, format!("invalid JSON body: {err}"));
+            return openai_error_response(
+                StatusCode::BAD_REQUEST,
+                format!("invalid JSON body: {err}"),
+                Some("invalid_request"),
+            );
         }
     };
     let dest = match config.downloads.managed_file(request.kind, &request.path) {
         Ok(dest) => dest,
         Err(err) => {
             let (status, message) = enqueue_rejection(&err);
-            return text_response(status, message);
+            return openai_error_response(status, message, Some(rejection_code(status)));
         }
     };
     let source = PathBuf::from(&request.source_path);
     if !source.is_absolute() {
-        return text_response(
+        return openai_error_response(
             StatusCode::BAD_REQUEST,
             "source_path: absolute host path required".to_owned(),
+            Some("invalid_request"),
         );
     }
-    let source_meta = match tokio::fs::metadata(&source).await {
-        Ok(meta) => meta,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            return text_response(
-                StatusCode::NOT_FOUND,
-                ImportError::SourceMissing.to_string(),
-            );
-        }
-        Err(err) => {
-            return text_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                ImportError::SourceIo(err.to_string()).to_string(),
-            );
-        }
-    };
-    if source_meta.is_dir() {
-        return text_response(
-            StatusCode::BAD_REQUEST,
-            "source_path: not a regular file".to_owned(),
-        );
+    if let Err(err) = check_source(tokio::fs::metadata(&source).await) {
+        return err.into_response();
     }
-    let bytes = source_meta.len();
     let outcome = tokio::task::spawn_blocking(move || copy_and_hash(&source, &dest)).await;
-    let sha256 = match outcome.unwrap_or_else(|err| Err(ImportError::CopyFailed(err.to_string()))) {
-        Ok(sha256) => sha256,
-        Err(ImportError::DestinationExists) => {
-            return text_response(
-                StatusCode::CONFLICT,
-                "destination already exists".to_owned(),
-            );
-        }
-        Err(ImportError::SourceMissing) => {
-            return text_response(StatusCode::NOT_FOUND, "source_path: not found".to_owned());
-        }
-        Err(ImportError::SourceIo(msg)) => {
-            return text_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("source_path: {msg}"),
-            );
-        }
-        Err(ImportError::CopyFailed(msg)) => {
-            tracing::warn!(msg, "model import failed");
-            return text_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("import copy failed: {msg}"),
-            );
-        }
-    };
+    let (sha256, bytes) =
+        match outcome.unwrap_or_else(|err| Err(ImportError::CopyFailed(err.to_string()))) {
+            Ok(imported) => imported,
+            Err(err) => {
+                if matches!(&err, ImportError::CopyFailed(_)) {
+                    tracing::warn!(%err, "model import failed");
+                }
+                return err.into_response();
+            }
+        };
     // The imported file only appears once a scan sees it: fire the same
     // rescan signal download commits use.
     config.downloads.rescan_signal().notify_one();
@@ -155,42 +166,111 @@ pub(crate) async fn post_model_import(config: AppConfig, body: Vec<u8>) -> Respo
 }
 
 /// Synchronous copy + hash (callers run this on the blocking pool):
-/// stream 1 MiB chunks into a sibling `.part` file so neither the read nor
-/// the write buffers the whole file, then hash the committed copy with the
-/// downloads supervisor's bounded streamer and persist the digest beside
-/// it (`local` origin — honkbox computed it; no publisher claim exists).
-/// Any failure removes the partial destination; the source is only read.
-fn copy_and_hash(source: &Path, dest: &Path) -> Result<String, ImportError> {
-    if dest.exists() {
-        return Err(ImportError::DestinationExists);
-    }
+/// stream 1 MiB chunks into a unique sibling staging file, commit it with a
+/// no-overwrite hard link, hash the committed copy with the downloads
+/// supervisor bounded streamer and persist the digest beside it (`local`
+/// origin - honkbox computed it; no publisher claim exists). Returns the
+/// digest and the committed file exact byte count (stamped after the copy,
+/// never taken from the source before it). The staging file is removed on
+/// success and failure; the source is only read.
+fn copy_and_hash(source: &Path, dest: &Path) -> Result<(String, u64), ImportError> {
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|err| ImportError::CopyFailed(format!("mkdir: {err}")))?;
     }
-    let mut tmp = dest.as_os_str().to_os_string();
-    tmp.push(".part");
-    let tmp = PathBuf::from(tmp);
-    let result = stream_copy(source, &tmp).and_then(|()| {
-        std::fs::rename(&tmp, dest).map_err(|err| ImportError::CopyFailed(format!("rename: {err}")))
-    });
-    if let Err(err) = result {
+    let (tmp, out) = create_staging(dest)?;
+    if let Err(err) = stream_copy(source, out) {
         std::fs::remove_file(&tmp).ok();
         return Err(err);
     }
+    commit_staged(&tmp, dest)?;
     let stamp = FileStamp::stamp_of(dest)
         .map_err(|err| ImportError::CopyFailed(format!("stamp: {err}")))?;
-    hash_and_persist(dest, &stamp).map_err(|err| {
+    let sha256 = hash_and_persist(dest, &stamp).map_err(|err| {
         // The copy exists; only the digest failed. The file stays (an
-        // import that lost its sidecar is still the caller's bytes).
+        // import that lost its sidecar is still the caller bytes).
         tracing::warn!(target = %dest.display(), error = %err, "import sidecar write failed");
         ImportError::CopyFailed(err.to_string())
-    })
+    })?;
+    Ok((sha256, stamp.bytes))
 }
 
-/// Bounded 1 MiB chunked copy; a failed chunk leaves the `.part` for the
-/// caller's cleanup.
-fn stream_copy(source: &Path, tmp: &Path) -> Result<(), ImportError> {
+/// Create a unique staging file beside `dest` with `create_new`, so it never
+/// clobbers another import partial file or a stale `<dest>.part`.
+fn create_staging(dest: &Path) -> Result<(PathBuf, std::fs::File), ImportError> {
+    let name = dest
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .ok_or_else(|| ImportError::CopyFailed("destination has no file name".to_owned()))?;
+    let parent = dest.parent().unwrap_or_else(|| Path::new("."));
+    for _ in 0..STAGING_ATTEMPTS {
+        let sequence = STAGING_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let tmp = parent.join(format!(
+            "{name}.import.{}.{sequence}.part",
+            std::process::id()
+        ));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+        {
+            Ok(file) => return Ok((tmp, file)),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(err) => {
+                return Err(ImportError::CopyFailed(format!("create staging: {err}")));
+            }
+        }
+    }
+    Err(ImportError::CopyFailed(
+        "no unique staging file name".to_owned(),
+    ))
+}
+
+/// Commit the staging file at `dest` without overwriting: `hard_link` fails
+/// with `AlreadyExists` instead of replacing (unlike `rename`). The staging
+/// link is removed whichever way the commit goes; the parent-directory sync
+/// is best effort after success (a committed file is never reported failed).
+fn commit_staged(tmp: &Path, dest: &Path) -> Result<(), ImportError> {
+    let linked = std::fs::hard_link(tmp, dest);
+    std::fs::remove_file(tmp).ok();
+    match linked {
+        Ok(()) => {
+            sync_parent(dest);
+            Ok(())
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+            Err(ImportError::DestinationExists)
+        }
+        Err(err) => Err(ImportError::CopyFailed(format!("commit: {err}"))),
+    }
+}
+
+/// Flush the committed directory entry (best effort; Unix only, like
+/// `jobs.rs::fsync_commit`).
+#[cfg(unix)]
+fn sync_parent(dest: &Path) {
+    let Some(parent) = dest.parent() else {
+        return;
+    };
+    if let Err(err) = std::fs::File::open(parent).and_then(|directory| directory.sync_all()) {
+        tracing::warn!(target = %dest.display(), error = %err, "import directory sync failed");
+    }
+}
+
+#[cfg(not(unix))]
+fn sync_parent(_dest: &Path) {}
+
+/// Bounded 1 MiB chunked copy into `out`. The source path is re-stated
+/// immediately before it is opened, and the open handle is re-stated again:
+/// the async pre-check ran earlier, and `File::open` on a FIFO swapped in
+/// since would block this thread before any post-open check could run.
+/// (The stat narrows that window but cannot close it: std exposes no
+/// `O_NONBLOCK` open. ponytail: one parked blocking-pool thread per raced
+/// request is the ceiling; add a non-blocking open if the endpoint ever
+/// faces untrusted callers.) A failed chunk leaves the staging file for
+/// the caller cleanup.
+fn stream_copy(source: &Path, mut out: std::fs::File) -> Result<(), ImportError> {
+    check_source(std::fs::metadata(source))?;
     let mut src = std::fs::File::open(source).map_err(|err| {
         if err.kind() == std::io::ErrorKind::NotFound {
             ImportError::SourceMissing
@@ -198,8 +278,12 @@ fn stream_copy(source: &Path, tmp: &Path) -> Result<(), ImportError> {
             ImportError::SourceIo(err.to_string())
         }
     })?;
-    let mut out = std::fs::File::create(tmp)
-        .map_err(|err| ImportError::CopyFailed(format!("create: {err}")))?;
+    let meta = src
+        .metadata()
+        .map_err(|err| ImportError::SourceIo(err.to_string()))?;
+    if !meta.is_file() {
+        return Err(ImportError::SourceNotFile);
+    }
     let mut buffer = vec![0u8; 1024 * 1024];
     loop {
         let read = match src.read(&mut buffer) {
