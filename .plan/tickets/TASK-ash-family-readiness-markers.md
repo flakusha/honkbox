@@ -92,6 +92,25 @@ only prints the line.
 - [x] Existing detailed output and `--all-missing` behavior remain useful and
   bounded; no catalog, FeatureFlags, OpenAPI or backend-selection changes.
 
+## Gate status 2026-12-14
+
+- [x] `cargo fmt --all -- --check` — clean.
+- [x] `cargo test --locked -p honkbox-ash-backend --features ash-compute readiness`
+  — 4 passed (SD1.5 pass, SD1.5 incomplete, SD2 never claims SD1.5 readiness,
+  named unknown-family rejection); CPU only, no Vulkan device, no checkpoint,
+  no download.
+- [x] `bun run plan:index`, `bun run plan:index:check`, `bun run plan:index:validate`
+  — ok (34 epics, 539 tickets).
+- [ ] `cargo test --locked -p honkbox-ash-backend --features ash-sd readiness`,
+  `cargo check --locked -p honkbox-server --features ash-sd --all-targets` and the
+  scoped clippy runs — **not runnable on this host**: the build scripts of
+  `diffusion-rs-sys` / `whisper-rs-sys` fail inside bindgen because every
+  installed LLVM (20, 22, 23) ships a 32-bit i386 `libclang.so`
+  (`invalid ELF class (32-bit)`), so `LIBCLANG_PATH=/usr/lib/llvm/23/lib` (the
+  newest installed) cannot satisfy bindgen. The SDXL marker assertions in
+  `crates/ash-backend/src/sdxl/tests.rs` and the `models inspect-ash` wiring
+  are therefore unverified locally and still need the server-feature gate.
+
 ## Verification
 
 ```sh
