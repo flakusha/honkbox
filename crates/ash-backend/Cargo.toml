@@ -31,7 +31,7 @@ must_use_candidate = "allow"
 default = []
 # Compute kernels need only `ash`; keeping this separate lets the first slice
 # build and test without pulling the vendored diffusion-rs stack.
-ash-compute = ["dep:ash"]
+ash-compute = ["dep:ash", "dep:honkbox-residency"]
 # Test-only int8 cooperative-matrix baseline. NOT forwarded by any server
 # feature: this is a measurement path, not a public inference opt-in.
 coopmat = ["ash-compute"]
@@ -65,6 +65,7 @@ ash = { workspace = true, optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
+honkbox-residency = { workspace = true, optional = true }
 honkbox-sd-core = { workspace = true, optional = true }
 honkbox-llm-worker = { path = "../llm-worker", optional = true }
 honkbox-audio-worker = { path = "../audio-worker", optional = true }

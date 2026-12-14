@@ -560,6 +560,36 @@ pub fn record_dispatch(
         .map_err(|res| VkError::device("vkEndCommandBuffer", res))
 }
 
+/// Record a buffer-to-buffer copy and end `command`.
+pub fn record_copy_buffer(
+    device: &Device,
+    command: vk::CommandBuffer,
+    src: vk::Buffer,
+    dst: vk::Buffer,
+    src_offset: u64,
+    dst_offset: u64,
+    size: u64,
+) -> Result<(), VkError> {
+    let begin = vk::CommandBufferBeginInfo::default();
+    // SAFETY: `command` is a caller-owned resettable buffer not in flight;
+    // `begin` is stack-local.
+    unsafe { device.begin_command_buffer(command, &begin) }
+        .map_err(|res| VkError::device("vkBeginCommandBuffer", res))?;
+    let regions = [vk::BufferCopy::default()
+        .src_offset(src_offset)
+        .dst_offset(dst_offset)
+        .size(size)];
+    // SAFETY: `src` and `dst` are live caller-owned buffers created with
+    // transfer usage on this device; `regions` stays alive for the call and
+    // the caller keeps both copies inside the bound allocations.
+    unsafe {
+        device.cmd_copy_buffer(command, src, dst, &regions);
+    }
+    // SAFETY: `command` is recording.
+    unsafe { device.end_command_buffer(command) }
+        .map_err(|res| VkError::device("vkEndCommandBuffer", res))
+}
+
 /// An unsignaled fence for one submission.
 pub fn create_fence(device: &Device) -> Result<vk::Fence, VkError> {
     let info = vk::FenceCreateInfo::default();

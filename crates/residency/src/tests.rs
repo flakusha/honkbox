@@ -322,6 +322,26 @@ fn idle_for_tracks_release() {
 /// completely idle (the server maps this to a 503 — queueing cannot
 /// help).
 #[test]
+fn capacities_admits_matches_the_oversized_rule() {
+    let capacities = Capacities {
+        vram_bytes: 1024,
+        ..Capacities::default()
+    };
+    assert!(capacities.admits(Demand {
+        vram_bytes: 1024,
+        ..Demand::default()
+    }));
+    assert!(!capacities.admits(Demand {
+        vram_bytes: 1025,
+        ..Demand::default()
+    }));
+    assert!(Capacities::default().admits(Demand {
+        vram_bytes: u64::MAX,
+        ..Demand::default()
+    }));
+}
+
+#[test]
 fn oversized_demand_rejected_even_when_idle() {
     let ledger = Ledger::with_config(vram_config(100, 10, 200));
     let err = ledger.try_acquire(ResourceKind::Llm).unwrap_err();

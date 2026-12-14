@@ -1,0 +1,399 @@
+use super::*;
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+/// Bytes and calls a recording backend observed, kept alive past the store.
+#[derive(Default)]
+struct Recorded {
+    memory: BTreeMap<u64, u8>,
+    uploads: Vec<(u64, usize)>,
+    readbacks: Vec<(u64, usize)>,
+    releases: usize,
+}
+
+#[derive(Clone, Default)]
+struct Recorder(Rc<RefCell<Recorded>>);
+
+struct RecordingBackend {
+    recorder: Recorder,
+}
+
+impl RecordingBackend {
+    fn new() -> (Self, Recorder) {
+        let recorder = Recorder::default();
+        (
+            Self {
+                recorder: recorder.clone(),
+            },
+            recorder,
+        )
+    }
+}
+
+impl TensorBackend for RecordingBackend {
+    fn upload(&mut self, offset: u64, bytes: &[u8]) -> Result<(), VkError> {
+        let mut recorded = self.recorder.0.borrow_mut();
+        for (index, byte) in bytes.iter().enumerate() {
+            let position = offset + u64::try_from(index).expect("index fits u64");
+            recorded.memory.insert(position, *byte);
+        }
+        recorded.uploads.push((offset, bytes.len()));
+        Ok(())
+    }
+
+    fn readback(&mut self, offset: u64, len: usize) -> Result<Vec<u8>, VkError> {
+        let mut recorded = self.recorder.0.borrow_mut();
+        recorded.readbacks.push((offset, len));
+        Ok((0..len)
+            .map(|index| {
+                let position = offset + u64::try_from(index).expect("index fits u64");
+                recorded.memory.get(&position).copied().unwrap_or(0)
+            })
+            .collect())
+    }
+
+    fn release(&mut self) {
+        self.recorder.0.borrow_mut().releases += 1;
+    }
+}
+
+fn config() -> TensorStoreConfig {
+    TensorStoreConfig::new(4096, 256, 1024).expect("valid config")
+}
+
+fn store() -> (TensorStore<RecordingBackend>, Recorder) {
+    let (backend, recorder) = RecordingBackend::new();
+    (
+        TensorStore::new(config(), backend).expect("store"),
+        recorder,
+    )
+}
+
+fn f32_bytes(values: &[f32]) -> Vec<u8> {
+    values
+        .iter()
+        .flat_map(|value| value.to_le_bytes())
+        .collect()
+}
+
+fn f32_from_bytes(bytes: &[u8]) -> Vec<f32> {
+    bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|chunk| f32::from_le_bytes(*chunk))
+        .collect()
+}
+
+#[test]
+fn alignment_rounds_up_and_rejects_non_power_of_two() {
+    assert_eq!(align_up(0, 256), Some(0));
+    assert_eq!(align_up(1, 256), Some(256));
+    assert_eq!(align_up(256, 256), Some(256));
+    assert_eq!(align_up(257, 256), Some(512));
+    assert_eq!(align_up(1, 3), None);
+    assert_eq!(align_up(u64::MAX, 256), None);
+}
+
+#[test]
+fn suballocator_bounds_reuses_and_coalesces() {
+    let mut allocator = SubAllocator::new(1024, 128).expect("pool");
+    let first = allocator.allocate(100).expect("first");
+    assert_eq!(
+        first,
+        Region {
+            offset: 0,
+            size: 128
+        }
+    );
+    let middle = allocator.allocate(256).expect("middle");
+    assert_eq!(
+        middle,
+        Region {
+            offset: 128,
+            size: 256
+        }
+    );
+    let tail = allocator.allocate(512).expect("tail");
+    assert_eq!(
+        tail,
+        Region {
+            offset: 384,
+            size: 512
+        }
+    );
+    assert!(allocator.allocate(256).is_err(), "only 128 bytes remain");
+    allocator.free(middle).expect("free middle");
+    assert_eq!(allocator.allocated_bytes(), 640);
+    let reused = allocator.allocate(256).expect("reuse middle");
+    assert_eq!(reused, middle);
+    allocator.free(first).expect("free first");
+    allocator.free(tail).expect("free tail");
+    allocator.free(reused).expect("free reused");
+    assert_eq!(allocator.allocated_bytes(), 0);
+    assert_eq!(allocator.free_bytes(), 1024);
+    assert_eq!(allocator.largest_free(), 1024);
+}
+
+#[test]
+fn suballocator_rejects_double_free_and_unknown_region() {
+    let mut allocator = SubAllocator::new(256, 64).expect("pool");
+    let region = allocator.allocate(64).expect("region");
+    allocator.free(region).expect("first free");
+    assert!(matches!(allocator.free(region), Err(VkError::Device(_))));
+    assert!(matches!(
+        allocator.free(Region {
+            offset: 0,
+            size: 128
+        }),
+        Err(VkError::Device(_))
+    ));
+}
+
+#[test]
+fn config_rejects_invalid_geometry() {
+    assert!(TensorStoreConfig::new(0, 64, 64).is_err());
+    assert!(TensorStoreConfig::new(1024, 3, 64).is_err());
+    assert!(TensorStoreConfig::new(1024, 64, 0).is_err());
+}
+
+#[test]
+fn config_reports_device_and_residency_demand() {
+    let config = TensorStoreConfig::new(4096, 256, 512).expect("config");
+    assert_eq!(config.capacity_requirements().storage_range, 4096);
+    let demand = config.demand();
+    assert_eq!(demand.gpu_slots, 1);
+    assert_eq!(demand.vram_bytes, 4096);
+    assert_eq!(demand.ram_bytes, 512);
+    assert_eq!(demand.cpu_threads, 0);
+}
+
+#[test]
+fn config_refuses_before_any_backend_when_budget_is_tight() {
+    let config = TensorStoreConfig::new(4096, 256, 512).expect("config");
+    let tight_vram = Capacities {
+        vram_bytes: 1024,
+        ..Capacities::default()
+    };
+    assert!(matches!(
+        config.admit(&tight_vram),
+        Err(VkError::InsufficientCapacity {
+            capability: "residencyVramBytes",
+            ..
+        })
+    ));
+    let host_tight = Capacities {
+        ram_bytes: 128,
+        ..Capacities::default()
+    };
+    assert!(matches!(
+        config.admit(&host_tight),
+        Err(VkError::InsufficientCapacity {
+            capability: "residencyRamBytes",
+            ..
+        })
+    ));
+    assert_eq!(config.admit(&Capacities::default()), Ok(()));
+}
+
+#[test]
+fn store_refuses_oversized_allocation_before_backend() {
+    let (mut store, recorder) = store();
+    let error = store
+        .allocate(TensorSpec::new("huge", 8192))
+        .expect_err("pool is 4096");
+    assert!(matches!(
+        error,
+        VkError::InsufficientCapacity {
+            capability: "tensorPoolFreeBytes",
+            ..
+        }
+    ));
+    assert_eq!(store.stats().allocations, 0);
+    assert_eq!(store.stats().device_bytes, 0);
+    assert_eq!(recorder.0.borrow().uploads.len(), 0);
+}
+
+#[test]
+fn zero_sized_tensor_is_refused() {
+    let (mut store, _) = store();
+    assert!(matches!(
+        store.allocate(TensorSpec::new("empty", 0)),
+        Err(VkError::Device(_))
+    ));
+}
+
+#[test]
+fn stale_handle_is_rejected_after_free_and_reuse() {
+    let (mut store, _) = store();
+    let first = store
+        .allocate(TensorSpec::new("first", 128))
+        .expect("first");
+    store.free(first).expect("free");
+    assert!(matches!(store.upload(first, &[1]), Err(VkError::Device(_))));
+    let second = store
+        .allocate(TensorSpec::new("second", 128))
+        .expect("second");
+    assert!(matches!(
+        store.upload(first, &[1]),
+        Err(VkError::Device(message)) if message.contains("stale")
+    ));
+    store.upload(second, &[2]).expect("fresh handle");
+}
+
+#[test]
+fn cross_request_handle_is_rejected() {
+    let (mut first, _) = store();
+    let (mut second, _) = store();
+    let handle = first
+        .allocate(TensorSpec::new("first-request", 64))
+        .expect("region");
+    assert!(matches!(
+        second.upload(handle, &[0]),
+        Err(VkError::Device(message)) if message.contains("another request")
+    ));
+}
+
+#[test]
+fn upload_larger_than_staging_is_refused_before_backend() {
+    let (mut store, recorder) = store();
+    let handle = store
+        .allocate(TensorSpec::new("wide", 4096))
+        .expect("region");
+    let bytes = vec![0_u8; 2048];
+    assert!(matches!(
+        store.upload(handle, &bytes),
+        Err(VkError::InsufficientCapacity {
+            capability: "tensorStagingBytes",
+            ..
+        })
+    ));
+    assert_eq!(recorder.0.borrow().uploads.len(), 0);
+}
+
+#[test]
+fn exact_fraction_round_trip_matches_host_reference() {
+    let (mut store, recorder) = store();
+    let values = [0.125_f32, 0.1875, -0.0625, 0.3125];
+    let bytes = f32_bytes(&values);
+    let handle = store
+        .allocate(TensorSpec::new(
+            "fixture",
+            u64::try_from(bytes.len()).expect("fits"),
+        ))
+        .expect("region");
+    store.upload(handle, &bytes).expect("upload");
+    let readback = store.readback(handle, bytes.len()).expect("readback");
+    let host_reference = values.to_vec();
+    assert_eq!(f32_from_bytes(&readback), host_reference);
+    let stats = store.stats();
+    assert_eq!(stats.uploads, 1);
+    assert_eq!(stats.readbacks, 1);
+    assert_eq!(
+        stats.upload_bytes,
+        u64::try_from(bytes.len()).expect("fits")
+    );
+    assert_eq!(stats.readback_bytes, stats.upload_bytes);
+    assert_eq!(stats.peak_transfer_bytes, stats.upload_bytes);
+    assert_eq!(stats.host_bytes, 1024);
+    assert!(stats.device_bytes >= stats.upload_bytes);
+    assert_eq!(recorder.0.borrow().uploads.len(), 1);
+    assert_eq!(recorder.0.borrow().readbacks.len(), 1);
+}
+
+#[test]
+fn qwen_decode_reuses_persistent_weights_without_per_op_upload() {
+    let (mut store, recorder) = store();
+    let weights: Vec<TensorHandle> = (0..6)
+        .map(|layer| {
+            store
+                .allocate(TensorSpec::new("qwen.layer.weight", 256))
+                .unwrap_or_else(|error| panic!("layer {layer}: {error:?}"))
+        })
+        .collect();
+    for (index, handle) in weights.iter().enumerate() {
+        let bytes = vec![u8::try_from(index).expect("fits"); 256];
+        store.upload(*handle, &bytes).expect("weight upload");
+    }
+    let uploads_after_load = store.stats().uploads;
+    assert_eq!(
+        uploads_after_load,
+        u64::try_from(weights.len()).expect("fits")
+    );
+    for _step in 0..8 {
+        let state = store
+            .allocate(TensorSpec::new("qwen.kv", 128))
+            .expect("state");
+        for handle in &weights {
+            let region = store.resolve(*handle).expect("weight stays live");
+            assert_eq!(region.size, 256);
+        }
+        store.readback(state, 16).expect("state readback");
+        store.free(state).expect("state free");
+    }
+    assert_eq!(store.stats().uploads, uploads_after_load);
+    assert_eq!(recorder.0.borrow().uploads.len(), weights.len());
+}
+
+#[test]
+fn dit_block_uploads_weights_once_and_state_per_timestep() {
+    let (mut store, recorder) = store();
+    let projection = store
+        .allocate(TensorSpec::new("dit.projection", 512))
+        .expect("projection");
+    store
+        .upload(projection, &vec![7_u8; 512])
+        .expect("projection upload");
+    let modulation = store
+        .allocate(TensorSpec::new("dit.modulation", 64))
+        .expect("modulation");
+    store
+        .upload(modulation, &[9_u8; 64])
+        .expect("modulation upload");
+    let projection_offset = store.resolve(projection).expect("projection").offset;
+    let uploads_before_steps = recorder.0.borrow().uploads.len();
+    for timestep in 0..4 {
+        let bytes = vec![u8::try_from(timestep).expect("fits"); 64];
+        store.upload(modulation, &bytes).expect("modulation update");
+        store.resolve(projection).expect("projection stays live");
+    }
+    let uploads = recorder.0.borrow();
+    assert_eq!(uploads.uploads.len(), uploads_before_steps + 4);
+    let projection_uploads = uploads
+        .uploads
+        .iter()
+        .filter(|(offset, _)| *offset == projection_offset)
+        .count();
+    assert_eq!(projection_uploads, 1, "weights never re-uploaded per op");
+}
+
+#[test]
+fn release_frees_every_region_once_and_is_idempotent() {
+    let (mut store, recorder) = store();
+    let first = store.allocate(TensorSpec::new("a", 128)).expect("a");
+    let _second = store.allocate(TensorSpec::new("b", 256)).expect("b");
+    store.upload(first, &[1]).expect("upload");
+    assert!(store.stats().device_bytes > 0);
+    store.release();
+    assert_eq!(store.stats().device_bytes, 0);
+    assert_eq!(store.stats().host_bytes, 0);
+    assert_eq!(recorder.0.borrow().releases, 1);
+    store.release();
+    assert_eq!(recorder.0.borrow().releases, 1);
+    assert!(store.allocate(TensorSpec::new("late", 64)).is_err());
+}
+
+#[test]
+fn drop_releases_the_backend_without_an_explicit_release() {
+    let recorder;
+    {
+        let (mut store, observed) = store();
+        recorder = observed;
+        let _handle = store
+            .allocate(TensorSpec::new("scratch", 64))
+            .expect("region");
+        assert_eq!(recorder.0.borrow().releases, 0);
+    }
+    assert_eq!(recorder.0.borrow().releases, 1);
+}

@@ -219,6 +219,13 @@ impl Capacities {
     /// `true` when `demand` alone can never fit these capacities (a hard
     /// rejection — no queue wait can ever grant it; the server maps this to
     /// a 503 naming the binding dimension).
+    /// `true` when `demand` can ever fit these capacities (the same rule
+    /// admission uses to reject an oversized request).
+    #[must_use]
+    pub fn admits(&self, demand: Demand) -> bool {
+        !self.oversized(demand)
+    }
+
     fn oversized(&self, demand: Demand) -> bool {
         let Demand {
             gpu_slots,

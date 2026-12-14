@@ -16,6 +16,8 @@
 //!   (discrete > integrated > cpu, then VRAM), plus capacity admission
 //!   (`device::PhysicalDeviceInfo::admit`) and limit-bounded dispatch plans.
 //! - `compute`: `compute::ElementwiseAdd` and the shared `compute::Kernel`.
+//! - `tensor_residency`: device-local persistent tensor pool with bounded
+//!   sub-allocation, generation-checked handles and named upload/readback.
 //! - `matmul`: `matmul::MatMul`, row-major GEMM on the same scaffold.
 //! - `model`: `model::Op` vocabulary and `model::ModelSpec` validation.
 //! - `decoder_ops_gpu`: RMSNorm/QK norm, `RoPE`, `SwiGLU` and causal `ShortConv`.
@@ -364,6 +366,8 @@ pub mod silu;
 pub mod softmax;
 #[cfg(any(feature = "ash-sd", feature = "ash-stt", feature = "ash-tts"))]
 pub mod stubs;
+#[cfg(feature = "ash-compute")]
+pub mod tensor_residency;
 #[cfg(feature = "ash-compute")]
 #[cfg(all(test, feature = "ash-compute"))]
 #[path = "tests.rs"]
