@@ -49,6 +49,41 @@ pub fn resolve_env_file(
     located_data_dir.map(|d| d.join(ENV_FILE_NAME))
 }
 
+/// Candidate env files in load order (first wins on duplicate keys): an explicit
+/// CLI path or `HONKBOX_ENV_FILE` when set, otherwise the repo/project folder
+/// (`<repo_dir>/honkbox.env`, i.e. the current working directory) followed by the
+/// XDG state data dir (`<data_dir>/honkbox.env`, same dir as `honkbox.toml`).
+/// Duplicate paths are collapsed.
+pub fn resolve_env_files(
+    cli: Option<PathBuf>,
+    env: Option<std::ffi::OsString>,
+    located_data_dir: Option<&Path>,
+    repo_dir: Option<&Path>,
+) -> Vec<PathBuf> {
+    if let Some(p) = cli {
+        return vec![p];
+    }
+    if let Some(v) = env
+        && !v.is_empty()
+    {
+        let p = PathBuf::from(&v);
+        if p.is_absolute() {
+            return vec![p];
+        }
+    }
+    let mut files = Vec::with_capacity(2);
+    if let Some(d) = repo_dir {
+        files.push(d.join(ENV_FILE_NAME));
+    }
+    if let Some(d) = located_data_dir {
+        let p = d.join(ENV_FILE_NAME);
+        if !files.contains(&p) {
+            files.push(p);
+        }
+    }
+    files
+}
+
 /// Load a dotenv-style env file into the process env-file store. Existing process
 /// env vars win at lookup time (`get` checks real env first). Lines: `KEY=VALUE`,
 /// `#` comments, blank lines, optional `export ` prefix. Quotes (`"`/`'`) around
@@ -143,4 +178,118 @@ pub fn init_env_file(path: &Path) -> Result<bool, String> {
         let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
     }
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("honkbox-env-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("mkdir");
+        dir
+    }
+
+    #[test]
+    fn resolve_env_files_precedence_order() {
+        let repo = Path::new("/repo");
+        let data = Path::new("/data");
+        let explicit = PathBuf::from("/explicit.env");
+
+        assert_eq!(
+            resolve_env_files(Some(explicit.clone()), None, Some(data), Some(repo)),
+            vec![explicit]
+        );
+        let from_env = PathBuf::from("/from-env.env");
+        assert_eq!(
+            resolve_env_files(
+                None,
+                Some(from_env.clone().into_os_string()),
+                Some(data),
+                Some(repo)
+            ),
+            vec![from_env]
+        );
+        assert_eq!(
+            resolve_env_files(None, None, Some(data), Some(repo)),
+            vec![repo.join(ENV_FILE_NAME), data.join(ENV_FILE_NAME)]
+        );
+        // repo == data dir: collapse the duplicate
+        assert_eq!(
+            resolve_env_files(None, None, Some(repo), Some(repo)),
+            vec![repo.join(ENV_FILE_NAME)]
+        );
+        // no repo dir: XDG only
+        assert_eq!(
+            resolve_env_files(None, None, Some(data), None),
+            vec![data.join(ENV_FILE_NAME)]
+        );
+    }
+
+    #[test]
+    fn repo_file_wins_over_xdg_on_overlap() {
+        let repo = temp_dir("repo-wins-repo");
+        let xdg = temp_dir("repo-wins-xdg");
+        let key = "HONKBOX_TEST_ENVFILE_REPO_WINS_8K2";
+        fs::write(repo.join(ENV_FILE_NAME), format!("{key}=repo\n")).expect("write");
+        fs::write(xdg.join(ENV_FILE_NAME), format!("{key}=xdg\n")).expect("write");
+        let files = resolve_env_files(None, None, Some(&xdg), Some(&repo));
+        for f in &files {
+            load_env_file(f).expect("load");
+        }
+        assert_eq!(get(key).as_deref(), Some("repo"));
+        let _ = fs::remove_dir_all(&repo);
+        let _ = fs::remove_dir_all(&xdg);
+    }
+
+    #[test]
+    fn loads_repo_only_and_xdg_only() {
+        let repo = temp_dir("solo-repo");
+        let xdg = temp_dir("solo-xdg");
+        let k_repo = "HONKBOX_TEST_ENVFILE_SOLO_REPO_8K2";
+        let k_xdg = "HONKBOX_TEST_ENVFILE_SOLO_XDG_8K2";
+        fs::write(repo.join(ENV_FILE_NAME), format!("{k_repo}=repo\n")).expect("write");
+        fs::write(xdg.join(ENV_FILE_NAME), format!("{k_xdg}=xdg\n")).expect("write");
+        for f in resolve_env_files(None, None, Some(&xdg), Some(&repo)) {
+            load_env_file(&f).expect("load");
+        }
+        assert_eq!(get(k_repo).as_deref(), Some("repo"));
+        assert_eq!(get(k_xdg).as_deref(), Some("xdg"));
+        let _ = fs::remove_dir_all(&repo);
+        let _ = fs::remove_dir_all(&xdg);
+    }
+
+    #[test]
+    fn real_env_wins_over_env_file() {
+        let dir = temp_dir("real-env");
+        let key = "PATH";
+        let real = std::env::var(key).expect("PATH is set in the test environment");
+        let path = dir.join(ENV_FILE_NAME);
+        fs::write(&path, format!("{key}=file\n")).expect("write");
+        load_env_file(&path).expect("load");
+        // Real process env wins at lookup even though the file defines the key.
+        assert_eq!(get(key), Some(real));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn explicit_env_file_wins_over_repo_and_xdg() {
+        let repo = temp_dir("explicit-repo");
+        let xdg = temp_dir("explicit-xdg");
+        let explicit = temp_dir("explicit-file").join("custom.env");
+        let key = "HONKBOX_TEST_ENVFILE_EXPLICIT_8K2";
+        fs::write(repo.join(ENV_FILE_NAME), format!("{key}=repo\n")).expect("write");
+        fs::write(xdg.join(ENV_FILE_NAME), format!("{key}=xdg\n")).expect("write");
+        fs::write(&explicit, format!("{key}=explicit\n")).expect("write");
+        let files = resolve_env_files(Some(explicit.clone()), None, Some(&xdg), Some(&repo));
+        assert_eq!(files, vec![explicit.clone()]);
+        for f in &files {
+            load_env_file(f).expect("load");
+        }
+        assert_eq!(get(key).as_deref(), Some("explicit"));
+        let _ = fs::remove_dir_all(&repo);
+        let _ = fs::remove_dir_all(&xdg);
+        let _ = fs::remove_dir_all(explicit.parent().expect("parent"));
+    }
 }

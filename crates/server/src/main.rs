@@ -110,7 +110,7 @@ enum Command {
         #[command(subcommand)]
         action: ModelsAction,
     },
-    /// Show or allocate the XDG-state env file (dotenv: KEY=VALUE, for secrets like HF_TOKEN).
+    /// Show or allocate the XDG-state env file (dotenv: KEY=VALUE, for secrets like `HF_TOKEN`).
     Env(EnvArgs),
     /// Render an image into `<data-dir>/jobs/{ulid}/` (sync; picks `--backend`).
     Generate(GenerateArgs),
@@ -487,14 +487,9 @@ async fn main() {
         data_dir,
         env_file,
     } = Cli::parse();
-    let env_file = config::resolve_env_file(
-        env_file,
-        std::env::var_os(config::ENV_FILE_ENV),
-        config::located_data_dir(data_dir.clone()).as_deref(),
-    );
-    if let Some(p) = env_file.as_deref() {
-        or_exit(config::load_env_file(p).map(|_| ()));
-    }
+    let env_file_arg = env_file;
+    let located_data_dir = config::located_data_dir(data_dir.clone());
+    let env_files = load_env_files(env_file_arg.clone(), located_data_dir.as_deref());
     match command {
         Command::Serve(args) => serve(args, config, data_dir).await,
         Command::Openapi => {
@@ -559,22 +554,63 @@ async fn main() {
                 models_inspect_ash(config, data_dir, &slug, all_missing);
             }
         },
-        Command::Env(args) => {
-            let path = env_file.or_else(|| {
-                config::located_data_dir(data_dir.clone()).map(|d| d.join(config::ENV_FILE_NAME))
-            });
-            let path =
-                or_exit(path.ok_or_else(|| "no data dir: cannot resolve env file path".to_owned()));
-            match args.action {
-                EnvAction::Path => println!("{}", path.display()),
-                EnvAction::Init => {
-                    let created = or_exit(config::init_env_file(&path));
-                    if created {
-                        println!("created {}", path.display());
-                    } else {
-                        println!("exists {}", path.display());
-                    }
-                }
+        Command::Env(args) => env_command(
+            &args.action,
+            &env_files,
+            env_file_arg,
+            located_data_dir.as_deref(),
+        ),
+    }
+}
+
+/// Resolve and load every candidate env file (highest precedence first).
+fn load_env_files(
+    cli: Option<PathBuf>,
+    located_data_dir: Option<&std::path::Path>,
+) -> Vec<PathBuf> {
+    let repo_dir = std::env::current_dir().ok();
+    let files = config::resolve_env_files(
+        cli,
+        std::env::var_os(config::ENV_FILE_ENV),
+        located_data_dir,
+        repo_dir.as_deref(),
+    );
+    for path in &files {
+        or_exit(config::load_env_file(path).map(|_| ()));
+    }
+    files
+}
+
+/// Report or allocate env files; `init` targets the XDG-state file by default.
+fn env_command(
+    action: &EnvAction,
+    env_files: &[PathBuf],
+    explicit: Option<PathBuf>,
+    located_data_dir: Option<&std::path::Path>,
+) {
+    match action {
+        EnvAction::Path => {
+            let winner = env_files.iter().find(|path| path.exists());
+            for path in env_files {
+                let state = if path.exists() { "exists" } else { "missing" };
+                let wins = if winner == Some(path) { " (wins)" } else { "" };
+                println!("{}{wins}\t{state}", path.display());
+            }
+        }
+        EnvAction::Init => {
+            let path = or_exit(
+                config::resolve_env_file(
+                    explicit,
+                    std::env::var_os(config::ENV_FILE_ENV),
+                    located_data_dir,
+                )
+                .ok_or_else(|| "no data dir: cannot resolve env file path".to_owned()),
+            );
+            let created = or_exit(config::init_env_file(&path));
+            if created {
+                println!("created {}", path.display());
+            } else {
+                println!("exists {}", path.display());
             }
         }
     }

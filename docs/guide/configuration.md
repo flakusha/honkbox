@@ -72,20 +72,24 @@ Copy it to `<data_dir>/honkbox.toml` and edit; every table is optional.
 
 ### Env file (secrets, optional)
 
-In addition to `honkbox.toml`, `honkbox` loads a dotenv-style env file from the
-data dir at startup (if it exists): `<data_dir>/honkbox.env` (same dir as
-`honkbox.toml`, e.g. `$XDG_STATE_HOME/honkbox/honkbox.env`). Format: `KEY=VALUE`
-lines, `#` comments, blank lines; optional `export ` prefix and quotes. Real
-process environment variables always win. Download provider tokens (`*_token_env`
-values such as `HF_TOKEN` / `CIVITAI_TOKEN`) are resolved from the real env
-first, then this file — so secrets can live here without being exported in the
-shell.
+In addition to `honkbox.toml`, `honkbox` loads dotenv-style env files at
+startup (if they exist): `<repo>/honkbox.env` in the current working directory,
+then `<data_dir>/honkbox.env` (same dir as `honkbox.toml`, e.g.
+`$XDG_STATE_HOME/honkbox/honkbox.env`). Format: `KEY=VALUE` lines, `#` comments,
+blank lines; optional `export ` prefix and quotes.
+
+Precedence, highest first: real process environment, then an explicit
+`--env-file` / `HONKBOX_ENV_FILE`, then `<repo>/honkbox.env`, then
+`<data_dir>/honkbox.env`. On duplicate keys the first file wins; real process
+variables always win. Download provider tokens (`*_token_env` values such as
+`HF_TOKEN` / `CIVITAI_TOKEN`) follow the same order, so secrets can live here
+without being exported in the shell.
 
 Allocate the template (never overwrites an existing file):
 
 ```sh
 honkbox env init          # creates <data_dir>/honkbox.env (0600) if missing
-honkbox env path          # print the resolved env file path
+honkbox env path          # list every candidate env file path, which exists and wins
 honkbox --env-file /path/to/honkbox.env serve  # explicit path (or HONKBOX_ENV_FILE)
 ```
 
