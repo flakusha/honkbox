@@ -540,3 +540,514 @@ fn sidecar_records_provenance() {
     let sidecar = crate::model_formats::validation_sidecar(&validated);
     assert!(sidecar["format_version"].is_null());
 }
+
+// ---------------------------------------------------------------------------
+// The glTF JSON/accessor gate (FEAT-glb-native-reader-accessor-validator).
+// ---------------------------------------------------------------------------
+
+/// Build a GLB whose JSON chunk is a `serde_json` document, with an
+/// optional BIN chunk.
+#[allow(clippy::needless_pass_by_value)] // fixture ergonomics: json! by value
+fn glb_doc(doc: serde_json::Value, bin: Option<&[u8]>) -> Vec<u8> {
+    glb(doc.to_string().as_bytes(), bin)
+}
+
+/// The golden wire-code fixture: every ONE of the six named codes still
+/// fires for the same class of bytes it fired for before the accessor
+/// gate landed — the new accessor codes are pure additions.
+#[test]
+fn reject_wire_codes_golden_fixture() {
+    let too_many_points = {
+        let mut bytes = spz_ngsp(16_777_217);
+        bytes.resize(150_000, 0);
+        bytes
+    };
+    let codes = [
+        (
+            validate_model(b"whatever", "xyz").expect_err("unknown extension"),
+            "unsupported_model_extension",
+        ),
+        (
+            validate_model(b"anything at all", "fbx").expect_err("external-only"),
+            "model_external_only",
+        ),
+        (
+            validate_model(&[b'X', b'l', b'T', b'F', 2, 0, 0, 0, 20, 0, 0, 0], "glb")
+                .expect_err("bad magic"),
+            "model_header_invalid",
+        ),
+        (
+            validate_model(&b"glTF\x02\x00"[..], "glb").expect_err("cut short"),
+            "model_truncated",
+        ),
+        (
+            validate_model(&too_many_points, "spz").expect_err("over the point budget"),
+            "model_too_large",
+        ),
+        (
+            validate_model(&spz_gzip(64), "spz").expect_err("legacy envelope"),
+            "model_unsupported_variant",
+        ),
+    ];
+    for (err, code) in codes {
+        assert_eq!(err.code(), code, "expected {code}, got {err:?}");
+        assert!(!err.detail().is_empty(), "{code} carries a detail");
+    }
+}
+
+/// A GLB whose tables are structurally sound passes the accessor gate:
+/// strides, matrix padding (MAT2/u8 = 8-byte elements) and primitive
+/// references all line up.
+#[test]
+fn valid_glb_tables_pass() {
+    let bin = [0u8; 64];
+    let doc = serde_json::json!({
+        "asset": {"version": "2.0"},
+        "buffers": [{"byteLength": 64}],
+        "bufferViews": [
+            {"buffer": 0, "byteOffset": 0, "byteLength": 48, "byteStride": 12},
+            {"buffer": 0, "byteOffset": 48, "byteLength": 8, "byteStride": 8},
+            {"buffer": 0, "byteOffset": 56, "byteLength": 8}
+        ],
+        "accessors": [
+            {"componentType": 5126, "type": "VEC3", "count": 2,
+             "bufferView": 0, "byteOffset": 0},
+            // MAT2 with 1-byte components: 8-byte elements (column
+            // padding), riding an 8-byte stride.
+            {"componentType": 5121, "type": "MAT2", "count": 1,
+             "bufferView": 1, "byteOffset": 0},
+            {"componentType": 5125, "type": "SCALAR", "count": 2,
+             "bufferView": 2, "byteOffset": 0}
+        ],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0, "TEXCOORD_0": 1},
+                                     "indices": 2}]}]
+    });
+    validate_model(&glb_doc(doc, Some(&bin)), "glb")
+        .expect("a structurally sound glTF document passes");
+}
+
+/// Every OUT-OF-BOUNDS shape the accessor gate exists for: a bufferView
+/// past the buffers table, a buffer past the buffers table, an accessor
+/// span past its bufferView, a buffer claim past the BIN chunk, a
+/// non-zero buffer with no BIN chunk, and a primitive accessor reference
+/// past the accessors table — each with its OWN named code.
+#[test]
+fn glb_bounds_violations_are_named() {
+    let bounds = |doc: serde_json::Value, bin: Option<&[u8]>| {
+        validate_model(&glb_doc(doc, bin), "glb").expect_err("the fixture is out of bounds")
+    };
+
+    // bufferViews[0].buffer 3 with one buffer declared.
+    let err = bounds(
+        serde_json::json!({
+            "asset": {"version": "2.0"},
+            "buffers": [{"byteLength": 16}],
+            "bufferViews": [{"buffer": 3, "byteLength": 4}]
+        }),
+        Some(&[0u8; 16]),
+    );
+    assert_eq!(err.code(), "model_accessor_out_of_bounds");
+    assert!(
+        err.detail().contains("bufferViews[0].buffer 3"),
+        "got {:?}",
+        err.detail()
+    );
+
+    // accessors[0].bufferView 5 with one bufferView declared.
+    let err = bounds(
+        serde_json::json!({
+            "asset": {"version": "2.0"},
+            "buffers": [{"byteLength": 16}],
+            "bufferViews": [{"buffer": 0, "byteLength": 16}],
+            "accessors": [{"componentType": 5126, "type": "SCALAR", "count": 1,
+                           "bufferView": 5}]
+        }),
+        Some(&[0u8; 16]),
+    );
+    assert_eq!(err.code(), "model_accessor_out_of_bounds");
+
+    // An accessor span past its bufferView (2 VEC3 f32 need 24 bytes).
+    let err = bounds(
+        serde_json::json!({
+            "asset": {"version": "2.0"},
+            "buffers": [{"byteLength": 16}],
+            "bufferViews": [{"buffer": 0, "byteLength": 12}],
+            "accessors": [{"componentType": 5126, "type": "VEC3", "count": 2,
+                           "bufferView": 0}]
+        }),
+        Some(&[0u8; 16]),
+    );
+    assert_eq!(err.code(), "model_accessor_out_of_bounds");
+    assert!(
+        err.detail().contains("spans past"),
+        "got {:?}",
+        err.detail()
+    );
+
+    // Buffer 0 IS the BIN chunk: a byteLength past it is out of bounds.
+    let err = bounds(
+        serde_json::json!({
+            "asset": {"version": "2.0"},
+            "buffers": [{"byteLength": 999}]
+        }),
+        Some(&[0u8; 8]),
+    );
+    assert_eq!(err.code(), "model_accessor_out_of_bounds");
+    assert!(err.detail().contains("BIN chunk"), "got {:?}", err.detail());
+
+    // ... and a non-zero buffer 0 with NO BIN chunk at all.
+    let err = bounds(
+        serde_json::json!({
+            "asset": {"version": "2.0"},
+            "buffers": [{"byteLength": 4}]
+        }),
+        None,
+    );
+    assert_eq!(err.code(), "model_accessor_out_of_bounds");
+
+    // A primitive attribute referencing accessor 7 with one declared.
+    let err = bounds(
+        serde_json::json!({
+            "asset": {"version": "2.0"},
+            "accessors": [{"componentType": 5126, "type": "SCALAR", "count": 1}],
+            "meshes": [{"primitives": [{"attributes": {"POSITION": 7}}]}]
+        }),
+        None,
+    );
+    assert_eq!(err.code(), "model_accessor_out_of_bounds");
+    assert!(
+        err.detail().contains("attributes.POSITION"),
+        "got {:?}",
+        err.detail()
+    );
+
+    // A bufferView span past its buffer (32 > 16).
+    let err = bounds(
+        serde_json::json!({
+            "asset": {"version": "2.0"},
+            "buffers": [{"byteLength": 16}],
+            "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": 32}]
+        }),
+        Some(&[0u8; 16]),
+    );
+    assert_eq!(err.code(), "model_accessor_out_of_bounds");
+}
+
+/// The per-FIELD accessor rules: legal component types and element types,
+/// count >= 1, component-aligned offsets, and stride rules — each
+/// violation is `model_accessor_invalid`, never a bounds verdict.
+#[test]
+fn glb_accessor_field_rules_are_enforced() {
+    let invalid = |accessor: serde_json::Value, view: serde_json::Value| {
+        let doc = serde_json::json!({
+            "asset": {"version": "2.0"},
+            "buffers": [{"byteLength": 64}],
+            "bufferViews": [view],
+            "accessors": [accessor]
+        });
+        validate_model(&glb_doc(doc, Some(&[0u8; 64])), "glb").expect_err("the accessor is invalid")
+    };
+    let plain_view = serde_json::json!({"buffer": 0, "byteLength": 64});
+
+    // Illegal componentType (5124 is not a glTF component type).
+    let err = invalid(
+        serde_json::json!({
+            "componentType": 5124, "type": "SCALAR", "count": 1, "bufferView": 0
+        }),
+        plain_view.clone(),
+    );
+    assert_eq!(err.code(), "model_accessor_invalid");
+    assert!(
+        err.detail().contains("componentType"),
+        "got {:?}",
+        err.detail()
+    );
+
+    // Illegal element type.
+    let err = invalid(
+        serde_json::json!({
+            "componentType": 5126, "type": "VEC5", "count": 1, "bufferView": 0
+        }),
+        plain_view.clone(),
+    );
+    assert_eq!(err.code(), "model_accessor_invalid");
+    assert!(err.detail().contains("VEC5"), "got {:?}", err.detail());
+
+    // count 0 (glTF 2.0 requires at least one element).
+    let err = invalid(
+        serde_json::json!({
+            "componentType": 5126, "type": "SCALAR", "count": 0, "bufferView": 0
+        }),
+        plain_view.clone(),
+    );
+    assert_eq!(err.code(), "model_accessor_invalid");
+
+    // Unaligned byteOffset (2 is not a multiple of the 4-byte component).
+    let err = invalid(
+        serde_json::json!({
+            "componentType": 5126, "type": "VEC3", "count": 1, "bufferView": 0,
+            "byteOffset": 2
+        }),
+        plain_view.clone(),
+    );
+    assert_eq!(err.code(), "model_accessor_invalid");
+
+    // A stride smaller than the element (8 < 12-byte VEC3 f32).
+    let err = invalid(
+        serde_json::json!({
+            "componentType": 5126, "type": "VEC3", "count": 2, "bufferView": 0
+        }),
+        serde_json::json!({"buffer": 0, "byteLength": 64, "byteStride": 8}),
+    );
+    assert_eq!(err.code(), "model_accessor_invalid");
+    assert!(err.detail().contains("stride"), "got {:?}", err.detail());
+
+    // An illegal stride (6 is not a multiple of 4 within 4..=252).
+    let err = invalid(
+        serde_json::json!({
+            "componentType": 5126, "type": "SCALAR", "count": 1, "bufferView": 0
+        }),
+        serde_json::json!({"buffer": 0, "byteLength": 64, "byteStride": 6}),
+    );
+    assert_eq!(err.code(), "model_accessor_invalid");
+    assert!(
+        err.detail().contains("byteStride"),
+        "got {:?}",
+        err.detail()
+    );
+}
+
+/// Sparse accessors: a valid overlay passes; an over-large substitute
+/// count and a values slice past its bufferView are out-of-bounds.
+#[test]
+fn glb_sparse_accessors_are_validated() {
+    let bin = [0u8; 16];
+    let base = serde_json::json!({
+        "asset": {"version": "2.0"},
+        "buffers": [{"byteLength": 16}],
+        "bufferViews": [
+            {"buffer": 0, "byteOffset": 0, "byteLength": 16},
+            {"buffer": 0, "byteOffset": 0, "byteLength": 4},
+            {"buffer": 0, "byteOffset": 4, "byteLength": 8}
+        ],
+        "accessors": [{
+            "componentType": 5126, "type": "SCALAR", "count": 4,
+            "bufferView": 0,
+            "sparse": {
+                "count": 2,
+                "indices": {"bufferView": 1, "componentType": 5123},
+                "values": {"bufferView": 2}
+            }
+        }]
+    });
+    validate_model(&glb_doc(base.clone(), Some(&bin)), "glb")
+        .expect("a sound sparse overlay passes");
+
+    // sparse.count above the accessor count is out of bounds.
+    let mut over = base.clone();
+    over["accessors"][0]["sparse"]["count"] = serde_json::json!(5);
+    let err = validate_model(&glb_doc(over, Some(&bin)), "glb")
+        .expect_err("sparse.count 5 > accessor count 4");
+    assert_eq!(err.code(), "model_accessor_out_of_bounds");
+
+    // The values slice needing 8 bytes against a 4-byte bufferView.
+    let mut short = base;
+    short["bufferViews"][2]["byteLength"] = serde_json::json!(4);
+    let err =
+        validate_model(&glb_doc(short, Some(&bin)), "glb").expect_err("the values slice overruns");
+    assert_eq!(err.code(), "model_accessor_out_of_bounds");
+}
+
+/// Compressed-geometry accessors are refused BY NAME, with an honest
+/// `required` flag: listed in vs missing from `extensionsRequired`.
+#[test]
+fn compressed_accessors_are_refused_by_name() {
+    let draco_required = serde_json::json!({
+        "asset": {"version": "2.0"},
+        "extensionsRequired": ["KHR_draco_mesh_compression"],
+        "meshes": [{"primitives": [{"attributes": {},
+                  "extensions": {"KHR_draco_mesh_compression": {}}}]}]
+    });
+    let err = validate_model(&glb_doc(draco_required, None), "glb").expect_err("Draco is refused");
+    assert_eq!(err.code(), "model_compressed_accessor");
+    match &err {
+        ModelReject::CompressedAccessor {
+            extension,
+            required,
+            detail,
+        } => {
+            assert_eq!(*extension, "KHR_draco_mesh_compression");
+            assert!(*required, "listed in extensionsRequired");
+            assert!(
+                detail.contains("listed in extensionsRequired"),
+                "got {detail:?}"
+            );
+            assert!(detail.contains("no decoder is linked"), "got {detail:?}");
+        }
+        other => panic!("expected CompressedAccessor, got {other:?}"),
+    }
+
+    // meshopt in `extensionsUsed` ONLY: refused, honestly NOT required.
+    let meshopt_used = serde_json::json!({
+        "asset": {"version": "2.0"},
+        "extensionsUsed": ["EXT_meshopt_compression"],
+        "meshes": [{"primitives": [{"attributes": {},
+                  "extensions": {"EXT_meshopt_compression": {}}}]}]
+    });
+    let err = validate_model(&glb_doc(meshopt_used, None), "glb").expect_err("meshopt is refused");
+    assert_eq!(err.code(), "model_compressed_accessor");
+    match &err {
+        ModelReject::CompressedAccessor {
+            extension,
+            required,
+            detail,
+        } => {
+            assert_eq!(*extension, "EXT_meshopt_compression");
+            assert!(!*required, "missing from extensionsRequired");
+            assert!(
+                detail.contains("missing from extensionsRequired"),
+                "got {detail:?}"
+            );
+        }
+        other => panic!("expected CompressedAccessor, got {other:?}"),
+    }
+
+    // A compressed bufferView (the meshopt compression home) is refused.
+    let meshopt_view = serde_json::json!({
+        "asset": {"version": "2.0"},
+        "bufferViews": [{"buffer": 0, "byteLength": 4,
+                         "extensions": {"EXT_meshopt_compression": {}}}]
+    });
+    let err = validate_model(&glb_doc(meshopt_view, None), "glb")
+        .expect_err("a compressed bufferView is refused");
+    assert_eq!(err.code(), "model_compressed_accessor");
+    assert!(
+        matches!(
+            &err,
+            ModelReject::CompressedAccessor {
+                required: false,
+                ..
+            }
+        ),
+        "got {err:?}"
+    );
+}
+
+/// The container budgets also cap the JSON tables: a table count past
+/// `max_entries` and a buffer byteLength past `max_total_bytes` are
+/// `model_too_large` (the glb row: 65536 entries, 536870912 bytes).
+#[test]
+fn glb_table_budgets_are_enforced() {
+    // 65_537 buffers — one past the glb row entry ceiling.
+    let rows = vec![r#"{"byteLength":1}"#; 65_537];
+    let json = format!(
+        r#"{{"asset":{{"version":"2.0"}},"buffers":[{}]}}"#,
+        rows.join(",")
+    );
+    let err = validate_model(&glb(json.as_bytes(), None), "glb")
+        .expect_err("the buffers table is over budget");
+    assert_eq!(err.code(), "model_too_large");
+    assert_eq!(
+        err.detail(),
+        "the model declares or holds 65537, exceeding the limit of 65536"
+    );
+
+    // A single buffer byteLength over the 512 MiB total budget.
+    let err = validate_model(
+        &glb_doc(
+            serde_json::json!({
+                "asset": {"version": "2.0"},
+                "buffers": [{"byteLength": 600_000_000}]
+            }),
+            None,
+        ),
+        "glb",
+    )
+    .expect_err("the buffer is over budget");
+    assert_eq!(err.code(), "model_too_large");
+    assert!(err.detail().contains("600000000"), "got {:?}", err.detail());
+}
+
+/// A JSON chunk that does not parse (or is not an object) stays in the
+/// EXISTING header-invalid vocabulary, never a panic.
+#[test]
+fn malformed_glb_json_chunk_is_header_invalid() {
+    for json in ["this is not json", "[1, 2, 3]"] {
+        let err = validate_model(&glb(json.as_bytes(), None), "glb")
+            .expect_err("malformed JSON is refused");
+        assert_eq!(err.code(), "model_header_invalid");
+        assert!(
+            err.detail().contains("JSON chunk"),
+            "got {:?}",
+            err.detail()
+        );
+    }
+}
+
+/// glTF 2.0 `byteOffset` fields are OPTIONAL (default 0) on bufferViews,
+/// accessors and sparse slices: a valid GLB omitting them all passes.
+#[test]
+fn omitted_byte_offsets_default_to_zero() {
+    let bin = [0u8; 8];
+    let doc = serde_json::json!({
+        "asset": {"version": "2.0"},
+        "buffers": [{"byteLength": 8}],
+        "bufferViews": [{"buffer": 0, "byteLength": 8}],
+        "accessors": [{
+            "componentType": 5126, "type": "SCALAR", "count": 2,
+            "bufferView": 0,
+            "sparse": {
+                "count": 1,
+                "indices": {"bufferView": 0, "componentType": 5125},
+                "values": {"bufferView": 0}
+            }
+        }]
+    });
+    validate_model(&glb_doc(doc, Some(&bin)), "glb")
+        .expect("omitted byteOffset fields default to 0");
+}
+
+/// Sparse indices componentType legality is by ID, not by size: 5125
+/// (u32) is valid, while 5120/5122 (signed, same SIZES as 5121/5123) and
+/// 5126 (float, same size as 5125) are invalid.
+#[test]
+fn sparse_indices_component_type_is_checked_by_id() {
+    let base = |component: u64| {
+        serde_json::json!({
+            "asset": {"version": "2.0"},
+            "buffers": [{"byteLength": 16}],
+            "bufferViews": [
+                {"buffer": 0, "byteLength": 16},
+                {"buffer": 0, "byteOffset": 8, "byteLength": 8}
+            ],
+            "accessors": [{
+                "componentType": 5126, "type": "SCALAR", "count": 1,
+                "bufferView": 0,
+                "sparse": {
+                    "count": 1,
+                    "indices": {"bufferView": 1, "componentType": component},
+                    "values": {"bufferView": 0}
+                }
+            }]
+        })
+    };
+    // 5125 (u32): valid.
+    validate_model(&glb_doc(base(5125), Some(&[0u8; 16])), "glb")
+        .expect("u32 sparse indices are valid");
+    // 5120/5122 (signed i8/i16) and 5126 (f32): all invalid despite
+    // sharing byte sizes with the legal types.
+    for component in [5120, 5122, 5126] {
+        let err = validate_model(&glb_doc(base(component), Some(&[0u8; 16])), "glb")
+            .expect_err("illegal sparse index component type");
+        assert_eq!(
+            err.code(),
+            "model_accessor_invalid",
+            "component {component}"
+        );
+        assert!(
+            err.detail().contains("sparse.indices.componentType"),
+            "got {:?}",
+            err.detail()
+        );
+    }
+}

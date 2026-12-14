@@ -103,6 +103,12 @@
 mod common;
 #[path = "model_formats/glb.rs"]
 mod glb;
+#[path = "model_formats/glb_accessors.rs"]
+mod glb_accessors;
+#[path = "model_formats/glb_doc.rs"]
+mod glb_doc;
+#[path = "model_formats/glb_tables.rs"]
+mod glb_tables;
 #[path = "model_formats/ply.rs"]
 mod ply;
 #[path = "model_formats/splat_spz.rs"]

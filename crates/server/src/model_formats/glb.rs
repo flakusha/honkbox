@@ -59,6 +59,9 @@ pub(super) fn validate_glb_artifact(
     // file — so `Malformed` maps to `model_header_invalid`, and the typed
     // truncation verdicts above carry `model_truncated`.
     let info = validate_glb(bytes, container_limits(row)).map_err(map_container_error)?;
+    // The container walk passed: now parse the JSON document and its
+    // buffer/bufferView/accessor/mesh tables, under the same budgets.
+    super::glb_doc::validate_gltf_document(bytes, container_limits(row))?;
     Ok(Some(info.version))
 }
 

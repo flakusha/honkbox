@@ -141,6 +141,32 @@ pub(crate) enum ModelReject {
         /// Why this variant is not handled here.
         detail: String,
     },
+    /// A glTF table entry is structurally invalid (a bad component type,
+    /// a zero count, an unaligned offset) even though it stays in bounds.
+    AccessorInvalid {
+        /// Which table entry fails which glTF 2.0 rule.
+        detail: String,
+    },
+    /// A glTF table entry indexes or spans past the buffer/bufferView it
+    /// names: the declared geometry reads bytes the container does not
+    /// hold.
+    AccessorOutOfBounds {
+        /// Which table entry reaches past which table.
+        detail: String,
+    },
+    /// A mesh accessor depends on a compressed-geometry extension
+    /// (Draco/meshopt): this gate links no decoder, so the accessor is
+    /// refused BY NAME rather than passed through unvalidated.
+    CompressedAccessor {
+        /// The extension name (`KHR_draco_mesh_compression` or
+        /// `EXT_meshopt_compression`).
+        extension: &'static str,
+        /// Whether that extension is listed in `extensionsRequired`.
+        required: bool,
+        /// Where the extension was referenced and whether it is listed in
+        /// or missing from `extensionsRequired`.
+        detail: String,
+    },
 }
 
 impl ModelReject {
@@ -153,6 +179,9 @@ impl ModelReject {
             Self::Truncated { .. } => "model_truncated",
             Self::TooLarge { .. } => "model_too_large",
             Self::UnsupportedVariant { .. } => "model_unsupported_variant",
+            Self::AccessorInvalid { .. } => "model_accessor_invalid",
+            Self::AccessorOutOfBounds { .. } => "model_accessor_out_of_bounds",
+            Self::CompressedAccessor { .. } => "model_compressed_accessor",
         }
     }
 
@@ -181,6 +210,27 @@ impl ModelReject {
             }
             Self::UnsupportedVariant { format, detail } => {
                 format!("the {format} container is an unsupported variant: {detail}")
+            }
+            Self::AccessorInvalid { detail } => {
+                format!("the model declares an invalid glTF table entry: {detail}")
+            }
+            Self::AccessorOutOfBounds { detail } => {
+                format!("the model declares glTF table data outside its buffers: {detail}")
+            }
+            Self::CompressedAccessor {
+                extension,
+                required,
+                detail,
+            } => {
+                let status = if *required {
+                    "listed in"
+                } else {
+                    "missing from"
+                };
+                format!(
+                    "the model uses the {extension} compressed-geometry extension ({status} \
+                     extensionsRequired); no decoder is linked, so it is refused: {detail}"
+                )
             }
         }
     }
