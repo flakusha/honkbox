@@ -318,3 +318,38 @@ fn gguf_dequant_values_feed_cpu_dot_reference() {
         .sum::<f32>();
     assert_eq!(actual, expected);
 }
+
+#[test]
+fn gguf_dequant_iq4_nl_matches_independent_table_decode() {
+    // Independent reference: the fixed 16-entry table and the ggml layout
+    // (low nibble of byte j is value j, high nibble is value j + 16), scale
+    // d = 0.5.
+    const TABLE: [i8; 16] = [
+        -127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113,
+    ];
+    let mut bytes = [0_u8; IQ4_NL_BYTES];
+    bytes[..2].copy_from_slice(&0x3800_u16.to_le_bytes());
+    for (index, byte) in bytes[2..].iter_mut().enumerate() {
+        let low = u8::try_from(index).expect("16 nibbles");
+        let high = u8::try_from(15 - index).expect("16 nibbles");
+        *byte = low | (high << 4);
+    }
+    let mut expected = [0.0_f32; IQ4_NL_VALUES];
+    for index in 0..16 {
+        expected[index] = f32::from(TABLE[index]) * 0.5;
+        expected[index + 16] = f32::from(TABLE[15 - index]) * 0.5;
+    }
+    let values =
+        decode_gguf_tensor(&bytes, &tensor(20, &[IQ4_NL_VALUES], bytes.len())).expect("decode");
+    assert_eq!(values, expected);
+    let mut row = [0.0_f32; IQ4_NL_VALUES];
+    decode_gguf_row(20, &bytes, &mut row).expect("row decode");
+    assert_eq!(row, expected);
+    // Every other dtype is a named error, never a silent fallback.
+    assert!(decode_gguf_row(8, &bytes, &mut row).is_err());
+    assert!(decode_gguf_row(20, &bytes, &mut row[..16]).is_err());
+    // A non-finite scale is rejected by both paths.
+    bytes[..2].copy_from_slice(&0x7e00_u16.to_le_bytes());
+    assert!(decode_gguf_tensor(&bytes, &tensor(20, &[IQ4_NL_VALUES], bytes.len())).is_err());
+    assert!(decode_gguf_row(20, &bytes, &mut row).is_err());
+}

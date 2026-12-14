@@ -25,6 +25,7 @@
 )]
 
 pub mod loader;
+pub mod ple;
 pub mod qsa;
 
 use crate::llm::qwen35::{
@@ -37,6 +38,7 @@ use crate::moe_route_stub::route_inkling2;
 use crate::{VkError, dit::block::matmul_rows};
 use honkbox_llm_worker::{LlmError, RequestCancel};
 use honkbox_residency::{DemandSource, MemoryDemand};
+use ple::{PleHistory, PleWeights};
 use qsa::{QsaGeometry, QsaIndexerWeights, QsaState};
 
 /// GGUF architecture this family loads: Qwen4 GGUFs carry the `qwen4exp` id.
@@ -650,6 +652,8 @@ pub struct Qwen4LayerWeights {
     pub indexer: Option<QsaIndexerWeights>,
     /// Dense or MoE feed-forward.
     pub ffn: Qwen4FfnWeights,
+    /// Optional PLE n-gram table and convolution; at most one layer carries it.
+    pub ple: Option<PleWeights>,
 }
 
 /// Caller-owned weights for one Qwen4 reference.
@@ -663,6 +667,26 @@ pub struct Qwen4DenseWeights {
     pub hc_head: Qwen4HyperConnectionWeights,
     /// Output projection `[hidden, vocab]`; `None` ties it to `embedding`.
     pub output_head: Option<Vec<f32>>,
+}
+
+/// At most one PLE module, on a linear-attention layer, matching the model.
+fn validate_ple(geometry: &Qwen4Geometry, weights: &Qwen4DenseWeights) -> Result<(), VkError> {
+    let mut ple_layers = 0;
+    for (index, layer) in weights.layers.iter().enumerate() {
+        let Some(ple) = &layer.ple else { continue };
+        ple_layers += 1;
+        ple.validate(geometry)?;
+        if geometry.layer_kind(index) == Qwen4BlockKind::Qsa {
+            return Err(invalid(
+                &format!("layers[{index}]"),
+                "PLE must sit on a linear-attention layer",
+            ));
+        }
+    }
+    if ple_layers > 1 {
+        return Err(invalid("ple", "at most one PLE layer is supported"));
+    }
+    Ok(())
 }
 
 fn validate_dense_weights(
@@ -697,6 +721,7 @@ fn validate_dense_weights(
         validate_hc(geometry, &layer.hc_ffn, &format!("{tag}.hc_ffn"))?;
         layer.ffn.validate(geometry)?;
     }
+    validate_ple(geometry, weights)?;
     validate_hc(geometry, &weights.hc_head, "hc_head")?;
     if !weights.hc_head.inject.is_empty() {
         return Err(invalid("hc_head.inject", "must be empty"));
@@ -834,6 +859,21 @@ pub fn project_logits(
     Ok(out)
 }
 
+/// Add the PLE contribution, when the layer carries one, to every stream.
+fn add_ple_prefill(
+    streams: &mut [f32],
+    tokens: &[u32],
+    layer: &Qwen4LayerWeights,
+    geometry: &Qwen4Geometry,
+) -> Result<(), VkError> {
+    let Some(ple) = &layer.ple else { return Ok(()) };
+    let delta = ple.prefill(tokens, geometry)?;
+    for (stream, value) in streams.iter_mut().zip(&delta) {
+        *stream += value;
+    }
+    Ok(())
+}
+
 /// Run one Qwen4 prefill over explicit rows; no runtime state is retained.
 pub fn prefill(
     tokens: &[u32],
@@ -854,6 +894,7 @@ pub fn prefill(
     let hybrid = geometry.hybrid_geometry();
     let mut streams = embed_rows(tokens, geometry, weights)?;
     for layer in &weights.layers {
+        add_ple_prefill(&mut streams, tokens, layer, geometry)?;
         let (mixed, inject) = hc_pre_rows(&streams, rows, geometry, &layer.hc_attn)?;
         let delta = match (&layer.gdn, &layer.attention) {
             (Some(gdn), None) => gdn_prefill(&mixed, valid, &hybrid, gdn)?.0,
@@ -913,11 +954,31 @@ impl Qwen4LayerState {
     }
 }
 
+/// Add one token PLE contribution to the streams, committed to `history`.
+fn add_ple_step(
+    history: &mut Option<PleHistory>,
+    ple: &PleWeights,
+    token: u32,
+    geometry: &Qwen4Geometry,
+    staging: &mut [u8],
+    streams: &mut [f32],
+) -> Result<(), VkError> {
+    let history = history
+        .as_mut()
+        .ok_or_else(|| invalid("ple", "missing state history"))?;
+    let delta = history.step(ple, token, geometry, staging)?;
+    for (stream, value) in streams.iter_mut().zip(&delta) {
+        *stream += value;
+    }
+    Ok(())
+}
+
 /// Request-local Qwen4 decode state: one shared [`Qwen35GdnState`] or
 /// [`Qwen35AttentionState`] per block.
 #[derive(Debug, Clone)]
 pub struct Qwen4State {
     layers: Vec<Qwen4LayerState>,
+    ple: Option<PleHistory>,
 }
 
 impl Qwen4State {
@@ -937,7 +998,12 @@ impl Qwen4State {
             };
             layers.push(state);
         }
-        Ok(Self { layers })
+        let ple = weights
+            .layers
+            .iter()
+            .any(|layer| layer.ple.is_some())
+            .then(|| PleHistory::new(geometry.hc_dim()));
+        Ok(Self { layers, ple })
     }
 
     /// Number of tokens committed to every layer.
@@ -963,6 +1029,9 @@ impl Qwen4State {
         for layer in &mut self.layers {
             layer.clear();
         }
+        if let Some(history) = &mut self.ple {
+            history.clear();
+        }
     }
 
     /// Restore every layer to the same exact logical token count.
@@ -972,6 +1041,9 @@ impl Qwen4State {
         }
         for layer in &mut self.layers {
             layer.rewind(target)?;
+        }
+        if let Some(history) = &mut self.ple {
+            history.rewind(target)?;
         }
         Ok(())
     }
@@ -1028,6 +1100,12 @@ impl Qwen4State {
         let hybrid = geometry.hybrid_geometry();
         let mut out = vec![0.0; area(tokens.len(), hidden, "hidden rows")?];
         let mut streams = vec![0.0; hc_dim];
+        let staging_bytes = weights
+            .layers
+            .iter()
+            .find_map(|layer| layer.ple.as_ref())
+            .map_or(0, PleWeights::staging_bytes);
+        let mut staging = vec![0u8; staging_bytes];
         let result = (|| -> Result<(), VkError> {
             for (row_index, &token) in tokens.iter().enumerate() {
                 check_cancel(cancel).map_err(|error| state_error(&error))?;
@@ -1038,6 +1116,16 @@ impl Qwen4State {
                 }
                 for (index, layer) in weights.layers.iter().enumerate() {
                     check_cancel(cancel).map_err(|error| state_error(&error))?;
+                    if let Some(ple) = &layer.ple {
+                        add_ple_step(
+                            &mut self.ple,
+                            ple,
+                            token,
+                            geometry,
+                            &mut staging,
+                            &mut streams,
+                        )?;
+                    }
                     let mixed = hyper_connection_pre(&streams, geometry, &layer.hc_attn)?;
                     let delta = match (&mut self.layers[index], &layer.gdn, &layer.attention) {
                         (Qwen4LayerState::Gdn(state), Some(gdn), None) => {
@@ -1068,6 +1156,9 @@ impl Qwen4State {
         if let Err(error) = result {
             for layer in &mut self.layers {
                 layer.rewind(previous)?;
+            }
+            if let Some(history) = &mut self.ple {
+                history.rewind(previous)?;
             }
             return Err(error);
         }

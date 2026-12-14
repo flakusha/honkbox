@@ -11,11 +11,15 @@ use std::collections::BTreeMap;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
 
+#[cfg(test)]
+pub(crate) mod fixture;
 mod gguf;
 mod gguf_dequant;
+mod sparse_rows;
 
 pub use gguf::{GgufMap, GgufTensor, GgufType, GgufValue};
-pub use gguf_dequant::decode_gguf_tensor;
+pub use gguf_dequant::{decode_gguf_row, decode_gguf_tensor};
+pub use sparse_rows::SparseRows;
 
 /// Safetensors header cap, same bound as the catalog probe.
 const MAX_HEADER: u64 = 16 * 1024 * 1024;

@@ -68,9 +68,9 @@ MoE 256 routed / 8 active + 1 shared expert with sigmoid output gate, the
 | 4 | [TASK-qwen4-chat-template-parity.md](../tickets/TASK-qwen4-chat-template-parity.md) | TASK | P1 | S | done | 1 |
 | 5 | [BUG-qwen4-mtp-sidecar-classification.md](../tickets/BUG-qwen4-mtp-sidecar-classification.md) | BUG | P1 | S | done | 2 (conditional; may be no-op) |
 | 6 | [FEAT-qwen4-ash-skeleton-synthetic-proofs.md](../tickets/FEAT-qwen4-ash-skeleton-synthetic-proofs.md) | FEAT | P1 | L | proposed | none |
-| 7 | [FEAT-qwen4-ash-qsa-sparse-attention.md](../tickets/FEAT-qwen4-ash-qsa-sparse-attention.md) | FEAT | P1 | L | proposed | 6 |
+| 7 | [FEAT-qwen4-ash-qsa-sparse-attention.md](../tickets/FEAT-qwen4-ash-qsa-sparse-attention.md) | FEAT | P1 | L | in-progress | 6 |
 | 8 | [FEAT-qwen4-ash-moe-shared-sigmoid.md](../tickets/FEAT-qwen4-ash-moe-shared-sigmoid.md) | FEAT | P1 | M | proposed | 6 |
-| 9 | [FEAT-qwen4-ash-ple-ngram-table.md](../tickets/FEAT-qwen4-ash-ple-ngram-table.md) | FEAT | P1 | M | proposed | 6 |
+| 9 | [FEAT-qwen4-ash-ple-ngram-table.md](../tickets/FEAT-qwen4-ash-ple-ngram-table.md) | FEAT | P1 | M | in-progress | 6 |
 | 10 | [FEAT-qwen4-ash-moe-cpu-offload.md](../tickets/FEAT-qwen4-ash-moe-cpu-offload.md) | FEAT | P1 | M | proposed | 8, 9 |
 | 11 | [FEAT-qwen4-ash-mtp-draft.md](../tickets/FEAT-qwen4-ash-mtp-draft.md) | FEAT | P2 | M | proposed | 7, 8 |
 | 12 | [TASK-qwen4-successors-watch.md](../tickets/TASK-qwen4-successors-watch.md) | TASK | P3 | S | in-progress | none |

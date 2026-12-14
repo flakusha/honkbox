@@ -202,6 +202,7 @@ fn storage_layout(dtype: u32) -> Option<(u64, u64)> {
         12 => Some((256, 144)), // Q4_K
         13 => Some((256, 176)), // Q5_K
         14 => Some((256, 210)), // Q6_K
+        20 => Some((32, 18)),   // IQ4_NL
         _ => None,
     }
 }

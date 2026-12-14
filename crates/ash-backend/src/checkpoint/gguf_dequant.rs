@@ -20,6 +20,14 @@ const Q5_K_VALUES: usize = 256;
 const Q5_K_BYTES: usize = 176;
 const Q6_K_VALUES: usize = 256;
 const Q6_K_BYTES: usize = 210;
+const IQ4_NL_VALUES: usize = 32;
+const IQ4_NL_BYTES: usize = 18;
+
+/// `kvalues_iq4nl` from `ggml-common.h` at the pinned vendor tree: a fixed
+/// 16-entry non-linear table indexed by the stored nibble.
+const IQ4_NL_TABLE: [i8; 16] = [
+    -127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113,
+];
 
 /// Decode one validated GGUF tensor payload to flat f32 in file `ne` order.
 ///
@@ -43,6 +51,7 @@ pub fn decode_gguf_tensor(bytes: &[u8], tensor: &GgufTensor) -> io::Result<Vec<f
         12 => (Q4_K_VALUES, Q4_K_BYTES),
         13 => (Q5_K_VALUES, Q5_K_BYTES),
         14 => (Q6_K_VALUES, Q6_K_BYTES),
+        20 => (IQ4_NL_VALUES, IQ4_NL_BYTES),
         other => {
             return Err(invalid(format!(
                 "GGUF tensor '{}': unsupported dtype {other}",
@@ -82,6 +91,9 @@ pub fn decode_gguf_tensor(bytes: &[u8], tensor: &GgufTensor) -> io::Result<Vec<f
     if tensor.dtype == 14 {
         return decode_q6_k(bytes, elements, &tensor.name);
     }
+    if tensor.dtype == 20 {
+        return decode_iq4_nl(bytes, elements, &tensor.name);
+    }
     let mut out = Vec::new();
     out.try_reserve_exact(elements)
         .map_err(|_| invalid(format!("GGUF tensor '{}': allocation failed", tensor.name)))?;
@@ -110,6 +122,96 @@ pub fn decode_gguf_tensor(bytes: &[u8], tensor: &GgufTensor) -> io::Result<Vec<f
         _ => unreachable!("dtype validated above"),
     }
     Ok(out)
+}
+
+/// Decode one `IQ4_NL` block: `d` (F16) then 16 nibble bytes; byte `j`
+/// carries value `j` in its low nibble and value `j + 16` in its high nibble.
+fn iq4_nl_block(block: &[u8], out: &mut [f32], name: &str, index: usize) -> io::Result<()> {
+    let scale = half_bits_to_f32(u16::from_le_bytes([block[0], block[1]]));
+    if !scale.is_finite() {
+        return Err(invalid(format!(
+            "GGUF tensor '{name}': non-finite IQ4_NL scale in block {index}"
+        )));
+    }
+    for (j, &quant) in block[2..].iter().enumerate() {
+        out[j] = f32::from(IQ4_NL_TABLE[usize::from(quant & 0xF)]) * scale;
+        out[j + 16] = f32::from(IQ4_NL_TABLE[usize::from(quant >> 4)]) * scale;
+    }
+    Ok(())
+}
+
+fn decode_iq4_nl(bytes: &[u8], elements: usize, name: &str) -> io::Result<Vec<f32>> {
+    let mut out = reserve_out(elements, name)?;
+    out.resize(elements, 0.0);
+    for (index, (block, values)) in bytes
+        .as_chunks::<IQ4_NL_BYTES>()
+        .0
+        .iter()
+        .zip(out.as_chunks_mut::<IQ4_NL_VALUES>().0)
+        .enumerate()
+    {
+        iq4_nl_block(block, values, name, index)?;
+    }
+    Ok(out)
+}
+
+/// Decode one row of `out.len()` values from a tensor payload slice.
+///
+/// Row-level counterpart of [`decode_gguf_tensor`] for sparse readers that
+/// never hold a whole tensor: F32, F16, BF16 and `IQ4_NL` are supported; any
+/// other dtype is a named error, never a silent fallback.
+pub fn decode_gguf_row(dtype: u32, bytes: &[u8], out: &mut [f32]) -> io::Result<()> {
+    let (values_per_block, bytes_per_block) = match dtype {
+        0 => (1, 4),
+        1 | 30 => (1, 2),
+        20 => (IQ4_NL_VALUES, IQ4_NL_BYTES),
+        other => {
+            return Err(invalid(format!(
+                "GGUF row: unsupported dtype {other}; supported are F32, F16, BF16 and IQ4_NL"
+            )));
+        }
+    };
+    if out.is_empty() || !out.len().is_multiple_of(values_per_block) {
+        return Err(invalid(format!(
+            "GGUF row: {} values is not a non-zero multiple of {values_per_block}",
+            out.len()
+        )));
+    }
+    let expected = out.len() / values_per_block * bytes_per_block;
+    if bytes.len() != expected {
+        return Err(invalid(format!(
+            "GGUF row: payload has {} bytes, expected {expected}",
+            bytes.len()
+        )));
+    }
+    if dtype == 20 {
+        for (index, (block, values)) in bytes
+            .as_chunks::<IQ4_NL_BYTES>()
+            .0
+            .iter()
+            .zip(out.as_chunks_mut::<IQ4_NL_VALUES>().0)
+            .enumerate()
+        {
+            iq4_nl_block(block, values, "row", index)?;
+        }
+        return Ok(());
+    }
+    match dtype {
+        0 => out
+            .iter_mut()
+            .zip(bytes.as_chunks::<4>().0)
+            .for_each(|(value, chunk)| *value = f32::from_le_bytes(*chunk)),
+        1 => out
+            .iter_mut()
+            .zip(bytes.as_chunks::<2>().0)
+            .for_each(|(value, chunk)| *value = half_bits_to_f32(u16::from_le_bytes(*chunk))),
+        30 => out
+            .iter_mut()
+            .zip(bytes.as_chunks::<2>().0)
+            .for_each(|(value, chunk)| *value = bfloat16_bits_to_f32(u16::from_le_bytes(*chunk))),
+        _ => unreachable!("dtype validated above"),
+    }
+    Ok(())
 }
 
 fn checked_elements(tensor: &GgufTensor) -> io::Result<usize> {

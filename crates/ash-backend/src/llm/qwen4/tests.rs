@@ -2,7 +2,12 @@
 //! interleaved partial mrope, hyper-connection mixing, and dense/MoE
 //! composition with causal and state-isolation checks.
 
+use super::ple::{PleGeometry, PleTable, PleWeights};
 use super::*;
+use crate::checkpoint::GgufMap;
+use crate::checkpoint::fixture::{
+    Scratch, Tensor, kv_f32, kv_str, kv_u32, kv_u32_array, kv_u64_array, tensor, write_gguf,
+};
 use crate::model::decoder_ops::rope;
 use honkbox_llm_worker::RequestCancel;
 
@@ -132,6 +137,7 @@ fn dense_weights(geometry: &Qwen4Geometry) -> Qwen4DenseWeights {
                 attention: qsa.then(|| attention_weights(geometry)),
                 indexer: qsa.then(|| indexer_weights(geometry)),
                 ffn: Qwen4FfnWeights::Dense(expert(geometry, 41 + index as u64)),
+                ple: None,
             }
         })
         .collect();
@@ -636,6 +642,416 @@ fn qwen4_moe_routes_top8_of_256_experts() {
     );
     let total: f32 = routes.iter().map(|route| route.weight).sum();
     assert!((total - 1.0).abs() < 1e-5);
+}
+
+/// Geometry wide enough for an `IQ4_NL` PLE table (`head_dim` 32).
+fn ple_geometry() -> Qwen4Geometry {
+    Qwen4Geometry {
+        hidden: 64,
+        heads: 2,
+        kv_heads: 1,
+        head_dim: 32,
+        rotary_dim: 8,
+        theta: 10_000.0,
+        eps: 1.0e-6,
+        gdn_kernel: 2,
+        ffn_width: 8,
+        max_tokens: 8,
+        layers: 2,
+        full_attention_interval: 2,
+        hc_count: 2,
+        hc_lowrank: 2,
+        mrope_sections: MropeSections {
+            time: 2,
+            height: 0,
+            width: 0,
+        },
+        qsa: QsaGeometry {
+            group: 2,
+            top_k: 2,
+            heads: 1,
+            head_dim: 8,
+        },
+    }
+}
+
+fn ple_table_weights(geometry: &Qwen4Geometry, scratch: &Scratch) -> PleWeights {
+    let rows = 64_u64;
+    let payload: Vec<u8> = (0..rows)
+        .flat_map(|row| {
+            let mut bytes = vec![0_u8; 18];
+            bytes[..2].copy_from_slice(&0x3800_u16.to_le_bytes());
+            for (index, byte) in bytes[2..].iter_mut().enumerate() {
+                *byte = ((row as usize + index) % 16) as u8
+                    | ((((row as usize + 2 * index) % 16) as u8) << 4);
+            }
+            bytes
+        })
+        .collect();
+    write_gguf(
+        &scratch.path,
+        &[kv_str("general.architecture", "test")],
+        &[tensor("per_layer_token_embd", &[32, rows], 20, payload)],
+    );
+    let map = GgufMap::read(&scratch.path).expect("map");
+    let ple_geometry = PleGeometry {
+        ngram_size: 2,
+        heads_per_ngram: 2,
+        conv_kernel: 4,
+        head_dim: 32,
+        layer_multipliers: vec![1, 2],
+        head_offsets: vec![0, 10],
+        head_vocab_sizes: vec![50, 50],
+        eos_token: 0,
+    };
+    PleWeights {
+        table: PleTable::open(
+            &scratch.path,
+            &map,
+            "per_layer_token_embd",
+            ple_geometry.clone(),
+            geometry.hidden,
+        )
+        .expect("table"),
+        geometry: ple_geometry,
+        conv: values(geometry.hc_dim() * 4, 71),
+    }
+}
+
+#[test]
+fn qwen4_ple_feeds_prefill_decode_and_state_isolation() {
+    let geometry = ple_geometry();
+    let scratch = Scratch::new("qwen4-ple");
+    let mut weights = dense_weights(&geometry);
+    weights.layers[0].ple = Some(ple_table_weights(&geometry, &scratch));
+    let tokens = [1_u32, 2, 3];
+    let valid = [true; 3];
+    let expected = prefill(&tokens, &valid, &geometry, &weights).expect("prefill");
+
+    // PLE changes the streams: the same model without it differs.
+    let mut plain = dense_weights(&geometry);
+    plain.layers[0].ple = None;
+    let without = prefill(&tokens, &valid, &geometry, &plain).expect("plain");
+    assert!(
+        without
+            .iter()
+            .zip(&expected)
+            .any(|(a, b)| (a - b).abs() > 1e-6),
+        "the PLE contribution must reach the layer streams"
+    );
+
+    let cancel = RequestCancel::new();
+    let mut state = Qwen4State::new(&geometry, &weights).expect("state");
+    let mut decoded = Vec::new();
+    for &token in &tokens {
+        decoded.extend(
+            state
+                .decode_token(token, &geometry, &weights, &cancel)
+                .expect("decode"),
+        );
+    }
+    approx(&decoded, &expected, 1e-5);
+
+    // Rewind restores the exact n-gram window and conv history.
+    state.rewind(1).expect("rewind");
+    let replayed = state
+        .decode_token(2, &geometry, &weights, &cancel)
+        .expect("replay");
+    approx(
+        &replayed,
+        &expected[geometry.hidden..2 * geometry.hidden],
+        1e-5,
+    );
+    state.clear();
+    let first = state
+        .decode_token(1, &geometry, &weights, &cancel)
+        .expect("first");
+    approx(&first, &expected[..geometry.hidden], 1e-5);
+
+    // A second state never sees the first one's history: decoding token 2
+    // without the prefix differs from decoding it after token 1.
+    let mut alone = Qwen4State::new(&geometry, &weights).expect("alone");
+    let second = alone
+        .decode_token(2, &geometry, &weights, &cancel)
+        .expect("second");
+    let mut prefixed = Qwen4State::new(&geometry, &weights).expect("prefixed");
+    let _ = prefixed
+        .decode_token(1, &geometry, &weights, &cancel)
+        .expect("prefix");
+    let pair = prefixed
+        .decode_token(2, &geometry, &weights, &cancel)
+        .expect("pair");
+    assert!(
+        second.iter().zip(&pair).any(|(a, b)| (a - b).abs() > 1e-6),
+        "a fresh state must not inherit another sequence's n-gram context"
+    );
+}
+
+fn f32_tensor(name: &str, dims: &[usize], values: Vec<f32>) -> Tensor {
+    let dims: Vec<u64> = dims.iter().map(|&dim| dim as u64).collect();
+    tensor(
+        name,
+        &dims,
+        0,
+        values.into_iter().flat_map(f32::to_le_bytes).collect(),
+    )
+}
+
+fn iq4_payload(rows: usize) -> Vec<u8> {
+    (0..rows)
+        .flat_map(|row| {
+            let mut bytes = vec![0_u8; 18];
+            bytes[..2].copy_from_slice(&0x3800_u16.to_le_bytes());
+            for (index, byte) in bytes[2..].iter_mut().enumerate() {
+                *byte = ((row + index) % 16) as u8 | ((((row + 2 * index) % 16) as u8) << 4);
+            }
+            bytes
+        })
+        .collect()
+}
+
+/// A complete two-layer `qwen4exp` bundle: layer 0 is GDN (and carries the PLE
+/// when `ple_layers` names it), layer 1 is QSA.
+fn qwen4_ple_gguf(scratch: &Scratch, ple_layers: &[u32], dtype: u32, head_offsets: &[u64]) {
+    let hc_dim = 2 * 64;
+    let kvs = vec![
+        kv_str("general.architecture", "qwen4exp"),
+        kv_u32("qwen4exp.block_count", 2),
+        kv_u32("qwen4exp.context_length", 8),
+        kv_u32("qwen4exp.embedding_length", 64),
+        kv_u32("qwen4exp.feed_forward_length", 8),
+        kv_u32("qwen4exp.attention.head_count", 2),
+        kv_u32("qwen4exp.attention.head_count_kv", 1),
+        kv_u32("qwen4exp.attention.key_length", 32),
+        kv_f32("qwen4exp.rope.freq_base", 10_000.0),
+        kv_f32("qwen4exp.attention.layer_norm_rms_epsilon", 1e-6),
+        kv_u32("qwen4exp.ssm.conv_kernel", 2),
+        kv_u32("qwen4exp.full_attention_interval", 2),
+        kv_u32("qwen4exp.hyper_connection.count", 2),
+        kv_u32("qwen4exp.hyper_connection.low_rank", 2),
+        kv_u32("qwen4exp.rope.dimension_count", 8),
+        kv_u32_array("qwen4exp.rope.dimension_sections", &[2, 0, 0]),
+        kv_u32("qwen4exp.attention.compress_ratios", 2),
+        kv_u32("qwen4exp.attention.indexer.top_k", 2),
+        kv_u32("qwen4exp.attention.indexer.head_count", 1),
+        kv_u32("qwen4exp.attention.indexer.key_length", 8),
+        kv_u32("qwen4exp.expert_used_count", 1),
+        kv_u32_array("qwen4exp.ple.layers", ple_layers),
+        kv_u32("qwen4exp.ple.ngram_size", 2),
+        kv_u32("qwen4exp.ple.heads_per_ngram", 2),
+        kv_u32("qwen4exp.ple.conv_kernel", 4),
+        kv_u32("qwen4exp.ple.eos_token_id", 0),
+        kv_u32("qwen4exp.embedding_length_per_layer", 32),
+        kv_u64_array("qwen4exp.ple.layer_multipliers", &[1, 2]),
+        kv_u64_array("qwen4exp.ple.head_offsets", head_offsets),
+        kv_u64_array("qwen4exp.ple.head_vocab_sizes", &[50, 50]),
+    ];
+    let mut tensors = vec![
+        f32_tensor("token_embd.weight", &[64, 5], values(64 * 5, 1)),
+        tensor(
+            "per_layer_token_embd",
+            &[32, 64],
+            dtype,
+            if dtype == 20 {
+                iq4_payload(64)
+            } else {
+                vec![0_u8; 32 * 64 * 4]
+            },
+        ),
+        f32_tensor(
+            "blk.0.ple_conv1d.weight",
+            &[4, 1, hc_dim],
+            values(4 * hc_dim, 2),
+        ),
+    ];
+    for index in 0..2 {
+        let prefix = format!("blk.{index}.");
+        for mixer in ["hc_attn", "hc_ffn"] {
+            tensors.push(f32_tensor(
+                &format!("{prefix}{mixer}_norm.weight"),
+                &[64, 2],
+                values(128, 3),
+            ));
+            tensors.push(f32_tensor(
+                &format!("{prefix}{mixer}_down.weight"),
+                &[128, 2],
+                values(256, 4),
+            ));
+            tensors.push(f32_tensor(
+                &format!("{prefix}{mixer}_up.weight"),
+                &[2, 128],
+                values(256, 5),
+            ));
+            tensors.push(f32_tensor(
+                &format!("{prefix}{mixer}_inject.weight"),
+                &[128, 2],
+                values(256, 6),
+            ));
+        }
+        if index == 0 {
+            tensors.push(f32_tensor(
+                &format!("{prefix}ssm_qkv.weight"),
+                &[64, 192],
+                values(64 * 192, 7),
+            ));
+            tensors.push(f32_tensor(
+                &format!("{prefix}ssm_conv1d.weight"),
+                &[2, 192],
+                values(2 * 192, 8),
+            ));
+            tensors.push(f32_tensor(
+                &format!("{prefix}ssm_gate.weight"),
+                &[64, 64],
+                values(64 * 64, 9),
+            ));
+            tensors.push(f32_tensor(
+                &format!("{prefix}ssm_beta.weight"),
+                &[64, 64],
+                values(64 * 64, 10),
+            ));
+            tensors.push(f32_tensor(
+                &format!("{prefix}ssm_alpha.weight"),
+                &[64, 64],
+                values(64 * 64, 11),
+            ));
+            tensors.push(f32_tensor(
+                &format!("{prefix}ssm_out.weight"),
+                &[64, 64],
+                values(64 * 64, 12),
+            ));
+            tensors.push(f32_tensor(&format!("{prefix}ssm_a"), &[2], vec![-0.5; 2]));
+            tensors.push(f32_tensor(
+                &format!("{prefix}ssm_dt.bias"),
+                &[2],
+                vec![0.0; 2],
+            ));
+        } else {
+            tensors.push(f32_tensor(
+                &format!("{prefix}attn_qkv.weight"),
+                &[64, 128],
+                values(64 * 128, 13),
+            ));
+            tensors.push(f32_tensor(
+                &format!("{prefix}attn_gate.weight"),
+                &[64, 64],
+                values(64 * 64, 14),
+            ));
+            tensors.push(f32_tensor(
+                &format!("{prefix}attn_q_norm.weight"),
+                &[32],
+                vec![1.0; 32],
+            ));
+            tensors.push(f32_tensor(
+                &format!("{prefix}attn_k_norm.weight"),
+                &[32],
+                vec![1.0; 32],
+            ));
+            tensors.push(f32_tensor(
+                &format!("{prefix}attn_out.weight"),
+                &[64, 64],
+                values(64 * 64, 15),
+            ));
+            tensors.push(f32_tensor(
+                &format!("{prefix}indexer_q.weight"),
+                &[64, 8],
+                values(64 * 8, 16),
+            ));
+            tensors.push(f32_tensor(
+                &format!("{prefix}indexer_k.weight"),
+                &[64, 8],
+                values(64 * 8, 17),
+            ));
+            tensors.push(f32_tensor(
+                &format!("{prefix}indexer_q_norm.weight"),
+                &[8],
+                vec![1.0; 8],
+            ));
+            tensors.push(f32_tensor(
+                &format!("{prefix}indexer_k_norm.weight"),
+                &[8],
+                vec![1.0; 8],
+            ));
+        }
+        tensors.push(f32_tensor(
+            &format!("{prefix}ffn_gate.weight"),
+            &[64, 8],
+            values(64 * 8, 18),
+        ));
+        tensors.push(f32_tensor(
+            &format!("{prefix}ffn_up.weight"),
+            &[64, 8],
+            values(64 * 8, 19),
+        ));
+        tensors.push(f32_tensor(
+            &format!("{prefix}ffn_down.weight"),
+            &[8, 64],
+            values(8 * 64, 20),
+        ));
+    }
+    tensors.push(f32_tensor(
+        "output_hc_norm.weight",
+        &[64, 2],
+        values(128, 21),
+    ));
+    tensors.push(f32_tensor(
+        "output_hc_down.weight",
+        &[128, 2],
+        values(256, 22),
+    ));
+    tensors.push(f32_tensor(
+        "output_hc_up.weight",
+        &[2, 128],
+        values(256, 23),
+    ));
+    tensors.push(f32_tensor("output.weight", &[64, 5], values(64 * 5, 24)));
+    write_gguf(&scratch.path, &kvs, &tensors);
+}
+
+#[test]
+fn qwen4_loader_maps_ple_and_refuses_bad_tables() {
+    let scratch = Scratch::new("qwen4-ple-load");
+    qwen4_ple_gguf(&scratch, &[0], 20, &[0, 10]);
+    let model = loader::load(&scratch.path).expect("synthetic PLE bundle loads");
+    let ple = model.weights.layers[0].ple.as_ref().expect("PLE layer");
+    assert!(model.weights.layers[1].ple.is_none());
+    assert_eq!(ple.geometry.heads(), 2);
+    assert_eq!(ple.geometry.head_dim, 32);
+    assert_eq!(ple.conv.len(), model.geometry.hc_dim() * 4);
+    // The loaded table feeds prefill and decode.
+    let valid = [true; 3];
+    let hidden = prefill(&[1, 2, 3], &valid, &model.geometry, &model.weights).expect("prefill");
+    let cancel = RequestCancel::new();
+    let mut state = Qwen4State::new(&model.geometry, &model.weights).expect("state");
+    let mut decoded = Vec::new();
+    for token in [1u32, 2, 3] {
+        decoded.extend(
+            state
+                .decode_token(token, &model.geometry, &model.weights, &cancel)
+                .expect("decode"),
+        );
+    }
+    approx(&decoded, &hidden, 1e-5);
+
+    // A non-IQ4_NL table is refused by name.
+    let wrong = Scratch::new("qwen4-ple-f32");
+    qwen4_ple_gguf(&wrong, &[0], 0, &[0, 10]);
+    let error = loader::load(&wrong.path).expect_err("F32 table must be refused");
+    assert!(format!("{error:?}").contains("only IQ4_NL"), "{error:?}");
+
+    // PLE must sit on a linear-attention layer.
+    let qsa = Scratch::new("qwen4-ple-qsa");
+    qwen4_ple_gguf(&qsa, &[1], 20, &[0, 10]);
+    assert!(loader::load(&qsa.path).is_err());
+
+    // Head ranges must stay inside the table.
+    let beyond = Scratch::new("qwen4-ple-beyond");
+    qwen4_ple_gguf(&beyond, &[0], 20, &[0, 60]);
+    assert!(loader::load(&beyond.path).is_err());
+
+    // Out-of-range layer index.
+    let out = Scratch::new("qwen4-ple-out");
+    qwen4_ple_gguf(&out, &[2], 20, &[0, 10]);
+    assert!(loader::load(&out.path).is_err());
 }
 
 #[test]

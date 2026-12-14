@@ -34,6 +34,7 @@ use crate::llm::qwen4::{
     ARCHITECTURE, MropeSections, Qwen4BlockKind, Qwen4DenseWeights, Qwen4ExpertWeights,
     Qwen4FfnWeights, Qwen4Geometry, Qwen4HyperConnectionWeights, Qwen4LayerWeights,
     Qwen4MoeWeights,
+    ple::{PleGeometry, PleTable, PleWeights},
 };
 use crate::llm::qwen35::{Qwen35AttentionWeights, Qwen35GdnWeights};
 use honkbox_llm_worker::LlmError;
@@ -468,6 +469,157 @@ fn ffn_layer(
     }))
 }
 
+/// Unsigned metadata array (uint32/uint64 elements), narrowed to `u64`.
+fn u64_array(path: &Path, map: &GgufMap, field: &str) -> Result<Vec<u64>, LlmError> {
+    let key = format!("{ARCHITECTURE}.{field}");
+    let entries = map
+        .read_array(path, &key)
+        .map_err(|error| load_error(path, error))?
+        .ok_or_else(|| missing(path, field))?;
+    entries
+        .into_iter()
+        .map(|entry| match entry {
+            GgufValue::Uint32(value) => Ok(u64::from(value)),
+            GgufValue::Uint64(value) => Ok(value),
+            other => Err(load_error(
+                path,
+                format!("metadata '{key}': expected unsigned integers, got {other:?}"),
+            )),
+        })
+        .collect()
+}
+
+/// The single PLE layer index from `ple.layers`, validated against the model.
+fn ple_layer_index(
+    path: &Path,
+    map: &GgufMap,
+    geometry: &Qwen4Geometry,
+) -> Result<Option<usize>, LlmError> {
+    let key = format!("{ARCHITECTURE}.ple.layers");
+    let Some(entries) = map
+        .read_array(path, &key)
+        .map_err(|error| load_error(path, error))?
+    else {
+        return Ok(None);
+    };
+    let mut layers = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let value = match entry {
+            GgufValue::Uint32(value) => u64::from(value),
+            GgufValue::Uint64(value) => value,
+            other => {
+                return Err(load_error(
+                    path,
+                    format!("metadata '{key}': expected layer indices, got {other:?}"),
+                ));
+            }
+        };
+        layers.push(usize::try_from(value).map_err(|_| {
+            load_error(path, format!("metadata '{key}': layer index exceeds usize"))
+        })?);
+    }
+    match layers.as_slice() {
+        [] => Ok(None),
+        [layer] => {
+            if *layer >= geometry.layers {
+                return Err(load_error(
+                    path,
+                    format!("metadata '{key}': PLE layer {layer} is out of range"),
+                ));
+            }
+            if geometry.layer_kind(*layer) == Qwen4BlockKind::Qsa {
+                return Err(load_error(
+                    path,
+                    format!("metadata '{key}': PLE layer {layer} must be linear-attention"),
+                ));
+            }
+            Ok(Some(*layer))
+        }
+        many => Err(load_error(
+            path,
+            format!(
+                "metadata '{key}': {} PLE layers, but only one is supported",
+                many.len()
+            ),
+        )),
+    }
+}
+
+/// PLE metadata: the single PLE layer index and its hash geometry, when the
+/// file carries a PLE module. `ple.image_token_id` is not consumed: the text
+/// path resets the n-gram window on EOS only.
+fn ple_spec(
+    path: &Path,
+    map: &GgufMap,
+    geometry: &Qwen4Geometry,
+) -> Result<Option<(usize, PleGeometry)>, LlmError> {
+    let Some(layer) = ple_layer_index(path, map, geometry)? else {
+        return Ok(None);
+    };
+    let offsets = u64_array(path, map, "ple.head_offsets")?;
+    let vocab_sizes = u64_array(path, map, "ple.head_vocab_sizes")?;
+    let narrow = |values: &[u64], field: &str| -> Result<Vec<u32>, LlmError> {
+        values
+            .iter()
+            .map(|&value| {
+                u32::try_from(value).map_err(|_| {
+                    load_error(
+                        path,
+                        format!("metadata '{ARCHITECTURE}.{field}': does not fit u32"),
+                    )
+                })
+            })
+            .collect()
+    };
+    let eos = uint(map, path, "ple.eos_token_id")?;
+    Ok(Some((
+        layer,
+        PleGeometry {
+            ngram_size: uint(map, path, "ple.ngram_size")?,
+            heads_per_ngram: uint(map, path, "ple.heads_per_ngram")?,
+            conv_kernel: uint(map, path, "ple.conv_kernel")?,
+            head_dim: uint(map, path, "embedding_length_per_layer")?,
+            layer_multipliers: u64_array(path, map, "ple.layer_multipliers")?,
+            head_offsets: narrow(&offsets, "ple.head_offsets")?,
+            head_vocab_sizes: narrow(&vocab_sizes, "ple.head_vocab_sizes")?,
+            eos_token: u32::try_from(eos).map_err(|_| {
+                load_error(
+                    path,
+                    format!("metadata '{ARCHITECTURE}.ple.eos_token_id': exceeds u32"),
+                )
+            })?,
+        },
+    )))
+}
+
+/// Sparse PLE table plus this layer's convolution kernel.
+fn ple_layer(
+    path: &Path,
+    map: &GgufMap,
+    index: usize,
+    geometry: &Qwen4Geometry,
+    ple_geometry: &PleGeometry,
+) -> Result<PleWeights, LlmError> {
+    let table = PleTable::open(
+        path,
+        map,
+        "per_layer_token_embd",
+        ple_geometry.clone(),
+        geometry.hidden,
+    )
+    .map_err(|error| load_error(path, error))?;
+    Ok(PleWeights {
+        geometry: ple_geometry.clone(),
+        table,
+        conv: values(
+            path,
+            map,
+            &format!("blk.{index}.ple_conv1d.weight"),
+            &[ple_geometry.conv_kernel, 1, geometry.hc_dim()],
+        )?,
+    })
+}
+
 /// Load one Qwen4 skeleton GGUF.
 ///
 /// # Errors
@@ -518,6 +670,7 @@ pub fn load(path: &Path) -> Result<Qwen4Model, LlmError> {
         Some(_) => Some(matrix(path, &map, "output.weight", hidden, vocab)?),
         None => None,
     };
+    let ple_spec = ple_spec(path, &map, &geometry)?;
     let mut layers = Vec::with_capacity(geometry.layers);
     for index in 0..geometry.layers {
         let qsa = geometry.layer_kind(index) == Qwen4BlockKind::Qsa;
@@ -535,6 +688,12 @@ pub fn load(path: &Path) -> Result<Qwen4Model, LlmError> {
                 .then(|| indexer_layer(path, &map, index, &geometry))
                 .transpose()?,
             ffn: ffn_layer(path, &map, index, &geometry)?,
+            ple: match &ple_spec {
+                Some((layer, ple_geometry)) if *layer == index => {
+                    Some(ple_layer(path, &map, index, &geometry, ple_geometry)?)
+                }
+                _ => None,
+            },
         });
     }
     Ok(Qwen4Model {
