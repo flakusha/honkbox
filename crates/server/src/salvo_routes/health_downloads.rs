@@ -99,7 +99,14 @@ async fn post_download_verify(
     res: &mut Response,
 ) -> Result<(), StatusError> {
     let config = salvo_support::config(depot);
-    let body = raw_body(req).await?;
+    let body = match raw_body(req).await {
+        Ok(body) => body,
+        Err(ParseError::PayloadTooLarge) => {
+            *res = salvo_support::body_too_large(DOWNLOAD_CONTROL_BODY_LIMIT_BYTES);
+            return Ok(());
+        }
+        Err(error) => return Err(StatusError::bad_request().detail(error.to_string())),
+    };
     *res = crate::routes::downloads::post_download_verify(config, body).await;
     Ok(())
 }

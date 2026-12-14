@@ -57,10 +57,9 @@ pub fn router() -> Router {
 
 /// Owned body bytes bounded to `limit`: salvo's 64 KiB default would
 /// truncate uploads that the previous extractors accepted.
-async fn raw_body(req: &mut Request, limit: usize) -> Result<Vec<u8>, StatusError> {
+async fn raw_body(req: &mut Request, limit: usize) -> Result<Vec<u8>, salvo::http::ParseError> {
     req.payload_with_max_size(limit)
         .await
-        .map_err(|error| StatusError::bad_request().detail(error.to_string()))
         .map(|payload| payload.to_vec())
 }
 
@@ -88,7 +87,15 @@ async fn post_transcribe(req: &mut Request, depot: &mut Depot, res: &mut Respons
     };
     let body = match raw_body(req, AUDIO_BODY_LIMIT_BYTES).await {
         Ok(body) => body,
-        Err(error) => return bad_request(res, error),
+        Err(salvo::http::ParseError::PayloadTooLarge) => {
+            return respond(
+                res,
+                crate::salvo_support::body_too_large(AUDIO_BODY_LIMIT_BYTES),
+            );
+        }
+        Err(error) => {
+            return bad_request(res, StatusError::bad_request().detail(error.to_string()));
+        }
     };
     let result =
         audio_upload::post_transcribe(config(depot), query, req.headers().clone(), body).await;
@@ -111,7 +118,15 @@ async fn post_synthesize(req: &mut Request, depot: &mut Depot, res: &mut Respons
 async fn post_rerank(req: &mut Request, _depot: &mut Depot, res: &mut Response) {
     let body = match raw_body(req, API_BODY_LIMIT_BYTES).await {
         Ok(body) => body,
-        Err(error) => return bad_request(res, error),
+        Err(salvo::http::ParseError::PayloadTooLarge) => {
+            return respond(
+                res,
+                crate::salvo_support::body_too_large(API_BODY_LIMIT_BYTES),
+            );
+        }
+        Err(error) => {
+            return bad_request(res, StatusError::bad_request().detail(error.to_string()));
+        }
     };
     respond(res, rerank::post_rerank(body).await);
 }
@@ -120,7 +135,15 @@ async fn post_rerank(req: &mut Request, _depot: &mut Depot, res: &mut Response) 
 async fn post_rerank_slash(req: &mut Request, _depot: &mut Depot, res: &mut Response) {
     let body = match raw_body(req, API_BODY_LIMIT_BYTES).await {
         Ok(body) => body,
-        Err(error) => return bad_request(res, error),
+        Err(salvo::http::ParseError::PayloadTooLarge) => {
+            return respond(
+                res,
+                crate::salvo_support::body_too_large(API_BODY_LIMIT_BYTES),
+            );
+        }
+        Err(error) => {
+            return bad_request(res, StatusError::bad_request().detail(error.to_string()));
+        }
     };
     respond(res, rerank::post_rerank_slash(body).await);
 }
@@ -129,7 +152,15 @@ async fn post_rerank_slash(req: &mut Request, _depot: &mut Depot, res: &mut Resp
 async fn post_embeddings(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     let body = match raw_body(req, API_BODY_LIMIT_BYTES).await {
         Ok(body) => body,
-        Err(error) => return bad_request(res, error),
+        Err(salvo::http::ParseError::PayloadTooLarge) => {
+            return respond(
+                res,
+                crate::salvo_support::body_too_large(API_BODY_LIMIT_BYTES),
+            );
+        }
+        Err(error) => {
+            return bad_request(res, StatusError::bad_request().detail(error.to_string()));
+        }
     };
     respond(res, embeddings::post_embeddings(config(depot), body).await);
 }
@@ -138,7 +169,15 @@ async fn post_embeddings(req: &mut Request, depot: &mut Depot, res: &mut Respons
 async fn post_blender_job(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     let body = match raw_body(req, API_BODY_LIMIT_BYTES).await {
         Ok(body) => body,
-        Err(error) => return bad_request(res, error),
+        Err(salvo::http::ParseError::PayloadTooLarge) => {
+            return respond(
+                res,
+                crate::salvo_support::body_too_large(API_BODY_LIMIT_BYTES),
+            );
+        }
+        Err(error) => {
+            return bad_request(res, StatusError::bad_request().detail(error.to_string()));
+        }
     };
     respond(
         res,
@@ -150,7 +189,15 @@ async fn post_blender_job(req: &mut Request, depot: &mut Depot, res: &mut Respon
 async fn post_scene_spec_plan(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     let body = match raw_body(req, API_BODY_LIMIT_BYTES).await {
         Ok(body) => body,
-        Err(error) => return bad_request(res, error),
+        Err(salvo::http::ParseError::PayloadTooLarge) => {
+            return respond(
+                res,
+                crate::salvo_support::body_too_large(API_BODY_LIMIT_BYTES),
+            );
+        }
+        Err(error) => {
+            return bad_request(res, StatusError::bad_request().detail(error.to_string()));
+        }
     };
     respond(
         res,
@@ -162,7 +209,15 @@ async fn post_scene_spec_plan(req: &mut Request, depot: &mut Depot, res: &mut Re
 async fn post_openscad_job(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     let body = match raw_body(req, API_BODY_LIMIT_BYTES).await {
         Ok(body) => body,
-        Err(error) => return bad_request(res, error),
+        Err(salvo::http::ParseError::PayloadTooLarge) => {
+            return respond(
+                res,
+                crate::salvo_support::body_too_large(API_BODY_LIMIT_BYTES),
+            );
+        }
+        Err(error) => {
+            return bad_request(res, StatusError::bad_request().detail(error.to_string()));
+        }
     };
     respond(
         res,
@@ -254,7 +309,15 @@ async fn post_job_replay(req: &mut Request, depot: &mut Depot, res: &mut Respons
 async fn post_tokenize_endpoint(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     let body = match raw_body(req, API_BODY_LIMIT_BYTES).await {
         Ok(body) => body,
-        Err(error) => return bad_request(res, error),
+        Err(salvo::http::ParseError::PayloadTooLarge) => {
+            return respond(
+                res,
+                crate::salvo_support::body_too_large(API_BODY_LIMIT_BYTES),
+            );
+        }
+        Err(error) => {
+            return bad_request(res, StatusError::bad_request().detail(error.to_string()));
+        }
     };
     respond(res, tokenize::post_tokenize(config(depot), body).await);
 }
@@ -263,7 +326,15 @@ async fn post_tokenize_endpoint(req: &mut Request, depot: &mut Depot, res: &mut 
 async fn post_rag_ingest(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     let body = match raw_body(req, API_BODY_LIMIT_BYTES).await {
         Ok(body) => body,
-        Err(error) => return bad_request(res, error),
+        Err(salvo::http::ParseError::PayloadTooLarge) => {
+            return respond(
+                res,
+                crate::salvo_support::body_too_large(API_BODY_LIMIT_BYTES),
+            );
+        }
+        Err(error) => {
+            return bad_request(res, StatusError::bad_request().detail(error.to_string()));
+        }
     };
     let config = config(depot).clone();
     let response = tokio::task::spawn_blocking(move || rag::post_ingest(&config, &body))
@@ -282,7 +353,15 @@ async fn post_rag_ingest(req: &mut Request, depot: &mut Depot, res: &mut Respons
 async fn post_rag_query(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     let body = match raw_body(req, API_BODY_LIMIT_BYTES).await {
         Ok(body) => body,
-        Err(error) => return bad_request(res, error),
+        Err(salvo::http::ParseError::PayloadTooLarge) => {
+            return respond(
+                res,
+                crate::salvo_support::body_too_large(API_BODY_LIMIT_BYTES),
+            );
+        }
+        Err(error) => {
+            return bad_request(res, StatusError::bad_request().detail(error.to_string()));
+        }
     };
     let config = config(depot).clone();
     let response = tokio::task::spawn_blocking(move || rag::post_query(&config, &body))
@@ -301,7 +380,15 @@ async fn post_rag_query(req: &mut Request, depot: &mut Depot, res: &mut Response
 async fn post_rag_eval(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     let body = match raw_body(req, API_BODY_LIMIT_BYTES).await {
         Ok(body) => body,
-        Err(error) => return bad_request(res, error),
+        Err(salvo::http::ParseError::PayloadTooLarge) => {
+            return respond(
+                res,
+                crate::salvo_support::body_too_large(API_BODY_LIMIT_BYTES),
+            );
+        }
+        Err(error) => {
+            return bad_request(res, StatusError::bad_request().detail(error.to_string()));
+        }
     };
     let config = config(depot).clone();
     let response = tokio::task::spawn_blocking(move || rag::post_eval(&config, &body))

@@ -83,10 +83,10 @@ pub(crate) async fn post_image_caption(config: &AppConfig, req: ImageCaptionRequ
     };
 
     let captioner = StubCaptioner;
+    let prompt_hint = req.prompt_hint;
 
-    let body = if let Some(data_dir) = config.data_dir.as_deref() {
+    if let Some(data_dir) = config.data_dir.as_deref() {
         let bundle_dir = data_dir.join("jobs").join(&job_id);
-        let prompt_hint = req.prompt_hint;
         let written = tokio::task::spawn_blocking(move || {
             let cap_req = CaptionRequest {
                 image_bytes: &image_bytes,
@@ -95,7 +95,7 @@ pub(crate) async fn post_image_caption(config: &AppConfig, req: ImageCaptionRequ
             write_caption_sidecar(&bundle_dir, &StubCaptioner, &cap_req)
         })
         .await;
-        match written {
+        let body = match written {
             Ok(Ok((_path, sidecar))) => ImageCaptionResponse {
                 job_id,
                 schema_version: sidecar.schema_version,
@@ -119,41 +119,45 @@ pub(crate) async fn post_image_caption(config: &AppConfig, req: ImageCaptionRequ
                     Some("caption_sidecar_error"),
                 );
             }
+        };
+        let mut response = Response::new();
+        response.status_code(StatusCode::OK);
+        response.render(Json(body));
+        return response;
+    }
+
+    let cap_req = CaptionRequest {
+        image_bytes: &image_bytes,
+        prompt_hint: prompt_hint.as_deref(),
+    };
+    let raw = match captioner.describe(&cap_req) {
+        Ok(text) => text,
+        Err(err) => {
+            return openai_error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                err.to_string(),
+                Some("caption_backend_error"),
+            );
         }
-    } else {
-        let cap_req = CaptionRequest {
-            image_bytes: &image_bytes,
-            prompt_hint: req.prompt_hint.as_deref(),
-        };
-        let raw = match captioner.describe(&cap_req) {
-            Ok(text) => text,
-            Err(err) => {
-                return openai_error_response(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    err.to_string(),
-                    Some("caption_backend_error"),
-                );
-            }
-        };
-        let (description, truncated) = match bound_description(&raw) {
-            Ok(bounded) => bounded,
-            Err(err) => {
-                return openai_error_response(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    err.to_string(),
-                    Some("caption_empty_description"),
-                );
-            }
-        };
-        ImageCaptionResponse {
-            job_id,
-            schema_version: CAPTION_SCHEMA_VERSION,
-            description,
-            backend_id: captioner.backend_id().to_owned(),
-            truncated,
-            image_sha256: String::new(),
-            sidecar_written: false,
+    };
+    let (description, truncated) = match bound_description(&raw) {
+        Ok(bounded) => bounded,
+        Err(err) => {
+            return openai_error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                err.to_string(),
+                Some("caption_empty_description"),
+            );
         }
+    };
+    let body = ImageCaptionResponse {
+        job_id,
+        schema_version: CAPTION_SCHEMA_VERSION,
+        description,
+        backend_id: captioner.backend_id().to_owned(),
+        truncated,
+        image_sha256: String::new(),
+        sidecar_written: false,
     };
 
     let mut response = Response::new();
