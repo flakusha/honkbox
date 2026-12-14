@@ -13,14 +13,22 @@
 const TYPE_STRING: u32 = 8;
 /// gguf type id of a `u32`.
 const TYPE_U32: u32 = 4;
+/// gguf type id of an `f32`.
+const TYPE_F32: u32 = 6;
+/// gguf type id of an array.
+const TYPE_ARRAY: u32 = 9;
 
-/// One metadata value: all a header-only fixture needs.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// One metadata value: all a fixture needs.
+#[derive(Debug, Clone, PartialEq)]
 pub enum Kv {
     /// GGUF string.
     Str(String),
     /// GGUF `u32`.
     U32(u32),
+    /// GGUF `f32`.
+    F32(f32),
+    /// GGUF array of `u32`.
+    U32Array(Vec<u32>),
 }
 
 /// One tensor info: the header entry, no data follows.
@@ -34,8 +42,8 @@ pub struct TensorInfo {
     pub kind: u32,
 }
 
-/// A header-only GGUF under construction (spec version 3).
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+/// A GGUF under construction (spec version 3).
+#[derive(Debug, Default, Clone, PartialEq)]
 pub struct GgufHeader {
     /// Metadata in file order.
     pub kvs: Vec<(String, Kv)>,
@@ -67,6 +75,18 @@ impl GgufHeader {
         self.push(key, Kv::U32(value))
     }
 
+    /// Append an `f32` KV.
+    #[must_use]
+    pub fn f32(self, key: &str, value: f32) -> Self {
+        self.push(key, Kv::F32(value))
+    }
+
+    /// Append an array-of-`u32` KV.
+    #[must_use]
+    pub fn u32s(self, key: &str, values: &[u32]) -> Self {
+        self.push(key, Kv::U32Array(values.to_vec()))
+    }
+
     /// Append an F32 tensor info.
     #[must_use]
     pub fn tensor(mut self, name: &str, dims: &[u64]) -> Self {
@@ -82,6 +102,27 @@ impl GgufHeader {
     /// follows, so a file holding only these bytes is a header, not weights.
     #[must_use]
     pub fn bytes(&self) -> Vec<u8> {
+        self.bytes_with_offsets(None)
+    }
+
+    /// F32 payload bytes of one tensor info.
+    fn tensor_bytes(tensor: &TensorInfo) -> usize {
+        usize::try_from(tensor.dims.iter().product::<u64>()).expect("tensor fits usize") * 4
+    }
+
+    /// Data-section offsets, each tensor padded to the 32-byte alignment.
+    fn tensor_offsets(&self) -> Vec<u64> {
+        let mut offsets = Vec::with_capacity(self.tensors.len());
+        let mut offset = 0u64;
+        for tensor in &self.tensors {
+            offsets.push(offset);
+            let size = u64::try_from(Self::tensor_bytes(tensor)).expect("payload fits u64");
+            offset += size.div_ceil(32) * 32;
+        }
+        offsets
+    }
+
+    fn bytes_with_offsets(&self, offsets: Option<&[u64]>) -> Vec<u8> {
         let mut out = Vec::new();
         out.extend_from_slice(b"GGUF");
         out.extend_from_slice(&3u32.to_le_bytes());
@@ -98,9 +139,21 @@ impl GgufHeader {
                     out.extend_from_slice(&TYPE_U32.to_le_bytes());
                     out.extend_from_slice(&value.to_le_bytes());
                 }
+                Kv::F32(value) => {
+                    out.extend_from_slice(&TYPE_F32.to_le_bytes());
+                    out.extend_from_slice(&value.to_le_bytes());
+                }
+                Kv::U32Array(values) => {
+                    out.extend_from_slice(&TYPE_ARRAY.to_le_bytes());
+                    out.extend_from_slice(&TYPE_U32.to_le_bytes());
+                    out.extend_from_slice(&(values.len() as u64).to_le_bytes());
+                    for value in values {
+                        out.extend_from_slice(&value.to_le_bytes());
+                    }
+                }
             }
         }
-        for tensor in &self.tensors {
+        for (index, tensor) in self.tensors.iter().enumerate() {
             push_string(&mut out, &tensor.name);
             out.extend_from_slice(
                 &u32::try_from(tensor.dims.len())
@@ -111,7 +164,24 @@ impl GgufHeader {
                 out.extend_from_slice(&dim.to_le_bytes());
             }
             out.extend_from_slice(&tensor.kind.to_le_bytes());
-            out.extend_from_slice(&0u64.to_le_bytes());
+            let offset = offsets.map_or(0, |offsets| offsets[index]);
+            out.extend_from_slice(&offset.to_le_bytes());
+        }
+        out
+    }
+
+    /// The GGUF bytes with every tensor zero-filled: header with per-tensor
+    /// data offsets, then each F32 payload padded to 32 bytes like gguf
+    /// writers do (`general.alignment` default 32).
+    #[must_use]
+    pub fn bytes_zero_filled(&self) -> Vec<u8> {
+        let offsets = self.tensor_offsets();
+        let mut out = self.bytes_with_offsets(Some(&offsets));
+        for tensor in &self.tensors {
+            while !out.len().is_multiple_of(32) {
+                out.push(0);
+            }
+            out.resize(out.len() + Self::tensor_bytes(tensor), 0);
         }
         out
     }
@@ -142,6 +212,108 @@ pub fn qwen4_35b_a3b_mtp_sidecar() -> GgufHeader {
         .tensor("blk.40.nextn.eh_proj.weight", &[2048, 4096])
         .tensor("blk.40.nextn.enorm.weight", &[2048])
         .tensor("output_norm.weight", &[2048])
+}
+
+/// Fully-tensored minimal `qwen4exp` trunk for the post-bump loader-success
+/// gate: the 40-layer geometry is the one the loader switches on (`case 40`),
+/// every dimension is tiny, every tensor is zero-filled F32, and the vocab is
+/// the `no_vocab` stub sized by `<arch>.vocab_size`. Layer roles follow
+/// `full_attention_interval = 4` (every fourth layer is full attention with
+/// the QSA indexer, the rest are Gated `DeltaNet` layers); the FFN is the dense
+/// branch (`expert_count` absent), which the arch allows.
+#[must_use]
+pub fn qwen4exp_minimal_tensored() -> GgufHeader {
+    const BLOCKS: u32 = 40;
+    fn d(value: u64) -> u32 {
+        u32::try_from(value).expect("fixture dim fits u32")
+    }
+    const N_EMBD: u64 = 8;
+    const N_VOCAB: u32 = 8;
+    const HC: u64 = 2;
+    const HC_DIM: u64 = 16;
+    const HC_LR: u64 = 2;
+    const HEAD_K: u64 = 4;
+    const HEAD_V: u64 = 4;
+    const SSM_STATE: u64 = 2;
+    const SSM_DT: u64 = 1;
+    const KEY_DIM: u64 = SSM_STATE;
+    const VALUE_DIM: u64 = SSM_STATE * SSM_DT;
+    const IDX_DIM: u64 = 2;
+
+    let mut header = GgufHeader::new()
+        .str("general.architecture", "qwen4exp")
+        .str("general.type", "model")
+        .str("general.name", "Qwen4 minimal")
+        .u32("general.file_type", 0)
+        .u32("qwen4exp.block_count", BLOCKS)
+        .u32("qwen4exp.context_length", 64)
+        .u32("qwen4exp.embedding_length", d(N_EMBD))
+        .u32("qwen4exp.feed_forward_length", 4)
+        .u32("qwen4exp.attention.head_count", 1)
+        .u32("qwen4exp.attention.head_count_kv", 1)
+        .u32("qwen4exp.attention.key_length", d(HEAD_K))
+        .u32("qwen4exp.attention.value_length", d(HEAD_V))
+        .f32("qwen4exp.attention.layer_norm_rms_epsilon", 1e-6)
+        .u32("qwen4exp.rope.dimension_count", 4)
+        .u32s("qwen4exp.rope.dimension_sections", &[1, 1, 1, 1])
+        .u32("qwen4exp.ssm.conv_kernel", 2)
+        .u32("qwen4exp.ssm.inner_size", 2)
+        .u32("qwen4exp.ssm.state_size", d(SSM_STATE))
+        .u32("qwen4exp.ssm.time_step_rank", d(SSM_DT))
+        .u32("qwen4exp.ssm.group_count", 1)
+        .u32("qwen4exp.full_attention_interval", 4)
+        .u32("qwen4exp.hyper_connection.count", d(HC))
+        .u32("qwen4exp.hyper_connection.low_rank", d(HC_LR))
+        .u32("qwen4exp.attention.indexer.head_count", 1)
+        .u32("qwen4exp.attention.indexer.key_length", d(IDX_DIM))
+        .u32("qwen4exp.attention.indexer.top_k", d(IDX_DIM))
+        .str("tokenizer.ggml.model", "no_vocab")
+        .u32("qwen4exp.vocab_size", N_VOCAB)
+        .tensor("token_embd.weight", &[N_EMBD, u64::from(N_VOCAB)])
+        .tensor("output_hc_norm.weight", &[N_EMBD, HC])
+        .tensor("output_hc_down.weight", &[HC_DIM, HC_LR])
+        .tensor("output_hc_up.weight", &[HC_LR, HC_DIM]);
+    for il in 0..BLOCKS {
+        let p = |name: &str| format!("blk.{il}.{name}");
+        header = header
+            .tensor(&p("hc_attn_norm.weight"), &[N_EMBD, HC])
+            .tensor(&p("hc_attn_up.weight"), &[HC_LR, HC_DIM])
+            .tensor(&p("hc_attn_down.weight"), &[HC_DIM, HC_LR])
+            .tensor(&p("hc_attn_inject.weight"), &[HC_DIM, HC])
+            .tensor(&p("hc_ffn_norm.weight"), &[N_EMBD, HC])
+            .tensor(&p("hc_ffn_up.weight"), &[HC_LR, HC_DIM])
+            .tensor(&p("hc_ffn_down.weight"), &[HC_DIM, HC_LR])
+            .tensor(&p("hc_ffn_inject.weight"), &[HC_DIM, HC]);
+        if (il + 1) % 4 == 0 {
+            header = header
+                .tensor(&p("attn_q.weight"), &[N_EMBD, HEAD_K * 2])
+                .tensor(&p("attn_k.weight"), &[N_EMBD, HEAD_K])
+                .tensor(&p("attn_v.weight"), &[N_EMBD, HEAD_V])
+                .tensor(&p("attn_output.weight"), &[HEAD_K, N_EMBD])
+                .tensor(&p("attn_q_norm.weight"), &[HEAD_K])
+                .tensor(&p("attn_k_norm.weight"), &[HEAD_K])
+                .tensor(&p("indexer.q_proj.weight"), &[N_EMBD, IDX_DIM])
+                .tensor(&p("indexer.k_proj.weight"), &[N_EMBD, IDX_DIM])
+                .tensor(&p("indexer.q_norm.weight"), &[IDX_DIM])
+                .tensor(&p("indexer.k_norm.weight"), &[IDX_DIM]);
+        } else {
+            header = header
+                .tensor(&p("attn_qkv.weight"), &[N_EMBD, KEY_DIM * 2 + VALUE_DIM])
+                .tensor(&p("attn_gate.weight"), &[N_EMBD, VALUE_DIM])
+                .tensor(&p("ssm_conv1d.weight"), &[2, KEY_DIM * 2 + VALUE_DIM])
+                .tensor(&p("ssm_dt.bias"), &[SSM_DT])
+                .tensor(&p("ssm_a"), &[SSM_DT])
+                .tensor(&p("ssm_beta.weight"), &[N_EMBD, SSM_DT])
+                .tensor(&p("ssm_alpha.weight"), &[N_EMBD, SSM_DT])
+                .tensor(&p("ssm_norm.weight"), &[SSM_STATE])
+                .tensor(&p("ssm_out.weight"), &[VALUE_DIM, N_EMBD]);
+        }
+        header = header
+            .tensor(&p("ffn_gate.weight"), &[N_EMBD, 4])
+            .tensor(&p("ffn_up.weight"), &[N_EMBD, 4])
+            .tensor(&p("ffn_down.weight"), &[4, N_EMBD]);
+    }
+    header
 }
 
 /// `general.file_type` 15 is `Q4_K_M` and 2 is `Q4_0`.

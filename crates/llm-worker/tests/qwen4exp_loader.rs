@@ -7,13 +7,13 @@
 //! (`TASK-qwen4-vendor-rev-bump`, llama.cpp `74e7f44`) added
 //! `case 40: LLM_TYPE_35B_A3B`.
 //!
-//! Post-bump the fixture is no longer refused at the type switch: the loader
-//! now stops while reading hyperparameters
-//! (`key not found in model: qwen4exp.attention.layer_norm_rms_epsilon`) and
-//! would next fail on the missing tensors, because `qwen4_35b_a3b()` is a
-//! header-only fixture. The success leg therefore needs a fixture carrying
-//! every required hparam plus tensors; until then this gate only pins that
-//! the fixture does not load silently.
+//! Post-bump the header-only fixture is no longer refused at the type switch:
+//! the loader stops while reading hyperparameters
+//! (`key not found in model: qwen4exp.attention.layer_norm_rms_epsilon`),
+//! because `qwen4_35b_a3b()` carries no hparams beyond the published header.
+//! The success leg uses `qwen4exp_minimal_tensored()`: the same 40-layer type
+//! with tiny dimensions, every required hparam, zero-filled tensors and a
+//! `no_vocab` tokenizer stub.
 //!
 //! Opt-in (`--features test-support`): the test links the vendored llama.cpp.
 #![cfg(feature = "test-support")]
@@ -35,7 +35,22 @@ fn vendored_loader_refuses_the_qwen4exp_40_layer_fixture() {
     std::fs::remove_file(&path).ok();
     assert!(
         loaded.is_err(),
-        "a header-only fixture must not load; a load here means the fixture grew tensors: \
-         flip this gate into the post-bump success assertion"
+        "a header-only fixture must not load; a load here means the fixture grew tensors"
+    );
+
+    // Post-bump success leg: the minimal fully-tensored trunk loads.
+    let path =
+        std::env::temp_dir().join(format!("honkbox-qwen4exp-min-{}.gguf", std::process::id()));
+    std::fs::write(
+        &path,
+        fixtures::qwen4exp_minimal_tensored().bytes_zero_filled(),
+    )
+    .expect("write tensored fixture");
+    let loaded = LlamaModel::load_from_file(&backend, &path, &LlamaModelParams::default());
+    std::fs::remove_file(&path).ok();
+    assert!(
+        loaded.is_ok(),
+        "the minimal tensored qwen4exp trunk must load on the bumped loader: {:?}",
+        loaded.err()
     );
 }
