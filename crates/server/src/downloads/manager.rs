@@ -402,7 +402,13 @@ impl DownloadManager {
             if request.repo.is_some() || request.file.is_some() || request.url.is_some() {
                 return Err(EnqueueError::InvalidSource);
             }
-            let prestaged = adapters::resolve_prestaged(&kind_dir, manifest_rel)?;
+            let prestaged_dir = kind_dir.clone();
+            let prestaged_rel = manifest_rel.to_owned();
+            let prestaged = tokio::task::spawn_blocking(move || {
+                adapters::resolve_prestaged(&prestaged_dir, &prestaged_rel)
+            })
+            .await
+            .map_err(|err| EnqueueError::Metadata(err.to_string()))??;
             expected_size = Some(
                 prestaged
                     .comps

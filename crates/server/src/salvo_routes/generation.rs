@@ -265,7 +265,17 @@ async fn post_rag_ingest(req: &mut Request, depot: &mut Depot, res: &mut Respons
         Ok(body) => body,
         Err(error) => return bad_request(res, error),
     };
-    respond(res, rag::post_ingest(&config(depot), &body));
+    let config = config(depot).clone();
+    let response = tokio::task::spawn_blocking(move || rag::post_ingest(&config, &body))
+        .await
+        .unwrap_or_else(|err| {
+            crate::routes::openai_error_response(
+                salvo::http::StatusCode::INTERNAL_SERVER_ERROR,
+                format!("rag ingest worker failed: {err}"),
+                Some("internal_error"),
+            )
+        });
+    respond(res, response);
 }
 
 #[salvo::handler]
@@ -274,7 +284,17 @@ async fn post_rag_query(req: &mut Request, depot: &mut Depot, res: &mut Response
         Ok(body) => body,
         Err(error) => return bad_request(res, error),
     };
-    respond(res, rag::post_query(&config(depot), &body));
+    let config = config(depot).clone();
+    let response = tokio::task::spawn_blocking(move || rag::post_query(&config, &body))
+        .await
+        .unwrap_or_else(|err| {
+            crate::routes::openai_error_response(
+                salvo::http::StatusCode::INTERNAL_SERVER_ERROR,
+                format!("rag query worker failed: {err}"),
+                Some("internal_error"),
+            )
+        });
+    respond(res, response);
 }
 
 #[salvo::handler]
@@ -283,7 +303,17 @@ async fn post_rag_eval(req: &mut Request, depot: &mut Depot, res: &mut Response)
         Ok(body) => body,
         Err(error) => return bad_request(res, error),
     };
-    respond(res, rag::post_eval(&config(depot), &body));
+    let config = config(depot).clone();
+    let response = tokio::task::spawn_blocking(move || rag::post_eval(&config, &body))
+        .await
+        .unwrap_or_else(|err| {
+            crate::routes::openai_error_response(
+                salvo::http::StatusCode::INTERNAL_SERVER_ERROR,
+                format!("rag eval worker failed: {err}"),
+                Some("internal_error"),
+            )
+        });
+    respond(res, response);
 }
 
 #[salvo::handler]

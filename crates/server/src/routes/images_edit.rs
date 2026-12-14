@@ -646,9 +646,9 @@ pub(crate) async fn post_images_edits(
         tokio_util::sync::CancellationToken::new(),
     )
     .await;
-    let _ = std::fs::remove_file(&init_path);
+    let _ = tokio::fs::remove_file(&init_path).await;
     if staged_mask {
-        let _ = std::fs::remove_file(&mask_path);
+        let _ = tokio::fs::remove_file(&mask_path).await;
     }
     let (bytes, master_png) = match generated {
         Ok(pair) => (pair.final_bytes, pair.master_png),

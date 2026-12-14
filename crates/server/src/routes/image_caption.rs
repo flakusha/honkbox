@@ -64,7 +64,6 @@ fn validate_job_id(raw: Option<String>) -> Result<String, String> {
         (status = 400, description = "Invalid image payload or job_id", body = OpenAiError),
     )
 )]
-#[allow(clippy::unused_async)]
 pub(crate) async fn post_image_caption(config: &AppConfig, req: ImageCaptionRequest) -> Response {
     let image_bytes = match decode_image_b64(&req.image_b64) {
         Ok(bytes) => bytes,
@@ -84,15 +83,20 @@ pub(crate) async fn post_image_caption(config: &AppConfig, req: ImageCaptionRequ
     };
 
     let captioner = StubCaptioner;
-    let cap_req = CaptionRequest {
-        image_bytes: &image_bytes,
-        prompt_hint: req.prompt_hint.as_deref(),
-    };
 
     let body = if let Some(data_dir) = config.data_dir.as_deref() {
         let bundle_dir = data_dir.join("jobs").join(&job_id);
-        match write_caption_sidecar(&bundle_dir, &captioner, &cap_req) {
-            Ok((_path, sidecar)) => ImageCaptionResponse {
+        let prompt_hint = req.prompt_hint;
+        let written = tokio::task::spawn_blocking(move || {
+            let cap_req = CaptionRequest {
+                image_bytes: &image_bytes,
+                prompt_hint: prompt_hint.as_deref(),
+            };
+            write_caption_sidecar(&bundle_dir, &StubCaptioner, &cap_req)
+        })
+        .await;
+        match written {
+            Ok(Ok((_path, sidecar))) => ImageCaptionResponse {
                 job_id,
                 schema_version: sidecar.schema_version,
                 description: sidecar.description,
@@ -101,15 +105,26 @@ pub(crate) async fn post_image_caption(config: &AppConfig, req: ImageCaptionRequ
                 image_sha256: sidecar.image_sha256,
                 sidecar_written: true,
             },
-            Err(err) => {
+            Ok(Err(err)) => {
                 return openai_error_response(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     err.to_string(),
                     Some("caption_sidecar_error"),
                 );
             }
+            Err(err) => {
+                return openai_error_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("caption worker failed: {err}"),
+                    Some("caption_sidecar_error"),
+                );
+            }
         }
     } else {
+        let cap_req = CaptionRequest {
+            image_bytes: &image_bytes,
+            prompt_hint: req.prompt_hint.as_deref(),
+        };
         let raw = match captioner.describe(&cap_req) {
             Ok(text) => text,
             Err(err) => {
