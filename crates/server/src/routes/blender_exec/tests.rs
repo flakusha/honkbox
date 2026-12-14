@@ -58,6 +58,7 @@ fn the_completion_dto_mirrors_the_bundle_manifest() {
             stage: "export_glb".to_owned(),
             event: "done".to_owned(),
         }],
+        sidecar: None,
     };
     // The artifact row exactly as stage_and_publish() emits it:
     // the bundle name, the byte count, the bundle digest.
@@ -136,6 +137,7 @@ fn test_manifest(artifacts: Vec<AssetArtifact>) -> AssetManifest {
         artifacts,
         warnings: Vec::new(),
         progress: Vec::new(),
+        sidecar: None,
     }
 }
 

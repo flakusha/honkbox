@@ -241,6 +241,14 @@ pub fn run(job: &RigJob, cancel: &AtomicBool) -> Result<serde_json::Value, RigEr
     check_report(&report)?;
     let rig_path = job.output_dir.join(&report.output_rig);
     let rig_bytes = std::fs::read(&rig_path).map_err(|e| RigError::Io(e.to_string()))?;
+    let pin = crate::sidecar_pin::pin_or(
+        "blender",
+        &job.binary,
+        &report.tool_version,
+        RigError::Unavailable,
+        |reason| RigError::Recipe(format!("floating pin: {reason}")),
+        RigError::Io,
+    )?;
     let manifest = serde_json::json!({
         "schema": REPORT_SCHEMA,
         "recipe_version": RECIPE_VERSION,
@@ -248,6 +256,8 @@ pub fn run(job: &RigJob, cancel: &AtomicBool) -> Result<serde_json::Value, RigEr
         "tool": {
             "binary": job.binary.display().to_string(),
             "version": report.tool_version,
+            "binary_sha256": pin.binary_sha256,
+            "determinism_class": pin.determinism_class,
             "license": "Blender GPL-3.0-or-later; Rigify bundled GPL; subprocess only, never linked",
             "argv": executed.argv,
         },

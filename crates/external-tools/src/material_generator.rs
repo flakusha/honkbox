@@ -339,11 +339,21 @@ pub fn run(
         }));
     }
     discard_staging(job);
+    let pin = crate::sidecar_pin::pin_or(
+        "material-maker",
+        &status.binary,
+        &status.version,
+        MaterialGeneratorError::Unavailable,
+        |reason| MaterialGeneratorError::Process(format!("floating pin: {reason}")),
+        MaterialGeneratorError::Io,
+    )?;
     let manifest = serde_json::json!({
         "schema": MATERIAL_GENERATOR_SCHEMA,
         "tool": {
             "binary": status.binary.display().to_string(),
             "version": status.version,
+            "binary_sha256": pin.binary_sha256,
+            "determinism_class": pin.determinism_class,
             "license": status.license,
             "argv": result.argv,
         },

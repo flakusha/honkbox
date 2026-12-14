@@ -62,6 +62,7 @@ fn published_manifest_never_carries_host_paths() {
         warnings: Vec::new(),
         missing_required_maps: Vec::new(),
         bit_depth_unvalidated: Vec::new(),
+        sidecars: Vec::new(),
     };
 
     let (value, _) = publish_bundle(&dir, &manifest).expect("published manifest");

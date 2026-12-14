@@ -377,12 +377,22 @@ pub fn run(job: &SvgJob, cancel: &AtomicBool) -> Result<serde_json::Value, SvgGe
         }
         Err(error) => return Err(error),
     };
+    let pin = crate::sidecar_pin::pin_or(
+        job.kind.as_str(),
+        &status.binary,
+        &status.version,
+        SvgGeneratorError::Unavailable,
+        |reason| SvgGeneratorError::Process(format!("floating pin: {reason}")),
+        SvgGeneratorError::Io,
+    )?;
     let manifest = serde_json::json!({
         "schema": SVG_GENERATOR_SCHEMA,
         "engine": job.kind.as_str(),
         "tool": {
             "binary": status.binary.display().to_string(),
             "version": status.version,
+            "binary_sha256": pin.binary_sha256,
+            "determinism_class": pin.determinism_class,
             "license": status.license,
             "argv": result.argv,
         },

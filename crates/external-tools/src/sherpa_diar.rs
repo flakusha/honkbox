@@ -76,6 +76,14 @@ pub struct SherpaDiarization {
     pub speakers: Vec<String>,
     /// Speech spans, ordered by start time.
     pub turns: Vec<DiarSegment>,
+    /// sha256 of the adapter binary that produced the run (the immutable
+    /// pin; the adapter exposes no version flag, so `model_version` stays
+    /// the recorded version identity).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binary_sha256: Option<String>,
+    /// Always `contract` when a binary hash is recorded — never `bitexact`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub determinism_class: Option<String>,
 }
 
 /// Diarization failures (hand-rolled, no thiserror).
@@ -220,8 +228,16 @@ pub fn diarize(
             speakers.push(turn.speaker.clone());
         }
     }
+    let binary_sha256 = Some(crate::sidecar_pin::hash_binary_streaming(binary).map_err(
+        |error| match error {
+            crate::sidecar_pin::PinError::Io(reason) => SherpaDiarError::Io(reason),
+            other => SherpaDiarError::Io(other.to_string()),
+        },
+    )?);
     Ok(SherpaDiarization {
         engine_id: String::from(ENGINE_ID),
+        binary_sha256,
+        determinism_class: Some(crate::sidecar_pin::SIDECAR_DETERMINISM_CLASS.to_owned()),
         model_version,
         config_hash,
         duration_ms: turns.iter().map(|turn| turn.end_ms).max().unwrap_or(0),

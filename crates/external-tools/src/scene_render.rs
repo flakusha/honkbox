@@ -233,6 +233,9 @@ pub struct RenderLoop {
     warnings: Vec<String>,
     progress: Vec<ProgressEvent>,
     engine: Option<EnginePins>,
+    /// The Blender binary this loop executed, when it drove the process
+    /// itself; the replay record pins it (version + binary SHA-256).
+    pinned_bin: Option<PathBuf>,
     critic: Box<dyn Critic>,
     rendered_bytes: usize,
     retained: Vec<ReplayPart>,
@@ -267,6 +270,7 @@ impl RenderLoop {
             warnings: Vec::new(),
             progress: Vec::new(),
             engine: None,
+            pinned_bin: None,
             critic,
             rendered_bytes: 0,
             retained: Vec::new(),
@@ -395,6 +399,7 @@ impl RenderLoop {
         deadline: Duration,
         cancel: &AtomicBool,
     ) -> Result<(), RenderError> {
+        self.pinned_bin = Some(blender_bin.to_path_buf());
         while self.rounds.len() - 1 < MAX_ROUNDS {
             let index = self.rounds.len() - 1;
             let files = self.prepare(index)?;
@@ -507,7 +512,7 @@ impl RenderLoop {
     pub fn replay(&self) -> Result<Value, RenderError> {
         let engine = self.engine.as_ref().ok_or(RenderError::VersionDrift)?;
         let trace = crate::render_verify::replay(&self.retained, engine)?;
-        Ok(json!({
+        let mut record = json!({
             "schema": "render-loop/v1",
             "manifest_version": MANIFEST_VERSION,
             "engine": engine,
@@ -515,7 +520,19 @@ impl RenderLoop {
             "artifacts": self.artifacts.iter().map(|a| json!({
                 "name": a.name, "kind": a.kind, "bytes": a.bytes, "sha256": a.sha256,
             })).collect::<Vec<_>>(),
-        }))
+        });
+        if let Some(blender_bin) = &self.pinned_bin {
+            let pin = crate::sidecar_pin::pin_or(
+                "blender",
+                blender_bin,
+                &engine.blender_version,
+                |_| RenderError::Io("blender binary vanished".to_owned()),
+                |reason| RenderError::Io(format!("floating pin: {reason}")),
+                RenderError::Io,
+            )?;
+            record["tool_pin"] = json!(pin);
+        }
+        Ok(record)
     }
 }
 

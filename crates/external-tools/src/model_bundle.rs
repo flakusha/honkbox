@@ -238,6 +238,14 @@ pub fn validate(job: &ValidationJob, cancel: &AtomicBool) -> Result<Value, Valid
     if !version.ok() {
         return Err(ValidationError::Validator("version probe".to_owned()));
     }
+    let pin = crate::sidecar_pin::pin_or(
+        "gltf-transform",
+        &job.validator,
+        version.stdout.trim(),
+        ValidationError::Unavailable,
+        |reason| ValidationError::Validator(format!("floating validator pin: {reason}")),
+        ValidationError::Io,
+    )?;
     let mut commands = Vec::new();
     for (subcommand, args) in [
         ("inspect", vec!["--format".to_owned(), "json".to_owned()]),
@@ -281,6 +289,8 @@ pub fn validate(job: &ValidationJob, cancel: &AtomicBool) -> Result<Value, Valid
         "validator": {
             "binary": job.validator.display().to_string(),
             "version": version.stdout.trim(),
+            "binary_sha256": pin.binary_sha256,
+            "determinism_class": pin.determinism_class,
             "license": VALIDATOR_LICENSE,
             "commands": commands,
         },

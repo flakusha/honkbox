@@ -128,6 +128,11 @@ fn a_probed_binary_tiles_png_frames_and_records_argv_and_digests() {
     assert_eq!(manifest["schema"], CONTACT_SHEET_SCHEMA);
     assert_eq!(manifest["output"]["width"], 4);
     assert_eq!(manifest["output"]["height"], 4);
+    assert_eq!(manifest["tool"]["determinism_class"], "contract");
+    assert_eq!(
+        manifest["tool"]["binary_sha256"],
+        crate::sidecar_pin::hash_binary_streaming(&binary).expect("hash")
+    );
     assert!(
         manifest["tool"]["license"]
             .to_string()

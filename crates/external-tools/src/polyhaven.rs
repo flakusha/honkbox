@@ -215,19 +215,50 @@ pub fn fetch(request: &SeedFetch, cancel: &AtomicBool) -> Result<serde_json::Val
     }
     let target = dir.join(&final_name);
     std::fs::rename(&part, &target).map_err(|e| SeedError::Io(e.to_string()))?;
+    write_seed_manifest(
+        request,
+        &dir,
+        &final_name,
+        &version.stdout,
+        &result.argv,
+        bytes.len(),
+        &digest,
+    )
+}
+
+/// Pin curl and write the seed manifest (source, license, digests, tool pin).
+fn write_seed_manifest(
+    request: &SeedFetch,
+    dir: &Path,
+    final_name: &str,
+    version: &str,
+    argv: &[String],
+    byte_count: usize,
+    digest: &str,
+) -> Result<serde_json::Value, SeedError> {
+    let pin = crate::sidecar_pin::pin_or(
+        "curl",
+        &request.curl,
+        version.trim(),
+        SeedError::Unavailable,
+        |reason| SeedError::Fetch(format!("floating pin: {reason}")),
+        SeedError::Io,
+    )?;
     let manifest = serde_json::json!({
         "schema": SEED_SCHEMA,
         "id": request.entry.id,
         "kind": request.entry.kind,
         "source": { "url": request.entry.url, "license": ASSET_LICENSE },
         "artifact": {
-            "name": final_name, "bytes": bytes.len(), "sha256": digest,
+            "name": final_name, "bytes": byte_count, "sha256": digest,
         },
         "tool": {
             "binary": request.curl.display().to_string(),
-            "version": version.stdout.trim(),
+            "version": version.trim(),
+            "binary_sha256": pin.binary_sha256,
+            "determinism_class": pin.determinism_class,
             "license": CURL_LICENSE,
-            "argv": result.argv,
+            "argv": argv,
         },
         "license_note": "CC0 by upstream claim; operator/company remains responsible",
     });

@@ -178,6 +178,39 @@ fn a_successful_job_writes_a_manifest_with_hashes() {
     assert_eq!(manifest.progress.len(), 1);
     assert_eq!(manifest.progress[0].stage, "bake");
     assert!(dir.join("out/manifest.json").exists(), "manifest on disk");
+    let pin = manifest.sidecar.as_ref().expect("blender pin recorded");
+    assert_eq!(pin.tool, "blender");
+    assert_eq!(pin.version, "fake 1.0");
+    assert_eq!(pin.determinism_class, "contract");
+    assert_eq!(
+        pin.binary_sha256,
+        crate::sidecar_pin::hash_binary_streaming(&bin).expect("hash")
+    );
+}
+
+#[test]
+fn a_floating_blender_pin_is_refused_with_a_named_reject() {
+    let dir = scratch("floating-pin");
+    let artifact = dir.join("map.png");
+    std::fs::write(&artifact, png(32, 32)).expect("artifact");
+    let bin = fake_blender(
+        &dir,
+        &format!(
+            "#!/bin/sh\nresult=\"\"\nfor arg in \"$@\"; do result=\"$arg\"; done\n\
+             cat > \"$result\" <<JSON\n\
+             {{\"artifacts\": [{{\"path\": \"{}\", \"kind\": \"map\"}}], \
+             \"warnings\": [], \"cancelled\": false, \"blender_version\": \"nightly\"}}\n\
+             JSON\n",
+            artifact.display()
+        ),
+    );
+    let job = job_for(&dir);
+    let error =
+        run(&job, &bin, Duration::from_secs(5), &AtomicBool::new(false)).expect_err("floating");
+    assert!(
+        matches!(error, AssetError::Failed(ref reason) if reason.contains("floating blender pin")),
+        "{error}"
+    );
 }
 
 #[test]

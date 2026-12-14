@@ -5,7 +5,7 @@
 
 <!-- markdownlint-disable MD013 MD034 -->
 
-Status: proposed
+Status: in-progress
 Priority: P1
 Epic: epic-external-tools
 Owner: unassigned
@@ -33,12 +33,71 @@ sidecar.
 
 ## Acceptance criteria
 
-- [ ] Every adopted sidecar's exact version and binary sha256 appear in the job manifest beside the artifact.
-- [ ] The pinned unit is an immutable artefact; a floating tag is refused.
-- [ ] No sidecar becomes a CI dependency: a test needing one is `#[ignore]`d or tool-probe-gated.
-- [ ] A sidecar failure maps onto an existing named reject code, not a new taxonomy.
-- [ ] No `bitexact` claim is made for any sidecar path (`contract` at most).
-- [ ] No new sidecar is adopted — in particular not gltfpack or meshoptimizer.
+- [x] Every adopted sidecar's exact version and binary sha256 appear in the job manifest beside the artifact.
+- [x] The pinned unit is an immutable artefact; a floating tag is refused.
+- [x] No sidecar becomes a CI dependency: a test needing one is `#[ignore]`d or tool-probe-gated.
+- [x] A sidecar failure maps onto an existing named reject code, not a new taxonomy.
+- [x] No `bitexact` claim is made for any sidecar path (`contract` at most).
+- [x] No new sidecar is adopted — in particular not gltfpack or meshoptimizer.
+
+## Verified (2026-12-14)
+
+Branch `feat/sidecar-pin-digest-manifest-2026-12-14` (worktree
+`tree/feat-sidecar-pin-digest-manifest-2026-12-14`, cut from master `46cb0922`).
+New module `crates/external-tools/src/sidecar_pin.rs` (re-exported from `lib.rs`):
+`SidecarPin` (`tool`, `version`, `binary_sha256`, `determinism_class`), `PinError`
+(`Unavailable` / `FloatingPin` / `Io`), `pin_sidecar`, `pin_or` (maps a pin failure
+onto the caller's existing error taxonomy), `validate_immutable_version`,
+`resolve_binary` (explicit path canonicalized, bare name via `PATH`),
+`hash_binary_streaming` (64 KiB chunks, never `fs::read` on a 300 MB binary), and
+`SIDECAR_DETERMINISM_CLASS = "contract"`.
+
+Adopted sidecars pinned (all in `crates/external-tools/src/`):
+
+- `model_bundle.rs` — `gltf-transform` → `validation.json` `validator.{version,binary_sha256,determinism_class}`
+- `blender_assets.rs` — `blender` → `AssetManifest.sidecar` + `BakeManifest.sidecar` (`Option<SidecarPin>`, serde default/skip)
+- `texture_postprocess.rs` — `oiiotool` + `maketx` → `PostprocessManifest.sidecars: Vec<SidecarPin>`
+- `imagemagick.rs` — `imagemagick` → contact-sheet sidecar `tool.*`
+- `external_edit.rs` — `ffmpeg` → `edit-sidecar.json` `tool.*`
+- `external_upscale.rs` — `real-esrgan` / `waifu2x` → upscale sidecar `tool.*`
+- `material_generator.rs` — `material-maker` → material sidecar `tool.*`
+- `splat_turntable.rs` — `vkgs` → `tool.*`; `ffmpeg` pack step best effort → `pack.*` (never a CI dep)
+- `svg_generator.rs` — `potrace` → svg sidecar `tool.*`
+- `scene_render.rs` — `blender` → replay record `tool_pin` (loop-driven runs)
+- `sherpa_diar.rs` — adapter binary `binary_sha256` + `determinism_class` (no version flag on the adapter; `model_version` stays the recorded version identity)
+- `polyhaven.rs` — `curl` → seed manifest `tool.*`
+- `blender_rigging.rs` — `blender` → rig `manifest.json` `tool.*`
+
+Checked, deliberately not pinned: `openscad.rs` and `shader_validate.rs` probe
+only and write no manifest/sidecar; `critique.rs` `EnginePins` keeps its closed
+schema untouched; `blender_addons.rs` reads Blender's own add-on manifests and
+writes none. No new sidecar adopted (gltfpack/meshoptimizer stay research-only);
+`model_bundle.rs` `DENIED_BY_DEFAULT` untouched; no new dependencies.
+
+Gates (worktree-local `target/`, all `env -u CARGO_TARGET_DIR`):
+
+- `cargo fmt --all -- --check` — exit 0
+- `cargo test --locked -p honkbox-external-tools` — exit 0: lib 217 passed /
+  0 failed / 13 ignored, integration `scene_spec` 5 passed / 0 failed (new
+  deterministic fake-binary tests: `SidecarPin` unit tests incl. symlink
+  resolution, byte-flip digest change, floating-tag refusals, `pin_or` mapping;
+  per-module assertions that the real fake-binary SHA-256 and
+  `determinism_class: "contract"` appear in the manifest; floating-pin refusal
+  tests in `model_bundle` (`ValidationError::Validator`) and `blender_assets`
+  (`AssetError::Failed`))
+- `cargo clippy --locked -p honkbox-external-tools --all-targets -- -D warnings` — exit 0
+- `bun run size` — exit 0 (`sidecar_pin.rs` 200 lines)
+- `bun run plan:index:validate` — exit 0 (34 epics / 539 tickets)
+- `cargo check --locked -p honkbox-server --no-default-features --test blender_jobs` — exit 0
+
+Server fallout: three struct literals updated (`sidecar: None` /
+`sidecars: Vec::new()`): `crates/server/src/routes/blender_exec/tests.rs` (2×
+`AssetManifest`), `crates/server/src/routes/texture_postprocess/tests.rs` (1×
+`PostprocessManifest`). `bun run test:server` was NOT run (heavy); the ticket
+stays `in-progress` until `cargo test --locked -p honkbox-server --test
+blender_jobs` and `bun run test:server` confirm green on the merged tree. No
+`BlenderJobCompletion` DTO change was needed: the manifests' new fields are
+additive and serde-skipped when absent.
 
 ## Non-goals
 

@@ -274,6 +274,10 @@ pub struct AssetManifest {
     pub warnings: Vec<String>,
     /// The progress events the recipe reported.
     pub progress: Vec<ProgressEvent>,
+    /// The Blender binary pin (exact version + binary SHA-256, class
+    /// `contract`), recorded when the runner knew the binary path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sidecar: Option<crate::sidecar_pin::SidecarPin>,
 }
 
 /// The bake pass a contract pins. CPU Cycles with one sample and no denoising
@@ -412,6 +416,10 @@ pub struct BakeManifest {
     pub blender_version: String,
     /// Every emitted map and thumbnail, with role and dimensions.
     pub artifacts: Vec<BakeArtifact>,
+    /// The Blender binary pin (exact version + binary SHA-256, class
+    /// `contract`), recorded when the runner knew the binary path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sidecar: Option<crate::sidecar_pin::SidecarPin>,
 }
 
 /// Why an asset job did not finish.
@@ -765,6 +773,7 @@ pub fn build_bake_manifest(
         contract: contract.clone(),
         blender_version: result.blender_version,
         artifacts,
+        sidecar: None,
     })
 }
 
@@ -851,10 +860,19 @@ fn run_recipe(
         return Err(AssetError::Failed(tail(&stderr, 40)));
     }
     let contract = plan_bake(job, blender_bin, &files)?;
-    Ok((
-        build_manifest(job, &files.result, &stdout)?,
-        build_bake_manifest(&contract, &files.result)?,
-    ))
+    let mut asset = build_manifest(job, &files.result, &stdout)?;
+    let mut bake = build_bake_manifest(&contract, &files.result)?;
+    let pin = crate::sidecar_pin::pin_or(
+        "blender",
+        blender_bin,
+        &asset.blender_version,
+        |_| AssetError::NotInstalled,
+        |reason| AssetError::Failed(format!("floating blender pin: {reason}")),
+        |reason| AssetError::Failed(format!("blender pin: {reason}")),
+    )?;
+    asset.sidecar = Some(pin.clone());
+    bake.sidecar = Some(pin);
+    Ok((asset, bake))
 }
 
 /// Wait for Blender, delivering a cancel request as a marker file.
@@ -927,6 +945,7 @@ pub fn build_manifest(
         artifacts,
         warnings: result.warnings,
         progress: parse_progress(stdout),
+        sidecar: None,
     })
 }
 

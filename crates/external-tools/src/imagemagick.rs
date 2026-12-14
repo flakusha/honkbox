@@ -297,11 +297,21 @@ pub fn run(
             "sha256": sha256_hex(&bytes),
         }));
     }
+    let pin = crate::sidecar_pin::pin_or(
+        "imagemagick",
+        &status.binary,
+        &status.version,
+        ImagemagickError::Unavailable,
+        |reason| ImagemagickError::Process(format!("floating pin: {reason}")),
+        ImagemagickError::Io,
+    )?;
     let manifest = serde_json::json!({
         "schema": CONTACT_SHEET_SCHEMA,
         "tool": {
             "binary": status.binary.display().to_string(),
             "version": status.version,
+            "binary_sha256": pin.binary_sha256,
+            "determinism_class": pin.determinism_class,
             "license": status.license,
             "argv": result.argv,
         },

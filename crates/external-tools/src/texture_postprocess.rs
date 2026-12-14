@@ -207,6 +207,10 @@ pub struct PostprocessManifest {
     /// Roles whose bit depth the probe could not assert. Never claim a depth
     /// check succeeded for these.
     pub bit_depth_unvalidated: Vec<MapRole>,
+    /// One immutable pin per sidecar binary (`oiiotool`, then `maketx`):
+    /// exact version, binary SHA-256, determinism class `contract`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sidecars: Vec<crate::sidecar_pin::SidecarPin>,
 }
 
 /// Why a post-process job did not finish.
@@ -386,6 +390,23 @@ pub fn run(
 
     let orm_pack = pack_orm(job, oiiotool, maketx, timeout, &mut commands, &mut warnings)?;
 
+    // Both binaries were probed above, so a pin can only fail on a floating
+    // version string or on hashing IO — both are named rejects, never silent.
+    let pin = |name: &str, binary: &Path, version: &str| {
+        crate::sidecar_pin::pin_or(
+            name,
+            binary,
+            version,
+            |name| PostprocessError::ToolFailed(format!("binary vanished: {name}")),
+            |reason| PostprocessError::InvalidJob(format!("floating pin: {reason}")),
+            PostprocessError::Io,
+        )
+    };
+    let sidecars = vec![
+        pin("oiiotool", oiiotool, &tool.oiiotool_version)?,
+        pin("maketx", maketx, &tool.maketx_version)?,
+    ];
+
     let manifest = PostprocessManifest {
         manifest: MANIFEST_VERSION,
         oiiotool_version: tool.oiiotool_version,
@@ -397,6 +418,7 @@ pub fn run(
         warnings,
         missing_required_maps: missing,
         bit_depth_unvalidated,
+        sidecars,
     };
     let raw = serde_json::to_vec_pretty(&manifest)
         .map_err(|e| PostprocessError::Io(format!("cannot encode the sidecar: {e}")))?;

@@ -273,6 +273,61 @@ pub fn run(job: &SplatJob, cancel: &std::sync::atomic::AtomicBool) -> Result<Val
         )));
     }
     let records = check_frames(job, &frames)?;
+    let (_webp, webp_bytes, packed_argv) = pack_webp(job, cancel)?;
+    let vkgs_pin = crate::sidecar_pin::pin_or(
+        "vkgs",
+        &job.binary,
+        rendered.stdout.lines().next().unwrap_or_default(),
+        SplatError::Unavailable,
+        |reason| SplatError::Process(format!("floating pin: {reason}")),
+        SplatError::Io,
+    )?;
+    let mut manifest = json!({
+        "schema": MANIFEST_SCHEMA,
+        "input": {
+            "ply": job.ply.file_name().and_then(|n| n.to_str()).unwrap_or_default(),
+            "sha256": sha256_hex(&std::fs::read(&job.ply).map_err(|e| SplatError::Io(e.to_string()))?),
+        },
+        "tool": {
+            "binary": job.binary.display().to_string(),
+            "version": rendered.stdout.lines().next().unwrap_or_default(),
+            "binary_sha256": vkgs_pin.binary_sha256,
+            "determinism_class": vkgs_pin.determinism_class,
+            "license": VKGS_LICENSE,
+            "argv": rendered.argv,
+        },
+        "pack": {
+            "binary": job.ffmpeg.display().to_string(),
+            "license": FFMPEG_LICENSE,
+            "argv": packed_argv,
+        },
+        "frames": records,
+        "turntable": {
+            "name": "output_turntable.webp",
+            "sha256": sha256_hex(&webp_bytes),
+            "bytes": webp_bytes.len(),
+        },
+        "progress": { "frames": frames.len(), "total": frames.len() },
+    });
+    // The pack step reuses the shared FFmpeg sidecar pin (`external_edit`
+    // records it for concat renders); record it here whenever the packer
+    // proves an immutable version, without making FFmpeg a CI dependency.
+    pin_pack_step(&mut manifest, &job.ffmpeg);
+    let path = job.output_dir.join("manifest.json");
+    std::fs::write(
+        &path,
+        serde_json::to_vec_pretty(&manifest).expect("manifest serializes"),
+    )
+    .map_err(|e| SplatError::Io(e.to_string()))?;
+    Ok(manifest)
+}
+
+/// Encode the rendered frames into the turntable WebP under the supervisor
+/// and verify the container header.
+fn pack_webp(
+    job: &SplatJob,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<(PathBuf, Vec<u8>, Vec<String>), SplatError> {
     let webp = job.output_dir.join("output_turntable.webp");
     let pack_args = vec![
         "-y".to_owned(),
@@ -304,38 +359,31 @@ pub fn run(job: &SplatJob, cancel: &std::sync::atomic::AtomicBool) -> Result<Val
     if webp_bytes.len() < 12 || &webp_bytes[..4] != b"RIFF" || &webp_bytes[8..12] != b"WEBP" {
         return Err(SplatError::Frames("output_turntable.webp".to_owned()));
     }
-    let manifest = json!({
-        "schema": MANIFEST_SCHEMA,
-        "input": {
-            "ply": job.ply.file_name().and_then(|n| n.to_str()).unwrap_or_default(),
-            "sha256": sha256_hex(&std::fs::read(&job.ply).map_err(|e| SplatError::Io(e.to_string()))?),
-        },
-        "tool": {
-            "binary": job.binary.display().to_string(),
-            "version": rendered.stdout.lines().next().unwrap_or_default(),
-            "license": VKGS_LICENSE,
-            "argv": rendered.argv,
-        },
-        "pack": {
-            "binary": job.ffmpeg.display().to_string(),
-            "license": FFMPEG_LICENSE,
-            "argv": packed.argv,
-        },
-        "frames": records,
-        "turntable": {
-            "name": "output_turntable.webp",
-            "sha256": sha256_hex(&webp_bytes),
-            "bytes": webp_bytes.len(),
-        },
-        "progress": { "frames": frames.len(), "total": frames.len() },
-    });
-    let path = job.output_dir.join("manifest.json");
-    std::fs::write(
-        &path,
-        serde_json::to_vec_pretty(&manifest).expect("manifest serializes"),
-    )
-    .map_err(|e| SplatError::Io(e.to_string()))?;
-    Ok(manifest)
+    Ok((webp, webp_bytes, packed.argv))
+}
+
+/// Pin the `FFmpeg` pack step into the manifest whenever the packer proves an
+/// immutable version (exact version + binary SHA-256, class `contract`).
+/// Best effort by design: `FFmpeg` stays a runtime dependency, never a CI one.
+fn pin_pack_step(manifest: &mut Value, ffmpeg: &Path) {
+    let Ok(version) = crate::probe_version(ffmpeg, std::time::Duration::from_secs(15)) else {
+        return;
+    };
+    let Ok(pin) = crate::sidecar_pin::pin_or(
+        "ffmpeg",
+        ffmpeg,
+        version.trim(),
+        |reason| reason,
+        |reason| reason,
+        |reason| reason,
+    ) else {
+        return;
+    };
+    if let Some(pack) = manifest.get_mut("pack").and_then(Value::as_object_mut) {
+        pack.insert("version".into(), version.trim().into());
+        pack.insert("binary_sha256".into(), pin.binary_sha256.into());
+        pack.insert("determinism_class".into(), pin.determinism_class.into());
+    }
 }
 
 /// Check count, PNG header, exact dimensions and per-frame digest.

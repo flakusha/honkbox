@@ -200,11 +200,21 @@ pub fn run(job: &ConcatJob, cancel: &AtomicBool) -> Result<serde_json::Value, Ed
             "sha256": sha256_hex(&content),
         }));
     }
+    let pin = crate::sidecar_pin::pin_or(
+        "ffmpeg",
+        &job.binary,
+        &version,
+        EditError::Unavailable,
+        |reason| EditError::Process(format!("floating pin: {reason}")),
+        EditError::Io,
+    )?;
     let sidecar = serde_json::json!({
         "schema": EDIT_SCHEMA,
         "tool": {
             "binary": job.binary.display().to_string(),
             "version": version,
+            "binary_sha256": pin.binary_sha256,
+            "determinism_class": pin.determinism_class,
             "license": FFMPEG_LICENSE,
             "argv": executed.argv,
         },

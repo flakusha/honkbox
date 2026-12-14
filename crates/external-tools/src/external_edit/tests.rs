@@ -56,6 +56,11 @@ fn a_concat_render_records_binary_version_license_and_argv() {
     let sidecar = run(&job, &AtomicBool::new(false)).expect("concat render");
     assert_eq!(sidecar["schema"], EDIT_SCHEMA);
     assert_eq!(sidecar["tool"]["version"], "ffmpeg version 7.0-test");
+    assert_eq!(sidecar["tool"]["determinism_class"], "contract");
+    assert_eq!(
+        sidecar["tool"]["binary_sha256"],
+        crate::sidecar_pin::hash_binary_streaming(&job.binary).expect("hash")
+    );
     assert!(sidecar["tool"]["license"].to_string().contains("LGPL"));
     assert!(sidecar["tool"]["argv"].to_string().contains("-f"));
     assert_eq!(

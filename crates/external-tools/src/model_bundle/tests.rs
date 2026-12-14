@@ -77,12 +77,41 @@ fn a_baseline_bundle_validates_and_records_the_sidecar() {
     assert_eq!(sidecar["schema"], VALIDATION_SCHEMA);
     assert_eq!(sidecar["ready"], true);
     assert_eq!(sidecar["validator"]["license"], VALIDATOR_LICENSE);
+    assert_eq!(sidecar["validator"]["version"], "gltf-transform 4.2.0");
+    assert_eq!(sidecar["validator"]["determinism_class"], "contract");
+    assert_eq!(
+        sidecar["validator"]["binary_sha256"],
+        crate::sidecar_pin::hash_binary_streaming(&job.validator).expect("hash")
+    );
     assert!(
         sidecar["validator"]["commands"]
             .as_array()
             .is_some_and(|a| a.len() == 2)
     );
     assert!(job.bundle_dir.join("validation.json").is_file());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_floating_validator_pin_is_refused_with_a_named_reject() {
+    use std::os::unix::fs::PermissionsExt;
+    let binary = {
+        let root = dir("floating");
+        let bin = root.join("gltf-transform-nightly");
+        std::fs::write(
+            &bin,
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo latest; exit 0; fi\necho []\n",
+        )
+        .expect("fake validator");
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        bin
+    };
+    let job = bundle("floating", &[], binary);
+    let error = validate(&job, &AtomicBool::new(false)).expect_err("floating pin");
+    assert!(
+        matches!(error, ValidationError::Validator(_)),
+        "floating pin must land on the existing validator reject, got {error}"
+    );
 }
 
 #[test]

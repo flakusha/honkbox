@@ -273,12 +273,22 @@ pub fn run(job: &UpscaleJob, cancel: &AtomicBool) -> Result<serde_json::Value, U
     if png_dimensions(&bytes) != Some((out_w, out_h)) {
         return Err(UpscaleError::Output("dimensions".to_owned()));
     }
+    let pin = crate::sidecar_pin::pin_or(
+        job.kind.as_str(),
+        &status.binary,
+        &status.version,
+        UpscaleError::Unavailable,
+        |reason| UpscaleError::Process(format!("floating pin: {reason}")),
+        UpscaleError::Io,
+    )?;
     let manifest = serde_json::json!({
         "schema": UPSCALE_SCHEMA,
         "engine": job.kind.as_str(),
         "tool": {
             "binary": status.binary.display().to_string(),
             "version": status.version,
+            "binary_sha256": pin.binary_sha256,
+            "determinism_class": pin.determinism_class,
             "license": status.license,
             "argv": result.argv,
         },
