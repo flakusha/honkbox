@@ -40,9 +40,13 @@ pub(super) const SPZ_MAX_RATIO: u64 = 1024;
 /// Minimum honest bytes per point (the reference's `kMinBytesPerPoint`):
 /// the positions stream alone is 3 components × 3 bytes.
 pub(super) const SPZ_MIN_BYTES_PER_POINT: u64 = 9;
-/// Minimum legacy gzip envelope: the fixed 10-byte gzip header plus the
-/// 8-byte deflate trailer — anything shorter is cut short.
-pub(super) const SPZ_GZIP_MIN_BYTES: usize = 18;
+/// The Adobe coordinate-system extension type (0xADBE0003): its payload
+/// names the coordinate system the data is stored in.
+pub(super) const SPZ_COORD_EXT_TYPE: u32 = 0xADBE_0003;
+/// The v4 header flag that announces an extension zone (the reference's
+/// `FlagHasExtensions` == 0x2): without it the bytes between the header
+/// and the table of contents carry no extension records.
+pub(super) const SPZ_FLAG_HAS_EXTENSIONS: u8 = 0x02;
 /// The splat record stride (antimatter15/PlayCanvas layout), in bytes.
 pub(super) const SPLAT_RECORD_BYTES: u64 = 32;
 /// PLY header bound: a legitimate PLY header is a few hundred bytes; the
@@ -61,14 +65,36 @@ pub(crate) struct ValidatedModel {
     pub format: &'static str,
     /// Format version when the header carries one: GLB version (always 2
     /// here), PLY format version (1), SPZ NGSP version (4). `None` for
-    /// headerless splat records and gzip-wrapped legacy SPZ (the header is
-    /// inside the compressed stream).
+    /// headerless splat records (gzip-wrapped legacy SPZ is refused before
+    /// this record is built).
     pub format_version: Option<u32>,
     /// Lowercase-hex SHA-256 of the validated bytes (the established
     /// per-module digest form).
     pub sha256: String,
     /// Artifact size in bytes.
     pub size: u64,
+    /// What the container's header says about its splat payload. Reported
+    /// as FIELDS, never as a new rejection code: the accept/reject set is
+    /// unchanged by them.
+    pub splat: SplatFacts,
+}
+
+/// What a splat container's header says about its payload: the point
+/// count, the spherical-harmonic degree and the coordinate system. Every
+/// field is optional — a container that does not carry the information
+/// reports `None` rather than a guess.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct SplatFacts {
+    /// The number of points (gaussians) the container declares.
+    pub point_count: Option<u32>,
+    /// The spherical-harmonic degree the payload is quantized for.
+    pub sh_degree: Option<u8>,
+    /// The coordinate system the payload is stored in ("rub" for the
+    /// reference's default, or the name the coordinate extension carries).
+    pub coordinate_system: Option<&'static str>,
+    /// The family that coordinate system belongs to: "standard" or
+    /// "rotated" (the reference's two coordinate families).
+    pub coordinate_family: Option<&'static str>,
 }
 
 /// Structured rejection with a stable named code — the gate's whole
@@ -106,6 +132,15 @@ pub(crate) enum ModelReject {
         /// The declared or actual size.
         found: u64,
     },
+    /// The bytes are a valid instance of a supported format, but of a
+    /// VARIANT this gate does not decode: the legacy gzip-wrapped SPZ,
+    /// whose header lives inside the compressed stream.
+    UnsupportedVariant {
+        /// Canonical name of the format ("spz").
+        format: &'static str,
+        /// Why this variant is not handled here.
+        detail: String,
+    },
 }
 
 impl ModelReject {
@@ -117,6 +152,7 @@ impl ModelReject {
             Self::HeaderInvalid { .. } => "model_header_invalid",
             Self::Truncated { .. } => "model_truncated",
             Self::TooLarge { .. } => "model_too_large",
+            Self::UnsupportedVariant { .. } => "model_unsupported_variant",
         }
     }
 
@@ -142,6 +178,9 @@ impl ModelReject {
             }
             Self::TooLarge { limit, found } => {
                 format!("the model declares or holds {found}, exceeding the limit of {limit}")
+            }
+            Self::UnsupportedVariant { format, detail } => {
+                format!("the {format} container is an unsupported variant: {detail}")
             }
         }
     }
@@ -190,9 +229,9 @@ fn validate_export_format(
     {
         return Err(ModelReject::TooLarge { limit, found: size });
     }
-    let format_version = match row.name {
-        "glb" => validate_glb_artifact(bytes, row)?,
-        "ply" => validate_ply(bytes, row)?,
+    let (format_version, splat) = match row.name {
+        "glb" => (validate_glb_artifact(bytes, row)?, SplatFacts::default()),
+        "ply" => (validate_ply(bytes, row)?, SplatFacts::default()),
         "splat" => validate_splat(bytes, row)?,
         "spz" => validate_spz(bytes, row)?,
         // Locked: `model_export` rows are exactly these four (the
@@ -204,6 +243,7 @@ fn validate_export_format(
         format_version,
         sha256: sha256_hex(bytes),
         size,
+        splat,
     })
 }
 

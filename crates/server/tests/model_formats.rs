@@ -415,17 +415,70 @@ fn spz_ngsp_headers_are_validated() {
 }
 
 #[test]
-fn spz_legacy_gzip_envelope_is_minimal_and_honest() {
-    // Legacy v1–3: validation stops at the gzip envelope; no format
-    // version is claimed because the header is inside the stream.
-    let bytes = spz_gzip(64);
-    let validated = validate_model(&bytes, "spz").expect("a gzip envelope passes minimally");
+fn spz_v4_ngsp_reports_facts_as_fields() {
+    // A v4 NGSP header is accepted and reports point count, SH degree
+    // and coordinate family as fields (no new reject codes).
+    let mut bytes = spz_ngsp(2);
+    bytes[12] = 3; // shDegree
+    let validated = validate_model(&bytes, "spz").expect("a sane NGSP v4 header passes");
     assert_eq!(validated.format, "spz");
-    assert_eq!(validated.format_version, None);
+    assert_eq!(validated.format_version, Some(4));
+    assert_eq!(validated.splat.point_count, Some(2));
+    assert_eq!(validated.splat.sh_degree, Some(3));
+    assert_eq!(validated.splat.coordinate_system, Some("rub"));
+    assert_eq!(validated.splat.coordinate_family, Some("standard"));
 
-    // Envelope cut short.
-    let err = validate_model(&spz_gzip(12), "spz").expect_err("envelope truncated");
-    assert_eq!(err.code(), "model_truncated");
+    // A coordinate-system extension (Adobe 0xADBE0003) names the stored
+    // system and its family; value 9 = LFD (1-based) which is in the
+    // rotated family in the reference ordering.
+    let mut ext = spz_ngsp(7);
+    ext[12] = 2; // shDegree
+    ext[14] = 0x02; // flags: FlagHasExtensions
+    ext[16..20].copy_from_slice(&44u32.to_le_bytes()); // toc just past the extension record
+    // extension record: type, length=4, value=9 (LFD, rotated)
+    ext.extend_from_slice(&0xADBE_0003u32.to_le_bytes());
+    ext.extend_from_slice(&4u32.to_le_bytes());
+    ext.extend_from_slice(&9u32.to_le_bytes());
+    let validated = validate_model(&ext, "spz").expect("v4 with coord extension passes");
+    assert_eq!(validated.format_version, Some(4));
+    assert_eq!(validated.splat.point_count, Some(7));
+    assert_eq!(validated.splat.sh_degree, Some(2));
+    assert_eq!(validated.splat.coordinate_system, Some("lfd"));
+    assert_eq!(validated.splat.coordinate_family, Some("rotated"));
+
+    // Without the header's extension flag the zone is not extension
+    // records: the default coordinate system applies even though the bytes
+    // would parse as one.
+    let mut unannounced = ext.clone();
+    unannounced[14] = 0; // no FlagHasExtensions
+    let validated = validate_model(&unannounced, "spz").expect("v4 without the flag passes");
+    assert_eq!(validated.splat.coordinate_system, Some("rub"));
+}
+
+#[test]
+fn spz_legacy_gzip_envelope_is_refused_explicitly() {
+    // Legacy v1–v3 gzip-wrapped SPZ is refused explicitly: the header
+    // lives inside the compressed stream and this slice does not decode
+    // it (nianticlabs/spz licence unresolved; no sidecar adopted).
+    let bytes = spz_gzip(64);
+    let err = validate_model(&bytes, "spz").expect_err("legacy gzip SPZ is refused");
+    assert_eq!(err.code(), "model_unsupported_variant");
+    assert!(
+        matches!(err, ModelReject::UnsupportedVariant { format: "spz", .. }),
+        "got {err:?}"
+    );
+    assert!(
+        err.detail()
+            .contains("legacy gzip-wrapped SPZ v1-v3 envelope not decoded in this slice"),
+        "got {:?}",
+        err.detail()
+    );
+
+    // A truncated gzip-looking envelope is still a gzip-wrapped legacy
+    // envelope: refused explicitly (not misreported as truncation of a
+    // supported variant).
+    let err = validate_model(&spz_gzip(12), "spz").expect_err("short gzip envelope is refused");
+    assert_eq!(err.code(), "model_unsupported_variant");
 
     // Neither NGSP nor gzip: named invalid.
     let err = validate_model(b"not an spz container at all", "spz")
