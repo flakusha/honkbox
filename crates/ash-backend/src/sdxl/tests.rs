@@ -120,6 +120,16 @@ fn full_header_is_ready_with_expected_shapes() {
 }
 
 #[test]
+fn readiness_marker_is_inspection_only() {
+    let path = fixture(&full_entries());
+    let (_, ready) = inspect_sdxl_checkpoint(&path.0).expect("inspect");
+    assert_eq!(
+        crate::readiness::sdxl_marker(&ready),
+        "readiness: family=sdxl header=accepted keys=subset-audit-pass execution=inspection-only"
+    );
+}
+
+#[test]
 fn missing_unet_key_is_a_named_error() {
     let mut entries = full_entries();
     entries.retain(|(key, _)| key.as_str() != UNET_ENTRY);
@@ -145,6 +155,10 @@ fn missing_clip_g_key_reports_not_ready() {
             .clip_missing
             .iter()
             .any(|m| m.contains(CLIP_G_KEYS[0].0))
+    );
+    assert_eq!(
+        crate::readiness::sdxl_marker(&ready),
+        "readiness: family=sdxl header=accepted keys=subset-audit-incomplete execution=inspection-only"
     );
 }
 

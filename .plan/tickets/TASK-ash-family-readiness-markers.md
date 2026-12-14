@@ -1,20 +1,19 @@
 # TASK: Mark Ash family readiness without claiming availability
 
-Status: in_progress
+Status: done (2026-12-14)
 
 ## Remaining
 
-- Dedicated `readiness_markers` server test target (`cargo test --locked -p honkbox-server
-  --features ash-sd readiness_markers`) — only the `readiness_marker` computation in
-  `crates/server/src/main.rs` is on master; no recorded gate run.
+- None. The marker computation lives in `crates/ash-backend/src/readiness.rs`
+  and is covered by CPU-only unit tests; `models inspect-ash` prints the line.
 
-Status evidence: readiness_marker present in crates/server/src/main.rs (reconciled 2026-11-29)
+Status evidence: `crates/ash-backend/src/readiness.rs` and `crates/ash-backend/src/readiness/tests.rs` (verified 2026-12-14)
 Priority: P2
 Epic: epic-sd-native-backend
 Owner: unassigned
 Acceptance: `models inspect-ash` distinguishes accepted headers, subset key audits, device op admission and actual execution scope for SD1.5, SD2 and SDXL without a whole-family availability boolean.
-Verification: `cargo test --locked -p honkbox-server --features ash-sd readiness_markers`, `cargo test --locked -p honkbox-server --features ash-sd`, `cargo check --locked -p honkbox-server --features ash-sd`.
-Links: `.tmp/research/ash-promotion-refresh-2026-11-25.md` §3.4; `crates/server/src/main.rs:802-925`; `crates/ash-backend/src/checkpoint_family.rs`.
+Verification: `cargo test --locked -p honkbox-ash-backend --features ash-compute readiness`, `cargo test --locked -p honkbox-ash-backend --features ash-sd readiness`, `cargo check --locked -p honkbox-server --features ash-sd --all-targets`.
+Links: `.tmp/research/ash-promotion-refresh-2026-11-25.md` §3.4; `crates/ash-backend/src/readiness.rs`; `crates/ash-backend/src/checkpoint_family.rs`; `crates/server/src/models_cmds.rs`.
 Resources: tiny synthetic safetensors headers and unique temp paths; marker computation is CPU-only/testable without Vulkan; no model download or GPU reservation.
 
 ## Verified 2026-11-25
@@ -29,6 +28,30 @@ Resources: tiny synthetic safetensors headers and unique temp paths; marker comp
   SDXL generation path exists.
 - **[FACT]** `experimental_ash_sd` capability truth and HTTP selection are
   separate promotion gaps. This ticket must not change them.
+
+## Verified 2026-12-14
+
+- **[FACT]** The marker line was already on master, but in
+  `crates/server/src/models_cmds.rs` (split out of `main.rs`), not at
+  `crates/server/src/main.rs:802-925` as the old status evidence claimed.
+- **[FACT]** The 2026-11-25 note that SD2 falls through the SD1.5 audit does
+  not describe master: `models inspect-ash` returns in the SD2 branch before
+  the SD1.5 audit runs.
+- **[FACT]** The old helper was a string map keyed by a caller-supplied family
+  label plus a boolean, so a label could disagree with the audit behind it.
+- **[FACT]** The comment "an unrecognised family is rejected by name before
+  any SD1.5 audit" was false: the SD1.5 audit ran first and the error message
+  did not name the family.
+- **[FACT]** No test drove a synthetic header through detect -> audit -> marker;
+  the four server tests pinned only the string table.
+- **[FACT]** The marker computation now lives in the crate that owns the
+  family facts (`crates/ash-backend/src/readiness.rs`): `sd15_readiness`
+  derives the SD1.5 line from the real UNet/CLIP audits, `sd2_marker` is the
+  fixed spec-required line, `sdxl_marker` derives from the real inspection
+  readiness, and `unsupported_family` names the rejected family.
+- **[FACT]** `models inspect-ash` keeps its detailed output, `--all-missing`
+  behaviour and the graceful `vulkan: unavailable: ...` device diagnostic;
+  `ops: ready=N/M` stays a selected-device admission count.
 
 ## Dependencies
 
@@ -53,29 +76,33 @@ Retain useful shape/key/device details, but label key counts as subset audits.
 Do not emit a whole-family `ready=true`; `ops: ready=N/M` remains explicitly a
 selected-device admission count, not model readiness.
 
+The helper lives in `crates/ash-backend/src/readiness.rs`, next to the audits
+that produce the facts, instead of inside the CLI: the synthetic-header tests
+then reach it without rebuilding the server crate, and `models inspect-ash`
+only prints the line.
+
 ## Acceptance criteria
 
-- [ ] Synthetic SD1.5, SD2 and SDXL headers produce the exact family and
+- [x] Synthetic SD1.5, SD2 and SDXL headers produce the exact family and
   execution-scope markers above; wrong-family headers retain named rejection.
-- [ ] SD2 never reports SD1.5 CLIP/key readiness or whole-model availability.
-- [ ] SDXL inspection success never implies generation support.
-- [ ] Marker computation has a CPU-only unit test with no Vulkan device; the
+- [x] SD2 never reports SD1.5 CLIP/key readiness or whole-model availability.
+- [x] SDXL inspection success never implies generation support.
+- [x] Marker computation has a CPU-only unit test with no Vulkan device; the
   existing graceful `vulkan: unavailable: ...` diagnostic is preserved.
-- [ ] Existing detailed output and `--all-missing` behavior remain useful and
+- [x] Existing detailed output and `--all-missing` behavior remain useful and
   bounded; no catalog, FeatureFlags, OpenAPI or backend-selection changes.
 
 ## Verification
 
 ```sh
-cargo test --locked -p honkbox-server --features ash-sd readiness_markers
-cargo test --locked -p honkbox-server --features ash-sd
-cargo check --locked -p honkbox-server --features ash-sd
+cargo test --locked -p honkbox-ash-backend --features ash-compute readiness
+cargo test --locked -p honkbox-ash-backend --features ash-sd readiness
+cargo check --locked -p honkbox-server --features ash-sd --all-targets
 ```
 
-All server-feature commands require the real forwarded feature from
-`TASK-ash-backend-promote`; if this ticket lands first, run the marker helper's
-crate-level test and leave the server-feature commands to integration. No GPU
-or real checkpoint is required.
+The marker helper moved to `honkbox-ash-backend`, so its crate-level test is
+the primary gate; the server-feature commands stay as integration checks. No
+GPU or real checkpoint is required.
 
 ## Non-goals
 

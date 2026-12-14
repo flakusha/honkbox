@@ -46,6 +46,9 @@
 //! - `checkpoint::GgufMap`, the strict GGUF v2/v3 metadata and tensor reader
 //!   on the same lookup/on-demand read contract; `checkpoint::decode_gguf_tensor`
 //!   converts `F32/F16/BF16/Q4_K` payloads to flat f32 on the CPU.
+//! - `readiness`: `readiness::sd15_readiness` / `readiness::sd2_marker` /
+//!   `readiness::sdxl_marker`, per-family readiness markers derived from the
+//!   real header audits (no whole-family availability boolean).
 //! - `embedding`: `embedding::TextEncoder`, token + positional embedding
 //!   gather and sum over caller-supplied tables (no tokenizer assets yet).
 //! - `mlp`: `mlp::FeedForward`, GELU activation and a two-matrix MLP block.
@@ -331,6 +334,8 @@ pub mod prompt;
 pub mod qwen_image21;
 #[cfg(feature = "ash-compute")]
 pub mod raw;
+#[cfg(feature = "ash-compute")]
+pub mod readiness;
 #[cfg(feature = "ash-compute")]
 pub mod rrdb;
 #[cfg(feature = "ash-compute")]

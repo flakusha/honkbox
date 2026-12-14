@@ -106,10 +106,7 @@ pub(crate) fn models_inspect_ash(
     let family = honkbox_ash_backend::checkpoint_family::detect(&map);
     if family == honkbox_ash_backend::checkpoint_family::CheckpointFamily::Sdxl {
         let (shapes, keys) = or_exit(honkbox_ash_backend::sdxl::inspect_sdxl_checkpoint(&path));
-        let marker = or_exit(readiness_markers(
-            family.label(),
-            keys.unet_ready && keys.clip_ready,
-        ));
+        let marker = honkbox_ash_backend::readiness::sdxl_marker(&keys);
         println!("family: sdxl");
         println!("{marker}");
         print_ash_capabilities();
@@ -139,26 +136,27 @@ pub(crate) fn models_inspect_ash(
         print_missing("clip", &keys.clip_missing, all_missing);
         return;
     }
-    let family_label = family.label();
     if family == honkbox_ash_backend::checkpoint_family::CheckpointFamily::Sd2 {
-        println!("family: {family_label}");
-        println!("{}", or_exit(readiness_markers(family_label, false)));
+        println!("family: {}", family.label());
+        println!("{}", honkbox_ash_backend::readiness::sd2_marker());
         print_ash_capabilities();
         return;
     }
-    // Compute the subset audits first: the marker precedes all detail output,
-    // and an unrecognised family is rejected by name before any SD1.5 audit.
-    let unet = honkbox_ash_backend::sd15_keys::audit(&map);
-    let clip = honkbox_ash_backend::clip_checkpoint::audit(
-        &map,
-        honkbox_ash_backend::clip_checkpoint::SD15_CLIP,
-    );
-    let marker = or_exit(readiness_markers(
-        family_label,
-        unet.is_ready() && clip.is_ready(),
-    ));
+    // An unrecognised family is rejected by name before any SD 1.5 audit.
+    if family == honkbox_ash_backend::checkpoint_family::CheckpointFamily::Unknown {
+        eprintln!(
+            "error: {}",
+            honkbox_ash_backend::readiness::unsupported_family(family)
+        );
+        std::process::exit(1);
+    }
+    // The backend owns the subset audits and derives the marker from them.
+    let ready = honkbox_ash_backend::readiness::sd15_readiness(&map);
+    let unet = &ready.unet;
+    let clip = &ready.clip;
+    let marker = ready.marker;
     let shapes = or_exit(honkbox_ash_backend::sd::inspect_checkpoint(&path));
-    println!("family: {family_label}");
+    println!("family: {}", family.label());
     println!("{marker}");
     print_ash_capabilities();
     println!("latent_channels: {}", shapes.latent_channels);
@@ -188,32 +186,6 @@ pub(crate) fn models_inspect_ash(
     print_missing("clip", &clip.missing, all_missing);
 }
 
-/// Stable one-line marker: accepted header, subset-only key audit and actual
-/// execution scope. Never a whole-family availability boolean.
-#[cfg(feature = "ash-sd")]
-pub(crate) fn readiness_markers(
-    family: &str,
-    subset_keys_pass: bool,
-) -> Result<&'static str, &'static str> {
-    match (family, subset_keys_pass) {
-        ("sd15", true) => Ok(
-            "readiness: family=sd15 header=accepted keys=subset-audit-pass execution=reduced-sd15-path",
-        ),
-        ("sd15", false) => Ok(
-            "readiness: family=sd15 header=accepted keys=subset-audit-incomplete execution=reduced-sd15-path",
-        ),
-        ("sd2", _) => Ok(
-            "readiness: family=sd2 header=accepted keys=family-spec-required execution=blocked-spec-only",
-        ),
-        ("sdxl", true) => Ok(
-            "readiness: family=sdxl header=accepted keys=subset-audit-pass execution=inspection-only",
-        ),
-        ("sdxl", false) => Ok(
-            "readiness: family=sdxl header=accepted keys=subset-audit-incomplete execution=inspection-only",
-        ),
-        _ => Err("unsupported checkpoint family"),
-    }
-}
 /// Print missing keys, or nothing when the inventory is complete.
 /// Limits to the first three unless `all` is set.
 #[cfg(feature = "ash-sd")]

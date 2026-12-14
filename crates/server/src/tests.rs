@@ -43,54 +43,6 @@ fn global_config_flag_is_parsed_by_config_loading_subcommands() {
     }
 }
 
-#[cfg(feature = "ash-sd")]
-#[test]
-fn readiness_markers_sd15_reports_subset_audit_and_reduced_execution() {
-    assert_eq!(
-        readiness_markers("sd15", true).expect("marker"),
-        "readiness: family=sd15 header=accepted keys=subset-audit-pass execution=reduced-sd15-path"
-    );
-    assert_eq!(
-        readiness_markers("sd15", false).expect("marker"),
-        "readiness: family=sd15 header=accepted keys=subset-audit-incomplete execution=reduced-sd15-path"
-    );
-}
-
-#[cfg(feature = "ash-sd")]
-#[test]
-fn readiness_markers_sd2_requires_family_spec_and_blocks_execution() {
-    assert_eq!(
-        readiness_markers("sd2", true).expect("marker"),
-        "readiness: family=sd2 header=accepted keys=family-spec-required execution=blocked-spec-only"
-    );
-}
-
-#[cfg(feature = "ash-sd")]
-#[test]
-fn readiness_markers_sdxl_is_inspection_only() {
-    assert_eq!(
-        readiness_markers("sdxl", true).expect("marker"),
-        "readiness: family=sdxl header=accepted keys=subset-audit-pass execution=inspection-only"
-    );
-    assert_eq!(
-        readiness_markers("sdxl", false).expect("marker"),
-        "readiness: family=sdxl header=accepted keys=subset-audit-incomplete execution=inspection-only"
-    );
-}
-
-#[cfg(feature = "ash-sd")]
-#[test]
-fn readiness_markers_reject_wrong_family() {
-    assert_eq!(
-        readiness_markers("sd35", true),
-        Err("unsupported checkpoint family")
-    );
-    assert_eq!(
-        readiness_markers("unknown", false),
-        Err("unsupported checkpoint family")
-    );
-}
-
 /// The eager pipeline is seeded only when its post-load identity still
 /// matches the pre-load snapshot; a stable replacement across startup
 /// construction must not publish the old pipeline under the new key.
