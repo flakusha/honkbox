@@ -40,7 +40,7 @@ Closeout lane (branch docs/catalog-search-closeout-2026-12-13, worktree off mast
 - `bun install --frozen-lockfile` + `bun scripts/vendor-patches.ts sync` — EXIT 0 (12 patches).
 - `bun run codegen:check` — not re-run here; recorded **EXIT 0** on 2026-12-13 (next-lane-b + exec-sequence step-1 landings, same master lineage) and covered by the confirm-gates lane full `bun run check` **EXIT 0** on master `8c2efbe5` (2026-12-13).
 
-Status stays `in-progress` solely because the `bun run test:server` re-attempt on a stable disk-backed target dir is still owed; all five acceptance boxes are met by the landed code and recorded green gates.
+B6 closeout attempt (2026-12-14): `bun run test:server` EXIT 101 — bin suite green (537 passed incl. `model_catalog_search` tests) but deterministic assertion failure in unrelated `cache_unknown_identity` binary (`lora_digest_changes_and_missing_adapter_bypass` 501 vs 200, ×2; owning ticket TASK-cache-unknown-identity-miss); `bun run check` EXIT 0. Status stays `in-progress` solely because the `bun run test:server` re-attempt on a stable disk-backed target dir is still owed; all five acceptance boxes are met by the landed code and recorded green gates.
 
 ## Context
 

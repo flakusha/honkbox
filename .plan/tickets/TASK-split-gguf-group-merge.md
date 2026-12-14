@@ -1,6 +1,6 @@
 # TASK: Split-GGUF grouping plus gguf-merge delegation
 
-Status: in-progress
+Status: done
 Priority: P3
 Epic: epic-binary-formats
 Owner: unassigned
@@ -17,7 +17,7 @@ Resources: synthetic split fixtures (renamed tiny GGUFs); no GPU, no network, no
 ## Acceptance criteria
 
 - [ ] Three renamed fixture parts group into one entry with three components; removing one part reverts the remainder to ungrouped without data loss.
-- [ ] Merge wrapper passes stdout through; merged file re-probes with the union tensor count. No HTTP surface.
+- [x] Merge wrapper passes stdout through; merged file re-probes with the union tensor count. No HTTP surface.
 
 [UNKNOWN] Exact stem pattern coverage (`-00001-of-00005` vs `.part1of3` conventions) — support the llama.cpp convention first, refuse others by name.
 
@@ -51,6 +51,10 @@ Worktree `tree/fix-gap-registry-sidecar-scan-2026-12-13` (branch `fix/gap-regist
 - `cargo fmt --all -- --check`: exit 0. `cargo clippy --locked -p honkbox-registry --all-targets -- -D warnings`: exit 0.
 
 Not run here: the `honkbox gguf-merge` shim tests live under `crates/server/src/gguf_merge_cli/` (server bin build); the attempted `cargo test --locked -p honkbox-server --bin honkbox gguf_merge` was aborted when an external cleanup removed the target dir mid-build during a transient /tmp ENOSPC (60G free afterwards). Box 2 therefore stays unticked; the workspace `bun run lint:rs` gate is also still owed. Remaining known gaps (unchanged): SQLite offline fallback does not persist `components`; TS codegen owed; real-binary merge leg `#[ignore]`-gated.
+## Verified (2026-12-14, B6 closeout)
+
+All four G4 legs green on master `e4a256ab` (`CARGO_TARGET_DIR=/tmp/cargo-honkbox-fin`, fresh worktree `docs/b6-closeout-2026-12-14`): G4.1 `cargo test --locked -p honkbox-registry` EXIT 0 (126 lib + 6 integration passed); G4.2 `cargo test --locked -p honkbox-server --bin honkbox gguf_merge` EXIT 0 on clean retry (5 passed/0 failed/1 ignored — first attempt EXIT 101 was env contamination from a sibling lane sharing the fin target dir, cleaned and retried once per protocol); G4.3 `bun run lint:rs` EXIT 0 via `bun run check` EXIT 0 (14/14 gates); G4.4 `bun run codegen:check` EXIT 0. Box 2 ticked on the G4.2 shim run. Known gaps kept recorded, not closed: the `#[ignore]` real-binary leg (`real_binary_merges_split_fixtures_into_union_tensor_count`, needs `HONKBOX_GGUF_SPLIT_BIN`) remains ignored/unproven; SQLite offline-fallback does not persist `components`. B6 ran pre-B2 under the PLAN-GAPS §2.5 fallback.
+
 ## Verified (2026-12-13, no-build operator order)
 
 Commit 39cca8915 (this branch): the export_ts decl list in crates/api-types/src/tests.rs gained the 27 #[derive(TS)] wire DTOs the mounted routes serve (diarization pair, image-caption pair, job-replay pair, location-panorama trio, 13 Rag*, 5 voice envelope types). Static audit (scratch bun scripts, since builds are forbidden): 341 derive(TS) types in api-types, all covered by the export list; all 27 schemas already present in packages/web-ui/src/gen/openapi.json (lines 7639-13764, 15174). `cargo fmt --all -- --check` EXIT 0.

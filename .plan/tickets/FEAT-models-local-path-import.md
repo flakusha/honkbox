@@ -52,6 +52,8 @@ signal 7 [Bus error]`; first on test `location_panorama`, then `fizgig`) with th
 shared 85G /tmp zram at 100% while concurrent lanes were building. It remains the
 one outstanding gate; the ticket stays `in-progress`.
 
+B6 closeout attempt (2026-12-14): `bun run test:server` EXIT 101 — deterministic assertion failure in the unrelated `cache_unknown_identity` binary (`lora_digest_changes_and_missing_adapter_bypass`: 501 vs 200 at tests/cache_unknown_identity.rs:355, reproduced twice; owning ticket TASK-cache-unknown-identity-miss), so the full-suite gate is still not green and this ticket stays `in-progress`. Scoped evidence from the same window: `cargo test --locked -p honkbox-server --test downloads` EXIT 0 (520 passed/0 failed/1 ignored) and `bun run codegen:check` EXIT 0 / `bun run check` EXIT 0. Flip owed once test:server is green (or the cache-identity failure is fixed and the run re-verified).
+
 ## Non-goals
 
 - No air-gap bundle format (OD-06), no quota/pinning, no provenance guessing, no licence determination.

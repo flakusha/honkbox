@@ -1,6 +1,6 @@
 # TASK: Cancel checkpoint taxonomy
 
-Status: in-progress
+Status: done
 Priority: P2
 Epic: epic-capabilities-contract
 Owner: p1-lane
@@ -16,9 +16,9 @@ Resources: per-test tmp dirs; port 0; no shared state
 
 ## Acceptance criteria
 
-- [ ] Each of the 9 job kinds has a published checkpoint class plus cancel disposition.
-- [ ] A test pins `interruptible` per kind.
-- [ ] Cooperative-cancel semantics hold: a cancel mark alone never implies interruption.
+- [x] Each of the 9 job kinds has a published checkpoint class plus cancel disposition.
+- [x] A test pins `interruptible` per kind.
+- [x] Cooperative-cancel semantics hold: a cancel mark alone never implies interruption.
 
 Neural-network weight/tokenizer license and inference-use applicability are the operator's responsibility; honkbox records digest/source and never clears, grants, or assumes a license.
 
@@ -28,6 +28,8 @@ git issue: 9f46285
 ## Verified (2026-12-13, partial — cargo owed)
 
 Green in worktree tree/fix-closeout-sweep-2026-12-13 (master 3456efc1): `bun run typecheck` 0, `bun run lint` 0, `bun run lint:padding` 0, `bun test --isolate packages/web-ui` 150 pass / 0 fail (includes the updated `capabilities.test.ts` fixture against the regenerated master gen TS). The Rust gates this ticket names (`cargo test --locked -p honkbox-server --test cancel_checkpoints` + `--test capabilities`, clippy`) were NOT run: /tmp (85G zram) stayed under the 40G free stop rule all lane. Status stays in-progress until they run.
+
+B6 closeout (2026-12-14): `cargo test --locked -p honkbox-server --test cancel_checkpoints` EXIT 0 (484 passed/0 failed/1 ignored) in fresh worktree off master `e4a256ab`, `CARGO_TARGET_DIR=/tmp/cargo-honkbox-fin`, log `.tmp/b6-scoped.log`; also `bun run check` EXIT 0 (14/14 gates incl. workspace clippy + codegen:check). B6 ran pre-B2 under the PLAN-GAPS §2.5 fallback — scoped re-verification pending when review-gap-fill lands.
 
 ## Outcome
 

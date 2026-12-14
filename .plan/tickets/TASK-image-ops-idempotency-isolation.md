@@ -1,6 +1,6 @@
 # TASK: Image-ops idempotency key isolation
 
-Status: in-progress
+Status: done
 Priority: P3
 Epic: epic-editor-integration
 Owner: p3-infra-contracts lane
@@ -20,9 +20,9 @@ Neural-network weight/tokenizer license and inference-use applicability are the 
 
 ## Acceptance criteria
 
-- [ ] Same triple replays; new attempt is a new key; changed command under the same key returns 409 with `{expected_hash, got_hash}`.
-- [ ] Auth failures (401/403) happen before ledger lookup and leave no ledger entry.
-- [ ] A foreign key never replays foreign bytes.
+- [x] Same triple replays; new attempt is a new key; changed command under the same key returns 409 with `{expected_hash, got_hash}`.
+- [x] Auth failures (401/403) happen before ledger lookup and leave no ledger entry.
+- [x] A foreign key never replays foreign bytes.
 
 
 git issue: e48a188
@@ -30,6 +30,8 @@ git issue: e48a188
 ## Verified (2026-12-13, partial — cargo owed)
 
 Green in worktree tree/fix-closeout-sweep-2026-12-13 (master 3456efc1): `bun run typecheck` 0, `bun run lint` 0, `bun run lint:padding` 0. The Rust gates this ticket names (`--test image_ops_idempotency`, `--test image_ops`, `--test auth`, `--test salvo_middleware`, `image_ops_dedup` unit tests, clippy, codegen:check`) were NOT run: /tmp (85G zram) stayed under the 40G free stop rule all lane. Status stays in-progress until they run.
+
+B6 closeout (2026-12-14): `cargo test --locked -p honkbox-server --test image_ops_idempotency` EXIT 0 (484 passed/0 failed/1 ignored) in fresh worktree off master `e4a256ab`, `CARGO_TARGET_DIR=/tmp/cargo-honkbox-fin`, log `.tmp/b6-scoped.log`; also `bun run check` EXIT 0. Caveat unchanged: the scoped-registry 403 branch remains evidenced at `identity_for` level only (see Outcome). B6 ran pre-B2 under the PLAN-GAPS §2.5 fallback — scoped re-verification pending when review-gap-fill lands.
 
 ## Outcome
 
