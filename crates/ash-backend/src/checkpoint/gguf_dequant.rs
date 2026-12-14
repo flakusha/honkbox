@@ -155,6 +155,18 @@ fn decode_iq4_nl(bytes: &[u8], elements: usize, name: &str) -> io::Result<Vec<f3
     Ok(out)
 }
 
+/// Values and payload bytes in one quant block of `dtype`, when a row of it
+/// can be decoded by [`decode_gguf_row`]. `None` names an unsupported type.
+#[must_use]
+pub fn row_block(dtype: u32) -> Option<(usize, usize)> {
+    match dtype {
+        0 => Some((1, 4)),
+        1 | 30 => Some((1, 2)),
+        20 => Some((IQ4_NL_VALUES, IQ4_NL_BYTES)),
+        _ => None,
+    }
+}
+
 /// Decode one row of `out.len()` values from a tensor payload slice.
 ///
 /// Row-level counterpart of [`decode_gguf_tensor`] for sparse readers that

@@ -512,6 +512,7 @@ fn qwen4_dense_and_moe_layers_compose() {
         experts: vec![expert(&geometry, 82), expert(&geometry, 83)],
         shared: expert(&geometry, 84),
         top_k: 1,
+        host: None,
     });
     let tokens = [0, 1, 2];
     let dense_rows = prefill(&tokens, &[true; 3], &geometry, &dense).unwrap();
@@ -564,6 +565,7 @@ fn qwen4_moe_sigmoid_gate_matches_hand_computed_fixture() {
         ],
         shared: expert(&geometry, 93),
         top_k: 2,
+        host: None,
     };
     let x = vec![0.0, 1.0, 0.0, 0.0];
     let mut out = vec![0.0; hidden];
@@ -626,6 +628,7 @@ fn qwen4_moe_routes_top8_of_256_experts() {
             .collect(),
         shared: expert(&geometry, 96),
         top_k: 8,
+        host: None,
     };
     let x = values(hidden, 97);
     let mut out = vec![0.0; hidden];
@@ -1173,6 +1176,7 @@ fn qwen4_moe_memory_demand_is_bounded_by_resident_experts() {
             .collect(),
         shared: expert(&geometry, 201),
         top_k: 8,
+        host: None,
     };
     let demand = moe.memory_demand(&geometry);
     let float = std::mem::size_of::<f32>() as u64;

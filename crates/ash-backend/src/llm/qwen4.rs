@@ -25,6 +25,7 @@
 )]
 
 pub mod loader;
+pub mod moe_offload;
 pub mod mtp;
 pub mod ple;
 pub mod qsa;
@@ -515,6 +516,9 @@ pub struct Qwen4MoeWeights {
     pub shared: Qwen4ExpertWeights,
     /// Experts activated per token.
     pub top_k: usize,
+    /// Packed host-resident routed experts; when present, `experts` is empty
+    /// and selected experts are read on demand (see `moe_offload`).
+    pub host: Option<Box<moe_offload::HostExperts>>,
 }
 
 impl Qwen4MoeWeights {
@@ -526,13 +530,27 @@ impl Qwen4MoeWeights {
         let ffn = geometry.ffn_width;
         let float = std::mem::size_of::<f32>();
         let per_expert = hidden * 2 * ffn + ffn * hidden;
-        let resident = self.top_k.saturating_add(1);
+        let scratch = ((3 * ffn + 2 * hidden) * float) as u64;
+        let Some(host) = self.host.as_deref() else {
+            let resident = self.top_k.saturating_add(1);
+            return MemoryDemand {
+                weights_bytes: ((self.router.len() + resident * per_expert) * float) as u64,
+                scratch_bytes: scratch,
+                source: DemandSource::Estimated,
+                ..MemoryDemand::default()
+            };
+        };
+        // Device: router plus the shared expert. Host: every packed expert
+        // byte, charged to RAM exactly once via \`with_offloaded_bytes\`.
+        let device = ((self.router.len() + per_expert) * float) as u64;
+        let packed = host.packed_bytes();
         MemoryDemand {
-            weights_bytes: ((self.router.len() + resident * per_expert) * float) as u64,
-            scratch_bytes: ((3 * ffn + 2 * hidden) * float) as u64,
+            weights_bytes: device.saturating_add(packed),
+            scratch_bytes: scratch.saturating_add(host.staging_bytes() as u64),
             source: DemandSource::Estimated,
             ..MemoryDemand::default()
         }
+        .with_offloaded_bytes(packed, 0)
     }
 }
 
@@ -586,10 +604,24 @@ impl Qwen4FfnWeights {
         match self {
             Self::Dense(expert) => validate_expert(geometry, expert, "ffn"),
             Self::Moe(moe) => {
-                let experts = moe.experts.len();
-                if experts == 0 {
-                    return Err(invalid("ffn.experts", "must be non-empty"));
-                }
+                let experts = if let Some(host) = moe.host.as_deref() {
+                    if !moe.experts.is_empty() {
+                        return Err(invalid(
+                            "ffn.experts",
+                            "must be empty when routed experts are host-offloaded",
+                        ));
+                    }
+                    host.experts()
+                } else {
+                    let experts = moe.experts.len();
+                    if experts == 0 {
+                        return Err(invalid("ffn.experts", "must be non-empty"));
+                    }
+                    for (index, expert) in moe.experts.iter().enumerate() {
+                        validate_expert(geometry, expert, &format!("ffn.experts[{index}]"))?;
+                    }
+                    experts
+                };
                 require_len(
                     moe.router.len(),
                     area(geometry.hidden, experts, "router")?,
@@ -598,9 +630,6 @@ impl Qwen4FfnWeights {
                 require_finite(&moe.router, "ffn.router")?;
                 if moe.top_k == 0 || moe.top_k > experts {
                     return Err(invalid("ffn.top_k", "must be within 1..=experts"));
-                }
-                for (index, expert) in moe.experts.iter().enumerate() {
-                    validate_expert(geometry, expert, &format!("ffn.experts[{index}]"))?;
                 }
                 validate_expert(geometry, &moe.shared, "ffn.shared")
             }
@@ -634,6 +663,34 @@ impl Qwen4FfnWeights {
                 Ok(())
             }
         }
+    }
+
+    /// Apply to `[rows, hidden]` rows: a host-offloaded MoE groups token rows
+    /// by unique selected expert; every other FFN runs one row at a time.
+    fn apply_rows(
+        &self,
+        geometry: &Qwen4Geometry,
+        rows: &[f32],
+        out: &mut [f32],
+    ) -> Result<(), VkError> {
+        if let Self::Moe(moe) = self
+            && let Some(host) = moe.host.as_deref()
+        {
+            moe_offload::apply_hosted(moe, host, geometry, rows, out)?;
+            return Ok(());
+        }
+        let hidden = geometry.hidden;
+        require_len(out.len(), rows.len(), "ffn out")?;
+        if rows.is_empty() || !rows.len().is_multiple_of(hidden) {
+            return Err(invalid(
+                "ffn rows",
+                "must be a non-empty [rows, hidden] run",
+            ));
+        }
+        for (x, out) in rows.chunks_exact(hidden).zip(out.chunks_exact_mut(hidden)) {
+            self.apply(geometry, x, out)?;
+        }
+        Ok(())
     }
 }
 
@@ -916,13 +973,7 @@ pub fn prefill(
         hc_post_rows(&mut streams, rows, &delta, &inject, geometry)?;
         let (mixed, inject) = hc_pre_rows(&streams, rows, geometry, &layer.hc_ffn)?;
         let mut ffn_out = vec![0.0; rows * hidden];
-        for row in 0..rows {
-            layer.ffn.apply(
-                geometry,
-                &mixed[row * hidden..(row + 1) * hidden],
-                &mut ffn_out[row * hidden..(row + 1) * hidden],
-            )?;
-        }
+        layer.ffn.apply_rows(geometry, &mixed, &mut ffn_out)?;
         hc_post_rows(&mut streams, rows, &ffn_out, &inject, geometry)?;
         require_finite(&streams, "streams")?;
     }

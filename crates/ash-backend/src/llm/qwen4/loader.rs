@@ -467,6 +467,7 @@ fn ffn_layer(
         experts: expert_rows,
         shared,
         top_k,
+        host: None,
     }))
 }
 
