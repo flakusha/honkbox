@@ -33,8 +33,10 @@ use crate::llm::qwen35::{
 };
 use crate::llm::state::check_cancel;
 use crate::model::decoder_ops::swiglu;
+use crate::moe_route_stub::route_inkling2;
 use crate::{VkError, dit::block::matmul_rows};
 use honkbox_llm_worker::{LlmError, RequestCancel};
+use honkbox_residency::{DemandSource, MemoryDemand};
 use qsa::{QsaGeometry, QsaIndexerWeights, QsaState};
 
 /// GGUF architecture this family loads: Qwen4 GGUFs carry the `qwen4exp` id.
@@ -512,6 +514,25 @@ pub struct Qwen4MoeWeights {
     pub top_k: usize,
 }
 
+impl Qwen4MoeWeights {
+    /// Resident-expert packing demand: the router, the shared expert and one
+    /// slot per routed selection, never all experts at once.
+    #[must_use]
+    pub fn memory_demand(&self, geometry: &Qwen4Geometry) -> MemoryDemand {
+        let hidden = geometry.hidden;
+        let ffn = geometry.ffn_width;
+        let float = std::mem::size_of::<f32>();
+        let per_expert = hidden * 2 * ffn + ffn * hidden;
+        let resident = self.top_k.saturating_add(1);
+        MemoryDemand {
+            weights_bytes: ((self.router.len() + resident * per_expert) * float) as u64,
+            scratch_bytes: ((3 * ffn + 2 * hidden) * float) as u64,
+            source: DemandSource::Estimated,
+            ..MemoryDemand::default()
+        }
+    }
+}
+
 /// Per-layer feed-forward: one dense SwiGLU or a sparse MoE.
 #[derive(Debug, Clone)]
 pub enum Qwen4FfnWeights {
@@ -591,19 +612,20 @@ impl Qwen4FfnWeights {
                 let experts = moe.experts.len();
                 let mut logits = vec![0.0; experts];
                 matmul_rows(x, &moe.router, &mut logits, 1, hidden, experts)?;
-                let mut order: Vec<usize> = (0..experts).collect();
-                order.sort_by(|&a, &b| logits[b].total_cmp(&logits[a]));
+                // Qwen4 gates with sigmoid scores normalized over the
+                // selection; Qwen3.5 MoE gates with softmax over it.
+                let routes = route_inkling2(&logits, moe.top_k, 1.0)?;
                 out.fill(0.0);
-                let mut routed = vec![0.0; hidden];
-                for &index in order.iter().take(moe.top_k) {
-                    apply_expert(geometry, &moe.experts[index], x, &mut routed)?;
-                    let weight = sigmoid(logits[index]);
-                    for (value, delta) in out.iter_mut().zip(&routed) {
-                        *value += delta * weight;
+                let mut expert_out = vec![0.0; hidden];
+                for route in &routes {
+                    apply_expert(geometry, &moe.experts[route.expert], x, &mut expert_out)?;
+                    for (value, delta) in out.iter_mut().zip(&expert_out) {
+                        *value += delta * route.weight;
                     }
                 }
-                apply_expert(geometry, &moe.shared, x, &mut routed)?;
-                for (value, delta) in out.iter_mut().zip(&routed) {
+                // The shared expert runs alongside every routed selection.
+                apply_expert(geometry, &moe.shared, x, &mut expert_out)?;
+                for (value, delta) in out.iter_mut().zip(&expert_out) {
                     *value += delta;
                 }
                 Ok(())

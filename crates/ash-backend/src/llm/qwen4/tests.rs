@@ -532,3 +532,136 @@ fn qwen4_rejects_bad_inputs_without_mutation() {
     );
     assert_eq!(state.len(), 1);
 }
+
+#[test]
+fn qwen4_moe_sigmoid_gate_matches_hand_computed_fixture() {
+    let geometry = geometry();
+    let hidden = geometry.hidden;
+    // Router columns [hidden, 3]; with x = [0, 1, 0, 0] the logits are exactly
+    // [2.0, 0.0, 1.0].
+    let moe = Qwen4MoeWeights {
+        router: vec![
+            0.0, 0.0, 0.0, //
+            2.0, 0.0, 1.0, //
+            -1.0, 0.0, 0.0, //
+            0.0, 0.0, 0.0,
+        ],
+        experts: vec![
+            expert(&geometry, 90),
+            expert(&geometry, 91),
+            expert(&geometry, 92),
+        ],
+        shared: expert(&geometry, 93),
+        top_k: 2,
+    };
+    let x = vec![0.0, 1.0, 0.0, 0.0];
+    let mut out = vec![0.0; hidden];
+    Qwen4FfnWeights::Moe(moe.clone())
+        .apply(&geometry, &x, &mut out)
+        .unwrap();
+
+    // Hand-computed sigmoid gate over the top-2 logits [2.0, 1.0], normalized.
+    let s2 = 1.0 / (1.0 + (-2.0f32).exp());
+    let s1 = 1.0 / (1.0 + (-1.0f32).exp());
+    let w0 = s2 / (s2 + s1);
+    let w2 = s1 / (s2 + s1);
+    let mut expected = vec![0.0; hidden];
+    for (index, weight) in [(0usize, w0), (2, w2)] {
+        let mut single = vec![0.0; hidden];
+        apply_expert(&geometry, &moe.experts[index], &x, &mut single).unwrap();
+        for (value, delta) in expected.iter_mut().zip(&single) {
+            *value += delta * weight;
+        }
+    }
+    let mut shared = vec![0.0; hidden];
+    apply_expert(&geometry, &moe.shared, &x, &mut shared).unwrap();
+    for (value, delta) in expected.iter_mut().zip(&shared) {
+        *value += delta;
+    }
+    approx(&out, &expected, 1e-6);
+
+    // Explicitly differs from the Qwen3.5 softmax gate over the same logits.
+    let logits = [2.0, 0.0, 1.0];
+    let sigmoid_routes = route_inkling2(&logits, 2, 1.0).unwrap();
+    let softmax_routes = crate::moe_route_stub::route_qwen3_next(&logits, 2).unwrap();
+    assert_eq!(
+        sigmoid_routes
+            .iter()
+            .map(|route| route.expert)
+            .collect::<Vec<_>>(),
+        vec![0, 2]
+    );
+    assert_eq!(
+        softmax_routes
+            .iter()
+            .map(|route| route.expert)
+            .collect::<Vec<_>>(),
+        vec![0, 2]
+    );
+    for (sigmoid, softmax) in sigmoid_routes.iter().zip(&softmax_routes) {
+        assert!((sigmoid.weight - softmax.weight).abs() > 1e-3);
+    }
+}
+
+#[test]
+fn qwen4_moe_routes_top8_of_256_experts() {
+    let geometry = geometry();
+    let hidden = geometry.hidden;
+    let experts = 256;
+    let moe = Qwen4MoeWeights {
+        router: values(hidden * experts, 95),
+        experts: (0..experts)
+            .map(|index| expert(&geometry, 100 + index as u64 * 2))
+            .collect(),
+        shared: expert(&geometry, 96),
+        top_k: 8,
+    };
+    let x = values(hidden, 97);
+    let mut out = vec![0.0; hidden];
+    Qwen4FfnWeights::Moe(moe.clone())
+        .apply(&geometry, &x, &mut out)
+        .unwrap();
+    assert!(out.iter().all(|value| value.is_finite()));
+
+    let mut logits = vec![0.0; experts];
+    matmul_rows(&x, &moe.router, &mut logits, 1, hidden, experts).unwrap();
+    let routes = route_inkling2(&logits, 8, 1.0).unwrap();
+    assert_eq!(routes.len(), 8);
+    let mut expected: Vec<usize> = (0..experts).collect();
+    expected.sort_by(|&a, &b| logits[b].total_cmp(&logits[a]).then(a.cmp(&b)));
+    expected.truncate(8);
+    assert_eq!(
+        routes.iter().map(|route| route.expert).collect::<Vec<_>>(),
+        expected
+    );
+    let total: f32 = routes.iter().map(|route| route.weight).sum();
+    assert!((total - 1.0).abs() < 1e-5);
+}
+
+#[test]
+fn qwen4_moe_memory_demand_is_bounded_by_resident_experts() {
+    let geometry = geometry();
+    let hidden = geometry.hidden;
+    let ffn = geometry.ffn_width;
+    let experts = 256;
+    let moe = Qwen4MoeWeights {
+        router: vec![0.0; hidden * experts],
+        experts: (0..experts)
+            .map(|index| expert(&geometry, 200 + index as u64 * 2))
+            .collect(),
+        shared: expert(&geometry, 201),
+        top_k: 8,
+    };
+    let demand = moe.memory_demand(&geometry);
+    let float = std::mem::size_of::<f32>() as u64;
+    let per_expert = ((hidden * 2 * ffn + ffn * hidden) as u64) * float;
+    let router = (hidden * experts) as u64 * float;
+    // Router plus the shared expert and one slot per routed selection.
+    assert_eq!(demand.weights_bytes, router + 9 * per_expert);
+    // Never all experts at once: even one more slot stays below the full pack.
+    assert!(demand.weights_bytes + per_expert < router + experts as u64 * per_expert);
+    assert_eq!(demand.source, honkbox_residency::DemandSource::Estimated);
+    let total = demand.vram_total_bytes();
+    assert_eq!(demand.over_budget_bytes(total), 0);
+    assert!(demand.over_budget_bytes(total - 1) > 0);
+}
