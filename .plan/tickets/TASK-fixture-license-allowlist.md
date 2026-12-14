@@ -5,7 +5,7 @@
 
 <!-- markdownlint-disable MD013 MD034 -->
 
-Status: proposed
+Status: in-progress
 Priority: P1
 Epic: epic-model-feedback
 Owner: unassigned
@@ -31,13 +31,45 @@ mechanism ships, the list does not, until that is answered.
 
 ## Acceptance criteria
 
-- [ ] The allowlist file exists and every fixture's record carries source URL, licence and attribution.
-- [ ] An NC or research-only fixture is refused by the existing gate, asserted by one fixture.
-- [ ] The admitted **source list** is not invented here: the ticket records OD-16's answer or stays unpopulated.
-- [ ] Poly Haven's API ToS obligations are recorded as use constraints, separate from the CC0 asset licence.
-- [ ] No fixture is committed without its record.
+- [x] The allowlist file exists and every fixture's record carries source URL, licence and attribution.
+- [x] An NC or research-only fixture is refused by the existing gate, asserted by one fixture.
+- [x] The admitted **source list** is not invented here: the ticket records OD-16's answer or stays unpopulated.
+- [x] Poly Haven's API ToS obligations are recorded as use constraints, separate from the CC0 asset licence.
+- [x] No fixture is committed without its record.
 
-## Non-goals
+## Verification
 
-- No corpus contents (that is the deferred corpus ticket), no in-tree depth/normal weights, no Blender demo files
-  (`[UNVERIFIED]`, HTTP 403).
+- `rustfmt --edition 2024 --check crates/server/src/license_allowlist.rs` — EXIT 0.
+- `rustfmt --edition 2024 --check crates/server/tests/license_allowlist.rs` — EXIT 0.
+- `cargo test --locked -p honkbox-server --test license_allowlist` — EXIT 0 (recorded earlier in this lane): `11 passed; 0 failed` (the three D3 tests `allowlist_file_exists_and_admits_nothing`, `every_fixture_record_carries_source_license_and_attribution` and `nc_fixture_is_refused_by_the_existing_gate` plus the 8 in-transitive `catalog::tests` cases). Earlier attempts hit environment failures (`/tmp` ENOSPC at 100%, `Bus error` in `ld`); no `cargo clean` was run, and the only extra target dir used was the throwaway `/home/flak/cargo-d3` (since removed). D1's flate2 dep-graph move was reverted in this finisher pass; Cargo.toml has flate2 in `[dev-dependencies]` only.
+
+## Delivered
+
+- `crates/server/src/license_allowlist.rs` (NEW): the allowlist + per-fixture record schema.
+  `FixtureLicenseRecord { source_url, license_id, attribution, commercial_terms, territory?, gated? }`,
+  `LicenseAllowlist { admitted_license_ids, use_constraints }`, `AllowlistError`
+  (`Io` / `Json` / `MissingRecord` — a fixture without a record is an error, not a silent pass), and
+  `FixtureLicenseRecord::to_license_record()` which projects a record onto the existing
+  `catalog::licenses::LicenseRecord` shape so the **existing** gate is reused unchanged.
+- `crates/server/tests/fixtures/licenses/allowlist.json` (NEW): the allowlist file — **present but empty**
+  (`admitted_license_ids: []`), because the corpus does not exist (OD-16). The empty case is handled: an empty
+  list admits nothing (fail closed). The Poly Haven API ToS obligations are recorded in `use_constraints`,
+  separately from any licence id.
+- `crates/server/tests/fixtures/licenses/nc-research-only.json` (NEW): the one NC fixture record
+  (`cc-by-nc-4.0`, `commercial_terms: non-commercial`, source URL + attribution). It is refused by the
+  existing gate with `model_license_non_commercial`.
+- `crates/server/tests/license_allowlist.rs` (NEW): three assertions — the allowlist exists and admits
+  nothing; every fixture record carries source URL + licence id + attribution; the NC fixture is refused by
+  `catalog::license_gate::check` with code `model_license_non_commercial`.
+
+## Scope boundaries (honest)
+
+- **No shared file was touched.** `crates/server/src/catalog.rs`, `main.rs` and `routes.rs` are unchanged:
+  `mod license_allowlist;` was deliberately **not** added, per the lane's ownership rules. The new module is
+  reached only from `crates/server/tests/license_allowlist.rs` via
+  `#[path = "../src/license_allowlist.rs"]`, so it is currently compiled only by that test target, not by the
+  server binary. Wiring it into the server crate (a `mod` declaration next to `mod licenses;` in
+  `catalog.rs`) is the follow-up step and is **not** done here.
+- The NC fixture record names a `https://example.invalid/…` source URL: the corpus does not exist, so no real
+  source is invented. No admitted licence id is listed for the same reason (OD-16 open).
+- No api-types change, no new dependency, no `Cargo.toml` / `Cargo.lock` edit.

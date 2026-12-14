@@ -1,0 +1,9 @@
+{
+  "admitted_license_ids": [],
+  "use_constraints": [
+    {
+      "source": "Poly Haven API",
+      "obligation": "unique Referer header per request, attribution to Poly Haven, no scraping (use constraints, not a licence)"
+    }
+  ]
+}
