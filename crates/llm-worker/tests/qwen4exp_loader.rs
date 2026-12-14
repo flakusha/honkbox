@@ -1,13 +1,19 @@
 //! Vendored-loader gate for the `qwen4exp` 40-layer fixture
 //! (`TASK-qwen4-registry-worker-fixtures`).
 //!
-//! llama.cpp v1.12.0 (the pinned vendor rev) knows one `qwen4exp` layer count:
-//! `src/models/qwen4exp.cpp` maps `case 48` to `LLM_TYPE_A3B` and everything
-//! else to `LLM_TYPE_UNKNOWN`, so the loader refuses a 40-layer header while
-//! it reads the hyperparameters, before it looks at a tensor. The vendor bump
-//! (`TASK-qwen4-vendor-rev-bump`) adds the 40-layer case and then owns the
-//! other half of this gate: give the fixture its tensors and assert here that
-//! the same file loads.
+//! History: at the 0.12.0 pin (llama.cpp `1c2adc75f`) `src/models/qwen4exp.cpp`
+//! knew only `case 48`, so this 40-layer header was refused as
+//! `LLM_TYPE_UNKNOWN` before any tensor was read. The vendor bump
+//! (`TASK-qwen4-vendor-rev-bump`, llama.cpp `74e7f44`) added
+//! `case 40: LLM_TYPE_35B_A3B`.
+//!
+//! Post-bump the fixture is no longer refused at the type switch: the loader
+//! now stops while reading hyperparameters
+//! (`key not found in model: qwen4exp.attention.layer_norm_rms_epsilon`) and
+//! would next fail on the missing tensors, because `qwen4_35b_a3b()` is a
+//! header-only fixture. The success leg therefore needs a fixture carrying
+//! every required hparam plus tensors; until then this gate only pins that
+//! the fixture does not load silently.
 //!
 //! Opt-in (`--features test-support`): the test links the vendored llama.cpp.
 #![cfg(feature = "test-support")]
@@ -29,7 +35,7 @@ fn vendored_loader_refuses_the_qwen4exp_40_layer_fixture() {
     std::fs::remove_file(&path).ok();
     assert!(
         loaded.is_err(),
-        "the pinned llama.cpp has no 40-layer qwen4exp type case; a load here means the \
-         vendor bump landed: give the fixture tensors and flip this gate"
+        "a header-only fixture must not load; a load here means the fixture grew tensors: \
+         flip this gate into the post-bump success assertion"
     );
 }
