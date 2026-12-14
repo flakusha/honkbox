@@ -131,8 +131,12 @@ mod apps;
 mod auth;
 #[path = "config/core.rs"]
 mod core;
+#[path = "config/downloads.rs"]
+mod downloads;
 #[path = "config/entries.rs"]
 mod entries;
+#[path = "config/env_file.rs"]
+mod env_file;
 #[path = "config/file.rs"]
 mod file;
 #[path = "config/jobs.rs"]
@@ -164,6 +168,7 @@ mod vision;
 pub use apps::*;
 pub use auth::*;
 pub use core::*;
+pub use env_file::*;
 pub use jobs::*;
 pub use ledger::*;
 #[allow(unused_imports)] // consumed by the lib crate, not by every #[path] harness

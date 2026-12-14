@@ -125,6 +125,17 @@ api_key_env = "HONKBOX_API_KEY"   # NAME of the env var holding the bearer key
 [artifacts]
 # max_artifact_bytes = 1073741824   # HONKBOX_ARTIFACT_MAX_BYTES
 
+[downloads]
+# Default env-var NAME (not the secret value) holding a Hugging Face token.
+# Used for provider=hf downloads when the request omits `token_env`.
+# The secret is read from this env var at fetch time; never stored/logged.
+# Put the actual token in the env file (<data_dir>/honkbox.env, see below)
+# or export it in the process environment.
+# hf_token_env = "HF_TOKEN"          # env override: HONKBOX_DOWNLOADS_HF_TOKEN_ENV
+# Default env-var NAME (not the secret value) holding a Civitai API token.
+# Used for direct civitai.com URLs when the request omits `token_env`.
+# civitai_token_env = "CIVITAI_TOKEN" # env override: HONKBOX_DOWNLOADS_CIVITAI_TOKEN_ENV
+
 [mesh]
 # enabled = false
 # max_response_bytes = 67108864

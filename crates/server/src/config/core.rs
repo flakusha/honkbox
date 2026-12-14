@@ -46,6 +46,17 @@ pub(super) fn resolve_data_dir(
     default_data_dir(xdg, home)
 }
 
+/// Located data dir (pure-env default, no config file): flag > `HONKBOX_DATA_DIR` env > XDG default.
+/// Same location as `honkbox.toml`; does not apply `[core] data_dir` file refinement.
+pub fn located_data_dir(cli_dir: Option<PathBuf>) -> Option<PathBuf> {
+    resolve_data_dir(
+        cli_dir,
+        std::env::var_os(DATA_DIR_ENV),
+        std::env::var_os("XDG_STATE_HOME"),
+        std::env::var_os("HOME"),
+    )
+}
+
 /// Final data dir: flag > env > `[core] data_dir` file key > located default
 /// (pure-env chain). The file key is skipped whenever the flag or env already
 /// decided (they outrank it); an empty or relative file key is ignored with a

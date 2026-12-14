@@ -70,6 +70,28 @@ remain under the selected data dir as described below.
 A ready-to-copy example lives in [`honkbox.example.toml`](../../honkbox.example.toml).
 Copy it to `<data_dir>/honkbox.toml` and edit; every table is optional.
 
+### Env file (secrets, optional)
+
+In addition to `honkbox.toml`, `honkbox` loads a dotenv-style env file from the
+data dir at startup (if it exists): `<data_dir>/honkbox.env` (same dir as
+`honkbox.toml`, e.g. `$XDG_STATE_HOME/honkbox/honkbox.env`). Format: `KEY=VALUE`
+lines, `#` comments, blank lines; optional `export ` prefix and quotes. Real
+process environment variables always win. Download provider tokens (`*_token_env`
+values such as `HF_TOKEN` / `CIVITAI_TOKEN`) are resolved from the real env
+first, then this file — so secrets can live here without being exported in the
+shell.
+
+Allocate the template (never overwrites an existing file):
+
+```sh
+honkbox env init          # creates <data_dir>/honkbox.env (0600) if missing
+honkbox env path          # print the resolved env file path
+honkbox --env-file /path/to/honkbox.env serve  # explicit path (or HONKBOX_ENV_FILE)
+```
+
+A ready-to-copy template lives in [`honkbox.env.example`](../../honkbox.env.example).
+Keep the env file private; it may hold secrets (e.g. `HF_TOKEN`, `CIVITAI_TOKEN`).
+
 ## Model roots / discovery
 
 Each `[models]` root list accepts `llm_dirs`, `comfyui_dirs`, `stt_dirs`,
@@ -122,6 +144,38 @@ hop is `redirect_limit_exceeded`, a missing `Location` is
 source's published checksum) is still enforced on the fetched bytes. Without a
 token, download a gated file manually into the scanned root (for upscalers,
 `<data_dir>/models/sd/upscale_models/`) and let the registry scan pick it up.
+
+### Default download provider tokens (`[downloads]`)
+
+`[downloads]` configures default token env-var NAMES used when a download
+request omits `token_env`. Only the NAME is stored in config; the secret value
+is read from that env var at fetch time and is never stored, logged, or echoed.
+Put the secret in `<data_dir>/honkbox.env` (see [Env file](#env-file-secrets-optional))
+or export it in the process environment; the config stores the NAME only.
+
+| TOML key | Env override (name) | Applies to | Typical secret env var |
+| --- | --- | --- | --- |
+| `[downloads] hf_token_env` | `HONKBOX_DOWNLOADS_HF_TOKEN_ENV` | `provider = \"hf\"` downloads | `HF_TOKEN` |
+| `[downloads] civitai_token_env` | `HONKBOX_DOWNLOADS_CIVITAI_TOKEN_ENV` | direct downloads whose URL host is `civitai.com` (or a subdomain) | `CIVITAI_TOKEN` |
+
+Example (`<data_dir>/honkbox.toml`):
+
+```toml
+[downloads]
+hf_token_env = \"HF_TOKEN\"
+civitai_token_env = \"CIVITAI_TOKEN\"
+```
+
+Then export the secrets in the server environment (values, not names):
+
+```sh
+export HF_TOKEN=hf_...        # Hugging Face token value
+export CIVITAI_TOKEN=...      # Civitai API token value
+```
+
+A per-request `token_env` still wins over the configured default. An unset
+secret env var is a fetch-time `invalid_request` (the download fails clearly;
+no secret is guessed).
 
 ## Curated-model VRAM budget
 

@@ -100,11 +100,43 @@ impl DownloadManager {
             client,
             models_root,
             rescan: Arc::new(Notify::new()),
+            default_hf_token_env: None,
+            default_civitai_token_env: None,
             #[cfg(test)]
             allow_non_public_hosts: false,
             #[cfg(test)]
             hf_fixture_base: None,
         })
+    }
+
+    /// Configure default provider token env-var NAMES (from `[downloads]` config).
+    /// Values are never stored; only env-var names.
+    #[allow(dead_code)] // wired by the downloads config follow-up
+    pub fn with_download_defaults(
+        mut self,
+        hf_token_env: Option<String>,
+        civitai_token_env: Option<String>,
+    ) -> Self {
+        self.default_hf_token_env = hf_token_env;
+        self.default_civitai_token_env = civitai_token_env;
+        self
+    }
+
+    /// Pick the configured default token env-var NAME for a request that omitted
+    /// `token_env`. HF uses the HF default; direct Civitai URLs use the Civitai
+    /// default. No other case gets a default.
+    fn default_token_env(&self, provider: DownloadProvider, url: Option<&str>) -> Option<&str> {
+        match provider {
+            DownloadProvider::Hf => self.default_hf_token_env.as_deref(),
+            DownloadProvider::Direct | DownloadProvider::LlamaServer => {
+                if is_civitai_url(url) {
+                    self.default_civitai_token_env.as_deref()
+                } else {
+                    None
+                }
+            }
+            DownloadProvider::ComfyuiNode => None,
+        }
     }
 
     /// Test-only manager that trusts loopback fixtures. The field it sets is
@@ -375,7 +407,12 @@ impl DownloadManager {
         let provider = request.provider.unwrap_or(inferred);
         let revision = validate_revision(request.revision.as_deref())?;
         let mut expected = validate_sha256(request.expected_sha256.as_deref())?;
-        let token_env = validate_token_env(request.token_env.as_deref())?;
+        let token_env = validate_token_env(
+            request
+                .token_env
+                .as_deref()
+                .or_else(|| self.default_token_env(provider, request.url.as_deref())),
+        )?;
         if let Some(root) = request.destination_root.as_deref() {
             validate_relative(root, "destination_root")?;
         }
@@ -1140,6 +1177,19 @@ impl DownloadManager {
             Err(EnqueueError::BadFileName(url.to_owned()))
         }
     }
+}
+
+/// True when `url` targets Civitai (host is `civitai.com` or a subdomain).
+fn is_civitai_url(url: Option<&str>) -> bool {
+    let Some(url) = url else { return false };
+    let Ok(parsed) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let host = host.to_ascii_lowercase();
+    host == "civitai.com" || host.ends_with(".civitai.com")
 }
 
 /// Fetch the HF repo metadata and return the file's published digest and

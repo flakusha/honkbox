@@ -1318,3 +1318,90 @@ fn example_config_has_no_unknown_keys() {
         staged_result.unknown_keys
     );
 }
+
+#[test]
+fn downloads_token_env_names_resolve_file_then_env() {
+    let file = super::file::FileDownloads {
+        hf_token_env: Some("HF_TOKEN".to_owned()),
+        civitai_token_env: Some("CIVITAI_TOKEN".to_owned()),
+    };
+    let cfg = super::downloads::downloads_settings(&file, None, None).expect("resolve");
+    assert_eq!(cfg.hf_token_env.as_deref(), Some("HF_TOKEN"));
+    assert_eq!(cfg.civitai_token_env.as_deref(), Some("CIVITAI_TOKEN"));
+
+    let cfg = super::downloads::downloads_settings(&file, Some("MY_HF"), Some("MY_CIVITAI"))
+        .expect("env override");
+    assert_eq!(cfg.hf_token_env.as_deref(), Some("MY_HF"));
+    assert_eq!(cfg.civitai_token_env.as_deref(), Some("MY_CIVITAI"));
+
+    let bad = super::downloads::downloads_settings(
+        &super::file::FileDownloads {
+            hf_token_env: Some("bad-name".to_owned()),
+            civitai_token_env: None,
+        },
+        None,
+        None,
+    );
+    assert!(bad.is_err());
+}
+
+#[test]
+fn env_file_resolve_and_init() {
+    let dir = std::env::temp_dir().join(format!("honkbox-env-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let path = super::env_file::resolve_env_file(None, None, Some(dir.as_path()));
+    assert_eq!(path, Some(dir.join("honkbox.env")));
+
+    let explicit = dir.join("custom.env");
+    let path = super::env_file::resolve_env_file(Some(explicit.clone()), None, Some(dir.as_path()));
+    assert_eq!(path, Some(explicit));
+
+    let env_path = dir.join("from-env.env");
+    let path = super::env_file::resolve_env_file(
+        None,
+        Some(std::ffi::OsString::from(env_path.as_os_str())),
+        Some(dir.as_path()),
+    );
+    assert_eq!(path, Some(env_path));
+
+    let target = dir.join("honkbox.env");
+    assert!(!target.exists());
+    assert!(super::env_file::init_env_file(&target).expect("init"));
+    assert!(target.exists());
+    let content = std::fs::read_to_string(&target).expect("read");
+    assert!(content.contains("HF_TOKEN="));
+    assert!(content.contains("CIVITAI_TOKEN="));
+    // never overwrites
+    assert!(!super::env_file::init_env_file(&target).expect("second init"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn env_file_loads_into_store() {
+    let dir = std::env::temp_dir().join(format!("honkbox-env-load-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let path = dir.join("honkbox.env");
+    // unique keys to avoid cross-test collisions
+    let k_new = "HONKBOX_TEST_ENVFILE_NEW_9X3";
+    let k_quoted = "HONKBOX_TEST_ENVFILE_QUOTED_9X3";
+    std::fs::write(
+        &path,
+        format!("# comment\n\nexport {k_new}=from_file\n{k_quoted}=\"hello\"\n"),
+    )
+    .expect("write");
+    let n = super::env_file::load_env_file(&path).expect("load");
+    assert!(n >= 2);
+    assert_eq!(super::env_file::get(k_new).as_deref(), Some("from_file"));
+    assert_eq!(super::env_file::get(k_quoted).as_deref(), Some("hello"));
+    // missing file is not an error
+    let n = super::env_file::load_env_file(&dir.join("missing.env")).expect("missing");
+    assert_eq!(n, 0);
+    // malformed line errors
+    let bad = dir.join("bad.env");
+    std::fs::write(&bad, "BAD LINE NO EQUALS\n").expect("write");
+    let err = super::env_file::load_env_file(&bad).unwrap_err();
+    assert!(err.contains("expected KEY=VALUE"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

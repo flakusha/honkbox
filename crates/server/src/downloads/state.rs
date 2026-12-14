@@ -389,6 +389,10 @@ pub struct DownloadManager {
     pub(super) models_root: Option<PathBuf>,
     /// Notified once per committed file; drives the post-download rescan.
     pub(super) rescan: Arc<Notify>,
+    /// Default env-var NAME for HF download auth (`[downloads] hf_token_env`).
+    pub(super) default_hf_token_env: Option<String>,
+    /// Default env-var NAME for Civitai download auth (`[downloads] civitai_token_env`).
+    pub(super) default_civitai_token_env: Option<String>,
     /// `cfg(test)` only: local HTTP fixtures use loopback, which production
     /// validation rejects. Set by `new_for_fixture`; absent from the binary.
     #[cfg(test)]
@@ -443,7 +447,8 @@ pub(crate) static TOKEN_ENV_OVERRIDES: Mutex<Option<HashMap<String, String>>> = 
 
 /// Resolve the credential VALUE behind a `token_env` NAME at fetch time
 /// (the only place the value is ever read; it is never stored, logged or
-/// echoed). Missing env var → `None` → fetch-time `invalid_request`.
+/// echoed). Real process env wins; the XDG-state env file is the fallback.
+/// Missing value → `None` → fetch-time `invalid_request`.
 pub(crate) fn resolve_token_env(name: &str) -> Option<String> {
     #[cfg(test)]
     if let Some(map) = TOKEN_ENV_OVERRIDES
@@ -454,7 +459,7 @@ pub(crate) fn resolve_token_env(name: &str) -> Option<String> {
     {
         return Some(map);
     }
-    std::env::var(name).ok()
+    crate::config::get(name)
 }
 
 /// Outcome of one fetch attempt.

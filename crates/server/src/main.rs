@@ -85,6 +85,10 @@ struct Cli {
     /// `$XDG_STATE_HOME/honkbox` (fallback `$HOME/.local/state/honkbox`).
     #[arg(long, global = true)]
     data_dir: Option<PathBuf>,
+    /// Env file (dotenv KEY=VALUE) loaded at startup; real env wins.
+    /// Defaults to `<data-dir>/honkbox.env`. Also `HONKBOX_ENV_FILE`.
+    #[arg(long, global = true)]
+    env_file: Option<PathBuf>,
 }
 
 /// Subcommands: the only entry points of the binary.
@@ -104,6 +108,8 @@ enum Command {
         #[command(subcommand)]
         action: ModelsAction,
     },
+    /// Show or allocate the XDG-state env file (dotenv: KEY=VALUE, for secrets like HF_TOKEN).
+    Env(EnvArgs),
     /// Render an image into `<data-dir>/jobs/{ulid}/` (sync; picks `--backend`).
     Generate(GenerateArgs),
     /// Chat once via the LLM pipeline; prints `ChatResponse` JSON.
@@ -365,6 +371,23 @@ struct SynthesizeArgs {
 }
 
 /// Model-list actions.
+/// `env` flags.
+#[derive(Debug, clap::Args)]
+struct EnvArgs {
+    /// What to do with the env file.
+    #[command(subcommand)]
+    action: EnvAction,
+}
+
+/// `env` actions.
+#[derive(Debug, Subcommand)]
+enum EnvAction {
+    /// Print the resolved env file path.
+    Path,
+    /// Create the env file template if missing (never overwrites).
+    Init,
+}
+
 #[derive(Debug, Subcommand)]
 enum ModelsAction {
     /// Show discovered models as a table, or `--json` for the catalog.
@@ -454,7 +477,16 @@ async fn main() {
         command,
         config,
         data_dir,
+        env_file,
     } = Cli::parse();
+    let env_file = config::resolve_env_file(
+        env_file,
+        std::env::var_os(config::ENV_FILE_ENV),
+        config::located_data_dir(data_dir.clone()).as_deref(),
+    );
+    if let Some(p) = env_file.as_deref() {
+        or_exit(config::load_env_file(p).map(|_| ()));
+    }
     match command {
         Command::Serve(args) => serve(args, config, data_dir).await,
         Command::Openapi => {
@@ -519,6 +551,24 @@ async fn main() {
                 models_inspect_ash(config, data_dir, &slug, all_missing);
             }
         },
+        Command::Env(args) => {
+            let path = env_file.or_else(|| {
+                config::located_data_dir(data_dir.clone()).map(|d| d.join(config::ENV_FILE_NAME))
+            });
+            let path =
+                or_exit(path.ok_or_else(|| "no data dir: cannot resolve env file path".to_owned()));
+            match args.action {
+                EnvAction::Path => println!("{}", path.display()),
+                EnvAction::Init => {
+                    let created = or_exit(config::init_env_file(&path));
+                    if created {
+                        println!("created {}", path.display());
+                    } else {
+                        println!("exists {}", path.display());
+                    }
+                }
+            }
+        }
     }
 }
 
