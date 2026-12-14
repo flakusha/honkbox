@@ -166,8 +166,8 @@ pub fn make_llm(
 #[allow(dead_code)]
 pub const ASH_SD_COMPILED: bool = cfg!(feature = "ash-sd");
 
-/// `--sd-backend` values: instant stub, real diffusion-rs pipeline, or the
-/// opt-in direct-Vulkan Ash pipeline.
+/// `--sd-backend` values: instant stub, real diffusion-rs pipeline, the
+/// opt-in direct-Vulkan Ash pipeline, or an automatic routing mode.
 #[derive(Debug, Clone, Copy, Default, clap::ValueEnum)]
 pub enum SdBackend {
     /// Instant deterministic stub (no model, no GPU).
@@ -178,45 +178,106 @@ pub enum SdBackend {
     /// Direct-Vulkan SD 1.5 via `honkbox-ash-backend` (opt-in feature).
     #[cfg(feature = "ash-sd")]
     AshSd,
+    /// Prefer the native backend for a priority family, else sd.cpp.
+    AutomaticPriority,
+    /// sd.cpp only: never construct a native family pipeline.
+    AutomaticNonPriority,
 }
-/// Image pipeline: stub unit struct, file backend via `resolve` slug→path,
-/// or the direct-Vulkan Ash pipeline. `vocab_dir` is the optional CLIP
-/// tokenizer directory passed by `generate`; HTTP passes `None`.
+
+impl SdBackend {
+    /// The preflight routing mode, or `None` for the instant stub.
+    fn routing_mode(self) -> Option<crate::sd_routing::RoutingMode> {
+        match self {
+            Self::Stub => None,
+            Self::SdCpp => Some(crate::sd_routing::RoutingMode::ExplicitSdCpp),
+            #[cfg(feature = "ash-sd")]
+            Self::AshSd => Some(crate::sd_routing::RoutingMode::StrictAsh),
+            Self::AutomaticPriority => Some(crate::sd_routing::RoutingMode::AutomaticPriority),
+            Self::AutomaticNonPriority => {
+                Some(crate::sd_routing::RoutingMode::AutomaticNonPriority)
+            }
+        }
+    }
+}
+/// Image pipeline: stub unit struct, or the preflight-routed real backend.
+/// `family` classifies the model for automatic routing; `vocab_dir` is the
+/// optional CLIP tokenizer directory passed by `generate` (HTTP passes
+/// `None`). The routing decision happens BEFORE any pipeline is constructed
+/// and is recorded through the existing bundle `backend_id`.
 #[allow(clippy::needless_pass_by_value)] // consumed only under `ash-sd`
 #[must_use]
 pub fn make_sd(
     backend: SdBackend,
+    family: crate::sd_routing::ImageFamily,
     model: Option<&str>,
     resolve: &dyn Fn(&str) -> std::path::PathBuf,
     vocab_dir: Option<&std::path::Path>,
 ) -> Arc<dyn honkbox_sd_core::SdPipeline> {
     #[cfg(not(feature = "ash-sd"))]
     let _ = vocab_dir;
-    match backend {
-        SdBackend::Stub => Arc::new(honkbox_sd_core::StubPipeline),
-        SdBackend::SdCpp => {
+    let Some(mode) = backend.routing_mode() else {
+        return Arc::new(honkbox_sd_core::StubPipeline);
+    };
+    // Preflight admission: the native arm exists only when compiled, sd.cpp is
+    // always constructible here, and ComfyUI needs an operator-pinned typed
+    // workflow this process does not carry.
+    let admission = crate::sd_routing::Admission {
+        ash: cfg!(feature = "ash-sd"),
+        ..crate::sd_routing::Admission::sd_cpp_only()
+    };
+    let decision = match crate::sd_routing::route(mode, family, admission) {
+        Ok(decision) => decision,
+        Err(error) => {
+            eprintln!("error: {error} (code {})", error.code());
+            std::process::exit(1);
+        }
+    };
+    tracing::debug!(
+        family = family.label(),
+        backend = ?decision.backend,
+        reason = decision.reason,
+        "image backend routing decision"
+    );
+    match decision.backend {
+        crate::sd_routing::RoutedBackend::SdCpp => {
             let slug = model.unwrap_or_else(|| {
-                eprintln!("error: --sd-model <slug> is required with --sd-backend sd-cpp");
+                eprintln!("error: --sd-model <slug> is required with the sd.cpp image backend");
                 std::process::exit(1);
             });
             let path = resolve(slug);
             Arc::new(honkbox_sd_core::SdCppPipeline::new(path))
         }
-        #[cfg(feature = "ash-sd")]
-        SdBackend::AshSd => {
-            let slug = model.unwrap_or_else(|| {
-                eprintln!("error: --sd-model <slug> is required with --sd-backend ash-sd");
+        crate::sd_routing::RoutedBackend::AshSd => {
+            #[cfg(feature = "ash-sd")]
+            {
+                let slug = model.unwrap_or_else(|| {
+                    eprintln!("error: --sd-model <slug> is required with --sd-backend ash-sd");
+                    std::process::exit(1);
+                });
+                let path = resolve(slug);
+                let device = Arc::new(crate::or_exit(
+                    honkbox_ash_backend::device::VulkanDevice::headless(),
+                ));
+                Arc::new(honkbox_ash_backend::sd::AshSdPipeline::new_with_vocab_dir(
+                    device,
+                    path,
+                    vocab_dir.map(std::path::Path::to_path_buf),
+                ))
+            }
+            #[cfg(not(feature = "ash-sd"))]
+            {
+                // The route only selects Ash when `admission.ash` (the same
+                // feature fact), so this arm is unreachable; refuse loudly
+                // rather than fabricate a pipeline if that ever drifts.
+                eprintln!("error: ash-sd routing was selected but the backend is not compiled");
                 std::process::exit(1);
-            });
-            let path = resolve(slug);
-            let device = Arc::new(crate::or_exit(
-                honkbox_ash_backend::device::VulkanDevice::headless(),
-            ));
-            Arc::new(honkbox_ash_backend::sd::AshSdPipeline::new_with_vocab_dir(
-                device,
-                path,
-                vocab_dir.map(std::path::Path::to_path_buf),
-            ))
+            }
+        }
+        crate::sd_routing::RoutedBackend::ComfyUi => {
+            eprintln!(
+                "error: explicit ComfyUI routing needs an operator-pinned typed workflow; none is wired in this process"
+            );
+            std::process::exit(1);
         }
     }
 }

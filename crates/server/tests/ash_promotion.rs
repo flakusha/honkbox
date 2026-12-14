@@ -54,6 +54,9 @@ mod routes;
 #[path = "../src/salvo_support.rs"]
 mod salvo_support;
 #[allow(dead_code)]
+#[path = "../src/sd_routing.rs"]
+mod sd_routing;
+#[allow(dead_code)]
 #[path = "../src/svg.rs"]
 mod svg;
 #[allow(dead_code)]
@@ -141,13 +144,58 @@ fn stub_and_sd_cpp_selection_stay_unchanged() {
     assert!(matches!(select("stub"), Ok(backends::SdBackend::Stub)));
     assert!(matches!(select("sd-cpp"), Ok(backends::SdBackend::SdCpp)));
     assert_eq!(
-        backends::make_sd(backends::SdBackend::Stub, None, &resolve, None).backend_id(),
+        backends::make_sd(
+            backends::SdBackend::Stub,
+            sd_routing::ImageFamily::Other,
+            None,
+            &resolve,
+            None
+        )
+        .backend_id(),
         "stub"
     );
     assert_eq!(
-        backends::make_sd(backends::SdBackend::SdCpp, Some("sd"), &resolve, None).backend_id(),
+        backends::make_sd(
+            backends::SdBackend::SdCpp,
+            sd_routing::ImageFamily::Other,
+            Some("sd"),
+            &resolve,
+            None
+        )
+        .backend_id(),
         honkbox_sd_core::SD_CPP_BACKEND_ID
     );
+}
+
+/// Automatic modes resolve to sd.cpp for a non-priority family even when the
+/// native backend is compiled: Ash is never constructed implicitly for it.
+#[test]
+fn automatic_non_priority_routes_to_sd_cpp() {
+    let resolve = |slug: &str| PathBuf::from("/models").join(slug);
+    assert!(matches!(
+        select("automatic-non-priority"),
+        Ok(backends::SdBackend::AutomaticNonPriority)
+    ));
+    assert!(matches!(
+        select("automatic-priority"),
+        Ok(backends::SdBackend::AutomaticPriority)
+    ));
+    for backend in [
+        backends::SdBackend::AutomaticNonPriority,
+        backends::SdBackend::AutomaticPriority,
+    ] {
+        assert_eq!(
+            backends::make_sd(
+                backend,
+                sd_routing::ImageFamily::Other,
+                Some("sd"),
+                &resolve,
+                None
+            )
+            .backend_id(),
+            honkbox_sd_core::SD_CPP_BACKEND_ID
+        );
+    }
 }
 
 #[cfg(feature = "ash-sd")]

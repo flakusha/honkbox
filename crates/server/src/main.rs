@@ -40,6 +40,7 @@ mod salvo_routes;
 #[allow(dead_code)] // helpers land with the salvo route batches
 mod salvo_support;
 mod salvo_version;
+mod sd_routing;
 mod svg;
 #[allow(dead_code)] // bin copy; mounted via salvo_routes::specials at GET /v1/chat/websocket
 #[path = "routes/ws_chat.rs"]
@@ -62,6 +63,7 @@ use std::time::Duration;
 use backends::{LlmBackend, SdBackend, SttBackend, TtsBackend};
 use clap::{Parser, Subcommand};
 use routes::{ApiDoc, AppConfig};
+use sd_routing::ImageFamily;
 use tracing::{info, warn};
 use utoipa::OpenApi as _;
 
@@ -212,6 +214,9 @@ struct ServeArgs {
     /// Registry slug for the image checkpoint (file backends only).
     #[arg(long)]
     sd_model: Option<String>,
+    /// Image family for automatic backend routing.
+    #[arg(long, value_enum, default_value = "other")]
+    sd_family: ImageFamily,
 }
 
 /// `generate` flags (one struct: the handler takes a single argument).
@@ -238,6 +243,9 @@ struct GenerateArgs {
     /// Which pipeline samples the image (`sd-cpp` decodes the real checkpoint).
     #[arg(long, value_enum, default_value = "sd-cpp")]
     backend: SdBackend,
+    /// Image family for automatic backend routing.
+    #[arg(long, value_enum, default_value = "other")]
+    sd_family: ImageFamily,
     /// Text-encoder slug from `models show` (new archs: Qwen-VL-class file).
     #[arg(long)]
     clip: Option<String>,
@@ -727,6 +735,7 @@ async fn serve(args: ServeArgs, config: Option<PathBuf>, data_dir_flag: Option<P
         tts_model,
         sd_backend,
         sd_model,
+        sd_family,
     } = args;
     // Config loads BEFORE logging: the file-refined data dir relocates
     // the log too, and config-parse errors go to stderr via `or_exit`.
@@ -1007,7 +1016,7 @@ async fn serve(args: ServeArgs, config: Option<PathBuf>, data_dir_flag: Option<P
         Some(tts_audiocpp_family.as_str()),
         &resolve,
     );
-    let sd = backends::make_sd(sd_backend, sd_model.as_deref(), &resolve, None);
+    let sd = backends::make_sd(sd_backend, sd_family, sd_model.as_deref(), &resolve, None);
     let swap = build_swap_manager(
         &swap_cfg,
         llm_backend,
@@ -1149,6 +1158,7 @@ fn generate(args: GenerateArgs, config: Option<PathBuf>, data_dir_flag: Option<P
         size,
         format,
         backend,
+        sd_family,
         clip,
         vae,
         #[cfg(feature = "ash-sd")]
@@ -1192,6 +1202,7 @@ fn generate(args: GenerateArgs, config: Option<PathBuf>, data_dir_flag: Option<P
     // CLI and HTTP both select through the one constructor in `backends`.
     let pipeline = backends::make_sd(
         backend,
+        sd_family,
         Some(&model),
         &|slug| resolve_model(&found, slug),
         clip_vocab_dir,

@@ -33,6 +33,26 @@ use salvo::prelude::*;
 /// `backends` module.
 const ASH_SD_COMPILED: bool = cfg!(feature = "ash-sd");
 
+/// Native SD subset vs sd.cpp fallback, reported separately
+/// (`TASK-ash-image-backend-routing-policy`): one merged flag would hide
+/// which engine is native and which is a fallback.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SdBackendFacts {
+    /// The native Ash SD backend is compiled into this build.
+    pub native_ash_sd: bool,
+    /// The sd.cpp pipeline is the one serving image requests.
+    pub sd_cpp_fallback: bool,
+}
+
+/// Split the compile/runtime facts instead of merging them into one flag.
+#[must_use]
+pub(crate) fn sd_backend_facts(ash_compiled: bool, backend_id: &str) -> SdBackendFacts {
+    SdBackendFacts {
+        native_ash_sd: ash_compiled,
+        sd_cpp_fallback: backend_id == honkbox_sd_core::SD_CPP_BACKEND_ID,
+    }
+}
+
 /// `GET /v1/capabilities`: the machine-readable server contract (FEAT-
 /// capabilities-api). Everything is DERIVED at request time — compiled
 /// features, runtime config, the live catalog snapshot, and the resource
@@ -352,8 +372,10 @@ pub(crate) fn capabilities_document(config: &super::AppConfig) -> Capabilities {
     // backend loads the named weights, applies the conditioning type, and
     // unloads after; `resolve_controlnet` answers `controlnet_unsupported`
     // for everything else) AND conditioning targets exist in the catalog.
-    let controlnet_available =
-        controlnet_models > 0 && config.sd.backend_id() == honkbox_sd_core::SD_CPP_BACKEND_ID;
+    // Native subset and sd.cpp fallback are two separate facts (the routing
+    // policy contract), never one merged flag.
+    let sd_facts = sd_backend_facts(ASH_SD_COMPILED, config.sd.backend_id());
+    let controlnet_available = controlnet_models > 0 && sd_facts.sd_cpp_fallback;
     let ledger = honkbox_residency::global().admission_info();
     // Derived at request time: the JWT arm counts when `[auth] jwt_*`
     // configures material, the env-key arm counts while its env var holds a
@@ -407,7 +429,7 @@ pub(crate) fn capabilities_document(config: &super::AppConfig) -> Capabilities {
             // only (`resolve_vae_clip` answers `vae_clip_unsupported` for
             // everything else) — the flag is the same backend truth, so the
             // document and the admission gate cannot drift.
-            vae_clip: config.sd.backend_id() == honkbox_sd_core::SD_CPP_BACKEND_ID,
+            vae_clip: sd_facts.sd_cpp_fallback,
             // No video job class exists; the FEAT ticket pins this `false`.
             video: false,
             // System-one decision endpoint: true exactly when the stub
@@ -476,7 +498,7 @@ pub(crate) fn capabilities_document(config: &super::AppConfig) -> Capabilities {
                 }
             },
             vad: VAD_COMPILED,
-            experimental_ash_sd: ASH_SD_COMPILED,
+            experimental_ash_sd: sd_facts.native_ash_sd,
             // Blender engine jobs (`POST /v1/jobs/blender`): `true` only
             // when a Blender engine is installed and probed — the route
             // answers a named 501 otherwise, so the flag never promises
@@ -801,5 +823,30 @@ mod moe_cache_tests {
         assert!(llama_cpp_serves("llama-cpp-cuda", false));
         // An active swap manager always loads llama.cpp.
         assert!(llama_cpp_serves("stub-llm", true));
+    }
+}
+
+#[cfg(test)]
+mod sd_backend_facts_tests {
+    use super::sd_backend_facts;
+
+    /// Native and fallback are separate facts: an Ash build still has sd.cpp
+    /// as an available fallback, and a fallback-only build has no native SD.
+    #[test]
+    fn native_subset_and_fallback_are_reported_separately() {
+        let native = sd_backend_facts(true, honkbox_sd_core::SD_CPP_BACKEND_ID);
+        assert!(native.native_ash_sd);
+        assert!(native.sd_cpp_fallback);
+
+        let fallback_only = sd_backend_facts(false, honkbox_sd_core::SD_CPP_BACKEND_ID);
+        assert!(!fallback_only.native_ash_sd);
+        assert!(fallback_only.sd_cpp_fallback);
+
+        let native_only = sd_backend_facts(true, "ash-sd");
+        assert!(native_only.native_ash_sd);
+        assert!(
+            !native_only.sd_cpp_fallback,
+            "ash is not the sd.cpp fallback"
+        );
     }
 }
