@@ -5,7 +5,7 @@
 
 <!-- markdownlint-disable MD013 MD034 -->
 
-Status: proposed
+Status: done
 Priority: P2
 Epic: epic-docs-tooling
 Owner: unassigned
@@ -31,11 +31,11 @@ reduced-refusal rows may appear at all is OD-32; whether a curated default may a
 
 ## Acceptance criteria
 
-- [ ] The guide is generated from `catalog.json` + curated role metadata, and a drift check fails when they differ.
-- [ ] The seven legal/lineage fields reach `CatalogEntry` additively, with `bun run codegen:check` green.
-- [ ] Reduced-refusal rows are marked `experimental` and are opt-in.
-- [ ] Every downloadable default has an exact source/revision/digest, or an explicitly blocked unattended-install state.
-- [ ] `bun run docs:check` and `bun run audit:plan-refs` show no **new** dangling reference (the guide file is created by this ticket).
+- [x] The guide is generated from `catalog.json` + curated role metadata, and a drift check fails when they differ.
+- [x] The seven legal/lineage fields reach `CatalogEntry` additively, with `bun run codegen:check` green.
+- [x] Reduced-refusal rows are marked `experimental` and are opt-in.
+- [x] Every downloadable default has an exact source/revision/digest, or an explicitly blocked unattended-install state.
+- [x] `bun run docs:check` and `bun run audit:plan-refs` show no **new** dangling reference (the guide file is created by this ticket).
 
 ## Non-goals
 
@@ -48,10 +48,10 @@ Branch `feat/curated-model-docs-lineage-2026-12-14` (worktree
 
 - `cargo test --locked -p honkbox-api-types` — 55 passed / 0 failed
   (regenerates `packages/web-ui/src/gen/api-types.ts`; `dprint fmt` applied).
-- `bun run codegen:check` — additive CatalogEntry schema diff is exactly the
-  7 new fields in `api-types.ts` + `openapi.json` (96 mounted routes covered);
-  `git diff --exit-code -- packages/web-ui/src/gen/` goes green once the
-  generated files are committed with this branch.
+- `bun run codegen:check` — EXIT 0 post-commit (commit 5f62e94e): additive
+  CatalogEntry schema diff is exactly the 7 new fields in `api-types.ts` +
+  `openapi.json`; 96 mounted routes covered; `git diff --exit-code --
+  packages/web-ui/src/gen/` passes with the generated files committed.
 - `env -u CARGO_TARGET_DIR cargo test --locked -p honkbox-server
   --no-default-features --bin honkbox catalog` — 20 passed / 0 failed,
   including the new `catalog::tests::lineage_fields_project_onto_catalog_entry`.
