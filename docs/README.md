@@ -37,6 +37,7 @@ higher-authority source is wrong or aspirational and must be marked as such.
 | `decisions/federation-capacity-snapshot-schema.md` | `honkbox.mesh.load.v1` observational peer-capacity snapshot schema |
 | `decisions/remote-execution-shim-boundary.md` | Verdicts on AI Horde / remote ComfyUI shims and typed seams |
 | `decisions/remote-model-id-capability-mapping.md` | Cross-peer model id / capability mapping contract |
+| `decisions/geometry-screener-metrics.md` | Geometry screener metric names and rejection codes: measurements only, no thresholds |
 | `meta/docs-shipping.md` | Shipping/generation review: plain `.md` vs Pages vs VitePress |
 
 Planned, created when content exists: `spec/` (decisions and contracts),
