@@ -25,6 +25,7 @@
 )]
 
 pub mod loader;
+pub mod mtp;
 pub mod ple;
 pub mod qsa;
 
@@ -667,6 +668,8 @@ pub struct Qwen4DenseWeights {
     pub hc_head: Qwen4HyperConnectionWeights,
     /// Output projection `[hidden, vocab]`; `None` ties it to `embedding`.
     pub output_head: Option<Vec<f32>>,
+    /// Optional single MTP draft block plus its draft head.
+    pub mtp: Option<mtp::MtpWeights>,
 }
 
 /// At most one PLE module, on a linear-attention layer, matching the model.
@@ -722,6 +725,9 @@ fn validate_dense_weights(
         layer.ffn.validate(geometry)?;
     }
     validate_ple(geometry, weights)?;
+    if let Some(mtp) = &weights.mtp {
+        mtp.validate(geometry)?;
+    }
     validate_hc(geometry, &weights.hc_head, "hc_head")?;
     if !weights.hc_head.inject.is_empty() {
         return Err(invalid("hc_head.inject", "must be empty"));

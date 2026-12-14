@@ -56,3 +56,15 @@ Resources: reference numerics read from the vendored llama.cpp at revision 1c2ad
   (`crates/ash-backend/tests/ash_qwen4_pipeline.rs`).
 - Deferred: Vulkan/device proof of the sparse consumer (no-GPU directive in this lane);
   the consumer is proven on CPU against the dense Qwen3.5 attention path.
+- MTP draft block: `crates/ash-backend/src/llm/qwen4/mtp.rs` (+ `mtp/tests.rs`)
+  and `mtp_layer` in `qwen4/loader.rs` load the optional `blk.<layers>.nextn.*`
+  sidecar (`enorm`, `hnorm`, `eh_proj`, `hc_head`, one QSA block, optional
+  `mtp.rope_theta` defaulting to 10M). `MtpState` runs the draft block over
+  shared token input plus target hidden; `MtpPolicy`/`MtpAdmission` refuse by
+  name when the sidecar is absent; `draft_and_verify` drafts `n_draft_max`
+  tokens, verifies them against the greedy target, commits the accepted prefix
+  and returns acceptance counters. Proofs: loader mapping + named refusal,
+  weights validation, draft/verify agreement with the plain greedy
+  continuation (accepted = longest agreeing prefix), golden acceptance counts
+  (3/3 and 0/3) and interleaved-request isolation.
+

@@ -11,7 +11,7 @@ use crate::checkpoint::fixture::{
 use crate::model::decoder_ops::rope;
 use honkbox_llm_worker::RequestCancel;
 
-fn geometry() -> Qwen4Geometry {
+pub(super) fn geometry() -> Qwen4Geometry {
     Qwen4Geometry {
         hidden: 4,
         heads: 1,
@@ -42,7 +42,7 @@ fn geometry() -> Qwen4Geometry {
 }
 
 /// Deterministic LCG values in `[-0.5, 0.5]`.
-fn values(len: usize, seed: u64) -> Vec<f32> {
+pub(super) fn values(len: usize, seed: u64) -> Vec<f32> {
     let mut state = seed.wrapping_mul(2_654_435_761).wrapping_add(17);
     (0..len)
         .map(|_| {
@@ -64,7 +64,11 @@ fn approx(actual: &[f32], expected: &[f32], tolerance: f32) {
     }
 }
 
-fn hc_weights(geometry: &Qwen4Geometry, seed: u64, inject: bool) -> Qwen4HyperConnectionWeights {
+pub(super) fn hc_weights(
+    geometry: &Qwen4Geometry,
+    seed: u64,
+    inject: bool,
+) -> Qwen4HyperConnectionWeights {
     let hc_dim = geometry.hc_dim();
     let lowrank = geometry.hc_lowrank;
     Qwen4HyperConnectionWeights {
@@ -94,7 +98,7 @@ fn gdn_weights(geometry: &Qwen4Geometry) -> Qwen35GdnWeights {
     }
 }
 
-fn attention_weights(geometry: &Qwen4Geometry) -> Qwen35AttentionWeights {
+pub(super) fn attention_weights(geometry: &Qwen4Geometry) -> Qwen35AttentionWeights {
     let hidden = geometry.hidden;
     let kv_dim = geometry.kv_heads * geometry.head_dim;
     Qwen35AttentionWeights {
@@ -106,7 +110,7 @@ fn attention_weights(geometry: &Qwen4Geometry) -> Qwen35AttentionWeights {
     }
 }
 
-fn indexer_weights(geometry: &Qwen4Geometry) -> QsaIndexerWeights {
+pub(super) fn indexer_weights(geometry: &Qwen4Geometry) -> QsaIndexerWeights {
     let hidden = geometry.hidden;
     let qsa = &geometry.qsa;
     QsaIndexerWeights {
@@ -117,14 +121,14 @@ fn indexer_weights(geometry: &Qwen4Geometry) -> QsaIndexerWeights {
     }
 }
 
-fn expert(geometry: &Qwen4Geometry, seed: u64) -> Qwen4ExpertWeights {
+pub(super) fn expert(geometry: &Qwen4Geometry, seed: u64) -> Qwen4ExpertWeights {
     Qwen4ExpertWeights {
         gate_up: values(geometry.hidden * 2 * geometry.ffn_width, seed),
         down: values(geometry.ffn_width * geometry.hidden, seed + 1),
     }
 }
 
-fn dense_weights(geometry: &Qwen4Geometry) -> Qwen4DenseWeights {
+pub(super) fn dense_weights(geometry: &Qwen4Geometry) -> Qwen4DenseWeights {
     let hidden = geometry.hidden;
     let vocab = 5;
     let layers = (0..geometry.layers)
@@ -146,6 +150,7 @@ fn dense_weights(geometry: &Qwen4Geometry) -> Qwen4DenseWeights {
         layers,
         hc_head: hc_weights(geometry, 61, false),
         output_head: Some(values(hidden * vocab, 63)),
+        mtp: None,
     }
 }
 
@@ -812,9 +817,15 @@ fn iq4_payload(rows: usize) -> Vec<u8> {
 
 /// A complete two-layer `qwen4exp` bundle: layer 0 is GDN (and carries the PLE
 /// when `ple_layers` names it), layer 1 is QSA.
-fn qwen4_ple_gguf(scratch: &Scratch, ple_layers: &[u32], dtype: u32, head_offsets: &[u64]) {
+fn qwen4_ple_gguf(
+    scratch: &Scratch,
+    ple_layers: &[u32],
+    dtype: u32,
+    head_offsets: &[u64],
+    mtp: Option<f32>,
+) {
     let hc_dim = 2 * 64;
-    let kvs = vec![
+    let mut kvs = vec![
         kv_str("general.architecture", "qwen4exp"),
         kv_u32("qwen4exp.block_count", 2),
         kv_u32("qwen4exp.context_length", 8),
@@ -846,6 +857,9 @@ fn qwen4_ple_gguf(scratch: &Scratch, ple_layers: &[u32], dtype: u32, head_offset
         kv_u64_array("qwen4exp.ple.head_offsets", head_offsets),
         kv_u64_array("qwen4exp.ple.head_vocab_sizes", &[50, 50]),
     ];
+    if let Some(theta) = mtp {
+        kvs.push(kv_f32("qwen4exp.mtp.rope_theta", theta));
+    }
     let mut tensors = vec![
         f32_tensor("token_embd.weight", &[64, 5], values(64 * 5, 1)),
         tensor(
@@ -864,7 +878,8 @@ fn qwen4_ple_gguf(scratch: &Scratch, ple_layers: &[u32], dtype: u32, head_offset
             values(4 * hc_dim, 2),
         ),
     ];
-    for index in 0..2 {
+    // The MTP block is the extra QSA block after the trunk when requested.
+    for index in 0..if mtp.is_some() { 3 } else { 2 } {
         let prefix = format!("blk.{index}.");
         for mixer in ["hc_attn", "hc_ffn"] {
             tensors.push(f32_tensor(
@@ -988,6 +1003,39 @@ fn qwen4_ple_gguf(scratch: &Scratch, ple_layers: &[u32], dtype: u32, head_offset
             values(8 * 64, 20),
         ));
     }
+    if mtp.is_some() {
+        let prefix = "blk.2.nextn.";
+        tensors.push(f32_tensor(
+            &format!("{prefix}enorm.weight"),
+            &[64],
+            values(64, 30),
+        ));
+        tensors.push(f32_tensor(
+            &format!("{prefix}hnorm.weight"),
+            &[64, 2],
+            values(128, 31),
+        ));
+        tensors.push(f32_tensor(
+            &format!("{prefix}eh_proj.weight"),
+            &[128, 64],
+            values(128 * 64, 32),
+        ));
+        tensors.push(f32_tensor(
+            &format!("{prefix}hc_head_norm.weight"),
+            &[64, 2],
+            values(128, 33),
+        ));
+        tensors.push(f32_tensor(
+            &format!("{prefix}hc_head_down.weight"),
+            &[128, 2],
+            values(256, 34),
+        ));
+        tensors.push(f32_tensor(
+            &format!("{prefix}hc_head_up.weight"),
+            &[2, 128],
+            values(256, 35),
+        ));
+    }
     tensors.push(f32_tensor(
         "output_hc_norm.weight",
         &[64, 2],
@@ -1010,7 +1058,7 @@ fn qwen4_ple_gguf(scratch: &Scratch, ple_layers: &[u32], dtype: u32, head_offset
 #[test]
 fn qwen4_loader_maps_ple_and_refuses_bad_tables() {
     let scratch = Scratch::new("qwen4-ple-load");
-    qwen4_ple_gguf(&scratch, &[0], 20, &[0, 10]);
+    qwen4_ple_gguf(&scratch, &[0], 20, &[0, 10], None);
     let model = loader::load(&scratch.path).expect("synthetic PLE bundle loads");
     let ple = model.weights.layers[0].ple.as_ref().expect("PLE layer");
     assert!(model.weights.layers[1].ple.is_none());
@@ -1034,24 +1082,82 @@ fn qwen4_loader_maps_ple_and_refuses_bad_tables() {
 
     // A non-IQ4_NL table is refused by name.
     let wrong = Scratch::new("qwen4-ple-f32");
-    qwen4_ple_gguf(&wrong, &[0], 0, &[0, 10]);
+    qwen4_ple_gguf(&wrong, &[0], 0, &[0, 10], None);
     let error = loader::load(&wrong.path).expect_err("F32 table must be refused");
     assert!(format!("{error:?}").contains("only IQ4_NL"), "{error:?}");
 
     // PLE must sit on a linear-attention layer.
     let qsa = Scratch::new("qwen4-ple-qsa");
-    qwen4_ple_gguf(&qsa, &[1], 20, &[0, 10]);
+    qwen4_ple_gguf(&qsa, &[1], 20, &[0, 10], None);
     assert!(loader::load(&qsa.path).is_err());
 
     // Head ranges must stay inside the table.
     let beyond = Scratch::new("qwen4-ple-beyond");
-    qwen4_ple_gguf(&beyond, &[0], 20, &[0, 60]);
+    qwen4_ple_gguf(&beyond, &[0], 20, &[0, 60], None);
     assert!(loader::load(&beyond.path).is_err());
 
     // Out-of-range layer index.
     let out = Scratch::new("qwen4-ple-out");
-    qwen4_ple_gguf(&out, &[2], 20, &[0, 10]);
+    qwen4_ple_gguf(&out, &[2], 20, &[0, 10], None);
     assert!(loader::load(&out.path).is_err());
+}
+
+#[test]
+fn qwen4_loader_maps_the_mtp_draft_block() {
+    let scratch = Scratch::new("qwen4-mtp-load");
+    qwen4_ple_gguf(&scratch, &[0], 20, &[0, 10], Some(5_000_000.0));
+    let model = loader::load(&scratch.path).expect("synthetic MTP bundle loads");
+    let mtp = model.weights.mtp.as_ref().expect("MTP block");
+    assert_eq!(mtp.theta, 5_000_000.0);
+    assert_eq!(mtp.enorm.len(), model.geometry.hidden);
+    assert_eq!(mtp.hnorm.len(), model.geometry.hc_dim());
+    assert_eq!(
+        mtp.eh_proj.len(),
+        2 * model.geometry.hidden * model.geometry.hidden
+    );
+    let policy = mtp::MtpPolicy { n_draft_max: 2 };
+    assert_eq!(
+        policy.admit(&model.weights),
+        mtp::MtpAdmission::Accepted { n_draft: 2 }
+    );
+    assert_eq!(
+        mtp::MtpPolicy { n_draft_max: 0 }.admit(&model.weights),
+        mtp::MtpAdmission::Refused("n_draft_max must be at least 1".to_owned())
+    );
+
+    let cancel = RequestCancel::new();
+    let mut target = Qwen4State::new(&model.geometry, &model.weights).expect("target");
+    target
+        .decode_token(1, &model.geometry, &model.weights, &cancel)
+        .expect("decode");
+    let hidden = target
+        .decode_token(2, &model.geometry, &model.weights, &cancel)
+        .expect("decode");
+    let mut draft = mtp::MtpState::new(&model.geometry, &model.weights).expect("draft state");
+    let outcome = mtp::draft_and_verify(
+        &mut target,
+        &mut draft,
+        policy,
+        &hidden,
+        2,
+        &model.geometry,
+        &model.weights,
+        &cancel,
+    )
+    .expect("draft and verify");
+    assert_eq!(outcome.drafted.len(), 2);
+    assert!(outcome.accepted.len() <= outcome.drafted.len());
+
+    // Without the sidecar the policy refuses by name, never falling back.
+    let plain = Scratch::new("qwen4-mtp-absent");
+    qwen4_ple_gguf(&plain, &[0], 20, &[0, 10], None);
+    let model = loader::load(&plain.path).expect("plain bundle loads");
+    assert!(model.weights.mtp.is_none());
+    let mtp::MtpAdmission::Refused(reason) = policy.admit(&model.weights) else {
+        panic!("a sidecar-less checkpoint must be refused");
+    };
+    assert!(reason.contains("MTP draft sidecar missing"), "{reason}");
+    assert!(mtp::MtpState::new(&model.geometry, &model.weights).is_err());
 }
 
 #[test]

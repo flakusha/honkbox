@@ -34,6 +34,7 @@ use crate::llm::qwen4::{
     ARCHITECTURE, MropeSections, Qwen4BlockKind, Qwen4DenseWeights, Qwen4ExpertWeights,
     Qwen4FfnWeights, Qwen4Geometry, Qwen4HyperConnectionWeights, Qwen4LayerWeights,
     Qwen4MoeWeights,
+    mtp::{DEFAULT_MTP_ROPE_THETA, MtpWeights},
     ple::{PleGeometry, PleTable, PleWeights},
 };
 use crate::llm::qwen35::{Qwen35AttentionWeights, Qwen35GdnWeights};
@@ -620,6 +621,68 @@ fn ple_layer(
     })
 }
 
+/// Optional MTP draft block: the extra QSA block at index `layers` plus its
+/// `nextn` head tensors. The sidecar is present exactly when
+/// `blk.<layers>.nextn.eh_proj.weight` exists; `mtp.rope_theta` defaults to
+/// [`DEFAULT_MTP_ROPE_THETA`] (10M) when the file does not set it.
+fn mtp_layer(
+    path: &Path,
+    map: &GgufMap,
+    geometry: &Qwen4Geometry,
+) -> Result<Option<MtpWeights>, LlmError> {
+    let index = geometry.layers;
+    let prefix = format!("blk.{index}.");
+    if map.get(&format!("{prefix}nextn.eh_proj.weight")).is_none() {
+        return Ok(None);
+    }
+    let hidden = geometry.hidden;
+    let key = format!("{ARCHITECTURE}.mtp.rope_theta");
+    let theta = match map.get_metadata(&key) {
+        None => DEFAULT_MTP_ROPE_THETA,
+        Some(GgufValue::Float32(value)) => *value,
+        Some(GgufValue::Float64(value)) => *value as f32,
+        Some(_) => {
+            return Err(load_error(
+                path,
+                format!("metadata '{key}': expected float"),
+            ));
+        }
+    };
+    Ok(Some(MtpWeights {
+        enorm: values(path, map, &format!("{prefix}nextn.enorm.weight"), &[hidden])?,
+        hnorm: values(
+            path,
+            map,
+            &format!("{prefix}nextn.hnorm.weight"),
+            &[hidden, geometry.hc_count],
+        )?,
+        eh_proj: matrix(
+            path,
+            map,
+            &format!("{prefix}nextn.eh_proj.weight"),
+            2 * hidden,
+            hidden,
+        )?,
+        hc_head: hc_mixer(
+            path,
+            map,
+            &format!("{prefix}nextn.hc_head"),
+            geometry,
+            false,
+        )?,
+        layer: Qwen4LayerWeights {
+            hc_attn: hc_mixer(path, map, &format!("{prefix}hc_attn"), geometry, true)?,
+            hc_ffn: hc_mixer(path, map, &format!("{prefix}hc_ffn"), geometry, true)?,
+            gdn: None,
+            attention: Some(attention_layer(path, map, index, geometry)?),
+            indexer: Some(indexer_layer(path, map, index, geometry)?),
+            ffn: ffn_layer(path, map, index, geometry)?,
+            ple: None,
+        },
+        theta,
+    }))
+}
+
 /// Load one Qwen4 skeleton GGUF.
 ///
 /// # Errors
@@ -671,6 +734,7 @@ pub fn load(path: &Path) -> Result<Qwen4Model, LlmError> {
         None => None,
     };
     let ple_spec = ple_spec(path, &map, &geometry)?;
+    let mtp = mtp_layer(path, &map, &geometry)?;
     let mut layers = Vec::with_capacity(geometry.layers);
     for index in 0..geometry.layers {
         let qsa = geometry.layer_kind(index) == Qwen4BlockKind::Qsa;
@@ -703,6 +767,7 @@ pub fn load(path: &Path) -> Result<Qwen4Model, LlmError> {
             layers,
             hc_head: hc_mixer(path, &map, "output_hc", &geometry, false)?,
             output_head,
+            mtp,
         },
     })
 }

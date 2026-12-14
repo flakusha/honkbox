@@ -1,0 +1,290 @@
+//! Synthetic CPU proofs for the MTP draft layer: named refusal without a
+//! sidecar, draft/verify agreement with greedy target decode, recorded
+//! acceptance counters and request isolation.
+
+use super::super::tests::{
+    attention_weights, dense_weights, expert, geometry, hc_weights, indexer_weights, values,
+};
+use super::super::{
+    Qwen4DenseWeights, Qwen4FfnWeights, Qwen4Geometry, Qwen4LayerWeights, Qwen4State,
+    project_logits,
+};
+use super::{
+    DEFAULT_MTP_ROPE_THETA, DraftVerify, MtpAdmission, MtpPolicy, MtpState, MtpWeights, argmax,
+    draft_and_verify,
+};
+use honkbox_llm_worker::RequestCancel;
+
+fn mtp_weights(geometry: &Qwen4Geometry) -> MtpWeights {
+    MtpWeights {
+        enorm: vec![1.0; geometry.hidden],
+        hnorm: vec![1.0; geometry.hc_dim()],
+        eh_proj: values(2 * geometry.hidden * geometry.hidden, 71),
+        hc_head: hc_weights(geometry, 72, false),
+        layer: Qwen4LayerWeights {
+            hc_attn: hc_weights(geometry, 73, true),
+            hc_ffn: hc_weights(geometry, 75, true),
+            gdn: None,
+            attention: Some(attention_weights(geometry)),
+            indexer: Some(indexer_weights(geometry)),
+            ffn: Qwen4FfnWeights::Dense(expert(geometry, 77)),
+            ple: None,
+        },
+        theta: DEFAULT_MTP_ROPE_THETA,
+    }
+}
+
+fn mtp_model(geometry: &Qwen4Geometry) -> Qwen4DenseWeights {
+    let mut weights = dense_weights(geometry);
+    weights.mtp = Some(mtp_weights(geometry));
+    weights
+}
+
+/// Decode `prefix` into `state` and return the last hidden row.
+fn prime(
+    state: &mut Qwen4State,
+    prefix: &[u32],
+    geometry: &Qwen4Geometry,
+    weights: &Qwen4DenseWeights,
+    cancel: &RequestCancel,
+) -> Vec<f32> {
+    let mut hidden = Vec::new();
+    for &token in prefix {
+        hidden = state
+            .decode_token(token, geometry, weights, cancel)
+            .expect("decode");
+    }
+    hidden
+}
+
+fn next_token(hidden: &[f32], geometry: &Qwen4Geometry, weights: &Qwen4DenseWeights) -> u32 {
+    let logits = project_logits(hidden, geometry, weights).expect("logits");
+    u32::try_from(argmax(&logits)).expect("token")
+}
+
+#[test]
+fn qwen4_mtp_policy_refuses_without_the_draft_sidecar() {
+    let geometry = geometry();
+    let plain = dense_weights(&geometry);
+    assert_eq!(
+        MtpPolicy { n_draft_max: 3 }.admit(&plain),
+        MtpAdmission::Refused(
+            "qwen4 MTP draft sidecar missing: the checkpoint has no nextn draft block".to_owned()
+        )
+    );
+    assert!(MtpState::new(&geometry, &plain).is_err());
+
+    let weights = mtp_model(&geometry);
+    assert_eq!(
+        MtpPolicy { n_draft_max: 3 }.admit(&weights),
+        MtpAdmission::Accepted { n_draft: 3 }
+    );
+    assert_eq!(
+        MtpPolicy { n_draft_max: 0 }.admit(&weights),
+        MtpAdmission::Refused("n_draft_max must be at least 1".to_owned())
+    );
+
+    // A zero depth is a loud error from the draft entry point too.
+    let cancel = RequestCancel::new();
+    let mut target = Qwen4State::new(&geometry, &weights).expect("target");
+    let hidden = prime(&mut target, &[1], &geometry, &weights, &cancel);
+    let mut draft = MtpState::new(&geometry, &weights).expect("draft state");
+    let error = draft_and_verify(
+        &mut target,
+        &mut draft,
+        MtpPolicy { n_draft_max: 0 },
+        &hidden,
+        1,
+        &geometry,
+        &weights,
+        &cancel,
+    )
+    .expect_err("zero depth must be refused");
+    assert!(format!("{error}").contains("n_draft_max"), "{error}");
+}
+
+#[test]
+fn qwen4_mtp_weights_are_validated() {
+    let geometry = geometry();
+    mtp_weights(&geometry).validate(&geometry).expect("valid");
+
+    let mut bad = mtp_weights(&geometry);
+    bad.theta = 0.0;
+    assert!(bad.validate(&geometry).is_err());
+
+    let mut bad = mtp_weights(&geometry);
+    bad.layer.attention = None;
+    assert!(bad.validate(&geometry).is_err());
+
+    let mut bad = mtp_weights(&geometry);
+    bad.hnorm.truncate(1);
+    assert!(bad.validate(&geometry).is_err());
+
+    let mut bad = mtp_weights(&geometry);
+    bad.hc_head.inject = vec![1.0; geometry.hc_count * geometry.hc_dim()];
+    assert!(bad.validate(&geometry).is_err());
+}
+
+#[test]
+fn qwen4_mtp_drafts_are_verified_against_the_greedy_target() {
+    let geometry = geometry();
+    let weights = mtp_model(&geometry);
+    let cancel = RequestCancel::new();
+    let policy = MtpPolicy { n_draft_max: 3 };
+    let mut target = Qwen4State::new(&geometry, &weights).expect("target");
+    let hidden = prime(&mut target, &[1, 2], &geometry, &weights, &cancel);
+    let mut draft = MtpState::new(&geometry, &weights).expect("draft state");
+
+    let outcome = draft_and_verify(
+        &mut target,
+        &mut draft,
+        policy,
+        &hidden,
+        2,
+        &geometry,
+        &weights,
+        &cancel,
+    )
+    .expect("draft and verify");
+    assert_eq!(outcome.drafted.len(), 3);
+    assert!(outcome.accepted.len() <= outcome.drafted.len());
+    assert_eq!(
+        &outcome.accepted[..],
+        &outcome.drafted[..outcome.accepted.len()],
+        "accepted tokens must be a prefix of the drafts"
+    );
+    assert!((0.0..=1.0).contains(&outcome.acceptance()));
+
+    // The accepted prefix is exactly the target's plain greedy continuation.
+    let mut plain = Qwen4State::new(&geometry, &weights).expect("plain");
+    let mut plain_hidden = prime(&mut plain, &[1, 2], &geometry, &weights, &cancel);
+    let mut greedy = Vec::new();
+    for _ in 0..outcome.drafted.len() {
+        let next = next_token(&plain_hidden, &geometry, &weights);
+        greedy.push(next);
+        plain_hidden = plain
+            .decode_token(next, &geometry, &weights, &cancel)
+            .expect("decode");
+    }
+    let common = greedy
+        .iter()
+        .zip(&outcome.drafted)
+        .take_while(|(target, draft)| target == draft)
+        .count();
+    assert_eq!(
+        common,
+        outcome.accepted.len(),
+        "accepted must be the longest agreeing prefix"
+    );
+    assert_eq!(&greedy[..common], &outcome.accepted[..]);
+    assert_eq!(target.len(), plain.len());
+
+    // A second step keeps agreeing: no draft state leaks into the target.
+    let anchor = *outcome.accepted.last().unwrap_or(&2);
+    let second = draft_and_verify(
+        &mut target,
+        &mut draft,
+        policy,
+        &outcome.hidden,
+        anchor,
+        &geometry,
+        &weights,
+        &cancel,
+    )
+    .expect("second draft");
+    let mut greedy = Vec::new();
+    for _ in 0..second.accepted.len() {
+        let next = next_token(&plain_hidden, &geometry, &weights);
+        greedy.push(next);
+        plain_hidden = plain
+            .decode_token(next, &geometry, &weights, &cancel)
+            .expect("decode");
+    }
+    assert_eq!(greedy, second.accepted);
+    assert_eq!(target.len(), plain.len());
+}
+
+#[test]
+fn qwen4_mtp_acceptance_rate_is_recorded() {
+    let geometry = geometry();
+    let weights = mtp_model(&geometry);
+    let cancel = RequestCancel::new();
+    let policy = MtpPolicy { n_draft_max: 3 };
+
+    // Golden agreeing step: the drafts match the target, so all are accepted.
+    let mut target = Qwen4State::new(&geometry, &weights).expect("target");
+    let hidden = prime(&mut target, &[0], &geometry, &weights, &cancel);
+    let mut draft = MtpState::new(&geometry, &weights).expect("draft state");
+    let agreeing = draft_and_verify(
+        &mut target,
+        &mut draft,
+        policy,
+        &hidden,
+        0,
+        &geometry,
+        &weights,
+        &cancel,
+    )
+    .expect("draft");
+    assert_eq!((agreeing.drafted.len(), agreeing.accepted.len()), (3, 3));
+    assert_eq!(agreeing.acceptance(), 1.0);
+
+    // Golden disagreeing step: the first draft is already wrong, none are accepted.
+    let mut target = Qwen4State::new(&geometry, &weights).expect("target");
+    let hidden = prime(&mut target, &[1], &geometry, &weights, &cancel);
+    let mut draft = MtpState::new(&geometry, &weights).expect("draft state");
+    let disagreeing = draft_and_verify(
+        &mut target,
+        &mut draft,
+        policy,
+        &hidden,
+        1,
+        &geometry,
+        &weights,
+        &cancel,
+    )
+    .expect("draft");
+    assert_eq!(
+        (disagreeing.drafted.len(), disagreeing.accepted.len()),
+        (3, 0)
+    );
+    assert_eq!(disagreeing.acceptance(), 0.0);
+}
+
+#[test]
+fn qwen4_mtp_requests_are_isolated() {
+    let geometry = geometry();
+    let weights = mtp_model(&geometry);
+    let cancel = RequestCancel::new();
+    let policy = MtpPolicy { n_draft_max: 2 };
+    let step = |target: &mut Qwen4State, draft: &mut MtpState, hidden: &[f32], token: u32| {
+        draft_and_verify(
+            target, draft, policy, hidden, token, &geometry, &weights, &cancel,
+        )
+        .expect("draft")
+    };
+
+    let mut a_target = Qwen4State::new(&geometry, &weights).expect("a target");
+    let mut b_target = Qwen4State::new(&geometry, &weights).expect("b target");
+    let a_hidden = prime(&mut a_target, &[1], &geometry, &weights, &cancel);
+    let b_hidden = prime(&mut b_target, &[1], &geometry, &weights, &cancel);
+    let mut a_draft = MtpState::new(&geometry, &weights).expect("a draft");
+    let mut b_draft = MtpState::new(&geometry, &weights).expect("b draft");
+    let a_first = step(&mut a_target, &mut a_draft, &a_hidden, 1);
+    let b_first = step(&mut b_target, &mut b_draft, &b_hidden, 1);
+    let anchor = *a_first.accepted.last().unwrap_or(&1);
+    let _a_second = step(&mut a_target, &mut a_draft, &a_first.hidden, anchor);
+
+    // The same request started fresh must see exactly b's first outcome: a's
+    // later steps cannot touch b's caches or streams.
+    let mut fresh_target = Qwen4State::new(&geometry, &weights).expect("fresh target");
+    let fresh_hidden = prime(&mut fresh_target, &[1], &geometry, &weights, &cancel);
+    let mut fresh_draft = MtpState::new(&geometry, &weights).expect("fresh draft");
+    let b_fresh = step(&mut fresh_target, &mut fresh_draft, &fresh_hidden, 1);
+    assert_eq!(b_first, b_fresh);
+    assert_eq!(b_target.len(), fresh_target.len());
+
+    // Drafts are non-empty and bounded by the policy depth.
+    let DraftVerify { drafted, .. } = a_first;
+    assert_eq!(drafted.len(), 2);
+}
