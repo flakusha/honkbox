@@ -21,9 +21,11 @@ const SD15_INCOMPLETE: &str = "readiness: family=sd15 header=accepted keys=subse
 const SD2: &str =
     "readiness: family=sd2 header=accepted keys=family-spec-required execution=blocked-spec-only";
 /// SDXL marker when the inspection audit passes.
+#[cfg(feature = "ash-sd")]
 const SDXL_PASS: &str =
     "readiness: family=sdxl header=accepted keys=subset-audit-pass execution=inspection-only";
 /// SDXL marker when the inspection audit is incomplete.
+#[cfg(feature = "ash-sd")]
 const SDXL_INCOMPLETE: &str =
     "readiness: family=sdxl header=accepted keys=subset-audit-incomplete execution=inspection-only";
 

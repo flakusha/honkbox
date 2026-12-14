@@ -201,7 +201,7 @@ fn automatic_non_priority_routes_to_sd_cpp() {
 #[cfg(feature = "ash-sd")]
 #[test]
 fn feature_on_selects_ash_and_advertises_it() {
-    assert!(backends::ASH_SD_COMPILED);
+    const { assert!(backends::ASH_SD_COMPILED) };
     assert!(matches!(select("ash-sd"), Ok(backends::SdBackend::AshSd)));
     assert!(advertised_ash());
 }

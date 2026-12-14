@@ -48,7 +48,7 @@ it proves the current pin before any video surface is admitted.
   the direct pipeline boundary, reusing the landed route error code.
 - `FEAT-ash-sd2-spec.md` — P1, done; source-cited SD2 spec plus one synthetic
   predictor/DDIM step, not full generation.
-- `TASK-ash-family-readiness-markers.md` — P2, proposed; execution-scope markers
+- `TASK-ash-family-readiness-markers.md` — P2, done 2026-12-14; execution-scope markers
   without a whole-family availability boolean.
 - `TASK-ash-rrdb-upscaler-spike.md` — P2, proposed; one RRDB block and PixelShuffle
   shape/repeatability evidence, not a full upscaler.

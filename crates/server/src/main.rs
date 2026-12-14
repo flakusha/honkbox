@@ -1143,6 +1143,8 @@ fn emit_config_warnings(warnings: &[String]) {
 #[path = "models_cmds.rs"]
 mod models_cmds;
 
+#[cfg(feature = "ash-sd")]
+use models_cmds::models_inspect_ash;
 use models_cmds::{models_show, or_exit, resolve_model};
 
 /// `generate`: slug check, single-slot reserve, sample, bundle write.

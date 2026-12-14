@@ -52,6 +52,23 @@ Resources: tiny synthetic safetensors headers and unique temp paths; marker comp
 - **[FACT]** `models inspect-ash` keeps its detailed output, `--all-missing`
   behaviour and the graceful `vulkan: unavailable: ...` device diagnostic;
   `ops: ready=N/M` stays a selected-device admission count.
+- **[FACT]** The `ash-sd` server feature did not compile on master:
+  `crates/server/src/main.rs` calls `models_inspect_ash` under
+  `#[cfg(feature = "ash-sd")]` but imported only `models_show`, `or_exit` and
+  `resolve_model` from `models_cmds`, so `cargo check -p honkbox-server
+  --features ash-sd` failed with `E0425: cannot find function
+  models_inspect_ash`. Fixed by the matching gated import.
+- **[FACT]** `crates/server/tests/ash_promotion.rs` asserted a constant
+  (`assert!(backends::ASH_SD_COMPILED)`), which `clippy -D warnings` rejects
+  as `assertions_on_constants`. Fixed to `const { assert!(...) }`, the form
+  the sibling feature-off test already used.
+- **[FACT]** `SDXL_PASS`/`SDXL_INCOMPLETE` are consumed only by the
+  `ash-sd`-gated `sdxl_marker`, so they were dead code under `ash-compute`
+  alone. They now carry the same `cfg` gate as the function that uses them.
+- **[FACT]** The earlier note that bindgen could not be satisfied on this host
+  was wrong: the usable libclang is the 64-bit one at
+  `/usr/lib/llvm/23/lib64`; the copies under `/usr/lib/llvm/23/lib` are
+  32-bit i386 objects, and that is what bindgen rejected.
 
 ## Dependencies
 
@@ -94,22 +111,32 @@ only prints the line.
 
 ## Gate status 2026-12-14
 
+All gates green, run in the worktree with `CARGO_TARGET_DIR=/tmp/cargo-ash-buildout`
+and `LIBCLANG_PATH=/usr/lib/llvm/23/lib64`.
+
 - [x] `cargo fmt --all -- --check` — clean.
 - [x] `cargo test --locked -p honkbox-ash-backend --features ash-compute readiness`
   — 4 passed (SD1.5 pass, SD1.5 incomplete, SD2 never claims SD1.5 readiness,
   named unknown-family rejection); CPU only, no Vulkan device, no checkpoint,
   no download.
+- [x] `cargo test --locked -p honkbox-ash-backend --features ash-sd readiness`
+  — 5 passed (the same 4 plus the SDXL inspection-only marker in
+  `crates/ash-backend/src/sdxl/tests.rs`).
+- [x] `cargo test --locked -p honkbox-ash-backend --features ash-sd` — full
+  crate suite green (0 failed); same for `--features ash-compute`.
+- [x] `cargo clippy --locked -p honkbox-ash-backend --features ash-compute
+  --all-targets -- -D warnings` — clean.
+- [x] `cargo check --locked -p honkbox-server --all-targets` — clean.
+- [x] `cargo check --locked -p honkbox-server --no-default-features
+  --all-targets` — clean.
+- [x] `cargo clippy --locked -p honkbox-server --all-targets -- -D warnings`
+  — clean.
+- [x] `cargo check --locked -p honkbox-server --features ash-sd --all-targets`
+  — clean (this is the gate that exposed the missing import).
+- [x] `cargo clippy --locked -p honkbox-server --features ash-sd --all-targets
+  -- -D warnings` — clean.
 - [x] `bun run plan:index`, `bun run plan:index:check`, `bun run plan:index:validate`
-  — ok (34 epics, 539 tickets).
-- [ ] `cargo test --locked -p honkbox-ash-backend --features ash-sd readiness`,
-  `cargo check --locked -p honkbox-server --features ash-sd --all-targets` and the
-  scoped clippy runs — **not runnable on this host**: the build scripts of
-  `diffusion-rs-sys` / `whisper-rs-sys` fail inside bindgen because every
-  installed LLVM (20, 22, 23) ships a 32-bit i386 `libclang.so`
-  (`invalid ELF class (32-bit)`), so `LIBCLANG_PATH=/usr/lib/llvm/23/lib` (the
-  newest installed) cannot satisfy bindgen. The SDXL marker assertions in
-  `crates/ash-backend/src/sdxl/tests.rs` and the `models inspect-ash` wiring
-  are therefore unverified locally and still need the server-feature gate.
+  — ok.
 
 ## Verification
 
