@@ -6,6 +6,7 @@ use super::core::{
     DATA_DIR_ENV, ExternalToolsConfig, ServerConfig, artifact_settings, finalize_data_dir,
     resolve_data_dir, resolve_tools, server_settings,
 };
+use super::downloads::{DownloadsConfig, downloads_settings};
 use super::jobs::gc_settings;
 use super::ledger::{LedgerSettings, ledger_settings};
 use super::llm::{LlmSettings, llm_settings};
@@ -57,6 +58,8 @@ pub struct LoadedConfig {
     pub llm: LlmSettings,
     /// `[vision]` opt-in remote-image settings (file-only, default off).
     pub vision: VisionConfig,
+    /// `[downloads]` default provider token env-var names.
+    pub downloads: DownloadsConfig,
     /// Final data dir; `None` only when no absolute base can be derived.
     pub data_dir: Option<PathBuf>,
     /// Non-fatal config notices (invalid values that kept a previous stage):
@@ -121,6 +124,7 @@ pub fn load(
         licenses: file_licenses,
         llm: file_llm,
         vision: file_vision,
+        downloads: file_downloads,
         unknown_keys: file_unknown_keys,
     } = stage_config_file(
         path.as_deref(),
@@ -315,6 +319,15 @@ pub fn load(
         }
     }
     let vision = resolve_vision(&file_vision);
+    let downloads = downloads_settings(
+        &file_downloads,
+        std::env::var("HONKBOX_DOWNLOADS_HF_TOKEN_ENV")
+            .ok()
+            .as_deref(),
+        std::env::var("HONKBOX_DOWNLOADS_CIVITAI_TOKEN_ENV")
+            .ok()
+            .as_deref(),
+    )?;
     Ok(LoadedConfig {
         models,
         auth,
@@ -330,6 +343,7 @@ pub fn load(
         licenses,
         llm,
         vision,
+        downloads,
         data_dir,
         warnings,
     })

@@ -741,6 +741,7 @@ async fn serve(args: ServeArgs, config: Option<PathBuf>, data_dir_flag: Option<P
     // Publish the read-only runtime facts snapshot before any `loaded`
     // field moves, so every feature lane reads one complete configuration.
     routes::runtime_config::configure(&loaded);
+    let download_defaults = loaded.downloads.clone();
     let data_dir = loaded.data_dir;
     logging::init(log_file, data_dir.as_deref());
     emit_config_warnings(&loaded.warnings);
@@ -1043,7 +1044,12 @@ async fn serve(args: ServeArgs, config: Option<PathBuf>, data_dir_flag: Option<P
     // are swept at startup; live-job partials stay for resume.
     let models_root = data_dir.as_deref().map(|base| base.join("models"));
     let downloads = std::sync::Arc::new(
-        crate::downloads::DownloadManager::new(models_root.clone()).expect("download manager"),
+        crate::downloads::DownloadManager::new(models_root.clone())
+            .expect("download manager")
+            .with_download_defaults(
+                download_defaults.hf_token_env,
+                download_defaults.civitai_token_env,
+            ),
     );
     let counted = crate::downloads::count_stale_parts(models_root.as_deref());
     let sweep = crate::downloads::sweep_stale_parts(

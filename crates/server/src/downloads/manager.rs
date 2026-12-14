@@ -111,7 +111,7 @@ impl DownloadManager {
 
     /// Configure default provider token env-var NAMES (from `[downloads]` config).
     /// Values are never stored; only env-var names.
-    #[allow(dead_code)] // wired by the downloads config follow-up
+    #[allow(dead_code)] // used by bin wiring; unused in some test targets
     pub fn with_download_defaults(
         mut self,
         hf_token_env: Option<String>,

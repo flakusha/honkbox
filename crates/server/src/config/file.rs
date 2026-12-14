@@ -63,6 +63,10 @@ pub(super) struct FileConfig {
     /// default (`data:`-only, no fetching).
     #[serde(default)]
     pub(super) vision: FileVision,
+    /// `[downloads]` keys (provider token env-var names); absent table keeps
+    /// defaults (no default token env configured).
+    #[serde(default)]
+    pub(super) downloads: FileDownloads,
 }
 
 /// `[vision]` keys; each missing key keeps its default (fetching off,
@@ -293,4 +297,16 @@ pub(super) struct FileTools {
     pub(super) imagemagick_path: Option<String>,
     pub(super) tessdata_dir: Option<String>,
     pub(super) timeout_secs: Option<u64>,
+}
+
+/// `[downloads]` keys: default env-var NAMES (not secret values) used when a
+/// download request omits `token_env`.
+#[derive(Debug, Default, Clone, serde::Deserialize)]
+pub(super) struct FileDownloads {
+    /// Env-var NAME holding the Hugging Face bearer token for `hf` downloads.
+    #[serde(default)]
+    pub(super) hf_token_env: Option<String>,
+    /// Env-var NAME holding the Civitai API token for direct Civitai downloads.
+    #[serde(default)]
+    pub(super) civitai_token_env: Option<String>,
 }
