@@ -1,6 +1,7 @@
 # FEAT: Qwen4 QSA indexer + sparse attention pack (ash)
 
-Status: proposed
+Status: In Progress
+**Scope:** QSA indexer + sparse attention pack for the qwen4 family
 Priority: P1
 Epic: epic-qwen4-support
 Owner: unassigned
