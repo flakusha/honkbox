@@ -1,0 +1,501 @@
+//! GGUF loader for the Qwen4 (`qwen4exp`) skeleton.
+//!
+//! Reads one `general.architecture = "qwen4exp"` GGUF through the shared strict
+//! [`GgufMap`] reader and derives [`Qwen4Geometry`] from `<arch>.*` metadata:
+//! `block_count`, `full_attention_interval`, `hyper_connection.count`,
+//! `hyper_connection.low_rank` and `rope.dimension_sections`. No layer count is
+//! assumed, so the 48-layer preview and the 40-layer Qwen4-35B-A3B map through
+//! the same code.
+//!
+//! Tensor roles follow the Qwen3.5 reference operator set (the reusable GDN and
+//! attention math) plus the Qwen4 hyper-connection tensors:
+//! `blk.<i>.hc_attn_{norm,down,up,inject}.weight`,
+//! `blk.<i>.hc_ffn_{norm,down,up,inject}.weight`, and the final
+//! `output_hc_{norm,down,up}.weight` mixer. A dense-FFN block carries
+//! `ffn_gate`/`ffn_up`/`ffn_down`; a MoE block carries
+//! `ffn_gate_inp`, `ffn_{gate,up,down}_exps` and the `*_shexp` shared expert.
+//! Real qwen4exp checkpoints are operator-supplied and remain behind
+//! `#[ignore]`d real-weight tests; this loader is proven on synthetic bundles.
+
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::cast_sign_loss,
+    clippy::doc_markdown,
+    clippy::missing_errors_doc,
+    clippy::missing_panics_doc,
+    clippy::needless_range_loop,
+    clippy::too_many_lines
+)]
+
+use crate::checkpoint::{GgufMap, GgufTensor, GgufValue, decode_gguf_tensor};
+use crate::llm::qwen4::{
+    ARCHITECTURE, MropeSections, Qwen4BlockKind, Qwen4DenseWeights, Qwen4ExpertWeights,
+    Qwen4FfnWeights, Qwen4Geometry, Qwen4HyperConnectionWeights, Qwen4LayerWeights,
+    Qwen4MoeWeights,
+};
+use crate::llm::qwen35::{Qwen35AttentionWeights, Qwen35GdnWeights};
+use honkbox_llm_worker::LlmError;
+use std::path::Path;
+
+/// Largest `max_tokens` admitted; mirrors the Qwen3.5 reference cap kept for
+/// the exact per-token rewind snapshots.
+pub const MAX_CONTEXT_TOKENS: usize = 1 << 16;
+
+/// Geometry and f32 weights of one loaded Qwen4 skeleton.
+#[derive(Debug)]
+pub struct Qwen4Model {
+    /// Validated metadata-derived geometry.
+    pub geometry: Qwen4Geometry,
+    /// Validated f32 weights.
+    pub weights: Qwen4DenseWeights,
+}
+
+fn load_error(path: &Path, detail: impl std::fmt::Display) -> LlmError {
+    LlmError::Load(format!("ash-llm {}: {detail}", path.display()))
+}
+
+fn missing(path: &Path, field: &str) -> LlmError {
+    load_error(path, format!("metadata '{ARCHITECTURE}.{field}' missing"))
+}
+
+fn tensor<'a>(path: &Path, map: &'a GgufMap, name: &str) -> Result<&'a GgufTensor, LlmError> {
+    map.get(name)
+        .ok_or_else(|| load_error(path, format!("tensor '{name}' missing")))
+}
+
+fn expect_shape(path: &Path, tensor: &GgufTensor, shape: &[usize]) -> Result<(), LlmError> {
+    if tensor.shape == shape {
+        Ok(())
+    } else {
+        Err(load_error(
+            path,
+            format!(
+                "tensor '{}' has shape {:?}, expected {shape:?}",
+                tensor.name, tensor.shape
+            ),
+        ))
+    }
+}
+
+/// Decode one tensor to f32 in file (`ne`) order after an exact shape check.
+fn values(path: &Path, map: &GgufMap, name: &str, shape: &[usize]) -> Result<Vec<f32>, LlmError> {
+    let entry = tensor(path, map, name)?;
+    expect_shape(path, entry, shape)?;
+    let bytes = map
+        .read_tensor(path, name)
+        .map_err(|error| load_error(path, format!("tensor '{name}' read failed: {error}")))?;
+    decode_gguf_tensor(&bytes, entry)
+        .map_err(|error| load_error(path, format!("tensor '{name}' decode failed: {error}")))
+}
+
+/// `[in, out]` row-major projection: GGUF `ne = [in, out]` is `out`-major.
+fn matrix(
+    path: &Path,
+    map: &GgufMap,
+    name: &str,
+    input: usize,
+    output: usize,
+) -> Result<Vec<f32>, LlmError> {
+    let file = values(path, map, name, &[input, output])?;
+    let mut out = vec![0.0; file.len()];
+    for row in 0..output {
+        for column in 0..input {
+            out[column * output + row] = file[row * input + column];
+        }
+    }
+    Ok(out)
+}
+
+fn uint(map: &GgufMap, path: &Path, field: &str) -> Result<usize, LlmError> {
+    optional_uint(map, path, field)?.ok_or_else(|| missing(path, field))
+}
+
+fn optional_uint(map: &GgufMap, path: &Path, field: &str) -> Result<Option<usize>, LlmError> {
+    map.arch_u64(field)
+        .map_err(|error| load_error(path, error))?
+        .map(|value| {
+            usize::try_from(value).map_err(|_| load_error(path, format!("'{field}' exceeds usize")))
+        })
+        .transpose()
+}
+
+fn float(map: &GgufMap, path: &Path, field: &str) -> Result<f32, LlmError> {
+    let key = format!("{ARCHITECTURE}.{field}");
+    match map.get_metadata(&key) {
+        Some(GgufValue::Float32(value)) => Ok(*value),
+        Some(GgufValue::Float64(value)) => Ok(*value as f32),
+        Some(_) => Err(load_error(
+            path,
+            format!("metadata '{key}': expected float"),
+        )),
+        None => Err(load_error(path, format!("metadata '{key}' missing"))),
+    }
+}
+
+/// `rope.dimension_sections`: the first three entries are the mrope axes.
+fn sections(path: &Path, map: &GgufMap) -> Result<MropeSections, LlmError> {
+    let key = format!("{ARCHITECTURE}.rope.dimension_sections");
+    match map.get_metadata(&key) {
+        None => return Err(missing(path, "rope.dimension_sections")),
+        Some(GgufValue::Array { .. }) => {}
+        Some(_) => {
+            return Err(load_error(
+                path,
+                format!("metadata '{key}': expected an array"),
+            ));
+        }
+    }
+    let entries = map
+        .read_array(path, &key)
+        .map_err(|error| load_error(path, error))?
+        .ok_or_else(|| missing(path, "rope.dimension_sections"))?;
+    let mut parts = Vec::with_capacity(entries.len());
+    for entry in entries {
+        match entry {
+            GgufValue::Int32(value) if value >= 0 => parts.push(value as usize),
+            GgufValue::Uint32(value) => parts.push(value as usize),
+            other => {
+                return Err(load_error(
+                    path,
+                    format!("metadata '{key}': expected non-negative integers, got {other:?}"),
+                ));
+            }
+        }
+    }
+    if parts.len() < 3 {
+        return Err(load_error(
+            path,
+            format!("metadata '{key}': expected at least three sections"),
+        ));
+    }
+    Ok(MropeSections {
+        time: parts[0],
+        height: parts[1],
+        width: parts[2],
+    })
+}
+
+fn hc_mixer(
+    path: &Path,
+    map: &GgufMap,
+    prefix: &str,
+    geometry: &Qwen4Geometry,
+    with_inject: bool,
+) -> Result<Qwen4HyperConnectionWeights, LlmError> {
+    let hidden = geometry.hidden;
+    let hc = geometry.hc_count;
+    let hc_dim = geometry.hc_dim();
+    let lowrank = geometry.hc_lowrank;
+    let inject = if with_inject {
+        matrix(path, map, &format!("{prefix}_inject.weight"), hc_dim, hc)?
+    } else {
+        Vec::new()
+    };
+    Ok(Qwen4HyperConnectionWeights {
+        // `ne = [hidden, hc]` is already stream-major `[hc][hidden]` flat order.
+        norm: values(path, map, &format!("{prefix}_norm.weight"), &[hidden, hc])?,
+        down: matrix(path, map, &format!("{prefix}_down.weight"), hc_dim, lowrank)?,
+        up: matrix(path, map, &format!("{prefix}_up.weight"), lowrank, hc_dim)?,
+        inject,
+    })
+}
+
+fn gdn_layer(
+    path: &Path,
+    map: &GgufMap,
+    index: usize,
+    geometry: &Qwen4Geometry,
+) -> Result<Qwen35GdnWeights, LlmError> {
+    let hidden = geometry.hidden;
+    let channels = 3 * hidden;
+    let conv_bias = match map.get(&format!("blk.{index}.ssm_conv1d.bias")) {
+        Some(_) => values(
+            path,
+            map,
+            &format!("blk.{index}.ssm_conv1d.bias"),
+            &[channels],
+        )?,
+        None => vec![0.0; channels],
+    };
+    Ok(Qwen35GdnWeights {
+        qkv: matrix(
+            path,
+            map,
+            &format!("blk.{index}.ssm_qkv.weight"),
+            hidden,
+            channels,
+        )?,
+        conv: values(
+            path,
+            map,
+            &format!("blk.{index}.ssm_conv1d.weight"),
+            &[geometry.gdn_kernel, channels],
+        )?,
+        conv_bias,
+        gate: matrix(
+            path,
+            map,
+            &format!("blk.{index}.ssm_gate.weight"),
+            hidden,
+            hidden,
+        )?,
+        beta: matrix(
+            path,
+            map,
+            &format!("blk.{index}.ssm_beta.weight"),
+            hidden,
+            hidden,
+        )?,
+        alpha: matrix(
+            path,
+            map,
+            &format!("blk.{index}.ssm_alpha.weight"),
+            hidden,
+            hidden,
+        )?,
+        a: values(path, map, &format!("blk.{index}.ssm_a"), &[geometry.heads])?,
+        dt: values(
+            path,
+            map,
+            &format!("blk.{index}.ssm_dt.bias"),
+            &[geometry.heads],
+        )?,
+        out: matrix(
+            path,
+            map,
+            &format!("blk.{index}.ssm_out.weight"),
+            hidden,
+            hidden,
+        )?,
+    })
+}
+
+fn attention_layer(
+    path: &Path,
+    map: &GgufMap,
+    index: usize,
+    geometry: &Qwen4Geometry,
+) -> Result<Qwen35AttentionWeights, LlmError> {
+    let hidden = geometry.hidden;
+    let kv_dim = geometry.kv_heads * geometry.head_dim;
+    let norm = |role: &str| {
+        values(
+            path,
+            map,
+            &format!("blk.{index}.{role}"),
+            &[geometry.head_dim],
+        )
+    };
+    Ok(Qwen35AttentionWeights {
+        qkv: matrix(
+            path,
+            map,
+            &format!("blk.{index}.attn_qkv.weight"),
+            hidden,
+            hidden + 2 * kv_dim,
+        )?,
+        gate: matrix(
+            path,
+            map,
+            &format!("blk.{index}.attn_gate.weight"),
+            hidden,
+            hidden,
+        )?,
+        q_norm: norm("attn_q_norm.weight")?,
+        k_norm: norm("attn_k_norm.weight")?,
+        out: matrix(
+            path,
+            map,
+            &format!("blk.{index}.attn_out.weight"),
+            hidden,
+            hidden,
+        )?,
+    })
+}
+
+/// Fuse file-major `gate` and `up` rows into row-major `[hidden, 2 * ffn]`.
+fn fused_gate_up(
+    path: &Path,
+    map: &GgufMap,
+    gate_name: &str,
+    up_name: &str,
+    hidden: usize,
+    ffn: usize,
+) -> Result<Vec<f32>, LlmError> {
+    let gate = values(path, map, gate_name, &[hidden, ffn])?;
+    let up = values(path, map, up_name, &[hidden, ffn])?;
+    let mut fused = vec![0.0; hidden * 2 * ffn];
+    for row in 0..ffn {
+        for column in 0..hidden {
+            let base = column * 2 * ffn;
+            fused[base + row] = gate[row * hidden + column];
+            fused[base + ffn + row] = up[row * hidden + column];
+        }
+    }
+    Ok(fused)
+}
+
+fn ffn_layer(
+    path: &Path,
+    map: &GgufMap,
+    index: usize,
+    geometry: &Qwen4Geometry,
+) -> Result<Qwen4FfnWeights, LlmError> {
+    let hidden = geometry.hidden;
+    let ffn = geometry.ffn_width;
+    let prefix = format!("blk.{index}.");
+    if map.get(&format!("{prefix}ffn_gate_inp.weight")).is_none() {
+        return Ok(Qwen4FfnWeights::Dense(Qwen4ExpertWeights {
+            gate_up: fused_gate_up(
+                path,
+                map,
+                &format!("{prefix}ffn_gate.weight"),
+                &format!("{prefix}ffn_up.weight"),
+                hidden,
+                ffn,
+            )?,
+            down: matrix(path, map, &format!("{prefix}ffn_down.weight"), ffn, hidden)?,
+        }));
+    }
+    let experts = tensor(path, map, &format!("{prefix}ffn_gate_inp.weight"))?.shape[1];
+    let router = matrix(
+        path,
+        map,
+        &format!("{prefix}ffn_gate_inp.weight"),
+        hidden,
+        experts,
+    )?;
+    let gate_exps = values(
+        path,
+        map,
+        &format!("{prefix}ffn_gate_exps.weight"),
+        &[hidden, ffn, experts],
+    )?;
+    let up_exps = values(
+        path,
+        map,
+        &format!("{prefix}ffn_up_exps.weight"),
+        &[hidden, ffn, experts],
+    )?;
+    let down_exps = values(
+        path,
+        map,
+        &format!("{prefix}ffn_down_exps.weight"),
+        &[ffn, hidden, experts],
+    )?;
+    let mut expert_rows = Vec::with_capacity(experts);
+    for expert in 0..experts {
+        let mut gate_up = vec![0.0; hidden * 2 * ffn];
+        for input in 0..hidden {
+            for output in 0..ffn {
+                let source = input + output * hidden + expert * hidden * ffn;
+                gate_up[input * 2 * ffn + output] = gate_exps[source];
+                gate_up[input * 2 * ffn + ffn + output] = up_exps[source];
+            }
+        }
+        let mut down = vec![0.0; ffn * hidden];
+        for input in 0..ffn {
+            for output in 0..hidden {
+                down[input * hidden + output] =
+                    down_exps[input + output * ffn + expert * ffn * hidden];
+            }
+        }
+        expert_rows.push(Qwen4ExpertWeights { gate_up, down });
+    }
+    let shared = Qwen4ExpertWeights {
+        gate_up: fused_gate_up(
+            path,
+            map,
+            &format!("{prefix}ffn_gate_shexp.weight"),
+            &format!("{prefix}ffn_up_shexp.weight"),
+            hidden,
+            ffn,
+        )?,
+        down: matrix(
+            path,
+            map,
+            &format!("{prefix}ffn_down_shexp.weight"),
+            ffn,
+            hidden,
+        )?,
+    };
+    let top_k = optional_uint(map, path, "expert_used_count")?.unwrap_or(1);
+    Ok(Qwen4FfnWeights::Moe(Qwen4MoeWeights {
+        router,
+        experts: expert_rows,
+        shared,
+        top_k,
+    }))
+}
+
+/// Load one Qwen4 skeleton GGUF.
+///
+/// # Errors
+///
+/// [`LlmError::Load`] names the first missing/mistyped/misshapen metadata field
+/// or tensor, any unsupported ggml dtype, and a foreign architecture.
+pub fn load(path: &Path) -> Result<Qwen4Model, LlmError> {
+    let map = GgufMap::read(path).map_err(|error| load_error(path, error))?;
+    if map.architecture() != ARCHITECTURE {
+        return Err(load_error(
+            path,
+            format!(
+                "architecture '{}' is not '{ARCHITECTURE}'",
+                map.architecture()
+            ),
+        ));
+    }
+    let hidden = uint(&map, path, "embedding_length")?;
+    let head_dim = uint(&map, path, "attention.key_length")?;
+    let geometry = Qwen4Geometry {
+        hidden,
+        heads: uint(&map, path, "attention.head_count")?,
+        kv_heads: uint(&map, path, "attention.head_count_kv")?,
+        head_dim,
+        rotary_dim: optional_uint(&map, path, "rope.dimension_count")?.unwrap_or(head_dim),
+        theta: float(&map, path, "rope.freq_base")?,
+        eps: float(&map, path, "attention.layer_norm_rms_epsilon")?,
+        gdn_kernel: uint(&map, path, "ssm.conv_kernel")?,
+        ffn_width: uint(&map, path, "feed_forward_length")?,
+        max_tokens: uint(&map, path, "context_length")?.min(MAX_CONTEXT_TOKENS),
+        layers: uint(&map, path, "block_count")?,
+        full_attention_interval: uint(&map, path, "full_attention_interval")?,
+        hc_count: uint(&map, path, "hyper_connection.count")?,
+        hc_lowrank: uint(&map, path, "hyper_connection.low_rank")?,
+        mrope_sections: sections(path, &map)?,
+    };
+    geometry
+        .validate()
+        .map_err(|error| load_error(path, error))?;
+    let vocab = tensor(path, &map, "token_embd.weight")?.shape[1];
+    let output_head = match map.get("output.weight") {
+        Some(_) => Some(matrix(path, &map, "output.weight", hidden, vocab)?),
+        None => None,
+    };
+    let mut layers = Vec::with_capacity(geometry.layers);
+    for index in 0..geometry.layers {
+        let qsa = geometry.layer_kind(index) == Qwen4BlockKind::Qsa;
+        let prefix = format!("blk.{index}.");
+        layers.push(Qwen4LayerWeights {
+            hc_attn: hc_mixer(path, &map, &format!("{prefix}hc_attn"), &geometry, true)?,
+            hc_ffn: hc_mixer(path, &map, &format!("{prefix}hc_ffn"), &geometry, true)?,
+            gdn: (!qsa)
+                .then(|| gdn_layer(path, &map, index, &geometry))
+                .transpose()?,
+            attention: qsa
+                .then(|| attention_layer(path, &map, index, &geometry))
+                .transpose()?,
+            ffn: ffn_layer(path, &map, index, &geometry)?,
+        });
+    }
+    Ok(Qwen4Model {
+        geometry,
+        weights: Qwen4DenseWeights {
+            embedding: values(path, &map, "token_embd.weight", &[hidden, vocab])?,
+            layers,
+            hc_head: hc_mixer(path, &map, "output_hc", &geometry, false)?,
+            output_head,
+        },
+    })
+}

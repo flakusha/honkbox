@@ -1,6 +1,6 @@
 # FEAT: ash-backend::llm::qwen4 skeleton + synthetic CPU proofs
 
-Status: proposed
+Status: done (2026-12-14)
 Priority: P1
 Epic: epic-qwen4-support
 Owner: unassigned
@@ -25,8 +25,42 @@ Resources: deterministic CPU fixtures in a unique `.tmp/ash-qwen4.*` directory; 
 
 ## Acceptance criteria
 
-- [ ] Synthetic-GGUF e2e mirrors `tests/ash_llm_pipeline.rs` for the qwen4 family.
-- [ ] Hyper-connection mixing kernel matches an independent CPU reference (golden).
-- [ ] Causal + state-isolation tests pass (streams never bleed across requests).
-- [ ] Geometry derived from metadata (no hardcoded 40/48 layer assumptions); dense-FFN and MoE layers both compose.
-- [ ] Interleaved partial mrope unit test with hand-computed rotation fixture.
+- [x] Synthetic-GGUF e2e mirrors `tests/ash_llm_pipeline.rs` for the qwen4 family.
+- [x] Hyper-connection mixing kernel matches an independent CPU reference (golden).
+- [x] Causal + state-isolation tests pass (streams never bleed across requests).
+- [x] Geometry derived from metadata (no hardcoded 40/48 layer assumptions); dense-FFN and MoE layers both compose.
+- [x] Interleaved partial mrope unit test with hand-computed rotation fixture.
+
+## Implemented (2026-12-14)
+
+- `crates/ash-backend/src/llm/qwen4.rs`: `Qwen4Geometry` derived from GGUF metadata
+  (`layer_kind` = QSA every `full_attention_interval` blocks, GDN otherwise;
+  `hc_dim = hc_count * hidden`), interleaved partial mrope, hyper-connection
+  pre/post mixing, dense/MoE FFN, and `Qwen4State` (copy/clear/rewind/decode_token/
+  decode_chunk) with one `Qwen35AttentionState` or `Qwen35GdnState` per block.
+  GDN and QSA math reuse `qwen35` (`gated_attention`, `gdn_prefill`, `gdn_decode`)
+  through `hybrid_geometry()`; nothing is duplicated.
+- `crates/ash-backend/src/llm/qwen4/loader.rs`: strict `GgufMap` loader for
+  `general.architecture = "qwen4exp"` (config fields -> geometry, `[in, out]`
+  transposition, untied output head, routed/shared experts + router for MoE
+  layers, hyper-connection tensors per block).
+- `crates/ash-backend/src/llm/qwen4/tests.rs`: 14 unit tests - geometry
+  validation and rejection, metadata-driven layer rhythm, mrope hand-computed
+  fixture plus text-position equivalence to standard partial RoPE, hyper-connection
+  kernel vs an independent f64 reference and hand-computed pre/post cases,
+  dense+MoE composition, causality, padding mask, chunk-decode/prefill agreement,
+  state copy/rewind/clear/isolation, input rejection without mutation, cancellation.
+- `crates/ash-backend/tests/ash_qwen4_pipeline.rs`: synthetic `qwen4exp` GGUF e2e
+  (tokenizer asset/metadata, prefill+decode determinism, geometry follows metadata
+  incl. a 40-layer `full_attention_interval: 4`, `hc_count: 4` fixture, dense and
+  MoE layers, state isolation, foreign-architecture rejection). Real weights stay
+  operator-supplied: `qwen4_real_weights_prefill` is `#[ignore]`d behind
+  `HONKBOX_QWEN4_GGUF` with a digest-recorded bundle.
+
+## Deferred
+
+- VL/image mrope positions (mmproj path): the text path applies the equivalent
+  standard partial RoPE inside the reused Qwen3.5 attention, and the standalone
+  `mrope` kernel is tested for interleaved multi-axis positions.
+- Real-weight inference and any GPU/device testing: synthetic CPU fixtures only by
+  directive.

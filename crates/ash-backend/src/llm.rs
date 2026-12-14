@@ -29,6 +29,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 pub mod qwen35;
+pub mod qwen4;
 pub mod sampling;
 pub mod state;
 
