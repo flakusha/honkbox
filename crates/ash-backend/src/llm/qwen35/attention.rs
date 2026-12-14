@@ -10,6 +10,7 @@ use crate::llm::state::{
     KvPlan, LayerPlan, LayerUpdate, MaskMode, SequenceState, StatePlan, TokenUpdate, check_cancel,
 };
 use honkbox_llm_worker::{LlmError, RequestCancel};
+use std::borrow::Cow;
 
 const LAYER: &str = "qwen35.attention";
 
@@ -87,6 +88,21 @@ impl Qwen35AttentionState {
         weights: &Qwen35AttentionWeights,
         cancel: &RequestCancel,
     ) -> Result<Vec<f32>, VkError> {
+        self.append_masked(x, geometry, weights, None, cancel)
+    }
+
+    /// Append one valid token under a caller-supplied additive mask row over
+    /// the token's causal key prefix, or the causal mask when `mask` is `None`.
+    ///
+    /// Cancellation or any attention failure restores the pre-token checkpoint.
+    pub fn append_masked(
+        &mut self,
+        x: &[f32],
+        geometry: &Qwen35Geometry,
+        weights: &Qwen35AttentionWeights,
+        mask: Option<&[f32]>,
+        cancel: &RequestCancel,
+    ) -> Result<Vec<f32>, VkError> {
         check_cancel(cancel).map_err(state_error)?;
         geometry.validate()?;
         let plan = self.sequence.plan().kv(LAYER).map_err(state_error)?;
@@ -125,10 +141,7 @@ impl Qwen35AttentionState {
         let result = (|| -> Result<Vec<f32>, VkError> {
             let views = self.sequence.attention_views(LAYER).map_err(state_error)?;
             let key_rows = views.positions.len();
-            let mask = self
-                .sequence
-                .mask(LAYER, self.sequence.len() - 1, 1, MaskMode::Causal)
-                .map_err(state_error)?;
+            let mask = self.resolve_mask(mask, key_rows)?;
             let mut keys = vec![0.0; key_rows * kv_dim];
             let mut values = vec![0.0; key_rows * kv_dim];
             for token in 0..key_rows {
@@ -148,7 +161,7 @@ impl Qwen35AttentionState {
                 &qr,
                 &k,
                 &v,
-                &mask.values,
+                &mask,
                 &mut attended,
                 1,
                 key_rows,
@@ -176,6 +189,26 @@ impl Qwen35AttentionState {
                 self.sequence = checkpoint;
                 Err(failure)
             }
+        }
+    }
+
+    /// Resolve the additive mask row: the caller's row, or the causal mask.
+    fn resolve_mask<'a>(
+        &self,
+        mask: Option<&'a [f32]>,
+        key_rows: usize,
+    ) -> Result<Cow<'a, [f32]>, VkError> {
+        match mask {
+            Some(row) => {
+                require_len(row.len(), key_rows, "mask")?;
+                Ok(Cow::Borrowed(row))
+            }
+            None => Ok(Cow::Owned(
+                self.sequence
+                    .mask(LAYER, self.sequence.len() - 1, 1, MaskMode::Causal)
+                    .map_err(state_error)?
+                    .values,
+            )),
         }
     }
 }

@@ -29,6 +29,7 @@
 )]
 
 use crate::checkpoint::{GgufMap, GgufTensor, GgufValue, decode_gguf_tensor};
+use crate::llm::qwen4::qsa::{QsaGeometry, QsaIndexerWeights};
 use crate::llm::qwen4::{
     ARCHITECTURE, MropeSections, Qwen4BlockKind, Qwen4DenseWeights, Qwen4ExpertWeights,
     Qwen4FfnWeights, Qwen4Geometry, Qwen4HyperConnectionWeights, Qwen4LayerWeights,
@@ -314,6 +315,44 @@ fn attention_layer(
     })
 }
 
+fn indexer_layer(
+    path: &Path,
+    map: &GgufMap,
+    index: usize,
+    geometry: &Qwen4Geometry,
+) -> Result<QsaIndexerWeights, LlmError> {
+    let hidden = geometry.hidden;
+    let qsa = &geometry.qsa;
+    Ok(QsaIndexerWeights {
+        q_proj: matrix(
+            path,
+            map,
+            &format!("blk.{index}.indexer_q.weight"),
+            hidden,
+            qsa.query_width(),
+        )?,
+        k_proj: matrix(
+            path,
+            map,
+            &format!("blk.{index}.indexer_k.weight"),
+            hidden,
+            qsa.head_dim,
+        )?,
+        q_norm: values(
+            path,
+            map,
+            &format!("blk.{index}.indexer_q_norm.weight"),
+            &[qsa.head_dim],
+        )?,
+        k_norm: values(
+            path,
+            map,
+            &format!("blk.{index}.indexer_k_norm.weight"),
+            &[qsa.head_dim],
+        )?,
+    })
+}
+
 /// Fuse file-major `gate` and `up` rows into row-major `[hidden, 2 * ffn]`.
 fn fused_gate_up(
     path: &Path,
@@ -464,6 +503,12 @@ pub fn load(path: &Path) -> Result<Qwen4Model, LlmError> {
         hc_count: uint(&map, path, "hyper_connection.count")?,
         hc_lowrank: uint(&map, path, "hyper_connection.low_rank")?,
         mrope_sections: sections(path, &map)?,
+        qsa: QsaGeometry {
+            group: uint(&map, path, "attention.compress_ratios")?,
+            top_k: uint(&map, path, "attention.indexer.top_k")?,
+            heads: uint(&map, path, "attention.indexer.head_count")?,
+            head_dim: uint(&map, path, "attention.indexer.key_length")?,
+        },
     };
     geometry
         .validate()
@@ -485,6 +530,9 @@ pub fn load(path: &Path) -> Result<Qwen4Model, LlmError> {
                 .transpose()?,
             attention: qsa
                 .then(|| attention_layer(path, &map, index, &geometry))
+                .transpose()?,
+            indexer: qsa
+                .then(|| indexer_layer(path, &map, index, &geometry))
                 .transpose()?,
             ffn: ffn_layer(path, &map, index, &geometry)?,
         });

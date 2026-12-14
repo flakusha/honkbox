@@ -18,6 +18,7 @@
 #![allow(clippy::too_many_lines)] // one fixture writer plus the contract table
 
 use honkbox_ash_backend::llm::qwen4::loader::{self, Qwen4Model};
+use honkbox_ash_backend::llm::qwen4::qsa::QsaGeometry;
 use honkbox_ash_backend::llm::qwen4::{
     MropeSections, Qwen4BlockKind, Qwen4FfnWeights, Qwen4State, prefill, project_logits,
 };
@@ -36,6 +37,8 @@ const ROTARY: usize = 4;
 const THETA: f32 = 10_000_000.0;
 const KERNEL: usize = 4;
 const VOCAB: usize = 5;
+const INDEXER_HEADS: usize = 1;
+const INDEXER_HEAD_DIM: usize = 4;
 
 struct TempDir(PathBuf);
 
@@ -180,6 +183,8 @@ struct Fixture {
     interval: usize,
     hc: usize,
     lowrank: usize,
+    group: usize,
+    top_k: usize,
     sections: [i32; 3],
     moe_layer: Option<usize>,
     experts: usize,
@@ -193,6 +198,8 @@ impl Default for Fixture {
             interval: 4,
             hc: 2,
             lowrank: 2,
+            group: 2,
+            top_k: 2,
             sections: [1, 1, 0],
             moe_layer: None,
             experts: 2,
@@ -222,6 +229,16 @@ fn write_fixture(dir: &TempDir, fixture: &Fixture) -> PathBuf {
         kv_u32("qwen4exp.hyper_connection.low_rank", fixture.lowrank as u32),
         kv_u32("qwen4exp.rope.dimension_count", ROTARY as u32),
         kv_i32_array("qwen4exp.rope.dimension_sections", &fixture.sections),
+        kv_u32("qwen4exp.attention.compress_ratios", fixture.group as u32),
+        kv_u32("qwen4exp.attention.indexer.top_k", fixture.top_k as u32),
+        kv_u32(
+            "qwen4exp.attention.indexer.head_count",
+            INDEXER_HEADS as u32,
+        ),
+        kv_u32(
+            "qwen4exp.attention.indexer.key_length",
+            INDEXER_HEAD_DIM as u32,
+        ),
         kv_u32("qwen4exp.expert_used_count", 1),
     ];
     // Keep the metadata vector ownership simple: the array KV is already in it.
@@ -279,6 +296,26 @@ fn write_fixture(dir: &TempDir, fixture: &Fixture) -> PathBuf {
                 "attn_out.weight",
                 &[HIDDEN, HIDDEN],
                 rng.matrix(HIDDEN, HIDDEN),
+            );
+            add(
+                "indexer_q.weight",
+                &[HIDDEN, INDEXER_HEADS * INDEXER_HEAD_DIM],
+                rng.matrix(HIDDEN, INDEXER_HEADS * INDEXER_HEAD_DIM),
+            );
+            add(
+                "indexer_k.weight",
+                &[HIDDEN, INDEXER_HEAD_DIM],
+                rng.matrix(HIDDEN, INDEXER_HEAD_DIM),
+            );
+            add(
+                "indexer_q_norm.weight",
+                &[INDEXER_HEAD_DIM],
+                vec![1.0; INDEXER_HEAD_DIM],
+            );
+            add(
+                "indexer_k_norm.weight",
+                &[INDEXER_HEAD_DIM],
+                vec![1.0; INDEXER_HEAD_DIM],
             );
         } else {
             add(
@@ -473,6 +510,15 @@ fn qwen4_pipeline_geometry_follows_metadata() {
             time: 1,
             height: 1,
             width: 0
+        }
+    );
+    assert_eq!(
+        model.geometry.qsa,
+        QsaGeometry {
+            group: 2,
+            top_k: 2,
+            heads: INDEXER_HEADS,
+            head_dim: INDEXER_HEAD_DIM,
         }
     );
     assert_eq!(model.weights.layers.len(), 8);

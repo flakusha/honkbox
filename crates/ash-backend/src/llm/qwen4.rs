@@ -7,10 +7,11 @@
 //! Qwen4-35B-A3B shape.
 //!
 //! The block rhythm is `full_attention_interval - 1` Gated DeltaNet layers to
-//! one QSA layer. The GDN and attention math is reused from the Qwen3.5
+//! one QSA layer. The GDN and dense attention math is reused from the Qwen3.5
 //! reference ([`crate::llm::qwen35`]); this module adds the Qwen4-only pieces:
-//! multi-stream hyper-connections (the first proven kernel), interleaved partial
-//! mrope for the text path, and dense-or-MoE FFN composition.
+//! multi-stream hyper-connections, interleaved partial mrope for the text path,
+//! the QSA indexer and sparse-attention pack ([`qsa`]), and dense-or-MoE FFN
+//! composition.
 
 // size-allow: 1300
 #![allow(
@@ -24,15 +25,17 @@
 )]
 
 pub mod loader;
+pub mod qsa;
 
 use crate::llm::qwen35::{
-    Qwen35AttentionState, Qwen35AttentionWeights, Qwen35GdnState, Qwen35GdnWeights, Qwen35Geometry,
-    gated_attention, gdn_decode, gdn_prefill,
+    Qwen35AttentionWeights, Qwen35GdnState, Qwen35GdnWeights, Qwen35Geometry, gdn_decode,
+    gdn_prefill,
 };
 use crate::llm::state::check_cancel;
 use crate::model::decoder_ops::swiglu;
 use crate::{VkError, dit::block::matmul_rows};
 use honkbox_llm_worker::{LlmError, RequestCancel};
+use qsa::{QsaGeometry, QsaIndexerWeights, QsaState};
 
 /// GGUF architecture this family loads: Qwen4 GGUFs carry the `qwen4exp` id.
 pub const ARCHITECTURE: &str = "qwen4exp";
@@ -82,7 +85,8 @@ fn silu(value: f32) -> f32 {
 pub enum Qwen4BlockKind {
     /// Gated DeltaNet linear-attention block.
     GatedDeltaNet,
-    /// Qwen Sparse Attention block (dense placeholder until the QSA kernel lands).
+    /// Qwen Sparse Attention block: indexer-selected sparse attention over the
+    /// Qwen3.5 KV machinery.
     Qsa,
 }
 
@@ -168,6 +172,8 @@ pub struct Qwen4Geometry {
     pub hc_lowrank: usize,
     /// Interleaved mrope section lengths.
     pub mrope_sections: MropeSections,
+    /// Sparse-attention indexer and pooling geometry.
+    pub qsa: QsaGeometry,
 }
 
 impl Qwen4Geometry {
@@ -201,6 +207,13 @@ impl Qwen4Geometry {
         }
         if self.rotary_dim > self.head_dim || !self.rotary_dim.is_multiple_of(2) {
             return Err(invalid("rotary_dim", "must be even and <= head_dim"));
+        }
+        self.qsa.validate()?;
+        if self.qsa.head_dim < self.rotary_dim {
+            return Err(invalid(
+                "qsa.head_dim",
+                "must fit the rotary width applied to indexer keys",
+            ));
         }
         if self.mrope_sections.total() == 0 || self.mrope_sections.total() > self.rotary_dim / 2 {
             return Err(invalid(
@@ -609,8 +622,10 @@ pub struct Qwen4LayerWeights {
     pub hc_ffn: Qwen4HyperConnectionWeights,
     /// Gated DeltaNet branch; exactly one hybrid branch must be present.
     pub gdn: Option<Qwen35GdnWeights>,
-    /// QSA placeholder branch (dense gated attention); exactly one must be present.
+    /// QSA attention branch; exactly one hybrid branch must be present.
     pub attention: Option<Qwen35AttentionWeights>,
+    /// QSA indexer projections; present exactly on QSA layers.
+    pub indexer: Option<QsaIndexerWeights>,
     /// Dense or MoE feed-forward.
     pub ffn: Qwen4FfnWeights,
 }
@@ -650,8 +665,11 @@ fn validate_dense_weights(
         if layer.gdn.is_some() == layer.attention.is_some() {
             return Err(invalid(&tag, "must have exactly one hybrid branch"));
         }
-        if qsa != layer.attention.is_some() {
+        if qsa != layer.attention.is_some() || qsa != layer.indexer.is_some() {
             return Err(invalid(&tag, "hybrid branch does not match layer kind"));
+        }
+        if let Some(indexer) = &layer.indexer {
+            indexer.validate(geometry)?;
         }
         validate_hc(geometry, &layer.hc_attn, &format!("{tag}.hc_attn"))?;
         validate_hc(geometry, &layer.hc_ffn, &format!("{tag}.hc_ffn"))?;
@@ -817,7 +835,13 @@ pub fn prefill(
         let (mixed, inject) = hc_pre_rows(&streams, rows, geometry, &layer.hc_attn)?;
         let delta = match (&layer.gdn, &layer.attention) {
             (Some(gdn), None) => gdn_prefill(&mixed, valid, &hybrid, gdn)?.0,
-            (None, Some(attention)) => gated_attention(&mixed, valid, &hybrid, attention)?,
+            (None, Some(attention)) => {
+                let indexer = layer
+                    .indexer
+                    .as_ref()
+                    .ok_or_else(|| invalid("layer", "missing indexer"))?;
+                qsa::prefill(&mixed, valid, geometry, attention, indexer)?
+            }
             _ => return Err(invalid("layer", "missing hybrid branch")),
         };
         hc_post_rows(&mut streams, rows, &delta, &inject, geometry)?;
@@ -841,7 +865,7 @@ pub fn prefill(
 #[derive(Debug, Clone)]
 enum Qwen4LayerState {
     Gdn(Qwen35GdnState),
-    Qsa(Qwen35AttentionState),
+    Qsa(QsaState),
 }
 
 impl Qwen4LayerState {
@@ -885,7 +909,7 @@ impl Qwen4State {
             let state = if layer.gdn.is_some() {
                 Qwen4LayerState::Gdn(Qwen35GdnState::new(&hybrid)?)
             } else if layer.attention.is_some() {
-                Qwen4LayerState::Qsa(Qwen35AttentionState::new(&hybrid)?)
+                Qwen4LayerState::Qsa(QsaState::new(geometry)?)
             } else {
                 return Err(invalid("layer", "missing hybrid branch"));
             };
@@ -998,7 +1022,11 @@ impl Qwen4State {
                             gdn_decode(state, &mixed.mixed, true, &hybrid, gdn, cancel)?
                         }
                         (Qwen4LayerState::Qsa(state), None, Some(attention)) => {
-                            state.append(&mixed.mixed, &hybrid, attention, cancel)?
+                            let indexer = layer
+                                .indexer
+                                .as_ref()
+                                .ok_or_else(|| invalid("layers", "missing indexer"))?;
+                            state.attend(&mixed.mixed, geometry, attention, indexer, cancel)?
                         }
                         _ => return Err(invalid("layers", "hybrid branch does not match state")),
                     };

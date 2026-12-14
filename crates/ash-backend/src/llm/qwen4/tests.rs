@@ -27,6 +27,12 @@ fn geometry() -> Qwen4Geometry {
             height: 0,
             width: 0,
         },
+        qsa: QsaGeometry {
+            group: 2,
+            top_k: 2,
+            heads: 1,
+            head_dim: 2,
+        },
     }
 }
 
@@ -95,6 +101,17 @@ fn attention_weights(geometry: &Qwen4Geometry) -> Qwen35AttentionWeights {
     }
 }
 
+fn indexer_weights(geometry: &Qwen4Geometry) -> QsaIndexerWeights {
+    let hidden = geometry.hidden;
+    let qsa = &geometry.qsa;
+    QsaIndexerWeights {
+        q_proj: values(hidden * qsa.query_width(), 24),
+        k_proj: values(hidden * qsa.head_dim, 25),
+        q_norm: vec![1.0; qsa.head_dim],
+        k_norm: vec![1.0; qsa.head_dim],
+    }
+}
+
 fn expert(geometry: &Qwen4Geometry, seed: u64) -> Qwen4ExpertWeights {
     Qwen4ExpertWeights {
         gate_up: values(geometry.hidden * 2 * geometry.ffn_width, seed),
@@ -113,6 +130,7 @@ fn dense_weights(geometry: &Qwen4Geometry) -> Qwen4DenseWeights {
                 hc_ffn: hc_weights(geometry, 33 + index as u64 * 4, true),
                 gdn: (!qsa).then(|| gdn_weights(geometry)),
                 attention: qsa.then(|| attention_weights(geometry)),
+                indexer: qsa.then(|| indexer_weights(geometry)),
                 ffn: Qwen4FfnWeights::Dense(expert(geometry, 41 + index as u64)),
             }
         })
@@ -223,6 +241,12 @@ fn hand_geometry() -> Qwen4Geometry {
             time: 1,
             height: 0,
             width: 0,
+        },
+        qsa: QsaGeometry {
+            group: 2,
+            top_k: 2,
+            heads: 1,
+            head_dim: 2,
         },
     }
 }
