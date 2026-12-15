@@ -792,8 +792,9 @@ async fn serve(args: ServeArgs, config: Option<PathBuf>, data_dir_flag: Option<P
     logging::init(log_file, data_dir.as_deref());
     emit_config_warnings(&loaded.warnings);
     crate::routes::status::set_warnings(loaded.warnings.clone());
-    // Preferred backend: explicit flag > `HONKBOX_LLM_BACKEND` > `[llm] backend` > `stub`.
-    let llm_backend = or_exit(backends::resolve_llm_backend(
+    // Preferred backend: explicit flag > `HONKBOX_LLM_BACKEND` > `[llm] backend`;
+    // with none of those, a configured-and-healthy llama-server is preferred.
+    let choice = or_exit(backends::resolve_llm_backend(
         llm_backend_flag,
         loaded.llm.backend.as_deref(),
     ));
@@ -805,6 +806,19 @@ async fn serve(args: ServeArgs, config: Option<PathBuf>, data_dir_flag: Option<P
     // The attached-backend endpoint is config-only; clone before the tools
     // snapshot moves into the startup probe.
     let attach_url = loaded.tools.llama_server_url.clone();
+    // A configured attached endpoint is preferred only when it answers
+    // `/health`; an explicit `--llm-backend` keeps its own loud probe path.
+    let attached_health = if choice.explicit {
+        None
+    } else {
+        attach_url.as_deref().map(|url| {
+            let result = crate::llm_attached::probe_health(url);
+            if let Err(err) = &result {
+                warn!("[tools] llama_server_url is configured but not healthy: {err}");
+            }
+            result.is_ok()
+        })
+    };
     let comfyui_url = loaded
         .tools
         .comfyui_url
@@ -824,7 +838,6 @@ async fn serve(args: ServeArgs, config: Option<PathBuf>, data_dir_flag: Option<P
     // admin calls POST /v1/apps/{id}/start. The manager owns readiness, logs,
     // process-group teardown and the ledger lease for each app lifetime.
     // Managed llama-server ownership (design 3.1/3.5): one ownership mode.
-    let managed_chat = matches!(llm_backend, backends::LlmBackend::LlamaServer);
     let managed_apps_enabled = loaded.apps.llama_server.enabled;
     let managed_auto_start = loaded.apps.llama_server.auto_start;
     let managed_embedding = loaded.apps.llama_server.embedding;
@@ -834,7 +847,17 @@ async fn serve(args: ServeArgs, config: Option<PathBuf>, data_dir_flag: Option<P
         .llama_server
         .port
         .map_or_else(|| "ephemeral".to_owned(), |p| p.to_string());
-    if managed_chat {
+    // The preference step needs `enabled` AND `auto_start` (the operator's
+    // "serve should run it" signal) plus a TCP host; `enabled` alone only
+    // means the app may be started (design 3.1).
+    let managed_preferred = !choice.explicit
+        && attached_health != Some(true)
+        && managed_apps_enabled
+        && managed_auto_start
+        && loaded.apps.llama_server.host != "unix";
+    let managed_chat =
+        matches!(choice.backend, backends::LlmBackend::LlamaServer) || managed_preferred;
+    if choice.explicit && matches!(choice.backend, backends::LlmBackend::LlamaServer) {
         if attach_url.is_some() {
             eprintln!(
                 "error: --llm-backend llama-server (managed [apps.llama_server]) conflicts with [tools] llama_server_url (BYO attached): set one ownership mode"
@@ -853,7 +876,8 @@ async fn serve(args: ServeArgs, config: Option<PathBuf>, data_dir_flag: Option<P
             );
             std::process::exit(1);
         }
-    } else if matches!(llm_backend, backends::LlmBackend::Attached)
+    } else if choice.explicit
+        && matches!(choice.backend, backends::LlmBackend::Attached)
         && attach_url.is_none()
         && managed_apps_enabled
     {
@@ -861,6 +885,29 @@ async fn serve(args: ServeArgs, config: Option<PathBuf>, data_dir_flag: Option<P
             "error: --llm-backend attached requires [tools] llama_server_url, but only managed [apps.llama_server] enabled = true is configured: set one ownership mode (use --llm-backend llama-server for managed)"
         );
         std::process::exit(1);
+    }
+    let mut llm_backend = if choice.explicit {
+        choice.backend
+    } else if attached_health == Some(true) {
+        info!("preferring attached llama-server at [tools] llama_server_url");
+        backends::LlmBackend::Attached
+    } else if managed_preferred {
+        info!("preferring managed llama-server ([apps.llama_server] enabled + auto_start)");
+        backends::LlmBackend::LlamaServer
+    } else {
+        backends::preferred_llm_backend(attached_health, None, llm_model.is_some())
+    };
+    if !choice.explicit && attached_health == Some(false) && !managed_preferred {
+        warn!(
+            "[tools] llama_server_url is not healthy; using {}",
+            llm_backend.as_str()
+        );
+    }
+    if !choice.explicit && attached_health.is_none() && managed_apps_enabled && !managed_auto_start
+    {
+        info!(
+            "[apps.llama_server] is enabled without auto_start: not preferred as the chat backend"
+        );
     }
     let apps = Arc::new(or_exit(routes::ManagedAppManager::new_with_gpu_slot_flag(
         loaded.apps.clone(),
@@ -870,32 +917,29 @@ async fn serve(args: ServeArgs, config: Option<PathBuf>, data_dir_flag: Option<P
     )));
     routes::install_manager(Arc::clone(&apps));
     if managed_chat && managed_auto_start {
-        if let Err(err) = apps.start("llama_server").await {
-            eprintln!(
-                "error: managed llama-server auto_start failed to start (port {managed_port_desc}): {}",
-                err.message
-            );
-            std::process::exit(1);
-        }
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(managed_health_timeout);
-        loop {
-            let status = apps.status("llama_server");
-            if matches!(
-                status.as_ref().map(|s| s.state),
-                Some(crate::routes::AppState::Ready)
-            ) {
-                break;
-            }
-            if tokio::time::Instant::now() >= deadline {
-                let detail = status
-                    .and_then(|s| s.error)
-                    .unwrap_or_else(|| "readiness timed out".to_owned());
+        let started = apps
+            .start_await_ready("llama_server", Duration::from_secs(managed_health_timeout))
+            .await;
+        match started {
+            Ok(()) => {}
+            Err(detail) if choice.explicit => {
                 eprintln!(
                     "error: managed llama-server auto_start did not become Ready within {managed_health_timeout}s (port {managed_port_desc}): {detail}"
                 );
                 std::process::exit(1);
             }
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            Err(detail) => {
+                let _ = apps.stop("llama_server").await;
+                llm_backend = backends::preferred_llm_backend(
+                    attached_health,
+                    Some(false),
+                    llm_model.is_some(),
+                );
+                warn!(
+                    "managed llama-server did not become Ready within {managed_health_timeout}s (port {managed_port_desc}): {detail}; using {}",
+                    llm_backend.as_str()
+                );
+            }
         }
     }
     // Mesh discovery observes configured upstreams; it never reserves a slot.

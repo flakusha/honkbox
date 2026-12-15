@@ -159,7 +159,7 @@ api_key_env = "HONKBOX_API_KEY"   # NAME of the env var holding the bearer key
 # model = "/abs/path/model.gguf"    # required
 # host = "127.0.0.1"           # or "unix" (standalone manual apps only; managed chat needs TCP loopback)
 # port = 18080                 # omit = ephemeral
-# auto_start = false           # true: serve() starts it for --llm-backend llama-server
+# auto_start = false           # true: serve() starts it for --llm-backend llama-server (or when preferred)
 # n_gpu_layers = 99            # omit = all; 0 = CPU  (HONKBOX_LLAMA_SERVER_N_GPU_LAYERS)
 # n_ctx = 8192                 # --ctx-size            (HONKBOX_LLAMA_SERVER_CTX_SIZE)
 # threads = 8                  # --threads             (HONKBOX_LLAMA_SERVER_THREADS)
@@ -193,7 +193,7 @@ api_key_env = "HONKBOX_API_KEY"   # NAME of the env var holding the bearer key
 # commercial = true             # HONKBOX_LICENSES_COMMERCIAL
 
 [llm]
-# backend = "stub"             # stub|llama-cpp|attached|llama-server|ash; HONKBOX_LLM_BACKEND
+# backend = "stub"             # stub|llama-cpp|attached|llama-server|ash; HONKBOX_LLM_BACKEND (unset: prefer a healthy llama-server)
 # moe_cache_mib = 0             # 0 disables; HONKBOX_LLM_MOE_CACHE_MIB
 # moe_cache_cpu_share = 0.5     # 0..=1; HONKBOX_LLM_MOE_CACHE_CPU_SHARE
 # kv_cache_quant = "f16"       # f16|q8_0|q4_0|bf16|iq4_nl; HONKBOX_LLM_KV_CACHE_QUANT

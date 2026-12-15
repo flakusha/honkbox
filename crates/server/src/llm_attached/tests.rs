@@ -85,6 +85,54 @@ fn probe_failure_is_named_503() {
     let err = AttachedLlm::new("http://127.0.0.1:1", None).expect_err("refused");
     assert!(matches!(err, LlmError::Upstream { status: 503, .. }));
 }
+
+/// One-shot `/health` responder for the startup preference probe.
+fn health_server(status: &'static str) -> (String, std::thread::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind health");
+    let port = listener.local_addr().expect("addr").port();
+    let handle = std::thread::spawn(move || {
+        let Ok((mut stream, _)) = listener.accept() else {
+            return;
+        };
+        let mut request = Vec::new();
+        let mut chunk = [0u8; 1024];
+        while let Ok(n) = stream.read(&mut chunk) {
+            request.extend_from_slice(&chunk[..n]);
+            if request.windows(4).any(|w| w == b"\r\n\r\n") {
+                break;
+            }
+        }
+        let _ = stream.write_all(
+            format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .as_bytes(),
+        );
+    });
+    (format!("http://127.0.0.1:{port}"), handle)
+}
+
+#[test]
+fn probe_health_accepts_ready_loopback() {
+    let (url, server) = health_server("200 OK");
+    probe_health(&url).expect("healthy");
+    server.join().expect("server");
+}
+
+#[test]
+fn probe_health_names_unready_and_offline() {
+    let (url, server) = health_server("503 Service Unavailable");
+    let err = probe_health(&url).expect_err("503");
+    assert!(err.contains("503"), "{err}");
+    server.join().expect("server");
+    let err = probe_health("http://127.0.0.1:1").expect_err("offline");
+    assert!(err.contains("probe failed"), "{err}");
+}
+
+#[test]
+fn probe_health_refuses_non_loopback() {
+    let err = probe_health("https://example.invalid").expect_err("refused");
+    assert!(err.contains("loopback"), "{err}");
+}
+
 fn offline() -> AttachedLlm {
     AttachedLlm {
         base: "http://127.0.0.1:1".to_owned(),

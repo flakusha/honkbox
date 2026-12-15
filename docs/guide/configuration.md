@@ -261,7 +261,8 @@ The managed variant consumes the honkbox-spawned child declared under
 generated child api-key resolve per request, and requests before Ready get
 an honest 503. With `auto_start = true`, `serve()` starts the child and
 waits for Ready (within `health_timeout_secs`) before advertising chat;
-start failure is a loud startup exit-1. Managed chat requires a TCP
+an explicitly selected backend keeps a loud startup exit-1 on failure,
+while the implicit preference below falls back instead. Managed chat requires a TCP
 loopback host (`unix` remains for standalone managed apps only) and exactly
 one ownership mode: setting both `[tools] llama_server_url` and managed
 `--llm-backend llama-server` refuses startup. The supervisor holds a
@@ -275,6 +276,19 @@ in phase 1, `logits_topk` stays unsupported (the `honkbox logits` CLI keeps
 its in-process GGUF path), and the swap manager is not built for the
 managed backend. Embeddings run on the managed process only when
 `embedding = true` (backend id `llama-server-managed-embed`).
+
+### Backend preference
+
+With no `--llm-backend`, `HONKBOX_LLM_BACKEND`, or `[llm] backend` set, a
+configured and healthy `llama-server` is preferred over the in-process
+llama.cpp wrapper: a healthy `[tools] llama_server_url` selects the attached
+backend, else an enabled `[apps.llama_server]` with `auto_start = true` is
+started and, once Ready, selected as managed. `enabled` alone never selects
+chat (it only means the app may be started). A configured but unhealthy
+server falls back explicitly: the wrapper (which needs `--llm-model`) when a
+model is given, otherwise the stub; the startup log names the backend that
+actually runs. Explicit values always win, and the in-process wrapper stays
+the choice for CPU-only hosts, offline tools, and the logits dump.
 
 ## Auth (`[server] auth`, REQ-7)
 
@@ -527,7 +541,9 @@ Defaults and env overrides (file → env, env wins when parseable):
   `HONKBOX_LICENSES_COMMERCIAL`; `HONKBOX_LICENSES_ENFORCE`).
 - `[llm]`: `backend` (`HONKBOX_LLM_BACKEND`:
   stub|llama-cpp|attached|llama-server|ash; the explicit `--llm-backend` flag
-  wins over it), `moe_cache_mib` (`HONKBOX_LLM_MOE_CACHE_MIB`),
+  wins over it; unset prefers a configured-and-healthy llama-server, see
+  [backend preference](#backend-preference)), `moe_cache_mib`
+  (`HONKBOX_LLM_MOE_CACHE_MIB`),
   `moe_cache_cpu_share`
   (`HONKBOX_LLM_MOE_CACHE_CPU_SHARE`, 0..=1), `kv_cache_quant`
   (`HONKBOX_LLM_KV_CACHE_QUANT`: f16|q8_0|q4_0|bf16|iq4_nl), `prefix_kv_reuse`

@@ -296,6 +296,32 @@ impl Manager {
             .and_then(|entry| entry_lock(entry).config.model.clone())
     }
 
+    /// Start `id` and wait until it is `Ready`, bounded by `timeout`.
+    ///
+    /// Preference path (no explicit `--llm-backend`): the caller falls back
+    /// on `Err` instead of exiting. Explicit selection keeps its loud exit.
+    pub async fn start_await_ready(
+        self: &Arc<Self>,
+        id: &str,
+        timeout: Duration,
+    ) -> Result<(), String> {
+        self.start(id).await.map_err(|err| err.message)?;
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            let status = self.status(id);
+            let state = status.as_ref().map(|status| status.state);
+            if matches!(state, Some(AppState::Ready)) {
+                return Ok(());
+            }
+            if matches!(state, Some(AppState::Failed)) || tokio::time::Instant::now() >= deadline {
+                return Err(status
+                    .and_then(|status| status.error)
+                    .unwrap_or_else(|| "readiness timed out".to_owned()));
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
     /// Snapshot of one declared app, or `None` for an unknown id.
     pub fn status(&self, id: &str) -> Option<AppStatus> {
         let entry = self.entries.get(id)?;

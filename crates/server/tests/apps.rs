@@ -311,6 +311,57 @@ async fn crashed_app_is_failed_with_stderr_tail_and_no_endpoint() {
 }
 
 #[tokio::test]
+async fn start_await_ready_reports_ready_then_failure() {
+    let _lease_serial = LEASE_LOCK.lock().await;
+    // Ready: a fake binary plus a loopback /health responder.
+    let dir = scratch("await-ready");
+    let binary = dir.join("fake-llama-server");
+    let argv = dir.join("argv");
+    fake_binary(&binary, &argv, None);
+    let port = free_port();
+    health_server(port, 0, "/health");
+    let manager = Arc::new(
+        ManagedAppManager::new(
+            llama_config(&binary, port),
+            Some(dir.clone()),
+            "http://127.0.0.1:8188",
+        )
+        .unwrap(),
+    );
+    manager
+        .start_await_ready("llama_server", Duration::from_secs(10))
+        .await
+        .expect("ready");
+    assert!(manager.ready("llama_server"));
+    manager.shutdown().await;
+
+    // Failure: the child crashes, so the helper returns the named error.
+    let dir = scratch("await-fail");
+    let binary = dir.join("fake-llama-server");
+    std::fs::write(
+        &binary,
+        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'llama-server 9.9.9'; exit 0; fi\necho crash-marker >&2\nexit 1\n",
+    )
+    .unwrap();
+    set_mode(&binary);
+    let port = free_port();
+    let manager = Arc::new(
+        ManagedAppManager::new(
+            llama_config(&binary, port),
+            Some(dir),
+            "http://127.0.0.1:8188",
+        )
+        .unwrap(),
+    );
+    let err = manager
+        .start_await_ready("llama_server", Duration::from_secs(10))
+        .await
+        .expect_err("crashed child");
+    assert!(err.contains("crash-marker"), "{err}");
+    manager.shutdown().await;
+}
+
+#[tokio::test]
 async fn comfyui_installation_and_script_modes_use_allowlisted_argv() {
     let _lease_serial = LEASE_LOCK.lock().await;
     for (tag, launch, script_name) in [

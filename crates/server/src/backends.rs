@@ -36,6 +36,19 @@ pub enum LlmBackend {
     Ash,
 }
 
+impl LlmBackend {
+    /// Stable CLI spelling; also the name used in preference/fallback logs.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Stub => "stub",
+            Self::LlamaCpp => "llama-cpp",
+            Self::Attached => "attached",
+            Self::LlamaServer => "llama-server",
+            Self::Ash => "ash",
+        }
+    }
+}
+
 /// Every accepted `--llm-backend` spelling, in declaration order.
 fn llm_backend_names() -> String {
     LlmBackend::value_variants()
@@ -53,13 +66,23 @@ pub fn parse_llm_backend(raw: &str) -> Result<LlmBackend, String> {
         .map_err(|_| format!("must be one of {}: got {raw:?}", llm_backend_names()))
 }
 
+/// Resolved serve backend plus whether the operator named it explicitly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LlmBackendChoice {
+    /// The selected backend.
+    pub backend: LlmBackend,
+    /// `true` when the flag, env or `[llm] backend` named it; `false` is the
+    /// bare default, which lets the llama-server preference step run.
+    pub explicit: bool,
+}
+
 /// Resolve the serve backend: explicit flag > `HONKBOX_LLM_BACKEND` >
 /// `[llm] backend` > `stub`. An unknown file spelling is fatal; an unknown
 /// env spelling keeps the file value as a warning (the env pattern).
 pub fn resolve_llm_backend(
     flag: Option<LlmBackend>,
     configured: Option<&str>,
-) -> Result<LlmBackend, String> {
+) -> Result<LlmBackendChoice, String> {
     let env = std::env::var("HONKBOX_LLM_BACKEND").ok();
     resolve_llm_backend_with(flag, configured, env.as_deref())
 }
@@ -69,7 +92,7 @@ fn resolve_llm_backend_with(
     flag: Option<LlmBackend>,
     configured: Option<&str>,
     env: Option<&str>,
-) -> Result<LlmBackend, String> {
+) -> Result<LlmBackendChoice, String> {
     let configured = configured
         .map(|raw| parse_llm_backend(raw).map_err(|err| format!("[llm] backend {err}")))
         .transpose()?;
@@ -83,7 +106,46 @@ fn resolve_llm_backend_with(
             }
         },
     };
-    Ok(flag.or(env_backend).or(configured).unwrap_or_default())
+    Ok(match flag.or(env_backend).or(configured) {
+        Some(backend) => LlmBackendChoice {
+            backend,
+            explicit: true,
+        },
+        None => LlmBackendChoice {
+            backend: LlmBackend::default(),
+            explicit: false,
+        },
+    })
+}
+
+/// Implicit preference step when nothing explicit was configured: a
+/// configured-and-healthy `llama-server` wins over the in-process wrapper.
+///
+/// `attached` is `Some(healthy)` only when `[tools] llama_server_url` is
+/// configured; `managed` is `Some(healthy)` only after an enabled
+/// `[apps.llama_server]` with `auto_start` was actually started (never from
+/// `enabled` alone: that only means the app may be started). A configured
+/// but unhealthy server falls back explicitly to the wrapper when a model is
+/// available, else to the stub.
+pub fn preferred_llm_backend(
+    attached: Option<bool>,
+    managed: Option<bool>,
+    wrapper_available: bool,
+) -> LlmBackend {
+    if attached == Some(true) {
+        return LlmBackend::Attached;
+    }
+    if managed == Some(true) {
+        return LlmBackend::LlamaServer;
+    }
+    if attached.is_some() || managed.is_some() {
+        return if wrapper_available {
+            LlmBackend::LlamaCpp
+        } else {
+            LlmBackend::Stub
+        };
+    }
+    LlmBackend::Stub
 }
 
 /// `--stt-backend` values: instant stub or the real pipeline.
@@ -602,32 +664,62 @@ mod llm_backend_tests {
         assert!(err.contains("llama-cppp"), "{err}");
         assert!(err.contains("llama-server"), "{err}");
         // Flag > env > file > stub.
-        assert!(matches!(
-            resolve_llm_backend_with(
-                Some(LlmBackend::Ash),
-                Some("llama-server"),
-                Some("attached")
-            ),
-            Ok(LlmBackend::Ash)
-        ));
-        assert!(matches!(
-            resolve_llm_backend_with(None, Some("llama-server"), Some("attached")),
-            Ok(LlmBackend::Attached)
-        ));
-        assert!(matches!(
-            resolve_llm_backend_with(None, Some("llama-server"), None),
-            Ok(LlmBackend::LlamaServer)
-        ));
-        assert!(matches!(
-            resolve_llm_backend_with(None, None, None),
-            Ok(LlmBackend::Stub)
-        ));
+        let choice = resolve_llm_backend_with(
+            Some(LlmBackend::Ash),
+            Some("llama-server"),
+            Some("attached"),
+        )
+        .expect("resolves");
+        assert_eq!(choice.backend, LlmBackend::Ash);
+        assert!(choice.explicit);
+        assert_eq!(
+            resolve_llm_backend_with(None, Some("llama-server"), Some("attached"))
+                .expect("resolves")
+                .backend,
+            LlmBackend::Attached
+        );
+        assert_eq!(
+            resolve_llm_backend_with(None, Some("llama-server"), None)
+                .expect("resolves")
+                .backend,
+            LlmBackend::LlamaServer
+        );
+        let bare = resolve_llm_backend_with(None, None, None).expect("resolves");
+        assert_eq!(bare.backend, LlmBackend::Stub);
+        assert!(!bare.explicit);
         // An unknown file spelling is fatal; an unknown env keeps the file value.
         let err = resolve_llm_backend_with(None, Some("nope"), None).expect_err("typo rejected");
         assert!(err.contains("[llm] backend"), "{err}");
-        assert!(matches!(
-            resolve_llm_backend_with(None, Some("llama-server"), Some("nope")),
-            Ok(LlmBackend::LlamaServer)
-        ));
+        assert_eq!(
+            resolve_llm_backend_with(None, Some("llama-server"), Some("nope"))
+                .expect("resolves")
+                .backend,
+            LlmBackend::LlamaServer
+        );
+    }
+
+    #[test]
+    fn preference_matrix_prefers_a_healthy_server_only() {
+        use LlmBackend::{Attached, LlamaCpp, LlamaServer, Stub};
+        // Nothing configured: the bare default never changes.
+        assert_eq!(preferred_llm_backend(None, None, false), Stub);
+        assert_eq!(preferred_llm_backend(None, None, true), Stub);
+        // Attached configured: healthy wins, unhealthy falls back honestly.
+        assert_eq!(preferred_llm_backend(Some(true), None, false), Attached);
+        assert_eq!(preferred_llm_backend(Some(false), None, true), LlamaCpp);
+        assert_eq!(preferred_llm_backend(Some(false), None, false), Stub);
+        // Managed configured (enabled + auto_start already folded in).
+        assert_eq!(preferred_llm_backend(None, Some(true), false), LlamaServer);
+        assert_eq!(preferred_llm_backend(None, Some(false), true), LlamaCpp);
+        // A healthy managed child still wins when the attached URL is down,
+        // and a healthy attached server wins over a healthy managed one.
+        assert_eq!(
+            preferred_llm_backend(Some(false), Some(true), false),
+            LlamaServer
+        );
+        assert_eq!(
+            preferred_llm_backend(Some(true), Some(true), false),
+            Attached
+        );
     }
 }

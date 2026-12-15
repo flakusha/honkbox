@@ -59,6 +59,63 @@ impl std::fmt::Debug for AttachedLlm {
     }
 }
 
+/// Validate and normalize a configured base URL: credential-free loopback
+/// HTTP only, so the app key can never leave the host.
+fn loopback_base(base: &str) -> Result<String, String> {
+    let parsed =
+        reqwest::Url::parse(base).map_err(|err| format!("invalid llama-server URL: {err}"))?;
+    let loopback = matches!(parsed.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"));
+    if parsed.scheme() != "http"
+        || !loopback
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some_and(|query| !query.is_empty())
+        || parsed
+            .fragment()
+            .is_some_and(|fragment| !fragment.is_empty())
+    {
+        return Err(
+            "attached llama-server URL must be credential-free loopback HTTP without query or fragment"
+                .to_owned(),
+        );
+    }
+    Ok(parsed.to_string().trim_end_matches('/').to_owned())
+}
+
+/// Startup `/health` probe used by backend preference. `Err` is a fallback
+/// reason, never a startup exit: an explicit `--llm-backend attached` keeps
+/// the loud [`AttachedLlm::new`] probe instead.
+pub fn probe_health(base: &str) -> Result<(), String> {
+    let base = loopback_base(base)?;
+    let mut headers = reqwest::header::HeaderMap::new();
+    if let Some(key) = std::env::var("LLAMA_API_KEY")
+        .ok()
+        .filter(|key| !key.is_empty())
+    {
+        let value = reqwest::header::HeaderValue::from_str(&format!("Bearer {key}"))
+            .map_err(|err| format!("invalid LLAMA_API_KEY: {err}"))?;
+        headers.insert(reqwest::header::AUTHORIZATION, value);
+    }
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(5))
+        .connect_timeout(Duration::from_secs(3))
+        .redirect(reqwest::redirect::Policy::none())
+        .default_headers(headers)
+        .build()
+        .map_err(|err| format!("llama-server probe client: {err}"))?;
+    let ready = client
+        .get(format!("{base}/health"))
+        .send()
+        .map_err(|err| format!("llama-server /health probe failed: {err}"))?;
+    if ready.status().as_u16() != 200 {
+        return Err(format!(
+            "llama-server /health answered HTTP {}",
+            ready.status()
+        ));
+    }
+    Ok(())
+}
+
 impl AttachedLlm {
     /// Probe `/health` and `/v1/models`, then build the client.
     ///
@@ -66,24 +123,7 @@ impl AttachedLlm {
     /// advertising a backend that cannot serve. Non-loopback URLs are refused:
     /// the app key must never travel over an untrusted network.
     pub fn new(base: &str, model: Option<&str>) -> Result<Self, LlmError> {
-        let parsed = reqwest::Url::parse(base)
-            .map_err(|err| upstream(502, format!("invalid llama-server URL: {err}")))?;
-        let loopback = matches!(parsed.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"));
-        if parsed.scheme() != "http"
-            || !loopback
-            || !parsed.username().is_empty()
-            || parsed.password().is_some()
-            || parsed.query().is_some_and(|query| !query.is_empty())
-            || parsed
-                .fragment()
-                .is_some_and(|fragment| !fragment.is_empty())
-        {
-            return Err(upstream(
-                502,
-                "attached llama-server URL must be credential-free loopback HTTP without query or fragment",
-            ));
-        }
-        let base = parsed.to_string().trim_end_matches('/').to_owned();
+        let base = loopback_base(base).map_err(|err| upstream(502, err))?;
         let env_key = std::env::var("LLAMA_API_KEY")
             .ok()
             .filter(|key| !key.is_empty());
