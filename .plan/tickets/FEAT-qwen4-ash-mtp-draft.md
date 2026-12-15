@@ -1,6 +1,6 @@
 # FEAT: MTP draft decode for ash qwen4
 
-Status: In Progress
+Status: done
 Priority: P2
 Epic: epic-qwen4-support
 Owner: unassigned
@@ -68,3 +68,14 @@ Resources: synthetic fixtures only; depends on QSA + MoE kernels landing first; 
   no real-model inference, no downloads). Real-weight MTP checks stay
   `#[ignore]`d with a named reason.
 - Server-side spec-decode policy seam wiring and `bun run test:server` coverage.
+
+## Verified (2026-12-15, lane qwen4-qsa-fin-15)
+
+- `cargo fmt --all -- --check` → EXIT 0.
+- `cargo check --locked -p honkbox-ash-backend --features ash-llm` → EXIT 0.
+- `cargo test --locked -p honkbox-ash-backend --features ash-llm qwen4` → EXIT 0:
+  46 lib tests passed / 0 failed (5 MTP + 1 MTP loader test among them);
+  `ash_qwen4_pipeline` 6 passed / 0 failed / 1 ignored.
+- Rebased onto master `4ad36e9d` (5 behind, clean rebase); gates rerun on the rebased tip.
+- Still deferred: server-side spec-decode policy seam wiring and `bun run test:server`
+  coverage (recorded in Deferred above).

@@ -1,6 +1,6 @@
 # FEAT: PLE n-gram table (lazy-mapped) for ash qwen4
 
-Status: In Progress
+Status: done
 Priority: P1
 Epic: epic-qwen4-support
 Owner: unassigned
@@ -76,3 +76,15 @@ Resources: full table never downloaded/bundled by CI — synthetic small-scale f
   (no-GPU directive in this lane; the real table stays operator-supplied with
   digest/source recorded). The sparse read is proven by the memory-demand test
   rather than a real-table run.
+
+## Verified (2026-12-15, lane qwen4-qsa-fin-15)
+
+- `cargo fmt --all -- --check` → EXIT 0.
+- `cargo check --locked -p honkbox-ash-backend --features ash-llm` → EXIT 0.
+- `cargo test --locked -p honkbox-ash-backend --features ash-llm qwen4` → EXIT 0:
+  46 lib tests passed / 0 failed; `ash_qwen4_pipeline` 6 passed / 0 failed / 1 ignored.
+- `cargo test --locked -p honkbox-ash-backend --features ash-llm --lib sparse_rows`
+  → EXIT 0: 3 passed / 0 failed.
+- `cargo test --locked -p honkbox-ash-backend --features ash-llm --lib gguf_dequant`
+  → EXIT 0: 11 passed / 0 failed.
+- Rebased onto master `4ad36e9d` (5 behind, clean rebase); gates rerun on the rebased tip.

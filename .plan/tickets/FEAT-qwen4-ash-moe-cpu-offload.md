@@ -1,6 +1,6 @@
 # FEAT: Qwen4 routed-expert CPU offload for Ash
 
-Status: In Progress
+Status: done
 Priority: P1
 Epic: epic-qwen4-support
 Owner: unassigned
@@ -86,3 +86,15 @@ Resources: synthetic small expert tensors only; no checkpoint download, GPU requ
   yet): the Qwen4 loader still materializes f32 experts with `host: None`.
 - Real-weight and throughput evidence: `#[ignore]`d with the no-GPU reason;
   the +22% upstream MTP/spec claim is never cited as honkbox-measured.
+
+## Verified (2026-12-15, lane qwen4-qsa-fin-15)
+
+- `cargo fmt --all -- --check` → EXIT 0.
+- `cargo check --locked -p honkbox-ash-backend --features ash-llm` → EXIT 0.
+- `cargo test --locked -p honkbox-ash-backend --features ash-llm qwen4` → EXIT 0:
+  46 lib tests passed / 0 failed (6 CPU-offload tests among them);
+  `ash_qwen4_pipeline` 6 passed / 0 failed / 1 ignored.
+- `cargo test --locked -p honkbox-residency` → EXIT 0: 76 passed / 0 failed
+  plus 2 passed / 0 failed.
+- Rebased onto master `4ad36e9d` (5 behind, clean rebase); gates rerun on the rebased tip.
+- Still deferred as recorded above: no GPU/Vulkan test, no real checkpoint, no throughput claim.

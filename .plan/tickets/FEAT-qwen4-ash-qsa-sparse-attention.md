@@ -1,6 +1,6 @@
 # FEAT: Qwen4 QSA indexer + sparse attention pack (ash)
 
-Status: In Progress
+Status: done
 **Scope:** QSA indexer + sparse attention pack for the qwen4 family
 Priority: P1
 Epic: epic-qwen4-support
@@ -56,3 +56,13 @@ Resources: reference numerics read from the vendored llama.cpp at revision 1c2ad
   (`crates/ash-backend/tests/ash_qwen4_pipeline.rs`).
 - Deferred: Vulkan/device proof of the sparse consumer (no-GPU directive in this lane);
   the consumer is proven on CPU against the dense Qwen3.5 attention path.
+
+## Verified (2026-12-15, lane qwen4-qsa-fin-15)
+
+- `cargo fmt --all -- --check` → EXIT 0.
+- `cargo check --locked -p honkbox-ash-backend --features ash-llm` → EXIT 0.
+- `cargo test --locked -p honkbox-ash-backend --features ash-llm qwen4` → EXIT 0:
+  46 lib tests passed / 0 failed; `ash_qwen4_pipeline` 6 passed / 0 failed / 1 ignored.
+- Rebased onto master `4ad36e9d` (5 behind, clean rebase); gates rerun on the rebased tip.
+- Vulkan/device proof remains deferred under the lane no-GPU directive; the sparse
+  consumer is proven on CPU against dense Qwen3.5 attention.

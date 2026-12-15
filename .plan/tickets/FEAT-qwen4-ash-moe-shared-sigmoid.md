@@ -1,6 +1,6 @@
 # FEAT: MoE 256 routed / 8 active + shared expert with sigmoid gate (ash)
 
-Status: In Progress
+Status: done
 Priority: P1
 Epic: epic-qwen4-support
 Owner: unassigned
@@ -57,3 +57,14 @@ Resources: synthetic expert tensors only; VRAM ledger friendly per `crates/resid
   sigmoid fixture vs Qwen3.5 softmax, top-8 of 256, bounded residency demand).
 - Loader/e2e changes: none needed; dense-vs-MoE is already per-layer from the
   GGUF tensor set and the mixed e2e fixture already covers it.
+
+## Verified (2026-12-15, lane qwen4-qsa-fin-15)
+
+- `cargo fmt --all -- --check` → EXIT 0.
+- `cargo check --locked -p honkbox-ash-backend --features ash-llm` → EXIT 0.
+- `cargo test --locked -p honkbox-ash-backend --features ash-llm qwen4` → EXIT 0:
+  46 lib tests passed / 0 failed (including the hand-computed sigmoid gate, top-8 of
+  256 and bounded-residency tests); `ash_qwen4_pipeline` 6 passed / 0 failed / 1 ignored.
+- Rebased onto master `4ad36e9d` (5 behind, clean rebase); gates rerun on the rebased tip.
+- The Vulkan composition box stays unchecked: no GPU in this lane (no-GPU directive);
+  CPU composition is proven by the mixed dense/MoE e2e tests.
