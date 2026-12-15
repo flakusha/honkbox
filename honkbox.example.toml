@@ -193,6 +193,7 @@ api_key_env = "HONKBOX_API_KEY"   # NAME of the env var holding the bearer key
 # commercial = true             # HONKBOX_LICENSES_COMMERCIAL
 
 [llm]
+# backend = "stub"             # stub|llama-cpp|attached|llama-server|ash; HONKBOX_LLM_BACKEND
 # moe_cache_mib = 0             # 0 disables; HONKBOX_LLM_MOE_CACHE_MIB
 # moe_cache_cpu_share = 0.5     # 0..=1; HONKBOX_LLM_MOE_CACHE_CPU_SHARE
 # kv_cache_quant = "f16"       # f16|q8_0|q4_0|bf16|iq4_nl; HONKBOX_LLM_KV_CACHE_QUANT

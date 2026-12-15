@@ -181,9 +181,10 @@ struct ServeArgs {
     /// (`logging::init`); clap leaves it alone so `--log-file` always wins.
     #[arg(long)]
     log_file: Option<PathBuf>,
-    /// Chat backend (`stub` needs no model/GPU).
-    #[arg(long, value_enum, default_value = "stub")]
-    llm_backend: LlmBackend,
+    /// Chat backend (`stub` needs no model/GPU). Defaults to `[llm] backend`,
+    /// else `stub`; an explicit flag wins over the config key.
+    #[arg(long, value_enum)]
+    llm_backend: Option<LlmBackend>,
     /// Transcription backend (`stub` needs no model/GPU).
     #[arg(long, value_enum, default_value = "stub")]
     stt_backend: SttBackend,
@@ -761,7 +762,7 @@ async fn serve(args: ServeArgs, config: Option<PathBuf>, data_dir_flag: Option<P
         dev,
         web_dist_dir,
         log_file,
-        llm_backend,
+        llm_backend: llm_backend_flag,
         stt_backend,
         stt_audiocpp_family,
         tts_backend,
@@ -791,6 +792,11 @@ async fn serve(args: ServeArgs, config: Option<PathBuf>, data_dir_flag: Option<P
     logging::init(log_file, data_dir.as_deref());
     emit_config_warnings(&loaded.warnings);
     crate::routes::status::set_warnings(loaded.warnings.clone());
+    // Preferred backend: explicit flag > `HONKBOX_LLM_BACKEND` > `[llm] backend` > `stub`.
+    let llm_backend = or_exit(backends::resolve_llm_backend(
+        llm_backend_flag,
+        loaded.llm.backend.as_deref(),
+    ));
     if let Some(dir) = data_dir.as_deref() {
         info!("honkbox data dir: {}", dir.display());
     } else {

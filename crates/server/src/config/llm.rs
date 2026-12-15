@@ -96,6 +96,10 @@ pub struct LlmSettings {
     /// cargo feature; a build without it refuses a configured block loudly
     /// at load (the worker-side `LlamaCppLlm::load` refusal).
     pub spec_decode: Option<honkbox_llm_worker::SpecDecodeSettings>,
+    /// `[llm] backend`: the preferred `serve` backend spelling; the
+    /// explicit `--llm-backend` flag wins, and `None` keeps the CLI default
+    /// (`stub`). Validated by the backend layer at startup.
+    pub backend: Option<String>,
 }
 
 impl LlmSettings {
@@ -132,6 +136,9 @@ pub(super) struct FileLlm {
     /// The speculative-decoding block (absent = off).
     #[serde(default)]
     pub(super) spec_decode: Option<FileSpecDecode>,
+    /// The preferred serve backend (one of the `--llm-backend` values).
+    #[serde(default)]
+    pub(super) backend: Option<String>,
 }
 
 /// Resolve the `[llm]` settings: file keys → env overrides. Invalid env
@@ -197,6 +204,7 @@ pub(super) fn llm_settings(
         kv_cache_quant,
         prefix_kv_reuse: file.prefix_kv_reuse.unwrap_or(false),
         spec_decode: None,
+        backend: file.backend,
     })
 }
 
@@ -320,6 +328,7 @@ mod tests {
                 kv_cache_quant: None,
                 prefix_kv_reuse: None,
                 spec_decode: None,
+                backend: None,
             },
             None,
             None,
@@ -338,6 +347,7 @@ mod tests {
                 kv_cache_quant: None,
                 prefix_kv_reuse: None,
                 spec_decode: None,
+                backend: None,
             },
             Some("1024"),
             Some("0.25"),
@@ -359,6 +369,7 @@ mod tests {
                 kv_cache_quant: None,
                 prefix_kv_reuse: None,
                 spec_decode: None,
+                backend: None,
             },
             Some("not-a-number"),
             Some(""),
@@ -381,6 +392,7 @@ mod tests {
                 kv_cache_quant: None,
                 prefix_kv_reuse: None,
                 spec_decode: None,
+                backend: None,
             },
             None,
             None,
@@ -399,6 +411,7 @@ mod tests {
             kv_cache_quant: None,
             prefix_kv_reuse: false,
             spec_decode: None,
+            backend: None,
         };
         let moe = settings.moe_settings();
         assert_eq!(moe.bytes, Some(2 * 1024 * 1024));
@@ -417,6 +430,7 @@ mod tests {
                 kv_cache_quant: Some(KvQuantConfig::Q8_0),
                 prefix_kv_reuse: None,
                 spec_decode: None,
+                backend: None,
             },
             None,
             None,
@@ -439,6 +453,7 @@ mod tests {
                 kv_cache_quant: Some(KvQuantConfig::F16),
                 prefix_kv_reuse: None,
                 spec_decode: None,
+                backend: None,
             },
             None,
             None,
@@ -636,5 +651,14 @@ mod tests {
         assert_eq!(file.prefix_kv_reuse, Some(true));
         let file: FileLlm = serde_json::from_str("{}").expect("absent key parses");
         assert_eq!(file.prefix_kv_reuse, None);
+    }
+
+    #[test]
+    fn backend_file_key_parses() {
+        let file: FileLlm =
+            serde_json::from_str(r#"{"backend": "llama-server"}"#).expect("key parses");
+        assert_eq!(file.backend.as_deref(), Some("llama-server"));
+        let file: FileLlm = serde_json::from_str("{}").expect("absent key parses");
+        assert_eq!(file.backend, None);
     }
 }

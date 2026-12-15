@@ -525,7 +525,10 @@ Defaults and env overrides (file → env, env wins when parseable):
 - `[licenses]`: `enforce` (default false), `territory` (default `unknown`;
   `HONKBOX_LICENSES_TERRITORY`), `commercial` (default true;
   `HONKBOX_LICENSES_COMMERCIAL`; `HONKBOX_LICENSES_ENFORCE`).
-- `[llm]`: `moe_cache_mib` (`HONKBOX_LLM_MOE_CACHE_MIB`), `moe_cache_cpu_share`
+- `[llm]`: `backend` (`HONKBOX_LLM_BACKEND`:
+  stub|llama-cpp|attached|llama-server|ash; the explicit `--llm-backend` flag
+  wins over it), `moe_cache_mib` (`HONKBOX_LLM_MOE_CACHE_MIB`),
+  `moe_cache_cpu_share`
   (`HONKBOX_LLM_MOE_CACHE_CPU_SHARE`, 0..=1), `kv_cache_quant`
   (`HONKBOX_LLM_KV_CACHE_QUANT`: f16|q8_0|q4_0|bf16|iq4_nl), `prefix_kv_reuse`
   (`HONKBOX_LLM_PREFIX_KV_REUSE`), and `[llm.spec_decode]` (`type`, `n_draft_max`,

@@ -6,6 +6,8 @@
 
 use std::sync::Arc;
 
+use clap::ValueEnum as _;
+
 use honkbox_audio_worker::{KokoroTts, SttPipeline, StubStt, StubTts, TtsPipeline, WhisperStt};
 use honkbox_llm_worker::{LlamaCppLlm, LlmPipeline, StubLlm};
 
@@ -15,7 +17,7 @@ pub const ASH_LLM_COMPILED: bool = cfg!(feature = "ash-llm");
 
 /// `--llm-backend` values: instant stub, llama.cpp, attached `llama-server`,
 /// or the opt-in direct-Vulkan Ash LLM pipeline.
-#[derive(Debug, Clone, Copy, Default, clap::ValueEnum)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum)]
 pub enum LlmBackend {
     /// Instant deterministic stub (no model, no GPU).
     #[default]
@@ -32,6 +34,56 @@ pub enum LlmBackend {
     /// feature; loud exit-1 naming the absence when compiled out, mirroring
     /// `SttBackend::AudioCpp`).
     Ash,
+}
+
+/// Every accepted `--llm-backend` spelling, in declaration order.
+fn llm_backend_names() -> String {
+    LlmBackend::value_variants()
+        .iter()
+        .filter_map(clap::ValueEnum::to_possible_value)
+        .map(|value| value.get_name().to_owned())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Parse one `--llm-backend` spelling (case-insensitive). `Err` names every
+/// accepted value.
+pub fn parse_llm_backend(raw: &str) -> Result<LlmBackend, String> {
+    LlmBackend::from_str(raw, true)
+        .map_err(|_| format!("must be one of {}: got {raw:?}", llm_backend_names()))
+}
+
+/// Resolve the serve backend: explicit flag > `HONKBOX_LLM_BACKEND` >
+/// `[llm] backend` > `stub`. An unknown file spelling is fatal; an unknown
+/// env spelling keeps the file value as a warning (the env pattern).
+pub fn resolve_llm_backend(
+    flag: Option<LlmBackend>,
+    configured: Option<&str>,
+) -> Result<LlmBackend, String> {
+    let env = std::env::var("HONKBOX_LLM_BACKEND").ok();
+    resolve_llm_backend_with(flag, configured, env.as_deref())
+}
+
+/// [`resolve_llm_backend`] with the env value passed in (deterministic tests).
+fn resolve_llm_backend_with(
+    flag: Option<LlmBackend>,
+    configured: Option<&str>,
+    env: Option<&str>,
+) -> Result<LlmBackend, String> {
+    let configured = configured
+        .map(|raw| parse_llm_backend(raw).map_err(|err| format!("[llm] backend {err}")))
+        .transpose()?;
+    let env_backend = match env {
+        Some("") | None => None,
+        Some(raw) => match parse_llm_backend(raw) {
+            Ok(value) => Some(value),
+            Err(err) => {
+                tracing::warn!("[llm] ignoring invalid HONKBOX_LLM_BACKEND: {err}");
+                None
+            }
+        },
+    };
+    Ok(flag.or(env_backend).or(configured).unwrap_or_default())
 }
 
 /// `--stt-backend` values: instant stub or the real pipeline.
@@ -535,3 +587,47 @@ pub fn make_recognition(
 #[cfg(all(test, feature = "ocr-ocrs"))]
 #[path = "backends/ocr_tests.rs"]
 mod ocr_tests;
+
+#[cfg(test)]
+mod llm_backend_tests {
+    use super::*;
+
+    #[test]
+    fn parse_and_resolve_prefer_the_explicit_flag() {
+        assert!(matches!(
+            parse_llm_backend("llama-server"),
+            Ok(LlmBackend::LlamaServer)
+        ));
+        let err = parse_llm_backend("llama-cppp").expect_err("typo rejected");
+        assert!(err.contains("llama-cppp"), "{err}");
+        assert!(err.contains("llama-server"), "{err}");
+        // Flag > env > file > stub.
+        assert!(matches!(
+            resolve_llm_backend_with(
+                Some(LlmBackend::Ash),
+                Some("llama-server"),
+                Some("attached")
+            ),
+            Ok(LlmBackend::Ash)
+        ));
+        assert!(matches!(
+            resolve_llm_backend_with(None, Some("llama-server"), Some("attached")),
+            Ok(LlmBackend::Attached)
+        ));
+        assert!(matches!(
+            resolve_llm_backend_with(None, Some("llama-server"), None),
+            Ok(LlmBackend::LlamaServer)
+        ));
+        assert!(matches!(
+            resolve_llm_backend_with(None, None, None),
+            Ok(LlmBackend::Stub)
+        ));
+        // An unknown file spelling is fatal; an unknown env keeps the file value.
+        let err = resolve_llm_backend_with(None, Some("nope"), None).expect_err("typo rejected");
+        assert!(err.contains("[llm] backend"), "{err}");
+        assert!(matches!(
+            resolve_llm_backend_with(None, Some("llama-server"), Some("nope")),
+            Ok(LlmBackend::LlamaServer)
+        ));
+    }
+}
