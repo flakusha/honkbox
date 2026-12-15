@@ -300,6 +300,7 @@ impl Manager {
     ///
     /// Preference path (no explicit `--llm-backend`): the caller falls back
     /// on `Err` instead of exiting. Explicit selection keeps its loud exit.
+    #[allow(dead_code)] // bin serve() calls it; #[path] harnesses may omit
     pub async fn start_await_ready(
         self: &Arc<Self>,
         id: &str,
