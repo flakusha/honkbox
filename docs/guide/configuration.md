@@ -246,6 +246,9 @@ Three scope details are easy to miss:
 
 ## Attached `llama-server`
 
+The attached and managed `llama-server` backends are the preferred LLM path;
+the in-process llama.cpp FFI wrapper is the legacy/fallback path.
+
 `--llm-backend attached` consumes the server at
 `[tools] llama_server_url` (loopback only; `/health` and `/v1/models` are
 proved at startup). Its process stays operator-owned. `LLAMA_API_KEY`, when
@@ -279,16 +282,21 @@ managed backend. Embeddings run on the managed process only when
 
 ### Backend preference
 
+The preferred LLM path is the managed or attached `llama-server`: a real
+`llama-server` process owns the model and its VRAM and honkbox only speaks
+HTTP to it. The in-process llama.cpp FFI wrapper (`llama-cpp`) is the
+legacy/fallback path.
+
 With no `--llm-backend`, `HONKBOX_LLM_BACKEND`, or `[llm] backend` set, a
-configured and healthy `llama-server` is preferred over the in-process
+configured and healthy `llama-server` is selected over the in-process
 llama.cpp wrapper: a healthy `[tools] llama_server_url` selects the attached
 backend, else an enabled `[apps.llama_server]` with `auto_start = true` is
 started and, once Ready, selected as managed. `enabled` alone never selects
 chat (it only means the app may be started). A configured but unhealthy
 server falls back explicitly: the wrapper (which needs `--llm-model`) when a
 model is given, otherwise the stub; the startup log names the backend that
-actually runs. Explicit values always win, and the in-process wrapper stays
-the choice for CPU-only hosts, offline tools, and the logits dump.
+actually runs. Explicit values always win, and the legacy in-process wrapper
+stays the choice for CPU-only hosts, offline tools, and the logits dump.
 
 ## Auth (`[server] auth`, REQ-7)
 
@@ -541,8 +549,9 @@ Defaults and env overrides (file → env, env wins when parseable):
   `HONKBOX_LICENSES_COMMERCIAL`; `HONKBOX_LICENSES_ENFORCE`).
 - `[llm]`: `backend` (`HONKBOX_LLM_BACKEND`:
   stub|llama-cpp|attached|llama-server|ash; the explicit `--llm-backend` flag
-  wins over it; unset prefers a configured-and-healthy llama-server, see
-  [backend preference](#backend-preference)), `moe_cache_mib`
+  wins over it; unset prefers a configured-and-healthy llama-server — the
+  preferred path — while `llama-cpp` is the legacy/fallback in-process
+  wrapper, see [backend preference](#backend-preference)), `moe_cache_mib`
   (`HONKBOX_LLM_MOE_CACHE_MIB`),
   `moe_cache_cpu_share`
   (`HONKBOX_LLM_MOE_CACHE_CPU_SHARE`, 0..=1), `kv_cache_quant`

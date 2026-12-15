@@ -83,11 +83,17 @@ on its lock.
 
 Three owners can want the same GPU, so keep them apart:
 
-- honkbox's built-in LLM seam (`stub`, `llama.cpp`, attached `llama-server`)
-  — honkbox owns its swap ledger and residency lease.
+- honkbox's built-in LLM seam (`stub`, `llama.cpp`) — the in-process llama.cpp
+  FFI wrapper is the legacy/fallback path (CPU-only hosts, offline tools, the
+  `honkbox logits` dump); honkbox owns its swap ledger and residency lease.
 - an externally managed `llama-swap` / `llama-server` — the operator owns that
   process and its VRAM; honkbox only calls it.
 - the managed-app path (`FEAT-cli-app-manager`) — honkbox owns the process lifetime for declared `llama_server`/`comfyui` apps via config-only launch modes (`path`, `installation`, `script`), with no auto-start/restart.
+
+The preferred LLM path is the managed or attached `llama-server`: a real
+`llama-server` process owns the model and its VRAM and honkbox only speaks
+HTTP to it. The in-process llama.cpp FFI wrapper stays available as the
+legacy/fallback path.
 
 Never point two of them at one bind address. Router mode stays an explicit
 non-goal — a second GPU/VRAM scheduler next to honkbox's swap ledger and

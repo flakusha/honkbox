@@ -19,7 +19,9 @@ default = []
 # Opt-in: in-process llama.cpp Vulkan. NOT default (2026-12-11 downgrade):
 # the full-server Vulkan LLM load crashes/bad_allocs (GPU-STABILIZATION-PLAN);
 # the supported Vulkan LLM route under defaults is the managed external
-# llama-server ([apps.llama_server]). `--features llm-vulkan` restores the
+# llama-server ([apps.llama_server]), the preferred LLM path. This in-process
+# wrapper is the legacy/fallback path (CPU-only hosts, offline tools, the
+# logits dump). `--features llm-vulkan` restores the
 # native ggml-vulkan build exactly (llama-cpp-4/vulkan -> GGML_VULKAN=ON).
 llm-vulkan = ["llama-cpp-4/vulkan"]
 llm-cuda = ["llama-cpp-4/cuda"]

@@ -15,14 +15,17 @@ use honkbox_llm_worker::{LlamaCppLlm, LlmPipeline, StubLlm};
 #[allow(dead_code)]
 pub const ASH_LLM_COMPILED: bool = cfg!(feature = "ash-llm");
 
-/// `--llm-backend` values: instant stub, llama.cpp, attached `llama-server`,
-/// or the opt-in direct-Vulkan Ash LLM pipeline.
+/// `--llm-backend` values: instant stub, the legacy/fallback in-process
+/// llama.cpp wrapper, attached `llama-server`, the managed `llama-server`, or
+/// the opt-in direct-Vulkan Ash LLM pipeline. The `llama-server` values are
+/// the preferred path.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum)]
 pub enum LlmBackend {
     /// Instant deterministic stub (no model, no GPU).
     #[default]
     Stub,
-    /// Real inference via llama.cpp on a registry GGUF.
+    /// Legacy/fallback in-process inference via llama.cpp on a registry
+    /// GGUF. The managed/attached `llama-server` is the preferred path.
     LlamaCpp,
     /// Consume an already-running, health-proved `llama-server` over loopback.
     /// The endpoint comes from `[tools] llama_server_url`; no process is started.

@@ -181,8 +181,12 @@ struct ServeArgs {
     /// (`logging::init`); clap leaves it alone so `--log-file` always wins.
     #[arg(long)]
     log_file: Option<PathBuf>,
-    /// Chat backend (`stub` needs no model/GPU). Defaults to `[llm] backend`,
-    /// else `stub`; an explicit flag wins over the config key.
+    /// Chat backend (`stub` needs no model/GPU). The preferred path is a managed
+    /// or attached `llama-server`: a real server process owns the model and its
+    /// VRAM. The in-process llama.cpp wrapper (`llama-cpp`) is the
+    /// legacy/fallback path (CPU-only hosts, offline tools, the logits dump).
+    /// Precedence: `--llm-backend` > `HONKBOX_LLM_BACKEND` > `[llm] backend`;
+    /// with none set, a configured and healthy llama-server is selected.
     #[arg(long, value_enum)]
     llm_backend: Option<LlmBackend>,
     /// Transcription backend (`stub` needs no model/GPU).
