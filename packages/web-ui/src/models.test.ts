@@ -101,6 +101,7 @@ function catalogEntry(overrides: Partial<CatalogEntry> = {}): CatalogEntry {
     license: "mit",
     verified_date: "2026-12",
     notes: "note",
+    gated: false,
     local: null,
     ...overrides,
   };
