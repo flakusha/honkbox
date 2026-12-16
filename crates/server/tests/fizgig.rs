@@ -485,8 +485,23 @@ async fn fizgig_train_lifecycle_with_fake_cli() {
 
 /// A training body over the shared ceiling is refused before it is buffered
 /// or parsed: 413 with the shared envelope, not a 400 from the JSON parser.
+/// The exclusive `training` lease belongs to the spawned job, so a refused
+/// body leaves the ledger untouched: no grant, no busy refusal, no queued
+/// waiter.
 #[tokio::test]
 async fn oversized_train_body_is_413() {
+    let _slot = SLOT_LOCK.lock().await;
+    // Counters only an admission attempt can move (a release touches none).
+    let footprint = || {
+        let stats = honkbox_residency::global().stats(honkbox_residency::ResourceKind::Training);
+        [
+            stats.admissions,
+            stats.rejections_busy,
+            stats.rejections_queue_full,
+            stats.queue_depth,
+        ]
+    };
+    let before = footprint();
     let data_dir = tmp_dir("oversized-train");
     let app = app_with(&data_dir).await;
     let response = app
@@ -500,5 +515,10 @@ async fn oversized_train_body_is_413() {
     assert_eq!(response.status, StatusCode::PAYLOAD_TOO_LARGE);
     let value: Value = serde_json::from_slice(&response.body).expect("413 envelope");
     assert_eq!(value["error"]["code"], "payload_too_large");
+    assert_eq!(
+        footprint(),
+        before,
+        "a body-limit 413 never reaches the training lease"
+    );
     let _ = std::fs::remove_dir_all(&data_dir);
 }

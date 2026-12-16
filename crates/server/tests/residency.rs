@@ -846,9 +846,27 @@ async fn control_routes_take_no_gpu_slot() {
 }
 
 /// An over-limit chat body is refused during the bounded read: the shared
-/// 413 envelope, never a whole-body buffer or an admission attempt.
+/// 413 envelope, never a whole-body buffer or an admission attempt. The
+/// slot is held for the request, so an admission attempted before the
+/// limit would answer the busy 429 instead; the ledger shows no grant, no
+/// busy refusal and no queued waiter for the kind.
 #[tokio::test]
 async fn chat_body_over_limit_is_413() {
+    let _slot = ledger_slot();
+    let _held = honkbox_residency::global()
+        .try_reserve()
+        .expect("hold the slot");
+    // Counters only an admission attempt can move (a release touches none).
+    let footprint = || {
+        let stats = honkbox_residency::global().stats(honkbox_residency::ResourceKind::Llm);
+        [
+            stats.admissions,
+            stats.rejections_busy,
+            stats.rejections_queue_full,
+            stats.queue_depth,
+        ]
+    };
+    let before = footprint();
     let app = residency_app(
         catalog_with(&[entry("llm:fake.gguf", "llm:fake.gguf", ModelKind::Llm)]),
         settings(Duration::from_secs(3600), 2, &[]),
@@ -862,5 +880,10 @@ async fn chat_body_over_limit_is_413() {
     assert_eq!(response.status, StatusCode::PAYLOAD_TOO_LARGE);
     let parsed: Value = response.json().expect("413 envelope");
     assert_eq!(parsed["error"]["code"], "payload_too_large");
+    assert_eq!(
+        footprint(),
+        before,
+        "a body-limit 413 never reaches admission"
+    );
     server.shutdown().await;
 }
