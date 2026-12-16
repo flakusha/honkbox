@@ -81,6 +81,7 @@ export function scanDocsAnchors(docsDir: string, root: string): AnchorScan {
         const anchor = endRaw === undefined
           ? `${path}:${startRaw}`
           : `${path}:${startRaw}-${endRaw}`;
+
         const target = join(root, path);
         if (!existsSync(target)) {
           scan.stale.push({ doc: rel, line: i + 1, anchor, reason: "file missing" });
