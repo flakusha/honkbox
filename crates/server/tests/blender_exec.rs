@@ -264,6 +264,7 @@ fn manifest(artifacts: Vec<AssetArtifact>) -> AssetManifest {
         artifacts,
         warnings: Vec::new(),
         progress: Vec::new(),
+        sidecar: None,
     }
 }
 
