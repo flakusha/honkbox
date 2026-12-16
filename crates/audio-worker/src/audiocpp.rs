@@ -54,7 +54,7 @@ impl AudioCppStt {
     /// BEFORE load: an uncompiled family is a named [`SttError::Model`]
     /// listing what this build actually has.
     pub fn load(model_path: &Path, family: &str) -> Result<Self, SttError> {
-        if !model_path.is_file() {
+        if !model_path.exists() {
             return Err(SttError::Io(format!(
                 "model not found: {}",
                 model_path.display()

@@ -340,8 +340,12 @@ fn classify_kind(
         return ModelKind::SpeculativeDecoder;
     }
     // A readable safetensors header with no recognized signature is not
-    // evidence for the folder's usual kind. Unprobed headers still fall back.
+    // evidence for the folder's usual kind. Name heuristic covers audio.cpp
+    // STT packages placed in ComfyUI dirs (qwen3-asr safetensors, no GGUF).
     if root == RootKind::Comfy && matches!(metadata, Some(ModelFileMetadata::Safetensors(_))) {
+        if is_qwen3_asr_path(path) {
+            return ModelKind::Stt;
+        }
         return ModelKind::Unknown;
     }
     fallback_kind(root, category)
@@ -363,6 +367,7 @@ fn fallback_kind(root: RootKind, category: &str) -> ModelKind {
             "upscale_models" => ModelKind::Upscaler,
             "clip" | "text_encoders" => ModelKind::TextEncoder,
             "checkpoints" | "diffusion_models" | "unet" => ModelKind::Sd,
+            "stt" | "asr" | "speech" => ModelKind::Stt,
             _ => ModelKind::Unknown,
         },
         RootKind::Stt => ModelKind::Stt,
@@ -412,6 +417,12 @@ fn is_draft_file_name(path: &Path) -> bool {
         })
 }
 
+/// Qwen3-ASR / QwenCleo-ASR package path (audio.cpp safetensors layout).
+/// Matches directory/file names; used when tensor probing is unavailable.
+fn is_qwen3_asr_path(path: &Path) -> bool {
+    let s = path.to_string_lossy().to_ascii_lowercase();
+    s.contains("qwen3-asr") || s.contains("qwen3_asr") || s.contains("qwencleo")
+}
 /// Safetensors header-only tensor-name cascade (first hit wins). `tensors`
 /// is empty for unprobed headers, which fall through to the folder
 /// fallback; full checkpoints only match the SD-positive arm below.
@@ -460,6 +471,12 @@ fn safetensors_cascade(category: &str, tensors: &[String]) -> Option<ModelKind> 
     if prefixed("conv_first.") && prefixed("body.") && prefixed("conv_last.") {
         return Some(ModelKind::Upscaler);
     }
+    // Qwen3-ASR / QwenCleo-ASR audio-encoder weights (vendored audio.cpp
+    // loader: model.audio_tower / thinker.audio_tower). Detected here so
+    // ComfyUI safetensors placements classify as STT, not Unknown.
+    if prefixed("thinker.audio_tower.") || prefixed("model.audio_tower.") {
+        return Some(ModelKind::Stt);
+    }
     // SD-positive: UNet/DiT block markers. Anything else stays `None` for
     // the `Unknown` fallback, never a guessed `Sd`.
     if contained("diffusion_model.")
@@ -482,8 +499,8 @@ const COMFY_BASE_EXTS: &[&str] = &["safetensors", "ckpt", "pt", "pth"];
 const LLM_EXTS: &[&str] = &["gguf", "safetensors"];
 
 /// Extensions accepted anywhere below an STT root (lowercase, no dot):
-/// whisper ggml/gguf weights.
-const STT_EXTS: &[&str] = &["bin", "gguf"];
+/// whisper ggml/gguf weights and audio.cpp Qwen3-ASR safetensors.
+const STT_EXTS: &[&str] = &["bin", "gguf", "safetensors"];
 
 /// Extensions accepted anywhere below a TTS root (lowercase, no dot):
 /// kokoro safetensors, piper onnx, any-tts Kokoro `.pth` weights + `.pt` voices.
