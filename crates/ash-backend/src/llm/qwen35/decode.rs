@@ -1,15 +1,20 @@
 //! Token and chunk decode over the portable Qwen3.5 dense reference.
 //!
 //! The same decoder ops, residual/FFN path and per-layer `SequenceState` caches
-//! used by prefill drive every step. This remains caller-owned CPU math: no
-//! checkpoint, device, sampler, worker or cross-request cache is involved.
+//! used by prefill drive every step. Dense projections run through the
+//! `Projection` seam: the CPU oracles by default, or a caller-supplied
+//! device-bound `MatMul` via the `_gpu` twins. The embedding gather, recurrent
+//! GDN scan, attention core, norms and residual math stay on the host. No
+//! checkpoint, sampler, worker or cross-request cache is involved.
 
 use super::{
-    Qwen35AttentionState, Qwen35DenseWeights, Qwen35GdnState, Qwen35Geometry, apply_ffn, area,
-    gdn_decode, invalid, require_finite, validate_dense_weights,
+    Projection, Qwen35AttentionState, Qwen35DenseWeights, Qwen35GdnState, Qwen35Geometry,
+    apply_ffn_with, area, gdn_decode, gdn_decode_gpu, invalid, require_finite,
+    validate_dense_weights,
 };
 use crate::VkError;
 use crate::llm::state::check_cancel;
+use crate::matmul::MatMul;
 use crate::model::decoder_ops::rms_norm;
 use honkbox_llm_worker::{LlmError, RequestCancel};
 
@@ -122,6 +127,19 @@ impl Qwen35DenseState {
         self.decode_chunk(&[token], &[true], geometry, weights, cancel)
     }
 
+    /// GPU twin of [`Self::decode_token`]: dense projections dispatch on
+    /// `matmul`; the rest of the step is identical to the CPU path.
+    pub fn decode_token_gpu(
+        &mut self,
+        token: u32,
+        geometry: &Qwen35Geometry,
+        weights: &Qwen35DenseWeights,
+        matmul: &MatMul,
+        cancel: &RequestCancel,
+    ) -> Result<Vec<f32>, VkError> {
+        self.decode_chunk_gpu(&[token], &[true], geometry, weights, matmul, cancel)
+    }
+
     /// Append a non-empty chunk of valid tokens and return normalized hidden rows.
     ///
     /// The chunk is atomic: cancellation, invalid input or any later-layer
@@ -132,6 +150,39 @@ impl Qwen35DenseState {
         valid: &[bool],
         geometry: &Qwen35Geometry,
         weights: &Qwen35DenseWeights,
+        cancel: &RequestCancel,
+    ) -> Result<Vec<f32>, VkError> {
+        self.decode_chunk_with(tokens, valid, geometry, weights, &Projection::Cpu, cancel)
+    }
+
+    /// GPU twin of [`Self::decode_chunk`]: every dense projection dispatches on
+    /// `matmul`; the recurrent scan, attention core and norms stay on the host.
+    pub fn decode_chunk_gpu(
+        &mut self,
+        tokens: &[u32],
+        valid: &[bool],
+        geometry: &Qwen35Geometry,
+        weights: &Qwen35DenseWeights,
+        matmul: &MatMul,
+        cancel: &RequestCancel,
+    ) -> Result<Vec<f32>, VkError> {
+        self.decode_chunk_with(
+            tokens,
+            valid,
+            geometry,
+            weights,
+            &Projection::Gpu(matmul),
+            cancel,
+        )
+    }
+
+    fn decode_chunk_with(
+        &mut self,
+        tokens: &[u32],
+        valid: &[bool],
+        geometry: &Qwen35Geometry,
+        weights: &Qwen35DenseWeights,
+        projection: &Projection<'_>,
         cancel: &RequestCancel,
     ) -> Result<Vec<f32>, VkError> {
         check_cancel(cancel).map_err(state_error)?;
@@ -179,19 +230,29 @@ impl Qwen35DenseState {
                     check_cancel(cancel).map_err(state_error)?;
                     rms_norm(&x, &mut normed, 1, hidden, &layer.pre_norm, geometry.eps)?;
                     let delta = match (&mut self.layers[index], &layer.gdn, &layer.attention) {
-                        (LayerState::Gdn(state), Some(gdn), None) => {
-                            gdn_decode(state, &normed, true, geometry, gdn, cancel)?
-                        }
-                        (LayerState::Attention(state), None, Some(attention)) => {
-                            state.append(&normed, geometry, attention, cancel)?
-                        }
+                        (LayerState::Gdn(state), Some(gdn), None) => match projection {
+                            Projection::Cpu => {
+                                gdn_decode(state, &normed, true, geometry, gdn, cancel)?
+                            }
+                            Projection::Gpu(matmul) => {
+                                gdn_decode_gpu(state, &normed, true, geometry, gdn, matmul, cancel)?
+                            }
+                        },
+                        (LayerState::Attention(state), None, Some(attention)) => match projection {
+                            Projection::Cpu => {
+                                state.append(&normed, geometry, attention, cancel)?
+                            }
+                            Projection::Gpu(matmul) => state.append_masked_gpu(
+                                &normed, geometry, attention, None, matmul, cancel,
+                            )?,
+                        },
                         _ => return Err(invalid("layers", "hybrid branch does not match state")),
                     };
                     for (value, &delta) in x.iter_mut().zip(&delta) {
                         *value += delta;
                     }
                     check_cancel(cancel).map_err(state_error)?;
-                    apply_ffn(
+                    apply_ffn_with(
                         &mut x,
                         &mut normed,
                         &mut gate_up,
@@ -200,6 +261,7 @@ impl Qwen35DenseState {
                         1,
                         geometry,
                         layer,
+                        projection,
                     )?;
                     require_finite(&x, "hidden")?;
                 }

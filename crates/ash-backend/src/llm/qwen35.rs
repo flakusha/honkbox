@@ -2,9 +2,9 @@
 //!
 //! Caller-owned references, not a model runtime: token IDs, weights and an
 //! explicit validity mask are supplied by the caller. No tokenizer, checkpoint,
-//! device, sampler or cross-request state is touched. Dense projections have
-//! GPU twins (`*_gpu`) that dispatch on a caller-supplied device-bound matmul
-//! through the `Projection` seam; the recurrent GDN scan, attention masking and
+//! sampler or cross-request state is touched; a caller-supplied device-bound
+//! matmul is used only by the `*_gpu` twins. Dense projections dispatch through
+//! the `Projection` seam; the recurrent GDN scan, attention masking and
 //! softmax, norms, RoPE and gating stay on the host. `project_logits_gpu`
 //! dispatches the output head the same way (see `output`).
 
@@ -1187,30 +1187,6 @@ fn validate_dense_weights(
         }
     }
     Ok(vocab)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn apply_ffn(
-    x: &mut [f32],
-    normed: &mut [f32],
-    gate_up: &mut [f32],
-    activated: &mut [f32],
-    down: &mut [f32],
-    rows: usize,
-    geometry: &Qwen35Geometry,
-    layer: &Qwen35LayerWeights,
-) -> Result<(), VkError> {
-    apply_ffn_with(
-        x,
-        normed,
-        gate_up,
-        activated,
-        down,
-        rows,
-        geometry,
-        layer,
-        &Projection::Cpu,
-    )
 }
 
 #[allow(clippy::too_many_arguments)]

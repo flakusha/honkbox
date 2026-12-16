@@ -1,6 +1,6 @@
 //! Portable Qwen4 (`qwen4exp`) hybrid reference skeleton.
 //!
-//! Caller-owned CPU references, not a model runtime: token IDs, valid masks and
+//! Caller-owned references, not a model runtime: token IDs, valid masks and
 //! f32 weights are supplied by the caller. The geometry is derived entirely from
 //! checkpoint metadata (block count, `full_attention_interval`, hyper-connection
 //! count/low rank, mrope sections); nothing here assumes the 40-layer
@@ -12,6 +12,11 @@
 //! multi-stream hyper-connections, interleaved partial mrope for the text path,
 //! the QSA indexer and sparse-attention pack ([`qsa`]), and dense-or-MoE FFN
 //! composition.
+//!
+//! Dense projections have GPU twins dispatching on a caller-supplied
+//! device-bound matmul ([`crate::matmul::MatMul`]); recurrent GDN/QSA scans,
+//! masking, pooling and softmax, norms, routing and hyper-connections stay on
+//! the host.
 
 // size-allow: 1300
 #![allow(
@@ -32,7 +37,7 @@ pub mod qsa;
 
 use crate::llm::qwen35::{
     Qwen35AttentionWeights, Qwen35GdnState, Qwen35GdnWeights, Qwen35Geometry, gdn_decode,
-    gdn_prefill,
+    gdn_decode_gpu, gdn_prefill, gdn_prefill_gpu,
 };
 use crate::llm::state::check_cancel;
 use crate::matmul::MatMul;
@@ -1114,6 +1119,34 @@ pub fn prefill(
     geometry: &Qwen4Geometry,
     weights: &Qwen4DenseWeights,
 ) -> Result<Vec<f32>, VkError> {
+    prefill_with(tokens, valid, geometry, weights, None)
+}
+
+/// GPU twin of [`prefill`]: every dense projection (GDN, QSA indexer and
+/// attention, FFN) dispatches on `matmul`; recurrent scans, masking, softmax,
+/// norms and routing stay on the host. GPU errors propagate - no CPU fallback.
+///
+/// # Errors
+///
+/// The same [`VkError`]s as [`prefill`], plus any dispatch or device-admission
+/// failure from [`MatMul::run`].
+pub fn prefill_gpu(
+    tokens: &[u32],
+    valid: &[bool],
+    geometry: &Qwen4Geometry,
+    weights: &Qwen4DenseWeights,
+    matmul: &MatMul,
+) -> Result<Vec<f32>, VkError> {
+    prefill_with(tokens, valid, geometry, weights, Some(matmul))
+}
+
+fn prefill_with(
+    tokens: &[u32],
+    valid: &[bool],
+    geometry: &Qwen4Geometry,
+    weights: &Qwen4DenseWeights,
+    matmul: Option<&MatMul>,
+) -> Result<Vec<f32>, VkError> {
     geometry.validate()?;
     if tokens.is_empty() || tokens.len() > geometry.max_tokens {
         return Err(invalid("tokens", "outside 1..=max_tokens"));
@@ -1130,20 +1163,33 @@ pub fn prefill(
         add_ple_prefill(&mut streams, tokens, layer, geometry)?;
         let (mixed, inject) = hc_pre_rows(&streams, rows, geometry, &layer.hc_attn)?;
         let delta = match (&layer.gdn, &layer.attention) {
-            (Some(gdn), None) => gdn_prefill(&mixed, valid, &hybrid, gdn)?.0,
+            (Some(gdn), None) => match matmul {
+                Some(matmul) => gdn_prefill_gpu(&mixed, valid, &hybrid, gdn, matmul)?.0,
+                None => gdn_prefill(&mixed, valid, &hybrid, gdn)?.0,
+            },
             (None, Some(attention)) => {
                 let indexer = layer
                     .indexer
                     .as_ref()
                     .ok_or_else(|| invalid("layer", "missing indexer"))?;
-                qsa::prefill(&mixed, valid, geometry, attention, indexer)?
+                match matmul {
+                    Some(matmul) => {
+                        qsa::prefill_gpu(&mixed, valid, geometry, attention, indexer, matmul)?
+                    }
+                    None => qsa::prefill(&mixed, valid, geometry, attention, indexer)?,
+                }
             }
             _ => return Err(invalid("layer", "missing hybrid branch")),
         };
         hc_post_rows(&mut streams, rows, &delta, &inject, geometry)?;
         let (mixed, inject) = hc_pre_rows(&streams, rows, geometry, &layer.hc_ffn)?;
         let mut ffn_out = vec![0.0; rows * hidden];
-        layer.ffn.apply_rows(geometry, &mixed, &mut ffn_out)?;
+        match matmul {
+            Some(matmul) => layer
+                .ffn
+                .apply_rows_gpu(geometry, &mixed, &mut ffn_out, matmul)?,
+            None => layer.ffn.apply_rows(geometry, &mixed, &mut ffn_out)?,
+        }
         hc_post_rows(&mut streams, rows, &ffn_out, &inject, geometry)?;
         require_finite(&streams, "streams")?;
     }
@@ -1287,6 +1333,25 @@ impl Qwen4State {
         Ok(rows)
     }
 
+    /// GPU twin of [`Self::decode_token`]: the dense projections of the block
+    /// body dispatch on `matmul`; recurrent scans, masking, softmax, norms and
+    /// routing stay on the host. GPU errors propagate - no CPU fallback.
+    ///
+    /// # Errors
+    ///
+    /// The same [`VkError`]s as [`Self::decode_token`], plus any dispatch or
+    /// device-admission failure from [`MatMul::run`].
+    pub fn decode_token_gpu(
+        &mut self,
+        token: u32,
+        geometry: &Qwen4Geometry,
+        weights: &Qwen4DenseWeights,
+        matmul: &MatMul,
+        cancel: &RequestCancel,
+    ) -> Result<Vec<f32>, VkError> {
+        self.decode_chunk_gpu(&[token], geometry, weights, matmul, cancel)
+    }
+
     /// Append a non-empty chunk of valid tokens and return final mixed rows.
     ///
     /// The chunk is atomic: cancellation, invalid input or any later-layer
@@ -1296,6 +1361,36 @@ impl Qwen4State {
         tokens: &[u32],
         geometry: &Qwen4Geometry,
         weights: &Qwen4DenseWeights,
+        cancel: &RequestCancel,
+    ) -> Result<Vec<f32>, VkError> {
+        self.decode_chunk_with(tokens, geometry, weights, None, cancel)
+    }
+
+    /// GPU twin of [`Self::decode_chunk`]: the dense projections of the block
+    /// body dispatch on `matmul`; recurrent scans, masking, softmax, norms and
+    /// routing stay on the host. GPU errors propagate - no CPU fallback.
+    ///
+    /// # Errors
+    ///
+    /// The same [`VkError`]s as [`Self::decode_chunk`], plus any dispatch or
+    /// device-admission failure from [`MatMul::run`].
+    pub fn decode_chunk_gpu(
+        &mut self,
+        tokens: &[u32],
+        geometry: &Qwen4Geometry,
+        weights: &Qwen4DenseWeights,
+        matmul: &MatMul,
+        cancel: &RequestCancel,
+    ) -> Result<Vec<f32>, VkError> {
+        self.decode_chunk_with(tokens, geometry, weights, Some(matmul), cancel)
+    }
+
+    fn decode_chunk_with(
+        &mut self,
+        tokens: &[u32],
+        geometry: &Qwen4Geometry,
+        weights: &Qwen4DenseWeights,
+        matmul: Option<&MatMul>,
         cancel: &RequestCancel,
     ) -> Result<Vec<f32>, VkError> {
         check_cancel(cancel).map_err(|error| state_error(&error))?;
@@ -1355,22 +1450,55 @@ impl Qwen4State {
                     }
                     let mixed = hyper_connection_pre(&streams, geometry, &layer.hc_attn)?;
                     let delta = match (&mut self.layers[index], &layer.gdn, &layer.attention) {
-                        (Qwen4LayerState::Gdn(state), Some(gdn), None) => {
-                            gdn_decode(state, &mixed.mixed, true, &hybrid, gdn, cancel)?
-                        }
+                        (Qwen4LayerState::Gdn(state), Some(gdn), None) => match matmul {
+                            Some(matmul) => gdn_decode_gpu(
+                                state,
+                                &mixed.mixed,
+                                true,
+                                &hybrid,
+                                gdn,
+                                matmul,
+                                cancel,
+                            )?,
+                            None => gdn_decode(state, &mixed.mixed, true, &hybrid, gdn, cancel)?,
+                        },
                         (Qwen4LayerState::Qsa(state), None, Some(attention)) => {
                             let indexer = layer
                                 .indexer
                                 .as_ref()
                                 .ok_or_else(|| invalid("layers", "missing indexer"))?;
-                            state.attend(&mixed.mixed, geometry, attention, indexer, cancel)?
+                            match matmul {
+                                Some(matmul) => state.attend_gpu(
+                                    &mixed.mixed,
+                                    geometry,
+                                    attention,
+                                    indexer,
+                                    matmul,
+                                    cancel,
+                                )?,
+                                None => state.attend(
+                                    &mixed.mixed,
+                                    geometry,
+                                    attention,
+                                    indexer,
+                                    cancel,
+                                )?,
+                            }
                         }
                         _ => return Err(invalid("layers", "hybrid branch does not match state")),
                     };
                     hyper_connection_post(&mut streams, &delta, &mixed.inject, geometry)?;
                     let mixed = hyper_connection_pre(&streams, geometry, &layer.hc_ffn)?;
                     let mut ffn_out = vec![0.0; hidden];
-                    layer.ffn.apply(geometry, &mixed.mixed, &mut ffn_out)?;
+                    match matmul {
+                        Some(matmul) => layer.ffn.apply_rows_gpu(
+                            geometry,
+                            &mixed.mixed,
+                            &mut ffn_out,
+                            matmul,
+                        )?,
+                        None => layer.ffn.apply(geometry, &mixed.mixed, &mut ffn_out)?,
+                    }
                     hyper_connection_post(&mut streams, &ffn_out, &mixed.inject, geometry)?;
                     require_finite(&streams, "streams")?;
                 }

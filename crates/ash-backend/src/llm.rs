@@ -4,12 +4,13 @@
 //! bundle through [`qwen35::loader`], renders the chat template with the
 //! bundle tokenizer, prefills and decodes through the portable Qwen3.5
 //! reference state, samples with the deterministic Ash sampler and streams
-//! decoded pieces. The transformer body still runs the host-side reference
-//! math: its dense-projection GPU twins are public and parity-tested, but not
-//! yet wired into the request session. The output-head projection dispatches
-//! on the bound [`VulkanDevice`] ([`MatMul`]) with the head prepared once per
-//! request, and fails loudly instead of falling back to CPU when the GPU path
-//! errors.
+//! decoded pieces. Every dense projection in the request session - the
+//! transformer body (GDN, attention, FFN per layer) and the output head -
+//! dispatches on the bound [`VulkanDevice`] ([`MatMul`]), and the output head is
+//! prepared once per request. The embedding gather, GDN recurrent scan and
+//! short convolution, attention masking/softmax and KV expansion, RoPE, norms,
+//! gating, residual math and sampling stay on the host. The GPU path fails
+//! loudly instead of falling back to CPU when a dispatch errors.
 //!
 //! Cancellation: every request runs on its own [`RequestCancel`] checkpointed
 //! before each prefill/decode step and around every sink call, so a cancelled
@@ -193,10 +194,17 @@ impl Session {
         let weights = &runtime.model.weights;
         let mut state =
             Qwen35DenseState::new(geometry, weights).map_err(|error| decode_error(&error))?;
-        let rows = state
-            .decode_chunk(tokens, &vec![true; tokens.len()], geometry, weights, cancel)
-            .map_err(|error| step_error(&error, cancel))?;
         let matmul = MatMul::new(Arc::clone(device)).map_err(|error| decode_error(&error))?;
+        let rows = state
+            .decode_chunk_gpu(
+                tokens,
+                &vec![true; tokens.len()],
+                geometry,
+                weights,
+                &matmul,
+                cancel,
+            )
+            .map_err(|error| step_error(&error, cancel))?;
         let head = prepare_logits(geometry, weights).map_err(|error| decode_error(&error))?;
         let logits = project_logits_gpu_prepared(
             last_row(&rows, geometry.hidden),
@@ -225,7 +233,7 @@ impl Session {
         let weights = &runtime.model.weights;
         self.rows = self
             .state
-            .decode_token(token, geometry, weights, cancel)
+            .decode_token_gpu(token, geometry, weights, &self.matmul, cancel)
             .map_err(|error| step_error(&error, cancel))?;
         self.logits =
             project_logits_gpu_prepared(&self.rows, geometry, weights, &self.matmul, &self.head)

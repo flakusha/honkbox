@@ -22,7 +22,6 @@
 
 use super::{Qwen4Geometry, area, invalid, require_finite, require_len};
 use crate::VkError;
-use crate::dit::block::matmul_rows;
 use crate::llm::qwen35::{Qwen35AttentionState, Qwen35AttentionWeights};
 use crate::matmul::MatMul;
 use crate::model::decoder_ops::{qk_norm, rms_norm, rope};
@@ -154,16 +153,11 @@ pub fn raw_keys(
     geometry: &Qwen4Geometry,
     weights: &QsaIndexerWeights,
 ) -> Result<Vec<f32>, VkError> {
-    let hidden = geometry.hidden;
-    let head_dim = geometry.qsa.head_dim;
-    require_len(x.len(), area(tokens, hidden, "x")?, "x")?;
-    let mut out = vec![0.0; area(tokens, head_dim, "keys")?];
-    matmul_rows(x, &weights.k_proj, &mut out, tokens, hidden, head_dim)?;
-    Ok(out)
+    raw_keys_on(x, tokens, geometry, weights, None)
 }
 
 /// GPU twin of [`raw_keys`]: the key projection dispatches on the caller's
-/// device-bound [`MatMul`]. GPU errors propagate — no CPU fallback.
+/// device-bound [`MatMul`]. GPU errors propagate - no CPU fallback.
 ///
 /// # Errors
 ///
@@ -176,10 +170,20 @@ pub fn raw_keys_gpu(
     weights: &QsaIndexerWeights,
     matmul: &MatMul,
 ) -> Result<Vec<f32>, VkError> {
+    raw_keys_on(x, tokens, geometry, weights, Some(matmul))
+}
+
+fn raw_keys_on(
+    x: &[f32],
+    tokens: usize,
+    geometry: &Qwen4Geometry,
+    weights: &QsaIndexerWeights,
+    matmul: Option<&MatMul>,
+) -> Result<Vec<f32>, VkError> {
     let hidden = geometry.hidden;
     let head_dim = geometry.qsa.head_dim;
     require_len(x.len(), area(tokens, hidden, "x")?, "x")?;
-    super::project(x, &weights.k_proj, tokens, hidden, head_dim, Some(matmul))
+    super::project(x, &weights.k_proj, tokens, hidden, head_dim, matmul)
 }
 
 /// Per-head RMS-normed and rotated indexer queries `[tokens, heads * head_dim]`,
@@ -578,20 +582,63 @@ impl QsaState {
         weights: &QsaIndexerWeights,
         cancel: &RequestCancel,
     ) -> Result<Vec<f32>, VkError> {
+        self.attend_with(x, geometry, attention, weights, None, cancel)
+    }
+
+    /// GPU twin of [`Self::attend`]: the indexer projections and the attention
+    /// input/output projections dispatch on `matmul`; pooling, selection, mask
+    /// and softmax stay on the host. GPU errors propagate - no CPU fallback.
+    ///
+    /// # Errors
+    ///
+    /// The same [`VkError`]s as [`Self::attend`], plus any dispatch or
+    /// device-admission failure from [`MatMul::run`].
+    pub fn attend_gpu(
+        &mut self,
+        x: &[f32],
+        geometry: &Qwen4Geometry,
+        attention: &Qwen35AttentionWeights,
+        weights: &QsaIndexerWeights,
+        matmul: &MatMul,
+        cancel: &RequestCancel,
+    ) -> Result<Vec<f32>, VkError> {
+        self.attend_with(x, geometry, attention, weights, Some(matmul), cancel)
+    }
+
+    fn attend_with(
+        &mut self,
+        x: &[f32],
+        geometry: &Qwen4Geometry,
+        attention: &Qwen35AttentionWeights,
+        weights: &QsaIndexerWeights,
+        matmul: Option<&MatMul>,
+        cancel: &RequestCancel,
+    ) -> Result<Vec<f32>, VkError> {
         let position = self.attention.len() as u64;
         let checkpoint = self.indexer.len();
         let result = (|| {
-            let query = queries(x, 1, position, geometry, weights)?;
-            let raw = raw_keys(x, 1, geometry, weights)?;
+            let query = queries_on(x, 1, position, geometry, weights, matmul)?;
+            let raw = raw_keys_on(x, 1, geometry, weights, matmul)?;
             self.indexer.push_key(&raw, position, geometry, weights)?;
             let selection = self.indexer.select(&query, position)?;
-            self.attention.append_masked(
-                x,
-                &geometry.hybrid_geometry(),
-                attention,
-                Some(&selection.mask),
-                cancel,
-            )
+            let hybrid = geometry.hybrid_geometry();
+            match matmul {
+                Some(matmul) => self.attention.append_masked_gpu(
+                    x,
+                    &hybrid,
+                    attention,
+                    Some(&selection.mask),
+                    matmul,
+                    cancel,
+                ),
+                None => self.attention.append_masked(
+                    x,
+                    &hybrid,
+                    attention,
+                    Some(&selection.mask),
+                    cancel,
+                ),
+            }
         })();
         match result {
             Ok(out) => Ok(out),
@@ -615,6 +662,36 @@ pub fn prefill(
     attention: &Qwen35AttentionWeights,
     weights: &QsaIndexerWeights,
 ) -> Result<Vec<f32>, VkError> {
+    prefill_with(x, valid, geometry, attention, weights, None)
+}
+
+/// GPU twin of [`prefill`]: the indexer projections and every row attention
+/// input/output projections dispatch on `matmul`; pooling, selection, mask and
+/// softmax stay on the host. GPU errors propagate - no CPU fallback.
+///
+/// # Errors
+///
+/// The same [`VkError`]s as [`prefill`], plus any dispatch or device-admission
+/// failure from [`MatMul::run`].
+pub fn prefill_gpu(
+    x: &[f32],
+    valid: &[bool],
+    geometry: &Qwen4Geometry,
+    attention: &Qwen35AttentionWeights,
+    weights: &QsaIndexerWeights,
+    matmul: &MatMul,
+) -> Result<Vec<f32>, VkError> {
+    prefill_with(x, valid, geometry, attention, weights, Some(matmul))
+}
+
+fn prefill_with(
+    x: &[f32],
+    valid: &[bool],
+    geometry: &Qwen4Geometry,
+    attention: &Qwen35AttentionWeights,
+    weights: &QsaIndexerWeights,
+    matmul: Option<&MatMul>,
+) -> Result<Vec<f32>, VkError> {
     geometry.validate()?;
     let rows = valid.len();
     if rows == 0 || rows > geometry.max_tokens {
@@ -625,8 +702,8 @@ pub fn prefill(
     require_finite(x, "x")?;
     weights.validate(geometry)?;
     let qsa = &geometry.qsa;
-    let query_rows = queries(x, rows, 0, geometry, weights)?;
-    let raw_rows = raw_keys(x, rows, geometry, weights)?;
+    let query_rows = queries_on(x, rows, 0, geometry, weights, matmul)?;
+    let raw_rows = raw_keys_on(x, rows, geometry, weights, matmul)?;
     let hybrid = geometry.hybrid_geometry();
     let mut indexer = QsaIndexerState::new(geometry)?;
     let mut attention_state = Qwen35AttentionState::new(&hybrid)?;
@@ -652,13 +729,23 @@ pub fn prefill(
                 }
             }
         }
-        let attended = attention_state.append_masked(
-            &x[row * hidden..(row + 1) * hidden],
-            &hybrid,
-            attention,
-            Some(&mask),
-            &cancel,
-        )?;
+        let attended = match matmul {
+            Some(matmul) => attention_state.append_masked_gpu(
+                &x[row * hidden..(row + 1) * hidden],
+                &hybrid,
+                attention,
+                Some(&mask),
+                matmul,
+                &cancel,
+            )?,
+            None => attention_state.append_masked(
+                &x[row * hidden..(row + 1) * hidden],
+                &hybrid,
+                attention,
+                Some(&mask),
+                &cancel,
+            )?,
+        };
         out[row * hidden..(row + 1) * hidden].copy_from_slice(&attended);
     }
     Ok(out)

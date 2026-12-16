@@ -1133,3 +1133,77 @@ fn qwen35_gpu_gdn_decode_matches_cpu_reference() {
         "gdn convolution",
     );
 }
+
+#[test]
+fn qwen35_gpu_gated_attention_matches_cpu_reference() {
+    let Some(matmul) = gpu_matmul() else { return };
+    let geometry = geometry();
+    let weights = attention_weights();
+    let x = values(3 * geometry.hidden, 21);
+    let valid = [true; 3];
+    let cpu = gated_attention(&x, &valid, &geometry, &weights).expect("cpu attention");
+    let gpu = gated_attention_gpu(&x, &valid, &geometry, &weights, &matmul).expect("gpu attention");
+    assert_close(&gpu, &cpu, "gated attention");
+}
+
+#[test]
+fn qwen35_gpu_ffn_matches_cpu_reference() {
+    let Some(matmul) = gpu_matmul() else { return };
+    let geometry = geometry();
+    let weights = dense_weights();
+    let layer = &weights.layers[0];
+    let rows = 2;
+    let hidden = geometry.hidden;
+    let ffn = geometry.ffn_width;
+    let source = values(rows * hidden, 22);
+    let run = |projection: &Projection<'_>| {
+        let mut x = source.clone();
+        let mut normed = vec![0.0; rows * hidden];
+        let mut gate_up = vec![0.0; rows * 2 * ffn];
+        let mut activated = vec![0.0; rows * ffn];
+        let mut down = vec![0.0; rows * hidden];
+        apply_ffn_with(
+            &mut x,
+            &mut normed,
+            &mut gate_up,
+            &mut activated,
+            &mut down,
+            rows,
+            &geometry,
+            layer,
+            projection,
+        )
+        .expect("ffn");
+        x
+    };
+    let cpu = run(&Projection::Cpu);
+    let gpu = run(&Projection::Gpu(&matmul));
+    assert_close(&gpu, &cpu, "ffn");
+}
+
+#[test]
+fn qwen35_gpu_dense_decode_matches_cpu_reference() {
+    let Some(matmul) = gpu_matmul() else { return };
+    let geometry = geometry();
+    let weights = dense_weights();
+    let cancel = RequestCancel::new();
+    let mut cpu = Qwen35DenseState::new(&geometry, &weights).expect("state");
+    let mut gpu = Qwen35DenseState::new(&geometry, &weights).expect("state");
+    let tokens = [1, 2, 3];
+    let valid = [true; 3];
+    let expected = cpu
+        .decode_chunk(&tokens, &valid, &geometry, &weights, &cancel)
+        .expect("cpu chunk");
+    let actual = gpu
+        .decode_chunk_gpu(&tokens, &valid, &geometry, &weights, &matmul, &cancel)
+        .expect("gpu chunk");
+    assert_close(&actual, &expected, "dense decode chunk");
+    let expected = cpu
+        .decode_token(4, &geometry, &weights, &cancel)
+        .expect("cpu token");
+    let actual = gpu
+        .decode_token_gpu(4, &geometry, &weights, &matmul, &cancel)
+        .expect("gpu token");
+    assert_close(&actual, &expected, "dense decode token");
+    assert_eq!(gpu.len(), cpu.len());
+}

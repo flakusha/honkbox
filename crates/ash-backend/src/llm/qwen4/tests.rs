@@ -1238,3 +1238,28 @@ fn qwen4_gpu_twins_match_cpu_oracles() {
         .expect("ffn gpu");
     approx(&gpu, &cpu, 1.0e-4);
 }
+
+#[test]
+fn qwen4_gpu_prefill_and_decode_match_cpu_oracles() {
+    let Some(matmul) = matmul() else { return };
+    let geometry = geometry();
+    let weights = dense_weights(&geometry);
+    let tokens = [1u32, 2, 3];
+    let valid = [true, true, false];
+    let cpu = prefill(&tokens, &valid, &geometry, &weights).expect("prefill cpu");
+    let gpu = prefill_gpu(&tokens, &valid, &geometry, &weights, &matmul).expect("prefill gpu");
+    approx(&gpu, &cpu, 1.0e-4);
+
+    let cancel = RequestCancel::new();
+    let mut cpu_state = Qwen4State::new(&geometry, &weights).expect("cpu state");
+    let mut gpu_state = Qwen4State::new(&geometry, &weights).expect("gpu state");
+    for token in tokens {
+        let expected = cpu_state
+            .decode_token(token, &geometry, &weights, &cancel)
+            .expect("decode cpu");
+        let actual = gpu_state
+            .decode_token_gpu(token, &geometry, &weights, &matmul, &cancel)
+            .expect("decode gpu");
+        approx(&actual, &expected, 1.0e-4);
+    }
+}

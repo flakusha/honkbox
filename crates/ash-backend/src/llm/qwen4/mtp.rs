@@ -429,7 +429,10 @@ fn draft_and_verify_on(
             break;
         }
         accepted.push(draft);
-        let hidden = probe.decode_token(draft, geometry, weights, cancel)?;
+        let hidden = match matmul {
+            Some(matmul) => probe.decode_token_gpu(draft, geometry, weights, matmul, cancel)?,
+            None => probe.decode_token(draft, geometry, weights, cancel)?,
+        };
         prediction = argmax(&head_logits(&hidden, geometry, weights, matmul)?);
     }
 
@@ -438,7 +441,12 @@ fn draft_and_verify_on(
     let hidden = if accepted.is_empty() {
         last_hidden.to_vec()
     } else {
-        let rows = target.decode_chunk(&accepted, geometry, weights, cancel)?;
+        let rows = match matmul {
+            Some(matmul) => {
+                target.decode_chunk_gpu(&accepted, geometry, weights, matmul, cancel)?
+            }
+            None => target.decode_chunk(&accepted, geometry, weights, cancel)?,
+        };
         rows[rows.len() - geometry.hidden..].to_vec()
     };
 
