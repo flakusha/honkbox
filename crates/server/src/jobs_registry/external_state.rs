@@ -183,8 +183,9 @@ impl ExternalJobRecord {
 mod tests {
     use super::*;
 
-    /// The seven legal edges, in grid order. `tests/scheduler_lifecycle.rs`
-    /// walks the same grid through the path-included module.
+    /// The seven legal edges, in grid order. The 6x6 exhaustive walk lives
+    /// here; `tests/scheduler_lifecycle.rs` pins registry wiring separately
+    /// (`registry_rejects_illegal_external_transition_before_mutation`).
     const LEGAL: [(ExternalJobState, ExternalJobState); 7] = [
         (ExternalJobState::Created, ExternalJobState::Running),
         (ExternalJobState::Created, ExternalJobState::Cancelled),
@@ -356,6 +357,7 @@ mod tests {
                                 to,
                             }
                         );
+                        assert_eq!(err.code(), "job_illegal_transition");
                         assert_eq!(err.to_string(), illegal_message("job_table", from, to));
                         assert_eq!(record.state(), from, "a rejected pair mutated the record");
                     }
