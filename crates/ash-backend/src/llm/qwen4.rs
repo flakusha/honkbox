@@ -36,8 +36,8 @@ pub mod ple;
 pub mod qsa;
 
 use crate::llm::qwen35::{
-    Qwen35AttentionWeights, Qwen35GdnState, Qwen35GdnWeights, Qwen35Geometry, gdn_decode,
-    gdn_decode_gpu, gdn_prefill, gdn_prefill_gpu,
+    DecoderOps, Qwen35AttentionWeights, Qwen35GdnState, Qwen35GdnWeights, Qwen35Geometry,
+    gdn_decode, gdn_decode_gpu, gdn_prefill, gdn_prefill_gpu, swiglu_with,
 };
 use crate::llm::state::check_cancel;
 use crate::matmul::MatMul;
@@ -631,19 +631,19 @@ fn apply_expert(
 }
 
 /// GPU twin of [`apply_expert`]: both SwiGLU projections dispatch on the
-/// caller's device-bound [`MatMul`]; the activation stays on the host.
+/// caller's device-bound [`MatMul`]; the activation runs through `ops`.
 fn apply_expert_gpu(
     geometry: &Qwen4Geometry,
     expert: &Qwen4ExpertWeights,
     x: &[f32],
     out: &mut [f32],
     matmul: &MatMul,
+    ops: &DecoderOps<'_>,
 ) -> Result<(), VkError> {
     let hidden = geometry.hidden;
     let ffn = geometry.ffn_width;
     let gate_up = project(x, &expert.gate_up, 1, hidden, 2 * ffn, Some(matmul))?;
-    let mut activated = vec![0.0; ffn];
-    swiglu(&gate_up[..ffn], &gate_up[ffn..], &mut activated)?;
+    let activated = swiglu_with(&gate_up[..ffn], &gate_up[ffn..], ops)?;
     out.copy_from_slice(&project(
         &activated,
         &expert.down,
@@ -730,9 +730,10 @@ impl Qwen4FfnWeights {
         x: &[f32],
         out: &mut [f32],
         matmul: &MatMul,
+        ops: &DecoderOps<'_>,
     ) -> Result<(), VkError> {
         match self {
-            Self::Dense(expert) => apply_expert_gpu(geometry, expert, x, out, matmul),
+            Self::Dense(expert) => apply_expert_gpu(geometry, expert, x, out, matmul, ops),
             Self::Moe(moe) => {
                 let hidden = geometry.hidden;
                 let experts = moe.experts.len();
@@ -747,12 +748,13 @@ impl Qwen4FfnWeights {
                         x,
                         &mut expert_out,
                         matmul,
+                        ops,
                     )?;
                     for (value, delta) in out.iter_mut().zip(&expert_out) {
                         *value += delta * route.weight;
                     }
                 }
-                apply_expert_gpu(geometry, &moe.shared, x, &mut expert_out, matmul)?;
+                apply_expert_gpu(geometry, &moe.shared, x, &mut expert_out, matmul, ops)?;
                 for (value, delta) in out.iter_mut().zip(&expert_out) {
                     *value += delta;
                 }
@@ -791,13 +793,14 @@ impl Qwen4FfnWeights {
 
     /// GPU twin of [`apply_rows`]: a host-offloaded MoE keeps its staged expert
     /// reads but routes on the device, and every in-device FFN runs its
-    /// projections through `matmul`.
+    /// projections through `matmul` and the SwiGLU activation through `ops`.
     pub fn apply_rows_gpu(
         &self,
         geometry: &Qwen4Geometry,
         rows: &[f32],
         out: &mut [f32],
         matmul: &MatMul,
+        ops: &DecoderOps<'_>,
     ) -> Result<(), VkError> {
         if let Self::Moe(moe) = self
             && let Some(host) = moe.host.as_deref()
@@ -814,7 +817,7 @@ impl Qwen4FfnWeights {
             ));
         }
         for (x, out) in rows.chunks_exact(hidden).zip(out.chunks_exact_mut(hidden)) {
-            self.apply_gpu(geometry, x, out, matmul)?;
+            self.apply_gpu(geometry, x, out, matmul, ops)?;
         }
         Ok(())
     }
@@ -1119,7 +1122,7 @@ pub fn prefill(
     geometry: &Qwen4Geometry,
     weights: &Qwen4DenseWeights,
 ) -> Result<Vec<f32>, VkError> {
-    prefill_with(tokens, valid, geometry, weights, None)
+    prefill_with(tokens, valid, geometry, weights, None, &DecoderOps::cpu())
 }
 
 /// GPU twin of [`prefill`]: every dense projection (GDN, QSA indexer and
@@ -1137,7 +1140,14 @@ pub fn prefill_gpu(
     weights: &Qwen4DenseWeights,
     matmul: &MatMul,
 ) -> Result<Vec<f32>, VkError> {
-    prefill_with(tokens, valid, geometry, weights, Some(matmul))
+    prefill_with(
+        tokens,
+        valid,
+        geometry,
+        weights,
+        Some(matmul),
+        &DecoderOps::matmul(matmul),
+    )
 }
 
 fn prefill_with(
@@ -1146,6 +1156,7 @@ fn prefill_with(
     geometry: &Qwen4Geometry,
     weights: &Qwen4DenseWeights,
     matmul: Option<&MatMul>,
+    ops: &DecoderOps<'_>,
 ) -> Result<Vec<f32>, VkError> {
     geometry.validate()?;
     if tokens.is_empty() || tokens.len() > geometry.max_tokens {
@@ -1185,9 +1196,11 @@ fn prefill_with(
         let (mixed, inject) = hc_pre_rows(&streams, rows, geometry, &layer.hc_ffn)?;
         let mut ffn_out = vec![0.0; rows * hidden];
         match matmul {
-            Some(matmul) => layer
-                .ffn
-                .apply_rows_gpu(geometry, &mixed, &mut ffn_out, matmul)?,
+            Some(matmul) => {
+                layer
+                    .ffn
+                    .apply_rows_gpu(geometry, &mixed, &mut ffn_out, matmul, ops)?;
+            }
             None => layer.ffn.apply_rows(geometry, &mixed, &mut ffn_out)?,
         }
         hc_post_rows(&mut streams, rows, &ffn_out, &inject, geometry)?;
@@ -1363,7 +1376,7 @@ impl Qwen4State {
         weights: &Qwen4DenseWeights,
         cancel: &RequestCancel,
     ) -> Result<Vec<f32>, VkError> {
-        self.decode_chunk_with(tokens, geometry, weights, None, cancel)
+        self.decode_chunk_with(tokens, geometry, weights, None, &DecoderOps::cpu(), cancel)
     }
 
     /// GPU twin of [`Self::decode_chunk`]: the dense projections of the block
@@ -1382,7 +1395,14 @@ impl Qwen4State {
         matmul: &MatMul,
         cancel: &RequestCancel,
     ) -> Result<Vec<f32>, VkError> {
-        self.decode_chunk_with(tokens, geometry, weights, Some(matmul), cancel)
+        self.decode_chunk_with(
+            tokens,
+            geometry,
+            weights,
+            Some(matmul),
+            &DecoderOps::matmul(matmul),
+            cancel,
+        )
     }
 
     fn decode_chunk_with(
@@ -1391,6 +1411,7 @@ impl Qwen4State {
         geometry: &Qwen4Geometry,
         weights: &Qwen4DenseWeights,
         matmul: Option<&MatMul>,
+        ops: &DecoderOps<'_>,
         cancel: &RequestCancel,
     ) -> Result<Vec<f32>, VkError> {
         check_cancel(cancel).map_err(|error| state_error(&error))?;
@@ -1496,6 +1517,7 @@ impl Qwen4State {
                             &mixed.mixed,
                             &mut ffn_out,
                             matmul,
+                            ops,
                         )?,
                         None => layer.ffn.apply(geometry, &mixed.mixed, &mut ffn_out)?,
                     }
