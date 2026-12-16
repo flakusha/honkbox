@@ -190,7 +190,8 @@ pub struct JobEvent {
     /// Registry id (`job_<ulid>`); matches `GET /v1/jobs` and `X-Job-Id`.
     pub id: String,
     /// Modality label (`chat`, `embeddings`, `images`, `transcribe`,
-    /// `synthesize`, `translations`, `image_ops`).
+    /// `synthesize`, `translations`, `image_ops`, `blender`, `openscad`,
+    /// `ocr`, `comfy_workflow`, `command`, `video`, `location_panorama`).
     pub kind: String,
     /// Model slug the job runs against, when known.
     #[serde(skip_serializing_if = "Option::is_none")]
