@@ -18,6 +18,41 @@ fn invalid_shape() -> VkError {
     VkError::Device("matmul: shapes must be non-zero and match both input lengths".into())
 }
 
+/// A weight matrix validated and byte-converted once, for reuse across
+/// [`MatMul::run_prepared`] calls.
+///
+/// ponytail: the rhs device buffer is still allocated and uploaded per
+/// dispatch — `Kernel::dispatch` borrows `GpuBuffer<'_>` tied to a device
+/// reference, so holding a live device buffer here needs `GpuBuffer` to own
+/// its `Arc<VulkanDevice>` in `compute.rs`. Upgrade path when upload shows
+/// up as a measured bottleneck: make `GpuBuffer` own the Arc, store it here.
+#[derive(Debug)]
+pub struct PreparedMatMul {
+    rhs_bytes: Vec<u8>,
+    inner: usize,
+    cols: usize,
+}
+
+impl PreparedMatMul {
+    /// Validate `rhs` as `[inner, cols]` row-major and cache its bytes.
+    ///
+    /// # Errors
+    ///
+    /// [`VkError::Device`] when either dimension is zero, the element count
+    /// overflows, or `rhs.len() != inner * cols`.
+    pub fn new(rhs: &[f32], inner: usize, cols: usize) -> Result<Self, VkError> {
+        let rhs_len = inner.checked_mul(cols).ok_or_else(invalid_shape)?;
+        if inner == 0 || cols == 0 || rhs.len() != rhs_len {
+            return Err(invalid_shape());
+        }
+        Ok(Self {
+            rhs_bytes: f32_bytes(rhs),
+            inner,
+            cols,
+        })
+    }
+}
+
 /// Reusable Vulkan pipeline for `C = A * B` (row-major f32 matrices).
 pub struct MatMul {
     kernel: Kernel,
@@ -43,10 +78,45 @@ impl MatMul {
         inner: usize,
         cols: usize,
     ) -> Result<Vec<f32>, VkError> {
+        self.run_rhs_bytes(lhs, &f32_bytes(rhs), rows, inner, cols)
+    }
+
+    /// Multiply `lhs` (rows × inner) by a [`PreparedMatMul`] rhs.
+    ///
+    /// Same validation and errors as [`MatMul::run`], minus the per-call
+    /// rhs validation and byte conversion.
+    pub fn run_prepared(
+        &self,
+        prepared: &PreparedMatMul,
+        lhs: &[f32],
+        rows: usize,
+    ) -> Result<Vec<f32>, VkError> {
+        self.run_rhs_bytes(
+            lhs,
+            &prepared.rhs_bytes,
+            rows,
+            prepared.inner,
+            prepared.cols,
+        )
+    }
+
+    fn run_rhs_bytes(
+        &self,
+        lhs: &[f32],
+        rhs: &[u8],
+        rows: usize,
+        inner: usize,
+        cols: usize,
+    ) -> Result<Vec<f32>, VkError> {
         let lhs_len = rows.checked_mul(inner).ok_or_else(invalid_shape)?;
         let rhs_len = inner.checked_mul(cols).ok_or_else(invalid_shape)?;
         let output_len = rows.checked_mul(cols).ok_or_else(invalid_shape)?;
-        if rows == 0 || inner == 0 || cols == 0 || lhs.len() != lhs_len || rhs.len() != rhs_len {
+        if rows == 0
+            || inner == 0
+            || cols == 0
+            || lhs.len() != lhs_len
+            || rhs.len() != rhs_len.checked_mul(size_of::<f32>()).unwrap_or(0)
+        {
             return Err(invalid_shape());
         }
         let dims = [
@@ -78,7 +148,7 @@ impl MatMul {
         })?;
 
         let left = GpuBuffer::new(&self.kernel.device, &f32_bytes(lhs))?;
-        let right = GpuBuffer::new(&self.kernel.device, &f32_bytes(rhs))?;
+        let right = GpuBuffer::new(&self.kernel.device, rhs)?;
         let output = GpuBuffer::new(&self.kernel.device, &vec![0u8; output_bytes])?;
         let shape = GpuBuffer::new(&self.kernel.device, &dims_bytes)?;
         let bytes = self.kernel.dispatch(

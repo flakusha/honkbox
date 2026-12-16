@@ -370,3 +370,26 @@ fn qwen4_qsa_rejects_bad_geometry_and_inputs() {
     );
     assert!(state.is_empty());
 }
+
+#[test]
+fn qwen4_qsa_indexer_projections_match_cpu_on_gpu() {
+    let Some(matmul) = crate::llm::qwen4::tests::matmul() else {
+        return;
+    };
+    let geometry = geometry();
+    let weights = indexer(&geometry, 0.25);
+    let tokens = 3;
+    let x: Vec<f32> = (0..tokens * geometry.hidden)
+        .map(|index| index as f32 * 0.125 - 0.5)
+        .collect();
+    approx(
+        &raw_keys_gpu(&x, tokens, &geometry, &weights, &matmul).unwrap(),
+        &raw_keys(&x, tokens, &geometry, &weights).unwrap(),
+        1.0e-5,
+    );
+    approx(
+        &queries_gpu(&x, tokens, 2, &geometry, &weights, &matmul).unwrap(),
+        &queries(&x, tokens, 2, &geometry, &weights).unwrap(),
+        1.0e-5,
+    );
+}

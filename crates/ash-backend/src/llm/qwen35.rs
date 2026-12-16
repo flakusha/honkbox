@@ -1,10 +1,12 @@
 //! Portable Qwen3.5 hybrid-layer math and dense prefill graph.
 //!
-//! Caller-owned CPU references, not a model runtime: token IDs, weights and an
+//! Caller-owned references, not a model runtime: token IDs, weights and an
 //! explicit validity mask are supplied by the caller. No tokenizer, checkpoint,
-//! device, sampler or cross-request state is touched. The one exception is
-//! `project_logits_gpu`, which dispatches on a caller-supplied device-bound
-//! matmul (see `output`).
+//! device, sampler or cross-request state is touched. Dense projections have
+//! GPU twins (`*_gpu`) that dispatch on a caller-supplied device-bound matmul
+//! through the `Projection` seam; the recurrent GDN scan, attention masking and
+//! softmax, norms, RoPE and gating stay on the host. `project_logits_gpu`
+//! dispatches the output head the same way (see `output`).
 
 // size-allow: 2100
 // Hybrid primitives, dense composition and synthetic shape/causality fixtures.
@@ -25,11 +27,14 @@ mod decode;
 pub use decode::Qwen35DenseState;
 pub mod loader;
 mod output;
-pub use output::{logits, project_logits, project_logits_gpu};
+pub use output::{
+    logits, prepare_logits, project_logits, project_logits_gpu, project_logits_gpu_prepared,
+};
 
 use crate::{
     VkError,
     dit::block::matmul_rows,
+    matmul::MatMul,
     model::decoder_ops::{qk_norm, rms_norm, rope, short_conv, swiglu},
 };
 
@@ -71,6 +76,54 @@ fn require_finite(values: &[f32], field: &str) -> Result<(), VkError> {
         Ok(())
     } else {
         Err(invalid(field, "must be finite"))
+    }
+}
+
+/// Matmul backend for one dense projection: the host reference oracle or a
+/// caller-supplied device-bound matmul.
+///
+/// The GPU arm never retries on the CPU: a dispatch failure propagates.
+enum Projection<'a> {
+    /// Host reference used by the parity oracles.
+    Cpu,
+    /// Device-bound matmul used by the `_gpu` twins.
+    Gpu(&'a MatMul),
+}
+
+impl Projection<'_> {
+    /// Run one projection into an explicit output buffer.
+    fn run_into(
+        &self,
+        lhs: &[f32],
+        rhs: &[f32],
+        out: &mut [f32],
+        rows: usize,
+        inner: usize,
+        cols: usize,
+    ) -> Result<(), VkError> {
+        match self {
+            Self::Cpu => matmul_rows(lhs, rhs, out, rows, inner, cols),
+            Self::Gpu(matmul) => {
+                let projected = matmul.run(lhs, rhs, rows, inner, cols)?;
+                require_len(out.len(), projected.len(), "projection")?;
+                out.copy_from_slice(&projected);
+                Ok(())
+            }
+        }
+    }
+
+    /// Run one projection into a fresh output buffer.
+    fn run(
+        &self,
+        lhs: &[f32],
+        rhs: &[f32],
+        rows: usize,
+        inner: usize,
+        cols: usize,
+    ) -> Result<Vec<f32>, VkError> {
+        let mut out = vec![0.0; area(rows, cols, "projection")?];
+        self.run_into(lhs, rhs, &mut out, rows, inner, cols)?;
+        Ok(out)
     }
 }
 
@@ -453,22 +506,19 @@ fn project_gdn(
     tokens: usize,
     geometry: &Qwen35Geometry,
     weights: &Qwen35GdnWeights,
+    projection: &Projection<'_>,
 ) -> Result<GdnProjections, VkError> {
     let hidden = geometry.hidden;
     let channels = hidden
         .checked_mul(3)
         .ok_or_else(|| invalid("hidden", "projection width overflow"))?;
-    let mut qkv = vec![0.0; area(tokens, channels, "qkv")?];
-    matmul_rows(x, &weights.qkv, &mut qkv, tokens, hidden, channels)?;
-    let mut gate = vec![0.0; area(tokens, hidden, "gate")?];
-    matmul_rows(x, &weights.gate, &mut gate, tokens, hidden, hidden)?;
-    let mut beta = vec![0.0; area(tokens, hidden, "beta")?];
-    matmul_rows(x, &weights.beta, &mut beta, tokens, hidden, hidden)?;
+    let qkv = projection.run(x, &weights.qkv, tokens, hidden, channels)?;
+    let gate = projection.run(x, &weights.gate, tokens, hidden, hidden)?;
+    let mut beta = projection.run(x, &weights.beta, tokens, hidden, hidden)?;
     for value in &mut beta {
         *value = 1.0 / (1.0 + (-*value).exp());
     }
-    let mut alpha = vec![0.0; area(tokens, hidden, "alpha")?];
-    matmul_rows(x, &weights.alpha, &mut alpha, tokens, hidden, hidden)?;
+    let alpha = projection.run(x, &weights.alpha, tokens, hidden, hidden)?;
     require_finite(&alpha, "alpha")?;
     Ok(GdnProjections {
         qkv,
@@ -539,6 +589,29 @@ pub fn gdn_prefill(
     geometry: &Qwen35Geometry,
     weights: &Qwen35GdnWeights,
 ) -> Result<(Vec<f32>, Qwen35GdnState), VkError> {
+    gdn_prefill_with(x, valid, geometry, weights, &Projection::Cpu)
+}
+
+/// GPU twin of [`gdn_prefill`]: every dense projection dispatches on
+/// `matmul`; the recurrent scan, short convolution and state bookkeeping stay
+/// on the host. GPU failures propagate - there is no CPU fallback.
+pub fn gdn_prefill_gpu(
+    x: &[f32],
+    valid: &[bool],
+    geometry: &Qwen35Geometry,
+    weights: &Qwen35GdnWeights,
+    matmul: &MatMul,
+) -> Result<(Vec<f32>, Qwen35GdnState), VkError> {
+    gdn_prefill_with(x, valid, geometry, weights, &Projection::Gpu(matmul))
+}
+
+fn gdn_prefill_with(
+    x: &[f32],
+    valid: &[bool],
+    geometry: &Qwen35Geometry,
+    weights: &Qwen35GdnWeights,
+    projection: &Projection<'_>,
+) -> Result<(Vec<f32>, Qwen35GdnState), VkError> {
     geometry.validate()?;
     let tokens = valid.len();
     if tokens == 0 || tokens > geometry.max_tokens {
@@ -552,7 +625,7 @@ pub fn gdn_prefill(
     require_len(x.len(), area(tokens, hidden, "x")?, "x")?;
     require_finite(x, "x")?;
     validate_gdn_weights(geometry, weights)?;
-    let projections = project_gdn(x, tokens, geometry, weights)?;
+    let projections = project_gdn(x, tokens, geometry, weights, projection)?;
 
     // `short_conv` consumes `[channels, time]`; transpose on both sides so the
     // projection stays row-major `[tokens, channels]` for matmul and callers.
@@ -636,8 +709,7 @@ pub fn gdn_prefill(
             }],
         });
     }
-    let mut out = vec![0.0; tokens * hidden];
-    matmul_rows(&read, &weights.out, &mut out, tokens, hidden, hidden)?;
+    let out = projection.run(&read, &weights.out, tokens, hidden, hidden)?;
     require_finite(&out, "output")?;
     state
         .sequence
@@ -659,6 +731,40 @@ pub fn gdn_decode(
     weights: &Qwen35GdnWeights,
     cancel: &RequestCancel,
 ) -> Result<Vec<f32>, VkError> {
+    gdn_decode_with(state, x, valid, geometry, weights, &Projection::Cpu, cancel)
+}
+
+/// GPU twin of [`gdn_decode`]: the dense projections dispatch on `matmul`;
+/// the recurrent update and state bookkeeping stay on the host.
+pub fn gdn_decode_gpu(
+    state: &mut Qwen35GdnState,
+    x: &[f32],
+    valid: bool,
+    geometry: &Qwen35Geometry,
+    weights: &Qwen35GdnWeights,
+    matmul: &MatMul,
+    cancel: &RequestCancel,
+) -> Result<Vec<f32>, VkError> {
+    gdn_decode_with(
+        state,
+        x,
+        valid,
+        geometry,
+        weights,
+        &Projection::Gpu(matmul),
+        cancel,
+    )
+}
+
+fn gdn_decode_with(
+    state: &mut Qwen35GdnState,
+    x: &[f32],
+    valid: bool,
+    geometry: &Qwen35Geometry,
+    weights: &Qwen35GdnWeights,
+    projection: &Projection<'_>,
+    cancel: &RequestCancel,
+) -> Result<Vec<f32>, VkError> {
     check_cancel(cancel).map_err(state_error)?;
     geometry.validate()?;
     state.validate_geometry(geometry)?;
@@ -676,7 +782,7 @@ pub fn gdn_decode(
     require_len(x.len(), hidden, "x")?;
     require_finite(x, "x")?;
     validate_gdn_weights(geometry, weights)?;
-    let projections = project_gdn(x, 1, geometry, weights)?;
+    let projections = project_gdn(x, 1, geometry, weights, projection)?;
     let views = state
         .sequence
         .recurrent_views(GDN_LAYER)
@@ -728,8 +834,7 @@ pub fn gdn_decode(
             head_dim,
         );
     }
-    let mut out = vec![0.0; hidden];
-    matmul_rows(&read, &weights.out, &mut out, 1, hidden, hidden)?;
+    let out = projection.run(&read, &weights.out, 1, hidden, hidden)?;
     require_finite(&out, "output")?;
 
     let mut convolution = views.convolution.to_vec();
@@ -808,12 +913,12 @@ fn project_attention(
     tokens: usize,
     geometry: &Qwen35Geometry,
     weights: &Qwen35AttentionWeights,
+    projection: &Projection<'_>,
 ) -> Result<AttentionProjections, VkError> {
     let hidden = geometry.hidden;
     let kv_dim = area(geometry.kv_heads, geometry.head_dim, "kv_dim")?;
     let proj_width = attention_proj_width(geometry)?;
-    let mut qkv = vec![0.0; area(tokens, proj_width, "qkv buffer")?];
-    matmul_rows(x, &weights.qkv, &mut qkv, tokens, hidden, proj_width)?;
+    let qkv = projection.run(x, &weights.qkv, tokens, hidden, proj_width)?;
     let mut q = vec![0.0; tokens * hidden];
     let mut k = vec![0.0; tokens * kv_dim];
     let mut v = vec![0.0; tokens * kv_dim];
@@ -825,8 +930,7 @@ fn project_attention(
         v[token * kv_dim..(token + 1) * kv_dim]
             .copy_from_slice(&qkv[base + hidden + kv_dim..base + proj_width]);
     }
-    let mut gate = vec![0.0; tokens * hidden];
-    matmul_rows(x, &weights.gate, &mut gate, tokens, hidden, hidden)?;
+    let gate = projection.run(x, &weights.gate, tokens, hidden, hidden)?;
     Ok(AttentionProjections { q, k, v, gate })
 }
 
@@ -925,6 +1029,28 @@ pub fn gated_attention(
     geometry: &Qwen35Geometry,
     weights: &Qwen35AttentionWeights,
 ) -> Result<Vec<f32>, VkError> {
+    gated_attention_with(x, valid, geometry, weights, &Projection::Cpu)
+}
+
+/// GPU twin of [`gated_attention`]: the dense projections dispatch on
+/// `matmul`; masking, softmax, RoPE and the gate sigmoid stay on the host.
+pub fn gated_attention_gpu(
+    x: &[f32],
+    valid: &[bool],
+    geometry: &Qwen35Geometry,
+    weights: &Qwen35AttentionWeights,
+    matmul: &MatMul,
+) -> Result<Vec<f32>, VkError> {
+    gated_attention_with(x, valid, geometry, weights, &Projection::Gpu(matmul))
+}
+
+fn gated_attention_with(
+    x: &[f32],
+    valid: &[bool],
+    geometry: &Qwen35Geometry,
+    weights: &Qwen35AttentionWeights,
+    projection: &Projection<'_>,
+) -> Result<Vec<f32>, VkError> {
     geometry.validate()?;
     let tokens = valid.len();
     if tokens == 0 || tokens > geometry.max_tokens {
@@ -936,7 +1062,7 @@ pub fn gated_attention(
     require_len(x.len(), area(tokens, hidden, "x")?, "x")?;
     require_finite(x, "x")?;
     validate_attention_weights(geometry, weights)?;
-    let projections = project_attention(x, tokens, geometry, weights)?;
+    let projections = project_attention(x, tokens, geometry, weights, projection)?;
     let (qr, kr_source) = rotate_attention(&projections, tokens, 0, geometry, weights)?;
     let (kr, vr) = expand_attention_kv(
         &kr_source,
@@ -972,8 +1098,7 @@ pub fn gated_attention(
     for (value, &raw) in attended.iter_mut().zip(&projections.gate) {
         *value *= 1.0 / (1.0 + (-raw).exp());
     }
-    let mut out = vec![0.0; tokens * hidden];
-    matmul_rows(&attended, &weights.out, &mut out, tokens, hidden, hidden)?;
+    let out = projection.run(&attended, &weights.out, tokens, hidden, hidden)?;
     require_finite(&out, "output")?;
     Ok(out)
 }
@@ -1075,18 +1200,43 @@ fn apply_ffn(
     geometry: &Qwen35Geometry,
     layer: &Qwen35LayerWeights,
 ) -> Result<(), VkError> {
+    apply_ffn_with(
+        x,
+        normed,
+        gate_up,
+        activated,
+        down,
+        rows,
+        geometry,
+        layer,
+        &Projection::Cpu,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_ffn_with(
+    x: &mut [f32],
+    normed: &mut [f32],
+    gate_up: &mut [f32],
+    activated: &mut [f32],
+    down: &mut [f32],
+    rows: usize,
+    geometry: &Qwen35Geometry,
+    layer: &Qwen35LayerWeights,
+    projection: &Projection<'_>,
+) -> Result<(), VkError> {
     let hidden = geometry.hidden;
     let ffn = geometry.ffn_width;
     let width = ffn.checked_mul(2).unwrap_or(0);
     rms_norm(x, normed, rows, hidden, &layer.ffn_norm, geometry.eps)?;
-    matmul_rows(normed, &layer.gate_up, gate_up, rows, hidden, width)?;
+    projection.run_into(normed, &layer.gate_up, gate_up, rows, hidden, width)?;
     for row in 0..rows {
         let start = row * width;
         let gate = &gate_up[start..start + ffn];
         let up = &gate_up[start + ffn..start + width];
         swiglu(gate, up, &mut activated[row * ffn..(row + 1) * ffn])?;
     }
-    matmul_rows(activated, &layer.down, down, rows, ffn, hidden)?;
+    projection.run_into(activated, &layer.down, down, rows, ffn, hidden)?;
     for (value, delta) in x.iter_mut().zip(down.iter()) {
         *value += delta;
     }
@@ -1103,6 +1253,28 @@ pub fn prefill(
     valid: &[bool],
     geometry: &Qwen35Geometry,
     weights: &Qwen35DenseWeights,
+) -> Result<Vec<f32>, VkError> {
+    prefill_with(tokens, valid, geometry, weights, &Projection::Cpu)
+}
+
+/// GPU twin of [`prefill`]: every dense projection dispatches on `matmul`;
+/// norms, rotary and the hybrid attention/GDN cores stay on the host.
+pub fn prefill_gpu(
+    tokens: &[u32],
+    valid: &[bool],
+    geometry: &Qwen35Geometry,
+    weights: &Qwen35DenseWeights,
+    matmul: &MatMul,
+) -> Result<Vec<f32>, VkError> {
+    prefill_with(tokens, valid, geometry, weights, &Projection::Gpu(matmul))
+}
+
+fn prefill_with(
+    tokens: &[u32],
+    valid: &[bool],
+    geometry: &Qwen35Geometry,
+    weights: &Qwen35DenseWeights,
+    projection: &Projection<'_>,
 ) -> Result<Vec<f32>, VkError> {
     geometry.validate()?;
     if tokens.is_empty() {
@@ -1139,16 +1311,16 @@ pub fn prefill(
     for layer in &weights.layers {
         rms_norm(&x, &mut normed, rows, hidden, &layer.pre_norm, geometry.eps)?;
         let hybrid = if let Some(gdn) = &layer.gdn {
-            gdn_prefill(&normed, valid, geometry, gdn)?.0
+            gdn_prefill_with(&normed, valid, geometry, gdn, projection)?.0
         } else if let Some(attention) = &layer.attention {
-            gated_attention(&normed, valid, geometry, attention)?
+            gated_attention_with(&normed, valid, geometry, attention, projection)?
         } else {
             return Err(invalid("layer", "missing hybrid branch"));
         };
         for (value, delta) in x.iter_mut().zip(&hybrid) {
             *value += delta;
         }
-        apply_ffn(
+        apply_ffn_with(
             &mut x,
             &mut normed,
             &mut gate_up,
@@ -1157,6 +1329,7 @@ pub fn prefill(
             rows,
             geometry,
             layer,
+            projection,
         )?;
     }
 

@@ -259,6 +259,32 @@ pub mod dit {
     }
 }
 
+// ---------------- shim: crate::matmul::MatMul ----------------
+
+pub mod matmul {
+    use crate::VkError;
+
+    /// CPU-backed stand-in for the device-bound pipeline: these harnesses
+    /// never dispatch on a GPU, they only need the type to compile.
+    #[derive(Debug)]
+    pub struct MatMul;
+
+    impl MatMul {
+        pub fn run(
+            &self,
+            lhs: &[f32],
+            rhs: &[f32],
+            rows: usize,
+            inner: usize,
+            cols: usize,
+        ) -> Result<Vec<f32>, VkError> {
+            let mut out = vec![0.0; rows * cols];
+            crate::dit::block::matmul_rows(lhs, rhs, &mut out, rows, inner, cols)?;
+            Ok(out)
+        }
+    }
+}
+
 // ---------------- shim: crate::llm::state::plan::KvPlan ----------------
 
 pub mod llm {

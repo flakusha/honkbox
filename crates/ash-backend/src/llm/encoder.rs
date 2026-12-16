@@ -10,6 +10,7 @@ use crate::checkpoint::{GgufMap, GgufTensor, decode_gguf_tensor};
 use crate::dit::block::matmul_rows;
 use crate::embedding_pool::{PoolMode, l2_normalize, pool_rows};
 use crate::llm::state::plan::KvPlan;
+use crate::matmul::MatMul;
 use crate::model::decoder_ops::{qk_norm, rms_norm};
 use std::io;
 use std::path::Path;
@@ -367,6 +368,36 @@ pub fn forward_layer(
     weights: &EncoderLayerWeights<'_>,
     attention: &Attention,
 ) -> Result<Vec<f32>, VkError> {
+    forward_layer_on(x, valid, geometry, weights, attention, None)
+}
+
+/// GPU twin of [`forward_layer`]: the QKV and output projections dispatch on
+/// the caller's device-bound [`MatMul`]; grouped-query attention, norms and the
+/// residual add stay on the host. GPU errors propagate — no CPU fallback.
+///
+/// # Errors
+///
+/// The same [`VkError`]s as [`forward_layer`], plus any dispatch or
+/// device-admission failure from [`MatMul::run`].
+pub fn forward_layer_gpu(
+    x: &[f32],
+    valid: &[bool],
+    geometry: &EncoderGeometry,
+    weights: &EncoderLayerWeights<'_>,
+    attention: &Attention,
+    matmul: &MatMul,
+) -> Result<Vec<f32>, VkError> {
+    forward_layer_on(x, valid, geometry, weights, attention, Some(matmul))
+}
+
+fn forward_layer_on(
+    x: &[f32],
+    valid: &[bool],
+    geometry: &EncoderGeometry,
+    weights: &EncoderLayerWeights<'_>,
+    attention: &Attention,
+    matmul: Option<&MatMul>,
+) -> Result<Vec<f32>, VkError> {
     geometry.validate()?;
     let tokens = valid.len();
     if tokens == 0 || tokens > geometry.max_tokens {
@@ -394,15 +425,7 @@ pub fn forward_layer(
         weights.pre_norm,
         geometry.eps,
     )?;
-    let mut projections = vec![0.0; area(tokens, proj_width, "qkv")?];
-    matmul_rows(
-        &normed,
-        weights.qkv,
-        &mut projections,
-        tokens,
-        width,
-        proj_width,
-    )?;
+    let projections = project(&normed, weights.qkv, tokens, width, proj_width, matmul)?;
 
     let mut q = vec![0.0; area(tokens, width, "q")?];
     let mut k = vec![0.0; area(tokens, kv_dim, "k")?];
@@ -463,12 +486,35 @@ pub fn forward_layer(
         Some(&padding_mask(valid)?),
     )?;
 
-    let mut out = vec![0.0; x.len()];
-    matmul_rows(&attended, weights.out, &mut out, tokens, width, width)?;
+    let mut out = project(&attended, weights.out, tokens, width, width, matmul)?;
     for (value, &residual) in out.iter_mut().zip(x) {
         *value += residual;
     }
     Ok(out)
+}
+
+/// One dense `[rows, inner] × [inner, cols]` projection: the CPU oracle or
+/// the caller's device-bound [`MatMul`].
+fn project(
+    lhs: &[f32],
+    rhs: &[f32],
+    rows: usize,
+    inner: usize,
+    cols: usize,
+    matmul: Option<&MatMul>,
+) -> Result<Vec<f32>, VkError> {
+    if let Some(matmul) = matmul {
+        require_len(lhs.len(), area(rows, inner, "lhs")?, "lhs")?;
+        require_len(rhs.len(), area(inner, cols, "rhs")?, "rhs")?;
+        if !lhs.iter().chain(rhs).all(|value| value.is_finite()) {
+            return Err(invalid("encoder projection inputs must be finite"));
+        }
+        matmul.run(lhs, rhs, rows, inner, cols)
+    } else {
+        let mut out = vec![0.0; area(rows, cols, "output")?];
+        matmul_rows(lhs, rhs, &mut out, rows, inner, cols)?;
+        Ok(out)
+    }
 }
 
 /// Pool token rows and L2-normalise with the landed embedding primitives.

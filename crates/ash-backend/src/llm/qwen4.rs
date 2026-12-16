@@ -35,6 +35,7 @@ use crate::llm::qwen35::{
     gdn_prefill,
 };
 use crate::llm::state::check_cancel;
+use crate::matmul::MatMul;
 use crate::model::decoder_ops::swiglu;
 use crate::moe_route_stub::route_inkling2;
 use crate::{VkError, dit::block::matmul_rows};
@@ -76,6 +77,31 @@ fn require_finite(values: &[f32], field: &str) -> Result<(), VkError> {
     } else {
         Err(invalid(field, "must be finite"))
     }
+}
+
+/// One dense `[rows, inner] × [inner, cols]` projection: the CPU oracle
+/// (`matmul_rows`), or the caller's device-bound [`MatMul`].
+///
+/// The GPU arm repeats the oracle's length and finiteness admission, then
+/// propagates dispatch errors; there is no CPU fallback.
+fn project(
+    lhs: &[f32],
+    rhs: &[f32],
+    rows: usize,
+    inner: usize,
+    cols: usize,
+    matmul: Option<&MatMul>,
+) -> Result<Vec<f32>, VkError> {
+    if let Some(matmul) = matmul {
+        require_len(lhs.len(), area(rows, inner, "lhs")?, "lhs")?;
+        require_len(rhs.len(), area(inner, cols, "rhs")?, "rhs")?;
+        require_finite(lhs, "lhs")?;
+        require_finite(rhs, "rhs")?;
+        return matmul.run(lhs, rhs, rows, inner, cols);
+    }
+    let mut out = vec![0.0; area(rows, cols, "projection")?];
+    matmul_rows(lhs, rhs, &mut out, rows, inner, cols)?;
+    Ok(out)
 }
 
 fn sigmoid(value: f32) -> f32 {
@@ -599,6 +625,31 @@ fn apply_expert(
     matmul_rows(&activated, &expert.down, out, 1, ffn, hidden)
 }
 
+/// GPU twin of [`apply_expert`]: both SwiGLU projections dispatch on the
+/// caller's device-bound [`MatMul`]; the activation stays on the host.
+fn apply_expert_gpu(
+    geometry: &Qwen4Geometry,
+    expert: &Qwen4ExpertWeights,
+    x: &[f32],
+    out: &mut [f32],
+    matmul: &MatMul,
+) -> Result<(), VkError> {
+    let hidden = geometry.hidden;
+    let ffn = geometry.ffn_width;
+    let gate_up = project(x, &expert.gate_up, 1, hidden, 2 * ffn, Some(matmul))?;
+    let mut activated = vec![0.0; ffn];
+    swiglu(&gate_up[..ffn], &gate_up[ffn..], &mut activated)?;
+    out.copy_from_slice(&project(
+        &activated,
+        &expert.down,
+        1,
+        ffn,
+        hidden,
+        Some(matmul),
+    )?);
+    Ok(())
+}
+
 impl Qwen4FfnWeights {
     fn validate(&self, geometry: &Qwen4Geometry) -> Result<(), VkError> {
         match self {
@@ -665,6 +716,46 @@ impl Qwen4FfnWeights {
         }
     }
 
+    /// GPU twin of [`apply`]: router and expert projections dispatch on the
+    /// caller's device-bound [`MatMul`]; routing, gating and accumulation stay
+    /// on the host.
+    fn apply_gpu(
+        &self,
+        geometry: &Qwen4Geometry,
+        x: &[f32],
+        out: &mut [f32],
+        matmul: &MatMul,
+    ) -> Result<(), VkError> {
+        match self {
+            Self::Dense(expert) => apply_expert_gpu(geometry, expert, x, out, matmul),
+            Self::Moe(moe) => {
+                let hidden = geometry.hidden;
+                let experts = moe.experts.len();
+                let logits = project(x, &moe.router, 1, hidden, experts, Some(matmul))?;
+                let routes = route_inkling2(&logits, moe.top_k, 1.0)?;
+                out.fill(0.0);
+                let mut expert_out = vec![0.0; hidden];
+                for route in &routes {
+                    apply_expert_gpu(
+                        geometry,
+                        &moe.experts[route.expert],
+                        x,
+                        &mut expert_out,
+                        matmul,
+                    )?;
+                    for (value, delta) in out.iter_mut().zip(&expert_out) {
+                        *value += delta * route.weight;
+                    }
+                }
+                apply_expert_gpu(geometry, &moe.shared, x, &mut expert_out, matmul)?;
+                for (value, delta) in out.iter_mut().zip(&expert_out) {
+                    *value += delta;
+                }
+                Ok(())
+            }
+        }
+    }
+
     /// Apply to `[rows, hidden]` rows: a host-offloaded MoE groups token rows
     /// by unique selected expert; every other FFN runs one row at a time.
     fn apply_rows(
@@ -689,6 +780,36 @@ impl Qwen4FfnWeights {
         }
         for (x, out) in rows.chunks_exact(hidden).zip(out.chunks_exact_mut(hidden)) {
             self.apply(geometry, x, out)?;
+        }
+        Ok(())
+    }
+
+    /// GPU twin of [`apply_rows`]: a host-offloaded MoE keeps its staged expert
+    /// reads but routes on the device, and every in-device FFN runs its
+    /// projections through `matmul`.
+    pub fn apply_rows_gpu(
+        &self,
+        geometry: &Qwen4Geometry,
+        rows: &[f32],
+        out: &mut [f32],
+        matmul: &MatMul,
+    ) -> Result<(), VkError> {
+        if let Self::Moe(moe) = self
+            && let Some(host) = moe.host.as_deref()
+        {
+            moe_offload::apply_hosted_gpu(moe, host, geometry, rows, out, matmul)?;
+            return Ok(());
+        }
+        let hidden = geometry.hidden;
+        require_len(out.len(), rows.len(), "ffn out")?;
+        if rows.is_empty() || !rows.len().is_multiple_of(hidden) {
+            return Err(invalid(
+                "ffn rows",
+                "must be a non-empty [rows, hidden] run",
+            ));
+        }
+        for (x, out) in rows.chunks_exact(hidden).zip(out.chunks_exact_mut(hidden)) {
+            self.apply_gpu(geometry, x, out, matmul)?;
         }
         Ok(())
     }
@@ -893,14 +1014,7 @@ pub fn project_logits(
     geometry: &Qwen4Geometry,
     weights: &Qwen4DenseWeights,
 ) -> Result<Vec<f32>, VkError> {
-    geometry.validate()?;
-    let hidden = geometry.hidden;
-    let vocab = validate_dense_weights(geometry, weights)?;
-    let rows = hidden_rows.len().checked_div(hidden).unwrap_or(0);
-    if rows == 0 || hidden_rows.len() != rows.checked_mul(hidden).unwrap_or(0) {
-        return Err(invalid("hidden_rows", "must be non-empty [rows, hidden]"));
-    }
-    require_finite(hidden_rows, "hidden_rows")?;
+    let (rows, vocab, hidden) = logits_dims(hidden_rows, geometry, weights)?;
     let mut out = vec![0.0; area(rows, vocab, "logits")?];
     match weights.output_head.as_deref() {
         Some(head) => {
@@ -918,6 +1032,62 @@ pub fn project_logits(
             }
         }
     }
+    require_finite(&out, "logits")?;
+    Ok(out)
+}
+
+/// Shared shape validation for both head twins: `(rows, vocab, hidden)`.
+fn logits_dims(
+    hidden_rows: &[f32],
+    geometry: &Qwen4Geometry,
+    weights: &Qwen4DenseWeights,
+) -> Result<(usize, usize, usize), VkError> {
+    geometry.validate()?;
+    let hidden = geometry.hidden;
+    let vocab = validate_dense_weights(geometry, weights)?;
+    let rows = hidden_rows.len().checked_div(hidden).unwrap_or(0);
+    if rows == 0 || hidden_rows.len() != rows.checked_mul(hidden).unwrap_or(0) {
+        return Err(invalid("hidden_rows", "must be non-empty [rows, hidden]"));
+    }
+    require_finite(hidden_rows, "hidden_rows")?;
+    Ok((rows, vocab, hidden))
+}
+
+/// GPU twin of [`project_logits`]: identical validation and result shape, with
+/// the head projection dispatched on the caller's device-bound [`MatMul`].
+/// A tied head transposes the embedding table once per call. GPU errors
+/// propagate — there is no CPU fallback.
+///
+/// # Errors
+///
+/// The same [`VkError`]s as [`project_logits`], plus any dispatch or
+/// device-admission failure from [`MatMul::run`].
+pub fn project_logits_gpu(
+    hidden_rows: &[f32],
+    geometry: &Qwen4Geometry,
+    weights: &Qwen4DenseWeights,
+    matmul: &MatMul,
+) -> Result<Vec<f32>, VkError> {
+    let (rows, vocab, hidden) = logits_dims(hidden_rows, geometry, weights)?;
+    // ponytail: the tied head is transposed per call; MatMul::run uploads the
+    // rhs per call anyway. Cache the transposed head in the caller when
+    // per-token upload shows up as a measured bottleneck.
+    let storage: Vec<f32>;
+    let head: &[f32] = if let Some(head) = weights.output_head.as_deref() {
+        head
+    } else {
+        storage = {
+            let mut transposed = vec![0.0; area(hidden, vocab, "output_head")?];
+            for (token, embedding_row) in weights.embedding.chunks_exact(hidden).enumerate() {
+                for (k, value) in embedding_row.iter().enumerate() {
+                    transposed[k * vocab + token] = *value;
+                }
+            }
+            transposed
+        };
+        &storage
+    };
+    let out = matmul.run(hidden_rows, head, rows, hidden, vocab)?;
     require_finite(&out, "logits")?;
     Ok(out)
 }

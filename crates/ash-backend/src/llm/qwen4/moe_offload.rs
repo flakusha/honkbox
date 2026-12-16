@@ -23,7 +23,7 @@ use super::{
 };
 use crate::VkError;
 use crate::checkpoint::{GgufMap, SparseRows, decode_gguf_row, row_block};
-use crate::dit::block::matmul_rows;
+use crate::matmul::MatMul;
 use crate::moe_route_stub::route_inkling2;
 use honkbox_residency::{DemandSource, MemoryDemand};
 use std::path::Path;
@@ -308,6 +308,36 @@ pub fn apply_hosted(
     rows: &[f32],
     out: &mut [f32],
 ) -> Result<MoeOffloadStats, VkError> {
+    apply_hosted_on(moe, host, geometry, rows, out, None)
+}
+
+/// GPU twin of [`apply_hosted`]: the router projection dispatches on the
+/// caller's device-bound [`MatMul`]; host expert staging, routing and the
+/// shared expert keep their CPU path. GPU errors propagate — no CPU fallback.
+///
+/// # Errors
+///
+/// The same [`VkError`]s as [`apply_hosted`], plus any dispatch or
+/// device-admission failure from [`MatMul::run`].
+pub fn apply_hosted_gpu(
+    moe: &Qwen4MoeWeights,
+    host: &HostExperts,
+    geometry: &Qwen4Geometry,
+    rows: &[f32],
+    out: &mut [f32],
+    matmul: &MatMul,
+) -> Result<MoeOffloadStats, VkError> {
+    apply_hosted_on(moe, host, geometry, rows, out, Some(matmul))
+}
+
+fn apply_hosted_on(
+    moe: &Qwen4MoeWeights,
+    host: &HostExperts,
+    geometry: &Qwen4Geometry,
+    rows: &[f32],
+    out: &mut [f32],
+    matmul: Option<&MatMul>,
+) -> Result<MoeOffloadStats, VkError> {
     let hidden = geometry.hidden;
     let ffn = geometry.ffn_width;
     let count = rows.len().checked_div(hidden).unwrap_or(0);
@@ -321,8 +351,7 @@ pub fn apply_hosted(
     require_finite(rows, "moe rows")?;
     let experts = host.experts();
     require_len(moe.router.len(), hidden * experts, "moe router")?;
-    let mut logits = vec![0.0; count * experts];
-    matmul_rows(rows, &moe.router, &mut logits, count, hidden, experts)?;
+    let logits = super::project(rows, &moe.router, count, hidden, experts, matmul)?;
     let mut picks: Vec<(usize, usize, f32)> = Vec::with_capacity(count * moe.top_k);
     for row in 0..count {
         let routes = route_inkling2(&logits[row * experts..(row + 1) * experts], moe.top_k, 1.0)?;

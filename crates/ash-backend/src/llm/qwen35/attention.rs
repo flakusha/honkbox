@@ -1,7 +1,7 @@
 //! Qwen3.5 gated-attention KV decode over shared request-local state.
 
 use super::{
-    Qwen35AttentionWeights, Qwen35Geometry, area, expand_attention_kv, invalid,
+    Projection, Qwen35AttentionWeights, Qwen35Geometry, area, expand_attention_kv, invalid,
     masked_attention_rows, project_attention, require_finite, require_len, rotate_attention,
     validate_attention_weights,
 };
@@ -9,6 +9,7 @@ use crate::VkError;
 use crate::llm::state::{
     KvPlan, LayerPlan, LayerUpdate, MaskMode, SequenceState, StatePlan, TokenUpdate, check_cancel,
 };
+use crate::matmul::MatMul;
 use honkbox_llm_worker::{LlmError, RequestCancel};
 use std::borrow::Cow;
 
@@ -103,6 +104,32 @@ impl Qwen35AttentionState {
         mask: Option<&[f32]>,
         cancel: &RequestCancel,
     ) -> Result<Vec<f32>, VkError> {
+        self.append_masked_with(x, geometry, weights, mask, &Projection::Cpu, cancel)
+    }
+
+    /// GPU twin of [`Self::append_masked`]: the input and output projections
+    /// dispatch on `matmul`; the attention core and mask stay on the host.
+    pub fn append_masked_gpu(
+        &mut self,
+        x: &[f32],
+        geometry: &Qwen35Geometry,
+        weights: &Qwen35AttentionWeights,
+        mask: Option<&[f32]>,
+        matmul: &MatMul,
+        cancel: &RequestCancel,
+    ) -> Result<Vec<f32>, VkError> {
+        self.append_masked_with(x, geometry, weights, mask, &Projection::Gpu(matmul), cancel)
+    }
+
+    fn append_masked_with(
+        &mut self,
+        x: &[f32],
+        geometry: &Qwen35Geometry,
+        weights: &Qwen35AttentionWeights,
+        mask: Option<&[f32]>,
+        projection: &Projection<'_>,
+        cancel: &RequestCancel,
+    ) -> Result<Vec<f32>, VkError> {
         check_cancel(cancel).map_err(state_error)?;
         geometry.validate()?;
         let plan = self.sequence.plan().kv(LAYER).map_err(state_error)?;
@@ -124,7 +151,7 @@ impl Qwen35AttentionState {
         require_len(x.len(), hidden, "x")?;
         require_finite(x, "x")?;
         validate_attention_weights(geometry, weights)?;
-        let projections = project_attention(x, 1, geometry, weights)?;
+        let projections = project_attention(x, 1, geometry, weights, projection)?;
         let position = self.sequence.next_position();
         let (qr, kr) = rotate_attention(&projections, 1, position, geometry, weights)?;
         let update = TokenUpdate {
@@ -173,7 +200,7 @@ impl Qwen35AttentionState {
                 *value *= 1.0 / (1.0 + (-raw).exp());
             }
             let mut out = vec![0.0; hidden];
-            crate::dit::block::matmul_rows(&attended, &weights.out, &mut out, 1, hidden, hidden)?;
+            projection.run_into(&attended, &weights.out, &mut out, 1, hidden, hidden)?;
             require_finite(&out, "output")?;
             Ok(out)
         })();

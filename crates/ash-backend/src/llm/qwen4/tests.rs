@@ -1191,3 +1191,50 @@ fn qwen4_moe_memory_demand_is_bounded_by_resident_experts() {
     assert_eq!(demand.over_budget_bytes(total), 0);
     assert!(demand.over_budget_bytes(total - 1) > 0);
 }
+
+/// Device-bound matmul pipeline, or `None` on a host without Vulkan.
+pub(super) fn matmul() -> Option<crate::matmul::MatMul> {
+    match crate::device::VulkanDevice::headless() {
+        Ok(device) => {
+            Some(crate::matmul::MatMul::new(std::sync::Arc::new(device)).expect("matmul pipeline"))
+        }
+        Err(
+            crate::VkError::Loader(_) | crate::VkError::NoDevices | crate::VkError::NoComputeQueue,
+        ) => {
+            eprintln!("skipping: no usable Vulkan environment");
+            None
+        }
+        Err(error) => panic!("vulkan api failed: {error:?}"),
+    }
+}
+
+#[test]
+fn qwen4_gpu_twins_match_cpu_oracles() {
+    let Some(matmul) = matmul() else { return };
+    let geometry = geometry();
+    let dense = dense_weights(&geometry);
+    let rows = values(2 * geometry.hidden, 71);
+    approx(
+        &project_logits_gpu(&rows, &geometry, &dense, &matmul).expect("head gpu"),
+        &project_logits(&rows, &geometry, &dense).expect("head cpu"),
+        1.0e-4,
+    );
+
+    let ffn = Qwen4FfnWeights::Moe(Qwen4MoeWeights {
+        router: values(geometry.hidden * 3, 72),
+        experts: vec![
+            expert(&geometry, 73),
+            expert(&geometry, 75),
+            expert(&geometry, 77),
+        ],
+        shared: expert(&geometry, 79),
+        top_k: 2,
+        host: None,
+    });
+    let mut cpu = vec![0.0; rows.len()];
+    ffn.apply_rows(&geometry, &rows, &mut cpu).expect("ffn cpu");
+    let mut gpu = vec![0.0; rows.len()];
+    ffn.apply_rows_gpu(&geometry, &rows, &mut gpu, &matmul)
+        .expect("ffn gpu");
+    approx(&gpu, &cpu, 1.0e-4);
+}

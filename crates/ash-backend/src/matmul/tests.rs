@@ -35,6 +35,15 @@ fn matmul_dispatches_on_vulkan_device() {
             );
         }
     }
+    let prepared = PreparedMatMul::new(&rhs, inner, cols).expect("prepared rhs");
+    let via_prepared = kernel
+        .run_prepared(&prepared, &lhs, rows)
+        .expect("gpu dispatch");
+    assert_eq!(via_prepared, actual);
+    assert!(matches!(
+        kernel.run_prepared(&prepared, &lhs[1..], rows),
+        Err(VkError::Device(_))
+    ));
     assert!(matches!(
         kernel.run(&lhs, &rhs, rows, inner, cols + 1),
         Err(VkError::Device(_))

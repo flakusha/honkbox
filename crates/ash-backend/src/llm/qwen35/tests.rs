@@ -1,4 +1,7 @@
 use super::*;
+use crate::device::VulkanDevice;
+use crate::matmul::MatMul;
+use std::sync::Arc;
 
 fn geometry() -> Qwen35Geometry {
     Qwen35Geometry {
@@ -1052,4 +1055,81 @@ fn qwen35_gdn_conv_window_uses_kernel_taps_in_order() {
     let mut out = [0.0_f32; 4];
     short_conv(&input, &mut out, &taps, 1, 1, 4, 3).expect("conv");
     assert_eq!(out, [0.0, 100.0, 210.0, 321.0]);
+}
+
+fn gpu_matmul() -> Option<MatMul> {
+    match VulkanDevice::headless() {
+        Ok(device) => Some(MatMul::new(Arc::new(device)).expect("matmul pipeline")),
+        Err(VkError::Loader(_) | VkError::NoDevices | VkError::NoComputeQueue) => None,
+        Err(error) => panic!("vulkan api failed: {error:?}"),
+    }
+}
+
+fn assert_close(actual: &[f32], expected: &[f32], what: &str) {
+    assert_eq!(actual.len(), expected.len(), "{what}: length");
+    for (index, (actual, expected)) in actual.iter().zip(expected).enumerate() {
+        let tolerance = 1e-4 * expected.abs().max(1.0);
+        assert!(
+            (actual - expected).abs() <= tolerance,
+            "{what}[{index}]: {actual} vs {expected}"
+        );
+    }
+}
+
+#[test]
+fn qwen35_gpu_prefill_matches_cpu_reference() {
+    let Some(matmul) = gpu_matmul() else { return };
+    let geometry = geometry();
+    let weights = dense_weights();
+    let tokens = [1, 2, 3];
+    let valid = [true; 3];
+    let cpu = prefill(&tokens, &valid, &geometry, &weights).expect("cpu prefill");
+    let gpu = prefill_gpu(&tokens, &valid, &geometry, &weights, &matmul).expect("gpu prefill");
+    assert_close(&gpu, &cpu, "prefill");
+}
+
+#[test]
+fn qwen35_gpu_gdn_decode_matches_cpu_reference() {
+    let Some(matmul) = gpu_matmul() else { return };
+    let geometry = geometry();
+    let weights = gdn_weights();
+    let x = values(3 * geometry.hidden, 12);
+    let valid = [true; 3];
+    let (_, mut cpu_state) = gdn_prefill(&x, &valid, &geometry, &weights).expect("prefill");
+    let (_, mut gpu_state) = gdn_prefill(&x, &valid, &geometry, &weights).expect("prefill");
+    let row = values(geometry.hidden, 13);
+    let cancel = RequestCancel::new();
+    let cpu = gdn_decode(&mut cpu_state, &row, true, &geometry, &weights, &cancel).expect("cpu");
+    let gpu = gdn_decode_gpu(
+        &mut gpu_state,
+        &row,
+        true,
+        &geometry,
+        &weights,
+        &matmul,
+        &cancel,
+    )
+    .expect("gpu");
+    assert_close(&gpu, &cpu, "gdn decode");
+    assert_eq!(gpu_state.tokens(), cpu_state.tokens());
+    assert_close(
+        &gpu_state
+            .matrix_states()
+            .iter()
+            .flatten()
+            .copied()
+            .collect::<Vec<_>>(),
+        &cpu_state
+            .matrix_states()
+            .iter()
+            .flatten()
+            .copied()
+            .collect::<Vec<_>>(),
+        "gdn state",
+    );
+    assert_close(
+        gpu_state.convolution_history(),
+        cpu_state.convolution_history(),
+        "gdn convolution",
+    );
 }

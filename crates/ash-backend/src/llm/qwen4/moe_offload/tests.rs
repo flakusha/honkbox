@@ -4,7 +4,7 @@
 use super::*;
 use crate::checkpoint::GgufMap;
 use crate::checkpoint::fixture::{Scratch, Tensor, kv_str, tensor, write_gguf};
-use crate::llm::qwen4::tests::{dense_weights, expert, geometry, values};
+use crate::llm::qwen4::tests::{dense_weights, expert, geometry, matmul, values};
 use crate::llm::qwen4::{Qwen4ExpertWeights, Qwen4Geometry, Qwen4MoeWeights};
 use crate::llm::qwen4::{Qwen4FfnWeights, prefill};
 use honkbox_residency::MemoryDemand;
@@ -340,4 +340,20 @@ fn qwen4_cpu_moe_refuses_unsupported_quantization() {
     let error = HostExperts::open(&scratch.path, &map, "blk.0.", &geometry, experts)
         .expect_err("Q8_0 must be refused");
     assert!(format!("{error}").contains("unsupported"), "{error}");
+}
+
+#[test]
+fn qwen4_cpu_moe_router_gpu_matches_cpu() {
+    let Some(matmul) = matmul() else { return };
+    let geometry = geometry();
+    let scratch = Scratch::new("qwen4-moe-gpu");
+    let (moe, host, _rows) = offloaded(&scratch, &geometry, "blk.0.", 6, 260);
+    let input = values(3 * geometry.hidden, 261);
+    let mut cpu = vec![0.0; input.len()];
+    let cpu_stats = apply_hosted(&moe, &host, &geometry, &input, &mut cpu).expect("cpu");
+    let mut gpu = vec![0.0; input.len()];
+    let gpu_stats =
+        apply_hosted_gpu(&moe, &host, &geometry, &input, &mut gpu, &matmul).expect("gpu");
+    assert_eq!(gpu_stats, cpu_stats);
+    approx(&gpu, &cpu, 1.0e-5);
 }

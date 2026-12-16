@@ -4,10 +4,12 @@
 //! bundle through [`qwen35::loader`], renders the chat template with the
 //! bundle tokenizer, prefills and decodes through the portable Qwen3.5
 //! reference state, samples with the deterministic Ash sampler and streams
-//! decoded pieces. The transformer body runs the host-side reference math;
-//! the output-head projection dispatches on the bound [`VulkanDevice`]
-//! (`MatMul`) and fails loudly instead of falling back to CPU when the GPU
-//! path errors. Migrating the body onto kernels is follow-up work.
+//! decoded pieces. The transformer body still runs the host-side reference
+//! math: its dense-projection GPU twins are public and parity-tested, but not
+//! yet wired into the request session. The output-head projection dispatches
+//! on the bound [`VulkanDevice`] ([`MatMul`]) with the head prepared once per
+//! request, and fails loudly instead of falling back to CPU when the GPU path
+//! errors.
 //!
 //! Cancellation: every request runs on its own [`RequestCancel`] checkpointed
 //! before each prefill/decode step and around every sink call, so a cancelled
@@ -17,9 +19,9 @@
 
 use crate::device::VulkanDevice;
 use crate::llm::qwen35::loader::{self, Qwen35Model, Qwen35Tokenizer};
-use crate::llm::qwen35::{Qwen35DenseState, project_logits_gpu};
+use crate::llm::qwen35::{Qwen35DenseState, prepare_logits, project_logits_gpu_prepared};
 use crate::llm::sampling::{StopRules, TokenSampler, validate_request};
-use crate::matmul::MatMul;
+use crate::matmul::{MatMul, PreparedMatMul};
 use crate::tokenizer::{ChatMessage as TemplateMessage, ChatRole, Tokenizer};
 use honkbox_llm_worker::{
     ChatMessage, ChatRequest, ChatResponse, LlmError, LlmPipeline, LogitsDump, LogitsStep,
@@ -177,6 +179,7 @@ struct Session {
     rows: Vec<f32>,
     logits: Vec<f32>,
     matmul: MatMul,
+    head: PreparedMatMul,
 }
 
 impl Session {
@@ -194,14 +197,21 @@ impl Session {
             .decode_chunk(tokens, &vec![true; tokens.len()], geometry, weights, cancel)
             .map_err(|error| step_error(&error, cancel))?;
         let matmul = MatMul::new(Arc::clone(device)).map_err(|error| decode_error(&error))?;
-        let logits =
-            project_logits_gpu(last_row(&rows, geometry.hidden), geometry, weights, &matmul)
-                .map_err(|error| decode_error(&error))?;
+        let head = prepare_logits(geometry, weights).map_err(|error| decode_error(&error))?;
+        let logits = project_logits_gpu_prepared(
+            last_row(&rows, geometry.hidden),
+            geometry,
+            weights,
+            &matmul,
+            &head,
+        )
+        .map_err(|error| decode_error(&error))?;
         Ok(Self {
             state,
             rows,
             logits,
             matmul,
+            head,
         })
     }
 
@@ -217,8 +227,9 @@ impl Session {
             .state
             .decode_token(token, geometry, weights, cancel)
             .map_err(|error| step_error(&error, cancel))?;
-        self.logits = project_logits_gpu(&self.rows, geometry, weights, &self.matmul)
-            .map_err(|error| decode_error(&error))?;
+        self.logits =
+            project_logits_gpu_prepared(&self.rows, geometry, weights, &self.matmul, &self.head)
+                .map_err(|error| decode_error(&error))?;
         Ok(())
     }
 }

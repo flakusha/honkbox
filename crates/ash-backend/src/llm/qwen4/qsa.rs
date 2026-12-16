@@ -24,6 +24,7 @@ use super::{Qwen4Geometry, area, invalid, require_finite, require_len};
 use crate::VkError;
 use crate::dit::block::matmul_rows;
 use crate::llm::qwen35::{Qwen35AttentionState, Qwen35AttentionWeights};
+use crate::matmul::MatMul;
 use crate::model::decoder_ops::{qk_norm, rms_norm, rope};
 use honkbox_llm_worker::RequestCancel;
 
@@ -161,6 +162,26 @@ pub fn raw_keys(
     Ok(out)
 }
 
+/// GPU twin of [`raw_keys`]: the key projection dispatches on the caller's
+/// device-bound [`MatMul`]. GPU errors propagate — no CPU fallback.
+///
+/// # Errors
+///
+/// The same [`VkError`]s as [`raw_keys`], plus any dispatch or device-admission
+/// failure from [`MatMul::run`].
+pub fn raw_keys_gpu(
+    x: &[f32],
+    tokens: usize,
+    geometry: &Qwen4Geometry,
+    weights: &QsaIndexerWeights,
+    matmul: &MatMul,
+) -> Result<Vec<f32>, VkError> {
+    let hidden = geometry.hidden;
+    let head_dim = geometry.qsa.head_dim;
+    require_len(x.len(), area(tokens, hidden, "x")?, "x")?;
+    super::project(x, &weights.k_proj, tokens, hidden, head_dim, Some(matmul))
+}
+
 /// Per-head RMS-normed and rotated indexer queries `[tokens, heads * head_dim]`,
 /// row `r` rotated at `position_start + r`.
 pub fn queries(
@@ -170,12 +191,41 @@ pub fn queries(
     geometry: &Qwen4Geometry,
     weights: &QsaIndexerWeights,
 ) -> Result<Vec<f32>, VkError> {
+    queries_on(x, tokens, position_start, geometry, weights, None)
+}
+
+/// GPU twin of [`queries`]: the query projection dispatches on the caller's
+/// device-bound [`MatMul`]; per-head norm and rotation stay on the host. GPU
+/// errors propagate — no CPU fallback.
+///
+/// # Errors
+///
+/// The same [`VkError`]s as [`queries`], plus any dispatch or device-admission
+/// failure from [`MatMul::run`].
+pub fn queries_gpu(
+    x: &[f32],
+    tokens: usize,
+    position_start: u64,
+    geometry: &Qwen4Geometry,
+    weights: &QsaIndexerWeights,
+    matmul: &MatMul,
+) -> Result<Vec<f32>, VkError> {
+    queries_on(x, tokens, position_start, geometry, weights, Some(matmul))
+}
+
+fn queries_on(
+    x: &[f32],
+    tokens: usize,
+    position_start: u64,
+    geometry: &Qwen4Geometry,
+    weights: &QsaIndexerWeights,
+    matmul: Option<&MatMul>,
+) -> Result<Vec<f32>, VkError> {
     let qsa = &geometry.qsa;
     let hidden = geometry.hidden;
     require_len(x.len(), area(tokens, hidden, "x")?, "x")?;
     let width = qsa.query_width();
-    let mut projected = vec![0.0; area(tokens, width, "queries")?];
-    matmul_rows(x, &weights.q_proj, &mut projected, tokens, hidden, width)?;
+    let projected = super::project(x, &weights.q_proj, tokens, hidden, width, matmul)?;
     let mut normed = vec![0.0; projected.len()];
     qk_norm(
         &projected,

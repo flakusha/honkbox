@@ -24,7 +24,7 @@ use super::{
     project_logits, require_finite, require_len, validate_hc,
 };
 use crate::VkError;
-use crate::dit::block::matmul_rows;
+use crate::matmul::MatMul;
 use crate::model::decoder_ops::rms_norm;
 use honkbox_llm_worker::RequestCancel;
 
@@ -225,6 +225,7 @@ impl MtpState {
         weights: &Qwen4DenseWeights,
         mtp: &MtpWeights,
         cancel: &RequestCancel,
+        matmul: Option<&MatMul>,
     ) -> Result<Vec<f32>, VkError> {
         let hidden = geometry.hidden;
         let hc = geometry.hc_count;
@@ -244,13 +245,12 @@ impl MtpState {
         )?;
         let mut fused = vec![0.0; 2 * hidden];
         fused[..hidden].copy_from_slice(&enorm);
-        let mut block_in = vec![0.0; hidden];
         for stream in 0..hc {
             let source = &embedded[stream * hidden..(stream + 1) * hidden];
             for dim in 0..hidden {
                 fused[hidden + dim] = source[dim] * mtp.hnorm[stream * hidden + dim];
             }
-            matmul_rows(&fused, &mtp.eh_proj, &mut block_in, 1, 2 * hidden, hidden)?;
+            let block_in = super::project(&fused, &mtp.eh_proj, 1, 2 * hidden, hidden, matmul)?;
             let target = &mut self.streams[stream * hidden..(stream + 1) * hidden];
             target.copy_from_slice(&block_in);
         }
@@ -284,7 +284,7 @@ impl MtpState {
         hyper_connection_post(&mut self.streams, &ffn_out, &pre.inject, &draft_geometry)?;
         require_finite(&self.streams, "mtp.streams")?;
         let head = hyper_connection_pre(&self.streams, &draft_geometry, &mtp.hc_head)?;
-        project_logits(&head.mixed, &draft_geometry, weights)
+        head_logits(&head.mixed, &draft_geometry, weights, matmul)
     }
 
     /// Consume one token into the draft block, discarding its logits.
@@ -295,8 +295,9 @@ impl MtpState {
         weights: &Qwen4DenseWeights,
         mtp: &MtpWeights,
         cancel: &RequestCancel,
+        matmul: Option<&MatMul>,
     ) -> Result<(), VkError> {
-        self.step(token, geometry, weights, mtp, cancel)?;
+        self.step(token, geometry, weights, mtp, cancel, matmul)?;
         Ok(())
     }
 
@@ -309,11 +310,12 @@ impl MtpState {
         weights: &Qwen4DenseWeights,
         mtp: &MtpWeights,
         cancel: &RequestCancel,
+        matmul: Option<&MatMul>,
     ) -> Result<Vec<u32>, VkError> {
         let mut next = token;
         let mut drafted = Vec::with_capacity(n_draft);
         for _ in 0..n_draft {
-            let logits = self.step(next, geometry, weights, mtp, cancel)?;
+            let logits = self.step(next, geometry, weights, mtp, cancel, matmul)?;
             let best = argmax(&logits);
             next = u32::try_from(best).map_err(|_| invalid("token", "exceeds u32"))?;
             drafted.push(next);
@@ -345,6 +347,65 @@ pub fn draft_and_verify(
     weights: &Qwen4DenseWeights,
     cancel: &RequestCancel,
 ) -> Result<DraftVerify, VkError> {
+    draft_and_verify_on(
+        target,
+        mtp_state,
+        policy,
+        last_hidden,
+        last_token,
+        geometry,
+        weights,
+        cancel,
+        None,
+    )
+}
+
+/// GPU twin of [`draft_and_verify`]: the MTP `eh_proj` fusion and every draft
+/// head projection dispatch on the caller's device-bound [`MatMul`]; the draft
+/// block, sampling and verification stay on the host. GPU errors propagate —
+/// no CPU fallback.
+///
+/// # Errors
+///
+/// The same [`VkError`]s as [`draft_and_verify`], plus any dispatch or
+/// device-admission failure from [`MatMul::run`].
+#[allow(clippy::too_many_arguments)]
+pub fn draft_and_verify_gpu(
+    target: &mut super::Qwen4State,
+    mtp_state: &mut MtpState,
+    policy: MtpPolicy,
+    last_hidden: &[f32],
+    last_token: u32,
+    geometry: &Qwen4Geometry,
+    weights: &Qwen4DenseWeights,
+    cancel: &RequestCancel,
+    matmul: &MatMul,
+) -> Result<DraftVerify, VkError> {
+    draft_and_verify_on(
+        target,
+        mtp_state,
+        policy,
+        last_hidden,
+        last_token,
+        geometry,
+        weights,
+        cancel,
+        Some(matmul),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draft_and_verify_on(
+    target: &mut super::Qwen4State,
+    mtp_state: &mut MtpState,
+    policy: MtpPolicy,
+    last_hidden: &[f32],
+    last_token: u32,
+    geometry: &Qwen4Geometry,
+    weights: &Qwen4DenseWeights,
+    cancel: &RequestCancel,
+    matmul: Option<&MatMul>,
+) -> Result<DraftVerify, VkError> {
     let n_draft = match policy.admit(weights) {
         MtpAdmission::Accepted { n_draft } => n_draft,
         MtpAdmission::Refused(reason) => return Err(invalid("mtp", &reason)),
@@ -356,12 +417,12 @@ pub fn draft_and_verify(
     require_len(last_hidden.len(), geometry.hidden, "last_hidden")?;
 
     let checkpoint = mtp_state.copy();
-    let drafted = mtp_state.draft(last_token, n_draft, geometry, weights, mtp, cancel)?;
+    let drafted = mtp_state.draft(last_token, n_draft, geometry, weights, mtp, cancel, matmul)?;
 
     // Verify on a copy: the target's next-token prediction must equal each
     // draft in turn. The first mismatch ends the accepted prefix.
     let mut probe = target.copy();
-    let mut prediction = argmax(&project_logits(last_hidden, geometry, weights)?);
+    let mut prediction = argmax(&head_logits(last_hidden, geometry, weights, matmul)?);
     let mut accepted = Vec::new();
     for &draft in &drafted {
         if usize::try_from(draft).ok() != Some(prediction) {
@@ -369,7 +430,7 @@ pub fn draft_and_verify(
         }
         accepted.push(draft);
         let hidden = probe.decode_token(draft, geometry, weights, cancel)?;
-        prediction = argmax(&project_logits(&hidden, geometry, weights)?);
+        prediction = argmax(&head_logits(&hidden, geometry, weights, matmul)?);
     }
 
     // Commit the accepted prefix; the target is deterministic, so it lands on
@@ -386,9 +447,9 @@ pub fn draft_and_verify(
     // last accepted token itself.
     *mtp_state = checkpoint;
     if !accepted.is_empty() {
-        mtp_state.advance(last_token, geometry, weights, mtp, cancel)?;
+        mtp_state.advance(last_token, geometry, weights, mtp, cancel, matmul)?;
         for &token in &accepted[..accepted.len() - 1] {
-            mtp_state.advance(token, geometry, weights, mtp, cancel)?;
+            mtp_state.advance(token, geometry, weights, mtp, cancel, matmul)?;
         }
     }
     Ok(DraftVerify {
@@ -396,6 +457,20 @@ pub fn draft_and_verify(
         accepted,
         hidden,
     })
+}
+
+/// Project draft rows through the output head on the CPU oracle or the
+/// caller's device-bound [`MatMul`].
+fn head_logits(
+    hidden_rows: &[f32],
+    geometry: &Qwen4Geometry,
+    weights: &Qwen4DenseWeights,
+    matmul: Option<&MatMul>,
+) -> Result<Vec<f32>, VkError> {
+    match matmul {
+        Some(matmul) => super::project_logits_gpu(hidden_rows, geometry, weights, matmul),
+        None => project_logits(hidden_rows, geometry, weights),
+    }
 }
 
 #[cfg(test)]

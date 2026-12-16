@@ -14,6 +14,7 @@
 
 use crate::VkError;
 use crate::embedding_pool::{PoolMode, l2_normalize, pool_rows};
+use crate::matmul::MatMul;
 use crate::model::decoder_ops::rms_norm;
 use crate::relative_bias_stub::{bucketed_bias, compose_additive_mask};
 
@@ -153,11 +154,15 @@ fn matmul(
     inner: usize,
     cols: usize,
     field: &str,
+    device: Option<&MatMul>,
 ) -> Result<Vec<f32>, VkError> {
     require_len(lhs.len(), area(rows, inner, field)?, field)?;
     require_len(rhs.len(), area(inner, cols, field)?, field)?;
     require_finite(lhs, field)?;
     require_finite(rhs, field)?;
+    if let Some(matmul) = device {
+        return matmul.run(lhs, rhs, rows, inner, cols);
+    }
     let mut result = vec![0.0; area(rows, cols, field)?];
     for row in 0..rows {
         for col in 0..cols {
@@ -195,15 +200,16 @@ fn attend(
     layer: &TextLayerWeights<'_>,
     geometry: &TextTowerGeometry,
     bias: &[f32],
+    device: Option<&MatMul>,
 ) -> Result<Vec<f32>, VkError> {
     let tokens = geometry.tokens;
     let dim = geometry.dim;
     let head_dim = geometry.head_dim;
     let query_dim = area(geometry.query_heads, head_dim, "query width")?;
     let kv_dim = area(geometry.kv_heads, head_dim, "kv width")?;
-    let q = matmul(rows, layer.q, tokens, dim, query_dim, "q")?;
-    let k = matmul(rows, layer.k, tokens, dim, kv_dim, "k")?;
-    let v = matmul(rows, layer.v, tokens, dim, kv_dim, "v")?;
+    let q = matmul(rows, layer.q, tokens, dim, query_dim, "q", device)?;
+    let k = matmul(rows, layer.k, tokens, dim, kv_dim, "k", device)?;
+    let v = matmul(rows, layer.v, tokens, dim, kv_dim, "v", device)?;
     let group = geometry.query_heads / geometry.kv_heads;
     let scale = 1.0 / (head_dim as f32).sqrt();
     let mut scored = vec![0.0_f32; tokens];
@@ -257,6 +263,56 @@ pub fn run_text_tower(
     layers: &[TextLayerWeights<'_>],
     valid: &[bool],
     mode: PoolMode,
+) -> Result<Vec<f32>, VkError> {
+    run_text_tower_on(
+        token_ids, geometry, family, dtype, weights, layers, valid, mode, None,
+    )
+}
+
+/// GPU twin of [`run_text_tower`]: the six per-layer projections dispatch on
+/// the caller's device-bound [`MatMul`]; attention scoring/softmax, GELU, norms
+/// and pooling stay on the host. GPU errors propagate — no CPU fallback.
+///
+/// # Errors
+///
+/// The same [`VkError`]s as [`run_text_tower`], plus any dispatch or
+/// device-admission failure from [`MatMul::run`].
+#[allow(clippy::too_many_arguments)] // geometry + caller-owned weights + mask + policy + device
+pub fn run_text_tower_gpu(
+    token_ids: &[u32],
+    geometry: TextTowerGeometry,
+    family: TextFamily,
+    dtype: TextDtype,
+    weights: &TextTowerWeights<'_>,
+    layers: &[TextLayerWeights<'_>],
+    valid: &[bool],
+    mode: PoolMode,
+    matmul: &MatMul,
+) -> Result<Vec<f32>, VkError> {
+    run_text_tower_on(
+        token_ids,
+        geometry,
+        family,
+        dtype,
+        weights,
+        layers,
+        valid,
+        mode,
+        Some(matmul),
+    )
+}
+
+#[allow(clippy::too_many_arguments)] // geometry + caller-owned weights + mask + policy + device
+fn run_text_tower_on(
+    token_ids: &[u32],
+    geometry: TextTowerGeometry,
+    family: TextFamily,
+    dtype: TextDtype,
+    weights: &TextTowerWeights<'_>,
+    layers: &[TextLayerWeights<'_>],
+    valid: &[bool],
+    mode: PoolMode,
+    device: Option<&MatMul>,
 ) -> Result<Vec<f32>, VkError> {
     admit_dtype(family, dtype)?;
     geometry.validate()?;
@@ -336,7 +392,7 @@ pub fn run_text_tower(
             geometry.eps,
         )
         .map_err(|error| invalid(format!("rms_norm: {error}")))?;
-        let attended = attend(&normalized, layer, &geometry, &bias)?;
+        let attended = attend(&normalized, layer, &geometry, &bias, device)?;
         let projected = matmul(
             &attended,
             layer.out,
@@ -344,6 +400,7 @@ pub fn run_text_tower(
             query_dim,
             geometry.dim,
             "out",
+            device,
         )?;
         for (row, value) in projected.iter().enumerate() {
             rows[row] += value;
@@ -366,6 +423,7 @@ pub fn run_text_tower(
             geometry.dim,
             geometry.ffn_dim,
             "up",
+            device,
         )?;
         let activated: Vec<f32> = expanded.iter().map(|&value| gelu(value)).collect();
         let contracted = matmul(
@@ -375,6 +433,7 @@ pub fn run_text_tower(
             geometry.ffn_dim,
             geometry.dim,
             "down",
+            device,
         )?;
         for (row, value) in contracted.iter().enumerate() {
             rows[row] += value;
@@ -386,4 +445,105 @@ pub fn run_text_tower(
         .map_err(|error| invalid(format!("pool: {error}")))?;
     l2_normalize(&mut pooled).map_err(|error| invalid(format!("normalize: {error}")))?;
     Ok(pooled)
+}
+
+#[cfg(test)]
+mod gpu_tests {
+    use super::*;
+    use crate::device::VulkanDevice;
+    use std::sync::Arc;
+
+    fn pipeline() -> Option<MatMul> {
+        match VulkanDevice::headless() {
+            Ok(device) => Some(MatMul::new(Arc::new(device)).expect("matmul pipeline")),
+            Err(
+                crate::VkError::Loader(_)
+                | crate::VkError::NoDevices
+                | crate::VkError::NoComputeQueue,
+            ) => {
+                eprintln!("skipping: no usable Vulkan environment");
+                None
+            }
+            Err(error) => panic!("vulkan api failed: {error:?}"),
+        }
+    }
+
+    fn pattern(len: usize, seed: usize) -> Vec<f32> {
+        (0..len)
+            .map(|index| (((index + seed) % 7) as f32 - 3.0) * 0.125)
+            .collect()
+    }
+
+    #[test]
+    fn text_tower_gpu_twin_matches_cpu() {
+        let Some(matmul) = pipeline() else { return };
+        let geometry = TextTowerGeometry {
+            vocab: 5,
+            tokens: 2,
+            dim: 4,
+            ffn_dim: 6,
+            query_heads: 2,
+            kv_heads: 1,
+            head_dim: 2,
+            layers: 1,
+            buckets: 3,
+            eps: 1.0e-6,
+        };
+        let embedding = pattern(geometry.vocab * geometry.dim, 1);
+        let relative_values = pattern(geometry.buckets, 2);
+        let weights = TextTowerWeights {
+            embedding: &embedding,
+            relative_values: &relative_values,
+        };
+        let (q, k, v, out, up, down, norm_gain) = (
+            pattern(geometry.dim * geometry.dim, 3),
+            pattern(geometry.dim * geometry.kv_heads * geometry.head_dim, 4),
+            pattern(geometry.dim * geometry.kv_heads * geometry.head_dim, 5),
+            pattern(geometry.dim * geometry.dim, 6),
+            pattern(geometry.dim * geometry.ffn_dim, 7),
+            pattern(geometry.ffn_dim * geometry.dim, 8),
+            pattern(geometry.dim, 9),
+        );
+        let layers = [TextLayerWeights {
+            q: &q,
+            k: &k,
+            v: &v,
+            out: &out,
+            up: &up,
+            down: &down,
+            norm_gain: &norm_gain,
+        }];
+        let token_ids = [1, 3];
+        let valid = [true, true];
+        let expected = run_text_tower(
+            &token_ids,
+            geometry,
+            TextFamily::T5Flexible,
+            TextDtype::F32,
+            &weights,
+            &layers,
+            &valid,
+            PoolMode::Mean,
+        )
+        .expect("cpu");
+        let actual = run_text_tower_gpu(
+            &token_ids,
+            geometry,
+            TextFamily::T5Flexible,
+            TextDtype::F32,
+            &weights,
+            &layers,
+            &valid,
+            PoolMode::Mean,
+            &matmul,
+        )
+        .expect("gpu");
+        assert_eq!(actual.len(), expected.len());
+        for (index, (actual, expected)) in actual.iter().zip(&expected).enumerate() {
+            assert!(
+                (actual - expected).abs() <= 1.0e-4,
+                "index {index}: {actual} vs {expected}"
+            );
+        }
+    }
 }

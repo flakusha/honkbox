@@ -3,7 +3,7 @@
 //! acceptance counters and request isolation.
 
 use super::super::tests::{
-    attention_weights, dense_weights, expert, geometry, hc_weights, indexer_weights, values,
+    attention_weights, dense_weights, expert, geometry, hc_weights, indexer_weights, matmul, values,
 };
 use super::super::{
     Qwen4DenseWeights, Qwen4FfnWeights, Qwen4Geometry, Qwen4LayerWeights, Qwen4State,
@@ -11,7 +11,7 @@ use super::super::{
 };
 use super::{
     DEFAULT_MTP_ROPE_THETA, DraftVerify, MtpAdmission, MtpPolicy, MtpState, MtpWeights, argmax,
-    draft_and_verify,
+    draft_and_verify, draft_and_verify_gpu,
 };
 use honkbox_llm_worker::RequestCancel;
 
@@ -287,4 +287,55 @@ fn qwen4_mtp_requests_are_isolated() {
     // Drafts are non-empty and bounded by the policy depth.
     let DraftVerify { drafted, .. } = a_first;
     assert_eq!(drafted.len(), 2);
+}
+
+#[test]
+fn qwen4_mtp_gpu_twin_matches_cpu_oracle() {
+    let Some(matmul) = matmul() else { return };
+    let geometry = geometry();
+    let weights = mtp_model(&geometry);
+    let cancel = RequestCancel::new();
+    let policy = MtpPolicy { n_draft_max: 3 };
+    let run = |gpu: bool| {
+        let mut target = Qwen4State::new(&geometry, &weights).expect("target");
+        let hidden = prime(&mut target, &[1, 2], &geometry, &weights, &cancel);
+        let mut draft = MtpState::new(&geometry, &weights).expect("draft");
+        if gpu {
+            draft_and_verify_gpu(
+                &mut target,
+                &mut draft,
+                policy,
+                &hidden,
+                2,
+                &geometry,
+                &weights,
+                &cancel,
+                &matmul,
+            )
+            .expect("gpu")
+        } else {
+            draft_and_verify(
+                &mut target,
+                &mut draft,
+                policy,
+                &hidden,
+                2,
+                &geometry,
+                &weights,
+                &cancel,
+            )
+            .expect("cpu")
+        }
+    };
+    let expected = run(false);
+    let actual = run(true);
+    assert_eq!(actual.drafted, expected.drafted);
+    assert_eq!(actual.accepted, expected.accepted);
+    assert_eq!(actual.hidden.len(), expected.hidden.len());
+    for (index, (actual, expected)) in actual.hidden.iter().zip(&expected.hidden).enumerate() {
+        assert!(
+            (actual - expected).abs() <= 1.0e-3,
+            "index {index}: {actual} vs {expected}"
+        );
+    }
 }

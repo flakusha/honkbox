@@ -1,5 +1,8 @@
 use super::super::gated_attention;
 use super::*;
+use crate::device::VulkanDevice;
+use crate::matmul::MatMul;
+use std::sync::Arc;
 
 fn geometry(max_tokens: usize) -> Qwen35Geometry {
     Qwen35Geometry {
@@ -199,4 +202,44 @@ fn qwen35_attention_rejects_bad_shapes_without_mutation() {
             .is_err()
     );
     assert_eq!(state.len(), 0);
+}
+
+fn gpu_matmul() -> Option<MatMul> {
+    match VulkanDevice::headless() {
+        Ok(device) => Some(MatMul::new(Arc::new(device)).expect("matmul pipeline")),
+        Err(VkError::Loader(_) | VkError::NoDevices | VkError::NoComputeQueue) => None,
+        Err(error) => panic!("vulkan api failed: {error:?}"),
+    }
+}
+
+fn assert_close(actual: &[f32], expected: &[f32], what: &str) {
+    assert_eq!(actual.len(), expected.len(), "{what}: length");
+    for (index, (actual, expected)) in actual.iter().zip(expected).enumerate() {
+        let tolerance = 1e-4 * expected.abs().max(1.0);
+        assert!(
+            (actual - expected).abs() <= tolerance,
+            "{what}[{index}]: {actual} vs {expected}"
+        );
+    }
+}
+
+#[test]
+fn qwen35_gpu_attention_append_matches_cpu_reference() {
+    let Some(matmul) = gpu_matmul() else { return };
+    let geometry = geometry(4);
+    let weights = weights();
+    let x = values(3 * geometry.hidden, 31);
+    let mut cpu = Qwen35AttentionState::new(&geometry).expect("state");
+    let mut gpu = Qwen35AttentionState::new(&geometry).expect("state");
+    let cancel = RequestCancel::new();
+    for token in 0..3 {
+        let start = token * geometry.hidden;
+        let row = &x[start..start + geometry.hidden];
+        let expected = cpu.append(row, &geometry, &weights, &cancel).expect("cpu");
+        let actual = gpu
+            .append_masked_gpu(row, &geometry, &weights, None, &matmul, &cancel)
+            .expect("gpu");
+        assert_close(&actual, &expected, "attention append");
+    }
+    assert_eq!(gpu.len(), cpu.len());
 }

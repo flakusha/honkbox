@@ -1,9 +1,14 @@
 //! Caller-owned Qwen3.5 output-head projection.
+//!
+//! The CPU reference and the device-bound GPU twin share validation.
+//! [`prepare_logits`] caches the `[hidden, vocab]` head bytes for repeated
+//! [`project_logits_gpu_prepared`] calls.
 
 use super::{Qwen35DenseWeights, Qwen35Geometry, area, require_finite, require_len};
 use crate::VkError;
 use crate::dit::block::matmul_rows;
-use crate::matmul::MatMul;
+use crate::matmul::{MatMul, PreparedMatMul};
+use std::borrow::Cow;
 
 /// Project final normalized hidden rows into vocabulary logits.
 ///
@@ -22,11 +27,11 @@ pub fn logits(
 /// Shared shape validation for both projection twins: returns
 /// `(rows, vocab, hidden)` or the first rejection `project_logits`
 /// has always produced.
-fn projection_dims(
-    hidden_rows: &[f32],
+/// Validate the geometry/embedding pair: returns `(vocab, hidden)`.
+fn geometry_dims(
     geometry: &Qwen35Geometry,
     weights: &Qwen35DenseWeights,
-) -> Result<(usize, usize, usize), VkError> {
+) -> Result<(usize, usize), VkError> {
     geometry.validate()?;
     let hidden = geometry.hidden;
     let vocab = weights.embedding.len().checked_div(hidden).unwrap_or(0);
@@ -36,6 +41,15 @@ fn projection_dims(
             "must be a non-empty [vocab, hidden] table",
         ));
     }
+    Ok((vocab, hidden))
+}
+
+fn projection_dims(
+    hidden_rows: &[f32],
+    geometry: &Qwen35Geometry,
+    weights: &Qwen35DenseWeights,
+) -> Result<(usize, usize, usize), VkError> {
+    let (vocab, hidden) = geometry_dims(geometry, weights)?;
     let rows = hidden_rows.len().checked_div(hidden).unwrap_or(0);
     if rows == 0 || hidden_rows.len() != rows.checked_mul(hidden).unwrap_or(0) {
         return Err(super::invalid(
@@ -45,6 +59,31 @@ fn projection_dims(
     }
     require_finite(hidden_rows, "hidden_rows")?;
     Ok((rows, vocab, hidden))
+}
+
+/// Resolve the lm-head rhs as `[hidden, vocab]`, transposing the tied
+/// embedding table when `output_head` is absent.
+fn head_rhs(
+    hidden: usize,
+    vocab: usize,
+    weights: &Qwen35DenseWeights,
+) -> Result<Cow<'_, [f32]>, VkError> {
+    if let Some(head) = weights.output_head.as_deref() {
+        require_len(
+            head.len(),
+            area(hidden, vocab, "output_head")?,
+            "output_head",
+        )?;
+        require_finite(head, "output_head")?;
+        return Ok(Cow::Borrowed(head));
+    }
+    let mut transposed = vec![0.0; area(hidden, vocab, "output_head")?];
+    for (token, embedding_row) in weights.embedding.chunks_exact(hidden).enumerate() {
+        for (k, value) in embedding_row.iter().enumerate() {
+            transposed[k * vocab + token] = *value;
+        }
+    }
+    Ok(Cow::Owned(transposed))
 }
 
 /// Project final normalized hidden rows into vocabulary logits.
@@ -105,31 +144,39 @@ pub fn project_logits_gpu(
     matmul: &MatMul,
 ) -> Result<Vec<f32>, VkError> {
     let (rows, vocab, hidden) = projection_dims(hidden_rows, geometry, weights)?;
-    // ponytail: the tied head is transposed per call; MatMul::run uploads
-    // the rhs per call anyway. Cache the transposed head in the caller
-    // when per-token upload shows up as a measured bottleneck.
-    let storage: Vec<f32>;
-    let head: &[f32] = if let Some(head) = weights.output_head.as_deref() {
-        require_len(
-            head.len(),
-            area(hidden, vocab, "output_head")?,
-            "output_head",
-        )?;
-        require_finite(head, "output_head")?;
-        head
-    } else {
-        storage = {
-            let mut transposed = vec![0.0; area(hidden, vocab, "output_head")?];
-            for (token, embedding_row) in weights.embedding.chunks_exact(hidden).enumerate() {
-                for (k, value) in embedding_row.iter().enumerate() {
-                    transposed[k * vocab + token] = *value;
-                }
-            }
-            transposed
-        };
-        &storage
-    };
-    let out = matmul.run(hidden_rows, head, rows, hidden, vocab)?;
+    let head = head_rhs(hidden, vocab, weights)?;
+    let out = matmul.run(hidden_rows, &head, rows, hidden, vocab)?;
+    require_finite(&out, "logits")?;
+    Ok(out)
+}
+
+/// Prepare the lm-head rhs once for repeated [`project_logits_gpu_prepared`]
+/// calls: the `[hidden, vocab]` bytes (and the tied-table transpose) are done
+/// a single time instead of per prefill/decode step.
+pub fn prepare_logits(
+    geometry: &Qwen35Geometry,
+    weights: &Qwen35DenseWeights,
+) -> Result<PreparedMatMul, VkError> {
+    let (vocab, hidden) = geometry_dims(geometry, weights)?;
+    let head = head_rhs(hidden, vocab, weights)?;
+    PreparedMatMul::new(&head, hidden, vocab)
+}
+
+/// [`project_logits_gpu`] with a head prepared by [`prepare_logits`].
+///
+/// # Errors
+///
+/// The same [`VkError`]s as [`project_logits_gpu`], plus any dispatch or
+/// device-admission failure from [`MatMul::run_prepared`].
+pub fn project_logits_gpu_prepared(
+    hidden_rows: &[f32],
+    geometry: &Qwen35Geometry,
+    weights: &Qwen35DenseWeights,
+    matmul: &MatMul,
+    head: &PreparedMatMul,
+) -> Result<Vec<f32>, VkError> {
+    let (rows, _, _) = projection_dims(hidden_rows, geometry, weights)?;
+    let out = matmul.run_prepared(head, hidden_rows, rows)?;
     require_finite(&out, "logits")?;
     Ok(out)
 }
