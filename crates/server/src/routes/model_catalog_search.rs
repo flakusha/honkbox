@@ -3,13 +3,21 @@
 //!
 //! `GET /v1/model-catalog/search` and `GET /v1/model-catalog/{source}/{id}`
 //! normalize one provider page (v1: Hugging Face Hub) into the shared DTOs.
-//! Search is user-triggered only — no background crawl, no cache that
-//! outlives a request. A selected artifact hands off to the existing
+//! Search is user-triggered only — no background crawl, no startup sync.
+//! Successful responses are kept in a bounded in-process TTL cache
+//! (TTL `CATALOG_METADATA_TTL` = 300s, capacity
+//! `CATALOG_METADATA_MAX_ENTRIES` = 128); errors,
+//! rate limits, and timeouts are never cached. Cache keys carry the
+//! scheme-pinned base, the normalized query/id, and the limit — never a
+//! token or credential, which never enter this module. A selected artifact
+//! hands off to the existing
 //! `POST /v1/downloads` contract via `handoff_request`; this module never
 //! downloads bytes itself.
 
+use std::collections::HashMap;
 use std::fmt;
-use std::time::Duration;
+use std::sync::{Arc, LazyLock};
+use std::time::{Duration, Instant};
 
 use salvo::http::StatusCode;
 use serde::Deserialize;
@@ -65,6 +73,110 @@ impl fmt::Display for CatalogSearchError {
 }
 
 impl std::error::Error for CatalogSearchError {}
+
+/// How long one successful provider response stays servable. Explicit and
+/// bounded per `FEAT-remote-model-catalog-search`: user-triggered lookups
+/// only, no startup crawl, no background sync.
+const CATALOG_METADATA_TTL: Duration = Duration::from_secs(300);
+/// Maximum distinct cached responses; beyond this the least-recently-used
+/// entry is evicted, so the cache can never grow with traffic.
+const CATALOG_METADATA_MAX_ENTRIES: usize = 128;
+
+/// One cached provider answer. Values are shared via `Arc`, so a hit is a
+/// reference-count bump, not a deep copy.
+enum CachedCatalog {
+    Page(Arc<ModelCatalogSearchResponse>),
+    Detail(Arc<RemoteCatalogModel>),
+}
+
+struct CatalogCacheEntry {
+    value: CachedCatalog,
+    inserted_at: Instant,
+    last_used: Instant,
+    /// Monotonic use stamp; breaks `last_used` ties deterministically.
+    stamp: u64,
+}
+
+/// Bounded TTL + LRU map of successful provider responses. Deliberately
+/// private to this module: the values are this route's DTOs and the policy
+/// (success-only, no secret ever in key or value) is module-local.
+#[derive(Default)]
+struct CatalogCache {
+    map: HashMap<String, CatalogCacheEntry>,
+    stamp_clock: u64,
+}
+
+impl CatalogCache {
+    /// Fresh entry: touch recency and share the value. A stale entry is
+    /// removed and reported as a miss.
+    fn get(&mut self, key: &str, now: Instant) -> Option<CachedCatalog> {
+        let fresh = match self.map.get(key) {
+            Some(entry) => now.duration_since(entry.inserted_at) < CATALOG_METADATA_TTL,
+            None => return None,
+        };
+        if !fresh {
+            self.map.remove(key);
+            return None;
+        }
+        let Some(entry) = self.map.get_mut(key) else {
+            return None;
+        };
+        entry.last_used = now;
+        self.stamp_clock += 1;
+        entry.stamp = self.stamp_clock;
+        Some(match &entry.value {
+            CachedCatalog::Page(page) => CachedCatalog::Page(Arc::clone(page)),
+            CachedCatalog::Detail(detail) => CachedCatalog::Detail(Arc::clone(detail)),
+        })
+    }
+
+    /// Sweep expired entries, then make room for the new one by evicting
+    /// the least-recently-used survivor when at capacity.
+    fn insert(&mut self, key: String, value: CachedCatalog, now: Instant) {
+        self.map
+            .retain(|_, entry| now.duration_since(entry.inserted_at) < CATALOG_METADATA_TTL);
+        while self.map.len() >= CATALOG_METADATA_MAX_ENTRIES {
+            let victim = self
+                .map
+                .iter()
+                .min_by_key(|(_, entry)| (entry.stamp, entry.last_used))
+                .map(|(key, _)| key.clone());
+            let Some(victim) = victim else {
+                break;
+            };
+            self.map.remove(&victim);
+        }
+        self.stamp_clock += 1;
+        self.map.insert(
+            key,
+            CatalogCacheEntry {
+                value,
+                inserted_at: now,
+                last_used: now,
+                stamp: self.stamp_clock,
+            },
+        );
+    }
+}
+
+/// Process-global metadata cache. `Mutex` (not tokio) because every critical
+/// section is a few map operations with no awaits.
+static CATALOG_METADATA_CACHE: LazyLock<std::sync::Mutex<CatalogCache>> =
+    LazyLock::new(std::sync::Mutex::default);
+
+fn cache_lookup(key: &str) -> Option<CachedCatalog> {
+    let mut cache = CATALOG_METADATA_CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    cache.get(key, Instant::now())
+}
+
+fn cache_store(key: String, value: CachedCatalog) {
+    let mut cache = CATALOG_METADATA_CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    cache.insert(key, value, Instant::now());
+}
 
 impl CatalogSearchError {
     /// HTTP status for the named class.
@@ -152,6 +264,14 @@ pub(crate) async fn search_models(
     }
     let limit = limit.clamp(1, MAX_LIMIT);
     let page_cap = usize::try_from(limit).unwrap_or(usize::MAX);
+    // Bounded TTL success-cache: a fresh hit answers without touching the
+    // provider. Keys carry the scheme-pinned base (a test-injection seam and
+    // a public API root) — never a token or credential, which never enter
+    // this module at all.
+    let cache_key = format!("search|{base}|{trimmed}|{limit}");
+    if let Some(CachedCatalog::Page(page)) = cache_lookup(&cache_key) {
+        return Ok((*page).clone());
+    }
     let url = format!(
         "{base}/api/models?search={}&limit={}&sort=downloads&direction=-1",
         urlencode(trimmed),
@@ -164,13 +284,16 @@ pub(crate) async fn search_models(
         .take(page_cap)
         .map(|model| normalize_model(model, None))
         .collect();
-    Ok(ModelCatalogSearchResponse {
+    let page = ModelCatalogSearchResponse {
         source: CatalogSource::Hf,
         query: trimmed.to_owned(),
         results,
         limit,
         truncated,
-    })
+    };
+    // Only successful responses are cached; every `?` above returned first.
+    cache_store(cache_key, CachedCatalog::Page(Arc::new(page.clone())));
+    Ok(page)
 }
 
 /// Detail view: `GET {base}/api/models/{repo_id}?blobs=true` — the
@@ -192,12 +315,23 @@ pub(crate) async fn get_model_detail(
             "model id {id:?} is not an owner/name pair"
         )));
     }
+    let cache_key = format!("detail|{base}|{source:?}|{id}");
+    if let Some(CachedCatalog::Detail(model)) = cache_lookup(&cache_key) {
+        return Ok((*model).clone());
+    }
     let url = format!("{base}/api/models/{}?blobs=true", urlencode(id));
     let model: HfModel = fetch_json(&url).await?;
     // The handoff revision is the commit the metadata was observed at:
     // the provider-reported SHA, falling back to the requested id.
     let revision = model.sha.clone().or_else(|| Some(id.to_owned()));
-    Ok(normalize_model(model, revision.as_deref()))
+    let normalized = normalize_model(model, revision.as_deref());
+    // Only a successful fetch reaches here; failures returned earlier and
+    // are never cached.
+    cache_store(
+        cache_key,
+        CachedCatalog::Detail(Arc::new(normalized.clone())),
+    );
+    Ok(normalized)
 }
 
 /// Map one provider response onto the route contract: 429 is the named

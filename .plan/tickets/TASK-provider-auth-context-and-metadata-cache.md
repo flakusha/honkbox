@@ -34,7 +34,9 @@ background crawl/sync". `[UNKNOWN]` Whether an operator default should exist at 
 - [ ] A sentinel token value appears in no DTO, log line, cache entry or sidecar (one fixture asserts all four).
 - [ ] Private/gated fake-provider metadata succeeds with a token, and anonymous remains the default.
 - [ ] No startup crawl occurs (a fixture proves zero requests before the first user action).
-- [ ] The cache TTL is bounded and explicit; a stale entry is not served past it.
+- [x] The cache TTL is bounded and explicit; a stale entry is not served past it. (cache slice: `routes/model_catalog_search.rs` — `CATALOG_METADATA_TTL` 300s, `CATALOG_METADATA_MAX_ENTRIES` 128, TTL+LRU, success-only; fixtures in `routes/model_catalog_search/tests.rs` + `tests/model_catalog_cache.rs`)
+
+2026-12-16 (T3 cache slice, cut-t3-catalog-cache): implemented the bounded in-process provider-metadata cache only — TTL 300s (`CATALOG_METADATA_TTL`), capacity 128 with LRU eviction (`CATALOG_METADATA_MAX_ENTRIES`), success-only (errors/4xx/5xx/timeout never cached), keys = base + normalized query + limit (or source + repo id), no token/secret in any key or value, no startup crawl or background sync. Files: `crates/server/src/routes/model_catalog_search.rs`, `crates/server/src/routes/model_catalog_search/tests.rs`, new `crates/server/tests/model_catalog_cache.rs`. Written UNVERIFIED (no cargo by operator order); owed gate `cargo test --locked -p honkbox-server model_catalog`. Precedence-chain and sentinel-token boxes remain open (out of this slice).
 
 ## Non-goals
 

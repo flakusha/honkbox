@@ -273,3 +273,135 @@ async fn detail_route_captures_slashed_owner_name_id() {
     assert_eq!(res.status_code, Some(StatusCode::OK));
     assert_eq!(res.take_string().await.unwrap(), "gpt2");
 }
+
+// --- provider-metadata cache (TASK-provider-auth-context-and-metadata-cache) ---
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+use std::time::Instant;
+
+/// Loopback server answering the same canned body to several sequential
+/// requests and counting how many of them reached it, so a cache hit is
+/// observable as a provider call that never happens.
+fn serve_counting(status_line: &str, body: &str) -> (String, Arc<AtomicUsize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let addr = listener.local_addr().expect("loopback addr");
+    let hits = Arc::new(AtomicUsize::new(0));
+    let response = format!(
+        "HTTP/1.1 {status_line}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let counter = Arc::clone(&hits);
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten().take(4) {
+            let mut stream = stream;
+            counter.fetch_add(1, Ordering::SeqCst);
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf);
+            let _ = stream.write_all(response.as_bytes());
+        }
+    });
+    (format!("http://{addr}"), hits)
+}
+
+/// Loopback server serving each listed response once, in order, and
+/// counting the requests it actually received.
+fn serve_sequence(responses: &[(&str, &str)]) -> (String, Arc<AtomicUsize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let addr = listener.local_addr().expect("loopback addr");
+    let hits = Arc::new(AtomicUsize::new(0));
+    let queue: Vec<String> = responses
+        .iter()
+        .map(|(status, body)| {
+            format!(
+                "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            )
+        })
+        .collect();
+    let counter = Arc::clone(&hits);
+    std::thread::spawn(move || {
+        for (stream, response) in listener.incoming().flatten().zip(queue) {
+            let mut stream = stream;
+            counter.fetch_add(1, Ordering::SeqCst);
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf);
+            let _ = stream.write_all(response.as_bytes());
+        }
+    });
+    (format!("http://{addr}"), hits)
+}
+
+fn cached_page() -> CachedCatalog {
+    CachedCatalog::Page(Arc::new(ModelCatalogSearchResponse {
+        source: CatalogSource::Hf,
+        query: "probe".to_owned(),
+        results: Vec::new(),
+        limit: 1,
+        truncated: false,
+    }))
+}
+
+#[tokio::test]
+async fn identical_search_query_is_served_from_cache() {
+    let (base, hits) = serve_counting("200 OK", SEARCH_PAGE);
+    let first = search_models(&base, "cache probe", 1)
+        .await
+        .expect("first search serves");
+    let second = search_models(&base, "cache probe", 1)
+        .await
+        .expect("second search serves");
+    assert_eq!(hits.load(Ordering::SeqCst), 1, "provider called once");
+    assert_eq!(first, second, "cache hit replays the same page");
+}
+
+#[tokio::test]
+async fn identical_detail_lookup_is_served_from_cache() {
+    let (base, hits) = serve_counting("200 OK", MODEL_DETAIL);
+    let first = get_model_detail(&base, CatalogSource::Hf, "org/first-model")
+        .await
+        .expect("first detail serves");
+    let second = get_model_detail(&base, CatalogSource::Hf, "org/first-model")
+        .await
+        .expect("second detail serves");
+    assert_eq!(hits.load(Ordering::SeqCst), 1, "provider called once");
+    assert_eq!(first, second);
+}
+
+#[tokio::test]
+async fn provider_error_is_not_cached() {
+    let (base, hits) =
+        serve_sequence(&[("500 Internal Server Error", "[]"), ("200 OK", SEARCH_PAGE)]);
+    let first = search_models(&base, "failure probe", 5).await;
+    assert!(first.is_err(), "upstream 500 maps to an error");
+    let second = search_models(&base, "failure probe", 5).await;
+    assert!(second.is_ok(), "retry reaches the provider again");
+    assert_eq!(hits.load(Ordering::SeqCst), 2, "error was not cached");
+}
+
+#[test]
+fn stale_entry_is_a_miss() {
+    let mut cache = CatalogCache::default();
+    let start = Instant::now();
+    cache.insert("stale-key".to_owned(), cached_page(), start);
+    assert!(cache.get("stale-key", start).is_some(), "fresh entry hit");
+    assert!(cache.get("stale-key", start).is_some());
+    let expired = start + CATALOG_METADATA_TTL;
+    assert!(cache.get("stale-key", expired).is_none(), "stale is a miss");
+}
+
+#[test]
+fn lru_evicts_beyond_the_cap() {
+    let mut cache = CatalogCache::default();
+    let mut now = Instant::now();
+    for i in 0..CATALOG_METADATA_MAX_ENTRIES {
+        cache.insert(format!("key-{i}"), cached_page(), now);
+        now += Duration::from_secs(1);
+    }
+    assert!(cache.get("key-0", now).is_some(), "refresh key-0 recency");
+    cache.insert("overflow".to_owned(), cached_page(), now);
+    assert!(cache.get("key-0", now).is_some(), "recently used survives");
+    assert!(cache.get("key-1", now).is_none(), "LRU entry evicted");
+    assert_eq!(cache.map.len(), CATALOG_METADATA_MAX_ENTRIES);
+}
