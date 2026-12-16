@@ -134,9 +134,17 @@ pub(crate) async fn post_audio_transcriptions(
     // Admission first, registration second: a 429/503 carries no job id and
     // never enters the registry. Audio uses the `llm` bucket (see
     // `run_transcription`); one blocking FFI call, never interruptible.
+    let admit_start = std::time::Instant::now();
+    let admitted = crate::admission::acquire(honkbox_residency::ResourceKind::Llm).await;
+    if admitted.is_ok() {
+        crate::metrics::note_audio_admission_wait(
+            "/v1/audio/transcriptions",
+            admit_start.elapsed(),
+        );
+    }
     let (lease, job) = match admit_then_register(
         crate::jobs_registry::global(),
-        crate::admission::acquire(honkbox_residency::ResourceKind::Llm).await,
+        admitted,
         crate::jobs_registry::JobKind::Transcribe,
         (!worker_req.model.is_empty()).then_some(worker_req.model.clone()),
         false,
@@ -267,9 +275,14 @@ pub(crate) async fn post_audio_translations(
     // Admission first, registration second: a 429/503 carries no job id and
     // never enters the registry. Audio uses the `llm` bucket (see
     // `run_transcription`); one blocking FFI call, never interruptible.
+    let admit_start = std::time::Instant::now();
+    let admitted = crate::admission::acquire(honkbox_residency::ResourceKind::Llm).await;
+    if admitted.is_ok() {
+        crate::metrics::note_audio_admission_wait("/v1/audio/translations", admit_start.elapsed());
+    }
     let (lease, job) = match admit_then_register(
         crate::jobs_registry::global(),
-        crate::admission::acquire(honkbox_residency::ResourceKind::Llm).await,
+        admitted,
         crate::jobs_registry::JobKind::Translations,
         (!worker_req.model.is_empty()).then_some(worker_req.model.clone()),
         false,
@@ -486,9 +499,14 @@ pub(super) async fn post_audio_transcriptions_stream(
     // Same ordering as every GPU route: admission first (a 429 registers no
     // job), then an interruptible registry job. Audio shares the `llm`
     // bucket (see `run_transcription` for why).
+    let admit_start = std::time::Instant::now();
+    let admitted = crate::admission::acquire(honkbox_residency::ResourceKind::Llm).await;
+    if admitted.is_ok() {
+        crate::metrics::note_audio_admission_wait("/v1/audio/diarize", admit_start.elapsed());
+    }
     let (lease, job) = match admit_then_register(
         crate::jobs_registry::global(),
-        crate::admission::acquire(honkbox_residency::ResourceKind::Llm).await,
+        admitted,
         crate::jobs_registry::JobKind::Transcribe,
         model_label,
         true,

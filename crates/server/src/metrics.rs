@@ -743,6 +743,73 @@ pub(crate) fn note_model_load_duration(kind: ModelKind, elapsed: Duration) {
     LOAD_DURATION[kind_slot(kind)].observe(nanos);
 }
 
+/// Audio routes sharing the `Llm` residency slot
+/// (TASK-audio-residency-contention-policy): the `route` labels of the
+/// `honkbox_audio_admission_wait_seconds` histogram below. Bounded by the
+/// four contending routes — no user data can reach a label.
+pub(crate) const AUDIO_WAIT_ROUTES: [&str; 4] = [
+    "/v1/audio/transcriptions",
+    "/v1/audio/translations",
+    "/v1/audio/diarize",
+    "/v1/audio/speech",
+];
+
+/// Per-audio-route admission-wait histograms: time from the start of
+/// `admission::acquire` to the `llm`-slot lease grant, in the same 11
+/// buckets as the request duration. One slot per [`AUDIO_WAIT_ROUTES`]
+/// label.
+static AUDIO_ADMISSION_WAIT: LazyLock<[Histogram; AUDIO_WAIT_ROUTES.len()]> =
+    LazyLock::new(|| [const { Histogram::new() }; AUDIO_WAIT_ROUTES.len()]);
+
+/// Observe one audio admission wait (call right after
+/// `admission::acquire` resolves; `route` is one of the
+/// [`AUDIO_WAIT_ROUTES`] labels, and an unknown label is ignored so the
+/// series set stays bounded whatever the caller passes).
+pub(crate) fn note_audio_admission_wait(route: &str, elapsed: Duration) {
+    let Some(slot) = AUDIO_WAIT_ROUTES.iter().position(|known| *known == route) else {
+        return;
+    };
+    let nanos = u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX);
+    AUDIO_ADMISSION_WAIT[slot].observe(nanos);
+}
+
+/// Render the audio admission-wait histogram: one route-labeled row set
+/// per contending audio route (bounded: four fixed labels).
+fn push_audio_wait_family(out: &mut String) {
+    push_family(
+        out,
+        "honkbox_audio_admission_wait_seconds",
+        "Audio-route time from admission start to the shared `llm`-slot lease grant, by route.",
+        "histogram",
+    );
+    for (route, hist) in AUDIO_WAIT_ROUTES.iter().zip(AUDIO_ADMISSION_WAIT.iter()) {
+        let count = hist.count.load(Ordering::Relaxed);
+        for (le, bucket) in BUCKET_LES.iter().zip(hist.buckets.iter()) {
+            let _ = writeln!(
+                out,
+                "honkbox_audio_admission_wait_seconds_bucket{{route=\"{route}\",le=\"{le}\"}} {}",
+                bucket.load(Ordering::Relaxed)
+            );
+        }
+        let _ = writeln!(
+            out,
+            "honkbox_audio_admission_wait_seconds_bucket{{route=\"{route}\",le=\"+Inf\"}} {count}"
+        );
+        let sum_ns = hist.sum_ns.load(Ordering::Relaxed);
+        // Integer math only (the repo avoids float casts): 9 fractional digits.
+        let _ = writeln!(
+            out,
+            "honkbox_audio_admission_wait_seconds_sum{{route=\"{route}\"}} {}.{:09}",
+            sum_ns / 1_000_000_000,
+            sum_ns % 1_000_000_000
+        );
+        let _ = writeln!(
+            out,
+            "honkbox_audio_admission_wait_seconds_count{{route=\"{route}\"}} {count}"
+        );
+    }
+}
+
 /// Render the cache counters: the hits and the misses, each labeled by
 /// kind (a bounded grid: one series per kind).
 fn push_cache_families(out: &mut String) {
@@ -1095,6 +1162,7 @@ pub(crate) fn exposition() -> String {
     push_gc_families(&mut out);
     push_swap_families(&mut out);
     push_managed_cache_family(&mut out);
+    push_audio_wait_family(&mut out);
     push_ledger_resources(&mut out, &honkbox_residency::global().resource_snapshot());
     out
 }

@@ -338,7 +338,8 @@ fn ledger_resource_gauges_report_committed_vs_capacity() {
 
 /// The exact `# TYPE` family set served by `GET /metrics`: the server
 /// exporters, the downloads fragment and the residency ledger fragment.
-const EXPECTED_FAMILIES: [&str; 29] = [
+const EXPECTED_FAMILIES: [&str; 30] = [
+    "honkbox_audio_admission_wait_seconds",
     "honkbox_build_info",
     "honkbox_cache_hits_total",
     "honkbox_cache_misses_total",
@@ -602,6 +603,12 @@ fn served_exposition_has_closed_label_vocabularies() {
         assert_label_vocabulary(&body, family, "kind", &EXPECTED_MODEL_KINDS);
     }
     assert_label_vocabulary(&body, "honkbox_jobs_total", "kind", &EXPECTED_JOB_KINDS);
+    assert_label_vocabulary(
+        &body,
+        "honkbox_audio_admission_wait_seconds_count",
+        "route",
+        &AUDIO_WAIT_ROUTES,
+    );
     for family in [
         "honkbox_download_bytes_total",
         "honkbox_download_failures_total",
@@ -683,4 +690,24 @@ fn served_exposition_has_closed_label_vocabularies() {
     assert!(!ledger_kinds.contains(&"embedding"));
     assert!(job_kinds.contains(&"chat") && !job_kinds.contains(&"llm"));
     assert!(download_kinds.contains(&"llm") && !download_kinds.contains(&"chat"));
+}
+
+/// Audio admission waits land in the route-labeled histogram; an unknown
+/// route label is silently ignored, keeping the series set bounded.
+#[test]
+fn audio_admission_wait_records_by_route() {
+    note_audio_admission_wait("/v1/audio/speech", Duration::from_millis(3));
+    note_audio_admission_wait("/v1/audio/nope", Duration::from_millis(3));
+    let body = exposition();
+
+    let speech = "honkbox_audio_admission_wait_seconds_count{route=\"/v1/audio/speech\"}";
+    assert!(series_value(&body, speech) >= 1);
+    assert!(
+        body.contains(
+            "honkbox_audio_admission_wait_seconds_bucket{route=\"/v1/audio/speech\",le=\"0.005\"}"
+        ),
+        "3ms observation missing from the le=0.005 bucket: {body}"
+    );
+    assert!(body.contains("honkbox_audio_admission_wait_seconds_sum{route=\"/v1/audio/speech\"} "));
+    assert!(!body.contains("route=\"/v1/audio/nope\""));
 }

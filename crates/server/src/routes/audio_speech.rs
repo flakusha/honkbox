@@ -123,9 +123,14 @@ pub(crate) async fn post_audio_speech(config: AppConfig, req: SpeechRequest) -> 
     // Admission first, registration second: a 429/503 carries no job id and
     // never enters the registry. Audio uses the `llm` bucket; one blocking
     // FFI call, never interruptible.
+    let admit_start = std::time::Instant::now();
+    let admitted = crate::admission::acquire(honkbox_residency::ResourceKind::Llm).await;
+    if admitted.is_ok() {
+        crate::metrics::note_audio_admission_wait("/v1/audio/speech", admit_start.elapsed());
+    }
     let (lease, job) = match admit_then_register(
         crate::jobs_registry::global(),
-        crate::admission::acquire(honkbox_residency::ResourceKind::Llm).await,
+        admitted,
         crate::jobs_registry::JobKind::Synthesize,
         (!worker_req.model.is_empty()).then_some(worker_req.model.clone()),
         false,

@@ -459,6 +459,11 @@ Drift rules when something new is added:
 - A new `JobKind` label is only a string filter in `note_job_started`
   (`metrics.rs:700-704`): a caller passing an unlisted string is silently
   uncounted.
+- `honkbox_audio_admission_wait_seconds{route}` histograms the audio routes'
+  admission start → shared `llm`-slot lease grant time; the `route` label is
+  the bounded four-route set in `metrics.rs` (`AUDIO_WAIT_ROUTES`), and
+  unknown labels are silently uncounted.
+- `honkbox_audio_admission_wait_seconds{route}` histograms the audio routes
 
 The ledger `reason="committed"` series is the sum of admission-time estimates
 held by live leases, never a device measurement (see the resource-ledger
