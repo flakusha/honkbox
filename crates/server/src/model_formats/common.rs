@@ -322,3 +322,143 @@ fn sha256_hex(bytes: &[u8]) -> String {
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A minimal valid ASCII PLY (the one pure round-trip through
+    /// `validate_model`: magic-first sniff, registry dispatch, digest).
+    fn ascii_ply() -> Vec<u8> {
+        b"ply\nformat ascii 1.0\nelement vertex 1\nproperty float x\nend_header\n1.0\n".to_vec()
+    }
+
+    #[test]
+    fn every_reject_carries_a_stable_code() {
+        let rejects = [
+            ModelReject::UnsupportedExtension,
+            ModelReject::ExternalOnly { format: "obj" },
+            ModelReject::HeaderInvalid {
+                detail: "d".to_owned(),
+            },
+            ModelReject::Truncated {
+                detail: "d".to_owned(),
+            },
+            ModelReject::TooLarge { limit: 8, found: 9 },
+            ModelReject::UnsupportedVariant {
+                format: "spz",
+                detail: "d".to_owned(),
+            },
+            ModelReject::AccessorInvalid {
+                detail: "d".to_owned(),
+            },
+            ModelReject::AccessorOutOfBounds {
+                detail: "d".to_owned(),
+            },
+            ModelReject::CompressedAccessor {
+                extension: "KHR_draco_mesh_compression",
+                required: true,
+                detail: "d".to_owned(),
+            },
+        ];
+        let codes = [
+            "unsupported_model_extension",
+            "model_external_only",
+            "model_header_invalid",
+            "model_truncated",
+            "model_too_large",
+            "model_unsupported_variant",
+            "model_accessor_invalid",
+            "model_accessor_out_of_bounds",
+            "model_compressed_accessor",
+        ];
+        for (reject, code) in rejects.iter().zip(codes) {
+            assert_eq!(reject.code(), code, "{}", reject.detail());
+        }
+    }
+
+    #[test]
+    fn detail_messages_name_the_verdict() {
+        assert_eq!(
+            ModelReject::TooLarge { limit: 8, found: 9 }.detail(),
+            "the model declares or holds 9, exceeding the limit of 8"
+        );
+        let obj = ModelReject::ExternalOnly { format: "obj" };
+        assert!(
+            obj.detail().starts_with("obj is external-only:"),
+            "{:?}",
+            obj
+        );
+        let truncated = ModelReject::Truncated {
+            detail: "cut".to_owned(),
+        };
+        assert_eq!(truncated.detail(), "the model container is truncated: cut");
+        let invalid = ModelReject::HeaderInvalid {
+            detail: "bad".to_owned(),
+        };
+        assert_eq!(invalid.detail(), "the model container is invalid: bad");
+        let variant = ModelReject::UnsupportedVariant {
+            format: "spz",
+            detail: "gzip".to_owned(),
+        };
+        assert_eq!(
+            variant.detail(),
+            "the spz container is an unsupported variant: gzip"
+        );
+    }
+
+    #[test]
+    fn unknown_extension_is_unsupported() {
+        assert_eq!(
+            validate_model(b"whatever", "txt"),
+            Err(ModelReject::UnsupportedExtension)
+        );
+    }
+
+    #[test]
+    fn external_only_extension_is_refused_by_name() {
+        assert_eq!(
+            validate_model(b"bytes", "obj"),
+            Err(ModelReject::ExternalOnly { format: "obj" })
+        );
+    }
+
+    #[test]
+    fn bytes_of_a_different_format_reject_with_the_sniffed_name() {
+        let err = validate_model(&ascii_ply(), "glb").expect_err("ply bytes claimed as glb");
+        assert_eq!(err.code(), "model_header_invalid");
+        assert!(err.detail().contains("the bytes are ply"), "{err}");
+    }
+
+    #[test]
+    fn valid_ply_round_trips_through_the_record() {
+        let bytes = ascii_ply();
+        let validated = validate_model(&bytes, ".PLY").expect("ascii ply validates");
+        assert_eq!(validated.format, "ply");
+        assert_eq!(validated.format_version, Some(1));
+        assert_eq!(
+            validated.size,
+            u64::try_from(bytes.len()).unwrap_or(u64::MAX)
+        );
+        assert_eq!(validated.sha256.len(), 64);
+        assert!(
+            validated
+                .sha256
+                .chars()
+                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+        );
+        assert_eq!(validated.splat, SplatFacts::default());
+    }
+
+    #[test]
+    fn sidecar_records_the_provenance_fields() {
+        let bytes = ascii_ply();
+        let validated = validate_model(&bytes, "ply").expect("ascii ply validates");
+        let sidecar = validation_sidecar(&validated);
+        assert_eq!(sidecar["format"], "ply");
+        assert_eq!(sidecar["format_version"], 1);
+        assert_eq!(sidecar["validator_version"], VALIDATOR_VERSION);
+        assert_eq!(sidecar["sha256"], validated.sha256);
+        assert_eq!(sidecar["size_bytes"], validated.size);
+    }
+}

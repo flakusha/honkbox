@@ -188,3 +188,56 @@ impl<'a> GlbDoc<'a> {
             .map_or_default(|list| list.iter().filter_map(Value::as_str).collect())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn as_u64_accepts_only_non_negative_integers() {
+        assert_eq!(as_u64(Some(&Value::from(7u64))), Some(7));
+        assert_eq!(as_u64(Some(&Value::from(0u64))), Some(0));
+        assert_eq!(as_u64(None), None);
+        assert_eq!(as_u64(Some(&Value::from("7"))), None);
+        assert_eq!(as_u64(Some(&Value::from(-1))), None);
+        assert_eq!(as_u64(Some(&serde_json::json!(1.5))), None);
+    }
+
+    #[test]
+    fn optional_u64_defaults_to_zero_when_absent() {
+        let label = "accessors[0].byteOffset";
+        assert_eq!(optional_u64(None, label), Ok(0));
+        assert_eq!(optional_u64(Some(&Value::from(4u64)), label), Ok(4));
+    }
+
+    #[test]
+    fn optional_u64_names_the_field_when_present_but_invalid() {
+        let label = "accessors[0].byteOffset";
+        let err = optional_u64(Some(&Value::from("x")), label).expect_err("present non-integer");
+        assert_eq!(
+            err,
+            invalid("accessors[0].byteOffset is not a non-negative integer".to_owned())
+        );
+    }
+
+    #[test]
+    fn reject_helpers_carry_the_stable_codes() {
+        assert_eq!(invalid("d".to_owned()).code(), "model_accessor_invalid");
+        assert_eq!(
+            out_of_bounds("d".to_owned()).code(),
+            "model_accessor_out_of_bounds"
+        );
+        assert_eq!(
+            invalid("d".to_owned()),
+            ModelReject::AccessorInvalid {
+                detail: "d".to_owned()
+            }
+        );
+        assert_eq!(
+            out_of_bounds("d".to_owned()),
+            ModelReject::AccessorOutOfBounds {
+                detail: "d".to_owned()
+            }
+        );
+    }
+}

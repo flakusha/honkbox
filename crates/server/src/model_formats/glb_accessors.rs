@@ -304,3 +304,469 @@ fn gltf_element_size(components: u64, component_size: u64, element_type: &str) -
     let column = (per_column * component_size).div_ceil(4) * 4;
     (components / per_column) * column
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// A one-view table with `byte_length` bytes and no declared stride.
+    fn view(byte_length: u64) -> BufferViewRow {
+        BufferViewRow {
+            byte_offset: 0,
+            byte_length,
+            byte_stride: None,
+        }
+    }
+
+    /// A document over `root` with generous container budgets (the
+    /// accessor gate itself enforces none of them).
+    fn doc(root: &Value) -> GlbDoc<'_> {
+        GlbDoc {
+            root: root.as_object().expect("root object"),
+            limits: crate::container::ContainerLimits {
+                max_entries: 1024,
+                max_entry_bytes: 1 << 20,
+                max_total_bytes: 1 << 20,
+            },
+            bin_len: 0,
+        }
+    }
+
+    /// The `detail` of an `AccessorInvalid` reject, or a panic naming
+    /// what came instead — the reject strings ARE the contract.
+    fn invalid_detail(result: Result<(), ModelReject>) -> String {
+        match result {
+            Err(ModelReject::AccessorInvalid { detail }) => detail,
+            other => panic!("expected AccessorInvalid, got {other:?}"),
+        }
+    }
+
+    /// The `detail` of an `AccessorOutOfBounds` reject, or a panic.
+    fn bounds_detail(result: Result<(), ModelReject>) -> String {
+        match result {
+            Err(ModelReject::AccessorOutOfBounds { detail }) => detail,
+            other => panic!("expected AccessorOutOfBounds, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn component_table_maps_ids_onto_sizes() {
+        for (id, size) in [
+            (5120u64, 1u64),
+            (5121, 1),
+            (5122, 2),
+            (5123, 2),
+            (5125, 4),
+            (5126, 4),
+        ] {
+            assert_eq!(component_of(Some(&json!(id))), Some((id, size)), "{id}");
+        }
+        assert_eq!(component_of(None), None);
+        assert_eq!(component_of(Some(&json!(5130))), None);
+        assert_eq!(component_of(Some(&json!("5126"))), None);
+        assert_eq!(component_of(Some(&json!(-1))), None);
+    }
+
+    #[test]
+    fn element_type_table_counts_components() {
+        for (name, count) in [
+            ("SCALAR", 1u64),
+            ("VEC2", 2),
+            ("VEC3", 3),
+            ("VEC4", 4),
+            ("MAT2", 4),
+            ("MAT3", 9),
+            ("MAT4", 16),
+        ] {
+            assert_eq!(num_components(name), Some(count), "{name}");
+        }
+        assert_eq!(num_components("VEC9"), None);
+        assert_eq!(num_components("scalar"), None);
+    }
+
+    #[test]
+    fn element_sizes_pad_matrix_columns_to_four_bytes() {
+        assert_eq!(gltf_element_size(1, 4, "SCALAR"), 4);
+        assert_eq!(gltf_element_size(3, 4, "VEC3"), 12);
+        // MAT2 with 1-byte components: 2 columns padded to 4 -> 8 bytes.
+        assert_eq!(gltf_element_size(4, 1, "MAT2"), 8);
+        // MAT3 with 1-byte components: 3 columns of 4 -> 12 bytes.
+        assert_eq!(gltf_element_size(9, 1, "MAT3"), 12);
+        // MAT3 with 2-byte components: 3 columns of 8 -> 24 bytes.
+        assert_eq!(gltf_element_size(9, 2, "MAT3"), 24);
+        assert_eq!(gltf_element_size(16, 4, "MAT4"), 64);
+    }
+
+    #[test]
+    fn missing_table_is_accepted() {
+        let root = json!({});
+        assert_eq!(validate_accessors(&doc(&root), &[]), Ok(()));
+    }
+
+    #[test]
+    fn minimal_accessor_without_buffer_view_is_accepted() {
+        let root = json!({ "accessors": [
+            { "componentType": 5126, "type": "SCALAR", "count": 3 }
+        ] });
+        assert_eq!(validate_accessors(&doc(&root), &[]), Ok(()));
+    }
+
+    #[test]
+    fn valid_accessor_inside_its_view_is_accepted() {
+        let root = json!({ "accessors": [
+            {
+                "componentType": 5126,
+                "type": "SCALAR",
+                "count": 3,
+                "byteOffset": 0,
+                "bufferView": 0
+            }
+        ] });
+        let views = vec![view(12)];
+        assert_eq!(validate_accessors(&doc(&root), &views), Ok(()));
+    }
+
+    #[test]
+    fn non_object_accessor_row_is_invalid() {
+        let root = json!({ "accessors": [7] });
+        assert_eq!(
+            validate_accessors(&doc(&root), &[]),
+            Err(invalid(
+                "accessors is present but not a JSON object".to_owned()
+            ))
+        );
+    }
+
+    #[test]
+    fn unknown_component_type_is_rejected_by_name() {
+        let root = json!({ "accessors": [
+            { "componentType": 5130, "type": "SCALAR", "count": 1 }
+        ] });
+        let detail = invalid_detail(validate_accessors(&doc(&root), &[]));
+        assert!(
+            detail.starts_with("accessors[0].componentType is not a valid glTF component type"),
+            "{detail}"
+        );
+    }
+
+    #[test]
+    fn non_string_element_type_is_rejected() {
+        let root = json!({ "accessors": [
+            { "componentType": 5126, "type": 5, "count": 1 }
+        ] });
+        let detail = invalid_detail(validate_accessors(&doc(&root), &[]));
+        assert_eq!(detail, "accessors[0].type is not a string");
+    }
+
+    #[test]
+    fn unknown_element_type_names_the_allowlist() {
+        let root = json!({ "accessors": [
+            { "componentType": 5126, "type": "VEC9", "count": 1 }
+        ] });
+        let detail = invalid_detail(validate_accessors(&doc(&root), &[]));
+        assert!(
+            detail.starts_with(
+                "accessors[0].type \"VEC9\" is not one of SCALAR, VEC2..VEC4, MAT2..MAT4"
+            ),
+            "{detail}"
+        );
+    }
+
+    #[test]
+    fn non_integer_count_is_rejected() {
+        let root = json!({ "accessors": [
+            { "componentType": 5126, "type": "SCALAR", "count": "many" }
+        ] });
+        let detail = invalid_detail(validate_accessors(&doc(&root), &[]));
+        assert_eq!(detail, "accessors[0].count is not a non-negative integer");
+    }
+
+    #[test]
+    fn zero_count_is_rejected() {
+        let root = json!({ "accessors": [
+            { "componentType": 5126, "type": "SCALAR", "count": 0 }
+        ] });
+        let detail = invalid_detail(validate_accessors(&doc(&root), &[]));
+        assert_eq!(detail, "accessors[0].count must be at least 1 (glTF 2.0)");
+    }
+
+    #[test]
+    fn misaligned_byte_offset_is_rejected() {
+        let root = json!({ "accessors": [
+            { "componentType": 5126, "type": "SCALAR", "count": 1, "byteOffset": 2 }
+        ] });
+        let detail = invalid_detail(validate_accessors(&doc(&root), &[]));
+        assert_eq!(
+            detail,
+            "accessors[0].byteOffset 2 is not a multiple of the 4-byte component"
+        );
+    }
+
+    #[test]
+    fn out_of_range_buffer_view_is_rejected() {
+        let root = json!({ "accessors": [
+            {
+                "componentType": 5126,
+                "type": "SCALAR",
+                "count": 1,
+                "bufferView": 5
+            }
+        ] });
+        let detail = bounds_detail(validate_accessors(&doc(&root), &[]));
+        assert_eq!(
+            detail,
+            "accessors[0].bufferView 5 is out of range (0 bufferViews declared)"
+        );
+    }
+
+    #[test]
+    fn non_integer_buffer_view_is_rejected() {
+        let root = json!({ "accessors": [
+            {
+                "componentType": 5126,
+                "type": "SCALAR",
+                "count": 1,
+                "bufferView": "zero"
+            }
+        ] });
+        let detail = invalid_detail(validate_accessors(&doc(&root), &[]));
+        assert_eq!(
+            detail,
+            "accessors[0].bufferView is not a non-negative integer"
+        );
+    }
+
+    #[test]
+    fn span_past_the_view_is_rejected() {
+        let root = json!({ "accessors": [
+            {
+                "componentType": 5126,
+                "type": "SCALAR",
+                "count": 4,
+                "bufferView": 0
+            }
+        ] });
+        // 4 four-byte elements need 16 bytes; the view declares 12.
+        let views = vec![view(12)];
+        let detail = bounds_detail(validate_accessors(&doc(&root), &views));
+        assert_eq!(
+            detail,
+            "accessors[0] spans past bufferViews[0] (12 bytes declared, \
+             offset 0, count 4, stride 4)"
+        );
+    }
+
+    #[test]
+    fn stride_smaller_than_the_element_is_rejected() {
+        let root = json!({ "accessors": [
+            {
+                "componentType": 5126,
+                "type": "VEC2",
+                "count": 1,
+                "bufferView": 0
+            }
+        ] });
+        let views = vec![BufferViewRow {
+            byte_offset: 0,
+            byte_length: 64,
+            byte_stride: Some(2),
+        }];
+        let detail = invalid_detail(validate_accessors(&doc(&root), &views));
+        assert_eq!(
+            detail,
+            "accessors[0] needs 8-byte elements but bufferViews[0] declares \
+             a 2-byte stride"
+        );
+    }
+
+    #[test]
+    fn stride_not_a_component_multiple_is_rejected() {
+        let root = json!({ "accessors": [
+            {
+                "componentType": 5126,
+                "type": "SCALAR",
+                "count": 1,
+                "bufferView": 0
+            }
+        ] });
+        let views = vec![BufferViewRow {
+            byte_offset: 0,
+            byte_length: 64,
+            byte_stride: Some(6),
+        }];
+        let detail = invalid_detail(validate_accessors(&doc(&root), &views));
+        assert_eq!(
+            detail,
+            "bufferViews[0].byteStride 6 is not a multiple of the 4-byte \
+             component accessors[0] uses"
+        );
+    }
+
+    #[test]
+    fn combined_view_and_accessor_offset_misaligned_is_rejected() {
+        // The view itself starts at 2, so even a zero accessor offset
+        // combines into a misaligned read.
+        let root = json!({ "accessors": [
+            {
+                "componentType": 5126,
+                "type": "SCALAR",
+                "count": 1,
+                "byteOffset": 0,
+                "bufferView": 0
+            }
+        ] });
+        let views = vec![BufferViewRow {
+            byte_offset: 2,
+            byte_length: 16,
+            byte_stride: None,
+        }];
+        let detail = invalid_detail(validate_accessors(&doc(&root), &views));
+        assert_eq!(
+            detail,
+            "accessors[0] combined offset is not aligned to its 4-byte component"
+        );
+    }
+
+    #[test]
+    fn sparse_with_zero_count_is_rejected() {
+        let root = json!({ "accessors": [
+            {
+                "componentType": 5126,
+                "type": "SCALAR",
+                "count": 1,
+                "sparse": { "count": 0 }
+            }
+        ] });
+        let detail = invalid_detail(validate_accessors(&doc(&root), &[]));
+        assert_eq!(detail, "accessors[0].sparse.count must be at least 1");
+    }
+
+    #[test]
+    fn sparse_count_above_the_accessor_count_is_rejected() {
+        let root = json!({ "accessors": [
+            {
+                "componentType": 5126,
+                "type": "SCALAR",
+                "count": 3,
+                "sparse": { "count": 5 }
+            }
+        ] });
+        let detail = bounds_detail(validate_accessors(&doc(&root), &[]));
+        assert_eq!(
+            detail,
+            "accessors[0].sparse.count 5 exceeds the accessor count 3"
+        );
+    }
+
+    #[test]
+    fn sparse_without_indices_is_rejected() {
+        let root = json!({ "accessors": [
+            {
+                "componentType": 5126,
+                "type": "SCALAR",
+                "count": 1,
+                "sparse": { "count": 1 }
+            }
+        ] });
+        let detail = invalid_detail(validate_accessors(&doc(&root), &[]));
+        assert_eq!(detail, "accessors[0].sparse is missing indices");
+    }
+
+    #[test]
+    fn sparse_indices_with_a_float_component_are_rejected() {
+        let root = json!({ "accessors": [
+            {
+                "componentType": 5126,
+                "type": "SCALAR",
+                "count": 1,
+                "sparse": {
+                    "count": 1,
+                    "indices": { "componentType": 5126, "bufferView": 0 }
+                }
+            }
+        ] });
+        let detail = invalid_detail(validate_accessors(&doc(&root), &[]));
+        assert_eq!(
+            detail,
+            "accessors[0].sparse.indices.componentType must be 5121, 5123 or 5125"
+        );
+    }
+
+    #[test]
+    fn misaligned_sparse_indices_offset_is_rejected() {
+        let root = json!({ "accessors": [
+            {
+                "componentType": 5126,
+                "type": "SCALAR",
+                "count": 1,
+                "sparse": {
+                    "count": 1,
+                    "indices": {
+                        "componentType": 5123,
+                        "bufferView": 0,
+                        "byteOffset": 1
+                    }
+                }
+            }
+        ] });
+        let views = vec![view(64)];
+        let detail = invalid_detail(validate_accessors(&doc(&root), &views));
+        assert_eq!(
+            detail,
+            "accessors[0].sparse.indices.byteOffset 1 is not a multiple of \
+             the 2-byte entry"
+        );
+    }
+
+    #[test]
+    fn sparse_values_spanning_past_their_view_are_rejected() {
+        let root = json!({ "accessors": [
+            {
+                "componentType": 5126,
+                "type": "SCALAR",
+                "count": 2,
+                "sparse": {
+                    "count": 2,
+                    "indices": {
+                        "componentType": 5121,
+                        "bufferView": 0
+                    },
+                    "values": { "bufferView": 1 }
+                }
+            }
+        ] });
+        // Indices fit view 0 (2 bytes); 2 four-byte values need 8 but
+        // view 1 declares 4.
+        let views = vec![view(2), view(4)];
+        let detail = bounds_detail(validate_accessors(&doc(&root), &views));
+        assert_eq!(
+            detail,
+            "accessors[0].sparse.values spans past bufferViews[1] \
+             (4 bytes declared, needs 8)"
+        );
+    }
+
+    #[test]
+    fn valid_sparse_overlay_is_accepted() {
+        let root = json!({ "accessors": [
+            {
+                "componentType": 5126,
+                "type": "SCALAR",
+                "count": 2,
+                "sparse": {
+                    "count": 2,
+                    "indices": {
+                        "componentType": 5121,
+                        "bufferView": 1
+                    },
+                    "values": { "bufferView": 2 }
+                }
+            }
+        ] });
+        // View 0 is unused; 2 one-byte indices fit view 1, 2 four-byte
+        // values fit view 2.
+        let views = vec![view(16), view(2), view(8)];
+        assert_eq!(validate_accessors(&doc(&root), &views), Ok(()));
+    }
+}

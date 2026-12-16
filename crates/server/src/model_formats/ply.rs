@@ -322,3 +322,316 @@ fn ply_scalar_width(name: &[u8]) -> Option<u64> {
         _ => None,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::formats::model_row_for_extension;
+
+    /// The registry's static `ply` row (its budgets feed the gate).
+    fn row() -> &'static FormatInfo {
+        model_row_for_extension("ply").expect("ply is a registered format")
+    }
+
+    /// The exact reject message of a failing validation, or a panic.
+    fn detail(result: Result<Option<u32>, ModelReject>) -> String {
+        match result {
+            Err(reject) => reject.detail(),
+            Ok(version) => panic!("expected a reject, got Ok({version:?})"),
+        }
+    }
+
+    #[test]
+    fn valid_ascii_ply_is_accepted_without_a_size_crosscheck() {
+        let bytes = b"ply\nformat ascii 1.0\nelement vertex 1\nproperty float x\nend_header\n1.0\n";
+        assert_eq!(validate_ply(bytes, row()), Ok(Some(1)));
+    }
+
+    #[test]
+    fn crlf_headers_are_tolerated() {
+        let bytes = b"ply\r\nformat ascii 1.0\r\nelement vertex 1\r\nproperty float x\r\n\
+end_header\r\n1.0\r\n";
+        assert_eq!(validate_ply(bytes, row()), Ok(Some(1)));
+    }
+
+    #[test]
+    fn header_that_never_completes_is_truncated() {
+        let err = validate_ply(b"ply\nformat ascii 1.0\n", row())
+            .expect_err("no end_header within the bytes");
+        assert_eq!(err.code(), "model_truncated");
+        assert!(
+            err.detail().contains("never completes (no end_header"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn header_past_the_bound_is_rejected_on_the_bound() {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"ply\nformat ascii 1.0\n");
+        // Past 64 KiB, no end_header anywhere.
+        bytes.resize(PLY_HEADER_MAX + 1, b'x');
+        let err = validate_ply(&bytes, row()).expect_err("header exceeds the bound");
+        assert_eq!(err.code(), "model_header_invalid");
+        assert!(
+            err.detail()
+                .contains(&format!("exceeds the {} KiB bound", PLY_HEADER_MAX / 1024)),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn malformed_format_line_is_named() {
+        let bytes = b"ply\nformat ascii\nend_header\n";
+        let err = validate_ply(bytes, row()).expect_err("format line has two tokens");
+        assert_eq!(err.code(), "model_header_invalid");
+        assert!(err.detail().contains("malformed ply format line"), "{err}");
+    }
+
+    #[test]
+    fn duplicate_format_line_is_malformed() {
+        let bytes = b"ply\nformat ascii 1.0\nformat ascii 1.0\nend_header\n";
+        assert!(
+            validate_ply(bytes, row())
+                .expect_err("second format line")
+                .detail()
+                .contains("malformed ply format line"),
+        );
+    }
+
+    #[test]
+    fn wrong_format_version_is_named() {
+        let bytes = b"ply\nformat ascii 2.0\nelement vertex 1\nproperty float x\nend_header\n";
+        assert!(
+            validate_ply(bytes, row())
+                .expect_err("version 2.0")
+                .detail()
+                .contains("unsupported ply format version 2.0"),
+        );
+    }
+
+    #[test]
+    fn big_endian_ply_is_refused_by_name() {
+        let bytes =
+            b"ply\nformat binary_big_endian 1.0\nelement vertex 1\nproperty float x\nend_header\n";
+        let err = validate_ply(bytes, row()).expect_err("big endian refused");
+        assert!(
+            err.detail()
+                .contains("binary_big_endian ply is not accepted"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn unknown_encoding_is_named() {
+        let bytes = b"ply\nformat compressed 1.0\nelement vertex 1\nproperty float x\nend_header\n";
+        assert!(
+            validate_ply(bytes, row())
+                .expect_err("unknown encoding")
+                .detail()
+                .contains("unknown ply encoding compressed"),
+        );
+    }
+
+    #[test]
+    fn malformed_element_line_is_named() {
+        let bytes = b"ply\nformat ascii 1.0\nelement vertex\nend_header\n";
+        assert!(
+            validate_ply(bytes, row())
+                .expect_err("element line has two tokens")
+                .detail()
+                .contains("malformed ply element line"),
+        );
+    }
+
+    #[test]
+    fn malformed_element_count_is_named() {
+        let bytes = b"ply\nformat ascii 1.0\nelement vertex abc\nproperty float x\nend_header\n";
+        assert!(
+            validate_ply(bytes, row())
+                .expect_err("count is not a number")
+                .detail()
+                .contains("element vertex declares a malformed count"),
+        );
+    }
+
+    #[test]
+    fn declared_count_over_the_budget_is_too_large() {
+        let bytes =
+            b"ply\nformat ascii 1.0\nelement vertex 16777217\nproperty float x\nend_header\n";
+        assert_eq!(
+            validate_ply(bytes, row()),
+            Err(ModelReject::TooLarge {
+                limit: 16_777_216,
+                found: 16_777_217,
+            })
+        );
+    }
+
+    #[test]
+    fn more_than_the_element_bound_is_rejected() {
+        let mut bytes = Vec::from(&b"ply\nformat ascii 1.0\n"[..]);
+        for index in 0..=PLY_MAX_ELEMENTS {
+            bytes.extend_from_slice(format!("element e{index} 1\n").as_bytes());
+        }
+        bytes.extend_from_slice(b"property float x\nend_header\n");
+        let err = validate_ply(&bytes, row()).expect_err("1025 elements exceed the bound");
+        assert!(
+            err.detail()
+                .contains(&format!("more than {PLY_MAX_ELEMENTS} elements"))
+        );
+    }
+
+    #[test]
+    fn property_before_any_element_is_rejected() {
+        let bytes = b"ply\nformat ascii 1.0\nproperty float x\nend_header\n";
+        assert!(
+            validate_ply(bytes, row())
+                .expect_err("property precedes element")
+                .detail()
+                .contains("a ply property precedes any element"),
+        );
+    }
+
+    #[test]
+    fn unknown_property_type_is_named() {
+        let bytes = b"ply\nformat ascii 1.0\nelement vertex 1\nproperty floatx x\nend_header\n";
+        assert!(
+            validate_ply(bytes, row())
+                .expect_err("unknown type")
+                .detail()
+                .contains("unknown ply property type floatx"),
+        );
+    }
+
+    #[test]
+    fn malformed_property_line_is_named() {
+        let bytes = b"ply\nformat ascii 1.0\nelement vertex 1\nproperty float\nend_header\n";
+        assert!(
+            validate_ply(bytes, row())
+                .expect_err("property has two tokens")
+                .detail()
+                .contains("malformed ply property line"),
+        );
+    }
+
+    #[test]
+    fn malformed_list_property_line_is_named() {
+        let bytes = b"ply\nformat ascii 1.0\nelement vertex 1\nproperty list uchar\nend_header\n";
+        assert!(
+            validate_ply(bytes, row())
+                .expect_err("list line misses types")
+                .detail()
+                .contains("malformed ply list property line"),
+        );
+    }
+
+    #[test]
+    fn unknown_list_count_type_is_named() {
+        let bytes =
+            b"ply\nformat ascii 1.0\nelement vertex 1\nproperty list intx int v\nend_header\n";
+        assert!(
+            validate_ply(bytes, row())
+                .expect_err("unknown count type")
+                .detail()
+                .contains("unknown ply list count type intx"),
+        );
+    }
+
+    #[test]
+    fn unknown_directive_is_named() {
+        let bytes =
+            b"ply\nformat ascii 1.0\nbogus thing\nelement vertex 1\nproperty float x\nend_header\n";
+        assert!(
+            validate_ply(bytes, row())
+                .expect_err("unknown directive")
+                .detail()
+                .contains("unrecognized ply header directive bogus"),
+        );
+    }
+
+    #[test]
+    fn missing_format_line_is_named() {
+        let bytes = b"ply\nelement vertex 1\nproperty float x\nend_header\n";
+        assert!(
+            validate_ply(bytes, row())
+                .expect_err("no format line")
+                .detail()
+                .contains("the ply header lacks a format line"),
+        );
+    }
+
+    #[test]
+    fn zero_elements_are_rejected() {
+        let bytes = b"ply\nformat ascii 1.0\nend_header\n";
+        assert!(
+            validate_ply(bytes, row())
+                .expect_err("no elements")
+                .detail()
+                .contains("the ply declares no elements"),
+        );
+    }
+
+    #[test]
+    fn comment_and_obj_info_lines_are_skipped() {
+        let bytes = b"ply\ncomment hello\nformat ascii 1.0\nobj_info note\n\
+element vertex 1\nproperty float x\nend_header\n1.0\n";
+        assert_eq!(validate_ply(bytes, row()), Ok(Some(1)));
+    }
+
+    #[test]
+    fn binary_payload_shorter_than_declared_is_truncated() {
+        let header = b"ply\nformat binary_little_endian 1.0\nelement vertex 1\n\
+property float x\nend_header\n";
+        let mut bytes = Vec::from(&header[..]);
+        bytes.extend_from_slice(&[0u8; 3]);
+        let err = validate_ply(&bytes, row()).expect_err("3 of 4 declared bytes");
+        assert_eq!(err.code(), "model_truncated");
+        assert!(
+            err.detail()
+                .contains("declares 4 payload bytes but only 3 follow the header"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn binary_payload_longer_than_declared_is_header_invalid() {
+        let header = b"ply\nformat binary_little_endian 1.0\nelement vertex 1\n\
+property float x\nend_header\n";
+        let mut bytes = Vec::from(&header[..]);
+        bytes.extend_from_slice(&[0u8; 5]);
+        let err = validate_ply(&bytes, row()).expect_err("5 of 4 declared bytes");
+        assert_eq!(err.code(), "model_header_invalid");
+        assert!(
+            err.detail()
+                .contains("declares 4 payload bytes but 5 follow the header"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn exact_binary_payload_is_accepted() {
+        let header = b"ply\nformat binary_little_endian 1.0\nelement vertex 1\n\
+property float x\nend_header\n";
+        let mut bytes = Vec::from(&header[..]);
+        bytes.extend_from_slice(&[0u8; 4]);
+        assert_eq!(validate_ply(&bytes, row()), Ok(Some(1)));
+    }
+
+    #[test]
+    fn variable_width_rows_enforce_the_minimum_declared_bytes() {
+        // `property list uchar float v`: min width is the 1-byte count
+        // field; 2 rows therefore need at least 2 payload bytes.
+        let header = b"ply\nformat binary_little_endian 1.0\nelement vertex 2\n\
+property list uchar float v\nend_header\n";
+        let mut bytes = Vec::from(&header[..]);
+        bytes.push(0u8);
+        let err = validate_ply(&bytes, row()).expect_err("1 of 2 minimum bytes");
+        assert_eq!(err.code(), "model_truncated");
+        assert!(
+            err.detail()
+                .contains("needing at least 2 payload bytes but only 1 follow"),
+            "{err}"
+        );
+    }
+}
