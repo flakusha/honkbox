@@ -234,7 +234,7 @@ mod tests {
     #[test]
     fn no_well_formed_claim_verifies_with_a_fresh_digest_only() {
         let dir = scratch("no-claim");
-        let target = dir.join("model.gguf");
+        let target = dir.0.join("model.gguf");
         fs::write(&target, b"weights-v1").expect("model written");
         let expected = VerifyVerdict {
             state: DownloadVerificationState::Verified,
@@ -259,7 +259,7 @@ mod tests {
     #[test]
     fn a_local_sidecar_claim_is_compared_like_a_publisher_one() {
         let dir = scratch("local-claim");
-        let target = dir.join("model.gguf");
+        let target = dir.0.join("model.gguf");
         fs::write(&target, b"weights-v1").expect("model written");
         let other = digest_of(b"something else");
         fs::write(

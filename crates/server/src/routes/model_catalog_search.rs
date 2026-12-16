@@ -110,17 +110,13 @@ impl CatalogCache {
     /// Fresh entry: touch recency and share the value. A stale entry is
     /// removed and reported as a miss.
     fn get(&mut self, key: &str, now: Instant) -> Option<CachedCatalog> {
-        let fresh = match self.map.get(key) {
-            Some(entry) => now.duration_since(entry.inserted_at) < CATALOG_METADATA_TTL,
-            None => return None,
-        };
+        let entry = self.map.get(key)?;
+        let fresh = now.duration_since(entry.inserted_at) < CATALOG_METADATA_TTL;
         if !fresh {
             self.map.remove(key);
             return None;
         }
-        let Some(entry) = self.map.get_mut(key) else {
-            return None;
-        };
+        let entry = self.map.get_mut(key)?;
         entry.last_used = now;
         self.stamp_clock += 1;
         entry.stamp = self.stamp_clock;

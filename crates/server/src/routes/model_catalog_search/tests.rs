@@ -248,7 +248,7 @@ async fn detail_route_captures_slashed_owner_name_id() {
     use salvo::test::{ResponseExt, TestClient};
 
     #[handler]
-    async fn echo_id(req: &mut Request) -> String {
+    fn echo_id(req: &mut Request) -> String {
         req.param::<String>("id").unwrap_or_default()
     }
 

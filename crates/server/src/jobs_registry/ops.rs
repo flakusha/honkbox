@@ -355,6 +355,7 @@ mod tests {
     use super::now_ms;
 
     use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     use honkbox_api_types::{JobEvent, JobEventType};
     use serde_json::Value;
@@ -742,6 +743,7 @@ mod tests {
             assert_eq!(legacy.kind, "images");
             assert_eq!(legacy.started_at_ms, frames[0].started_at_ms);
             assert!(legacy.interruptible);
+            assert_eq!(legacy.cancelled, event.cancelled);
             assert_eq!(
                 event.seq,
                 u64::try_from(index).expect("fits"),
@@ -806,7 +808,9 @@ mod tests {
                 "started_at_ms",
             ]
         );
+        let started_at_ms = row["started_at_ms"].as_u64().expect("started_at_ms");
         let legacy: Legacy = serde_json::from_value(row).expect("legacy decode");
+        assert_eq!(legacy.started_at_ms, started_at_ms);
         assert_eq!(legacy.id, plain.id());
         assert_eq!(legacy.kind, "image_ops");
         assert_eq!(legacy.model, None);

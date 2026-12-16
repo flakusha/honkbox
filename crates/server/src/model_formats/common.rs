@@ -236,6 +236,12 @@ impl ModelReject {
     }
 }
 
+impl std::fmt::Display for ModelReject {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.code(), self.detail())
+    }
+}
+
 /// Validate model-artifact bytes for export. `claimed_extension` is the
 /// upload's file extension (leading dot optional, case-insensitive); the
 /// BYTES decide identification (magic-first), the extension only selects
@@ -384,11 +390,7 @@ mod tests {
             "the model declares or holds 9, exceeding the limit of 8"
         );
         let obj = ModelReject::ExternalOnly { format: "obj" };
-        assert!(
-            obj.detail().starts_with("obj is external-only:"),
-            "{:?}",
-            obj
-        );
+        assert!(obj.detail().starts_with("obj is external-only:"), "{obj:?}");
         let truncated = ModelReject::Truncated {
             detail: "cut".to_owned(),
         };

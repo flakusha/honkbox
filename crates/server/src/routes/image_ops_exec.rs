@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use honkbox_api_types::{ImageOpCommand, ImageOpInput, ImageOpResolution};
+use honkbox_api_types::{ImageOpCommand, ImageOpInput};
 use image::ImageDecoder;
 use salvo::http::StatusCode;
 

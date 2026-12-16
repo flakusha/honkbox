@@ -103,6 +103,7 @@ impl PlacementRecord {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::placement::PlacementModule;
 
     fn plan(grammar: &str) -> PlacementPlan {
         PlacementPlan::parse(grammar)

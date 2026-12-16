@@ -1,3 +1,8 @@
+//! Quadriflow recipe regression: a stubbed `bpy` harness drives
+//! `stage_quadriflow` through its success, missing-operator, and
+//! poll-false paths.
+
+use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 

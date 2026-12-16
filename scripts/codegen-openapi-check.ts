@@ -73,8 +73,13 @@ if (unresolved.length > 0) {
 }
 
 // Normalize Salvo `<name>` params to the `{name}` spelling used in OpenAPI.
+// A tail wildcard (`{**id}`) matches slashed ids but is documented as one
+// OpenAPI path parameter (`{id}`).
 const normalize = (path: string) => {
-  const braced = path.replace(/<([^<>]+)>/g, "{$1}");
+  const braced = path
+    .replace(/<([^<>]+)>/g, "{$1}")
+    .replace(/\{\*\*([^}]+)\}/g, "{$1}");
+
   return braced.startsWith("/") ? braced : `/${braced}`;
 };
 

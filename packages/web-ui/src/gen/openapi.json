@@ -9599,6 +9599,17 @@
           "request_id": {
             "type": "string",
             "description": "The idempotency attempt, `1..=128` characters of `[A-Za-z0-9_-]` (a\nclient counter or uuid). Opaque to the server: never parsed. Required\nso every submission is retry-safe by construction."
+          },
+          "resolution": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ImageOpResolution",
+                "description": "Optional rasterization resolution for a vector (`svg`) input (see\n[`ImageOpResolution`]); omitted keeps the natural viewport. Ignored\nfor flat-raster inputs."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false
@@ -9621,6 +9632,29 @@
             "type": "integer",
             "format": "int32",
             "description": "Target width in pixels, `[1, 8192]`.",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "ImageOpResolution": {
+        "type": "object",
+        "description": "Explicit rasterization resolution for a vector (`svg`) input\n(`TASK-svg-artifact-validation`). The SVG geometry is re-rendered at\nexactly this many pixels per edge — scaled from the natural viewport at\nrender time, never resampled from rasterized pixels — so the same source\nand resolution always produce byte-identical output (the deterministic\npreview contract). Each edge is clamped to the route's existing\n`[1, 8192]` edge bound; a resolution whose pixel area then exceeds the\n`svg` row's pixel budget is still a named 400, never downscaled.\nIgnored for flat-raster inputs; omitted (the default) keeps the natural\nviewport and byte-identical behavior for every existing request.",
+        "required": [
+          "width",
+          "height"
+        ],
+        "properties": {
+          "height": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Target height in pixels; values outside `[1, 8192]` are clamped.",
+            "minimum": 0
+          },
+          "width": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Target width in pixels; values outside `[1, 8192]` are clamped.",
             "minimum": 0
           }
         },
@@ -10185,7 +10219,7 @@
           },
           "kind": {
             "type": "string",
-            "description": "Modality label (`chat`, `embeddings`, `images`, `transcribe`,\n`synthesize`, `translations`, `image_ops`)."
+            "description": "Modality label (`chat`, `embeddings`, `images`, `transcribe`,\n`synthesize`, `translations`, `image_ops`, `blender`, `openscad`,\n`ocr`, `comfy_workflow`, `command`, `video`, `location_panorama`)."
           },
           "model": {
             "type": [

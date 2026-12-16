@@ -193,8 +193,12 @@ pub(crate) fn rasterize_svg(
     // The vector geometry is scaled from the natural viewport at render
     // time — never resampled from rasterized pixels — so the same source
     // and resolution are byte-identical (deterministic-preview contract).
-    let scale_x = f32::from(width) / f32::from(document.width);
-    let scale_y = f32::from(height) / f32::from(document.height);
+    // Pixel dimensions are bounded by `max_pixels`; resvg transforms are f32.
+    #[allow(clippy::cast_precision_loss)]
+    let (scale_x, scale_y) = (
+        width as f32 / document.width as f32,
+        height as f32 / document.height as f32,
+    );
     resvg::render(
         &tree,
         tiny_skia::Transform::from_scale(scale_x, scale_y),

@@ -80,6 +80,7 @@ pub(super) async fn transcription_upload(
         (status = 500, description = "Transcription failed", body = OpenAiError)
     )
 )]
+#[allow(clippy::too_many_lines)] // one linear request pipeline: stream early-out, decode, transcribe, render
 pub(crate) async fn post_audio_transcriptions(
     config: AppConfig,
     query: AudioSampleRateQuery,

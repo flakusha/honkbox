@@ -188,7 +188,7 @@ mod tests {
         let pair =
             encode_image_with_master_profile(&img, OutputFormat::Jpeg, DEFAULT_JPEG_QUALITY, None)
                 .expect("a JPEG pair encodes");
-        assert!(!pair.final_bytes.is_empty());
+        assert!(!pair.final_bytes.is_empty(), "final bytes are present");
         assert!(
             pair.master_png
                 .as_ref()

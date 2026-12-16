@@ -80,6 +80,7 @@ mod texture_postprocess;
 #[path = "support/listener.rs"]
 mod listener;
 
+use std::fmt::Write as _;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
@@ -210,8 +211,8 @@ async fn resolution_renders_exactly_and_deterministically() {
         post_resolution("svg-res-det-1", "det1", resolution.clone()).await;
     let (second_status, second, second_dir) =
         post_resolution("svg-res-det-2", "det2", resolution).await;
-    assert_eq!(first_status, StatusCode::OK, "{}", first);
-    assert_eq!(second_status, StatusCode::OK, "{}", second);
+    assert_eq!(first_status, StatusCode::OK, "{first}");
+    assert_eq!(second_status, StatusCode::OK, "{second}");
     let (first_png, first_w, first_h) = decoded_png(&first["outputs"][0]);
     let (second_png, second_w, second_h) = decoded_png(&second["outputs"][0]);
     assert_eq!(
@@ -250,11 +251,14 @@ async fn bundle_carries_raw_svg_with_hash() {
     let ops: Value =
         serde_json::from_str(&std::fs::read_to_string(dir.join("ops.json")).expect("ops.json"))
             .expect("ops.json is JSON");
-    assert_eq!(ops["svg"]["file"], "source.svg", "{}", ops);
+    assert_eq!(ops["svg"]["file"], "source.svg", "{ops}");
     let mut hasher = sha2::Sha256::new();
     hasher.update(SOURCE.as_bytes());
-    let expected = format!("{:x}", hasher.finalize());
-    assert_eq!(ops["svg"]["sha256"], expected, "{}", ops);
+    let mut expected = String::new();
+    for byte in hasher.finalize() {
+        write!(expected, "{byte:02x}").expect("write to String");
+    }
+    assert_eq!(ops["svg"]["sha256"], expected, "{ops}");
     assert_eq!(
         ops["svg"]["bytes"],
         SOURCE.len() as u64,

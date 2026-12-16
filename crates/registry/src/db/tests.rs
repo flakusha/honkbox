@@ -79,7 +79,7 @@ fn roundtrip_upsert_load_prune() {
     assert_eq!(loaded[0].kind, ModelKind::Sd);
     // Ungrouped entries carry no components; the grouped set round-trips.
     assert!(loaded.iter().all(|e| e.metadata.is_none()));
-    assert!(loaded[0].components.is_empty());
+    assert!(loaded[0].components.is_empty(), "components are empty");
     assert_eq!(loaded[2].slug, "llm:split/d.gguf");
     assert_eq!(loaded[2].components, split_components(tag));
     let pruned = db.prune_missing_roots().expect("prune");
@@ -414,7 +414,7 @@ fn v3_schema_migrates_components_column_in_place() {
     let loaded = db.load_entries().expect("load");
     assert_eq!(loaded.len(), 1);
     assert_eq!(loaded[0].slug, "llm:v3.gguf");
-    assert!(loaded[0].components.is_empty()); // absent column → empty vec
+    assert!(loaded[0].components.is_empty(), "components are empty"); // absent column → empty vec
 }
 
 #[test]

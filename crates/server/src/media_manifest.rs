@@ -1005,8 +1005,8 @@ mod tests {
             })
         );
         assert_eq!(parsed.color, None);
-        assert!(parsed.measurements.is_empty());
-        assert!(parsed.processing.is_empty());
+        assert!(parsed.measurements.is_empty(), "unexpected measurements");
+        assert!(parsed.processing.is_empty(), "unexpected processing");
         assert_eq!(
             parsed.tool,
             ManifestTool {
@@ -1044,7 +1044,7 @@ mod tests {
         )
         .expect("bundle written");
         let parsed = read_manifest(&bundle);
-        assert!(parsed.transforms.is_empty());
+        assert!(parsed.transforms.is_empty(), "unexpected transforms");
         assert_eq!(
             parsed.sources,
             [ManifestSource {

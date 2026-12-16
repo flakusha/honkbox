@@ -553,7 +553,7 @@ mod tests {
         }
         assert!(!meta(&"0".repeat(64), None).describes(&stamp));
         let partially_stamped = ArtifactMeta {
-            bytes: Some(10),
+            bytes: None,
             ..full
         };
         assert!(!partially_stamped.describes(&stamp));
@@ -707,7 +707,10 @@ mod tests {
         write_file(&target, b"0123456789");
         let probed = FileStamp::stamp_of(&target).expect("stamped");
         let fetched = fs::metadata(&target).expect("metadata");
-        assert_eq!(FileStamp::from_metadata(&fetched), Ok(probed));
+        assert_eq!(
+            FileStamp::from_metadata(&fetched).expect("stamped from metadata"),
+            probed
+        );
         assert_eq!(probed.bytes, 10);
         assert!(FileStamp::stamp_of(&dir.path().join("absent.gguf")).is_err());
     }

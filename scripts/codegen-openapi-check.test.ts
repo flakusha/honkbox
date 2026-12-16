@@ -102,6 +102,12 @@ describe("codegen-openapi-check", () => {
     expect(captured.logs.join("\n")).toContain("openapi covers all 1 mounted routes");
   });
 
+  test("tail-wildcard mount matches the documented single-param path", async () => {
+    await runScript(`let r = Router::with_path("/v1/x/{**id}");`, doc(["/v1/x/{id}"]));
+    expect(captured.exitCode).toBeNull();
+    expect(captured.logs.join("\n")).toContain("openapi covers all 1 mounted routes");
+  });
+
   test("const mount with no resolvable const fails loudly", async () => {
     // scanMountedRoutes resolves `Router::with_path(SOME_CONST)` only via a
     // `const SOME_CONST: &str = "…"` under crates/server/src; the mocked

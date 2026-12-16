@@ -1213,6 +1213,7 @@ pub fn write_ops_bundle(
 }
 
 #[allow(clippy::too_many_lines)] // one linear write: masters, outputs, ORA, sidecars, manifest last
+#[allow(clippy::too_many_arguments)] // one bundle writer keeps every output kind together
 pub fn write_ops_bundle_with_masters(
     data_dir: &Path,
     inputs: &OpsBundleInputs,

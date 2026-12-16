@@ -484,7 +484,7 @@ mod tests {
         let out_of_reach = root.join("a/b/c/d/e/hidden.gguf.part");
         fs::create_dir_all(out_of_reach.parent().expect("parent")).expect("deeper dir");
         write_file(&out_of_reach, b"partial");
-        let aged = SystemTime::now() - Duration::from_secs(8 * 24 * 3600);
+        let aged = SystemTime::now() - Duration::from_hours(192);
         for part in [&shallow, &deepest, &out_of_reach] {
             set_mtime(part, aged);
         }
@@ -537,7 +537,7 @@ mod tests {
             an_hour_ago,
         );
         assert_eq!(report.kept_young, 1);
-        assert!(report.removed.is_empty());
+        assert!(report.removed.is_empty(), "removed: {:?}", report.removed);
         assert!(part.is_file());
     }
 
@@ -546,14 +546,11 @@ mod tests {
     /// less is kept.
     #[test]
     fn the_sweep_age_threshold_is_inclusive() {
-        assert_eq!(STALE_PART_MAX_AGE, Duration::from_secs(7 * 24 * 60 * 60));
+        assert_eq!(STALE_PART_MAX_AGE, Duration::from_hours(168));
         let dir = scratch("sweep-threshold");
         let part = dir.path().join("model.gguf.part");
         write_file(&part, b"partial");
-        set_mtime(
-            &part,
-            SystemTime::now() - Duration::from_secs(8 * 24 * 3600),
-        );
+        set_mtime(&part, SystemTime::now() - Duration::from_hours(192));
         // Read back the stamp the filesystem actually kept, so coarse
         // timestamp granularity cannot move the boundary.
         let mtime = fs::metadata(&part)

@@ -343,6 +343,7 @@ impl Db {
         let mut out = Vec::new();
         for row in rows {
             let (slug, kind, category, path, bytes, components_json) = row?;
+            let components = parse_components_json(&slug, components_json);
             out.push(crate::CatalogEntry {
                 slug,
                 kind: parse_kind(&kind),
@@ -350,7 +351,7 @@ impl Db {
                 path: PathBuf::from(path),
                 bytes: u64::try_from(bytes.max(0)).unwrap_or(0),
                 metadata: None,
-                components: parse_components_json(&slug, components_json),
+                components,
             });
         }
         Ok(out)
