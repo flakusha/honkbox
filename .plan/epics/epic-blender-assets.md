@@ -89,6 +89,7 @@ process; addons live inside Blender and are never incorporated into honkbox.
 - `TASK-texture-postprocess-oiio.md` — mip/tile/colorspace/ORM sidecar (P0, crate/tooling done; separate from the Blender HTTP stage list).
 - `FEAT-blender-rigging.md` — OSS-first rig jobs with bone/weight reports and base-rig-only warning (P2, done).
 - `TASK-unirig-probe.md` — UniRig probe + wrapper-license decision (P2, in progress: probe surface landed; real rig run and wrapper decision outstanding).
+- `BUG-blender-quadriflow-stage-silently-skips-on-missing-operator.md` — correct the Blender 4.5 retopology operator and hard-fail a missing required stage (P0, in progress).
 
 ## Dependency order
 
