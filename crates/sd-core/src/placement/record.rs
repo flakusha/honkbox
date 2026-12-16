@@ -121,13 +121,13 @@ mod tests {
     fn admit_grants_every_module_on_the_home_device() {
         // A spread is recorded as requested; admission pins everything on home.
         let admission = PlacementAdmission::admit(
-            plan("te=cpu,vae=vulkan0,diffusion=vulkan0"),
+            plan("te=cpu,vae=vulkan0,diffusion=cuda0"),
             PlacementDevice::Cuda0,
         )
         .expect("a spread without a foreign diffusion device is admitted");
         assert_eq!(
             admission.requested,
-            plan("te=cpu,vae=vulkan0,diffusion=vulkan0")
+            plan("te=cpu,vae=vulkan0,diffusion=cuda0")
         );
         assert!(admission.requested.is_spread());
         for module in PlacementModule::ALL {
