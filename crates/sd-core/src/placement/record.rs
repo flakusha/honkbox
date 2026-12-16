@@ -99,3 +99,97 @@ impl PlacementRecord {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn plan(grammar: &str) -> PlacementPlan {
+        PlacementPlan::parse(grammar)
+            .unwrap_or_else(|error| panic!("{grammar:?} must parse: {error}"))
+    }
+
+    fn residency() -> PlacementResidency {
+        PlacementResidency {
+            kind: "sd".to_owned(),
+            lease_id: "job-1".to_owned(),
+        }
+    }
+
+    #[test]
+    fn admit_grants_every_module_on_the_home_device() {
+        // A spread is recorded as requested; admission pins everything on home.
+        let admission = PlacementAdmission::admit(
+            plan("te=cpu,vae=vulkan0,diffusion=vulkan0"),
+            PlacementDevice::Cuda0,
+        )
+        .expect("a spread without a foreign diffusion device is admitted");
+        assert_eq!(
+            admission.requested,
+            plan("te=cpu,vae=vulkan0,diffusion=vulkan0")
+        );
+        assert!(admission.requested.is_spread());
+        for module in PlacementModule::ALL {
+            assert_eq!(
+                admission.admitted.device(module),
+                Some(PlacementDevice::Cuda0)
+            );
+        }
+        assert!(!admission.admitted.is_spread());
+
+        // A plan with no explicit diffusion device is admitted the same way.
+        let admission = PlacementAdmission::admit(plan("vae=cpu"), PlacementDevice::Vulkan0)
+            .expect("a partial plan is admitted");
+        assert_eq!(admission.admitted, plan("all=vulkan0"));
+    }
+
+    #[test]
+    fn admit_refuses_a_foreign_diffusion_device() {
+        let error = PlacementAdmission::admit(plan("diffusion=vulkan0"), PlacementDevice::Cpu)
+            .expect_err("a foreign diffusion device cannot be admitted");
+        assert_eq!(error.code(), "placement_device_unavailable");
+    }
+
+    #[test]
+    fn under_completes_the_record_triple() {
+        let admission = PlacementAdmission::admit(plan("te=cpu"), PlacementDevice::Cpu)
+            .expect("a partial plan is admitted");
+        let record = admission.under(residency());
+        assert_eq!(record.requested, plan("te=cpu"));
+        assert_eq!(record.admitted, plan("all=cpu"));
+        assert_eq!(record.residency, residency());
+
+        // The triple round-trips through its JSON.
+        let value = record.to_json();
+        assert_eq!(PlacementRecord::from_json(&value), Ok(record));
+    }
+
+    #[test]
+    fn json_names_the_first_missing_member() {
+        let full = PlacementAdmission::admit(plan("all=cpu"), PlacementDevice::Cpu)
+            .expect("an all-plan is admitted")
+            .under(residency())
+            .to_json();
+
+        let mut missing_residency = full.clone();
+        missing_residency
+            .as_object_mut()
+            .expect("the record json is an object")
+            .remove("residency");
+        assert_eq!(
+            PlacementRecord::from_json(&missing_residency),
+            Err("placement record is missing residency".to_owned())
+        );
+
+        let mut missing_lease = full;
+        let residency_member = missing_lease
+            .get_mut("residency")
+            .and_then(Value::as_object_mut)
+            .expect("residency is an object");
+        residency_member.remove("lease_id");
+        assert_eq!(
+            PlacementRecord::from_json(&missing_lease),
+            Err("placement residency is missing lease_id".to_owned())
+        );
+    }
+}

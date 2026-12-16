@@ -106,3 +106,108 @@ pub fn encode_image_with_master_profile(
         master_png,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn img(width: u32, height: u32) -> GeneratedImage {
+        GeneratedImage {
+            width,
+            height,
+            rgba: vec![128; (width as usize) * (height as usize) * 4],
+        }
+    }
+
+    #[test]
+    fn a_bad_pixel_buffer_length_is_rejected() {
+        let mut too_short = img(2, 2);
+        too_short.rgba.truncate(4 * 4 - 1);
+        let error = encode_image_ref_with_profile(
+            &too_short,
+            OutputFormat::Png,
+            DEFAULT_JPEG_QUALITY,
+            None,
+        )
+        .expect_err("a short pixel buffer must be rejected");
+        assert!(error.to_string().contains("bad pixel buffer length"));
+
+        let mut too_long = img(2, 2);
+        too_long.rgba.push(0);
+        assert!(
+            encode_image_ref_with_profile(&too_long, OutputFormat::Png, DEFAULT_JPEG_QUALITY, None)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn an_overflowing_dimension_product_is_rejected() {
+        let huge = GeneratedImage {
+            width: u32::MAX,
+            height: u32::MAX,
+            rgba: Vec::new(),
+        };
+        let error =
+            encode_image_ref_with_profile(&huge, OutputFormat::Png, DEFAULT_JPEG_QUALITY, None)
+                .expect_err("a u32::MAX squared pixel count overflows");
+        assert!(error.to_string().contains("pixel dimensions overflow"));
+    }
+
+    #[test]
+    fn a_profileless_png_writes_no_icc_chunk() {
+        let bytes = encode_image_ref_with_profile(
+            &img(2, 2),
+            OutputFormat::Png,
+            DEFAULT_JPEG_QUALITY,
+            None,
+        )
+        .expect("a 2x2 RGBA buffer encodes");
+        assert!(bytes.starts_with(&[0x89, b'P', b'N', b'G']));
+        assert!(!contains_bytes(&bytes, b"iCCP"));
+    }
+
+    #[test]
+    fn a_profiled_png_passes_the_profile_bytes_through() {
+        // Synthetic payload: the encoder only carries the bytes, so identity
+        // content suffices for a tolerant byte check.
+        let profile: &[u8] = b"honkbox-test-profile-payload";
+        let bytes = encode_image_ref_with_profile(
+            &img(2, 2),
+            OutputFormat::Png,
+            DEFAULT_JPEG_QUALITY,
+            Some(profile),
+        )
+        .expect("a 2x2 RGBA buffer encodes with a profile");
+        assert!(contains_bytes(&bytes, b"iCCP"));
+    }
+
+    #[test]
+    fn master_pair_matches_the_container() {
+        let img = img(2, 2);
+        // Lossy JPEG: a PNG master is encoded alongside the final.
+        let pair =
+            encode_image_with_master_profile(&img, OutputFormat::Jpeg, DEFAULT_JPEG_QUALITY, None)
+                .expect("a JPEG pair encodes");
+        assert!(!pair.final_bytes.is_empty());
+        assert!(
+            pair.master_png
+                .as_ref()
+                .is_some_and(|png| png.starts_with(&[0x89, b'P', b'N', b'G']))
+        );
+
+        // Lossless PNG/WebP finals preserve the pixels themselves: no master.
+        for format in [OutputFormat::Png, OutputFormat::Webp] {
+            let pair = encode_image_with_master_profile(&img, format, DEFAULT_JPEG_QUALITY, None)
+                .expect("a lossless pair encodes");
+            assert_eq!(pair.master_png, None);
+        }
+    }
+
+    /// Tolerant byte-substring check: PNG chunk names ride uncompressed in
+    /// the container, so the ICC chunk signature is visible.
+    fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+        haystack
+            .windows(needle.len())
+            .any(|window| window == needle)
+    }
+}
