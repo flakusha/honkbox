@@ -321,3 +321,186 @@ impl Default for Registry {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::time::Duration;
+
+    /// A live-shaped entry for projection and bus tests; no registry is
+    /// touched. The video kind promises a checkpoint, so only the entry's
+    /// own flag can tell the truth about this job.
+    fn entry(interruptible: bool) -> JobEntry {
+        JobEntry {
+            id: "job_projection".to_owned(),
+            token: CancellationToken::new(),
+            kind: JobKind::Video,
+            model: Some("video:clip".to_owned()),
+            started_at_ms: 1_700_000_000_000,
+            seq: 0,
+            interruptible,
+            artifacts: Vec::new(),
+            device: Some("gpu:0".to_owned()),
+            external: ExternalJobRecord::new("job_projection"),
+        }
+    }
+
+    /// One event within a generous bound (a missed send fails with context
+    /// at the timeout instead of hanging forever).
+    async fn next_event(
+        receiver: &mut broadcast::Receiver<JobEvent>,
+    ) -> Result<JobEvent, broadcast::error::RecvError> {
+        tokio::time::timeout(Duration::from_secs(5), receiver.recv())
+            .await
+            .expect("lifecycle event within 5s")
+    }
+
+    /// Wire labels are a job's identity on `GET /v1/jobs` and the join key
+    /// of the cancel table: no two kinds may share one. The per-kind labels,
+    /// classes and dispositions are pinned by `tests/cancel_checkpoints.rs`
+    /// and the capabilities golden.
+    #[test]
+    fn kind_labels_are_pairwise_distinct() {
+        let mut labels: Vec<&'static str> = JobKind::ALL.iter().map(|kind| kind.label()).collect();
+        labels.sort_unstable();
+        labels.dedup();
+        assert_eq!(labels.len(), JobKind::ALL.len());
+    }
+
+    /// `to_event` is the payload-free projection of an entry: the cancel
+    /// flag is passed through verbatim, `interruptible` is the entry's own
+    /// registered flag — never the kind's class — and `seq` is a
+    /// placeholder the bus stamps later.
+    #[test]
+    fn to_event_projects_the_entry_verbatim_without_payload() {
+        let event = entry(false).to_event(JobEventType::Finished, true);
+        assert_eq!(event.seq, 0, "placeholder until the bus stamps it");
+        assert_eq!(event.event, JobEventType::Finished);
+        assert_eq!(event.id, "job_projection");
+        assert_eq!(event.kind, "video");
+        assert_eq!(event.model.as_deref(), Some("video:clip"));
+        assert_eq!(event.started_at_ms, 1_700_000_000_000);
+        // The kind promises a checkpoint; the route registered that it
+        // cannot honor one right now. The event reports the route.
+        assert!(!event.interruptible);
+        assert!(event.cancelled);
+        assert!(event.step.is_none());
+        assert!(event.total_steps.is_none());
+        assert!(event.pct.is_none());
+        assert!(event.artifact_id.is_none());
+        assert!(event.sha256.is_none());
+        assert!(event.size_bytes.is_none());
+        assert!(event.artifact_name.is_none());
+        assert!(event.artifact_kind.is_none());
+        assert!(event.artifact_index.is_none());
+        assert!(event.artifact_primary.is_none());
+        assert!(event.annotations.is_none());
+        assert!(event.stage_index.is_none());
+        assert!(event.stage_id.is_none());
+
+        let registered = entry(true).to_event(JobEventType::Registered, false);
+        assert!(registered.interruptible);
+        assert!(!registered.cancelled);
+    }
+
+    /// Every event is stamped by the bus: `publish` overwrites whatever
+    /// `seq` the caller left, returns the assigned number, starts at 0 and
+    /// advances by one per event; subscribers and the replay window only
+    /// ever see the stamped copy.
+    #[test]
+    fn publish_stamps_a_dense_seq_over_the_placeholder_and_returns_it() {
+        let registry = Registry::default();
+        let mut receiver = registry.subscribe();
+        let mut stale = entry(true).to_event(JobEventType::Progress, false);
+        stale.seq = 9_999;
+        assert_eq!(registry.bus.publish(stale), 0);
+        assert_eq!(
+            registry
+                .bus
+                .publish(entry(true).to_event(JobEventType::Result, false)),
+            1
+        );
+        let first = receiver.try_recv().expect("first event");
+        let second = receiver.try_recv().expect("second event");
+        assert_eq!((first.seq, second.seq), (0, 1));
+        // Replay resumes strictly after the cursor: a client that has seen
+        // seq 0 is owed exactly the second stamped event.
+        let replayed = registry.replay_since(0).expect("cursor inside window");
+        let seqs: Vec<u64> = replayed.iter().map(|event| event.seq).collect();
+        assert_eq!(seqs, [1]);
+    }
+
+    /// An idle registry has an empty replay window: any cursor replays to
+    /// nothing instead of reporting a gap, so the first reconnect against
+    /// a fresh process never draws an `events_dropped` frame.
+    #[test]
+    fn replay_since_on_an_idle_bus_is_empty_never_a_gap() {
+        let registry = Registry::default();
+        assert!(registry.replay_since(0).expect("idle").is_empty());
+        assert!(registry.replay_since(u64::MAX).expect("idle").is_empty());
+    }
+
+    /// A live subscriber that falls more than the channel capacity behind
+    /// gets one `Lagged` naming how many events it lost, then resumes from
+    /// the oldest event of the replay window instead of the newest.
+    #[tokio::test]
+    async fn a_subscriber_farther_than_capacity_behind_lags_then_resumes() {
+        const MISSED: u64 = 44;
+        const SENT: usize = EVENT_CHANNEL_CAPACITY + 44;
+        let registry = Registry::default();
+        let mut receiver = registry.subscribe();
+        for _ in 0..SENT {
+            registry
+                .bus
+                .publish(entry(true).to_event(JobEventType::Progress, false));
+        }
+        assert!(matches!(
+            next_event(&mut receiver).await,
+            Err(broadcast::error::RecvError::Lagged(MISSED))
+        ));
+        let resumed = next_event(&mut receiver)
+            .await
+            .expect("resumes from the oldest retained event");
+        assert_eq!(resumed.seq, MISSED);
+        let replayed = registry
+            .replay_since(MISSED)
+            .expect("cursor on the oldest retained event");
+        assert_eq!(
+            replayed.len(),
+            EVENT_CHANNEL_CAPACITY - 1,
+            "the window holds that event and everything younger"
+        );
+        assert_eq!(replayed[0].seq, MISSED + 1);
+    }
+
+    /// A crash in a thread holding the history lock must not wedge the bus:
+    /// publishing and replaying heal the poisoned lock, and the sequence
+    /// carries on from where it stopped.
+    #[test]
+    fn a_poisoned_history_lock_does_not_wedge_the_bus() {
+        let registry = Registry::default();
+        assert_eq!(
+            registry
+                .bus
+                .publish(entry(true).to_event(JobEventType::Registered, false)),
+            0
+        );
+        let bus = &registry.bus;
+        let unwind = catch_unwind(AssertUnwindSafe(|| {
+            let _history = bus.history.lock().expect("history lock");
+            panic!("simulated crash while holding the history lock");
+        }));
+        assert!(unwind.is_err(), "the simulated crash must unwind");
+        assert!(registry.bus.history.lock().is_err(), "the lock is poisoned");
+        assert_eq!(
+            registry
+                .bus
+                .publish(entry(true).to_event(JobEventType::Finished, false)),
+            1
+        );
+        let replayed = registry.replay_since(0).expect("healed");
+        assert_eq!(replayed[0].seq, 1, "the event published after the crash");
+    }
+}

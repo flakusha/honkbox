@@ -178,3 +178,246 @@ impl ExternalJobRecord {
         Ok(to)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The seven legal edges, in grid order. `tests/scheduler_lifecycle.rs`
+    /// walks the same grid through the path-included module.
+    const LEGAL: [(ExternalJobState, ExternalJobState); 7] = [
+        (ExternalJobState::Created, ExternalJobState::Running),
+        (ExternalJobState::Created, ExternalJobState::Cancelled),
+        (ExternalJobState::Running, ExternalJobState::Cancelling),
+        (ExternalJobState::Running, ExternalJobState::Completed),
+        (ExternalJobState::Running, ExternalJobState::Failed),
+        (ExternalJobState::Cancelling, ExternalJobState::Cancelled),
+        (ExternalJobState::Cancelling, ExternalJobState::Failed),
+    ];
+
+    /// Position of a state in `ALL`. No wildcard arm: a new variant is a
+    /// compile error here, never a silently untested state.
+    fn position(state: ExternalJobState) -> usize {
+        match state {
+            ExternalJobState::Created => 0,
+            ExternalJobState::Running => 1,
+            ExternalJobState::Cancelling => 2,
+            ExternalJobState::Completed => 3,
+            ExternalJobState::Failed => 4,
+            ExternalJobState::Cancelled => 5,
+        }
+    }
+
+    /// Reach `state` through legal steps only, so a table test never
+    /// smuggles an illegal transition in through its own fixture.
+    fn record_in(id: &str, state: ExternalJobState) -> ExternalJobRecord {
+        let mut record = ExternalJobRecord::new(id);
+        match state {
+            ExternalJobState::Created => {}
+            ExternalJobState::Cancelled => {
+                record
+                    .transition(ExternalJobState::Cancelled)
+                    .expect("created work can be cancelled");
+            }
+            other => {
+                record
+                    .transition(ExternalJobState::Running)
+                    .expect("created work can start");
+                if other != ExternalJobState::Running {
+                    record.transition(other).expect("running work can advance");
+                }
+            }
+        }
+        assert_eq!(record.state(), state, "fixture must reach {state:?}");
+        record
+    }
+
+    /// What a rejected pair renders.
+    fn illegal_message(id: &str, from: ExternalJobState, to: ExternalJobState) -> String {
+        format!(
+            "job_illegal_transition: job {id} cannot go from {} to {}",
+            from.label(),
+            to.label(),
+        )
+    }
+
+    /// A record starts in `Created`: the honkbox-owned entry exists, no
+    /// external work is admitted, and the phase snapshot reads `queued`.
+    #[test]
+    fn new_record_starts_in_created_owning_its_id() {
+        let record = ExternalJobRecord::new("job_01ARZ3NDEKTSV4RRFFQ69G5FAZ");
+        assert_eq!(record.id, "job_01ARZ3NDEKTSV4RRFFQ69G5FAZ");
+        assert_eq!(record.state(), ExternalJobState::Created);
+        assert_eq!(record.state().phase(), JobPhase::Queued);
+    }
+
+    /// `ALL` is the fixed-order iteration source of every table test: one
+    /// slot per state, in declaration order.
+    #[test]
+    fn all_lists_every_state_once_in_declaration_order() {
+        for (index, state) in ExternalJobState::ALL.iter().enumerate() {
+            assert_eq!(position(*state), index, "{state:?}");
+            assert_eq!(ExternalJobState::ALL[index], *state);
+        }
+        assert_eq!(ExternalJobState::ALL.len(), 6);
+    }
+
+    /// Every state projects onto an existing phase and event — no new wire
+    /// vocabulary. A cancel request and its acknowledgement are different
+    /// states with different phases; both outcomes of finished work share
+    /// one phase and one event.
+    #[test]
+    fn states_project_onto_the_existing_phase_and_event_names() {
+        let cases = [
+            (ExternalJobState::Created, "created", JobPhase::Queued, None),
+            (
+                ExternalJobState::Running,
+                "running",
+                JobPhase::Running,
+                Some("job_registered"),
+            ),
+            (
+                ExternalJobState::Cancelling,
+                "cancelling",
+                JobPhase::CancelRequested,
+                Some("job_cancelled"),
+            ),
+            (
+                ExternalJobState::Completed,
+                "completed",
+                JobPhase::Finished,
+                Some("job_finished"),
+            ),
+            (
+                ExternalJobState::Failed,
+                "failed",
+                JobPhase::Finished,
+                Some("job_finished"),
+            ),
+            (
+                ExternalJobState::Cancelled,
+                "cancelled",
+                JobPhase::Cancelled,
+                Some("job_finished"),
+            ),
+        ];
+        for (state, label, phase, event) in cases {
+            assert_eq!(state.label(), label, "{state:?}");
+            assert_eq!(state.phase(), phase, "{state:?}");
+            assert_eq!(state.event_name(), event, "{state:?}");
+        }
+    }
+
+    /// No state is dead vocabulary: each is reachable from `Created`
+    /// through legal edges only.
+    #[test]
+    fn every_state_is_reachable_from_created_through_legal_edges() {
+        let mut reached = vec![ExternalJobState::Created];
+        let mut frontier = 0;
+        while let Some(&current) = reached.get(frontier) {
+            frontier += 1;
+            for next in ExternalJobState::ALL {
+                let mut probe = record_in("job_reach", current);
+                if probe.transition(next).is_ok() && !reached.contains(&next) {
+                    reached.push(next);
+                }
+            }
+        }
+        assert_eq!(reached.len(), ExternalJobState::ALL.len(), "{reached:?}");
+    }
+
+    /// The whole six-by-six grid: exactly the seven edges above are
+    /// accepted and return the entered state; every other pair is rejected
+    /// with the one named error carrying id, source and target, its message
+    /// names both states, and the record is left untouched.
+    #[test]
+    fn transition_table_accepts_exactly_the_seven_legal_edges() {
+        let mut accepted = Vec::new();
+        for from in ExternalJobState::ALL {
+            for to in ExternalJobState::ALL {
+                let mut record = record_in("job_table", from);
+                let result = record.transition(to);
+                assert_eq!(
+                    result.is_ok(),
+                    LEGAL.contains(&(from, to)),
+                    "{from:?} -> {to:?}"
+                );
+                match result {
+                    Ok(entered) => {
+                        assert_eq!(entered, to);
+                        accepted.push((from, to));
+                    }
+                    Err(err) => {
+                        assert_eq!(
+                            err,
+                            ExternalTransitionError {
+                                id: "job_table".to_owned(),
+                                from: Some(from),
+                                to,
+                            }
+                        );
+                        assert_eq!(err.to_string(), illegal_message("job_table", from, to));
+                        assert_eq!(record.state(), from, "a rejected pair mutated the record");
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            accepted, LEGAL,
+            "the pinned edges, and only those, in grid order"
+        );
+    }
+
+    /// A rejected pair yields the one typed error: the stable code, the
+    /// owning id, the source state and the target. It is a plain error with
+    /// no wrapped source, and the untouched record still accepts a legal
+    /// step afterwards.
+    #[test]
+    fn illegal_pair_is_rejected_with_the_named_error_and_can_be_retried() {
+        let mut record = ExternalJobRecord::new("job_01ARZ3NDEKTSV4RRFFQ69G5FAZ");
+        let err = record
+            .transition(ExternalJobState::Completed)
+            .expect_err("created work cannot complete");
+        assert_eq!(err.code(), "job_illegal_transition");
+        assert_eq!(
+            err,
+            ExternalTransitionError {
+                id: "job_01ARZ3NDEKTSV4RRFFQ69G5FAZ".to_owned(),
+                from: Some(ExternalJobState::Created),
+                to: ExternalJobState::Completed,
+            }
+        );
+        assert_eq!(record.state(), ExternalJobState::Created);
+        let boxed: Box<dyn std::error::Error> = Box::new(err);
+        assert!(boxed.source().is_none());
+        assert_eq!(
+            boxed.to_string(),
+            "job_illegal_transition: job job_01ARZ3NDEKTSV4RRFFQ69G5FAZ cannot go from created to completed"
+        );
+        assert_eq!(
+            record.transition(ExternalJobState::Running),
+            Ok(ExternalJobState::Running)
+        );
+    }
+
+    /// A transition aimed at an id that is not live reports the same code
+    /// with no source state, and its message says so instead of inventing
+    /// one.
+    #[test]
+    fn unknown_id_error_has_no_source_state() {
+        let err = ExternalTransitionError::unknown("job_gone", ExternalJobState::Running);
+        assert_eq!(err.code(), "job_illegal_transition");
+        assert_eq!(
+            err,
+            ExternalTransitionError {
+                id: "job_gone".to_owned(),
+                from: None,
+                to: ExternalJobState::Running,
+            }
+        );
+        assert_eq!(
+            err.to_string(),
+            "job_illegal_transition: no live job job_gone"
+        );
+    }
+}
