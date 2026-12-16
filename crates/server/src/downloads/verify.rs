@@ -95,7 +95,8 @@ pub(crate) fn verify_managed_file(target: &Path) -> Result<VerifyVerdict, Verify
 
 #[cfg(test)]
 mod tests {
-    use super::super::{ARTIFACT_META_SUFFIX, hex_lower, with_suffix, write_artifact_meta};
+    use super::super::artifact_digest::write_artifact_meta;
+    use super::super::{ARTIFACT_META_SUFFIX, hex_lower, with_suffix};
     use super::*;
 
     use std::fs;

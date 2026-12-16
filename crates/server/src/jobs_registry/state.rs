@@ -324,10 +324,15 @@ impl Default for Registry {
 
 #[cfg(test)]
 mod tests {
+    use super::super::external_state::ExternalJobRecord;
     use super::*;
 
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::time::Duration;
+
+    use honkbox_api_types::{JobEvent, JobEventType};
+    use tokio::sync::broadcast;
+    use tokio_util::sync::CancellationToken;
 
     /// A live-shaped entry for projection and bus tests; no registry is
     /// touched. The video kind promises a checkpoint, so only the entry's

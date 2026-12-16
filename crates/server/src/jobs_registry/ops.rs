@@ -345,13 +345,21 @@ fn now_ms() -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::super::external_state::{
+        ExternalJobRecord, ExternalJobState, ExternalTransitionError,
+    };
+    use super::super::state::{
+        ArtifactFrameMeta, CancelOutcome, JobEntry, JobKind, MAX_ARTIFACT_REFS, Registry,
+    };
+    use super::super::video_jobs;
+    use super::now_ms;
 
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
+    use honkbox_api_types::{JobEvent, JobEventType};
     use serde_json::Value;
-
-    use super::video_jobs;
+    use tokio::sync::broadcast;
+    use tokio_util::sync::CancellationToken;
 
     /// Local registry instance (the global one is shared with other tests).
     fn fresh() -> Registry {

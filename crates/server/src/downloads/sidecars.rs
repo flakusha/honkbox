@@ -170,11 +170,14 @@ fn walk_parts(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
 
 #[cfg(test)]
 mod tests {
-    use super::super::state::{Entry, FlightKey};
+    use super::super::resume::Negotiated;
+    use super::super::state::{Entry, FlightKey, Job, META_SUFFIX, PART_SUFFIX, PartMeta};
     use super::*;
 
+    use std::collections::HashSet;
     use std::fs;
     use std::sync::{Arc, Mutex};
+    use std::time::{Duration, SystemTime};
 
     use honkbox_api_types::{
         DownloadKind, DownloadProvider, DownloadRefreshOutcome, DownloadStatus,

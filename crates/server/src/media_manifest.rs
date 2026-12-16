@@ -545,6 +545,10 @@ pub fn write_speech_bundle(
 mod tests {
     use super::*;
 
+    use std::collections::BTreeMap;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
     /// Per-test scratch directory under the system temp dir, removed on drop.
     struct Scratch(PathBuf);
 
