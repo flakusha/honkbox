@@ -86,7 +86,11 @@ for line in cfg.splitlines():
 const FAKE_FFMPEG: &str = r#"#!/usr/bin/env python3
 import sys
 from pathlib import Path
-Path(sys.argv[-1]).write_bytes(b"RIFF\x24\x00\x00\x00WEBPVP8 fake")
+a = sys.argv[1:]
+# A `--version` probe has no output path: never write a file named after a flag.
+if a and a[-1].startswith("-"):
+    raise SystemExit(0)
+Path(a[-1]).write_bytes(b"RIFF\x24\x00\x00\x00WEBPVP8 fake")
 "#;
 
 struct Fixture {
