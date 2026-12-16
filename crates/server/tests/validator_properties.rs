@@ -413,7 +413,7 @@ static DOWNLOADS_APP: LazyLock<Arc<AppConfig>> = LazyLock::new(|| {
     let mut config = base_config(Vec::new(), None);
     config.downloads = Arc::new(
         downloads::DownloadManager::new(Some(
-            std::env::temp_dir().join(format!("honkbox-downloads-fixture-{}", std::process::id())),
+            honkbox_residency::tmp_root().join(format!("downloads-fixture-{}", std::process::id())),
         ))
         .expect("download manager"),
     );

@@ -12,10 +12,7 @@ const PIN: &str = "0123456789abcdef0123456789abcdef01234567";
 const LICENSE_OK: &str = "approved: spike-only, non-commercial (product-licenses s1)";
 
 fn dir(tag: &str) -> PathBuf {
-    let path = std::env::temp_dir().join(format!("honkbox-idol-{}-{tag}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&path);
-    std::fs::create_dir_all(&path).expect("create dir");
-    path
+    honkbox_residency::scratch_dir(&format!("idol-{tag}")).expect("create dir")
 }
 
 fn make_exe(path: &Path, body: &str) {

@@ -37,11 +37,13 @@ pub(crate) fn host_supported() -> bool {
     cfg!(unix)
 }
 
-/// The deterministic per-job work dir under the OS temp dir: the page PNG
-/// is named by the job id, so a retry reuses the same place and a crash
-/// leaves a `honkbox-`-prefixed leftover rather than a random one.
+/// The deterministic per-job work dir under the honkbox tmp bucket
+/// (`<tmp>/honkbox/ocr-tesseract/<job id>`): the page PNG is named by the
+/// job id, so a retry reuses the same place. Never age-swept.
 pub(crate) fn work_dir(job_id: &str) -> PathBuf {
-    std::env::temp_dir().join(format!("honkbox-ocr-tesseract-{job_id}"))
+    honkbox_residency::tmp_root()
+        .join("ocr-tesseract")
+        .join(job_id)
 }
 
 /// Per-page run limits the supervisor enforces.

@@ -8,7 +8,6 @@
 use std::fmt;
 use std::fs;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use honkbox_residency::ResourceKind;
 use serde::{Deserialize, Serialize};
@@ -20,9 +19,6 @@ use super::supervisor::{self, Spec, Termination};
 
 /// Stable marker: a rank error with this prefix is a capability gap (501).
 pub(super) const UNAVAILABLE_PREFIX: &str = "python sidecar unavailable: ";
-
-/// Makes per-job temp dirs unique inside one nanosecond tick.
-static JOB_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// A capability gap, named for the `/v1/capabilities` row that gates it.
 fn unavailable(detail: impl fmt::Display) -> String {
@@ -74,17 +70,8 @@ pub(super) async fn rank(query: &str, texts: &[String], model: &str) -> Result<V
 
 /// Create a fresh, private directory for this one call.
 fn job_dir() -> Result<PathBuf, String> {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|err| format!("system clock is behind the epoch: {err}"))?
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "honkbox-sidecar-{}-{nanos}-{}",
-        std::process::id(),
-        JOB_SEQ.fetch_add(1, Ordering::Relaxed)
-    ));
-    fs::create_dir(&dir).map_err(|err| format!("cannot create sidecar job dir: {err}"))?;
-    Ok(dir)
+    honkbox_residency::scratch_dir("python-sidecar")
+        .map_err(|err| format!("cannot create sidecar job dir: {err}"))
 }
 
 /// Write the job, run the child under the supervisor on the blocking pool

@@ -190,14 +190,15 @@ impl SpillFile {
     /// spill the host cannot back is a named failure, never a silent
     /// truncate.
     pub fn create(label: &str) -> Result<Self, super::LlmError> {
-        let mut path = std::env::temp_dir();
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
-        path.push(format!(
-            "honkbox-kv-spill-{}-{label}-{nanos}.bin",
-            std::process::id()
-        ));
+        let path = honkbox_residency::bucket_dir("kv-spill")
+            .map_err(|e| super::LlmError::Load(format!("KV spill bucket cannot be created: {e}")))?
+            .join(format!(
+                "kv-spill-{}-{label}-{nanos}.bin",
+                std::process::id()
+            ));
         std::fs::File::create(&path).map_err(|e| {
             super::LlmError::Load(format!(
                 "KV spill file {} cannot be created: {e}",

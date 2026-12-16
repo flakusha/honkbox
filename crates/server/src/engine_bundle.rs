@@ -321,13 +321,8 @@ mod tests {
         EngineBundleGlb, EngineBundleTexture, EngineTextureColorspace as Colorspace,
         EngineTextureRole as Role,
     };
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    static BUNDLE_SEQ: AtomicU64 = AtomicU64::new(0);
-
     fn scratch_dir() -> PathBuf {
-        let id = BUNDLE_SEQ.fetch_add(1, Ordering::SeqCst);
-        std::env::temp_dir().join(format!("honkbox-engine-bundle-{}-{id}", std::process::id()))
+        honkbox_residency::scratch_dir("engine-bundle").expect("scratch dir")
     }
 
     /// Minimal valid GLB: 12-byte header + one space-padded JSON chunk.

@@ -12,11 +12,13 @@ pub(crate) struct Scratch {
 impl Scratch {
     pub(crate) fn new(name: &str) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
-        let path = std::env::temp_dir().join(format!(
-            "honkbox-fixture-{}-{}-{name}.gguf",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
+        let path = honkbox_residency::bucket_dir("ash-fixture")
+            .expect("fixture bucket")
+            .join(format!(
+                "{}-{}-{name}.gguf",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
         Self { path }
     }
 }

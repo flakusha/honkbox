@@ -117,11 +117,9 @@ pub(crate) async fn post_shader_validate(body: Result<ShaderValidateRequest, Str
         return invalid("filename must be a plain file name without path separators".to_owned());
     }
 
-    let dir = std::env::temp_dir().join(format!(
-        "honkbox-shader-validate-{}-{}",
-        std::process::id(),
-        ulid::Ulid::new()
-    ));
+    let dir = honkbox_residency::tmp_root()
+        .join("shader-validate")
+        .join(format!("{}-{}", std::process::id(), ulid::Ulid::new()));
     let shader_path = dir.join(&filename);
     let shader = req.shader;
     let staged = tokio::task::spawn_blocking(move || {

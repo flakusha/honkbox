@@ -1,10 +1,8 @@
 use super::*;
 use salvo::http::ResBody;
-use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::Mutex;
 
 static ENV_LOCK: Mutex<()> = Mutex::const_new(());
-static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
 
 /// Restores the env override even when a test panics; the lock is held
 /// separately by the test for its whole body.
@@ -17,13 +15,7 @@ impl Drop for EnvRestore {
 }
 
 fn scratch(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "honkbox-shader-route-{}-{}-{tag}",
-        std::process::id(),
-        NEXT_DIR.fetch_add(1, Ordering::Relaxed)
-    ));
-    std::fs::create_dir_all(&dir).expect("scratch dir");
-    dir
+    honkbox_residency::scratch_dir(&format!("shader-route-{tag}")).expect("scratch dir")
 }
 
 #[cfg(unix)]

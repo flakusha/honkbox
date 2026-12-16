@@ -28,6 +28,10 @@
 //! Init scope: a single in-process GPU pool (`try_reserve`/drop, NO fake GPU
 //! math). Tier detection and measured VRAM sizes arrive later; workers never
 //! touch this crate.
+//!
+//! One exception to the "no I/O" rule: [`tmp`] owns the machine-temp path
+//! policy every crate shares — it is the only dependency-free crate all of
+//! them can reach.
 
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
@@ -39,11 +43,13 @@ mod device;
 mod memory_demand;
 mod multi_lease;
 mod replacement;
+mod tmp;
 pub use audio_contention::{
     AudioContentionPolicy, AudioWorkload, ContentionOutcome, ContentionWaiter,
     WorkloadContentionStats,
 };
 pub use replacement::{LeaseSubject, ReplacementDiagnostic, effective_other_vram};
+pub use tmp::{bucket_dir, scratch_dir, tmp_root};
 
 pub use device::{DeviceAffinity, DeviceDemand, DeviceId, DeviceSlot, DeviceSlotSnapshot};
 pub use memory_demand::{DemandSource, MemoryDemand};

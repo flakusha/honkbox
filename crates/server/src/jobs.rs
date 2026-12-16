@@ -3,8 +3,8 @@
 //! Layout per image job dir: `final_00.{png,jpg,webp}`, `final_00.json`,
 //! and the unsigned `c2pa_manifest.json`. Every file lands via `<name>.part` +
 //! best-effort fsync + rename; `*.part` leftovers are swept by `gc_jobs`
-//! at server startup (plus stray `$TMPDIR/honkbox-*.png` scratch files
-//! from sd-cpp).
+//! at server startup (plus stale scratch PNGs in the honkbox tmp `sd-*`
+//! buckets).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -1419,11 +1419,11 @@ fn sync_directory(_dir: &Path) -> Result<(), String> {
 ///
 /// Removes: job dirs whose mtime is older than `max_age`; then, oldest
 /// first, job dirs until the total bundle size is under `max_bytes`; stray
-/// `*.part` files left by a crash mid-write; and stale
-/// `$TMPDIR/honkbox-*.png` files (the sd-cpp decode scratch template
-/// `honkbox-{pid}-{seed}-{nanos}.png`) older than `max_age`. Never fails:
+/// `*.part` files left by a crash mid-write; and stale scratch PNGs in the
+/// honkbox tmp `sd-decode` / `sd-control` buckets (sd-cpp decode output and
+/// the staged `ControlNet` image) older than `max_age`. Never fails:
 /// problems log at `warn!` and GC continues; removals log at `debug!`.
-/// `jobs_root: None` (unresolvable data dir) still sweeps the temp dir.
+/// `jobs_root: None` (unresolvable data dir) still sweeps the temp buckets.
 pub fn gc_jobs(jobs_root: Option<&Path>, max_age: Duration, max_bytes: u64) {
     if let Some(root) = jobs_root {
         gc_dir(root, max_age, max_bytes);
@@ -1526,33 +1526,37 @@ fn sweep_parts_in(dir: &Path) {
     }
 }
 
-/// Remove stale `$TMPDIR/honkbox-*.png` scratch files (sd-cpp decode output
-/// template `honkbox-{pid}-{seed}-{nanos}.png`) older than `max_age`.
+/// Remove stale scratch PNGs in the honkbox tmp `sd-decode` / `sd-control`
+/// buckets (sd-cpp decode output plus the staged `ControlNet` image) older
+/// than `max_age`.
 fn sweep_stale_temp_pngs(max_age: Duration, now: SystemTime) {
-    let Ok(entries) = fs::read_dir(std::env::temp_dir()) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        let is_scratch =
-            name.starts_with("honkbox-") && name.ends_with(".png") && entry.path().is_file();
-        if !is_scratch {
+    for bucket in ["sd-decode", "sd-control"] {
+        let Ok(entries) = fs::read_dir(honkbox_residency::tmp_root().join(bucket)) else {
             continue;
-        }
-        let meta = entry.metadata();
-        let bytes = meta.as_ref().map_or(0, std::fs::Metadata::len);
-        let mtime = meta
-            .and_then(|meta| meta.modified())
-            .unwrap_or(SystemTime::UNIX_EPOCH);
-        if now.duration_since(mtime).unwrap_or(Duration::ZERO) <= max_age {
-            continue;
-        }
-        if let Err(e) = fs::remove_file(entry.path()) {
-            warn!("gc: cannot remove {}: {e}", entry.path().display());
-        } else {
-            debug!("gc: swept stale temp png {}", entry.path().display());
-            note_gc_reclaim(GcReason::TempSweep, bytes);
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file()
+                || !path
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
+            {
+                continue;
+            }
+            let meta = entry.metadata();
+            let bytes = meta.as_ref().map_or(0, std::fs::Metadata::len);
+            let mtime = meta
+                .and_then(|meta| meta.modified())
+                .unwrap_or(SystemTime::UNIX_EPOCH);
+            if now.duration_since(mtime).unwrap_or(Duration::ZERO) <= max_age {
+                continue;
+            }
+            if let Err(e) = fs::remove_file(&path) {
+                warn!("gc: cannot remove {}: {e}", path.display());
+            } else {
+                debug!("gc: swept stale temp png {}", path.display());
+                note_gc_reclaim(GcReason::TempSweep, bytes);
+            }
         }
     }
 }

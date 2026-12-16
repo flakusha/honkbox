@@ -24,6 +24,8 @@ sha2 = { workspace = true }
 # subprocess chain runs on `spawn_blocking` so it never occupies a runtime
 # worker. The workspace pin already carries macros + rt-multi-thread.
 tokio = { workspace = true }
+# Shared machine-temp path policy (`honkbox_residency::tmp`); zero deps.
+honkbox-residency = { workspace = true }
 
 [dev-dependencies]
 # `#[tokio::test]` runtime for the async probes (workspace pin already

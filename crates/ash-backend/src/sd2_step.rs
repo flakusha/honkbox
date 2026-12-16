@@ -117,11 +117,13 @@ fn fixture() -> Fixture {
         .duration_since(UNIX_EPOCH)
         .expect("clock")
         .as_nanos();
-    let path = std::env::temp_dir().join(format!(
-        "honkbox-ash-sd2-step-{}-{}-{stamp}.safetensors",
-        std::process::id(),
-        TEMP_SEQ.fetch_add(1, Ordering::Relaxed)
-    ));
+    let path = honkbox_residency::bucket_dir("ash-sd2-step")
+        .expect("sd2 step bucket")
+        .join(format!(
+            "{}-{}-{stamp}.safetensors",
+            std::process::id(),
+            TEMP_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
     std::fs::write(&path, bytes).expect("write fixture");
     Fixture {
         map: CheckpointMap::read(&path).expect("map"),

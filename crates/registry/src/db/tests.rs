@@ -6,9 +6,8 @@ use crate::{CatalogEntry, ModelKind};
 use std::path::PathBuf;
 
 fn temp_dir(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("honkbox-db-test-{}-{tag}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("create tempdir");
-    dir
+    honkbox_residency::bucket_dir(&format!("db-test-{}-{tag}", std::process::id()))
+        .expect("create tempdir")
 }
 
 fn temp_db(tag: &str) -> PathBuf {

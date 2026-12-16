@@ -21,13 +21,9 @@ mod identity;
 #[path = "swap_tests_identity/residency.rs"]
 mod residency;
 
-/// Unique scratch dir per test: the command line sets `TMPDIR` to the
-/// worktree's `.tmp/`, so `std::env::temp_dir()` lands there.
+/// Unique scratch dir per test, under the honkbox temp root.
 fn scratch(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("honkbox-swap-id-{tag}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).expect("scratch dir created");
-    dir
+    honkbox_residency::scratch_dir(&format!("swap-id-{tag}")).expect("scratch dir created")
 }
 
 fn write_file(path: &PathBuf, bytes: &[u8]) {

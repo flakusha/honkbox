@@ -304,7 +304,7 @@ pub(crate) enum GcReason {
     SizeCap,
     /// Crash-leftover `*.part` file.
     PartSweep,
-    /// Stale `$TMPDIR/honkbox-*.png` scratch file.
+    /// Stale scratch PNG in a honkbox tmp `sd-*` bucket.
     TempSweep,
 }
 

@@ -114,12 +114,14 @@ mod tests {
     fn probe(header: &GgufHeader) -> GgufMetadata {
         static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "honkbox-kv-guidance-{}-{}-{}.gguf",
-            std::process::id(),
-            header.kvs.len(),
-            seq
-        ));
+        let path = honkbox_residency::bucket_dir("kv-guidance")
+            .expect("kv guidance bucket")
+            .join(format!(
+                "{}-{}-{}.gguf",
+                std::process::id(),
+                header.kvs.len(),
+                seq
+            ));
         std::fs::write(&path, header.bytes()).expect("write fixture");
         let metadata = crate::probe_model_file(&path);
         std::fs::remove_file(&path).ok();

@@ -525,10 +525,7 @@ mod tests {
     static FLUSHED: Mutex<Option<PathBuf>> = Mutex::new(None);
 
     fn scratch(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("honkbox-fetch-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("scratch dir created");
-        dir
+        honkbox_residency::scratch_dir(&format!("fetch-{tag}")).expect("scratch dir created")
     }
 
     #[allow(clippy::unnecessary_wraps)]

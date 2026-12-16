@@ -284,8 +284,8 @@ fn probe(cfg: &Config) -> Result<(), String> {
             return Err(format!("missing pinned CLI file {}", file.display()));
         }
     }
-    let dir = std::env::temp_dir().join(format!("honkbox-fizgig-probe-{}", std::process::id()));
-    fs::create_dir_all(&dir).map_err(|e| format!("cannot create probe dir: {e}"))?;
+    let dir = honkbox_residency::scratch_dir("fizgig-probe")
+        .map_err(|e| format!("cannot create probe dir: {e}"))?;
     let spec = supervisor::Spec::new(
         &python,
         [train_py.display().to_string(), "--help".to_owned()],

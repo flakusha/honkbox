@@ -736,13 +736,7 @@ mod tests {
         assert_eq!(timeline["frame_count"], 2);
         assert_eq!(timeline["fps"], 24);
         assert_eq!(timeline["audio"]["sample_rate"], 32000);
-        let dir = std::env::temp_dir().join(format!(
-            "honkbox-video-evidence-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos()),
-        ));
+        let dir = honkbox_residency::scratch_dir("video-evidence").expect("scratch");
         let paths = clip
             .write_evidence(&dir, &valid, "a lantern")
             .expect("evidence");

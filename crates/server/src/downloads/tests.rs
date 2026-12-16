@@ -11,13 +11,9 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-/// Unique scratch dir per test: the command line sets `TMPDIR` to the
-/// worktree's `.tmp/`, so `std::env::temp_dir()` lands there.
+/// Unique scratch dir per test, under the honkbox temp root.
 fn scratch_dir(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("honkbox-downloads-{tag}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).expect("scratch dir created");
-    dir
+    honkbox_residency::scratch_dir(&format!("downloads-{tag}")).expect("scratch dir created")
 }
 
 fn write_model(path: &Path, bytes: &[u8]) {

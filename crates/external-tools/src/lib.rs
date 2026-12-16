@@ -62,13 +62,14 @@ pub use blender_assets::{
     AssetArtifact, AssetError, AssetJob, AssetManifest, AssetSource, AssetStage, BakeArtifact,
     BakeContract, BakeManifest, BakeMap, BakeSettings, BakeTarget, BakeType, BakeView, MeshFormat,
     Primitive, ProgressEvent, RECIPE_VERSION, RecipeFiles, build_bake_manifest, build_manifest,
-    plan_bake, prepare, recipe_bake_pass, recipe_sha256, run as run_asset_job, scratch_dir,
-    structured_error, write_bake_manifest,
+    plan_bake, prepare, recipe_bake_pass, recipe_sha256, run as run_asset_job, structured_error,
+    write_bake_manifest,
 };
 pub use critique::{
     CRITIQUE_SCHEMA, CritiqueError, CritiqueV1, EnginePins, RenderRef, RenderSet, apply_edits,
     validate_sidecar,
 };
+pub use honkbox_residency::{bucket_dir, scratch_dir, tmp_root};
 pub use lod::{
     Decimation, LOD_MANIFEST_VERSION, LodError, LodLevel, LodSet, MAX_LEVELS, ValidatedLodSet,
     canonical_json as lod_canonical_json, level_name, split_file_name, split_level_name,

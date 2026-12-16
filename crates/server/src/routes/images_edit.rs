@@ -567,14 +567,22 @@ pub(crate) async fn post_images_edits(
     let token = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
-    let init_path = std::env::temp_dir().join(format!(
-        "honkbox-edit-init-{}-{token}.png",
-        std::process::id()
-    ));
-    let mask_path = std::env::temp_dir().join(format!(
-        "honkbox-edit-mask-{}-{token}.png",
-        std::process::id()
-    ));
+    let bucket = match honkbox_residency::bucket_dir("images-edit") {
+        Ok(dir) => dir,
+        Err(err) => {
+            drop(lease);
+            return with_job_id(
+                openai_error_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to stage input image: {err}"),
+                    Some("staging_failed"),
+                ),
+                job.id(),
+            );
+        }
+    };
+    let init_path = bucket.join(format!("edit-init-{}-{token}.png", std::process::id()));
+    let mask_path = bucket.join(format!("edit-mask-{}-{token}.png", std::process::id()));
     let staged_mask = edit.mask.is_some();
     let staging = match tokio::fs::write(&init_path, &image_bytes).await {
         Ok(()) => match edit.mask.as_ref() {

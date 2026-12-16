@@ -37,12 +37,12 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::{ColorSpace, MapRole};
+use crate::{ColorSpace, MapRole, scratch_dir};
 
 /// The recipe script, embedded so a job needs no script file on disk.
 const RECIPE: &str = include_str!("blender_asset.py");
@@ -479,7 +479,8 @@ pub fn run(
         AssetError::Failed(format!("cannot create {}: {e}", job.output_dir.display()))
     })?;
 
-    let scratch = scratch_dir("blender-asset")?;
+    let scratch = scratch_dir("blender-asset")
+        .map_err(|e| AssetError::Failed(format!("cannot create scratch dir: {e}")))?;
     let outcome = run_recipe(job, blender_bin, timeout, cancel, &scratch);
     let _ = std::fs::remove_dir_all(&scratch);
     let (manifest, bake) = outcome?;
@@ -982,77 +983,6 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), AssetError> {
         .map_err(|e| AssetError::Failed(format!("cannot sync {}: {e}", part.display())))?;
     std::fs::rename(&part, path)
         .map_err(|e| AssetError::Failed(format!("cannot rename into {}: {e}", path.display())))
-}
-
-/// Machine-temp root for honkbox scratch: `$HONKBOX_TMP_ROOT` (or
-/// `$LOOP_LORE_TMP_ROOT`) when set and non-blank, else the process temp
-/// dir, with the `honkbox` app folder below it. Never a bare entry
-/// directly under the temp dir.
-fn tmp_root() -> PathBuf {
-    let base = std::env::var("HONKBOX_TMP_ROOT")
-        .ok()
-        .filter(|v| !v.trim().is_empty())
-        .or_else(|| {
-            std::env::var("LOOP_LORE_TMP_ROOT")
-                .ok()
-                .filter(|v| !v.trim().is_empty())
-        })
-        .map_or_else(std::env::temp_dir, PathBuf::from);
-    base.join("honkbox")
-}
-
-/// A unique scratch directory: `<root>/<subsystem>/<pid>-<nanos>`.
-///
-/// `subsystem` is one path segment (`blender-asset`, `bake`, `ext-addons`,
-/// `jobs-gc`, `jobs-recipe`, `log-rotate`, `log-base`, ...). The parents are
-/// created with mode `0700`; the leaf uses `create_dir` (fail-if-exists,
-/// a few nanos retries) so two processes can never share it. The caller
-/// owns cleanup.
-pub fn scratch_dir(subsystem: &str) -> Result<PathBuf, AssetError> {
-    let root = tmp_root();
-    let parent = root.join(subsystem);
-    std::fs::create_dir_all(&parent)
-        .map_err(|e| AssetError::Failed(format!("cannot create {}: {e}", parent.display())))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::Permissions::from_mode(0o700);
-        let _ = std::fs::set_permissions(&root, mode.clone());
-        let _ = std::fs::set_permissions(&parent, mode);
-    }
-    let pid = std::process::id();
-    for attempt in 0..8u32 {
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |elapsed| elapsed.as_nanos());
-        let leaf = if attempt == 0 {
-            format!("{pid}-{stamp}")
-        } else {
-            format!("{pid}-{stamp}-{attempt}")
-        };
-        let dir = parent.join(leaf);
-        match std::fs::create_dir(&dir) {
-            Ok(()) => {
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
-                }
-                return Ok(dir);
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(e) => {
-                return Err(AssetError::Failed(format!(
-                    "cannot create {}: {e}",
-                    dir.display()
-                )));
-            }
-        }
-    }
-    Err(AssetError::Failed(format!(
-        "cannot pick a unique name under {}",
-        parent.display()
-    )))
 }
 
 /// The progress events the recipe printed on stdout.

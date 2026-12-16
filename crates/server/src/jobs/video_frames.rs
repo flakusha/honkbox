@@ -371,7 +371,7 @@ mod tests {
         let (init, _) = gradient_png();
         assert!(render_cpu_frames(&init, 5, 11, &cancelled).is_err());
         let png = encode_frames_png(std::slice::from_ref(&init)).expect("encode");
-        let dir = std::env::temp_dir();
+        let dir = honkbox_residency::scratch_dir("video-frames").expect("scratch");
         assert!(
             write_video_bundle_into(&dir, &png, b"{}", &cancelled).is_err(),
             "cancelled commit writes nothing itself"
@@ -404,14 +404,7 @@ mod tests {
         let png = encode_frames_png(&frames).expect("encode");
         let sidecar = sidecar_json(&build_sidecar(&validate_job(&job()).expect("valid"), "sha"))
             .expect("sidecar");
-        let dir = std::env::temp_dir().join(format!(
-            "honkbox-video-frames-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos()),
-        ));
-        std::fs::create_dir_all(&dir).expect("scratch");
+        let dir = honkbox_residency::scratch_dir("video-frames").expect("scratch");
         let names = write_video_bundle_into(&dir, &png, &sidecar, &live).expect("bundle");
         assert_eq!(names.len(), 5);
         assert_eq!(names[0], "frame_00.png");
@@ -438,7 +431,7 @@ mod tests {
     #[test]
     fn empty_sequence_is_refused() {
         let live = AtomicBool::new(false);
-        let dir = std::env::temp_dir();
+        let dir = honkbox_residency::scratch_dir("video-frames").expect("scratch");
         assert!(write_video_bundle_into(&dir, &[], b"{}", &live).is_err());
     }
 }

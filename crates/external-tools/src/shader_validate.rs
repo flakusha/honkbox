@@ -129,16 +129,9 @@ fn validate_godot(
     const PROJECT: &str = "config_version=5\n\n[application]\nconfig/name=\"ShaderProbe\"\n";
     const SCRIPT: &str = "extends SceneTree\n\nfunc _init():\n\tvar source = load(\"res://shader.gdshader\")\n\tvar shader = RenderingServer.shader_create()\n\tRenderingServer.shader_set_code(shader, source.code)\n\tRenderingServer.free_rid(shader)\n\tquit()\n";
 
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_nanos());
-    let project = std::env::temp_dir().join(format!(
-        "honkbox-godot-shader-{}-{stamp}",
-        std::process::id()
-    ));
+    let project = honkbox_residency::scratch_dir("godot-shader")
+        .map_err(|err| Unavailable::ProbeFailed(format!("stage godot project: {err}")))?;
     let result = (|| {
-        std::fs::create_dir_all(&project)
-            .map_err(|err| Unavailable::ProbeFailed(format!("stage godot project: {err}")))?;
         std::fs::copy(shader, project.join("shader.gdshader"))
             .map_err(|err| Unavailable::ProbeFailed(format!("stage godot shader: {err}")))?;
         std::fs::write(project.join("project.godot"), PROJECT)

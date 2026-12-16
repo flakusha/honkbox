@@ -810,14 +810,16 @@ fn stage_control(
             weights.display()
         )));
     }
-    let path = std::env::temp_dir().join(format!(
-        "honkbox-control-{}-{}-{}.png",
-        std::process::id(),
-        req.seed,
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos()),
-    ));
+    let path = honkbox_residency::bucket_dir("sd-control")
+        .map_err(|e| SdError::Backend(e.to_string()))?
+        .join(format!(
+            "control-{}-{}-{}.png",
+            std::process::id(),
+            req.seed,
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos()),
+        ));
     std::fs::write(&path, png).map_err(|e| SdError::Backend(e.to_string()))?;
     model.control_net(weights.to_path_buf());
     config.control_image(path.clone());
@@ -971,14 +973,16 @@ impl SdPipeline for SdCppPipeline {
             return Err(SdError::Cancelled);
         }
         // Unique temp PNG: pid + nanos, so concurrent generates never collide.
-        let out = std::env::temp_dir().join(format!(
-            "honkbox-{}-{}-{}.png",
-            std::process::id(),
-            req.seed,
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos()),
-        ));
+        let out = honkbox_residency::bucket_dir("sd-decode")
+            .map_err(|e| SdError::Backend(e.to_string()))?
+            .join(format!(
+                "decode-{}-{}-{}.png",
+                std::process::id(),
+                req.seed,
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_nanos()),
+            ));
         let mut config = ConfigBuilder::default();
         config
             .prompt(req.prompt.clone())

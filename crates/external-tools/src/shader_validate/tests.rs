@@ -132,7 +132,7 @@ fn godot_validation_is_headless() {
     assert!(
         lines
             .get(2)
-            .is_some_and(|path| path.contains("honkbox-godot-shader-")),
+            .is_some_and(|path| path.contains("godot-shader")),
         "{lines:?}"
     );
     assert_eq!(lines.get(3), Some(&"--script"));

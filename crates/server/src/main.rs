@@ -134,7 +134,7 @@ enum Command {
     /// Synthesize text to wav; writes `--out`, prints a JSON summary.
     Synthesize(SynthesizeArgs),
     /// Run job-bundle GC once: expire old bundles, enforce the size cap,
-    /// sweep `*.part` and stale OS-temp `honkbox-*.png` leftovers.
+    /// sweep `*.part` and stale scratch PNGs in the honkbox tmp `sd-*` buckets.
     Gc {
         /// Age (seconds) past which job bundles and temp files are removed.
         #[arg(long, default_value_t = GC_TTL_SECS)]
