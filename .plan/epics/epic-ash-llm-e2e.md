@@ -77,3 +77,21 @@ Per-ticket commands (`cargo test -p honkbox-llm-worker`,
 GPU gates via `--include-ignored` with local fixture
 (`HONKBOX_ASH_QWEN35_MODEL`), then `bun run ci`. No CI downloads; `.tmp/`
 scratch only.
+
+## Landed state (2026-12-16)
+
+Re-checked against `feat/ash-vulkan-codegen-2026-12-16` @ `63ddd768` (branch
+not finalized/pushed at note time):
+
+- `AshLlmPipeline` loads a `qwen35` GGUF; `Session` runs GPU body projections
+  (`decode_chunk_gpu`/`decode_token_gpu`) with a cached `PreparedMatMul` lm-head
+  (`llm.rs:183`, `:199`, `:236`). Commits `ca1b9763`, `63ddd768` on top of
+  `9ba8614b`, `af27234e`.
+- qwen4 twins (prefill, block decode, QSA, MTP) are public and parity-tested,
+  but `llm.rs` only declares the module (`llm.rs:38`) and has no qwen4
+  pipeline, so no qwen4 request reaches the product.
+- Gates on `63ddd768`: 643 passed / 8 ignored ash-llm tests; 59 integration
+  tests on a real Vulkan device; clippy `-D warnings` and rustfmt 0.
+- Still open: real 9B/real-checkpoint decode (no operator weights or reference
+  here), calibrated KLD/token agreement, bench/soak on the operator GPU, and
+  the host-side ops (attention core, GDN scan, norms/RoPE/gating, sampler).

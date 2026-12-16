@@ -114,5 +114,19 @@ The reference manifest must name its generator command, source/build pin, artifa
 
 Qwen3.6-35B-A3B MoE routing, Qwen3.8-27B execution, MTP/speculative decoding, vision/video/projectors, audio, 122B-class models, CPU-expert offload, expert streaming, multi-GPU, production token sampling/chat routes, new GGUF/tokenizer/cache/residency/registry mechanisms, automatic downloads/conversion, bundled weights/tokenizers, quality/throughput/VRAM claims or public Ash availability.
 
+## Landed state (2026-12-16)
+
+Re-checked against `feat/ash-vulkan-codegen-2026-12-16` @ `63ddd768`:
+
+- The GPU prefill twin `prefill_gpu` (`llm/qwen35.rs:1238`) and the
+  `Qwen35DenseState` GPU decode paths (`llm/qwen35/decode.rs:132`, `:160`) are
+  landed and parity-tested against the CPU oracle (`llm/qwen35/tests.rs:1087`).
+- `Session` body decode now dispatches GPU projections and the lm-head is a
+  cached `PreparedMatMul` (commits `ca1b9763`, `63ddd768`).
+- Boxes at lines 84-86 stay unchecked: no 9B manifest gate was run, no real
+  artifact was executed, and this lane did not verify the no-real-weights CI
+  claim. `ssm_norm` remains unimplemented (no symbol under
+  `crates/ash-backend/src/llm/`).
+
 
 git issue: bd565cd

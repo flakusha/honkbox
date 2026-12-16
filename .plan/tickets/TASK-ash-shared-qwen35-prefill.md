@@ -1,6 +1,6 @@
 # TASK: Shared Qwen3.5 `tokens -> [T,D]` prefill for image conditioners
 
-Status: in progress (2026-11-29; producer, MOSS consumption, manifest-bound 4096 width, opt-in fixture, caller-weighted text projection and synthetic `SdPipeline` adapter landed; pinned operator weights/reference and real Base/SFT gate remain)
+Status: in progress (2026-12-16 re-check: shared prefill producer live in `llm/qwen35.rs` as CPU `prefill` (:1227) and GPU `prefill_gpu` (:1238) twins, consumed by `moss_pipeline.rs:136` via `moss_conditioning::condition_with_qwen_prefill` (:319), GPU twin parity-tested at `llm/qwen35/tests.rs:1087`; pinned operator weights/reference and real Base/SFT gate remain)
 Priority: P1
 Epic: epic-llm-expansion
 Owner: ash-modern-model-path (user authorized LLM work in this worktree)
@@ -80,6 +80,15 @@ zero findings in changed file. `93fdcbe` added `MossSdPipeline`, a synthetic
 `SdPipeline` adapter validating manifest geometry, Qwen geometry, projection
 shape and caller-supplied weights before generation. Remaining: pinned operator
 weights/reference and the real Base/SFT gate.
+
+## Progress 2026-12-16
+
+Re-checked in `tree/feat-ash-vulkan-codegen-2026-12-16` @ `63ddd768`:
+`Qwen35DenseWeights::prefill` (`llm/qwen35.rs:1227`) and its GPU twin
+`prefill_gpu` (:1238) exist, and the MOSS path consumes the shared producer
+(`moss_conditioning.rs:319` -> `moss_pipeline.rs:136`). The GPU twin has a
+CPU-oracle parity test (`llm/qwen35/tests.rs:1087`). No pinned operator
+weights/reference and no real Base/SFT generation were run; those remain open.
 
 
 git issue: be7c936

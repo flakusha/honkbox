@@ -141,3 +141,26 @@ run budget exhausted.
   --features ash-llm qwen35` (40 passed, 1 ignored), `cargo check` and scoped
   `cargo clippy -D warnings` 0 errors, `cargo fmt --check` 0. Not verified on real
   Qwen3.5 weights (no model download); `ssm_norm` remains unimplemented.
+
+## Landed state (2026-12-16)
+
+Re-checked against `feat/ash-vulkan-codegen-2026-12-16` @ `63ddd768` (branch not
+finalized/pushed at note time):
+
+- Commits `9ba8614b` (scan-derived SPIR-V list + unicode table regen),
+  `af27234e` (GPU lm-head for `ash-llm`, whisper patch 2201), `ca1b9763`
+  (dense-projection GPU twins + cached lm-head) and `63ddd768` (`Session` body
+  decode on GPU projections).
+- `AshLlmPipeline` loads a `qwen35` GGUF only. `Session` runs
+  `decode_chunk_gpu`/`decode_token_gpu` through a device-bound `MatMul`
+  (`llm.rs:199`, `:236`), and the lm-head is a cached `PreparedMatMul`
+  (`llm.rs:25`, `:183`).
+- Gates on `63ddd768`: `cargo test --features ash-llm` 643 passed / 8 ignored;
+  the three integration harnesses 59 passed on a real Vulkan device; clippy
+  `-D warnings` and rustfmt 0.
+- Still host-side in the decode path: embedding gather, rms_norm/qk_norm, RoPE,
+  sigmoid gating/beta, attention masking + softmax + KV expansion, GDN
+  delta-rule scan/short-conv/state bookkeeping, residual adds, sampler.
+- Still open and unmeasured: the real Qwen3.5-9B Q4_K_M leg (the line 24 box
+  stays unchecked), and `ssm_norm` still has no symbol under
+  `crates/ash-backend/src/llm/`.
