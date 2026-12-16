@@ -91,22 +91,18 @@ missing_errors_doc = "allow"
 missing_panics_doc = "allow"
 must_use_candidate = "allow"
 
-# Profiles: dev stays Cargo default (opt-level 0, fast incremental rebuilds).
-# Deferred (add only when measured): fat LTO (when thin-LTO gains plateau and slower links affordable);
-# codegen-units = 1 (when single-digit % runtime beats link parallelism); panic = "abort"
-# (when binary size/panic-unwind cost measured and abort acceptable); custom profiles
-# e.g. dist/release-fast (when a second release tradeoff is actually used);
-# per-package overrides (when one crate provably needs different opts).
-# `dev-opt` is the opt-in profile for usable inference speed from a dev
-# build: same as dev but with optimized dependencies. Default `dev` stays
-# O0 — taxing every debug build with O3 codegen slowed iteration for code
-# paths that never run models. NOTE: neither profile speeds up the C/C++
-# backends. stable-diffusion.cpp (vendor/diffusion-rs), llama.cpp
-# (llama-cpp-sys), whisper.cpp (whisper-rs) and ONNX Runtime (ort) are
-# cmake/foreign builds — their optimization is governed by their own build
-# flags (vendor_patches / vendor.manifest.toml and .cargo/config.toml env),
-# not by Rust opt-level. Pair with `--no-default-features` for the fastest
-# iteration (CPU-only, no Vulkan/cmake shader builds).
+# Profiles: `dev` keeps opt-level 0 + incremental; debug is line-tables-only for
+# faster links/smaller artifacts (backtraces keep file:line). `dev-opt` optimizes
+# dependencies only (usable local inference without taxing every rebuild).
+# `release` is the default distribution build (thin LTO, debuginfo stripped).
+# `release-lto` is the max-runtime install build (fat LTO, 1 CGU, symbols stripped).
+# NOTE: Rust profile settings do NOT speed up C/C++ backends (sd.cpp/llama.cpp/
+# whisper.cpp/ONNX Runtime); those follow vendor_patches/.cargo/config.toml flags.
+# Pair dev builds with `--no-default-features` for fastest CPU-only iteration.
+[profile.dev]
+# Line tables keep panic/backtrace locations; full var-info debug data is dropped.
+debug = "line-tables-only"
+
 [profile.dev-opt]
 inherits = "dev"
 [profile.dev-opt.package."*"]
@@ -115,6 +111,13 @@ opt-level = 2
 [profile.release]
 strip = "debuginfo"
 lto = "thin"
+
+# Install/maximum-runtime profile: slower link, faster/smaller binary.
+[profile.release-lto]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
 
 # Pin bump: sd.cpp master-1104 (5dcfa79) vendored in-repo (local-first; no upstream remote) + Rust FFI port to the new C ABI.
 # Deterministic llama.cpp CMake configuration read by the vendored

@@ -6,9 +6,12 @@ const vite = Bun.spawn(["vite", "--port", "5173", "packages/web-ui"], {
   stdio: ["inherit", "inherit", "inherit"],
 });
 
-const server = Bun.spawn(["cargo", "watch", "-x", "run -p honkbox-server -- serve --dev"], {
-  stdio: ["inherit", "inherit", "inherit"],
-});
+const server = Bun.spawn(
+  ["cargo", "watch", "-x", "run --locked -p honkbox-server -- serve --dev"],
+  {
+    stdio: ["inherit", "inherit", "inherit"],
+  },
+);
 
 function shutdown(): void {
   vite.kill();

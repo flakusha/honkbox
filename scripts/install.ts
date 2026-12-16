@@ -1,10 +1,11 @@
-// User-level install for honkbox: build the release binary, place it under
+// User-level install for honkbox: build the selected profile, place it under
 // $XDG_DATA_HOME/honkbox/bin, and link ~/.local/bin/honkbox to it.
 // On Windows the symlink is attempted first; on failure it warns and copies.
 // Runtime state stays in the XDG state dir; this script never writes there.
 //
 // Usage: bun scripts/install.ts [--prefix DIR] [--bindir DIR] [--dry-run]
 //                              [--no-build] [--force]
+//                              [--profile release|release-lto|dev-opt|pgo]
 
 import {
   chmodSync,
@@ -28,9 +29,25 @@ import type { InferValue } from "@optique/core/parser";
 import { option } from "@optique/core/primitives";
 import { string } from "@optique/core/valueparser";
 import { dryRunFlag, runCli } from "./lib/cli";
+import { pgoMergedProfile } from "./pgo";
 
 const ROOT = join(import.meta.dir, "..");
 const BIN = process.platform === "win32" ? "honkbox.exe" : "honkbox";
+
+export type BuildProfile = "release" | "release-lto" | "dev-opt" | "pgo";
+
+const BUILD_PROFILES: Record<BuildProfile, { cargoProfile: string; features: string[]; }> = {
+  "release": { cargoProfile: "release", features: ["release"] },
+  "release-lto": { cargoProfile: "release-lto", features: ["release"] },
+  "dev-opt": { cargoProfile: "dev-opt", features: [] },
+  "pgo": { cargoProfile: "release-lto", features: ["release"] },
+};
+
+export function parseBuildProfile(value: string): BuildProfile {
+  if (value in BUILD_PROFILES) return value as BuildProfile;
+  const names = Object.keys(BUILD_PROFILES).join("|");
+  throw new Error(`install: --profile must be one of ${names} (got ${value})`);
+}
 const COPY_MARKER = ".honkbox-link-copy";
 
 export interface Layout {
@@ -113,13 +130,17 @@ export function layoutFromArgs(
   return { layout, dryRun: args.dryRun };
 }
 
-/** Where cargo puts the release binary (honours CARGO_TARGET_DIR). */
-export function releaseBinary(root: string, env: NodeJS.ProcessEnv): string {
+/** Where cargo puts the built binary (honours CARGO_TARGET_DIR and profile). */
+export function releaseBinary(
+  root: string,
+  env: NodeJS.ProcessEnv,
+  profile: BuildProfile = "release",
+): string {
   const target = env.CARGO_TARGET_DIR
     ? resolve(root, env.CARGO_TARGET_DIR)
     : join(root, "target");
-
-  return join(target, "release", BIN);
+  const dir = BUILD_PROFILES[profile].cargoProfile;
+  return join(target, dir, BIN);
 }
 
 /** Runtime state path, reported for visibility; never created by the installer. */
@@ -224,20 +245,56 @@ export function installFiles(layout: Layout, source: string, opts: FileOptions =
   createCommandLink(layout, opts);
 }
 
-async function run(args: string[], cwd: string): Promise<void> {
-  const proc = Bun.spawn(args, { cwd, stdout: "inherit", stderr: "inherit" });
+async function run(
+  args: string[],
+  cwd: string,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<void> {
+  const proc = Bun.spawn(args, { cwd, env, stdout: "inherit", stderr: "inherit" });
   const code = await proc.exited;
   if (code !== 0) {
     throw new Error(`install: ${args.join(" ")} failed (exit ${code})`);
   }
 }
 
-/** Same order as the CI release job: vendor sync, web assets, release binary. */
-export async function buildRelease(root: string = ROOT): Promise<void> {
+/** Same order as the CI release job: vendor sync, web assets, server binary. */
+export async function buildServer(
+  profile: BuildProfile = "release",
+  root: string = ROOT,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<void> {
   const bun = process.execPath;
-  await run([bun, "scripts/vendor-patches.ts", "sync"], root);
-  await run([bun, "run", "build:web"], root);
-  await run([bun, "run", "build:release"], root);
+  await run([bun, "scripts/vendor-patches.ts", "sync"], root, env);
+  await run([bun, "run", "build:web"], root, env);
+  const { cargoProfile, features } = BUILD_PROFILES[profile];
+  const cargoArgs = [
+    "cargo",
+    "build",
+    "--profile",
+    cargoProfile,
+    "--locked",
+    "-p",
+    "honkbox-server",
+  ];
+  if (features.length > 0) cargoArgs.push("--features", features.join(","));
+  const buildEnv = { ...env };
+  if (profile === "pgo") {
+    const merged = pgoMergedProfile(env);
+    if (!existsSync(merged)) {
+      throw new Error(
+        `install: PGO merged profile missing: ${merged} (run bun run pgo:gen, run a representative workload, then bun run pgo:merge)`,
+      );
+    }
+    const base = env.RUSTFLAGS?.trim();
+    const flag = `-Cprofile-use=${merged}`;
+    buildEnv.RUSTFLAGS = base ? `${base} ${flag}` : flag;
+  }
+  await run(cargoArgs, root, buildEnv);
+}
+
+/** Backward-compat alias (release profile). */
+export async function buildRelease(root: string = ROOT): Promise<void> {
+  await buildServer("release", root);
 }
 
 function isManagedCopy(layout: Layout, marker: string): boolean {
@@ -293,11 +350,17 @@ export async function main(): Promise<void> {
       layoutOptions,
       object({
         noBuild: option("--no-build", {
-          description: message`Skip building the release binary.`,
+          description: message`Skip building the server binary.`,
         }),
         force: option("--force", {
           description: message`Overwrite foreign links and symlinked binaries.`,
         }),
+        profile: optional(
+          option("--profile", string(), {
+            description:
+              message`Build profile: release|release-lto|dev-opt|pgo (default: release).`,
+          }),
+        ),
       }),
     ),
     { programName: "bun scripts/install.ts" },
@@ -306,14 +369,17 @@ export async function main(): Promise<void> {
   const { layout, dryRun } = layoutFromArgs(args, process.env);
   const build = !args.noBuild;
   const force = args.force;
+  const profile = parseBuildProfile(args.profile ?? "release");
 
   if (build && !dryRun) {
-    await buildRelease();
+    await buildServer(profile, ROOT, process.env);
   } else {
-    console.log(build ? "[dry-run] would build the release binary" : "skipping build (--no-build)");
+    console.log(
+      build ? `[dry-run] would build (${profile} profile)` : "skipping build (--no-build)",
+    );
   }
 
-  const source = releaseBinary(ROOT, process.env);
+  const source = releaseBinary(ROOT, process.env, profile);
   installFiles(layout, source, { dryRun, force });
   if (!dryRun) {
     console.log(`installed ${layout.binary}`);

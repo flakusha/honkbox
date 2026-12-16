@@ -119,33 +119,13 @@ build with the feature but no model answers a named 503
 (`diarization_unavailable`) — never an empty turn list. The capability
 document lists the family under `features.audio_cpp.diarization`.
 
-## Slot contention
-
-STT (`/v1/audio/transcriptions`, `/v1/audio/translations`, streaming
-`/v1/audio/diarize`) and TTS (`/v1/audio/speech`) reserve capacity in the
-same resource-ledger kind as chat LLM requests (`kind="llm"`, one GPU
-slot). Whoever arrives first holds the lease for the whole request.
-
-A request that arrives while the slot is busy waits up to
-`[server] queue_wait_secs` for it to free (depth-1 queue: one waiter per
-kind, ordering is best-effort — a fresh arrival can still win the slot on
-its fast path). A waiting client therefore observes latency, not an
-error. Any further concurrent request gets the immediate 429
-`gpu_slot_busy` envelope with a `Retry-After` hint, and a waiter past its
-bound gets 429 `queue_timeout`; a configured demand that can never fit
-the `[ledger]` budgets answers 503 instead.
-
-Contention is observable in `GET /metrics`:
-`honkbox_audio_admission_wait_seconds{route}` histograms the time each
-audio route spent from admission start to the lease grant (the four
-`/v1/audio/*` routes above), and the ledger exporter renders the
-kind-level view as `honkbox_ledger_queue_wait_seconds{kind="llm"}`.
-
 ## Release feature flags
 
 
-`bun run install:local` builds the server with Cargo feature `release`
-(`ocr-ocrs` + `audio-vad` + `audio-cpp` + `llm-vulkan`), while
+`bun run install:local` builds the server with the `release` Cargo profile and
+Cargo feature `release` (`ocr-ocrs` + `audio-vad` + `audio-cpp` + `llm-vulkan`)
+by default (`--profile release-lto` / `pgo` keep the same feature set with a
+different build profile; see [local install](configuration.md#local-install)), while
 `llm-vision`, `vulkan`, and `barcode` remain default-on. A successful release build reports these
 compile-time `/v1/capabilities` flags as true:
 
