@@ -116,10 +116,10 @@ const FIXTURES: [&str; 6] = [
 /// 429 (same pattern as `completions.rs`/`embeddings.rs`).
 static SLOT_LOCK: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(|| tokio::sync::Mutex::new(()));
 
-/// SLOT_LOCK plus the shared test-ledger lock: the idol/admission suites
+/// `SLOT_LOCK` plus the shared test-ledger lock: the idol/admission suites
 /// reconfigure the process-global ledger capacities, so a slot holder must
 /// exclude them too. Lock order (see `admission::TEST_LEDGER_LOCK`):
-/// SLOT_LOCK first, the ledger lock second.
+/// `SLOT_LOCK` first, the ledger lock second.
 async fn slot_and_ledger() -> (
     tokio::sync::MutexGuard<'static, ()>,
     std::sync::MutexGuard<'static, ()>,
