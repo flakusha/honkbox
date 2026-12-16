@@ -169,7 +169,7 @@ impl<'a> DecoderOps<'a> {
 }
 
 /// RMSNorm through `ops`, with the host oracle when no pipeline is supplied.
-fn rms_norm_with(
+pub(crate) fn rms_norm_with(
     values: &[f32],
     out: &mut [f32],
     rows: usize,
@@ -188,7 +188,7 @@ fn rms_norm_with(
 }
 
 /// Per-head QK norm through `ops`, with the host oracle when absent.
-fn qk_norm_with(
+pub(crate) fn qk_norm_with(
     values: &[f32],
     out: &mut [f32],
     rows: usize,
@@ -208,7 +208,7 @@ fn qk_norm_with(
 }
 
 /// Half-split RoPE for one position through `ops`.
-fn rope_with(
+pub(crate) fn rope_with(
     values: &[f32],
     out: &mut [f32],
     heads: usize,
@@ -228,7 +228,7 @@ fn rope_with(
 }
 
 /// Causal short convolution through `ops`, with the host oracle when absent.
-fn short_conv_with(
+pub(crate) fn short_conv_with(
     values: &[f32],
     weights: &[f32],
     rows: usize,
@@ -237,13 +237,27 @@ fn short_conv_with(
     kernel: usize,
     ops: &DecoderOps<'_>,
 ) -> Result<Vec<f32>, VkError> {
-    match ops.short_conv {
-        Some(gpu) => gpu.run(values, weights, rows, channels, time, kernel),
-        None => {
-            let mut out = vec![0.0; values.len()];
-            short_conv(values, &mut out, weights, rows, channels, time, kernel)?;
-            Ok(out)
-        }
+    if let Some(gpu) = ops.short_conv {
+        gpu.run(values, weights, rows, channels, time, kernel)
+    } else {
+        let mut out = vec![0.0; values.len()];
+        short_conv(values, &mut out, weights, rows, channels, time, kernel)?;
+        Ok(out)
+    }
+}
+
+/// SwiGLU through `ops`, with the host oracle when absent.
+pub(crate) fn swiglu_with(
+    gate: &[f32],
+    up: &[f32],
+    ops: &DecoderOps<'_>,
+) -> Result<Vec<f32>, VkError> {
+    if let Some(gpu) = ops.swiglu {
+        gpu.run(gate, up)
+    } else {
+        let mut out = vec![0.0; gate.len()];
+        swiglu(gate, up, &mut out)?;
+        Ok(out)
     }
 }
 
@@ -1351,27 +1365,23 @@ fn apply_ffn_with(
         projection,
     )?;
     projection.run_into(normed, &layer.gate_up, gate_up, rows, hidden, width)?;
-    match projection.swiglu {
-        None => {
-            for row in 0..rows {
-                let start = row * width;
-                let gate = &gate_up[start..start + ffn];
-                let up = &gate_up[start + ffn..start + width];
-                swiglu(gate, up, &mut activated[row * ffn..(row + 1) * ffn])?;
-            }
+    if projection.swiglu.is_none() {
+        for row in 0..rows {
+            let start = row * width;
+            let gate = &gate_up[start..start + ffn];
+            let up = &gate_up[start + ffn..start + width];
+            swiglu(gate, up, &mut activated[row * ffn..(row + 1) * ffn])?;
         }
-        Some(gpu) => {
-            // SwiGLU is elementwise: gather the interleaved halves, dispatch once.
-            let mut gates = vec![0.0; rows * ffn];
-            let mut ups = vec![0.0; rows * ffn];
-            for row in 0..rows {
-                let start = row * width;
-                gates[row * ffn..(row + 1) * ffn].copy_from_slice(&gate_up[start..start + ffn]);
-                ups[row * ffn..(row + 1) * ffn]
-                    .copy_from_slice(&gate_up[start + ffn..start + width]);
-            }
-            activated.copy_from_slice(&gpu.run(&gates, &ups)?);
+    } else {
+        // SwiGLU is elementwise: gather the interleaved halves, dispatch once.
+        let mut gates = vec![0.0; rows * ffn];
+        let mut ups = vec![0.0; rows * ffn];
+        for row in 0..rows {
+            let start = row * width;
+            gates[row * ffn..(row + 1) * ffn].copy_from_slice(&gate_up[start..start + ffn]);
+            ups[row * ffn..(row + 1) * ffn].copy_from_slice(&gate_up[start + ffn..start + width]);
         }
+        activated.copy_from_slice(&swiglu_with(&gates, &ups, projection)?);
     }
     projection.run_into(activated, &layer.down, down, rows, ffn, hidden)?;
     for (value, delta) in x.iter_mut().zip(down.iter()) {

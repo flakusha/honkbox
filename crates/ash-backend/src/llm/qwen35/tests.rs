@@ -1,4 +1,5 @@
 use super::*;
+use crate::decoder_ops_gpu::{RmsNorm, Rope, ShortConv, SwiGlu};
 use crate::device::VulkanDevice;
 use crate::matmul::MatMul;
 use std::sync::Arc;
@@ -1057,6 +1058,44 @@ fn qwen35_gdn_conv_window_uses_kernel_taps_in_order() {
     assert_eq!(out, [0.0, 100.0, 210.0, 321.0]);
 }
 
+struct GpuPipelines {
+    matmul: MatMul,
+    rms_norm: RmsNorm,
+    rope: Rope,
+    swiglu: SwiGlu,
+    short_conv: ShortConv,
+}
+
+impl GpuPipelines {
+    fn new(device: &Arc<VulkanDevice>) -> Self {
+        Self {
+            matmul: MatMul::new(Arc::clone(device)).expect("matmul pipeline"),
+            rms_norm: RmsNorm::new(Arc::clone(device)).expect("rms pipeline"),
+            rope: Rope::new(Arc::clone(device)).expect("rope pipeline"),
+            swiglu: SwiGlu::new(Arc::clone(device)).expect("swiglu pipeline"),
+            short_conv: ShortConv::new(Arc::clone(device)).expect("short conv pipeline"),
+        }
+    }
+
+    fn ops(&self) -> DecoderOps<'_> {
+        DecoderOps::device(
+            &self.matmul,
+            &self.rms_norm,
+            &self.rope,
+            &self.swiglu,
+            &self.short_conv,
+        )
+    }
+}
+
+fn gpu_pipelines() -> Option<GpuPipelines> {
+    match VulkanDevice::headless() {
+        Ok(device) => Some(GpuPipelines::new(&Arc::new(device))),
+        Err(VkError::Loader(_) | VkError::NoDevices | VkError::NoComputeQueue) => None,
+        Err(error) => panic!("vulkan api failed: {error:?}"),
+    }
+}
+
 fn gpu_matmul() -> Option<MatMul> {
     match VulkanDevice::headless() {
         Ok(device) => Some(MatMul::new(Arc::new(device)).expect("matmul pipeline")),
@@ -1156,7 +1195,7 @@ fn qwen35_gpu_ffn_matches_cpu_reference() {
     let hidden = geometry.hidden;
     let ffn = geometry.ffn_width;
     let source = values(rows * hidden, 22);
-    let run = |projection: &Projection<'_>| {
+    let run = |projection: &DecoderOps<'_>| {
         let mut x = source.clone();
         let mut normed = vec![0.0; rows * hidden];
         let mut gate_up = vec![0.0; rows * 2 * ffn];
@@ -1176,8 +1215,8 @@ fn qwen35_gpu_ffn_matches_cpu_reference() {
         .expect("ffn");
         x
     };
-    let cpu = run(&Projection::Cpu);
-    let gpu = run(&Projection::Gpu(&matmul));
+    let cpu = run(&DecoderOps::cpu());
+    let gpu = run(&DecoderOps::matmul(&matmul));
     assert_close(&gpu, &cpu, "ffn");
 }
 
@@ -1206,4 +1245,28 @@ fn qwen35_gpu_dense_decode_matches_cpu_reference() {
         .expect("gpu token");
     assert_close(&actual, &expected, "dense decode token");
     assert_eq!(gpu.len(), cpu.len());
+}
+
+#[test]
+fn qwen35_gpu_decoder_ops_match_cpu_reference() {
+    let Some(gpu) = gpu_pipelines() else { return };
+    let ops = gpu.ops();
+    let geometry = geometry();
+    let weights = dense_weights();
+    let tokens = [1, 2, 3];
+    let valid = [true; 3];
+    let expected = prefill(&tokens, &valid, &geometry, &weights).expect("cpu prefill");
+    let actual = prefill_with(&tokens, &valid, &geometry, &weights, &ops).expect("device prefill");
+    assert_close(&actual, &expected, "prefill decoder ops");
+
+    let cancel = RequestCancel::new();
+    let mut cpu = Qwen35DenseState::new(&geometry, &weights).expect("state");
+    let mut device = Qwen35DenseState::new(&geometry, &weights).expect("state");
+    let expected = cpu
+        .decode_chunk(&tokens, &valid, &geometry, &weights, &cancel)
+        .expect("cpu chunk");
+    let actual = device
+        .decode_chunk_device(&tokens, &valid, &geometry, &weights, &ops, &cancel)
+        .expect("device chunk");
+    assert_close(&actual, &expected, "decode chunk decoder ops");
 }
