@@ -273,6 +273,13 @@ pub(super) async fn execute_image_op(
         .iter()
         .flat_map(|input| crate::jobs::image_metadata::png_source_annotations(&input.raw))
         .collect();
+    // The raw SVG source for the bundle (`source.svg`): the first admitted
+    // svg input's exact bytes, hashed into `ops.json`. `None` for batches
+    // without an SVG input (matting is PNG-only, so never carries one).
+    let svg_source: Option<Vec<u8>> = admitted
+        .iter()
+        .find(|input| input.row.name == "svg")
+        .map(|input| input.raw.clone());
     let (units, input_records) = if let Some(url) = matting_url {
         // Matting bypasses the blocking pool: the sidecar is an async HTTP
         // call per input (cancel honored BETWEEN inputs, like the CPU path).
@@ -312,6 +319,7 @@ pub(super) async fn execute_image_op(
             format,
             jpeg_quality,
             preserve_color_profile: req.preserve_color_profile,
+            resolution: req.resolution,
         };
         let work = tokio::task::spawn_blocking(move || {
             run_image_op_units(
@@ -414,6 +422,7 @@ pub(super) async fn execute_image_op(
             &byte_refs,
             &master_records,
             jpeg_quality,
+            svg_source.as_deref(),
             elapsed_ms,
         )
         .and_then(|dir| {

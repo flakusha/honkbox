@@ -34,6 +34,8 @@ pub(super) struct OutputSpec {
     pub(super) jpeg_quality: Option<u8>,
     /// The explicit opt-in: carry an input's RGB ICC profile into its output.
     pub(super) preserve_color_profile: bool,
+    /// Explicit SVG rasterization resolution (`None` = natural viewport).
+    pub(super) resolution: Option<honkbox_api_types::ImageOpResolution>,
 }
 
 impl OutputSpec {
@@ -47,6 +49,7 @@ impl OutputSpec {
             format,
             jpeg_quality,
             preserve_color_profile: false,
+            resolution: None,
         }
     }
 }

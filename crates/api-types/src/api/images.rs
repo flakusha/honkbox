@@ -505,6 +505,25 @@ pub struct ImageOpArtifact {
     pub index: u32,
 }
 
+/// Explicit rasterization resolution for a vector (`svg`) input
+/// (`TASK-svg-artifact-validation`). The SVG geometry is re-rendered at
+/// exactly this many pixels per edge — scaled from the natural viewport at
+/// render time, never resampled from rasterized pixels — so the same source
+/// and resolution always produce byte-identical output (the deterministic
+/// preview contract). Each edge is clamped to the route's existing
+/// `[1, 8192]` edge bound; a resolution whose pixel area then exceeds the
+/// `svg` row's pixel budget is still a named 400, never downscaled.
+/// Ignored for flat-raster inputs; omitted (the default) keeps the natural
+/// viewport and byte-identical behavior for every existing request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ImageOpResolution {
+    /// Target width in pixels; values outside `[1, 8192]` are clamped.
+    pub width: u32,
+    /// Target height in pixels; values outside `[1, 8192]` are clamped.
+    pub height: u32,
+}
+
 /// `POST /v1/image-ops` request (epic-editor-integration). Bounds are
 /// reject-not-clamp everywhere: unknown fields (`deny_unknown_fields`),
 /// out-of-range params, oversized batches, and malformed inputs are named
@@ -566,6 +585,11 @@ pub struct ImageOpRequest {
     /// sidecar's own PNG, never re-encoded here.
     #[serde(default)]
     pub preserve_color_profile: bool,
+    /// Optional rasterization resolution for a vector (`svg`) input (see
+    /// [`ImageOpResolution`]); omitted keeps the natural viewport. Ignored
+    /// for flat-raster inputs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<ImageOpResolution>,
 }
 
 /// One produced image in the `POST /v1/image-ops` response.

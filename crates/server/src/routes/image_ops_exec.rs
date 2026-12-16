@@ -3,13 +3,14 @@
 
 use std::path::Path;
 
-use honkbox_api_types::{ImageOpCommand, ImageOpInput};
+use honkbox_api_types::{ImageOpCommand, ImageOpInput, ImageOpResolution};
 use image::ImageDecoder;
 use salvo::http::StatusCode;
 
 use super::image_ops_dedup::{ImageOpSettled, sha256_hex};
 use super::image_ops_limits::{
-    RASTER_FALLBACK_MAX_PIXELS, image_decode_limits, ora_read_limits, svg_read_limits,
+    IMAGE_OP_MAX_EDGE, RASTER_FALLBACK_MAX_PIXELS, image_decode_limits, ora_read_limits,
+    svg_read_limits,
 };
 use super::image_ops_meta::{ColorProfile, OutputSpec};
 use super::image_ops_params::{decode_data_uri, read_artifact};
@@ -290,6 +291,7 @@ pub(super) fn check_admitted_container(
 /// limits come from the sniffed registry row.
 pub(super) fn decode_admitted_input(
     admitted: &AdmittedOpInput,
+    svg_resolution: Option<(u32, u32)>,
 ) -> Result<image::DynamicImage, ImageOpWorkError> {
     let bad = |message: String| ImageOpWorkError::Bad {
         message,
@@ -299,11 +301,13 @@ pub(super) fn decode_admitted_input(
         return decode_exr(&admitted.raw);
     }
     match admitted.row.kind {
-        crate::formats::FormatKind::Svg => {
-            crate::svg::rasterize_svg(&admitted.raw, &svg_read_limits(admitted.row))
-                .map(crate::raster::RasterImage::into_dynamic_image)
-                .map_err(|e| bad(format!("cannot rasterize svg: {e}")))
-        }
+        crate::formats::FormatKind::Svg => crate::svg::rasterize_svg(
+            &admitted.raw,
+            &svg_read_limits(admitted.row),
+            svg_resolution,
+        )
+        .map(crate::raster::RasterImage::into_dynamic_image)
+        .map_err(|e| bad(format!("cannot rasterize svg: {e}"))),
         crate::formats::FormatKind::Ora => {
             crate::ora::flatten_ora(&admitted.raw, &ora_read_limits(admitted.row))
                 .map(crate::raster::RasterImage::into_dynamic_image)
@@ -485,13 +489,22 @@ pub(super) fn run_image_op_units(
 ) -> Result<(Vec<ImageOpUnitOutput>, Vec<crate::jobs::OpsInputRecord>), ImageOpWorkError> {
     let mut outputs = Vec::with_capacity(inputs.len());
     let mut records = Vec::with_capacity(inputs.len());
+    // The explicit SVG rasterization resolution, clamped to the resize
+    // edge cap; `None` keeps the natural viewport. Pixel-budget breaches
+    // stay a named 400 from the rasterizer itself.
+    let svg_resolution = output.resolution.map(|r| {
+        (
+            r.width.clamp(1, IMAGE_OP_MAX_EDGE),
+            r.height.clamp(1, IMAGE_OP_MAX_EDGE),
+        )
+    });
     for (i, admitted) in inputs.iter().enumerate() {
         // Cooperative cancellation (NEW-3 contract): honored BETWEEN units;
         // the unit in flight always completes.
         if token.is_cancelled() {
             return Err(ImageOpWorkError::Cancelled { completed: i });
         }
-        let decoded = decode_admitted_input(admitted)?;
+        let decoded = decode_admitted_input(admitted, svg_resolution)?;
         let exr_preview = if admitted.row.name == "exr" {
             Some(exr_preview_png(&decoded)?)
         } else {

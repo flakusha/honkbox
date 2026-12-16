@@ -159,8 +159,25 @@ pub(crate) fn validate_svg(bytes: &[u8], limits: &SvgLimits) -> Result<SvgDocume
 ///
 /// Returns [`SvgError`] when the document is rejected by the validation or
 /// when the renderer cannot produce the raster.
-pub(crate) fn rasterize_svg(bytes: &[u8], limits: &SvgLimits) -> Result<RasterImage, SvgError> {
+pub(crate) fn rasterize_svg(
+    bytes: &[u8],
+    limits: &SvgLimits,
+    resolution: Option<(u32, u32)>,
+) -> Result<RasterImage, SvgError> {
     let (text, document) = inspect(bytes, limits)?;
+
+    // The explicit resolution overrides the natural viewport (the caller
+    // has already clamped each edge to its bound); the pixel budget still
+    // applies to the RENDER size, so an oversized resolution is the same
+    // named rejection as an oversized viewport.
+    let (width, height) = resolution.unwrap_or((document.width, document.height));
+    let pixels = u64::from(width) * u64::from(height);
+    if pixels > limits.max_pixels {
+        return Err(SvgError::RasterTooLarge {
+            limit: limits.max_pixels,
+            found: pixels,
+        });
+    }
 
     let tree =
         resvg::usvg::Tree::from_str(text, &resvg::usvg::Options::default()).map_err(|err| {
@@ -169,19 +186,24 @@ pub(crate) fn rasterize_svg(bytes: &[u8], limits: &SvgLimits) -> Result<RasterIm
             }
         })?;
 
-    let mut pixmap = tiny_skia::Pixmap::new(document.width, document.height).ok_or_else(|| {
-        SvgError::RasterFailed {
-            detail: format!(
-                "a {}x{} raster could not be allocated",
-                document.width, document.height
-            ),
-        }
-    })?;
-    resvg::render(&tree, tiny_skia::Transform::default(), &mut pixmap.as_mut());
+    let mut pixmap =
+        tiny_skia::Pixmap::new(width, height).ok_or_else(|| SvgError::RasterFailed {
+            detail: format!("a {width}x{height} raster could not be allocated"),
+        })?;
+    // The vector geometry is scaled from the natural viewport at render
+    // time — never resampled from rasterized pixels — so the same source
+    // and resolution are byte-identical (deterministic-preview contract).
+    let scale_x = f32::from(width) / f32::from(document.width);
+    let scale_y = f32::from(height) / f32::from(document.height);
+    resvg::render(
+        &tree,
+        tiny_skia::Transform::from_scale(scale_x, scale_y),
+        &mut pixmap.as_mut(),
+    );
 
     Ok(RasterImage {
-        width: document.width,
-        height: document.height,
+        width,
+        height,
         pixels: straight_alpha(pixmap.data()),
     })
 }

@@ -1001,6 +1001,10 @@ pub struct OpsBundleInputs {
 /// attempts, outcome), `run.log`, and `manifest.json` LAST. A bundle whose
 /// manifest is missing is never a published result. `result.ora` and its
 /// `ora.json` sidecar are additive: the flat outputs keep their exact bytes.
+/// A raw SVG source (`source.svg`, when the batch rasterized one) is the
+/// same kind of additive payload: written BEFORE the manifest and pointed
+/// to from `ops.json` (`svg.file`/`svg.sha256`), so the published bundle
+/// always carries the exact bytes its sidecar hashes.
 ///
 /// Optional per-unit lossless PNG master for an image-ops bundle.
 #[derive(Debug, Default, Clone, Copy)]
@@ -1203,6 +1207,7 @@ pub fn write_ops_bundle(
         output_bytes,
         &[],
         None,
+        None,
         elapsed_ms,
     )
 }
@@ -1215,6 +1220,7 @@ pub fn write_ops_bundle_with_masters(
     output_bytes: &[&[u8]],
     masters: &[OpsMasterRecord<'_>],
     jpeg_quality: Option<u8>,
+    svg_source: Option<&[u8]>,
     elapsed_ms: u64,
 ) -> Result<PathBuf, String> {
     // F4: never let ops.json claim outputs that were not written. Check
@@ -1248,6 +1254,15 @@ pub fn write_ops_bundle_with_masters(
             "layers": &ora.layers,
         })
     });
+    // The raw SVG source sidecar (`source.svg`), when the batch rasterized
+    // one: hashed here, written below BEFORE the manifest.
+    let svg_sidecar = svg_source.map(|svg| {
+        serde_json::json!({
+            "file": "source.svg",
+            "sha256": media_manifest::sha256_hex(svg),
+            "bytes": svg.len(),
+        })
+    });
     let dir = data_dir.join("jobs").join(ulid::Ulid::new().to_string());
     fs::create_dir_all(&dir)
         .map_err(|e| format!("cannot create job dir {}: {e}", dir.display()))?;
@@ -1274,6 +1289,7 @@ pub fn write_ops_bundle_with_masters(
         "annotations": inputs.annotations,
         "outputs": outputs,
         "ora": ora_sidecar,
+        "svg": svg_sidecar,
         "determinism_profile": honkbox_api_types::DeterminismProfile::Contract.label(),
         "seed": serde_json::Value::Null,
         "tool": tool,
@@ -1301,6 +1317,9 @@ pub fn write_ops_bundle_with_masters(
     }
     if let Some(ora) = &ora {
         write_atomic(&dir, "result.ora", &ora.bytes)?;
+    }
+    if let Some(svg) = svg_source {
+        write_atomic(&dir, "source.svg", svg)?;
     }
     write_atomic(
         &dir,

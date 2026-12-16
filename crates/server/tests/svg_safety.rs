@@ -57,8 +57,9 @@ fn valid_svg_reports_its_viewport() {
 #[test]
 fn rasterizes_a_valid_svg_deterministically() {
     let source = svg_source(40, 20);
-    let first = svg::rasterize_svg(source.as_bytes(), &limits()).expect("the SVG rasterizes");
-    let second = svg::rasterize_svg(source.as_bytes(), &limits()).expect("the SVG rasterizes");
+    let first = svg::rasterize_svg(source.as_bytes(), &limits(), None).expect("the SVG rasterizes");
+    let second =
+        svg::rasterize_svg(source.as_bytes(), &limits(), None).expect("the SVG rasterizes");
     assert_eq!(first.width, 40);
     assert_eq!(first.height, 20);
     assert_eq!(first.pixels.len(), 40 * 20 * 4);
