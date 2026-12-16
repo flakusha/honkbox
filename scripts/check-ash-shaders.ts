@@ -17,7 +17,7 @@ const onDisk = readdirSync(SHADERS_DIR)
 
 const included = [
   ...readFileSync(COMPUTE, "utf8").matchAll(/OUT_DIR"\), "\/([a-z0-9_]+)\.spv/g),
-].map((match) => match[1]);
+].flatMap((match) => (match[1] ? [match[1]] : []));
 
 const uniqueIncluded = [...new Set(included)].sort();
 
