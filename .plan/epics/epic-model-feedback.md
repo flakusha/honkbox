@@ -43,7 +43,7 @@ future agent policy; neither side needs an agent framework to replay a bundle.
 ## Tickets
 
 - `TASK-bake-job-contract.md` — bake inputs/outputs/log contract (P2, done for the internal contract lane).
-- `TASK-blender-bake-extended-maps.md` — metallic/AO/height + thumbnail delta (P0, in progress; public DTO/real-recipe reconciliation remains as recorded above).
+- `TASK-blender-bake-extended-maps.md` — metallic/AO/height + thumbnail delta (P0, done; ticket `Status: Done` since the registry close 2026-11-29).
 - `TASK-texture-postprocess-oiio.md` — mip/tile/colorspace/ORM sidecar (P0, done in crate/tooling; upstream of scene materials).
 - `TASK-material-map-validation.md` — map roles/dimensions/colorspaces/hashes (P2, done in crate/tooling; consume rather than duplicate).
 - `TASK-scene-spec-schema.md` — `scene-spec/v1`, semantic pre-admission validation, canonical persistence, deterministic view/seed plan (P2, done).
