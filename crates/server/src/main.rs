@@ -79,16 +79,19 @@ struct Cli {
     /// What to run.
     #[command(subcommand)]
     command: Command,
-    /// Config file (`[models]`); defaults to `<data-dir>/honkbox.toml`.
+    /// Config file (all sections, e.g. [core]/[models]/[server]/...); defaults to `<data-dir>/honkbox.toml`.
     #[arg(long, global = true)]
     config: Option<PathBuf>,
-    /// Data dir root for jobs, logs, registry cache, starter models, and the
-    /// config file. Beats `HONKBOX_DATA_DIR`; default
-    /// `$XDG_STATE_HOME/honkbox` (fallback `$HOME/.local/state/honkbox`).
+    /// Data dir root; config/env/log/jobs/models/registry/artifacts derive from it
+    /// unless a more specific knob is set. Precedence: --data-dir > HONKBOX_DATA_DIR >
+    /// [core] data_dir > $XDG_STATE_HOME/honkbox (fallback $HOME/.local/state/honkbox).
+    /// [core] data_dir cannot relocate the config file already read (one-pass). On
+    /// Windows/macOS prefer an explicit --data-dir or HONKBOX_DATA_DIR (XDG/HOME fallback is Unix-style).
     #[arg(long, global = true)]
     data_dir: Option<PathBuf>,
-    /// Env file (dotenv KEY=VALUE) loaded at startup; real env wins.
-    /// Defaults to `<data-dir>/honkbox.env`. Also `HONKBOX_ENV_FILE`.
+    /// Env file (dotenv KEY=VALUE); real process env always wins. Also `HONKBOX_ENV_FILE`.
+    /// No explicit file: ./honkbox.env then <data-dir>/honkbox.env (first key wins).
+    /// Picks one file when --env-file/HONKBOX_ENV_FILE is set.
     #[arg(long, global = true)]
     env_file: Option<PathBuf>,
 }
@@ -98,10 +101,6 @@ struct Cli {
 enum Command {
     /// Serve the HTTP API + UI.
     Serve(ServeArgs),
-    /// Print the `OpenAPI` document to stdout.
-    Openapi,
-    /// Print the spike salvo `OpenAPI` document to stdout.
-    SalvoOpenapi,
     /// Print the mixed-cutover envelope: merged document + salvo routes.
     Codegen,
     /// Inspect discovered model files.
@@ -135,7 +134,7 @@ enum Command {
     /// Synthesize text to wav; writes `--out`, prints a JSON summary.
     Synthesize(SynthesizeArgs),
     /// Run job-bundle GC once: expire old bundles, enforce the size cap,
-    /// sweep `*.part` and stale `$TMPDIR/honkbox-*.png` leftovers.
+    /// sweep `*.part` and stale OS-temp `honkbox-*.png` leftovers.
     Gc {
         /// Age (seconds) past which job bundles and temp files are removed.
         #[arg(long, default_value_t = GC_TTL_SECS)]
@@ -176,9 +175,8 @@ struct ServeArgs {
     /// Directory served in dev mode.
     #[arg(long, default_value = "web-dist")]
     web_dist_dir: PathBuf,
-    /// Log file (JSONL); `--log-file` beats `HONKBOX_LOG_FILE`, which beats
-    /// `<data-dir>/logs/honkbox.log`. The env is read in one place
-    /// (`logging::init`); clap leaves it alone so `--log-file` always wins.
+    /// Serve log file (JSONL); --log-file beats HONKBOX_LOG_FILE, which beats
+    /// <data-dir>/logs/honkbox.log. Serve only.
     #[arg(long)]
     log_file: Option<PathBuf>,
     /// Chat backend (`stub` needs no model/GPU). The preferred path is a managed
@@ -497,19 +495,6 @@ async fn main() {
     let env_files = load_env_files(env_file_arg.clone(), located_data_dir.as_deref());
     match command {
         Command::Serve(args) => serve(args, config, data_dir).await,
-        Command::Openapi => {
-            let doc = ApiDoc::openapi();
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&doc).expect("serialize openapi")
-            );
-        }
-        Command::SalvoOpenapi => {
-            let doc = salvo::oapi::OpenApi::new("honkbox", env!("CARGO_PKG_VERSION"))
-                .merge_router(&crate::salvo_version::router())
-                .merge_router(&crate::salvo_routes::specials::router());
-            println!("{}", doc.to_pretty_json().expect("serialize salvo openapi"));
-        }
         Command::Codegen => codegen(),
         Command::Generate(args) => generate(args, config, data_dir),
         Command::Chat(args) => chat(args, config, data_dir),

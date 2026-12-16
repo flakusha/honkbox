@@ -16,7 +16,7 @@ CLI (clap) / HTTP (salvo; shared handlers in routes/)
 ```
 
 - **Trait-seam DI is the core pattern**: everything above the pipeline codes against `SdPipeline` (`generate`/`backend_id`); the server swaps constructors in `backends::make_sd` and `main.rs::generate`. Backend features forward `server/vulkan → sd-core/vulkan`; `ash-*` features gate the opt-in direct-Vulkan backend in `crates/ash-backend` (device, kernels, checkpoint/tokenizer decoding and partial diffusion stages). The default SD path stays `SdCppPipeline`.
-- TS types flow one way: `crates/api-types` (serde + ts-rs + utoipa) → generated `packages/web-ui/src/gen/` (never hand-edit); the Salvo router's separate `salvo::oapi` document is built in `server/src/salvo_version.rs`. CI gates drift via `bun run codegen:check` and the server `openapi` subcommand.
+- TS types flow one way: `crates/api-types` (serde + ts-rs + utoipa) → generated `packages/web-ui/src/gen/` (never hand-edit); the Salvo router's separate `salvo::oapi` document is built in `server/src/salvo_version.rs`. CI gates drift via `bun run codegen:check` (runs the server `codegen` subcommand).
 
 ## Key Directories
 
@@ -45,7 +45,7 @@ bun run ci             # check + test + build (full local gate)
 bun run lint:rs        # cargo clippy --workspace --all-targets -- -D warnings
 bun run deny           # cargo deny check licenses bans advisories
 bun run spdx           # reuse lint
-cargo run -p honkbox-server -- serve --dev   # server alone; openapi/models show subcommands too
+cargo run -p honkbox-server -- serve --dev   # server alone; codegen/models show subcommands too
 ```
 
 Linux native deps (CI parity): `cmake clang libvulkan-dev glslang-tools glslc spirv-headers` (`glslc` is shaderc: every ggml tree resolves it through `find_package(Vulkan COMPONENTS glslc REQUIRED)`, and `glslangValidator` alone does not satisfy a Vulkan build); `LIBCLANG_PATH` must be exported in every shell.

@@ -145,7 +145,8 @@ pub fn template() -> &'static str {
     "\
 # honkbox environment file (dotenv-style: KEY=VALUE)
 # Lives in the XDG state data dir alongside honkbox.toml.
-# Real process environment variables win over values here.
+# Real process env always wins. Values load into honkbox's in-memory env store (not exported):
+# download-token lookups (config::get) see them; HONKBOX_* config loading reads process env.
 # Keep this file private (it may contain secrets).
 #
 # Download provider tokens (names referenced by [downloads] *_token_env):

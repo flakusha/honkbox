@@ -71,13 +71,16 @@ The whole on-disk state lives under ONE **data dir**, resolved as:
 2. `HONKBOX_DATA_DIR` env
 3. `[core] data_dir` in the config file
 4. default: `$XDG_STATE_HOME/honkbox`, else `$HOME/.local/state/honkbox` (empty
-   or relative XDG/env values are treated as unset)
+   or relative XDG/env values are treated as unset). This XDG/HOME fallback is
+   Unix-style; on Windows/macOS prefer an explicit `--data-dir` or
+   `HONKBOX_DATA_DIR` (or set `XDG_STATE_HOME`/`HOME`) if the default is unsuitable.
 
 Derived paths: `<data_dir>/honkbox.toml` (config), `<data_dir>/jobs/`,
 `<data_dir>/logs/honkbox.log`, `<data_dir>/registry.sqlite3` (registry cache),
 and starter model dirs `<data_dir>/models/{stt,tts}`. The startup log names the
 active data dir. Model/discovery roots stay explicit (external weight trees);
-temp PNGs stay in `$TMPDIR`.
+transient scratch PNGs use the OS temp dir (`%TEMP%` on Windows, `$TMPDIR` on
+macOS, usually `/tmp` or `$TMPDIR` on Linux).
 
 To relocate an installed binary's runtime state without reinstalling it:
 
@@ -96,17 +99,21 @@ Copy it to `<data_dir>/honkbox.toml` and edit; every table is optional.
 ### Env file (secrets, optional)
 
 In addition to `honkbox.toml`, `honkbox` loads dotenv-style env files at
-startup (if they exist): `<repo>/honkbox.env` in the current working directory,
-then `<data_dir>/honkbox.env` (same dir as `honkbox.toml`, e.g.
-`$XDG_STATE_HOME/honkbox/honkbox.env`). Format: `KEY=VALUE` lines, `#` comments,
-blank lines; optional `export ` prefix and quotes.
+startup (if they exist). Format: `KEY=VALUE` lines, `#` comments, blank lines;
+optional `export ` prefix and quotes.
 
-Precedence, highest first: real process environment, then an explicit
-`--env-file` / `HONKBOX_ENV_FILE`, then `<repo>/honkbox.env`, then
-`<data_dir>/honkbox.env`. On duplicate keys the first file wins; real process
-variables always win. Download provider tokens (`*_token_env` values such as
-`HF_TOKEN` / `CIVITAI_TOKEN`) follow the same order, so secrets can live here
-without being exported in the shell.
+File selection: an explicit `--env-file` or `HONKBOX_ENV_FILE` (absolute path)
+selects one file. Otherwise the default candidates are `<repo>/honkbox.env`
+(current working directory) then `<data_dir>/honkbox.env` (same dir as
+`honkbox.toml`); the first file that defines a key wins.
+
+Real process environment variables always win over env-file values. Env-file
+values are loaded into honkbox's in-memory env store (not exported into the
+process environment). `config::get()` consumers (download provider tokens such
+as `HF_TOKEN` / `CIVITAI_TOKEN`, resolved at fetch time) see env-file values.
+Config loading reads process env vars directly for `HONKBOX_*` knobs, so an
+env-file-only `HONKBOX_*` config value is not picked up by config loading today;
+set those in the real process environment or in `honkbox.toml`.
 
 Allocate the template (never overwrites an existing file):
 
@@ -502,6 +509,8 @@ Defaults and env overrides (file → env, env wins when parseable):
 - `[core]`: `data_dir` (absolute path only; cannot relocate the config file
   being read). Data dir precedence: `--data-dir` > `HONKBOX_DATA_DIR` >
   `[core] data_dir` > `$XDG_STATE_HOME/honkbox` (or `$HOME/.local/state/honkbox`).
+  The XDG/HOME fallback is Unix-style; on Windows/macOS prefer an explicit
+  `--data-dir` or `HONKBOX_DATA_DIR`.
 - `[server]`: `auth = "none"|"bearer"` (default `none`); `queue_wait_secs`
   (default 10, `0` disables, clamped to 24 h; `HONKBOX_QUEUE_WAIT_SECS`).
 - `[ledger]`: `gpu_slots` (default 1, clamped ≥1; `HONKBOX_LEDGER_GPU_SLOTS`),
