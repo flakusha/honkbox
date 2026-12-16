@@ -1,0 +1,61 @@
+# Layer: F1 (build-script source refresh + rerun tracking, zero C++ source edit)
+# Upstream-PR: none (honkbox-only)
+# Provenance: honkbox audio Vulkan audit 2026-12-16. Upstream build.rs copied
+#   whisper.cpp into OUT_DIR behind an exists() guard and tracked only
+#   wrapper.h, so a vendor rev bump / re-extract (or a .comp edit) silently
+#   kept building the first-copied sources; the WHISPER_/GGML_/CMAKE_
+#   pass-through loop likewise emitted no rerun-if-env-changed (audio-cpp-sys
+#   build.rs already does). Track whisper.cpp/, refresh the copy every run,
+#   and emit per-key env reruns.
+# KLD: n/a — build-script rerun/copy hygiene only, no numeric surface.
+diff --git a/vendor/whisper-rs-sys-0.15.0/build.rs b/vendor/whisper-rs-sys-0.15.0/build.rs
+--- a/vendor/whisper-rs-sys-0.15.0/build.rs
++++ b/vendor/whisper-rs-sys-0.15.0/build.rs
+@@ -103,20 +103,27 @@
+         }
+     }
+
+     println!("cargo:rerun-if-changed=wrapper.h");
++    // honkbox vendor patch (2201): track the vendored sources the CMake
++    // build consumes (shaders, gen tool, headers, CMakeLists) so a vendor
++    // rev bump or a .comp edit reruns this script; the refresh below then
++    // replaces the copied tree instead of serving the first copy forever
++    // (upstream copy-once guard).
++    println!("cargo:rerun-if-changed=whisper.cpp");
+
+     let out = PathBuf::from(env::var("OUT_DIR").unwrap());
+     let whisper_root = out.join("whisper.cpp");
+
+-    if !whisper_root.exists() {
+-        std::fs::create_dir_all(&whisper_root).unwrap();
+-        fs_extra::dir::copy("./whisper.cpp", &out, &Default::default()).unwrap_or_else(|e| {
+-            panic!(
+-                "Failed to copy whisper sources into {}: {}",
+-                whisper_root.display(),
+-                e
+-            )
+-        });
++    if whisper_root.exists() {
++        std::fs::remove_dir_all(&whisper_root).unwrap();
+     }
++    std::fs::create_dir_all(&whisper_root).unwrap();
++    fs_extra::dir::copy("./whisper.cpp", &out, &Default::default()).unwrap_or_else(|e| {
++        panic!(
++            "Failed to copy whisper sources into {}: {}",
++            whisper_root.display(),
++            e
++        )
++    });
+
+     if env::var("WHISPER_DONT_GENERATE_BINDINGS").is_ok() {
+@@ -346,5 +353,10 @@
+         let is_cmake_flag = key.starts_with("CMAKE_");
+         if is_whisper_flag || is_ggml_flag || is_cmake_flag {
++            // honkbox vendor patch (2201): mirror audio-cpp-sys — a changed
++            // pass-through flag (e.g. CMAKE_PROGRAM_PATH / the glslc
++            // limiter) must rerun this script instead of reusing the
++            // previously configured CMake cache.
++            println!("cargo:rerun-if-env-changed={key}");
+             config.define(&key, &value);
+         }
+     }

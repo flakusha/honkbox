@@ -51,8 +51,16 @@ ash-sd = [
 # in `llm.rs`. Kept separate from `ash-sd` so each modality can
 # land and be enabled independently; `server/ash-llm` forwards
 # here. `honkbox-llm-worker` is declared by path (the workspace table does
-# not carry it — `crates/server` uses the same form).
-ash-llm = ["dep:ash", "dep:honkbox-llm-worker", "ash-compute"]
+# not carry it — `crates/server` uses the same form). Forwards
+# `llm-worker/llm-vulkan` so the llama.cpp seam actually builds
+# GGML_VULKAN: without it the sys build probe never sees the feature
+# and the llama path silently stays CPU-only (2026-12-16 diagnosis).
+ash-llm = [
+  "dep:ash",
+  "dep:honkbox-llm-worker",
+  "honkbox-llm-worker/llm-vulkan",
+  "ash-compute",
+]
 # Experimental direct-Vulkan STT/TTS seams (slice 15): trait-implementing
 # placeholders in `stubs.rs`, same posture as `ash-llm`. One
 # optional path dep shared by both features (the workspace table does not

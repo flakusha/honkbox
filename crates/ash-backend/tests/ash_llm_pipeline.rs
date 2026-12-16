@@ -303,6 +303,14 @@ fn write_fixture(dir: &TempDir, fixture: &Fixture) -> PathBuf {
                 &[HIDDEN, HIDDEN],
                 rng.matrix(HIDDEN, HIDDEN),
             );
+            // Loader-required per-head GDN scalars (loader.rs gdn_layer);
+            // zeroed so the fixture stays deterministic and finite.
+            add("ssm_a", &[HIDDEN / HEAD_DIM], vec![0.0; HIDDEN / HEAD_DIM]);
+            add(
+                "ssm_dt.bias",
+                &[HIDDEN / HEAD_DIM],
+                vec![0.0; HIDDEN / HEAD_DIM],
+            );
         }
         add("ffn_gate.weight", &[HIDDEN, FFN], rng.matrix(HIDDEN, FFN));
         add("ffn_up.weight", &[HIDDEN, FFN], rng.matrix(HIDDEN, FFN));

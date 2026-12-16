@@ -4,8 +4,10 @@
 //! bundle through [`qwen35::loader`], renders the chat template with the
 //! bundle tokenizer, prefills and decodes through the portable Qwen3.5
 //! reference state, samples with the deterministic Ash sampler and streams
-//! decoded pieces. Execution is the host-side reference math; the bound
-//! [`VulkanDevice`] is where the kernel slices that replace it will run.
+//! decoded pieces. The transformer body runs the host-side reference math;
+//! the output-head projection dispatches on the bound [`VulkanDevice`]
+//! (`MatMul`) and fails loudly instead of falling back to CPU when the GPU
+//! path errors. Migrating the body onto kernels is follow-up work.
 //!
 //! Cancellation: every request runs on its own [`RequestCancel`] checkpointed
 //! before each prefill/decode step and around every sink call, so a cancelled
@@ -15,8 +17,9 @@
 
 use crate::device::VulkanDevice;
 use crate::llm::qwen35::loader::{self, Qwen35Model, Qwen35Tokenizer};
-use crate::llm::qwen35::{Qwen35DenseState, project_logits};
+use crate::llm::qwen35::{Qwen35DenseState, project_logits_gpu};
 use crate::llm::sampling::{StopRules, TokenSampler, validate_request};
+use crate::matmul::MatMul;
 use crate::tokenizer::{ChatMessage as TemplateMessage, ChatRole, Tokenizer};
 use honkbox_llm_worker::{
     ChatMessage, ChatRequest, ChatResponse, LlmError, LlmPipeline, LogitsDump, LogitsStep,
@@ -173,11 +176,13 @@ struct Session {
     state: Qwen35DenseState,
     rows: Vec<f32>,
     logits: Vec<f32>,
+    matmul: MatMul,
 }
 
 impl Session {
     fn prefill(
         runtime: &Runtime,
+        device: &Arc<VulkanDevice>,
         tokens: &[u32],
         cancel: &RequestCancel,
     ) -> Result<Self, LlmError> {
@@ -188,12 +193,15 @@ impl Session {
         let rows = state
             .decode_chunk(tokens, &vec![true; tokens.len()], geometry, weights, cancel)
             .map_err(|error| step_error(&error, cancel))?;
-        let logits = project_logits(last_row(&rows, geometry.hidden), geometry, weights)
-            .map_err(|error| decode_error(&error))?;
+        let matmul = MatMul::new(Arc::clone(device)).map_err(|error| decode_error(&error))?;
+        let logits =
+            project_logits_gpu(last_row(&rows, geometry.hidden), geometry, weights, &matmul)
+                .map_err(|error| decode_error(&error))?;
         Ok(Self {
             state,
             rows,
             logits,
+            matmul,
         })
     }
 
@@ -209,8 +217,8 @@ impl Session {
             .state
             .decode_token(token, geometry, weights, cancel)
             .map_err(|error| step_error(&error, cancel))?;
-        self.logits =
-            project_logits(&self.rows, geometry, weights).map_err(|error| decode_error(&error))?;
+        self.logits = project_logits_gpu(&self.rows, geometry, weights, &self.matmul)
+            .map_err(|error| decode_error(&error))?;
         Ok(())
     }
 }
@@ -276,7 +284,7 @@ impl AshLlmPipeline {
         let run_cancel = RunCancel::new(&self.abort, cancel);
 
         let prefill_start = Instant::now();
-        let mut session = Session::prefill(runtime, &prompt.ids, run_cancel.token())?;
+        let mut session = Session::prefill(runtime, &self.device, &prompt.ids, run_cancel.token())?;
         let prefill_ms = elapsed_ms(&prefill_start);
         let pending = Cell::new(None);
         let mut next_logits = |_step: u32| -> Result<Vec<f32>, LlmError> {
@@ -383,7 +391,8 @@ impl LlmPipeline for AshLlmPipeline {
             )));
         }
         let run_cancel = RunCancel::new(&self.abort, &RequestCancel::new());
-        let mut session = Session::prefill(runtime, &encoded.ids, run_cancel.token())?;
+        let mut session =
+            Session::prefill(runtime, &self.device, &encoded.ids, run_cancel.token())?;
         let n_vocab = u32::try_from(self.vocab())
             .map_err(|_| LlmError::Decode("vocabulary exceeds u32".to_owned()))?;
         let mut steps = Vec::new();

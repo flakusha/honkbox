@@ -2,7 +2,9 @@
 //!
 //! Caller-owned CPU references, not a model runtime: token IDs, weights and an
 //! explicit validity mask are supplied by the caller. No tokenizer, checkpoint,
-//! device, sampler or cross-request state is touched.
+//! device, sampler or cross-request state is touched. The one exception is
+//! `project_logits_gpu`, which dispatches on a caller-supplied device-bound
+//! matmul (see `output`).
 
 // size-allow: 2100
 // Hybrid primitives, dense composition and synthetic shape/causality fixtures.
@@ -23,7 +25,7 @@ mod decode;
 pub use decode::Qwen35DenseState;
 pub mod loader;
 mod output;
-pub use output::{logits, project_logits};
+pub use output::{logits, project_logits, project_logits_gpu};
 
 use crate::{
     VkError,

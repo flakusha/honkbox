@@ -21,6 +21,9 @@ fn main() {
         })
         .collect();
     stems.sort();
+    // The directory itself too: per-file lines cannot see a newly added
+    // .comp, and without this the new shader is never compiled.
+    println!("cargo:rerun-if-changed=shaders");
     for stem in &stems {
         println!("cargo:rerun-if-changed=shaders/{stem}.comp");
     }
