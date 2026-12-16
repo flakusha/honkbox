@@ -168,3 +168,295 @@ impl PromptKvStore {
         ))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use std::fs;
+    use std::path::PathBuf;
+    use std::thread::sleep;
+
+    use honkbox_llm_worker::KvQuant;
+    use serde_json::json;
+
+    /// A well-formed verified identity key (64 hex digits).
+    const KEY: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    /// Per-test scratch directory under the system temp dir, removed on drop.
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn scratch(tag: &str) -> Scratch {
+        let pid = std::process::id();
+        let dir = std::env::temp_dir().join(format!("honkbox-prompt-kv-{tag}-{pid}"));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("scratch dir created");
+        Scratch(dir)
+    }
+
+    fn identity(key: &str, slug: &str) -> ResolvedIdentity {
+        ResolvedIdentity {
+            key: key.to_owned(),
+            slug: slug.to_owned(),
+        }
+    }
+
+    fn layout(quant: KvQuant) -> PrefixLayout {
+        PrefixLayout {
+            prefix_tokens: 128,
+            layers: 32,
+            kv_dim: 4096,
+            quant,
+        }
+    }
+
+    fn open(dir: &Path, max_entries: usize, max_bytes: u64, ttl: Duration) -> PromptKvStore {
+        PromptKvStore::try_new(dir, max_entries, max_bytes, ttl).expect("prompt KV store")
+    }
+
+    fn an_hour() -> Duration {
+        Duration::from_secs(3_600)
+    }
+
+    fn short_key_error() -> PromptKvError {
+        PromptKvError::Store("prefix identity key must be 64 hex digits".to_owned())
+    }
+
+    /// A record planted under a caller's key, written as if by another
+    /// identity, layout or schema version.
+    fn foreign_record(version: u32, identity_key: &str, quant: KvQuant) -> SnapshotRecord {
+        SnapshotRecord {
+            version,
+            identity_key: identity_key.to_owned(),
+            layout: StoredLayout::from_layout(layout(quant)),
+            bytes: vec![7; 4],
+        }
+    }
+
+    /// Exact opaque bytes come back for the same identity + layout — also
+    /// after the store is rebuilt — and a later save for the same key
+    /// replaces the earlier snapshot.
+    #[test]
+    fn save_then_restore_round_trips_the_exact_bytes() {
+        let dir = scratch("round-trip");
+        let id = identity(KEY, "llm:alpha");
+        let shape = layout(KvQuant::F16);
+        let first = open(dir.path(), 8, 64 * 1024, an_hour());
+        first.save(&id, shape, b"\x00kv-bytes\xff").expect("save");
+        let reopened = open(dir.path(), 8, 64 * 1024, an_hour());
+        assert_eq!(
+            reopened.restore(&id, shape),
+            Ok(Some(b"\x00kv-bytes\xff".to_vec()))
+        );
+        reopened
+            .save(&id, shape, b"replacement")
+            .expect("second save");
+        assert_eq!(
+            reopened.restore(&id, shape),
+            Ok(Some(b"replacement".to_vec()))
+        );
+    }
+
+    /// Nothing is stored for a refused call: an empty snapshot is an error
+    /// by name, and an identity key that is not 64 hex digits is refused
+    /// before the store is touched — on restore as on save.
+    #[test]
+    fn empty_snapshots_and_short_identity_keys_are_refused_before_writing() {
+        let dir = scratch("refusals");
+        let store = open(dir.path(), 8, 64 * 1024, an_hour());
+        let shape = layout(KvQuant::F16);
+        assert_eq!(
+            store.save(&identity(KEY, "llm:alpha"), shape, &[]),
+            Err(PromptKvError::Store("empty snapshot".to_owned()))
+        );
+        let bare = identity("llm:alpha", "llm:alpha");
+        assert_eq!(store.save(&bare, shape, b"bytes"), Err(short_key_error()));
+        assert_eq!(store.restore(&bare, shape), Err(short_key_error()));
+        assert_eq!(
+            fs::read_dir(dir.path()).expect("data dir").count(),
+            0,
+            "a refused call writes nothing"
+        );
+    }
+
+    /// The cache key is `v<version>|<identity key>|<tokens>|<layers>|<kv dim>|<quant>`:
+    /// the verified identity key and the exact layout and nothing else — a
+    /// slug or alias never takes part, and no layout field can be shared.
+    #[test]
+    fn cache_key_binds_the_identity_key_and_every_layout_field_but_no_slug() {
+        let base = layout(KvQuant::F16);
+        let expected = format!("v{SNAPSHOT_VERSION}|{KEY}|128|32|4096|f16");
+        assert_eq!(
+            PromptKvStore::cache_key(&identity(KEY, "llm:alpha"), base),
+            Ok(expected.clone())
+        );
+        // The alias is bookkeeping only: the same verified key is one entry.
+        assert_eq!(
+            PromptKvStore::cache_key(&identity(KEY, "llm:alias-of-alpha"), base),
+            Ok(expected)
+        );
+        let key_of = |candidate: &ResolvedIdentity, shape: PrefixLayout| {
+            PromptKvStore::cache_key(candidate, shape).expect("valid key")
+        };
+        let base_key = key_of(&identity(KEY, "llm:alpha"), base);
+        for other in [
+            layout(KvQuant::Q8_0),
+            PrefixLayout {
+                prefix_tokens: 64,
+                ..base
+            },
+            PrefixLayout { layers: 16, ..base },
+            PrefixLayout {
+                kv_dim: 1024,
+                ..base
+            },
+        ] {
+            assert_ne!(key_of(&identity(KEY, "llm:alpha"), other), base_key);
+        }
+        assert_ne!(
+            key_of(&identity(&"f".repeat(64), "llm:alpha"), base),
+            base_key
+        );
+    }
+
+    /// The stored record is a versioned shape of the identity key, the
+    /// nested exact layout and the opaque bytes — the names
+    /// `SNAPSHOT_VERSION` guards — and a layout matches only exactly.
+    #[test]
+    fn stored_record_keeps_its_versioned_shape_and_layout_match_is_exact() {
+        let record = SnapshotRecord {
+            version: SNAPSHOT_VERSION,
+            identity_key: KEY.to_owned(),
+            layout: StoredLayout::from_layout(layout(KvQuant::F16)),
+            bytes: vec![1, 2, 3],
+        };
+        assert_eq!(
+            serde_json::to_value(&record).expect("serializes"),
+            json!({
+                "version": 1,
+                "identity_key": KEY,
+                "bytes": [1, 2, 3],
+                "layout": { "prefix_tokens": 128, "layers": 32, "kv_dim": 4096, "quant": "f16" },
+            })
+        );
+        assert_eq!(SNAPSHOT_VERSION, 1);
+        let stored = StoredLayout::from_layout(layout(KvQuant::F16));
+        assert!(stored.matches(layout(KvQuant::F16)));
+        assert!(!stored.matches(layout(KvQuant::Bf16)));
+        assert!(!stored.matches(PrefixLayout {
+            layers: 31,
+            ..layout(KvQuant::F16)
+        }));
+    }
+
+    /// A record found under the caller's own key that was not written for
+    /// it is refused by name, never restored: an unsupported schema
+    /// version, another identity, or another layout.
+    #[test]
+    fn a_record_that_disagrees_with_its_caller_is_refused_by_name() {
+        let dir = scratch("named-refusals");
+        let store = open(dir.path(), 8, 64 * 1024, an_hour());
+        let id = identity(KEY, "llm:alpha");
+        let shape = layout(KvQuant::F16);
+        let key = PromptKvStore::cache_key(&id, shape).expect("cache key");
+        let cases = [
+            (
+                foreign_record(7, KEY, KvQuant::F16),
+                Err(PromptKvError::UnsupportedVersion(7)),
+            ),
+            (
+                foreign_record(SNAPSHOT_VERSION, &"f".repeat(64), KvQuant::F16),
+                Err(PromptKvError::IdentityMismatch),
+            ),
+            (
+                foreign_record(SNAPSHOT_VERSION, KEY, KvQuant::Q8_0),
+                Err(PromptKvError::LayoutMismatch),
+            ),
+        ];
+        for (seeded, expected) in cases {
+            store.cache.put(&key, &seeded).expect("seeded record");
+            assert_eq!(store.restore(&id, shape), expected);
+        }
+    }
+
+    /// An expired entry is a miss, not an error.
+    #[test]
+    fn an_expired_entry_is_a_miss() {
+        let dir = scratch("expired");
+        let id = identity(KEY, "llm:alpha");
+        let shape = layout(KvQuant::F16);
+        let store = open(dir.path(), 8, 64 * 1024, Duration::from_millis(40));
+        store.save(&id, shape, b"state").expect("save");
+        // The outcome only becomes more expired the longer the sleep takes.
+        sleep(Duration::from_millis(250));
+        assert_eq!(store.restore(&id, shape), Ok(None));
+    }
+
+    /// The store is bounded by construction: a zero entry count, byte
+    /// budget or TTL is refused instead of opening an unbounded store, and
+    /// nothing is created on disk.
+    #[test]
+    fn zero_limits_are_refused_at_construction() {
+        let dir = scratch("zero-limits");
+        for (entries, max_bytes, ttl) in [
+            (0, 1024, an_hour()),
+            (4, 0, an_hour()),
+            (4, 1024, Duration::ZERO),
+        ] {
+            let Err(err) = PromptKvStore::try_new(dir.path(), entries, max_bytes, ttl) else {
+                panic!("a zero limit must be refused");
+            };
+            assert!(err.contains("nonzero"), "{err}");
+        }
+        assert_eq!(fs::read_dir(dir.path()).expect("data dir").count(), 0);
+    }
+
+    /// A snapshot whose envelope exceeds the byte budget is refused with
+    /// the budget named, and leaves nothing to restore.
+    #[test]
+    fn a_snapshot_over_the_byte_budget_is_refused() {
+        let dir = scratch("byte-budget");
+        let id = identity(KEY, "llm:alpha");
+        let shape = layout(KvQuant::F16);
+        let store = open(dir.path(), 4, 256, an_hour());
+        let big = vec![0u8; 512];
+        assert!(matches!(
+            store.save(&id, shape, &big),
+            Err(PromptKvError::Store(ref msg)) if msg.contains("byte budget")
+        ));
+        assert_eq!(store.restore(&id, shape), Ok(None));
+    }
+
+    /// Error text is part of the operator surface.
+    #[test]
+    fn prompt_kv_errors_display_their_documented_text() {
+        assert_eq!(
+            PromptKvError::Store("disk".to_owned()).to_string(),
+            "prompt KV store error: disk"
+        );
+        assert_eq!(
+            PromptKvError::UnsupportedVersion(9).to_string(),
+            "unsupported prompt KV snapshot version 9"
+        );
+        assert_eq!(
+            PromptKvError::IdentityMismatch.to_string(),
+            "prompt KV identity mismatch"
+        );
+        assert_eq!(
+            PromptKvError::LayoutMismatch.to_string(),
+            "prompt KV layout mismatch"
+        );
+    }
+}

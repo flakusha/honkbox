@@ -540,3 +540,592 @@ pub fn write_speech_bundle(
     write_atomic(&dir, "manifest.json", &manifest_bytes)?;
     Ok(dir)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Per-test scratch directory under the system temp dir, removed on drop.
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn scratch(tag: &str) -> Scratch {
+        let pid = std::process::id();
+        let dir = std::env::temp_dir().join(format!("honkbox-media-manifest-{tag}-{pid}"));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("scratch dir created");
+        Scratch(dir)
+    }
+
+    fn artifact(name: &str, bytes: u64) -> ManifestArtifact {
+        ManifestArtifact {
+            name: name.to_owned(),
+            role: ArtifactRole::Master,
+            kind: "audio".to_owned(),
+            format: "wav".to_owned(),
+            bytes,
+            sha256: "0".repeat(64),
+            artifact_id: None,
+            derived_from: None,
+            lossless: true,
+        }
+    }
+
+    fn manifest(artifacts: Vec<ManifestArtifact>) -> MediaManifest {
+        MediaManifest {
+            schema: MEDIA_MANIFEST_SCHEMA.to_owned(),
+            artifacts,
+            sources: Vec::new(),
+            transforms: Vec::new(),
+            tool: ManifestTool {
+                honkbox_version: "0.0.0".to_owned(),
+                backend_id: "stub".to_owned(),
+                engine_version: None,
+                encoder: "test".to_owned(),
+            },
+            color: None,
+            audio: None,
+            measurements: Vec::new(),
+            processing: Vec::new(),
+        }
+    }
+
+    /// Deterministic mono PCM16 samples.
+    fn pcm(count: usize) -> Vec<i16> {
+        (0..count)
+            .map(|index| {
+                let value = i32::try_from(index).expect("index fits") % 40_000 - 20_000;
+                i16::try_from(value).expect("fits i16")
+            })
+            .collect()
+    }
+
+    /// The RIFF/WAVE mono PCM16 file `write_wav_master_streaming` must
+    /// produce, laid out by hand from the documented header.
+    fn wav_bytes(sample_rate: u32, pcm: &[i16]) -> Vec<u8> {
+        let data_len = u32::try_from(pcm.len() * 2).expect("data length fits u32");
+        let mut out = Vec::with_capacity(44 + pcm.len() * 2);
+        out.extend_from_slice(b"RIFF");
+        out.extend_from_slice(&(data_len + 36).to_le_bytes());
+        out.extend_from_slice(b"WAVEfmt ");
+        out.extend_from_slice(&16u32.to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&sample_rate.to_le_bytes());
+        out.extend_from_slice(&(sample_rate * 2).to_le_bytes());
+        out.extend_from_slice(&2u16.to_le_bytes());
+        out.extend_from_slice(&16u16.to_le_bytes());
+        out.extend_from_slice(b"data");
+        out.extend_from_slice(&data_len.to_le_bytes());
+        out.extend(pcm.iter().flat_map(|sample| sample.to_le_bytes()));
+        out
+    }
+
+    fn speech_spec() -> SpeechBundleSpec {
+        SpeechBundleSpec {
+            input_text: "hello world".to_owned(),
+            model: "tts:kokoro".to_owned(),
+            model_sha256: None,
+            voice: Some("af_heart".to_owned()),
+            backend_id: "stub-tts",
+            requested_sample_rate: Some(24_000),
+            resampled_from_rate: Some(22_050),
+            actual_sample_rate: 24_000,
+            final_format: "opus",
+            final_extension: "ogg",
+            final_lossless: false,
+        }
+    }
+
+    fn read_manifest(dir: &Path) -> MediaManifest {
+        serde_json::from_slice(&fs::read(dir.join("manifest.json")).expect("manifest"))
+            .expect("manifest parses")
+    }
+
+    fn sorted_names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .expect("bundle dir")
+            .map(|entry| {
+                entry
+                    .expect("entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// The digest helper is plain lowercase SHA-256 (FIPS 180-2 vectors).
+    #[test]
+    fn sha256_hex_matches_the_known_vectors() {
+        assert_eq!(
+            sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    /// A bundle name is a single safe path component of at most 128 bytes:
+    /// separators, any `..`, and `|` are refused.
+    #[test]
+    fn bundle_names_reject_traversal_and_separators_and_bound_length() {
+        let longest = "x".repeat(128);
+        let over = "x".repeat(129);
+        for safe in [
+            "master_00.wav",
+            "final_00 (1).ogg",
+            ".hidden",
+            "a.b.c",
+            longest.as_str(),
+        ] {
+            assert!(is_safe_bundle_name(safe), "{safe}");
+        }
+        for refused in ["", "a/b", "a\\b", "..", "a..b", "a|b", over.as_str()] {
+            assert!(!is_safe_bundle_name(refused), "{refused}");
+        }
+    }
+
+    /// Validation refuses a foreign schema and an unsafe artifact name,
+    /// each named in the message.
+    #[test]
+    fn validate_rejects_unknown_schemas_and_unsafe_artifact_names() {
+        let mut foreign = manifest(vec![artifact("master_00.wav", 44)]);
+        foreign.schema = "honkbox.media-manifest/2".to_owned();
+        let err = foreign.validate(1024).expect_err("unknown schema refused");
+        assert!(
+            err.contains("unexpected media manifest schema")
+                && err.contains("honkbox.media-manifest/2"),
+            "{err}"
+        );
+        let err = manifest(vec![artifact("../escape.wav", 44)])
+            .validate(1024)
+            .expect_err("unsafe name refused");
+        assert!(err.contains("unsafe manifest artifact name"), "{err}");
+    }
+
+    /// Every file counts once towards the byte cap even when it is listed
+    /// under two roles, and the entry cap is 256 unique names.
+    #[test]
+    fn validate_counts_each_file_once_and_caps_unique_entries_at_256() {
+        let mib: u64 = 1024 * 1024;
+        let mut shared = artifact("master_00.wav", MAX_BUNDLE_BYTES);
+        shared.role = ArtifactRole::DerivedFinal;
+        let listed_twice = manifest(vec![artifact("master_00.wav", MAX_BUNDLE_BYTES), shared]);
+        assert_eq!(listed_twice.validate(MAX_BUNDLE_BYTES), Ok(()));
+        let over = manifest(
+            (0..3)
+                .map(|part| artifact(&format!("part-{part}.bin"), 200 * mib))
+                .collect(),
+        );
+        assert!(
+            over.validate(MAX_BUNDLE_BYTES)
+                .expect_err("600 MiB refused")
+                .contains("exceed cap")
+        );
+
+        let entries = |count: usize| {
+            manifest(
+                (0..count)
+                    .map(|entry| artifact(&format!("entry-{entry:03}.bin"), 1))
+                    .collect(),
+            )
+        };
+        assert_eq!(entries(256).validate(MAX_BUNDLE_BYTES), Ok(()));
+        assert_eq!(
+            entries(257)
+                .validate(MAX_BUNDLE_BYTES)
+                .expect_err("257 entries refused"),
+            "bundle entry count 257 exceeds cap of 256"
+        );
+    }
+
+    /// The byte cap is inclusive, is the caller's (not only the 512 MiB
+    /// default), and an overflowing total is named rather than wrapped.
+    #[test]
+    fn the_byte_cap_is_inclusive_and_overflow_is_named() {
+        let exactly = manifest(vec![artifact("a.bin", 1_000), artifact("b.bin", 1)]);
+        assert_eq!(exactly.validate(1_001), Ok(()));
+        for (max_bytes, fragment) in [(1_000, "exceed cap of 1000"), (1, "exceed cap of 1")] {
+            let err = exactly.validate(max_bytes).expect_err("over cap refused");
+            assert!(
+                err.contains(fragment) && err.contains("rejected, not truncated"),
+                "{err}"
+            );
+        }
+        let overflow = manifest(vec![artifact("a.bin", u64::MAX), artifact("b.bin", 1)]);
+        assert_eq!(
+            overflow.validate(u64::MAX).expect_err("overflow refused"),
+            "bundle byte total overflow"
+        );
+    }
+
+    /// Canonical bytes are deterministic pretty JSON that round-trips to the
+    /// same document, and an over-cap document is refused before encoding.
+    #[test]
+    fn canonical_bytes_are_deterministic_pretty_and_round_trip() {
+        assert_eq!(MEDIA_MANIFEST_SCHEMA, "honkbox.media-manifest/1");
+        assert_eq!(MAX_BUNDLE_BYTES, 512 * 1024 * 1024);
+        let doc = manifest(vec![artifact("master_00.wav", 44)]);
+        let bytes = doc.to_canonical_bytes().expect("canonical");
+        assert_eq!(bytes, doc.to_canonical_bytes().expect("canonical again"));
+        assert_eq!(
+            serde_json::from_slice::<MediaManifest>(&bytes).expect("round trip"),
+            doc
+        );
+        let text = String::from_utf8(bytes).expect("JSON text");
+        assert!(
+            text.starts_with("{\n  \"schema\": \"honkbox.media-manifest/1\",\n  \"artifacts\": ["),
+            "{text}"
+        );
+        let err = manifest(vec![artifact("huge.bin", MAX_BUNDLE_BYTES + 1)])
+            .to_canonical_bytes()
+            .expect_err("over-cap manifest refused");
+        assert!(err.contains("exceed cap"), "{err}");
+    }
+
+    /// The streamed master is a canonical mono PCM16 RIFF/WAVE file whose
+    /// digest covers header and samples, committed by rename (no `.part`
+    /// left, a stale file replaced) — across the 2048-sample chunk
+    /// boundaries of the streamer and for an empty sample buffer.
+    #[test]
+    fn streamed_wav_master_is_a_canonical_riff_wave_file() {
+        let dir = scratch("wav-master");
+        fs::write(dir.path().join("master_00.wav"), b"stale").expect("stale");
+        let samples = pcm(5_000);
+        let expected = wav_bytes(24_000, &samples);
+        let (bytes, digest) = write_wav_master_streaming(
+            dir.path(),
+            "master_00.wav",
+            24_000,
+            &samples,
+            MAX_BUNDLE_BYTES,
+        )
+        .expect("master written");
+        assert_eq!(bytes, u64::try_from(expected.len()).expect("fits"));
+        assert_eq!(digest, sha256_hex(&expected));
+        assert_eq!(
+            fs::read(dir.path().join("master_00.wav")).expect("committed"),
+            expected
+        );
+        assert!(!dir.path().join("master_00.wav.part").exists());
+
+        let empty = wav_bytes(16_000, &[]);
+        let (bytes, digest) =
+            write_wav_master_streaming(dir.path(), "empty.wav", 16_000, &[], MAX_BUNDLE_BYTES)
+                .expect("empty master written");
+        assert_eq!(bytes, 44);
+        assert_eq!(digest, sha256_hex(&empty));
+        assert_eq!(
+            fs::read(dir.path().join("empty.wav")).expect("empty committed"),
+            empty
+        );
+    }
+
+    /// An unsafe name or a cap the file would exceed is refused before a
+    /// byte is written: no `.part`, no partial file.
+    #[test]
+    fn wav_master_rejections_leave_nothing_behind() {
+        let dir = scratch("wav-rejected");
+        let samples = [1i16, -2, 3];
+        let err = write_wav_master_streaming(
+            dir.path(),
+            "../escape.wav",
+            24_000,
+            &samples,
+            MAX_BUNDLE_BYTES,
+        )
+        .expect_err("unsafe name refused");
+        assert!(err.contains("unsafe bundle filename"), "{err}");
+        // 44 header bytes + 6 sample bytes = 50 > 49.
+        let err = write_wav_master_streaming(dir.path(), "master_00.wav", 24_000, &samples, 49)
+            .expect_err("over cap refused");
+        assert!(
+            err.contains("exceeds cap of 49") && err.contains("rejected, not truncated"),
+            "{err}"
+        );
+        assert_eq!(fs::read_dir(dir.path()).expect("dir").count(), 0);
+    }
+
+    /// A bundle with a derived final records the full lineage — the master
+    /// digest, the derived file's own digest and its `derived_from` link —
+    /// and only the transforms that actually ran (the reported resample,
+    /// the container encode).
+    #[test]
+    fn speech_bundle_records_lineage_and_only_the_transforms_that_ran() {
+        let dir = scratch("speech-opus");
+        let samples = pcm(2_400);
+        let bundle = write_speech_bundle(
+            dir.path(),
+            "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+            &speech_spec(),
+            &samples,
+            Some(b"OggS-fake-opus"),
+            MAX_BUNDLE_BYTES,
+        )
+        .expect("bundle written");
+        let master = fs::read(bundle.join("master_00.wav")).expect("master");
+        assert_eq!(master, wav_bytes(24_000, &samples));
+        let master_digest = sha256_hex(&master);
+        let mut expected = manifest(vec![
+            ManifestArtifact {
+                name: "master_00.wav".to_owned(),
+                role: ArtifactRole::Master,
+                kind: "audio".to_owned(),
+                format: "wav".to_owned(),
+                bytes: u64::try_from(master.len()).expect("fits"),
+                sha256: master_digest.clone(),
+                artifact_id: None,
+                derived_from: None,
+                lossless: true,
+            },
+            ManifestArtifact {
+                name: "final_00.ogg".to_owned(),
+                role: ArtifactRole::DerivedFinal,
+                kind: "audio".to_owned(),
+                format: "opus".to_owned(),
+                bytes: u64::try_from(b"OggS-fake-opus".len()).expect("fits"),
+                sha256: sha256_hex(b"OggS-fake-opus"),
+                artifact_id: None,
+                derived_from: Some(DerivedFrom {
+                    name: "master_00.wav".to_owned(),
+                    sha256: master_digest,
+                }),
+                lossless: false,
+            },
+        ]);
+        expected.transforms = vec![
+            ManifestTransform {
+                op: "resample".to_owned(),
+                tool: "honkbox-audio-worker".to_owned(),
+                tool_version: env!("CARGO_PKG_VERSION").to_owned(),
+                params: BTreeMap::from([
+                    ("from_rate".to_owned(), serde_json::json!(22_050u32)),
+                    ("to_rate".to_owned(), serde_json::json!(24_000u32)),
+                ]),
+            },
+            ManifestTransform {
+                op: "encode_container".to_owned(),
+                tool: "honkbox-audio-worker".to_owned(),
+                tool_version: env!("CARGO_PKG_VERSION").to_owned(),
+                params: BTreeMap::from([
+                    ("format".to_owned(), serde_json::json!("opus")),
+                    ("lossless".to_owned(), serde_json::json!(false)),
+                ]),
+            },
+        ];
+        let parsed = read_manifest(&bundle);
+        assert_eq!(parsed.artifacts, expected.artifacts);
+        assert_eq!(parsed.transforms, expected.transforms);
+        assert_eq!(
+            fs::read(bundle.join("final_00.ogg")).expect("final"),
+            b"OggS-fake-opus"
+        );
+        assert_eq!(
+            sorted_names(&bundle),
+            ["final_00.ogg", "manifest.json", "master_00.wav"]
+        );
+    }
+
+    /// Sources are logical: the input text is hashed and never written raw,
+    /// the model is recorded with an explicit `null` digest when unknown,
+    /// and the audio block carries the measured shape and the requested
+    /// rate.
+    #[test]
+    fn speech_bundle_sources_and_audio_block_are_logical() {
+        let dir = scratch("speech-sources");
+        let samples = pcm(2_400);
+        let bundle = write_speech_bundle(
+            dir.path(),
+            "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+            &speech_spec(),
+            &samples,
+            Some(b"OggS-fake-opus"),
+            MAX_BUNDLE_BYTES,
+        )
+        .expect("bundle written");
+        let written = fs::read(bundle.join("manifest.json")).expect("manifest");
+        assert!(
+            !String::from_utf8_lossy(&written).contains("hello world"),
+            "raw prompt text never lands in manifest.json"
+        );
+        let parsed = read_manifest(&bundle);
+        assert_eq!(
+            parsed.sources,
+            [
+                ManifestSource {
+                    kind: "input_text".to_owned(),
+                    name: "text".to_owned(),
+                    sha256: Some(sha256_hex(b"hello world")),
+                    artifact_id: None,
+                },
+                ManifestSource {
+                    kind: "model".to_owned(),
+                    name: "tts:kokoro".to_owned(),
+                    sha256: None,
+                    artifact_id: None,
+                },
+                ManifestSource {
+                    kind: "voice".to_owned(),
+                    name: "af_heart".to_owned(),
+                    sha256: None,
+                    artifact_id: None,
+                },
+            ]
+        );
+        assert_eq!(
+            parsed.audio,
+            Some(ManifestAudio {
+                encoding: "pcm_s16le".to_owned(),
+                channels: 1,
+                channel_layout: "mono".to_owned(),
+                sample_rate: 24_000,
+                requested_sample_rate: Some(24_000),
+                sample_count: 2_400,
+                duration_ms: 100,
+            })
+        );
+        assert_eq!(parsed.color, None);
+        assert!(parsed.measurements.is_empty());
+        assert!(parsed.processing.is_empty());
+        assert_eq!(
+            parsed.tool,
+            ManifestTool {
+                honkbox_version: env!("CARGO_PKG_VERSION").to_owned(),
+                backend_id: "stub-tts".to_owned(),
+                engine_version: None,
+                encoder: "honkbox-audio-worker".to_owned(),
+            }
+        );
+    }
+
+    /// Without a derived final the master is also the delivery artifact,
+    /// and nothing is invented: a requested rate different from the actual
+    /// one is not a resample unless the worker reported one, an unresampled
+    /// worker rate yields no transform either, and empty model and voice
+    /// yield no source.
+    #[test]
+    fn speech_bundle_without_a_final_invents_no_transforms_or_sources() {
+        let dir = scratch("speech-wav");
+        let spec = SpeechBundleSpec {
+            model: String::new(),
+            voice: None,
+            requested_sample_rate: Some(48_000),
+            resampled_from_rate: Some(24_000),
+            ..speech_spec()
+        };
+        let samples = pcm(48);
+        let bundle = write_speech_bundle(
+            dir.path(),
+            "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+            &spec,
+            &samples,
+            None,
+            MAX_BUNDLE_BYTES,
+        )
+        .expect("bundle written");
+        let parsed = read_manifest(&bundle);
+        assert!(parsed.transforms.is_empty());
+        assert_eq!(
+            parsed.sources,
+            [ManifestSource {
+                kind: "input_text".to_owned(),
+                name: "text".to_owned(),
+                sha256: Some(sha256_hex(b"hello world")),
+                artifact_id: None,
+            }]
+        );
+        let roles: Vec<ArtifactRole> = parsed.artifacts.iter().map(|entry| entry.role).collect();
+        assert_eq!(roles, [ArtifactRole::Master, ArtifactRole::DerivedFinal]);
+        assert_eq!(sorted_names(&bundle), ["manifest.json", "master_00.wav"]);
+        let master_digest = sha256_hex(&fs::read(bundle.join("master_00.wav")).expect("master"));
+        for entry in &parsed.artifacts {
+            assert_eq!(
+                (entry.name.as_str(), entry.sha256.as_str()),
+                ("master_00.wav", master_digest.as_str())
+            );
+            assert_eq!(entry.derived_from, None);
+        }
+    }
+
+    /// An unsafe job id or a bundle over the cap is refused before the
+    /// bundle directory exists.
+    #[test]
+    fn speech_bundle_rejections_create_no_bundle_directory() {
+        let dir = scratch("speech-rejected");
+        let samples = pcm(10);
+        let err = write_speech_bundle(
+            dir.path(),
+            "../escape",
+            &speech_spec(),
+            &samples,
+            None,
+            MAX_BUNDLE_BYTES,
+        )
+        .expect_err("unsafe job id refused");
+        assert!(err.contains("unsafe speech bundle job_id"), "{err}");
+        let total_bytes = u64::try_from(44 + 2 * samples.len()).expect("fits");
+        let err = write_speech_bundle(
+            dir.path(),
+            "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+            &speech_spec(),
+            &samples,
+            None,
+            total_bytes - 1,
+        )
+        .expect_err("over cap refused");
+        assert!(
+            err.contains("exceeds cap") && err.contains("rejected, not truncated"),
+            "{err}"
+        );
+        assert!(!dir.path().join("jobs").exists());
+    }
+
+    /// Volatile state stays out of the manifest: two bundles written from
+    /// the same inputs under different job ids are byte-identical.
+    #[test]
+    fn identical_inputs_write_byte_identical_bundles() {
+        let dir = scratch("speech-deterministic");
+        let samples = pcm(300);
+        let first = write_speech_bundle(
+            dir.path(),
+            "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+            &speech_spec(),
+            &samples,
+            Some(b"OggS-fake-opus"),
+            MAX_BUNDLE_BYTES,
+        )
+        .expect("first bundle");
+        let second = write_speech_bundle(
+            dir.path(),
+            "01ARZ3NDEKTSV4RRFFQ69G5FAW",
+            &speech_spec(),
+            &samples,
+            Some(b"OggS-fake-opus"),
+            MAX_BUNDLE_BYTES,
+        )
+        .expect("second bundle");
+        for name in ["manifest.json", "master_00.wav", "final_00.ogg"] {
+            assert_eq!(
+                fs::read(first.join(name)).expect("first file"),
+                fs::read(second.join(name)).expect("second file"),
+                "{name}"
+            );
+        }
+    }
+}

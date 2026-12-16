@@ -259,3 +259,332 @@ pub fn shadow_transform(
         transform_version: TRANSFORM_VERSION,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use std::fmt::Write as _;
+
+    use honkbox_api_types::{ChatContent, FunctionCall, ImageUrl, ToolCall, ToolCallType};
+
+    const NEUTRAL: Trust = Trust::Neutral;
+
+    fn user(text: &str) -> ChatMessage {
+        ChatMessage {
+            role: ChatRole::User,
+            content: ChatContent::text(text),
+            tool_calls: None,
+            tool_call_id: None,
+        }
+    }
+
+    /// A user turn carrying an image between two text parts.
+    fn pictured() -> ChatMessage {
+        ChatMessage {
+            role: ChatRole::User,
+            content: ChatContent::from_parts(vec![
+                ContentPart::Text {
+                    text: "look".to_owned(),
+                },
+                ContentPart::ImageUrl {
+                    image_url: ImageUrl {
+                        url: "data:image/png;base64,a".to_owned(),
+                    },
+                },
+            ]),
+            tool_calls: None,
+            tool_call_id: None,
+        }
+    }
+
+    fn group(id: &str, order: GroupOrder, blocks: &[(usize, Trust)]) -> LayoutGroup {
+        LayoutGroup {
+            id: id.to_owned(),
+            order,
+            blocks: blocks
+                .iter()
+                .map(|&(index, trust)| LayoutBlock { index, trust })
+                .collect(),
+        }
+    }
+
+    fn plan(groups: Vec<LayoutGroup>) -> LayoutPlan {
+        LayoutPlan { groups }
+    }
+
+    /// `ChatMessage` has no `PartialEq`: compare every field, tool calls by
+    /// their wire form.
+    fn same_messages(left: &[ChatMessage], right: &[ChatMessage]) -> bool {
+        left.len() == right.len()
+            && left.iter().zip(right).all(|(first, second)| {
+                first.role == second.role
+                    && first.content == second.content
+                    && first.tool_call_id == second.tool_call_id
+                    && serde_json::to_value(&first.tool_calls).expect("wire form")
+                        == serde_json::to_value(&second.tool_calls).expect("wire form")
+            })
+    }
+
+    fn block_hash(text: &str) -> String {
+        sha256_hex(&canonical_block(&user(text)).expect("canonical block"))
+    }
+
+    /// The canonical block as documented — role, ordered parts, flattened
+    /// text, image URLs, tool calls, tool-call id — in that field order.
+    #[derive(serde::Serialize)]
+    struct Canonical<'a> {
+        role: &'a ChatRole,
+        parts: Option<&'a [ContentPart]>,
+        text: Option<&'a str>,
+        images: Vec<&'a str>,
+        tool_calls: Option<&'a [ToolCall]>,
+        tool_call_id: Option<&'a str>,
+    }
+
+    /// The documented hash frame, rebuilt here without the module's own
+    /// hashing helpers: `honkbox-prompt-layout-v<version>\0`, then per
+    /// message the big-endian `u64` length of its canonical JSON block
+    /// followed by the block itself.
+    fn framed_hash(messages: &[ChatMessage]) -> String {
+        let mut frame = format!("honkbox-prompt-layout-v{TRANSFORM_VERSION}\0").into_bytes();
+        for message in messages {
+            let block = serde_json::to_vec(&Canonical {
+                role: &message.role,
+                parts: message.content.ordered_parts(),
+                text: message.content.text.as_deref(),
+                images: message
+                    .content
+                    .images
+                    .iter()
+                    .map(|image| image.url.as_str())
+                    .collect(),
+                tool_calls: message.tool_calls.as_deref(),
+                tool_call_id: message.tool_call_id.as_deref(),
+            })
+            .expect("canonical block");
+            frame.extend_from_slice(
+                &u64::try_from(block.len())
+                    .expect("length fits")
+                    .to_be_bytes(),
+            );
+            frame.extend_from_slice(&block);
+        }
+        let digest = Sha256::digest(&frame);
+        let mut hex = String::with_capacity(2 * digest.len());
+        for byte in digest {
+            let _ = write!(hex, "{byte:02x}");
+        }
+        hex
+    }
+
+    /// The diagnostic codes are the wire contract of the shadow route: every
+    /// variant has a stable `snake_case` name, and `Display` is exactly that
+    /// name — as a boxed error too.
+    #[test]
+    fn every_shadow_error_displays_its_stable_code() {
+        let cases = [
+            (ShadowError::EmptyGroupId, "empty_group_id"),
+            (ShadowError::DuplicateGroupId, "duplicate_group_id"),
+            (ShadowError::EmptyGroup, "empty_group"),
+            (ShadowError::UnknownBlock, "unknown_block"),
+            (ShadowError::OverlappingBlock, "overlapping_block"),
+            (ShadowError::PartitionMismatch, "partition_mismatch"),
+            (ShadowError::GroupNotContiguous, "group_not_contiguous"),
+            (ShadowError::TurnBoundary, "turn_boundary"),
+            (ShadowError::FixedRole, "fixed_role"),
+            (ShadowError::ToolDependency, "tool_dependency"),
+            (ShadowError::PolicyGroup, "policy_group"),
+            (ShadowError::UntrustedGroup, "untrusted_group"),
+            (ShadowError::Serialization, "serialization"),
+        ];
+        for (error, code) in cases {
+            assert_eq!(error.code(), code);
+            assert_eq!(error.to_string(), code);
+        }
+        let boxed: Box<dyn std::error::Error> = Box::new(ShadowError::TurnBoundary);
+        assert_eq!(boxed.to_string(), "turn_boundary");
+    }
+
+    /// Plan faults are each named: an id that is blank once trimmed, blocks
+    /// named past the end of the conversation, a plan that starts past
+    /// message 0, and messages no group covers.
+    #[test]
+    fn plan_faults_are_named_before_any_message_is_read() {
+        let one = plan(vec![group("g", GroupOrder::Fixed, &[(0, NEUTRAL)])]);
+        let cases = [
+            (
+                vec![user("a")],
+                plan(vec![group("  ", GroupOrder::Fixed, &[(0, NEUTRAL)])]),
+                ShadowError::EmptyGroupId,
+            ),
+            (vec![], one.clone(), ShadowError::UnknownBlock),
+            (
+                vec![user("a"), user("b")],
+                plan(vec![group("g", GroupOrder::Fixed, &[(1, NEUTRAL)])]),
+                ShadowError::PartitionMismatch,
+            ),
+            (
+                vec![user("a"), user("b")],
+                one,
+                ShadowError::PartitionMismatch,
+            ),
+        ];
+        for (messages, layout, expected) in cases {
+            let actual = shadow_transform(&messages, &layout).unwrap_err();
+            assert_eq!(actual, expected);
+        }
+        // Only a blank id is refused; an id with inner spaces is a name.
+        let named = plan(vec![group(
+            "policy block",
+            GroupOrder::Fixed,
+            &[(0, NEUTRAL)],
+        )]);
+        let messages = [user("a")];
+        assert!(shadow_transform(&messages, &named).is_ok());
+    }
+
+    /// Fixed groups are passthrough: trust labels are not constrained there
+    /// (only unordered groups carry the trust rules) and every role is
+    /// allowed; a plan that mirrors the input renders it unchanged, under
+    /// one hash, and stamps the current transform version.
+    #[test]
+    fn fixed_groups_keep_order_and_roles_and_ignore_trust() {
+        let mut system = user("sys");
+        system.role = ChatRole::System;
+        let mut assistant = user("reply");
+        assistant.role = ChatRole::Assistant;
+        assistant.tool_calls = Some(vec![ToolCall {
+            id: "call-1".to_owned(),
+            call_type: ToolCallType::Function,
+            function: FunctionCall {
+                name: "lookup".to_owned(),
+                arguments: "{}".to_owned(),
+            },
+        }]);
+        let messages = [system, user("ask"), assistant];
+        let layout = plan(vec![
+            group("system", GroupOrder::Fixed, &[(0, Trust::Policy)]),
+            group(
+                "turn",
+                GroupOrder::Fixed,
+                &[(1, Trust::Untrusted), (2, Trust::Policy)],
+            ),
+        ]);
+        let output = shadow_transform(&messages, &layout).expect("fixed plan accepted");
+        assert!(same_messages(&output.messages, &messages));
+        assert_eq!(output.original_hash, output.rendered_hash);
+        assert_eq!(output.transform_version, TRANSFORM_VERSION);
+    }
+
+    /// Groups render in plan order and fixed groups keep their declared
+    /// block order, while an unordered group sorts its blocks by canonical
+    /// hash: swapping two retrieval messages changes the original hash but
+    /// renders the very same prompt.
+    #[test]
+    fn unordered_groups_render_the_same_whatever_the_input_order() {
+        let layout = plan(vec![
+            group("lead", GroupOrder::Fixed, &[(0, NEUTRAL)]),
+            group(
+                "retrieval",
+                GroupOrder::Unordered,
+                &[(1, NEUTRAL), (2, NEUTRAL)],
+            ),
+            group("tail", GroupOrder::Fixed, &[(3, NEUTRAL)]),
+        ]);
+        let forward_input = [user("z"), user("a"), user("m"), user("k")];
+        let swapped_input = [user("z"), user("m"), user("a"), user("k")];
+        let forward = shadow_transform(&forward_input, &layout).expect("plan accepted");
+        let swapped = shadow_transform(&swapped_input, &layout).expect("plan accepted");
+        assert_ne!(forward.original_hash, swapped.original_hash);
+        assert_eq!(forward.rendered_hash, swapped.rendered_hash);
+        assert!(same_messages(&forward.messages, &swapped.messages));
+
+        let (low, high) = if block_hash("a") < block_hash("m") {
+            ("a", "m")
+        } else {
+            ("m", "a")
+        };
+        let texts: Vec<&str> = forward
+            .messages
+            .iter()
+            .map(|message| message.content.text.as_deref().expect("text"))
+            .collect();
+        assert_eq!(texts, ["z", low, high, "k"]);
+    }
+
+    /// Both hashes are SHA-256 over the documented frame of canonical
+    /// blocks — re-derived here independently of the module's hashing
+    /// helpers — for the input as for the rendered output.
+    #[test]
+    fn hashes_frame_tagged_length_prefixed_canonical_blocks() {
+        let messages = [user("hello"), pictured()];
+        let layout = plan(vec![
+            group("one", GroupOrder::Fixed, &[(0, NEUTRAL)]),
+            group("two", GroupOrder::Unordered, &[(1, NEUTRAL)]),
+        ]);
+        let output = shadow_transform(&messages, &layout).expect("plan accepted");
+        assert_eq!(output.original_hash, framed_hash(&messages));
+        assert_eq!(output.rendered_hash, framed_hash(&output.messages));
+        assert_eq!(output.original_hash.len(), 64);
+    }
+
+    /// The digest helper is plain lowercase SHA-256 (FIPS 180-2 vectors).
+    #[test]
+    fn sha256_hex_matches_the_known_vectors() {
+        assert_eq!(
+            sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    /// The transform only reorders: every rendered message is its original
+    /// rebuilt losslessly — text, image references with their offsets, and
+    /// absent (`null`) content all survive.
+    #[test]
+    fn rendered_messages_are_lossless_rebuilds_of_the_originals() {
+        let null_content = ChatMessage {
+            role: ChatRole::User,
+            content: ChatContent::default(),
+            tool_calls: None,
+            tool_call_id: None,
+        };
+        let originals = [pictured(), null_content, user("plain")];
+        let layout = plan(vec![group(
+            "all",
+            GroupOrder::Unordered,
+            &[(0, NEUTRAL), (1, NEUTRAL), (2, NEUTRAL)],
+        )]);
+        let output = shadow_transform(&originals, &layout).expect("plan accepted");
+        assert_eq!(output.messages.len(), originals.len());
+        for rendered in &output.messages {
+            let mut found = originals.iter().filter(|original| {
+                same_messages(
+                    std::slice::from_ref(*original),
+                    std::slice::from_ref(rendered),
+                )
+            });
+            assert!(found.next().is_some(), "no original for {rendered:?}");
+            assert!(
+                found.next().is_none(),
+                "ambiguous original for {rendered:?}"
+            );
+        }
+        assert!(
+            output
+                .messages
+                .iter()
+                .any(|message| message.content.has_image)
+        );
+        assert!(
+            output
+                .messages
+                .iter()
+                .any(|message| message.content.ordered_parts().is_none())
+        );
+    }
+}

@@ -167,3 +167,412 @@ fn walk_parts(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::state::{Entry, FlightKey};
+    use super::*;
+
+    use std::fs;
+    use std::sync::{Arc, Mutex};
+
+    use honkbox_api_types::{
+        DownloadKind, DownloadProvider, DownloadRefreshOutcome, DownloadStatus,
+        DownloadVerificationState,
+    };
+    use tokio_util::sync::CancellationToken;
+
+    /// Per-test scratch directory under the system temp dir, removed on drop.
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn scratch(tag: &str) -> Scratch {
+        let pid = std::process::id();
+        let dir = std::env::temp_dir().join(format!("honkbox-sidecars-{tag}-{pid}"));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("scratch dir created");
+        Scratch(dir)
+    }
+
+    fn write_file(path: &Path, bytes: &[u8]) {
+        fs::write(path, bytes).expect("file written");
+    }
+
+    fn set_mtime(path: &Path, mtime: SystemTime) {
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .expect("reopen")
+            .set_modified(mtime)
+            .expect("mtime set");
+    }
+
+    /// Everything a spawned download needs, reduced to the fields the meta
+    /// sidecar reads (`url`, `state_source`, `target`).
+    fn job(url: &str, state_source: &str, target: &Path) -> Job {
+        Job {
+            id: "dl_test".to_owned(),
+            kind: DownloadKind::Llm,
+            url: url.to_owned(),
+            state_source: state_source.to_owned(),
+            target: target.to_path_buf(),
+            expected_sha: None,
+            digest_source: None,
+            provider: DownloadProvider::Direct,
+            revision: None,
+            token_env: None,
+            key: FlightKey {
+                provider: DownloadProvider::Direct,
+                source: state_source.to_owned(),
+                revision: None,
+                destination: target.display().to_string(),
+                expected_sha: None,
+            },
+            component_keys: Vec::new(),
+            staging: None,
+            allow_loopback_redirect: false,
+            entry: Arc::new(Mutex::new(Entry {
+                state: DownloadStatus::Running,
+                bytes_done: 0,
+                bytes_total: None,
+                source: state_source.to_owned(),
+                target: target.to_path_buf(),
+                error: None,
+                resumable: false,
+                already_present: false,
+                already_present_reason: None,
+                provider: Some(DownloadProvider::Direct),
+                revision: None,
+                failure_class: None,
+                verification_state: DownloadVerificationState::NotRequested,
+                digest_source: None,
+                expected_sha256: None,
+                resumable_reason: None,
+                auth_dropped: None,
+                refresh_outcome: DownloadRefreshOutcome::NotApplicable,
+                refresh_error: None,
+                token: CancellationToken::new(),
+            })),
+        }
+    }
+
+    fn negotiated(
+        etag: Option<&str>,
+        total: Option<u64>,
+        expected_sha: Option<&str>,
+    ) -> Negotiated {
+        Negotiated {
+            append: false,
+            start_done: 0,
+            total,
+            etag: etag.map(str::to_owned),
+            can_resume: etag.is_some(),
+            expected_sha: expected_sha.map(str::to_owned),
+        }
+    }
+
+    /// Sidecars are `<final><suffix>` siblings: the suffix is appended to the
+    /// whole path, so a dotted file name keeps every dot.
+    #[test]
+    fn with_suffix_appends_to_the_whole_path() {
+        let target = Path::new("/models/llm/q4_k_m.v1.0.safetensors");
+        assert_eq!(
+            with_suffix(target, PART_SUFFIX),
+            PathBuf::from("/models/llm/q4_k_m.v1.0.safetensors.part")
+        );
+        assert_eq!(
+            with_suffix(target, META_SUFFIX),
+            PathBuf::from("/models/llm/q4_k_m.v1.0.safetensors.part.meta.json")
+        );
+        assert_eq!(
+            with_suffix(Path::new("bare.gguf"), ".sha256.json"),
+            PathBuf::from("bare.gguf.sha256.json")
+        );
+    }
+
+    /// The meta sidecar keeps the documented `{url, etag, bytes_total, sha256?}`
+    /// shape: absent optional fields are omitted rather than written as
+    /// `null`, and a record reads back unchanged.
+    #[tokio::test]
+    async fn meta_sidecar_omits_absent_fields_and_round_trips() {
+        let dir = scratch("meta-round-trip");
+        let meta_path = dir.path().join("model.gguf.part.meta.json");
+        write_meta(
+            &meta_path,
+            &PartMeta {
+                url: "https://example.test/weights".to_owned(),
+                etag: None,
+                bytes_total: Some(12),
+                sha256: None,
+                resolved_url: None,
+                auth_dropped: Some("cross_host_redirect".to_owned()),
+            },
+        )
+        .await;
+        assert_eq!(
+            fs::read_to_string(&meta_path).expect("sidecar"),
+            r#"{"url":"https://example.test/weights","bytes_total":12,"auth_dropped":"cross_host_redirect"}"#
+        );
+        let read_back = read_meta(&meta_path).await.expect("sidecar parses");
+        assert_eq!(read_back.url, "https://example.test/weights");
+        assert_eq!(read_back.bytes_total, Some(12));
+        assert_eq!(
+            read_back.auth_dropped.as_deref(),
+            Some("cross_host_redirect")
+        );
+        assert!(read_back.etag.is_none());
+        assert!(read_back.sha256.is_none());
+        assert!(read_back.resolved_url.is_none());
+
+        let digest = "a".repeat(64);
+        write_meta(
+            &meta_path,
+            &PartMeta {
+                url: "https://example.test/weights".to_owned(),
+                etag: Some("\"linked\"".to_owned()),
+                bytes_total: Some(12),
+                sha256: Some(digest.clone()),
+                resolved_url: Some("https://cdn.test/weights".to_owned()),
+                auth_dropped: None,
+            },
+        )
+        .await;
+        let read_back = read_meta(&meta_path).await.expect("full sidecar parses");
+        assert_eq!(read_back.etag.as_deref(), Some("\"linked\""));
+        assert_eq!(read_back.sha256.as_deref(), Some(digest.as_str()));
+        assert_eq!(
+            read_back.resolved_url.as_deref(),
+            Some("https://cdn.test/weights")
+        );
+        assert_eq!(read_back.auth_dropped, None);
+    }
+
+    /// Any failure to read or parse the meta sidecar means "no usable
+    /// resume state" — never a panic and never a half-parsed record.
+    #[tokio::test]
+    async fn unreadable_or_malformed_meta_is_no_resume_state() {
+        let dir = scratch("meta-malformed");
+        assert!(
+            read_meta(&dir.path().join("absent.meta.json"))
+                .await
+                .is_none()
+        );
+        for junk in ["not json", "[]", r#"{"url":5}"#, r#"{"etag":"only"}"#] {
+            let path = dir.path().join("junk.meta.json");
+            write_file(&path, junk.as_bytes());
+            assert!(read_meta(&path).await.is_none(), "{junk}");
+        }
+    }
+
+    /// Cancel and commit both remove `.part` + meta and nothing else: the
+    /// committed final file and its digest sidecar survive, and a second
+    /// call over already-absent sidecars is harmless.
+    #[tokio::test]
+    async fn remove_sidecars_deletes_part_and_meta_only() {
+        let dir = scratch("remove");
+        let target = dir.path().join("model.gguf");
+        write_file(&target, b"final");
+        write_file(&with_suffix(&target, PART_SUFFIX), b"partial");
+        write_file(&with_suffix(&target, META_SUFFIX), b"{}");
+        write_file(&with_suffix(&target, ".sha256.json"), b"{}");
+        remove_sidecars(&target).await;
+        assert!(target.is_file());
+        assert!(with_suffix(&target, ".sha256.json").is_file());
+        assert!(!with_suffix(&target, PART_SUFFIX).exists());
+        assert!(!with_suffix(&target, META_SUFFIX).exists());
+        remove_sidecars(&target).await;
+        remove_sidecars(&dir.path().join("never-existed.gguf")).await;
+    }
+
+    /// The meta sidecar never carries the internal query: `url` is the
+    /// redacted source, and the resolved CDN URL is recorded — query- and
+    /// fragment-stripped — only when the fetch actually moved off the
+    /// source.
+    #[tokio::test]
+    async fn record_meta_stores_the_redacted_source_and_a_stripped_resolved_url() {
+        let dir = scratch("record-meta");
+        let target = dir.path().join("model.gguf");
+        let meta_path = with_suffix(&target, META_SUFFIX);
+        let digest = "a".repeat(64);
+        let redirected = job(
+            "https://example.test/weights?token=secret",
+            "https://example.test/weights",
+            &target,
+        );
+        record_meta(
+            &meta_path,
+            &redirected,
+            &negotiated(Some("\"linked\""), Some(42), Some(digest.as_str())),
+            "https://cdn.test/weights?X-Amz-Signature=secret#frag",
+            Some("cross_host_redirect"),
+        )
+        .await;
+        let raw = fs::read_to_string(&meta_path).expect("meta sidecar");
+        assert!(
+            !raw.contains("secret"),
+            "query leaked into the sidecar: {raw}"
+        );
+        assert!(
+            !raw.contains('?'),
+            "no query survives in the sidecar: {raw}"
+        );
+        let recorded = read_meta(&meta_path).await.expect("sidecar parses");
+        assert_eq!(recorded.url, "https://example.test/weights");
+        assert_eq!(
+            recorded.resolved_url.as_deref(),
+            Some("https://cdn.test/weights")
+        );
+        assert_eq!(recorded.etag.as_deref(), Some("\"linked\""));
+        assert_eq!(recorded.bytes_total, Some(42));
+        assert_eq!(recorded.sha256.as_deref(), Some(digest.as_str()));
+        assert_eq!(
+            recorded.auth_dropped.as_deref(),
+            Some("cross_host_redirect")
+        );
+
+        // No redirect: the resolved URL equals the source and is not recorded.
+        let direct = job(
+            "https://example.test/weights",
+            "https://example.test/weights",
+            &target,
+        );
+        record_meta(
+            &meta_path,
+            &direct,
+            &negotiated(None, Some(42), None),
+            "https://example.test/weights",
+            None,
+        )
+        .await;
+        let raw = fs::read_to_string(&meta_path).expect("meta sidecar");
+        assert!(!raw.contains("resolved_url"), "{raw}");
+        let recorded = read_meta(&meta_path).await.expect("sidecar parses");
+        assert_eq!(recorded.resolved_url, None);
+        assert_eq!(recorded.auth_dropped, None);
+    }
+
+    /// The sweep finds `models/{kind}/file.part` and reports the final
+    /// target it reclaimed, but its walk is bounded: a partial nested more
+    /// than four directories below the root is out of reach and untouched.
+    #[test]
+    fn sweep_walks_a_bounded_depth_and_reports_final_targets() {
+        let dir = scratch("sweep-depth");
+        let root = dir.path().join("models");
+        let shallow = root.join("llm/x.gguf.part");
+        fs::create_dir_all(shallow.parent().expect("parent")).expect("llm dir");
+        write_file(&shallow, b"partial");
+        write_file(&root.join("llm/x.gguf.part.meta.json"), b"{}");
+        // Four directory levels below the root: still in reach.
+        let deepest = root.join("a/b/c/d/ok.gguf.part");
+        fs::create_dir_all(deepest.parent().expect("parent")).expect("deep dir");
+        write_file(&deepest, b"partial");
+        // Five levels below the root: beyond the bounded walk.
+        let out_of_reach = root.join("a/b/c/d/e/hidden.gguf.part");
+        fs::create_dir_all(out_of_reach.parent().expect("parent")).expect("deeper dir");
+        write_file(&out_of_reach, b"partial");
+        let aged = SystemTime::now() - Duration::from_secs(8 * 24 * 3600);
+        for part in [&shallow, &deepest, &out_of_reach] {
+            set_mtime(part, aged);
+        }
+        assert_eq!(
+            count_stale_parts(Some(&root)),
+            2,
+            "the bounded walk never reaches five levels down"
+        );
+
+        let mut removed = sweep_stale_parts(
+            Some(&root),
+            Some(STALE_PART_MAX_AGE),
+            &HashSet::new(),
+            SystemTime::now(),
+        )
+        .removed;
+        removed.sort();
+        let mut expected = vec![root.join("llm/x.gguf"), root.join("a/b/c/d/ok.gguf")];
+        expected.sort();
+        assert_eq!(removed, expected);
+        assert!(!shallow.exists());
+        assert!(!root.join("llm/x.gguf.part.meta.json").exists());
+        assert!(!deepest.exists());
+        assert!(out_of_reach.is_file());
+    }
+
+    /// No configured models root means no sweep and nothing to count.
+    #[test]
+    fn no_root_removes_nothing() {
+        let live = HashSet::new();
+        assert_eq!(
+            sweep_stale_parts(None, Some(Duration::ZERO), &live, SystemTime::now()),
+            SweepReport::default()
+        );
+        assert_eq!(count_stale_parts(None), 0);
+    }
+
+    /// An age that cannot be proven never deletes bytes: a partial whose
+    /// mtime lies after `now` is kept and counted as young.
+    #[test]
+    fn a_partial_newer_than_now_is_kept() {
+        let dir = scratch("sweep-future");
+        let part = dir.path().join("model.gguf.part");
+        write_file(&part, b"partial");
+        let an_hour_ago = SystemTime::now() - Duration::from_secs(3_600);
+        let report = sweep_stale_parts(
+            Some(dir.path()),
+            Some(Duration::ZERO),
+            &HashSet::new(),
+            an_hour_ago,
+        );
+        assert_eq!(report.kept_young, 1);
+        assert!(report.removed.is_empty());
+        assert!(part.is_file());
+    }
+
+    /// The startup policy is one week and the threshold is inclusive: a
+    /// partial exactly `STALE_PART_MAX_AGE` old is swept, one millisecond
+    /// less is kept.
+    #[test]
+    fn the_sweep_age_threshold_is_inclusive() {
+        assert_eq!(STALE_PART_MAX_AGE, Duration::from_secs(7 * 24 * 60 * 60));
+        let dir = scratch("sweep-threshold");
+        let part = dir.path().join("model.gguf.part");
+        write_file(&part, b"partial");
+        set_mtime(
+            &part,
+            SystemTime::now() - Duration::from_secs(8 * 24 * 3600),
+        );
+        // Read back the stamp the filesystem actually kept, so coarse
+        // timestamp granularity cannot move the boundary.
+        let mtime = fs::metadata(&part)
+            .expect("stamp")
+            .modified()
+            .expect("mtime");
+        let live = HashSet::new();
+        let just_young = sweep_stale_parts(
+            Some(dir.path()),
+            Some(STALE_PART_MAX_AGE),
+            &live,
+            mtime + STALE_PART_MAX_AGE - Duration::from_millis(1),
+        );
+        assert_eq!((just_young.kept_young, just_young.removed.len()), (1, 0));
+        assert!(part.is_file());
+        let at_threshold = sweep_stale_parts(
+            Some(dir.path()),
+            Some(STALE_PART_MAX_AGE),
+            &live,
+            mtime + STALE_PART_MAX_AGE,
+        );
+        assert_eq!(at_threshold.removed, vec![dir.path().join("model.gguf")]);
+        assert!(!part.exists());
+    }
+}

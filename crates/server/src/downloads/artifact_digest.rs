@@ -421,3 +421,323 @@ impl StampDigestMemo {
 pub async fn remove_artifact_meta(target: &Path) {
     let _ = tokio::fs::remove_file(with_suffix(target, ARTIFACT_META_SUFFIX)).await;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::{ARTIFACT_META_SUFFIX, hex_lower, with_suffix};
+    use super::*;
+
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    use sha2::{Digest, Sha256};
+
+    /// Per-test scratch directory under the system temp dir, removed on drop.
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn scratch(tag: &str) -> Scratch {
+        let pid = std::process::id();
+        let dir = std::env::temp_dir().join(format!("honkbox-artifact-digest-{tag}-{pid}"));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("scratch dir created");
+        Scratch(dir)
+    }
+
+    fn write_file(path: &Path, bytes: &[u8]) {
+        fs::write(path, bytes).expect("file written");
+    }
+
+    fn sidecar_of(target: &Path) -> PathBuf {
+        with_suffix(target, ARTIFACT_META_SUFFIX)
+    }
+
+    /// An unstamped sidecar record with the given digest claim and origin.
+    fn meta(sha256: &str, origin: Option<ArtifactOrigin>) -> ArtifactMeta {
+        ArtifactMeta {
+            sha256: sha256.to_owned(),
+            origin,
+            bytes: None,
+            mtime_secs: None,
+            mtime_nanos: None,
+        }
+    }
+
+    /// Deterministic pseudo-random bytes (xorshift64*), no RNG dependency.
+    fn deterministic_bytes(len: usize) -> Vec<u8> {
+        let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut out = Vec::with_capacity(len);
+        while out.len() < len {
+            state ^= state >> 12;
+            state ^= state << 25;
+            state ^= state >> 27;
+            out.extend_from_slice(&state.to_le_bytes());
+        }
+        out.truncate(len);
+        out
+    }
+
+    /// The claim is offered only for a well-formed 64-lowercase-hex digest,
+    /// whatever its origin: the verify verb compares that claim against
+    /// fresh bytes.
+    #[test]
+    fn claim_requires_a_well_formed_lowercase_digest_whatever_its_origin() {
+        let valid = "0123456789abcdef".repeat(4);
+        for origin in [
+            Some(ArtifactOrigin::Source),
+            Some(ArtifactOrigin::Local),
+            None,
+        ] {
+            assert_eq!(
+                meta(&valid, origin).claim().as_deref(),
+                Some(valid.as_str())
+            );
+        }
+        let malformed = [
+            "ABCDEF0123456789".repeat(4),
+            valid[..63].to_owned(),
+            format!("{valid}0"),
+            "g".repeat(64),
+            String::new(),
+        ];
+        for claim in malformed {
+            assert_eq!(
+                meta(&claim, Some(ArtifactOrigin::Source)).claim(),
+                None,
+                "{claim}"
+            );
+        }
+    }
+
+    /// A recorded digest describes a file only when every stamp field is
+    /// recorded and equal: any drifted field, a missing field, or a legacy
+    /// sidecar without stamp fields describes nothing.
+    #[test]
+    fn describes_requires_every_stamp_field_to_be_recorded_and_equal() {
+        let stamp = FileStamp {
+            bytes: 10,
+            mtime_secs: 1_700_000_000,
+            mtime_nanos: 7,
+        };
+        let full = ArtifactMeta {
+            sha256: "0".repeat(64),
+            origin: Some(ArtifactOrigin::Source),
+            bytes: Some(10),
+            mtime_secs: Some(1_700_000_000),
+            mtime_nanos: Some(7),
+        };
+        assert!(full.describes(&stamp));
+        for drifted in [
+            FileStamp { bytes: 11, ..stamp },
+            FileStamp {
+                mtime_secs: stamp.mtime_secs + 1,
+                ..stamp
+            },
+            FileStamp {
+                mtime_nanos: 8,
+                ..stamp
+            },
+        ] {
+            assert!(!full.describes(&drifted), "{drifted:?}");
+        }
+        assert!(!meta(&"0".repeat(64), None).describes(&stamp));
+        let partially_stamped = ArtifactMeta {
+            bytes: Some(10),
+            ..full
+        };
+        assert!(!partially_stamped.describes(&stamp));
+    }
+
+    /// Bundle provenance never carries a malformed claim: uppercase hex, a
+    /// sidecar whose stamp is only partially recorded, and an origin that
+    /// cannot be named are all `None` — never a fabricated hash.
+    #[test]
+    fn artifact_sha256_refuses_malformed_and_partially_stamped_sidecars() {
+        let dir = scratch("provenance-refusals");
+        let target = dir.path().join("model.gguf");
+        write_file(&target, b"weights-v1");
+        let digest = hex_lower(&Sha256::digest(b"weights-v1"));
+        let uppercase = "ABCDEF0123456789".repeat(4);
+
+        fs::write(
+            sidecar_of(&target),
+            format!(r#"{{"sha256":"{uppercase}"}}"#),
+        )
+        .expect("uppercase sidecar");
+        assert_eq!(artifact_sha256(&target), None);
+
+        fs::write(
+            sidecar_of(&target),
+            format!(r#"{{"sha256":"{digest}","origin":"source","bytes":10}}"#),
+        )
+        .expect("partially stamped sidecar");
+        assert_eq!(artifact_sha256(&target), None);
+
+        fs::write(
+            sidecar_of(&target),
+            format!(r#"{{"sha256":"{digest}","origin":"publisher"}}"#),
+        )
+        .expect("unknown-origin sidecar");
+        assert_eq!(artifact_sha256(&target), None);
+
+        // The same digest, fully stamped by a download commit, is returned.
+        write_artifact_meta(&target, &digest);
+        assert_eq!(artifact_sha256(&target).as_deref(), Some(digest.as_str()));
+    }
+
+    /// `Source` survives a refresh only when the fresh digest re-confirms a
+    /// publisher-verified sidecar; a publisher claim the bytes contradict is
+    /// rewritten as `local` and stops feeding bundle provenance.
+    #[test]
+    fn refresh_keeps_source_only_when_the_fresh_digest_reconfirms_it() {
+        let dir = scratch("refresh-origin");
+        let reconfirmed = dir.path().join("reconfirmed.gguf");
+        write_file(&reconfirmed, b"weights-v1");
+        let digest = hex_lower(&Sha256::digest(b"weights-v1"));
+        // A publisher-verified sidecar whose stamp drifted off the file.
+        fs::write(
+            sidecar_of(&reconfirmed),
+            format!(
+                r#"{{"sha256":"{digest}","origin":"source","bytes":1,"mtime_secs":1,"mtime_nanos":1}}"#
+            ),
+        )
+        .expect("drifted source sidecar");
+        let stamp = FileStamp::stamp_of(&reconfirmed).expect("stamp");
+        assert_eq!(sidecar_or_hash(&reconfirmed, &stamp), Ok(digest.clone()));
+        let refreshed = read_artifact_meta(&reconfirmed).expect("refreshed sidecar");
+        assert_eq!(refreshed.origin, Some(ArtifactOrigin::Source));
+        assert!(refreshed.describes(&stamp));
+
+        let contradicted = dir.path().join("contradicted.gguf");
+        write_file(&contradicted, b"weights-v2");
+        write_artifact_meta(&contradicted, &digest);
+        let true_digest = hex_lower(&Sha256::digest(b"weights-v2"));
+        let stamp = FileStamp::stamp_of(&contradicted).expect("stamp");
+        assert_eq!(
+            hash_and_persist(&contradicted, &stamp),
+            Ok(true_digest.clone())
+        );
+        let rewritten = read_artifact_meta(&contradicted).expect("rewritten sidecar");
+        assert_eq!(rewritten.origin, Some(ArtifactOrigin::Local));
+        assert_eq!(rewritten.sha256, true_digest);
+        assert_eq!(artifact_sha256(&contradicted), None);
+    }
+
+    /// Files are streamed in 1 MiB chunks: the digest equals SHA-256 of the
+    /// whole input whether it fills exactly one chunk, spills 3 bytes into
+    /// the next, or crosses two boundaries.
+    #[test]
+    fn hashing_is_correct_across_1_mib_chunk_boundaries() {
+        const MIB: usize = 1024 * 1024;
+        let dir = scratch("chunk-boundaries");
+        for (name, len) in [
+            ("exact.bin", MIB),
+            ("spill.bin", MIB + 3),
+            ("two.bin", 2 * MIB + 1),
+        ] {
+            let bytes = deterministic_bytes(len);
+            let target = dir.path().join(name);
+            write_file(&target, &bytes);
+            let expected: [u8; 32] = Sha256::digest(&bytes).into();
+            let stamp = FileStamp::stamp_of(&target).expect("stamp");
+            assert_eq!(hash_file(&target, &stamp), Ok(expected), "{name}");
+            assert_eq!(
+                verified_artifact_sha256(&target),
+                Ok(hex_lower(&expected)),
+                "{name}"
+            );
+        }
+    }
+
+    /// The stamp is re-checked after the last chunk: a file that no longer
+    /// matches the stamp it was opened under yields no digest at all, while
+    /// a stamp taken after the change hashes normally.
+    #[test]
+    fn hash_file_refuses_bytes_that_changed_under_its_stamp() {
+        let dir = scratch("changed-under-hash");
+        let target = dir.path().join("model.gguf");
+        write_file(&target, b"0123456789");
+        let opened_under = FileStamp::stamp_of(&target).expect("stamp before");
+        write_file(&target, b"01234567890");
+        assert_eq!(
+            hash_file(&target, &opened_under),
+            Err(ArtifactDigestError::ChangedDuringHash)
+        );
+        assert_eq!(
+            verified_artifact_sha256(&target),
+            Ok(hex_lower(&Sha256::digest(b"01234567890")))
+        );
+    }
+
+    /// A download commit for a target that cannot be stamped still records
+    /// the verified digest and its `source` origin, with the stamp fields
+    /// omitted rather than invented.
+    #[test]
+    fn write_artifact_meta_omits_stamp_fields_when_the_target_cannot_be_stamped() {
+        let dir = scratch("unstamped-commit");
+        let target = dir.path().join("absent.gguf");
+        let digest = "a".repeat(64);
+        write_artifact_meta(&target, &digest);
+        let recorded = read_artifact_meta(&target).expect("sidecar written");
+        assert_eq!(recorded.sha256, digest);
+        assert_eq!(recorded.origin, Some(ArtifactOrigin::Source));
+        assert_eq!(
+            (recorded.bytes, recorded.mtime_secs, recorded.mtime_nanos),
+            (None, None, None)
+        );
+    }
+
+    /// The direct probe and the already-fetched-metadata constructor stamp a
+    /// file identically; an absent file cannot be stamped.
+    #[test]
+    fn stamping_a_path_equals_stamping_its_fetched_metadata() {
+        let dir = scratch("stamp-probe");
+        let target = dir.path().join("model.gguf");
+        write_file(&target, b"0123456789");
+        let probed = FileStamp::stamp_of(&target).expect("stamped");
+        let fetched = fs::metadata(&target).expect("metadata");
+        assert_eq!(FileStamp::from_metadata(&fetched), Ok(probed));
+        assert_eq!(probed.bytes, 10);
+        assert!(FileStamp::stamp_of(&dir.path().join("absent.gguf")).is_err());
+    }
+
+    /// Error text is part of the operator surface.
+    #[test]
+    fn digest_errors_display_their_documented_text() {
+        assert_eq!(
+            ArtifactDigestError::Io("boom".to_owned()).to_string(),
+            "artifact digest read failed: boom"
+        );
+        assert_eq!(
+            ArtifactDigestError::ChangedDuringHash.to_string(),
+            "artifact changed while being hashed"
+        );
+    }
+
+    /// Deleting a model removes its provenance sidecar with it and never
+    /// the model; an absent sidecar is not an error.
+    #[tokio::test]
+    async fn remove_artifact_meta_deletes_only_the_digest_sidecar() {
+        let dir = scratch("remove-meta");
+        let target = dir.path().join("model.gguf");
+        write_file(&target, b"weights-v1");
+        write_artifact_meta(&target, &"a".repeat(64));
+        assert!(sidecar_of(&target).is_file());
+        remove_artifact_meta(&target).await;
+        assert!(!sidecar_of(&target).exists());
+        assert_eq!(fs::read(&target).expect("model kept"), b"weights-v1");
+        remove_artifact_meta(&target).await;
+        remove_artifact_meta(&dir.path().join("never-existed.gguf")).await;
+    }
+}
