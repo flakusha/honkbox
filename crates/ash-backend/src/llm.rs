@@ -7,8 +7,10 @@
 //! decoded pieces. Every dense projection in the request session - the
 //! transformer body (GDN, attention, FFN per layer) and the output head -
 //! dispatches on the bound [`VulkanDevice`] ([`MatMul`]), and the output head is
-//! prepared once per request. The embedding gather, GDN recurrent scan and
-//! short convolution, attention masking/softmax and KV expansion, RoPE, norms,
+//! prepared once per request. The session also owns the device-bound decoder
+//! primitives (RMSNorm/QK norm, RoPE, SwiGLU, short convolution) once and
+//! threads them through every layer via [`qwen35::DecoderOps`]; the embedding
+//! gather, GDN recurrent scan, attention masking/softmax and KV expansion,
 //! gating, residual math and sampling stay on the host. The GPU path fails
 //! loudly instead of falling back to CPU when a dispatch errors.
 //!
@@ -18,9 +20,12 @@
 //! [`LlmPipeline::abort`] bumps a generation counter that the next checkpoint
 //! of every in-flight request on this pipeline observes.
 
+use crate::decoder_ops_gpu::{RmsNorm, Rope, ShortConv, SwiGlu};
 use crate::device::VulkanDevice;
 use crate::llm::qwen35::loader::{self, Qwen35Model, Qwen35Tokenizer};
-use crate::llm::qwen35::{Qwen35DenseState, prepare_logits, project_logits_gpu_prepared};
+use crate::llm::qwen35::{
+    DecoderOps, Qwen35DenseState, prepare_logits, project_logits_gpu_prepared,
+};
 use crate::llm::sampling::{StopRules, TokenSampler, validate_request};
 use crate::matmul::{MatMul, PreparedMatMul};
 use crate::tokenizer::{ChatMessage as TemplateMessage, ChatRole, Tokenizer};
@@ -180,6 +185,10 @@ struct Session {
     rows: Vec<f32>,
     logits: Vec<f32>,
     matmul: MatMul,
+    rms_norm: RmsNorm,
+    rope: Rope,
+    swiglu: SwiGlu,
+    short_conv: ShortConv,
     head: PreparedMatMul,
 }
 
@@ -195,13 +204,19 @@ impl Session {
         let mut state =
             Qwen35DenseState::new(geometry, weights).map_err(|error| decode_error(&error))?;
         let matmul = MatMul::new(Arc::clone(device)).map_err(|error| decode_error(&error))?;
+        let rms_norm = RmsNorm::new(Arc::clone(device)).map_err(|error| decode_error(&error))?;
+        let rope = Rope::new(Arc::clone(device)).map_err(|error| decode_error(&error))?;
+        let swiglu = SwiGlu::new(Arc::clone(device)).map_err(|error| decode_error(&error))?;
+        let short_conv =
+            ShortConv::new(Arc::clone(device)).map_err(|error| decode_error(&error))?;
+        let ops = DecoderOps::device(&matmul, &rms_norm, &rope, &swiglu, &short_conv);
         let rows = state
-            .decode_chunk_gpu(
+            .decode_chunk_device(
                 tokens,
                 &vec![true; tokens.len()],
                 geometry,
                 weights,
-                &matmul,
+                &ops,
                 cancel,
             )
             .map_err(|error| step_error(&error, cancel))?;
@@ -219,6 +234,10 @@ impl Session {
             rows,
             logits,
             matmul,
+            rms_norm,
+            rope,
+            swiglu,
+            short_conv,
             head,
         })
     }
@@ -231,9 +250,16 @@ impl Session {
     ) -> Result<(), LlmError> {
         let geometry = &runtime.model.geometry;
         let weights = &runtime.model.weights;
+        let ops = DecoderOps::device(
+            &self.matmul,
+            &self.rms_norm,
+            &self.rope,
+            &self.swiglu,
+            &self.short_conv,
+        );
         self.rows = self
             .state
-            .decode_token_gpu(token, geometry, weights, &self.matmul, cancel)
+            .decode_token_device(token, geometry, weights, &ops, cancel)
             .map_err(|error| step_error(&error, cancel))?;
         self.logits =
             project_logits_gpu_prepared(&self.rows, geometry, weights, &self.matmul, &self.head)

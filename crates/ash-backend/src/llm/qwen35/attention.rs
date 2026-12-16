@@ -1,7 +1,7 @@
 //! Qwen3.5 gated-attention KV decode over shared request-local state.
 
 use super::{
-    Projection, Qwen35AttentionWeights, Qwen35Geometry, area, expand_attention_kv, invalid,
+    DecoderOps, Qwen35AttentionWeights, Qwen35Geometry, area, expand_attention_kv, invalid,
     masked_attention_rows, project_attention, require_finite, require_len, rotate_attention,
     validate_attention_weights,
 };
@@ -104,7 +104,7 @@ impl Qwen35AttentionState {
         mask: Option<&[f32]>,
         cancel: &RequestCancel,
     ) -> Result<Vec<f32>, VkError> {
-        self.append_masked_with(x, geometry, weights, mask, &Projection::Cpu, cancel)
+        self.append_masked_with(x, geometry, weights, mask, &DecoderOps::cpu(), cancel)
     }
 
     /// GPU twin of [`Self::append_masked`]: the input and output projections
@@ -118,16 +118,23 @@ impl Qwen35AttentionState {
         matmul: &MatMul,
         cancel: &RequestCancel,
     ) -> Result<Vec<f32>, VkError> {
-        self.append_masked_with(x, geometry, weights, mask, &Projection::Gpu(matmul), cancel)
+        self.append_masked_with(
+            x,
+            geometry,
+            weights,
+            mask,
+            &DecoderOps::matmul(matmul),
+            cancel,
+        )
     }
 
-    fn append_masked_with(
+    pub(super) fn append_masked_with(
         &mut self,
         x: &[f32],
         geometry: &Qwen35Geometry,
         weights: &Qwen35AttentionWeights,
         mask: Option<&[f32]>,
-        projection: &Projection<'_>,
+        projection: &DecoderOps<'_>,
         cancel: &RequestCancel,
     ) -> Result<Vec<f32>, VkError> {
         check_cancel(cancel).map_err(state_error)?;
@@ -153,7 +160,7 @@ impl Qwen35AttentionState {
         validate_attention_weights(geometry, weights)?;
         let projections = project_attention(x, 1, geometry, weights, projection)?;
         let position = self.sequence.next_position();
-        let (qr, kr) = rotate_attention(&projections, 1, position, geometry, weights)?;
+        let (qr, kr) = rotate_attention(&projections, 1, position, geometry, weights, projection)?;
         let update = TokenUpdate {
             segment: 0,
             layers: vec![LayerUpdate {

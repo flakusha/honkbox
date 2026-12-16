@@ -3,9 +3,12 @@
 //! Caller-owned references, not a model runtime: token IDs, weights and an
 //! explicit validity mask are supplied by the caller. No tokenizer, checkpoint,
 //! sampler or cross-request state is touched; a caller-supplied device-bound
-//! matmul is used only by the `*_gpu` twins. Dense projections dispatch through
-//! the `Projection` seam; the recurrent GDN scan, attention masking and
-//! softmax, norms, RoPE and gating stay on the host. `project_logits_gpu`
+//! matmul is used only by the `*_gpu` twins. Dense projections and the
+//! decoder primitives dispatch through the [`DecoderOps`] seam: when it
+//! supplies device-bound pipelines, RMSNorm/QK norm, RoPE, SwiGLU and short
+//! convolution run on the device, otherwise on the host reference. The
+//! recurrent GDN scan, attention masking and softmax, gating and state
+//! bookkeeping stay on the host. `project_logits_gpu`
 //! dispatches the output head the same way (see `output`).
 
 // size-allow: 2100
@@ -33,6 +36,7 @@ pub use output::{
 
 use crate::{
     VkError,
+    decoder_ops_gpu::{RmsNorm, Rope, ShortConv, SwiGlu},
     dit::block::matmul_rows,
     matmul::MatMul,
     model::decoder_ops::{qk_norm, rms_norm, rope, short_conv, swiglu},
@@ -79,19 +83,56 @@ fn require_finite(values: &[f32], field: &str) -> Result<(), VkError> {
     }
 }
 
-/// Matmul backend for one dense projection: the host reference oracle or a
-/// caller-supplied device-bound matmul.
+/// Device-bound decoder pipelines for one request.
 ///
-/// The GPU arm never retries on the CPU: a dispatch failure propagates.
-enum Projection<'a> {
-    /// Host reference used by the parity oracles.
-    Cpu,
-    /// Device-bound matmul used by the `_gpu` twins.
-    Gpu(&'a MatMul),
+/// Built once per request session and threaded through every layer. Each
+/// optional field keeps the matching op on the host reference path when
+/// absent; a supplied pipeline never falls back to the host - dispatch
+/// errors propagate.
+#[derive(Default)]
+pub struct DecoderOps<'a> {
+    matmul: Option<&'a MatMul>,
+    rms_norm: Option<&'a RmsNorm>,
+    rope: Option<&'a Rope>,
+    swiglu: Option<&'a SwiGlu>,
+    short_conv: Option<&'a ShortConv>,
 }
 
-impl Projection<'_> {
-    /// Run one projection into an explicit output buffer.
+impl<'a> DecoderOps<'a> {
+    /// Host reference: every op runs on the CPU oracle.
+    #[must_use]
+    pub fn cpu() -> Self {
+        Self::default()
+    }
+
+    /// Dense projections on the device; decoder primitives stay on the host.
+    #[must_use]
+    pub fn matmul(matmul: &'a MatMul) -> Self {
+        Self {
+            matmul: Some(matmul),
+            ..Self::default()
+        }
+    }
+
+    /// Full device seam: dense projections and every decoder primitive.
+    #[must_use]
+    pub fn device(
+        matmul: &'a MatMul,
+        rms_norm: &'a RmsNorm,
+        rope: &'a Rope,
+        swiglu: &'a SwiGlu,
+        short_conv: &'a ShortConv,
+    ) -> Self {
+        Self {
+            matmul: Some(matmul),
+            rms_norm: Some(rms_norm),
+            rope: Some(rope),
+            swiglu: Some(swiglu),
+            short_conv: Some(short_conv),
+        }
+    }
+
+    /// Run one dense projection into an explicit output buffer.
     fn run_into(
         &self,
         lhs: &[f32],
@@ -101,9 +142,9 @@ impl Projection<'_> {
         inner: usize,
         cols: usize,
     ) -> Result<(), VkError> {
-        match self {
-            Self::Cpu => matmul_rows(lhs, rhs, out, rows, inner, cols),
-            Self::Gpu(matmul) => {
+        match self.matmul {
+            None => matmul_rows(lhs, rhs, out, rows, inner, cols),
+            Some(matmul) => {
                 let projected = matmul.run(lhs, rhs, rows, inner, cols)?;
                 require_len(out.len(), projected.len(), "projection")?;
                 out.copy_from_slice(&projected);
@@ -112,7 +153,7 @@ impl Projection<'_> {
         }
     }
 
-    /// Run one projection into a fresh output buffer.
+    /// Run one dense projection into a fresh output buffer.
     fn run(
         &self,
         lhs: &[f32],
@@ -124,6 +165,85 @@ impl Projection<'_> {
         let mut out = vec![0.0; area(rows, cols, "projection")?];
         self.run_into(lhs, rhs, &mut out, rows, inner, cols)?;
         Ok(out)
+    }
+}
+
+/// RMSNorm through `ops`, with the host oracle when no pipeline is supplied.
+fn rms_norm_with(
+    values: &[f32],
+    out: &mut [f32],
+    rows: usize,
+    cols: usize,
+    gain: &[f32],
+    eps: f32,
+    ops: &DecoderOps<'_>,
+) -> Result<(), VkError> {
+    match ops.rms_norm {
+        Some(gpu) => {
+            out.copy_from_slice(&gpu.run(values, rows, cols, gain, eps)?);
+            Ok(())
+        }
+        None => rms_norm(values, out, rows, cols, gain, eps),
+    }
+}
+
+/// Per-head QK norm through `ops`, with the host oracle when absent.
+fn qk_norm_with(
+    values: &[f32],
+    out: &mut [f32],
+    rows: usize,
+    heads: usize,
+    head_dim: usize,
+    gain: &[f32],
+    eps: f32,
+    ops: &DecoderOps<'_>,
+) -> Result<(), VkError> {
+    match ops.rms_norm {
+        Some(gpu) => {
+            out.copy_from_slice(&gpu.qk_norm(values, rows, heads, head_dim, gain, eps)?);
+            Ok(())
+        }
+        None => qk_norm(values, out, rows, heads, head_dim, gain, eps),
+    }
+}
+
+/// Half-split RoPE for one position through `ops`.
+fn rope_with(
+    values: &[f32],
+    out: &mut [f32],
+    heads: usize,
+    head_dim: usize,
+    position: u64,
+    rotary_dim: usize,
+    theta: f32,
+    ops: &DecoderOps<'_>,
+) -> Result<(), VkError> {
+    match ops.rope {
+        Some(gpu) => {
+            out.copy_from_slice(&gpu.run(values, 1, heads, head_dim, position, rotary_dim, theta)?);
+            Ok(())
+        }
+        None => rope(values, out, 1, heads, head_dim, position, rotary_dim, theta),
+    }
+}
+
+/// Causal short convolution through `ops`, with the host oracle when absent.
+fn short_conv_with(
+    values: &[f32],
+    weights: &[f32],
+    rows: usize,
+    channels: usize,
+    time: usize,
+    kernel: usize,
+    ops: &DecoderOps<'_>,
+) -> Result<Vec<f32>, VkError> {
+    match ops.short_conv {
+        Some(gpu) => gpu.run(values, weights, rows, channels, time, kernel),
+        None => {
+            let mut out = vec![0.0; values.len()];
+            short_conv(values, &mut out, weights, rows, channels, time, kernel)?;
+            Ok(out)
+        }
     }
 }
 
@@ -506,7 +626,7 @@ fn project_gdn(
     tokens: usize,
     geometry: &Qwen35Geometry,
     weights: &Qwen35GdnWeights,
-    projection: &Projection<'_>,
+    projection: &DecoderOps<'_>,
 ) -> Result<GdnProjections, VkError> {
     let hidden = geometry.hidden;
     let channels = hidden
@@ -589,7 +709,7 @@ pub fn gdn_prefill(
     geometry: &Qwen35Geometry,
     weights: &Qwen35GdnWeights,
 ) -> Result<(Vec<f32>, Qwen35GdnState), VkError> {
-    gdn_prefill_with(x, valid, geometry, weights, &Projection::Cpu)
+    gdn_prefill_with(x, valid, geometry, weights, &DecoderOps::cpu())
 }
 
 /// GPU twin of [`gdn_prefill`]: every dense projection dispatches on
@@ -602,7 +722,7 @@ pub fn gdn_prefill_gpu(
     weights: &Qwen35GdnWeights,
     matmul: &MatMul,
 ) -> Result<(Vec<f32>, Qwen35GdnState), VkError> {
-    gdn_prefill_with(x, valid, geometry, weights, &Projection::Gpu(matmul))
+    gdn_prefill_with(x, valid, geometry, weights, &DecoderOps::matmul(matmul))
 }
 
 fn gdn_prefill_with(
@@ -610,7 +730,7 @@ fn gdn_prefill_with(
     valid: &[bool],
     geometry: &Qwen35Geometry,
     weights: &Qwen35GdnWeights,
-    projection: &Projection<'_>,
+    projection: &DecoderOps<'_>,
 ) -> Result<(Vec<f32>, Qwen35GdnState), VkError> {
     geometry.validate()?;
     let tokens = valid.len();
@@ -635,15 +755,14 @@ fn gdn_prefill_with(
             conv_in[channel * tokens + token] = projections.qkv[token * channels + channel];
         }
     }
-    let mut conv_time = vec![0.0; conv_in.len()];
-    short_conv(
+    let conv_time = short_conv_with(
         &conv_in,
-        &mut conv_time,
         &weights.conv,
         1,
         channels,
         tokens,
         geometry.gdn_kernel,
+        projection,
     )?;
     let mut conv = vec![0.0; conv_time.len()];
     for token in 0..tokens {
@@ -731,7 +850,15 @@ pub fn gdn_decode(
     weights: &Qwen35GdnWeights,
     cancel: &RequestCancel,
 ) -> Result<Vec<f32>, VkError> {
-    gdn_decode_with(state, x, valid, geometry, weights, &Projection::Cpu, cancel)
+    gdn_decode_with(
+        state,
+        x,
+        valid,
+        geometry,
+        weights,
+        &DecoderOps::cpu(),
+        cancel,
+    )
 }
 
 /// GPU twin of [`gdn_decode`]: the dense projections dispatch on `matmul`;
@@ -751,7 +878,7 @@ pub fn gdn_decode_gpu(
         valid,
         geometry,
         weights,
-        &Projection::Gpu(matmul),
+        &DecoderOps::matmul(matmul),
         cancel,
     )
 }
@@ -762,7 +889,7 @@ fn gdn_decode_with(
     valid: bool,
     geometry: &Qwen35Geometry,
     weights: &Qwen35GdnWeights,
-    projection: &Projection<'_>,
+    projection: &DecoderOps<'_>,
     cancel: &RequestCancel,
 ) -> Result<Vec<f32>, VkError> {
     check_cancel(cancel).map_err(state_error)?;
@@ -788,20 +915,27 @@ fn gdn_decode_with(
         .recurrent_views(GDN_LAYER)
         .map_err(state_error)?;
 
+    // One causal window per channel: `keep` history taps plus the new row.
+    let kernel = geometry.gdn_kernel;
+    let mut window = vec![0.0; area(channels, kernel, "conv_window")?];
+    for channel in 0..channels {
+        let base = channel * kernel;
+        window[base..base + keep]
+            .copy_from_slice(&views.convolution[channel * keep..(channel + 1) * keep]);
+        window[base + keep] = projections.qkv[channel];
+    }
+    let convolved = short_conv_with(
+        &window,
+        &weights.conv,
+        1,
+        channels,
+        kernel,
+        kernel,
+        projection,
+    )?;
     let mut conv = vec![0.0; channels];
     for channel in 0..channels {
-        let taps =
-            &weights.conv[channel * geometry.gdn_kernel..(channel + 1) * geometry.gdn_kernel];
-        let mut sum = 0.0_f32;
-        for (tap, &weight) in taps.iter().enumerate() {
-            let input = if tap < keep {
-                views.convolution[channel * keep + tap]
-            } else {
-                projections.qkv[channel]
-            };
-            sum += weight * input;
-        }
-        conv[channel] = silu(sum + weights.conv_bias[channel]);
+        conv[channel] = silu(convolved[channel * kernel + keep] + weights.conv_bias[channel]);
     }
     let mut q = vec![0.0; hidden];
     let mut k = vec![0.0; hidden];
@@ -913,7 +1047,7 @@ fn project_attention(
     tokens: usize,
     geometry: &Qwen35Geometry,
     weights: &Qwen35AttentionWeights,
-    projection: &Projection<'_>,
+    projection: &DecoderOps<'_>,
 ) -> Result<AttentionProjections, VkError> {
     let hidden = geometry.hidden;
     let kv_dim = area(geometry.kv_heads, geometry.head_dim, "kv_dim")?;
@@ -940,12 +1074,13 @@ fn rotate_attention(
     position_start: u64,
     geometry: &Qwen35Geometry,
     weights: &Qwen35AttentionWeights,
+    ops: &DecoderOps<'_>,
 ) -> Result<(Vec<f32>, Vec<f32>), VkError> {
     let hidden = geometry.hidden;
     let kv_dim = area(geometry.kv_heads, geometry.head_dim, "kv_dim")?;
     let mut qn = vec![0.0; projections.q.len()];
     let mut kn = vec![0.0; projections.k.len()];
-    qk_norm(
+    qk_norm_with(
         &projections.q,
         &mut qn,
         tokens,
@@ -953,8 +1088,9 @@ fn rotate_attention(
         geometry.head_dim,
         &weights.q_norm,
         geometry.eps,
+        ops,
     )?;
-    qk_norm(
+    qk_norm_with(
         &projections.k,
         &mut kn,
         tokens,
@@ -962,6 +1098,7 @@ fn rotate_attention(
         geometry.head_dim,
         &weights.k_norm,
         geometry.eps,
+        ops,
     )?;
     let mut qr = vec![0.0; projections.q.len()];
     let mut kr = vec![0.0; projections.k.len()];
@@ -971,25 +1108,25 @@ fn rotate_attention(
             .ok_or_else(|| invalid("position", "overflow"))?;
         let offset = token * hidden;
         let kv_offset = token * kv_dim;
-        rope(
+        rope_with(
             &qn[offset..offset + hidden],
             &mut qr[offset..offset + hidden],
-            1,
             geometry.heads,
             geometry.head_dim,
             position,
             geometry.rotary_dim,
             geometry.theta,
+            ops,
         )?;
-        rope(
+        rope_with(
             &kn[kv_offset..kv_offset + kv_dim],
             &mut kr[kv_offset..kv_offset + kv_dim],
-            1,
             geometry.kv_heads,
             geometry.head_dim,
             position,
             geometry.rotary_dim,
             geometry.theta,
+            ops,
         )?;
     }
     Ok((qr, kr))
@@ -1029,7 +1166,7 @@ pub fn gated_attention(
     geometry: &Qwen35Geometry,
     weights: &Qwen35AttentionWeights,
 ) -> Result<Vec<f32>, VkError> {
-    gated_attention_with(x, valid, geometry, weights, &Projection::Cpu)
+    gated_attention_with(x, valid, geometry, weights, &DecoderOps::cpu())
 }
 
 /// GPU twin of [`gated_attention`]: the dense projections dispatch on
@@ -1041,7 +1178,7 @@ pub fn gated_attention_gpu(
     weights: &Qwen35AttentionWeights,
     matmul: &MatMul,
 ) -> Result<Vec<f32>, VkError> {
-    gated_attention_with(x, valid, geometry, weights, &Projection::Gpu(matmul))
+    gated_attention_with(x, valid, geometry, weights, &DecoderOps::matmul(matmul))
 }
 
 fn gated_attention_with(
@@ -1049,7 +1186,7 @@ fn gated_attention_with(
     valid: &[bool],
     geometry: &Qwen35Geometry,
     weights: &Qwen35AttentionWeights,
-    projection: &Projection<'_>,
+    projection: &DecoderOps<'_>,
 ) -> Result<Vec<f32>, VkError> {
     geometry.validate()?;
     let tokens = valid.len();
@@ -1063,7 +1200,7 @@ fn gated_attention_with(
     require_finite(x, "x")?;
     validate_attention_weights(geometry, weights)?;
     let projections = project_attention(x, tokens, geometry, weights, projection)?;
-    let (qr, kr_source) = rotate_attention(&projections, tokens, 0, geometry, weights)?;
+    let (qr, kr_source) = rotate_attention(&projections, tokens, 0, geometry, weights, projection)?;
     let (kr, vr) = expand_attention_kv(
         &kr_source,
         &projections.v,
@@ -1199,18 +1336,42 @@ fn apply_ffn_with(
     rows: usize,
     geometry: &Qwen35Geometry,
     layer: &Qwen35LayerWeights,
-    projection: &Projection<'_>,
+    projection: &DecoderOps<'_>,
 ) -> Result<(), VkError> {
     let hidden = geometry.hidden;
     let ffn = geometry.ffn_width;
     let width = ffn.checked_mul(2).unwrap_or(0);
-    rms_norm(x, normed, rows, hidden, &layer.ffn_norm, geometry.eps)?;
+    rms_norm_with(
+        x,
+        normed,
+        rows,
+        hidden,
+        &layer.ffn_norm,
+        geometry.eps,
+        projection,
+    )?;
     projection.run_into(normed, &layer.gate_up, gate_up, rows, hidden, width)?;
-    for row in 0..rows {
-        let start = row * width;
-        let gate = &gate_up[start..start + ffn];
-        let up = &gate_up[start + ffn..start + width];
-        swiglu(gate, up, &mut activated[row * ffn..(row + 1) * ffn])?;
+    match projection.swiglu {
+        None => {
+            for row in 0..rows {
+                let start = row * width;
+                let gate = &gate_up[start..start + ffn];
+                let up = &gate_up[start + ffn..start + width];
+                swiglu(gate, up, &mut activated[row * ffn..(row + 1) * ffn])?;
+            }
+        }
+        Some(gpu) => {
+            // SwiGLU is elementwise: gather the interleaved halves, dispatch once.
+            let mut gates = vec![0.0; rows * ffn];
+            let mut ups = vec![0.0; rows * ffn];
+            for row in 0..rows {
+                let start = row * width;
+                gates[row * ffn..(row + 1) * ffn].copy_from_slice(&gate_up[start..start + ffn]);
+                ups[row * ffn..(row + 1) * ffn]
+                    .copy_from_slice(&gate_up[start + ffn..start + width]);
+            }
+            activated.copy_from_slice(&gpu.run(&gates, &ups)?);
+        }
     }
     projection.run_into(activated, &layer.down, down, rows, ffn, hidden)?;
     for (value, delta) in x.iter_mut().zip(down.iter()) {
@@ -1230,7 +1391,7 @@ pub fn prefill(
     geometry: &Qwen35Geometry,
     weights: &Qwen35DenseWeights,
 ) -> Result<Vec<f32>, VkError> {
-    prefill_with(tokens, valid, geometry, weights, &Projection::Cpu)
+    prefill_with(tokens, valid, geometry, weights, &DecoderOps::cpu())
 }
 
 /// GPU twin of [`prefill`]: every dense projection dispatches on `matmul`;
@@ -1242,7 +1403,13 @@ pub fn prefill_gpu(
     weights: &Qwen35DenseWeights,
     matmul: &MatMul,
 ) -> Result<Vec<f32>, VkError> {
-    prefill_with(tokens, valid, geometry, weights, &Projection::Gpu(matmul))
+    prefill_with(
+        tokens,
+        valid,
+        geometry,
+        weights,
+        &DecoderOps::matmul(matmul),
+    )
 }
 
 fn prefill_with(
@@ -1250,7 +1417,7 @@ fn prefill_with(
     valid: &[bool],
     geometry: &Qwen35Geometry,
     weights: &Qwen35DenseWeights,
-    projection: &Projection<'_>,
+    projection: &DecoderOps<'_>,
 ) -> Result<Vec<f32>, VkError> {
     geometry.validate()?;
     if tokens.is_empty() {
@@ -1285,7 +1452,15 @@ fn prefill_with(
     let mut activated = vec![0.0; area(rows, ffn, "ffn")?];
     let mut down = vec![0.0; x.len()];
     for layer in &weights.layers {
-        rms_norm(&x, &mut normed, rows, hidden, &layer.pre_norm, geometry.eps)?;
+        rms_norm_with(
+            &x,
+            &mut normed,
+            rows,
+            hidden,
+            &layer.pre_norm,
+            geometry.eps,
+            projection,
+        )?;
         let hybrid = if let Some(gdn) = &layer.gdn {
             gdn_prefill_with(&normed, valid, geometry, gdn, projection)?.0
         } else if let Some(attention) = &layer.attention {
@@ -1310,13 +1485,14 @@ fn prefill_with(
     }
 
     let mut out = vec![0.0; x.len()];
-    rms_norm(
+    rms_norm_with(
         &x,
         &mut out,
         rows,
         hidden,
         &weights.final_norm,
         geometry.eps,
+        projection,
     )?;
     Ok(out)
 }
