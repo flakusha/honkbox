@@ -56,6 +56,16 @@ Not run here: the `honkbox gguf-merge` shim tests live under `crates/server/src/
 
 All four G4 legs green on master `e4a256ab` (`CARGO_TARGET_DIR=/tmp/cargo-honkbox-fin`, fresh worktree `docs/b6-closeout-2026-12-14`): G4.1 `cargo test --locked -p honkbox-registry` EXIT 0 (126 lib + 6 integration passed); G4.2 `cargo test --locked -p honkbox-server --bin honkbox gguf_merge` EXIT 0 on clean retry (5 passed/0 failed/1 ignored — first attempt EXIT 101 was env contamination from a sibling lane sharing the fin target dir, cleaned and retried once per protocol); G4.3 `bun run lint:rs` EXIT 0 via `bun run check` EXIT 0 (14/14 gates); G4.4 `bun run codegen:check` EXIT 0. Box 2 ticked on the G4.2 shim run. Known gaps kept recorded, not closed: the `#[ignore]` real-binary leg (`real_binary_merges_split_fixtures_into_union_tensor_count`, needs `HONKBOX_GGUF_SPLIT_BIN`) remains ignored/unproven; SQLite offline-fallback does not persist `components`. B6 ran pre-B2 under the PLAN-GAPS §2.5 fallback.
 
+## Verified (2026-12-15, B6 closeout re-run)
+
+Clean worktree `b6-evidence-2026-12-15` off master `4ad36e9d`, `CARGO_TARGET_DIR=/tmp/cargo-honkbox-fin`, `LIBCLANG_PATH=/usr/lib/llvm/23/lib64`:
+
+- G4.1 `cargo test --locked -p honkbox-registry` EXIT 0 (126 lib + 6 integration passed).
+- G4.2 `cargo test --locked -p honkbox-server --bin honkbox gguf_merge` EXIT 0 on retry (5 passed/0 failed/1 ignored; the first attempt failed with `Text file busy (os error 26)` spawning the shim, an environment race).
+- G4.3 `bun run lint:rs` EXIT 0.
+- G4.4 `bun run codegen:check` EXIT 0.
+- The `#[ignore]` real-binary merge leg remains unproven (needs `HONKBOX_GGUF_SPLIT_BIN`); the SQLite offline-fallback `components` gap is unchanged.
+
 ## Verified (2026-12-13, no-build operator order)
 
 Commit 39cca8915 (this branch): the export_ts decl list in crates/api-types/src/tests.rs gained the 27 #[derive(TS)] wire DTOs the mounted routes serve (diarization pair, image-caption pair, job-replay pair, location-panorama trio, 13 Rag*, 5 voice envelope types). Static audit (scratch bun scripts, since builds are forbidden): 341 derive(TS) types in api-types, all covered by the export list; all 27 schemas already present in packages/web-ui/src/gen/openapi.json (lines 7639-13764, 15174). `cargo fmt --all -- --check` EXIT 0.

@@ -31,6 +31,8 @@ Green in worktree tree/fix-closeout-sweep-2026-12-13 (master 3456efc1): `bun run
 
 B6 closeout (2026-12-14): `cargo test --locked -p honkbox-server --test cancel_checkpoints` EXIT 0 (484 passed/0 failed/1 ignored) in fresh worktree off master `e4a256ab`, `CARGO_TARGET_DIR=/tmp/cargo-honkbox-fin`, log `.tmp/b6-scoped.log`; also `bun run check` EXIT 0 (14/14 gates incl. workspace clippy + codegen:check). B6 ran pre-B2 under the PLAN-GAPS §2.5 fallback — scoped re-verification pending when review-gap-fill lands.
 
+Post-B2 re-verification (2026-12-15, clean worktree `b6-evidence-2026-12-15` off master `4ad36e9d`): `cargo test --locked -p honkbox-server --test cancel_checkpoints` EXIT 0 (498 passed/0 failed/1 ignored), `CARGO_TARGET_DIR=/tmp/cargo-honkbox-fin`, log `.tmp/b6e15-g31.log`. The pre-B2 fallback caveat above is cleared.
+
 ## Outcome
 
 written, UNVERIFIED (no build/test by operator order).
