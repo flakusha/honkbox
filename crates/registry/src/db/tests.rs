@@ -53,7 +53,7 @@ fn roundtrip_upsert_load_prune() {
     assert_eq!(db.count(), 0);
     let live = real_file(tag, "a.safetensors");
     let gone = format!("{live}.missing");
-    let entries = vec![
+    let mut entries = vec![
         entry("comfy:a.safetensors", ModelKind::Sd, &live, 111),
         entry("comfy:b.safetensors", ModelKind::Lora, &gone, 222),
         entry("llm:sub/c.gguf", ModelKind::Llm, "/nowhere/c.gguf", 333),
