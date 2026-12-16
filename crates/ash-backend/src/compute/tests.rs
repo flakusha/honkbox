@@ -28,6 +28,31 @@ fn embedded_shaders_are_valid_spirv() {
     assert_eq!(spirv_words(SHORT_CONV_SPIRV).first(), Some(&SPIRV_MAGIC));
 }
 
+/// The `coopmat_*` GLSL is compiled only under the test-only `coopmat`
+/// feature, and its pipelines are otherwise built only on a live GPU, so
+/// nothing headless validated the embedded bytes: a swapped or truncated
+/// `.spv` would compile fine and dispatch the wrong kernel. Every base
+/// shader is already magic-checked via `spirv_words` (above and in
+/// `pipeline_cache::tests::every_embedded_kernel_is_named`).
+#[cfg(feature = "coopmat")]
+#[test]
+fn coopmat_embedded_shaders_are_valid_spirv() {
+    let coopmat = [
+        COOPMAT_SPIRV,
+        COOPMAT_ID_SPIRV,
+        COOPMAT_GROUPED_SPIRV,
+        COOPMAT_GROUPED_ID_SPIRV,
+    ];
+    for bytes in coopmat {
+        assert_eq!(spirv_words(bytes).first(), Some(&SPIRV_MAGIC));
+    }
+    for (i, a) in coopmat.iter().enumerate() {
+        for b in &coopmat[i + 1..] {
+            assert_ne!(a, b, "coopmat embeddings must be distinct shaders");
+        }
+    }
+}
+
 #[test]
 fn elementwise_add_dispatches_on_vulkan_device() {
     let device = match VulkanDevice::headless() {

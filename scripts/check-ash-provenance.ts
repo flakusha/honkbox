@@ -2,7 +2,7 @@
 // Gate: every ash shader source declares where it came from.
 //
 // The design note requires a `// Provenance:` line on each shader (original or
-// derived, with upstream path and pinned rev when derived). All 13 current
+// derived, with upstream path and pinned rev when derived). All current
 // shaders comply; this check stops a new source from landing without one.
 // License stays in REUSE.toml — this repo has no per-file SPDX headers.
 //
