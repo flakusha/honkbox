@@ -88,6 +88,28 @@ use routes::{AppConfig, AuthConfig, set_env_var};
 // The training lease is process-global; serialize this test with other GPU tests.
 static SLOT_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+/// Serializes the lifecycle test against the process-global residency ledger
+/// (same `admission::TEST_LEDGER_LOCK` the idol/admission suites take) and
+/// restores the default ledger configuration on drop, mirroring
+/// `residency.rs`'s `LedgerGuard`. Taken while `SLOT_LOCK` is held.
+struct LedgerGuard {
+    _lock: std::sync::MutexGuard<'static, ()>,
+}
+
+impl Drop for LedgerGuard {
+    fn drop(&mut self) {
+        honkbox_residency::global().configure(honkbox_residency::LedgerConfig::new());
+    }
+}
+
+fn ledger_guard() -> LedgerGuard {
+    let lock = admission::TEST_LEDGER_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    honkbox_residency::global().configure(honkbox_residency::LedgerConfig::new());
+    LedgerGuard { _lock: lock }
+}
+
 fn tmp_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("honkbox-fizgig-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -238,6 +260,7 @@ async fn wait_capability(app: &TestServer, wanted: bool) -> Value {
 #[tokio::test]
 async fn fizgig_train_lifecycle_with_fake_cli() {
     let _slot = SLOT_LOCK.lock().await;
+    let _ledger = ledger_guard();
     let base = tmp_dir("e2e");
     let data_dir = base.join("data");
     let checkout = base.join("fizgig");
