@@ -15,7 +15,9 @@ export function blockLines(blocks: BlockDescriptor[]): string[] {
         block.availability.missing_requirements?.join(", ") ?? "requirements missing"
       })`;
 
-    return `${block.id}@${block.version} · ${block.title} · ${block.verification.state}${available}`;
+    return `${block.id ?? "?"}@${block.version ?? "?"} · ${block.title ?? "?"} · ${
+      block.verification?.state ?? "unknown"
+    }${available}`;
   });
 }
 

@@ -13,7 +13,7 @@ export function runningLines(models: RunningModel[]): string[] {
       : ` · weights ${humanBytes(model.weights_bytes)}`;
 
     const kv = model.kv_bytes == null ? "" : ` · kv ${humanBytes(model.kv_bytes)}`;
-    return `${model.model} · ${model.state} · ${ttl}${weights}${kv}`;
+    return `${model.model ?? "?"} · ${model.state ?? "unknown"} · ${ttl}${weights}${kv}`;
   });
 }
 

@@ -12,7 +12,9 @@ export function recordLines(records: GenerationRecord[]): string[] {
       ? ""
       : ` · ${record.determinism_profile}`;
 
-    return `${record.id} · ${record.model_slug} · seed ${num(record.seed)}${engine}${determinism}`;
+    return `${record.id ?? "?"} · ${record.model_slug ?? "?"} · seed ${
+      num(record.seed ?? 0n)
+    }${engine}${determinism}`;
   });
 }
 

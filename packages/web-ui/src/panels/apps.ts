@@ -10,7 +10,9 @@ export function appLines(apps: ManagedApp[]): string[] {
     const endpoint = app.endpoint == null ? "" : ` · ${app.endpoint}`;
     const version = app.version == null ? "" : ` · ${app.version}`;
     const error = app.error == null ? "" : ` · error: ${app.error}`;
-    return `${app.id} · ${app.state} · ${app.launch} · ${app.resource_kind}${endpoint}${version}${error}`;
+    return `${app.id ?? "?"} · ${app.state ?? "unknown"} · ${app.launch ?? "unknown"} · ${
+      app.resource_kind ?? "unknown"
+    }${endpoint}${version}${error}`;
   });
 }
 

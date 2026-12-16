@@ -11,11 +11,11 @@ export function externalToolsLine(tool: ExternalTool): string {
       ? "available"
       : `unavailable${tool.unavailable ? ` (${tool.unavailable})` : ""}`,
     tool.version == null ? "" : `version ${tool.version}`,
-    tool.capabilities.length === 0 ? "" : `caps ${tool.capabilities.join(", ")}`,
-    tool.devices.length === 0 ? "" : `devices ${tool.devices.join(", ")}`,
+    (tool.capabilities ?? []).length === 0 ? "" : `caps ${tool.capabilities.join(", ")}`,
+    (tool.devices ?? []).length === 0 ? "" : `devices ${tool.devices.join(", ")}`,
   ];
 
-  return `${tool.id} · ${flags.filter((flag) => flag !== "").join(" · ")}`;
+  return `${tool.id ?? "?"} · ${flags.filter((flag) => flag !== "").join(" · ")}`;
 }
 
 export const panel: Panel = {

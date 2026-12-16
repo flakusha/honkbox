@@ -14,7 +14,9 @@ export function profileLine(profile: MachineHardwareProfile): string {
     ? "ram unknown"
     : `ram ${humanBytes(profile.total_ram_bytes)}`;
 
-  return `${profile.accelerator} · ${profile.cpu_arch} · ${profile.cpu_cores ?? "?"} cores`
+  return `${profile.accelerator ?? "unknown"} · ${profile.cpu_arch ?? "?"} · ${
+    profile.cpu_cores ?? "?"
+  } cores`
     + ` · ${vram} · ${ram}${profile.unified_memory ? " · unified memory" : ""}`;
 }
 
@@ -25,8 +27,10 @@ export function fitLines(reports: ModelFitReport[]): string[] {
       ? ""
       : ` / ${humanBytes(report.available_bytes)}`;
 
-    return `${report.slug} · ${report.fit_level} · ${report.run_mode} · ${report.confidence}`
-      + ` · needs ${humanBytes(report.required_bytes)}${budget}`;
+    return `${report.slug ?? "?"} · ${report.fit_level ?? "unknown"} · ${
+      report.run_mode ?? "unknown"
+    } · ${report.confidence ?? "unknown"}`
+      + ` · needs ${humanBytes(report.required_bytes ?? 0n)}${budget}`;
   });
 }
 

@@ -6,18 +6,18 @@ import type { Panel } from "./types";
 
 /** Ledger summary line: slots, waiters and the advertised wait bound. */
 export function queueSummary(snapshot: QueueSnapshot): string {
-  return `gpu slots ${num(snapshot.gpu_slots)} · queued ${num(snapshot.queued)}`
-    + ` · wait bound ${num(snapshot.queue_wait_secs)}s`;
+  return `gpu slots ${num(snapshot.gpu_slots ?? 0n)} · queued ${num(snapshot.queued ?? 0n)}`
+    + ` · wait bound ${num(snapshot.queue_wait_secs ?? 0n)}s`;
 }
 
 /** One line per queued ticket, in queue order. */
 export function queueLines(snapshot: QueueSnapshot): string[] {
   return snapshot.jobs.map((job) => {
-    const id = job.id === null ? "unadmitted" : job.id;
-    const model = job.model === null ? "" : ` · ${job.model}`;
-    return `#${job.position} ${job.kind}${model} · ${job.state} · ttl ${
-      num(job.ttl_secs)
-    }s · ${id}`;
+    const id = job.id == null ? "unadmitted" : job.id;
+    const model = job.model == null ? "" : ` · ${job.model}`;
+    return `#${job.position ?? 0} ${job.kind ?? "unknown"}${model} · ${
+      job.state ?? "unknown"
+    } · ttl ${num(job.ttl_secs ?? 0n)}s · ${id}`;
   });
 }
 

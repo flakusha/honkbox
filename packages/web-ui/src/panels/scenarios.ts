@@ -7,14 +7,19 @@ import type { Panel } from "./types";
 /** One line per registered scenario: identity, blocks and verification state. */
 export function scenarioLines(scenarios: ScenarioDescriptor[]): string[] {
   return scenarios.map((scenario) => {
-    const blocks = scenario.blocks.map((block) => `${block.id}@${block.version}`).join(", ");
+    const blocks = (scenario.blocks ?? [])
+      .map((block) => `${block.id ?? "?"}@${block.version ?? "?"}`)
+      .join(", ");
+
     const available = scenario.availability == null
       ? ""
       : scenario.availability.available
       ? " · available"
       : " · unavailable";
 
-    return `${scenario.id}@${scenario.version} · ${scenario.title} · ${scenario.verification.state}`
+    return `${scenario.id ?? "?"}@${scenario.version ?? "?"} · ${scenario.title ?? "?"} · ${
+      scenario.verification?.state ?? "unknown"
+    }`
       + `${available} · blocks: ${blocks}`;
   });
 }
