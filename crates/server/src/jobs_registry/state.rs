@@ -37,7 +37,7 @@ static REGISTRY: LazyLock<Registry> = LazyLock::new(Registry::default);
 pub(crate) fn global() -> &'static Registry {
     &REGISTRY
 }
-/// Modality of the GPU work behind a job (the `kind` field of `JobInfo`).
+/// Kind of work behind a job (the `kind` field of `JobInfo`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum JobKind {
     /// Chat completion (sync `/v1/chat`, `/v1/chat/completions`, or either
@@ -241,7 +241,7 @@ pub(crate) struct CancelOutcome {
     pub interruptible: bool,
 }
 
-/// Registry of live GPU jobs: id → entry. The map lives behind an `Arc` so
+/// Registry of live jobs: id → entry. The map lives behind an `Arc` so
 /// each [`JobGuard`](super::guard::JobGuard) unregisters from ITS OWN registry on drop (a locally
 /// built registry in tests behaves exactly like the global one). The
 /// lifecycle-event broadcaster rides alongside: `register`, `cancel`, and
@@ -274,7 +274,7 @@ impl EventBus {
             }
         }
         // No live subscriber is a normal idle state, not an error
-        // (observability never back-pressures GPU work).
+        // (observability never back-pressures job work).
         let _ = self.sender.send(event);
         seq
     }
