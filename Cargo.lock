@@ -2525,6 +2525,7 @@ dependencies = [
 name = "honkbox-registry"
 version = "0.1.0"
 dependencies = [
+ "honkbox-residency",
  "rusqlite",
  "serde",
  "serde_json",
