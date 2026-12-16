@@ -68,9 +68,7 @@ impl SileroVad {
         let mut state = vec![0.0f32; 2 * 128];
         let mut spans = Vec::new();
         let mut open: Option<u32> = None;
-        // The exact resampled duration in ms. The last chunk is zero-padded,
-        // so a frame timestamp never exceeds it.
-        let total_ms = (audio.len() as u64 * 1000 / u64::from(SAMPLE_RATE)) as u32;
+        let total_ms = total_duration_ms(audio.len());
         let mut chunks = audio.chunks(WINDOW).enumerate();
         while let Some((idx, chunk)) = chunks.next() {
             let mut window = vec![0.0f32; WINDOW];
@@ -102,9 +100,7 @@ impl SileroVad {
                 return Err(VadError::Format("unexpected vad state shape".into()));
             }
             state = next;
-            // 512 samples @16 kHz = 32 ms; the zero-padded tail cannot push a
-            // frame past the resampled audio duration.
-            let t = (idx as u32 * 32).min(total_ms);
+            let t = frame_start_ms(idx, audio.len());
             if prob >= THRESHOLD {
                 if open.is_none() {
                     open = Some(t);
@@ -143,6 +139,19 @@ impl SileroVad {
         }
         Ok(split_bounded(&self.spans(pcm16, sample_rate)?, max_ms))
     }
+}
+
+/// Exact duration of a 16 kHz resampled buffer in milliseconds. The last
+/// chunk is zero-padded, so a frame timestamp never exceeds it.
+fn total_duration_ms(resampled_len: usize) -> u32 {
+    (resampled_len as u64 * 1000 / u64::from(SAMPLE_RATE)) as u32
+}
+
+/// Start timestamp of frame `idx` in milliseconds: one 512-sample Silero
+/// window is 32 ms at 16 kHz. Clamped to the resampled duration because the
+/// zero-padded tail cannot push a frame past it.
+fn frame_start_ms(idx: usize, resampled_len: usize) -> u32 {
+    (idx as u64 * 32).min(u64::from(total_duration_ms(resampled_len))) as u32
 }
 
 /// Split VAD speech spans into bounded windows. Pure and model-free so the

@@ -55,3 +55,33 @@ fn split_bounded_drops_empty_and_preserves_short() {
         }]
     );
 }
+
+#[test]
+fn frame_start_ms_exact_multiple_of_window_is_unclamped() {
+    // 1024 samples = exactly two 512-sample frames = 64 ms at 16 kHz.
+    assert_eq!(total_duration_ms(1024), 64);
+    assert_eq!(frame_start_ms(0, 1024), 0);
+    assert_eq!(frame_start_ms(1, 1024), 32);
+    assert_eq!(frame_start_ms(2, 1024), 64);
+}
+
+#[test]
+fn frame_start_ms_clamps_tail_frame_to_duration() {
+    // 1000 samples = 62 ms (truncated); the zero-padded tail frame cannot
+    // start past the exact duration.
+    assert_eq!(total_duration_ms(1000), 62);
+    assert_eq!(frame_start_ms(1, 1000), 32);
+    assert_eq!(frame_start_ms(2, 1000), 62);
+}
+
+#[test]
+fn total_duration_ms_zero_length_input_is_zero() {
+    assert_eq!(total_duration_ms(0), 0);
+    assert_eq!(frame_start_ms(0, 0), 0);
+}
+
+#[test]
+fn frame_start_ms_clamps_index_far_past_end() {
+    assert_eq!(frame_start_ms(1_000_000, 512), 32);
+    assert_eq!(frame_start_ms(u32::MAX as usize, 512), 32);
+}
