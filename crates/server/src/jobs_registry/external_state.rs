@@ -192,8 +192,8 @@ mod tests {
         (ExternalJobState::Running, ExternalJobState::Cancelling),
         (ExternalJobState::Running, ExternalJobState::Completed),
         (ExternalJobState::Running, ExternalJobState::Failed),
-        (ExternalJobState::Cancelling, ExternalJobState::Cancelled),
         (ExternalJobState::Cancelling, ExternalJobState::Failed),
+        (ExternalJobState::Cancelling, ExternalJobState::Cancelled),
     ];
 
     /// Position of a state in `ALL`. No wildcard arm: a new variant is a
