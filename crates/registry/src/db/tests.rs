@@ -396,8 +396,8 @@ fn v3_schema_migrates_components_column_in_place() {
                 "DROP TABLE entries; CREATE TABLE entries (
                      slug TEXT PRIMARY KEY, kind TEXT NOT NULL, category TEXT NOT NULL,
                      path TEXT NOT NULL, bytes INTEGER NOT NULL, size_ts INTEGER NOT NULL);
-                 INSERT INTO entries VALUES (llm:v3.gguf, llm, checkpoints, /v3.gguf, 7, 9);
-                 INSERT OR REPLACE INTO meta VALUES (schema_version, 3);",
+                 INSERT INTO entries VALUES ('llm:v3.gguf', 'llm', 'checkpoints', '/v3.gguf', 7, 9);
+                 INSERT OR REPLACE INTO meta VALUES ('schema_version', 3);",
             )
             .expect("downgrade to v3");
     }
@@ -405,7 +405,7 @@ fn v3_schema_migrates_components_column_in_place() {
     let v: String = db
         .conn
         .query_row(
-            "SELECT value FROM meta WHERE key = schema_version",
+            "SELECT value FROM meta WHERE key = 'schema_version'",
             [],
             |r| r.get(0),
         )

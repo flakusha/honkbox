@@ -1069,16 +1069,6 @@ export type ImageOpArtifact = {
    */
   index: number;
 };
-export type ImageOpResolution = {
-  /**
-   * Target width in pixels; values outside `[1, 8192]` are clamped.
-   */
-  width: number;
-  /**
-   * Target height in pixels; values outside `[1, 8192]` are clamped.
-   */
-  height: number;
-};
 export type ImageOpRequest = {
   /**
    * The op plus its params (see [`ImageOpCommand`]).
