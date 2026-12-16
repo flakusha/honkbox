@@ -55,6 +55,7 @@ async function buildWithProfileData(
   const flag = mode === "generate"
     ? `-Cprofile-generate=${dir}`
     : `-Cprofile-use=${pgoMergedProfile(env)}`;
+
   if (mode === "generate") {
     mkdirSync(dir, { recursive: true });
   } else if (!existsSync(pgoMergedProfile(env))) {
@@ -88,6 +89,7 @@ async function merge(env: NodeJS.ProcessEnv = process.env): Promise<void> {
   const profraw = readdirSync(dir)
     .filter((name) => name.endsWith(".profraw"))
     .map((name) => join(dir, name));
+
   if (profraw.length === 0) {
     throw new Error(
       `pgo: no .profraw files in ${dir} (run pgo:gen and a representative workload first)`,

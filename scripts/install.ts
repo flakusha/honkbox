@@ -48,6 +48,7 @@ export function parseBuildProfile(value: string): BuildProfile {
   const names = Object.keys(BUILD_PROFILES).join("|");
   throw new Error(`install: --profile must be one of ${names} (got ${value})`);
 }
+
 const COPY_MARKER = ".honkbox-link-copy";
 
 export interface Layout {
@@ -139,6 +140,7 @@ export function releaseBinary(
   const target = env.CARGO_TARGET_DIR
     ? resolve(root, env.CARGO_TARGET_DIR)
     : join(root, "target");
+
   const dir = BUILD_PROFILES[profile].cargoProfile;
   return join(target, dir, BIN);
 }
@@ -276,6 +278,7 @@ export async function buildServer(
     "-p",
     "honkbox-server",
   ];
+
   if (features.length > 0) cargoArgs.push("--features", features.join(","));
   const buildEnv = { ...env };
   if (profile === "pgo") {
@@ -285,10 +288,12 @@ export async function buildServer(
         `install: PGO merged profile missing: ${merged} (run bun run pgo:gen, run a representative workload, then bun run pgo:merge)`,
       );
     }
+
     const base = env.RUSTFLAGS?.trim();
     const flag = `-Cprofile-use=${merged}`;
     buildEnv.RUSTFLAGS = base ? `${base} ${flag}` : flag;
   }
+
   await run(cargoArgs, root, buildEnv);
 }
 
