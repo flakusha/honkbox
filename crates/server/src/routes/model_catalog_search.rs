@@ -462,6 +462,9 @@ pub(crate) async fn get_model_catalog_search(raw_query: Option<&str>) -> salvo::
     }
 }
 
+/// Salvo mount path: `{**id}` captures slashed HF `owner/name` ids.
+pub(crate) const MODEL_CATALOG_DETAIL_PATH: &str = "/v1/model-catalog/{source}/{**id}";
+
 /// `GET /v1/model-catalog/{source}/{id}` handler body.
 #[utoipa::path(
     get,

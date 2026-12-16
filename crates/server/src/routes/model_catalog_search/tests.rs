@@ -241,3 +241,35 @@ fn search_params_decode_query_and_source() {
     let err = parse_search_params(Some("q=x&limit=abc")).expect_err("bad limit rejected");
     assert!(matches!(err, CatalogSearchError::BadRequest(_)));
 }
+
+#[tokio::test]
+async fn detail_route_captures_slashed_owner_name_id() {
+    use salvo::prelude::*;
+    use salvo::test::{ResponseExt, TestClient};
+
+    #[handler]
+    async fn echo_id(req: &mut Request) -> String {
+        req.param::<String>("id").unwrap_or_default()
+    }
+
+    let service = Service::new(Router::with_path(super::MODEL_CATALOG_DETAIL_PATH).get(echo_id));
+
+    // Slashed HF owner/name id must resolve (the reported defect).
+    let mut res = TestClient::get(
+        "http://127.0.0.1/v1/model-catalog/hf/hf-internal-testing/tiny-random-gpt2",
+    )
+    .send(&service)
+    .await;
+    assert_eq!(res.status_code, Some(StatusCode::OK));
+    assert_eq!(
+        res.take_string().await.unwrap(),
+        "hf-internal-testing/tiny-random-gpt2"
+    );
+
+    // Plain single-segment id still resolves.
+    let mut res = TestClient::get("http://127.0.0.1/v1/model-catalog/hf/gpt2")
+        .send(&service)
+        .await;
+    assert_eq!(res.status_code, Some(StatusCode::OK));
+    assert_eq!(res.take_string().await.unwrap(), "gpt2");
+}

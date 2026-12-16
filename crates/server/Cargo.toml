@@ -103,6 +103,8 @@ proptest = "1"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 # Real-transport WS chat test (port-0 Salvo listener + WS client).
 tokio-tungstenite = "0.30"
+# Route-level dispatch test (salvo::test::TestClient).
+salvo = { workspace = true, features = ["test"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 # Recognition contract tests (tests/recognition.rs): QR fixture ENCODE +
 # rasterization, dev-only (the runtime decode path lives in the worker).
