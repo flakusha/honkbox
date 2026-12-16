@@ -205,6 +205,36 @@ fn audio_roots_scan_slugs_and_kinds() {
 }
 
 #[test]
+fn anytts_kokoro_layout_scans_as_tts() {
+    // any-tts 0.2 Kokoro layout: config.json + kokoro-v1_0.pth + voices/*.pt.
+    // Only weight/voice extensions become entries; config.json is not a model file.
+    let base = std::env::temp_dir().join(format!("honkbox-kokoro-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let tts = base.join("tts");
+    std::fs::create_dir_all(tts.join("voices")).unwrap();
+    std::fs::write(tts.join("config.json"), b"{}").unwrap();
+    std::fs::write(tts.join("kokoro-v1_0.pth"), b"w").unwrap();
+    std::fs::write(tts.join("voices/af_heart.pt"), b"v").unwrap();
+    let entries = catalog(&ModelRoots {
+        llm_dirs: Vec::new(),
+        comfyui_dirs: Vec::new(),
+        stt_dirs: Vec::new(),
+        tts_dirs: vec![tts],
+        ocr_dirs: Vec::new(),
+    });
+    std::fs::remove_dir_all(&base).unwrap();
+    let kinds: Vec<(String, ModelKind)> =
+        entries.iter().map(|e| (e.slug.clone(), e.kind)).collect();
+    assert_eq!(
+        kinds,
+        [
+            ("tts:kokoro-v1_0.pth".to_owned(), ModelKind::Tts),
+            ("tts:voices/af_heart.pt".to_owned(), ModelKind::Tts),
+        ]
+    );
+}
+
+#[test]
 fn multiple_comfy_roots_scan() {
     let base = std::env::temp_dir().join(format!("honkbox-comfy2-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);

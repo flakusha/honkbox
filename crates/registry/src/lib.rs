@@ -486,8 +486,8 @@ const LLM_EXTS: &[&str] = &["gguf", "safetensors"];
 const STT_EXTS: &[&str] = &["bin", "gguf"];
 
 /// Extensions accepted anywhere below a TTS root (lowercase, no dot):
-/// kokoro safetensors, piper onnx.
-const TTS_EXTS: &[&str] = &["onnx", "safetensors"];
+/// kokoro safetensors, piper onnx, any-tts Kokoro `.pth` weights + `.pt` voices.
+const TTS_EXTS: &[&str] = &["onnx", "safetensors", "pth", "pt"];
 
 /// Extensions accepted anywhere below an OCR root (lowercase, no dot):
 /// ocrs text-detection / text-recognition weights. User-downloaded only —
