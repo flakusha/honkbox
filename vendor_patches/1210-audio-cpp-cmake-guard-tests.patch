@@ -1,0 +1,50 @@
+--- a/vendor/audio-cpp-sys-0.9.0/audio.cpp/CMakeLists.txt
++++ b/vendor/audio-cpp-sys-0.9.0/audio.cpp/CMakeLists.txt
+@@ -1404,10 +1404,12 @@
+     if (GGML_CUDA_CUDNN_CONV2D)
+         target_compile_definitions(engine_model_soulx_flashhead PRIVATE GGML_CUDA_CUDNN_CONV2D=1)
+     endif()
+-    add_executable(soulx_flashhead_components EXCLUDE_FROM_ALL tests/soulx_flashhead/components.cpp)
+-    target_link_libraries(soulx_flashhead_components PRIVATE engine_runtime ggml)
+-    add_executable(soulx_flashhead_session_test EXCLUDE_FROM_ALL tests/soulx_flashhead/session_test.cpp)
+-    target_link_libraries(soulx_flashhead_session_test PRIVATE engine_runtime ggml)
++    if (ENGINE_BUILD_TESTS)
++        add_executable(soulx_flashhead_components EXCLUDE_FROM_ALL tests/soulx_flashhead/components.cpp)
++        target_link_libraries(soulx_flashhead_components PRIVATE engine_runtime ggml)
++        add_executable(soulx_flashhead_session_test EXCLUDE_FROM_ALL tests/soulx_flashhead/session_test.cpp)
++        target_link_libraries(soulx_flashhead_session_test PRIVATE engine_runtime ggml)
++    endif()
+ endif()
+ 
+ audiocpp_add_model(liveavatar
+@@ -3619,17 +3621,19 @@
+     target_link_libraries(audiocpp_model_manager PRIVATE audiocpp_package_manager)
+ endif()
+ 
+-add_executable(model_perf
+-    tests/perf/model_perf.cpp
+-    app/cli/args.cpp
+-    app/cli/request.cpp
+-    app/common/base64.cpp
+-)
+-target_link_libraries(model_perf PRIVATE engine_runtime ggml)
+-audiocpp_use_utf8_codepage(model_perf)
+-target_include_directories(model_perf PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+-if (ENGINE_ENABLE_OPENMP)
+-    target_link_libraries(model_perf PRIVATE OpenMP::OpenMP_CXX)
++if (ENGINE_BUILD_TESTS)
++    add_executable(model_perf
++        tests/perf/model_perf.cpp
++        app/cli/args.cpp
++        app/cli/request.cpp
++        app/common/base64.cpp
++    )
++    target_link_libraries(model_perf PRIVATE engine_runtime ggml)
++    audiocpp_use_utf8_codepage(model_perf)
++    target_include_directories(model_perf PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
++    if (ENGINE_ENABLE_OPENMP)
++        target_link_libraries(model_perf PRIVATE OpenMP::OpenMP_CXX)
++    endif()
+ endif()
+ 
+ if (ENGINE_BUILD_TESTS OR ENGINE_BUILD_EXTENDED_TESTS OR ENGINE_BUILD_MODEL_TESTS)

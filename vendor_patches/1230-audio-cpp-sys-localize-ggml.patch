@@ -1,0 +1,157 @@
+# Layer: F1 (plumbing — build.rs localize audio.cpp ggml, zero C++ source edit)
+# Upstream-PR: none (honkbox multi-ggml static-link isolation)
+# Provenance: honkbox, mirrors 0007-localize-sd-ggml.patch / 2000-localize-whisper-ggml.patch
+#   for audio.cpp's vendored ggml: fold engine_runtime+ggml into one relocatable
+#   object, localize strong globals except the Rust FFI surface, keep weak/COMDAT
+#   globals global so audio.cpp's ggml cannot duplicate llama.cpp's at final link.
+# KLD: n/a — link-time symbol isolation only, no numeric surface.
+--- a/vendor/audio-cpp-sys-0.9.0/build.rs
++++ b/vendor/audio-cpp-sys-0.9.0/build.rs
+@@ -1302,15 +1302,141 @@
+         "在 OUT_DIR 下未找到 engine_runtime 静态库（找到: {:?}）",
+         lib_names
+     );
+-    link_static_libs(&lib_names);
++
++    #[cfg(target_os = "linux")]
++    {
++        compile_capi_shim(&manifest_dir, &src_dir, &build_dir, &os);
++        generate_bindings(&manifest_dir, &out_dir, &os);
++        localize_audio_ggml(&search_dirs, &out_dir);
++        let rest: Vec<String> = lib_names
++            .iter()
++            .filter(|n| n.as_str() != "engine_runtime" && !n.contains("ggml"))
++            .cloned()
++            .collect();
++        if !rest.is_empty() {
++            link_static_libs(&rest);
++        }
++    }
++
++    #[cfg(not(target_os = "linux"))]
++    {
++        link_static_libs(&lib_names);
++    }
+     debug_log!("发现的静态库: {:?}", lib_names);
+ 
+     emit_platform_links(&os);
+ 
+-    // 2. 用 cc crate 编译 C shim（capi.cpp），以独立静态库形式提供 C ABI
+-    //    符号。最终由 Rust 侧链接 engine_runtime 及其依赖库。
+-    compile_capi_shim(&manifest_dir, &src_dir, &build_dir, &os);
++    #[cfg(not(target_os = "linux"))]
++    {
++        // 2. 用 cc crate 编译 C shim（capi.cpp），以独立静态库形式提供 C ABI
++        //    符号。最终由 Rust 侧链接 engine_runtime 及其依赖库。
++        compile_capi_shim(&manifest_dir, &src_dir, &build_dir, &os);
+ 
+-    // 3. 用 bindgen 为 C shim 生成 Rust 绑定。
+-    generate_bindings(&manifest_dir, &out_dir, &os);
++        // 3. 用 bindgen 为 C shim 生成 Rust 绑定。
++        generate_bindings(&manifest_dir, &out_dir, &os);
++    }
+ }
++// honkbox vendor patch: audio.cpp and llama.cpp each build their own,
++// ABI-incompatible ggml. Fold audio.cpp's engine_runtime+ggml archives into
++// one relocatable object, localize strong globals except the Rust FFI surface;
++// weak/COMDAT globals stay global. Mirrors 0007-localize-sd-ggml.patch /
++// 2000-localize-whisper-ggml.patch. Linux/binutils only.
++#[cfg(target_os = "linux")]
++fn localize_audio_ggml(search_dirs: &[PathBuf], out: &Path) {
++    use std::process::Command;
++
++    let mut archives = Vec::new();
++    let mut seen = std::collections::HashSet::new();
++    let mut stack: Vec<PathBuf> = search_dirs.to_vec();
++    while let Some(dir) = stack.pop() {
++        let Ok(entries) = std::fs::read_dir(&dir) else { continue; };
++        for entry in entries.flatten() {
++            let path = entry.path();
++            if path.is_dir() {
++                if !path.components().any(|c| c.as_os_str() == "CMakeFiles") {
++                    stack.push(path);
++                }
++            } else if path.extension().and_then(|e| e.to_str()) == Some("a") {
++                let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
++                let is_target = name == "libengine_runtime.a" || name.contains("ggml");
++                if is_target && !path.components().any(|c| c.as_os_str() == "CMakeFiles")
++                    && seen.insert(path.clone())
++                {
++                    archives.push(path);
++                }
++            }
++        }
++    }
++
++    let obj = out.join("honkbox-audio-local.o");
++    let combined = out.join("libhonkbox-audio-local.a");
++    let symbols = out.join("honkbox-audio-localize.syms");
++    let mut ld = Command::new("ld");
++    ld.arg("-r").arg("-o").arg(&obj).arg("--whole-archive");
++    for archive in &archives {
++        ld.arg(archive);
++    }
++    assert!(
++        ld.arg("--no-whole-archive")
++            .status()
++            .expect("honkbox: ld -r failed to start")
++            .success(),
++        "honkbox: ld -r failed while localizing audio.cpp ggml"
++    );
++
++    let listed = Command::new("nm")
++        .arg("-g")
++        .arg("--defined-only")
++        .arg("--format=posix")
++        .arg(&obj)
++        .output()
++        .expect("honkbox: nm failed to start");
++    assert!(listed.status.success(), "honkbox: nm failed");
++    let text = String::from_utf8(listed.stdout).expect("honkbox: nm emitted non-UTF8");
++    let bindings = std::fs::read_to_string(out.join("bindings.rs"))
++        .expect("honkbox: cannot read generated bindings.rs");
++    let ffi: std::collections::HashSet<&str> = bindings
++        .lines()
++        .filter_map(|line| line.trim().strip_prefix("pub fn "))
++        .filter_map(|rest| rest.split('(').next())
++        .map(str::trim)
++        .filter(|name| !name.starts_with("ggml_") && !name.starts_with("gguf_"))
++        .collect();
++    let local: Vec<&str> = text
++        .lines()
++        .filter_map(|line| {
++            let mut parts = line.split_whitespace();
++            let name = parts.next()?;
++            let kind = parts.next()?;
++            if matches!(kind, "W" | "V" | "u") || ffi.contains(name) {
++                None
++            } else {
++                Some(name)
++            }
++        })
++        .collect();
++    std::fs::write(&symbols, local.join("\n")).expect("honkbox: cannot write audio.cpp symbol list");
++    assert!(
++        Command::new("objcopy")
++            .arg("--localize-symbols")
++            .arg(&symbols)
++            .arg(&obj)
++            .status()
++            .expect("honkbox: objcopy failed to start")
++            .success(),
++        "honkbox: objcopy failed while localizing audio.cpp ggml"
++    );
++    let _ = std::fs::remove_file(&combined);
++    assert!(
++        Command::new("ar")
++            .arg("rcs")
++            .arg(&combined)
++            .arg(&obj)
++            .status()
++            .expect("honkbox: ar failed to start")
++            .success(),
++        "honkbox: ar failed while localizing audio.cpp ggml"
++    );
++    println!("cargo:rustc-link-search=native={}", out.display());
++    println!("cargo:rustc-link-lib=static=honkbox-audio-local");
++}

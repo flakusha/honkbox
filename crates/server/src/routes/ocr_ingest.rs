@@ -95,7 +95,9 @@ fn ocr_model_version() -> Option<String> {
 fn engine_version(backend: &str) -> Option<String> {
     #[cfg(feature = "ocr-ocrs")]
     {
-        (backend == honkbox_recognition_worker::OCRS_BACKEND_ID).then(ocr_model_version)
+        (backend == honkbox_recognition_worker::OCRS_BACKEND_ID)
+            .then(ocr_model_version)
+            .flatten()
     }
     #[cfg(not(feature = "ocr-ocrs"))]
     {

@@ -775,7 +775,10 @@ const repos: Repo[] = [
   })),
 ];
 
-const allowed = new Set(files.flatMap(patchTouched));
+const cratePatchFiles = crates.flatMap((c) =>
+  c.patches.map((n) => (n.startsWith("/") ? n : join(PATCHES_DIR, n)))
+);
+const allowed = new Set([...files, ...cratePatchFiles].flatMap(patchTouched));
 
 if (dryRun) {
   let changes = 0;
