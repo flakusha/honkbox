@@ -76,7 +76,7 @@ mod salvo_version;
 #[path = "support/listener.rs"]
 mod listener;
 
-use std::sync::{Arc, LazyLock, RwLock};
+use std::sync::{Arc, RwLock};
 
 use honkbox_api_types::{ModelCapabilities, ModelCatalog, ModelCatalogEntry, ModelKind};
 use honkbox_audio_worker::{StubStt, StubTts};
@@ -87,11 +87,6 @@ use reqwest::header::HeaderMap;
 use serde_json::{Value, json};
 
 use routes::{AppConfig, AuthConfig};
-
-/// Serializes this binary's tests: each installs a different ledger config
-/// on the process-global, so they must never overlap.
-static LEDGER_LOCK: LazyLock<tokio::sync::Mutex<()>> =
-    LazyLock::new(|| tokio::sync::Mutex::new(()));
 
 /// One fake LLM entry (served id == registry slug).
 fn entry(id: &str) -> ModelCatalogEntry {
@@ -184,9 +179,12 @@ async fn completions(config: AppConfig, body: Value) -> (StatusCode, HeaderMap, 
 
 /// The serve-startup default shape (one GPU slot, unmanaged budgets), made
 /// explicit so this test is order-independent under the lock.
+#[allow(clippy::await_holding_lock)]
 #[tokio::test]
 async fn default_ledger_admits_the_fast_path() {
-    let _lock = LEDGER_LOCK.lock().await;
+    let _lock = admission::TEST_LEDGER_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     honkbox_residency::global().configure(honkbox_residency::LedgerConfig::new());
     let (status, headers, body) = completions(
         test_app(catalog_with(&["llm:fake.gguf"])),
@@ -202,9 +200,12 @@ async fn default_ledger_admits_the_fast_path() {
 /// the binding dimension — even though the GPU slot itself is idle — and
 /// carries no `Retry-After` (middleware patches 429s only; a config error
 /// has no meaningful retry hint).
+#[allow(clippy::await_holding_lock)]
 #[tokio::test]
 async fn never_fitting_demand_is_503_naming_the_budget() {
-    let _lock = LEDGER_LOCK.lock().await;
+    let _lock = admission::TEST_LEDGER_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut config = honkbox_residency::LedgerConfig::new();
     config.capacities.vram_bytes = 100;
     config
@@ -232,9 +233,12 @@ async fn never_fitting_demand_is_503_naming_the_budget() {
 
 /// A configured budget that FITS admits normally — budgets gate, they do
 /// not reject fitting work.
+#[allow(clippy::await_holding_lock)]
 #[tokio::test]
 async fn fitting_budget_admits_normally() {
-    let _lock = LEDGER_LOCK.lock().await;
+    let _lock = admission::TEST_LEDGER_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut config = honkbox_residency::LedgerConfig::new();
     config.capacities.vram_bytes = 100;
     config

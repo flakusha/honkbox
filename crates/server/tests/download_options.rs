@@ -10,6 +10,10 @@
 #[path = "../src/downloads.rs"]
 mod downloads;
 
+#[allow(dead_code)]
+#[path = "../src/config/env_file.rs"]
+mod config;
+
 use std::path::PathBuf;
 
 use honkbox_api_types::{DownloadKind, DownloadProvider, DownloadRequest};

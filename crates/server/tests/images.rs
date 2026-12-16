@@ -163,6 +163,35 @@ impl honkbox_sd_core::SdPipeline for FailingSeedSd {
     }
 }
 
+/// Backend double modeling a real engine that applies conditioning: the
+/// route has already validated and recorded the request, so the double
+/// strips the fields the stub cannot apply and renders its deterministic
+/// pixels.
+struct ConditioningTolerantSd;
+
+impl honkbox_sd_core::SdPipeline for ConditioningTolerantSd {
+    fn generate(
+        &self,
+        req: &honkbox_sd_core::Txt2ImgRequest,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<honkbox_sd_core::GeneratedImage, honkbox_sd_core::SdError> {
+        let mut owned = req.clone();
+        owned.vae = None;
+        owned.clip = None;
+        owned.loras = None;
+        owned.init_image = None;
+        owned.mask_image = None;
+        owned.hires = None;
+        owned.control_net = None;
+        owned.control_image = None;
+        honkbox_sd_core::SdPipeline::generate(&honkbox_sd_core::StubPipeline, &owned, cancel)
+    }
+
+    fn backend_id(&self) -> &'static str {
+        "stub"
+    }
+}
+
 #[allow(clippy::needless_pass_by_value)] // mirrors the other test helpers' owned-argument style
 async fn app_with_sd(
     catalog: ModelCatalog,
@@ -944,9 +973,9 @@ async fn mixed_lora_dirs_is_400() {
     assert_eq!(body["error"]["code"], "mixed_lora_dirs", "{body}");
 }
 
-/// A valid `LoRA` request renders (stub backend) with the license warning
-/// recorded (no curated manifest row ⇒ all-rights-reserved note), and the
-/// bundle sidecar records the resolved slug + strength.
+/// A valid `LoRA` request renders (conditioning-tolerant double) with the
+/// license warning recorded (no curated manifest row ⇒ all-rights-reserved
+/// note), and the bundle sidecar records the resolved slug + strength.
 #[tokio::test]
 async fn loras_warn_and_record() {
     let _slot = SLOT_LOCK.lock().await;
@@ -960,7 +989,12 @@ async fn loras_warn_and_record() {
         ),
     ]);
     let (status, body) = images(
-        &app_with(catalog, Some(data_dir.clone())).await,
+        &app_with_sd(
+            catalog,
+            Some(data_dir.clone()),
+            Arc::new(ConditioningTolerantSd),
+        )
+        .await,
         json!({"prompt": "hi", "loras": [
             {"slug": "comfy:loras/detail.safetensors", "strength": 0.8}
         ]}),
@@ -1214,17 +1248,18 @@ async fn conditioning_unsupported_from_pipeline_maps_to_501() {
 }
 
 /// An accepted hires-fix pass renders and lands in the bundle sidecar with
-/// the target it will produce. The stub backend ignores the pass (its
-/// pixels are a pure seed function), so the returned PNG stays at the base
+/// the target it will produce. The conditioning-tolerant double records the
+/// pass while rendering stub pixels, so the returned PNG stays at the base
 /// size — only the real sd-cpp backend lands at the hires target.
 #[tokio::test]
 async fn hires_fix_accepted_and_recorded() {
     let _slot = SLOT_LOCK.lock().await;
     let data_dir = std::env::temp_dir().join(format!("honkbox-img-hires-{}", ulid::Ulid::new()));
     std::fs::create_dir_all(&data_dir).unwrap();
-    let app = app_with(
+    let app = app_with_sd(
         catalog_with(&[sd_entry("comfy:f.safetensors")]),
         Some(data_dir.clone()),
+        Arc::new(ConditioningTolerantSd),
     )
     .await;
     let (status, body) = images(

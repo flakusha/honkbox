@@ -537,9 +537,15 @@ async fn max_tokens_reports_length() {
 /// held, each busy response is 429 with a `Retry-After` hint (the
 /// completions route's body is the `OpenAI` envelope; the native route keeps
 /// its plain-text body).
+#[allow(clippy::await_holding_lock)]
 #[tokio::test]
 async fn busy_slot_429_with_retry_after_on_both_routes() {
     let _slot = SLOT_LOCK.lock().await;
+    // The idol/admission suites reconfigure the process-global ledger under
+    // this lock: hold it too (SLOT_LOCK first) so the slot stays busy.
+    let _ledger = admission::TEST_LEDGER_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let _held = honkbox_residency::global()
         .try_reserve()
         .expect("hold the slot");

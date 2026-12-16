@@ -80,7 +80,8 @@ use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
 /// Serializes the residency-slot tests: they share the process-global GPU
 /// slot, and cargo runs test fns in parallel threads. Async mutex so the
-/// guard may be held across `.await`.
+/// guard may be held across `.await`. Lock order (see
+/// `admission::TEST_LEDGER_LOCK`): this lock first, the ledger lock second.
 static SLOT_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 use honkbox_api_types::ModelCatalog;
@@ -246,9 +247,16 @@ impl LlmPipeline for AbortGateLlm {
     }
 }
 
+// The process-global ledger is shared with the idol/admission suites, which
+// widen/zero its capacities under `TEST_LEDGER_LOCK`: hold that lock too
+// (SLOT_LOCK first) so no sibling reconfiguration runs mid-test.
+#[allow(clippy::await_holding_lock)]
 #[tokio::test]
 async fn dropped_stream_body_frees_gpu_slot() {
     let _slot_guard = SLOT_LOCK.lock().await;
+    let _ledger_guard = crate::admission::TEST_LEDGER_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (started_tx, mut started_rx) = unbounded_channel();
     let (resumed_tx, mut resumed_rx) = unbounded_channel();
     let (aborted_tx, mut aborted_rx) = unbounded_channel();
@@ -344,9 +352,13 @@ async fn dropped_stream_body_frees_gpu_slot() {
 /// `LlmPipeline::abort`, which un-parks the blocking pipeline mid-generation
 /// — the worker returns promptly with a partial result instead of draining
 /// the remaining tokens, and the GPU slot is freed.
+#[allow(clippy::await_holding_lock)]
 #[tokio::test]
 async fn dropped_stream_body_aborts_pipeline_mid_generation() {
     let _slot_guard = SLOT_LOCK.lock().await;
+    let _ledger_guard = crate::admission::TEST_LEDGER_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (started_tx, mut started_rx) = unbounded_channel();
     let (finished_tx, mut finished_rx) = unbounded_channel();
     let gate = Arc::new(Gate::new());

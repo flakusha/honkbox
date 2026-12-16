@@ -383,9 +383,15 @@ async fn replay_validates_overrides_and_id_before_touching_gpu_slot() {
     std::fs::remove_dir_all(&data_dir).ok();
 }
 
+#[allow(clippy::await_holding_lock)]
 #[tokio::test]
 async fn replay_respects_busy_gpu_slot_with_429() {
     let _guard = SLOT_LOCK.lock().await;
+    // The idol/admission suites reconfigure the process-global ledger under
+    // this lock: hold it too (SLOT_LOCK first) so the slot stays busy.
+    let _ledger = admission::TEST_LEDGER_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let data_dir = tmp_dir("busy");
     let calls = Arc::new(AtomicUsize::new(0));
     let sd = Arc::new(CountingSd {

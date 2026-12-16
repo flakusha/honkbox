@@ -116,6 +116,21 @@ const FIXTURES: [&str; 6] = [
 /// 429 (same pattern as `completions.rs`/`embeddings.rs`).
 static SLOT_LOCK: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(|| tokio::sync::Mutex::new(()));
 
+/// SLOT_LOCK plus the shared test-ledger lock: the idol/admission suites
+/// reconfigure the process-global ledger capacities, so a slot holder must
+/// exclude them too. Lock order (see `admission::TEST_LEDGER_LOCK`):
+/// SLOT_LOCK first, the ledger lock second.
+async fn slot_and_ledger() -> (
+    tokio::sync::MutexGuard<'static, ()>,
+    std::sync::MutexGuard<'static, ()>,
+) {
+    let slot = SLOT_LOCK.lock().await;
+    let ledger = admission::TEST_LEDGER_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    (slot, ledger)
+}
+
 /// One fixture document: a claimed row plus the shims rejected for it.
 #[derive(Deserialize)]
 struct Fixture {
@@ -607,9 +622,10 @@ async fn run_cases(server: &TestServer, source: &str, failures: &mut Vec<String>
 
 /// Every claimed row passes its fixture against the native route; all
 /// mismatches are collected so one run reports the whole matrix.
+#[allow(clippy::await_holding_lock)]
 #[tokio::test]
 async fn claimed_rows_pass_their_fixtures() {
-    let _slot = SLOT_LOCK.lock().await;
+    let (_slot, _ledger) = slot_and_ledger().await;
     let app = compat_app();
     let server = TestServer::start(salvo_app::router(&app)).await;
     let mut failures = Vec::new();
@@ -623,9 +639,10 @@ async fn claimed_rows_pass_their_fixtures() {
 /// Every fixture lists the shims it rejects; each one with a stub-observable
 /// wire answer is probed and must answer as the fixture says (404, the
 /// static UI fallback, or the named rejection) — never a served shim.
+#[allow(clippy::await_holding_lock)]
 #[tokio::test]
 async fn rejected_shims_are_listed_and_not_served() {
-    let _slot = SLOT_LOCK.lock().await;
+    let (_slot, _ledger) = slot_and_ledger().await;
     let app = compat_app();
     let server = TestServer::start(salvo_app::router(&app)).await;
     let mut failures = Vec::new();

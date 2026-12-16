@@ -93,8 +93,30 @@ use tokio_stream::StreamExt as _;
 
 static SLOT_LOCK: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(|| tokio::sync::Mutex::new(()));
 
-/// Pipeline that delegates to the stub but counts admissions, so a refused
-/// prompt can be proven never to have reached generation.
+/// Backend double modeling a real engine that applies conditioning: the
+/// edits route sends `init_image`, while the stub (correctly) refuses
+/// conditioning it cannot apply. The route has already made its decision.
+struct ConditioningTolerantSd;
+
+impl honkbox_sd_core::SdPipeline for ConditioningTolerantSd {
+    fn generate(
+        &self,
+        req: &honkbox_sd_core::Txt2ImgRequest,
+        cancel: &AtomicBool,
+    ) -> Result<honkbox_sd_core::GeneratedImage, honkbox_sd_core::SdError> {
+        let mut owned = req.clone();
+        owned.init_image = None;
+        owned.mask_image = None;
+        honkbox_sd_core::StubPipeline.generate(&owned, cancel)
+    }
+
+    fn backend_id(&self) -> &'static str {
+        "stub"
+    }
+}
+
+/// Pipeline that delegates to the tolerant double but counts admissions, so a
+/// refused prompt can be proven never to have reached generation.
 struct CountingSd {
     calls: Arc<AtomicUsize>,
 }
@@ -106,7 +128,7 @@ impl honkbox_sd_core::SdPipeline for CountingSd {
         cancel: &AtomicBool,
     ) -> Result<honkbox_sd_core::GeneratedImage, honkbox_sd_core::SdError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
-        honkbox_sd_core::StubPipeline.generate(req, cancel)
+        ConditioningTolerantSd.generate(req, cancel)
     }
 
     fn backend_id(&self) -> &'static str {
@@ -467,10 +489,7 @@ async fn nsfw_flag_and_block_decisions_are_reported_on_both_routes() {
     let temp = TempData::new();
     let high = classifier(&temp.0, 0.95, "[\"nsfw\"]");
     let low = classifier(&temp.0, 0.1, "[]");
-    let app = app_with_sd(
-        Some(temp.0.clone()),
-        Arc::new(honkbox_sd_core::StubPipeline),
-    );
+    let app = app_with_sd(Some(temp.0.clone()), Arc::new(ConditioningTolerantSd));
     {
         let _facts = facts(true, "flag", 0.8, Some(high.clone()));
         let (status, body) = generate(&app, "benign prompt", None).await;
@@ -512,10 +531,7 @@ async fn nsfw_flag_and_block_decisions_are_reported_on_both_routes() {
 async fn nsfw_off_disabled_and_misconfigured_are_honest() {
     let _slot = SLOT_LOCK.lock().await;
     let temp = TempData::new();
-    let app = app_with_sd(
-        Some(temp.0.clone()),
-        Arc::new(honkbox_sd_core::StubPipeline),
-    );
+    let app = app_with_sd(Some(temp.0.clone()), Arc::new(ConditioningTolerantSd));
     {
         // Engine disabled: no classifier is needed and no score is faked.
         let _facts = facts(false, "flag", 0.8, None);
@@ -563,10 +579,7 @@ async fn nsfw_decision_reaches_job_result_on_both_routes() {
     let temp = TempData::new();
     let high = classifier(&temp.0, 0.95, "[\"nsfw\"]");
     let _facts = facts(true, "flag", 0.8, Some(high));
-    let app = app_with_sd(
-        Some(temp.0.clone()),
-        Arc::new(honkbox_sd_core::StubPipeline),
-    );
+    let app = app_with_sd(Some(temp.0.clone()), Arc::new(ConditioningTolerantSd));
     let server = TestServer::start(salvo_app::router(&app)).await;
     let sse = TestServer::client()
         .get(server.url("/v1/events"))

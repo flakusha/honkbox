@@ -251,6 +251,34 @@ fn entry(
     }
 }
 
+/// SD double for the property harness: the stub (correctly) refuses
+/// conditioning it cannot apply, while these properties exercise the
+/// request surface; strip the fields after the route has validated them.
+struct ConditioningTolerantSd;
+
+impl honkbox_sd_core::SdPipeline for ConditioningTolerantSd {
+    fn generate(
+        &self,
+        req: &honkbox_sd_core::Txt2ImgRequest,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<honkbox_sd_core::GeneratedImage, honkbox_sd_core::SdError> {
+        let mut owned = req.clone();
+        owned.vae = None;
+        owned.clip = None;
+        owned.loras = None;
+        owned.init_image = None;
+        owned.mask_image = None;
+        owned.hires = None;
+        owned.control_net = None;
+        owned.control_image = None;
+        honkbox_sd_core::SdPipeline::generate(&honkbox_sd_core::StubPipeline, &owned, cancel)
+    }
+
+    fn backend_id(&self) -> &'static str {
+        "stub"
+    }
+}
+
 /// Config skeleton shared by all fixtures (stub pipelines everywhere, no
 /// auth, no swap unless the caller installs one).
 fn base_config(catalog: Vec<ModelCatalogEntry>, data_dir: Option<PathBuf>) -> AppConfig {
@@ -275,7 +303,7 @@ fn base_config(catalog: Vec<ModelCatalogEntry>, data_dir: Option<PathBuf>) -> Ap
         llm: Arc::new(honkbox_llm_worker::StubLlm::default()),
         stt: Arc::new(honkbox_audio_worker::StubStt),
         tts: Arc::new(honkbox_audio_worker::StubTts),
-        sd: Arc::new(honkbox_sd_core::StubPipeline),
+        sd: Arc::new(ConditioningTolerantSd),
         sd_model: None,
         swap: None,
         embed: Arc::new(swap::stub_embed_cache()),
@@ -1136,7 +1164,13 @@ proptest! {
         let (status, raw) = RT.block_on(post_text(&router, "/v1/downloads", &body));
         prop_assert_eq!(status.as_u16(), 400u16);
         prop_assert!(raw.contains("bad HuggingFace repo id"), "{raw}");
-        prop_assert!(raw.contains(&format!("{repo:?}")), "must quote the repo: {raw}");
+        // The body is JSON, so Debug quotes arrive escaped: assert on the
+        // decoded message, not the raw text.
+        let payload: Value = serde_json::from_str(&raw).expect("JSON error envelope");
+        prop_assert!(
+            error_message(&payload).contains(&format!("{repo:?}")),
+            "must quote the repo: {raw}"
+        );
     }
 }
 
