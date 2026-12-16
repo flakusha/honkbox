@@ -14,18 +14,22 @@ const onDisk = readdirSync(SHADERS_DIR)
   .filter((name) => name.endsWith(".comp"))
   .map((name) => name.slice(0, -".comp".length))
   .sort();
+
 const included = [
   ...readFileSync(COMPUTE, "utf8").matchAll(/OUT_DIR"\), "\/([a-z0-9_]+)\.spv/g),
 ].map((match) => match[1]);
+
 const uniqueIncluded = [...new Set(included)].sort();
 
 const drift: string[] = [];
 if (included.length !== uniqueIncluded.length) {
   drift.push(`${COMPUTE}: duplicate SPIR-V include(s)`);
 }
+
 for (const stem of onDisk.filter((name) => !uniqueIncluded.includes(name))) {
   drift.push(`${SHADERS_DIR}/${stem}.comp: no include_bytes! in ${COMPUTE}`);
 }
+
 for (const stem of uniqueIncluded.filter((name) => !onDisk.includes(name))) {
   drift.push(`${COMPUTE}: includes ${stem}.spv but ${SHADERS_DIR}/${stem}.comp is missing`);
 }
