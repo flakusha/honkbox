@@ -1069,6 +1069,16 @@ export type ImageOpArtifact = {
    */
   index: number;
 };
+export type ImageOpResolution = {
+  /**
+   * Target width in pixels; values outside `[1, 8192]` are clamped.
+   */
+  width: number;
+  /**
+   * Target height in pixels; values outside `[1, 8192]` are clamped.
+   */
+  height: number;
+};
 export type ImageOpRequest = {
   /**
    * The op plus its params (see [`ImageOpCommand`]).
@@ -1114,6 +1124,12 @@ export type ImageOpRequest = {
    * sidecar's own PNG, never re-encoded here.
    */
   preserve_color_profile: boolean;
+  /**
+   * Optional rasterization resolution for a vector (`svg`) input (see
+   * [`ImageOpResolution`]); omitted keeps the natural viewport. Ignored
+   * for flat-raster inputs.
+   */
+  resolution?: ImageOpResolution | null;
 };
 export type ImageOpOutput = {
   /**
@@ -2812,7 +2828,8 @@ export type JobEvent = {
   id: string;
   /**
    * Modality label (`chat`, `embeddings`, `images`, `transcribe`,
-   * `synthesize`, `translations`, `image_ops`).
+   * `synthesize`, `translations`, `image_ops`, `blender`, `openscad`,
+   * `ocr`, `comfy_workflow`, `command`, `video`, `location_panorama`).
    */
   kind: string;
   /**
