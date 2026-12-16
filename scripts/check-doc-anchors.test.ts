@@ -39,7 +39,7 @@ describe("check-doc-anchors", () => {
       { "crates/x/lib.rs": THREE_LINES },
     );
     const scan = (await loadScan())(docsDir, worktree);
-    expect(scan).toEqual({ checked: 2, ok: 2, stale: [] });
+    expect(scan).toEqual({ checked: 2, ok: 2, stale: [], skippedAmbiguous: 0 });
   });
 
   test("stale: range overrun past the end of the target file", async () => {
@@ -66,12 +66,58 @@ describe("check-doc-anchors", () => {
     expect(scan.stale.map((s) => s.reason).sort()).toEqual(["empty range", "file missing"]);
   });
 
+  test("shorthand: unique basename under crates/ resolves and is checked", async () => {
+    const docsDir = makeFixture(
+      { "a.md": "see `util.rs:2` and `util.rs:2-3`.\n" },
+      { "crates/x/routes/util.rs": THREE_LINES },
+    );
+    const scan = (await loadScan())(docsDir, worktree);
+    expect(scan).toEqual({ checked: 2, ok: 2, stale: [], skippedAmbiguous: 0 });
+  });
+
+  test("shorthand: duplicate basename in two dirs is skipped as ambiguous", async () => {
+    const docsDir = makeFixture(
+      { "a.md": "see `util.rs:2`.\n" },
+      { "crates/a/util.rs": THREE_LINES, "scripts/b/util.rs": THREE_LINES },
+    );
+    const scan = (await loadScan())(docsDir, worktree);
+    expect(scan.checked).toBe(0);
+    expect(scan.ok).toBe(0);
+    expect(scan.stale).toEqual([]);
+    expect(scan.skippedAmbiguous).toBe(1);
+  });
+
+  test("shorthand: zero-hit basename is skipped as ambiguous", async () => {
+    const docsDir = makeFixture(
+      { "a.md": "see `nowhere.rs:2`.\n" },
+      { "crates/other/thing.rs": THREE_LINES },
+    );
+    const scan = (await loadScan())(docsDir, worktree);
+    expect(scan.checked).toBe(0);
+    expect(scan.skippedAmbiguous).toBe(1);
+    expect(scan.stale).toEqual([]);
+  });
+
+  test("shorthand: resolved basename with line overrun is stale", async () => {
+    const docsDir = makeFixture(
+      { "a.md": "see `util.rs:2-99`.\n" },
+      { "scripts/util.rs": THREE_LINES },
+    );
+    const scan = (await loadScan())(docsDir, worktree);
+    expect(scan.checked).toBe(1);
+    expect(scan.ok).toBe(0);
+    expect(scan.skippedAmbiguous).toBe(0);
+    expect(scan.stale.length).toBe(1);
+    expect(scan.stale[0]?.anchor).toBe("util.rs:2-99");
+    expect(scan.stale[0]?.reason).toContain("99 > 3 lines");
+  });
+
   test("skip rules: scratch/vendor/generated/URL/bare-basename/continuation anchors are skipped", async () => {
     const docsDir = makeFixture(
       {
         "a.md": [
           "skip `.tmp/research/x.md:5` `vendor/v.rs:1-2` `gen/types.ts:3`.",
-          "skip `https://example.com/a.md:1` `auth.rs:1` `:2-3`.",
+          "skip `https://example.com/a.md:1` `gone.rs:1` `:2-3`.",
           "check `AGENTS.md:1` once.",
         ].join("\n"),
       },
@@ -81,6 +127,7 @@ describe("check-doc-anchors", () => {
     expect(scan.checked).toBe(1);
     expect(scan.ok).toBe(1);
     expect(scan.stale).toEqual([]);
+    expect(scan.skippedAmbiguous).toBe(1);
   });
 
   test("fixture scratch dirs are removed afterwards", () => {
