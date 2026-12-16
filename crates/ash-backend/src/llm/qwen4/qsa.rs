@@ -183,7 +183,7 @@ fn raw_keys_on(
     let hidden = geometry.hidden;
     let head_dim = geometry.qsa.head_dim;
     require_len(x.len(), area(tokens, hidden, "x")?, "x")?;
-    super::project(x, &weights.k_proj, tokens, hidden, head_dim, matmul)
+    super::project(x, &weights.k_proj, tokens, hidden, head_dim, matmul, None)
 }
 
 /// Per-head RMS-normed and rotated indexer queries `[tokens, heads * head_dim]`,
@@ -229,7 +229,7 @@ fn queries_on(
     let hidden = geometry.hidden;
     require_len(x.len(), area(tokens, hidden, "x")?, "x")?;
     let width = qsa.query_width();
-    let projected = super::project(x, &weights.q_proj, tokens, hidden, width, matmul)?;
+    let projected = super::project(x, &weights.q_proj, tokens, hidden, width, matmul, None)?;
     let mut normed = vec![0.0; projected.len()];
     qk_norm(
         &projected,

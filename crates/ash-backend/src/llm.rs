@@ -24,7 +24,7 @@ use crate::decoder_ops_gpu::{RmsNorm, Rope, ShortConv, SwiGlu};
 use crate::device::VulkanDevice;
 use crate::llm::qwen35::loader::{self, Qwen35Model, Qwen35Tokenizer};
 use crate::llm::qwen35::{
-    DecoderOps, Qwen35DenseState, prepare_logits, project_logits_gpu_prepared,
+    DecoderOps, Qwen35DenseState, ResidentWeights, prepare_logits, project_logits_gpu_prepared,
 };
 use crate::llm::sampling::{StopRules, TokenSampler, validate_request};
 use crate::matmul::{MatMul, PreparedMatMul};
@@ -190,6 +190,7 @@ struct Session {
     swiglu: SwiGlu,
     short_conv: ShortConv,
     head: PreparedMatMul,
+    prepared: ResidentWeights,
 }
 
 impl Session {
@@ -209,7 +210,10 @@ impl Session {
         let swiglu = SwiGlu::new(Arc::clone(device)).map_err(|error| decode_error(&error))?;
         let short_conv =
             ShortConv::new(Arc::clone(device)).map_err(|error| decode_error(&error))?;
-        let ops = DecoderOps::device(&matmul, &rms_norm, &rope, &swiglu, &short_conv);
+        let prepared = ResidentWeights::prepare(Arc::clone(device), geometry, weights)
+            .map_err(|error| decode_error(&error))?;
+        let ops =
+            DecoderOps::device_prepared(&matmul, &rms_norm, &rope, &swiglu, &short_conv, &prepared);
         let rows = state
             .decode_chunk_device(
                 tokens,
@@ -220,7 +224,8 @@ impl Session {
                 cancel,
             )
             .map_err(|error| step_error(&error, cancel))?;
-        let head = prepare_logits(geometry, weights).map_err(|error| decode_error(&error))?;
+        let head = prepare_logits(geometry, weights, Arc::clone(device))
+            .map_err(|error| decode_error(&error))?;
         let logits = project_logits_gpu_prepared(
             last_row(&rows, geometry.hidden),
             geometry,
@@ -239,6 +244,7 @@ impl Session {
             swiglu,
             short_conv,
             head,
+            prepared,
         })
     }
 
@@ -250,12 +256,13 @@ impl Session {
     ) -> Result<(), LlmError> {
         let geometry = &runtime.model.geometry;
         let weights = &runtime.model.weights;
-        let ops = DecoderOps::device(
+        let ops = DecoderOps::device_prepared(
             &self.matmul,
             &self.rms_norm,
             &self.rope,
             &self.swiglu,
             &self.short_conv,
+            &self.prepared,
         );
         self.rows = self
             .state

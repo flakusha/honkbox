@@ -1193,12 +1193,10 @@ fn qwen4_moe_memory_demand_is_bounded_by_resident_experts() {
     assert!(demand.over_budget_bytes(total - 1) > 0);
 }
 
-/// Device-bound matmul pipeline, or `None` on a host without Vulkan.
-pub(super) fn matmul() -> Option<crate::matmul::MatMul> {
+/// Bound Vulkan device, or `None` on a host without Vulkan.
+pub(super) fn device() -> Option<std::sync::Arc<crate::device::VulkanDevice>> {
     match crate::device::VulkanDevice::headless() {
-        Ok(device) => {
-            Some(crate::matmul::MatMul::new(std::sync::Arc::new(device)).expect("matmul pipeline"))
-        }
+        Ok(device) => Some(std::sync::Arc::new(device)),
         Err(
             crate::VkError::Loader(_) | crate::VkError::NoDevices | crate::VkError::NoComputeQueue,
         ) => {
@@ -1209,9 +1207,16 @@ pub(super) fn matmul() -> Option<crate::matmul::MatMul> {
     }
 }
 
+/// Device-bound matmul pipeline, or `None` on a host without Vulkan.
+pub(super) fn matmul() -> Option<crate::matmul::MatMul> {
+    device().map(|device| crate::matmul::MatMul::new(device).expect("matmul pipeline"))
+}
+
 #[test]
 fn qwen4_gpu_twins_match_cpu_oracles() {
-    let Some(matmul) = matmul() else { return };
+    let Some(device) = device() else { return };
+    let matmul =
+        crate::matmul::MatMul::new(std::sync::Arc::clone(&device)).expect("matmul pipeline");
     let geometry = geometry();
     let dense = dense_weights(&geometry);
     let rows = values(2 * geometry.hidden, 71);
@@ -1234,15 +1239,22 @@ fn qwen4_gpu_twins_match_cpu_oracles() {
     });
     let mut cpu = vec![0.0; rows.len()];
     ffn.apply_rows(&geometry, &rows, &mut cpu).expect("ffn cpu");
+    let mut prepared = ResidentWeights::new(std::sync::Arc::clone(&device));
+    prepared
+        .prepare_qwen4_ffn(&geometry, &ffn)
+        .expect("prepared ffn");
+    if let Qwen4FfnWeights::Moe(moe) = &ffn {
+        assert!(prepared.contains(&moe.shared.gate_up));
+    }
     let mut gpu = vec![0.0; rows.len()];
     ffn.apply_rows_gpu(
         &geometry,
         &rows,
         &mut gpu,
         &matmul,
-        &DecoderOps::matmul(&matmul),
+        &DecoderOps::matmul_prepared(&matmul, &prepared),
     )
-    .expect("ffn gpu");
+    .expect("ffn gpu prepared");
     approx(&gpu, &cpu, 1.0e-4);
 }
 
@@ -1288,16 +1300,34 @@ fn qwen4_gpu_decoder_ops_match_cpu_oracle() {
     let rms_norm = RmsNorm::new(std::sync::Arc::clone(&device)).expect("rms pipeline");
     let rope = Rope::new(std::sync::Arc::clone(&device)).expect("rope pipeline");
     let swiglu = SwiGlu::new(std::sync::Arc::clone(&device)).expect("swiglu pipeline");
-    let short_conv = ShortConv::new(device).expect("short-conv pipeline");
+    let short_conv = ShortConv::new(std::sync::Arc::clone(&device)).expect("short-conv pipeline");
     let ops = DecoderOps::device(&matmul, &rms_norm, &rope, &swiglu, &short_conv);
     let geometry = geometry();
     let weights = dense_weights(&geometry);
+    let mut prepared = ResidentWeights::new(std::sync::Arc::clone(&device));
+    for layer in &weights.layers {
+        prepared
+            .prepare_qwen4_ffn(&geometry, &layer.ffn)
+            .expect("prepared ffn");
+    }
+    let prepared_ops =
+        DecoderOps::device_prepared(&matmul, &rms_norm, &rope, &swiglu, &short_conv, &prepared);
     let tokens = [1u32, 2, 3];
     let valid = [true, true, false];
     let cpu = prefill(&tokens, &valid, &geometry, &weights).expect("prefill cpu");
     let gpu = prefill_with(&tokens, &valid, &geometry, &weights, Some(&matmul), &ops)
         .expect("prefill gpu");
     approx(&gpu, &cpu, 1.0e-4);
+    let gpu_prepared = prefill_with(
+        &tokens,
+        &valid,
+        &geometry,
+        &weights,
+        Some(&matmul),
+        &prepared_ops,
+    )
+    .expect("prefill gpu prepared");
+    approx(&gpu_prepared, &cpu, 1.0e-4);
     let cancel = RequestCancel::new();
     let mut cpu_state = Qwen4State::new(&geometry, &weights).expect("cpu state");
     let mut gpu_state = Qwen4State::new(&geometry, &weights).expect("gpu state");

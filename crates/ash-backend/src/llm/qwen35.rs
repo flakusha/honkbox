@@ -34,11 +34,14 @@ pub use output::{
     logits, prepare_logits, project_logits, project_logits_gpu, project_logits_gpu_prepared,
 };
 
+use std::sync::Arc;
+
 use crate::{
     VkError,
     decoder_ops_gpu::{RmsNorm, Rope, ShortConv, SwiGlu},
+    device::VulkanDevice,
     dit::block::matmul_rows,
-    matmul::MatMul,
+    matmul::{MatMul, PreparedMatMul},
     model::decoder_ops::{qk_norm, rms_norm, rope, short_conv, swiglu},
 };
 
@@ -83,6 +86,123 @@ fn require_finite(values: &[f32], field: &str) -> Result<(), VkError> {
     }
 }
 
+/// Device-resident dense projections keyed by the host weight slice each was
+/// uploaded from.
+///
+/// One [`PreparedMatMul::resident`] per body weight: the upload happens once
+/// and [`MatMul::run_prepared`] reuses the device buffer for every token.
+/// Slices keep their address and length for the lifetime of the caller-owned
+/// weight tables, so `(as_ptr, len)` identifies a weight matrix.
+pub struct ResidentWeights {
+    entries: Vec<ResidentEntry>,
+    device: Arc<VulkanDevice>,
+}
+
+struct ResidentEntry {
+    key: (usize, usize),
+    prepared: PreparedMatMul,
+}
+
+impl ResidentWeights {
+    /// Empty registry bound to `device`.
+    #[must_use]
+    pub fn new(device: Arc<VulkanDevice>) -> Self {
+        Self {
+            entries: Vec::new(),
+            device,
+        }
+    }
+
+    /// Upload `rhs` (`[inner, cols]`) once and keep it resident; a slice
+    /// already registered is a no-op.
+    ///
+    /// # Errors
+    ///
+    /// The same shape errors as [`PreparedMatMul::new`], plus any buffer
+    /// allocation or upload failure.
+    pub fn insert(&mut self, rhs: &[f32], inner: usize, cols: usize) -> Result<(), VkError> {
+        if self.entry(rhs).is_some() {
+            return Ok(());
+        }
+        let prepared = PreparedMatMul::resident(Arc::clone(&self.device), rhs, inner, cols)?;
+        self.entries.push(ResidentEntry {
+            key: (rhs.as_ptr().addr(), rhs.len()),
+            prepared,
+        });
+        Ok(())
+    }
+
+    /// Dispatch `rhs` through its resident buffer when registered, else
+    /// through the per-call upload path.
+    pub(crate) fn project(
+        &self,
+        matmul: &MatMul,
+        lhs: &[f32],
+        rhs: &[f32],
+        rows: usize,
+        inner: usize,
+        cols: usize,
+    ) -> Result<Vec<f32>, VkError> {
+        match self.entry(rhs) {
+            Some(prepared) => matmul.run_prepared(prepared, lhs, rows),
+            None => matmul.run(lhs, rhs, rows, inner, cols),
+        }
+    }
+
+    /// Whether `rhs` is registered (test probe for the resident path).
+    #[cfg(test)]
+    pub(crate) fn contains(&self, rhs: &[f32]) -> bool {
+        self.entry(rhs).is_some()
+    }
+
+    /// Resident handle for `rhs`, when it was uploaded by [`Self::insert`].
+    fn entry(&self, rhs: &[f32]) -> Option<&PreparedMatMul> {
+        let key = (rhs.as_ptr().addr(), rhs.len());
+        self.entries
+            .iter()
+            .find(|entry| entry.key == key)
+            .map(|entry| &entry.prepared)
+    }
+
+    /// Upload every dense projection of `weights` for `geometry`.
+    ///
+    /// Convolution taps, norms and the lm head are not matrix products and
+    /// stay out; the head is prepared separately by
+    /// [`super::output::prepare_logits`].
+    ///
+    /// # Errors
+    ///
+    /// Any buffer allocation or upload failure from [`Self::insert`].
+    pub fn prepare(
+        device: Arc<VulkanDevice>,
+        geometry: &Qwen35Geometry,
+        weights: &Qwen35DenseWeights,
+    ) -> Result<Self, VkError> {
+        let hidden = geometry.hidden;
+        let channels = area(hidden, 3, "projection")?;
+        let attention_width = attention_proj_width(geometry)?;
+        let width = area(geometry.ffn_width, 2, "gate_up")?;
+        let ffn = geometry.ffn_width;
+        let mut prepared = Self::new(device);
+        for layer in &weights.layers {
+            if let Some(gdn) = &layer.gdn {
+                prepared.insert(&gdn.qkv, hidden, channels)?;
+                prepared.insert(&gdn.gate, hidden, hidden)?;
+                prepared.insert(&gdn.beta, hidden, hidden)?;
+                prepared.insert(&gdn.alpha, hidden, hidden)?;
+                prepared.insert(&gdn.out, hidden, hidden)?;
+            } else if let Some(attention) = &layer.attention {
+                prepared.insert(&attention.qkv, hidden, attention_width)?;
+                prepared.insert(&attention.gate, hidden, hidden)?;
+                prepared.insert(&attention.out, hidden, hidden)?;
+            }
+            prepared.insert(&layer.gate_up, hidden, width)?;
+            prepared.insert(&layer.down, ffn, hidden)?;
+        }
+        Ok(prepared)
+    }
+}
+
 /// Device-bound decoder pipelines for one request.
 ///
 /// Built once per request session and threaded through every layer. Each
@@ -92,6 +212,7 @@ fn require_finite(values: &[f32], field: &str) -> Result<(), VkError> {
 #[derive(Default)]
 pub struct DecoderOps<'a> {
     matmul: Option<&'a MatMul>,
+    prepared: Option<&'a ResidentWeights>,
     rms_norm: Option<&'a RmsNorm>,
     rope: Option<&'a Rope>,
     swiglu: Option<&'a SwiGlu>,
@@ -114,6 +235,15 @@ impl<'a> DecoderOps<'a> {
         }
     }
 
+    /// Dense projections on the device with resident weight buffers.
+    #[must_use]
+    pub fn matmul_prepared(matmul: &'a MatMul, prepared: &'a ResidentWeights) -> Self {
+        Self {
+            prepared: Some(prepared),
+            ..Self::matmul(matmul)
+        }
+    }
+
     /// Full device seam: dense projections and every decoder primitive.
     #[must_use]
     pub fn device(
@@ -125,10 +255,33 @@ impl<'a> DecoderOps<'a> {
     ) -> Self {
         Self {
             matmul: Some(matmul),
+            prepared: None,
             rms_norm: Some(rms_norm),
             rope: Some(rope),
             swiglu: Some(swiglu),
             short_conv: Some(short_conv),
+        }
+    }
+
+    /// Resident weights carried by this seam, when supplied.
+    #[must_use]
+    pub(crate) fn resident(&self) -> Option<&'a ResidentWeights> {
+        self.prepared
+    }
+
+    /// Full device seam with resident weight buffers.
+    #[must_use]
+    pub fn device_prepared(
+        matmul: &'a MatMul,
+        rms_norm: &'a RmsNorm,
+        rope: &'a Rope,
+        swiglu: &'a SwiGlu,
+        short_conv: &'a ShortConv,
+        prepared: &'a ResidentWeights,
+    ) -> Self {
+        Self {
+            prepared: Some(prepared),
+            ..Self::device(matmul, rms_norm, rope, swiglu, short_conv)
         }
     }
 
@@ -145,7 +298,10 @@ impl<'a> DecoderOps<'a> {
         match self.matmul {
             None => matmul_rows(lhs, rhs, out, rows, inner, cols),
             Some(matmul) => {
-                let projected = matmul.run(lhs, rhs, rows, inner, cols)?;
+                let projected = match self.prepared {
+                    Some(prepared) => prepared.project(matmul, lhs, rhs, rows, inner, cols)?,
+                    None => matmul.run(lhs, rhs, rows, inner, cols)?,
+                };
                 require_len(out.len(), projected.len(), "projection")?;
                 out.copy_from_slice(&projected);
                 Ok(())

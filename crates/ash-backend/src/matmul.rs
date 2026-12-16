@@ -21,16 +21,25 @@ fn invalid_shape() -> VkError {
 /// A weight matrix validated and byte-converted once, for reuse across
 /// [`MatMul::run_prepared`] calls.
 ///
-/// ponytail: the rhs device buffer is still allocated and uploaded per
-/// dispatch — `Kernel::dispatch` borrows `GpuBuffer<'_>` tied to a device
-/// reference, so holding a live device buffer here needs `GpuBuffer` to own
-/// its `Arc<VulkanDevice>` in `compute.rs`. Upgrade path when upload shows
-/// up as a measured bottleneck: make `GpuBuffer` own the Arc, store it here.
-#[derive(Debug)]
+/// [`PreparedMatMul::resident`] uploads the rhs once and keeps the device
+/// buffer alive; [`PreparedMatMul::new`] keeps host bytes only and re-uploads
+/// per dispatch.
 pub struct PreparedMatMul {
-    rhs_bytes: Vec<u8>,
+    rhs: PreparedRhs,
     inner: usize,
     cols: usize,
+}
+
+enum PreparedRhs {
+    Bytes(Vec<u8>),
+    Resident(GpuBuffer<'static>),
+}
+
+/// rhs source for one dispatch: host bytes or an already-resident buffer.
+#[derive(Clone, Copy)]
+enum Rhs<'a> {
+    Bytes(&'a [u8]),
+    Buffer(&'a GpuBuffer<'static>),
 }
 
 impl PreparedMatMul {
@@ -41,16 +50,41 @@ impl PreparedMatMul {
     /// [`VkError::Device`] when either dimension is zero, the element count
     /// overflows, or `rhs.len() != inner * cols`.
     pub fn new(rhs: &[f32], inner: usize, cols: usize) -> Result<Self, VkError> {
-        let rhs_len = inner.checked_mul(cols).ok_or_else(invalid_shape)?;
-        if inner == 0 || cols == 0 || rhs.len() != rhs_len {
-            return Err(invalid_shape());
-        }
         Ok(Self {
-            rhs_bytes: f32_bytes(rhs),
+            rhs: PreparedRhs::Bytes(validated_bytes(rhs, inner, cols)?),
             inner,
             cols,
         })
     }
+
+    /// Upload `rhs` once to a device buffer that stays resident across
+    /// [`MatMul::run_prepared`] calls.
+    ///
+    /// # Errors
+    ///
+    /// The same shape errors as [`PreparedMatMul::new`], plus any buffer
+    /// allocation or upload failure.
+    pub fn resident(
+        device: Arc<VulkanDevice>,
+        rhs: &[f32],
+        inner: usize,
+        cols: usize,
+    ) -> Result<Self, VkError> {
+        let bytes = validated_bytes(rhs, inner, cols)?;
+        Ok(Self {
+            rhs: PreparedRhs::Resident(GpuBuffer::resident(device, &bytes)?),
+            inner,
+            cols,
+        })
+    }
+}
+
+fn validated_bytes(rhs: &[f32], inner: usize, cols: usize) -> Result<Vec<u8>, VkError> {
+    let rhs_len = inner.checked_mul(cols).ok_or_else(invalid_shape)?;
+    if inner == 0 || cols == 0 || rhs.len() != rhs_len {
+        return Err(invalid_shape());
+    }
+    Ok(f32_bytes(rhs))
 }
 
 /// Reusable Vulkan pipeline for `C = A * B` (row-major f32 matrices).
@@ -84,20 +118,25 @@ impl MatMul {
     /// Multiply `lhs` (rows × inner) by a [`PreparedMatMul`] rhs.
     ///
     /// Same validation and errors as [`MatMul::run`], minus the per-call
-    /// rhs validation and byte conversion.
+    /// rhs validation and byte conversion; a resident rhs is not re-uploaded.
     pub fn run_prepared(
         &self,
         prepared: &PreparedMatMul,
         lhs: &[f32],
         rows: usize,
     ) -> Result<Vec<f32>, VkError> {
-        self.run_rhs_bytes(
-            lhs,
-            &prepared.rhs_bytes,
-            rows,
-            prepared.inner,
-            prepared.cols,
-        )
+        match &prepared.rhs {
+            PreparedRhs::Bytes(rhs) => {
+                self.run_rhs(lhs, Rhs::Bytes(rhs), rows, prepared.inner, prepared.cols)
+            }
+            PreparedRhs::Resident(buffer) => self.run_rhs(
+                lhs,
+                Rhs::Buffer(buffer),
+                rows,
+                prepared.inner,
+                prepared.cols,
+            ),
+        }
     }
 
     fn run_rhs_bytes(
@@ -108,14 +147,28 @@ impl MatMul {
         inner: usize,
         cols: usize,
     ) -> Result<Vec<f32>, VkError> {
+        self.run_rhs(lhs, Rhs::Bytes(rhs), rows, inner, cols)
+    }
+
+    fn run_rhs(
+        &self,
+        lhs: &[f32],
+        rhs: Rhs<'_>,
+        rows: usize,
+        inner: usize,
+        cols: usize,
+    ) -> Result<Vec<f32>, VkError> {
         let lhs_len = rows.checked_mul(inner).ok_or_else(invalid_shape)?;
         let rhs_len = inner.checked_mul(cols).ok_or_else(invalid_shape)?;
         let output_len = rows.checked_mul(cols).ok_or_else(invalid_shape)?;
+        let rhs_bytes = rhs_len
+            .checked_mul(size_of::<f32>())
+            .ok_or_else(invalid_shape)?;
         if rows == 0
             || inner == 0
             || cols == 0
             || lhs.len() != lhs_len
-            || rhs.len() != rhs_len.checked_mul(size_of::<f32>()).unwrap_or(0)
+            || matches!(&rhs, Rhs::Bytes(bytes) if bytes.len() != rhs_bytes)
         {
             return Err(invalid_shape());
         }
@@ -126,9 +179,6 @@ impl MatMul {
         ];
         let dims_bytes: Vec<u8> = dims.iter().flat_map(|d| d.to_le_bytes()).collect();
         let lhs_bytes = lhs_len
-            .checked_mul(size_of::<f32>())
-            .ok_or_else(invalid_shape)?;
-        let rhs_bytes = rhs_len
             .checked_mul(size_of::<f32>())
             .ok_or_else(invalid_shape)?;
         let output_bytes = output_len
@@ -148,21 +198,33 @@ impl MatMul {
         })?;
 
         let left = GpuBuffer::new(&self.kernel.device, &f32_bytes(lhs))?;
-        let right = GpuBuffer::new(&self.kernel.device, rhs)?;
         let output = GpuBuffer::new(&self.kernel.device, &vec![0u8; output_bytes])?;
         let shape = GpuBuffer::new(&self.kernel.device, &dims_bytes)?;
-        let bytes = self.kernel.dispatch(
-            &[left, right, output, shape],
-            [
-                as_u64(lhs_bytes)?,
-                as_u64(rhs_bytes)?,
-                as_u64(output_bytes)?,
-                as_u64(dims_bytes.len())?,
-            ],
-            2,
-            output_bytes,
-            [groups_x, groups_y, 1],
-        )?;
+        let sizes = [
+            as_u64(lhs_bytes)?,
+            as_u64(rhs_bytes)?,
+            as_u64(output_bytes)?,
+            as_u64(dims_bytes.len())?,
+        ];
+        let bytes = match rhs {
+            Rhs::Bytes(rhs) => {
+                let right = GpuBuffer::new(&self.kernel.device, rhs)?;
+                self.kernel.dispatch(
+                    &[&left, &right, &output, &shape],
+                    sizes,
+                    2,
+                    output_bytes,
+                    [groups_x, groups_y, 1],
+                )?
+            }
+            Rhs::Buffer(right) => self.kernel.dispatch(
+                &[&left, right, &output, &shape],
+                sizes,
+                2,
+                output_bytes,
+                [groups_x, groups_y, 1],
+            )?,
+        };
         Ok(f32_from_bytes(&bytes))
     }
 }

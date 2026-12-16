@@ -9,6 +9,7 @@
 
 use crate::{VkError, device::CapacityRequirements, device::VulkanDevice, raw};
 use ash::vk;
+use std::borrow::Borrow;
 use std::sync::{Arc, Mutex};
 
 const SPIRV_MAGIC: u32 = 0x0723_0203;
@@ -93,22 +94,52 @@ pub(crate) fn f32_from_bytes(bytes: &[u8]) -> Vec<f32> {
         .collect()
 }
 
+/// Borrowed or owned device handle for a [`GpuBuffer`].
+///
+/// The borrowing variant keeps every existing call site unchanged; the
+/// owning variant lets a buffer outlive the constructor's borrow (weight
+/// residency in the LLM path).
+enum DeviceHandle<'a> {
+    Borrowed(&'a VulkanDevice),
+    Owned(Arc<VulkanDevice>),
+}
+
+impl DeviceHandle<'_> {
+    fn get(&self) -> &VulkanDevice {
+        match self {
+            Self::Borrowed(device) => device,
+            Self::Owned(device) => device,
+        }
+    }
+}
+
 /// A host-visible storage buffer, bound and uploaded on construction.
 pub(crate) struct GpuBuffer<'a> {
-    device: &'a VulkanDevice,
+    device: DeviceHandle<'a>,
     pub(crate) buffer: vk::Buffer,
     pub(crate) memory: vk::DeviceMemory,
 }
 
 impl<'a> GpuBuffer<'a> {
     pub(crate) fn new(device: &'a VulkanDevice, bytes: &[u8]) -> Result<Self, VkError> {
+        Self::with_device(DeviceHandle::Borrowed(device), bytes)
+    }
+
+    /// Owning constructor: the buffer keeps `device` alive, so it can be
+    /// stored (`GpuBuffer<'static>`) and reused across dispatches.
+    pub(crate) fn resident(device: Arc<VulkanDevice>, bytes: &[u8]) -> Result<Self, VkError> {
+        Self::with_device(DeviceHandle::Owned(device), bytes)
+    }
+
+    fn with_device(device: DeviceHandle<'a>, bytes: &[u8]) -> Result<Self, VkError> {
+        let vulkan = device.get();
         let size =
             u64::try_from(bytes.len()).map_err(|_| VkError::Device("buffer too large".into()))?;
         let buffer =
-            raw::create_buffer(device.logical(), size, vk::BufferUsageFlags::STORAGE_BUFFER)?;
-        let requirements = raw::buffer_memory_requirements(device.logical(), buffer);
+            raw::create_buffer(vulkan.logical(), size, vk::BufferUsageFlags::STORAGE_BUFFER)?;
+        let requirements = raw::buffer_memory_requirements(vulkan.logical(), buffer);
         let properties =
-            raw::physical_device_memory_properties(device.instance(), device.physical());
+            raw::physical_device_memory_properties(vulkan.instance(), vulkan.physical());
         let type_index = (0..properties.memory_type_count).find(|&i| {
             let index = usize::try_from(i).expect("memory type index fits usize");
             let kind = properties.memory_types[index];
@@ -118,22 +149,22 @@ impl<'a> GpuBuffer<'a> {
                 )
         });
         let Some(type_index) = type_index else {
-            raw::destroy_buffer(device.logical(), buffer);
+            raw::destroy_buffer(vulkan.logical(), buffer);
             return Err(VkError::InsufficientCapacity {
                 capability: "hostVisibleCoherentMemory",
                 required: 1,
                 available: 0,
             });
         };
-        let memory = raw::allocate_memory(device.logical(), requirements.size, type_index)?;
-        if let Err(error) = raw::bind_buffer_memory(device.logical(), buffer, memory, 0) {
-            raw::free_memory(device.logical(), memory);
-            raw::destroy_buffer(device.logical(), buffer);
+        let memory = raw::allocate_memory(vulkan.logical(), requirements.size, type_index)?;
+        if let Err(error) = raw::bind_buffer_memory(vulkan.logical(), buffer, memory, 0) {
+            raw::free_memory(vulkan.logical(), memory);
+            raw::destroy_buffer(vulkan.logical(), buffer);
             return Err(error);
         }
-        if let Err(error) = raw::write_host_memory(device.logical(), memory, bytes) {
-            raw::free_memory(device.logical(), memory);
-            raw::destroy_buffer(device.logical(), buffer);
+        if let Err(error) = raw::write_host_memory(vulkan.logical(), memory, bytes) {
+            raw::free_memory(vulkan.logical(), memory);
+            raw::destroy_buffer(vulkan.logical(), buffer);
             return Err(error);
         }
         Ok(Self {
@@ -147,8 +178,9 @@ impl<'a> GpuBuffer<'a> {
 impl Drop for GpuBuffer<'_> {
     fn drop(&mut self) {
         // Child-first: the buffer must not outlive its allocation.
-        raw::destroy_buffer(self.device.logical(), self.buffer);
-        raw::free_memory(self.device.logical(), self.memory);
+        let device = self.device.get().logical();
+        raw::destroy_buffer(device, self.buffer);
+        raw::free_memory(device, self.memory);
     }
 }
 
@@ -267,9 +299,12 @@ impl Kernel {
     }
 
     /// Bind four buffers, dispatch, fence-wait, read output.
-    pub(crate) fn dispatch(
+    ///
+    /// Buffers are taken by value or by reference (`Borrow`), so a caller
+    /// holding a resident buffer can dispatch it without moving it.
+    pub(crate) fn dispatch<'b, B: Borrow<GpuBuffer<'b>>>(
         &self,
-        buffers: &[GpuBuffer<'_>],
+        buffers: &[B],
         sizes: [u64; 4],
         output: usize,
         output_len: usize,
@@ -280,9 +315,9 @@ impl Kernel {
 
     /// Five-binding variant for grouped coopmat (extra scale table).
     #[cfg(feature = "coopmat")]
-    pub(crate) fn dispatch5(
+    pub(crate) fn dispatch5<'b, B: Borrow<GpuBuffer<'b>>>(
         &self,
-        buffers: &[GpuBuffer<'_>],
+        buffers: &[B],
         sizes: [u64; 5],
         output: usize,
         output_len: usize,
@@ -291,9 +326,9 @@ impl Kernel {
         self.dispatch_slices(buffers, &sizes, output, output_len, workgroups)
     }
 
-    fn dispatch_slices(
+    fn dispatch_slices<'b, B: Borrow<GpuBuffer<'b>>>(
         &self,
-        buffers: &[GpuBuffer<'_>],
+        buffers: &[B],
         sizes: &[u64],
         output: usize,
         output_len: usize,
@@ -305,7 +340,10 @@ impl Kernel {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         assert_eq!(buffers.len(), sizes.len(), "one size per binding");
         assert!(output < buffers.len(), "output binding must exist");
-        let handles: Vec<_> = buffers.iter().map(|buffer| buffer.buffer).collect();
+        let handles: Vec<_> = buffers
+            .iter()
+            .map(|buffer| buffer.borrow().buffer)
+            .collect();
         raw::write_storage_descriptors(self.device.logical(), self.set, &handles, sizes);
         raw::reset_command_buffer(self.device.logical(), self.command)?;
         raw::record_dispatch(
@@ -325,7 +363,11 @@ impl Kernel {
         );
         raw::destroy_fence(self.device.logical(), fence);
         submitted?;
-        raw::read_host_memory(self.device.logical(), buffers[output].memory, output_len)
+        raw::read_host_memory(
+            self.device.logical(),
+            buffers[output].borrow().memory,
+            output_len,
+        )
     }
 }
 

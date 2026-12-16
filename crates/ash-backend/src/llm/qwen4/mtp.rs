@@ -250,7 +250,8 @@ impl MtpState {
             for dim in 0..hidden {
                 fused[hidden + dim] = source[dim] * mtp.hnorm[stream * hidden + dim];
             }
-            let block_in = super::project(&fused, &mtp.eh_proj, 1, 2 * hidden, hidden, matmul)?;
+            let block_in =
+                super::project(&fused, &mtp.eh_proj, 1, 2 * hidden, hidden, matmul, None)?;
             let target = &mut self.streams[stream * hidden..(stream + 1) * hidden];
             target.copy_from_slice(&block_in);
         }

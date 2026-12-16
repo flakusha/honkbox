@@ -35,6 +35,7 @@ pub mod mtp;
 pub mod ple;
 pub mod qsa;
 
+use crate::llm::qwen35::ResidentWeights;
 use crate::llm::qwen35::{
     DecoderOps, Qwen35AttentionWeights, Qwen35GdnState, Qwen35GdnWeights, Qwen35Geometry,
     gdn_decode, gdn_decode_gpu, gdn_prefill, gdn_prefill_gpu, swiglu_with,
@@ -96,13 +97,17 @@ fn project(
     inner: usize,
     cols: usize,
     matmul: Option<&MatMul>,
+    prepared: Option<&ResidentWeights>,
 ) -> Result<Vec<f32>, VkError> {
     if let Some(matmul) = matmul {
         require_len(lhs.len(), area(rows, inner, "lhs")?, "lhs")?;
         require_len(rhs.len(), area(inner, cols, "rhs")?, "rhs")?;
         require_finite(lhs, "lhs")?;
         require_finite(rhs, "rhs")?;
-        return matmul.run(lhs, rhs, rows, inner, cols);
+        return match prepared {
+            Some(prepared) => prepared.project(matmul, lhs, rhs, rows, inner, cols),
+            None => matmul.run(lhs, rhs, rows, inner, cols),
+        };
     }
     let mut out = vec![0.0; area(rows, cols, "projection")?];
     matmul_rows(lhs, rhs, &mut out, rows, inner, cols)?;
@@ -642,7 +647,15 @@ fn apply_expert_gpu(
 ) -> Result<(), VkError> {
     let hidden = geometry.hidden;
     let ffn = geometry.ffn_width;
-    let gate_up = project(x, &expert.gate_up, 1, hidden, 2 * ffn, Some(matmul))?;
+    let gate_up = project(
+        x,
+        &expert.gate_up,
+        1,
+        hidden,
+        2 * ffn,
+        Some(matmul),
+        ops.resident(),
+    )?;
     let activated = swiglu_with(&gate_up[..ffn], &gate_up[ffn..], ops)?;
     out.copy_from_slice(&project(
         &activated,
@@ -651,6 +664,7 @@ fn apply_expert_gpu(
         ffn,
         hidden,
         Some(matmul),
+        ops.resident(),
     )?);
     Ok(())
 }
@@ -737,7 +751,15 @@ impl Qwen4FfnWeights {
             Self::Moe(moe) => {
                 let hidden = geometry.hidden;
                 let experts = moe.experts.len();
-                let logits = project(x, &moe.router, 1, hidden, experts, Some(matmul))?;
+                let logits = project(
+                    x,
+                    &moe.router,
+                    1,
+                    hidden,
+                    experts,
+                    Some(matmul),
+                    ops.resident(),
+                )?;
                 let routes = route_inkling2(&logits, moe.top_k, 1.0)?;
                 out.fill(0.0);
                 let mut expert_out = vec![0.0; hidden];
@@ -818,6 +840,46 @@ impl Qwen4FfnWeights {
         }
         for (x, out) in rows.chunks_exact(hidden).zip(out.chunks_exact_mut(hidden)) {
             self.apply_gpu(geometry, x, out, matmul, ops)?;
+        }
+        Ok(())
+    }
+}
+
+impl ResidentWeights {
+    /// Upload the dense projections of one Qwen4 feed-forward so the GPU body
+    /// dispatches them through the resident path.
+    ///
+    /// Host-offloaded experts are streamed on demand and stay unregistered;
+    /// the router, shared expert and resident routed experts are prepared.
+    ///
+    /// # Errors
+    ///
+    /// Any buffer allocation or upload failure from [`Self::insert`].
+    pub fn prepare_qwen4_ffn(
+        &mut self,
+        geometry: &Qwen4Geometry,
+        ffn: &Qwen4FfnWeights,
+    ) -> Result<(), VkError> {
+        let hidden = geometry.hidden;
+        let ffn_width = geometry.ffn_width;
+        let width = area(ffn_width, 2, "gate_up")?;
+        match ffn {
+            Qwen4FfnWeights::Dense(expert) => {
+                self.insert(&expert.gate_up, hidden, width)?;
+                self.insert(&expert.down, ffn_width, hidden)?;
+            }
+            Qwen4FfnWeights::Moe(moe) => {
+                if moe.host.is_some() {
+                    return Ok(());
+                }
+                self.insert(&moe.router, hidden, moe.experts.len())?;
+                for expert in &moe.experts {
+                    self.insert(&expert.gate_up, hidden, width)?;
+                    self.insert(&expert.down, ffn_width, hidden)?;
+                }
+                self.insert(&moe.shared.gate_up, hidden, width)?;
+                self.insert(&moe.shared.down, ffn_width, hidden)?;
+            }
         }
         Ok(())
     }

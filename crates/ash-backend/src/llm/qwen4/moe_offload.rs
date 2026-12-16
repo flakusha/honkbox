@@ -351,7 +351,7 @@ fn apply_hosted_on(
     require_finite(rows, "moe rows")?;
     let experts = host.experts();
     require_len(moe.router.len(), hidden * experts, "moe router")?;
-    let logits = super::project(rows, &moe.router, count, hidden, experts, matmul)?;
+    let logits = super::project(rows, &moe.router, count, hidden, experts, matmul, None)?;
     let mut picks: Vec<(usize, usize, f32)> = Vec::with_capacity(count * moe.top_k);
     for row in 0..count {
         let routes = route_inkling2(&logits[row * experts..(row + 1) * experts], moe.top_k, 1.0)?;

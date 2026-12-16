@@ -1096,12 +1096,16 @@ fn gpu_pipelines() -> Option<GpuPipelines> {
     }
 }
 
-fn gpu_matmul() -> Option<MatMul> {
+fn gpu_device() -> Option<Arc<VulkanDevice>> {
     match VulkanDevice::headless() {
-        Ok(device) => Some(MatMul::new(Arc::new(device)).expect("matmul pipeline")),
+        Ok(device) => Some(Arc::new(device)),
         Err(VkError::Loader(_) | VkError::NoDevices | VkError::NoComputeQueue) => None,
         Err(error) => panic!("vulkan api failed: {error:?}"),
     }
+}
+
+fn gpu_matmul() -> Option<MatMul> {
+    gpu_device().map(|device| MatMul::new(device).expect("matmul pipeline"))
 }
 
 fn assert_close(actual: &[f32], expected: &[f32], what: &str) {
@@ -1125,6 +1129,38 @@ fn qwen35_gpu_prefill_matches_cpu_reference() {
     let cpu = prefill(&tokens, &valid, &geometry, &weights).expect("cpu prefill");
     let gpu = prefill_gpu(&tokens, &valid, &geometry, &weights, &matmul).expect("gpu prefill");
     assert_close(&gpu, &cpu, "prefill");
+}
+
+#[test]
+fn qwen35_gpu_prepared_body_matches_cpu_reference() {
+    let Some(device) = gpu_device() else { return };
+    let matmul = MatMul::new(Arc::clone(&device)).expect("matmul pipeline");
+    let geometry = geometry();
+    let weights = dense_weights();
+    let prepared = ResidentWeights::prepare(Arc::clone(&device), &geometry, &weights)
+        .expect("prepared weights");
+    assert!(prepared.contains(&weights.layers[0].gate_up));
+    let tokens = [1, 2, 3];
+    let valid = [true; 3];
+    let cpu = prefill(&tokens, &valid, &geometry, &weights).expect("cpu prefill");
+    let unprepared = prefill_with(
+        &tokens,
+        &valid,
+        &geometry,
+        &weights,
+        &DecoderOps::matmul(&matmul),
+    )
+    .expect("unprepared prefill");
+    let actual = prefill_with(
+        &tokens,
+        &valid,
+        &geometry,
+        &weights,
+        &DecoderOps::matmul_prepared(&matmul, &prepared),
+    )
+    .expect("prepared prefill");
+    assert_close(&actual, &cpu, "prepared prefill");
+    assert_close(&actual, &unprepared, "prepared vs unprepared");
 }
 
 #[test]

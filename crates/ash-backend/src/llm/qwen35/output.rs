@@ -6,9 +6,11 @@
 
 use super::{Qwen35DenseWeights, Qwen35Geometry, area, require_finite, require_len};
 use crate::VkError;
+use crate::device::VulkanDevice;
 use crate::dit::block::matmul_rows;
 use crate::matmul::{MatMul, PreparedMatMul};
 use std::borrow::Cow;
+use std::sync::Arc;
 
 /// Project final normalized hidden rows into vocabulary logits.
 ///
@@ -152,14 +154,16 @@ pub fn project_logits_gpu(
 
 /// Prepare the lm-head rhs once for repeated [`project_logits_gpu_prepared`]
 /// calls: the `[hidden, vocab]` bytes (and the tied-table transpose) are done
-/// a single time instead of per prefill/decode step.
+/// a single time and uploaded once to a resident device buffer instead of per
+/// prefill/decode step.
 pub fn prepare_logits(
     geometry: &Qwen35Geometry,
     weights: &Qwen35DenseWeights,
+    device: Arc<VulkanDevice>,
 ) -> Result<PreparedMatMul, VkError> {
     let (vocab, hidden) = geometry_dims(geometry, weights)?;
     let head = head_rhs(hidden, vocab, weights)?;
-    PreparedMatMul::new(&head, hidden, vocab)
+    PreparedMatMul::resident(device, &head, hidden, vocab)
 }
 
 /// [`project_logits_gpu`] with a head prepared by [`prepare_logits`].
