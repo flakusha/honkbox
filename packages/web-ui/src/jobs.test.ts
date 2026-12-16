@@ -1,5 +1,6 @@
-import { afterAll, beforeAll, beforeEach, expect, jest, test } from "bun:test";
-import { mountJobs } from "./jobs";
+import { afterAll, beforeAll, beforeEach, describe, expect, jest, test } from "bun:test";
+import type { JobInfo } from "./gen/api-types";
+import { jobLine, mountJobs } from "./jobs";
 
 // Minimal DOM/timer/fetch doubles: every poll and click is driven explicitly,
 // with no real sockets and no 2s wall-clock waits.
@@ -241,4 +242,54 @@ test("Cancel clears a previous cancel error after success", async () => {
   expect(textOf(host)).toContain("cancel requested");
   doc.hidden = true;
   doc.emit("visibilitychange");
+});
+
+// DOM-free pin of the `jobLine` formatter contract. Timestamps are fixed
+// Unix ms, so the ISO output is UTC-stable regardless of the host timezone.
+describe("jobLine", () => {
+  function fixture(overrides: Partial<Record<string, unknown>> = {}): JobInfo {
+    return {
+      id: "job_01HXYZ",
+      kind: "images",
+      model: "qwen4-32b",
+      started_at_ms: 1_700_000_000_000,
+      interruptible: true,
+      artifacts: [{ url: "a.png" }, { url: "b.png" }],
+      ...overrides,
+    } as unknown as JobInfo;
+  }
+
+  test("renders the full line shape", () => {
+    expect(jobLine(fixture())).toBe(
+      "job_01HXYZ · images · model qwen4-32b · 2023-11-14T22:13:20.000Z · interruptible · 2 artifacts",
+    );
+  });
+
+  test("renders bigint started_at_ms like the JSON-number form", () => {
+    const line = jobLine(fixture({ started_at_ms: 1_700_000_000_000n }));
+    expect(line).toContain("2023-11-14T22:13:20.000Z");
+  });
+
+  test("omits the model segment when model is null", () => {
+    expect(jobLine(fixture({ model: null }))).toBe(
+      "job_01HXYZ · images · 2023-11-14T22:13:20.000Z · interruptible · 2 artifacts",
+    );
+  });
+
+  test("omits the artifact count when artifacts is null", () => {
+    expect(jobLine(fixture({ artifacts: null }))).toBe(
+      "job_01HXYZ · images · model qwen4-32b · 2023-11-14T22:13:20.000Z · interruptible",
+    );
+  });
+
+  test("marks non-interruptible jobs", () => {
+    expect(jobLine(fixture({ interruptible: false, model: null, artifacts: null }))).toBe(
+      "job_01HXYZ · images · 2023-11-14T22:13:20.000Z · not interruptible",
+    );
+  });
+
+  test("missing started_at_ms throws, not the 1970 epoch (current behavior: num() yields undefined, new Date(undefined) is Invalid Date, toISOString raises)", () => {
+    const bad = fixture({ started_at_ms: undefined });
+    expect(() => jobLine(bad)).toThrow(RangeError);
+  });
 });
