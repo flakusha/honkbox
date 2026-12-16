@@ -37,7 +37,12 @@ use std::path::{Path, PathBuf};
 use rusqlite::Connection;
 
 /// Current schema version of the `entries`/`aliases`/`entry_overrides`/`provenance` layout.
-pub const SCHEMA_VERSION: u32 = 3;
+///
+/// 4 adds the nullable `entries.components_json` column so split-GGUF part
+/// components survive a restart; the 3 → 4 migration alters `entries` in
+/// place, older/foreign schemas are dropped and recreated (the cache is
+/// rebuildable).
+pub const SCHEMA_VERSION: u32 = 4;
 
 /// Env var selecting the cache DB path; `"off"` or `""` disables persistence.
 pub const DB_ENV: &str = "HONKBOX_REGISTRY_DB";
@@ -146,7 +151,8 @@ const SCHEMA_SQL: &str = "CREATE TABLE IF NOT EXISTS meta (
      category TEXT NOT NULL,
      path TEXT NOT NULL,
      bytes INTEGER NOT NULL,
-     size_ts INTEGER NOT NULL
+     size_ts INTEGER NOT NULL,
+     components_json TEXT
  );
  CREATE TABLE IF NOT EXISTS aliases (
      alias TEXT PRIMARY KEY,
@@ -241,7 +247,15 @@ impl Db {
                 }
             })
             .map_or(None, |v| v.and_then(|s| s.parse::<u32>().ok()));
-        if version != Some(SCHEMA_VERSION) {
+        if version == Some(SCHEMA_VERSION - 1) {
+            // 3 → 4: add `entries.components_json` in place; cached entries
+            // (and their provenance) survive the bump.
+            migrate_entries_add_components(&conn)?;
+            conn.execute(
+                "INSERT OR REPLACE INTO meta VALUES ('schema_version', ?1)",
+                [SCHEMA_VERSION.to_string()],
+            )?;
+        } else if version != Some(SCHEMA_VERSION) {
             // From-empty bootstraps here (no version row); older/foreign
             // schemas are dropped wholesale — the cache is rebuildable.
             conn.execute_batch(&format!(
@@ -261,17 +275,20 @@ impl Db {
         let tx = self.conn.unchecked_transaction()?;
         {
             let mut stmt = tx.prepare(
-                "INSERT INTO entries (slug, kind, category, path, bytes, size_ts)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                "INSERT INTO entries (slug, kind, category, path, bytes, size_ts, components_json)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
                  ON CONFLICT(slug) DO UPDATE SET
                      kind = excluded.kind,
                      category = excluded.category,
                      path = excluded.path,
                      bytes = excluded.bytes,
-                     size_ts = excluded.size_ts",
+                     size_ts = excluded.size_ts,
+                     components_json = excluded.components_json",
             )?;
             for e in entries {
                 let path = e.path.to_string_lossy();
+                // Empty vec → NULL: ungrouped entries carry no components row.
+                let components_json = components_json_for(e);
                 let bytes = i64::try_from(e.bytes).unwrap_or(i64::MAX);
                 let unchanged = tx
                     .query_row(
@@ -291,6 +308,7 @@ impl Db {
                     path.as_ref(),
                     bytes,
                     i64::try_from(now_ts).unwrap_or(i64::MAX),
+                    components_json.as_deref(),
                 ))?;
             }
             // Orphan verdicts (entry removed) must not outlive the catalog.
@@ -308,9 +326,10 @@ impl Db {
     /// Load all cached entries (slug-sorted; `metadata` is `None` — see the
     /// module docs). An empty cache yields an empty vector.
     pub fn load_entries(&self) -> DbResult<Vec<crate::CatalogEntry>> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT slug, kind, category, path, bytes FROM entries ORDER BY slug")?;
+        let mut stmt = self.conn.prepare(
+            "SELECT slug, kind, category, path, bytes, components_json
+                 FROM entries ORDER BY slug",
+        )?;
         let rows = stmt.query_map([], |r| {
             Ok((
                 r.get::<_, String>(0)?,
@@ -318,11 +337,12 @@ impl Db {
                 r.get::<_, String>(2)?,
                 r.get::<_, String>(3)?,
                 r.get::<_, i64>(4)?,
+                r.get::<_, Option<String>>(5)?,
             ))
         })?;
         let mut out = Vec::new();
         for row in rows {
-            let (slug, kind, category, path, bytes) = row?;
+            let (slug, kind, category, path, bytes, components_json) = row?;
             out.push(crate::CatalogEntry {
                 slug,
                 kind: parse_kind(&kind),
@@ -330,7 +350,7 @@ impl Db {
                 path: PathBuf::from(path),
                 bytes: u64::try_from(bytes.max(0)).unwrap_or(0),
                 metadata: None,
-                components: Vec::new(),
+                components: parse_components_json(&slug, components_json),
             });
         }
         Ok(out)
@@ -488,6 +508,63 @@ impl Db {
         self.conn
             .query_row("SELECT COUNT(*) FROM entries", [], |r| r.get::<_, i64>(0))
             .map_or(0, |n| usize::try_from(n).unwrap_or(0))
+    }
+}
+
+/// 3 → 4 migration: add the nullable `components_json` column to `entries`
+/// when it is missing (guarded by `PRAGMA table_info`), preserving rows.
+fn migrate_entries_add_components(conn: &Connection) -> DbResult<()> {
+    let has_column = {
+        let mut stmt = conn.prepare("PRAGMA table_info(entries)")?;
+        let mut rows = stmt.query([])?;
+        let mut found = false;
+        while let Some(row) = rows.next()? {
+            if row.get::<_, String>(1)? == "components_json" {
+                found = true;
+                break;
+            }
+        }
+        found
+    };
+    if !has_column {
+        conn.execute_batch("ALTER TABLE entries ADD COLUMN components_json TEXT;")?;
+    }
+    Ok(())
+}
+
+/// Serialize an entry’s split-GGUF components for the `components_json`
+/// column; an empty list stores `NULL`. A serialization failure (cannot
+/// happen for the plain field types) degrades to `NULL` with a warning — the
+/// cache never fails a scan.
+fn components_json_for(entry: &crate::CatalogEntry) -> Option<String> {
+    if entry.components.is_empty() {
+        return None;
+    }
+    match serde_json::to_string(&entry.components) {
+        Ok(json) => Some(json),
+        Err(err) => {
+            tracing::warn!(%err, slug = %entry.slug, "registry cache: components_json encode failed; storing NULL");
+            None
+        }
+    }
+}
+
+/// Deserialize the `components_json` column. `None` (absent column value) or
+/// undecodable JSON yields an empty list — a load never fails on cache
+/// content; the next scan repopulates.
+fn parse_components_json(
+    slug: &str,
+    json: Option<String>,
+) -> Vec<crate::split_gguf::SplitGgufComponent> {
+    let Some(json) = json else {
+        return Vec::new();
+    };
+    match serde_json::from_str(&json) {
+        Ok(components) => components,
+        Err(err) => {
+            tracing::warn!(%err, slug, "registry cache: undecodable components_json; ignoring");
+            Vec::new()
+        }
     }
 }
 

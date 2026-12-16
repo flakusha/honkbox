@@ -71,3 +71,13 @@ Clean worktree `b6-evidence-2026-12-15` off master `4ad36e9d`, `CARGO_TARGET_DIR
 Commit 39cca8915 (this branch): the export_ts decl list in crates/api-types/src/tests.rs gained the 27 #[derive(TS)] wire DTOs the mounted routes serve (diarization pair, image-caption pair, job-replay pair, location-panorama trio, 13 Rag*, 5 voice envelope types). Static audit (scratch bun scripts, since builds are forbidden): 341 derive(TS) types in api-types, all covered by the export list; all 27 schemas already present in packages/web-ui/src/gen/openapi.json (lines 7639-13764, 15174). `cargo fmt --all -- --check` EXIT 0.
 
 UNRUN — operator ordered no builds: `cargo test --locked -p honkbox-api-types` (the export_ts regeneration itself), `bun run codegen:check`, and this ticket's earlier registry gates now predate the fix (registry tests cover crates/registry only, untouched by this commit). Regeneration of packages/web-ui/src/gen/api-types.ts is owed to the next `bun run codegen` / `bun run codegen:check` run; the generated file was never hand-edited.
+
+## Outcome (2026-12-16, SQLite components gap closed)
+
+Branch `feat/next-cut-2026-12-16` (worktree `tree/feat-next-cut-2026-12-16`, cut from master `f8652a31`), topic T1 `registry-splitgguf-components`:
+
+- `crates/registry/src/db.rs`: `SCHEMA_VERSION` 3 → 4; `entries` gains a nullable `components_json TEXT` column (in `SCHEMA_SQL`); a 3 → 4 in-place migration adds the column via `ALTER TABLE` guarded by a `PRAGMA table_info` check (`migrate_entries_add_components`), so cached entries + provenance survive the bump; older/foreign schemas still drop-and-recreate as before. Upsert serializes `CatalogEntry.components` (serde_json; empty vec → NULL) and `load_entries` deserializes it back; NULL/absent/undecodable JSON → empty vec, load never fails (`components_json_for` / `parse_components_json`).
+- `crates/registry/src/split_gguf.rs`: `SplitGgufComponent` now also derives `serde::Deserialize` (JSON shape unchanged).
+- `crates/registry/src/db/tests.rs`: roundtrip fixture extended with a grouped 2-part entry asserting components survive store → load (and empty for ungrouped); new `v3_schema_migrates_components_column_in_place` test for the migration path.
+- `crates/registry/src/lib.rs:746` `components: Vec::new()` is the fresh-walk `FoundModel` default (grouping populates it after the walk), NOT a load path — left as is.
+- Gates: `cargo fmt --all -- --check` EXIT 0 (worktree). `bun run plan:index:validate` run separately. UNVERIFIED/no cargo by operator order: `cargo test --locked -p honkbox-registry` (owed), clippy, all builds.

@@ -50,7 +50,7 @@ pub struct SplitGgufPart {
 }
 
 /// One part component belonging to a grouped split-GGUF entry.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SplitGgufComponent {
     /// Filesystem path of this part.
     pub path: PathBuf,

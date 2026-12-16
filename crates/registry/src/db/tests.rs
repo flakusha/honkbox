@@ -27,6 +27,19 @@ fn entry(slug: &str, kind: ModelKind, path: &str, bytes: u64) -> CatalogEntry {
     }
 }
 
+fn split_components(tag: &str) -> Vec<crate::split_gguf::SplitGgufComponent> {
+    let dir = temp_dir(tag);
+    (1..=2)
+        .map(|i| crate::split_gguf::SplitGgufComponent {
+            path: dir.join(format!("model-{i:05}").as_str()),
+            slug: format!("llm:model-{i:05}"),
+            bytes: 100 * u64::from(i),
+            part_index: i,
+            part_total: 2,
+        })
+        .collect()
+}
+
 fn real_file(tag: &str, name: &str) -> String {
     let p = temp_dir(tag).join(name);
     std::fs::write(&p, b"x").expect("write");
@@ -45,23 +58,32 @@ fn roundtrip_upsert_load_prune() {
         entry("comfy:b.safetensors", ModelKind::Lora, &gone, 222),
         entry("llm:sub/c.gguf", ModelKind::Llm, "/nowhere/c.gguf", 333),
     ];
+    // The grouped split-GGUF entry carries its per-part components; they
+    // must survive store → load (offline fallback reports completeness).
+    let mut grouped = entry("llm:split/d.gguf", ModelKind::Llm, "/nowhere/d.gguf", 600);
+    grouped.components = split_components(tag);
+    entries.push(grouped);
     db.upsert_entries(&entries, 1_700_000).expect("upsert");
-    assert_eq!(db.count(), 3);
+    assert_eq!(db.count(), 4);
     // Upsert is keyed by slug: re-inserting updates in place.
     db.upsert_entries(
         &[entry("comfy:a.safetensors", ModelKind::Sd, &live, 999)],
         1_700_001,
     )
     .expect("re-upsert");
-    assert_eq!(db.count(), 3);
+    assert_eq!(db.count(), 4);
     let loaded = db.load_entries().expect("load");
-    assert_eq!(loaded.len(), 3);
+    assert_eq!(loaded.len(), 4);
     assert_eq!(loaded[0].slug, "comfy:a.safetensors"); // slug-sorted
     assert_eq!(loaded[0].bytes, 999);
     assert_eq!(loaded[0].kind, ModelKind::Sd);
+    // Ungrouped entries carry no components; the grouped set round-trips.
     assert!(loaded.iter().all(|e| e.metadata.is_none()));
+    assert!(loaded[0].components.is_empty());
+    assert_eq!(loaded[2].slug, "llm:split/d.gguf");
+    assert_eq!(loaded[2].components, split_components(tag));
     let pruned = db.prune_missing_roots().expect("prune");
-    assert_eq!(pruned, 2); // nonexistent paths only
+    assert_eq!(pruned, 3); // nonexistent paths only
     std::fs::remove_file(&live).expect("rm");
     assert_eq!(db.prune_missing_roots().expect("prune2"), 1);
     assert_eq!(db.count(), 0);
@@ -359,6 +381,40 @@ fn provenance_deleted_on_prune() {
         db.load_provenance().expect("after prune"),
         Vec::<crate::provenance::ProvenanceRecord>::new()
     );
+}
+
+#[test]
+fn v3_schema_migrates_components_column_in_place() {
+    let path = temp_db("v3-migrate");
+    {
+        let db = Db::open(&path).expect("open");
+        db.upsert_entries(&[entry("llm:v3.gguf", ModelKind::Llm, "/v3.gguf", 7)], 9)
+            .expect("seed");
+        // Downgrade the row to the pre-components schema (drop the column).
+        db.conn
+            .execute_batch(
+                "DROP TABLE entries; CREATE TABLE entries (
+                     slug TEXT PRIMARY KEY, kind TEXT NOT NULL, category TEXT NOT NULL,
+                     path TEXT NOT NULL, bytes INTEGER NOT NULL, size_ts INTEGER NOT NULL);
+                 INSERT INTO entries VALUES (llm:v3.gguf, llm, checkpoints, /v3.gguf, 7, 9);
+                 INSERT OR REPLACE INTO meta VALUES (schema_version, 3);",
+            )
+            .expect("downgrade to v3");
+    }
+    let db = Db::open(&path).expect("reopen");
+    let v: String = db
+        .conn
+        .query_row(
+            "SELECT value FROM meta WHERE key = schema_version",
+            [],
+            |r| r.get(0),
+        )
+        .expect("version row");
+    assert_eq!(v, SCHEMA_VERSION.to_string());
+    let loaded = db.load_entries().expect("load");
+    assert_eq!(loaded.len(), 1);
+    assert_eq!(loaded[0].slug, "llm:v3.gguf");
+    assert!(loaded[0].components.is_empty()); // absent column → empty vec
 }
 
 #[test]
