@@ -151,14 +151,22 @@ impl PromptKvStore {
     }
 
     /// The cache key carries only the verified identity key and the exact
-    /// layout — never the request's bare slug or alias.
+    /// layout — never the request's bare slug or alias. The key must be
+    /// the 64 lowercase hex every resolver's `InferenceIdentity::key`
+    /// emits; another case is refused by name, never normalized, so one
+    /// identity never owns two entries.
     fn cache_key(
         identity: &ResolvedIdentity,
         layout: PrefixLayout,
     ) -> Result<String, PromptKvError> {
-        if identity.key.len() != 64 || !identity.key.bytes().all(|b| b.is_ascii_hexdigit()) {
+        if identity.key.len() != 64
+            || !identity
+                .key
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        {
             return Err(PromptKvError::Store(
-                "prefix identity key must be 64 hex digits".to_owned(),
+                "prefix identity key must be 64 lowercase hex digits".to_owned(),
             ));
         }
         let stored = StoredLayout::from_layout(layout);
@@ -180,7 +188,7 @@ mod tests {
     use honkbox_llm_worker::KvQuant;
     use serde_json::json;
 
-    /// A well-formed verified identity key (64 hex digits).
+    /// A well-formed verified identity key (64 lowercase hex digits).
     const KEY: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
     /// Per-test scratch directory under the system temp dir, removed on drop.
@@ -230,8 +238,8 @@ mod tests {
         Duration::from_secs(3_600)
     }
 
-    fn short_key_error() -> PromptKvError {
-        PromptKvError::Store("prefix identity key must be 64 hex digits".to_owned())
+    fn bad_key_error() -> PromptKvError {
+        PromptKvError::Store("prefix identity key must be 64 lowercase hex digits".to_owned())
     }
 
     /// A record planted under a caller's key, written as if by another
@@ -282,8 +290,26 @@ mod tests {
             Err(PromptKvError::Store("empty snapshot".to_owned()))
         );
         let bare = identity("llm:alpha", "llm:alpha");
-        assert_eq!(store.save(&bare, shape, b"bytes"), Err(short_key_error()));
-        assert_eq!(store.restore(&bare, shape), Err(short_key_error()));
+        assert_eq!(store.save(&bare, shape, b"bytes"), Err(bad_key_error()));
+        assert_eq!(store.restore(&bare, shape), Err(bad_key_error()));
+        assert_eq!(
+            fs::read_dir(dir.path()).expect("data dir").count(),
+            0,
+            "a refused call writes nothing"
+        );
+    }
+
+    /// An uppercase key is refused by name, never normalized: every
+    /// resolver's key is the lowercase hex `InferenceIdentity::key` emits,
+    /// so another case is not a verified identity — and nothing is written.
+    #[test]
+    fn uppercase_identity_key_is_refused_by_name_and_writes_nothing() {
+        let dir = scratch("uppercase-key");
+        let store = open(dir.path(), 8, 64 * 1024, an_hour());
+        let shape = layout(KvQuant::F16);
+        let upper = identity(&KEY.to_ascii_uppercase(), "llm:alpha");
+        assert_eq!(store.save(&upper, shape, b"bytes"), Err(bad_key_error()));
+        assert_eq!(store.restore(&upper, shape), Err(bad_key_error()));
         assert_eq!(
             fs::read_dir(dir.path()).expect("data dir").count(),
             0,
