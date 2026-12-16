@@ -23,10 +23,10 @@ const drift: string[] = [];
 if (included.length !== uniqueIncluded.length) {
   drift.push(`${COMPUTE}: duplicate SPIR-V include(s)`);
 }
-for (const stem of onDisk.filter((stem) => !uniqueIncluded.includes(stem))) {
+for (const stem of onDisk.filter((name) => !uniqueIncluded.includes(name))) {
   drift.push(`${SHADERS_DIR}/${stem}.comp: no include_bytes! in ${COMPUTE}`);
 }
-for (const stem of uniqueIncluded.filter((stem) => !onDisk.includes(stem))) {
+for (const stem of uniqueIncluded.filter((name) => !onDisk.includes(name))) {
   drift.push(`${COMPUTE}: includes ${stem}.spv but ${SHADERS_DIR}/${stem}.comp is missing`);
 }
 
