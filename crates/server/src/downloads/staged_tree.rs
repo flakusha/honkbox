@@ -15,7 +15,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use honkbox_api_types::{DownloadFailureClass, DownloadStatus, DownloadVerificationState};
+use honkbox_api_types::{
+    DownloadFailureClass, DownloadProvider, DownloadStatus, DownloadVerificationState,
+};
 use sha2::{Digest, Sha256};
 use tokio::sync::OwnedSemaphorePermit;
 
@@ -291,7 +293,14 @@ pub(super) fn commit_tree(
 
 /// Resolve one tree component's fetch URL from the plan source (the
 /// `HF` repo root) and the pinned revision.
+///
+/// Single-file plans (a direct URL, or an `HF` `/resolve/` URL) already
+/// carry their exact fetch URL in `job.url`; only a multi-file repo tree
+/// needs the per-component URL built from the repo root.
 fn component_url(manager: &DownloadManager, job: &Job, rel: &str) -> String {
+    if job.provider == DownloadProvider::Direct || job.state_source.contains("/resolve/") {
+        return job.url.clone();
+    }
     let rev = job.revision.as_deref().unwrap_or("main");
     format!(
         "{}/{}/resolve/{rev}/{rel}",

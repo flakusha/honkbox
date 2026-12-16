@@ -504,6 +504,47 @@ async fn upscaler_download_lands_in_scanned_upscale_models_slot() {
     std::fs::remove_dir_all(&root).ok();
 }
 
+/// A staged single-file plan (`destination_root` set) fetches the request
+/// URL itself: the tree runner must not rebuild an `HF` resolve URL from a
+/// direct source (regression: it used to fetch `huggingface.co/<file>/...`).
+#[tokio::test]
+async fn staged_direct_download_fetches_the_request_url() {
+    let root = temp_root("staged-direct");
+    let body = b"staged-direct-body".to_vec();
+    let payload = body.clone();
+    let server = MockServer::new(move |request| {
+        if request.path == "/direct.bin" {
+            MockResponse::once(
+                200,
+                vec![
+                    ("ETag".to_owned(), "\"etag-staged\"".to_owned()),
+                    ("Accept-Ranges".to_owned(), "bytes".to_owned()),
+                ],
+                payload.clone(),
+            )
+        } else {
+            MockResponse::once(401, Vec::new(), b"wrong source".to_vec())
+        }
+    });
+    let mut fixture = downloads::DownloadManager::new_for_fixture(Some(root.join("models")))
+        .expect("download manager");
+    // Even the buggy HF-derived URL stays on the fixture: no live network.
+    fixture.set_hf_fixture_base(Some(server.base.clone()));
+    let mgr = Arc::new(fixture);
+    let mut request = llm_request(server.url("direct.bin"));
+    request.destination_root = Some("staged".to_owned());
+    let accepted = mgr.enqueue(request).await.expect("enqueue");
+    let state = wait_state(&mgr, &accepted.id, |s| s == &DownloadStatus::Done).await;
+    assert_eq!(state.bytes_done, body.len() as u64);
+    let target = root
+        .join("models")
+        .join("llm")
+        .join("staged")
+        .join("direct.bin");
+    assert_eq!(std::fs::read(&target).expect("final file"), body);
+    std::fs::remove_dir_all(&root).ok();
+}
+
 /// Rescan visibility (TASK-upscale-rescan-assert): a committed upscaler
 /// download fires the rescan signal, and the registry classifies the file as
 /// an `Upscaler` under the scanned `sd/upscale_models` category so the
