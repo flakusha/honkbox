@@ -95,3 +95,18 @@ test("missing tests dir fails via readdir error", () => {
   const res = run();
   expect(res.exitCode).not.toBe(0);
 });
+
+test("--help exits 0 with a usage line", () => {
+  const res = Bun.spawnSync(["bun", SCRIPT, "--help"], { cwd: ROOT });
+  expect(res.exitCode).toBe(0);
+  expect(res.stdout.toString()).toContain("Usage");
+});
+
+test("an unknown flag is a usage error with exit 2", () => {
+  harness(
+    "routes_harness.rs",
+    `mod routes { ${ROUTES}; }\nmod job_journal { ${JOURNAL}; }\n`,
+  );
+  const res = Bun.spawnSync(["bun", SCRIPT, "--nope"], { cwd: ROOT });
+  expect(res.exitCode).toBe(2);
+});
