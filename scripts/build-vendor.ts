@@ -9,6 +9,7 @@ const proc = spawnSync(process.execPath, ["scripts/vendor-patches.ts", "sync"], 
   cwd: ROOT,
   stdio: "inherit",
 });
+
 if (proc.status !== 0) {
   process.exit(proc.status ?? 1);
 }
