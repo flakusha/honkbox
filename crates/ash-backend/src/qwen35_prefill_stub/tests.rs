@@ -191,13 +191,14 @@ fn producer_reuses_exact_prefill_validation_errors() {
     );
 
     let mut bad_geometry = geometry;
-    bad_geometry.hidden = 5;
+    bad_geometry.heads = 3;
+    bad_geometry.kv_heads = 2;
     assert_error(
         &[1],
         &[true],
         &bad_geometry,
         &weights,
-        "hidden must equal heads * head_dim",
+        "kv_heads must divide heads",
     );
 
     let mut bad_weights = dense_weights();

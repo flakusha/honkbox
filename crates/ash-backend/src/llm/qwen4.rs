@@ -191,8 +191,16 @@ pub struct Qwen4Geometry {
     pub heads: usize,
     /// Shared key/value head count for grouped-query attention.
     pub kv_heads: usize,
-    /// Width of one attention head and one recurrent key/value head.
+    /// Width of one attention key head (`attention.key_length`).
     pub head_dim: usize,
+    /// Query projection width: `head_count * key_length`.
+    pub q_width: usize,
+    /// Key projection width: `head_count_kv * key_length`.
+    pub k_width: usize,
+    /// Value projection width: `head_count_kv * value_length`.
+    pub v_width: usize,
+    /// Gated DeltaNet recurrent inner width (`ssm.inner_size`).
+    pub gdn_inner: usize,
     /// Rotary width at the front of every head (partial mrope).
     pub rotary_dim: usize,
     /// RoPE base.
@@ -227,6 +235,10 @@ impl Qwen4Geometry {
             ("heads", self.heads),
             ("kv_heads", self.kv_heads),
             ("head_dim", self.head_dim),
+            ("q_width", self.q_width),
+            ("k_width", self.k_width),
+            ("v_width", self.v_width),
+            ("gdn_inner", self.gdn_inner),
             ("rotary_dim", self.rotary_dim),
             ("gdn_kernel", self.gdn_kernel),
             ("ffn_width", self.ffn_width),
@@ -242,8 +254,14 @@ impl Qwen4Geometry {
         if self.hc_count <= 1 {
             return Err(invalid("hc_count", "must be greater than one"));
         }
-        if self.hidden != self.heads.checked_mul(self.head_dim).unwrap_or(0) {
-            return Err(invalid("hidden", "must equal heads * head_dim"));
+        if self.q_width != self.heads.checked_mul(self.head_dim).unwrap_or(0) {
+            return Err(invalid("q_width", "must equal heads * head_dim"));
+        }
+        if self.k_width != self.kv_heads.checked_mul(self.head_dim).unwrap_or(0) {
+            return Err(invalid("k_width", "must equal kv_heads * head_dim"));
+        }
+        if !self.v_width.is_multiple_of(self.kv_heads) {
+            return Err(invalid("v_width", "must split into kv_heads value heads"));
         }
         if !self.heads.is_multiple_of(self.kv_heads) {
             return Err(invalid("kv_heads", "must divide heads"));

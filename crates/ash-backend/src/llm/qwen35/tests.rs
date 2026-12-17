@@ -509,6 +509,7 @@ fn qwen35_attention_mask_blocks_future_and_padding() {
 fn qwen35_rejects_bad_geometry_and_lengths() {
     let mut bad = geometry();
     bad.heads = 3;
+    bad.kv_heads = 2;
     assert!(bad.validate().is_err());
     let geometry = geometry();
     let x = values(geometry.hidden, 15);

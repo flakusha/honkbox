@@ -44,7 +44,9 @@ use std::path::Path;
 
 /// Largest `max_tokens` admitted; mirrors the Qwen3.5 reference cap kept for
 /// the exact per-token rewind snapshots.
-pub const MAX_CONTEXT_TOKENS: usize = 1 << 16;
+// The attention state addressable mask is `context^2` u32 elements, so the
+// cap keeps `context * context` below `u32::MAX`.
+pub const MAX_CONTEXT_TOKENS: usize = (1 << 16) - 1;
 
 /// Geometry and f32 weights of one loaded Qwen4 skeleton.
 #[derive(Debug)]
@@ -219,15 +221,50 @@ pub(super) fn hc_mixer(
     let hc = geometry.hc_count;
     let hc_dim = geometry.hc_dim();
     let lowrank = geometry.hc_lowrank;
-    let inject = if with_inject {
-        matrix(path, map, &format!("{prefix}_inject.weight"), hc_dim, hc)?
+    // Real checkpoints fuse the down projection and the scatter inject
+    // row-wise: `[hc_dim, lowrank + hc]`.
+    let (down, inject) = if map.get(&format!("{prefix}_down_inject.weight")).is_some() {
+        let width = lowrank
+            .checked_add(hc)
+            .ok_or_else(|| load_error(path, "hc down_inject width overflow"))?;
+        let fused = matrix(
+            path,
+            map,
+            &format!("{prefix}_down_inject.weight"),
+            hc_dim,
+            width,
+        )?;
+        let mut down = Vec::with_capacity(hc_dim * lowrank);
+        let mut inject = Vec::with_capacity(hc_dim * hc);
+        for row in 0..hc_dim {
+            let base = row * width;
+            down.extend_from_slice(&fused[base..base + lowrank]);
+            inject.extend_from_slice(&fused[base + lowrank..base + width]);
+        }
+        (down, inject)
     } else {
-        Vec::new()
+        let down = matrix(path, map, &format!("{prefix}_down.weight"), hc_dim, lowrank)?;
+        let inject = if with_inject {
+            matrix(path, map, &format!("{prefix}_inject.weight"), hc_dim, hc)?
+        } else {
+            Vec::new()
+        };
+        (down, inject)
     };
     Ok(Qwen4HyperConnectionWeights {
-        // `ne = [hidden, hc]` is already stream-major `[hc][hidden]` flat order.
-        norm: values(path, map, &format!("{prefix}_norm.weight"), &[hidden, hc])?,
-        down: matrix(path, map, &format!("{prefix}_down.weight"), hc_dim, lowrank)?,
+        // `ne = [hidden, hc]` is already stream-major `[hc][hidden]` flat order;
+        // real checkpoints store the same data flat as `[hc_dim]`.
+        norm: {
+            let name = format!("{prefix}_norm.weight");
+            let shape = tensor(path, map, &name)?.shape.clone();
+            let expected: &[usize] = if shape == [hc_dim] {
+                &[hc_dim]
+            } else {
+                &[hidden, hc]
+            };
+            values(path, map, &name, expected)?
+        },
+        down,
         up: matrix(path, map, &format!("{prefix}_up.weight"), lowrank, hc_dim)?,
         inject,
     })
@@ -581,7 +618,8 @@ pub(super) fn ffn_layer(
     }))
 }
 
-/// Unsigned metadata array (uint32/uint64 elements), narrowed to `u64`.
+/// Non-negative metadata array (int32/int64/uint32/uint64 elements), narrowed
+/// to `u64`; GGUF writers store plain integer lists as int32.
 fn u64_array(path: &Path, map: &GgufMap, field: &str) -> Result<Vec<u64>, LlmError> {
     let key = format!("{ARCHITECTURE}.{field}");
     let entries = map
@@ -591,11 +629,13 @@ fn u64_array(path: &Path, map: &GgufMap, field: &str) -> Result<Vec<u64>, LlmErr
     entries
         .into_iter()
         .map(|entry| match entry {
+            GgufValue::Int32(value) if value >= 0 => Ok(value as u64),
+            GgufValue::Int64(value) if value >= 0 => Ok(value as u64),
             GgufValue::Uint32(value) => Ok(u64::from(value)),
             GgufValue::Uint64(value) => Ok(value),
             other => Err(load_error(
                 path,
-                format!("metadata '{key}': expected unsigned integers, got {other:?}"),
+                format!("metadata '{key}': expected non-negative integers, got {other:?}"),
             )),
         })
         .collect()
@@ -617,6 +657,8 @@ fn ple_layer_index(
     let mut layers = Vec::with_capacity(entries.len());
     for entry in entries {
         let value = match entry {
+            GgufValue::Int32(value) if value >= 0 => value as u64,
+            GgufValue::Int64(value) if value >= 0 => value as u64,
             GgufValue::Uint32(value) => u64::from(value),
             GgufValue::Uint64(value) => value,
             other => {
@@ -690,7 +732,7 @@ pub(super) fn ple_spec(
             ngram_size: uint(map, path, "ple.ngram_size")?,
             heads_per_ngram: uint(map, path, "ple.heads_per_ngram")?,
             conv_kernel: uint(map, path, "ple.conv_kernel")?,
-            head_dim: uint(map, path, "embedding_length_per_layer")?,
+            head_dim: uint(map, path, "embedding_length_per_layer_input")?,
             layer_multipliers: u64_array(path, map, "ple.layer_multipliers")?,
             head_offsets: narrow(&offsets, "ple.head_offsets")?,
             head_vocab_sizes: narrow(&vocab_sizes, "ple.head_vocab_sizes")?,
@@ -837,11 +879,26 @@ fn compress_ratio(path: &Path, map: &GgufMap) -> Result<usize, LlmError> {
 
 pub(super) fn geometry(path: &Path, map: &GgufMap) -> Result<Qwen4Geometry, LlmError> {
     let head_dim = uint(map, path, "attention.key_length")?;
+    let heads = uint(map, path, "attention.head_count")?;
+    let kv_heads = uint(map, path, "attention.head_count_kv")?;
+    let width = |heads: usize, dim: usize, field: &str| {
+        heads
+            .checked_mul(dim)
+            .ok_or_else(|| load_error(path, format!("{field}: width overflow")))
+    };
+    let q_width = width(heads, head_dim, "q_width")?;
+    // GGUF convention: an absent value head width matches the key head width.
+    let value_dim = optional_uint(map, path, "attention.value_length")?.unwrap_or(head_dim);
     Ok(Qwen4Geometry {
         hidden: uint(map, path, "embedding_length")?,
-        heads: uint(map, path, "attention.head_count")?,
-        kv_heads: uint(map, path, "attention.head_count_kv")?,
+        heads,
+        kv_heads,
         head_dim,
+        q_width,
+        k_width: width(kv_heads, head_dim, "k_width")?,
+        v_width: width(kv_heads, value_dim, "v_width")?,
+        // Before GDN threading the recurrent inner width is the query width.
+        gdn_inner: optional_uint(map, path, "ssm.inner_size")?.unwrap_or(q_width),
         rotary_dim: optional_uint(map, path, "rope.dimension_count")?.unwrap_or(head_dim),
         theta: float(map, path, "rope.freq_base")?,
         eps: float(map, path, "attention.layer_norm_rms_epsilon")?,

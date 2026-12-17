@@ -242,10 +242,11 @@ fn read_tokenizer_arrays(
         ));
     }
     let pre = text_metadata(map, PRE_KEY)?.unwrap_or_default();
-    if pre != ARCHITECTURE {
+    // The Qwen BPE pre-tokenizer is shared; the id is only architecture-named.
+    if pre != ARCHITECTURE && pre != "qwen4" {
         return Err(metadata_error(
             PRE_KEY,
-            format!("'{pre}' is not '{ARCHITECTURE}'"),
+            format!("'{pre}' is not '{ARCHITECTURE}' or 'qwen4'"),
         ));
     }
     let merges = string_array(path, map, MERGES_KEY)?

@@ -452,6 +452,19 @@ pub struct Qwen35Geometry {
 }
 
 impl Qwen35Geometry {
+    /// Query projection width: `heads * head_dim`; independent of `hidden`
+    /// because real checkpoints project queries wider than the residual.
+    #[must_use]
+    pub fn q_width(&self) -> usize {
+        self.heads * self.head_dim
+    }
+
+    /// Shared key/value projection width: `kv_heads * head_dim`.
+    #[must_use]
+    pub fn kv_width(&self) -> usize {
+        self.kv_heads * self.head_dim
+    }
+
     /// Reject inconsistent geometry before any allocation or projection.
     pub fn validate(&self) -> Result<(), VkError> {
         for (name, value) in [
@@ -467,9 +480,6 @@ impl Qwen35Geometry {
             if value == 0 {
                 return Err(invalid(name, "must be non-zero"));
             }
-        }
-        if self.hidden != self.heads.checked_mul(self.head_dim).unwrap_or(0) {
-            return Err(invalid("hidden", "must equal heads * head_dim"));
         }
         if !self.heads.is_multiple_of(self.kv_heads) {
             return Err(invalid("kv_heads", "must divide heads"));
