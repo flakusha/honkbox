@@ -37,6 +37,7 @@ use crate::llm::qwen4::{
     mtp::{DEFAULT_MTP_ROPE_THETA, MtpWeights},
     ple::{PleGeometry, PleTable, PleWeights},
 };
+use crate::llm::qwen35::loader::Qwen35Tokenizer;
 use crate::llm::qwen35::{Qwen35AttentionWeights, Qwen35GdnWeights};
 use honkbox_llm_worker::LlmError;
 use std::path::Path;
@@ -60,6 +61,21 @@ fn load_error(path: &Path, detail: impl std::fmt::Display) -> LlmError {
 
 fn missing(path: &Path, field: &str) -> LlmError {
     load_error(path, format!("metadata '{ARCHITECTURE}.{field}' missing"))
+}
+
+/// Read the tokenizer of a Qwen4 bundle, returning the shared
+/// [`Qwen35Tokenizer`].
+///
+/// Qwen4 bundles carry the self-contained tokenizer keys
+/// (`honkbox.ash.tokenizer` / `honkbox.ash.tokenizer_metadata`); the GGUF
+/// `tokenizer.ggml.*` array path is the same shared Qwen3.5 profile. An
+/// absent tokenizer is a named [`LlmError::Load`].
+///
+/// # Errors
+///
+/// [`LlmError::Load`] when no tokenizer is present or an asset is invalid.
+pub fn read_tokenizer(map: &GgufMap, path: &Path) -> Result<Qwen35Tokenizer, LlmError> {
+    crate::llm::qwen35::loader::read_tokenizer(map, path)
 }
 
 fn tensor<'a>(path: &Path, map: &'a GgufMap, name: &str) -> Result<&'a GgufTensor, LlmError> {

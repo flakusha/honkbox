@@ -1,9 +1,10 @@
 //! Direct-Vulkan Ash LLM seam over the dense Qwen3.5 reference.
 //!
-//! [`AshLlmPipeline`] is a real [`LlmPipeline`]: it loads a `qwen35` GGUF
-//! bundle through [`qwen35::loader`], renders the chat template with the
-//! bundle tokenizer, prefills and decodes through the portable Qwen3.5
-//! reference state, samples with the deterministic Ash sampler and streams
+//! [`AshLlmPipeline`] is a real [`LlmPipeline`]: it loads a `qwen35` or
+//! `qwen4exp` GGUF bundle (dispatching on `general.architecture`), renders
+//! the chat template with the bundle tokenizer, prefills and decodes through
+//! the matching portable reference state, samples with the deterministic Ash
+//! sampler and streams
 //! decoded pieces. Every dense projection in the request session - the
 //! transformer body (GDN, attention, FFN per layer) and the output head -
 //! dispatches on the bound [`VulkanDevice`] ([`MatMul`]), and the output head is
@@ -20,8 +21,11 @@
 //! [`LlmPipeline::abort`] bumps a generation counter that the next checkpoint
 //! of every in-flight request on this pipeline observes.
 
+use crate::checkpoint::GgufMap;
 use crate::decoder_ops_gpu::{RmsNorm, Rope, ShortConv, SwiGlu};
 use crate::device::VulkanDevice;
+use crate::llm::qwen4::Qwen4State;
+use crate::llm::qwen4::loader::Qwen4Model;
 use crate::llm::qwen35::loader::{self, Qwen35Model, Qwen35Tokenizer};
 use crate::llm::qwen35::{
     DecoderOps, Qwen35DenseState, ResidentWeights, prepare_logits, project_logits_gpu_prepared,
@@ -47,8 +51,31 @@ pub mod state;
 /// Loaded model, tokenizer and EOS policy shared by every request.
 #[derive(Debug)]
 struct Runtime {
-    model: Qwen35Model,
+    model: RuntimeModel,
     tokenizer: Qwen35Tokenizer,
+}
+
+/// The loaded dense reference behind [`Runtime`].
+#[derive(Debug)]
+enum RuntimeModel {
+    Qwen35(Qwen35Model),
+    Qwen4(Box<Qwen4Model>),
+}
+
+impl Runtime {
+    fn max_tokens(&self) -> usize {
+        match &self.model {
+            RuntimeModel::Qwen35(model) => model.geometry.max_tokens,
+            RuntimeModel::Qwen4(model) => model.geometry.max_tokens,
+        }
+    }
+
+    fn vocab(&self) -> usize {
+        match &self.model {
+            RuntimeModel::Qwen35(model) => model.weights.embedding.len() / model.geometry.hidden,
+            RuntimeModel::Qwen4(model) => model.weights.embedding.len() / model.geometry.hidden,
+        }
+    }
 }
 
 /// Direct-Vulkan chat pipeline (backend id `ash-llm`).
@@ -106,9 +133,8 @@ fn last_row(rows: &[f32], hidden: usize) -> &[f32] {
     &rows[rows.len() - hidden..]
 }
 
-fn context_limit(geometry: &crate::llm::qwen35::Qwen35Geometry) -> Result<u32, LlmError> {
-    u32::try_from(geometry.max_tokens)
-        .map_err(|_| LlmError::Context("context exceeds u32".to_owned()))
+fn context_limit(max_tokens: usize) -> Result<u32, LlmError> {
+    u32::try_from(max_tokens).map_err(|_| LlmError::Context("context exceeds u32".to_owned()))
 }
 
 fn elapsed_ms(started: &Instant) -> u64 {
@@ -180,7 +206,56 @@ impl<'a> PieceBuffer<'a> {
 }
 
 /// A fresh request-local decode state positioned after the prompt.
-struct Session {
+enum Session {
+    Qwen35(Box<Qwen35Session>),
+    Qwen4(Qwen4Session),
+}
+
+impl Session {
+    fn prefill(
+        runtime: &Runtime,
+        device: &Arc<VulkanDevice>,
+        tokens: &[u32],
+        cancel: &RequestCancel,
+    ) -> Result<Self, LlmError> {
+        match &runtime.model {
+            RuntimeModel::Qwen35(model) => Qwen35Session::prefill(model, device, tokens, cancel)
+                .map(|session| Self::Qwen35(Box::new(session))),
+            RuntimeModel::Qwen4(model) => {
+                Qwen4Session::prefill(model, device, tokens, cancel).map(Self::Qwen4)
+            }
+        }
+    }
+
+    fn advance(
+        &mut self,
+        token: u32,
+        runtime: &Runtime,
+        cancel: &RequestCancel,
+    ) -> Result<(), LlmError> {
+        match (self, &runtime.model) {
+            (Self::Qwen35(session), RuntimeModel::Qwen35(model)) => {
+                session.advance(token, model, cancel)
+            }
+            (Self::Qwen4(session), RuntimeModel::Qwen4(model)) => {
+                session.advance(token, model, cancel)
+            }
+            _ => Err(LlmError::Decode(
+                "session and model families disagree".to_owned(),
+            )),
+        }
+    }
+
+    fn logits(&self) -> &[f32] {
+        match self {
+            Self::Qwen35(session) => &session.logits,
+            Self::Qwen4(session) => &session.logits,
+        }
+    }
+}
+
+/// Qwen3.5 dense reference state with its device-bound decoder primitives.
+struct Qwen35Session {
     state: Qwen35DenseState,
     rows: Vec<f32>,
     logits: Vec<f32>,
@@ -193,15 +268,15 @@ struct Session {
     prepared: ResidentWeights,
 }
 
-impl Session {
+impl Qwen35Session {
     fn prefill(
-        runtime: &Runtime,
+        model: &Qwen35Model,
         device: &Arc<VulkanDevice>,
         tokens: &[u32],
         cancel: &RequestCancel,
     ) -> Result<Self, LlmError> {
-        let geometry = &runtime.model.geometry;
-        let weights = &runtime.model.weights;
+        let geometry = &model.geometry;
+        let weights = &model.weights;
         let mut state =
             Qwen35DenseState::new(geometry, weights).map_err(|error| decode_error(&error))?;
         let matmul = MatMul::new(Arc::clone(device)).map_err(|error| decode_error(&error))?;
@@ -251,11 +326,11 @@ impl Session {
     fn advance(
         &mut self,
         token: u32,
-        runtime: &Runtime,
+        model: &Qwen35Model,
         cancel: &RequestCancel,
     ) -> Result<(), LlmError> {
-        let geometry = &runtime.model.geometry;
-        let weights = &runtime.model.weights;
+        let geometry = &model.geometry;
+        let weights = &model.weights;
         let ops = DecoderOps::device_prepared(
             &self.matmul,
             &self.rms_norm,
@@ -275,14 +350,87 @@ impl Session {
     }
 }
 
+/// Qwen4 hybrid state; every dense projection dispatches on `matmul`.
+struct Qwen4Session {
+    state: Qwen4State,
+    rows: Vec<f32>,
+    logits: Vec<f32>,
+    matmul: MatMul,
+}
+
+impl Qwen4Session {
+    fn prefill(
+        model: &Qwen4Model,
+        device: &Arc<VulkanDevice>,
+        tokens: &[u32],
+        cancel: &RequestCancel,
+    ) -> Result<Self, LlmError> {
+        let geometry = &model.geometry;
+        let weights = &model.weights;
+        let mut state = Qwen4State::new(geometry, weights).map_err(|error| decode_error(&error))?;
+        let matmul = MatMul::new(Arc::clone(device)).map_err(|error| decode_error(&error))?;
+        let rows = state
+            .decode_chunk_gpu(tokens, geometry, weights, &matmul, cancel)
+            .map_err(|error| step_error(&error, cancel))?;
+        let logits =
+            qwen4::project_logits_gpu(last_row(&rows, geometry.hidden), geometry, weights, &matmul)
+                .map_err(|error| decode_error(&error))?;
+        Ok(Self {
+            state,
+            rows,
+            logits,
+            matmul,
+        })
+    }
+
+    fn advance(
+        &mut self,
+        token: u32,
+        model: &Qwen4Model,
+        cancel: &RequestCancel,
+    ) -> Result<(), LlmError> {
+        let geometry = &model.geometry;
+        let weights = &model.weights;
+        self.rows = self
+            .state
+            .decode_token_gpu(token, geometry, weights, &self.matmul, cancel)
+            .map_err(|error| step_error(&error, cancel))?;
+        self.logits = qwen4::project_logits_gpu(&self.rows, geometry, weights, &self.matmul)
+            .map_err(|error| decode_error(&error))?;
+        Ok(())
+    }
+}
+
 impl AshLlmPipeline {
-    /// Load a `qwen35` GGUF bundle and bind the execution device.
+    /// Load a `qwen35` or `qwen4exp` GGUF bundle and bind the execution device.
     ///
     /// # Errors
     ///
-    /// [`LlmError::Load`] for any loader rejection (see [`qwen35::loader::load`]).
+    /// [`LlmError::Load`] for an unknown `general.architecture` or any loader
+    /// rejection (see [`qwen35::loader::load`] and [`qwen4::loader::load`]).
     pub fn load(path: &Path, device: Arc<VulkanDevice>) -> Result<Self, LlmError> {
-        let (model, tokenizer) = loader::load(path)?;
+        let map = GgufMap::read(path)
+            .map_err(|error| LlmError::Load(format!("ash-llm {}: {error}", path.display())))?;
+        let architecture = map.architecture().to_owned();
+        let (model, tokenizer) = match architecture.as_str() {
+            loader::ARCHITECTURE => {
+                let (model, tokenizer) = loader::load(path)?;
+                (RuntimeModel::Qwen35(model), tokenizer)
+            }
+            qwen4::ARCHITECTURE => {
+                let model = qwen4::loader::load(path)?;
+                let tokenizer = qwen4::loader::read_tokenizer(&map, path)?;
+                (RuntimeModel::Qwen4(Box::new(model)), tokenizer)
+            }
+            other => {
+                return Err(LlmError::Load(format!(
+                    "ash-llm {}: architecture '{other}' is not '{}' or '{}'",
+                    path.display(),
+                    loader::ARCHITECTURE,
+                    qwen4::ARCHITECTURE
+                )));
+            }
+        };
         Ok(Self {
             device,
             runtime: Arc::new(Runtime { model, tokenizer }),
@@ -297,7 +445,7 @@ impl AshLlmPipeline {
 
     /// Vocabulary size of the loaded model.
     pub fn vocab(&self) -> usize {
-        self.runtime.model.weights.embedding.len() / self.runtime.model.geometry.hidden
+        self.runtime.vocab()
     }
 
     fn run(
@@ -312,22 +460,22 @@ impl AshLlmPipeline {
         }
         validate_request(req)?;
         let runtime = &self.runtime;
-        let geometry = &runtime.model.geometry;
+        let max_tokens = runtime.max_tokens();
         let tokenizer = &runtime.tokenizer.tokenizer;
         let messages = chat_messages(&req.messages)?;
         let prompt = tokenizer
-            .apply_chat_template(&messages, geometry.max_tokens)
+            .apply_chat_template(&messages, max_tokens)
             .map_err(|error| LlmError::ChatTemplate(error.to_string()))?;
         if prompt.ids.is_empty() {
             return Err(LlmError::InvalidRequest(
                 "prompt tokenized to zero tokens".to_owned(),
             ));
         }
-        if prompt.ids.len() >= geometry.max_tokens {
+        if prompt.ids.len() >= max_tokens {
             return Err(LlmError::Context(format!(
                 "prompt ({} tokens) fills the context ({})",
                 prompt.ids.len(),
-                geometry.max_tokens
+                max_tokens
             )));
         }
         let prompt_tokens = u32::try_from(prompt.ids.len())
@@ -344,11 +492,11 @@ impl AshLlmPipeline {
             if let Some(token) = pending.take() {
                 session.advance(token, runtime, run_cancel.token())?;
             }
-            Ok(session.logits.clone())
+            Ok(session.logits().to_vec())
         };
-        // The sampled token feeds the next step's decode, not this one's piece.
+        // The sampled token feeds the next step decode, not this step piece.
         let rules = StopRules {
-            context_limit: context_limit(geometry)?,
+            context_limit: context_limit(max_tokens)?,
             eos: &runtime.tokenizer.eos,
         };
         let mut pieces = PieceBuffer::new(tokenizer);
@@ -422,11 +570,11 @@ impl LlmPipeline for AshLlmPipeline {
             ));
         }
         let runtime = &self.runtime;
-        let geometry = &runtime.model.geometry;
+        let context = runtime.max_tokens();
         let encoded = runtime
             .tokenizer
             .tokenizer
-            .encode(prompt, geometry.max_tokens)
+            .encode(prompt, context)
             .map_err(|error| LlmError::Tokenizer(error.to_string()))?;
         if encoded.ids.is_empty() {
             return Err(LlmError::InvalidRequest(
@@ -435,11 +583,11 @@ impl LlmPipeline for AshLlmPipeline {
         }
         let prompt_tokens = u32::try_from(encoded.ids.len())
             .map_err(|_| LlmError::Context("prompt token count exceeds u32".to_owned()))?;
-        if encoded.ids.len() >= geometry.max_tokens {
+        if encoded.ids.len() >= context {
             return Err(LlmError::Context(format!(
                 "prompt ({} tokens) fills the context ({})",
                 encoded.ids.len(),
-                geometry.max_tokens
+                context
             )));
         }
         let run_cancel = RunCancel::new(&self.abort, &RequestCancel::new());
@@ -451,7 +599,7 @@ impl LlmPipeline for AshLlmPipeline {
         for _ in 0..max_tokens {
             run_cancel.observe();
             let mut ranked: Vec<(u32, f32)> = session
-                .logits
+                .logits()
                 .iter()
                 .enumerate()
                 .map(|(id, &logit)| (u32::try_from(id).unwrap_or(u32::MAX), logit))
