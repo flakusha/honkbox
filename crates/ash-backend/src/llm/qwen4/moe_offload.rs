@@ -77,7 +77,7 @@ impl HostMatrix {
             invalid(
                 "moe host",
                 &format!(
-                    "'{tensor}' dtype {} is unsupported; only F32, F16, BF16 and IQ4_NL rows are read",
+                    "'{tensor}' dtype {} has no decodable row layout",
                     entry.dtype
                 ),
             )

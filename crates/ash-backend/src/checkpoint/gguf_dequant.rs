@@ -253,6 +253,10 @@ pub fn row_block(dtype: u32) -> Option<(usize, usize)> {
         0 => Some((1, 4)),
         1 | 30 => Some((1, 2)),
         3 => Some((Q4_1_VALUES, Q4_1_BYTES)),
+        8 => Some((Q8_0_VALUES, Q8_0_BYTES)),
+        12 => Some((Q4_K_VALUES, Q4_K_BYTES)),
+        13 => Some((Q5_K_VALUES, Q5_K_BYTES)),
+        14 => Some((Q6_K_VALUES, Q6_K_BYTES)),
         20 => Some((IQ4_NL_VALUES, IQ4_NL_BYTES)),
         23 => Some((IQ4_XS_VALUES, IQ4_XS_BYTES)),
         _ => None,
@@ -262,18 +266,23 @@ pub fn row_block(dtype: u32) -> Option<(usize, usize)> {
 /// Decode one row of `out.len()` values from a tensor payload slice.
 ///
 /// Row-level counterpart of [`decode_gguf_tensor`] for sparse readers that
-/// never hold a whole tensor: F32, F16, BF16, `Q4_1`, `IQ4_NL` and `IQ4_XS`
-/// are supported; any other dtype is a named error, never a silent fallback.
+/// never hold a whole tensor: F32, F16, BF16, `Q4_1`, `Q8_0`, `Q4_K`, `Q5_K`,
+/// `Q6_K`, `IQ4_NL` and `IQ4_XS` are supported; any other dtype is a named
+/// error, never a silent fallback.
 pub fn decode_gguf_row(dtype: u32, bytes: &[u8], out: &mut [f32]) -> io::Result<()> {
     let (values_per_block, bytes_per_block) = match dtype {
         0 => (1, 4),
         1 | 30 => (1, 2),
         3 => (Q4_1_VALUES, Q4_1_BYTES),
+        8 => (Q8_0_VALUES, Q8_0_BYTES),
+        12 => (Q4_K_VALUES, Q4_K_BYTES),
+        13 => (Q5_K_VALUES, Q5_K_BYTES),
+        14 => (Q6_K_VALUES, Q6_K_BYTES),
         20 => (IQ4_NL_VALUES, IQ4_NL_BYTES),
         23 => (IQ4_XS_VALUES, IQ4_XS_BYTES),
         other => {
             return Err(invalid(format!(
-                "GGUF row: unsupported dtype {other}; supported are F32, F16, BF16, Q4_1, IQ4_NL and IQ4_XS"
+                "GGUF row: unsupported dtype {other}; supported are F32, F16, BF16, Q4_1, Q8_0, Q4_K, Q5_K, Q6_K, IQ4_NL and IQ4_XS"
             )));
         }
     };
@@ -289,6 +298,16 @@ pub fn decode_gguf_row(dtype: u32, bytes: &[u8], out: &mut [f32]) -> io::Result<
             "GGUF row: payload has {} bytes, expected {expected}",
             bytes.len()
         )));
+    }
+    if matches!(dtype, 8 | 12 | 13 | 14) {
+        let decoded = match dtype {
+            8 => decode_q8_0(bytes, out.len(), "row")?,
+            12 => decode_q4_k(bytes, out.len(), "row")?,
+            13 => decode_q5_k(bytes, out.len(), "row")?,
+            _ => decode_q6_k(bytes, out.len(), "row")?,
+        };
+        out.copy_from_slice(&decoded);
+        return Ok(());
     }
     if dtype == 20 {
         for (index, (block, values)) in bytes

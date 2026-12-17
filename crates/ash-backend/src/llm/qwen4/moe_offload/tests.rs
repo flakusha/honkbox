@@ -303,13 +303,13 @@ fn qwen4_cpu_moe_admission_refuses_named_errors_without_state() {
 }
 
 #[test]
-fn qwen4_cpu_moe_refuses_unsupported_quantization() {
+fn qwen4_cpu_moe_refuses_unaligned_rows() {
     let geometry = geometry();
     let hidden = geometry.hidden;
     let ffn = geometry.ffn_width;
     let experts = 2;
     let scratch = Scratch::new("qwen4-moe-dtype");
-    // Q8_0 is a valid GGUF storage type but not a decodable row here.
+    // Q8_0 rows are decodable, but these tiny rows are not a block multiple.
     let payload = vec![0u8; hidden * ffn * experts * 34 / 32];
     let tensors = vec![
         tensor(
@@ -338,8 +338,11 @@ fn qwen4_cpu_moe_refuses_unsupported_quantization() {
     );
     let map = GgufMap::read(&scratch.path).expect("map");
     let error = HostExperts::open(&scratch.path, &map, "blk.0.", &geometry, experts)
-        .expect_err("Q8_0 must be refused");
-    assert!(format!("{error}").contains("unsupported"), "{error}");
+        .expect_err("unaligned Q8_0 rows must be refused");
+    assert!(
+        format!("{error}").contains("not a quant block multiple"),
+        "{error}"
+    );
 }
 
 #[test]

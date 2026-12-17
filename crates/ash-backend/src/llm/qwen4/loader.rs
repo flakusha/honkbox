@@ -867,7 +867,7 @@ fn ple_layer(
     let table = PleTable::open(
         path,
         map,
-        "per_layer_token_embd",
+        "per_layer_token_embd.weight",
         ple_geometry.clone(),
         geometry.hidden,
     )
@@ -875,12 +875,17 @@ fn ple_layer(
     Ok(PleWeights {
         geometry: ple_geometry.clone(),
         table,
-        conv: values(
-            path,
-            map,
-            &format!("blk.{index}.ple_conv1d.weight"),
-            &[ple_geometry.conv_kernel, 1, geometry.hc_dim()],
-        )?,
+        conv: {
+            let name = format!("blk.{index}.ple_conv1d.weight");
+            // GGUF writers store this depthwise kernel with or without the
+            // unit dimension: [kernel, hc_dim] or [kernel, 1, hc_dim].
+            let shape = if tensor(path, map, &name)?.shape.len() == 2 {
+                vec![ple_geometry.conv_kernel, geometry.hc_dim()]
+            } else {
+                vec![ple_geometry.conv_kernel, 1, geometry.hc_dim()]
+            };
+            values(path, map, &name, &shape)?
+        },
     })
 }
 
@@ -1020,7 +1025,11 @@ pub(super) fn geometry(path: &Path, map: &GgufMap) -> Result<Qwen4Geometry, LlmE
             .or(optional_uint(map, path, "expert_feed_forward_length")?)
             .ok_or_else(|| missing(path, "feed_forward_length"))?,
         max_tokens: uint(map, path, "context_length")?.min(MAX_CONTEXT_TOKENS),
-        layers: uint(map, path, "block_count")?,
+        // The MTP draft block is counted in `block_count` but runs as a
+        // sidecar, never as a trunk layer.
+        layers: uint(map, path, "block_count")?
+            .checked_sub(optional_uint(map, path, "nextn_predict_layers")?.unwrap_or(0))
+            .ok_or_else(|| load_error(path, "nextn_predict_layers exceeds block_count"))?,
         full_attention_interval: uint(map, path, "full_attention_interval")?,
         hc_count: uint(map, path, "hyper_connection.count")?,
         hc_lowrank: uint(map, path, "hyper_connection.low_rank")?,

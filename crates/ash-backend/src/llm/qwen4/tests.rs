@@ -714,7 +714,12 @@ fn ple_table_weights(geometry: &Qwen4Geometry, scratch: &Scratch) -> PleWeights 
     write_gguf(
         &scratch.path,
         &[kv_str("general.architecture", "test")],
-        &[tensor("per_layer_token_embd", &[32, rows], 20, payload)],
+        &[tensor(
+            "per_layer_token_embd.weight",
+            &[32, rows],
+            20,
+            payload,
+        )],
     );
     let map = GgufMap::read(&scratch.path).expect("map");
     let ple_geometry = PleGeometry {
@@ -731,7 +736,7 @@ fn ple_table_weights(geometry: &Qwen4Geometry, scratch: &Scratch) -> PleWeights 
         table: PleTable::open(
             &scratch.path,
             &map,
-            "per_layer_token_embd",
+            "per_layer_token_embd.weight",
             ple_geometry.clone(),
             geometry.hidden,
         )
@@ -881,7 +886,7 @@ fn qwen4_ple_gguf(
     let mut tensors = vec![
         f32_tensor("token_embd.weight", &[64, 5], values(64 * 5, 1)),
         tensor(
-            "per_layer_token_embd",
+            "per_layer_token_embd.weight",
             &[32, 64],
             dtype,
             if dtype == 20 {
@@ -1103,11 +1108,14 @@ fn qwen4_loader_maps_ple_and_refuses_bad_tables() {
     }
     approx(&decoded, &hidden, 1e-5);
 
-    // A non-IQ4_NL table is refused by name.
-    let wrong = Scratch::new("qwen4-ple-f32");
-    qwen4_ple_gguf(&wrong, &[0], 0, &[0, 10], None);
-    let error = loader::load(&wrong.path).expect_err("F32 table must be refused");
-    assert!(format!("{error:?}").contains("only IQ4_NL"), "{error:?}");
+    // A row width that is not a multiple of the dtype block is refused.
+    let wrong = Scratch::new("qwen4-ple-iq4_xs");
+    qwen4_ple_gguf(&wrong, &[0], 23, &[0, 10], None);
+    let error = loader::load(&wrong.path).expect_err("IQ4_XS table must be refused");
+    assert!(
+        format!("{error:?}").contains("not a multiple of the dtype block"),
+        "{error:?}"
+    );
 
     // PLE must sit on a linear-attention layer.
     let qsa = Scratch::new("qwen4-ple-qsa");

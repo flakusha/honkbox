@@ -14,16 +14,11 @@
 
 use super::{Qwen4Geometry, area, invalid, require_finite, require_len, silu};
 use crate::VkError;
-use crate::checkpoint::{GgufMap, SparseRows, decode_gguf_row};
+use crate::checkpoint::{GgufMap, SparseRows, decode_gguf_row, row_block};
 use std::path::Path;
-
-/// GGUF quantization this table consumes (`IQ4_NL`).
-pub const TABLE_DTYPE: u32 = 20;
 
 /// Values in one `IQ4_NL` block.
 const IQ4_NL_VALUES: usize = 32;
-/// Payload bytes of one `IQ4_NL` block.
-const IQ4_NL_BYTES: usize = 18;
 
 /// Metadata-derived PLE geometry of one model.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -101,12 +96,6 @@ impl PleGeometry {
         Ok(())
     }
 
-    /// Bytes of one table row: `head_dim` `IQ4_NL` values.
-    #[must_use]
-    pub fn row_bytes(&self) -> u64 {
-        (self.head_dim as u64 / IQ4_NL_VALUES as u64) * IQ4_NL_BYTES as u64
-    }
-
     /// Smallest table row count covering every head range.
     #[must_use]
     pub fn table_rows(&self) -> u64 {
@@ -178,10 +167,11 @@ pub fn row_indices(tokens: &[u32], geometry: &PleGeometry) -> Result<Vec<u32>, V
 pub struct PleTable {
     rows: SparseRows,
     geometry: PleGeometry,
+    dtype: u32,
 }
 
 impl PleTable {
-    /// Open `tensor` as the `[head_dim, table_rows]` `IQ4_NL` table.
+    /// Open `tensor` as the `[head_dim, table_rows]` quantized table.
     pub fn open(
         path: &Path,
         map: &GgufMap,
@@ -193,16 +183,23 @@ impl PleTable {
         let entry = map
             .get(tensor)
             .ok_or_else(|| invalid("ple.table", &format!("tensor '{tensor}' missing")))?;
-        if entry.dtype != TABLE_DTYPE {
+        let (values_per_block, bytes_per_block) = row_block(entry.dtype).ok_or_else(|| {
+            invalid(
+                "ple.table",
+                &format!("dtype {} has no decodable row layout", entry.dtype),
+            )
+        })?;
+        if !geometry.head_dim.is_multiple_of(values_per_block) {
             return Err(invalid(
                 "ple.table",
                 &format!(
-                    "unsupported quantization type {}; only IQ4_NL (20) is consumed",
-                    entry.dtype
+                    "head_dim {} is not a multiple of the dtype block {values_per_block}",
+                    geometry.head_dim
                 ),
             ));
         }
-        let rows = SparseRows::open(path, map, tensor, geometry.row_bytes())
+        let row_bytes = (geometry.head_dim / values_per_block * bytes_per_block) as u64;
+        let rows = SparseRows::open(path, map, tensor, row_bytes)
             .map_err(|error| invalid("ple.table", &format!("sparse rows: {error}")))?;
         let needed = geometry.table_rows();
         if rows.rows() < needed {
@@ -219,7 +216,17 @@ impl PleTable {
                 &format!("shape {:?} must be [head_dim, rows]", entry.shape),
             ));
         }
-        Ok(Self { rows, geometry })
+        Ok(Self {
+            rows,
+            geometry,
+            dtype: entry.dtype,
+        })
+    }
+
+    /// Bytes of one table row.
+    #[must_use]
+    pub fn row_bytes(&self) -> u64 {
+        self.rows.row_bytes()
     }
 
     /// Read and decode one row per index into `out` (`indices.len() * head_dim`).
@@ -249,7 +256,7 @@ impl PleTable {
             .zip(out.chunks_exact_mut(self.geometry.head_dim))
             .enumerate()
         {
-            decode_gguf_row(TABLE_DTYPE, bytes, values)
+            decode_gguf_row(self.dtype, bytes, values)
                 .map_err(|error| invalid("ple.table", &format!("row {row} decode: {error}")))?;
         }
         require_finite(out, "ple rows")
@@ -282,7 +289,7 @@ impl PleWeights {
 
     /// Staging bytes one [`Self::step`] needs.
     pub fn staging_bytes(&self) -> usize {
-        self.geometry.heads() * self.geometry.row_bytes() as usize
+        self.geometry.heads() * self.table.row_bytes() as usize
     }
 
     /// Contribution of a token run with no prior state: `[tokens.len(), hc_dim]`.
@@ -294,7 +301,7 @@ impl PleWeights {
         let heads = self.geometry.heads();
         let hidden = geometry.hidden;
         let hc_dim = geometry.hc_dim();
-        let row_bytes = usize::try_from(self.geometry.row_bytes())
+        let row_bytes = usize::try_from(self.table.row_bytes())
             .map_err(|_| invalid("ple.table", "row width exceeds usize"))?;
         let mut indices = vec![0; area(tokens.len(), heads, "ple indices")?];
         let mut staging = vec![0u8; area(indices.len(), row_bytes, "ple staging")?];

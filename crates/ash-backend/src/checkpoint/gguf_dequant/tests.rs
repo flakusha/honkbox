@@ -423,3 +423,42 @@ fn gguf_dequant_iq4_xs_matches_independent_scale_decode() {
     bytes[..2].copy_from_slice(&0x3C00_u16.to_le_bytes());
     assert!(decode_gguf_row(23, &bytes, &mut row[..32]).is_err());
 }
+
+#[test]
+fn gguf_dequant_rows_match_tensor_decode_for_k_quants() {
+    let q8_0 = q8_0_block(0x3800, &[1_i8; Q8_0_VALUES]);
+    let q4_k = block(
+        0xb800,
+        0x3400,
+        [2, 2, 2, 2, 3, 3, 3, 3, 0x32, 0x32, 0x32, 0x32],
+        0xf0,
+    )
+    .to_vec();
+    let mut q5_k = [0_u8; Q5_K_BYTES];
+    q5_k[..4].copy_from_slice(&0x3c00_u16.to_le_bytes().repeat(2));
+    q5_k[4..16].copy_from_slice(&[1, 0, 1, 2, 3, 0, 3, 1, 0, 0, 0, 0]);
+    q5_k[48] = 0x21;
+    q5_k[16] = 0x01;
+    let mut q6_k = [0_u8; Q6_K_BYTES];
+    q6_k[192..208].fill(1);
+    q6_k[208..].copy_from_slice(&0x3c00_u16.to_le_bytes());
+    q6_k[0] = 0x0f;
+    for (dtype, bytes) in [
+        (8, q8_0.as_slice()),
+        (12, q4_k.as_slice()),
+        (13, q5_k.as_slice()),
+        (14, q6_k.as_slice()),
+    ] {
+        let (values_per_block, bytes_per_block) = row_block(dtype).expect("row-supported");
+        let elements = bytes.len() / bytes_per_block * values_per_block;
+        let expected = decode_gguf_tensor(bytes, &tensor(dtype, &[elements], bytes.len()))
+            .expect("tensor decode");
+        let mut row = vec![0.0_f32; elements];
+        decode_gguf_row(dtype, bytes, &mut row).expect("row decode");
+        assert_eq!(row, expected, "dtype {dtype}");
+        // Truncated payload and a row shorter than one block are named errors.
+        assert!(decode_gguf_row(dtype, &bytes[..bytes.len() - 1], &mut row).is_err());
+        assert!(decode_gguf_row(dtype, bytes, &mut row[..values_per_block - 1]).is_err());
+    }
+    assert_eq!(row_block(2), None);
+}

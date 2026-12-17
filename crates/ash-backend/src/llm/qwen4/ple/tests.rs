@@ -154,16 +154,16 @@ fn qwen4_ple_table_gathers_sparse_iq4_nl_rows() {
     let mut beyond = table_geometry();
     beyond.head_offsets[1] = 60;
     assert!(PleTable::open(&scratch.path, &map, "per_layer_token_embd", beyond, 64).is_err());
-    // Any other quantization is a named refusal, never decoded as IQ4_NL.
-    let other = Scratch::new("qwen4-ple-f32");
+    // A row width that is not a multiple of the dtype block is refused.
+    let other = Scratch::new("qwen4-ple-iq4_xs");
     write_gguf(
         &other.path,
         &[kv_str("general.architecture", "test")],
         &[tensor(
             "per_layer_token_embd",
-            &[32, 2],
-            0,
-            vec![0_u8; 32 * 2 * 4],
+            &[32, 64],
+            23,
+            vec![0_u8; 64 * 136],
         )],
     );
     let map = GgufMap::read(&other.path).expect("map");
@@ -174,8 +174,13 @@ fn qwen4_ple_table_gathers_sparse_iq4_nl_rows() {
         table_geometry(),
         64,
     )
-    .expect_err("f32 table must be refused");
-    assert!(error.to_string().contains("only IQ4_NL"), "{error}");
+    .expect_err("IQ4_XS table must be refused for a 32-wide head");
+    assert!(
+        error
+            .to_string()
+            .contains("not a multiple of the dtype block"),
+        "{error}"
+    );
 }
 
 #[test]

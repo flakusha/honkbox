@@ -237,7 +237,7 @@ impl Qwen4LazyStore {
         let table = PleTable::open(
             table_path,
             table_map,
-            "per_layer_token_embd",
+            table_name,
             ple.clone(),
             self.geometry.hidden,
         )
@@ -254,7 +254,13 @@ impl Qwen4LazyStore {
                 path,
                 map,
                 &conv_name,
-                &[ple.conv_kernel, 1, self.geometry.hc_dim()],
+                // GGUF writers store this depthwise kernel with or without
+                // the unit dimension: [kernel, hc_dim] or [kernel, 1, hc_dim].
+                &if tensor(path, map, &conv_name)?.shape.len() == 2 {
+                    vec![ple.conv_kernel, self.geometry.hc_dim()]
+                } else {
+                    vec![ple.conv_kernel, 1, self.geometry.hc_dim()]
+                },
             )?,
         })
     }
