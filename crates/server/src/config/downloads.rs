@@ -18,6 +18,10 @@ pub struct DownloadsConfig {
     /// release assets need no credential; the token only widens access
     /// to private repositories and the authenticated API rate limit.
     pub github_token_env: Option<String>,
+    /// Env-var NAME holding the `ModelScope` token used for `model_scope`
+    /// downloads when a request omits `token_env`. Optional: public
+    /// repos need no credential; the token only enables private repos.
+    pub modelscope_token_env: Option<String>,
 }
 
 /// Resolve `[downloads]` token env-var names: file values, then env overrides.
@@ -28,6 +32,7 @@ pub(super) fn downloads_settings(
     hf_env: Option<&str>,
     civitai_env: Option<&str>,
     github_env: Option<&str>,
+    modelscope_env: Option<&str>,
 ) -> Result<DownloadsConfig, String> {
     let mut cfg = DownloadsConfig {
         hf_token_env: clean_name(file.hf_token_env.as_deref(), "[downloads] hf_token_env")?,
@@ -39,6 +44,10 @@ pub(super) fn downloads_settings(
             file.github_token_env.as_deref(),
             "[downloads] github_token_env",
         )?,
+        modelscope_token_env: clean_name(
+            file.modelscope_token_env.as_deref(),
+            "[downloads] modelscope_token_env",
+        )?,
     };
     if let Some(v) = clean_name(hf_env, "HONKBOX_DOWNLOADS_HF_TOKEN_ENV")? {
         cfg.hf_token_env = Some(v);
@@ -48,6 +57,9 @@ pub(super) fn downloads_settings(
     }
     if let Some(v) = clean_name(github_env, "HONKBOX_DOWNLOADS_GITHUB_TOKEN_ENV")? {
         cfg.github_token_env = Some(v);
+    }
+    if let Some(v) = clean_name(modelscope_env, "HONKBOX_DOWNLOADS_MODELSCOPE_TOKEN_ENV")? {
+        cfg.modelscope_token_env = Some(v);
     }
     Ok(cfg)
 }

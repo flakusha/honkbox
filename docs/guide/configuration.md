@@ -193,6 +193,7 @@ or export it in the process environment; the config stores the NAME only.
 | `[downloads] hf_token_env` | `HONKBOX_DOWNLOADS_HF_TOKEN_ENV` | `provider = \"hf\"` downloads | `HF_TOKEN` |
 | `[downloads] civitai_token_env` | `HONKBOX_DOWNLOADS_CIVITAI_TOKEN_ENV` | direct downloads whose URL host is `civitai.com` (or a subdomain) | `CIVITAI_TOKEN` |
 | `[downloads] github_token_env` | `HONKBOX_DOWNLOADS_GITHUB_TOKEN_ENV` | `provider = "github_release"` downloads | `GITHUB_TOKEN` |
+| `[downloads] modelscope_token_env` | `HONKBOX_DOWNLOADS_MODELSCOPE_TOKEN_ENV` | `provider = "model_scope"` downloads | `MODELSCOPE_TOKEN` |
 
 Example (`<data_dir>/honkbox.toml`):
 
@@ -201,6 +202,7 @@ Example (`<data_dir>/honkbox.toml`):
 hf_token_env = "HF_TOKEN"
 civitai_token_env = "CIVITAI_TOKEN"
 github_token_env = "GITHUB_TOKEN"
+modelscope_token_env = "MODELSCOPE_TOKEN"
 ```
 
 Then export the secrets in the server environment (values, not names):
@@ -209,6 +211,7 @@ Then export the secrets in the server environment (values, not names):
 export HF_TOKEN=hf_...        # Hugging Face token value
 export CIVITAI_TOKEN=...      # Civitai API token value
 export GITHUB_TOKEN=...       # GitHub token value (optional; see below)
+export MODELSCOPE_TOKEN=...   # ModelScope token value (optional; private repos only)
 ```
 
 `github_release` downloads (`POST /v1/downloads` with
@@ -220,6 +223,14 @@ since 2025-03-10). Public assets need no credential; the token only
 widens access to private repositories and the authenticated API limit.
 The bearer is host-scoped like every provider: the asset redirect to the
 GitHub CDN continues unauthenticated.
+
+`model_scope` downloads (`POST /v1/downloads` with
+`provider: "model_scope"`, `repo: "owner/name"`, `file: "<repo path>"`
+and optional `revision: "<branch|tag|commit>"` — omitted uses the
+default branch) resolve the file through the ModelScope repo-files
+listing and enforce its published per-file sha256. Public repos need
+no credential; the token only enables private repositories. The
+bearer is host-scoped like every provider.
 
 A per-request `token_env` still wins over the configured default. An unset
 secret env var is a fetch-time `invalid_request` (the download fails clearly;

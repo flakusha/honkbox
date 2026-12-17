@@ -347,3 +347,28 @@ fn github_asset_digest_extracts_only_sha256_hex() {
     let upper = serde_json::json!({"digest": format!("sha256:{}", "A".repeat(64))});
     assert_eq!(github_asset_digest(&upper), None);
 }
+
+#[test]
+fn modelscope_digest_and_size_extract_from_listing_entry() {
+    let hex = "b".repeat(64);
+    let entry =
+        serde_json::json!({"Path": "model.gguf", "Sha256": hex, "Size": 4096, "IsLFS": true});
+    assert_eq!(
+        modelscope_file_digest(&entry).as_deref(),
+        Some(hex.as_str())
+    );
+    assert_eq!(modelscope_file_size(&entry), Some(4096));
+    // Uppercase hex is normalized (listing casing is not contractual).
+    let upper = serde_json::json!({"Sha256": "B".repeat(64)});
+    assert_eq!(
+        modelscope_file_digest(&upper).as_deref(),
+        Some(hex.as_str())
+    );
+    // Absent / malformed never pass as sha256.
+    assert_eq!(modelscope_file_digest(&serde_json::json!({})), None);
+    assert_eq!(
+        modelscope_file_digest(&serde_json::json!({"Sha256": "abc"})),
+        None
+    );
+    assert_eq!(modelscope_file_size(&serde_json::json!({})), None);
+}

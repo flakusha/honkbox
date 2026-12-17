@@ -38,6 +38,9 @@ fn adapter_providers_fail_closed_on_unsupported_options() {
         (DownloadProvider::GithubRelease, "path"),
         (DownloadProvider::GithubRelease, "allow_patterns"),
         (DownloadProvider::GithubRelease, "ignore_patterns"),
+        (DownloadProvider::ModelScope, "path"),
+        (DownloadProvider::ModelScope, "allow_patterns"),
+        (DownloadProvider::ModelScope, "ignore_patterns"),
     ] {
         let err = provider_supports(provider, option).expect_err("refused");
         assert!(err.to_string().contains(option), "{provider:?} {option}");
@@ -56,8 +59,43 @@ fn adapter_providers_fail_closed_on_unsupported_options() {
     assert!(provider_supports(DownloadProvider::GithubRelease, "token_env").is_ok());
     assert!(provider_supports(DownloadProvider::GithubRelease, "token").is_ok());
     assert!(provider_supports(DownloadProvider::GithubRelease, "expected_sha256").is_ok());
+    // `modelscope`: `revision` is a branch/tag/commit name; credential
+    // and digest options ride the shared vocabulary.
+    assert!(provider_supports(DownloadProvider::ModelScope, "revision").is_ok());
+    assert!(provider_supports(DownloadProvider::ModelScope, "token_env").is_ok());
+    assert!(provider_supports(DownloadProvider::ModelScope, "token").is_ok());
+    assert!(provider_supports(DownloadProvider::ModelScope, "expected_sha256").is_ok());
 }
 
+#[test]
+fn modelscope_revision_shape_only() {
+    // Default branch, a slash branch, a tag, and a full commit sha pass.
+    for rev in ["master", "feature/qwen3", "v1.2.3", &"a".repeat(40)] {
+        assert_eq!(
+            validate_modelscope_revision(Some(rev)).expect("ok"),
+            Some((*rev).to_owned())
+        );
+    }
+    assert_eq!(validate_modelscope_revision(None).expect("ok"), None);
+    for bad in [
+        "",
+        "/abs",
+        "trailing/",
+        "a//b",
+        "a/../b",
+        "..",
+        "a?b",
+        "a#b",
+        "a b",
+        ".hidden",
+        "-dash",
+    ] {
+        assert!(
+            validate_modelscope_revision(Some(bad)).is_err(),
+            "{bad:?} must be refused"
+        );
+    }
+}
 #[test]
 fn release_tag_shape_only() {
     for tag in ["v1.2.3", "release-2026_12", "1.0+build"] {

@@ -204,6 +204,14 @@ pub(crate) fn download_capability() -> DownloadCapability {
                 DownloadIntegrity::Digest,
                 true,
             ),
+            // `model_scope`: the listing's per-file `Sha256` is enforced
+            // when published, like `hf`/`github_release`.
+            row(
+                DownloadProvider::ModelScope,
+                true,
+                DownloadIntegrity::Digest,
+                true,
+            ),
             row(
                 DownloadProvider::LlamaServer,
                 false,

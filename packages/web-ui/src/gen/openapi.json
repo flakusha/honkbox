@@ -7856,6 +7856,7 @@
           "request",
           "hf_lfs",
           "github_release",
+          "model_scope",
           "both"
         ]
       },
@@ -7986,7 +7987,8 @@
           "comfyui_node",
           "llama_server",
           "polyhaven",
-          "github_release"
+          "github_release",
+          "model_scope"
         ]
       },
       "DownloadProviderCapability": {

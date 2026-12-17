@@ -16,8 +16,9 @@ use tokio_util::sync::CancellationToken;
 use super::adapters;
 use super::fetch::run_download;
 use super::options::{
-    check_url_credentials, strip_query, validate_options, validate_relative, validate_release_tag,
-    validate_revision, validate_sha256, validate_token, validate_token_env,
+    check_url_credentials, strip_query, validate_modelscope_revision, validate_options,
+    validate_relative, validate_release_tag, validate_revision, validate_sha256, validate_token,
+    validate_token_env,
 };
 use super::prepare_gate;
 use super::sidecars::remove_sidecars;
@@ -106,6 +107,7 @@ impl DownloadManager {
             default_hf_token_env: None,
             default_civitai_token_env: None,
             default_github_token_env: None,
+            default_modelscope_token_env: None,
             #[cfg(test)]
             allow_non_public_hosts: false,
             #[cfg(test)]
@@ -114,6 +116,8 @@ impl DownloadManager {
             polyhaven_fixture_base: None,
             #[cfg(test)]
             github_fixture_base: None,
+            #[cfg(test)]
+            modelscope_fixture_base: None,
         })
     }
 
@@ -125,10 +129,12 @@ impl DownloadManager {
         hf_token_env: Option<String>,
         civitai_token_env: Option<String>,
         github_token_env: Option<String>,
+        modelscope_token_env: Option<String>,
     ) -> Self {
         self.default_hf_token_env = hf_token_env;
         self.default_civitai_token_env = civitai_token_env;
         self.default_github_token_env = github_token_env;
+        self.default_modelscope_token_env = modelscope_token_env;
         self
     }
 
@@ -147,6 +153,7 @@ impl DownloadManager {
             }
             DownloadProvider::Polyhaven | DownloadProvider::ComfyuiNode => None,
             DownloadProvider::GithubRelease => self.default_github_token_env.as_deref(),
+            DownloadProvider::ModelScope => self.default_modelscope_token_env.as_deref(),
         }
     }
 
@@ -181,6 +188,13 @@ impl DownloadManager {
     #[allow(dead_code)]
     pub fn set_github_fixture_base(&mut self, base: Option<String>) {
         self.github_fixture_base = base;
+    }
+
+    /// `cfg(test)` only: point the `ModelScope` host root at a local fixture.
+    #[cfg(test)]
+    #[allow(dead_code)]
+    pub fn set_modelscope_fixture_base(&mut self, base: Option<String>) {
+        self.modelscope_fixture_base = base;
     }
 
     /// The rescan signal, fired after every committed file; wire it to the
@@ -432,10 +446,13 @@ impl DownloadManager {
             request
         };
         let provider = request.provider.unwrap_or(inferred);
-        // `github_release` reads `revision` as a release tag; every other
+        // `github_release` reads `revision` as a release tag and
+        // `modelscope` as a branch/tag/commit name; every other
         // provider keeps the HF full-commit-SHA rule.
         let revision = if provider == DownloadProvider::GithubRelease {
             validate_release_tag(request.revision.as_deref())?
+        } else if provider == DownloadProvider::ModelScope {
+            validate_modelscope_revision(request.revision.as_deref())?
         } else {
             validate_revision(request.revision.as_deref())?
         };
@@ -603,6 +620,23 @@ impl DownloadManager {
                     }
                     (file.to_owned(), file.to_owned())
                 }
+                DownloadProvider::ModelScope => {
+                    let repo = request.repo.as_deref().ok_or(EnqueueError::InvalidSource)?;
+                    Self::validate_repo(repo)?;
+                    // `file` IS the repo path (subdirectories allowed,
+                    // like HF); the local name is its last segment. The
+                    // metadata listing must publish this exact path or
+                    // the plan refuses (fail-closed).
+                    let file = request.file.as_deref().ok_or(EnqueueError::InvalidSource)?;
+                    if file.is_empty() || file.contains(['?', '#', '\\']) {
+                        return Err(EnqueueError::BadFileName(file.to_owned()));
+                    }
+                    let local = file.rsplit('/').next().unwrap_or(file).to_owned();
+                    if local.is_empty() || local == "." || local == ".." {
+                        return Err(EnqueueError::BadFileName(file.to_owned()));
+                    }
+                    (file.to_owned(), local)
+                }
                 // Adapter providers never reach this arm: `llama_server`
                 // was normalized to `hf`/`direct` above and `comfyui_node`
                 // resolved into its pre-staged plan earlier.
@@ -691,6 +725,43 @@ impl DownloadManager {
                         None => {
                             expected = Some(published);
                             digest_source = Some(DownloadDigestSource::GithubRelease);
+                        }
+                    }
+                }
+                expected_size = info.size;
+                let redacted = strip_query(&url);
+                (url, redacted)
+            } else if provider == DownloadProvider::ModelScope {
+                let repo = request.repo.as_deref().unwrap_or_default();
+                // Same credential precedence as `github_release`:
+                // per-request VALUE, else the env value behind the
+                // `token_env` NAME; neither is stored anywhere.
+                let token_val = token.clone().or_else(|| {
+                    token_env
+                        .as_deref()
+                        .and_then(super::state::resolve_token_env)
+                });
+                let (info, url) = modelscope_file_info(
+                    &self.client,
+                    &self.modelscope_base(),
+                    repo,
+                    revision.as_deref(),
+                    &repo_path,
+                    token_val,
+                )
+                .await?;
+                check_url_credentials(&url)?;
+                if let Some(published) = info.sha256.clone() {
+                    match &expected {
+                        Some(want) if *want != published => {
+                            return Err(EnqueueError::Sha256Mismatch);
+                        }
+                        Some(_) => {
+                            digest_source = Some(DownloadDigestSource::Both);
+                        }
+                        None => {
+                            expected = Some(published);
+                            digest_source = Some(DownloadDigestSource::ModelScope);
                         }
                     }
                 }
@@ -1378,6 +1449,63 @@ async fn github_asset_info(
         SiblingInfo {
             sha256: adapters::github_asset_digest(asset),
             size: asset.get("size").and_then(serde_json::Value::as_u64),
+        },
+        download_url,
+    ))
+}
+/// Resolve one `ModelScope` file: `GET {base}/api/v1/models/{repo}/repo/files`
+/// (recursive listing for the revision) and pick the entry whose `Path`
+/// equals `file`, then derive the resolve URL
+/// `{base}/models/{repo}/resolve/{rev}/{file}`. Mirrors
+/// `github_asset_info` fail-closed handling: unavailable metadata or an
+/// unpublished path FAILS the plan (unlike HF, the listing is the only
+/// source of the published digest here). The resolve-URL shape is the
+/// SDK convention (research §1.1); the metadata endpoint is documented
+/// there.
+async fn modelscope_file_info(
+    client: &reqwest::Client,
+    base: &str,
+    repo: &str,
+    revision: Option<&str>,
+    file: &str,
+    token: Option<String>,
+) -> Result<(SiblingInfo, String), EnqueueError> {
+    let rev = revision.unwrap_or("master");
+    let url = format!("{base}/api/v1/models/{repo}/repo/files?Revision={rev}&Recursive=true");
+    let mut request = client.get(&url).timeout(METADATA_TIMEOUT);
+    if let Some(token) = token {
+        request = request.bearer_auth(token);
+    }
+    let response = request.send().await.map_err(|err| {
+        EnqueueError::Metadata(format!("ModelScope metadata lookup failed: {err}"))
+    })?;
+    if !response.status().is_success() {
+        return Err(EnqueueError::Metadata(format!(
+            "ModelScope metadata lookup failed: HTTP {}",
+            response.status()
+        )));
+    }
+    let body: serde_json::Value = response.json().await.map_err(|err| {
+        EnqueueError::Metadata(format!("ModelScope metadata decode failed: {err}"))
+    })?;
+    let entry = body
+        .pointer("/Data/Files")
+        .and_then(serde_json::Value::as_array)
+        .and_then(|files| {
+            files
+                .iter()
+                .find(|f| f.get("Path").and_then(serde_json::Value::as_str) == Some(file))
+        })
+        .ok_or_else(|| {
+            EnqueueError::Metadata(format!(
+                "ModelScope repo {repo}@{rev} publishes no file named {file}"
+            ))
+        })?;
+    let download_url = format!("{base}/models/{repo}/resolve/{rev}/{file}");
+    Ok((
+        SiblingInfo {
+            sha256: adapters::modelscope_file_digest(entry),
+            size: adapters::modelscope_file_size(entry),
         },
         download_url,
     ))

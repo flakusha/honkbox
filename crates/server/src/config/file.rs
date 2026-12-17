@@ -318,4 +318,7 @@ pub(super) struct FileDownloads {
     /// Env-var NAME holding the GitHub token for `github_release` downloads.
     #[serde(default)]
     pub(super) github_token_env: Option<String>,
+    /// Env-var NAME holding the `ModelScope` token for `model_scope` downloads.
+    #[serde(default)]
+    pub(super) modelscope_token_env: Option<String>,
 }

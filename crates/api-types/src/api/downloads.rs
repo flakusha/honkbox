@@ -74,6 +74,11 @@ pub enum DownloadProvider {
     /// `revision` optionally pins the release tag, omitted resolves the
     /// latest release). Single asset only - no tree plans.
     GithubRelease,
+    /// `ModelScope` model download (`owner/name` + repo file path;
+    /// `revision` pins a branch/tag/commit, omitted uses the default
+    /// branch). Single file only - no tree plans. Public repos need no
+    /// credential; a token is optional (private repos).
+    ModelScope,
 }
 
 /// Why a download reached `failed` (operator-visible taxonomy; additive).
@@ -133,6 +138,9 @@ pub enum DownloadDigestSource {
     /// The source published the digest (`GitHub` release-asset `digest`
     /// field, present on assets uploaded since 2025-03-10).
     GithubRelease,
+    /// The source published the digest (`ModelScope` per-file `Sha256`
+    /// in the repo-files listing).
+    ModelScope,
     /// Caller and source digests were present and identical.
     Both,
 }

@@ -35,6 +35,10 @@ pub(super) const HF_RESOLVE_BASE: &str = "https://huggingface.co";
 
 /// `GitHub` REST repos base (`{base}/{owner}/{repo}/releases/...`).
 pub(super) const GITHUB_API_BASE: &str = "https://api.github.com/repos";
+/// `ModelScope` host root: metadata lives at `{base}/api/v1/models/...`
+/// and files resolve at `{base}/models/.../resolve/...` (one fixture
+/// base serves both in tests, like the HF fixture base).
+pub(super) const MODELSCOPE_BASE: &str = "https://www.modelscope.cn";
 /// Per-request timeout for the (small) HF metadata lookup only; body
 /// transfers are unbounded — a 40 GiB pull must not die on a timer.
 pub(super) const METADATA_TIMEOUT: Duration = Duration::from_secs(30);
@@ -415,6 +419,7 @@ pub struct DownloadManager {
 
     /// Default env-var NAME for `GitHub` download auth (`[downloads] github_token_env`).
     pub(super) default_github_token_env: Option<String>,
+    pub(super) default_modelscope_token_env: Option<String>,
     /// `cfg(test)` only: local HTTP fixtures use loopback, which production
     /// validation rejects. Set by `new_for_fixture`; absent from the binary.
     #[cfg(test)]
@@ -431,6 +436,10 @@ pub struct DownloadManager {
     /// release metadata can run against a local fixture.
     #[cfg(test)]
     pub(super) github_fixture_base: Option<String>,
+    /// `cfg(test)` only: loopback override for the `ModelScope` host root
+    /// (metadata + resolve) so provider flows run against a local fixture.
+    #[cfg(test)]
+    pub(super) modelscope_fixture_base: Option<String>,
 }
 
 impl DownloadManager {
@@ -476,6 +485,18 @@ impl DownloadManager {
             return base.clone();
         }
         GITHUB_API_BASE.to_owned()
+    }
+
+    /// `ModelScope` host root (metadata + resolve); tests point it at a
+    /// loopback fixture.
+    #[must_use]
+    #[allow(clippy::unused_self)] // self read only under cfg(test) (modelscope_fixture_base)
+    pub(super) fn modelscope_base(&self) -> String {
+        #[cfg(test)]
+        if let Some(base) = &self.modelscope_fixture_base {
+            return base.clone();
+        }
+        MODELSCOPE_BASE.to_owned()
     }
 
     /// Destinations owned by live legacy `.part` downloads (the key of the

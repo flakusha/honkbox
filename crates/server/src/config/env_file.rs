@@ -155,6 +155,7 @@ pub fn template() -> &'static str {
 #HF_TOKEN=
 #CIVITAI_TOKEN=
 #GITHUB_TOKEN=
+#MODELSCOPE_TOKEN=
 "
 }
 

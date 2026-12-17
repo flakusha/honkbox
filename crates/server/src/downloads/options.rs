@@ -87,6 +87,20 @@ pub(crate) fn provider_supports(
                 | "dry_run"
                 | "resume"
         ),
+        // Single repo file: `revision` is a branch/tag/commit name
+        // (validated by `validate_modelscope_revision`, not the HF
+        // full-SHA rule); `path`/tree patterns are not a ModelScope
+        // concept (`file` IS the repo path).
+        DownloadProvider::ModelScope => matches!(
+            option,
+            "revision"
+                | "destination_root"
+                | "token_env"
+                | "token"
+                | "expected_sha256"
+                | "dry_run"
+                | "resume"
+        ),
     };
     if supported {
         Ok(())
@@ -176,6 +190,36 @@ pub(crate) fn validate_release_tag(tag: Option<&str>) -> Result<Option<String>, 
         Ok(Some(tag.to_owned()))
     } else {
         Err(EnqueueError::BadRevision(tag.to_owned()))
+    }
+}
+/// A `ModelScope` revision is a git branch/tag/commit NAME (the default
+/// branch is `master`): bounded, path-segment safe (`/` allowed
+/// between segments for branch names, but no leading/trailing slash,
+/// no empty or `..` segments, no query/fragment characters).
+///
+/// # Errors
+/// [`EnqueueError::BadRevision`] for any non-conforming value.
+pub(crate) fn validate_modelscope_revision(
+    revision: Option<&str>,
+) -> Result<Option<String>, EnqueueError> {
+    let Some(revision) = revision else {
+        return Ok(None);
+    };
+    let ok = !revision.is_empty()
+        && revision.len() <= 128
+        && !revision.starts_with(['.', '-', '/'])
+        && !revision.ends_with('/')
+        && !revision.contains(['?', '#', '\\'])
+        && revision
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '+' | '/'))
+        && revision
+            .split('/')
+            .all(|seg| !seg.is_empty() && seg != ".." && seg != ".");
+    if ok {
+        Ok(Some(revision.to_owned()))
+    } else {
+        Err(EnqueueError::BadRevision(revision.to_owned()))
     }
 }
 /// `expected_sha256` must be exactly 64 lowercase hex characters.

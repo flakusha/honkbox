@@ -2181,7 +2181,8 @@ export type DownloadProvider =
   | "comfyui_node"
   | "llama_server"
   | "polyhaven"
-  | "github_release";
+  | "github_release"
+  | "model_scope";
 export type DownloadFailureClass =
   | "checksum_mismatch"
   | "disk_full"
@@ -2194,7 +2195,7 @@ export type DownloadFailureClass =
   | "policy_refused"
   | "unknown";
 export type DownloadVerificationState = "not_requested" | "pending" | "verified" | "failed";
-export type DownloadDigestSource = "request" | "hf_lfs" | "github_release" | "both";
+export type DownloadDigestSource = "request" | "hf_lfs" | "github_release" | "model_scope" | "both";
 export type DownloadRefreshOutcome =
   | "not_applicable"
   | "queued"

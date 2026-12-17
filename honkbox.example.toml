@@ -139,6 +139,10 @@ api_key_env = "HONKBOX_API_KEY"   # NAME of the env var holding the bearer key
 # Used for provider=github_release downloads when the request omits `token_env`.
 # Optional: public release assets need no credential.
 # github_token_env = "GITHUB_TOKEN"   # env override: HONKBOX_DOWNLOADS_GITHUB_TOKEN_ENV
+# Default env-var NAME (not the secret value) holding a ModelScope token.
+# Used for provider=model_scope downloads when the request omits `token_env`.
+# Optional: public repos need no credential (private repos only).
+# modelscope_token_env = "MODELSCOPE_TOKEN" # env override: HONKBOX_DOWNLOADS_MODELSCOPE_TOKEN_ENV
 
 [mesh]
 # enabled = false

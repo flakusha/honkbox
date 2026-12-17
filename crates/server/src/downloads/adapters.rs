@@ -516,6 +516,22 @@ pub(super) fn github_asset_digest(asset: &serde_json::Value) -> Option<String> {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
     ok.then(|| hex.to_owned())
 }
+/// Extract the published sha256 from one `ModelScope` repo-files entry:
+/// the listing reports `Sha256` per file. Hex case is normalized to
+/// lowercase (the listing's casing is not part of its contract); any
+/// other shape (absent, non-hex, wrong length) yields `None`.
+#[must_use]
+pub(super) fn modelscope_file_digest(file: &serde_json::Value) -> Option<String> {
+    let hex = file.get("Sha256")?.as_str()?;
+    let ok = hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit());
+    ok.then(|| hex.to_ascii_lowercase())
+}
+
+/// Extract the published size from one `ModelScope` repo-files entry.
+#[must_use]
+pub(super) fn modelscope_file_size(file: &serde_json::Value) -> Option<u64> {
+    file.get("Size").and_then(serde_json::Value::as_u64)
+}
 /// Minimal glob matcher for `allow_patterns`/`ignore_patterns`: `*`
 /// matches any run (including `/`), `?` matches exactly one char.
 #[must_use]

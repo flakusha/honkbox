@@ -1213,6 +1213,7 @@ async fn serve(args: ServeArgs, config: Option<PathBuf>, data_dir_flag: Option<P
                 download_defaults.hf_token_env,
                 download_defaults.civitai_token_env,
                 download_defaults.github_token_env,
+                download_defaults.modelscope_token_env,
             ),
     );
     let counted = crate::downloads::count_stale_parts(models_root.as_deref());
