@@ -54,6 +54,7 @@ mod voice_barge_in;
 #[allow(dead_code)] // internal turn-detection contract; exercised by integration tests
 mod voice_turn_detection;
 
+use std::fmt::Write as _;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
@@ -61,7 +62,7 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use backends::{LlmBackend, SdBackend, SttBackend, TtsBackend};
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use routes::{ApiDoc, AppConfig};
 use sd_routing::ImageFamily;
 use tracing::{info, warn};
