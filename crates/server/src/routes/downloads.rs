@@ -195,6 +195,15 @@ pub(crate) fn download_capability() -> DownloadCapability {
                 DownloadIntegrity::None,
                 true,
             ),
+            // `github_release`: the asset `digest` sha256 (assets
+            // uploaded since 2025-03-10) is enforced when published,
+            // like `hf`; resume rides the same `.part` + `If-Range` path.
+            row(
+                DownloadProvider::GithubRelease,
+                true,
+                DownloadIntegrity::Digest,
+                true,
+            ),
             row(
                 DownloadProvider::LlamaServer,
                 false,

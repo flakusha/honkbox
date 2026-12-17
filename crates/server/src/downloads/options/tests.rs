@@ -35,6 +35,9 @@ fn adapter_providers_fail_closed_on_unsupported_options() {
         (DownloadProvider::ComfyuiNode, "expected_sha256"),
         (DownloadProvider::Polyhaven, "revision"),
         (DownloadProvider::Polyhaven, "allow_patterns"),
+        (DownloadProvider::GithubRelease, "path"),
+        (DownloadProvider::GithubRelease, "allow_patterns"),
+        (DownloadProvider::GithubRelease, "ignore_patterns"),
     ] {
         let err = provider_supports(provider, option).expect_err("refused");
         assert!(err.to_string().contains(option), "{provider:?} {option}");
@@ -47,8 +50,30 @@ fn adapter_providers_fail_closed_on_unsupported_options() {
     assert!(provider_supports(DownloadProvider::Polyhaven, "token_env").is_ok());
     assert!(provider_supports(DownloadProvider::Polyhaven, "path").is_ok());
     assert!(provider_supports(DownloadProvider::Polyhaven, "expected_sha256").is_ok());
+    // `github_release`: `revision` is the release tag; credential/digest
+    // options ride the shared vocabulary.
+    assert!(provider_supports(DownloadProvider::GithubRelease, "revision").is_ok());
+    assert!(provider_supports(DownloadProvider::GithubRelease, "token_env").is_ok());
+    assert!(provider_supports(DownloadProvider::GithubRelease, "token").is_ok());
+    assert!(provider_supports(DownloadProvider::GithubRelease, "expected_sha256").is_ok());
 }
 
+#[test]
+fn release_tag_shape_only() {
+    for tag in ["v1.2.3", "release-2026_12", "1.0+build"] {
+        assert_eq!(
+            validate_release_tag(Some(tag)).expect("ok"),
+            Some(tag.to_owned())
+        );
+    }
+    assert_eq!(validate_release_tag(None).expect("ok"), None);
+    for bad in ["", "a/b", "a b", ".hidden", "-dash", "..", "a?b", "a#b"] {
+        assert!(
+            validate_release_tag(Some(bad)).is_err(),
+            "{bad:?} must be refused"
+        );
+    }
+}
 #[test]
 fn revision_requires_40_lowercase_hex() {
     let sha = "a".repeat(40);
@@ -119,6 +144,23 @@ fn token_env_name_shape_only() {
     }
 }
 
+#[test]
+fn request_token_value_shape_only() {
+    // Absent stays absent; a plausible bearer value passes untouched.
+    assert_eq!(validate_request_token(None).expect("ok"), None);
+    assert_eq!(
+        validate_request_token(Some("ghp_example-token")).expect("ok"),
+        Some("ghp_example-token".to_owned())
+    );
+    // Empty / whitespace-only / control-carrying (header injection)
+    // values refuse with the payload-free error — never echoing input.
+    for bad in ["", "   ", "abc\ndef", "abc\rghi", "a\tb"] {
+        let err = validate_request_token(Some(bad)).expect_err("refused");
+        // The payload-free variant: its text is a fixed string that
+        // cannot contain the caller's input.
+        assert_eq!(err, EnqueueError::InvalidSource);
+    }
+}
 #[test]
 fn relative_paths_are_confined() {
     for good in ["model.gguf", "sub/dir/model.gguf", "deep/a/b/c.safetensors"] {

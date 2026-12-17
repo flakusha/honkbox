@@ -192,13 +192,15 @@ or export it in the process environment; the config stores the NAME only.
 | --- | --- | --- | --- |
 | `[downloads] hf_token_env` | `HONKBOX_DOWNLOADS_HF_TOKEN_ENV` | `provider = \"hf\"` downloads | `HF_TOKEN` |
 | `[downloads] civitai_token_env` | `HONKBOX_DOWNLOADS_CIVITAI_TOKEN_ENV` | direct downloads whose URL host is `civitai.com` (or a subdomain) | `CIVITAI_TOKEN` |
+| `[downloads] github_token_env` | `HONKBOX_DOWNLOADS_GITHUB_TOKEN_ENV` | `provider = "github_release"` downloads | `GITHUB_TOKEN` |
 
 Example (`<data_dir>/honkbox.toml`):
 
 ```toml
 [downloads]
-hf_token_env = \"HF_TOKEN\"
-civitai_token_env = \"CIVITAI_TOKEN\"
+hf_token_env = "HF_TOKEN"
+civitai_token_env = "CIVITAI_TOKEN"
+github_token_env = "GITHUB_TOKEN"
 ```
 
 Then export the secrets in the server environment (values, not names):
@@ -206,22 +208,33 @@ Then export the secrets in the server environment (values, not names):
 ```sh
 export HF_TOKEN=hf_...        # Hugging Face token value
 export CIVITAI_TOKEN=...      # Civitai API token value
+export GITHUB_TOKEN=...       # GitHub token value (optional; see below)
 ```
+
+`github_release` downloads (`POST /v1/downloads` with
+`provider: "github_release"`, `repo: "owner/repo"`, `file: "<asset name>"`
+and optional `revision: "<release tag>"` — omitted pins the latest release)
+resolve the asset through the GitHub REST releases API and enforce its
+published sha256 digest when the asset carries one (assets uploaded
+since 2025-03-10). Public assets need no credential; the token only
+widens access to private repositories and the authenticated API limit.
+The bearer is host-scoped like every provider: the asset redirect to the
+GitHub CDN continues unauthenticated.
 
 A per-request `token_env` still wins over the configured default. An unset
 secret env var is a fetch-time `invalid_request` (the download fails clearly;
 no secret is guessed).
 
-A request may instead carry a per-request `token` **value**
-(`{ "token": "hf_..." }` alongside the usual source fields). It is sent as a
-bearer header at fetch time only — host-scoped, dropped on cross-host
-redirect like any provider credential — and overrides both `token_env` and
-the configured defaults for that request alone, so the server environment
-is **not** required to hold the secret. The value is never stored, logged,
-echoed in responses/errors/metrics, written to sidecars, or placed in a
-URL; an empty or whitespace/control-carrying value is refused at enqueue
-without echoing it.
-
+Per-request token (server env NOT required): `POST /v1/downloads` also
+accepts an optional `token` field carrying the credential VALUE itself
+for that one request. Precedence: `token` overrides `token_env` and the
+`[downloads]` defaults for that request only; env/config remains the
+fallback, and with no token anywhere the existing honest error/no-auth
+behavior is unchanged. The value is sent only as a bearer header to the
+provider host (same cross-host drop rule as above), is never persisted
+to download state, sidecars, logs, metrics, or responses, and never
+appears in stored URLs. Prefer `token_env` when the secret already
+lives in the server environment; use `token` when it must not.
 
 ### Poly Haven assets (`provider = "polyhaven"`)
 

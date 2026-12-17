@@ -330,3 +330,20 @@ fn lfs_digest_and_size_extract_from_siblings() {
     assert_eq!(hf_lfs_digest(&plain), None);
     assert_eq!(hf_sibling_size(&plain), None);
 }
+
+#[test]
+fn github_asset_digest_extracts_only_sha256_hex() {
+    let hex = "a".repeat(64);
+    let asset = serde_json::json!({"name": "m.gguf", "digest": format!("sha256:{hex}")});
+    assert_eq!(github_asset_digest(&asset).as_deref(), Some(hex.as_str()));
+    // Older assets publish no digest; other algorithms / malformed hex
+    // never pass as sha256.
+    let absent = serde_json::json!({"name": "m.gguf"});
+    assert_eq!(github_asset_digest(&absent), None);
+    let md5 = serde_json::json!({"digest": "md5:5d41402abc4b2a76b9719d911017c592"});
+    assert_eq!(github_asset_digest(&md5), None);
+    let short = serde_json::json!({"digest": "sha256:abc"});
+    assert_eq!(github_asset_digest(&short), None);
+    let upper = serde_json::json!({"digest": format!("sha256:{}", "A".repeat(64))});
+    assert_eq!(github_asset_digest(&upper), None);
+}

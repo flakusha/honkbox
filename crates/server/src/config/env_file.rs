@@ -154,6 +154,7 @@ pub fn template() -> &'static str {
 # Download provider tokens (names referenced by [downloads] *_token_env):
 #HF_TOKEN=
 #CIVITAI_TOKEN=
+#GITHUB_TOKEN=
 "
 }
 

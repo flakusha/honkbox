@@ -70,6 +70,10 @@ pub enum DownloadProvider {
     /// Poly Haven CC0 asset download: the asset id rides `url`, the exact
     /// file name to select rides `path`. The public API needs no credential.
     Polyhaven,
+    /// `GitHub` release-asset download (`owner/repo` + asset file name;
+    /// `revision` optionally pins the release tag, omitted resolves the
+    /// latest release). Single asset only - no tree plans.
+    GithubRelease,
 }
 
 /// Why a download reached `failed` (operator-visible taxonomy; additive).
@@ -126,6 +130,9 @@ pub enum DownloadDigestSource {
     Request,
     /// The source published the digest (`HF` LFS metadata).
     HfLfs,
+    /// The source published the digest (`GitHub` release-asset `digest`
+    /// field, present on assets uploaded since 2025-03-10).
+    GithubRelease,
     /// Caller and source digests were present and identical.
     Both,
 }
@@ -168,7 +175,9 @@ pub struct DownloadDryRunFile {
 /// what WOULD have been attempted, not an acceptance.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
 pub struct DownloadDryRunPlan {
-    /// Provider the request resolved to (always active: `hf` or `direct`).
+    /// Provider the request resolved to (`hf`, `direct`, or
+    /// `github_release`; adapter providers resolve to their mapped
+    /// provider-neutral plan).
     pub provider: DownloadProvider,
     /// Resolved revision; `None` means the mutable default (`main`) and no
     /// full commit SHA is invented.
@@ -206,7 +215,9 @@ pub struct DownloadRequest {
     pub provider: Option<DownloadProvider>,
     /// `HF` revision. Must be exactly 40 lowercase hex characters (a full
     /// commit SHA) when supplied; omitted keeps the legacy `main` default
-    /// (recorded as mutable, never invented into a SHA).
+    /// (recorded as mutable, never invented into a SHA). For
+    /// `github_release` this is the release tag instead (omitted resolves
+    /// the latest release).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revision: Option<String>,
     /// Repo-relative file path under the destination. The new-style single
@@ -232,11 +243,14 @@ pub struct DownloadRequest {
     /// fetch and never appears in DTOs, sidecars, logs or errors.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token_env: Option<String>,
-    /// Per-request credential VALUE for the external source, sent as a
-    /// bearer header at fetch time only. Overrides `token_env` and the
-    /// configured `[downloads]` default for this request alone; the
-    /// server env is not required to hold the value. Never stored,
-    /// logged, echoed, or included in any URL/DTO/sidecar.
+    /// Optional PER-REQUEST credential VALUE for the external source
+    /// (bearer token sent to the provider host on this request's
+    /// metadata + fetch calls only). Overrides `token_env` and any
+    /// `[downloads]` default for THIS request; the server env /
+    /// `honkbox.env` need NOT hold the secret. The value is never
+    /// persisted to download state, sidecars, logs, metrics, or
+    /// responses, and never placed in a URL. Prefer `token_env` when
+    /// the secret already lives in the server environment.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<String>,
     /// Expected sha256 of the fetched bytes (64 lowercase hex). Enforced

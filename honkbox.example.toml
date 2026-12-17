@@ -135,6 +135,10 @@ api_key_env = "HONKBOX_API_KEY"   # NAME of the env var holding the bearer key
 # Default env-var NAME (not the secret value) holding a Civitai API token.
 # Used for direct civitai.com URLs when the request omits `token_env`.
 # civitai_token_env = "CIVITAI_TOKEN" # env override: HONKBOX_DOWNLOADS_CIVITAI_TOKEN_ENV
+# Default env-var NAME (not the secret value) holding a GitHub token.
+# Used for provider=github_release downloads when the request omits `token_env`.
+# Optional: public release assets need no credential.
+# github_token_env = "GITHUB_TOKEN"   # env override: HONKBOX_DOWNLOADS_GITHUB_TOKEN_ENV
 
 [mesh]
 # enabled = false

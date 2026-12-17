@@ -170,24 +170,6 @@ fn walk_parts(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
 
 #[cfg(test)]
 mod tests {
-    use super::super::resume::Negotiated;
-    use super::super::state::{Entry, FlightKey, Job, META_SUFFIX, PART_SUFFIX, PartMeta};
-    use super::*;
-
-    use std::collections::HashSet;
-    use std::fs;
-    use std::sync::{Arc, Mutex};
-    use std::time::{Duration, SystemTime};
-
-    use honkbox_api_types::{
-        DownloadKind, DownloadProvider, DownloadRefreshOutcome, DownloadStatus,
-        DownloadVerificationState,
-    };
-    use tokio_util::sync::CancellationToken;
-
-    /// Per-test scratch directory under the system temp dir, removed on drop.
-    struct Scratch(PathBuf);
-
     impl Scratch {
         fn path(&self) -> &Path {
             &self.0

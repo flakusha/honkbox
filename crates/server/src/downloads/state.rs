@@ -32,6 +32,9 @@ pub(super) const HF_API_BASE: &str = "https://huggingface.co/api/models";
 pub(super) const POLYHAVEN_API_BASE: &str = "https://api.polyhaven.com";
 /// `HuggingFace` raw-file resolve endpoint.
 pub(super) const HF_RESOLVE_BASE: &str = "https://huggingface.co";
+
+/// `GitHub` REST repos base (`{base}/{owner}/{repo}/releases/...`).
+pub(super) const GITHUB_API_BASE: &str = "https://api.github.com/repos";
 /// Per-request timeout for the (small) HF metadata lookup only; body
 /// transfers are unbounded — a 40 GiB pull must not die on a timer.
 pub(super) const METADATA_TIMEOUT: Duration = Duration::from_secs(30);
@@ -409,6 +412,9 @@ pub struct DownloadManager {
     pub(super) default_hf_token_env: Option<String>,
     /// Default env-var NAME for Civitai download auth (`[downloads] civitai_token_env`).
     pub(super) default_civitai_token_env: Option<String>,
+
+    /// Default env-var NAME for `GitHub` download auth (`[downloads] github_token_env`).
+    pub(super) default_github_token_env: Option<String>,
     /// `cfg(test)` only: local HTTP fixtures use loopback, which production
     /// validation rejects. Set by `new_for_fixture`; absent from the binary.
     #[cfg(test)]
@@ -421,6 +427,10 @@ pub struct DownloadManager {
     /// base (mirrors `hf_fixture_base`).
     #[cfg(test)]
     pub(super) polyhaven_fixture_base: Option<String>,
+    /// `cfg(test)` only: loopback override for the `GitHub` REST base so
+    /// release metadata can run against a local fixture.
+    #[cfg(test)]
+    pub(super) github_fixture_base: Option<String>,
 }
 
 impl DownloadManager {
@@ -455,6 +465,17 @@ impl DownloadManager {
             return base.clone();
         }
         POLYHAVEN_API_BASE.to_owned()
+    }
+
+    /// `GitHub` REST base; tests point it at a loopback fixture.
+    #[must_use]
+    #[allow(clippy::unused_self)] // self read only under cfg(test) (github_fixture_base)
+    pub(super) fn github_api_base(&self) -> String {
+        #[cfg(test)]
+        if let Some(base) = &self.github_fixture_base {
+            return base.clone();
+        }
+        GITHUB_API_BASE.to_owned()
     }
 
     /// Destinations owned by live legacy `.part` downloads (the key of the

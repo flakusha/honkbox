@@ -19,6 +19,9 @@
 //!   engine's argv (this adapter only ever produces download plans).
 //!   Auth stays in the operator env: `token_env` is a NAME, honored
 //!   unchanged from the request.
+//! - `github_release`: release-asset metadata (`digest` sha256 +
+//!   `browser_download_url`) extracted here; URL discovery itself is the
+//!   manager's metadata lookup (same fail-closed shape as `hf`).
 //! - `comfyui_node`: pre-staged, declared source/weight roots plus
 //!   documented mirror env var NAMES only — pure local manifest
 //!   resolution with digest verification. It never calls
@@ -498,6 +501,21 @@ pub(super) fn hf_sibling_size(sibling: &serde_json::Value) -> Option<u64> {
         })
 }
 
+/// Extract the published sha256 from one `GitHub` release-asset entry:
+/// assets uploaded since 2025-03-10 carry `digest: "sha256:<hex>"`.
+/// Any other shape (absent, another algorithm, malformed hex) yields
+/// `None` — the caller then proceeds unverified under the existing
+/// vocabulary, exactly like an `HF` sibling with no LFS metadata.
+#[must_use]
+pub(super) fn github_asset_digest(asset: &serde_json::Value) -> Option<String> {
+    let digest = asset.get("digest")?.as_str()?;
+    let hex = digest.strip_prefix("sha256:")?;
+    let ok = hex.len() == 64
+        && hex
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    ok.then(|| hex.to_owned())
+}
 /// Minimal glob matcher for `allow_patterns`/`ignore_patterns`: `*`
 /// matches any run (including `/`), `?` matches exactly one char.
 #[must_use]

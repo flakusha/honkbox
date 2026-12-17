@@ -16,8 +16,8 @@ use tokio_util::sync::CancellationToken;
 use super::adapters;
 use super::fetch::run_download;
 use super::options::{
-    check_url_credentials, strip_query, validate_options, validate_relative, validate_revision,
-    validate_sha256, validate_token, validate_token_env,
+    check_url_credentials, strip_query, validate_options, validate_relative, validate_release_tag,
+    validate_revision, validate_sha256, validate_token, validate_token_env,
 };
 use super::prepare_gate;
 use super::sidecars::remove_sidecars;
@@ -105,12 +105,15 @@ impl DownloadManager {
             rescan: Arc::new(Notify::new()),
             default_hf_token_env: None,
             default_civitai_token_env: None,
+            default_github_token_env: None,
             #[cfg(test)]
             allow_non_public_hosts: false,
             #[cfg(test)]
             hf_fixture_base: None,
             #[cfg(test)]
             polyhaven_fixture_base: None,
+            #[cfg(test)]
+            github_fixture_base: None,
         })
     }
 
@@ -121,9 +124,11 @@ impl DownloadManager {
         mut self,
         hf_token_env: Option<String>,
         civitai_token_env: Option<String>,
+        github_token_env: Option<String>,
     ) -> Self {
         self.default_hf_token_env = hf_token_env;
         self.default_civitai_token_env = civitai_token_env;
+        self.default_github_token_env = github_token_env;
         self
     }
 
@@ -140,7 +145,8 @@ impl DownloadManager {
                     None
                 }
             }
-            DownloadProvider::ComfyuiNode | DownloadProvider::Polyhaven => None,
+            DownloadProvider::Polyhaven | DownloadProvider::ComfyuiNode => None,
+            DownloadProvider::GithubRelease => self.default_github_token_env.as_deref(),
         }
     }
 
@@ -168,6 +174,13 @@ impl DownloadManager {
     #[allow(dead_code)]
     pub fn set_polyhaven_fixture_base(&mut self, base: Option<String>) {
         self.polyhaven_fixture_base = base;
+    }
+
+    /// `cfg(test)` only: point the `GitHub` REST base at a local fixture.
+    #[cfg(test)]
+    #[allow(dead_code)]
+    pub fn set_github_fixture_base(&mut self, base: Option<String>) {
+        self.github_fixture_base = base;
     }
 
     /// The rescan signal, fired after every committed file; wire it to the
@@ -419,7 +432,13 @@ impl DownloadManager {
             request
         };
         let provider = request.provider.unwrap_or(inferred);
-        let revision = validate_revision(request.revision.as_deref())?;
+        // `github_release` reads `revision` as a release tag; every other
+        // provider keeps the HF full-commit-SHA rule.
+        let revision = if provider == DownloadProvider::GithubRelease {
+            validate_release_tag(request.revision.as_deref())?
+        } else {
+            validate_revision(request.revision.as_deref())?
+        };
         let mut expected = validate_sha256(request.expected_sha256.as_deref())?;
         let token_env = validate_token_env(
             request
@@ -570,6 +589,20 @@ impl DownloadManager {
                     }
                     (String::new(), wanted.to_owned())
                 }
+                DownloadProvider::GithubRelease => {
+                    let repo = request.repo.as_deref().ok_or(EnqueueError::InvalidSource)?;
+                    Self::validate_repo(repo)?;
+                    // Asset names are flat (no path separators); `path`
+                    // is refused by the option matrix for this provider.
+                    let file = request.file.as_deref().ok_or(EnqueueError::InvalidSource)?;
+                    if file.is_empty()
+                        || file.contains(['/', '\\', '?', '#'])
+                        || file.chars().any(char::is_control)
+                    {
+                        return Err(EnqueueError::BadFileName(file.to_owned()));
+                    }
+                    (file.to_owned(), file.to_owned())
+                }
                 // Adapter providers never reach this arm: `llama_server`
                 // was normalized to `hf`/`direct` above and `comfyui_node`
                 // resolved into its pre-staged plan earlier.
@@ -624,6 +657,44 @@ impl DownloadManager {
                     polyhaven_file_info(&self.client, &self.polyhaven_api_base(), asset, wanted)
                         .await?;
                 expected_size = size;
+                let redacted = strip_query(&url);
+                (url, redacted)
+            } else if provider == DownloadProvider::GithubRelease {
+                let repo = request.repo.as_deref().unwrap_or_default();
+                // Credential for this metadata call, in precedence order:
+                // per-request VALUE, else the env value behind the
+                // `token_env` NAME. Neither is stored anywhere (the NAME
+                // rides the plan; the value rides this call + the fetch).
+                let token_val = token.clone().or_else(|| {
+                    token_env
+                        .as_deref()
+                        .and_then(super::state::resolve_token_env)
+                });
+                let (info, url) = github_asset_info(
+                    &self.client,
+                    &self.github_api_base(),
+                    repo,
+                    revision.as_deref(),
+                    &repo_path,
+                    token_val,
+                )
+                .await?;
+                check_url_credentials(&url)?;
+                if let Some(published) = info.sha256.clone() {
+                    match &expected {
+                        Some(want) if *want != published => {
+                            return Err(EnqueueError::Sha256Mismatch);
+                        }
+                        Some(_) => {
+                            digest_source = Some(DownloadDigestSource::Both);
+                        }
+                        None => {
+                            expected = Some(published);
+                            digest_source = Some(DownloadDigestSource::GithubRelease);
+                        }
+                    }
+                }
+                expected_size = info.size;
                 let redacted = strip_query(&url);
                 (url, redacted)
             } else {
@@ -1238,6 +1309,79 @@ fn is_civitai_url(url: Option<&str>) -> bool {
     host == "civitai.com" || host.ends_with(".civitai.com")
 }
 
+/// Resolve one `GitHub` release asset to its download URL, verifying the
+/// repo/asset identity and surfacing the published `sha256` digest when the
+/// release record carries one (GitHub began publishing asset digests
+/// 2025-03-10). `revision == None` means "latest release".
+///
+/// # Errors
+/// Unavailable metadata (HTTP/network/decode) fails the plan, and a release
+/// that publishes no such asset fails the plan (never a silent unverified
+/// guess at the URL). Metadata that resolves but publishes no `digest` (assets
+/// uploaded before 2025-03-10) yields `sha256: None` and proceeds unverified
+/// under the existing vocabulary.
+async fn github_asset_info(
+    client: &reqwest::Client,
+    api_base: &str,
+    repo: &str,
+    tag: Option<&str>,
+    file: &str,
+    token: Option<String>,
+) -> Result<(SiblingInfo, String), EnqueueError> {
+    let url = match tag {
+        Some(tag) => format!("{api_base}/{repo}/releases/tags/{tag}"),
+        None => format!("{api_base}/{repo}/releases/latest"),
+    };
+    let mut request = client
+        .get(&url)
+        .header("Accept", "application/vnd.github+json")
+        .timeout(METADATA_TIMEOUT);
+    if let Some(token) = token {
+        request = request.bearer_auth(token);
+    }
+    let response = request
+        .send()
+        .await
+        .map_err(|err| EnqueueError::Metadata(format!("GitHub metadata lookup failed: {err}")))?;
+    if !response.status().is_success() {
+        return Err(EnqueueError::Metadata(format!(
+            "GitHub metadata lookup failed: HTTP {}",
+            response.status()
+        )));
+    }
+    let body: serde_json::Value = response
+        .json()
+        .await
+        .map_err(|err| EnqueueError::Metadata(format!("GitHub metadata decode failed: {err}")))?;
+    let Some(asset) = body
+        .get("assets")
+        .and_then(serde_json::Value::as_array)
+        .and_then(|assets| {
+            assets
+                .iter()
+                .find(|a| a.get("name").and_then(serde_json::Value::as_str) == Some(file))
+        })
+    else {
+        return Err(EnqueueError::Metadata(format!(
+            "GitHub release asset not found: {repo} {file}"
+        )));
+    };
+    let download_url = asset
+        .get("browser_download_url")
+        .and_then(serde_json::Value::as_str)
+        .filter(|url| !url.is_empty())
+        .ok_or_else(|| {
+            EnqueueError::Metadata("GitHub release asset has no download URL".to_owned())
+        })?
+        .to_owned();
+    Ok((
+        SiblingInfo {
+            sha256: adapters::github_asset_digest(asset),
+            size: asset.get("size").and_then(serde_json::Value::as_u64),
+        },
+        download_url,
+    ))
+}
 /// Resolve one Poly Haven file: `GET {api_base}/files/{asset}` and pick
 /// `wanted` from the listing (see `adapters::polyhaven_leaf`). Mirrors
 /// `hf_sibling_info` fail-closed metadata handling, except absence must

@@ -302,6 +302,7 @@ pub(super) struct FileTools {
 /// `[downloads]` keys: default env-var NAMES (not secret values) used when a
 /// download request omits `token_env`.
 #[derive(Debug, Default, Clone, serde::Deserialize)]
+#[allow(clippy::struct_field_names)] // every field is a `<provider>_token_env` name
 pub(super) struct FileDownloads {
     /// Env-var NAME holding the Hugging Face bearer token for `hf` downloads.
     #[serde(default)]
@@ -309,4 +310,7 @@ pub(super) struct FileDownloads {
     /// Env-var NAME holding the Civitai API token for direct Civitai downloads.
     #[serde(default)]
     pub(super) civitai_token_env: Option<String>,
+    /// Env-var NAME holding the GitHub token for `github_release` downloads.
+    #[serde(default)]
+    pub(super) github_token_env: Option<String>,
 }

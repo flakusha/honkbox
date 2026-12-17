@@ -1340,21 +1340,31 @@ fn downloads_token_env_names_resolve_file_then_env() {
     let file = super::file::FileDownloads {
         hf_token_env: Some("HF_TOKEN".to_owned()),
         civitai_token_env: Some("CIVITAI_TOKEN".to_owned()),
+        github_token_env: Some("GITHUB_TOKEN".to_owned()),
     };
-    let cfg = super::downloads::downloads_settings(&file, None, None).expect("resolve");
+    let cfg = super::downloads::downloads_settings(&file, None, None, None).expect("resolve");
     assert_eq!(cfg.hf_token_env.as_deref(), Some("HF_TOKEN"));
     assert_eq!(cfg.civitai_token_env.as_deref(), Some("CIVITAI_TOKEN"));
+    assert_eq!(cfg.github_token_env.as_deref(), Some("GITHUB_TOKEN"));
 
-    let cfg = super::downloads::downloads_settings(&file, Some("MY_HF"), Some("MY_CIVITAI"))
-        .expect("env override");
+    let cfg = super::downloads::downloads_settings(
+        &file,
+        Some("MY_HF"),
+        Some("MY_CIVITAI"),
+        Some("MY_GITHUB"),
+    )
+    .expect("env override");
     assert_eq!(cfg.hf_token_env.as_deref(), Some("MY_HF"));
     assert_eq!(cfg.civitai_token_env.as_deref(), Some("MY_CIVITAI"));
+    assert_eq!(cfg.github_token_env.as_deref(), Some("MY_GITHUB"));
 
     let bad = super::downloads::downloads_settings(
         &super::file::FileDownloads {
             hf_token_env: Some("bad-name".to_owned()),
             civitai_token_env: None,
+            github_token_env: None,
         },
+        None,
         None,
         None,
     );

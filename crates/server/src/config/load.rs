@@ -327,6 +327,9 @@ pub fn load(
         std::env::var("HONKBOX_DOWNLOADS_CIVITAI_TOKEN_ENV")
             .ok()
             .as_deref(),
+        std::env::var("HONKBOX_DOWNLOADS_GITHUB_TOKEN_ENV")
+            .ok()
+            .as_deref(),
     )?;
     Ok(LoadedConfig {
         models,

@@ -74,6 +74,19 @@ pub(crate) fn provider_supports(
                 | "dry_run"
                 | "resume"
         ),
+        // Single release asset: `revision` is the release TAG (the HF
+        // full-SHA rule does not apply); `path`/tree patterns name repo
+        // files, which a release asset is not.
+        DownloadProvider::GithubRelease => matches!(
+            option,
+            "revision"
+                | "destination_root"
+                | "token_env"
+                | "token"
+                | "expected_sha256"
+                | "dry_run"
+                | "resume"
+        ),
     };
     if supported {
         Ok(())
@@ -139,6 +152,32 @@ pub(crate) fn validate_revision(revision: Option<&str>) -> Result<Option<String>
     }
 }
 
+/// A `GitHub` release tag (`github_release` revision): a plausible git
+/// tag shaped for path interpolation — 1..=128 chars of `[A-Za-z0-9._+-]`,
+/// never starting with `.`/`-`, never `.`/`..`. Finer git ref rules are
+/// the server's to enforce; anything the metadata lookup cannot resolve
+/// fails closed there.
+///
+/// # Errors
+/// [`EnqueueError::BadRevision`] for any non-conforming value.
+pub(crate) fn validate_release_tag(tag: Option<&str>) -> Result<Option<String>, EnqueueError> {
+    let Some(tag) = tag else {
+        return Ok(None);
+    };
+    let ok = !tag.is_empty()
+        && tag.len() <= 128
+        && tag != "."
+        && tag != ".."
+        && !tag.starts_with(['.', '-'])
+        && tag
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '+'));
+    if ok {
+        Ok(Some(tag.to_owned()))
+    } else {
+        Err(EnqueueError::BadRevision(tag.to_owned()))
+    }
+}
 /// `expected_sha256` must be exactly 64 lowercase hex characters.
 ///
 /// # Errors
@@ -177,6 +216,27 @@ pub(crate) fn validate_token_env(name: Option<&str>) -> Result<Option<String>, E
         Ok(Some(name.to_owned()))
     } else {
         Err(EnqueueError::BadTokenEnv(name.to_owned()))
+    }
+}
+
+/// A per-request credential VALUE: shape-checked only (non-empty, no
+/// control characters incl. CR/LF header injection, bounded length).
+/// The bad-value error is the payload-free [`EnqueueError::InvalidSource`]
+/// — a token-shaped string must never be echoed into an error the way a
+/// bad `token_env` NAME is.
+///
+/// # Errors
+/// [`EnqueueError::InvalidSource`] for any non-conforming value.
+pub(crate) fn validate_request_token(token: Option<&str>) -> Result<Option<String>, EnqueueError> {
+    let Some(token) = token else {
+        return Ok(None);
+    };
+    let ok =
+        !token.trim().is_empty() && token.len() <= 4096 && !token.chars().any(char::is_control);
+    if ok {
+        Ok(Some(token.to_owned()))
+    } else {
+        Err(EnqueueError::InvalidSource)
     }
 }
 
