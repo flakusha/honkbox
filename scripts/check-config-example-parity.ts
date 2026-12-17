@@ -38,6 +38,7 @@ const SECTIONS = [
   "licenses",
   "llm",
   "vision",
+  "downloads",
 ] as const;
 
 const { root: rootArg } = runCli(
