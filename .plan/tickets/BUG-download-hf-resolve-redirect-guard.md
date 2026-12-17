@@ -5,7 +5,7 @@
 
 <!-- markdownlint-disable MD013 MD034 -->
 
-Status: in-progress
+Status: in-progress (code landed; cargo test gates not run in this reconciliation lane; one-off live-Hub measurement still owed)
 Priority: P0
 Epic: epic-managed-model-acquisition
 Owner: unassigned
@@ -83,3 +83,5 @@ Gates (see `.tmp/cargo-download-redirect-2026-12-13.log`): focused downloads
 suites green; `cargo fmt --all -- --check` and scoped clippy exit 0. Full
 `bun run check` / `bun run test:server` / `codegen:check` were not run in this
 focused lane, so Status stays in-progress.
+
+Verified (2026-12-17, this worktree b74c4b21): re-read `crates/server/src/downloads/manager.rs:872-890` (`allow_loopback_redirect` plumbed into the enqueue path) and `crates/server/src/downloads/resume.rs:144-163,177-283` (`send_get` one-hop resolution under `DownloadManager::validate_url`, named causes `redirect_without_location`/`redirect_target_refused`/`redirect_limit_exceeded`, `X-Linked-ETag` pinned as identity). Tests in tree: `crates/server/tests/downloads.rs:1524-1790` (redirect resolved once, private target refused, second hop refused, ETag pinned in sidecar, per-component tree resolution, bearer host scoping). No cargo gate run in this reconciliation lane; live-Hub measurement still owed (Outcome section).

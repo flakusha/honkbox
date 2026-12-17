@@ -5,7 +5,7 @@
 
 <!-- markdownlint-disable MD013 MD034 -->
 
-Status: in-progress
+Status: done (module + tests landed; route wiring outstanding — deliberately out of scope per FEAT-model-format-gate-wiring)
 Priority: P1
 Epic: epic-binary-formats
 Owner: unassigned
@@ -61,4 +61,10 @@ corpus that does not exist (`TASK-fixture-license-allowlist` and the deferred co
 - `docs/decisions/geometry-screener-metrics.md` + one index row in `docs/README.md`.
 - No threshold and no verdict is asserted anywhere; no corpus exists, so nothing is claimed about "good" geometry.
 - No new dependency; `Cargo.toml`/`Cargo.lock` untouched; no api-types, `vendor/`, `downloads/`, `routes/` or
+- No new dependency; `Cargo.toml`/`Cargo.lock` untouched; no api-types, `vendor/`, `downloads/`, `routes/` or
   `model_formats/` change.
+- Verified (2026-12-17, this worktree b74c4b21): re-read `crates/server/src/geometry_screener.rs` (all six named
+  rejection codes and exactly the ten metrics above) and `crates/server/tests/geometry_screener.rs:9-12`
+  (`#[path = "../src/geometry_screener.rs"]` include); no `mod geometry_screener;` in `main.rs`/`routes.rs`/
+  `model_formats.rs` — route wiring stays out of scope (FEAT-model-format-gate-wiring is still `proposed`, its
+  gate itself has no route consumer). No cargo gate run in this reconciliation lane.
