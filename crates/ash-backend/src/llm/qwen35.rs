@@ -956,6 +956,17 @@ pub fn gdn_prefill_gpu(
     gdn_prefill_with(x, valid, geometry, weights, &DecoderOps::matmul(matmul))
 }
 
+/// Twin of [`gdn_prefill`] over an explicit [`DecoderOps`] seam.
+pub fn gdn_prefill_device(
+    x: &[f32],
+    valid: &[bool],
+    geometry: &Qwen35Geometry,
+    weights: &Qwen35GdnWeights,
+    ops: &DecoderOps<'_>,
+) -> Result<(Vec<f32>, Qwen35GdnState), VkError> {
+    gdn_prefill_with(x, valid, geometry, weights, ops)
+}
+
 fn gdn_prefill_with(
     x: &[f32],
     valid: &[bool],
@@ -1151,6 +1162,19 @@ pub fn gdn_decode_gpu(
         &DecoderOps::matmul(matmul),
         cancel,
     )
+}
+
+/// Twin of [`gdn_decode`] over an explicit [`DecoderOps`] seam.
+pub fn gdn_decode_device(
+    state: &mut Qwen35GdnState,
+    x: &[f32],
+    valid: bool,
+    geometry: &Qwen35Geometry,
+    weights: &Qwen35GdnWeights,
+    ops: &DecoderOps<'_>,
+    cancel: &RequestCancel,
+) -> Result<Vec<f32>, VkError> {
+    gdn_decode_with(state, x, valid, geometry, weights, ops, cancel)
 }
 
 fn gdn_decode_with(

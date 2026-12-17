@@ -18,6 +18,7 @@
 #![allow(clippy::too_many_lines)] // one fixture writer plus the contract table
 
 use honkbox_ash_backend::checkpoint::GgufMap;
+use honkbox_ash_backend::decoder_ops_gpu::GdnScan;
 use honkbox_ash_backend::device::VulkanDevice;
 use honkbox_ash_backend::llm::AshLlmPipeline;
 use honkbox_ash_backend::llm::qwen4::loader::{self, Qwen4Model};
@@ -27,7 +28,7 @@ use honkbox_ash_backend::llm::qwen4::{
 };
 use honkbox_ash_backend::llm::qwen35::loader::{TOKENIZER_ASSET_KEY, TOKENIZER_METADATA_KEY};
 use honkbox_ash_backend::llm::qwen35::{
-    Qwen35GdnState, gdn_decode_gpu, gdn_prefill, gdn_prefill_gpu,
+    DecoderOps, Qwen35GdnState, gdn_decode_device, gdn_prefill, gdn_prefill_device,
 };
 use honkbox_ash_backend::matmul::MatMul;
 use honkbox_llm_worker::{ChatMessage, ChatRequest, LlmError, LlmPipeline, RequestCancel, Role};
@@ -703,6 +704,8 @@ fn qwen4_real_gdn_scan_gpu_matches_cpu_at_context_boundaries() {
     let model = loader::load(Path::new(&path)).expect("operator-supplied qwen4 bundle loads");
     let hybrid = model.geometry.hybrid_geometry();
     let matmul = MatMul::new(Arc::clone(&device)).expect("matmul");
+    let scan = GdnScan::new(Arc::clone(&device)).expect("gdn scan");
+    let ops = DecoderOps::matmul(&matmul).with_gdn_scan(&scan);
     let (index, gdn) = model
         .weights
         .layers
@@ -718,18 +721,18 @@ fn qwen4_real_gdn_scan_gpu_matches_cpu_at_context_boundaries() {
             .collect();
         let valid = vec![true; len];
         let (cpu, _) = gdn_prefill(&x, &valid, &hybrid, gdn).expect("cpu prefill");
-        let (gpu, _) = gdn_prefill_gpu(&x, &valid, &hybrid, gdn, &matmul).expect("gpu prefill");
+        let (gpu, _) = gdn_prefill_device(&x, &valid, &hybrid, gdn, &ops).expect("gpu prefill");
         let cancel = RequestCancel::new();
         let mut state = Qwen35GdnState::new(&hybrid).expect("state");
         let mut tokens = Vec::with_capacity(len * hidden);
         for token in 0..len {
-            let row = gdn_decode_gpu(
+            let row = gdn_decode_device(
                 &mut state,
                 &x[token * hidden..(token + 1) * hidden],
                 true,
                 &hybrid,
                 gdn,
-                &matmul,
+                &ops,
                 &cancel,
             )
             .expect("gpu decode");
@@ -745,6 +748,102 @@ fn qwen4_real_gdn_scan_gpu_matches_cpu_at_context_boundaries() {
             "len {len}: gpu-vs-cpu max_abs={:e} gpu chunk-vs-token max_abs={:e}",
             max_abs(&gpu, &cpu),
             max_abs(&gpu, &tokens)
+        );
+    }
+}
+
+/// Host reference for the GDN scan shader (`shaders/gdn_scan.comp`):
+/// sequential delta-rule recurrence per (head, value) column.
+#[allow(clippy::too_many_arguments)]
+fn gdn_scan_host(
+    q: &[f32],
+    k: &[f32],
+    v: &[f32],
+    gate: &[f32],
+    decay: &[f32],
+    step: &[f32],
+    tokens: usize,
+    heads: usize,
+    dim: usize,
+) -> (Vec<f32>, Vec<f32>) {
+    let state_len = heads * dim * dim;
+    let mut state = vec![0.0_f32; state_len];
+    let mut read = vec![0.0_f32; tokens * heads * dim];
+    let scale = 1.0 / (dim as f32).sqrt();
+    for head in 0..heads {
+        let base = head * dim * dim;
+        for value in 0..dim {
+            for t in 0..tokens {
+                let row = (t * heads + head) * dim;
+                let dot: f32 = (0..dim)
+                    .map(|key| state[base + key * dim + value] * k[row + key])
+                    .sum();
+                let write = step[t * heads + head] * (v[row + value] - dot);
+                let decay = decay[t * heads + head];
+                for key in 0..dim {
+                    let cell = base + key * dim + value;
+                    state[cell] = decay * state[cell] + k[row + key] * write;
+                }
+                let sum: f32 = (0..dim)
+                    .map(|key| state[base + key * dim + value] * q[row + key])
+                    .sum();
+                let gate = gate[row + value];
+                read[row + value] = sum * scale * (gate / (1.0 + (-gate).exp()));
+            }
+        }
+    }
+    (read, state)
+}
+
+#[test]
+#[ignore = "requires a Vulkan device"]
+fn gdn_scan_gpu_matches_host_reference_at_context_boundaries() {
+    let Some(device) = device() else { return };
+    println!("gdn scan device: {}", device.info.name);
+    let scan = GdnScan::new(Arc::clone(&device)).expect("gdn scan");
+    let (heads, dim) = (2usize, 4usize);
+    let mut seed = 0x1234_5678_u32;
+    let mut next = || {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 8) as f32 / 16_777_216.0 - 0.5
+    };
+    for tokens in [1usize, 2, 63, 64, 65] {
+        let rows = tokens * heads * dim;
+        let q: Vec<f32> = (0..rows).map(|_| next()).collect();
+        let k: Vec<f32> = (0..rows).map(|_| next()).collect();
+        let v: Vec<f32> = (0..rows).map(|_| next()).collect();
+        let gate: Vec<f32> = (0..rows).map(|_| next()).collect();
+        let decay: Vec<f32> = (0..tokens * heads).map(|_| 0.5 + next().abs()).collect();
+        let step: Vec<f32> = (0..tokens * heads).map(|_| next().abs()).collect();
+        let valid = vec![true; tokens];
+        let (read, history) = scan
+            .run(
+                &q,
+                &k,
+                &v,
+                &gate,
+                &decay,
+                &step,
+                &valid,
+                &vec![0.0; heads * dim * dim],
+                tokens,
+                heads,
+                dim,
+            )
+            .expect("scan run");
+        let (want_read, want_state) =
+            gdn_scan_host(&q, &k, &v, &gate, &decay, &step, tokens, heads, dim);
+        let max_abs = |left: &[f32], right: &[f32]| {
+            left.iter()
+                .zip(right)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0_f32, f32::max)
+        };
+        let final_state = &history[..heads * dim * dim];
+        println!(
+            "len {tokens}: read max_abs={:e} state max_abs={:e}",
+            max_abs(&read, &want_read),
+            max_abs(final_state, &want_state)
         );
     }
 }

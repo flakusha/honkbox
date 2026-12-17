@@ -835,3 +835,31 @@ fn gguf_dequant_honors_each_tensor_dtype_not_file_label() {
     assert!(quant.iter().all(|&value| value == 15.0));
     assert!(half.iter().all(|&value| value == 1.0));
 }
+
+/// Operator-supplied real checkpoint probe: prints the validated architecture
+/// and selected metadata so a GGUF can be identified without loading tensors.
+/// Run with `HONKBOX_ASH_GGUF_PROBE=<path> cargo test ... -- --ignored --nocapture`.
+#[test]
+#[ignore = "opt-in: needs HONKBOX_ASH_GGUF_PROBE pointing at an operator-supplied GGUF"]
+fn gguf_probe_operator_supplied_checkpoint() {
+    let path = std::env::var("HONKBOX_ASH_GGUF_PROBE").expect("HONKBOX_ASH_GGUF_PROBE");
+    let map = GgufMap::read(std::path::Path::new(&path)).expect("GGUF map");
+    println!("path: {path}");
+    println!("architecture: {}", map.architecture());
+    println!("version: {}", map.version());
+    println!("metadata_entries: {}", map.metadata().len());
+    for key in [
+        "general.name",
+        "general.architecture",
+        "general.file_type",
+        "qwen4exp.block_count",
+        "qwen4exp.embedding_length",
+        "qwen4exp.expert_count",
+        "qwen4exp.expert_used_count",
+        "qwen4exp.attention.head_count",
+    ] {
+        if let Some(value) = map.get_metadata(key) {
+            println!("{key}: {value:?}");
+        }
+    }
+}
