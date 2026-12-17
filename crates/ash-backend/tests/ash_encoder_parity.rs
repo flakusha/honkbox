@@ -3,7 +3,9 @@
 //! `rustc --edition=2024 --test ... -o /tmp/ash_encoder_parity` compiles this
 //! file alone. Shims mirror the landed crate APIs so the real `encoder.rs`,
 //! `decoder_ops.rs` and `embedding_pool.rs` sources are included by `#[path]`
-//! with no workspace build and no Vulkan device.
+//! with no workspace build. No Vulkan device is required: the shims stay
+//! CPU-backed, and `matmul::MatMul::device()` upgrades the projection to the
+//! real device pipeline when a headless device is available.
 
 // Isolated numeric fixture: exact float/index assertions and shim APIs are intentional.
 #![allow(dead_code)]
@@ -264,12 +266,42 @@ pub mod dit {
 pub mod matmul {
     use crate::VkError;
 
-    /// CPU-backed stand-in for the device-bound pipeline: these harnesses
-    /// never dispatch on a GPU, they only need the type to compile.
-    #[derive(Debug)]
-    pub struct MatMul;
+    /// CPU oracle by default; the real device-bound pipeline when this host
+    /// has a usable headless Vulkan device (see [`MatMul::device`]).
+    pub enum MatMul {
+        Cpu,
+        #[cfg(feature = "ash-compute")]
+        Device(honkbox_ash_backend::matmul::MatMul),
+    }
 
     impl MatMul {
+        /// CPU-backed stand-in: no GPU dispatch, exact host arithmetic.
+        pub const fn cpu() -> Self {
+            Self::Cpu
+        }
+
+        /// Real device-bound pipeline, or `None` when no Vulkan environment is
+        /// usable; callers then keep the CPU shim path and skip cleanly.
+        pub fn device() -> Option<Self> {
+            #[cfg(feature = "ash-compute")]
+            {
+                use std::sync::Arc;
+
+                let device = match honkbox_ash_backend::device::VulkanDevice::headless() {
+                    Ok(device) => Arc::new(device),
+                    Err(error) => {
+                        eprintln!("skipping device matmul: no usable Vulkan environment ({error})");
+                        return None;
+                    }
+                };
+                match honkbox_ash_backend::matmul::MatMul::new(device) {
+                    Ok(matmul) => return Some(Self::Device(matmul)),
+                    Err(error) => eprintln!("skipping device matmul: {error}"),
+                }
+            }
+            None
+        }
+
         pub fn run(
             &self,
             lhs: &[f32],
@@ -278,9 +310,17 @@ pub mod matmul {
             inner: usize,
             cols: usize,
         ) -> Result<Vec<f32>, VkError> {
-            let mut out = vec![0.0; rows * cols];
-            crate::dit::block::matmul_rows(lhs, rhs, &mut out, rows, inner, cols)?;
-            Ok(out)
+            match self {
+                Self::Cpu => {
+                    let mut out = vec![0.0; rows * cols];
+                    crate::dit::block::matmul_rows(lhs, rhs, &mut out, rows, inner, cols)?;
+                    Ok(out)
+                }
+                #[cfg(feature = "ash-compute")]
+                Self::Device(matmul) => matmul
+                    .run(lhs, rhs, rows, inner, cols)
+                    .map_err(|error| VkError::Device(error.to_string())),
+            }
         }
     }
 }
@@ -917,4 +957,68 @@ fn encoder_forward_requires_admitted_geometry_and_layer_count() {
         message.contains("layer count") && message.contains("24"),
         "{message}"
     );
+}
+
+/// Absolute tolerance for the device projection: the shader accumulates f32
+/// in a different order than the host reference, while the synthetic values
+/// are O(1) - a wrong weight, head or index still moves an element by O(1).
+const GPU_TOLERANCE: f32 = 1e-3;
+
+fn assert_close_within(actual: &[f32], expected: &[f32], tolerance: f32) {
+    assert_eq!(actual.len(), expected.len(), "length mismatch");
+    for (index, (&got, &want)) in actual.iter().zip(expected).enumerate() {
+        assert!(
+            (got - want).abs() <= tolerance,
+            "element {index}: got {got}, want {want} (tolerance {tolerance})"
+        );
+    }
+}
+
+/// GPU twin of `encoder_forward_layer_matches_independent_cpu_reference`:
+/// the QKV/output projections dispatch on the real device pipeline. Skips
+/// cleanly when this host has no usable Vulkan device.
+#[test]
+fn encoder_forward_layer_gpu_matches_independent_cpu_reference() {
+    let Some(matmul) = matmul::MatMul::device() else {
+        return;
+    };
+    let geometry = tiny_geometry();
+    let tokens = 3;
+    let x: Vec<f32> = (0..tokens * geometry.width)
+        .map(|i| ((i * 11) % 17) as f32 / 5.0)
+        .collect();
+    let valid = [true, false, true];
+    let (qkv, out, pre_norm, q_norm, k_norm) = tiny_weights();
+    let weights = encoder::EncoderLayerWeights {
+        qkv: &qkv,
+        out: &out,
+        pre_norm: &pre_norm,
+        q_norm: &q_norm,
+        k_norm: &k_norm,
+    };
+    let actual = encoder::forward_layer_gpu(
+        &x,
+        &valid,
+        &geometry,
+        &weights,
+        &attention::Attention::default(),
+        &matmul,
+    )
+    .expect("gpu forward layer");
+    let expected = reference_layer(
+        &x,
+        &valid,
+        geometry.width,
+        geometry.query_heads,
+        geometry.kv_heads,
+        geometry.head_dim,
+        geometry.eps,
+        &qkv,
+        &out,
+        &pre_norm,
+        &q_norm,
+        &k_norm,
+    );
+    assert_close_within(&actual, &expected, GPU_TOLERANCE);
+    assert_eq!(actual.len(), x.len());
 }

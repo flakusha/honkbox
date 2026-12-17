@@ -3,7 +3,9 @@
 //! `rustc --edition=2024 --test crates/ash-backend/tests/ash_rerank_parity.rs
 //! -o /tmp/ash_rerank_parity` compiles this file alone. Shims mirror the
 //! landed crate APIs so the real `encoder.rs` and `rerank.rs` sources are
-//! included by `#[path]` with no workspace build and no Vulkan device. The
+//! included by `#[path]` with no workspace build. No Vulkan device is
+//! required: the shims stay CPU-backed, and `matmul::MatMul::device()` upgrades
+//! the projection to the real device pipeline when one is available. The
 //! order/text assertions mirror `crates/server/src/routes/rerank.rs`
 //! `scored_result` locally; no server module or DTO is imported.
 
@@ -13,7 +15,9 @@
 #![allow(
     clippy::cast_precision_loss,
     clippy::collapsible_if,
+    clippy::default_constructed_unit_structs,
     clippy::doc_markdown,
+    clippy::type_complexity,
     clippy::unnecessary_wraps
 )]
 
@@ -255,12 +259,42 @@ pub mod dit {
 pub mod matmul {
     use crate::VkError;
 
-    /// CPU-backed stand-in for the device-bound pipeline: these harnesses
-    /// never dispatch on a GPU, they only need the type to compile.
-    #[derive(Debug)]
-    pub struct MatMul;
+    /// CPU oracle by default; the real device-bound pipeline when this host
+    /// has a usable headless Vulkan device (see [`MatMul::device`]).
+    pub enum MatMul {
+        Cpu,
+        #[cfg(feature = "ash-compute")]
+        Device(honkbox_ash_backend::matmul::MatMul),
+    }
 
     impl MatMul {
+        /// CPU-backed stand-in: no GPU dispatch, exact host arithmetic.
+        pub const fn cpu() -> Self {
+            Self::Cpu
+        }
+
+        /// Real device-bound pipeline, or `None` when no Vulkan environment is
+        /// usable; callers then keep the CPU shim path and skip cleanly.
+        pub fn device() -> Option<Self> {
+            #[cfg(feature = "ash-compute")]
+            {
+                use std::sync::Arc;
+
+                let device = match honkbox_ash_backend::device::VulkanDevice::headless() {
+                    Ok(device) => Arc::new(device),
+                    Err(error) => {
+                        eprintln!("skipping device matmul: no usable Vulkan environment ({error})");
+                        return None;
+                    }
+                };
+                match honkbox_ash_backend::matmul::MatMul::new(device) {
+                    Ok(matmul) => return Some(Self::Device(matmul)),
+                    Err(error) => eprintln!("skipping device matmul: {error}"),
+                }
+            }
+            None
+        }
+
         pub fn run(
             &self,
             lhs: &[f32],
@@ -269,9 +303,17 @@ pub mod matmul {
             inner: usize,
             cols: usize,
         ) -> Result<Vec<f32>, VkError> {
-            let mut out = vec![0.0; rows * cols];
-            crate::dit::block::matmul_rows(lhs, rhs, &mut out, rows, inner, cols)?;
-            Ok(out)
+            match self {
+                Self::Cpu => {
+                    let mut out = vec![0.0; rows * cols];
+                    crate::dit::block::matmul_rows(lhs, rhs, &mut out, rows, inner, cols)?;
+                    Ok(out)
+                }
+                #[cfg(feature = "ash-compute")]
+                Self::Device(matmul) => matmul
+                    .run(lhs, rhs, rows, inner, cols)
+                    .map_err(|error| VkError::Device(error.to_string())),
+            }
         }
     }
 }
@@ -619,4 +661,106 @@ fn rerank_scores_a1_pooled_vector_without_request_state() {
         false,
     );
     assert_matches_wire(&second, &wire);
+}
+
+/// Admitted A1 geometry so the pooled vector stays rankable by `rerank::rank`.
+fn admitted_geometry() -> encoder::EncoderGeometry {
+    encoder::EncoderGeometry {
+        width: encoder::ADMITTED_WIDTH,
+        query_heads: encoder::ADMITTED_QUERY_HEADS,
+        kv_heads: encoder::ADMITTED_KV_HEADS,
+        head_dim: encoder::ADMITTED_WIDTH / encoder::ADMITTED_QUERY_HEADS,
+        layers: encoder::ADMITTED_LAYERS,
+        max_tokens: 512,
+        eps: 1e-5,
+    }
+}
+
+fn weight(value: usize) -> f32 {
+    ((value % 23) as f32) / 7.0 - 1.0
+}
+
+fn encoder_weights() -> (Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>) {
+    let probe = admitted_geometry();
+    let kv_dim = probe.kv_heads * probe.head_dim;
+    let qkv_len = probe.width * (probe.width + 2 * kv_dim);
+    let out_len = probe.width * probe.width;
+    (
+        (0..qkv_len).map(weight).collect(),
+        (0..out_len).map(|i| weight(i + 37)).collect(),
+        (0..probe.width)
+            .map(|i| 1.0 + weight(i + 11) * 0.1)
+            .collect(),
+        (0..probe.head_dim)
+            .map(|i| 1.0 + weight(i + 3) * 0.1)
+            .collect(),
+        (0..probe.head_dim)
+            .map(|i| 1.0 + weight(i + 5) * 0.1)
+            .collect(),
+    )
+}
+
+/// Same layer on host and device, then the same rerank head over both pooled
+/// vectors: the device projection must not change the ranking or the score
+/// beyond f32 accumulation-order noise. Skips cleanly without Vulkan.
+#[test]
+fn rerank_scores_gpu_encoded_pooled_vector_like_cpu() {
+    let Some(matmul) = matmul::MatMul::device() else {
+        return;
+    };
+    let geometry = admitted_geometry();
+    let tokens = 3;
+    let x: Vec<f32> = (0..tokens * geometry.width)
+        .map(|i| ((i * 11) % 17) as f32 / 5.0)
+        .collect();
+    let valid = [true, false, true];
+    let (qkv, out, pre_norm, q_norm, k_norm) = encoder_weights();
+    let weights = encoder::EncoderLayerWeights {
+        qkv: &qkv,
+        out: &out,
+        pre_norm: &pre_norm,
+        q_norm: &q_norm,
+        k_norm: &k_norm,
+    };
+    let cpu = encoder::forward_layer(
+        &x,
+        &valid,
+        &geometry,
+        &weights,
+        &attention::Attention::default(),
+    )
+    .expect("cpu forward layer");
+    let gpu = encoder::forward_layer_gpu(
+        &x,
+        &valid,
+        &geometry,
+        &weights,
+        &attention::Attention::default(),
+        &matmul,
+    )
+    .expect("gpu forward layer");
+    let pooled = |hidden: &[f32]| {
+        encoder::pool_embedding(
+            hidden,
+            &valid,
+            geometry.width,
+            embedding_pool::PoolMode::Mean,
+        )
+        .expect("A1 pooled vector")
+    };
+    let head = head_weights();
+    let ranked = |vector: &[f32]| {
+        rerank::rank(&[Some(vector)], &head, 0.0, encoder::DTYPE_F32, None).expect("rerank request")
+    };
+    let cpu_ranked = ranked(&pooled(&cpu));
+    let gpu_ranked = ranked(&pooled(&gpu));
+    assert_eq!(cpu_ranked.len(), 1);
+    assert_eq!(gpu_ranked.len(), 1);
+    assert_eq!(cpu_ranked[0].index, gpu_ranked[0].index);
+    assert!(
+        (cpu_ranked[0].score - gpu_ranked[0].score).abs() <= 1e-3,
+        "score drift: cpu {}, gpu {}",
+        cpu_ranked[0].score,
+        gpu_ranked[0].score
+    );
 }
