@@ -391,6 +391,26 @@ fn gc_ignores_fresh_publish_staging_dirs() {
     fs::remove_dir_all(&root).ok();
 }
 
+/// Stale crash-orphan `ocr-tesseract/<job-id>/` dirs are swept by age;
+/// fresh dirs and non-dir entries are left alone.
+#[test]
+fn gc_sweeps_stale_ocr_work_dirs() {
+    let root = fresh_root("ocr-gc");
+    let old = root.join("job-old");
+    let fresh = root.join("job-fresh");
+    fs::create_dir_all(&old).expect("old dir");
+    fs::create_dir_all(&fresh).expect("fresh dir");
+    fs::write(old.join("page.png"), b"x").expect("old file");
+    fs::write(fresh.join("page.png"), b"x").expect("fresh file");
+    fs::write(root.join("stray.txt"), b"x").expect("stray file");
+    backdate(&old.join("page.png"), 7200);
+    sweep_stale_ocr_work_dirs_in(&root, Duration::from_secs(60), SystemTime::now());
+    assert!(!old.exists(), "stale crash-orphan dir removed");
+    assert!(fresh.exists(), "fresh dir kept");
+    assert!(root.join("stray.txt").exists(), "non-dir entry left alone");
+    fs::remove_dir_all(&root).ok();
+}
+
 /// F5: the artifact is committed before its sidecar. Forcing the
 /// artifact commit to fail (its target path is a directory) must leave
 /// NO sidecar behind — under the old request.json-first order a

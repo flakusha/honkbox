@@ -1435,6 +1435,11 @@ pub fn gc_jobs(jobs_root: Option<&Path>, max_age: Duration, max_bytes: u64) {
         }
     }
     sweep_stale_temp_pngs(max_age, SystemTime::now());
+    sweep_stale_ocr_work_dirs_in(
+        &honkbox_residency::tmp_root().join("ocr-tesseract"),
+        max_age,
+        SystemTime::now(),
+    );
 }
 
 /// GC one jobs root (split out for tests): sweep stray root-level `*.part`
@@ -1522,6 +1527,35 @@ fn sweep_parts_in(dir: &Path) {
                 debug!("gc: swept stray part file {}", path.display());
                 note_gc_reclaim(GcReason::PartSweep, bytes);
             }
+        }
+    }
+}
+
+/// Remove stale orphan `ocr-tesseract/<job-id>/` work dirs left behind when
+/// the process died before `WorkDir`'s Drop ran. Only directories directly
+/// under `ocr_root` are removed; files are ignored. Never touches anything
+/// outside `ocr_root`.
+fn sweep_stale_ocr_work_dirs_in(ocr_root: &Path, max_age: Duration, now: SystemTime) {
+    let Ok(entries) = fs::read_dir(ocr_root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !entry.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
+        let (mtime, size) = dir_stats(&path);
+        if now.duration_since(mtime).unwrap_or(Duration::ZERO) <= max_age {
+            continue;
+        }
+        if let Err(e) = fs::remove_dir_all(&path) {
+            warn!(
+                "gc: cannot remove stale ocr work dir {}: {e}",
+                path.display()
+            );
+        } else {
+            debug!("gc: swept stale ocr work dir {}", path.display());
+            note_gc_reclaim(GcReason::TempSweep, size);
         }
     }
 }

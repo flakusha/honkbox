@@ -39,7 +39,8 @@ pub(crate) fn host_supported() -> bool {
 
 /// The deterministic per-job work dir under the honkbox tmp bucket
 /// (`<tmp>/honkbox/ocr-tesseract/<job id>`): the page PNG is named by the
-/// job id, so a retry reuses the same place. Never age-swept.
+/// job id, so a retry reuses the same place. Removed on `WorkDir` Drop;
+/// stale crash-orphan dirs are swept by `jobs::gc_jobs`.
 pub(crate) fn work_dir(job_id: &str) -> PathBuf {
     honkbox_residency::tmp_root()
         .join("ocr-tesseract")
