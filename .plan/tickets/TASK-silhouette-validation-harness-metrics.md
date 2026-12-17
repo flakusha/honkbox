@@ -5,7 +5,7 @@
 
 <!-- markdownlint-disable MD013 MD034 -->
 
-Status: in-progress (2026-12-17; all acceptance boxes verified by scoped gates, full `bun run test:server` not run)
+Status: done (2026-12-17; all acceptance boxes verified by scoped gates; downloads capability test drift fixed, `cargo test --locked -p honkbox-server --test capabilities downloads_capability_rows_are_honest` EXIT 0; full `bun run test:server` not run)
 - Verified: `cargo fmt --all -- --check` EXIT 0; `cargo check --locked -p honkbox-server --all-targets` EXIT 0; `cargo clippy --locked -p honkbox-server --all-targets -- -D warnings` EXIT 0; `cargo test --locked -p honkbox-server --test silhouette_metrics` EXIT 0 (11 passed / 0 failed, post-review contract fixes). Original `--bin honkbox silhouette` does not reach this test-only `#[path]` module.
 Priority: P2
 Epic: epic-model-feedback

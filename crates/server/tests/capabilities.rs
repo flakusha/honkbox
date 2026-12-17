@@ -1659,7 +1659,7 @@ async fn downloads_capability_rows_are_honest() {
         .collect();
     assert_eq!(
         by_provider.len(),
-        5,
+        6,
         "every DownloadProvider variant has a row"
     );
 
@@ -1678,6 +1678,12 @@ async fn downloads_capability_rows_are_honest() {
     assert_eq!(polyhaven["implemented"], json!(true));
     assert_eq!(polyhaven["integrity"], json!("none"));
     assert_eq!(polyhaven["resume"], json!(true));
+
+    let github_release = by_provider["github_release"];
+    assert_eq!(github_release["implemented"], json!(true));
+    assert_eq!(github_release["integrity"], json!("digest"));
+    assert_eq!(github_release["resume"], json!(true));
+    assert_eq!(github_release["rate_limit_policy"], json!("none"));
 
     for reserved in ["comfyui_node", "llama_server"] {
         let row = by_provider[reserved];

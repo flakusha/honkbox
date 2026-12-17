@@ -1,0 +1,11 @@
+# Byte-stable text: patches carry diff context that must match the vendor
+# sources exactly (1200-audio-cpp-sys is intentionally CRLF), so git must
+# never normalize their line endings on commit or checkout.
+*.patch -text
+vendor_patches/** -text
+
+# Scripts and hooks must stay LF everywhere: CRLF checkouts break `#!/bin/sh`
+# shebangs and byte-level script tests on Windows.
+*.sh text eol=lf
+.githooks/** text eol=lf
+scripts/** text eol=lf
