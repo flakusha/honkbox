@@ -144,6 +144,7 @@ pub(super) fn dense_weights(geometry: &Qwen4Geometry) -> Qwen4DenseWeights {
                 hc_attn: hc_weights(geometry, 31 + index as u64 * 4, true),
                 hc_ffn: hc_weights(geometry, 33 + index as u64 * 4, true),
                 gdn: (!qsa).then(|| gdn_weights(geometry)),
+                gdn_dims: (!qsa).then(|| GdnDims::from_geometry(&geometry.hybrid_geometry())),
                 attention: qsa.then(|| attention_weights(geometry)),
                 indexer: qsa.then(|| indexer_weights(geometry)),
                 ffn: Qwen4FfnWeights::Dense(expert(geometry, 41 + index as u64)),

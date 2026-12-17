@@ -139,7 +139,7 @@ fn layer_inputs(layer: &Qwen4GdnLayer, x: &[f32], tokens: usize, eps: f32) -> Sc
     let head_dim = layer.head_dim;
     let k_heads = layer.k_heads;
     let v_heads = layer.v_heads;
-    let kernel = layer.kernel;
+    let kernel = layer.conv.len() / (2 * k_heads * head_dim + v_heads * head_dim);
     let key_dim = k_heads * head_dim;
     let value_dim = v_heads * head_dim;
     let conv_dim = 2 * key_dim + value_dim;
@@ -214,9 +214,10 @@ fn qwen4_real_gdn_layer_gpu_matches_host() {
     let head_dim = layer.head_dim;
     let v_heads = layer.v_heads;
     let eps = float(&map, path, "attention.layer_norm_rms_epsilon").expect("eps");
+    let kernel = layer.conv.len() / (2 * layer.k_heads * head_dim + v_heads * head_dim);
     println!(
         "layer 0: hidden {} k_heads {} v_heads {} head_dim {} kernel {}",
-        layer.hidden, layer.k_heads, v_heads, head_dim, layer.kernel
+        layer.hidden, layer.k_heads, v_heads, head_dim, kernel
     );
 
     let device = match VulkanDevice::headless() {

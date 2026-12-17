@@ -859,7 +859,7 @@ struct GdnProjections {
     alpha: Vec<f32>,
 }
 
-fn validate_gdn_weights(
+pub(crate) fn validate_gdn_weights(
     geometry: &Qwen35Geometry,
     dims: &GdnDims,
     weights: &Qwen35GdnWeights,

@@ -38,8 +38,8 @@ pub mod qsa;
 
 use crate::llm::qwen35::ResidentWeights;
 use crate::llm::qwen35::{
-    DecoderOps, Qwen35AttentionWeights, Qwen35GdnState, Qwen35GdnWeights, Qwen35Geometry,
-    gdn_decode, gdn_decode_gpu, gdn_prefill, gdn_prefill_gpu, swiglu_with,
+    DecoderOps, GdnDims, Qwen35AttentionWeights, Qwen35GdnState, Qwen35GdnWeights, Qwen35Geometry,
+    gdn_decode_device_dims, gdn_prefill_device_dims, swiglu_with, validate_gdn_weights,
 };
 use crate::llm::state::check_cancel;
 use crate::matmul::MatMul;
@@ -914,6 +914,8 @@ pub struct Qwen4LayerWeights {
     pub hc_ffn: Qwen4HyperConnectionWeights,
     /// Gated DeltaNet branch; exactly one hybrid branch must be present.
     pub gdn: Option<Qwen35GdnWeights>,
+    /// Key/value head layout of the GDN branch, when present.
+    pub gdn_dims: Option<GdnDims>,
     /// QSA attention branch; exactly one hybrid branch must be present.
     pub attention: Option<Qwen35AttentionWeights>,
     /// QSA indexer projections; present exactly on QSA layers.
@@ -1037,6 +1039,15 @@ pub(super) fn validate_layer(
     }
     if let Some(indexer) = &layer.indexer {
         indexer.validate(geometry)?;
+    }
+    if let Some(gdn) = &layer.gdn {
+        let dims = layer
+            .gdn_dims
+            .as_ref()
+            .ok_or_else(|| invalid(&tag, "GDN branch is missing its head layout"))?;
+        validate_gdn_weights(&geometry.hybrid_geometry(), dims, gdn)?;
+    } else if layer.gdn_dims.is_some() {
+        return Err(invalid(&tag, "head layout without a GDN branch"));
     }
     validate_hc(geometry, &layer.hc_attn, &format!("{tag}.hc_attn"))?;
     validate_hc(geometry, &layer.hc_ffn, &format!("{tag}.hc_ffn"))?;
@@ -1289,10 +1300,12 @@ fn prefill_with(
         add_ple_prefill(&mut streams, tokens, &layer, geometry)?;
         let (mixed, inject) = hc_pre_rows(&streams, rows, geometry, &layer.hc_attn)?;
         let delta = match (&layer.gdn, &layer.attention) {
-            (Some(gdn), None) => match matmul {
-                Some(matmul) => gdn_prefill_gpu(&mixed, valid, &hybrid, gdn, matmul)?.0,
-                None => gdn_prefill(&mixed, valid, &hybrid, gdn)?.0,
-            },
+            (Some(gdn), None) => {
+                let dims = layer
+                    .gdn_dims
+                    .ok_or_else(|| invalid("layer", "missing GDN head layout"))?;
+                gdn_prefill_device_dims(&mixed, valid, &hybrid, gdn, dims, ops)?.0
+            }
             (None, Some(attention)) => {
                 let indexer = layer
                     .indexer
@@ -1392,7 +1405,11 @@ impl Qwen4State {
         for index in 0..weights.layers.len() {
             let state = match weights.layers.kind(index)? {
                 Qwen4BlockKind::GatedDeltaNet => {
-                    Qwen4LayerState::Gdn(Qwen35GdnState::new(&hybrid)?)
+                    let dims = weights
+                        .layers
+                        .gdn_dims(index)?
+                        .ok_or_else(|| invalid("layers", "missing GDN head layout"))?;
+                    Qwen4LayerState::Gdn(Qwen35GdnState::new_dims(&hybrid, &dims)?)
                 }
                 Qwen4BlockKind::Qsa => Qwen4LayerState::Qsa(QsaState::new(geometry)?),
             };
@@ -1583,18 +1600,21 @@ impl Qwen4State {
                     }
                     let mixed = hyper_connection_pre(&streams, geometry, &layer.hc_attn)?;
                     let delta = match (&mut self.layers[index], &layer.gdn, &layer.attention) {
-                        (Qwen4LayerState::Gdn(state), Some(gdn), None) => match matmul {
-                            Some(matmul) => gdn_decode_gpu(
+                        (Qwen4LayerState::Gdn(state), Some(gdn), None) => {
+                            let dims = layer
+                                .gdn_dims
+                                .ok_or_else(|| invalid("layers", "missing GDN head layout"))?;
+                            gdn_decode_device_dims(
                                 state,
                                 &mixed.mixed,
                                 true,
                                 &hybrid,
                                 gdn,
-                                matmul,
+                                dims,
+                                ops,
                                 cancel,
-                            )?,
-                            None => gdn_decode(state, &mixed.mixed, true, &hybrid, gdn, cancel)?,
-                        },
+                            )?
+                        }
                         (Qwen4LayerState::Qsa(state), None, Some(attention)) => {
                             let indexer = layer
                                 .indexer

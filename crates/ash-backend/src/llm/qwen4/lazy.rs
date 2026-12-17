@@ -14,12 +14,13 @@ use super::Qwen4Geometry;
 use super::Qwen4LayerWeights;
 use super::invalid;
 use super::loader::{
-    attention_layer, ffn_layer, gdn_layer, geometry, hc_mixer, indexer_layer, matrix, ple_spec,
-    tensor, values,
+    attention_layer, ffn_layer, gdn_dims, gdn_layer, geometry, hc_mixer, indexer_layer, matrix,
+    ple_spec, tensor, values,
 };
 use super::ple::{PleGeometry, PleTable, PleWeights};
 use crate::VkError;
 use crate::checkpoint::GgufMap;
+use crate::llm::qwen35::GdnDims;
 use honkbox_llm_worker::LlmError;
 use std::ops::{Deref, Index, IndexMut};
 use std::path::{Path, PathBuf};
@@ -107,6 +108,7 @@ pub struct Qwen4LazyStore {
     shards: Shards,
     geometry: Qwen4Geometry,
     ple: Option<(usize, PleGeometry)>,
+    gdn_dims: Option<GdnDims>,
     vocab: usize,
 }
 
@@ -137,10 +139,12 @@ impl Qwen4LazyStore {
             .map_err(|error| load_error(primary, error))?;
         let vocab = tensor(primary, map, "token_embd.weight")?.shape[1];
         let ple = ple_spec(primary, map, &geometry)?;
+        let gdn_dims = gdn_dims(primary, map)?;
         Ok(Self {
             shards,
             geometry,
             ple,
+            gdn_dims,
             vocab,
         })
     }
@@ -197,12 +201,17 @@ impl Qwen4LazyStore {
             .shards
             .find(&format!("{prefix}hc_attn_norm.weight"))
             .ok_or_else(|| load_error(primary, format!("no shard holds block {index}")))?;
+        let (gdn, gdn_dims) = if qsa {
+            (None, None)
+        } else {
+            let (gdn, dims) = gdn_layer(path, map, index, &self.geometry.hybrid_geometry())?;
+            (Some(gdn), Some(dims))
+        };
         Ok(Qwen4LayerWeights {
             hc_attn: hc_mixer(path, map, &format!("{prefix}hc_attn"), &self.geometry, true)?,
             hc_ffn: hc_mixer(path, map, &format!("{prefix}hc_ffn"), &self.geometry, true)?,
-            gdn: (!qsa)
-                .then(|| gdn_layer(path, map, index, &self.geometry.hybrid_geometry()))
-                .transpose()?,
+            gdn,
+            gdn_dims,
             attention: qsa
                 .then(|| attention_layer(path, map, index, &self.geometry))
                 .transpose()?,
@@ -305,6 +314,18 @@ impl Layers {
                 Ok(store.geometry.layer_kind(index))
             }
             Self::Lazy(_) => Err(invalid("layers", "index out of range")),
+        }
+    }
+
+    /// GDN head layout of one block, without materializing a lazy block.
+    ///
+    /// # Errors
+    ///
+    /// A resident block that lost its head layout.
+    pub fn gdn_dims(&self, index: usize) -> Result<Option<GdnDims>, VkError> {
+        match self {
+            Self::Resident(layers) => Ok(layers.get(index).and_then(|layer| layer.gdn_dims)),
+            Self::Lazy(store) => Ok(store.gdn_dims),
         }
     }
 

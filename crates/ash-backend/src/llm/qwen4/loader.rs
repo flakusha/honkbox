@@ -37,7 +37,6 @@ use crate::llm::qwen4::{
     mtp::{DEFAULT_MTP_ROPE_THETA, MtpWeights},
     ple::{PleGeometry, PleTable, PleWeights},
 };
-#[cfg(test)]
 use crate::llm::qwen35::GdnDims;
 use crate::llm::qwen35::loader::Qwen35Tokenizer;
 use crate::llm::qwen35::{Qwen35AttentionWeights, Qwen35GdnWeights, Qwen35Geometry};
@@ -277,7 +276,13 @@ pub(super) fn gdn_layer(
     map: &GgufMap,
     index: usize,
     geometry: &Qwen35Geometry,
-) -> Result<Qwen35GdnWeights, LlmError> {
+) -> Result<(Qwen35GdnWeights, GdnDims), LlmError> {
+    if map
+        .get(&format!("blk.{index}.attn_qkv_gate.weight"))
+        .is_some()
+    {
+        return gdn_layer_weights(path, map, index);
+    }
     let hidden = geometry.hidden;
     let channels = 3 * hidden;
     let conv_bias = match map.get(&format!("blk.{index}.ssm_conv1d.bias")) {
@@ -289,58 +294,74 @@ pub(super) fn gdn_layer(
         )?,
         None => vec![0.0; channels],
     };
-    Ok(Qwen35GdnWeights {
-        qkv: matrix(
-            path,
-            map,
-            &format!("blk.{index}.ssm_qkv.weight"),
-            hidden,
-            channels,
-        )?,
-        conv: values(
-            path,
-            map,
-            &format!("blk.{index}.ssm_conv1d.weight"),
-            &[geometry.gdn_kernel, channels],
-        )?,
-        conv_bias,
-        gate: matrix(
-            path,
-            map,
-            &format!("blk.{index}.ssm_gate.weight"),
-            hidden,
-            hidden,
-        )?,
-        beta: matrix(
-            path,
-            map,
-            &format!("blk.{index}.ssm_beta.weight"),
-            hidden,
-            hidden,
-        )?,
-        alpha: matrix(
-            path,
-            map,
-            &format!("blk.{index}.ssm_alpha.weight"),
-            hidden,
-            hidden,
-        )?,
-        a: values(path, map, &format!("blk.{index}.ssm_a"), &[geometry.heads])?,
-        dt: values(
-            path,
-            map,
-            &format!("blk.{index}.ssm_dt.bias"),
-            &[geometry.heads],
-        )?,
-        out: matrix(
-            path,
-            map,
-            &format!("blk.{index}.ssm_out.weight"),
-            hidden,
-            hidden,
-        )?,
-        norm: Vec::new(),
-    })
+    Ok((
+        Qwen35GdnWeights {
+            qkv: matrix(
+                path,
+                map,
+                &format!("blk.{index}.ssm_qkv.weight"),
+                hidden,
+                channels,
+            )?,
+            conv: values(
+                path,
+                map,
+                &format!("blk.{index}.ssm_conv1d.weight"),
+                &[geometry.gdn_kernel, channels],
+            )?,
+            conv_bias,
+            gate: matrix(
+                path,
+                map,
+                &format!("blk.{index}.ssm_gate.weight"),
+                hidden,
+                hidden,
+            )?,
+            beta: matrix(
+                path,
+                map,
+                &format!("blk.{index}.ssm_beta.weight"),
+                hidden,
+                hidden,
+            )?,
+            alpha: matrix(
+                path,
+                map,
+                &format!("blk.{index}.ssm_alpha.weight"),
+                hidden,
+                hidden,
+            )?,
+            a: values(path, map, &format!("blk.{index}.ssm_a"), &[geometry.heads])?,
+            dt: values(
+                path,
+                map,
+                &format!("blk.{index}.ssm_dt.bias"),
+                &[geometry.heads],
+            )?,
+            out: matrix(
+                path,
+                map,
+                &format!("blk.{index}.ssm_out.weight"),
+                hidden,
+                hidden,
+            )?,
+            norm: Vec::new(),
+        },
+        GdnDims::from_geometry(geometry),
+    ))
+}
+
+/// GDN head layout from `ssm.*` metadata, when the file carries it.
+pub(super) fn gdn_dims(path: &Path, map: &GgufMap) -> Result<Option<GdnDims>, LlmError> {
+    let Some(head_dim) = optional_uint(map, path, "ssm.state_size")? else {
+        return Ok(None);
+    };
+    Ok(Some(GdnDims {
+        key_heads: uint(map, path, "ssm.group_count")?,
+        value_heads: uint(map, path, "ssm.time_step_rank")?,
+        key_head_dim: head_dim,
+        value_head_dim: head_dim,
+    }))
 }
 
 /// One real Qwen4 GDN layer in the reference (`qwen4exp`) layout.
@@ -348,13 +369,11 @@ pub(super) fn gdn_layer(
 /// Qwen4 GDN uses 16 key heads and 32 value heads of width 128, merged
 /// `attn_qkv_gate` / `ssm_beta_alpha` projections and a gated RMS norm, so it
 /// does not fit [`Qwen35GdnWeights`]. The real-model probe is its only user.
-#[cfg(test)]
 pub(crate) struct Qwen4GdnLayer {
     pub hidden: usize,
     pub k_heads: usize,
     pub v_heads: usize,
     pub head_dim: usize,
-    pub kernel: usize,
     /// `[hidden, 2*key_dim + value_dim + value_dim]`: qkv rows then the z gate.
     pub qkv_gate: Vec<f32>,
     /// `[kernel, 2*key_dim + value_dim]` depthwise convolution.
@@ -370,16 +389,18 @@ pub(crate) struct Qwen4GdnLayer {
 }
 
 /// Load one real Qwen4 GDN layer without touching the rest of the model.
-#[cfg(test)]
 pub(crate) fn gdn_layer_real(
     path: &Path,
     map: &GgufMap,
     index: usize,
 ) -> Result<Qwen4GdnLayer, LlmError> {
     let hidden = uint(map, path, "embedding_length")?;
-    let head_dim = uint(map, path, "ssm.state_size")?;
-    let k_heads = uint(map, path, "ssm.group_count")?;
-    let v_heads = uint(map, path, "ssm.time_step_rank")?;
+    let Some(dims) = gdn_dims(path, map)? else {
+        return Err(missing(path, "ssm.state_size"));
+    };
+    let head_dim = dims.key_head_dim;
+    let k_heads = dims.key_heads;
+    let v_heads = dims.value_heads;
     let kernel = uint(map, path, "ssm.conv_kernel")?;
     let key_dim = k_heads * head_dim;
     let value_dim = v_heads * head_dim;
@@ -389,7 +410,6 @@ pub(crate) fn gdn_layer_real(
         k_heads,
         v_heads,
         head_dim,
-        kernel,
         qkv_gate: matrix(
             path,
             map,
@@ -445,7 +465,6 @@ fn columns(matrix: &[f32], rows: usize, wide: usize, start: usize, width: usize)
 /// and `ssm_beta_alpha` rows carry `beta` then `alpha`, one entry per value
 /// head. The per-head state is `[key_head_dim, value_head_dim]` and every
 /// value head reads key head `value_head % key_heads`.
-#[cfg(test)]
 pub(crate) fn gdn_layer_weights(
     path: &Path,
     map: &GgufMap,
@@ -918,6 +937,7 @@ fn mtp_layer(
             hc_attn: hc_mixer(path, map, &format!("{prefix}hc_attn"), geometry, true)?,
             hc_ffn: hc_mixer(path, map, &format!("{prefix}hc_ffn"), geometry, true)?,
             gdn: None,
+            gdn_dims: None,
             attention: Some(attention_layer(path, map, index, geometry)?),
             indexer: Some(indexer_layer(path, map, index, geometry)?),
             ffn: ffn_layer(path, map, index, geometry, false)?,
@@ -1047,12 +1067,17 @@ pub fn load(path: &Path) -> Result<Qwen4Model, LlmError> {
     for index in 0..geometry.layers {
         let qsa = geometry.layer_kind(index) == Qwen4BlockKind::Qsa;
         let prefix = format!("blk.{index}.");
+        let (gdn, gdn_dims) = if qsa {
+            (None, None)
+        } else {
+            let (gdn, dims) = gdn_layer(path, &map, index, &geometry.hybrid_geometry())?;
+            (Some(gdn), Some(dims))
+        };
         layers.push(Qwen4LayerWeights {
             hc_attn: hc_mixer(path, &map, &format!("{prefix}hc_attn"), &geometry, true)?,
             hc_ffn: hc_mixer(path, &map, &format!("{prefix}hc_ffn"), &geometry, true)?,
-            gdn: (!qsa)
-                .then(|| gdn_layer(path, &map, index, &geometry.hybrid_geometry()))
-                .transpose()?,
+            gdn,
+            gdn_dims,
             attention: qsa
                 .then(|| attention_layer(path, &map, index, &geometry))
                 .transpose()?,

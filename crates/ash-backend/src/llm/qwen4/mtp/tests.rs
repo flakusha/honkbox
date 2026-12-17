@@ -25,6 +25,7 @@ fn mtp_weights(geometry: &Qwen4Geometry) -> MtpWeights {
             hc_attn: hc_weights(geometry, 73, true),
             hc_ffn: hc_weights(geometry, 75, true),
             gdn: None,
+            gdn_dims: None,
             attention: Some(attention_weights(geometry)),
             indexer: Some(indexer_weights(geometry)),
             ffn: Qwen4FfnWeights::Dense(expert(geometry, 77)),
