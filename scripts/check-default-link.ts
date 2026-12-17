@@ -28,7 +28,7 @@ interface CrateTests {
 }
 
 /** Body of a single `[header]` TOML table, without dependencies. */
-function section(src: string, header: string): string {
+export function section(src: string, header: string): string {
   let active = false;
   const out: string[] = [];
   for (const line of src.split("\n")) {
@@ -44,7 +44,7 @@ function section(src: string, header: string): string {
   return out.join("\n");
 }
 
-function explicitTests(src: string): string[] {
+export function explicitTests(src: string): string[] {
   const names: string[] = [];
   let active = false;
   for (const line of src.split("\n")) {
@@ -130,7 +130,7 @@ async function tee(
   return text;
 }
 
-function duplicateSymbols(log: string): string[] {
+export function duplicateSymbols(log: string): string[] {
   const names = new Set<string>();
   const patterns = [
     /duplicate symbol:\s*([A-Za-z_][A-Za-z0-9_.$@]*)/g, // rust-lld / lld
@@ -145,77 +145,85 @@ function duplicateSymbols(log: string): string[] {
   return [...names].sort();
 }
 
-const { dryRun } = runCli(
-  object({ dryRun: option("--dry-run") }),
-  { programName: "bun scripts/check-default-link.ts", errorExitCode: 2 },
-);
-
-const crates = discover();
-if (crates.length === 0) {
-  console.error("honkbox default-link: no workspace crates discovered — manifest parser is broken");
-  process.exit(1);
-}
-
-const total = crates.reduce((sum, crate) => sum + crate.tests.length, 0);
-console.log("Default-feature test binaries from Cargo.toml:");
-for (const crate of crates) {
-  console.log(`  ${crate.package}: ${crate.tests.length > 0 ? crate.tests.join(", ") : "(none)"}`);
-}
-
-console.log(`${total} test binaries across ${crates.length} workspace crates`);
-if (dryRun) {
-  console.log(`[dry-run] CARGO_TARGET_DIR=${TARGET_DIR} cargo ${CARGO_ARGS.join(" ")}`);
-  process.exit(0);
-}
-
-console.log(`Linking with CARGO_TARGET_DIR=${TARGET_DIR}: cargo ${CARGO_ARGS.join(" ")}`);
-const proc = Bun.spawn(["cargo", ...CARGO_ARGS], {
-  cwd: ROOT,
-  env: { ...process.env, CARGO_TARGET_DIR: TARGET_DIR },
-  stdout: "pipe",
-  stderr: "pipe",
-});
-
-const [stdout, stderr] = await Promise.all([
-  tee(proc.stdout, (piece) => process.stdout.write(piece)),
-  tee(proc.stderr, (piece) => process.stderr.write(piece)),
-]);
-
-const code = await proc.exited;
-const symbols = duplicateSymbols(`${stdout}\n${stderr}`);
-if (symbols.length > 0) {
-  const ggml = symbols.filter((symbol) => symbol.toLowerCase().includes("ggml"));
-  const other = symbols.filter((symbol) => !symbol.toLowerCase().includes("ggml"));
-  console.error(
-    `\n${symbols.length} duplicate symbol(s) while linking default-feature test binaries:`,
+async function main(): Promise<void> {
+  const { dryRun } = runCli(
+    object({ dryRun: option("--dry-run") }),
+    { programName: "bun scripts/check-default-link.ts", errorExitCode: 2 },
   );
 
-  if (ggml.length > 0) {
-    console.error(`Named ggml duplicates (${ggml.length}):`);
-    for (const symbol of ggml) console.error(`  ${symbol}`);
+  const crates = discover();
+  if (crates.length === 0) {
     console.error(
-      "\nCause: overlapping C/C++ archives (llama.cpp / sd.cpp / whisper.cpp ggml) export the same strong symbols into one test binary.",
+      "honkbox default-link: no workspace crates discovered — manifest parser is broken",
     );
+    process.exit(1);
+  }
 
-    console.error(
-      "Fix: localize/hide the secondary ggml copies (visibility/version script or unique prefixes). Do not mask it with --allow-multiple-definition: that hides incompatible ABIs.",
+  const total = crates.reduce((sum, crate) => sum + crate.tests.length, 0);
+  console.log("Default-feature test binaries from Cargo.toml:");
+  for (const crate of crates) {
+    console.log(
+      `  ${crate.package}: ${crate.tests.length > 0 ? crate.tests.join(", ") : "(none)"}`,
     );
   }
 
-  if (other.length > 0) {
-    console.error(`Other duplicate symbols (${other.length}):`);
-    for (const symbol of other) console.error(`  ${symbol}`);
+  console.log(`${total} test binaries across ${crates.length} workspace crates`);
+  if (dryRun) {
+    console.log(`[dry-run] CARGO_TARGET_DIR=${TARGET_DIR} cargo ${CARGO_ARGS.join(" ")}`);
+    process.exit(0);
   }
 
-  console.error(`Target dir: ${TARGET_DIR}; rerun: bun scripts/check-default-link.ts`);
-  process.exit(1);
+  console.log(`Linking with CARGO_TARGET_DIR=${TARGET_DIR}: cargo ${CARGO_ARGS.join(" ")}`);
+  const proc = Bun.spawn(["cargo", ...CARGO_ARGS], {
+    cwd: ROOT,
+    env: { ...process.env, CARGO_TARGET_DIR: TARGET_DIR },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+
+  const [stdout, stderr] = await Promise.all([
+    tee(proc.stdout, (piece) => process.stdout.write(piece)),
+    tee(proc.stderr, (piece) => process.stderr.write(piece)),
+  ]);
+
+  const code = await proc.exited;
+  const symbols = duplicateSymbols(`${stdout}\n${stderr}`);
+  if (symbols.length > 0) {
+    const ggml = symbols.filter((symbol) => symbol.toLowerCase().includes("ggml"));
+    const other = symbols.filter((symbol) => !symbol.toLowerCase().includes("ggml"));
+    console.error(
+      `\n${symbols.length} duplicate symbol(s) while linking default-feature test binaries:`,
+    );
+
+    if (ggml.length > 0) {
+      console.error(`Named ggml duplicates (${ggml.length}):`);
+      for (const symbol of ggml) console.error(`  ${symbol}`);
+      console.error(
+        "\nCause: overlapping C/C++ archives (llama.cpp / sd.cpp / whisper.cpp ggml) export the same strong symbols into one test binary.",
+      );
+
+      console.error(
+        "Fix: localize/hide the secondary ggml copies (visibility/version script or unique prefixes). Do not mask it with --allow-multiple-definition: that hides incompatible ABIs.",
+      );
+    }
+
+    if (other.length > 0) {
+      console.error(`Other duplicate symbols (${other.length}):`);
+      for (const symbol of other) console.error(`  ${symbol}`);
+    }
+
+    console.error(`Target dir: ${TARGET_DIR}; rerun: bun scripts/check-default-link.ts`);
+    process.exit(1);
+  }
+
+  if (code !== 0) {
+    const tail = `${stdout}\n${stderr}`.split("\n").filter((line) => line.length < 400).slice(-40);
+    console.error(`\ncargo test --no-run failed (exit ${code}) with no named duplicate symbols:`);
+    for (const line of tail) console.error(`  ${line}`);
+    process.exit(code ?? 1);
+  }
+
+  console.log("OK: default-feature test binaries link without duplicate symbols");
 }
 
-if (code !== 0) {
-  const tail = `${stdout}\n${stderr}`.split("\n").filter((line) => line.length < 400).slice(-40);
-  console.error(`\ncargo test --no-run failed (exit ${code}) with no named duplicate symbols:`);
-  for (const line of tail) console.error(`  ${line}`);
-  process.exit(code ?? 1);
-}
-
-console.log("OK: default-feature test binaries link without duplicate symbols");
+if (import.meta.main) await main();
