@@ -29,8 +29,7 @@
 //!
 //! Metrics: `honkbox_download_bytes_total{kind}` +
 //! `honkbox_download_failures_total{kind}` are owned here as `AtomicU64`
-//! grids and appended to `/metrics` by `exposition` (the `metrics.rs`
-//! module stays untouched — a peer worker owns it this round).
+//! grids and appended to `/metrics` by `exposition`.
 //!
 //! Startup: stale `*.part` files are left in place (resume picks them up on
 //! the next pull); only their count is logged. No automatic model eviction.

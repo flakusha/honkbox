@@ -430,7 +430,9 @@ pub(crate) fn capabilities_document(config: &super::AppConfig) -> Capabilities {
             // everything else) — the flag is the same backend truth, so the
             // document and the admission gate cannot drift.
             vae_clip: sd_facts.sd_cpp_fallback,
-            // No video job class exists; the FEAT ticket pins this `false`.
+            // No video generation route exists yet (the job class in
+            // `jobs_registry::video_jobs` is route-less); the FEAT
+            // ticket pins this `false`.
             video: false,
             // System-one decision endpoint: true exactly when the stub
             // pipeline serves canned decisions (no swap manager owns chat),
