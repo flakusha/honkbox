@@ -17,14 +17,19 @@
 )]
 #![allow(clippy::too_many_lines)] // one fixture writer plus the contract table
 
+use honkbox_ash_backend::checkpoint::GgufMap;
+use honkbox_ash_backend::device::VulkanDevice;
+use honkbox_ash_backend::llm::AshLlmPipeline;
 use honkbox_ash_backend::llm::qwen4::loader::{self, Qwen4Model};
 use honkbox_ash_backend::llm::qwen4::qsa::QsaGeometry;
 use honkbox_ash_backend::llm::qwen4::{
     MropeSections, Qwen4BlockKind, Qwen4FfnWeights, Qwen4State, prefill, project_logits,
 };
-use honkbox_llm_worker::{LlmError, RequestCancel};
+use honkbox_ash_backend::llm::qwen35::loader::{TOKENIZER_ASSET_KEY, TOKENIZER_METADATA_KEY};
+use honkbox_llm_worker::{ChatMessage, ChatRequest, LlmError, LlmPipeline, RequestCancel, Role};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const HIDDEN: usize = 8;
@@ -36,7 +41,18 @@ const CONTEXT: usize = 64;
 const ROTARY: usize = 4;
 const THETA: f32 = 10_000_000.0;
 const KERNEL: usize = 4;
-const VOCAB: usize = 5;
+
+const SPECIALS: [&str; 7] = [
+    "<|eos|>",
+    "<|system_start|>",
+    "<|system_end|>",
+    "<|user_start|>",
+    "<|user_end|>",
+    "<|assistant_start|>",
+    "<|assistant_end|>",
+];
+const WORDS: [&str; 10] = ["h", "e", "l", "o", " ", "w", "r", "d", "!", "a"];
+const VOCAB: usize = SPECIALS.len() + WORDS.len();
 const INDEXER_HEADS: usize = 1;
 const INDEXER_HEAD_DIM: usize = 4;
 
@@ -190,6 +206,8 @@ struct Fixture {
     moe_layer: Option<usize>,
     experts: usize,
     architecture: &'static str,
+    /// Drop the tokenizer bundle keys.
+    without_tokenizer: bool,
 }
 
 impl Default for Fixture {
@@ -205,10 +223,38 @@ impl Default for Fixture {
             moe_layer: None,
             experts: 2,
             architecture: "qwen4exp",
+            without_tokenizer: false,
         }
     }
 }
 
+fn tokenizer_json() -> (String, String) {
+    let tokens: Vec<serde_json::Value> = SPECIALS
+        .iter()
+        .chain(WORDS.iter())
+        .enumerate()
+        .map(|(index, token)| serde_json::json!({"token": token, "score": -(index as f64)}))
+        .collect();
+    let names = [
+        "eos",
+        "system_start",
+        "system_end",
+        "user_start",
+        "user_end",
+        "assistant_start",
+        "assistant_end",
+    ];
+    let metadata = serde_json::json!({
+        "specials": names.iter().enumerate()
+            .map(|(index, name)| serde_json::json!({"name": name, "id": index}))
+            .collect::<Vec<_>>(),
+    })
+    .to_string();
+    (
+        serde_json::json!({ "tokens": tokens }).to_string(),
+        metadata,
+    )
+}
 /// Write the bundle and return its path.
 fn write_fixture(dir: &TempDir, fixture: &Fixture) -> PathBuf {
     let hc_dim = fixture.hc * HIDDEN;
@@ -242,8 +288,11 @@ fn write_fixture(dir: &TempDir, fixture: &Fixture) -> PathBuf {
         ),
         kv_u32("qwen4exp.expert_used_count", 1),
     ];
-    // Keep the metadata vector ownership simple: the array KV is already in it.
-    kvs.retain(|kv| !kv.key.is_empty());
+    if !fixture.without_tokenizer {
+        let (asset, metadata) = tokenizer_json();
+        kvs.push(kv_str(TOKENIZER_ASSET_KEY, &asset));
+        kvs.push(kv_str(TOKENIZER_METADATA_KEY, &metadata));
+    }
 
     let mut rng = Lcg(0x5eed);
     let mut tensors: Vec<Tensor> = Vec::new();
@@ -634,4 +683,124 @@ fn qwen4_real_weights_prefill() {
     let model = loader::load(Path::new(&path)).expect("operator-supplied qwen4 bundle loads");
     let rows = prefill(&[0], &[true], &model.geometry, &model.weights).unwrap();
     assert_eq!(rows.len(), model.geometry.hidden);
+}
+
+fn device() -> Option<Arc<VulkanDevice>> {
+    match VulkanDevice::headless() {
+        Ok(device) => Some(Arc::new(device)),
+        Err(error) => {
+            eprintln!("skipping: no usable Vulkan environment ({error})");
+            None
+        }
+    }
+}
+
+fn ranked(logits: &[f32], k: usize) -> Vec<(u32, f32)> {
+    let mut ranked: Vec<(u32, f32)> = logits
+        .iter()
+        .enumerate()
+        .map(|(id, &logit)| (id as u32, logit))
+        .collect();
+    ranked.sort_by(|left, right| right.1.total_cmp(&left.1).then(left.0.cmp(&right.0)));
+    ranked.truncate(k);
+    ranked
+}
+
+#[test]
+fn qwen4_pipeline_matches_reference_and_is_deterministic() {
+    let dir = TempDir::new("pipeline");
+    let path = write_fixture(&dir, &Fixture::default());
+    let Some(device) = device() else { return };
+    let pipeline = AshLlmPipeline::load(&path, device).expect("qwen4 pipeline loads");
+    assert_eq!(pipeline.backend_id(), "ash-llm");
+    assert_eq!(pipeline.vocab(), VOCAB);
+    let dump = pipeline.logits_topk("hello", 5, 3).expect("dump");
+    let again = pipeline.logits_topk("hello", 5, 3).expect("dump");
+    assert_eq!(dump.prompt_tokens, again.prompt_tokens);
+    assert_eq!(dump.steps.len(), again.steps.len());
+    for (first, second) in dump.steps.iter().zip(&again.steps) {
+        assert_eq!(first.sampled, second.sampled);
+        let bits = |step: &honkbox_llm_worker::LogitsStep| {
+            step.top_k
+                .iter()
+                .map(|&(id, logit)| (id, logit.to_bits()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            bits(first),
+            bits(second),
+            "logits are bit-for-bit reproducible"
+        );
+    }
+    assert!(
+        !dump.steps.is_empty(),
+        "eos must not be the first sampled token"
+    );
+
+    // Direct reference path: the same prompt ids through the CPU prefill and
+    // greedy decode loop the pipeline runs on the device.
+    let model = loader::load(&path).expect("model loads");
+    let map = GgufMap::read(&path).expect("gguf map");
+    let tokenizer = loader::read_tokenizer(&map, &path).expect("tokenizer");
+    let ids = tokenizer
+        .tokenizer
+        .encode("hello", CONTEXT)
+        .expect("encode")
+        .ids;
+    assert_eq!(u32::try_from(ids.len()).unwrap(), dump.prompt_tokens);
+    let cancel = RequestCancel::new();
+    let mut state = Qwen4State::new(&model.geometry, &model.weights).unwrap();
+    let rows = state
+        .decode_chunk(&ids, &model.geometry, &model.weights, &cancel)
+        .unwrap();
+    let mut logits = project_logits(&rows, &model.geometry, &model.weights).unwrap();
+    let mut last = logits[(ids.len() - 1) * VOCAB..].to_vec();
+    for step in &dump.steps {
+        let want = ranked(&last, 5);
+        let want_ids: Vec<u32> = want.iter().map(|&(id, _)| id).collect();
+        let got_ids: Vec<u32> = step.top_k.iter().map(|&(id, _)| id).collect();
+        assert_eq!(want_ids, got_ids);
+        for (&(_, want), &(_, got)) in want.iter().zip(&step.top_k) {
+            let tolerance = 1e-3 * (1.0 + want.abs());
+            assert!((want - got).abs() <= tolerance, "{want} vs {got}");
+        }
+        let row = state
+            .decode_token(step.sampled, &model.geometry, &model.weights, &cancel)
+            .unwrap();
+        logits = project_logits(&row, &model.geometry, &model.weights).unwrap();
+        last.clone_from(&logits);
+    }
+    let req = ChatRequest {
+        messages: vec![ChatMessage {
+            role: Role::User,
+            content: "hello".to_owned(),
+            ..ChatMessage::default()
+        }],
+        max_tokens: Some(3),
+        temperature: Some(0.0),
+        seed: Some(42),
+        ..ChatRequest::default()
+    };
+    let first = pipeline.complete(&req).expect("complete");
+    let second = pipeline.complete(&req).expect("complete");
+    assert_eq!(first.tokens, second.tokens);
+    assert_eq!(first.text, second.text);
+}
+
+#[test]
+fn qwen4_pipeline_tokenizer_absent_is_a_named_error() {
+    let dir = TempDir::new("no-tokenizer");
+    let fixture = Fixture {
+        without_tokenizer: true,
+        ..Fixture::default()
+    };
+    let path = write_fixture(&dir, &fixture);
+    let map = GgufMap::read(&path).expect("gguf map");
+    match loader::read_tokenizer(&map, &path) {
+        Err(LlmError::Load(text)) => {
+            assert!(text.contains("no tokenizer"), "{text}");
+            assert!(text.contains(TOKENIZER_ASSET_KEY), "{text}");
+        }
+        other => panic!("expected a named load error, got {other:?}"),
+    }
 }
