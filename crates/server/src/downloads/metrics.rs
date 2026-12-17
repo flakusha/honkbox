@@ -86,7 +86,7 @@ mod tests {
 
     /// Exhaustive match over `DownloadKind`; adding a variant fails to
     /// compile here, forcing the slot map and label list to be revisited.
-    fn _exhaustive(k: DownloadKind) -> usize {
+    fn exhaustive_slot(k: DownloadKind) -> usize {
         match k {
             DownloadKind::Llm => 0,
             DownloadKind::Sd => 1,
@@ -117,7 +117,7 @@ mod tests {
                 "slot {slot} out of range for {kind:?}"
             );
             assert_eq!(KIND_LABELS[slot], expected[slot], "slot {slot} label");
-            assert_eq!(_exhaustive(kind), slot);
+            assert_eq!(exhaustive_slot(kind), slot);
         }
     }
 

@@ -38,7 +38,7 @@ mod tests {
 
     #[test]
     fn clean_slugs_all_blank_yields_empty() {
-        assert!(clean_slugs(vec!["", " ", "\t", "\n"]).is_empty());
+        assert_eq!(clean_slugs(vec!["", " ", "\t", "\n"]), Vec::<String>::new());
     }
 
     #[test]
@@ -57,7 +57,7 @@ mod tests {
     #[test]
     fn clean_slugs_empty_input_yields_empty() {
         let empty: Vec<&str> = Vec::new();
-        assert!(clean_slugs(empty).is_empty());
+        assert_eq!(clean_slugs(empty), Vec::<String>::new());
     }
 
     #[test]
