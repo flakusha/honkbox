@@ -45,6 +45,7 @@ fn gdn_weights() -> Qwen35GdnWeights {
         a: vec![-1.0; 2],
         dt: values(2, 8),
         out: values(16 * 16, 6),
+        norm: Vec::new(),
     }
 }
 
@@ -112,6 +113,7 @@ fn qwen35_gdn_decode_matches_prefill_at_context_boundaries() {
             a: vec![-1.0],
             dt: values(1, 8),
             out: values(4 * 4, 6),
+            norm: Vec::new(),
         };
         let x = values(len * geometry.hidden, 16 + len);
         let valid = vec![true; len];
@@ -177,6 +179,7 @@ fn qwen35_gdn_decode_masked_rows_match_prefill() {
         a: vec![-1.0],
         dt: values(1, 8),
         out: values(4 * 4, 6),
+        norm: Vec::new(),
     };
     let x = values(4 * geometry.hidden, 29);
     let valid = [true, false, true, false];
@@ -972,12 +975,14 @@ fn qwen35_gdn_one_step_update_matches_hand_computation() {
         &dt,
         &mut states,
         &mut read,
-        0,
-        1,
-        1,
-        1,
+        &GdnDims {
+            key_heads: 1,
+            value_heads: 1,
+            key_head_dim: 1,
+            value_head_dim: 1,
+        },
     );
-    gate_read(&mut read, &gate);
+    gate_read_with(&mut read, &gate, &[], 1, 1, 1, 1e-6);
     let decay = (a[0] * softplus(alpha[0] + dt[0])).exp();
     let scaled = decay * 3.0;
     let delta = (v[0] - scaled * k[0]) * beta[0];
@@ -1009,10 +1014,12 @@ fn qwen35_gdn_decay_is_applied_per_head() {
         &dt,
         &mut states,
         &mut read,
-        0,
-        2,
-        2,
-        1,
+        &GdnDims {
+            key_heads: 2,
+            value_heads: 2,
+            key_head_dim: 1,
+            value_head_dim: 1,
+        },
     );
     let step = softplus(0.0);
     assert!((states[0][0] - (-step).exp()).abs() < 1e-6);
@@ -1035,16 +1042,84 @@ fn qwen35_gdn_dt_bias_shifts_step_size() {
             &[dt],
             &mut states,
             &mut read,
-            0,
-            1,
-            1,
-            1,
+            &GdnDims {
+                key_heads: 1,
+                value_heads: 1,
+                key_head_dim: 1,
+                value_head_dim: 1,
+            },
         );
         states[0][0]
     };
     assert!((run(0.0) - (-softplus(1.0)).exp()).abs() < 1e-6);
     assert!((run(2.0) - (-softplus(3.0)).exp()).abs() < 1e-6);
     assert!(run(2.0) < run(0.0));
+}
+
+#[test]
+fn qwen35_gdn_grouped_value_heads_match_prefill() {
+    // One key head feeds two value heads; the read-out norm and gate apply
+    // per value head. Prefill and per-token decode must agree.
+    let geometry = Qwen35Geometry {
+        hidden: 16,
+        heads: 2,
+        kv_heads: 1,
+        head_dim: 8,
+        rotary_dim: 2,
+        theta: 10_000.0,
+        eps: 1e-5,
+        gdn_kernel: 4,
+        ffn_width: 8,
+        max_tokens: 4,
+    };
+    let dims = GdnDims {
+        key_heads: 1,
+        value_heads: 2,
+        key_head_dim: 8,
+        value_head_dim: 8,
+    };
+    let weights = Qwen35GdnWeights {
+        qkv: values(16 * 32, 1),
+        conv: values(32 * 4, 2),
+        conv_bias: values(32, 7),
+        gate: values(16 * 16, 3),
+        beta: values(16 * 2, 4),
+        alpha: values(16 * 2, 5),
+        a: vec![-1.0, -2.0],
+        dt: values(2, 8),
+        out: values(16 * 16, 6),
+        norm: values(8, 9),
+    };
+    let x = values(3 * geometry.hidden, 17);
+    let valid = [true; 3];
+    let cancel = RequestCancel::new();
+    let (full, expected) =
+        gdn_prefill_device_dims(&x, &valid, &geometry, &weights, dims, &DecoderOps::cpu())
+            .expect("prefill");
+    let mut state = Qwen35GdnState::new_dims(&geometry, &dims).expect("state");
+    for token in 0..valid.len() {
+        let start = token * geometry.hidden;
+        let row = gdn_decode_device_dims(
+            &mut state,
+            &x[start..start + geometry.hidden],
+            true,
+            &geometry,
+            &weights,
+            dims,
+            &DecoderOps::cpu(),
+            &cancel,
+        )
+        .expect("decode");
+        assert_eq!(row, full[start..start + geometry.hidden], "token {token}");
+    }
+    assert_gdn_state_eq(&state, &expected);
+    assert_eq!(state.matrix_states().len(), 2);
+    assert!(
+        state
+            .matrix_states()
+            .iter()
+            .all(|matrix| matrix.len() == 64)
+    );
 }
 
 #[test]

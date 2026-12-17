@@ -243,6 +243,7 @@ fn qwen_weights() -> Qwen35DenseWeights {
                 a: vec![-1.0],
                 dt: values(1, 11),
                 out: values(4 * 4, 7),
+                norm: Vec::new(),
             }),
             attention: None,
             gate_up: values(4 * 16, 8),

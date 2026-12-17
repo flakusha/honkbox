@@ -41,6 +41,7 @@ fn gdn_weights() -> Qwen35GdnWeights {
         a: vec![-1.0],
         dt: values(1, 8),
         out: values(4 * 4, 6),
+        norm: Vec::new(),
     }
 }
 

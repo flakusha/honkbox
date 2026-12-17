@@ -518,6 +518,8 @@ pub struct Qwen35GdnWeights {
     pub dt: Vec<f32>,
     /// `[D, D]` output projection over gated recurrent reads.
     pub out: Vec<f32>,
+    /// `[value_head_dim]` read-out RMSNorm gain (empty: no norm).
+    pub norm: Vec<f32>,
 }
 
 /// Caller-owned projections and norms for one gated full-attention layer.
@@ -666,19 +668,25 @@ pub struct Qwen35GdnState {
 impl Qwen35GdnState {
     /// Allocate an empty state for one validated geometry.
     pub fn new(geometry: &Qwen35Geometry) -> Result<Self, VkError> {
+        Self::new_dims(geometry, &GdnDims::from_geometry(geometry))
+    }
+
+    /// Allocate an empty state for one validated geometry and head layout.
+    pub fn new_dims(geometry: &Qwen35Geometry, dims: &GdnDims) -> Result<Self, VkError> {
         geometry.validate()?;
-        let channels = area(geometry.hidden, 3, "hidden")?;
+        dims.validate()?;
+        let channels = gdn_channels(dims)?;
         let keep = geometry.gdn_kernel - 1;
         let convolution = (keep > 0).then(|| ConvolutionPlan {
             name: "qwen35.gdn.convolution".into(),
             channels,
             history: keep,
         });
-        let matrix_slots = (0..geometry.heads)
+        let matrix_slots = (0..dims.value_heads)
             .map(|head| MatrixPlan {
                 name: format!("qwen35.gdn.head[{head}]"),
-                rows: geometry.head_dim,
-                cols: geometry.head_dim,
+                rows: dims.key_head_dim,
+                cols: dims.value_head_dim,
             })
             .collect();
         let plan = StatePlan::new(vec![LayerPlan::Recurrent(RecurrentPlan {
@@ -737,13 +745,13 @@ impl Qwen35GdnState {
             .convolution
     }
 
-    fn validate_geometry(&self, geometry: &Qwen35Geometry) -> Result<(), VkError> {
+    fn validate_dims(&self, geometry: &Qwen35Geometry, dims: &GdnDims) -> Result<(), VkError> {
         let LayerPlan::Recurrent(plan) =
             self.sequence.plan().layer(GDN_LAYER).map_err(state_error)?
         else {
             return Err(invalid("geometry", "state plan must be recurrent"));
         };
-        let channels = area(geometry.hidden, 3, "hidden")?;
+        let channels = gdn_channels(dims)?;
         let keep = geometry.gdn_kernel - 1;
         match &plan.convolution {
             Some(convolution) if keep > 0 => {
@@ -754,16 +762,92 @@ impl Qwen35GdnState {
             None if keep == 0 => {}
             _ => return Err(invalid("geometry", "convolution does not match state plan")),
         }
-        if plan.matrix_slots.len() != geometry.heads
+        if plan.matrix_slots.len() != dims.value_heads
             || plan
                 .matrix_slots
                 .iter()
-                .any(|slot| slot.rows != geometry.head_dim || slot.cols != geometry.head_dim)
+                .any(|slot| slot.rows != dims.key_head_dim || slot.cols != dims.value_head_dim)
         {
             return Err(invalid("geometry", "matrices do not match state plan"));
         }
         Ok(())
     }
+}
+
+/// Key and value head layout of one Gated DeltaNet layer.
+///
+/// The skeleton layout uses uniform heads. Real Qwen4 GDN layers use fewer,
+/// wider key heads than value heads, and every value head reads key head
+/// `value_head % key_heads`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GdnDims {
+    /// Key/query head count.
+    pub key_heads: usize,
+    /// Value head count (a multiple of `key_heads`).
+    pub value_heads: usize,
+    /// Width of one key/query head.
+    pub key_head_dim: usize,
+    /// Width of one value head.
+    pub value_head_dim: usize,
+}
+
+impl GdnDims {
+    /// Uniform skeleton layout: one head count and width from the geometry.
+    #[must_use]
+    pub fn from_geometry(geometry: &Qwen35Geometry) -> Self {
+        Self {
+            key_heads: geometry.heads,
+            value_heads: geometry.heads,
+            key_head_dim: geometry.head_dim,
+            value_head_dim: geometry.head_dim,
+        }
+    }
+
+    fn validate(&self) -> Result<(), VkError> {
+        for (name, value) in [
+            ("key_heads", self.key_heads),
+            ("value_heads", self.value_heads),
+            ("key_head_dim", self.key_head_dim),
+            ("value_head_dim", self.value_head_dim),
+        ] {
+            if value == 0 {
+                return Err(invalid(name, "must be non-zero"));
+            }
+        }
+        if !self.value_heads.is_multiple_of(self.key_heads) {
+            return Err(invalid("key_heads", "must divide value_heads"));
+        }
+        Ok(())
+    }
+
+    fn key_width(&self) -> Result<usize, VkError> {
+        area(self.key_heads, self.key_head_dim, "dims")
+    }
+
+    fn value_width(&self) -> Result<usize, VkError> {
+        area(self.value_heads, self.value_head_dim, "dims")
+    }
+
+    fn matrix_len(&self) -> Result<usize, VkError> {
+        area(self.key_head_dim, self.value_head_dim, "state")
+    }
+
+    /// Whether the scan shader can represent this layout: its per-head state
+    /// is one `(head, value)` column of a square matrix and it indexes q/k/v by
+    /// the same head count, so grouped or asymmetric heads run on the host.
+    #[must_use]
+    pub fn scan_supported(&self) -> bool {
+        self.key_heads == self.value_heads && self.key_head_dim == self.value_head_dim
+    }
+}
+
+/// Convolution channel count: `2 * key width + value width`.
+fn gdn_channels(dims: &GdnDims) -> Result<usize, VkError> {
+    let key = dims.key_width()?;
+    let value = dims.value_width()?;
+    key.checked_mul(2)
+        .and_then(|channels| channels.checked_add(value))
+        .ok_or_else(|| invalid("dims", "convolution width overflow"))
 }
 
 struct GdnProjections {
@@ -775,12 +859,12 @@ struct GdnProjections {
 
 fn validate_gdn_weights(
     geometry: &Qwen35Geometry,
+    dims: &GdnDims,
     weights: &Qwen35GdnWeights,
 ) -> Result<(), VkError> {
     let hidden = geometry.hidden;
-    let channels = hidden
-        .checked_mul(3)
-        .ok_or_else(|| invalid("hidden", "projection width overflow"))?;
+    let channels = gdn_channels(dims)?;
+    let value = dims.value_width()?;
     require_len(weights.qkv.len(), area(hidden, channels, "qkv")?, "qkv")?;
     require_len(
         weights.conv.len(),
@@ -788,12 +872,24 @@ fn validate_gdn_weights(
         "conv",
     )?;
     require_len(weights.conv_bias.len(), channels, "conv_bias")?;
-    require_len(weights.gate.len(), area(hidden, hidden, "gate")?, "gate")?;
-    require_len(weights.beta.len(), area(hidden, hidden, "beta")?, "beta")?;
-    require_len(weights.alpha.len(), area(hidden, hidden, "alpha")?, "alpha")?;
-    require_len(weights.a.len(), geometry.heads, "a")?;
-    require_len(weights.dt.len(), geometry.heads, "dt")?;
-    require_len(weights.out.len(), area(hidden, hidden, "out")?, "out")?;
+    require_len(weights.gate.len(), area(hidden, value, "gate")?, "gate")?;
+    for (name, step) in [("beta", &weights.beta), ("alpha", &weights.alpha)] {
+        if step.is_empty() || !step.len().is_multiple_of(hidden) {
+            return Err(invalid(name, "must be a whole number of hidden rows"));
+        }
+        if !(step.len() / hidden).is_multiple_of(dims.value_heads) {
+            return Err(invalid(name, "row width must divide across value heads"));
+        }
+    }
+    if weights.beta.len() != weights.alpha.len() {
+        return Err(invalid("beta", "must match the alpha width"));
+    }
+    require_len(weights.a.len(), dims.value_heads, "a")?;
+    require_len(weights.dt.len(), dims.value_heads, "dt")?;
+    require_len(weights.out.len(), area(value, hidden, "out")?, "out")?;
+    if !weights.norm.is_empty() {
+        require_len(weights.norm.len(), dims.value_head_dim, "norm")?;
+    }
     for (name, values) in [
         ("qkv", &weights.qkv),
         ("conv", &weights.conv),
@@ -804,30 +900,31 @@ fn validate_gdn_weights(
         ("a", &weights.a),
         ("dt", &weights.dt),
         ("out", &weights.out),
+        ("norm", &weights.norm),
     ] {
         require_finite(values, name)?;
     }
     Ok(())
 }
-
 fn project_gdn(
     x: &[f32],
     tokens: usize,
     geometry: &Qwen35Geometry,
     weights: &Qwen35GdnWeights,
+    dims: &GdnDims,
     projection: &DecoderOps<'_>,
 ) -> Result<GdnProjections, VkError> {
     let hidden = geometry.hidden;
-    let channels = hidden
-        .checked_mul(3)
-        .ok_or_else(|| invalid("hidden", "projection width overflow"))?;
+    let channels = gdn_channels(dims)?;
+    let value = dims.value_width()?;
+    let step_width = weights.alpha.len() / hidden;
     let qkv = projection.run(x, &weights.qkv, tokens, hidden, channels)?;
-    let gate = projection.run(x, &weights.gate, tokens, hidden, hidden)?;
-    let mut beta = projection.run(x, &weights.beta, tokens, hidden, hidden)?;
+    let gate = projection.run(x, &weights.gate, tokens, hidden, value)?;
+    let mut beta = projection.run(x, &weights.beta, tokens, hidden, step_width)?;
     for value in &mut beta {
         *value = 1.0 / (1.0 + (-*value).exp());
     }
-    let alpha = projection.run(x, &weights.alpha, tokens, hidden, hidden)?;
+    let alpha = projection.run(x, &weights.alpha, tokens, hidden, step_width)?;
     require_finite(&alpha, "alpha")?;
     Ok(GdnProjections {
         qkv,
@@ -839,17 +936,21 @@ fn project_gdn(
 
 /// Per-head decay and delta step, shared by the host recurrence and the scan
 /// driver so the GPU receives exactly the scalars the host path would use.
+///
+/// One alpha/beta row carries `row.len() / heads` entries per head: the
+/// skeleton layout averages over a head's share, the real layout has one.
 fn gdn_decay_step(
     alpha_row: &[f32],
     beta_row: &[f32],
     head: usize,
-    head_dim: usize,
+    heads: usize,
     a: f32,
     dt: f32,
 ) -> (f32, f32) {
-    let step_size = head_scalar(alpha_row, head, head_dim) + dt;
+    let span = alpha_row.len() / heads;
+    let step_size = head_scalar(alpha_row, head, span) + dt;
     let decay = (a * softplus(step_size)).exp();
-    let step = head_scalar(beta_row, head, head_dim);
+    let step = head_scalar(beta_row, head, span);
     (decay, step)
 }
 
@@ -860,20 +961,19 @@ fn gdn_scan_scalars(
     a: &[f32],
     dt: &[f32],
     tokens: usize,
-    hidden: usize,
     heads: usize,
-    head_dim: usize,
 ) -> (Vec<f32>, Vec<f32>) {
+    let row_width = alpha.len() / tokens;
     let mut decay = Vec::with_capacity(tokens * heads);
     let mut step = Vec::with_capacity(tokens * heads);
     for token in 0..tokens {
-        let row = token * hidden;
+        let row = token * row_width;
         for head in 0..heads {
             let (token_decay, token_step) = gdn_decay_step(
-                &alpha[row..row + hidden],
-                &beta[row..row + hidden],
+                &alpha[row..row + row_width],
+                &beta[row..row + row_width],
                 head,
-                head_dim,
+                heads,
                 a[head],
                 dt[head],
             );
@@ -889,26 +989,26 @@ fn update_gdn(
     q: &[f32],
     k: &[f32],
     v: &[f32],
-    beta: &[f32],
-    alpha: &[f32],
+    beta_row: &[f32],
+    alpha_row: &[f32],
     a: &[f32],
     dt: &[f32],
     states: &mut [Vec<f32>],
     read: &mut [f32],
-    token: usize,
-    hidden: usize,
-    heads: usize,
-    head_dim: usize,
+    dims: &GdnDims,
 ) {
-    let row = token * hidden;
-    let scale = 1.0 / (head_dim as f32).sqrt();
-    for head in 0..heads {
-        let head_base = head * head_dim;
+    let key_dim = dims.key_head_dim;
+    let value_dim = dims.value_head_dim;
+    let scale = 1.0 / (key_dim as f32).sqrt();
+    let mut write = vec![0.0; value_dim];
+    for head in 0..dims.value_heads {
+        let key_base = (head % dims.key_heads) * key_dim;
+        let value_base = head * value_dim;
         let (decay, step) = gdn_decay_step(
-            &alpha[row..row + hidden],
-            &beta[row..row + hidden],
+            alpha_row,
+            beta_row,
             head,
-            head_dim,
+            dims.value_heads,
             a[head],
             dt[head],
         );
@@ -916,35 +1016,60 @@ fn update_gdn(
         for cell in state.iter_mut() {
             *cell *= decay;
         }
-        let mut write = vec![0.0; head_dim];
-        for value in 0..head_dim {
+        for (value, delta) in write.iter_mut().enumerate() {
             let mut dot = 0.0_f32;
-            for key in 0..head_dim {
-                dot += state[key * head_dim + value] * k[row + head_base + key];
+            for key in 0..key_dim {
+                dot += state[key * value_dim + value] * k[key_base + key];
             }
-            write[value] = step * (v[row + head_base + value] - dot);
+            *delta = step * (v[value_base + value] - dot);
         }
-        for key in 0..head_dim {
-            for value in 0..head_dim {
-                state[key * head_dim + value] += k[row + head_base + key] * write[value];
+        for key in 0..key_dim {
+            let key_value = k[key_base + key];
+            for (value, delta) in write.iter().enumerate() {
+                state[key * value_dim + value] += key_value * *delta;
             }
         }
-        for value in 0..head_dim {
+        for (value, out) in read[value_base..value_base + value_dim]
+            .iter_mut()
+            .enumerate()
+        {
             let mut sum = 0.0_f32;
-            for key in 0..head_dim {
-                sum += state[key * head_dim + value] * q[row + head_base + key];
+            for key in 0..key_dim {
+                sum += state[key * value_dim + value] * q[key_base + key];
             }
-            read[row + head_base + value] = sum * scale;
+            *out = sum * scale;
         }
     }
 }
 
-/// Model-side read-out gate over the raw scan output `(state . q) / sqrt(dim)`.
-fn gate_read(read: &mut [f32], gate: &[f32]) {
-    for (value, gate) in read.iter_mut().zip(gate) {
-        *value *= silu(*gate);
+/// Model-side read-out: optional per-head RMSNorm, then the SiLU gate.
+fn gate_read_with(
+    read: &mut [f32],
+    gate: &[f32],
+    norm: &[f32],
+    tokens: usize,
+    heads: usize,
+    head_dim: usize,
+    eps: f32,
+) {
+    for token in 0..tokens {
+        for head in 0..heads {
+            let base = (token * heads + head) * head_dim;
+            let row = &mut read[base..base + head_dim];
+            if !norm.is_empty() {
+                let mean = row.iter().map(|value| value * value).sum::<f32>() / head_dim as f32;
+                let scale = 1.0 / (mean + eps).sqrt();
+                for (value, gain) in row.iter_mut().zip(norm) {
+                    *value *= scale * gain;
+                }
+            }
+            for (value, gate) in row.iter_mut().zip(&gate[base..base + head_dim]) {
+                *value *= silu(*gate);
+            }
+        }
     }
 }
+
 /// Run one Gated DeltaNet prefill over explicit, caller-normalized rows.
 ///
 /// Valid rows update the recurrent state; masked rows return zeros and do not
@@ -983,6 +1108,18 @@ pub fn gdn_prefill_device(
     gdn_prefill_with(x, valid, geometry, weights, ops)
 }
 
+/// Twin of [`gdn_prefill_device`] with an explicit key/value head layout.
+pub fn gdn_prefill_device_dims(
+    x: &[f32],
+    valid: &[bool],
+    geometry: &Qwen35Geometry,
+    weights: &Qwen35GdnWeights,
+    dims: GdnDims,
+    ops: &DecoderOps<'_>,
+) -> Result<(Vec<f32>, Qwen35GdnState), VkError> {
+    gdn_prefill_dims(x, valid, geometry, weights, &dims, ops)
+}
+
 fn gdn_prefill_with(
     x: &[f32],
     valid: &[bool],
@@ -990,20 +1127,39 @@ fn gdn_prefill_with(
     weights: &Qwen35GdnWeights,
     projection: &DecoderOps<'_>,
 ) -> Result<(Vec<f32>, Qwen35GdnState), VkError> {
+    gdn_prefill_dims(
+        x,
+        valid,
+        geometry,
+        weights,
+        &GdnDims::from_geometry(geometry),
+        projection,
+    )
+}
+
+fn gdn_prefill_dims(
+    x: &[f32],
+    valid: &[bool],
+    geometry: &Qwen35Geometry,
+    weights: &Qwen35GdnWeights,
+    dims: &GdnDims,
+    projection: &DecoderOps<'_>,
+) -> Result<(Vec<f32>, Qwen35GdnState), VkError> {
     geometry.validate()?;
+    dims.validate()?;
     let tokens = valid.len();
     if tokens == 0 || tokens > geometry.max_tokens {
         return Err(invalid("tokens", "outside 1..=max_tokens"));
     }
-    let mut state = Qwen35GdnState::new(geometry)?;
+    let mut state = Qwen35GdnState::new_dims(geometry, dims)?;
     let hidden = geometry.hidden;
-    let head_dim = geometry.head_dim;
-    let heads = geometry.heads;
-    let channels = area(hidden, 3, "hidden")?;
+    let channels = gdn_channels(dims)?;
+    let key_width = dims.key_width()?;
+    let value_width = dims.value_width()?;
     require_len(x.len(), area(tokens, hidden, "x")?, "x")?;
     require_finite(x, "x")?;
-    validate_gdn_weights(geometry, weights)?;
-    let projections = project_gdn(x, tokens, geometry, weights, projection)?;
+    validate_gdn_weights(geometry, dims, weights)?;
+    let projections = project_gdn(x, tokens, geometry, weights, dims, projection)?;
 
     // `short_conv` consumes `[channels, time]`; transpose on both sides so the
     // projection stays row-major `[tokens, channels]` for matmul and callers.
@@ -1029,44 +1185,70 @@ fn gdn_prefill_with(
                 silu(conv_time[channel * tokens + token] + weights.conv_bias[channel]);
         }
     }
-    let mut q = vec![0.0; tokens * hidden];
-    let mut k = vec![0.0; tokens * hidden];
-    let mut v = vec![0.0; tokens * hidden];
+    let mut q = vec![0.0; tokens * key_width];
+    let mut k = vec![0.0; tokens * key_width];
+    let mut v = vec![0.0; tokens * value_width];
     for token in 0..tokens {
         let base = token * channels;
-        q[token * hidden..(token + 1) * hidden].copy_from_slice(&conv[base..base + hidden]);
-        k[token * hidden..(token + 1) * hidden]
-            .copy_from_slice(&conv[base + hidden..base + 2 * hidden]);
-        v[token * hidden..(token + 1) * hidden]
-            .copy_from_slice(&conv[base + 2 * hidden..base + 3 * hidden]);
+        let key_base = token * key_width;
+        let value_base = token * value_width;
+        q[key_base..key_base + key_width].copy_from_slice(&conv[base..base + key_width]);
+        k[key_base..key_base + key_width]
+            .copy_from_slice(&conv[base + key_width..base + 2 * key_width]);
+        v[value_base..value_base + value_width]
+            .copy_from_slice(&conv[base + 2 * key_width..base + channels]);
     }
     let mut qn = vec![0.0; q.len()];
     let mut kn = vec![0.0; k.len()];
-    l2_heads(&q, &mut qn, tokens, heads, head_dim, "query")?;
-    l2_heads(&k, &mut kn, tokens, heads, head_dim, "key")?;
+    l2_heads(
+        &q,
+        &mut qn,
+        tokens,
+        dims.key_heads,
+        dims.key_head_dim,
+        "query",
+    )?;
+    l2_heads(
+        &k,
+        &mut kn,
+        tokens,
+        dims.key_heads,
+        dims.key_head_dim,
+        "key",
+    )?;
 
-    let matrix_len = area(head_dim, head_dim, "state")?;
-    let state_len = area(heads, matrix_len, "state")?;
-    let mut matrices = vec![vec![0.0; matrix_len]; heads];
+    let matrix_len = dims.matrix_len()?;
+    let state_len = area(dims.value_heads, matrix_len, "state")?;
+    let mut matrices = vec![vec![0.0; matrix_len]; dims.value_heads];
     let keep = geometry.gdn_kernel - 1;
     let mut convolution = vec![0.0; area(channels, keep, "conv_history")?];
     let mut updates = Vec::with_capacity(tokens);
-    let mut read = vec![0.0; tokens * hidden];
+    let mut read = vec![0.0; tokens * value_width];
     let scan = match projection.gdn_scan {
         Some(gpu) => {
+            if !dims.scan_supported() {
+                return Err(invalid("dims", "scan requires equal key/value heads"));
+            }
             let (decay, step) = gdn_scan_scalars(
                 &projections.alpha,
                 &projections.beta,
                 &weights.a,
                 &weights.dt,
                 tokens,
-                hidden,
-                heads,
-                head_dim,
+                dims.value_heads,
             );
             let initial = vec![0.0; state_len];
             Some(gpu.run(
-                &qn, &kn, &v, &decay, &step, valid, &initial, tokens, heads, head_dim,
+                &qn,
+                &kn,
+                &v,
+                &decay,
+                &step,
+                valid,
+                &initial,
+                tokens,
+                dims.value_heads,
+                dims.value_head_dim,
             )?)
         }
         None => None,
@@ -1074,22 +1256,23 @@ fn gdn_prefill_with(
     if let Some((gpu_read, _)) = &scan {
         read.copy_from_slice(gpu_read);
     }
+    let step_width = projections.alpha.len() / tokens;
     for token in 0..tokens {
         if valid[token] && scan.is_none() {
+            let row = token * step_width;
+            let key_row = token * key_width;
+            let value_row = token * value_width;
             update_gdn(
-                &qn,
-                &kn,
-                &v,
-                &projections.beta,
-                &projections.alpha,
+                &qn[key_row..key_row + key_width],
+                &kn[key_row..key_row + key_width],
+                &v[value_row..value_row + value_width],
+                &projections.beta[row..row + step_width],
+                &projections.alpha[row..row + step_width],
                 &weights.a,
                 &weights.dt,
                 &mut matrices,
-                &mut read,
-                token,
-                hidden,
-                heads,
-                head_dim,
+                &mut read[value_row..value_row + value_width],
+                dims,
             );
         }
         if let Some((_, history)) = &scan {
@@ -1114,8 +1297,16 @@ fn gdn_prefill_with(
             }],
         });
     }
-    gate_read(&mut read, &projections.gate);
-    let out = projection.run(&read, &weights.out, tokens, hidden, hidden)?;
+    gate_read_with(
+        &mut read,
+        &projections.gate,
+        &weights.norm,
+        tokens,
+        dims.value_heads,
+        dims.value_head_dim,
+        geometry.eps,
+    );
+    let out = projection.run(&read, &weights.out, tokens, value_width, hidden)?;
     require_finite(&out, "output")?;
     state
         .sequence
@@ -1183,6 +1374,20 @@ pub fn gdn_decode_device(
     gdn_decode_with(state, x, valid, geometry, weights, ops, cancel)
 }
 
+/// Twin of [`gdn_decode_device`] with an explicit key/value head layout.
+pub fn gdn_decode_device_dims(
+    state: &mut Qwen35GdnState,
+    x: &[f32],
+    valid: bool,
+    geometry: &Qwen35Geometry,
+    weights: &Qwen35GdnWeights,
+    dims: GdnDims,
+    ops: &DecoderOps<'_>,
+    cancel: &RequestCancel,
+) -> Result<Vec<f32>, VkError> {
+    gdn_decode_dims(state, x, valid, geometry, weights, &dims, ops, cancel)
+}
+
 fn gdn_decode_with(
     state: &mut Qwen35GdnState,
     x: &[f32],
@@ -1192,11 +1397,37 @@ fn gdn_decode_with(
     projection: &DecoderOps<'_>,
     cancel: &RequestCancel,
 ) -> Result<Vec<f32>, VkError> {
+    gdn_decode_dims(
+        state,
+        x,
+        valid,
+        geometry,
+        weights,
+        &GdnDims::from_geometry(geometry),
+        projection,
+        cancel,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn gdn_decode_dims(
+    state: &mut Qwen35GdnState,
+    x: &[f32],
+    valid: bool,
+    geometry: &Qwen35Geometry,
+    weights: &Qwen35GdnWeights,
+    dims: &GdnDims,
+    projection: &DecoderOps<'_>,
+    cancel: &RequestCancel,
+) -> Result<Vec<f32>, VkError> {
     check_cancel(cancel).map_err(state_error)?;
     geometry.validate()?;
-    state.validate_geometry(geometry)?;
+    dims.validate()?;
+    state.validate_dims(geometry, dims)?;
     let hidden = geometry.hidden;
-    let channels = area(hidden, 3, "hidden")?;
+    let channels = gdn_channels(dims)?;
+    let key_width = dims.key_width()?;
+    let value_width = dims.value_width()?;
     let keep = geometry.gdn_kernel - 1;
     if state.tokens() > geometry.max_tokens {
         return Err(invalid("tokens", "state exceeds max_tokens"));
@@ -1204,12 +1435,10 @@ fn gdn_decode_with(
     if state.tokens() == geometry.max_tokens {
         return Err(invalid("tokens", "outside 1..=max_tokens"));
     }
-    let head_dim = geometry.head_dim;
-    let heads = geometry.heads;
     require_len(x.len(), hidden, "x")?;
     require_finite(x, "x")?;
-    validate_gdn_weights(geometry, weights)?;
-    let projections = project_gdn(x, 1, geometry, weights, projection)?;
+    validate_gdn_weights(geometry, dims, weights)?;
+    let projections = project_gdn(x, 1, geometry, weights, dims, projection)?;
     let views = state
         .sequence
         .recurrent_views(GDN_LAYER)
@@ -1237,30 +1466,31 @@ fn gdn_decode_with(
     for channel in 0..channels {
         conv[channel] = silu(convolved[channel * kernel + keep] + weights.conv_bias[channel]);
     }
-    let mut q = vec![0.0; hidden];
-    let mut k = vec![0.0; hidden];
-    let mut v = vec![0.0; hidden];
-    q.copy_from_slice(&conv[..hidden]);
-    k.copy_from_slice(&conv[hidden..2 * hidden]);
-    v.copy_from_slice(&conv[2 * hidden..]);
-    let mut qn = vec![0.0; hidden];
-    let mut kn = vec![0.0; hidden];
-    l2_heads(&q, &mut qn, 1, heads, head_dim, "query")?;
-    l2_heads(&k, &mut kn, 1, heads, head_dim, "key")?;
+    let mut q = vec![0.0; key_width];
+    let mut k = vec![0.0; key_width];
+    let mut v = vec![0.0; value_width];
+    q.copy_from_slice(&conv[..key_width]);
+    k.copy_from_slice(&conv[key_width..2 * key_width]);
+    v.copy_from_slice(&conv[2 * key_width..]);
+    let mut qn = vec![0.0; key_width];
+    let mut kn = vec![0.0; key_width];
+    l2_heads(&q, &mut qn, 1, dims.key_heads, dims.key_head_dim, "query")?;
+    l2_heads(&k, &mut kn, 1, dims.key_heads, dims.key_head_dim, "key")?;
 
-    let matrix_len = area(head_dim, head_dim, "state")?;
+    let matrix_len = dims.matrix_len()?;
     let mut matrices = views.matrices.to_vec();
-    let mut read = vec![0.0; hidden];
+    let mut read = vec![0.0; value_width];
     if let Some(gpu) = projection.gdn_scan {
+        if !dims.scan_supported() {
+            return Err(invalid("dims", "scan requires equal key/value heads"));
+        }
         let (decay, step) = gdn_scan_scalars(
             &projections.alpha,
             &projections.beta,
             &weights.a,
             &weights.dt,
             1,
-            hidden,
-            heads,
-            head_dim,
+            dims.value_heads,
         );
         let initial: Vec<f32> = matrices
             .iter()
@@ -1275,12 +1505,12 @@ fn gdn_decode_with(
             &[valid],
             &initial,
             1,
-            heads,
-            head_dim,
+            dims.value_heads,
+            dims.value_head_dim,
         )?;
         read.copy_from_slice(&gpu_read);
         for (head, matrix) in matrices.iter_mut().enumerate() {
-            let base = heads * matrix_len + head * matrix_len;
+            let base = dims.value_heads * matrix_len + head * matrix_len;
             matrix.copy_from_slice(&history[base..base + matrix_len]);
         }
     } else if valid {
@@ -1294,14 +1524,19 @@ fn gdn_decode_with(
             &weights.dt,
             &mut matrices,
             &mut read,
-            0,
-            hidden,
-            heads,
-            head_dim,
+            dims,
         );
     }
-    gate_read(&mut read, &projections.gate);
-    let out = projection.run(&read, &weights.out, 1, hidden, hidden)?;
+    gate_read_with(
+        &mut read,
+        &projections.gate,
+        &weights.norm,
+        1,
+        dims.value_heads,
+        dims.value_head_dim,
+        geometry.eps,
+    );
+    let out = projection.run(&read, &weights.out, 1, value_width, hidden)?;
     require_finite(&out, "output")?;
 
     let mut convolution = views.convolution.to_vec();
@@ -1333,6 +1568,7 @@ fn gdn_decode_with(
     }
     Ok(out)
 }
+
 /// Run one gated, grouped-query, causally masked full-attention layer.
 struct AttentionProjections {
     q: Vec<f32>,
@@ -1651,7 +1887,7 @@ fn validate_dense_weights(
         require_finite(&layer.gate_up, &format!("{tag}.gate_up"))?;
         require_finite(&layer.down, &format!("{tag}.down"))?;
         if let Some(gdn) = &layer.gdn {
-            validate_gdn_weights(geometry, gdn)?;
+            validate_gdn_weights(geometry, &GdnDims::from_geometry(geometry), gdn)?;
         } else if let Some(attention) = &layer.attention {
             validate_attention_weights(geometry, attention)?;
         }

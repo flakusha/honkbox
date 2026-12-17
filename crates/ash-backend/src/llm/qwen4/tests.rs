@@ -100,6 +100,7 @@ fn gdn_weights(geometry: &Qwen4Geometry) -> Qwen35GdnWeights {
         a: vec![-0.5; geometry.heads],
         dt: vec![0.0; geometry.heads],
         out: values(hidden * hidden, 16),
+        norm: Vec::new(),
     }
 }
 

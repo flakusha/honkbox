@@ -73,6 +73,7 @@ impl From<Gdn> for Qwen35GdnWeights {
             a: value.a,
             dt: value.dt,
             out: value.out,
+            norm: Vec::new(),
         }
     }
 }

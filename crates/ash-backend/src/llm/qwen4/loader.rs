@@ -337,6 +337,7 @@ pub(super) fn gdn_layer(
             hidden,
             hidden,
         )?,
+        norm: Vec::new(),
     })
 }
 

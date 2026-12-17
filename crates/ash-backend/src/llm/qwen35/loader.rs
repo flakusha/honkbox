@@ -360,6 +360,7 @@ fn gdn_layer(
             &[geometry.heads],
         )?,
         out: layer_matrix(path, map, index, "ssm_out.weight", hidden, hidden)?,
+        norm: Vec::new(),
     })
 }
 
