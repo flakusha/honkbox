@@ -217,7 +217,7 @@ fn admit_writes_sidecar_for_loose_file() {
 }
 
 /// Admission hash is streamed with a bounded buffer: the reader never sees a
-/// buffer larger than HASH_BUF and a file larger than the buffer is consumed
+/// buffer larger than `HASH_BUF` and a file larger than the buffer is consumed
 /// in multiple reads (no whole-file read).
 #[test]
 fn admission_hash_is_streamed_with_bounded_buffer() {
@@ -279,30 +279,6 @@ fn publisher_declared_mismatch_fails_closed_and_marks_mismatch() {
         .unwrap()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap();
-    // Sidecar claims a publisher digest for this exact stamp but bytes differ.
-    // (Stamp matches => trusted declared digest is active for this file.)
-    // We model "operator replaced bytes but kept a source sidecar with same stamp"
-    // by writing a sidecar whose stamp matches but sha is not the bytes' sha.
-    // To force a rehash path we instead make stamp stale: see stale test below.
-    // Here: stamp matches, sidecar is source, digest wrong for bytes => we must
-    // detect on admission. Since stamp matches our admit() reuses the sidecar
-    // (no rehash) — but checksum_state is driven by the marker. So model the
-    // real case: stale stamp + source digest mismatch.
-    std::fs::remove_dir_all(&base).unwrap();
-
-    let base = honkbox_residency::bucket_dir("registry-tests")
-        .expect("tmp bucket")
-        .join(format!("honkbox-admit-mismatch2-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&base);
-    std::fs::create_dir_all(&base).unwrap();
-    let model = base.join("model.gguf");
-    std::fs::write(&model, b"real-bytes").unwrap();
-    let meta = model.metadata().unwrap();
-    let age = meta
-        .modified()
-        .unwrap()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap();
     // Stale-stamp source sidecar: publisher declared DIGEST, but file bytes differ.
     write_sidecar(
         &model,
@@ -321,7 +297,9 @@ fn publisher_declared_mismatch_fails_closed_and_marks_mismatch() {
             assert_ne!(actual, DIGEST);
             assert_eq!(actual.len(), 64);
         }
-        other => panic!("expected publisher digest mismatch, got {other:?}"),
+        other @ super::AdmissionError::Io(_) => {
+            panic!("expected publisher digest mismatch, got {other:?}")
+        }
     }
 
     // Bytes kept.

@@ -60,8 +60,11 @@ pub enum AdmissionError {
     /// freshly hashed bytes. Fail closed; bytes are kept; sidecar is marked
     /// mismatch. The string is the named code (`PUBLISHER_DIGEST_MISMATCH`).
     PublisherDigestMismatch {
+        /// Named machine code (`PUBLISHER_DIGEST_MISMATCH`).
         code: &'static str,
+        /// The publisher-declared digest that was expected.
         expected: String,
+        /// The digest actually computed from the bytes on disk.
         actual: String,
     },
 }
@@ -222,7 +225,7 @@ pub fn checksum_state(target: &Path) -> ChecksumState {
 ///   "mismatch"`, keep bytes, never repair automatically.
 /// - Otherwise write/refresh a local-origin sidecar for the current bytes.
 pub fn admit(target: &Path) -> Result<Admission, AdmissionError> {
-    let stamp = FileStamp::of(target).map_err(io_err)?;
+    let stamp = FileStamp::of(target).map_err(|e| AdmissionError::Io(io_err(&e)))?;
     if let Some(meta) = read_sidecar(target) {
         if meta.is_mismatch() && meta.stamped() && stamp.matches(&meta) && meta.looks_like_sha() {
             return Err(AdmissionError::PublisherDigestMismatch {
@@ -282,8 +285,8 @@ fn sidecar_path(target: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
-fn io_err(err: std::io::Error) -> AdmissionError {
-    AdmissionError::Io(err.to_string())
+fn io_err(err: &std::io::Error) -> String {
+    err.to_string()
 }
 
 fn hex_lower(bytes: &[u8]) -> String {
@@ -300,9 +303,9 @@ fn hex_lower(bytes: &[u8]) -> String {
 /// reading the whole file into memory. Re-stats after hashing so a file that
 /// changed mid-hash is not recorded as a digest of either version.
 fn hash_file_bounded(target: &Path, stamp: &FileStamp) -> Result<String, AdmissionError> {
-    let mut file = std::fs::File::open(target).map_err(io_err)?;
-    let digest = hash_reader(&mut file).map_err(io_err)?;
-    let after = FileStamp::of(target).map_err(io_err)?;
+    let mut file = std::fs::File::open(target).map_err(|e| AdmissionError::Io(io_err(&e)))?;
+    let digest = hash_reader(&mut file).map_err(|e| AdmissionError::Io(io_err(&e)))?;
+    let after = FileStamp::of(target).map_err(|e| AdmissionError::Io(io_err(&e)))?;
     if &after != stamp {
         return Err(AdmissionError::Io(
             "artifact changed while being hashed".to_owned(),
@@ -315,7 +318,7 @@ fn hash_file_bounded(target: &Path, stamp: &FileStamp) -> Result<String, Admissi
 /// buffer bound.
 fn hash_reader(reader: &mut dyn Read) -> std::io::Result<[u8; 32]> {
     let mut hasher = Sha256::new();
-    let mut buf = [0u8; HASH_BUF];
+    let mut buf = vec![0u8; HASH_BUF];
     loop {
         let read = reader.read(&mut buf)?;
         if read == 0 {
