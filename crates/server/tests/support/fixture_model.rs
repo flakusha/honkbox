@@ -275,6 +275,7 @@ fn hex_lower(bytes: &[u8]) -> String {
 /// `POST /v1/downloads` body for the fixture (no dry-run, no token).
 fn download_request(fx: &FixtureModel) -> DownloadRequest {
     DownloadRequest {
+        hf_kind: None,
         repo: Some(fx.repo.to_owned()),
         file: Some(fx.file.to_owned()),
         url: None,

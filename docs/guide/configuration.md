@@ -217,6 +217,22 @@ export MODELSCOPE_TOKEN=...   # ModelScope token value (optional; private repos 
 export ZENODO_TOKEN=...       # Zenodo token value (optional; public records need none)
 ```
 
+`hf` downloads (`POST /v1/downloads` with `provider: "hf"` — also the
+inferred provider for `repo` + `file` requests — `repo: "owner/name"`,
+`file: "<repo path>"` and optional `revision: "<full 40-hex commit SHA>"`)
+resolve through the Hugging Face hub API and enforce the published LFS
+sha256 digest. The optional `hf_kind` discriminator selects the repo
+namespace: omitted or `"model"` (the default) resolves model repos;
+`"dataset"` resolves dataset repos (e.g. parquet files), whose metadata
+and files live under the `/api/datasets` + `/datasets/{repo}/resolve/...`
+namespace. Any other `hf_kind` value is refused by name, and `hf_kind`
+on any other provider is refused too. `hf_kind` is not `kind`: `kind`
+still picks the landing modality directory, so dataset files land
+wherever the request's `kind`/`destination_root` says — there is no
+dataset catalog kind. The bearer rules are identical in both
+namespaces (per-request `token` > `token_env` > `[downloads]` default,
+host-scoped to huggingface.co).
+
 `github_release` downloads (`POST /v1/downloads` with
 `provider: "github_release"`, `repo: "owner/repo"`, `file: "<asset name>"`
 and optional `revision: "<release tag>"` — omitted pins the latest release)

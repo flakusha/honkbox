@@ -32,6 +32,10 @@ pub(super) const HF_API_BASE: &str = "https://huggingface.co/api/models";
 pub(super) const POLYHAVEN_API_BASE: &str = "https://api.polyhaven.com";
 /// `HuggingFace` raw-file resolve endpoint.
 pub(super) const HF_RESOLVE_BASE: &str = "https://huggingface.co";
+/// `HuggingFace` dataset-repo metadata endpoint (`hf_kind: "dataset"`).
+pub(super) const HF_DATASETS_API_BASE: &str = "https://huggingface.co/api/datasets";
+/// `HuggingFace` dataset raw-file resolve endpoint (`/datasets/{repo}/resolve/...`).
+pub(super) const HF_DATASETS_RESOLVE_BASE: &str = "https://huggingface.co/datasets";
 
 /// `GitHub` REST repos base (`{base}/{owner}/{repo}/releases/...`).
 pub(super) const GITHUB_API_BASE: &str = "https://api.github.com/repos";
@@ -93,6 +97,9 @@ pub enum EnqueueError {
     /// The per-request `token` value is empty or carries whitespace /
     /// control characters. Unit variant on purpose: never echo the value.
     BadToken,
+    /// `hf_kind` is not `"model"` or `"dataset"`. Unit variant on
+    /// purpose: never echo the value.
+    BadHfKind,
     /// The URL carries credentials (userinfo, fragment, or a known
     /// credential-bearing query parameter NAME). Never carries the value.
     CredentialUrl(&'static str),
@@ -158,6 +165,9 @@ impl fmt::Display for EnqueueError {
                     f,
                     "per-request token must be non-empty without whitespace or control characters"
                 )
+            }
+            Self::BadHfKind => {
+                write!(f, "hf_kind must be \"model\" or \"dataset\"")
             }
             Self::CredentialUrl(cause) => write!(
                 f,
@@ -353,6 +363,16 @@ impl Entry {
     }
 }
 
+/// `HF` repo namespace (request `hf_kind`): model repos (the default,
+/// byte-for-byte legacy behavior) or dataset repos. Landing `kind` is
+/// untouched by this axis.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum HfKind {
+    #[default]
+    Model,
+    Dataset,
+}
+
 /// Everything a spawned task needs to fetch one file.
 pub(super) struct Job {
     /// Download id (`dl_<ulid>`).
@@ -372,6 +392,9 @@ pub(super) struct Job {
     pub(super) digest_source: Option<DownloadDigestSource>,
     /// Resolved provider.
     pub(super) provider: DownloadProvider,
+    /// `HF` repo namespace (dataset tree components rebuild their
+    /// resolve URLs from this; `Model` for every non-`hf` provider).
+    pub(super) hf_kind: HfKind,
     /// Full revision pin (absent: mutable default).
     pub(super) revision: Option<String>,
     /// NAME of the env var holding the fetch credential (value resolved
@@ -453,26 +476,42 @@ pub struct DownloadManager {
 }
 
 impl DownloadManager {
-    /// `HF` metadata API base; tests point it at a loopback fixture.
+    /// `HF` metadata API base for `kind`; tests point it at a loopback
+    /// fixture. Under a fixture the dataset namespace is the appended
+    /// `/datasets` segment (one fixture base serves both namespaces,
+    /// like the `ModelScope` host-root seam); model URLs are unchanged.
     #[must_use]
     #[allow(clippy::unused_self)] // self read only under cfg(test) (hf_fixture_base)
-    pub(super) fn hf_api_base(&self) -> String {
+    pub(super) fn hf_api_base_for(&self, kind: HfKind) -> String {
         #[cfg(test)]
         if let Some(base) = &self.hf_fixture_base {
-            return base.clone();
+            return match kind {
+                HfKind::Model => base.clone(),
+                HfKind::Dataset => format!("{base}/datasets"),
+            };
         }
-        HF_API_BASE.to_owned()
+        match kind {
+            HfKind::Model => HF_API_BASE.to_owned(),
+            HfKind::Dataset => HF_DATASETS_API_BASE.to_owned(),
+        }
     }
 
-    /// `HF` resolve (file) base; tests point it at a loopback fixture.
+    /// `HF` resolve (file) base for `kind`; tests point it at a loopback
+    /// fixture (dataset namespace = appended `/datasets` segment).
     #[must_use]
     #[allow(clippy::unused_self)] // self read only under cfg(test) (hf_fixture_base)
-    pub(super) fn hf_resolve_base(&self) -> String {
+    pub(super) fn hf_resolve_base_for(&self, kind: HfKind) -> String {
         #[cfg(test)]
         if let Some(base) = &self.hf_fixture_base {
-            return base.clone();
+            return match kind {
+                HfKind::Model => base.clone(),
+                HfKind::Dataset => format!("{base}/datasets"),
+            };
         }
-        HF_RESOLVE_BASE.to_owned()
+        match kind {
+            HfKind::Model => HF_RESOLVE_BASE.to_owned(),
+            HfKind::Dataset => HF_DATASETS_RESOLVE_BASE.to_owned(),
+        }
     }
 
     /// `PolyHaven` files API base; tests point it at a loopback fixture.

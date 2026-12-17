@@ -5,6 +5,7 @@ use honkbox_api_types::DownloadKind;
 
 fn request(provider: Option<DownloadProvider>) -> DownloadRequest {
     DownloadRequest {
+        hf_kind: None,
         repo: None,
         file: None,
         url: None,
@@ -79,6 +80,55 @@ fn adapter_providers_fail_closed_on_unsupported_options() {
     assert!(provider_supports(DownloadProvider::Zenodo, "resume").is_ok());
 }
 
+#[test]
+fn hf_kind_discriminator_vocab() {
+    // Omitted and explicit "model" are the legacy namespace; "dataset"
+    // selects the dataset namespace. Anything else is refused by name
+    // with no echo of the supplied value.
+    assert_eq!(validate_hf_kind(None).expect("ok"), HfKind::Model);
+    assert_eq!(validate_hf_kind(Some("model")).expect("ok"), HfKind::Model);
+    assert_eq!(
+        validate_hf_kind(Some("dataset")).expect("ok"),
+        HfKind::Dataset
+    );
+    for bad in ["", "MODEL", "Dataset", "models", "data-set", " dataset"] {
+        let err = validate_hf_kind(Some(bad)).expect_err("refused");
+        assert_eq!(err, EnqueueError::BadHfKind);
+        if !bad.is_empty() {
+            assert!(
+                !err.to_string().contains(bad),
+                "value never echoed: {bad:?}"
+            );
+        }
+    }
+    // The matrix refuses `hf_kind` on every non-`hf` provider by name
+    // and accepts it on `hf`.
+    assert!(provider_supports(DownloadProvider::Hf, "hf_kind").is_ok());
+    for provider in [
+        DownloadProvider::Direct,
+        DownloadProvider::ComfyuiNode,
+        DownloadProvider::LlamaServer,
+        DownloadProvider::Polyhaven,
+        DownloadProvider::GithubRelease,
+        DownloadProvider::ModelScope,
+        DownloadProvider::Zenodo,
+    ] {
+        let err = provider_supports(provider, "hf_kind").expect_err("refused");
+        assert!(
+            err.to_string().contains("hf_kind"),
+            "{provider:?} refusal names the option"
+        );
+    }
+    // End-to-end through validate_options: a dataset request on `hf`
+    // passes; the same request on `direct` refuses by name.
+    let mut req = request(Some(DownloadProvider::Hf));
+    req.repo = Some("owner/data".to_owned());
+    req.file = Some("train.parquet".to_owned());
+    req.hf_kind = Some("dataset".to_owned());
+    assert!(validate_options(&req, DownloadProvider::Hf).is_ok());
+    let err = validate_options(&req, DownloadProvider::Direct).expect_err("refused");
+    assert!(err.to_string().contains("hf_kind"), "{err}");
+}
 #[test]
 fn zenodo_record_shape_only() {
     // Numeric record id and DOI forms resolve to the bare record id.

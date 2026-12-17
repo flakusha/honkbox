@@ -6,6 +6,7 @@ use honkbox_api_types::DownloadKind;
 
 fn llama_request(spec: &str) -> DownloadRequest {
     DownloadRequest {
+        hf_kind: None,
         repo: None,
         file: None,
         url: Some(spec.to_owned()),

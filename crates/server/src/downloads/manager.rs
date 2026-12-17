@@ -16,15 +16,15 @@ use tokio_util::sync::CancellationToken;
 use super::adapters;
 use super::fetch::run_download;
 use super::options::{
-    check_url_credentials, strip_query, validate_modelscope_revision, validate_options,
-    validate_relative, validate_release_tag, validate_revision, validate_sha256, validate_token,
-    validate_token_env, validate_zenodo_record,
+    check_url_credentials, strip_query, validate_hf_kind, validate_modelscope_revision,
+    validate_options, validate_relative, validate_release_tag, validate_revision, validate_sha256,
+    validate_token, validate_token_env, validate_zenodo_record,
 };
 use super::prepare_gate;
 use super::sidecars::remove_sidecars;
 use super::staged_tree::{self, StagedPlan, TreeComponent};
 use super::state::{
-    CancelError, DownloadManager, EnqueueError, Entry, FlightKey, Job, MAX_CONCURRENT,
+    CancelError, DownloadManager, EnqueueError, Entry, FlightKey, HfKind, Job, MAX_CONCURRENT,
     METADATA_TIMEOUT,
 };
 
@@ -44,6 +44,8 @@ pub(super) struct Plan {
     pub(super) kind: DownloadKind,
     /// Resolved (active) provider.
     pub(super) provider: DownloadProvider,
+    /// `HF` repo namespace (`Model` for every non-`hf` provider).
+    pub(super) hf_kind: HfKind,
     /// Full revision pin (absent: mutable default).
     pub(super) revision: Option<String>,
     /// Full fetch URL (queries kept for the fetch only).
@@ -409,6 +411,7 @@ impl DownloadManager {
     ) -> Result<DownloadAccepted, EnqueueError> {
         let name = Self::url_file_name(&url)?;
         let request = DownloadRequest {
+            hf_kind: None,
             repo: None,
             file: None,
             url: Some(url.clone()),
@@ -477,6 +480,9 @@ impl DownloadManager {
                 .or_else(|| self.default_token_env(provider, request.url.as_deref())),
         )?;
         let token = validate_token(request.token.as_deref())?;
+        // `hf_kind` support per provider was already refused by name in
+        // `validate_options`; the value set is closed here (payload-free).
+        let hf_kind = validate_hf_kind(request.hf_kind.as_deref())?;
         if let Some(root) = request.destination_root.as_deref() {
             validate_relative(root, "destination_root")?;
         }
@@ -528,6 +534,7 @@ impl DownloadManager {
             return Ok(Plan {
                 kind,
                 provider,
+                hf_kind,
                 revision,
                 fetch_url: String::new(),
                 state_source: source,
@@ -564,14 +571,16 @@ impl DownloadManager {
             }
             let repo = request.repo.as_deref().ok_or(EnqueueError::InvalidSource)?;
             Self::validate_repo(repo)?;
-            let siblings = self.hf_tree_siblings(repo, revision.as_deref()).await?;
+            let siblings = self
+                .hf_tree_siblings(repo, revision.as_deref(), hf_kind)
+                .await?;
             let mut tree =
                 adapters::filter_tree(siblings, &request.allow_patterns, &request.ignore_patterns)?;
             // Shared components (tokenizer/vae/text_encoder/mmproj/
             // config) fetch BEFORE the primary weight file so an
             // interrupted pull keeps the small shared pieces.
             prepare_gate::order_components_first(&mut tree);
-            let source = format!("{}/{repo}", self.hf_resolve_base());
+            let source = format!("{}/{repo}", self.hf_resolve_base_for(hf_kind));
             (
                 source.clone(),
                 source,
@@ -677,13 +686,13 @@ impl DownloadManager {
                 let rev = revision.as_deref().unwrap_or("main");
                 let url = format!(
                     "{}/{repo}/resolve/{rev}/{repo_path}",
-                    self.hf_resolve_base()
+                    self.hf_resolve_base_for(hf_kind)
                 );
                 // Source-published digest must agree with a
                 // caller-supplied one, and fills the gap otherwise.
                 let info = hf_sibling_info(
                     &self.client,
-                    &self.hf_api_base(),
+                    &self.hf_api_base_for(hf_kind),
                     repo,
                     revision.as_deref(),
                     &repo_path,
@@ -857,6 +866,7 @@ impl DownloadManager {
         Ok(Plan {
             kind,
             provider,
+            hf_kind,
             revision,
             fetch_url,
             state_source,
@@ -1076,6 +1086,7 @@ impl DownloadManager {
             expected_sha: plan.expected_sha,
             digest_source: plan.digest_source,
             provider: plan.provider,
+            hf_kind: plan.hf_kind,
             revision: plan.revision,
             token_env: plan.token_env,
             token: plan.token,
@@ -1217,8 +1228,9 @@ impl DownloadManager {
         &self,
         repo: &str,
         revision: Option<&str>,
+        hf_kind: HfKind,
     ) -> Result<Vec<(String, Option<u64>, Option<String>)>, EnqueueError> {
-        let api_base = self.hf_api_base();
+        let api_base = self.hf_api_base_for(hf_kind);
         let url = match revision {
             Some(rev) => format!("{api_base}/{repo}/revision/{rev}?blobs=true"),
             None => format!("{api_base}/{repo}?blobs=true"),

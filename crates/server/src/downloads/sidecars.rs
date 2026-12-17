@@ -171,7 +171,7 @@ fn walk_parts(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
 #[cfg(test)]
 mod tests {
     use super::super::resume::Negotiated;
-    use super::super::state::{Entry, FlightKey, Job, META_SUFFIX, PART_SUFFIX, PartMeta};
+    use super::super::state::{Entry, FlightKey, HfKind, Job, META_SUFFIX, PART_SUFFIX, PartMeta};
     use super::*;
 
     use std::collections::HashSet;
@@ -235,6 +235,7 @@ mod tests {
             expected_sha: None,
             digest_source: None,
             provider: DownloadProvider::Direct,
+            hf_kind: HfKind::Model,
             revision: None,
             token_env: None,
             token: None,

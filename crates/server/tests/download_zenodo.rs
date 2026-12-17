@@ -118,6 +118,7 @@ fn make_manager(root: &std::path::Path, base: &str) -> Arc<downloads::DownloadMa
 
 fn request() -> DownloadRequest {
     DownloadRequest {
+        hf_kind: None,
         repo: Some(RECORD_ID.to_owned()),
         file: Some("model.gguf".to_owned()),
         url: None,

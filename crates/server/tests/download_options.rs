@@ -36,6 +36,7 @@ fn manager(root: &std::path::Path) -> Arc<downloads::DownloadManager> {
 
 fn request(provider: Option<DownloadProvider>) -> DownloadRequest {
     DownloadRequest {
+        hf_kind: None,
         repo: Some("owner/repo".to_owned()),
         file: Some("model.gguf".to_owned()),
         url: None,

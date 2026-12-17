@@ -364,6 +364,7 @@ async fn wait_progress(
 /// Direct-URL request for `url`, kind `llm`.
 fn llm_request(url: String) -> DownloadRequest {
     DownloadRequest {
+        hf_kind: None,
         repo: None,
         file: None,
         url: Some(url),
@@ -460,6 +461,7 @@ async fn upscaler_download_lands_in_scanned_upscale_models_slot() {
     });
     let mgr = manager(&root);
     let request = DownloadRequest {
+        hf_kind: None,
         repo: None,
         file: None,
         url: Some(server.url("RealESRGAN_x4plus.pth")),
@@ -1384,6 +1386,7 @@ async fn rejects_bad_repo_and_names() {
     let root = temp_root("reject");
     let mgr = manager(&root);
     let bad_repo = DownloadRequest {
+        hf_kind: None,
         repo: Some("no-slash".to_owned()),
         file: Some("model.gguf".to_owned()),
         url: None,
@@ -1405,6 +1408,7 @@ async fn rejects_bad_repo_and_names() {
         Err(downloads::EnqueueError::BadRepo(_))
     ));
     let bad_file = DownloadRequest {
+        hf_kind: None,
         repo: Some("owner/repo".to_owned()),
         file: Some(String::new()),
         url: None,
@@ -1426,6 +1430,7 @@ async fn rejects_bad_repo_and_names() {
         Err(downloads::EnqueueError::BadFileName(_))
     ));
     let both = DownloadRequest {
+        hf_kind: None,
         repo: Some("owner/repo".to_owned()),
         file: Some("model.gguf".to_owned()),
         url: Some("http://127.0.0.1/x".to_owned()),
@@ -1447,6 +1452,7 @@ async fn rejects_bad_repo_and_names() {
         Err(downloads::EnqueueError::InvalidSource)
     );
     let neither = DownloadRequest {
+        hf_kind: None,
         repo: None,
         file: None,
         url: None,
@@ -1715,6 +1721,7 @@ async fn staged_tree_resolves_redirect_per_component() {
     downloads::DownloadManager::set_hf_fixture_base(&mut dl, Some(server.base.clone()));
     let mgr = Arc::new(dl);
     let request = DownloadRequest {
+        hf_kind: None,
         repo: Some("owner/repo".to_owned()),
         file: None,
         url: None,

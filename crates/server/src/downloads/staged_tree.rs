@@ -307,7 +307,7 @@ fn component_url(manager: &DownloadManager, job: &Job, rel: &str) -> String {
     let rev = job.revision.as_deref().unwrap_or("main");
     format!(
         "{}/{}/resolve/{rev}/{rel}",
-        manager.hf_resolve_base(),
+        manager.hf_resolve_base_for(job.hf_kind),
         job.state_source.rsplit('/').next().unwrap_or("")
     )
 }
@@ -390,6 +390,7 @@ pub(super) async fn run_tree_download(
             expected_sha: comp.expected_sha256.clone(),
             digest_source: job.digest_source,
             provider: job.provider,
+            hf_kind: job.hf_kind,
             revision: job.revision.clone(),
             token_env: job.token_env.clone(),
             token: job.token.clone(),

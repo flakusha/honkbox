@@ -8078,6 +8078,13 @@
             ],
             "description": "File path inside `repo` (its last segment becomes the local file\nname)."
           },
+          "hf_kind": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`HF` repo namespace selector (`hf` provider only): `\"model\"` (the\ndefault when omitted) or `\"dataset\"`. Model repos resolve under\n`huggingface.co/api/models` + `/{repo}/resolve/...`; dataset repos\nunder `huggingface.co/api/datasets` + `/datasets/{repo}/resolve/...`.\nAny other value is refused by name. This is NOT `kind`: `kind` is\nthe caller-chosen landing modality and is unchanged for datasets."
+          },
           "ignore_patterns": {
             "type": "array",
             "items": {

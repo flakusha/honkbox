@@ -235,6 +235,14 @@ pub struct DownloadRequest {
     /// the latest release).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revision: Option<String>,
+    /// `HF` repo namespace selector (`hf` provider only): `"model"` (the
+    /// default when omitted) or `"dataset"`. Model repos resolve under
+    /// `huggingface.co/api/models` + `/{repo}/resolve/...`; dataset repos
+    /// under `huggingface.co/api/datasets` + `/datasets/{repo}/resolve/...`.
+    /// Any other value is refused by name. This is NOT `kind`: `kind` is
+    /// the caller-chosen landing modality and is unchanged for datasets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hf_kind: Option<String>,
     /// Repo-relative file path under the destination. The new-style single
     /// file spelling; supplying both `file` and `path` is ambiguous and
     /// rejected. Confined to the managed subroot (no `..`, absolute paths,

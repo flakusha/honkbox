@@ -12,7 +12,7 @@ use std::io::ErrorKind;
 
 use honkbox_api_types::{DownloadFailureClass, DownloadProvider, DownloadRequest};
 
-use super::state::EnqueueError;
+use super::state::{EnqueueError, HfKind};
 
 /// Case-insensitive query parameter NAMES that mark a URL as
 /// credential-bearing. A URL carrying any of them is refused before fetch;
@@ -141,6 +141,7 @@ pub(crate) fn validate_options(
         return Err(EnqueueError::InvalidSource);
     }
     let unsupported: &[(&'static str, bool)] = &[
+        ("hf_kind", request.hf_kind.is_some()),
         ("token", request.token.is_some()),
         ("revision", request.revision.is_some()),
         ("path", request.path.is_some()),
@@ -161,6 +162,21 @@ pub(crate) fn validate_options(
 ///
 /// # Errors
 /// [`EnqueueError::BadRevision`] for any non-conforming value.
+/// Resolve the `hf_kind` discriminator: omitted or `"model"` is the
+/// model namespace (legacy behavior, byte-for-byte); `"dataset"` selects
+/// the dataset namespace. Any other value is a named, payload-free
+/// rejection (`BadHfKind` never echoes the input).
+///
+/// # Errors
+/// [`EnqueueError::BadHfKind`] for any non-conforming value.
+pub(crate) fn validate_hf_kind(hf_kind: Option<&str>) -> Result<HfKind, EnqueueError> {
+    match hf_kind {
+        None | Some("model") => Ok(HfKind::Model),
+        Some("dataset") => Ok(HfKind::Dataset),
+        Some(_) => Err(EnqueueError::BadHfKind),
+    }
+}
+
 pub(crate) fn validate_revision(revision: Option<&str>) -> Result<Option<String>, EnqueueError> {
     let Some(revision) = revision else {
         return Ok(None);

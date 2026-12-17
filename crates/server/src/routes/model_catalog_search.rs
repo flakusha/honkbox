@@ -538,6 +538,7 @@ pub(crate) fn handoff_request(
                 .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
     });
     DownloadRequest {
+        hf_kind: None,
         repo: Some(reference.repo.clone()),
         file: Some(reference.file.clone()),
         url: None,

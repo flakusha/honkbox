@@ -225,6 +225,7 @@ fn sha256_hex(data: &[u8]) -> String {
 /// Direct-URL request for `url`, kind `llm`.
 fn llm_request(url: String) -> DownloadRequest {
     DownloadRequest {
+        hf_kind: None,
         repo: None,
         file: None,
         url: Some(url),
@@ -419,6 +420,7 @@ async fn staged_tree_race_preserves_preexisting_target() {
     downloads::DownloadManager::set_hf_fixture_base(&mut dl, Some(server.base.clone()));
     let mgr = Arc::new(dl);
     let request = DownloadRequest {
+        hf_kind: None,
         repo: Some("owner/repo".to_owned()),
         file: None,
         url: None,
@@ -496,6 +498,7 @@ async fn staged_tree_mismatched_component_publishes_nothing() {
     downloads::DownloadManager::set_hf_fixture_base(&mut dl, Some(server.base.clone()));
     let mgr = Arc::new(dl);
     let request = DownloadRequest {
+        hf_kind: None,
         repo: Some("owner/repo".to_owned()),
         file: None,
         url: None,
