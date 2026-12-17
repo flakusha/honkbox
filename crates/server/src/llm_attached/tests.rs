@@ -66,6 +66,22 @@ fn non_loopback_url_refused() {
 }
 
 #[test]
+fn ipv6_loopback_is_accepted_credential_free_only() {
+    assert_eq!(
+        loopback_base("http://[::1]:8080").expect("ipv6 loopback"),
+        "http://[::1]:8080"
+    );
+    for url in [
+        "http://user@[::1]:8080",
+        "http://[::1]:8080?x=1",
+        "http://[::1]:8080#frag",
+        "https://[::1]:8080",
+    ] {
+        assert!(loopback_base(url).is_err(), "{url} was accepted");
+    }
+}
+
+#[test]
 fn userinfo_cannot_spoof_loopback() {
     for url in [
         "http://127.0.0.1:80@evil.invalid",
