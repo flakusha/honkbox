@@ -199,3 +199,55 @@ fn export_lora_cli_help_and_validation() {
     .expect("parse export-lora");
     assert!(matches!(parsed.command, Command::ExportLora(_)));
 }
+
+#[test]
+fn gc_cli_flags_are_optional_and_explicit() {
+    let default_cli = Cli::try_parse_from(["honkbox", "gc"]).expect("parse gc with no flags");
+    let Command::Gc {
+        max_age_secs,
+        max_bytes,
+    } = default_cli.command
+    else {
+        panic!("expected Command::Gc");
+    };
+    assert_eq!(max_age_secs, None);
+    assert_eq!(max_bytes, None);
+
+    let explicit = Cli::try_parse_from([
+        "honkbox",
+        "gc",
+        "--max-age-secs",
+        "60",
+        "--max-bytes",
+        "1024",
+    ])
+    .expect("parse gc with explicit flags");
+    let Command::Gc {
+        max_age_secs,
+        max_bytes,
+    } = explicit.command
+    else {
+        panic!("expected Command::Gc");
+    };
+    assert_eq!(max_age_secs, Some(60));
+    assert_eq!(max_bytes, Some(1024));
+}
+
+#[test]
+fn gc_settings_prefer_explicit_flags_over_config() {
+    let jobs = crate::config::JobsConfig {
+        gc_ttl: Duration::from_secs(11),
+        gc_max_bytes: 22,
+    };
+    let (ttl, bytes) = super::resolve_gc_settings(None, None, &jobs);
+    assert_eq!(ttl, Duration::from_secs(11));
+    assert_eq!(bytes, 22);
+
+    let (ttl, bytes) = super::resolve_gc_settings(Some(99), Some(77), &jobs);
+    assert_eq!(ttl, Duration::from_secs(99));
+    assert_eq!(bytes, 77);
+
+    let (ttl, bytes) = super::resolve_gc_settings(Some(5), None, &jobs);
+    assert_eq!(ttl, Duration::from_secs(5));
+    assert_eq!(bytes, 22);
+}

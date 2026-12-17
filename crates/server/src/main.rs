@@ -67,10 +67,17 @@ use sd_routing::ImageFamily;
 use tracing::{info, warn};
 use utoipa::OpenApi as _;
 
-/// `gc` TTL default: 7 days in seconds.
-const GC_TTL_SECS: u64 = 7 * 24 * 60 * 60;
-/// `gc` size-cap default: 4 GiB in bytes.
-const GC_MAX_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+/// Effective GC settings: explicit CLI flags win over loaded config (which
+/// already applies env/file/default precedence).
+fn resolve_gc_settings(
+    max_age_secs: Option<u64>,
+    max_bytes: Option<u64>,
+    jobs: &config::JobsConfig,
+) -> (Duration, u64) {
+    let age = max_age_secs.map_or(jobs.gc_ttl, Duration::from_secs);
+    let bytes = max_bytes.unwrap_or(jobs.gc_max_bytes);
+    (age, bytes)
+}
 
 /// Local-first generative studio.
 #[derive(Debug, Parser)]
@@ -137,11 +144,13 @@ enum Command {
     /// sweep `*.part` and stale scratch PNGs in the honkbox tmp `sd-*` buckets.
     Gc {
         /// Age (seconds) past which job bundles and temp files are removed.
-        #[arg(long, default_value_t = GC_TTL_SECS)]
-        max_age_secs: u64,
+        /// Defaults to the loaded config/env GC TTL when omitted.
+        #[arg(long)]
+        max_age_secs: Option<u64>,
         /// Total size cap across job bundles (bytes); oldest evicted first.
-        #[arg(long, default_value_t = GC_MAX_BYTES)]
-        max_bytes: u64,
+        /// Defaults to the loaded config/env GC max bytes when omitted.
+        #[arg(long)]
+        max_bytes: Option<u64>,
     },
     /// Revalidate and explicitly resume an interrupted or failed inference journal.
     JobJournalResume {
@@ -522,19 +531,20 @@ async fn main() {
             max_bytes,
         } => {
             let loaded = or_exit(config::load(config, data_dir));
+            let (gc_ttl, gc_max_bytes) =
+                resolve_gc_settings(max_age_secs, max_bytes, &loaded.models.jobs);
             let data_dir = loaded.data_dir;
             logging::init(None, data_dir.as_deref());
             emit_config_warnings(&loaded.warnings);
             if let Some(dir) = data_dir.as_deref() {
                 info!("honkbox data dir: {}", dir.display());
             }
-            info!("honkbox gc max_age={max_age_secs}s max_bytes={max_bytes}");
-            let jobs_root = data_dir.as_deref().map(|base| base.join("jobs"));
-            jobs::gc_jobs(
-                jobs_root.as_deref(),
-                Duration::from_secs(max_age_secs),
-                max_bytes,
+            info!(
+                "honkbox gc max_age={}s max_bytes={gc_max_bytes}",
+                gc_ttl.as_secs()
             );
+            let jobs_root = data_dir.as_deref().map(|base| base.join("jobs"));
+            jobs::gc_jobs(jobs_root.as_deref(), gc_ttl, gc_max_bytes);
             println!("gc done");
         }
         Command::Models { action } => match action {
