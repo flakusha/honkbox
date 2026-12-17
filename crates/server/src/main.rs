@@ -109,7 +109,7 @@ struct Cli {
 enum Command {
     /// Serve the HTTP API + UI.
     Serve(ServeArgs),
-    /// Print the codegen envelope: unmerged `utoipa`/`salvo` OpenAPI JSON strings plus served paths (the codegen script merges them).
+    /// Print the codegen envelope: unmerged `utoipa`/`salvo` `OpenAPI` JSON strings plus served paths (the codegen script merges them).
     Codegen,
     /// Inspect discovered model files.
     Models {
@@ -200,8 +200,8 @@ fn render_command_groups(cmd: &clap::Command) -> String {
             let Some(sub) = cmd.find_subcommand(name) else {
                 continue;
             };
-            let about = sub.get_about().map(ToString::to_string).unwrap_or_default();
-            out.push_str(&format!("  {name:<width$}  {about}\n", width = longest));
+            let about = sub.get_about().map_or(String::new(), ToString::to_string);
+            let _ = writeln!(out, "  {name:<longest$}  {about}");
         }
     }
     out.pop();
