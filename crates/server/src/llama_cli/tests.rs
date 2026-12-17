@@ -15,30 +15,43 @@ pub(crate) mod listener;
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
-struct Fixture(PathBuf);
+/// Serialize these fixture tests: the kernel refuses to exec a file that has
+/// an open write fd, and a sibling test's fork can inherit ours between open
+/// and close. Held by the fixture for the whole test (poison-tolerant: a
+/// failed test must not wedge the rest of the binary).
+static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+struct Fixture(PathBuf, std::sync::MutexGuard<'static, ()>);
 
 impl Fixture {
     fn new() -> Self {
+        let serial = SERIAL
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = std::env::temp_dir().join(format!(
             "honkbox-llama-cli-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         fs::create_dir_all(&dir).expect("fixture dir");
-        Self(dir)
+        Self(dir, serial)
     }
 
     fn path(&self, name: &str) -> PathBuf {
         self.0.join(name)
     }
 
-    /// Executable shim printing its argv and a known stdout payload.
+    /// Executable shim printing its argv and a known stdout payload. Written
+    /// under a staging name and renamed into place: the exec'd path only ever
+    /// names a fully written file whose write handle is closed.
     fn shim(&self, name: &str, body: &str) -> PathBuf {
         let path = self.path(name);
-        fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("write shim");
-        let mut perms = fs::metadata(&path).expect("shim metadata").permissions();
+        let staging = self.path(&format!(".{name}.staging"));
+        fs::write(&staging, format!("#!/bin/sh\n{body}\n")).expect("write shim");
+        let mut perms = fs::metadata(&staging).expect("shim metadata").permissions();
         perms.set_mode(0o755);
-        fs::set_permissions(&path, perms).expect("chmod shim");
+        fs::set_permissions(&staging, perms).expect("chmod shim");
+        fs::rename(&staging, &path).expect("install shim");
         path
     }
 }
