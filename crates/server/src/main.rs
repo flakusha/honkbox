@@ -1642,10 +1642,10 @@ fn transcribe(args: TranscribeArgs, config: Option<PathBuf>, data_dir_flag: Opti
         or_exit(std::fs::read(&input).map_err(|err| format!("read {}: {err}", input.display())));
     let (sample_rate, pcm) = or_exit(honkbox_audio_worker::decode_wav(&bytes));
     let found = match stt_backend {
-        // `audio-cpp` serves the model by direct path (a registry scan adds
-        // nothing); the engine's own registry validates the family at load.
-        SttBackend::Stub | SttBackend::AudioCpp => Vec::new(),
-        SttBackend::Whisper => scan_models(cfg),
+        SttBackend::Stub => Vec::new(),
+        // File backends address the model by registry slug; scanning is what
+        // lets `resolve` map it to a path.
+        SttBackend::AudioCpp | SttBackend::Whisper => scan_models(cfg),
     };
     let resolve = |slug: &str| resolve_model(&found, slug);
     let pipe = backends::make_stt(
