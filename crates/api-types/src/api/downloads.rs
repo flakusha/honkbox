@@ -86,6 +86,13 @@ pub enum DownloadProvider {
     /// source digest is enforced; a caller `expected_sha256` still
     /// applies. Public records need no credential; a token is optional.
     Zenodo,
+    /// `ambientCG` CC0 asset download (asset id in `repo`, exact ZIP
+    /// file name in `file`). Single ZIP per asset, verified then
+    /// extracted on land under `models/asset/<asset-id>/`. The API
+    /// publishes no digest, so no source digest is enforced; a caller
+    /// `expected_sha256` (over the ZIP bytes) still applies. No
+    /// credential exists: the public API is anonymous.
+    AmbientCg,
 }
 
 /// Why a download reached `failed` (operator-visible taxonomy; additive).

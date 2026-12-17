@@ -552,6 +552,61 @@ pub(super) fn zenodo_file_entry(record: &serde_json::Value, wanted: &str) -> Opt
     let size = entry.get("size")?.as_u64()?;
     Some((url, size))
 }
+
+/// Extract `(download_url, size)` for one ZIP of an `ambientCG` asset
+/// listing (`full_json` with `downloadData`): the `zip.downloads[]`
+/// entry whose `fileName` equals `wanted` (or whose
+/// `fullDownloadPath` ends with `/<wanted>`); `fullDownloadPath` is
+/// the URL and `size` is required (number or numeric string;
+/// sizeless yields `None` and the caller refuses fail-closed). The
+/// API publishes NO digest, so nothing digest-shaped is returned: a
+/// caller `expected_sha256` over the ZIP bytes remains the only
+/// enforced digest (Zenodo/Poly Haven precedent). Field names are
+/// `[INFERENCE]` from the research doc's shape sketch; the loopback
+/// fixture pins our accepted shape and a live spike is owed.
+#[must_use]
+pub(super) fn ambientcg_zip_download(
+    listing: &serde_json::Value,
+    asset: &str,
+    wanted: &str,
+) -> Option<(String, u64)> {
+    let found = listing.get("foundAssets")?.as_array()?;
+    let asset_entry = found
+        .iter()
+        .find(|entry| entry.get("id").and_then(serde_json::Value::as_str) == Some(asset));
+    let asset_entry = if let Some(entry) = asset_entry {
+        entry
+    } else {
+        let first = found.first()?;
+        // A listing that names a DIFFERENT asset refuses rather
+        // than downloading the wrong asset's ZIP.
+        if first
+            .get("id")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|id| id != asset)
+        {
+            return None;
+        }
+        first
+    };
+    let downloads = asset_entry
+        .pointer("/downloadFolders/default/downloadFiletypeCategories/zip/downloads")?
+        .as_array()?;
+    let entry = downloads.iter().find(|entry| {
+        entry.get("fileName").and_then(serde_json::Value::as_str) == Some(wanted)
+            || entry
+                .get("fullDownloadPath")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|url| url.rsplit('/').next() == Some(wanted))
+    })?;
+    let url = entry.get("fullDownloadPath")?.as_str()?.to_owned();
+    let size = match entry.get("size")? {
+        serde_json::Value::Number(number) => number.as_u64()?,
+        serde_json::Value::String(text) => text.trim().parse::<u64>().ok()?,
+        _ => return None,
+    };
+    Some((url, size))
+}
 /// Minimal glob matcher for `allow_patterns`/`ignore_patterns`: `*`
 /// matches any run (including `/`), `?` matches exactly one char.
 #[must_use]

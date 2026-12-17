@@ -266,6 +266,20 @@ recorded as a locally computed sha256 with no source claimed
 Public records need no credential; the token only widens access. The
 bearer is host-scoped like every provider.
 
+`ambient_cg` downloads (`POST /v1/downloads` with
+`provider: "ambient_cg"`, `repo: "<asset id>"`,
+`file: "<zip file name>"`, kind `asset`) resolve the exact ZIP
+through the ambientCG public API and enforce the listing `size`.
+The ZIP is verified in staging first (a caller `expected_sha256`
+over the ZIP bytes is enforced when supplied — the API publishes
+no digest of its own, so without one nothing claims source
+verification), then extracted with bounded, traversal-safe rules
+under `<data_dir>/models/asset/<asset-id>/`; the ZIP itself is
+discarded after verified extraction. There is no `revision`
+option and no credential: the public API is anonymous, so
+`token`/`token_env` are refused by name and no `[downloads]`
+ambientCG setting exists.
+
 A per-request `token_env` still wins over the configured default. An unset
 secret env var is a fetch-time `invalid_request` (the download fails clearly;
 no secret is guessed).

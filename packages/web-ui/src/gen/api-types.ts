@@ -2183,7 +2183,8 @@ export type DownloadProvider =
   | "polyhaven"
   | "github_release"
   | "model_scope"
-  | "zenodo";
+  | "zenodo"
+  | "ambient_cg";
 export type DownloadFailureClass =
   | "checksum_mismatch"
   | "disk_full"

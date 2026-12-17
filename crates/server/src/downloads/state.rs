@@ -47,6 +47,12 @@ pub(super) const MODELSCOPE_BASE: &str = "https://www.modelscope.cn";
 /// and file downloads ride the record's `links.self` URL (absolute).
 /// One fixture base serves metadata in tests (like the other providers).
 pub(super) const ZENODO_BASE: &str = "https://zenodo.org";
+
+/// `ambientCG` API base: the ZIP listing lives at
+/// `{base}/api/v2/full_json?include=downloadData&id={asset}` and file
+/// downloads ride absolute `fullDownloadPath` URLs from the listing.
+/// One fixture base serves the listing in tests.
+pub(super) const AMBIENTCG_BASE: &str = "https://ambientcg.com";
 /// Per-request timeout for the (small) HF metadata lookup only; body
 /// transfers are unbounded — a 40 GiB pull must not die on a timer.
 pub(super) const METADATA_TIMEOUT: Duration = Duration::from_secs(30);
@@ -473,6 +479,10 @@ pub struct DownloadManager {
     /// so record metadata can run against a local fixture.
     #[cfg(test)]
     pub(super) zenodo_fixture_base: Option<String>,
+    /// `cfg(test)` only: loopback override for the `ambientCG` API base
+    /// so the ZIP listing can run against a local fixture.
+    #[cfg(test)]
+    pub(super) ambientcg_fixture_base: Option<String>,
 }
 
 impl DownloadManager {
@@ -557,6 +567,17 @@ impl DownloadManager {
             return base.clone();
         }
         ZENODO_BASE.to_owned()
+    }
+
+    /// `ambientCG` API base; tests point it at a loopback fixture.
+    #[must_use]
+    #[allow(clippy::unused_self)] // self read only under cfg(test) (ambientcg_fixture_base)
+    pub(super) fn ambientcg_base(&self) -> String {
+        #[cfg(test)]
+        if let Some(base) = &self.ambientcg_fixture_base {
+            return base.clone();
+        }
+        AMBIENTCG_BASE.to_owned()
     }
 
     /// Destinations owned by live legacy `.part` downloads (the key of the

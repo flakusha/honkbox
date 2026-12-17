@@ -19,6 +19,7 @@ use super::options::{
     check_url_credentials, strip_query, validate_hf_kind, validate_modelscope_revision,
     validate_options, validate_relative, validate_release_tag, validate_revision, validate_sha256,
     validate_token, validate_token_env, validate_zenodo_record,
+    check_url_credentials, strip_query, validate_ambientcg_asset, validate_modelscope_revision,
 };
 use super::prepare_gate;
 use super::sidecars::remove_sidecars;
@@ -26,6 +27,14 @@ use super::staged_tree::{self, StagedPlan, TreeComponent};
 use super::state::{
     CancelError, DownloadManager, EnqueueError, Entry, FlightKey, HfKind, Job, MAX_CONCURRENT,
     METADATA_TIMEOUT,
+    check_url_credentials, strip_query, validate_ambientcg_asset, validate_modelscope_revision,
+    validate_token, validate_token_env, validate_zenodo_record,
+    validate_options, validate_relative, validate_release_tag, validate_revision, validate_sha256,
+};
+
+
+};
+};
 };
 
 /// Resolved `HF` sibling metadata for one file: published digest + size.
@@ -123,6 +132,8 @@ impl DownloadManager {
             modelscope_fixture_base: None,
             #[cfg(test)]
             zenodo_fixture_base: None,
+            #[cfg(test)]
+            ambientcg_fixture_base: None,
         })
     }
 
@@ -158,7 +169,9 @@ impl DownloadManager {
                     None
                 }
             }
-            DownloadProvider::Polyhaven | DownloadProvider::ComfyuiNode => None,
+            DownloadProvider::Polyhaven
+            | DownloadProvider::ComfyuiNode
+            | DownloadProvider::AmbientCg => None,
             DownloadProvider::GithubRelease => self.default_github_token_env.as_deref(),
             DownloadProvider::ModelScope => self.default_modelscope_token_env.as_deref(),
             DownloadProvider::Zenodo => self.default_zenodo_token_env.as_deref(),
@@ -210,6 +223,13 @@ impl DownloadManager {
     #[allow(dead_code)]
     pub fn set_zenodo_fixture_base(&mut self, base: Option<String>) {
         self.zenodo_fixture_base = base;
+    }
+
+    /// `cfg(test)` only: point the `ambientCG` API base at a local fixture.
+    #[cfg(test)]
+    #[allow(dead_code)]
+    pub fn set_ambientcg_fixture_base(&mut self, base: Option<String>) {
+        self.ambientcg_fixture_base = base;
     }
 
     /// The rescan signal, fired after every committed file; wire it to the
@@ -674,6 +694,22 @@ impl DownloadManager {
                     }
                     (record, file.to_owned())
                 }
+                DownloadProvider::AmbientCg => {
+                    // `repo` IS the asset id (validated to a single
+                    // path-safe token); `file` is the exact ZIP file
+                    // name from the asset listing (flat, like a Zenodo
+                    // file key). The ZIP lands in staging for verified
+                    // extraction under `models/asset/<asset-id>/`.
+                    let asset = validate_ambientcg_asset(request.repo.as_deref())?;
+                    let file = request.file.as_deref().ok_or(EnqueueError::InvalidSource)?;
+                    if file.is_empty()
+                        || file.contains(['/', '\\', '?', '#'])
+                        || file.chars().any(char::is_control)
+                    {
+                        return Err(EnqueueError::BadFileName(file.to_owned()));
+                    }
+                    (asset.clone(), format!("{asset}/{file}"))
+                }
                 // Adapter providers never reach this arm: `llama_server`
                 // was normalized to `hf`/`direct` above and `comfyui_node`
                 // resolved into its pre-staged plan earlier.
@@ -830,12 +866,32 @@ impl DownloadManager {
                 expected_size = info.size;
                 let redacted = strip_query(&url);
                 (url, redacted)
+            } else if provider == DownloadProvider::AmbientCg {
+                // Anonymous public API: no credential exists for this
+                // provider (`token`/`token_env` refused in the option
+                // matrix). No source digest is enforced (the API
+                // publishes none); the listing size IS enforced and a
+                // caller `expected_sha256` over the ZIP bytes still
+                // applies via `expected`/`digest_source` above. The
+                // plan is always staged so the ZIP is verified before
+                // extraction (see `staged` below).
+                let (info, url) =
+                    ambientcg_file_info(&self.client, &self.ambientcg_base(), &repo_path, &local)
+                        .await?;
+                check_url_credentials(&url)?;
+                expected_size = info.size;
+                let redacted = strip_query(&url);
+                (url, redacted)
             } else {
                 let url = request.url.clone().unwrap_or_default();
                 let redacted = strip_query(&url);
                 (url, redacted)
             };
-            let staged = request.path.is_some() || request.destination_root.is_some();
+            // `ambient_cg` is always staged: the ZIP must pass the
+            // digest/size check inside staging before extraction.
+            let staged = request.path.is_some()
+                || request.destination_root.is_some()
+                || provider == DownloadProvider::AmbientCg;
             let dest = dest_root.join(&local);
             (fetch_url, state_source, dest, Vec::new(), None, staged)
         };
@@ -940,7 +996,13 @@ impl DownloadManager {
                 &plan.key,
             ));
         }
-        if plan.tree_root.is_none() && plan.dest.is_file() {
+        // `ambient_cg` never takes the already-present shortcut: its
+        // dest is the ZIP, and a pre-existing ZIP proves nothing about
+        // the extracted tree — the staged verify+extract+commit runs.
+        if plan.tree_root.is_none()
+            && plan.provider != DownloadProvider::AmbientCg
+            && plan.dest.is_file()
+        {
             return self.claim_existing(plan).await;
         }
         let mut fetch_list = Vec::new();
@@ -1617,6 +1679,53 @@ async fn zenodo_file_info(
             "Zenodo record {record} publishes no usable file named {file}"
         ))
     })?;
+    Ok((
+        SiblingInfo {
+            sha256: None,
+            size: Some(size),
+        },
+        download_url,
+    ))
+}
+
+/// Resolve one `ambientCG` asset ZIP: `GET {base}/api/v2/full_json`
+/// with `include=downloadData` for the asset, then pick `wanted`
+/// (exact ZIP file name) from `zip.downloads[]` (see
+/// `adapters::ambientcg_zip_download`). Fail-closed like
+/// `zenodo_file_info`: any transport/HTTP/decode/absent-file/size
+/// failure refuses the plan. The API publishes no digest, so
+/// `SiblingInfo.sha256` is always `None`; the published size is
+/// required and enforced at fetch and again at extraction open.
+async fn ambientcg_file_info(
+    client: &reqwest::Client,
+    base: &str,
+    asset: &str,
+    wanted: &str,
+) -> Result<(SiblingInfo, String), EnqueueError> {
+    let zip_name = wanted.rsplit('/').next().unwrap_or(wanted);
+    let url = format!("{base}/api/v2/full_json?include=downloadData&id={asset}");
+    let response = client
+        .get(&url)
+        .timeout(METADATA_TIMEOUT)
+        .send()
+        .await
+        .map_err(|err| EnqueueError::Metadata(format!("ambientCG listing failed: {err}")))?;
+    if !response.status().is_success() {
+        return Err(EnqueueError::Metadata(format!(
+            "ambientCG listing failed: HTTP {}",
+            response.status()
+        )));
+    }
+    let body: serde_json::Value = response
+        .json()
+        .await
+        .map_err(|err| EnqueueError::Metadata(format!("ambientCG listing decode failed: {err}")))?;
+    let (download_url, size) = adapters::ambientcg_zip_download(&body, asset, zip_name)
+        .ok_or_else(|| {
+            EnqueueError::Metadata(format!(
+                "ambientCG asset {asset} publishes no ZIP named {zip_name} with a size"
+            ))
+        })?;
     Ok((
         SiblingInfo {
             sha256: None,

@@ -40,6 +40,8 @@
 // `#[path = "../src/downloads.rs"] mod downloads;`.
 #[path = "downloads/adapters.rs"]
 mod adapters;
+#[path = "downloads/ambient_extract.rs"]
+mod ambient_extract;
 #[path = "downloads/fetch.rs"]
 mod fetch;
 #[path = "downloads/manager.rs"]

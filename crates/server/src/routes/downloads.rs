@@ -223,6 +223,17 @@ pub(crate) fn download_capability() -> DownloadCapability {
                 DownloadIntegrity::None,
                 true,
             ),
+            // `ambient_cg`: the API publishes no digest, so integrity
+            // is `none` unless the caller supplies `expected_sha256`
+            // (over the ZIP bytes, enforced before extraction); the
+            // listing size is enforced either way. Resume rides the
+            // staged `.part` path like `polyhaven`.
+            row(
+                DownloadProvider::AmbientCg,
+                true,
+                DownloadIntegrity::None,
+                true,
+            ),
             row(
                 DownloadProvider::LlamaServer,
                 false,

@@ -111,6 +111,16 @@ pub(crate) fn provider_supports(
             option,
             "destination_root" | "token_env" | "token" | "expected_sha256" | "dry_run" | "resume"
         ),
+        // Single asset ZIP, extracted on land: `repo` IS the asset id
+        // and `file` the exact ZIP file name from the listing. The
+        // public API is anonymous (no credential exists, so `token`/
+        // `token_env` refuse by omission); the API publishes no
+        // digest, so a caller `expected_sha256` over the ZIP bytes is
+        // the only enforced digest (Zenodo/Poly Haven precedent).
+        DownloadProvider::AmbientCg => matches!(
+            option,
+            "destination_root" | "expected_sha256" | "dry_run" | "resume"
+        ),
     };
     if supported {
         Ok(())
@@ -143,6 +153,7 @@ pub(crate) fn validate_options(
     let unsupported: &[(&'static str, bool)] = &[
         ("hf_kind", request.hf_kind.is_some()),
         ("token", request.token.is_some()),
+        ("token_env", request.token_env.is_some()),
         ("revision", request.revision.is_some()),
         ("path", request.path.is_some()),
         ("allow_patterns", !request.allow_patterns.is_empty()),
@@ -271,6 +282,31 @@ pub(crate) fn validate_zenodo_record(repo: Option<&str>) -> Result<String, Enque
     let ok = !digits.is_empty() && digits.len() <= 20 && digits.bytes().all(|b| b.is_ascii_digit());
     if ok {
         Ok(digits.to_owned())
+    } else {
+        Err(EnqueueError::InvalidSource)
+    }
+}
+
+/// An `ambientCG` asset id (`ambient_cg` repo): a single path-safe
+/// token such as `Facade021A` (the id also names the landing
+/// directory under `models/asset/`). Separators, dots and control
+/// characters refuse rather than guess a mangled id.
+///
+/// # Errors
+/// [`EnqueueError::InvalidSource`] for any non-conforming value (the
+/// payload-free variant: the error never echoes the input).
+pub(crate) fn validate_ambientcg_asset(repo: Option<&str>) -> Result<String, EnqueueError> {
+    let Some(repo) = repo else {
+        return Err(EnqueueError::InvalidSource);
+    };
+    let trimmed = repo.trim();
+    let ok = !trimmed.is_empty()
+        && trimmed.len() <= 64
+        && trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    if ok {
+        Ok(trimmed.to_owned())
     } else {
         Err(EnqueueError::InvalidSource)
     }

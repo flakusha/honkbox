@@ -46,6 +46,12 @@ fn adapter_providers_fail_closed_on_unsupported_options() {
         (DownloadProvider::Zenodo, "path"),
         (DownloadProvider::Zenodo, "allow_patterns"),
         (DownloadProvider::Zenodo, "ignore_patterns"),
+        (DownloadProvider::AmbientCg, "revision"),
+        (DownloadProvider::AmbientCg, "path"),
+        (DownloadProvider::AmbientCg, "allow_patterns"),
+        (DownloadProvider::AmbientCg, "ignore_patterns"),
+        (DownloadProvider::AmbientCg, "token"),
+        (DownloadProvider::AmbientCg, "token_env"),
     ] {
         let err = provider_supports(provider, option).expect_err("refused");
         assert!(err.to_string().contains(option), "{provider:?} {option}");
@@ -78,6 +84,31 @@ fn adapter_providers_fail_closed_on_unsupported_options() {
     assert!(provider_supports(DownloadProvider::Zenodo, "expected_sha256").is_ok());
     assert!(provider_supports(DownloadProvider::Zenodo, "dry_run").is_ok());
     assert!(provider_supports(DownloadProvider::Zenodo, "resume").is_ok());
+    // `ambient_cg`: anonymous public API — no credential surface at
+    // all (`token`/`token_env` refused above); a caller digest over
+    // the ZIP bytes rides the shared vocabulary.
+    assert!(provider_supports(DownloadProvider::AmbientCg, "expected_sha256").is_ok());
+    assert!(provider_supports(DownloadProvider::AmbientCg, "destination_root").is_ok());
+    assert!(provider_supports(DownloadProvider::AmbientCg, "dry_run").is_ok());
+    assert!(provider_supports(DownloadProvider::AmbientCg, "resume").is_ok());
+}
+
+#[test]
+fn ambientcg_asset_shape_only() {
+    for ok in ["Facade021A", "MetalPlates001", "a", "Asset-1_B"] {
+        assert_eq!(
+            validate_ambientcg_asset(Some(ok)).expect("ok"),
+            ok,
+            "{ok:?}"
+        );
+    }
+    for bad in ["", "../evil", "a/b", "a\\b", "with space", "dot.name"] {
+        assert!(
+            validate_ambientcg_asset(Some(bad)).is_err(),
+            "{bad:?} refused"
+        );
+    }
+    assert!(validate_ambientcg_asset(None).is_err(), "missing refused");
 }
 
 #[test]

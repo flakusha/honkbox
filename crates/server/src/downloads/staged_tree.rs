@@ -70,6 +70,9 @@ pub(super) enum StageFailure {
     Unprobeable(String),
     /// Host IO failure (details logged server-side only).
     Io(String),
+    /// Verified `ambientCG` ZIP extraction refused (unsafe entry,
+    /// cap exceeded, CRC/size mismatch): nothing is committed.
+    Extract(String),
 }
 
 impl std::fmt::Display for StageFailure {
@@ -84,6 +87,7 @@ impl std::fmt::Display for StageFailure {
             }
             Self::Unprobeable(rel) => write!(f, "staged component unprobeable: {rel}"),
             Self::Io(err) => write!(f, "staging IO failed: {err}"),
+            Self::Extract(err) => write!(f, "ambientCG extraction refused: {err}"),
         }
     }
 }
@@ -300,6 +304,7 @@ pub(super) fn commit_tree(
 fn component_url(manager: &DownloadManager, job: &Job, rel: &str) -> String {
     if job.provider == DownloadProvider::Direct
         || job.provider == DownloadProvider::Polyhaven
+        || job.provider == DownloadProvider::AmbientCg
         || job.state_source.contains("/resolve/")
     {
         return job.url.clone();
@@ -318,6 +323,38 @@ fn stage_failure_class(failure: &StageFailure) -> DownloadFailureClass {
         StageFailure::DigestMismatch { .. } => DownloadFailureClass::ChecksumMismatch,
         _ => DownloadFailureClass::Unknown,
     }
+}
+
+/// Extract the single verified `ambientCG` ZIP component into
+/// `<staging>/extracted/` and return the commit components for the
+/// extracted files (no digests: the source published none and the
+/// extracted bytes are committed as extracted).
+fn extract_ambientcg(
+    staging: &Path,
+    comps: &[TreeComponent],
+) -> Result<Vec<TreeComponent>, StageFailure> {
+    let zip_comp = comps
+        .first()
+        .ok_or_else(|| StageFailure::Extract("plan has no ZIP component".to_owned()))?;
+    let extract_root = staging.join("extracted");
+    std::fs::create_dir_all(&extract_root).map_err(|err| StageFailure::Io(err.to_string()))?;
+    let rels = super::ambient_extract::extract_zip(
+        &staging.join(&zip_comp.rel_path),
+        zip_comp.size,
+        &extract_root,
+    )
+    .map_err(|err| StageFailure::Extract(err.to_string()))?;
+    if rels.is_empty() {
+        return Err(StageFailure::Extract("ZIP contained no files".to_owned()));
+    }
+    Ok(rels
+        .into_iter()
+        .map(|rel_path| TreeComponent {
+            rel_path,
+            expected_sha256: None,
+            size: None,
+        })
+        .collect())
 }
 
 /// Run one staged plan: fetch every component into the staging dir with
@@ -465,10 +502,55 @@ pub(super) async fn run_tree_download(
                 return;
             }
         };
+    // `ambient_cg`: the verified component is the ZIP itself. Extract
+    // it (bounded) into a staging subdir and commit the extracted
+    // files instead; the ZIP never leaves staging. The ZIP's verified
+    // digest must not be copied onto an extracted file, so the digest
+    // vec resets to `None` per extracted component.
+    let (comps, verified, commit_base) = if job.provider == DownloadProvider::AmbientCg {
+        let extract_staging = staging.clone();
+        let extract_comps = comps.clone();
+        match tokio::task::spawn_blocking(move || {
+            extract_ambientcg(&extract_staging, &extract_comps)
+        })
+        .await
+        {
+            Ok(Ok(extracted)) => {
+                let count = extracted.len();
+                (extracted, vec![None; count], staging.join("extracted"))
+            }
+            Ok(Err(failure)) => {
+                discard(&staging);
+                finish_failed(
+                    &manager,
+                    &job,
+                    &failure.to_string(),
+                    stage_failure_class(&failure),
+                    false,
+                )
+                .await;
+                return;
+            }
+            Err(err) => {
+                discard(&staging);
+                finish_failed(
+                    &manager,
+                    &job,
+                    &format!("ambientCG extraction failed: {err}"),
+                    DownloadFailureClass::Unknown,
+                    false,
+                )
+                .await;
+                return;
+            }
+        }
+    } else {
+        (comps, verified, staging.clone())
+    };
     let rel_paths: Vec<String> = comps.iter().map(|comp| comp.rel_path.clone()).collect();
     let all_components_have_digests = comps.iter().all(|comp| comp.expected_sha256.is_some());
     let commit_comps = comps;
-    let commit_staging = staging.clone();
+    let commit_staging = commit_base;
     let dest_root_for_meta = dest_root.clone();
     let committed = tokio::task::spawn_blocking(move || {
         commit_tree(&commit_staging, &dest_root, &commit_comps).map(|outcome| (outcome, verified))

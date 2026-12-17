@@ -399,3 +399,46 @@ fn zenodo_file_entry_extracts_link_and_size_never_md5() {
         None
     );
 }
+
+#[test]
+fn ambientcg_zip_download_extracts_url_and_size() {
+    let listing = serde_json::json!({
+        "foundAssets": [{
+            "id": "Facade021A",
+            "downloadFolders": {"default": {"downloadFiletypeCategories": {
+                "zip": {"downloads": [
+                    {"fileName": "Facade021A_4K.zip", "fullDownloadPath": "https://ambientcg.com/get?file=Facade021A_4K.zip", "size": 4096},
+                    {"fileName": "Facade021A_2K.zip", "fullDownloadPath": "https://ambientcg.com/get?file=Facade021A_2K.zip", "size": "2048"}
+                ]}
+            }}}
+        }]
+    });
+    assert_eq!(
+        ambientcg_zip_download(&listing, "Facade021A", "Facade021A_4K.zip"),
+        Some((
+            "https://ambientcg.com/get?file=Facade021A_4K.zip".to_owned(),
+            4096
+        ))
+    );
+    // Numeric-string sizes parse; unknown files and a listing naming
+    // a different asset never yield a fetch plan.
+    assert_eq!(
+        ambientcg_zip_download(&listing, "Facade021A", "Facade021A_2K.zip"),
+        Some((
+            "https://ambientcg.com/get?file=Facade021A_2K.zip".to_owned(),
+            2048
+        ))
+    );
+    assert_eq!(
+        ambientcg_zip_download(&listing, "Facade021A", "nope.zip"),
+        None
+    );
+    assert_eq!(
+        ambientcg_zip_download(&listing, "Metal001", "Facade021A_4K.zip"),
+        None
+    );
+    assert_eq!(
+        ambientcg_zip_download(&serde_json::json!({}), "Facade021A", "Facade021A_4K.zip"),
+        None
+    );
+}
