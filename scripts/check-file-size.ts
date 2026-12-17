@@ -15,7 +15,7 @@ const ROOTS = ["crates", "packages/web-ui/src", "scripts"];
 const EXEMPT = /(^|\/)(gen|tests)(\/|$)/;
 const ALLOW = /^\/\/\s*size-allow:\s*(\d+)\s*$/m;
 
-function markComments(text: string, rust: boolean): Uint8Array {
+export function markComments(text: string, rust: boolean): Uint8Array {
   const marked = new Uint8Array(text.length);
   let i = 0, blockDepth = 0, quote = "", rawHashes = -1;
   while (i < text.length) {
@@ -90,7 +90,7 @@ function markComments(text: string, rust: boolean): Uint8Array {
   return marked;
 }
 
-function codeLines(text: string, rust: boolean): number {
+export function codeLines(text: string, rust: boolean): number {
   const marked = markComments(text, rust);
   let code = false;
   let total = 0;
@@ -120,26 +120,28 @@ function files(dir: string): string[] {
   return entries.flatMap((entry) => /\.(rs|ts|tsx|js|mjs)$/.test(entry) ? [entry] : files(entry));
 }
 
-const { strict } = runCli(
-  object({ strict: option("--strict") }),
-  { programName: "bun scripts/check-file-size.ts" },
-);
+if (import.meta.main) {
+  const { strict } = runCli(
+    object({ strict: option("--strict") }),
+    { programName: "bun scripts/check-file-size.ts" },
+  );
 
-const offenders: string[] = [];
-let scanned = 0;
-for (const root of ROOTS) {
-  for (const file of files(root)) {
-    if (EXEMPT.test(file) || /\.test\.tsx?$/.test(file)) continue;
-    const text = readFileSync(file, "utf8");
-    if (text.includes("DO NOT EDIT MANUALLY")) continue;
-    scanned++;
-    const code = codeLines(text, file.endsWith(".rs"));
-    const allow = ALLOW.exec(text.slice(0, HEADER_CHARS))?.[1];
-    const budget = allow ? Number(allow) : code > DEFAULT_BUDGET ? CEILING : DEFAULT_BUDGET;
-    if (code > budget) offenders.push(`${code} > ${budget}  ${file}`);
+  const offenders: string[] = [];
+  let scanned = 0;
+  for (const root of ROOTS) {
+    for (const file of files(root)) {
+      if (EXEMPT.test(file) || /\.test\.tsx?$/.test(file)) continue;
+      const text = readFileSync(file, "utf8");
+      if (text.includes("DO NOT EDIT MANUALLY")) continue;
+      scanned++;
+      const code = codeLines(text, file.endsWith(".rs"));
+      const allow = ALLOW.exec(text.slice(0, HEADER_CHARS))?.[1];
+      const budget = allow ? Number(allow) : code > DEFAULT_BUDGET ? CEILING : DEFAULT_BUDGET;
+      if (code > budget) offenders.push(`${code} > ${budget}  ${file}`);
+    }
   }
-}
 
-console.log(`scanned ${scanned} files; ${offenders.length} over budget`);
-for (const line of offenders.sort()) console.log(line);
-if (strict && offenders.length > 0) process.exit(1);
+  console.log(`scanned ${scanned} files; ${offenders.length} over budget`);
+  for (const line of offenders.sort()) console.log(line);
+  if (strict && offenders.length > 0) process.exit(1);
+}
