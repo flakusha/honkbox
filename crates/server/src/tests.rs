@@ -201,6 +201,51 @@ fn export_lora_cli_help_and_validation() {
 }
 
 #[test]
+fn top_level_help_groups_subcommands_by_topic() {
+    let mut cmd = top_level_command();
+    let help = cmd.render_help().to_string();
+    assert!(!help.contains("\nCommands:\n"), "flat list remains: {help}");
+    let mut grouped_names = Vec::new();
+    for (heading, names) in COMMAND_GROUPS {
+        assert!(
+            help.contains(&format!("{heading}:\n")),
+            "missing heading {heading} in help: {help}"
+        );
+        for &name in *names {
+            assert!(
+                cmd.find_subcommand(name).is_some(),
+                "unknown grouped command {name}"
+            );
+            assert!(
+                help.contains(&format!("  {name} ")),
+                "command {name} missing from help: {help}"
+            );
+            assert!(
+                !grouped_names.contains(&name),
+                "duplicate group entry for {name}"
+            );
+            grouped_names.push(name);
+        }
+    }
+    for sub in cmd.get_subcommands() {
+        let name = sub.get_name();
+        assert!(
+            grouped_names.contains(&name),
+            "subcommand {name} missing from COMMAND_GROUPS"
+        );
+    }
+    let help = top_level_command()
+        .try_get_matches_from(["honkbox", "help", "quantize"])
+        .expect_err("help is displayed")
+        .to_string();
+    assert!(help.contains("--imatrix"), "subcommand help lost: {help}");
+    assert!(
+        !help.contains("Server & API"),
+        "subcommand help got top-level groups: {help}"
+    );
+}
+
+#[test]
 fn gc_cli_flags_are_optional_and_explicit() {
     let default_cli = Cli::try_parse_from(["honkbox", "gc"]).expect("parse gc with no flags");
     let Command::Gc {

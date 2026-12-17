@@ -162,6 +162,69 @@ enum Command {
     },
 }
 
+/// Top-level help groups, in display order: `(heading, subcommands)`.
+/// Single source of truth for how `honkbox --help` groups subcommands; every
+/// subcommand must appear exactly once.
+const COMMAND_GROUPS: &[(&str, &[&str])] = &[
+    ("Server & API", &["serve", "codegen"]),
+    ("Models & registry", &["models", "env"]),
+    ("Image generation", &["generate"]),
+    ("LLM", &["chat", "logits", "perplexity"]),
+    (
+        "Model tooling (offline GGUF)",
+        &["quantize", "export-lora", "gguf-merge"],
+    ),
+    ("Audio", &["transcribe", "synthesize"]),
+    ("Maintenance", &["gc", "job-journal-resume"]),
+    ("Help", &["help"]),
+];
+
+/// Render the grouped subcommand section for top-level help.
+fn render_command_groups(cmd: &clap::Command) -> String {
+    let longest = COMMAND_GROUPS
+        .iter()
+        .flat_map(|(_, names)| names.iter())
+        .filter_map(|name| cmd.find_subcommand(name))
+        .map(|sub| sub.get_name().len())
+        .max()
+        .unwrap_or(2);
+    let mut out = String::new();
+    for (i, &(heading, names)) in COMMAND_GROUPS.iter().enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        out.push_str(heading);
+        out.push_str(":\n");
+        for &name in names {
+            let Some(sub) = cmd.find_subcommand(name) else {
+                continue;
+            };
+            let about = sub.get_about().map(ToString::to_string).unwrap_or_default();
+            out.push_str(&format!("  {name:<width$}  {about}\n", width = longest));
+        }
+    }
+    out.pop();
+    out
+}
+
+/// Root clap command with grouped top-level help; subcommand help is left to clap.
+fn top_level_command() -> clap::Command {
+    let mut cmd = Cli::command();
+    let default_help = cmd.render_help().to_string();
+    let marker = "\nCommands:\n";
+    let start = default_help
+        .find(marker)
+        .expect("default help has a Commands section");
+    let rest = &default_help[start + marker.len()..];
+    let tail = &rest[rest.find("\n\n").unwrap_or(rest.len())..];
+    let help = format!(
+        "{}\n{}{}",
+        &default_help[..start],
+        render_command_groups(&cmd),
+        tail
+    );
+    cmd.override_help(help)
+}
 /// `serve` flags (one struct: the handler takes a single argument).
 #[derive(Debug, clap::Args)]
 struct ServeArgs {
@@ -493,12 +556,13 @@ fn build_swap_manager(
 
 #[tokio::main]
 async fn main() {
+    let matches = top_level_command().get_matches();
     let Cli {
         command,
         config,
         data_dir,
         env_file,
-    } = Cli::parse();
+    } = Cli::from_arg_matches(&matches).unwrap_or_else(|err| err.exit());
     let env_file_arg = env_file;
     let located_data_dir = config::located_data_dir(data_dir.clone());
     let env_files = load_env_files(env_file_arg.clone(), located_data_dir.as_deref());
