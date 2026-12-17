@@ -17,7 +17,7 @@ use super::adapters;
 use super::fetch::run_download;
 use super::options::{
     check_url_credentials, strip_query, validate_options, validate_relative, validate_revision,
-    validate_sha256, validate_token_env,
+    validate_sha256, validate_token, validate_token_env,
 };
 use super::prepare_gate;
 use super::sidecars::remove_sidecars;
@@ -72,6 +72,9 @@ pub(super) struct Plan {
     pub(super) tree_root: Option<PathBuf>,
     /// NAME of the env var holding the fetch credential.
     pub(super) token_env: Option<String>,
+    /// Per-request credential VALUE (memory-only; overrides `token_env`
+    /// resolution at fetch time). Never persisted or echoed.
+    pub(super) token: Option<String>,
     /// Resume policy from the request.
     pub(super) resume: Option<bool>,
     /// Single-flight identity.
@@ -106,6 +109,8 @@ impl DownloadManager {
             allow_non_public_hosts: false,
             #[cfg(test)]
             hf_fixture_base: None,
+            #[cfg(test)]
+            polyhaven_fixture_base: None,
         })
     }
 
@@ -135,7 +140,7 @@ impl DownloadManager {
                     None
                 }
             }
-            DownloadProvider::ComfyuiNode => None,
+            DownloadProvider::ComfyuiNode | DownloadProvider::Polyhaven => None,
         }
     }
 
@@ -155,6 +160,14 @@ impl DownloadManager {
     #[allow(dead_code)]
     pub fn set_hf_fixture_base(&mut self, base: Option<String>) {
         self.hf_fixture_base = base;
+    }
+
+    /// Test-only override for the `PolyHaven` files API base (a local
+    /// `TcpListener` fixture base); absent from the shipped binary.
+    #[cfg(test)]
+    #[allow(dead_code)]
+    pub fn set_polyhaven_fixture_base(&mut self, base: Option<String>) {
+        self.polyhaven_fixture_base = base;
     }
 
     /// The rescan signal, fired after every committed file; wire it to the
@@ -367,6 +380,7 @@ impl DownloadManager {
             ignore_patterns: Vec::new(),
             destination_root: None,
             token_env: None,
+            token: None,
             expected_sha256: expected_sha,
             dry_run: None,
             resume: None,
@@ -413,6 +427,7 @@ impl DownloadManager {
                 .as_deref()
                 .or_else(|| self.default_token_env(provider, request.url.as_deref())),
         )?;
+        let token = validate_token(request.token.as_deref())?;
         if let Some(root) = request.destination_root.as_deref() {
             validate_relative(root, "destination_root")?;
         }
@@ -476,6 +491,7 @@ impl DownloadManager {
                 digest_source: None,
                 expected_size,
                 token_env,
+                token,
                 resume: request.resume,
                 key,
             });
@@ -544,6 +560,16 @@ impl DownloadManager {
                     check_url_credentials(url)?;
                     (String::new(), Self::url_file_name(url)?)
                 }
+                DownloadProvider::Polyhaven => {
+                    // `path` IS the exact file name to select from the
+                    // asset listing; directories are not selectable.
+                    let wanted = request.path.as_deref().ok_or(EnqueueError::InvalidSource)?;
+                    validate_relative(wanted, "path")?;
+                    if wanted.contains('/') || wanted.contains('\\') {
+                        return Err(EnqueueError::BadFileName(wanted.to_owned()));
+                    }
+                    (String::new(), wanted.to_owned())
+                }
                 // Adapter providers never reach this arm: `llama_server`
                 // was normalized to `hf`/`direct` above and `comfyui_node`
                 // resolved into its pre-staged plan earlier.
@@ -583,6 +609,21 @@ impl DownloadManager {
                     }
                 }
                 expected_size = info.and_then(|i| i.size);
+                let redacted = strip_query(&url);
+                (url, redacted)
+            } else if provider == DownloadProvider::Polyhaven {
+                // Asset id rides `url`; the listing resolves the exact
+                // file (`path`, validated above) to its CDN URL. No
+                // credential exists for this provider (`token_env`
+                // refused in the option matrix); the shared client UA
+                // carries the ToS attribution (research section 2.4).
+                let asset = request.url.as_deref().unwrap_or_default();
+                adapters::validate_polyhaven_asset(asset)?;
+                let wanted = request.path.as_deref().unwrap_or_default();
+                let (url, size) =
+                    polyhaven_file_info(&self.client, &self.polyhaven_api_base(), asset, wanted)
+                        .await?;
+                expected_size = size;
                 let redacted = strip_query(&url);
                 (url, redacted)
             } else {
@@ -633,6 +674,7 @@ impl DownloadManager {
             digest_source,
             expected_size,
             token_env,
+            token,
             resume: request.resume,
             key,
         })
@@ -841,6 +883,7 @@ impl DownloadManager {
             provider: plan.provider,
             revision: plan.revision,
             token_env: plan.token_env,
+            token: plan.token,
             component_keys,
             key: plan.key,
             staging: staging.clone(),
@@ -1137,6 +1180,9 @@ impl DownloadManager {
             DownloadKind::Stt => root.join("stt"),
             DownloadKind::Tts => root.join("tts"),
             DownloadKind::Upscaler => root.join("sd").join("upscale_models"),
+            // Poly Haven CC0 assets: not model weights, no scan root
+            // catalogs them (see `DownloadKind::Asset`).
+            DownloadKind::Asset => root.join("asset"),
         })
     }
 
@@ -1190,6 +1236,42 @@ fn is_civitai_url(url: Option<&str>) -> bool {
     };
     let host = host.to_ascii_lowercase();
     host == "civitai.com" || host.ends_with(".civitai.com")
+}
+
+/// Resolve one Poly Haven file: `GET {api_base}/files/{asset}` and pick
+/// `wanted` from the listing (see `adapters::polyhaven_leaf`). Mirrors
+/// `hf_sibling_info` fail-closed metadata handling, except absence must
+/// fail the plan: unlike HF, the CDN URL is not derivable without the
+/// listing. The published per-file md5 is not enforced (sha256-only
+/// vocabulary); a caller `expected_sha256` still applies.
+async fn polyhaven_file_info(
+    client: &reqwest::Client,
+    api_base: &str,
+    asset: &str,
+    wanted: &str,
+) -> Result<(String, Option<u64>), EnqueueError> {
+    let url = format!("{api_base}/files/{asset}");
+    let response = client
+        .get(&url)
+        .timeout(METADATA_TIMEOUT)
+        .send()
+        .await
+        .map_err(|err| EnqueueError::Metadata(format!("Poly Haven files lookup failed: {err}")))?;
+    if !response.status().is_success() {
+        return Err(EnqueueError::Metadata(format!(
+            "Poly Haven files lookup failed: HTTP {}",
+            response.status()
+        )));
+    }
+    let body: serde_json::Value = response
+        .json()
+        .await
+        .map_err(|err| EnqueueError::Metadata(format!("Poly Haven files decode failed: {err}")))?;
+    adapters::polyhaven_leaf(&body, wanted).ok_or_else(|| {
+        EnqueueError::Metadata(format!(
+            "Poly Haven asset {asset} publishes no file named {wanted}"
+        ))
+    })
 }
 
 /// Fetch the HF repo metadata and return the file's published digest and

@@ -6,7 +6,8 @@ use super::{Deserialize, Serialize, TS, ToSchema};
 /// `<data_dir>/models` subdir the completed file lands in (and labels the
 /// download metrics). The on-disk `ModelKind` set is wider (`lora`,
 /// `embedding`, `vae` come from `ComfyUI` category dirs); downloads only
-/// target the five root modalities.
+/// target the root modalities (`asset` is the non-model exception: Poly
+/// Haven CC0 files the registry scan does not catalog).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum DownloadKind {
@@ -24,6 +25,10 @@ pub enum DownloadKind {
     /// the file up; a `models/upscale_models` root is covered by no scan
     /// root and would stay invisible to the catalog).
     Upscaler,
+    /// CC0 asset files fetched from Poly Haven
+    /// (`<data_dir>/models/asset`). Assets are not model weights: the
+    /// registry scan does not catalog them.
+    Asset,
 }
 
 /// Download lifecycle state (`GET /v1/downloads` polling).
@@ -62,6 +67,9 @@ pub enum DownloadProvider {
     ComfyuiNode,
     /// Reserved: llama-server bundle adapter (not yet implemented).
     LlamaServer,
+    /// Poly Haven CC0 asset download: the asset id rides `url`, the exact
+    /// file name to select rides `path`. The public API needs no credential.
+    Polyhaven,
 }
 
 /// Why a download reached `failed` (operator-visible taxonomy; additive).
@@ -185,7 +193,8 @@ pub struct DownloadRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
     /// Direct download URL; the alternative to `repo` + `file`. Exactly one
-    /// source form must be present.
+    /// source form must be present. For `polyhaven` this carries the asset
+    /// id instead of a URL (the `llama_server` source-spec precedent).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
     /// Target modality (see `DownloadKind`).
@@ -203,7 +212,8 @@ pub struct DownloadRequest {
     /// Repo-relative file path under the destination. The new-style single
     /// file spelling; supplying both `file` and `path` is ambiguous and
     /// rejected. Confined to the managed subroot (no `..`, absolute paths,
-    /// backslashes or control characters).
+    /// backslashes or control characters). For `polyhaven`, the exact
+    /// file name to select from the asset file listing (plain name only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
     /// `HF` tree plans only: glob patterns selecting repo files to fetch.
@@ -222,6 +232,13 @@ pub struct DownloadRequest {
     /// fetch and never appears in DTOs, sidecars, logs or errors.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token_env: Option<String>,
+    /// Per-request credential VALUE for the external source, sent as a
+    /// bearer header at fetch time only. Overrides `token_env` and the
+    /// configured `[downloads]` default for this request alone; the
+    /// server env is not required to hold the value. Never stored,
+    /// logged, echoed, or included in any URL/DTO/sidecar.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
     /// Expected sha256 of the fetched bytes (64 lowercase hex). Enforced
     /// for every provider; a mismatch deletes staging and never commits.
     #[serde(default, skip_serializing_if = "Option::is_none")]

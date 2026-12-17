@@ -16,6 +16,7 @@ fn request(provider: Option<DownloadProvider>) -> DownloadRequest {
         ignore_patterns: Vec::new(),
         destination_root: None,
         token_env: None,
+        token: None,
         expected_sha256: None,
         dry_run: None,
         resume: None,
@@ -32,6 +33,8 @@ fn adapter_providers_fail_closed_on_unsupported_options() {
         (DownloadProvider::LlamaServer, "allow_patterns"),
         (DownloadProvider::ComfyuiNode, "revision"),
         (DownloadProvider::ComfyuiNode, "expected_sha256"),
+        (DownloadProvider::Polyhaven, "revision"),
+        (DownloadProvider::Polyhaven, "allow_patterns"),
     ] {
         let err = provider_supports(provider, option).expect_err("refused");
         assert!(err.to_string().contains(option), "{provider:?} {option}");
@@ -40,6 +43,10 @@ fn adapter_providers_fail_closed_on_unsupported_options() {
     assert!(provider_supports(DownloadProvider::LlamaServer, "expected_sha256").is_ok());
     assert!(provider_supports(DownloadProvider::ComfyuiNode, "path").is_ok());
     assert!(provider_supports(DownloadProvider::Direct, "token_env").is_ok());
+    assert!(provider_supports(DownloadProvider::Polyhaven, "token").is_ok());
+    assert!(provider_supports(DownloadProvider::Polyhaven, "token_env").is_ok());
+    assert!(provider_supports(DownloadProvider::Polyhaven, "path").is_ok());
+    assert!(provider_supports(DownloadProvider::Polyhaven, "expected_sha256").is_ok());
 }
 
 #[test]
@@ -75,6 +82,22 @@ fn sha256_requires_64_lowercase_hex() {
             validate_sha256(Some(bad.as_str())),
             Err(EnqueueError::BadSha256(_))
         ));
+    }
+}
+
+#[test]
+fn per_request_token_shape_and_no_echo() {
+    assert_eq!(validate_token(None).expect("ok"), None);
+    assert_eq!(
+        validate_token(Some("hf_sentinel-token.123")).expect("ok"),
+        Some("hf_sentinel-token.123".to_owned())
+    );
+    for bad in ["", "has space", "tab\there", "nl\nhere"] {
+        let err = validate_token(Some(bad)).expect_err("refused");
+        assert!(
+            bad.is_empty() || !err.to_string().contains(bad),
+            "value echoed: {err}"
+        );
     }
 }
 

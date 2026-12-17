@@ -82,7 +82,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use honkbox_api_types::{
-    DownloadFailureClass, DownloadKind, DownloadRequest, DownloadStatus, DownloadVerificationState,
+    DownloadFailureClass, DownloadKind, DownloadProvider, DownloadRequest, DownloadStatus,
+    DownloadVerificationState,
 };
 use listener::{ResponseEnvelope, TestServer};
 use reqwest::StatusCode;
@@ -374,6 +375,7 @@ fn llm_request(url: String) -> DownloadRequest {
         ignore_patterns: Vec::new(),
         destination_root: None,
         token_env: None,
+        token: None,
         expected_sha256: None,
         dry_run: None,
         resume: None,
@@ -389,6 +391,7 @@ fn target_for(root: &Path, kind: DownloadKind, name: &str) -> PathBuf {
         DownloadKind::Stt => models.join("stt").join(name),
         DownloadKind::Tts => models.join("tts").join(name),
         DownloadKind::Upscaler => models.join("sd").join("upscale_models").join(name),
+        DownloadKind::Asset => models.join("asset").join(name),
     }
 }
 
@@ -468,6 +471,7 @@ async fn upscaler_download_lands_in_scanned_upscale_models_slot() {
         ignore_patterns: Vec::new(),
         destination_root: None,
         token_env: None,
+        token: None,
         expected_sha256: None,
         dry_run: None,
         resume: None,
@@ -599,6 +603,110 @@ async fn upscaler_download_fires_rescan_and_registry_sees_it() {
     std::fs::remove_dir_all(&root).ok();
 }
 
+/// Per-request `token` value: sent as the bearer header at fetch time
+/// and overrides the (unset) `token_env` name — the server env need not
+/// hold the value. The sentinel never reaches the DTO or sidecars.
+#[tokio::test]
+async fn per_request_token_overrides_unset_env_and_never_persists() {
+    const TOKEN_ENV: &str = "HONKBOX_DL_PERREQ_NEVER_SET_9F3";
+    const SENTINEL: &str = "perreq-sentinel-credential";
+    let root = temp_root("perreq-token");
+    let body = b"perreq-token-body".to_vec();
+    let payload = body.clone();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let seen_out = Arc::clone(&seen);
+    let server = MockServer::new(move |req| {
+        if let Some(auth) = req.header("authorization") {
+            seen_out.lock().expect("seen").push(auth.to_owned());
+        }
+        MockResponse::once(200, Vec::new(), payload.clone())
+    });
+    let mgr = manager(&root);
+    let mut request = llm_request(server.url("perreq.bin"));
+    request.token_env = Some(TOKEN_ENV.to_owned());
+    request.token = Some(SENTINEL.to_owned());
+    let accepted = mgr.enqueue(request).await.expect("enqueue");
+    let state = wait_state(&mgr, &accepted.id, |s| s == &DownloadStatus::Done).await;
+    let json = serde_json::to_string(&state).expect("state json");
+    assert!(!json.contains(SENTINEL), "sentinel leaked in DTO: {json}");
+    let target = target_for(&root, DownloadKind::Llm, "perreq.bin");
+    assert_eq!(std::fs::read(&target).expect("final file"), body);
+    for sidecar in [with_meta(&target), sibling(&target, ".sha256.json")] {
+        if let Ok(raw) = std::fs::read_to_string(&sidecar) {
+            assert!(!raw.contains(SENTINEL), "sentinel leaked in sidecar: {raw}");
+        }
+    }
+    let seen = seen.lock().expect("seen").clone();
+    assert_eq!(seen, vec![format!("Bearer {SENTINEL}")]);
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// Poly Haven provider end-to-end over loopback fixtures only: the
+/// files listing resolves the named file, dry-run reports its size, and
+/// enqueue lands the bytes under `models/asset/`.
+#[tokio::test]
+async fn polyhaven_asset_resolves_listing_and_downloads() {
+    let root = temp_root("polyhaven-asset");
+    let body = b"polyhaven-chair-bytes".to_vec();
+    let payload = body.clone();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let seen_out = Arc::clone(&seen);
+    let server = MockServer::new(move |request| {
+        if request.path == "/chair.gltf"
+            && let Some(auth) = request.header("authorization")
+        {
+            seen_out.lock().expect("seen").push(auth.to_owned());
+        }
+        if request.path.starts_with("/files/") {
+            let host = request.header("host").unwrap_or("127.0.0.1");
+            let listing = format!(
+                "{{\"gltf\":{{\"1k\":{{\"chair.gltf\":{{\"url\":\"http://{host}/chair.gltf\",\"size\":{},\"md5\":\"0123456789abcdef0123456789abcdef\"}}}}}}}}",
+                payload.len()
+            );
+            MockResponse::once(200, Vec::new(), listing.into_bytes())
+        } else if request.path == "/chair.gltf" {
+            MockResponse::once(
+                200,
+                vec![
+                    ("ETag".to_owned(), "\"etag-polyhaven\"".to_owned()),
+                    ("Accept-Ranges".to_owned(), "bytes".to_owned()),
+                ],
+                payload.clone(),
+            )
+        } else {
+            MockResponse::once(404, Vec::new(), b"unknown fixture path".to_vec())
+        }
+    });
+    let mut fixture = downloads::DownloadManager::new_for_fixture(Some(root.join("models")))
+        .expect("download manager");
+    fixture.set_polyhaven_fixture_base(Some(server.base.clone()));
+    let mgr = Arc::new(fixture);
+    let mut request = llm_request(server.url("test_asset_01"));
+    request.provider = Some(DownloadProvider::Polyhaven);
+    request.kind = DownloadKind::Asset;
+    request.url = Some("test_asset_01".to_owned());
+    request.path = Some("chair.gltf".to_owned());
+    request.token = Some("polyhaven-sentinel".to_owned());
+    let plan = mgr.dry_run(request.clone()).await.expect("dry run");
+    assert_eq!(plan.provider, DownloadProvider::Polyhaven);
+    assert_eq!(plan.files.len(), 1);
+    assert_eq!(plan.files[0].path, "chair.gltf");
+    assert_eq!(plan.files[0].bytes_total, Some(body.len() as u64));
+    let accepted = mgr.enqueue(request).await.expect("enqueue");
+    let _ = wait_state(&mgr, &accepted.id, |s| s == &DownloadStatus::Done).await;
+    let target = target_for(&root, DownloadKind::Asset, "chair.gltf");
+    assert_eq!(std::fs::read(&target).expect("final file"), body);
+    // The per-request token rode the fetch (and only the fetch).
+    let seen = seen.lock().expect("seen").clone();
+    assert_eq!(seen, vec!["Bearer polyhaven-sentinel".to_owned()]);
+    if let Ok(raw) = std::fs::read_to_string(with_meta(&target)) {
+        assert!(
+            !raw.contains("polyhaven-sentinel"),
+            "sentinel in meta: {raw}"
+        );
+    }
+    std::fs::remove_dir_all(&root).ok();
+}
 /// `token_env` rides an upscaler download too (TASK-upscale-hf-token-knob):
 /// the bearer header is attached exactly once to the outbound fetch, and the
 /// sentinel value never appears in the DTO or the surviving sidecars.
@@ -1287,6 +1395,7 @@ async fn rejects_bad_repo_and_names() {
         ignore_patterns: Vec::new(),
         destination_root: None,
         token_env: None,
+        token: None,
         expected_sha256: None,
         dry_run: None,
         resume: None,
@@ -1307,6 +1416,7 @@ async fn rejects_bad_repo_and_names() {
         ignore_patterns: Vec::new(),
         destination_root: None,
         token_env: None,
+        token: None,
         expected_sha256: None,
         dry_run: None,
         resume: None,
@@ -1327,6 +1437,7 @@ async fn rejects_bad_repo_and_names() {
         ignore_patterns: Vec::new(),
         destination_root: None,
         token_env: None,
+        token: None,
         expected_sha256: None,
         dry_run: None,
         resume: None,
@@ -1347,6 +1458,7 @@ async fn rejects_bad_repo_and_names() {
         ignore_patterns: Vec::new(),
         destination_root: None,
         token_env: None,
+        token: None,
         expected_sha256: None,
         dry_run: None,
         resume: None,
@@ -1614,6 +1726,7 @@ async fn staged_tree_resolves_redirect_per_component() {
         ignore_patterns: Vec::new(),
         destination_root: Some("redirect-tree".to_owned()),
         token_env: None,
+        token: None,
         expected_sha256: None,
         dry_run: None,
         resume: None,

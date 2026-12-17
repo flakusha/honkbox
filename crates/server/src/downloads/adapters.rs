@@ -407,6 +407,68 @@ pub(super) fn resolve_prestaged(
     })
 }
 
+/// Validate a Poly Haven asset id (`[A-Za-z0-9_-]`, bounded; reused
+/// `BadRepo` since it is the repo-shaped source-name rejection).
+///
+/// # Errors
+/// [`EnqueueError::BadRepo`] for an empty, over-long, or off-charset id.
+pub(super) fn validate_polyhaven_asset(asset: &str) -> Result<(), EnqueueError> {
+    let plausible = !asset.is_empty()
+        && asset.len() <= 128
+        && asset
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'));
+    if plausible {
+        Ok(())
+    } else {
+        Err(EnqueueError::BadRepo(asset.to_owned()))
+    }
+}
+
+/// Collect every file leaf (`{url, size}`) of a Poly Haven files listing,
+/// keyed by the leaf name (the object key at the leaf).
+fn polyhaven_leaves(
+    value: &serde_json::Value,
+    key: &str,
+    out: &mut Vec<(String, String, Option<u64>)>,
+) {
+    let Some(map) = value.as_object() else { return };
+    if let Some(url) = map.get("url").and_then(serde_json::Value::as_str) {
+        let size = map.get("size").and_then(serde_json::Value::as_u64);
+        out.push((key.to_owned(), url.to_owned(), size));
+    }
+    for (child_key, child) in map {
+        if !matches!(child_key.as_str(), "url" | "size" | "md5") {
+            polyhaven_leaves(child, child_key, out);
+        }
+    }
+}
+
+/// Pick one file from a Poly Haven files listing by exact name: a leaf
+/// whose key equals `wanted` wins; otherwise the first leaf whose URL
+/// basename equals `wanted`. Bundle `include` members are leaves too
+/// (the walk recurses into every nested object). The published per-file
+/// `md5` is deliberately NOT returned: honkbox verifies sha256 only
+/// (research §1.5), so a caller `expected_sha256` remains the only
+/// enforced digest for this provider.
+#[must_use]
+pub(super) fn polyhaven_leaf(
+    files: &serde_json::Value,
+    wanted: &str,
+) -> Option<(String, Option<u64>)> {
+    let mut leaves = Vec::new();
+    polyhaven_leaves(files, "", &mut leaves);
+    let leaf = leaves
+        .iter()
+        .find(|(key, _, _)| key == wanted)
+        .or_else(|| {
+            leaves
+                .iter()
+                .find(|(_, url, _)| url.rsplit('/').next() == Some(wanted))
+        })?;
+    Some((leaf.1.clone(), leaf.2))
+}
+
 /// Extract the published LFS digest from one HF tree-API sibling entry:
 /// the API reports it as `lfs.sha256` on most repos and `lfs.oid` (the
 /// git-lfs object id, a sha256 of the content) on others.

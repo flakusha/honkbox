@@ -40,7 +40,9 @@ pub(crate) const REJECTED_QUERY_PARAMS: [&str; 12] = [
 /// `llama_server` maps its parsed spec onto the `HF`/direct plan shapes
 /// (so it honors exactly the direct subset), and `comfyui_node` resolves
 /// a pre-staged manifest (so `path` names the manifest; no caller digest
-/// — the manifest owns verification).
+/// — the manifest owns verification). `polyhaven` needs no credential
+/// (anonymous unless `token`/`token_env` supplied); `path` names the
+/// file to select.
 pub(crate) fn provider_supports(
     provider: DownloadProvider,
     option: &'static str,
@@ -49,13 +51,28 @@ pub(crate) fn provider_supports(
         DownloadProvider::Hf => true,
         DownloadProvider::Direct | DownloadProvider::LlamaServer => matches!(
             option,
-            "destination_root" | "token_env" | "expected_sha256" | "dry_run" | "resume"
+            "destination_root" | "token_env" | "token" | "expected_sha256" | "dry_run" | "resume"
         ),
         // Pre-staged manifest resolution: `path` IS the manifest location
         // and the manifest owns digests, so a caller digest is refused.
         DownloadProvider::ComfyuiNode => matches!(
             option,
             "path" | "destination_root" | "token_env" | "dry_run" | "resume"
+        ),
+        // Poly Haven public API needs no credential, but a per-request
+        // `token` (or `token_env` name) is honored at fetch time exactly
+        // like the HF/Civitai paths; absent both, fetching is anonymous.
+        // `path` IS the file name to select from the asset listing; a
+        // caller `expected_sha256` is still enforced.
+        DownloadProvider::Polyhaven => matches!(
+            option,
+            "path"
+                | "destination_root"
+                | "token_env"
+                | "token"
+                | "expected_sha256"
+                | "dry_run"
+                | "resume"
         ),
     };
     if supported {
@@ -87,6 +104,7 @@ pub(crate) fn validate_options(
         return Err(EnqueueError::InvalidSource);
     }
     let unsupported: &[(&'static str, bool)] = &[
+        ("token", request.token.is_some()),
         ("revision", request.revision.is_some()),
         ("path", request.path.is_some()),
         ("allow_patterns", !request.allow_patterns.is_empty()),
@@ -159,6 +177,24 @@ pub(crate) fn validate_token_env(name: Option<&str>) -> Result<Option<String>, E
         Ok(Some(name.to_owned()))
     } else {
         Err(EnqueueError::BadTokenEnv(name.to_owned()))
+    }
+}
+
+/// A per-request `token` VALUE: non-empty, bounded, no whitespace or
+/// control characters (it becomes one `Authorization` header value).
+/// The error never carries the value.
+///
+/// # Errors
+/// [`EnqueueError::BadToken`] for any non-conforming value.
+pub(crate) fn validate_token(token: Option<&str>) -> Result<Option<String>, EnqueueError> {
+    let Some(token) = token else { return Ok(None) };
+    let ok = !token.is_empty()
+        && token.len() <= 4096
+        && !token.chars().any(|c| c.is_whitespace() || c.is_control());
+    if ok {
+        Ok(Some(token.to_owned()))
+    } else {
+        Err(EnqueueError::BadToken)
     }
 }
 

@@ -294,11 +294,14 @@ pub(super) fn commit_tree(
 /// Resolve one tree component's fetch URL from the plan source (the
 /// `HF` repo root) and the pinned revision.
 ///
-/// Single-file plans (a direct URL, or an `HF` `/resolve/` URL) already
+/// Single-file plans (a direct URL, a `PolyHaven` leaf, or an `HF` `/resolve/` URL) already
 /// carry their exact fetch URL in `job.url`; only a multi-file repo tree
 /// needs the per-component URL built from the repo root.
 fn component_url(manager: &DownloadManager, job: &Job, rel: &str) -> String {
-    if job.provider == DownloadProvider::Direct || job.state_source.contains("/resolve/") {
+    if job.provider == DownloadProvider::Direct
+        || job.provider == DownloadProvider::Polyhaven
+        || job.state_source.contains("/resolve/")
+    {
         return job.url.clone();
     }
     let rev = job.revision.as_deref().unwrap_or("main");
@@ -389,6 +392,7 @@ pub(super) async fn run_tree_download(
             provider: job.provider,
             revision: job.revision.clone(),
             token_env: job.token_env.clone(),
+            token: job.token.clone(),
             component_keys: Vec::new(),
             key: job.key.clone(),
             staging: Some(staging.clone()),

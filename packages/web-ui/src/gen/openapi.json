@@ -7950,13 +7950,14 @@
       },
       "DownloadKind": {
         "type": "string",
-        "description": "Download modality target (`POST /v1/downloads`): picks the managed\n`<data_dir>/models` subdir the completed file lands in (and labels the\ndownload metrics). The on-disk `ModelKind` set is wider (`lora`,\n`embedding`, `vae` come from `ComfyUI` category dirs); downloads only\ntarget the five root modalities.",
+        "description": "Download modality target (`POST /v1/downloads`): picks the managed\n`<data_dir>/models` subdir the completed file lands in (and labels the\ndownload metrics). The on-disk `ModelKind` set is wider (`lora`,\n`embedding`, `vae` come from `ComfyUI` category dirs); downloads only\ntarget the root modalities (`asset` is the non-model exception: Poly\nHaven CC0 files the registry scan does not catalog).",
         "enum": [
           "llm",
           "sd",
           "stt",
           "tts",
-          "upscaler"
+          "upscaler",
+          "asset"
         ]
       },
       "DownloadList": {
@@ -7982,7 +7983,8 @@
           "hf",
           "direct",
           "comfyui_node",
-          "llama_server"
+          "llama_server",
+          "polyhaven"
         ]
       },
       "DownloadProviderCapability": {
@@ -8087,7 +8089,7 @@
               "string",
               "null"
             ],
-            "description": "Repo-relative file path under the destination. The new-style single\nfile spelling; supplying both `file` and `path` is ambiguous and\nrejected. Confined to the managed subroot (no `..`, absolute paths,\nbackslashes or control characters)."
+            "description": "Repo-relative file path under the destination. The new-style single\nfile spelling; supplying both `file` and `path` is ambiguous and\nrejected. Confined to the managed subroot (no `..`, absolute paths,\nbackslashes or control characters). For `polyhaven`, the exact\nfile name to select from the asset file listing (plain name only)."
           },
           "provider": {
             "oneOf": [
@@ -8121,6 +8123,13 @@
             ],
             "description": "`HF` revision. Must be exactly 40 lowercase hex characters (a full\ncommit SHA) when supplied; omitted keeps the legacy `main` default\n(recorded as mutable, never invented into a SHA)."
           },
+          "token": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Per-request credential VALUE for the external source, sent as a\nbearer header at fetch time only. Overrides `token_env` and the\nconfigured `[downloads]` default for this request alone; the\nserver env is not required to hold the value. Never stored,\nlogged, echoed, or included in any URL/DTO/sidecar."
+          },
           "token_env": {
             "type": [
               "string",
@@ -8133,7 +8142,7 @@
               "string",
               "null"
             ],
-            "description": "Direct download URL; the alternative to `repo` + `file`. Exactly one\nsource form must be present."
+            "description": "Direct download URL; the alternative to `repo` + `file`. Exactly one\nsource form must be present. For `polyhaven` this carries the asset\nid instead of a URL (the `llama_server` source-spec precedent)."
           }
         }
       },

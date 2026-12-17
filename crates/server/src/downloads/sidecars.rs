@@ -237,6 +237,7 @@ mod tests {
             provider: DownloadProvider::Direct,
             revision: None,
             token_env: None,
+            token: None,
             key: FlightKey {
                 provider: DownloadProvider::Direct,
                 source: state_source.to_owned(),

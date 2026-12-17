@@ -27,6 +27,9 @@ pub(super) const META_SUFFIX: &str = ".part.meta.json";
 pub(super) const ARTIFACT_META_SUFFIX: &str = ".sha256.json";
 /// `HuggingFace` repo-metadata endpoint (`siblings[].lfs.sha256`).
 pub(super) const HF_API_BASE: &str = "https://huggingface.co/api/models";
+
+/// Poly Haven public files API base (no credential; see manager).
+pub(super) const POLYHAVEN_API_BASE: &str = "https://api.polyhaven.com";
 /// `HuggingFace` raw-file resolve endpoint.
 pub(super) const HF_RESOLVE_BASE: &str = "https://huggingface.co";
 /// Per-request timeout for the (small) HF metadata lookup only; body
@@ -76,6 +79,9 @@ pub enum EnqueueError {
     PathEscape(String),
     /// `token_env` is not a `[A-Z_][A-Z0-9_]*` NAME.
     BadTokenEnv(String),
+    /// The per-request `token` value is empty or carries whitespace /
+    /// control characters. Unit variant on purpose: never echo the value.
+    BadToken,
     /// The URL carries credentials (userinfo, fragment, or a known
     /// credential-bearing query parameter NAME). Never carries the value.
     CredentialUrl(&'static str),
@@ -135,6 +141,12 @@ impl fmt::Display for EnqueueError {
             }
             Self::BadTokenEnv(name) => {
                 write!(f, "token_env must match [A-Z_][A-Z0-9_]*, got {name:?}")
+            }
+            Self::BadToken => {
+                write!(
+                    f,
+                    "per-request token must be non-empty without whitespace or control characters"
+                )
             }
             Self::CredentialUrl(cause) => write!(
                 f,
@@ -354,6 +366,10 @@ pub(super) struct Job {
     /// NAME of the env var holding the fetch credential (value resolved
     /// only at request time, never stored anywhere else).
     pub(super) token_env: Option<String>,
+    /// Per-request credential VALUE (fetch-time only, in-memory solely):
+    /// never serialized to sidecars/meta, DTOs, logs, or URLs. Overrides
+    /// the `token_env` resolution when present.
+    pub(super) token: Option<String>,
     /// Single-flight identity (release on terminal states).
     pub(super) key: FlightKey,
     /// Per-component single-flight identities of a tree plan (release on
@@ -401,6 +417,10 @@ pub struct DownloadManager {
     /// bases so tree plans can run against a local fixture.
     #[cfg(test)]
     pub(super) hf_fixture_base: Option<String>,
+    /// `cfg(test)` only: loopback override for the Poly Haven files API
+    /// base (mirrors `hf_fixture_base`).
+    #[cfg(test)]
+    pub(super) polyhaven_fixture_base: Option<String>,
 }
 
 impl DownloadManager {
@@ -424,6 +444,17 @@ impl DownloadManager {
             return base.clone();
         }
         HF_RESOLVE_BASE.to_owned()
+    }
+
+    /// `PolyHaven` files API base; tests point it at a loopback fixture.
+    #[must_use]
+    #[allow(clippy::unused_self)] // self read only under cfg(test) (polyhaven_fixture_base)
+    pub(super) fn polyhaven_api_base(&self) -> String {
+        #[cfg(test)]
+        if let Some(base) = &self.polyhaven_fixture_base {
+            return base.clone();
+        }
+        POLYHAVEN_API_BASE.to_owned()
     }
 
     /// Destinations owned by live legacy `.part` downloads (the key of the

@@ -17,6 +17,7 @@ fn llama_request(spec: &str) -> DownloadRequest {
         ignore_patterns: Vec::new(),
         destination_root: None,
         token_env: None,
+        token: None,
         expected_sha256: None,
         dry_run: None,
         resume: None,
@@ -268,6 +269,41 @@ fn tree_filter_maps_confined_local_paths() {
     assert!(!glob_match("model-?.gguf", "model-AA.gguf"));
 }
 
+#[test]
+fn polyhaven_leaf_picks_key_then_basename_including_bundles() {
+    let files: serde_json::Value = serde_json::json!({
+        "gltf": { "1k": {
+            "chair.gltf": { "url": "https://cdn.example/chair.gltf", "size": 42, "md5": "deadbeef" },
+            "chair.bin": { "url": "https://cdn.example/chair.bin", "size": 7 }
+        }},
+        "blend": { "chair.blend": {
+            "url": "https://cdn.example/chair.blend", "size": 99,
+            "include": { "textures": { "wood.jpg": { "url": "https://cdn.example/wood.jpg", "size": 3 } } }
+        }}
+    });
+    assert_eq!(
+        polyhaven_leaf(&files, "chair.gltf"),
+        Some(("https://cdn.example/chair.gltf".to_owned(), Some(42)))
+    );
+    // Bundle `include` members are leaves too.
+    assert_eq!(
+        polyhaven_leaf(&files, "wood.jpg"),
+        Some(("https://cdn.example/wood.jpg".to_owned(), Some(3)))
+    );
+    // Basename fallback when the leaf key differs from the file name.
+    let renamed: serde_json::Value = serde_json::json!({
+        "hdri": { "1k": { "sky": { "url": "https://cdn.example/sky.hdr", "size": 5 } } }
+    });
+    assert_eq!(
+        polyhaven_leaf(&renamed, "sky.hdr"),
+        Some(("https://cdn.example/sky.hdr".to_owned(), Some(5)))
+    );
+    assert_eq!(polyhaven_leaf(&files, "absent.png"), None);
+    assert!(validate_polyhaven_asset("ArmChair_01").is_ok());
+    assert!(validate_polyhaven_asset("has space").is_err());
+    assert!(validate_polyhaven_asset("a/b").is_err());
+    assert!(validate_polyhaven_asset("").is_err());
+}
 #[test]
 fn lfs_digest_and_size_extract_from_siblings() {
     let sibling = serde_json::json!({

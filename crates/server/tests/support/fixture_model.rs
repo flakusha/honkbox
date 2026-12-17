@@ -167,6 +167,7 @@ pub fn managed_target(data_dir: &Path, kind: DownloadKind, file: &str) -> PathBu
         DownloadKind::Stt => models.join("stt"),
         DownloadKind::Tts => models.join("tts"),
         DownloadKind::Upscaler => models.join("sd").join("upscale_models"),
+        DownloadKind::Asset => models.join("asset"),
     };
     dir.join(name)
 }
@@ -285,6 +286,7 @@ fn download_request(fx: &FixtureModel) -> DownloadRequest {
         ignore_patterns: Vec::new(),
         destination_root: None,
         token_env: None,
+        token: None,
         expected_sha256: fx.sha256.map(str::to_owned),
         dry_run: None,
         resume: None,

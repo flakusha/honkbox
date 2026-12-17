@@ -212,6 +212,38 @@ A per-request `token_env` still wins over the configured default. An unset
 secret env var is a fetch-time `invalid_request` (the download fails clearly;
 no secret is guessed).
 
+A request may instead carry a per-request `token` **value**
+(`{ "token": "hf_..." }` alongside the usual source fields). It is sent as a
+bearer header at fetch time only — host-scoped, dropped on cross-host
+redirect like any provider credential — and overrides both `token_env` and
+the configured defaults for that request alone, so the server environment
+is **not** required to hold the secret. The value is never stored, logged,
+echoed in responses/errors/metrics, written to sidecars, or placed in a
+URL; an empty or whitespace/control-carrying value is refused at enqueue
+without echoing it.
+
+
+### Poly Haven assets (`provider = "polyhaven"`)
+
+Poly Haven CC0 assets download through the same supervisor with no
+credential required: the public files API needs no key, so there is no
+`[downloads]` token entry. A per-request `token` (or `token_env`) is still
+honored at fetch time exactly like the HF/Civitai paths; with neither,
+fetching is anonymous.
+Requests send the shared `honkbox/<version>` user-agent, which carries
+the attribution the Poly Haven API terms require. The asset id rides
+`url` and `path` names the exact file to select from the asset listing:
+
+```json
+{ "provider": "polyhaven", "kind": "asset", "url": "ArmChair_01", "path": "ArmChair_01.gltf" }
+```
+
+Files land under `<data_dir>/models/asset/`; the registry scan does not
+catalog assets. The listing publishes an md5 per file, which is below
+the sha256 verification vocabulary and is not enforced — supply
+`expected_sha256` for digest enforcement, or verify after the fact with
+`POST /v1/downloads/verify`.
+
 ## Curated-model VRAM budget
 
 `[models] vram_budget_bytes` sets the curated catalog's VRAM budget ceiling;
@@ -473,7 +505,7 @@ The `kind` label is FOUR disjoint namespaces that must not be joined:
 | model (`api-types::ModelKind`) | 17 | `metrics.rs:185-203` (`KIND_LABELS`; enum in `crates/api-types`) |
 | ledger (`ResourceKind`) | 10 | `crates/residency/src/lib.rs:61-119` (`ALL`, `label`) |
 | job (`JobKind`) | 14 | `metrics.rs:208-223` (`JOB_KIND_LABELS`) |
-| download (`DownloadKind`) | 5 | `crates/server/src/downloads/metrics.rs:7-25` (`KIND_LABELS`, `kind_slot`) |
+| download (`DownloadKind`) | 6 | `crates/server/src/downloads/metrics.rs:7-25` (`KIND_LABELS`, `kind_slot`) |
 
 `embedding` is a model kind while `embed` is the ledger kind, and the `ocr`
 label exists in both the model and ledger namespaces with different meanings —

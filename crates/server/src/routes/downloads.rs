@@ -185,6 +185,16 @@ pub(crate) fn download_capability() -> DownloadCapability {
                 DownloadIntegrity::None,
                 false,
             ),
+            // `polyhaven`: listing publishes md5 only, below the sha256
+            // verification vocabulary, so integrity is `none` unless the
+            // caller supplies `expected_sha256`; the generic fetcher
+            // still resumes via Range like `direct`.
+            row(
+                DownloadProvider::Polyhaven,
+                true,
+                DownloadIntegrity::None,
+                true,
+            ),
             row(
                 DownloadProvider::LlamaServer,
                 false,

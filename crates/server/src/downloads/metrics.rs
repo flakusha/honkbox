@@ -5,14 +5,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use honkbox_api_types::DownloadKind;
 
 /// Download kinds, in metrics-slot order.
-const KIND_LABELS: [&str; 5] = ["llm", "sd", "stt", "tts", "upscaler"];
+const KIND_LABELS: [&str; 6] = ["llm", "sd", "stt", "tts", "upscaler", "asset"];
 
 /// `honkbox_download_bytes_total{kind}` grid (`llm`, `sd`, `stt`, `tts`, `upscaler`).
-pub(super) static DOWNLOAD_BYTES: LazyLock<[AtomicU64; 5]> =
-    LazyLock::new(|| [const { AtomicU64::new(0) }; 5]);
+pub(super) static DOWNLOAD_BYTES: LazyLock<[AtomicU64; 6]> =
+    LazyLock::new(|| [const { AtomicU64::new(0) }; 6]);
 /// `honkbox_download_failures_total{kind}` grid, same slot order.
-pub(super) static DOWNLOAD_FAILURES: LazyLock<[AtomicU64; 5]> =
-    LazyLock::new(|| [const { AtomicU64::new(0) }; 5]);
+pub(super) static DOWNLOAD_FAILURES: LazyLock<[AtomicU64; 6]> =
+    LazyLock::new(|| [const { AtomicU64::new(0) }; 6]);
 
 /// Metrics slot for a download kind (index into `KIND_LABELS`/grids).
 pub(super) fn kind_slot(kind: DownloadKind) -> usize {
@@ -22,6 +22,7 @@ pub(super) fn kind_slot(kind: DownloadKind) -> usize {
         DownloadKind::Stt => 2,
         DownloadKind::Tts => 3,
         DownloadKind::Upscaler => 4,
+        DownloadKind::Asset => 5,
     }
 }
 

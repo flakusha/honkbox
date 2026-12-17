@@ -2173,9 +2173,9 @@ export type RunningList = {
    */
   running: Array<RunningModel>;
 };
-export type DownloadKind = "llm" | "sd" | "stt" | "tts" | "upscaler";
+export type DownloadKind = "llm" | "sd" | "stt" | "tts" | "upscaler" | "asset";
 export type DownloadStatus = "queued" | "running" | "resuming" | "done" | "failed" | "cancelled";
-export type DownloadProvider = "hf" | "direct" | "comfyui_node" | "llama_server";
+export type DownloadProvider = "hf" | "direct" | "comfyui_node" | "llama_server" | "polyhaven";
 export type DownloadFailureClass =
   | "checksum_mismatch"
   | "disk_full"
@@ -2317,7 +2317,8 @@ export type DownloadRequest = {
   file?: string | null;
   /**
    * Direct download URL; the alternative to `repo` + `file`. Exactly one
-   * source form must be present.
+   * source form must be present. For `polyhaven` this carries the asset
+   * id instead of a URL (the `llama_server` source-spec precedent).
    */
   url?: string | null;
   /**
@@ -2340,7 +2341,8 @@ export type DownloadRequest = {
    * Repo-relative file path under the destination. The new-style single
    * file spelling; supplying both `file` and `path` is ambiguous and
    * rejected. Confined to the managed subroot (no `..`, absolute paths,
-   * backslashes or control characters).
+   * backslashes or control characters). For `polyhaven`, the exact
+   * file name to select from the asset file listing (plain name only).
    */
   path?: string | null;
   /**
@@ -2363,6 +2365,14 @@ export type DownloadRequest = {
    * fetch and never appears in DTOs, sidecars, logs or errors.
    */
   token_env?: string | null;
+  /**
+   * Per-request credential VALUE for the external source, sent as a
+   * bearer header at fetch time only. Overrides `token_env` and the
+   * configured `[downloads]` default for this request alone; the
+   * server env is not required to hold the value. Never stored,
+   * logged, echoed, or included in any URL/DTO/sidecar.
+   */
+  token?: string | null;
   /**
    * Expected sha256 of the fetched bytes (64 lowercase hex). Enforced
    * for every provider; a mismatch deletes staging and never commits.

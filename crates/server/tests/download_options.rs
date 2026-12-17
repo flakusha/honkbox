@@ -47,6 +47,7 @@ fn request(provider: Option<DownloadProvider>) -> DownloadRequest {
         ignore_patterns: Vec::new(),
         destination_root: None,
         token_env: None,
+        token: None,
         expected_sha256: None,
         dry_run: None,
         resume: None,

@@ -201,13 +201,19 @@ pub(super) async fn send_get(
                 request = request.header(reqwest::header::IF_RANGE, etag);
             }
         }
-        // The credential VALUE is resolved here (fetch time only) from the
-        // `token_env` NAME; it is sent as a bearer header and never stored,
-        // logged or echoed. A cross-host redirect drops it (the CDN needs no
-        // provider credential) and records the named reason.
-        if let Some(name) = &job.token_env {
+        // The credential VALUE is resolved here (fetch time only): a
+        // per-request `token` wins for this request alone (the server env
+        // need not hold it); otherwise the `token_env` NAME resolves from
+        // env/config. Either way it is sent as a bearer header and never
+        // stored, logged or echoed. A cross-host redirect drops it (the
+        // CDN needs no provider credential) and records the named reason.
+        if job.token.is_some() || job.token_env.is_some() {
             if first || host_of(&url) == origin_host {
-                match resolve_token_env(name) {
+                let credential = match &job.token {
+                    Some(value) => Some(value.clone()),
+                    None => resolve_token_env(job.token_env.as_deref().unwrap_or_default()),
+                };
+                match credential {
                     Some(value) => {
                         request = request
                             .header(reqwest::header::AUTHORIZATION, format!("Bearer {value}"));
