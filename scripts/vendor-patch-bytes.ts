@@ -17,22 +17,32 @@ export interface PatchBytes {
   raw: Buffer;
   /** LF-normalized copy; present only when `raw` carries CR. */
   lf?: Buffer;
+  /** CRLF-normalized copy; present only when `raw` is LF-only. */
+  crlf?: Buffer;
 }
 
 /**
- * The two forms a CR-bearing patch file takes in the wild. A patch written
+ * The forms a patch file takes in the wild, tried in order. A patch written
  * against CRLF vendor bytes (crates.io tarballs such as audio-cpp-sys ship
  * CRLF sources) only matches as-is. A patch file checked out on Windows with
  * core.autocrlf=true carries CRLF context lines, which `git apply` matches
  * literally against LF vendor bytes and rejects (e.g. build.rs:3287) — that
- * one needs the LF-normalized copy. So `raw` is tried first and `lf` exists
- * only as the fallback.
+ * one needs the LF-normalized copy. The mirror case also exists: an LF patch
+ * against CRLF vendor bytes (audio-cpp-sys 0.9.0's build.rs ships CRLF while
+ * the 1220/1230 patches are LF) needs the CRLF-normalized copy. So `raw` is
+ * tried first and the opposite-ending copy exists only as the fallback.
  */
 export function patchCandidates(bytes: Buffer): PatchBytes {
-  if (!bytes.includes(0x0d)) return { raw: bytes };
+  if (bytes.includes(0x0d)) {
+    return {
+      raw: bytes,
+      lf: Buffer.from(bytes.toString("binary").replace(/\r\n/g, "\n"), "binary"),
+    };
+  }
+
   return {
     raw: bytes,
-    lf: Buffer.from(bytes.toString("binary").replace(/\r\n/g, "\n"), "binary"),
+    crlf: Buffer.from(bytes.toString("binary").replace(/\n/g, "\r\n"), "binary"),
   };
 }
 
@@ -46,14 +56,52 @@ export function patchCandidates(bytes: Buffer): PatchBytes {
  * error plus one note line naming the fallback.
  */
 export function applyPatchBytes(apply: GitApply, bytes: Buffer): GitResult {
-  const { raw, lf } = patchCandidates(bytes);
+  const { raw, lf, crlf } = patchCandidates(bytes);
   const first = apply(raw);
-  if (first.rc === 0 || lf === undefined) return first;
-  const fallback = apply(lf);
-  if (fallback.rc === 0) return fallback;
+  const fallback = lf ?? crlf;
+  if (first.rc === 0 || fallback === undefined) return first;
+  const alt = apply(fallback);
+  if (alt.rc === 0) return alt;
+  const note = lf !== undefined
+    ? "the LF-normalized copy was refused too"
+    : "the CRLF-normalized copy was refused too";
+
   return {
     rc: first.rc,
     out: first.out,
-    err: `${first.err || first.out}\nnote: the LF-normalized copy was refused too`,
+    err: `${first.err || first.out}\nnote: ${note}`,
   };
+}
+
+/** What a crate-stack patch should do on this sweep. */
+export type CratePatchAction = "defer" | "skip" | "apply";
+
+export interface CratePatchPlan {
+  action: CratePatchAction;
+}
+
+/**
+ * Order-aware decision for one patch of a crate's stack (importable for
+ * tests; `vendor-patches.ts` consumes it per patch). A patch whose target
+ * files do not exist yet is deferred, never failed — its target tree (e.g.
+ * the nested audio.cpp checkout) may land later in the same sync, and a
+ * second sweep picks it up. A patch the tree already carries (reverse
+ * `--check` passes) is skipped. A not-applied, ready patch whose forward
+ * `--check` passes is applied. `inAppliedPrefix` trusts the stack's
+ * largest-reverse-applying-prefix scan: inside it, a patch that neither
+ * reverse- nor forward-checks has applied context shadowed by later
+ * patches and is skipped; one that forward-checks was missed by the
+ * prefix (its target tree landed late) and is applied. Outside it, a
+ * refused forward check is a refusal the caller surfaces by name.
+ */
+export function planCratePatch(
+  reverse: () => GitResult,
+  forward: () => GitResult,
+  targetsExist: boolean,
+  inAppliedPrefix: boolean,
+): CratePatchPlan {
+  if (!targetsExist) return { action: "defer" };
+  if (reverse().rc === 0) return { action: "skip" };
+  if (forward().rc === 0) return { action: "apply" };
+  return { action: inAppliedPrefix ? "skip" : "apply" };
 }

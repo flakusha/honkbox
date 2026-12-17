@@ -43,7 +43,7 @@ import { argument } from "@optique/core/primitives";
 import { choice } from "@optique/core/valueparser";
 import { join, sep } from "node:path";
 import { dryRunFlag, runCli } from "./lib/cli";
-import { applyPatchBytes, type GitResult } from "./vendor-patch-bytes";
+import { applyPatchBytes, type GitResult, planCratePatch } from "./vendor-patch-bytes";
 
 const ROOT = join(import.meta.dir, "..");
 const MANIFEST_NAME = "vendor.manifest.toml";
@@ -380,6 +380,28 @@ function patchTouched(path: string): string[] {
   return [...touched];
 }
 
+// Repo-relative files a patch MODIFIES or DELETES: the --- side of each
+// file section, /dev/null excluded (a created file names no pre-image and
+// must not be required to exist). Repo-root headers, the diffusion-patch
+// convention.
+function patchPreImages(path: string): string[] {
+  const pre = new Set<string>();
+  for (const line of readLines(path)) {
+    if (line === "--- /dev/null") continue;
+    if (line.startsWith("--- ")) pre.add(line.slice(4).replace(/^(a\/|b\/)/, "").trim());
+  }
+
+  return [...pre];
+}
+
+// Whether every file a patch modifies or deletes exists. A crate patch
+// whose target tree has not landed yet (e.g. the nested audio.cpp checkout
+// under audio-cpp-sys, placed after the crate extraction) is deferred to
+// the post-landing sweep, never failed.
+function patchTargetsExist(file: string): boolean {
+  return patchPreImages(file).every((p) => existsSync(join(ROOT, p)));
+}
+
 interface Repo {
   // dir relative to ROOT, e.g. vendor/diffusion-rs
   dir: string;
@@ -696,15 +718,18 @@ function crateAppliedPrefix(c: Crate): number {
 // headers, the diffusion-patch convention). Same semantics as the main
 // stack: the largest reverse-applying prefix is already applied (skip); a
 // forward check that fails is a loud refusal naming the patch — never a
-// silent skip. Returns { applied, skipped } ("applied" = would-apply under
-// --dry-run).
+// silent skip. A patch whose target tree has not landed yet (the nested
+// audio.cpp checkout lands after the crate extraction) is deferred, not
+// failed; the caller sweeps it after the nested repos land. Returns
+// { applied, skipped, deferred } ("applied" = would-apply under --dry-run).
 function applyCratePatches(
   c: Crate,
   dryRun: boolean,
   willFetch = false,
-): { applied: number; skipped: number; } {
+): { applied: number; skipped: number; deferred: string[]; } {
   let applied = 0;
   let skipped = 0;
+  const deferred: string[] = [];
   // A crate that would be fetched has no extracted tree yet, so its
   // patches are pending by definition (nothing to reverse-check).
   const prefix = willFetch ? 0 : crateAppliedPrefix(c);
@@ -714,17 +739,44 @@ function applyCratePatches(
       fail(`declared patch file not found: ${file}`);
     }
 
-    if (index < prefix) {
-      if (dryRun) console.log(`${NODE}: already applied: ${file}`);
-      skipped++;
+    if (!patchTargetsExist(file)) {
+      deferred.push(file);
+      if (dryRun) console.log(`${NODE}: would defer: ${file}`);
       continue;
     }
 
-    if (!willFetch) {
-      const check = applyPatch(file, ["--check"]);
-      if (check.rc !== 0) {
-        fail(`patch failed to apply: ${file}: ${check.err || check.out}`);
+    if (willFetch) {
+      // Fresh extraction: nothing is applied yet, so no probe is needed.
+      if (dryRun) {
+        console.log(`${NODE}: would apply: ${file}`);
+      } else {
+        const result = applyPatch(file, []);
+        if (result.rc !== 0) {
+          fail(`patch failed to apply: ${file}: ${result.err || result.out}`);
+        }
       }
+
+      applied++;
+      continue;
+    }
+
+    const plan = planCratePatch(
+      () => applyPatch(file, ["--check", "--reverse"]),
+      () => applyPatch(file, ["--check"]),
+      true,
+      index < prefix,
+    );
+
+    if (plan.action === "defer") {
+      deferred.push(file);
+      if (dryRun) console.log(`${NODE}: would defer: ${file}`);
+      continue;
+    }
+
+    if (plan.action === "skip") {
+      if (dryRun) console.log(`${NODE}: already applied: ${file}`);
+      skipped++;
+      continue;
     }
 
     if (dryRun) {
@@ -741,7 +793,7 @@ function applyCratePatches(
     applied++;
   }
 
-  return { applied, skipped };
+  return { applied, skipped, deferred };
 }
 
 const { dryRun } = runCli(
@@ -840,7 +892,8 @@ if (dryRun) {
       changes++;
     }
 
-    pending += applyCratePatches(c, true, wouldFetch).applied;
+    const outcome = applyCratePatches(c, true, wouldFetch);
+    pending += outcome.applied + outcome.deferred.length;
   }
 
   if (changes > 0 || pending > 0) {
@@ -864,6 +917,7 @@ if (dryRun) {
 // then nested repos land into the settled extraction. A diffusion rev move
 // that fails loudly after crate extraction leaves only converged/scratch
 // state behind; a re-run converges everything.
+const deferredPatches: string[] = [];
 for (const c of crates) {
   const state = ensureCrate(c, false);
   if (state === "created") {
@@ -871,6 +925,7 @@ for (const c of crates) {
   }
 
   const outcome = applyCratePatches(c, false);
+  deferredPatches.push(...outcome.deferred);
   if (outcome.applied > 0 || outcome.skipped > 0) {
     console.log(
       `${NODE}: ${c.dir}: patches already applied (${outcome.skipped}), applied now (${outcome.applied})`,
@@ -913,6 +968,38 @@ for (const repo of repos) {
 
 // Prune every run (idempotent): a restored pruned dir must not linger.
 for (const repo of repos) pruneRepo(repo);
+
+// Deferred sweep: crate patches whose target tree lands with the nested
+// repos (after the crate extraction; see applyCratePatches). Every target
+// exists by now; a patch the tree already carries (a prior run converged
+// past an interrupted first run) skips, anything else applies in manifest
+// order.
+let deferredApplied = 0;
+for (const file of deferredPatches) {
+  if (!patchTargetsExist(file)) {
+    fail(`deferred patch target still missing after the nested repos landed: ${file}`);
+  }
+
+  const plan = planCratePatch(
+    () => applyPatch(file, ["--check", "--reverse"]),
+    () => applyPatch(file, ["--check"]),
+    true,
+    false,
+  );
+
+  if (plan.action === "skip") {
+    console.log(`${NODE}: already applied (deferred): ${file}`);
+    continue;
+  }
+
+  const result = applyPatch(file, []);
+  if (result.rc !== 0) {
+    fail(`patch failed to apply: ${file}: ${result.err || result.out}`);
+  }
+
+  console.log(`${NODE}: applied deferred: ${file}`);
+  deferredApplied++;
+}
 
 for (const repo of repos) {
   const refusal = dirtRefusal(repo, allowed);
@@ -998,5 +1085,5 @@ function stageGlslcLimiter(): void {
 stageGlslcLimiter();
 
 console.log(
-  `${NODE}: patches already applied (${skipped}), applied now (${appliedThisRun.length}), total ${files.length}`,
+  `${NODE}: patches already applied (${skipped}), applied now (${appliedThisRun.length}), deferred now (${deferredApplied}), total ${files.length}`,
 );
