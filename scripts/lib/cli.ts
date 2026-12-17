@@ -34,7 +34,7 @@ function finiteNumber(
     mode: "sync",
     metavar,
     parse(input: string): ValueParserResult<number> {
-      const value = Number(input);
+      const value = input.trim() === "" ? Number.NaN : Number(input);
       if (!Number.isFinite(value)) {
         return { success: false, error: message`${extra} must be a finite number, got ${input}` };
       }
