@@ -93,3 +93,6 @@ impl PipelineVersions {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

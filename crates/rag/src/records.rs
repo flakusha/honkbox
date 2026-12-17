@@ -210,3 +210,6 @@ pub(crate) fn check_records(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

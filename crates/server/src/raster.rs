@@ -28,3 +28,34 @@ impl RasterImage {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn round_trip_preserves_dimensions_and_pixels() {
+        let image = RasterImage {
+            width: 2,
+            height: 1,
+            pixels: vec![10, 20, 30, 255, 40, 50, 60, 0],
+        };
+        let dynamic = image.clone().into_dynamic_image();
+        assert_eq!((dynamic.width(), dynamic.height()), (2, 1));
+        assert_eq!(
+            dynamic.as_rgba8().expect("conversion is RGBA8").as_raw(),
+            &image.pixels
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "raster pixels match the raster dimensions")]
+    fn short_pixel_buffer_panics() {
+        RasterImage {
+            width: 2,
+            height: 2,
+            pixels: vec![0; 2 * 4],
+        }
+        .into_dynamic_image();
+    }
+}

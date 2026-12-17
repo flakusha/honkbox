@@ -5,9 +5,14 @@ use super::auth::FileScope;
 use super::entries::FileModelEntry;
 use super::mesh;
 
-/// Whole-file shape: `[core]` + `[models]` (base roots) + optional
-/// `[discovery]` + optional `[jobs]` + optional `[swap]` + optional
-/// `[server]`/`[auth]` (REQ-7).
+/// Accepted top-level tables; every one is optional (each field carries
+/// `#[serde(default)]`, so an absent table keeps its defaults):
+/// `[core]`, `[models]`, `[server]`/`[auth]` (REQ-7), `[ledger]`,
+/// `[safety]`, `[python]`, `[discovery]` (ignored), `[jobs]`, `[swap]`,
+/// `[artifacts]` (TASK-binary-artifact-api), `[mesh]`
+/// (TASK-mesh-client-spike), `[apps]` (TASK-external-tool-registry),
+/// `[tools]`, `[licenses]`, `[llm]` (TASK-llm-moe-cache-exposure),
+/// `[vision]`, `[downloads]`.
 #[derive(Debug, Default, serde::Deserialize)]
 pub(super) struct FileConfig {
     /// `[server]` keys (REQ-7 auth mode); absent table keeps the default.
