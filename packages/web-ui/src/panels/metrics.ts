@@ -6,28 +6,55 @@ import type { Panel } from "./types";
 export type MetricSample = { name: string; labels: string; value: number; };
 
 /** Parse a Prometheus text exposition into flat samples (comments ignored). */
+/** Find the closing `}` for the `{` at `open`, honouring quotes and backslash escapes; -1 if unbalanced. */
+function closingBrace(line: string, open: number): number {
+  let quoted = false;
+  let escaped = false;
+  for (let i = open + 1; i < line.length; i++) {
+    const ch = line[i]!;
+    if (escaped) {
+      escaped = false;
+    } else if (quoted && ch === "\\") {
+      escaped = true;
+    } else if (ch === "\"") {
+      quoted = !quoted;
+    } else if (ch === "}" && !quoted) {
+      return i;
+    }
+  }
+  return -1;
+}
+
 export function parseMetrics(text: string): MetricSample[] {
   const out: MetricSample[] = [];
   for (const raw of text.split("\n")) {
     const line = raw.trim();
     if (line === "" || line.startsWith("#")) continue;
 
-    const space = line.indexOf(" ");
-    if (space < 0) continue;
+    let name: string;
+    let labels = "";
+    let rest: string;
+    const open = line.indexOf("{");
+    const close = open < 0 ? -1 : closingBrace(line, open);
+    if (open < 0) {
+      const space = line.indexOf(" ");
+      if (space < 0) continue;
+      name = line.slice(0, space);
+      rest = line.slice(space + 1);
+    } else if (close < 0) {
+      continue;
+    } else {
+      name = line.slice(0, open);
+      labels = line.slice(open + 1, close);
+      rest = line.slice(close + 1);
+    }
 
-    const head = line.slice(0, space);
-    const first = line.slice(space + 1).trim().split(" ")[0];
+    const first = rest.trim().split(" ")[0];
     if (first === undefined || first === "") continue;
-
     const value = Number(first);
     if (!Number.isFinite(value)) continue;
 
-    const brace = head.indexOf("{");
-    out.push({
-      name: brace < 0 ? head : head.slice(0, brace),
-      labels: brace < 0 ? "" : head.slice(brace + 1, head.length - 1),
-      value,
-    });
+    out.push({ name, labels, value });
   }
 
   return out;

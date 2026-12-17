@@ -47,6 +47,34 @@ describe("parseMetrics", () => {
       { name: "x", labels: "a=", value: 1 },
     ]);
   });
+
+  test("keeps quoted label values containing spaces", () => {
+    expect(parseMetrics("m{path=\"/tmp/a b\"} 7")).toEqual([
+      { name: "m", labels: "path=\"/tmp/a b\"", value: 7 },
+    ]);
+    expect(parseMetrics("k{a=\"x y\",b=\"z\"} 1.5")).toEqual([
+      { name: "k", labels: "a=\"x y\",b=\"z\"", value: 1.5 },
+    ]);
+  });
+
+  test("honours escapes and literal braces inside quoted label values", () => {
+    expect(parseMetrics("e{msg=\"say \\\"hi\\\" there\"} 2")).toEqual([
+      { name: "e", labels: "msg=\"say \\\"hi\\\" there\"", value: 2 },
+    ]);
+    expect(parseMetrics("g{v=\"}\"} 3")).toEqual([{ name: "g", labels: "v=\"}\"", value: 3 }]);
+  });
+
+  test("skips unterminated quotes and non-finite values, keeps brace-less lines", () => {
+    expect(
+      parseMetrics(
+        "bad{a=\"1 2\nfoo_bar 1\nbaz 2.5\n# HELP x\n\nup{instance=\"a\"} 1\nNaN_metric NaN",
+      ),
+    ).toEqual([
+      { name: "foo_bar", labels: "", value: 1 },
+      { name: "baz", labels: "", value: 2.5 },
+      { name: "up", labels: "instance=\"a\"", value: 1 },
+    ]);
+  });
 });
 
 describe("externalToolsLine", () => {
@@ -395,6 +423,6 @@ describe("missing or unknown DTO fields never render undefined or NaN", () => {
   test("metrics parsing skips malformed lines instead of throwing", () => {
     const samples = parseMetrics("junk line\nbroken{unterminated 5\nbad_metric not_a_number 3");
     noBadText(samples.map((sample) => `${sample.name} ${sample.value}`));
-    expect(samples).toEqual([{ name: "broken", labels: "unterminate", value: 5 }]);
+    expect(samples).toEqual([]);
   });
 });
