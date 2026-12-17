@@ -353,3 +353,73 @@ fn gguf_dequant_iq4_nl_matches_independent_table_decode() {
     assert!(decode_gguf_tensor(&bytes, &tensor(20, &[IQ4_NL_VALUES], bytes.len())).is_err());
     assert!(decode_gguf_row(20, &bytes, &mut row).is_err());
 }
+
+#[test]
+fn gguf_dequant_q4_1_matches_hand_computed_values() {
+    // Independent reference: d = 0.5, m = -1 and qs[j] = j | ((15 - j) << 4),
+    // so value j is j * d + m and value j + 16 is (15 - j) * d + m.
+    let mut bytes = [0_u8; Q4_1_BYTES];
+    bytes[..2].copy_from_slice(&0x3800_u16.to_le_bytes());
+    bytes[2..4].copy_from_slice(&0xBC00_u16.to_le_bytes());
+    for (index, byte) in bytes[4..].iter_mut().enumerate() {
+        let low = u8::try_from(index).expect("16 nibbles");
+        let high = u8::try_from(15 - index).expect("16 nibbles");
+        *byte = low | (high << 4);
+    }
+    let mut expected = [0.0_f32; Q4_1_VALUES];
+    for index in 0..16 {
+        expected[index] = f32::from(u8::try_from(index).expect("nibble")) * 0.5 - 1.0;
+        expected[index + 16] = f32::from(u8::try_from(15 - index).expect("nibble")) * 0.5 - 1.0;
+    }
+    let values =
+        decode_gguf_tensor(&bytes, &tensor(3, &[Q4_1_VALUES], bytes.len())).expect("q4_1 decode");
+    assert_eq!(values, expected);
+    let mut row = [0.0_f32; Q4_1_VALUES];
+    decode_gguf_row(3, &bytes, &mut row).expect("q4_1 row decode");
+    assert_eq!(row, expected);
+    // A non-finite min is rejected by both paths.
+    bytes[2..4].copy_from_slice(&0x7e00_u16.to_le_bytes());
+    assert!(decode_gguf_tensor(&bytes, &tensor(3, &[Q4_1_VALUES], bytes.len())).is_err());
+    assert!(decode_gguf_row(3, &bytes, &mut row).is_err());
+}
+
+#[test]
+fn gguf_dequant_iq4_xs_matches_independent_scale_decode() {
+    // Independent reference: d = 1; scales_h sets the two-bit pair of every
+    // sub-block to 2, so with scales_l giving sub-block lows 0..7 the scale of
+    // sub-block ib is d * (32 + ib - 32) = ib; qs[j] = j | ((15 - j) << 4) feeds
+    // the shared 16-entry table: value j is scale * TABLE[j] and value j + 16
+    // is scale * TABLE[15 - j].
+    const TABLE: [i8; 16] = [
+        -127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113,
+    ];
+    let mut bytes = [0_u8; IQ4_XS_BYTES];
+    bytes[..2].copy_from_slice(&0x3C00_u16.to_le_bytes());
+    bytes[2..4].copy_from_slice(&0xAAAA_u16.to_le_bytes());
+    bytes[4..8].copy_from_slice(&[0x10, 0x32, 0x54, 0x76]);
+    for (index, byte) in bytes[8..].iter_mut().enumerate() {
+        let low = u8::try_from(index % 16).expect("nibble");
+        let high = u8::try_from(15 - index % 16).expect("nibble");
+        *byte = low | (high << 4);
+    }
+    let mut expected = [0.0_f32; IQ4_XS_VALUES];
+    for ib in 0..8 {
+        let scale = f32::from(u8::try_from(ib).expect("sub-block"));
+        for j in 0..16 {
+            expected[ib * 32 + j] = scale * f32::from(TABLE[j]);
+            expected[ib * 32 + j + 16] = scale * f32::from(TABLE[15 - j]);
+        }
+    }
+    let values = decode_gguf_tensor(&bytes, &tensor(23, &[IQ4_XS_VALUES], bytes.len()))
+        .expect("iq4_xs decode");
+    assert_eq!(values, expected);
+    let mut row = [0.0_f32; IQ4_XS_VALUES];
+    decode_gguf_row(23, &bytes, &mut row).expect("iq4_xs row decode");
+    assert_eq!(row, expected);
+    // A non-finite scale and a truncated row are named errors.
+    bytes[..2].copy_from_slice(&0x7e00_u16.to_le_bytes());
+    assert!(decode_gguf_tensor(&bytes, &tensor(23, &[IQ4_XS_VALUES], bytes.len())).is_err());
+    assert!(decode_gguf_row(23, &bytes, &mut row).is_err());
+    bytes[..2].copy_from_slice(&0x3C00_u16.to_le_bytes());
+    assert!(decode_gguf_row(23, &bytes, &mut row[..32]).is_err());
+}
