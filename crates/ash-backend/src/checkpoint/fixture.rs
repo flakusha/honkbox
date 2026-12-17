@@ -63,14 +63,17 @@ pub(crate) fn kv_str(key: &str, value: &str) -> Kv {
     kv(key, 8, bytes)
 }
 
+#[allow(dead_code)]
 pub(crate) fn kv_u32(key: &str, value: u32) -> Kv {
     kv(key, 4, value.to_le_bytes().to_vec())
 }
 
+#[allow(dead_code)]
 pub(crate) fn kv_f32(key: &str, value: f32) -> Kv {
     kv(key, 6, value.to_le_bytes().to_vec())
 }
 
+#[allow(dead_code)]
 fn array(key: &str, elem_type: u32, count: u64, values: Vec<u8>) -> Kv {
     let mut bytes = elem_type.to_le_bytes().to_vec();
     bytes.extend_from_slice(&count.to_le_bytes());
@@ -78,6 +81,7 @@ fn array(key: &str, elem_type: u32, count: u64, values: Vec<u8>) -> Kv {
     kv(key, 9, bytes)
 }
 
+#[allow(dead_code)]
 pub(crate) fn kv_u32_array(key: &str, values: &[u32]) -> Kv {
     let bytes = values
         .iter()
@@ -86,6 +90,7 @@ pub(crate) fn kv_u32_array(key: &str, values: &[u32]) -> Kv {
     array(key, 4, values.len() as u64, bytes)
 }
 
+#[allow(dead_code)]
 pub(crate) fn kv_u64_array(key: &str, values: &[u64]) -> Kv {
     let bytes = values
         .iter()
