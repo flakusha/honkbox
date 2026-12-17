@@ -37,6 +37,8 @@ use crate::llm::qwen4::{
     mtp::{DEFAULT_MTP_ROPE_THETA, MtpWeights},
     ple::{PleGeometry, PleTable, PleWeights},
 };
+#[cfg(test)]
+use crate::llm::qwen35::GdnDims;
 use crate::llm::qwen35::loader::Qwen35Tokenizer;
 use crate::llm::qwen35::{Qwen35AttentionWeights, Qwen35GdnWeights, Qwen35Geometry};
 use honkbox_llm_worker::LlmError;
@@ -424,6 +426,70 @@ pub(crate) fn gdn_layer_real(
             hidden,
         )?,
     })
+}
+
+/// Split every `[rows, wide]` row into the `[start, start + width)` columns.
+#[cfg(test)]
+fn columns(matrix: &[f32], rows: usize, wide: usize, start: usize, width: usize) -> Vec<f32> {
+    let mut out = Vec::with_capacity(rows * width);
+    for row in 0..rows {
+        let base = row * wide;
+        out.extend_from_slice(&matrix[base + start..base + start + width]);
+    }
+    out
+}
+
+/// One real Qwen4 GDN layer split into the recurrence's weight layout.
+///
+/// Fused checkpoint tensors are split by their own shapes: `attn_qkv_gate`
+/// rows carry the `[q|k|v]` convolution columns then the value-width gate,
+/// and `ssm_beta_alpha` rows carry `beta` then `alpha`, one entry per value
+/// head. The per-head state is `[key_head_dim, value_head_dim]` and every
+/// value head reads key head `value_head % key_heads`.
+#[cfg(test)]
+pub(crate) fn gdn_layer_weights(
+    path: &Path,
+    map: &GgufMap,
+    index: usize,
+) -> Result<(Qwen35GdnWeights, GdnDims), LlmError> {
+    let layer = gdn_layer_real(path, map, index)?;
+    let hidden = layer.hidden;
+    let head_dim = layer.head_dim;
+    let key_heads = layer.k_heads;
+    let value_heads = layer.v_heads;
+    let key_dim = key_heads * head_dim;
+    let value_dim = value_heads * head_dim;
+    let conv_dim = 2 * key_dim + value_dim;
+    let qkv_width = conv_dim + value_dim;
+    let beta_alpha_width = 2 * value_heads;
+    let qkv_gate = &layer.qkv_gate;
+    let beta_alpha = &layer.beta_alpha;
+    Ok((
+        Qwen35GdnWeights {
+            qkv: columns(qkv_gate, hidden, qkv_width, 0, conv_dim),
+            conv: layer.conv,
+            conv_bias: vec![0.0; conv_dim],
+            gate: columns(qkv_gate, hidden, qkv_width, conv_dim, value_dim),
+            beta: columns(beta_alpha, hidden, beta_alpha_width, 0, value_heads),
+            alpha: columns(
+                beta_alpha,
+                hidden,
+                beta_alpha_width,
+                value_heads,
+                value_heads,
+            ),
+            a: layer.a,
+            dt: layer.dt,
+            out: layer.out,
+            norm: layer.norm,
+        },
+        GdnDims {
+            key_heads,
+            value_heads,
+            key_head_dim: head_dim,
+            value_head_dim: head_dim,
+        },
+    ))
 }
 
 pub(super) fn attention_layer(

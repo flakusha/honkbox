@@ -2,6 +2,10 @@ use super::*;
 use crate::decoder_ops_gpu::GdnScan;
 use crate::device::VulkanDevice;
 use crate::llm::AshLlmPipeline;
+use crate::llm::qwen35::{
+    DecoderOps, Qwen35GdnState, gdn_decode_device_dims, gdn_prefill_device_dims,
+};
+use honkbox_llm_worker::RequestCancel;
 use std::sync::Arc;
 
 fn max_abs(first: &[f32], second: &[f32]) -> f32 {
@@ -284,6 +288,77 @@ fn qwen4_real_gdn_layer_gpu_matches_host() {
                 println!("{line}");
             }
         }
+    }
+}
+
+/// Real-checkpoint probe through the production GDN recurrence: the fused
+/// block-0 tensors split into recurrence weights, then prefill must match
+/// per-token decode at the chunk boundaries 1/2/63/64/65.
+#[test]
+#[ignore = "opt-in: real Qwen4 GGUF shard; needs HONKBOX_QWEN4_GGUF"]
+fn qwen4_real_gdn_recurrence_matches_decode() {
+    let Ok(path) = std::env::var("HONKBOX_QWEN4_GGUF") else {
+        return;
+    };
+    let path = Path::new(&path);
+    if !path.exists() {
+        eprintln!("skipping: {} does not exist", path.display());
+        return;
+    }
+    let map = GgufMap::read(path).expect("GGUF map");
+    let (weights, dims) = gdn_layer_weights(path, &map, 0).expect("gdn weights");
+    let geometry = Qwen35Geometry {
+        hidden: uint(&map, path, "embedding_length").expect("hidden"),
+        heads: dims.key_heads,
+        kv_heads: dims.key_heads,
+        head_dim: dims.key_head_dim,
+        rotary_dim: 2,
+        theta: 10_000.0,
+        eps: float(&map, path, "attention.layer_norm_rms_epsilon").expect("eps"),
+        gdn_kernel: uint(&map, path, "ssm.conv_kernel").expect("kernel"),
+        ffn_width: 1,
+        max_tokens: 65,
+    };
+    println!(
+        "layer 0 recurrence: hidden {} dims {dims:?} scan_supported {}",
+        geometry.hidden,
+        dims.scan_supported()
+    );
+    let cancel = RequestCancel::new();
+    for tokens in [1usize, 2, 63, 64, 65] {
+        let x: Vec<f32> = (0..tokens * geometry.hidden)
+            .map(|i| ((i * 37 % 61) as f32 - 30.0) / 61.0)
+            .collect();
+        let valid = vec![true; tokens];
+        let (full, expected) =
+            gdn_prefill_device_dims(&x, &valid, &geometry, &weights, dims, &DecoderOps::cpu())
+                .expect("prefill");
+        let mut state = Qwen35GdnState::new_dims(&geometry, &dims).expect("state");
+        for token in 0..tokens {
+            let start = token * geometry.hidden;
+            let row = gdn_decode_device_dims(
+                &mut state,
+                &x[start..start + geometry.hidden],
+                true,
+                &geometry,
+                &weights,
+                dims,
+                &DecoderOps::cpu(),
+                &cancel,
+            )
+            .expect("decode");
+            assert_eq!(
+                row,
+                full[start..start + geometry.hidden],
+                "tokens {tokens} token {token}"
+            );
+        }
+        assert_eq!(
+            state.matrix_states(),
+            expected.matrix_states(),
+            "tokens {tokens}"
+        );
+        println!("tokens {tokens}: prefill == decode, state equal");
     }
 }
 
