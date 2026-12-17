@@ -58,6 +58,8 @@ const PINNED_NO_SLOT: Record<string, string[]> = {
     "an_unstored_mesh_is_a_404",
     "a_digest_mismatch_is_a_400",
     "without_an_engine_the_route_is_a_named_501",
+    "model_formats_gate_rejects_truncated_glb_before_the_engine",
+    "model_formats_gate_writes_sidecar_for_accepted_glb",
   ],
   "image_ops.rs": ["unknown_blender_stage_op_is_a_named_400"],
   "salvo_middleware.rs": ["salvo_openscad_malformed_json_uses_the_typed_error_envelope"],
