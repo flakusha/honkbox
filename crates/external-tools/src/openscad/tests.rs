@@ -139,7 +139,7 @@ fn rejects_non_finite_and_out_of_bounds_vertices() {
 
 #[test]
 fn validates_ascii_stl() {
-    let ascii = br#"solid test
+    let ascii = br"solid test
   facet normal 0 0 1
     outer loop
       vertex 0 0 0
@@ -148,7 +148,7 @@ fn validates_ascii_stl() {
     endloop
   endfacet
 endsolid test
-"#;
+";
     assert_eq!(
         validate_binary_stl(ascii, u64::MAX, 1).expect("valid ASCII STL"),
         StlStats {
@@ -161,7 +161,7 @@ endsolid test
 
 #[test]
 fn rejects_out_of_bounds_ascii_stl() {
-    let ascii = br#"solid test
+    let ascii = br"solid test
   facet normal 0 0 1
     outer loop
       vertex 0 0 0
@@ -170,7 +170,7 @@ fn rejects_out_of_bounds_ascii_stl() {
     endloop
   endfacet
 endsolid test
-"#;
+";
     assert_eq!(
         validate_binary_stl(ascii, u64::MAX, 1),
         Err(OpenScadError::CoordinateOutOfBounds { triangle: 0 })
