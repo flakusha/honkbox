@@ -28,8 +28,9 @@ pub fn get(name: &str) -> Option<String> {
         .cloned()
 }
 
-/// Resolve the env file path: explicit CLI arg > `HONKBOX_ENV_FILE` env (absolute,
-/// non-empty) > default under `located_data_dir` (same location `honkbox.toml` lives in).
+/// Resolve the env file path: explicit CLI arg (relative or absolute) >
+/// `HONKBOX_ENV_FILE` env (must be non-empty and absolute; a relative value is
+/// silently ignored) > default under `located_data_dir` (same location `honkbox.toml` lives in).
 pub fn resolve_env_file(
     cli: Option<PathBuf>,
     env: Option<std::ffi::OsString>,
@@ -50,7 +51,8 @@ pub fn resolve_env_file(
 }
 
 /// Candidate env files in load order (first wins on duplicate keys): an explicit
-/// CLI path or `HONKBOX_ENV_FILE` when set, otherwise the repo/project folder
+/// CLI path (relative or absolute) or an absolute `HONKBOX_ENV_FILE` when set
+/// (a relative env value is silently ignored), otherwise the repo/project folder
 /// (`<repo_dir>/honkbox.env`, i.e. the current working directory) followed by the
 /// XDG state data dir (`<data_dir>/honkbox.env`, same dir as `honkbox.toml`).
 /// Duplicate paths are collapsed.

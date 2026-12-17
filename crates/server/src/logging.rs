@@ -1,6 +1,6 @@
 //! Unified logging: human-readable events to stderr, structured JSONL to a file.
 //!
-//! Stdout stays reserved for program output (`openapi` JSON).
+//! Stdout stays reserved for program output (the `codegen` envelope).
 //!
 //! Rotation: a log file over [`LOG_ROTATE_BYTES`] is renamed to
 //! `<name>.log.1` (single backup, overwriting the previous `.1`) — once at

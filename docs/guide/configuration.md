@@ -102,8 +102,9 @@ In addition to `honkbox.toml`, `honkbox` loads dotenv-style env files at
 startup (if they exist). Format: `KEY=VALUE` lines, `#` comments, blank lines;
 optional `export ` prefix and quotes.
 
-File selection: an explicit `--env-file` or `HONKBOX_ENV_FILE` (absolute path)
-selects one file. Otherwise the default candidates are `<repo>/honkbox.env`
+File selection: an explicit `--env-file` (relative or absolute) or an absolute
+`HONKBOX_ENV_FILE` (a relative value is ignored) selects one file. Otherwise
+the default candidates are `<repo>/honkbox.env`
 (current working directory) then `<data_dir>/honkbox.env` (same dir as
 `honkbox.toml`); the first file that defines a key wins.
 

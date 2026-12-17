@@ -96,7 +96,8 @@ struct Cli {
     /// Windows/macOS prefer an explicit --data-dir or `HONKBOX_DATA_DIR` (XDG/HOME fallback is Unix-style).
     #[arg(long, global = true)]
     data_dir: Option<PathBuf>,
-    /// Env file (dotenv KEY=VALUE); real process env always wins. Also `HONKBOX_ENV_FILE`.
+    /// Env file (dotenv KEY=VALUE); real process env always wins. `--env-file` may be
+    /// relative; `HONKBOX_ENV_FILE` must be absolute (a relative value is ignored).
     /// No explicit file: ./honkbox.env then <data-dir>/honkbox.env (first key wins).
     /// Picks one file when --env-file/HONKBOX_ENV_FILE is set.
     #[arg(long, global = true)]
@@ -108,7 +109,7 @@ struct Cli {
 enum Command {
     /// Serve the HTTP API + UI.
     Serve(ServeArgs),
-    /// Print the mixed-cutover envelope: merged document + salvo routes.
+    /// Print the codegen envelope: unmerged `utoipa`/`salvo` OpenAPI JSON strings plus served paths (the codegen script merges them).
     Codegen,
     /// Inspect discovered model files.
     Models {
@@ -248,7 +249,8 @@ struct ServeArgs {
     #[arg(long, default_value = "web-dist")]
     web_dist_dir: PathBuf,
     /// Serve log file (JSONL); --log-file beats `HONKBOX_LOG_FILE`, which beats
-    /// <data-dir>/logs/honkbox.log. Serve only.
+    /// <data-dir>/logs/honkbox.log. Only this FLAG is serve-only; `HONKBOX_LOG_FILE`
+    /// and the default path also apply to gc/generate/chat/transcribe/synthesize.
     #[arg(long)]
     log_file: Option<PathBuf>,
     /// Chat backend (`stub` needs no model/GPU). The preferred path is a managed
