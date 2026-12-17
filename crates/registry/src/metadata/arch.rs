@@ -93,3 +93,174 @@ pub(crate) fn first_tensor_block(file: &mut File, tensor_count: u64) -> Option<u
     }
     first
 }
+
+#[cfg(test)]
+mod tests {
+    use std::fs::File;
+    use std::io::{Seek, SeekFrom, Write};
+    use std::path::PathBuf;
+
+    use super::{ArchMetadata, block_index};
+
+    /// Temp-file guard: removes the scratch file when the test ends.
+    struct Scratch {
+        path: PathBuf,
+        file: File,
+    }
+
+    impl Scratch {
+        fn with_bytes(name: &str, bytes: &[u8]) -> Self {
+            let path = std::env::temp_dir()
+                .join(format!("honkbox-arch-test-{}-{name}", std::process::id()));
+            let mut file = File::create(&path).expect("create scratch file");
+            file.write_all(bytes).expect("write scratch file");
+            file.seek(SeekFrom::Start(0)).expect("rewind scratch file");
+            Self { path, file }
+        }
+
+        fn pos(&mut self) -> u64 {
+            self.file.stream_position().expect("query scratch position")
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            drop(std::fs::remove_file(&self.path));
+        }
+    }
+
+    #[test]
+    fn block_index_parses_block_names() {
+        assert_eq!(block_index("blk.0.attn"), Some(0));
+        assert_eq!(block_index("blk.12.attn_q"), Some(12));
+        assert_eq!(block_index("blk.4294967295.x"), Some(u32::MAX));
+    }
+
+    #[test]
+    fn block_index_rejects_non_block_names() {
+        assert_eq!(block_index("blk.4294967296.x"), None); // u32 overflow
+        assert_eq!(block_index("blk.x.y"), None);
+        assert_eq!(block_index("blk."), None);
+        assert_eq!(block_index("blk.7"), None); // no second dot
+        assert_eq!(block_index("tensor"), None);
+        assert_eq!(block_index(""), None);
+        assert_eq!(block_index("blkk.1.a"), None);
+    }
+
+    #[test]
+    fn take_ignores_absent_arch_and_unrelated_keys() {
+        let mut scratch = Scratch::with_bytes("ignore", &u32::to_le_bytes(32));
+        let mut meta = ArchMetadata::default();
+
+        assert_eq!(
+            meta.take(None, "qwen2.block_count", 4, &mut scratch.file),
+            None
+        );
+        assert_eq!(scratch.pos(), 0);
+        assert_eq!(meta, ArchMetadata::default());
+
+        assert_eq!(
+            meta.take(Some("qwen2"), "llama.block_count", 4, &mut scratch.file),
+            None
+        );
+        assert_eq!(scratch.pos(), 0);
+        assert_eq!(meta, ArchMetadata::default());
+
+        assert_eq!(
+            meta.take(
+                Some("qwen2"),
+                "qwen2.embedding_length",
+                4,
+                &mut scratch.file
+            ),
+            None
+        );
+        assert_eq!(scratch.pos(), 0);
+        assert_eq!(meta, ArchMetadata::default());
+    }
+
+    #[test]
+    fn take_captures_u32_block_count_once() {
+        let mut scratch = Scratch::with_bytes("u32", &u32::to_le_bytes(32));
+        let mut meta = ArchMetadata::default();
+
+        assert_eq!(
+            meta.take(Some("qwen2"), "qwen2.block_count", 4, &mut scratch.file),
+            Some(true)
+        );
+        assert_eq!(meta.block_count, Some(32));
+        assert_eq!(scratch.pos(), 4);
+
+        // First capture wins; a repeat leaves the value unread.
+        scratch.file.rewind().expect("rewind");
+        assert_eq!(
+            meta.take(Some("qwen2"), "qwen2.block_count", 4, &mut scratch.file),
+            None
+        );
+        assert_eq!(meta.block_count, Some(32));
+    }
+
+    #[test]
+    fn take_captures_u64_value_narrowed_to_u32() {
+        let mut scratch = Scratch::with_bytes("u64", &u64::to_le_bytes(7));
+        let mut meta = ArchMetadata::default();
+
+        assert_eq!(
+            meta.take(Some("qwen2"), "qwen2.block_count", 10, &mut scratch.file),
+            Some(true)
+        );
+        assert_eq!(meta.block_count, Some(7));
+        assert_eq!(scratch.pos(), 8);
+    }
+
+    #[test]
+    fn take_reports_read_failure_when_u64_does_not_narrow() {
+        let wide = u64::from(u32::MAX) + 1;
+        let mut scratch = Scratch::with_bytes("too-wide", &wide.to_le_bytes());
+        let mut meta = ArchMetadata::default();
+
+        // The 8 bytes are consumed, then `u32::try_from` fails: `read_u64`
+        // succeeded but the narrowed `Option<u32>` is `None`, which lands in
+        // the read-failure branch and returns `Some(false)`.
+        assert_eq!(
+            meta.take(Some("qwen2"), "qwen2.block_count", 10, &mut scratch.file),
+            Some(false)
+        );
+        assert_eq!(meta.block_count, None);
+        assert_eq!(scratch.pos(), 8);
+    }
+
+    #[test]
+    fn take_leaves_unsupported_value_types_unread() {
+        let mut scratch = Scratch::with_bytes("type0", &u32::to_le_bytes(32));
+        let mut meta = ArchMetadata::default();
+
+        assert_eq!(
+            meta.take(Some("qwen2"), "qwen2.block_count", 0, &mut scratch.file),
+            None
+        );
+        assert_eq!(meta.block_count, None);
+        assert_eq!(scratch.pos(), 0);
+    }
+
+    #[test]
+    fn take_reports_read_failure_on_truncated_file() {
+        let mut scratch = Scratch::with_bytes("empty", &[]);
+        let mut meta = ArchMetadata::default();
+
+        assert_eq!(
+            meta.take(Some("qwen2"), "qwen2.block_count", 4, &mut scratch.file),
+            Some(false)
+        );
+        assert_eq!(meta.block_count, None);
+    }
+
+    #[test]
+    fn default_metadata_is_all_none_and_eq() {
+        let meta = ArchMetadata::default();
+        assert_eq!(meta.block_count, None);
+        assert_eq!(meta.nextn_predict_layers, None);
+        assert_eq!(meta.first_tensor_block, None);
+        assert_eq!(meta, ArchMetadata::default());
+    }
+}
