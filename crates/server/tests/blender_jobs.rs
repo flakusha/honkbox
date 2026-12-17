@@ -76,7 +76,7 @@ mod salvo_version;
 #[path = "support/listener.rs"]
 mod listener;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
@@ -89,6 +89,21 @@ use reqwest::header::HeaderMap;
 use serde_json::{Value, json};
 
 use routes::{AppConfig, AuthConfig};
+
+const VALID_GLB: &[u8] = include_bytes!("fixtures/model_formats/glb.valid");
+const TRUNCATED_GLB: &[u8] = include_bytes!("fixtures/model_formats/glb.truncated");
+
+/// The on-disk sidecar path for a stored artifact blob.
+fn sidecar_path(data_dir: &Path, sha: &str) -> PathBuf {
+    let mut path = data_dir
+        .join("artifacts")
+        .join("blobs")
+        .join(&sha[..2])
+        .join(sha)
+        .into_os_string();
+    path.push(routes::model_formats::SIDECAR_SUFFIX);
+    PathBuf::from(path)
+}
 
 /// One test-scoped data dir (unique per test name + pid; pre-cleaned).
 fn tmp_dir(name: &str) -> PathBuf {
@@ -245,12 +260,62 @@ async fn a_digest_mismatch_is_a_400() {
     server.shutdown().await;
 }
 
+/// A truncated mesh is rejected by the model-format gate with its named
+/// `ModelReject` code, before the engine check and before any job or
+/// validation sidecar exists.
+#[tokio::test]
+async fn model_formats_gate_rejects_truncated_glb_before_the_engine() {
+    let data = tmp_dir("gate-reject");
+    let server = app_with(Some(data.clone())).await;
+    let sha = upload(&server, TRUNCATED_GLB).await;
+    let (status, body, headers) = post_job(&server, job_request(&sha)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"]["code"], "model_truncated");
+    assert!(
+        headers.get("x-job-id").is_none(),
+        "refused before the job: the request never reached the slot"
+    );
+    let jobs = get_json(&server, "/v1/jobs").await;
+    assert_eq!(jobs["data"].as_array().map(Vec::len), Some(0));
+    assert!(
+        !sidecar_path(&data, &sha).exists(),
+        "a rejected artifact gets no validation sidecar"
+    );
+    server.shutdown().await;
+}
+
+/// An accepted mesh gets its `<artifact>.validation.json` sidecar beside the
+/// blob; the request then reaches the engine check (501 without Blender).
+#[tokio::test]
+async fn model_formats_gate_writes_sidecar_for_accepted_glb() {
+    let data = tmp_dir("gate-accept");
+    let server = app_with(Some(data.clone())).await;
+    let sha = upload(&server, VALID_GLB).await;
+    let (status, body, headers) = post_job(&server, job_request(&sha)).await;
+    assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
+    assert_eq!(body["error"]["code"], "blender_unavailable");
+    assert!(
+        headers.get("x-job-id").is_none(),
+        "refused before the job: the request never reached the slot"
+    );
+    let sidecar: Value = serde_json::from_slice(
+        &std::fs::read(sidecar_path(&data, &sha)).expect("validation sidecar"),
+    )
+    .expect("sidecar json");
+    assert_eq!(sidecar["format"], "glb");
+    assert_eq!(sidecar["format_version"], 2);
+    assert_eq!(sidecar["validator_version"], "model-formats/1");
+    assert_eq!(sidecar["sha256"], sha);
+    assert_eq!(sidecar["size_bytes"], VALID_GLB.len());
+    server.shutdown().await;
+}
+
 /// Without an installed Blender the route answers a named 501 and
 /// registers NO job: a refused request never enters the registry.
 #[tokio::test]
 async fn without_an_engine_the_route_is_a_named_501() {
     let server = app_with(Some(tmp_dir("engine"))).await;
-    let sha = upload(&server, b"glTF fake").await;
+    let sha = upload(&server, VALID_GLB).await;
     let (status, body, headers) = post_job(&server, job_request(&sha)).await;
     assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
     assert_eq!(body["error"]["code"], "blender_unavailable");

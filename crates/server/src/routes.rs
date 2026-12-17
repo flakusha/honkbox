@@ -370,6 +370,9 @@ pub(crate) mod nsfw;
 #[path = "mesh_discovery.rs"]
 pub(crate) mod mesh_discovery;
 
+#[path = "model_formats.rs"]
+pub(crate) mod model_formats;
+
 #[path = "cache.rs"]
 pub(crate) mod cache;
 

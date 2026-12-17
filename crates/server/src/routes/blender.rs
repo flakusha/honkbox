@@ -13,12 +13,13 @@
 //! content digest — a wrong digest is rejected before any process starts.
 
 use std::collections::{HashMap, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use honkbox_api_types::{
-    BlenderJobAccepted, BlenderJobRequest, BlenderLimitsCapability, BlenderStage, OpenAiError,
+    BlenderJobAccepted, BlenderJobRequest, BlenderLimitsCapability, BlenderMeshFormat,
+    BlenderStage, OpenAiError,
 };
 use honkbox_external_tools::{AssetStage, MeshFormat, recipe_sha256};
 use salvo::http::{HeaderMap, StatusCode};
@@ -32,6 +33,7 @@ use super::blender_stages::{map_stage, mesh_format};
 use super::chat_prep::{admit_then_register, with_job_id};
 use super::external_tools::blender_engine;
 use super::middleware::consumer_id;
+use super::model_formats::{self, ModelReject, SIDECAR_SUFFIX};
 use super::openai_constraints::{json_response, openai_error_response};
 
 /// The largest mesh the route hands to Blender (bytes).
@@ -572,6 +574,7 @@ fn plan_job(
             "blender_input_too_large",
         ));
     }
+    validate_input_artifact(&input, req.input.format)?;
     let mut stages = Vec::with_capacity(req.stages.len());
     for stage in &req.stages {
         stages.push(map_stage(stage, &artifacts)?);
@@ -589,6 +592,55 @@ fn plan_job(
         artifacts,
         job_id: String::new(), // replaced with the guard's id at admission
     })
+}
+
+/// Run the landed model-format gate on the resolved input mesh and write
+/// its `.validation.json` sidecar beside the artifact when accepted. A
+/// rejected artifact answers a named `ModelReject` code before any Blender
+/// process can start.
+fn validate_input_artifact(input: &Path, format: BlenderMeshFormat) -> Result<(), Rejection> {
+    let claimed_extension = match format {
+        BlenderMeshFormat::Glb => "glb",
+        BlenderMeshFormat::Obj => "obj",
+        BlenderMeshFormat::Ply => "ply",
+    };
+    let bytes = std::fs::read(input).map_err(|err| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("cannot read the input mesh: {err}"),
+            "blender_input_read_failed",
+        )
+    })?;
+    let validated = model_formats::validate_model(&bytes, claimed_extension).map_err(|reject| {
+        let status = match reject {
+            ModelReject::TooLarge { .. } => StatusCode::PAYLOAD_TOO_LARGE,
+            _ => StatusCode::BAD_REQUEST,
+        };
+        (status, reject.detail(), reject.code())
+    })?;
+    drop(bytes);
+    let sidecar = serde_json::to_vec_pretty(&model_formats::validation_sidecar(&validated))
+        .map_err(|err| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("cannot encode the model validation sidecar: {err}"),
+                "blender_validation_sidecar_failed",
+            )
+        })?;
+    let mut sidecar_path = input.to_path_buf().into_os_string();
+    sidecar_path.push(SIDECAR_SUFFIX);
+    let sidecar_path = PathBuf::from(sidecar_path);
+    std::fs::write(&sidecar_path, &sidecar).map_err(|err| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!(
+                "cannot write the model validation sidecar {}: {err}",
+                sidecar_path.display()
+            ),
+            "blender_validation_sidecar_failed",
+        )
+    })?;
+    Ok(())
 }
 
 /// Whether an artifact prefix is a safe file name.

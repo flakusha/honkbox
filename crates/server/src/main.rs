@@ -22,7 +22,9 @@ mod llama_cli;
 mod llm_attached;
 mod logging;
 mod metrics;
-mod model_formats;
+#[allow(unused_imports)]
+// module lives under routes; root re-export keeps crate::model_formats docs resolving
+pub(crate) use routes::model_formats;
 mod ora;
 mod perplexity;
 #[allow(dead_code)] // persistence seam; the chat route admission stays on the prefix-layout cut

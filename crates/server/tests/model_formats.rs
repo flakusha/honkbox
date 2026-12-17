@@ -1051,3 +1051,35 @@ fn sparse_indices_component_type_is_checked_by_id() {
         );
     }
 }
+
+/// One valid and one truncated on-disk fixture per exportable registry row.
+/// The truncated splat fixture is a partial record, so the splat gate names
+/// it `model_header_invalid`; the other rows fail as `model_truncated`.
+#[test]
+fn fixture_corpus_has_valid_and_truncated_per_export_row() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/model_formats");
+    let expected_truncated = [
+        ("glb", "model_truncated"),
+        ("ply", "model_truncated"),
+        ("splat", "model_header_invalid"),
+        ("spz", "model_truncated"),
+    ];
+    assert_eq!(
+        exportable_model_names().collect::<Vec<_>>(),
+        expected_truncated
+            .iter()
+            .map(|(row, _)| *row)
+            .collect::<Vec<_>>()
+    );
+    for (row, truncated_code) in expected_truncated {
+        let valid = std::fs::read(dir.join(format!("{row}.valid")))
+            .unwrap_or_else(|err| panic!("read valid {row}: {err}"));
+        let validated = validate_model(&valid, row)
+            .unwrap_or_else(|err| panic!("valid {row} fixture rejected: {err}"));
+        assert_eq!(validated.format, row);
+        let truncated = std::fs::read(dir.join(format!("{row}.truncated")))
+            .unwrap_or_else(|err| panic!("read truncated {row}: {err}"));
+        let err = validate_model(&truncated, row).expect_err("truncated fixture accepted");
+        assert_eq!(err.code(), truncated_code, "truncated {row}");
+    }
+}

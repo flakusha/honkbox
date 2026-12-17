@@ -69,6 +69,57 @@ fn an_unstored_mesh_is_a_404() {
     assert_eq!(code(&request()), "blender_input_not_found");
 }
 
+fn gate_dir(name: &str) -> std::path::PathBuf {
+    let dir = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!(
+            "honkbox-blender-gate-{name}-{}",
+            std::process::id()
+        ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create gate test dir");
+    dir
+}
+
+#[test]
+fn model_formats_gate_rejects_truncated_input_before_planning() {
+    let dir = gate_dir("reject");
+    let input = dir.join("truncated.glb");
+    std::fs::write(
+        &input,
+        include_bytes!("../../../tests/fixtures/model_formats/glb.truncated"),
+    )
+    .expect("write fixture");
+    let err = validate_input_artifact(&input, BlenderMeshFormat::Glb).unwrap_err();
+    assert_eq!(err.0, StatusCode::BAD_REQUEST);
+    assert_eq!(err.2, "model_truncated");
+    assert!(
+        !dir.join("truncated.glb.validation.json").exists(),
+        "a rejected artifact gets no sidecar"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn model_formats_gate_writes_sidecar_beside_valid_input() {
+    let dir = gate_dir("accept");
+    let input = dir.join("valid.glb");
+    std::fs::write(
+        &input,
+        include_bytes!("../../../tests/fixtures/model_formats/glb.valid"),
+    )
+    .expect("write fixture");
+    validate_input_artifact(&input, BlenderMeshFormat::Glb).expect("valid mesh accepted");
+    let sidecar: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(dir.join("valid.glb.validation.json")).expect("sidecar written"),
+    )
+    .expect("sidecar json");
+    assert_eq!(sidecar["format"], "glb");
+    assert_eq!(sidecar["format_version"], 2);
+    assert_eq!(sidecar["validator_version"], "model-formats/1");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 fn accepted(job_id: &str) -> BlenderJobAccepted {
     BlenderJobAccepted {
         job_id: job_id.to_owned(),

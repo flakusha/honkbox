@@ -71,18 +71,13 @@
 //! `unsupported_model_extension`, `model_external_only`,
 //! `model_header_invalid`, `model_truncated`, `model_too_large`.
 //!
-//! # Wiring point (no route consumes the gate yet)
+//! # Wiring point
 //!
-//! The natural consumers — the model artifact ingest path and the
-//! engine-bundle export (TASK-model-bundle-validation) — are not landed.
-//! When that ticket wires it: call [`validate_model`] with the artifact
-//! bytes and the upload's file extension, answer with
-//! [`ModelReject::code`]/[`ModelReject::detail`], and write
-//! [`validation_sidecar`] as `<artifact>.validation.json` beside the
-//! artifact (the `downloads.rs` sidecar-suffix convention, `jobs.rs`
-//! sidecar JSON shape). Until then everything here is
-//! `#![allow(dead_code)]` in the server binary; the test suite exercises
-//! every path via the `#[path]` include.
+//! `POST /v1/jobs/blender` consumes the gate: `routes/blender.rs` calls
+//! [`validate_model`] with the stored artifact bytes and the declared
+//! mesh format, answers a named [`ModelReject::code`]/[`ModelReject::detail`]
+//! before any Blender process can start, and writes [`validation_sidecar`]
+//! as `<artifact>.validation.json` beside the artifact.
 //!
 //! # Module layout
 //!
@@ -94,10 +89,6 @@
 //! [`splat_spz`] the splat and SPZ gates. This module stays the facade:
 //! every `crate::model_formats::…` path keeps resolving through the
 //! re-exports below.
-
-// No in-binary consumer yet: the gate wires into the model-bundle export
-// path (TASK-model-bundle-validation). See the wiring-point section above.
-#![allow(dead_code)]
 
 #[path = "model_formats/common.rs"]
 mod common;
@@ -114,8 +105,8 @@ mod ply;
 #[path = "model_formats/splat_spz.rs"]
 mod splat_spz;
 
-// The gate has no in-crate consumer yet; the paths stay public to the
-// crate so the export wiring point can name them.
+// Re-exported for the route consumer and the `#[path]` test harnesses;
+// which names a given harness uses varies.
 #[allow(unused_imports)]
 pub(crate) use common::{
     ModelReject, SIDECAR_SUFFIX, VALIDATOR_VERSION, ValidatedModel, validate_model,

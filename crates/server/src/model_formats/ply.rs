@@ -333,14 +333,6 @@ mod tests {
         model_row_for_extension("ply").expect("ply is a registered format")
     }
 
-    /// The exact reject message of a failing validation, or a panic.
-    fn detail(result: Result<Option<u32>, ModelReject>) -> String {
-        match result {
-            Err(reject) => reject.detail(),
-            Ok(version) => panic!("expected a reject, got Ok({version:?})"),
-        }
-    }
-
     #[test]
     fn valid_ascii_ply_is_accepted_without_a_size_crosscheck() {
         let bytes = b"ply\nformat ascii 1.0\nelement vertex 1\nproperty float x\nend_header\n1.0\n";
