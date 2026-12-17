@@ -527,25 +527,37 @@ mod tests {
 
     use super::{TOKEN_ENV_OVERRIDES, resolve_token_env};
 
+    /// Keys this test owns. The override map is process-global and the
+    /// integration tests in this binary set their own entries in parallel,
+    /// so the guard removes only these keys and never replaces the map.
+    const OWNED: [&str; 3] = ["EMPTY", "BLANK", "GOOD"];
+
     struct OverrideGuard;
     impl Drop for OverrideGuard {
         fn drop(&mut self) {
-            *TOKEN_ENV_OVERRIDES
+            let mut slot = TOKEN_ENV_OVERRIDES
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(map) = slot.as_mut() {
+                for key in OWNED {
+                    map.remove(key);
+                }
+            }
         }
     }
 
     #[test]
     fn resolve_token_env_rejects_empty_or_whitespace() {
         let _guard = OverrideGuard;
-        *TOKEN_ENV_OVERRIDES
+        TOKEN_ENV_OVERRIDES
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(HashMap::from([
-            ("EMPTY".to_owned(), String::new()),
-            ("BLANK".to_owned(), "   \t  ".to_owned()),
-            ("GOOD".to_owned(), "  token123  ".to_owned()),
-        ]));
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_or_insert_with(HashMap::new)
+            .extend(HashMap::from([
+                ("EMPTY".to_owned(), String::new()),
+                ("BLANK".to_owned(), "   \t  ".to_owned()),
+                ("GOOD".to_owned(), "  token123  ".to_owned()),
+            ]));
         assert_eq!(resolve_token_env("EMPTY"), None);
         assert_eq!(resolve_token_env("BLANK"), None);
         assert_eq!(resolve_token_env("MISSING"), None);
