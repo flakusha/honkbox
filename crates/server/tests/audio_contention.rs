@@ -272,7 +272,7 @@ async fn speech(app: Arc<AppConfig>) -> (StatusCode, HeaderMap, String) {
                 .post(server.url("/v1/audio/speech"))
                 .json(&json!({
                     "model": "llm:tts-fake.gguf",
-                    "text": "hello",
+                    "input": "hello",
                     "voice": "af_heart"
                 })),
         )
@@ -303,11 +303,45 @@ fn series_value(body: &str, prefix: &str) -> u64 {
         .expect("series value parses as u64")
 }
 
+/// Wait (bounded) until one waiter is queued on the shared `llm` slot.
+async fn wait_queued() {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while honkbox_residency::global()
+        .stats(honkbox_residency::ResourceKind::Llm)
+        .queue_depth
+        == 0
+    {
+        assert!(Instant::now() < deadline, "speech never queued");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+/// Restores the process-global admission bound and releases the parked chat
+/// when the test scope ends, even on an assertion panic: the parked chat is a
+/// blocking task and the runtime teardown waits for it, so a leak here turns
+/// every failure into an indefinite hang that hides the real assertion.
+struct ScopeReset {
+    gate: Arc<Gate>,
+}
+
+impl Drop for ScopeReset {
+    fn drop(&mut self) {
+        self.gate.open();
+        admission::configure(Duration::ZERO);
+    }
+}
+
 /// The speech admission wait is recorded under the real audio route label
 /// (never the `other` bucket), in the new histogram family.
+#[allow(clippy::await_holding_lock)] // the lock IS the point: no sibling suite may touch the ledger meanwhile
 #[tokio::test]
 async fn speech_admission_wait_is_route_labeled() {
     let _slot = SLOT_LOCK.lock().await;
+    // Lock order (documented on TEST_LEDGER_LOCK): SLOT_LOCK first, then the
+    // ledger lock shared with the idol/admission suites in this binary.
+    let _ledger = admission::TEST_LEDGER_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
 
     let (status, _, body) = speech(test_app(Arc::new(StubLlm::default()))).await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -336,12 +370,21 @@ async fn speech_admission_wait_is_route_labeled() {
 /// concurrent speech request gets the immediate `gpu_slot_busy` 429 with
 /// the shared `Retry-After` hint — and the queued waiter's grant records
 /// its admission wait on the speech route.
+#[allow(clippy::await_holding_lock)] // the lock IS the point: no sibling suite may touch the ledger meanwhile
 #[tokio::test]
 async fn contended_speech_queues_then_extra_request_gets_gpu_slot_busy() {
     let _slot = SLOT_LOCK.lock().await;
+    // Lock order (documented on TEST_LEDGER_LOCK): SLOT_LOCK first, then the
+    // ledger lock shared with the idol/admission suites in this binary.
+    let _ledger = admission::TEST_LEDGER_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     admission::configure(Duration::from_secs(10));
 
     let gate = Arc::new(Gate::new());
+    let _reset = ScopeReset {
+        gate: Arc::clone(&gate),
+    };
     let llm = Arc::new(ParkOnceLlm {
         gate: Arc::clone(&gate),
         parked: AtomicBool::new(false),
@@ -352,9 +395,10 @@ async fn contended_speech_queues_then_extra_request_gets_gpu_slot_busy() {
     let first = tokio::spawn(chat(app.clone(), chat_body()));
     wait_parked(&llm.parked).await;
 
-    // B: speech sees the busy slot → queues (one waiter allowed).
+    // B: speech sees the busy slot → queues (one waiter allowed). Sync on the
+    // ledger queue depth, not a sleep.
     let second = tokio::spawn(speech(app.clone()));
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    wait_queued().await;
 
     // C: the queue is full → immediate 429 gpu_slot_busy, no waiting.
     let started = Instant::now();
@@ -389,8 +433,16 @@ async fn contended_speech_queues_then_extra_request_gets_gpu_slot_busy() {
     let metrics = server.get("/metrics").await;
     let body = metrics.text();
     server.shutdown().await;
+    // Process-wide counters: never depend on a sibling test having run first.
+    // The queued grant must have recorded one observation with a real wait.
     let count_line = "honkbox_audio_admission_wait_seconds_count{route=\"/v1/audio/speech\"}";
-    assert!(series_value(&body, count_line) >= 2, "{body}");
+    assert!(series_value(&body, count_line) >= 1, "{body}");
+    let sum_line = "honkbox_audio_admission_wait_seconds_sum{route=\"/v1/audio/speech\"}";
+    assert!(
+        body.lines()
+            .any(|line| line.starts_with(sum_line) && !line.ends_with(" 0.000000000")),
+        "the queued speech grant must record a non-zero wait: {body}"
+    );
 
     admission::configure(Duration::ZERO);
 }
