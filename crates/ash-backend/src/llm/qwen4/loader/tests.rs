@@ -2,9 +2,11 @@ use super::*;
 use crate::decoder_ops_gpu::GdnScan;
 use crate::device::VulkanDevice;
 use crate::llm::AshLlmPipeline;
+use crate::llm::qwen4::qsa;
 use crate::llm::qwen35::{
     DecoderOps, Qwen35GdnState, gdn_decode_device_dims, gdn_prefill_device_dims,
 };
+use crate::matmul::MatMul;
 use honkbox_llm_worker::RequestCancel;
 use std::sync::Arc;
 
@@ -289,6 +291,64 @@ fn qwen4_real_gdn_layer_gpu_matches_host() {
             }
         }
     }
+}
+
+/// Real-checkpoint probe: the first QSA block materializes from the lazy
+/// store, then one selection-masked attention prefill runs on the GPU and
+/// against the host oracle. Reports the max abs error.
+#[test]
+#[ignore = "opt-in: real Qwen4 GGUF shard + real GPU; needs HONKBOX_QWEN4_GGUF"]
+fn qwen4_real_qsa_block_gpu_matches_host() {
+    let Ok(path) = std::env::var("HONKBOX_QWEN4_GGUF") else {
+        return;
+    };
+    let path = Path::new(&path);
+    if !path.exists() {
+        eprintln!("skipping: {} does not exist", path.display());
+        return;
+    }
+    let map = GgufMap::read(path).expect("GGUF map");
+    let geometry = geometry(path, &map).expect("geometry");
+    let index = (0..geometry.layers)
+        .find(|&index| geometry.layer_kind(index) == Qwen4BlockKind::Qsa)
+        .expect("one QSA block");
+    println!(
+        "block {index}: hidden {} heads {} kv_heads {} head_dim {} q {} k {} v {}",
+        geometry.hidden,
+        geometry.heads,
+        geometry.kv_heads,
+        geometry.head_dim,
+        geometry.q_width,
+        geometry.k_width,
+        geometry.v_width
+    );
+    let attention = attention_layer(path, &map, index, &geometry).expect("attention weights");
+    let indexer = indexer_layer(path, &map, index, &geometry).expect("indexer weights");
+    let device = match VulkanDevice::headless() {
+        Ok(device) => Arc::new(device),
+        Err(error) => {
+            eprintln!("skipping: no usable Vulkan environment ({error})");
+            return;
+        }
+    };
+    println!("device: {}", device.info.name);
+    let matmul = MatMul::new(Arc::clone(&device)).expect("matmul");
+    let tokens = 2 * geometry.qsa.group + 1;
+    let mut seed = 0x0BAD_CAFE_u32;
+    let mut next = || {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 8) as f32 / 16_777_216.0 - 0.5
+    };
+    let x: Vec<f32> = (0..tokens * geometry.hidden).map(|_| next()).collect();
+    let valid = vec![true; tokens];
+    let host = qsa::prefill(&x, &valid, &geometry, &attention, &indexer).expect("host prefill");
+    let gpu = qsa::prefill_gpu(&x, &valid, &geometry, &attention, &indexer, &matmul)
+        .expect("gpu prefill");
+    let scale = host.iter().fold(0.0_f32, |acc, value| acc.max(value.abs()));
+    println!(
+        "tokens {tokens}: qsa attention gpu-vs-host max abs {:e} (output scale {scale:e})",
+        max_abs(&host, &gpu)
+    );
 }
 
 /// Real-checkpoint probe through the production GDN recurrence: the fused

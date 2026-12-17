@@ -959,14 +959,19 @@ fn qwen4_ple_gguf(
             ));
         } else {
             tensors.push(f32_tensor(
-                &format!("{prefix}attn_qkv.weight"),
+                &format!("{prefix}attn_q.weight"),
                 &[64, 128],
                 values(64 * 128, 13),
             ));
             tensors.push(f32_tensor(
-                &format!("{prefix}attn_gate.weight"),
-                &[64, 64],
-                values(64 * 64, 14),
+                &format!("{prefix}attn_k.weight"),
+                &[64, 32],
+                values(64 * 32, 14),
+            ));
+            tensors.push(f32_tensor(
+                &format!("{prefix}attn_v.weight"),
+                &[64, 32],
+                values(64 * 32, 20),
             ));
             tensors.push(f32_tensor(
                 &format!("{prefix}attn_q_norm.weight"),
@@ -979,27 +984,27 @@ fn qwen4_ple_gguf(
                 vec![1.0; 32],
             ));
             tensors.push(f32_tensor(
-                &format!("{prefix}attn_out.weight"),
+                &format!("{prefix}attn_output.weight"),
                 &[64, 64],
                 values(64 * 64, 15),
             ));
             tensors.push(f32_tensor(
-                &format!("{prefix}indexer_q.weight"),
+                &format!("{prefix}indexer.q_proj.weight"),
                 &[64, 8],
                 values(64 * 8, 16),
             ));
             tensors.push(f32_tensor(
-                &format!("{prefix}indexer_k.weight"),
+                &format!("{prefix}indexer.k_proj.weight"),
                 &[64, 8],
                 values(64 * 8, 17),
             ));
             tensors.push(f32_tensor(
-                &format!("{prefix}indexer_q_norm.weight"),
+                &format!("{prefix}indexer.q_norm.weight"),
                 &[8],
                 vec![1.0; 8],
             ));
             tensors.push(f32_tensor(
-                &format!("{prefix}indexer_k_norm.weight"),
+                &format!("{prefix}indexer.k_norm.weight"),
                 &[8],
                 vec![1.0; 8],
             ));

@@ -336,39 +336,44 @@ fn write_fixture(dir: &TempDir, fixture: &Fixture) -> PathBuf {
         }
         if qsa {
             add(
-                "attn_qkv.weight",
-                &[HIDDEN, HIDDEN + 2 * kv_dim],
-                rng.matrix(HIDDEN, HIDDEN + 2 * kv_dim),
+                "attn_q.weight",
+                &[HIDDEN, 2 * HIDDEN],
+                rng.matrix(HIDDEN, 2 * HIDDEN),
             );
             add(
-                "attn_gate.weight",
-                &[HIDDEN, HIDDEN],
-                rng.matrix(HIDDEN, HIDDEN),
+                "attn_k.weight",
+                &[HIDDEN, kv_dim],
+                rng.matrix(HIDDEN, kv_dim),
+            );
+            add(
+                "attn_v.weight",
+                &[HIDDEN, kv_dim],
+                rng.matrix(HIDDEN, kv_dim),
             );
             add("attn_q_norm.weight", &[HEAD_DIM], vec![1.0; HEAD_DIM]);
             add("attn_k_norm.weight", &[HEAD_DIM], vec![1.0; HEAD_DIM]);
             add(
-                "attn_out.weight",
+                "attn_output.weight",
                 &[HIDDEN, HIDDEN],
                 rng.matrix(HIDDEN, HIDDEN),
             );
             add(
-                "indexer_q.weight",
+                "indexer.q_proj.weight",
                 &[HIDDEN, INDEXER_HEADS * INDEXER_HEAD_DIM],
                 rng.matrix(HIDDEN, INDEXER_HEADS * INDEXER_HEAD_DIM),
             );
             add(
-                "indexer_k.weight",
+                "indexer.k_proj.weight",
                 &[HIDDEN, INDEXER_HEAD_DIM],
                 rng.matrix(HIDDEN, INDEXER_HEAD_DIM),
             );
             add(
-                "indexer_q_norm.weight",
+                "indexer.q_norm.weight",
                 &[INDEXER_HEAD_DIM],
                 vec![1.0; INDEXER_HEAD_DIM],
             );
             add(
-                "indexer_k_norm.weight",
+                "indexer.k_norm.weight",
                 &[INDEXER_HEAD_DIM],
                 vec![1.0; INDEXER_HEAD_DIM],
             );

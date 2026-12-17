@@ -429,7 +429,6 @@ pub(crate) fn gdn_layer_real(
 }
 
 /// Split every `[rows, wide]` row into the `[start, start + width)` columns.
-#[cfg(test)]
 fn columns(matrix: &[f32], rows: usize, wide: usize, start: usize, width: usize) -> Vec<f32> {
     let mut out = Vec::with_capacity(rows * width);
     for row in 0..rows {
@@ -492,6 +491,9 @@ pub(crate) fn gdn_layer_weights(
     ))
 }
 
+/// One real QSA block from the split checkpoint tensors: `attn_q` rows carry
+/// `[q | gate]`, `attn_k`/`attn_v` are separate projections, and
+/// `attn_output` maps the gated query rows back to the residual.
 pub(super) fn attention_layer(
     path: &Path,
     map: &GgufMap,
@@ -499,7 +501,10 @@ pub(super) fn attention_layer(
     geometry: &Qwen4Geometry,
 ) -> Result<Qwen35AttentionWeights, LlmError> {
     let hidden = geometry.hidden;
-    let kv_dim = geometry.kv_heads * geometry.head_dim;
+    let q_width = geometry.q_width;
+    let k_width = geometry.k_width;
+    let v_width = geometry.v_width;
+    let proj_width = q_width + k_width + v_width;
     let norm = |role: &str| {
         values(
             path,
@@ -508,28 +513,47 @@ pub(super) fn attention_layer(
             &[geometry.head_dim],
         )
     };
+    let q_gate = matrix(
+        path,
+        map,
+        &format!("blk.{index}.attn_q.weight"),
+        hidden,
+        2 * q_width,
+    )?;
+    let k = matrix(
+        path,
+        map,
+        &format!("blk.{index}.attn_k.weight"),
+        hidden,
+        k_width,
+    )?;
+    let v = matrix(
+        path,
+        map,
+        &format!("blk.{index}.attn_v.weight"),
+        hidden,
+        v_width,
+    )?;
+    let mut qkv = vec![0.0; hidden * proj_width];
+    for row in 0..hidden {
+        let source = row * 2 * q_width;
+        let target = row * proj_width;
+        qkv[target..target + q_width].copy_from_slice(&q_gate[source..source + q_width]);
+        qkv[target + q_width..target + q_width + k_width]
+            .copy_from_slice(&k[row * k_width..(row + 1) * k_width]);
+        qkv[target + q_width + k_width..target + proj_width]
+            .copy_from_slice(&v[row * v_width..(row + 1) * v_width]);
+    }
     Ok(Qwen35AttentionWeights {
-        qkv: matrix(
-            path,
-            map,
-            &format!("blk.{index}.attn_qkv.weight"),
-            hidden,
-            hidden + 2 * kv_dim,
-        )?,
-        gate: matrix(
-            path,
-            map,
-            &format!("blk.{index}.attn_gate.weight"),
-            hidden,
-            hidden,
-        )?,
+        qkv,
+        gate: columns(&q_gate, hidden, 2 * q_width, q_width, q_width),
         q_norm: norm("attn_q_norm.weight")?,
         k_norm: norm("attn_k_norm.weight")?,
         out: matrix(
             path,
             map,
-            &format!("blk.{index}.attn_out.weight"),
-            hidden,
+            &format!("blk.{index}.attn_output.weight"),
+            q_width,
             hidden,
         )?,
     })
@@ -547,27 +571,27 @@ pub(super) fn indexer_layer(
         q_proj: matrix(
             path,
             map,
-            &format!("blk.{index}.indexer_q.weight"),
+            &format!("blk.{index}.indexer.q_proj.weight"),
             hidden,
             qsa.query_width(),
         )?,
         k_proj: matrix(
             path,
             map,
-            &format!("blk.{index}.indexer_k.weight"),
+            &format!("blk.{index}.indexer.k_proj.weight"),
             hidden,
             qsa.head_dim,
         )?,
         q_norm: values(
             path,
             map,
-            &format!("blk.{index}.indexer_q_norm.weight"),
+            &format!("blk.{index}.indexer.q_norm.weight"),
             &[qsa.head_dim],
         )?,
         k_norm: values(
             path,
             map,
-            &format!("blk.{index}.indexer_k_norm.weight"),
+            &format!("blk.{index}.indexer.k_norm.weight"),
             &[qsa.head_dim],
         )?,
     })

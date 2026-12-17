@@ -155,6 +155,7 @@ impl Qwen35AttentionState {
         let head_dim = geometry.head_dim;
         let kv_heads = geometry.kv_heads;
         let kv_dim = area(kv_heads, head_dim, "kv_dim")?;
+        let q_width = geometry.q_width();
         require_len(x.len(), hidden, "x")?;
         require_finite(x, "x")?;
         validate_attention_weights(geometry, weights)?;
@@ -190,7 +191,7 @@ impl Qwen35AttentionState {
             }
             let (k, v) =
                 expand_attention_kv(&keys, &values, key_rows, geometry.heads, kv_heads, head_dim)?;
-            let mut attended = vec![0.0; hidden];
+            let mut attended = vec![0.0; q_width];
             masked_attention_rows(
                 &qr,
                 &k,
@@ -207,7 +208,7 @@ impl Qwen35AttentionState {
                 *value *= 1.0 / (1.0 + (-raw).exp());
             }
             let mut out = vec![0.0; hidden];
-            projection.run_into(&attended, &weights.out, &mut out, 1, hidden, hidden)?;
+            projection.run_into(&attended, &weights.out, &mut out, 1, q_width, hidden)?;
             require_finite(&out, "output")?;
             Ok(out)
         })();

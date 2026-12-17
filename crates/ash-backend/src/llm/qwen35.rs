@@ -525,15 +525,17 @@ pub struct Qwen35GdnWeights {
 /// Caller-owned projections and norms for one gated full-attention layer.
 #[derive(Debug, Clone)]
 pub struct Qwen35AttentionWeights {
-    /// `[D, 3D]` joint query/key/value projection.
+    /// `[D, Q + 2 * KV]` joint query/key/value projection, `Q = heads *
+    /// head_dim` wide and `KV = kv_heads * head_dim` per shared head.
     pub qkv: Vec<f32>,
-    /// `[D, D]` sigmoid attention-gate projection.
+    /// `[D, Q]` sigmoid attention-gate projection, one value per query
+    /// dimension.
     pub gate: Vec<f32>,
     /// `[head_dim]` per-head query RMSNorm gain.
     pub q_norm: Vec<f32>,
     /// `[head_dim]` per-head key RMSNorm gain.
     pub k_norm: Vec<f32>,
-    /// `[D, D]` output projection over gated attention rows.
+    /// `[Q, D]` output projection over gated attention rows.
     pub out: Vec<f32>,
 }
 
@@ -1578,14 +1580,14 @@ struct AttentionProjections {
 }
 
 fn attention_proj_width(geometry: &Qwen35Geometry) -> Result<usize, VkError> {
-    let kv_dim = area(geometry.kv_heads, geometry.head_dim, "kv_dim")?;
+    let kv_dim = geometry.kv_width();
     let doubled = kv_dim
         .checked_mul(2)
         .ok_or_else(|| invalid("kv_dim", "projection width overflow"))?;
     geometry
-        .hidden
+        .q_width()
         .checked_add(doubled)
-        .ok_or_else(|| invalid("hidden", "projection width overflow"))
+        .ok_or_else(|| invalid("q_width", "projection width overflow"))
 }
 
 fn validate_attention_weights(
@@ -1595,10 +1597,18 @@ fn validate_attention_weights(
     let hidden = geometry.hidden;
     let proj_width = attention_proj_width(geometry)?;
     require_len(weights.qkv.len(), area(hidden, proj_width, "qkv")?, "qkv")?;
-    require_len(weights.gate.len(), area(hidden, hidden, "gate")?, "gate")?;
+    require_len(
+        weights.gate.len(),
+        area(hidden, geometry.q_width(), "gate")?,
+        "gate",
+    )?;
     require_len(weights.q_norm.len(), geometry.head_dim, "q_norm")?;
     require_len(weights.k_norm.len(), geometry.head_dim, "k_norm")?;
-    require_len(weights.out.len(), area(hidden, hidden, "out")?, "out")?;
+    require_len(
+        weights.out.len(),
+        area(geometry.q_width(), hidden, "out")?,
+        "out",
+    )?;
     for (name, values) in [
         ("qkv", &weights.qkv),
         ("gate", &weights.gate),
@@ -1619,21 +1629,22 @@ fn project_attention(
     projection: &DecoderOps<'_>,
 ) -> Result<AttentionProjections, VkError> {
     let hidden = geometry.hidden;
-    let kv_dim = area(geometry.kv_heads, geometry.head_dim, "kv_dim")?;
+    let q_width = geometry.q_width();
+    let kv_dim = geometry.kv_width();
     let proj_width = attention_proj_width(geometry)?;
     let qkv = projection.run(x, &weights.qkv, tokens, hidden, proj_width)?;
-    let mut q = vec![0.0; tokens * hidden];
+    let mut q = vec![0.0; tokens * q_width];
     let mut k = vec![0.0; tokens * kv_dim];
     let mut v = vec![0.0; tokens * kv_dim];
     for token in 0..tokens {
         let base = token * proj_width;
-        q[token * hidden..(token + 1) * hidden].copy_from_slice(&qkv[base..base + hidden]);
+        q[token * q_width..(token + 1) * q_width].copy_from_slice(&qkv[base..base + q_width]);
         k[token * kv_dim..(token + 1) * kv_dim]
-            .copy_from_slice(&qkv[base + hidden..base + hidden + kv_dim]);
+            .copy_from_slice(&qkv[base + q_width..base + q_width + kv_dim]);
         v[token * kv_dim..(token + 1) * kv_dim]
-            .copy_from_slice(&qkv[base + hidden + kv_dim..base + proj_width]);
+            .copy_from_slice(&qkv[base + q_width + kv_dim..base + proj_width]);
     }
-    let gate = projection.run(x, &weights.gate, tokens, hidden, hidden)?;
+    let gate = projection.run(x, &weights.gate, tokens, hidden, q_width)?;
     Ok(AttentionProjections { q, k, v, gate })
 }
 
@@ -1645,7 +1656,7 @@ fn rotate_attention(
     weights: &Qwen35AttentionWeights,
     ops: &DecoderOps<'_>,
 ) -> Result<(Vec<f32>, Vec<f32>), VkError> {
-    let hidden = geometry.hidden;
+    let q_width = geometry.q_width();
     let kv_dim = area(geometry.kv_heads, geometry.head_dim, "kv_dim")?;
     let mut qn = vec![0.0; projections.q.len()];
     let mut kn = vec![0.0; projections.k.len()];
@@ -1675,11 +1686,11 @@ fn rotate_attention(
         let position = position_start
             .checked_add(token as u64)
             .ok_or_else(|| invalid("position", "overflow"))?;
-        let offset = token * hidden;
+        let offset = token * q_width;
         let kv_offset = token * kv_dim;
         rope_with(
-            &qn[offset..offset + hidden],
-            &mut qr[offset..offset + hidden],
+            &qn[offset..offset + q_width],
+            &mut qr[offset..offset + q_width],
             geometry.heads,
             geometry.head_dim,
             position,
@@ -1763,6 +1774,7 @@ fn gated_attention_with(
         return Err(invalid("tokens", "outside 1..=max_tokens"));
     }
     let hidden = geometry.hidden;
+    let q_width = geometry.q_width();
     let heads = geometry.heads;
     let head_dim = geometry.head_dim;
     require_len(x.len(), area(tokens, hidden, "x")?, "x")?;
@@ -1789,7 +1801,7 @@ fn gated_attention_with(
             };
         }
     }
-    let mut attended = vec![0.0; tokens * hidden];
+    let mut attended = vec![0.0; tokens * q_width];
     masked_attention(
         &qr,
         &kr,
@@ -1804,7 +1816,7 @@ fn gated_attention_with(
     for (value, &raw) in attended.iter_mut().zip(&projections.gate) {
         *value *= 1.0 / (1.0 + (-raw).exp());
     }
-    let out = projection.run(&attended, &weights.out, tokens, hidden, hidden)?;
+    let out = projection.run(&attended, &weights.out, tokens, q_width, hidden)?;
     require_finite(&out, "output")?;
     Ok(out)
 }
