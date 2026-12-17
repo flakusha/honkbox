@@ -194,7 +194,7 @@ pub fn router() -> Router {
         .push(Router::with_path("/api/models/unload/{model}").post(unload_one_endpoint))
         .push(Router::with_path("/v1/model-catalog/search").get(model_catalog_search_endpoint))
         .push(
-            Router::with_path(crate::routes::model_catalog_search::MODEL_CATALOG_DETAIL_PATH)
+            Router::with_path("/v1/model-catalog/{source}/{**id}")
                 .get(model_catalog_detail_endpoint),
         )
         .push(

@@ -252,7 +252,7 @@ async fn detail_route_captures_slashed_owner_name_id() {
         req.param::<String>("id").unwrap_or_default()
     }
 
-    let service = Service::new(Router::with_path(super::MODEL_CATALOG_DETAIL_PATH).get(echo_id));
+    let service = Service::new(Router::with_path("/v1/model-catalog/{source}/{**id}").get(echo_id));
 
     // Slashed HF owner/name id must resolve (the reported defect).
     let mut res = TestClient::get(

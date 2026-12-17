@@ -21,6 +21,21 @@ fn route_label_templates_job_content_paths() {
     assert_eq!(route_label("/v1/jobs/01J/content/a/b.png"), "other");
 }
 
+/// The catalog detail mount captures slashed HF `owner/name` ids; the whole
+/// tail must label to the mount wildcard template, never `"other"` and
+/// never the single-segment `{id}` template.
+#[test]
+fn route_label_templates_slashed_catalog_ids() {
+    assert_eq!(
+        route_label("/v1/model-catalog/hf/hf-internal-testing/tiny-random-gpt2"),
+        "/v1/model-catalog/{source}/{**id}"
+    );
+    assert_eq!(
+        route_label("/v1/model-catalog/hf/gpt2"),
+        "/v1/model-catalog/{source}/{**id}"
+    );
+}
+
 /// Numeric tail of the first exposition line with the given prefix.
 fn series_value(body: &str, prefix: &str) -> u64 {
     body.lines()
@@ -425,7 +440,7 @@ const EXPECTED_ROUTES: [&str; 96] = [
     "/v1/models/{slug}/fit",
     "/v1/catalog/provenance/refresh",
     "/v1/model-catalog/search",
-    "/v1/model-catalog/{source}/{id}",
+    "/v1/model-catalog/{source}/{**id}",
     "/v1/mesh/reroute",
     // generation
     "/v1/rerank",

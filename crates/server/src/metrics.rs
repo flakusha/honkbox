@@ -95,7 +95,7 @@ const ROUTES: [&str; 96] = [
     "/v1/models/{slug}/fit",
     "/v1/catalog/provenance/refresh",
     "/v1/model-catalog/search",
-    "/v1/model-catalog/{source}/{id}",
+    "/v1/model-catalog/{source}/{**id}",
     "/v1/mesh/reroute",
     // generation
     "/v1/rerank",
@@ -624,11 +624,9 @@ fn dynamic_route(path: &str) -> Option<&'static str> {
     } else if path
         .strip_prefix("/v1/model-catalog/")
         .and_then(|rest| rest.split_once('/'))
-        .is_some_and(|(source, id)| {
-            !source.is_empty() && !source.contains('/') && !id.is_empty() && !id.contains('/')
-        })
+        .is_some_and(|(source, id)| !source.is_empty() && !source.contains('/') && !id.is_empty())
     {
-        Some("/v1/model-catalog/{source}/{id}")
+        Some("/v1/model-catalog/{source}/{**id}")
     } else {
         None
     }
