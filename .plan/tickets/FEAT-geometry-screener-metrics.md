@@ -25,10 +25,14 @@ corpus that does not exist (`TASK-fixture-license-allowlist` and the deferred co
 - A one-page note maps every metric to a stable name before code lands.
 - A pure module computes bounding box, NaN/Inf presence, index range and edge incidence.
 - Each violation is a named rejection, never a panic.
-- The module is wired into the `FEAT-model-format-gate-wiring` seam. **[OPEN — out of this lane's scope]**
-  That ticket is not part of this lane (its route target is unresolved and it needs api-types DTOs), so the
-  module ships unwired and reachable only through the `#[path]` include in `crates/server/tests/geometry_screener.rs`.
-  No `mod geometry_screener;` declaration is added to `main.rs`, `routes.rs`, `model_formats.rs` or any shared file.
+- The module is wired into the `FEAT-model-format-gate-wiring` seam. **[BLOCKED — needs GLB/PLY accessor/geometry decoder]**
+  The seam exists (`POST /v1/jobs/blender` → `crates/server/src/routes/blender.rs` `validate_input_artifact` →
+  `model_formats::validate_model`), but `model_formats` is header/structure-only (`crates/server/src/model_formats.rs:1-33`)
+  while `geometry_screener::screen` requires decoded `positions`/`indices` (`crates/server/src/geometry_screener.rs:120`),
+  so wiring is blocked on a GLB/PLY accessor/geometry decoder (see `.plan/tickets/FEAT-glb-native-reader-accessor-validator.md`).
+  Both wiring options were evaluated and fail as-is: metrics-only in the sidecar leaves `GeometryScreening.rejections` dead
+  under `clippy -D warnings`; rejections-as-route-400 would assert a pass/fail verdict the ticket's non-goals forbid before a
+  corpus exists.
 
 ## Acceptance criteria
 
