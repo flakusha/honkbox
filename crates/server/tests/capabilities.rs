@@ -1659,7 +1659,7 @@ async fn downloads_capability_rows_are_honest() {
         .collect();
     assert_eq!(
         by_provider.len(),
-        8,
+        9,
         "every DownloadProvider variant has a row"
     );
 
@@ -1694,6 +1694,11 @@ async fn downloads_capability_rows_are_honest() {
     assert_eq!(zenodo["implemented"], json!(true));
     assert_eq!(zenodo["integrity"], json!("none"));
     assert_eq!(zenodo["resume"], json!(true));
+
+    let ambient_cg = by_provider["ambient_cg"];
+    assert_eq!(ambient_cg["implemented"], json!(true));
+    assert_eq!(ambient_cg["integrity"], json!("none"));
+    assert_eq!(ambient_cg["resume"], json!(true));
 
     for reserved in ["comfyui_node", "llama_server"] {
         let row = by_provider[reserved];
