@@ -38,7 +38,7 @@ use crate::llm::qwen4::{
     ple::{PleGeometry, PleTable, PleWeights},
 };
 use crate::llm::qwen35::loader::Qwen35Tokenizer;
-use crate::llm::qwen35::{Qwen35AttentionWeights, Qwen35GdnWeights};
+use crate::llm::qwen35::{Qwen35AttentionWeights, Qwen35GdnWeights, Qwen35Geometry};
 use honkbox_llm_worker::LlmError;
 use std::path::Path;
 
@@ -224,7 +224,7 @@ fn gdn_layer(
     path: &Path,
     map: &GgufMap,
     index: usize,
-    geometry: &Qwen4Geometry,
+    geometry: &Qwen35Geometry,
 ) -> Result<Qwen35GdnWeights, LlmError> {
     let hidden = geometry.hidden;
     let channels = 3 * hidden;
@@ -700,6 +700,34 @@ fn mtp_layer(
     }))
 }
 
+/// Geometry fields every layer and tensor shape check derives from metadata.
+fn geometry(path: &Path, map: &GgufMap) -> Result<Qwen4Geometry, LlmError> {
+    let head_dim = uint(map, path, "attention.key_length")?;
+    Ok(Qwen4Geometry {
+        hidden: uint(map, path, "embedding_length")?,
+        heads: uint(map, path, "attention.head_count")?,
+        kv_heads: uint(map, path, "attention.head_count_kv")?,
+        head_dim,
+        rotary_dim: optional_uint(map, path, "rope.dimension_count")?.unwrap_or(head_dim),
+        theta: float(map, path, "rope.freq_base")?,
+        eps: float(map, path, "attention.layer_norm_rms_epsilon")?,
+        gdn_kernel: uint(map, path, "ssm.conv_kernel")?,
+        ffn_width: uint(map, path, "feed_forward_length")?,
+        max_tokens: uint(map, path, "context_length")?.min(MAX_CONTEXT_TOKENS),
+        layers: uint(map, path, "block_count")?,
+        full_attention_interval: uint(map, path, "full_attention_interval")?,
+        hc_count: uint(map, path, "hyper_connection.count")?,
+        hc_lowrank: uint(map, path, "hyper_connection.low_rank")?,
+        mrope_sections: sections(path, map)?,
+        qsa: QsaGeometry {
+            group: uint(map, path, "attention.compress_ratios")?,
+            top_k: uint(map, path, "attention.indexer.top_k")?,
+            heads: uint(map, path, "attention.indexer.head_count")?,
+            head_dim: uint(map, path, "attention.indexer.key_length")?,
+        },
+    })
+}
+
 /// Load one Qwen4 skeleton GGUF.
 ///
 /// # Errors
@@ -717,34 +745,11 @@ pub fn load(path: &Path) -> Result<Qwen4Model, LlmError> {
             ),
         ));
     }
-    let hidden = uint(&map, path, "embedding_length")?;
-    let head_dim = uint(&map, path, "attention.key_length")?;
-    let geometry = Qwen4Geometry {
-        hidden,
-        heads: uint(&map, path, "attention.head_count")?,
-        kv_heads: uint(&map, path, "attention.head_count_kv")?,
-        head_dim,
-        rotary_dim: optional_uint(&map, path, "rope.dimension_count")?.unwrap_or(head_dim),
-        theta: float(&map, path, "rope.freq_base")?,
-        eps: float(&map, path, "attention.layer_norm_rms_epsilon")?,
-        gdn_kernel: uint(&map, path, "ssm.conv_kernel")?,
-        ffn_width: uint(&map, path, "feed_forward_length")?,
-        max_tokens: uint(&map, path, "context_length")?.min(MAX_CONTEXT_TOKENS),
-        layers: uint(&map, path, "block_count")?,
-        full_attention_interval: uint(&map, path, "full_attention_interval")?,
-        hc_count: uint(&map, path, "hyper_connection.count")?,
-        hc_lowrank: uint(&map, path, "hyper_connection.low_rank")?,
-        mrope_sections: sections(path, &map)?,
-        qsa: QsaGeometry {
-            group: uint(&map, path, "attention.compress_ratios")?,
-            top_k: uint(&map, path, "attention.indexer.top_k")?,
-            heads: uint(&map, path, "attention.indexer.head_count")?,
-            head_dim: uint(&map, path, "attention.indexer.key_length")?,
-        },
-    };
+    let geometry = geometry(path, &map)?;
     geometry
         .validate()
         .map_err(|error| load_error(path, error))?;
+    let hidden = geometry.hidden;
     let vocab = tensor(path, &map, "token_embd.weight")?.shape[1];
     let output_head = match map.get("output.weight") {
         Some(_) => Some(matrix(path, &map, "output.weight", hidden, vocab)?),
@@ -760,7 +765,7 @@ pub fn load(path: &Path) -> Result<Qwen4Model, LlmError> {
             hc_attn: hc_mixer(path, &map, &format!("{prefix}hc_attn"), &geometry, true)?,
             hc_ffn: hc_mixer(path, &map, &format!("{prefix}hc_ffn"), &geometry, true)?,
             gdn: (!qsa)
-                .then(|| gdn_layer(path, &map, index, &geometry))
+                .then(|| gdn_layer(path, &map, index, &geometry.hybrid_geometry()))
                 .transpose()?,
             attention: qsa
                 .then(|| attention_layer(path, &map, index, &geometry))
@@ -788,3 +793,7 @@ pub fn load(path: &Path) -> Result<Qwen4Model, LlmError> {
         },
     })
 }
+
+#[cfg(test)]
+#[path = "loader/tests.rs"]
+mod tests;
