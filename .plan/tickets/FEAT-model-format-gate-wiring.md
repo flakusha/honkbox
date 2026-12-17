@@ -51,3 +51,6 @@ Wired into `POST /v1/jobs/blender` (`crates/server/src/routes/blender.rs`): the 
 - `cargo test --locked -p honkbox-server --bin honkbox model_formats` — exit 0 (65 passed, 666 filtered out)
 - `cargo test --locked -p honkbox-server --test blender_jobs` — exit 0 (650 passed, 1 ignored)
 - `cargo test --locked -p honkbox-server --test model_formats` — exit 0 (100 passed)
+- `cargo test --locked -p honkbox-server --bin honkbox` — exit 0 (726 passed, 5 ignored)
+- `bun run codegen:check` — exit 0 (55 api-types tests passed; no drift in `packages/web-ui/src/gen/`)
+- Remaining unrun verification: `bun run test:server` (ticket Verification field). `bun run deny` is not named in this ticket.
