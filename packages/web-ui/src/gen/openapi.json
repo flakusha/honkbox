@@ -7855,6 +7855,7 @@
         "enum": [
           "request",
           "hf_lfs",
+          "github_release",
           "both"
         ]
       },
@@ -7912,7 +7913,7 @@
           },
           "provider": {
             "$ref": "#/components/schemas/DownloadProvider",
-            "description": "Provider the request resolved to (always active: `hf` or `direct`)."
+            "description": "Provider the request resolved to (`hf`, `direct`, or\n`github_release`; adapter providers resolve to their mapped\nprovider-neutral plan)."
           },
           "revision": {
             "type": [
@@ -7984,7 +7985,8 @@
           "direct",
           "comfyui_node",
           "llama_server",
-          "polyhaven"
+          "polyhaven",
+          "github_release"
         ]
       },
       "DownloadProviderCapability": {
@@ -8121,14 +8123,14 @@
               "string",
               "null"
             ],
-            "description": "`HF` revision. Must be exactly 40 lowercase hex characters (a full\ncommit SHA) when supplied; omitted keeps the legacy `main` default\n(recorded as mutable, never invented into a SHA)."
+            "description": "`HF` revision. Must be exactly 40 lowercase hex characters (a full\ncommit SHA) when supplied; omitted keeps the legacy `main` default\n(recorded as mutable, never invented into a SHA). For\n`github_release` this is the release tag instead (omitted resolves\nthe latest release)."
           },
           "token": {
             "type": [
               "string",
               "null"
             ],
-            "description": "Per-request credential VALUE for the external source, sent as a\nbearer header at fetch time only. Overrides `token_env` and the\nconfigured `[downloads]` default for this request alone; the\nserver env is not required to hold the value. Never stored,\nlogged, echoed, or included in any URL/DTO/sidecar."
+            "description": "Optional PER-REQUEST credential VALUE for the external source\n(bearer token sent to the provider host on this request's\nmetadata + fetch calls only). Overrides `token_env` and any\n`[downloads]` default for THIS request; the server env /\n`honkbox.env` need NOT hold the secret. The value is never\npersisted to download state, sidecars, logs, metrics, or\nresponses, and never placed in a URL. Prefer `token_env` when\nthe secret already lives in the server environment."
           },
           "token_env": {
             "type": [

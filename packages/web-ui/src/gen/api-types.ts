@@ -2175,7 +2175,13 @@ export type RunningList = {
 };
 export type DownloadKind = "llm" | "sd" | "stt" | "tts" | "upscaler" | "asset";
 export type DownloadStatus = "queued" | "running" | "resuming" | "done" | "failed" | "cancelled";
-export type DownloadProvider = "hf" | "direct" | "comfyui_node" | "llama_server" | "polyhaven";
+export type DownloadProvider =
+  | "hf"
+  | "direct"
+  | "comfyui_node"
+  | "llama_server"
+  | "polyhaven"
+  | "github_release";
 export type DownloadFailureClass =
   | "checksum_mismatch"
   | "disk_full"
@@ -2188,7 +2194,7 @@ export type DownloadFailureClass =
   | "policy_refused"
   | "unknown";
 export type DownloadVerificationState = "not_requested" | "pending" | "verified" | "failed";
-export type DownloadDigestSource = "request" | "hf_lfs" | "both";
+export type DownloadDigestSource = "request" | "hf_lfs" | "github_release" | "both";
 export type DownloadRefreshOutcome =
   | "not_applicable"
   | "queued"
@@ -2211,7 +2217,9 @@ export type DownloadDryRunFile = {
 };
 export type DownloadDryRunPlan = {
   /**
-   * Provider the request resolved to (always active: `hf` or `direct`).
+   * Provider the request resolved to (`hf`, `direct`, or
+   * `github_release`; adapter providers resolve to their mapped
+   * provider-neutral plan).
    */
   provider: DownloadProvider;
   /**
@@ -2334,7 +2342,9 @@ export type DownloadRequest = {
   /**
    * `HF` revision. Must be exactly 40 lowercase hex characters (a full
    * commit SHA) when supplied; omitted keeps the legacy `main` default
-   * (recorded as mutable, never invented into a SHA).
+   * (recorded as mutable, never invented into a SHA). For
+   * `github_release` this is the release tag instead (omitted resolves
+   * the latest release).
    */
   revision?: string | null;
   /**
@@ -2366,11 +2376,14 @@ export type DownloadRequest = {
    */
   token_env?: string | null;
   /**
-   * Per-request credential VALUE for the external source, sent as a
-   * bearer header at fetch time only. Overrides `token_env` and the
-   * configured `[downloads]` default for this request alone; the
-   * server env is not required to hold the value. Never stored,
-   * logged, echoed, or included in any URL/DTO/sidecar.
+   * Optional PER-REQUEST credential VALUE for the external source
+   * (bearer token sent to the provider host on this request's
+   * metadata + fetch calls only). Overrides `token_env` and any
+   * `[downloads]` default for THIS request; the server env /
+   * `honkbox.env` need NOT hold the secret. The value is never
+   * persisted to download state, sidecars, logs, metrics, or
+   * responses, and never placed in a URL. Prefer `token_env` when
+   * the secret already lives in the server environment.
    */
   token?: string | null;
   /**
