@@ -233,3 +233,186 @@ pub fn tail(text: &str, lines: usize) -> String {
     let start = collected.len().saturating_sub(lines);
     collected[start..].join("\n")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_progress_reads_one_valid_line() {
+        let events =
+            parse_progress("HONKBOX_PROGRESS={\"stage\":\"render\",\"event\":\"start\"}\n");
+        assert_eq!(
+            events,
+            vec![ProgressEvent {
+                stage: "render".into(),
+                event: "start".into()
+            }]
+        );
+    }
+
+    #[test]
+    fn parse_progress_keeps_lines_in_order() {
+        let stdout = "HONKBOX_PROGRESS={\"stage\":\"a\",\"event\":\"start\"}\n\
+                      noise before the recipe ran\n\
+                      HONKBOX_PROGRESS={\"stage\":\"a\",\"event\":\"done\"}\n";
+        let events = parse_progress(stdout);
+        assert_eq!(events.len(), 2);
+        assert_eq!(
+            events[0],
+            ProgressEvent {
+                stage: "a".into(),
+                event: "start".into()
+            }
+        );
+        assert_eq!(
+            events[1],
+            ProgressEvent {
+                stage: "a".into(),
+                event: "done".into()
+            }
+        );
+    }
+
+    #[test]
+    fn parse_progress_drops_malformed_payload_but_keeps_neighbours() {
+        let stdout = "HONKBOX_PROGRESS={\"stage\":\"a\",\"event\":\"start\"}\n\
+                      HONKBOX_PROGRESS=not json\n\
+                      HONKBOX_PROGRESS={\"stage\":\"a\",\"event\":\"done\"}\n";
+        let events = parse_progress(stdout);
+        assert_eq!(
+            events,
+            vec![
+                ProgressEvent {
+                    stage: "a".into(),
+                    event: "start".into()
+                },
+                ProgressEvent {
+                    stage: "a".into(),
+                    event: "done".into()
+                }
+            ]
+        );
+    }
+
+    #[test]
+    fn parse_progress_keeps_duplicate_lines() {
+        let line = "HONKBOX_PROGRESS={\"stage\":\"s\",\"event\":\"done\"}\n";
+        let events = parse_progress(&line.repeat(2));
+        assert_eq!(
+            events,
+            vec![
+                ProgressEvent {
+                    stage: "s".into(),
+                    event: "done".into()
+                };
+                2
+            ]
+        );
+    }
+
+    #[test]
+    fn parse_progress_ignores_marker_inside_other_text() {
+        let stdout = "the marker is HONKBOX_PROGRESS={\"stage\":\"x\",\"event\":\"start\"} mid-line\n\
+                      and  HONKBOX_PROGRESS={\"stage\":\"y\",\"event\":\"done\"} is indented\n";
+        assert_eq!(parse_progress(stdout), Vec::new());
+    }
+
+    #[test]
+    fn parse_progress_drops_payload_missing_a_required_field() {
+        let stdout = "HONKBOX_PROGRESS={\"stage\":\"only-stage\"}\n";
+        assert_eq!(parse_progress(stdout), Vec::new());
+    }
+
+    #[test]
+    fn parse_progress_empty_input_is_empty() {
+        assert_eq!(parse_progress(""), Vec::new());
+    }
+
+    #[test]
+    fn png_dimensions_reads_ihdr_width_and_height() {
+        let mut png = Vec::new();
+        png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+        png.extend_from_slice(&[0, 0, 0, 13]);
+        png.extend_from_slice(b"IHDR");
+        png.extend_from_slice(&4u32.to_be_bytes());
+        png.extend_from_slice(&3u32.to_be_bytes());
+        assert_eq!(png_dimensions(&png), Some((4, 3)));
+
+        png[16..20].copy_from_slice(&1u32.to_be_bytes());
+        png[20..24].copy_from_slice(&1u32.to_be_bytes());
+        assert_eq!(png_dimensions(&png), Some((1, 1)));
+    }
+
+    #[test]
+    fn png_dimensions_none_below_24_bytes() {
+        let mut png = Vec::new();
+        png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+        png.extend_from_slice(b"IHDR");
+        png.extend_from_slice(&[0u8; 10]);
+        assert_eq!(png_dimensions(&png), None);
+    }
+
+    #[test]
+    fn png_dimensions_none_without_ihdr_chunk() {
+        let mut png = Vec::new();
+        png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+        png.extend_from_slice(&[0, 0, 0, 13]);
+        png.extend_from_slice(b"IDAT");
+        png.extend_from_slice(&[0u8; 8]);
+        assert_eq!(png_dimensions(&png), None);
+    }
+
+    #[test]
+    fn png_dimensions_allows_zero_dimensions() {
+        let mut png = Vec::new();
+        png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+        png.extend_from_slice(&[0, 0, 0, 13]);
+        png.extend_from_slice(b"IHDR");
+        png.extend_from_slice(&0u32.to_be_bytes());
+        png.extend_from_slice(&0u32.to_be_bytes());
+        assert_eq!(png_dimensions(&png), Some((0, 0)));
+    }
+
+    #[test]
+    fn tail_empty_when_zero_lines_requested() {
+        assert_eq!(tail("a\nb\nc", 0), "");
+    }
+
+    #[test]
+    fn tail_returns_the_last_lines() {
+        assert_eq!(tail("a\nb\nc\nd", 2), "c\nd");
+    }
+
+    #[test]
+    fn tail_whole_input_when_asked_for_more_lines() {
+        assert_eq!(tail("a\nb", 10), "a\nb");
+    }
+
+    #[test]
+    fn tail_empty_input_is_empty() {
+        assert_eq!(tail("", 5), "");
+    }
+
+    #[test]
+    fn tail_drops_a_trailing_newline() {
+        assert_eq!(tail("a\nb\n", 2), "a\nb");
+        assert_eq!(tail("a\nb\n", 1), "b");
+    }
+
+    #[test]
+    fn sha256_hex_empty_input() {
+        assert_eq!(
+            sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+    }
+
+    #[test]
+    fn sha256_hex_abc_vector() {
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+}
