@@ -167,6 +167,11 @@ pub use command_plan::*;
 #[path = "command_plan_tests.rs"]
 mod command_plan_tests;
 
+/// Unit tests for the `ModelCatalogEntry::matches_name` resolution predicate.
+#[cfg(test)]
+#[path = "api/models_tests.rs"]
+mod models_tests;
+
 #[cfg(test)]
 #[path = "tests.rs"]
 mod tests;
