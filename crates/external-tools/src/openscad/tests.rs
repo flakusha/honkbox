@@ -136,3 +136,43 @@ fn rejects_non_finite_and_out_of_bounds_vertices() {
         Err(OpenScadError::CoordinateOutOfBounds { triangle: 0 })
     );
 }
+
+#[test]
+fn validates_ascii_stl() {
+    let ascii = br#"solid test
+  facet normal 0 0 1
+    outer loop
+      vertex 0 0 0
+      vertex 1 0 0
+      vertex 0 1 0
+    endloop
+  endfacet
+endsolid test
+"#;
+    assert_eq!(
+        validate_binary_stl(ascii, u64::MAX, 1).expect("valid ASCII STL"),
+        StlStats {
+            triangles: 1,
+            min_mm: [0.0, 0.0, 0.0],
+            max_mm: [1.0, 1.0, 0.0],
+        }
+    );
+}
+
+#[test]
+fn rejects_out_of_bounds_ascii_stl() {
+    let ascii = br#"solid test
+  facet normal 0 0 1
+    outer loop
+      vertex 0 0 0
+      vertex 1 0 0
+      vertex 0 0 10001
+    endloop
+  endfacet
+endsolid test
+"#;
+    assert_eq!(
+        validate_binary_stl(ascii, u64::MAX, 1),
+        Err(OpenScadError::CoordinateOutOfBounds { triangle: 0 })
+    );
+}

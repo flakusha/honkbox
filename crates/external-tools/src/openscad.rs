@@ -125,7 +125,7 @@ impl fmt::Display for OpenScadError {
 
 impl std::error::Error for OpenScadError {}
 
-/// Validate an exact, non-empty binary STL and measure its vertex bounds.
+/// Validate an exact, non-empty STL (binary or ASCII) and measure its vertex bounds.
 pub fn validate_binary_stl(
     bytes: &[u8],
     max_bytes: u64,
@@ -141,50 +141,115 @@ pub fn validate_binary_stl(
             max: max_bytes,
         });
     }
+
+    if binary_sized(bytes) {
+        let triangles = binary_triangle_count(bytes);
+        if triangles == 0 {
+            return Err(OpenScadError::EmptyMesh);
+        }
+        if triangles > max_triangles {
+            return Err(OpenScadError::TooManyTriangles {
+                actual: triangles,
+                max: max_triangles,
+            });
+        }
+        return validate_with_stl_io(bytes, max_triangles);
+    }
+
+    if bytes.starts_with(b"solid") {
+        return validate_with_stl_io(bytes, max_triangles);
+    }
+
+    Err(legacy_binary_reject(bytes, max_triangles))
+}
+
+fn binary_sized(bytes: &[u8]) -> bool {
     if bytes.len() < 84 {
-        return Err(OpenScadError::LengthMismatch {
+        return false;
+    }
+    let count = binary_triangle_count(bytes);
+    bytes.len() as u64 == 84 + u64::from(count) * 50
+}
+
+fn binary_triangle_count(bytes: &[u8]) -> u32 {
+    u32::from_le_bytes(bytes[80..84].try_into().expect("four-byte count"))
+}
+
+fn legacy_binary_reject(bytes: &[u8], max_triangles: u32) -> OpenScadError {
+    let actual = bytes.len() as u64;
+    if bytes.len() < 84 {
+        return OpenScadError::LengthMismatch {
             expected: 84,
             actual,
-        });
+        };
     }
-    let triangles = u32::from_le_bytes(bytes[80..84].try_into().expect("four-byte count"));
+    let triangles = binary_triangle_count(bytes);
     if triangles == 0 {
-        return Err(OpenScadError::EmptyMesh);
+        return OpenScadError::EmptyMesh;
     }
     if triangles > max_triangles {
-        return Err(OpenScadError::TooManyTriangles {
+        return OpenScadError::TooManyTriangles {
             actual: triangles,
             max: max_triangles,
-        });
+        };
     }
     let expected = 84 + u64::from(triangles) * 50;
-    if actual != expected {
-        return Err(OpenScadError::LengthMismatch { expected, actual });
+    OpenScadError::LengthMismatch { expected, actual }
+}
+
+fn validate_with_stl_io(bytes: &[u8], max_triangles: u32) -> Result<StlStats, OpenScadError> {
+    let mut cursor = std::io::Cursor::new(bytes);
+    let iter = stl_io::create_stl_reader(&mut cursor)
+        .map_err(|_| legacy_binary_reject(bytes, max_triangles))?;
+
+    let (_lower, upper) = iter.size_hint();
+    if let Some(count) = upper {
+        let count = u32::try_from(count).unwrap_or(u32::MAX);
+        if count == 0 {
+            return Err(OpenScadError::EmptyMesh);
+        }
+        if count > max_triangles {
+            return Err(OpenScadError::TooManyTriangles {
+                actual: count,
+                max: max_triangles,
+            });
+        }
     }
 
     let mut min_mm = [f64::INFINITY; 3];
     let mut max_mm = [f64::NEG_INFINITY; 3];
-    for (triangle, record) in (0..triangles).zip(bytes[84..].as_chunks::<50>().0.iter()) {
-        for vertex in 0..3 {
-            let offset = vertex * 12;
+    let mut triangles: u32 = 0;
+    for triangle in iter {
+        let triangle_mesh = triangle.map_err(|_| legacy_binary_reject(bytes, max_triangles))?;
+        if triangles >= max_triangles {
+            return Err(OpenScadError::TooManyTriangles {
+                actual: triangles.saturating_add(1),
+                max: max_triangles,
+            });
+        }
+        for vertex in &triangle_mesh.vertices {
             for axis in 0..3 {
-                let start = offset + axis * 4;
-                let value = f32::from_le_bytes(
-                    record[start..start + 4]
-                        .try_into()
-                        .expect("four-byte coordinate"),
-                );
+                let value = vertex[axis];
                 if !value.is_finite() {
-                    return Err(OpenScadError::NonFiniteVertex { triangle });
+                    return Err(OpenScadError::NonFiniteVertex {
+                        triangle: triangles,
+                    });
                 }
                 let value = f64::from(value);
                 if value.abs() > MAX_COORDINATE_MM {
-                    return Err(OpenScadError::CoordinateOutOfBounds { triangle });
+                    return Err(OpenScadError::CoordinateOutOfBounds {
+                        triangle: triangles,
+                    });
                 }
                 min_mm[axis] = min_mm[axis].min(value);
                 max_mm[axis] = max_mm[axis].max(value);
             }
         }
+        triangles += 1;
+    }
+
+    if triangles == 0 {
+        return Err(OpenScadError::EmptyMesh);
     }
     Ok(StlStats {
         triangles,

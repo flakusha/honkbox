@@ -20,6 +20,8 @@ serde_json = { workspace = true }
 # produces (workspace pin: the same crate the download supervisor uses for
 # the HuggingFace LFS digests).
 sha2 = { workspace = true }
+# STL mesh parsing for the OpenSCAD binary-STL validation path.
+stl_io = "0.11.1"
 # The registry probes its tools concurrently (`tokio::join!`), and the blocking
 # subprocess chain runs on `spawn_blocking` so it never occupies a runtime
 # worker. The workspace pin already carries macros + rt-multi-thread.
