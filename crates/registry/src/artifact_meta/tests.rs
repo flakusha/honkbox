@@ -190,3 +190,197 @@ fn origin_and_shape_rules_match_the_server() {
     assert_eq!(sidecar_sha256(&model).as_deref(), Some(DIGEST));
     std::fs::remove_dir_all(&base).unwrap();
 }
+
+/// A loose model file with no sidecar gets one at admission (local origin).
+#[test]
+fn admit_writes_sidecar_for_loose_file() {
+    let base = honkbox_residency::bucket_dir("registry-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-admit-write-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let model = base.join("model.gguf");
+    std::fs::write(&model, b"weights").unwrap();
+
+    let out = super::admit(&model).expect("admit");
+    assert_eq!(out.state, super::ChecksumState::Ok);
+    assert_eq!(out.sha256.len(), 64);
+    // Sidecar exists and is reusable on second admission (no rehash needed).
+    let raw = std::fs::read_to_string(super::sidecar_path(&model)).unwrap();
+    assert!(raw.contains("\"origin\":\"local\""));
+    assert!(raw.contains(&out.sha256));
+
+    let out2 = super::admit(&model).expect("second admit reuses sidecar");
+    assert_eq!(out2, out);
+
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
+/// Admission hash is streamed with a bounded buffer: the reader never sees a
+/// buffer larger than HASH_BUF and a file larger than the buffer is consumed
+/// in multiple reads (no whole-file read).
+#[test]
+fn admission_hash_is_streamed_with_bounded_buffer() {
+    struct Bounded<'a> {
+        inner: &'a [u8],
+        max_seen: usize,
+        reads: usize,
+    }
+    impl std::io::Read for Bounded<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            assert!(
+                buf.len() <= super::HASH_BUF,
+                "buffer larger than HASH_BUF: {}",
+                buf.len()
+            );
+            self.max_seen = self.max_seen.max(buf.len());
+            let n = self.inner.read(buf)?;
+            if n > 0 {
+                self.reads += 1;
+            }
+            Ok(n)
+        }
+    }
+
+    // Larger than HASH_BUF so a whole-file read is impossible with a bounded buffer.
+    let payload = vec![0x5Au8; super::HASH_BUF + 17];
+    let mut r = Bounded {
+        inner: &payload,
+        max_seen: 0,
+        reads: 0,
+    };
+    let digest = super::hash_reader(&mut r).expect("hash");
+    let expected = {
+        use sha2::Digest;
+        let mut h = sha2::Sha256::new();
+        h.update(&payload);
+        super::hex_lower(&h.finalize())
+    };
+    assert_eq!(super::hex_lower(&digest), expected);
+    assert!(r.max_seen <= super::HASH_BUF);
+    assert!(r.reads >= 2, "expected multiple reads, got {}", r.reads);
+}
+
+/// A publisher-declared (source-origin, stamp-matching expectation) digest
+/// mismatch fails closed with a named code; bytes are kept; sidecar is marked
+/// mismatch; repair is never automatic.
+#[test]
+fn publisher_declared_mismatch_fails_closed_and_marks_mismatch() {
+    let base = honkbox_residency::bucket_dir("registry-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-admit-mismatch-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let model = base.join("model.gguf");
+    std::fs::write(&model, b"real-bytes").unwrap();
+    let meta = model.metadata().unwrap();
+    let age = meta
+        .modified()
+        .unwrap()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
+    // Sidecar claims a publisher digest for this exact stamp but bytes differ.
+    // (Stamp matches => trusted declared digest is active for this file.)
+    // We model "operator replaced bytes but kept a source sidecar with same stamp"
+    // by writing a sidecar whose stamp matches but sha is not the bytes' sha.
+    // To force a rehash path we instead make stamp stale: see stale test below.
+    // Here: stamp matches, sidecar is source, digest wrong for bytes => we must
+    // detect on admission. Since stamp matches our admit() reuses the sidecar
+    // (no rehash) — but checksum_state is driven by the marker. So model the
+    // real case: stale stamp + source digest mismatch.
+    std::fs::remove_dir_all(&base).unwrap();
+
+    let base = honkbox_residency::bucket_dir("registry-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-admit-mismatch2-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let model = base.join("model.gguf");
+    std::fs::write(&model, b"real-bytes").unwrap();
+    let meta = model.metadata().unwrap();
+    let age = meta
+        .modified()
+        .unwrap()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
+    // Stale-stamp source sidecar: publisher declared DIGEST, but file bytes differ.
+    write_sidecar(
+        &model,
+        &stamped_sidecar(DIGEST, meta.len() + 999, age.as_secs(), age.subsec_nanos()),
+    );
+
+    let err = super::admit(&model).unwrap_err();
+    match &err {
+        super::AdmissionError::PublisherDigestMismatch {
+            code,
+            expected,
+            actual,
+        } => {
+            assert_eq!(*code, super::PUBLISHER_DIGEST_MISMATCH);
+            assert_eq!(expected, DIGEST);
+            assert_ne!(actual, DIGEST);
+            assert_eq!(actual.len(), 64);
+        }
+        other => panic!("expected publisher digest mismatch, got {other:?}"),
+    }
+
+    // Bytes kept.
+    assert_eq!(std::fs::read(&model).unwrap(), b"real-bytes");
+    // Marked mismatch.
+    assert_eq!(
+        super::checksum_state(&model),
+        super::ChecksumState::Mismatch
+    );
+    let raw = std::fs::read_to_string(super::sidecar_path(&model)).unwrap();
+    assert!(raw.contains("\"checksum_state\":\"mismatch\""));
+
+    // Repair is never automatic: admitting again returns mismatch, does not heal.
+    let err2 = super::admit(&model).unwrap_err();
+    assert!(matches!(
+        err2,
+        super::AdmissionError::PublisherDigestMismatch { .. }
+    ));
+    assert_eq!(std::fs::read(&model).unwrap(), b"real-bytes");
+    assert_eq!(
+        super::checksum_state(&model),
+        super::ChecksumState::Mismatch
+    );
+
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
+/// A stale local-origin sidecar is re-admitted (rehashed) and rewritten as local;
+/// this is not a publisher mismatch and not "repair" of a trusted digest.
+#[test]
+fn stale_local_sidecar_is_readmitted() {
+    let base = honkbox_residency::bucket_dir("registry-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-admit-local-stale-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let model = base.join("model.gguf");
+    std::fs::write(&model, b"new-bytes").unwrap();
+    let meta = model.metadata().unwrap();
+    let age = meta
+        .modified()
+        .unwrap()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
+    // Stale local sidecar (wrong size).
+    write_sidecar(
+        &model,
+        &format!(
+            "{{\"sha256\":\"{DIGEST}\",\"origin\":\"local\",\"bytes\":{},\"mtime_secs\":{},\"mtime_nanos\":{}}}",
+            meta.len() + 1,
+            age.as_secs(),
+            age.subsec_nanos()
+        ),
+    );
+    let out = super::admit(&model).expect("re-admit");
+    assert_eq!(out.state, super::ChecksumState::Ok);
+    assert_ne!(out.sha256, DIGEST);
+    let raw = std::fs::read_to_string(super::sidecar_path(&model)).unwrap();
+    assert!(raw.contains("\"origin\":\"local\""));
+    assert!(!raw.contains("checksum_state"));
+    std::fs::remove_dir_all(&base).unwrap();
+}

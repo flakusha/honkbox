@@ -66,6 +66,18 @@ fn validate_embeddings_request(
             code: "not_embeddings_capable",
         });
     }
+    if honkbox_registry::artifact_meta::checksum_state(std::path::Path::new(&entry.path))
+        == honkbox_registry::artifact_meta::ChecksumState::Mismatch
+    {
+        return Err(EmbeddingsRejection {
+            status: StatusCode::CONFLICT,
+            message: format!(
+                "model checksum mismatch for {:?}: sha256 sidecar disagrees with bytes; inference refused, bytes kept",
+                entry.slug
+            ),
+            code: "checksum_mismatch",
+        });
+    }
     let inputs = req.input.into_vec();
     if inputs.is_empty() || inputs.iter().any(String::is_empty) {
         return Err(EmbeddingsRejection {

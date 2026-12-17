@@ -91,14 +91,27 @@ pub(crate) async fn post_chat(
     super::chat_prep::deps_ready(&config, &[req.model.as_str()])?;
     let slug = super::resolve_model_slug(&req.model, &catalog)
         .map_or_else(|| req.model.clone(), str::to_owned);
-    // Chat-capability parity with the completions gate: a catalog entry
-    // declaring `chat = false` (a projector `mmproj*.gguf`, a declared
-    // embedding) is refused by name; the raw startup-configured model (no
-    // catalog entry) passes — the operator declared it by hand.
-    if let Some(entry) = super::resolve_model_entry(&slug, &catalog)
-        && !entry.capabilities.chat
-    {
-        return Err((StatusCode::BAD_REQUEST, chat_unsupported_message(&slug)));
+    // Checksum mismatch refuses inference (bytes kept, no auto-repair).
+    if let Some(entry) = super::resolve_model_entry(&slug, &catalog) {
+        if honkbox_registry::artifact_meta::checksum_state(std::path::Path::new(&entry.path))
+            == honkbox_registry::artifact_meta::ChecksumState::Mismatch
+        {
+            return Err((
+                StatusCode::CONFLICT,
+                format!(
+                    "model checksum mismatch for {:?}: sha256 sidecar disagrees with bytes; inference refused, bytes kept (code: {})",
+                    entry.slug,
+                    honkbox_registry::artifact_meta::PUBLISHER_DIGEST_MISMATCH,
+                ),
+            ));
+        }
+        // Chat-capability parity with the completions gate: a catalog entry
+        // declaring `chat = false` (a projector `mmproj*.gguf`, a declared
+        // embedding) is refused by name; the raw startup-configured model (no
+        // catalog entry) passes — the operator declared it by hand.
+        if !entry.capabilities.chat {
+            return Err((StatusCode::BAD_REQUEST, chat_unsupported_message(&slug)));
+        }
     }
     // REQ-8 parity with `/v1/chat/completions`: image content is gated on
     // model vision capability (sibling mmproj or operator override) and

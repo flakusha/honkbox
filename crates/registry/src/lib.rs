@@ -141,6 +141,13 @@ impl FoundModel {
     pub fn sidecar_sha256(&self) -> Option<String> {
         artifact_meta::sidecar_sha256(&self.path)
     }
+
+    /// Checksum state for this file. `Mismatch` means a trusted declared
+    /// digest disagreed with the bytes — inference must refuse, bytes kept.
+    #[must_use]
+    pub fn checksum_state(&self) -> artifact_meta::ChecksumState {
+        artifact_meta::checksum_state(&self.path)
+    }
 }
 
 impl serde::Serialize for RootKind {
@@ -265,6 +272,13 @@ impl CatalogEntry {
     #[must_use]
     pub fn sha256(&self) -> Option<String> {
         artifact_meta::sidecar_sha256(&self.path)
+    }
+
+    /// Checksum state for this file. `Mismatch` means a trusted declared
+    /// digest disagreed with the bytes — inference must refuse, bytes kept.
+    #[must_use]
+    pub fn checksum_state(&self) -> artifact_meta::ChecksumState {
+        artifact_meta::checksum_state(&self.path)
     }
 }
 
@@ -754,6 +768,19 @@ fn visit(
     };
     // `bytes` is best-effort: a file vanishing mid-scan reports 0, not an error.
     let bytes = path.metadata().map_or(0, |m| m.len());
+    // Admission: ensure a checksum sidecar exists (streamed, bounded hash).
+    // A publisher-declared digest mismatch is recorded as mismatch (fail
+    // closed, bytes kept, no automatic repair); the entry is still surfaced.
+    if let Err(err) = artifact_meta::admit(&path) {
+        if matches!(
+            err,
+            artifact_meta::AdmissionError::PublisherDigestMismatch { .. }
+        ) {
+            tracing::warn!(path = %path.display(), %err, "model checksum mismatch at admission");
+        } else {
+            tracing::debug!(path = %path.display(), %err, "model admission sidecar skipped");
+        }
+    }
     out.push(FoundModel {
         root: kind,
         category,

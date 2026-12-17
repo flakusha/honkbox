@@ -300,6 +300,22 @@ pub(super) fn resolve_upscaler<'a>(
             );
         }
     };
+    if honkbox_registry::artifact_meta::checksum_state(std::path::Path::new(&entry.path))
+        == honkbox_registry::artifact_meta::ChecksumState::Mismatch
+    {
+        return (
+            None,
+            None,
+            Some(super::openai_error_response(
+                StatusCode::CONFLICT,
+                format!(
+                    "model checksum mismatch for {:?}: sha256 sidecar disagrees with bytes; inference refused, bytes kept",
+                    entry.slug
+                ),
+                Some(honkbox_registry::artifact_meta::PUBLISHER_DIGEST_MISMATCH),
+            )),
+        );
+    }
     if pipeline.backend_id() != honkbox_sd_core::SD_CPP_BACKEND_ID {
         return (
             None,

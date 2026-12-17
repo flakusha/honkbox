@@ -79,6 +79,25 @@ pub(super) fn resolve_model_entry<'a>(
     catalog.data.iter().find(|e| e.matches_name(model))
 }
 
+/// Refuse inference when a model's checksum sidecar is marked mismatch
+/// (a trusted declared digest disagreed with the bytes). The bytes are kept;
+/// repair is never automatic.
+pub(super) fn refuse_checksum_mismatch(entry: &ModelCatalogEntry) -> Option<Response> {
+    if honkbox_registry::artifact_meta::checksum_state(std::path::Path::new(&entry.path))
+        == honkbox_registry::artifact_meta::ChecksumState::Mismatch
+    {
+        return Some(openai_error_response(
+            StatusCode::CONFLICT,
+            format!(
+                "model checksum mismatch for {:?}: sha256 sidecar disagrees with bytes; inference refused, bytes kept",
+                entry.slug
+            ),
+            Some(honkbox_registry::artifact_meta::PUBLISHER_DIGEST_MISMATCH),
+        ));
+    }
+    None
+}
+
 /// Unix seconds (the `OpenAI` `created` field).
 pub(super) fn epoch_secs() -> u64 {
     std::time::SystemTime::now()
@@ -174,6 +193,9 @@ pub(crate) async fn post_chat_completions(config: AppConfig, body: Vec<u8>) -> R
     };
     let served_id = entry.id.clone();
     let slug = entry.slug.clone();
+    if let Some(response) = refuse_checksum_mismatch(entry) {
+        return response;
+    }
     // License gate before swap load / GPU admission: a refusal leaves no job.
     if let Err(refusal) =
         crate::catalog::license_gate::gate(&slug, &catalog, crate::config::licenses())

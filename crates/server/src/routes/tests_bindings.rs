@@ -198,3 +198,61 @@ fn advertise_as_selects_the_served_id() {
     let err = bind_entries(&entries, &multi).expect_err("ambiguous default");
     assert!(err.contains("binds 2 files"), "{err}");
 }
+
+#[test]
+fn checksum_mismatch_refuses_inference_path_and_keeps_bytes() {
+    let base = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-cksum-refuse-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let model_path = base.join("model.gguf");
+    std::fs::write(&model_path, b"real-bytes").unwrap();
+    let meta = std::fs::metadata(&model_path).unwrap();
+    let age = meta
+        .modified()
+        .unwrap()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
+    // Stale-stamp source sidecar with a publisher-declared digest that does
+    // NOT match the bytes -> admission marks mismatch (fail closed).
+    let sidecar = model_path.with_file_name("model.gguf.sha256.json");
+    let declared = "a".repeat(64);
+    std::fs::write(
+        &sidecar,
+        format!(
+            "{{\"sha256\":\"{declared}\",\"origin\":\"source\",\"bytes\":{},\"mtime_secs\":{},\"mtime_nanos\":{}}}",
+            meta.len() + 999,
+            age.as_secs(),
+            age.subsec_nanos()
+        ),
+    )
+    .unwrap();
+
+    let err = honkbox_registry::artifact_meta::admit(&model_path).unwrap_err();
+    assert!(matches!(
+        err,
+        honkbox_registry::artifact_meta::AdmissionError::PublisherDigestMismatch { .. }
+    ));
+
+    let found = vec![scan_hit("llm:model.gguf", model_path.to_str().unwrap())];
+    let bindings = bind_entries(&[], &found).expect("bind");
+    let catalog = build_catalog(&found, &bindings);
+    let entry = &catalog.data[0];
+
+    // Real inference refusal path: openai_chat refuses before load/inference.
+    let resp =
+        super::openai_chat::refuse_checksum_mismatch(entry).expect("mismatch must be refused");
+    assert_eq!(resp.status_code, Some(salvo::http::StatusCode::CONFLICT));
+
+    // Bytes kept, never auto-repaired.
+    assert_eq!(std::fs::read(&model_path).unwrap(), b"real-bytes");
+    assert_eq!(
+        honkbox_registry::artifact_meta::checksum_state(&model_path),
+        honkbox_registry::artifact_meta::ChecksumState::Mismatch
+    );
+    let sidecar_raw = std::fs::read_to_string(&sidecar).unwrap();
+    assert!(sidecar_raw.contains("\"checksum_state\":\"mismatch\""));
+
+    std::fs::remove_dir_all(&base).unwrap();
+}

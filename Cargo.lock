@@ -2531,6 +2531,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2 0.11.1",
  "tracing",
 ]
 
@@ -6054,6 +6055,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "stl_io"
+version = "0.11.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "05905e001779cc299172fcb914c579135dbeb7f17730db539262d3ff1df823ef"
+
+[[package]]
 name = "strength_reduce"
 version = "0.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6078,12 +6085,6 @@ dependencies = [
  "unicode-normalization",
  "unicode-properties",
 ]
-
-[[package]]
-name = "stl_io"
-version = "0.11.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "05905e001779cc299172fcb914c579135dbeb7f17730db539262d3ff1df823ef"
 
 [[package]]
 name = "strsim"

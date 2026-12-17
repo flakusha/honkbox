@@ -377,6 +377,26 @@ pub(super) struct ChatPipeline {
     pub identity: Option<String>,
 }
 
+/// Refuse inference when the resolved model's checksum sidecar is marked
+/// mismatch (trusted declared digest disagreed with bytes). Bytes are kept.
+fn checksum_mismatch_rejection(config: &AppConfig, model: &str) -> Option<(StatusCode, String)> {
+    let catalog = config.catalog_snapshot();
+    let entry = super::openai_chat::resolve_model_entry(model, &catalog)?;
+    if honkbox_registry::artifact_meta::checksum_state(std::path::Path::new(&entry.path))
+        == honkbox_registry::artifact_meta::ChecksumState::Mismatch
+    {
+        return Some((
+            StatusCode::CONFLICT,
+            format!(
+                "model checksum mismatch for {:?}: sha256 sidecar disagrees with bytes; inference refused, bytes kept (code: {})",
+                entry.slug,
+                honkbox_registry::artifact_meta::PUBLISHER_DIGEST_MISMATCH,
+            ),
+        ));
+    }
+    None
+}
+
 /// Resolve the chat pipeline for a request: through the swap manager when
 /// active (the clamped `keep_alive` advice rides along as the entry's
 /// window/pin/unload decision), otherwise the startup-configured static
@@ -387,6 +407,9 @@ pub(super) async fn chat_pipeline(
     keep_alive: KeepAlive,
     kv_override: Option<KvQuant>,
 ) -> Result<ChatPipeline, (StatusCode, String)> {
+    if let Some(rejection) = checksum_mismatch_rejection(config, model) {
+        return Err(rejection);
+    }
     match &config.swap {
         Some(swap) => {
             // The verified identity (digest-memoized) keys the worker-side

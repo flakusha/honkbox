@@ -610,7 +610,22 @@ pub(crate) async fn post_images_edits(
     // the model was a checksum-verified download; null otherwise (never a
     // fabricated hash). Vendored engine identity from the backend id
     // (None for the stub — no separate engine).
-    let model_sha256 = resolve_model_entry(&slug, &catalog)
+    let resolved_entry = resolve_model_entry(&slug, &catalog);
+    if let Some(entry) = resolved_entry {
+        if honkbox_registry::artifact_meta::checksum_state(std::path::Path::new(&entry.path))
+            == honkbox_registry::artifact_meta::ChecksumState::Mismatch
+        {
+            return openai_error_response(
+                StatusCode::CONFLICT,
+                format!(
+                    "model checksum mismatch for {:?}: sha256 sidecar disagrees with bytes; inference refused, bytes kept",
+                    entry.slug
+                ),
+                Some(honkbox_registry::artifact_meta::PUBLISHER_DIGEST_MISMATCH),
+            );
+        }
+    }
+    let model_sha256 = resolved_entry
         .and_then(|entry| crate::downloads::artifact_sha256(std::path::Path::new(&entry.path)));
     let engine_version = honkbox_sd_core::engine_version_for(backend_id);
     let init_image_sha256 = crate::jobs::media_manifest::sha256_hex(&image_bytes);

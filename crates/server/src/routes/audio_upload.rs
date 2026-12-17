@@ -205,9 +205,25 @@ async fn synthesize(
     let model_slug = req.model;
     let voice = req.voice;
     let requested_sample_rate = req.sample_rate;
-    let model_sha256 = (!model_slug.is_empty())
+    let resolved_entry = (!model_slug.is_empty())
         .then(|| super::resolve_model_entry(&model_slug, &catalog))
-        .flatten()
+        .flatten();
+    if let Some(entry) = &resolved_entry {
+        if honkbox_registry::artifact_meta::checksum_state(std::path::Path::new(&entry.path))
+            == honkbox_registry::artifact_meta::ChecksumState::Mismatch
+        {
+            return Err((
+                StatusCode::CONFLICT,
+                format!(
+                    "model checksum mismatch for {:?}: sha256 sidecar disagrees with bytes; inference refused, bytes kept (code: {})",
+                    entry.slug,
+                    honkbox_registry::artifact_meta::PUBLISHER_DIGEST_MISMATCH,
+                ),
+            ));
+        }
+    }
+    let model_sha256 = resolved_entry
+        .as_ref()
         .and_then(|entry| crate::downloads::artifact_sha256(std::path::Path::new(&entry.path)));
     let backend_id = config.tts.backend_id();
     let worker_req = WorkerSynthRequest {
