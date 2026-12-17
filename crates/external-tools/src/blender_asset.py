@@ -275,6 +275,8 @@ def stage_quadriflow(obj, op, warnings):
         outcome = operator(target_faces=int(op.get("target_faces", 1000)))
     except Exception as exc:
         raise RecipeError("quadriflow_remesh failed: %s" % exc) from exc
+    if outcome is None:
+        raise RecipeError("quadriflow_remesh returned no result (modal or cancelled operator)")
     if "FINISHED" not in outcome:
         raise RecipeError("quadriflow_remesh did not finish: %s" % outcome)
     warnings.append(BASE_MESH_WARNING)

@@ -1,6 +1,6 @@
-//! Quadriflow recipe regression: a stubbed `bpy` harness drives
-//! `stage_quadriflow` through its success, missing-operator, and
-//! poll-false paths.
+//! Quadriflow recipe contract: a stubbed `bpy` harness pins `stage_quadriflow`
+//! to the operator call, its default target, and the fail-closed error texts
+//! that ship.
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -37,32 +37,28 @@ import types
 
 mode, recipe_path = sys.argv[1:3]
 calls = []
-selected = []
+
 
 class Operator:
-    def poll(self):
-        return mode != "poll_false"
     def __call__(self, **kwargs):
         calls.append(kwargs)
+        if mode == "raises":
+            raise RuntimeError("boom")
+        outcomes = {
+            "success": {"FINISHED"},
+            "default": {"FINISHED"},
+            "cancelled": {"CANCELLED"},
+            "none": None,
+        }
+        return outcomes.get(mode)
 
-class ObjectOps:
-    def select_all(self, action):
-        assert action == "DESELECT"
 
-object_ops = ObjectOps()
+object_ops = types.SimpleNamespace()
 if mode != "missing":
     object_ops.quadriflow_remesh = Operator()
 
-class Obj:
-    def select_set(self, selected_now):
-        selected.append(selected_now)
-
-obj = Obj()
 bpy = types.ModuleType("bpy")
 bpy.ops = types.SimpleNamespace(object=object_ops)
-bpy.context = types.SimpleNamespace(
-    view_layer=types.SimpleNamespace(objects=types.SimpleNamespace(active=None))
-)
 sys.modules["bpy"] = bpy
 mathutils = types.ModuleType("mathutils")
 mathutils.Vector = object
@@ -72,21 +68,35 @@ spec = importlib.util.spec_from_file_location("blender_asset", recipe_path)
 recipe = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(recipe)
 warnings = []
+op = {} if mode == "default" else {"target_faces": 321, "seed": 7}
 try:
-    recipe.stage_quadriflow(obj, {"target_faces": 321, "seed": 7}, warnings)
+    result = recipe.stage_quadriflow(object(), op, warnings)
 except recipe.RecipeError as error:
-    assert mode in {"missing", "poll_false"}, str(error)
-    assert "quadriflow_remesh is unavailable" in str(error)
+    text = str(error)
+    expected = {
+        "missing": "Blender does not provide bpy.ops.object.quadriflow_remesh",
+        "raises": "quadriflow_remesh failed: boom",
+        "cancelled": "quadriflow_remesh did not finish",
+        "none": "quadriflow_remesh returned no result",
+    }
+    assert mode in expected, "stage did not fail: %r" % (result,)
+    assert expected[mode] in text, text
+    if mode == "missing":
+        assert calls == [], calls
+    assert warnings == [], warnings
 else:
-    assert mode == "success", "missing operator did not fail"
-    assert calls == [{"target_faces": 321, "seed": 7, "mode": "FACES"}], calls
-    assert selected == [True], selected
-    assert bpy.context.view_layer.objects.active is obj
-    assert warnings and "base mesh" in warnings[0]
+    assert mode in {"success", "default"}, "stage did not fail: %r" % (result,)
+    target = 1000 if mode == "default" else 321
+    assert calls == [{"target_faces": target}], calls
+    assert result == [], result
+    assert warnings and "base mesh" in warnings[0], warnings
+
+for kwargs in calls:
+    assert "seed" not in kwargs and "mode" not in kwargs, kwargs
 "#;
 
 #[test]
-fn quadriflow_uses_the_current_operator_and_hard_fails_when_unavailable() {
+fn quadriflow_pins_the_shipped_operator_contract() {
     let Some(python) = std::env::var_os("PYTHON").map(PathBuf::from).or_else(|| {
         ["python3", "python"]
             .into_iter()
@@ -102,7 +112,14 @@ fn quadriflow_uses_the_current_operator_and_hard_fails_when_unavailable() {
         .join("src/blender_asset.py")
         .canonicalize()
         .expect("recipe path");
-    for mode in ["success", "missing", "poll_false"] {
+    for mode in [
+        "success",
+        "default",
+        "missing",
+        "raises",
+        "cancelled",
+        "none",
+    ] {
         let output = Command::new(&python)
             .arg(&harness)
             .arg(mode)
