@@ -83,10 +83,10 @@ struct Cli {
     #[arg(long, global = true)]
     config: Option<PathBuf>,
     /// Data dir root; config/env/log/jobs/models/registry/artifacts derive from it
-    /// unless a more specific knob is set. Precedence: --data-dir > HONKBOX_DATA_DIR >
-    /// [core] data_dir > $XDG_STATE_HOME/honkbox (fallback $HOME/.local/state/honkbox).
-    /// [core] data_dir cannot relocate the config file already read (one-pass). On
-    /// Windows/macOS prefer an explicit --data-dir or HONKBOX_DATA_DIR (XDG/HOME fallback is Unix-style).
+    /// unless a more specific knob is set. Precedence: --data-dir > `HONKBOX_DATA_DIR` >
+    /// [core] `data_dir` > `$XDG_STATE_HOME/honkbox` (fallback `$HOME/.local/state/honkbox`).
+    /// [core] `data_dir` cannot relocate the config file already read (one-pass). On
+    /// Windows/macOS prefer an explicit --data-dir or `HONKBOX_DATA_DIR` (XDG/HOME fallback is Unix-style).
     #[arg(long, global = true)]
     data_dir: Option<PathBuf>,
     /// Env file (dotenv KEY=VALUE); real process env always wins. Also `HONKBOX_ENV_FILE`.
@@ -175,7 +175,7 @@ struct ServeArgs {
     /// Directory served in dev mode.
     #[arg(long, default_value = "web-dist")]
     web_dist_dir: PathBuf,
-    /// Serve log file (JSONL); --log-file beats HONKBOX_LOG_FILE, which beats
+    /// Serve log file (JSONL); --log-file beats `HONKBOX_LOG_FILE`, which beats
     /// <data-dir>/logs/honkbox.log. Serve only.
     #[arg(long)]
     log_file: Option<PathBuf>,
