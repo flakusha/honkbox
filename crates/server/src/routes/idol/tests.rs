@@ -5,7 +5,8 @@
 
 use super::*;
 
-static LEASE_GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+// The 3d slot is process-global: share the gate with the openscad job tests.
+use crate::routes::LEDGER_TEST_GATE as LEASE_GATE;
 
 /// A full 40-hex pin.
 const PIN: &str = "0123456789abcdef0123456789abcdef01234567";

@@ -21,7 +21,12 @@ static NEXT: AtomicU64 = AtomicU64::new(0);
 /// failed test must not wedge the rest of the binary).
 static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-struct Fixture(PathBuf, std::sync::MutexGuard<'static, ()>);
+struct Fixture(
+    PathBuf,
+    // Held for the test's lifetime to serialize the fixture tests; only its
+    // Drop matters, so the field is never read.
+    #[allow(dead_code)] std::sync::MutexGuard<'static, ()>,
+);
 
 impl Fixture {
     fn new() -> Self {

@@ -10,6 +10,13 @@
 #[allow(unused_imports)] // which name is used varies per #[path]-included test binary
 pub use crate::config::{AuthConfig, AuthMode};
 
+/// Serializes tests that touch the process-global residency ledger (the 3d
+/// slot is exclusive) across modules: the idol pipeline tests and the openscad
+/// job tests run in the same #[path]-included test binary and must not overlap.
+#[cfg(test)]
+#[allow(dead_code)] // only test binaries that include both suites use it
+pub(crate) static LEDGER_TEST_GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[path = "routes/external_tools.rs"]
 pub(super) mod external_tools;
 

@@ -78,7 +78,7 @@ impl AsRef<TestServer> for TestServer {
 
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, RwLock};
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use honkbox_api_types::ModelCatalog;
@@ -95,9 +95,6 @@ use sha2::{Digest as _, Sha256};
 use routes::{AppConfig, AuthConfig};
 
 const ENGINE_VERSION: &str = "2025.01";
-
-/// Serializes the process-global probe registry, admission config and ledger.
-static SLOT_LOCK: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(|| tokio::sync::Mutex::new(()));
 
 fn tmp_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("honkbox-openscad-{}-{name}", std::process::id()));
@@ -337,7 +334,7 @@ fn assert_rejected(
 #[tokio::test]
 #[allow(clippy::float_cmp, reason = "stub emits exact sentinel bounds")]
 async fn admitted_box_publishes_a_valid_hash_checked_stl_and_manifest() {
-    let _slot = SLOT_LOCK.lock().await;
+    let _slot = routes::LEDGER_TEST_GATE.lock().await;
     reset_shared_state().await;
     let dir = tmp_dir("success");
     let binary = fake_openscad(&dir, false);
@@ -402,7 +399,7 @@ async fn admitted_box_publishes_a_valid_hash_checked_stl_and_manifest() {
 
 #[tokio::test]
 async fn admitted_cylinder_publishes_the_canonical_typed_prop() {
-    let _slot = SLOT_LOCK.lock().await;
+    let _slot = routes::LEDGER_TEST_GATE.lock().await;
     reset_shared_state().await;
     let dir = tmp_dir("cylinder");
     let binary = fake_openscad(&dir, false);
@@ -430,7 +427,7 @@ async fn admitted_cylinder_publishes_the_canonical_typed_prop() {
 
 #[tokio::test]
 async fn invalid_typed_parameters_are_refused_before_admission() {
-    let _slot = SLOT_LOCK.lock().await;
+    let _slot = routes::LEDGER_TEST_GATE.lock().await;
     reset_shared_state().await;
     let dir = tmp_dir("invalid");
     let binary = fake_openscad(&dir, false);
@@ -491,7 +488,7 @@ async fn invalid_typed_parameters_are_refused_before_admission() {
 
 #[tokio::test]
 async fn a_missing_engine_is_a_named_501_without_a_job() {
-    let _slot = SLOT_LOCK.lock().await;
+    let _slot = routes::LEDGER_TEST_GATE.lock().await;
     reset_shared_state().await;
     let dir = tmp_dir("missing");
     install_engine(dir.join("not-installed"), false).await;
@@ -512,7 +509,7 @@ async fn a_missing_engine_is_a_named_501_without_a_job() {
 
 #[tokio::test]
 async fn an_exact_engine_version_mismatch_is_a_409_before_admission() {
-    let _slot = SLOT_LOCK.lock().await;
+    let _slot = routes::LEDGER_TEST_GATE.lock().await;
     reset_shared_state().await;
     let dir = tmp_dir("version");
     let binary = fake_openscad(&dir, false);
@@ -536,7 +533,7 @@ async fn an_exact_engine_version_mismatch_is_a_409_before_admission() {
 
 #[tokio::test]
 async fn identical_idempotent_submissions_execute_once_and_changed_requests_conflict() {
-    let _slot = SLOT_LOCK.lock().await;
+    let _slot = routes::LEDGER_TEST_GATE.lock().await;
     reset_shared_state().await;
     let dir = tmp_dir("idempotent");
     let binary = fake_openscad(&dir, false);
@@ -585,7 +582,7 @@ async fn identical_idempotent_submissions_execute_once_and_changed_requests_conf
 
 #[tokio::test]
 async fn a_replayed_failure_is_forgotten_so_the_next_retry_can_execute() {
-    let _slot = SLOT_LOCK.lock().await;
+    let _slot = routes::LEDGER_TEST_GATE.lock().await;
     reset_shared_state().await;
     let dir = tmp_dir("replayed-failure");
     let binary = fake_openscad(&dir, false);
@@ -647,7 +644,7 @@ async fn a_replayed_failure_is_forgotten_so_the_next_retry_can_execute() {
 
 #[tokio::test]
 async fn a_failed_tool_leaves_a_terminal_record_but_no_success_artifact_or_manifest() {
-    let _slot = SLOT_LOCK.lock().await;
+    let _slot = routes::LEDGER_TEST_GATE.lock().await;
     reset_shared_state().await;
     let dir = tmp_dir("failed");
     let binary = fake_openscad(&dir, true);
@@ -690,7 +687,7 @@ async fn a_failed_tool_leaves_a_terminal_record_but_no_success_artifact_or_manif
 
 #[tokio::test]
 async fn capabilities_advertise_the_route_limits_and_probed_tool_honestly() {
-    let _slot = SLOT_LOCK.lock().await;
+    let _slot = routes::LEDGER_TEST_GATE.lock().await;
     reset_shared_state().await;
     let dir = tmp_dir("capabilities");
     let app = server(app_with(Some(dir.clone()))).await;
