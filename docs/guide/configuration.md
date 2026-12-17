@@ -302,7 +302,7 @@ rather than being hot-reloaded from the config file. Adding them to
 | `HONKBOX_OIIO_BIN` / `HONKBOX_MAKETX_BIN` | Probe-time, frozen for the process lifetime | `oiiotool` / `maketx` resolved on `PATH` | Binary overrides for the texture toolchain. One 5 s version probe behind a `LazyLock` caches the outcome; both tools must pass for `TexturePostprocessCapability.available`. Changing either env after the first probe has no effect — restart to re-probe. The server executes these binaries, so set only trusted paths. (`texture_postprocess.rs:20-49`) |
 | `HONKBOX_ASSET_PACK_MIRROR` | Request-time (asset-pack fetch enqueue and write seam) | unset: only the curated publisher origin | Operator mirror base URL. A `source_url` is accepted only when its scheme/host/port origin matches the curated publisher or this mirror; userinfo and non-HTTP(S) URLs are refused. The gate runs both when enqueuing and before fetching; invalid sources get 400 `invalid_source_url`. Bytes are still checked against the curated sha256. Do not point the mirror at an untrusted host. (`asset_packs.rs:124-177,252-261`, `routes/asset_packs.rs:89-104,119-130`) |
 | `LLAMA_API_KEY` | Startup (attached-backend client construction) | unset: no `Authorization` header | Optional bearer for the attached llama-server only. The URL is validated as credential-free loopback HTTP (`127.0.0.1`/`localhost`/`[::1]`, no query/fragment) and redirects are disabled, so the key cannot be redirected off-host. It is **never forwarded as honkbox API auth**, never stored in config, and never advertised by capabilities. (`llm_attached.rs:36-96`) |
-| `GGML_VK_VISIBLE_DEVICES` | Startup hint (CLI `generate`, Vulkan builds) | unset: sd.cpp selects Vulkan device 0 | Not a honkbox config key: the value belongs to sd.cpp. When unset, `generate` prints a hint that device 0 may be an iGPU (slow; 1024² can abort with context-lost) and suggests exporting the dGPU index, e.g. `1`. honkbox does not validate or manage it; see [media capabilities](media-capabilities.md#multi-gpu-vulkan). (`main.rs:954-986`) |
+| `GGML_VK_VISIBLE_DEVICES` | Startup hint (CLI `generate`, Vulkan builds) | unset: sd.cpp selects Vulkan device 0 | Not a honkbox config key: the value belongs to sd.cpp. When unset, `generate` prints a hint that device 0 may be an iGPU (slow; 1024² can abort with context-lost) and suggests exporting the dGPU index, e.g. `1`. honkbox does not validate or manage it; see [media capabilities](media-capabilities.md#multi-gpu-vulkan). (`main.rs:1334-1338`) |
 
 <!-- markdownlint-enable MD060 -->
 
@@ -606,7 +606,7 @@ Defaults and env overrides (file → env, env wins when parseable):
   default; no auto-start unless `auto_start` below). Keys: `enabled`, `launch`
   (`path`/`installation`/`script`; llama-server accepts `path` only),
   `binary`, `installation`, `script`, `model`, `host` (loopback or `unix`),
-  `port`, `health_timeout_secs` (default 120, floor 15), `disk_prompt_cache`,
+  `port`, `health_timeout_secs` (default 120, floor 15, ceiling 3600), `disk_prompt_cache`,
   and llama-server-only `auto_start` (default false; `serve()` starts and
   waits for Ready before advertising chat when `--llm-backend llama-server`
   is set), `n_gpu_layers` (`--n-gpu-layers`; omit = all layers, `0` = CPU;
