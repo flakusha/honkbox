@@ -5,6 +5,8 @@ LLAMA_BUILD_SHARED_LIBS = "OFF"
 # sccache daemon drops a connection the whole build dies with
 # `connection reset` (CI receipt `ci-red`). =1 disables the launcher.
 LLAMA_NO_SCCACHE = "1"
+# LIBCLANG_PATH must point at the 64-bit libclang (e.g. /usr/lib/llvm/23/lib64);
+# set in the environment, not committed (path varies per machine).
 # CMake resolves `glslc` through here first: the glslc concurrency limiter that
 # `bun scripts/vendor-patches.ts sync` stages (scripts/glslc-limit/glslc). An
 # explicit CMAKE_PROGRAM_PATH in the environment takes precedence.
