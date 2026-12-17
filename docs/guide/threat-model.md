@@ -45,7 +45,7 @@ an allowance no record explains is the hole to close.
 ## 4. Secret material in logs, records, and `Debug` output
 
 Secret VALUES never live in config: `[auth]` stores env-var NAMES
-(`auth.rs:126-148`), and the only literal secret is
+(`crates/server/src/config/auth.rs:33-45,98-109`), and the only literal secret is
 `[[mesh.upstreams]] bearer_token` (`mesh.rs`). Both `Debug` layers
 redact it — the file-stage `FileMeshUpstream` and the resolved
 `MeshUpstream` print `<redacted>` (`mesh.rs:276-287,324-335`), and a
