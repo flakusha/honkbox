@@ -218,6 +218,22 @@ fn generate(inputs: Value) -> Value {
     })
 }
 
+/// The slot-only reason embeds the live ledger busy count, which sibling
+/// tests in this binary change concurrently: elide that number before
+/// comparing two plans. Everything else is compared whole; `plan_hash` and
+/// `command_sha256` never cover reasons.
+fn stable_plan(mut plan: Value) -> Value {
+    for reason in plan["reasons"].as_array_mut().expect("reasons") {
+        if reason["code"] == "resource_basis_slot_only" {
+            let detail = reason["detail"].as_str().expect("detail");
+            let (before, rest) = detail.split_once('(').expect("slot counts");
+            let after = rest.split_once(')').expect("slot counts").1;
+            reason["detail"] = json!(format!("{before}(live busy count elided){after}"));
+        }
+    }
+    plan
+}
+
 #[tokio::test]
 async fn plan_is_deterministic_ordered_and_side_effect_free() {
     let data_dir = fresh_data_dir("stable");
@@ -231,7 +247,7 @@ async fn plan_is_deterministic_ordered_and_side_effect_free() {
     assert_eq!(status, StatusCode::OK, "{first}");
     let (status, second) = post(&server, body).await;
     assert_eq!(status, StatusCode::OK, "{second}");
-    assert_eq!(first, second);
+    assert_eq!(stable_plan(first.clone()), stable_plan(second));
     assert_eq!(first["schema_version"], 1);
     assert_eq!(first["planner_version"], "1");
     assert_eq!(first["resource_basis"], "slot_only");
@@ -277,13 +293,25 @@ async fn plan_is_deterministic_ordered_and_side_effect_free() {
     ] {
         assert!(codes.contains(&expected), "{codes:?}");
     }
-    // No job, lease, claim, or bundle: the ledger and the data dir are untouched.
-    assert_eq!(
-        honkbox_residency::global()
+    // No job, lease, claim, or bundle: the data dir is untouched. Sibling
+    // tests hold GPU leases concurrently, so wait (bounded) for the ledger to
+    // settle back to its pre-plan baseline instead of sampling one instant.
+    let mut settled = false;
+    for _ in 0..250 {
+        if honkbox_residency::global()
             .resource_snapshot()
             .committed
-            .gpu_slots,
-        committed
+            .gpu_slots
+            == committed
+        {
+            settled = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        settled,
+        "the ledger never returned to its pre-plan baseline"
     );
     assert!(!data_dir.join("jobs").exists());
     assert!(!data_dir.join("commands").exists());
