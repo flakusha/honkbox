@@ -29,6 +29,7 @@
     clippy::too_many_lines
 )]
 
+pub mod lazy;
 pub mod loader;
 pub mod moe_offload;
 pub mod mtp;
@@ -911,7 +912,7 @@ pub struct Qwen4DenseWeights {
     /// Token embedding table `[vocab, hidden]`; vocabulary is inferred.
     pub embedding: Vec<f32>,
     /// Blocks in execution order; length must match [`Qwen4Geometry::layers`].
-    pub layers: Vec<Qwen4LayerWeights>,
+    pub layers: lazy::Layers,
     /// Final hyper-connection mixer carrying the output norm.
     pub hc_head: Qwen4HyperConnectionWeights,
     /// Output projection `[hidden, vocab]`; `None` ties it to `embedding`.
@@ -922,8 +923,22 @@ pub struct Qwen4DenseWeights {
 
 /// At most one PLE module, on a linear-attention layer, matching the model.
 fn validate_ple(geometry: &Qwen4Geometry, weights: &Qwen4DenseWeights) -> Result<(), VkError> {
+    if !weights.layers.is_resident() {
+        // Lazy blocks are validated when materialized; the PLE index is known
+        // from metadata.
+        if let Some(index) = weights.layers.ple_layer()
+            && geometry.layer_kind(index) == Qwen4BlockKind::Qsa
+        {
+            return Err(invalid(
+                &format!("layers[{index}]"),
+                "PLE must sit on a linear-attention layer",
+            ));
+        }
+        return Ok(());
+    }
     let mut ple_layers = 0;
     for (index, layer) in weights.layers.iter().enumerate() {
+        let layer = layer?;
         let Some(ple) = &layer.ple else { continue };
         ple_layers += 1;
         ple.validate(geometry)?;
@@ -956,21 +971,11 @@ fn validate_dense_weights(
     if weights.layers.len() != geometry.layers {
         return Err(invalid("layers", "must match geometry.layers"));
     }
-    for (index, layer) in weights.layers.iter().enumerate() {
-        let tag = format!("layers[{index}]");
-        let qsa = geometry.layer_kind(index) == Qwen4BlockKind::Qsa;
-        if layer.gdn.is_some() == layer.attention.is_some() {
-            return Err(invalid(&tag, "must have exactly one hybrid branch"));
+    if weights.layers.is_resident() {
+        for (index, layer) in weights.layers.iter().enumerate() {
+            let layer = layer?;
+            validate_layer(geometry, index, &layer)?;
         }
-        if qsa != layer.attention.is_some() || qsa != layer.indexer.is_some() {
-            return Err(invalid(&tag, "hybrid branch does not match layer kind"));
-        }
-        if let Some(indexer) = &layer.indexer {
-            indexer.validate(geometry)?;
-        }
-        validate_hc(geometry, &layer.hc_attn, &format!("{tag}.hc_attn"))?;
-        validate_hc(geometry, &layer.hc_ffn, &format!("{tag}.hc_ffn"))?;
-        layer.ffn.validate(geometry)?;
     }
     validate_ple(geometry, weights)?;
     if let Some(mtp) = &weights.mtp {
@@ -989,6 +994,35 @@ fn validate_dense_weights(
         require_finite(head, "output_head")?;
     }
     Ok(vocab)
+}
+
+/// One block's contract against the geometry: exactly one hybrid branch of
+/// the layer's kind, a shaped indexer, both hyper-connection mixers and a
+/// valid feed-forward.
+///
+/// # Errors
+///
+/// [`VkError::Invalid`] naming the first contradiction, or any nested
+/// validation failure.
+pub(super) fn validate_layer(
+    geometry: &Qwen4Geometry,
+    index: usize,
+    layer: &Qwen4LayerWeights,
+) -> Result<(), VkError> {
+    let tag = format!("layers[{index}]");
+    let qsa = geometry.layer_kind(index) == Qwen4BlockKind::Qsa;
+    if layer.gdn.is_some() == layer.attention.is_some() {
+        return Err(invalid(&tag, "must have exactly one hybrid branch"));
+    }
+    if qsa != layer.attention.is_some() || qsa != layer.indexer.is_some() {
+        return Err(invalid(&tag, "hybrid branch does not match layer kind"));
+    }
+    if let Some(indexer) = &layer.indexer {
+        indexer.validate(geometry)?;
+    }
+    validate_hc(geometry, &layer.hc_attn, &format!("{tag}.hc_attn"))?;
+    validate_hc(geometry, &layer.hc_ffn, &format!("{tag}.hc_ffn"))?;
+    layer.ffn.validate(geometry)
 }
 
 fn hc_pre_rows(
@@ -1232,8 +1266,9 @@ fn prefill_with(
     let hidden = geometry.hidden;
     let hybrid = geometry.hybrid_geometry();
     let mut streams = embed_rows(tokens, geometry, weights)?;
-    for layer in &weights.layers {
-        add_ple_prefill(&mut streams, tokens, layer, geometry)?;
+    for layer in weights.layers.iter() {
+        let layer = layer?;
+        add_ple_prefill(&mut streams, tokens, &layer, geometry)?;
         let (mixed, inject) = hc_pre_rows(&streams, rows, geometry, &layer.hc_attn)?;
         let delta = match (&layer.gdn, &layer.attention) {
             (Some(gdn), None) => match matmul {
@@ -1336,21 +1371,19 @@ impl Qwen4State {
         validate_dense_weights(geometry, weights)?;
         let hybrid = geometry.hybrid_geometry();
         let mut layers = Vec::with_capacity(weights.layers.len());
-        for layer in &weights.layers {
-            let state = if layer.gdn.is_some() {
-                Qwen4LayerState::Gdn(Qwen35GdnState::new(&hybrid)?)
-            } else if layer.attention.is_some() {
-                Qwen4LayerState::Qsa(QsaState::new(geometry)?)
-            } else {
-                return Err(invalid("layer", "missing hybrid branch"));
+        for index in 0..weights.layers.len() {
+            let state = match weights.layers.kind(index)? {
+                Qwen4BlockKind::GatedDeltaNet => {
+                    Qwen4LayerState::Gdn(Qwen35GdnState::new(&hybrid)?)
+                }
+                Qwen4BlockKind::Qsa => Qwen4LayerState::Qsa(QsaState::new(geometry)?),
             };
             layers.push(state);
         }
         let ple = weights
             .layers
-            .iter()
-            .any(|layer| layer.ple.is_some())
-            .then(|| PleHistory::new(geometry.hc_dim()));
+            .ple_layer()
+            .map(|_| PleHistory::new(geometry.hc_dim()));
         Ok(Self { layers, ple })
     }
 
@@ -1505,12 +1538,7 @@ impl Qwen4State {
         let hybrid = geometry.hybrid_geometry();
         let mut out = vec![0.0; area(tokens.len(), hidden, "hidden rows")?];
         let mut streams = vec![0.0; hc_dim];
-        let staging_bytes = weights
-            .layers
-            .iter()
-            .find_map(|layer| layer.ple.as_ref())
-            .map_or(0, PleWeights::staging_bytes);
-        let mut staging = vec![0u8; staging_bytes];
+        let mut staging = Vec::new();
         let result = (|| -> Result<(), VkError> {
             for (row_index, &token) in tokens.iter().enumerate() {
                 check_cancel(cancel).map_err(|error| state_error(&error))?;
@@ -1520,8 +1548,12 @@ impl Qwen4State {
                         .copy_from_slice(&weights.embedding[source..source + hidden]);
                 }
                 for (index, layer) in weights.layers.iter().enumerate() {
+                    let layer = layer?;
                     check_cancel(cancel).map_err(|error| state_error(&error))?;
                     if let Some(ple) = &layer.ple {
+                        if staging.len() < ple.staging_bytes() {
+                            staging = vec![0u8; ple.staging_bytes()];
+                        }
                         add_ple_step(
                             &mut self.ple,
                             ple,

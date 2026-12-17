@@ -706,13 +706,19 @@ fn qwen4_real_gdn_scan_gpu_matches_cpu_at_context_boundaries() {
     let matmul = MatMul::new(Arc::clone(&device)).expect("matmul");
     let scan = GdnScan::new(Arc::clone(&device)).expect("gdn scan");
     let ops = DecoderOps::matmul(&matmul).with_gdn_scan(&scan);
-    let (index, gdn) = model
+    let index = model
         .weights
         .layers
         .iter()
         .enumerate()
-        .find_map(|(index, layer)| layer.gdn.as_ref().map(|gdn| (index, gdn)))
+        .find_map(|(index, layer)| {
+            layer
+                .ok()
+                .and_then(|layer| layer.gdn.as_ref().map(|_| index))
+        })
         .expect("qwen4 bundle has a GDN layer");
+    let layer = model.weights.layers.get(index).expect("gdn layer");
+    let gdn = layer.gdn.as_ref().expect("gdn weights");
     println!("gdn layer: {index}");
     let hidden = hybrid.hidden;
     for len in [1usize, 2, 63, 64, 65] {

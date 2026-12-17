@@ -78,7 +78,11 @@ pub fn read_tokenizer(map: &GgufMap, path: &Path) -> Result<Qwen35Tokenizer, Llm
     crate::llm::qwen35::loader::read_tokenizer(map, path)
 }
 
-fn tensor<'a>(path: &Path, map: &'a GgufMap, name: &str) -> Result<&'a GgufTensor, LlmError> {
+pub(super) fn tensor<'a>(
+    path: &Path,
+    map: &'a GgufMap,
+    name: &str,
+) -> Result<&'a GgufTensor, LlmError> {
     map.get(name)
         .ok_or_else(|| load_error(path, format!("tensor '{name}' missing")))
 }
@@ -98,7 +102,12 @@ fn expect_shape(path: &Path, tensor: &GgufTensor, shape: &[usize]) -> Result<(),
 }
 
 /// Decode one tensor to f32 in file (`ne`) order after an exact shape check.
-fn values(path: &Path, map: &GgufMap, name: &str, shape: &[usize]) -> Result<Vec<f32>, LlmError> {
+pub(super) fn values(
+    path: &Path,
+    map: &GgufMap,
+    name: &str,
+    shape: &[usize],
+) -> Result<Vec<f32>, LlmError> {
     let entry = tensor(path, map, name)?;
     expect_shape(path, entry, shape)?;
     let bytes = map
@@ -109,7 +118,7 @@ fn values(path: &Path, map: &GgufMap, name: &str, shape: &[usize]) -> Result<Vec
 }
 
 /// `[in, out]` row-major projection: GGUF `ne = [in, out]` is `out`-major.
-fn matrix(
+pub(super) fn matrix(
     path: &Path,
     map: &GgufMap,
     name: &str,
@@ -130,7 +139,11 @@ fn uint(map: &GgufMap, path: &Path, field: &str) -> Result<usize, LlmError> {
     optional_uint(map, path, field)?.ok_or_else(|| missing(path, field))
 }
 
-fn optional_uint(map: &GgufMap, path: &Path, field: &str) -> Result<Option<usize>, LlmError> {
+pub(super) fn optional_uint(
+    map: &GgufMap,
+    path: &Path,
+    field: &str,
+) -> Result<Option<usize>, LlmError> {
     map.arch_u64(field)
         .map_err(|error| load_error(path, error))?
         .map(|value| {
@@ -195,7 +208,7 @@ fn sections(path: &Path, map: &GgufMap) -> Result<MropeSections, LlmError> {
     })
 }
 
-fn hc_mixer(
+pub(super) fn hc_mixer(
     path: &Path,
     map: &GgufMap,
     prefix: &str,
@@ -220,7 +233,7 @@ fn hc_mixer(
     })
 }
 
-fn gdn_layer(
+pub(super) fn gdn_layer(
     path: &Path,
     map: &GgufMap,
     index: usize,
@@ -375,7 +388,7 @@ pub(crate) fn gdn_layer_real(
     })
 }
 
-fn attention_layer(
+pub(super) fn attention_layer(
     path: &Path,
     map: &GgufMap,
     index: usize,
@@ -418,7 +431,7 @@ fn attention_layer(
     })
 }
 
-fn indexer_layer(
+pub(super) fn indexer_layer(
     path: &Path,
     map: &GgufMap,
     index: usize,
@@ -478,11 +491,12 @@ fn fused_gate_up(
     Ok(fused)
 }
 
-fn ffn_layer(
+pub(super) fn ffn_layer(
     path: &Path,
     map: &GgufMap,
     index: usize,
     geometry: &Qwen4Geometry,
+    host_experts: bool,
 ) -> Result<Qwen4FfnWeights, LlmError> {
     let hidden = geometry.hidden;
     let ffn = geometry.ffn_width;
@@ -508,6 +522,17 @@ fn ffn_layer(
         hidden,
         experts,
     )?;
+    if host_experts {
+        let host = super::moe_offload::HostExperts::open(path, map, &prefix, geometry, experts)
+            .map_err(|error| load_error(path, error))?;
+        return Ok(Qwen4FfnWeights::Moe(Qwen4MoeWeights {
+            router,
+            experts: Vec::new(),
+            shared: shared_expert(path, map, &prefix, hidden, ffn)?,
+            top_k: optional_uint(map, path, "expert_used_count")?.unwrap_or(1),
+            host: Some(Box::new(host)),
+        }));
+    }
     let gate_exps = values(
         path,
         map,
@@ -545,23 +570,7 @@ fn ffn_layer(
         }
         expert_rows.push(Qwen4ExpertWeights { gate_up, down });
     }
-    let shared = Qwen4ExpertWeights {
-        gate_up: fused_gate_up(
-            path,
-            map,
-            &format!("{prefix}ffn_gate_shexp.weight"),
-            &format!("{prefix}ffn_up_shexp.weight"),
-            hidden,
-            ffn,
-        )?,
-        down: matrix(
-            path,
-            map,
-            &format!("{prefix}ffn_down_shexp.weight"),
-            ffn,
-            hidden,
-        )?,
-    };
+    let shared = shared_expert(path, map, &prefix, hidden, ffn)?;
     let top_k = optional_uint(map, path, "expert_used_count")?.unwrap_or(1);
     Ok(Qwen4FfnWeights::Moe(Qwen4MoeWeights {
         router,
@@ -651,7 +660,7 @@ fn ple_layer_index(
 /// PLE metadata: the single PLE layer index and its hash geometry, when the
 /// file carries a PLE module. `ple.image_token_id` is not consumed: the text
 /// path resets the n-gram window on EOS only.
-fn ple_spec(
+pub(super) fn ple_spec(
     path: &Path,
     map: &GgufMap,
     geometry: &Qwen4Geometry,
@@ -778,7 +787,7 @@ fn mtp_layer(
             gdn: None,
             attention: Some(attention_layer(path, map, index, geometry)?),
             indexer: Some(indexer_layer(path, map, index, geometry)?),
-            ffn: ffn_layer(path, map, index, geometry)?,
+            ffn: ffn_layer(path, map, index, geometry, false)?,
             ple: None,
         },
         theta,
@@ -786,7 +795,47 @@ fn mtp_layer(
 }
 
 /// Geometry fields every layer and tensor shape check derives from metadata.
-fn geometry(path: &Path, map: &GgufMap) -> Result<Qwen4Geometry, LlmError> {
+/// QSA compressor group: a scalar, or the per-layer `compress_ratios` array
+/// (zero on non-QSA layers) whose repeated nonzero entry is the group.
+fn compress_ratio(path: &Path, map: &GgufMap) -> Result<usize, LlmError> {
+    let key = format!("{ARCHITECTURE}.attention.compress_ratios");
+    match map.get_metadata(&key) {
+        Some(GgufValue::Uint32(value)) => Ok(*value as usize),
+        Some(GgufValue::Uint64(value)) => usize::try_from(*value)
+            .map_err(|_| load_error(path, format!("metadata '{key}': exceeds usize"))),
+        Some(GgufValue::Array { .. }) => {
+            let entries = map
+                .read_array(path, &key)
+                .map_err(|error| load_error(path, error))?
+                .ok_or_else(|| missing(path, "attention.compress_ratios"))?;
+            let mut group = 0u64;
+            for entry in entries {
+                let value = match entry {
+                    GgufValue::Int32(value) if value >= 0 => value as u64,
+                    GgufValue::Int64(value) if value >= 0 => value as u64,
+                    GgufValue::Uint32(value) => u64::from(value),
+                    GgufValue::Uint64(value) => value,
+                    other => {
+                        return Err(load_error(
+                            path,
+                            format!("metadata '{key}': expected unsigned integers, got {other:?}"),
+                        ));
+                    }
+                };
+                group = group.max(value);
+            }
+            usize::try_from(group)
+                .map_err(|_| load_error(path, format!("metadata '{key}': exceeds usize")))
+        }
+        Some(_) => Err(load_error(
+            path,
+            format!("metadata '{key}': expected uint32 or uint64"),
+        )),
+        None => Err(missing(path, "attention.compress_ratios")),
+    }
+}
+
+pub(super) fn geometry(path: &Path, map: &GgufMap) -> Result<Qwen4Geometry, LlmError> {
     let head_dim = uint(map, path, "attention.key_length")?;
     Ok(Qwen4Geometry {
         hidden: uint(map, path, "embedding_length")?,
@@ -797,7 +846,11 @@ fn geometry(path: &Path, map: &GgufMap) -> Result<Qwen4Geometry, LlmError> {
         theta: float(map, path, "rope.freq_base")?,
         eps: float(map, path, "attention.layer_norm_rms_epsilon")?,
         gdn_kernel: uint(map, path, "ssm.conv_kernel")?,
-        ffn_width: uint(map, path, "feed_forward_length")?,
+        // MoE-only checkpoints carry no dense width: the experts' width is
+        // the feed-forward width then.
+        ffn_width: optional_uint(map, path, "feed_forward_length")?
+            .or(optional_uint(map, path, "expert_feed_forward_length")?)
+            .ok_or_else(|| missing(path, "feed_forward_length"))?,
         max_tokens: uint(map, path, "context_length")?.min(MAX_CONTEXT_TOKENS),
         layers: uint(map, path, "block_count")?,
         full_attention_interval: uint(map, path, "full_attention_interval")?,
@@ -805,7 +858,7 @@ fn geometry(path: &Path, map: &GgufMap) -> Result<Qwen4Geometry, LlmError> {
         hc_lowrank: uint(map, path, "hyper_connection.low_rank")?,
         mrope_sections: sections(path, map)?,
         qsa: QsaGeometry {
-            group: uint(map, path, "attention.compress_ratios")?,
+            group: compress_ratio(path, map)?,
             top_k: uint(map, path, "attention.indexer.top_k")?,
             heads: uint(map, path, "attention.indexer.head_count")?,
             head_dim: uint(map, path, "attention.indexer.key_length")?,
@@ -858,7 +911,7 @@ pub fn load(path: &Path) -> Result<Qwen4Model, LlmError> {
             indexer: qsa
                 .then(|| indexer_layer(path, &map, index, &geometry))
                 .transpose()?,
-            ffn: ffn_layer(path, &map, index, &geometry)?,
+            ffn: ffn_layer(path, &map, index, &geometry, false)?,
             ple: match &ple_spec {
                 Some((layer, ple_geometry)) if *layer == index => {
                     Some(ple_layer(path, &map, index, &geometry, ple_geometry)?)
@@ -871,12 +924,53 @@ pub fn load(path: &Path) -> Result<Qwen4Model, LlmError> {
         geometry,
         weights: Qwen4DenseWeights {
             embedding: values(path, &map, "token_embd.weight", &[hidden, vocab])?,
-            layers,
+            layers: layers.into(),
             hc_head: hc_mixer(path, &map, "output_hc", &geometry, false)?,
             output_head,
             mtp,
         },
     })
+}
+
+/// The always-on shared expert of a MoE block.
+fn shared_expert(
+    path: &Path,
+    map: &GgufMap,
+    prefix: &str,
+    hidden: usize,
+    ffn: usize,
+) -> Result<Qwen4ExpertWeights, LlmError> {
+    Ok(Qwen4ExpertWeights {
+        gate_up: fused_gate_up(
+            path,
+            map,
+            &format!("{prefix}ffn_gate_shexp.weight"),
+            &format!("{prefix}ffn_up_shexp.weight"),
+            hidden,
+            ffn,
+        )?,
+        down: matrix(
+            path,
+            map,
+            &format!("{prefix}ffn_down_shexp.weight"),
+            ffn,
+            hidden,
+        )?,
+    })
+}
+
+/// Load a Qwen4 checkpoint with layer-at-a-time residency: only the tensor
+/// tables, the shared tensors and one block at a time are in memory.
+///
+/// # Errors
+///
+/// [`LlmError::Load`] for any metadata or shared-tensor rejection; block
+/// tensors are validated when the forward pass materializes them.
+pub fn load_lazy(path: &Path) -> Result<Qwen4Model, LlmError> {
+    let store = std::sync::Arc::new(super::lazy::Qwen4LazyStore::open(path)?);
+    let geometry = *store.geometry();
+    let weights = std::sync::Arc::clone(&store).shared()?;
+    Ok(Qwen4Model { geometry, weights })
 }
 
 #[cfg(test)]

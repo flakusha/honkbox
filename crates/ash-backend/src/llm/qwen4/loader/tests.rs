@@ -1,6 +1,7 @@
 use super::*;
 use crate::decoder_ops_gpu::GdnScan;
 use crate::device::VulkanDevice;
+use crate::llm::AshLlmPipeline;
 use std::sync::Arc;
 
 fn max_abs(first: &[f32], second: &[f32]) -> f32 {
@@ -284,4 +285,84 @@ fn qwen4_real_gdn_layer_gpu_matches_host() {
             }
         }
     }
+}
+
+/// Real-checkpoint pipeline proof: lazy load keeps only the tensor tables,
+/// shared tensors and one block at a time in memory; a few-token prefill
+/// returns real-vocabulary logits, one decode step follows, and a rerun is
+/// bit-identical.
+#[test]
+#[ignore = "opt-in: real Qwen4 checkpoint + real GPU; needs HONKBOX_QWEN4_GGUF"]
+fn qwen4_real_pipeline_prefill_and_decode() {
+    let Ok(path) = std::env::var("HONKBOX_QWEN4_GGUF") else {
+        return;
+    };
+    let path = Path::new(&path);
+    if !path.exists() {
+        eprintln!("skipping: {} does not exist", path.display());
+        return;
+    }
+    let device = match VulkanDevice::headless() {
+        Ok(device) => Arc::new(device),
+        Err(error) => {
+            eprintln!("skipping: no usable Vulkan environment ({error})");
+            return;
+        }
+    };
+    println!("device: {}", device.info.name);
+    let started = std::time::Instant::now();
+    let pipeline = AshLlmPipeline::load_lazy(path, Arc::clone(&device)).expect("lazy pipeline");
+    println!(
+        "loaded in {:?}: vocab {}, vram heap {}",
+        started.elapsed(),
+        pipeline.vocab(),
+        device.info.vram_bytes
+    );
+    let tokens = [9707_u32, 11, 1879];
+    let mut session = pipeline.prefill_tokens(&tokens).expect("prefill");
+    let logits = AshLlmPipeline::session_logits(&session).to_vec();
+    assert_eq!(logits.len(), pipeline.vocab());
+    let mut top: Vec<(usize, f32)> = logits.iter().copied().enumerate().collect();
+    top.sort_by(|a, b| b.1.total_cmp(&a.1));
+    println!(
+        "prefill {} tokens: logits {}, top-5 {:?}",
+        tokens.len(),
+        logits.len(),
+        &top[..5]
+    );
+    pipeline
+        .advance_token(&mut session, 1000)
+        .expect("decode step");
+    let decoded = AshLlmPipeline::session_logits(&session);
+    assert_eq!(decoded.len(), pipeline.vocab());
+    println!(
+        "decode step: logits {}, first {:?}",
+        decoded.len(),
+        &decoded[..4]
+    );
+    drop(session);
+    let rerun = pipeline.prefill_tokens(&tokens).expect("prefill rerun");
+    assert_eq!(
+        logits.as_slice(),
+        AshLlmPipeline::session_logits(&rerun),
+        "prefill is deterministic"
+    );
+    println!("deterministic: rerun prefill logits bit-identical");
+    drop(rerun);
+    if let Ok(status) = std::fs::read_to_string("/proc/self/status") {
+        for line in status.lines() {
+            if line.starts_with("VmHWM") || line.starts_with("VmRSS") {
+                println!("{line}");
+            }
+        }
+    }
+    if let Ok(io) = std::fs::read_to_string("/proc/self/io") {
+        for line in io.lines() {
+            if line.starts_with("read_bytes") || line.starts_with("rchar") {
+                println!("disk {line}");
+            }
+        }
+    }
+    println!("vram: not tracked per process; only transient MatMul uploads");
+    println!("total {:?}", started.elapsed());
 }

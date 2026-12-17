@@ -206,7 +206,7 @@ impl<'a> PieceBuffer<'a> {
 }
 
 /// A fresh request-local decode state positioned after the prompt.
-enum Session {
+pub(crate) enum Session {
     Qwen35(Box<Qwen35Session>),
     Qwen4(Qwen4Session),
 }
@@ -255,7 +255,7 @@ impl Session {
 }
 
 /// Qwen3.5 dense reference state with its device-bound decoder primitives.
-struct Qwen35Session {
+pub(crate) struct Qwen35Session {
     state: Qwen35DenseState,
     rows: Vec<f32>,
     logits: Vec<f32>,
@@ -351,7 +351,7 @@ impl Qwen35Session {
 }
 
 /// Qwen4 hybrid state; every dense projection dispatches on `matmul`.
-struct Qwen4Session {
+pub(crate) struct Qwen4Session {
     state: Qwen4State,
     rows: Vec<f32>,
     logits: Vec<f32>,
@@ -438,6 +438,36 @@ impl AshLlmPipeline {
         })
     }
 
+    /// Load a `qwen4exp` GGUF bundle with layer-at-a-time residency: only the
+    /// tensor tables, the shared tensors and one block at a time are in memory.
+    ///
+    /// # Errors
+    ///
+    /// [`LlmError::Load`] for a foreign architecture or any loader rejection
+    /// (see [`qwen4::loader::load_lazy`]).
+    pub fn load_lazy(path: &Path, device: Arc<VulkanDevice>) -> Result<Self, LlmError> {
+        let map = GgufMap::read(path)
+            .map_err(|error| LlmError::Load(format!("ash-llm {}: {error}", path.display())))?;
+        if map.architecture() != qwen4::ARCHITECTURE {
+            return Err(LlmError::Load(format!(
+                "ash-llm {}: architecture '{}' is not '{}'",
+                path.display(),
+                map.architecture(),
+                qwen4::ARCHITECTURE
+            )));
+        }
+        let model = qwen4::loader::load_lazy(path)?;
+        let tokenizer = qwen4::loader::read_tokenizer(&map, path)?;
+        Ok(Self {
+            device,
+            runtime: Arc::new(Runtime {
+                model: RuntimeModel::Qwen4(Box::new(model)),
+                tokenizer,
+            }),
+            abort: Arc::new(AtomicU64::new(0)),
+        })
+    }
+
     /// The device this seam is bound to.
     pub fn device(&self) -> &VulkanDevice {
         &self.device
@@ -446,6 +476,24 @@ impl AshLlmPipeline {
     /// Vocabulary size of the loaded model.
     pub fn vocab(&self) -> usize {
         self.runtime.vocab()
+    }
+
+    /// Test seam: prefill `tokens` and return the request-local session.
+    #[cfg(test)]
+    pub(crate) fn prefill_tokens(&self, tokens: &[u32]) -> Result<Session, LlmError> {
+        Session::prefill(&self.runtime, &self.device, tokens, &RequestCancel::new())
+    }
+
+    /// Test seam: one decode step on `session`.
+    #[cfg(test)]
+    pub(crate) fn advance_token(&self, session: &mut Session, token: u32) -> Result<(), LlmError> {
+        session.advance(token, &self.runtime, &RequestCancel::new())
+    }
+
+    /// Test seam: logits after the last prefill/advance step.
+    #[cfg(test)]
+    pub(crate) fn session_logits(session: &Session) -> &[f32] {
+        session.logits()
     }
 
     fn run(

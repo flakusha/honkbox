@@ -409,11 +409,21 @@ impl Bounded<'_> {
 impl GgufMap {
     /// Read and validate the metadata and tensor table of `path`. No payload
     /// bytes are decoded or copied.
+    pub fn read(path: &Path) -> io::Result<Self> {
+        Self::read_inheriting(path, None)
+    }
+
+    /// Read a split shard that may carry no metadata of its own: `primary`'s
+    /// metadata and array offsets are inherited when the shard lacks them.
+    ///
+    /// # Errors
+    ///
+    /// The same [`std::io::Error`]s as [`Self::read`].
     #[expect(
         clippy::too_many_lines,
         reason = "one bounded sequential pass keeps GGUF header validation order explicit"
     )]
-    pub fn read(path: &Path) -> io::Result<Self> {
+    pub fn read_inheriting(path: &Path, primary: Option<&Self>) -> io::Result<Self> {
         let file_len = std::fs::metadata(path)?.len();
         let mut file = std::fs::File::open(path)?;
         let mut reader = Bounded {
@@ -447,12 +457,13 @@ impl GgufMap {
         let tensor_count = usize::try_from(tensor_count)
             .map_err(|_| super::invalid("GGUF: tensor count exceeds usize"))?;
 
-        let mut metadata = BTreeMap::new();
-        let mut arrays = BTreeMap::new();
+        let mut metadata = primary.map_or_else(BTreeMap::new, |primary| primary.metadata.clone());
+        let mut arrays = primary.map_or_else(BTreeMap::new, |primary| primary.arrays.clone());
+        let mut local = std::collections::BTreeSet::new();
         for _ in 0..kv_count {
             let key = reader.string("metadata key")?;
             validate_key(&key, "metadata key")?;
-            if metadata.contains_key(&key) {
+            if !local.insert(key.clone()) {
                 return Err(super::invalid(format!(
                     "GGUF: duplicate metadata key '{key}'"
                 )));
@@ -462,7 +473,9 @@ impl GgufMap {
             let kind = GgufType::from_id(type_id).ok_or_else(|| {
                 super::invalid(format!("GGUF: {ctx}: unsupported type {type_id}"))
             })?;
-            if kind == GgufType::Array {
+            // Inherited offsets belong to the primary file: never shadow them
+            // with this shard's positions.
+            if kind == GgufType::Array && !arrays.contains_key(&key) {
                 arrays.insert(key.clone(), reader.pos);
             }
             let value = reader.value(kind, 0, &ctx)?;
