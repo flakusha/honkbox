@@ -57,10 +57,12 @@ for (
       : `crates/server/src/salvo_routes/${module}.rs`,
   );
 }
+
 if (routerFiles.size === 0) {
   console.error("honkbox codegen: no mounted routers found in salvo_app.rs");
   process.exit(1);
 }
+
 const salvoSources = await Promise.all(
   [...routerFiles].map((file) => Bun.file(file).text()),
 );
