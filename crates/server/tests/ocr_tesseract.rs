@@ -118,14 +118,48 @@ const JUNK_BODY: &str = "echo 'this is not a TSV'";
 /// registry to clear so the next test starts with a free slot.
 fn wait_idle() {
     let deadline = Instant::now() + Duration::from_secs(5);
-    while jobs_registry::global()
-        .list()
-        .iter()
-        .any(|job| job.kind == "ocr")
-    {
-        assert!(Instant::now() < deadline, "OCR job never left the registry");
+    loop {
+        let busy: Vec<_> = jobs_registry::global()
+            .list()
+            .into_iter()
+            .filter(|job| job.kind == "ocr")
+            .collect();
+        if busy.is_empty() {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "OCR job never left the registry: {busy:?}"
+        );
         std::thread::sleep(Duration::from_millis(2));
     }
+}
+
+/// Live OCR leases in the ledger (the admission slot).
+fn ocr_running() -> u64 {
+    honkbox_residency::global()
+        .resource_snapshot()
+        .per_kind
+        .iter()
+        .find(|(kind, _)| *kind == ResourceKind::Ocr)
+        .map_or(0, |(_, row)| row.running)
+}
+
+/// Serialize the tests sharing the registry slot and the OCR admission
+/// slot, then reap anything a panicked sibling left running: a failed
+/// assertion inside one test must not wedge the rest of the binary.
+async fn lock_and_reset() -> tokio::sync::MutexGuard<'static, ()> {
+    let lock = LOCK.lock().await;
+    for job in jobs_registry::global()
+        .list()
+        .into_iter()
+        .filter(|job| job.kind == "ocr")
+    {
+        jobs_registry::global().cancel(&job.id);
+    }
+    wait_idle();
+    wait_until(|| ocr_running() == 0, "the OCR lease to drain");
+    lock
 }
 
 fn scratch(tag: &str) -> PathBuf {
@@ -326,8 +360,7 @@ fn helper_pid(dir: &Path) -> u32 {
 
 #[tokio::test]
 async fn missing_or_unprobed_tool_is_a_named_501_naming_tesseract() {
-    let _lock = LOCK.lock().await;
-    wait_idle();
+    let _lock = lock_and_reset().await;
     let dir = scratch("missing");
     let app = Arc::new(base_config(Some(dir.clone())));
     let body = png_request(7, "eng");
@@ -365,8 +398,7 @@ async fn missing_or_unprobed_tool_is_a_named_501_naming_tesseract() {
 
 #[tokio::test]
 async fn unknown_engine_is_a_named_501() {
-    let _lock = LOCK.lock().await;
-    wait_idle();
+    let _lock = lock_and_reset().await;
     let dir = scratch("unknown-engine");
     let app = Arc::new(base_config(Some(dir.clone())));
     let mut body = png_request(7, "eng");
@@ -380,8 +412,7 @@ async fn unknown_engine_is_a_named_501() {
 
 #[tokio::test]
 async fn language_hints_are_validated_before_admission() {
-    let _lock = LOCK.lock().await;
-    wait_idle();
+    let _lock = lock_and_reset().await;
     let dir = scratch("language");
     let tools = scratch("language-tools");
     let app = Arc::new(base_config(Some(dir.clone())));
@@ -418,8 +449,7 @@ async fn language_hints_are_validated_before_admission() {
 
 #[tokio::test]
 async fn image_page_runs_the_engine_without_in_process_weights() {
-    let _lock = LOCK.lock().await;
-    wait_idle();
+    let _lock = lock_and_reset().await;
     let dir = scratch("happy");
     let tools = scratch("happy-tools");
     // The config carries the stub recognition backend: no `ocrs` weights.
@@ -472,8 +502,7 @@ async fn image_page_runs_the_engine_without_in_process_weights() {
 
 #[tokio::test]
 async fn cache_identity_follows_the_traineddata_and_is_unknown_without_it() {
-    let _lock = LOCK.lock().await;
-    wait_idle();
+    let _lock = lock_and_reset().await;
     let dir = scratch("cache");
     let tools = scratch("cache-tools");
     let app = Arc::new(base_config(Some(dir.clone())));
@@ -508,8 +537,7 @@ async fn cache_identity_follows_the_traineddata_and_is_unknown_without_it() {
 
 #[tokio::test]
 async fn cancel_kills_the_group_releases_the_lease_and_still_commits_the_log() {
-    let _lock = LOCK.lock().await;
-    wait_idle();
+    let _lock = lock_and_reset().await;
     let dir = scratch("cancel");
     let tools = scratch("cancel-tools");
     let app = Arc::new(base_config(Some(dir.clone())));
@@ -530,13 +558,12 @@ async fn cancel_kills_the_group_releases_the_lease_and_still_commits_the_log() {
         .as_str()
         .expect("job id")
         .to_owned();
-    // The single OCR slot is held while the engine runs.
+    // The single OCR slot is held while the engine runs: assert on the
+    // ledger's live running count, not a zero-demand `try_acquire` (the
+    // default per-kind demand is 0 GPU slots, so it is granted even beside a
+    // one-slot lease).
     wait_until(|| tools.join("helper.pid").exists(), "the engine to start");
-    assert!(
-        honkbox_residency::global()
-            .try_acquire(ResourceKind::Ocr)
-            .is_err()
-    );
+    wait_until(|| ocr_running() > 0, "the OCR lease to be held");
     let helper = helper_pid(&tools);
     let cancel = server
         .request(TestServer::client().post(server.url(&format!("/v1/jobs/{job_id}/cancel"))))
@@ -553,11 +580,7 @@ async fn cancel_kills_the_group_releases_the_lease_and_still_commits_the_log() {
     // No orphan: the helper the engine spawned died with the group.
     wait_until(|| process_gone(helper), "the killed helper to be reaped");
     // The lease died with the run: the slot is free again.
-    drop(
-        honkbox_residency::global()
-            .try_acquire(ResourceKind::Ocr)
-            .expect("the OCR slot is free"),
-    );
+    wait_until(|| ocr_running() == 0, "the OCR lease to be released");
     let bundles = bundles(&dir);
     assert_eq!(bundles.len(), 1);
     let log = std::fs::read_to_string(bundles[0].join(LOG_NAME)).expect("engine log");
@@ -574,8 +597,7 @@ async fn cancel_kills_the_group_releases_the_lease_and_still_commits_the_log() {
 
 #[tokio::test]
 async fn availability_is_reported_with_the_probed_version() {
-    let _lock = LOCK.lock().await;
-    wait_idle();
+    let _lock = lock_and_reset().await;
     let dir = scratch("report");
     let tools = scratch("report-tools");
     let app = Arc::new(base_config(Some(dir)));
