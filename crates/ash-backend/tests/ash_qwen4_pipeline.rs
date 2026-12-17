@@ -753,13 +753,13 @@ fn qwen4_real_gdn_scan_gpu_matches_cpu_at_context_boundaries() {
 }
 
 /// Host reference for the GDN scan shader (`shaders/gdn_scan.comp`):
-/// sequential delta-rule recurrence per (head, value) column.
+/// sequential delta-rule recurrence per (head, value) column, decay-first as
+/// in the llama.cpp delta-net kernel, raw `(state . q) / sqrt(dim)` read-out.
 #[allow(clippy::too_many_arguments)]
 fn gdn_scan_host(
     q: &[f32],
     k: &[f32],
     v: &[f32],
-    gate: &[f32],
     decay: &[f32],
     step: &[f32],
     tokens: usize,
@@ -772,23 +772,25 @@ fn gdn_scan_host(
     let scale = 1.0 / (dim as f32).sqrt();
     for head in 0..heads {
         let base = head * dim * dim;
-        for value in 0..dim {
-            for t in 0..tokens {
-                let row = (t * heads + head) * dim;
+        for t in 0..tokens {
+            let row = (t * heads + head) * dim;
+            let decay = decay[t * heads + head];
+            for cell in &mut state[base..base + dim * dim] {
+                *cell *= decay;
+            }
+            for value in 0..dim {
                 let dot: f32 = (0..dim)
                     .map(|key| state[base + key * dim + value] * k[row + key])
                     .sum();
                 let write = step[t * heads + head] * (v[row + value] - dot);
-                let decay = decay[t * heads + head];
                 for key in 0..dim {
                     let cell = base + key * dim + value;
-                    state[cell] = decay * state[cell] + k[row + key] * write;
+                    state[cell] += k[row + key] * write;
                 }
                 let sum: f32 = (0..dim)
                     .map(|key| state[base + key * dim + value] * q[row + key])
                     .sum();
-                let gate = gate[row + value];
-                read[row + value] = sum * scale * (gate / (1.0 + (-gate).exp()));
+                read[row + value] = sum * scale;
             }
         }
     }
@@ -812,7 +814,6 @@ fn gdn_scan_gpu_matches_host_reference_at_context_boundaries() {
         let q: Vec<f32> = (0..rows).map(|_| next()).collect();
         let k: Vec<f32> = (0..rows).map(|_| next()).collect();
         let v: Vec<f32> = (0..rows).map(|_| next()).collect();
-        let gate: Vec<f32> = (0..rows).map(|_| next()).collect();
         let decay: Vec<f32> = (0..tokens * heads).map(|_| 0.5 + next().abs()).collect();
         let step: Vec<f32> = (0..tokens * heads).map(|_| next().abs()).collect();
         let valid = vec![true; tokens];
@@ -821,7 +822,6 @@ fn gdn_scan_gpu_matches_host_reference_at_context_boundaries() {
                 &q,
                 &k,
                 &v,
-                &gate,
                 &decay,
                 &step,
                 &valid,
@@ -831,8 +831,7 @@ fn gdn_scan_gpu_matches_host_reference_at_context_boundaries() {
                 dim,
             )
             .expect("scan run");
-        let (want_read, want_state) =
-            gdn_scan_host(&q, &k, &v, &gate, &decay, &step, tokens, heads, dim);
+        let (want_read, want_state) = gdn_scan_host(&q, &k, &v, &decay, &step, tokens, heads, dim);
         let max_abs = |left: &[f32], right: &[f32]| {
             left.iter()
                 .zip(right)

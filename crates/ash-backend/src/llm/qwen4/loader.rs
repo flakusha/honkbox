@@ -310,6 +310,10 @@ pub(crate) struct Qwen4GdnLayer {
     pub a: Vec<f32>,
     /// `[hidden, 2*v_heads]`: beta rows then alpha rows of every token.
     pub beta_alpha: Vec<f32>,
+    /// `[head_dim]` gated-norm gamma.
+    pub norm: Vec<f32>,
+    /// `[value_dim, hidden]` output projection.
+    pub out: Vec<f32>,
 }
 
 /// Load one real Qwen4 GDN layer without touching the rest of the model.
@@ -354,6 +358,19 @@ pub(crate) fn gdn_layer_real(
             &format!("blk.{index}.ssm_beta_alpha.weight"),
             hidden,
             2 * v_heads,
+        )?,
+        norm: values(
+            path,
+            map,
+            &format!("blk.{index}.ssm_norm.weight"),
+            &[head_dim],
+        )?,
+        out: matrix(
+            path,
+            map,
+            &format!("blk.{index}.ssm_out.weight"),
+            value_dim,
+            hidden,
         )?,
     })
 }

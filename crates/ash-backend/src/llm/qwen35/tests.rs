@@ -949,8 +949,8 @@ fn qwen35_grouped_kv_head_mapping_matches_repeat_order() {
 
 #[test]
 fn qwen35_gdn_one_step_update_matches_hand_computation() {
-    // One head, head_dim 1: S' = decay * S + k * (beta * (v - S * k));
-    // read = S' * q * silu(gate) / sqrt(head_dim).
+    // One head, head_dim 1: S = decay * S; delta = beta * (v - S * k);
+    // S' = S + k * delta; read = S' * q * silu(gate) / sqrt(head_dim).
     let q = [0.5_f32];
     let k = [-1.5_f32];
     let v = [2.0_f32];
@@ -965,7 +965,6 @@ fn qwen35_gdn_one_step_update_matches_hand_computation() {
         &q,
         &k,
         &v,
-        &gate,
         &beta,
         &alpha,
         &a,
@@ -977,9 +976,11 @@ fn qwen35_gdn_one_step_update_matches_hand_computation() {
         1,
         1,
     );
+    gate_read(&mut read, &gate);
     let decay = (a[0] * softplus(alpha[0] + dt[0])).exp();
-    let delta = (v[0] - 3.0 * k[0]) * beta[0];
-    let expected_state = decay * 3.0 + k[0] * delta;
+    let scaled = decay * 3.0;
+    let delta = (v[0] - scaled * k[0]) * beta[0];
+    let expected_state = scaled + k[0] * delta;
     let gated = gate[0] / (1.0 + (-gate[0]).exp());
     assert!((states[0][0] - expected_state).abs() < 1e-6);
     assert!((read[0] - expected_state * q[0] * gated).abs() < 1e-6);
@@ -991,7 +992,6 @@ fn qwen35_gdn_decay_is_applied_per_head() {
     let q = [1.0_f32, 1.0_f32];
     let k = [0.0_f32, 0.0_f32];
     let v = [0.0_f32, 0.0_f32];
-    let gate = [0.0_f32, 0.0_f32];
     let beta = [1.0_f32, 1.0_f32];
     let alpha = [0.0_f32, 0.0_f32];
     let a = [-1.0_f32, -3.0_f32];
@@ -1002,7 +1002,6 @@ fn qwen35_gdn_decay_is_applied_per_head() {
         &q,
         &k,
         &v,
-        &gate,
         &beta,
         &alpha,
         &a,
@@ -1026,7 +1025,6 @@ fn qwen35_gdn_dt_bias_shifts_step_size() {
         let mut states = vec![vec![1.0_f32]];
         let mut read = vec![0.0_f32];
         update_gdn(
-            &[0.0],
             &[0.0],
             &[0.0],
             &[0.0],

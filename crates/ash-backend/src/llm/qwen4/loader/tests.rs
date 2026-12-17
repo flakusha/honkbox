@@ -41,22 +41,19 @@ fn matmul(x: &[f32], weights: &[f32], tokens: usize, input: usize, output: usize
     out
 }
 
-/// Sequential delta-rule scan mirroring `gdn_scan.comp`.
-///
-/// `decay_first` runs the llama.cpp reference order (state scaled before the
-/// delta is read); `false` mirrors the shader (decay folded into the update).
+/// Sequential delta-rule scan mirroring `gdn_scan.comp` and the llama.cpp
+/// delta-net reference: the state decays before the delta is read, and the
+/// read-out is the raw `(state . q) / sqrt(dim)`.
 #[allow(clippy::cast_precision_loss)] // head width is far below 2^24
 fn scan_host(
     q: &[f32],
     k: &[f32],
     v: &[f32],
-    gate: &[f32],
     decay: &[f32],
     step: &[f32],
     tokens: usize,
     heads: usize,
     dim: usize,
-    decay_first: bool,
 ) -> (Vec<f32>, Vec<f32>) {
     let scale = 1.0 / (dim as f32).sqrt();
     let mut state = vec![0.0_f32; heads * dim * dim];
@@ -68,10 +65,8 @@ fn scan_host(
             let row = (token * heads + head) * dim;
             let head_decay = decay[token * heads + head];
             let head_step = step[token * heads + head];
-            if decay_first {
-                for cell in &mut state[base..base + dim * dim] {
-                    *cell *= head_decay;
-                }
+            for cell in &mut state[base..base + dim * dim] {
+                *cell *= head_decay;
             }
             for (value, delta) in write.iter_mut().enumerate() {
                 let mut dot = 0.0_f32;
@@ -82,12 +77,7 @@ fn scan_host(
             }
             for key in 0..dim {
                 for (value, &delta) in write.iter().enumerate() {
-                    let cell = base + key * dim + value;
-                    state[cell] = if decay_first {
-                        state[cell] + k[row + key] * delta
-                    } else {
-                        head_decay * state[cell] + k[row + key] * delta
-                    };
+                    state[base + key * dim + value] += k[row + key] * delta;
                 }
             }
             for (value, out) in read[row..row + dim].iter_mut().enumerate() {
@@ -95,11 +85,38 @@ fn scan_host(
                 for key in 0..dim {
                     sum += state[base + key * dim + value] * q[row + key];
                 }
-                *out = sum * scale * silu(gate[row + value]);
+                *out = sum * scale;
             }
         }
     }
     (read, state)
+}
+
+/// Model read-out: gated RMS norm over each value head, then `ssm_out`.
+#[allow(clippy::cast_precision_loss)] // head width is far below 2^24
+fn layer_output(
+    layer: &Qwen4GdnLayer,
+    read: &[f32],
+    gate: &[f32],
+    tokens: usize,
+    eps: f32,
+) -> Vec<f32> {
+    let head_dim = layer.head_dim;
+    let v_heads = layer.v_heads;
+    let value_dim = v_heads * head_dim;
+    let mut gated = vec![0.0_f32; read.len()];
+    for token in 0..tokens {
+        for head in 0..v_heads {
+            let row = (token * v_heads + head) * head_dim;
+            let slice = &read[row..row + head_dim];
+            let mean = slice.iter().map(|value| value * value).sum::<f32>() / head_dim as f32;
+            let scale = 1.0 / (mean + eps).sqrt();
+            for (i, value) in slice.iter().enumerate() {
+                gated[row + i] = value * scale * layer.norm[i] * silu(gate[row + i]);
+            }
+        }
+    }
+    matmul(&gated, &layer.out, tokens, value_dim, layer.hidden)
 }
 
 /// Project and normalise one real GDN layer's inputs for `tokens` rows.
@@ -218,15 +235,11 @@ fn qwen4_real_gdn_layer_gpu_matches_host() {
         let state = vec![0.0_f32; state_len];
         let (gpu_read, gpu_history) = scan
             .run(
-                &q, &k, &v, &gate, &decay, &step, &valid, &state, tokens, v_heads, head_dim,
+                &q, &k, &v, &decay, &step, &valid, &state, tokens, v_heads, head_dim,
             )
             .expect("gpu scan");
-        let (host_read, host_state) = scan_host(
-            &q, &k, &v, &gate, &decay, &step, tokens, v_heads, head_dim, false,
-        );
-        let (reference_read, reference_state) = scan_host(
-            &q, &k, &v, &gate, &decay, &step, tokens, v_heads, head_dim, true,
-        );
+        let (host_read, host_state) =
+            scan_host(&q, &k, &v, &decay, &step, tokens, v_heads, head_dim);
         // Chunked run: carry the final state through 32-token launches.
         let mut chunk_state = state;
         let mut chunk_read = Vec::new();
@@ -240,7 +253,6 @@ fn qwen4_real_gdn_layer_gpu_matches_host() {
                     &window(&q, v_heads * head_dim),
                     &window(&k, v_heads * head_dim),
                     &window(&v, v_heads * head_dim),
-                    &window(&gate, v_heads * head_dim),
                     &window(&decay, v_heads),
                     &window(&step, v_heads),
                     &valid[start..start + count],
@@ -254,13 +266,15 @@ fn qwen4_real_gdn_layer_gpu_matches_host() {
             chunk_state = history[..state_len].to_vec();
         }
         println!(
-            "tokens {tokens}: read gpu-vs-host {:e}, state gpu-vs-host {:e}, chunk-vs-token read {:e} state {:e}, reference-order delta read {:e} state {:e}",
+            "tokens {tokens}: read gpu-vs-host {:e}, state gpu-vs-host {:e}, chunk-vs-token read {:e} state {:e}, layer-out gpu-vs-host {:e}",
             max_abs(&host_read, &gpu_read),
             max_abs(&host_state, &gpu_history[..state_len]),
             max_abs(&gpu_read, &chunk_read),
             max_abs(&gpu_history[..state_len], &chunk_state),
-            max_abs(&reference_read, &host_read),
-            max_abs(&reference_state, &host_state),
+            max_abs(
+                &layer_output(&layer, &host_read, &gate, tokens, eps),
+                &layer_output(&layer, &gpu_read, &gate, tokens, eps),
+            ),
         );
     }
     if let Ok(status) = std::fs::read_to_string("/proc/self/status") {

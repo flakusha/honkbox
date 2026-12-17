@@ -243,7 +243,6 @@ fn validate_gdn_scan(
     q: &[f32],
     k: &[f32],
     v: &[f32],
-    gate: &[f32],
     decay: &[f32],
     step: &[f32],
     valid: &[bool],
@@ -261,7 +260,7 @@ fn validate_gdn_scan(
         "gdn_scan",
         "rows",
     )?;
-    for (name, values) in [("q", q), ("k", k), ("v", v), ("gate", gate)] {
+    for (name, values) in [("q", q), ("k", k), ("v", v)] {
         require_len(values.len(), rows, "gdn_scan", name)?;
         require_finite(values, "gdn_scan", name)?;
     }
@@ -280,7 +279,7 @@ fn validate_gdn_scan(
     require_len(state.len(), state_len, "gdn_scan", "state")?;
     require_finite(state, "gdn_scan", "state")?;
     element_count(
-        checked_mul(rows, 4, "gdn_scan", "packed vectors")?,
+        checked_mul(rows, 3, "gdn_scan", "packed vectors")?,
         "gdn_scan",
     )?;
     element_count(
@@ -551,19 +550,19 @@ impl GdnScan {
 
     /// Run the delta-rule recurrence over `tokens` rows.
     ///
-    /// `q`/`k`/`v`/`gate` are `[tokens, heads, head_dim]`, `decay`/`step` are
+    /// `q`/`k`/`v` are `[tokens, heads, head_dim]`, `decay`/`step` are
     /// the `[tokens, heads]` scalars from the host formula, `valid` masks rows
     /// (masked rows leave the state unchanged and read zero) and `state` is the
     /// `[heads, head_dim, head_dim]` initial state. Returns the
-    /// `[tokens, heads, head_dim]` read-out and the state history: the final
-    /// state followed by the snapshot after every row.
+    /// `[tokens, heads, head_dim]` raw read-out `(state . q) / sqrt(head_dim)`
+    /// and the state history: the final state followed by the snapshot after
+    /// every row. Gating and normalization are the caller's.
     #[allow(clippy::too_many_arguments)]
     pub fn run(
         &self,
         q: &[f32],
         k: &[f32],
         v: &[f32],
-        gate: &[f32],
         decay: &[f32],
         step: &[f32],
         valid: &[bool],
@@ -572,13 +571,12 @@ impl GdnScan {
         heads: usize,
         head_dim: usize,
     ) -> Result<(Vec<f32>, Vec<f32>), VkError> {
-        let (rows, state_len, workspace_len) = validate_gdn_scan(
-            q, k, v, gate, decay, step, valid, state, tokens, heads, head_dim,
-        )?;
+        let (rows, state_len, workspace_len) =
+            validate_gdn_scan(q, k, v, decay, step, valid, state, tokens, heads, head_dim)?;
         let threads = checked_mul(heads, head_dim, "gdn_scan", "heads * head_dim")?;
         let groups = workgroups(threads, "gdn_scan")?;
         let mut values = Vec::with_capacity(rows * 4);
-        for section in [q, k, v, gate] {
+        for section in [q, k, v] {
             values.extend_from_slice(section);
         }
         let mut scalars = Vec::with_capacity(decay.len() * 2);

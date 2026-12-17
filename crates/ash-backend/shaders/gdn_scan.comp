@@ -5,10 +5,12 @@
 // One invocation per (head, value) column of the recurrent matrix state.
 // The time loop stays inside the invocation: the only cross-column coupling
 // is a read-only reduction over the key axis, so no shared memory or barrier
-// is needed. The recurrence order matches the host reference exactly.
+// is needed. The recurrence order matches the llama.cpp delta-net reference:
+// the state decays before the delta is read, and the read-out is the raw
+// `(state . q) / sqrt(dim)` - gating and normalization belong to the caller.
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
-// q || k || v || gate, each [tokens, heads, head_dim].
+// q || k || v, each [tokens, heads, head_dim].
 layout(std430, binding = 0) readonly buffer Input { float values[]; };
 // decay[tokens * heads] || step[tokens * heads], from the host formula.
 layout(std430, binding = 1) readonly buffer Scalars { float scalars[]; };
@@ -43,23 +45,25 @@ void main() {
             }
             continue;
         }
+        float decay = scalars[t * heads + head];
+        for (uint key = 0; key < dim; ++key) {
+            workspace[state_base + key * dim + value] *= decay;
+        }
         float dot = 0.0;
         for (uint key = 0; key < dim; ++key) {
             dot += workspace[state_base + key * dim + value] * values[vectors + row + key];
         }
         float write = scalars[tokens * heads + t * heads + head]
             * (values[2 * vectors + row + value] - dot);
-        float decay = scalars[t * heads + head];
         for (uint key = 0; key < dim; ++key) {
             uint cell = state_base + key * dim + value;
-            workspace[cell] = decay * workspace[cell] + values[vectors + row + key] * write;
+            workspace[cell] += values[vectors + row + key] * write;
             workspace[snapshot + key * dim + value] = workspace[cell];
         }
         float sum = 0.0;
         for (uint key = 0; key < dim; ++key) {
             sum += workspace[state_base + key * dim + value] * values[row + key];
         }
-        float gate = values[3 * vectors + row + value];
-        workspace[read_base + row + value] = sum * scale * (gate / (1.0 + exp(-gate)));
+        workspace[read_base + row + value] = sum * scale;
     }
 }

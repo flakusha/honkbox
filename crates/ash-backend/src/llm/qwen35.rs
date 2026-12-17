@@ -879,7 +879,6 @@ fn update_gdn(
     q: &[f32],
     k: &[f32],
     v: &[f32],
-    gate: &[f32],
     beta: &[f32],
     alpha: &[f32],
     a: &[f32],
@@ -904,6 +903,9 @@ fn update_gdn(
             dt[head],
         );
         let state = &mut states[head];
+        for cell in state.iter_mut() {
+            *cell *= decay;
+        }
         let mut write = vec![0.0; head_dim];
         for value in 0..head_dim {
             let mut dot = 0.0_f32;
@@ -914,8 +916,7 @@ fn update_gdn(
         }
         for key in 0..head_dim {
             for value in 0..head_dim {
-                let index = key * head_dim + value;
-                state[index] = decay * state[index] + k[row + head_base + key] * write[value];
+                state[key * head_dim + value] += k[row + head_base + key] * write[value];
             }
         }
         for value in 0..head_dim {
@@ -923,10 +924,15 @@ fn update_gdn(
             for key in 0..head_dim {
                 sum += state[key * head_dim + value] * q[row + head_base + key];
             }
-            let gated =
-                gate[row + head_base + value] / (1.0 + (-gate[row + head_base + value]).exp());
-            read[row + head_base + value] = sum * scale * gated;
+            read[row + head_base + value] = sum * scale;
         }
+    }
+}
+
+/// Model-side read-out gate over the raw scan output `(state . q) / sqrt(dim)`.
+fn gate_read(read: &mut [f32], gate: &[f32]) {
+    for (value, gate) in read.iter_mut().zip(gate) {
+        *value *= silu(*gate);
     }
 }
 /// Run one Gated DeltaNet prefill over explicit, caller-normalized rows.
@@ -1050,17 +1056,7 @@ fn gdn_prefill_with(
             );
             let initial = vec![0.0; state_len];
             Some(gpu.run(
-                &qn,
-                &kn,
-                &v,
-                &projections.gate,
-                &decay,
-                &step,
-                valid,
-                &initial,
-                tokens,
-                heads,
-                head_dim,
+                &qn, &kn, &v, &decay, &step, valid, &initial, tokens, heads, head_dim,
             )?)
         }
         None => None,
@@ -1074,7 +1070,6 @@ fn gdn_prefill_with(
                 &qn,
                 &kn,
                 &v,
-                &projections.gate,
                 &projections.beta,
                 &projections.alpha,
                 &weights.a,
@@ -1109,6 +1104,7 @@ fn gdn_prefill_with(
             }],
         });
     }
+    gate_read(&mut read, &projections.gate);
     let out = projection.run(&read, &weights.out, tokens, hidden, hidden)?;
     require_finite(&out, "output")?;
     state
@@ -1264,7 +1260,6 @@ fn gdn_decode_with(
             &qn,
             &kn,
             &v,
-            &projections.gate,
             &decay,
             &step,
             &[valid],
@@ -1283,7 +1278,6 @@ fn gdn_decode_with(
             &qn,
             &kn,
             &v,
-            &projections.gate,
             &projections.beta,
             &projections.alpha,
             &weights.a,
@@ -1296,6 +1290,7 @@ fn gdn_decode_with(
             head_dim,
         );
     }
+    gate_read(&mut read, &projections.gate);
     let out = projection.run(&read, &weights.out, 1, hidden, hidden)?;
     require_finite(&out, "output")?;
 
