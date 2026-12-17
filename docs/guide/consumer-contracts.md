@@ -32,7 +32,7 @@ Stable subset (all anchors read on the current tree):
    anything but excluding non-chat entries.
 3. **Flat `tool_calling` and `context_length` are advisory.**
    `tool_calling` mirrors the operator-overridable capability flag
-   (`[V] catalog.rs:240`, overrides at `:214-216`); `context_length` comes
+   (`[V] catalog.rs:240`, overrides at `:257-259`); `context_length` comes
    from GGUF metadata or is `null` (`[V] catalog.rs:222-225,234`). Both are
    hints; neither is a guarantee.
 4. **`slug` is diagnostic.** The canonical registry identity, useful for
@@ -109,9 +109,9 @@ binding at `bindings.rs:209-213`).
   ("rerank unavailable: no ranker model configured") instead of a score
   (`[V] rerank.rs:103-110`). `features.rerank` is a field of the
   `GET /v1/capabilities` response (`[V]
-  crates/api-types/src/api/capabilities.rs:333-335`), set from the same
+  crates/api-types/src/api/capabilities.rs:387-390`), set from the same
   predicate the route guards with
-  (`crates/server/src/routes/capabilities.rs:466-468` →
+  (`crates/server/src/routes/capabilities.rs:511-515` →
   `runtime_config::rerank_supported()`, defined at
   `crates/server/src/runtime_config.rs:128-136`) — it is a capability
   report, not a config key; the underlying switch is the python sidecar
