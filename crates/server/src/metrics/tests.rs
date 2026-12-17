@@ -520,7 +520,7 @@ const EXPECTED_MODEL_KINDS: [&str; 17] = [
 const EXPECTED_LEDGER_KINDS: [&str; 10] = [
     "sd", "llm", "ocr", "embed", "rag", "comfy", "blender", "3d", "training", "cpu",
 ];
-const EXPECTED_DOWNLOAD_KINDS: [&str; 5] = ["llm", "sd", "stt", "tts", "upscaler"];
+const EXPECTED_DOWNLOAD_KINDS: [&str; 6] = ["llm", "sd", "stt", "tts", "upscaler", "asset"];
 
 /// Body served by `GET /metrics` (`routes/health.rs` concatenates the three
 /// exporters in this exact order).

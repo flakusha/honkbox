@@ -117,8 +117,9 @@ fn per_request_token_shape_and_no_echo() {
         validate_token(Some("hf_sentinel-token.123")).expect("ok"),
         Some("hf_sentinel-token.123".to_owned())
     );
-    for bad in ["", "has space", "tab\there", "nl\nhere"] {
+    for bad in ["", "   ", "has space", "tab\there", "nl\nhere", "cr\rhere"] {
         let err = validate_token(Some(bad)).expect_err("refused");
+        assert_eq!(err, EnqueueError::BadToken);
         assert!(
             bad.is_empty() || !err.to_string().contains(bad),
             "value echoed: {err}"
