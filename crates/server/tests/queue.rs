@@ -79,7 +79,7 @@ mod texture_postprocess;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Condvar, LazyLock, Mutex, RwLock};
+use std::sync::{Condvar, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use honkbox_api_types::{ModelCapabilities, ModelCatalog, ModelCatalogEntry, ModelKind};
@@ -92,11 +92,11 @@ use reqwest::StatusCode;
 use reqwest::header::HeaderMap;
 use serde_json::{Value, json};
 
+/// Serializes the process-global GPU slot (and the admission/ledger globals
+/// these tests reconfigure) across every test in this binary: the same gate
+/// the 3d-slot suites take.
+use routes::LEDGER_TEST_GATE as SLOT_LOCK;
 use routes::{AppConfig, AuthConfig};
-
-/// Serializes the process-global GPU slot (and the admission global this
-/// binary reconfigures) across the tests.
-static SLOT_LOCK: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(|| tokio::sync::Mutex::new(()));
 
 /// Park/notify pair the "generation" waits on until the test says go.
 struct Gate {
@@ -120,8 +120,13 @@ impl Gate {
 
     fn wait(&self) {
         let mut open = self.open.lock().expect("gate lock");
+        // Bounded: a test that panics before opening the gate must not wedge
+        // the binary (a parked blocking task stalls runtime shutdown).
         while !*open {
-            open = self.signal.wait(open).expect("gate wait");
+            (open, _) = self
+                .signal
+                .wait_timeout(open, Duration::from_secs(30))
+                .expect("gate wait");
         }
     }
 }
