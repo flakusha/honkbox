@@ -2,7 +2,7 @@
 
 <!-- markdownlint-disable MD013 MD034 -->
 
-Status: in-progress
+Status: done
 Priority: P2
 Epic: epic-model-discovery
 Owner: catalog-search (epic-model-discovery)
@@ -41,6 +41,7 @@ Closeout lane (branch docs/catalog-search-closeout-2026-12-13, worktree off mast
 - `bun run codegen:check` — not re-run here; recorded **EXIT 0** on 2026-12-13 (next-lane-b + exec-sequence step-1 landings, same master lineage) and covered by the confirm-gates lane full `bun run check` **EXIT 0** on master `8c2efbe5` (2026-12-13).
 
 B6 closeout attempt (2026-12-14): `bun run test:server` EXIT 101 — bin suite green (537 passed incl. `model_catalog_search` tests) but deterministic assertion failure in unrelated `cache_unknown_identity` binary (`lora_digest_changes_and_missing_adapter_bypass` 501 vs 200, ×2; owning ticket TASK-cache-unknown-identity-miss); `bun run check` EXIT 0. Status stays `in-progress` solely because the `bun run test:server` re-attempt on a stable disk-backed target dir is still owed; all five acceptance boxes are met by the landed code and recorded green gates.
+B6 closeout (2026-12-17): `bun run test:server` EXIT 0 (504 s, every test binary 0 failed) with the queue/idol shared-gate fix in the tree; log `.tmp/b6-test-server-2026-12-17k.log`. Re-attempt delivered; status flipped to done.
 
 ## Context
 

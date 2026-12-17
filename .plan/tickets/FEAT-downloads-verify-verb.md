@@ -5,7 +5,7 @@
 
 <!-- markdownlint-disable MD013 MD034 -->
 
-Status: in-progress
+Status: done
 Priority: P3
 Epic: epic-managed-model-acquisition
 Owner: unassigned
@@ -48,6 +48,7 @@ shared 85G /tmp zram at 100% while concurrent lanes were building. It remains th
 one outstanding gate; the ticket stays `in-progress`.
 
 B6 closeout attempt (2026-12-14): `bun run test:server` EXIT 101 — deterministic assertion failure in the unrelated `cache_unknown_identity` binary (`lora_digest_changes_and_missing_adapter_bypass`: 501 vs 200 at tests/cache_unknown_identity.rs:355, reproduced twice; owning ticket TASK-cache-unknown-identity-miss), so the full-suite gate is still not green and this ticket stays `in-progress`. Scoped evidence from the same window: `cargo test --locked -p honkbox-server --test downloads` EXIT 0 (520 passed/0 failed/1 ignored) and `bun run codegen:check` EXIT 0 / `bun run check` EXIT 0. Flip owed once test:server is green (or the cache-identity failure is fixed and the run re-verified).
+B6 closeout (2026-12-17): `bun run test:server` EXIT 0 (504 s, every test binary 0 failed) with the queue/idol shared-gate fix in the tree; log `.tmp/b6-test-server-2026-12-17k.log`. Full-suite gate green; status flipped to done.
 
 ## Non-goals
 

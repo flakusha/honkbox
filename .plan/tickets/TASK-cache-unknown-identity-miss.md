@@ -14,6 +14,7 @@ Resources: bounded fake deps only — counting `SdPipeline`, temp checkpoint/ada
 ## B6 closeout observation (2026-12-14)
 
 `cargo test --locked -p honkbox-server --test cache_unknown_identity` on master `e4a256ab` (fin dir, fresh worktree): 482 passed / 1 failed / 1 ignored, reproduced identically in the full `test:server` run and scoped rerun. Failure: `lora_digest_changes_and_missing_adapter_bypass` panics at tests/cache_unknown_identity.rs:355 — first LoRA generate returns 501, expected 200. Deterministic on current master; this is the sole blocker for the B6 G1/G2 ticket flips. Logs: `.tmp/b6-row1-testserver.log`, `.tmp/b6-scoped.log` (branch docs/b6-closeout-2026-12-14 worktree).
+Resolved for the B6 gate (2026-12-17): the `cache_unknown_identity` binary is green in a full `bun run test:server` EXIT 0 run (every test binary 0 failed); log `.tmp/b6-test-server-2026-12-17k.log`. The `lora_digest_changes_and_missing_adapter_bypass` failure no longer reproduces.
 
 ## Change
 
