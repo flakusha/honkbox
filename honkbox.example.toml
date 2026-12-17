@@ -143,6 +143,7 @@ api_key_env = "HONKBOX_API_KEY"   # NAME of the env var holding the bearer key
 # Used for provider=model_scope downloads when the request omits `token_env`.
 # Optional: public repos need no credential (private repos only).
 # modelscope_token_env = "MODELSCOPE_TOKEN" # env override: HONKBOX_DOWNLOADS_MODELSCOPE_TOKEN_ENV
+# zenodo_token_env = "ZENODO_TOKEN" # env override: HONKBOX_DOWNLOADS_ZENODO_TOKEN_ENV
 
 [mesh]
 # enabled = false

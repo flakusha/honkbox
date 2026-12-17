@@ -372,3 +372,29 @@ fn modelscope_digest_and_size_extract_from_listing_entry() {
     );
     assert_eq!(modelscope_file_size(&serde_json::json!({})), None);
 }
+
+#[test]
+fn zenodo_file_entry_extracts_link_and_size_never_md5() {
+    let record = serde_json::json!({
+        "id": 1_234_567,
+        "files": [
+            {"key": "model.gguf", "size": 4096, "checksum": "md5:5d41402abc4b2a76b9719d911017c592", "links": {"self": "https://zenodo.org/api/records/1234567/files/model.gguf/content"}},
+            {"key": "sizeless.bin", "checksum": "md5:5d41402abc4b2a76b9719d911017c592", "links": {"self": "https://zenodo.org/api/records/1234567/files/sizeless.bin/content"}}
+        ]
+    });
+    assert_eq!(
+        zenodo_file_entry(&record, "model.gguf"),
+        Some((
+            "https://zenodo.org/api/records/1234567/files/model.gguf/content".to_owned(),
+            4096
+        ))
+    );
+    // Unknown key and sizeless entries never yield a fetch plan: the
+    // md5 checksum is deliberately not a digest this code enforces.
+    assert_eq!(zenodo_file_entry(&record, "nope.gguf"), None);
+    assert_eq!(zenodo_file_entry(&record, "sizeless.bin"), None);
+    assert_eq!(
+        zenodo_file_entry(&serde_json::json!({}), "model.gguf"),
+        None
+    );
+}

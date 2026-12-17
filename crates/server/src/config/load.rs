@@ -333,6 +333,9 @@ pub fn load(
         std::env::var("HONKBOX_DOWNLOADS_MODELSCOPE_TOKEN_ENV")
             .ok()
             .as_deref(),
+        std::env::var("HONKBOX_DOWNLOADS_ZENODO_TOKEN_ENV")
+            .ok()
+            .as_deref(),
     )?;
     Ok(LoadedConfig {
         models,

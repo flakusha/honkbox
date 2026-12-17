@@ -532,6 +532,26 @@ pub(super) fn modelscope_file_digest(file: &serde_json::Value) -> Option<String>
 pub(super) fn modelscope_file_size(file: &serde_json::Value) -> Option<u64> {
     file.get("Size").and_then(serde_json::Value::as_u64)
 }
+
+/// Extract `(download_url, size)` for one file of a `Zenodo` record:
+/// the `files[]` entry whose `key` equals `wanted`; the download link
+/// is its `links.self`; `size` is required (a sizeless entry yields
+/// `None` and the caller refuses fail-closed). The published per-file
+/// `checksum` (`md5:<hex>`) is deliberately NOT returned: honkbox
+/// verifies sha256 only (research §1.5), so a caller `expected_sha256`
+/// remains the only enforced digest for this provider — the same
+/// precedent as `polyhaven_leaf`.
+#[must_use]
+pub(super) fn zenodo_file_entry(record: &serde_json::Value, wanted: &str) -> Option<(String, u64)> {
+    let entry = record
+        .get("files")?
+        .as_array()?
+        .iter()
+        .find(|f| f.get("key").and_then(serde_json::Value::as_str) == Some(wanted))?;
+    let url = entry.pointer("/links/self")?.as_str()?.to_owned();
+    let size = entry.get("size")?.as_u64()?;
+    Some((url, size))
+}
 /// Minimal glob matcher for `allow_patterns`/`ignore_patterns`: `*`
 /// matches any run (including `/`), `?` matches exactly one char.
 #[must_use]

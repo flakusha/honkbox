@@ -194,6 +194,7 @@ or export it in the process environment; the config stores the NAME only.
 | `[downloads] civitai_token_env` | `HONKBOX_DOWNLOADS_CIVITAI_TOKEN_ENV` | direct downloads whose URL host is `civitai.com` (or a subdomain) | `CIVITAI_TOKEN` |
 | `[downloads] github_token_env` | `HONKBOX_DOWNLOADS_GITHUB_TOKEN_ENV` | `provider = "github_release"` downloads | `GITHUB_TOKEN` |
 | `[downloads] modelscope_token_env` | `HONKBOX_DOWNLOADS_MODELSCOPE_TOKEN_ENV` | `provider = "model_scope"` downloads | `MODELSCOPE_TOKEN` |
+| `[downloads] zenodo_token_env` | `HONKBOX_DOWNLOADS_ZENODO_TOKEN_ENV` | `provider = "zenodo"` downloads | `ZENODO_TOKEN` |
 
 Example (`<data_dir>/honkbox.toml`):
 
@@ -203,6 +204,7 @@ hf_token_env = "HF_TOKEN"
 civitai_token_env = "CIVITAI_TOKEN"
 github_token_env = "GITHUB_TOKEN"
 modelscope_token_env = "MODELSCOPE_TOKEN"
+zenodo_token_env = "ZENODO_TOKEN"
 ```
 
 Then export the secrets in the server environment (values, not names):
@@ -212,6 +214,7 @@ export HF_TOKEN=hf_...        # Hugging Face token value
 export CIVITAI_TOKEN=...      # Civitai API token value
 export GITHUB_TOKEN=...       # GitHub token value (optional; see below)
 export MODELSCOPE_TOKEN=...   # ModelScope token value (optional; private repos only)
+export ZENODO_TOKEN=...       # Zenodo token value (optional; public records need none)
 ```
 
 `github_release` downloads (`POST /v1/downloads` with
@@ -230,6 +233,21 @@ and optional `revision: "<branch|tag|commit>"` — omitted uses the
 default branch) resolve the file through the ModelScope repo-files
 listing and enforce its published per-file sha256. Public repos need
 no credential; the token only enables private repositories. The
+bearer is host-scoped like every provider.
+
+`zenodo` downloads (`POST /v1/downloads` with
+`provider: "zenodo"`, `repo: "<record id or DOI>"`,
+`file: "<file key>"`) resolve the file through the Zenodo record API
+and enforce the listing `size`. The record id (or DOI —
+`10.5281/zenodo.<id>`, optionally a `doi.org` URL) IS the version pin;
+there is no `revision` option. **Digest caveat:** Zenodo records
+publish `md5:` checksums only, which are below honkbox's sha256
+verification vocabulary and are therefore **not enforced** — the same
+precedent as Poly Haven. A caller-supplied `expected_sha256` is still
+enforced exactly like other providers, and the landed digest is
+recorded as a locally computed sha256 with no source claimed
+(`digest_source` stays absent unless the caller supplied one).
+Public records need no credential; the token only widens access. The
 bearer is host-scoped like every provider.
 
 A per-request `token_env` still wins over the configured default. An unset

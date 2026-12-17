@@ -41,6 +41,10 @@ fn adapter_providers_fail_closed_on_unsupported_options() {
         (DownloadProvider::ModelScope, "path"),
         (DownloadProvider::ModelScope, "allow_patterns"),
         (DownloadProvider::ModelScope, "ignore_patterns"),
+        (DownloadProvider::Zenodo, "revision"),
+        (DownloadProvider::Zenodo, "path"),
+        (DownloadProvider::Zenodo, "allow_patterns"),
+        (DownloadProvider::Zenodo, "ignore_patterns"),
     ] {
         let err = provider_supports(provider, option).expect_err("refused");
         assert!(err.to_string().contains(option), "{provider:?} {option}");
@@ -65,8 +69,53 @@ fn adapter_providers_fail_closed_on_unsupported_options() {
     assert!(provider_supports(DownloadProvider::ModelScope, "token_env").is_ok());
     assert!(provider_supports(DownloadProvider::ModelScope, "token").is_ok());
     assert!(provider_supports(DownloadProvider::ModelScope, "expected_sha256").is_ok());
+    // `zenodo`: the record id/DOI in `repo` is the version pin, so
+    // `revision` refuses; credential/digest options ride the shared
+    // vocabulary (the published md5 is NOT enforced).
+    assert!(provider_supports(DownloadProvider::Zenodo, "token_env").is_ok());
+    assert!(provider_supports(DownloadProvider::Zenodo, "token").is_ok());
+    assert!(provider_supports(DownloadProvider::Zenodo, "expected_sha256").is_ok());
+    assert!(provider_supports(DownloadProvider::Zenodo, "dry_run").is_ok());
+    assert!(provider_supports(DownloadProvider::Zenodo, "resume").is_ok());
 }
 
+#[test]
+fn zenodo_record_shape_only() {
+    // Numeric record id and DOI forms resolve to the bare record id.
+    for (input, want) in [
+        ("1234567", "1234567"),
+        ("10.5281/zenodo.1234567", "1234567"),
+        ("https://doi.org/10.5281/zenodo.1234567", "1234567"),
+        ("http://doi.org/10.5281/zenodo.7654321", "7654321"),
+    ] {
+        assert_eq!(
+            validate_zenodo_record(Some(input)).expect("ok"),
+            want,
+            "{input:?}"
+        );
+    }
+    // Ambiguous or junk shapes refuse (payload-free error).
+    for bad in [
+        "",
+        "zenodo.1234567",
+        "10.5281/zenodo.",
+        "10.5281/zenodo.abc",
+        "10.1234/zenodo.1234567",
+        "1234567?x=1",
+        "abc",
+        "12 34",
+    ] {
+        assert_eq!(
+            validate_zenodo_record(Some(bad)),
+            Err(EnqueueError::InvalidSource),
+            "{bad:?} must be refused"
+        );
+    }
+    assert_eq!(
+        validate_zenodo_record(None),
+        Err(EnqueueError::InvalidSource)
+    );
+}
 #[test]
 fn modelscope_revision_shape_only() {
     // Default branch, a slash branch, a tag, and a full commit sha pass.

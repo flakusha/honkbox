@@ -18,7 +18,7 @@ use super::fetch::run_download;
 use super::options::{
     check_url_credentials, strip_query, validate_modelscope_revision, validate_options,
     validate_relative, validate_release_tag, validate_revision, validate_sha256, validate_token,
-    validate_token_env,
+    validate_token_env, validate_zenodo_record,
 };
 use super::prepare_gate;
 use super::sidecars::remove_sidecars;
@@ -108,6 +108,7 @@ impl DownloadManager {
             default_civitai_token_env: None,
             default_github_token_env: None,
             default_modelscope_token_env: None,
+            default_zenodo_token_env: None,
             #[cfg(test)]
             allow_non_public_hosts: false,
             #[cfg(test)]
@@ -118,6 +119,8 @@ impl DownloadManager {
             github_fixture_base: None,
             #[cfg(test)]
             modelscope_fixture_base: None,
+            #[cfg(test)]
+            zenodo_fixture_base: None,
         })
     }
 
@@ -130,11 +133,13 @@ impl DownloadManager {
         civitai_token_env: Option<String>,
         github_token_env: Option<String>,
         modelscope_token_env: Option<String>,
+        zenodo_token_env: Option<String>,
     ) -> Self {
         self.default_hf_token_env = hf_token_env;
         self.default_civitai_token_env = civitai_token_env;
         self.default_github_token_env = github_token_env;
         self.default_modelscope_token_env = modelscope_token_env;
+        self.default_zenodo_token_env = zenodo_token_env;
         self
     }
 
@@ -154,6 +159,7 @@ impl DownloadManager {
             DownloadProvider::Polyhaven | DownloadProvider::ComfyuiNode => None,
             DownloadProvider::GithubRelease => self.default_github_token_env.as_deref(),
             DownloadProvider::ModelScope => self.default_modelscope_token_env.as_deref(),
+            DownloadProvider::Zenodo => self.default_zenodo_token_env.as_deref(),
         }
     }
 
@@ -195,6 +201,13 @@ impl DownloadManager {
     #[allow(dead_code)]
     pub fn set_modelscope_fixture_base(&mut self, base: Option<String>) {
         self.modelscope_fixture_base = base;
+    }
+
+    /// `cfg(test)` only: point the `Zenodo` REST base at a local fixture.
+    #[cfg(test)]
+    #[allow(dead_code)]
+    pub fn set_zenodo_fixture_base(&mut self, base: Option<String>) {
+        self.zenodo_fixture_base = base;
     }
 
     /// The rescan signal, fired after every committed file; wire it to the
@@ -637,6 +650,21 @@ impl DownloadManager {
                     }
                     (file.to_owned(), local)
                 }
+                DownloadProvider::Zenodo => {
+                    // `repo` IS the numeric record id or DOI (validated
+                    // to the bare record id here; the metadata lookup
+                    // uses it verbatim). `file` is the flat record file
+                    // key (no path separators, like a release asset).
+                    let record = validate_zenodo_record(request.repo.as_deref())?;
+                    let file = request.file.as_deref().ok_or(EnqueueError::InvalidSource)?;
+                    if file.is_empty()
+                        || file.contains(['/', '\\', '?', '#'])
+                        || file.chars().any(char::is_control)
+                    {
+                        return Err(EnqueueError::BadFileName(file.to_owned()));
+                    }
+                    (record, file.to_owned())
+                }
                 // Adapter providers never reach this arm: `llama_server`
                 // was normalized to `hf`/`direct` above and `comfyui_node`
                 // resolved into its pre-staged plan earlier.
@@ -765,6 +793,31 @@ impl DownloadManager {
                         }
                     }
                 }
+                expected_size = info.size;
+                let redacted = strip_query(&url);
+                (url, redacted)
+            } else if provider == DownloadProvider::Zenodo {
+                // Same credential precedence as `github_release`:
+                // per-request VALUE, else the env value behind the
+                // `token_env` NAME; neither is stored anywhere. No
+                // source digest is enforced (records publish md5
+                // only, below the sha256 vocabulary — Poly Haven
+                // precedent); a caller `expected_sha256` still applies
+                // via `expected`/`digest_source` above.
+                let token_val = token.clone().or_else(|| {
+                    token_env
+                        .as_deref()
+                        .and_then(super::state::resolve_token_env)
+                });
+                let (info, url) = zenodo_file_info(
+                    &self.client,
+                    &self.zenodo_base(),
+                    &repo_path,
+                    &local,
+                    token_val,
+                )
+                .await?;
+                check_url_credentials(&url)?;
                 expected_size = info.size;
                 let redacted = strip_query(&url);
                 (url, redacted)
@@ -1506,6 +1559,56 @@ async fn modelscope_file_info(
         SiblingInfo {
             sha256: adapters::modelscope_file_digest(entry),
             size: adapters::modelscope_file_size(entry),
+        },
+        download_url,
+    ))
+}
+/// Resolve one `Zenodo` file: `GET {base}/api/records/{record}` and
+/// pick the `files[]` entry whose `key` equals `file` (see
+/// `adapters::zenodo_file_entry`); the entry's `links.self` is the
+/// download URL and its `size` is enforced. Mirrors
+/// `modelscope_file_info` fail-closed handling: unavailable metadata,
+/// an unknown record/file, or a sizeless entry FAILS the plan — unlike
+/// HF there is no derivable fallback URL. The published per-file
+/// `checksum` is `md5:` only and is not enforced (sha256-only
+/// vocabulary, Poly Haven precedent); a caller `expected_sha256`
+/// still applies. The record GET shape and `files[]` field names
+/// follow the documented REST surface (research §1.1).
+async fn zenodo_file_info(
+    client: &reqwest::Client,
+    base: &str,
+    record: &str,
+    file: &str,
+    token: Option<String>,
+) -> Result<(SiblingInfo, String), EnqueueError> {
+    let url = format!("{base}/api/records/{record}");
+    let mut request = client.get(&url).timeout(METADATA_TIMEOUT);
+    if let Some(token) = token {
+        request = request.bearer_auth(token);
+    }
+    let response = request
+        .send()
+        .await
+        .map_err(|err| EnqueueError::Metadata(format!("Zenodo metadata lookup failed: {err}")))?;
+    if !response.status().is_success() {
+        return Err(EnqueueError::Metadata(format!(
+            "Zenodo metadata lookup failed: HTTP {}",
+            response.status()
+        )));
+    }
+    let body: serde_json::Value = response
+        .json()
+        .await
+        .map_err(|err| EnqueueError::Metadata(format!("Zenodo metadata decode failed: {err}")))?;
+    let (download_url, size) = adapters::zenodo_file_entry(&body, file).ok_or_else(|| {
+        EnqueueError::Metadata(format!(
+            "Zenodo record {record} publishes no usable file named {file}"
+        ))
+    })?;
+    Ok((
+        SiblingInfo {
+            sha256: None,
+            size: Some(size),
         },
         download_url,
     ))

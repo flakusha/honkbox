@@ -22,6 +22,11 @@ pub struct DownloadsConfig {
     /// downloads when a request omits `token_env`. Optional: public
     /// repos need no credential; the token only enables private repos.
     pub modelscope_token_env: Option<String>,
+    /// Env-var NAME holding the `Zenodo` token used for `zenodo`
+    /// downloads when a request omits `token_env`. Optional: public
+    /// records need no credential; the token only widens access
+    /// (restricted records / authenticated rate limits).
+    pub zenodo_token_env: Option<String>,
 }
 
 /// Resolve `[downloads]` token env-var names: file values, then env overrides.
@@ -33,6 +38,7 @@ pub(super) fn downloads_settings(
     civitai_env: Option<&str>,
     github_env: Option<&str>,
     modelscope_env: Option<&str>,
+    zenodo_env: Option<&str>,
 ) -> Result<DownloadsConfig, String> {
     let mut cfg = DownloadsConfig {
         hf_token_env: clean_name(file.hf_token_env.as_deref(), "[downloads] hf_token_env")?,
@@ -48,6 +54,10 @@ pub(super) fn downloads_settings(
             file.modelscope_token_env.as_deref(),
             "[downloads] modelscope_token_env",
         )?,
+        zenodo_token_env: clean_name(
+            file.zenodo_token_env.as_deref(),
+            "[downloads] zenodo_token_env",
+        )?,
     };
     if let Some(v) = clean_name(hf_env, "HONKBOX_DOWNLOADS_HF_TOKEN_ENV")? {
         cfg.hf_token_env = Some(v);
@@ -60,6 +70,9 @@ pub(super) fn downloads_settings(
     }
     if let Some(v) = clean_name(modelscope_env, "HONKBOX_DOWNLOADS_MODELSCOPE_TOKEN_ENV")? {
         cfg.modelscope_token_env = Some(v);
+    }
+    if let Some(v) = clean_name(zenodo_env, "HONKBOX_DOWNLOADS_ZENODO_TOKEN_ENV")? {
+        cfg.zenodo_token_env = Some(v);
     }
     Ok(cfg)
 }

@@ -79,6 +79,13 @@ pub enum DownloadProvider {
     /// branch). Single file only - no tree plans. Public repos need no
     /// credential; a token is optional (private repos).
     ModelScope,
+    /// `Zenodo` record download (numeric record id or DOI in `repo` +
+    /// flat file key in `file`). Single file only - no tree plans, no
+    /// `revision` (the record id/DOI is the version pin). Records
+    /// publish md5 checksums only, below the sha256 vocabulary, so no
+    /// source digest is enforced; a caller `expected_sha256` still
+    /// applies. Public records need no credential; a token is optional.
+    Zenodo,
 }
 
 /// Why a download reached `failed` (operator-visible taxonomy; additive).

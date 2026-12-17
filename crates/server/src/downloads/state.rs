@@ -39,6 +39,10 @@ pub(super) const GITHUB_API_BASE: &str = "https://api.github.com/repos";
 /// and files resolve at `{base}/models/.../resolve/...` (one fixture
 /// base serves both in tests, like the HF fixture base).
 pub(super) const MODELSCOPE_BASE: &str = "https://www.modelscope.cn";
+/// `Zenodo` REST base: record metadata lives at `{base}/api/records/{id}`
+/// and file downloads ride the record's `links.self` URL (absolute).
+/// One fixture base serves metadata in tests (like the other providers).
+pub(super) const ZENODO_BASE: &str = "https://zenodo.org";
 /// Per-request timeout for the (small) HF metadata lookup only; body
 /// transfers are unbounded — a 40 GiB pull must not die on a timer.
 pub(super) const METADATA_TIMEOUT: Duration = Duration::from_secs(30);
@@ -420,6 +424,8 @@ pub struct DownloadManager {
     /// Default env-var NAME for `GitHub` download auth (`[downloads] github_token_env`).
     pub(super) default_github_token_env: Option<String>,
     pub(super) default_modelscope_token_env: Option<String>,
+    /// Default env-var NAME for `Zenodo` download auth (`[downloads] zenodo_token_env`).
+    pub(super) default_zenodo_token_env: Option<String>,
     /// `cfg(test)` only: local HTTP fixtures use loopback, which production
     /// validation rejects. Set by `new_for_fixture`; absent from the binary.
     #[cfg(test)]
@@ -440,6 +446,10 @@ pub struct DownloadManager {
     /// (metadata + resolve) so provider flows run against a local fixture.
     #[cfg(test)]
     pub(super) modelscope_fixture_base: Option<String>,
+    /// `cfg(test)` only: loopback override for the `Zenodo` REST base
+    /// so record metadata can run against a local fixture.
+    #[cfg(test)]
+    pub(super) zenodo_fixture_base: Option<String>,
 }
 
 impl DownloadManager {
@@ -497,6 +507,17 @@ impl DownloadManager {
             return base.clone();
         }
         MODELSCOPE_BASE.to_owned()
+    }
+
+    /// `Zenodo` REST base; tests point it at a loopback fixture.
+    #[must_use]
+    #[allow(clippy::unused_self)] // self read only under cfg(test) (zenodo_fixture_base)
+    pub(super) fn zenodo_base(&self) -> String {
+        #[cfg(test)]
+        if let Some(base) = &self.zenodo_fixture_base {
+            return base.clone();
+        }
+        ZENODO_BASE.to_owned()
     }
 
     /// Destinations owned by live legacy `.part` downloads (the key of the

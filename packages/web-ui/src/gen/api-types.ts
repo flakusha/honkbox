@@ -2182,7 +2182,8 @@ export type DownloadProvider =
   | "llama_server"
   | "polyhaven"
   | "github_release"
-  | "model_scope";
+  | "model_scope"
+  | "zenodo";
 export type DownloadFailureClass =
   | "checksum_mismatch"
   | "disk_full"

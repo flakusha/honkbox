@@ -101,6 +101,16 @@ pub(crate) fn provider_supports(
                 | "dry_run"
                 | "resume"
         ),
+        // Single record file: `repo` IS the numeric record id or DOI
+        // (the version pin lives there; `revision` is refused rather
+        // than guessed between concept/version semantics); `file` is
+        // the flat file key. The published md5 checksum is below the
+        // sha256 vocabulary (not enforced, like Poly Haven); a caller
+        // `expected_sha256` is still enforced.
+        DownloadProvider::Zenodo => matches!(
+            option,
+            "destination_root" | "token_env" | "token" | "expected_sha256" | "dry_run" | "resume"
+        ),
     };
     if supported {
         Ok(())
@@ -220,6 +230,33 @@ pub(crate) fn validate_modelscope_revision(
         Ok(Some(revision.to_owned()))
     } else {
         Err(EnqueueError::BadRevision(revision.to_owned()))
+    }
+}
+/// A `Zenodo` record selector (`zenodo` repo): a numeric record id,
+/// or a Zenodo DOI (`10.5281/zenodo.<id>`, optionally as a `doi.org`
+/// URL). The DOI suffix IS the numeric record id (version DOIs) or
+/// concept record id (concept DOIs); either way it addresses the same
+/// record GET. Ambiguous shapes (bare `zenodo.<id>` suffixes, other
+/// DOI prefixes, query/fragment junk) refuse rather than guess.
+///
+/// # Errors
+/// [`EnqueueError::InvalidSource`] for any non-conforming value (the
+/// payload-free variant: the error never echoes the input).
+pub(crate) fn validate_zenodo_record(repo: Option<&str>) -> Result<String, EnqueueError> {
+    let Some(repo) = repo else {
+        return Err(EnqueueError::InvalidSource);
+    };
+    let trimmed = repo.trim();
+    let bare = trimmed
+        .strip_prefix("https://doi.org/")
+        .or_else(|| trimmed.strip_prefix("http://doi.org/"))
+        .unwrap_or(trimmed);
+    let digits = bare.strip_prefix("10.5281/zenodo.").unwrap_or(bare);
+    let ok = !digits.is_empty() && digits.len() <= 20 && digits.bytes().all(|b| b.is_ascii_digit());
+    if ok {
+        Ok(digits.to_owned())
+    } else {
+        Err(EnqueueError::InvalidSource)
     }
 }
 /// `expected_sha256` must be exactly 64 lowercase hex characters.

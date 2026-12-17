@@ -212,6 +212,17 @@ pub(crate) fn download_capability() -> DownloadCapability {
                 DownloadIntegrity::Digest,
                 true,
             ),
+            // `zenodo`: record files publish md5 checksums only, below
+            // the sha256 verification vocabulary, so integrity is
+            // `none` unless the caller supplies `expected_sha256` (the
+            // listing `size` is enforced either way); resume rides the
+            // same `.part` + `If-Range` path as `polyhaven`.
+            row(
+                DownloadProvider::Zenodo,
+                true,
+                DownloadIntegrity::None,
+                true,
+            ),
             row(
                 DownloadProvider::LlamaServer,
                 false,
