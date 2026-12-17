@@ -10,12 +10,13 @@ import {
 } from "./vendor-patch-bytes";
 
 // Regression for the patch step of scripts/vendor-patches.ts: the raw patch
-// bytes go to `git apply` first and an LF-normalized copy is only the
-// fallback. `1200-audio-cpp-sys-lib-source-selector.patch` is stored with CRLF
+// bytes go to `git apply` first and a copy with the other line ending is only
+// the fallback. `1200-audio-cpp-sys-lib-source-selector.patch` is stored with CRLF
 // because its target (the crates.io audio-cpp-sys tarball) ships CRLF sources;
 // normalizing every CR-bearing patch made each fresh `sync` fail at
-// `build.rs:8`. Each case owns a throwaway git repo under `.tmp/`; no network,
-// no vendor tree.
+// `build.rs:8`. The mirror case (audio-cpp-sys 0.9.0's `build.rs` ships CRLF
+// while the 1220/1230 patches are LF) falls back to a CRLF-normalized copy.
+// Each case owns a throwaway git repo under `.tmp/`; no network, no vendor tree.
 
 const SCRATCH = join(import.meta.dir, "..", ".tmp");
 const TARGET = "vendor/crate/build.rs";
@@ -115,12 +116,16 @@ function withFixture(target: Buffer, run: (fixture: Fixture) => void): void {
   }
 }
 
-test("raw bytes are the only candidate unless the patch carries CR", () => {
+test("raw plus the opposite-ending copy: LF-only bytes gain a CRLF twin, CR-bearing an LF one", () => {
   const plain = Buffer.from("a\nb\n");
-  expect(patchCandidates(plain)).toEqual({ raw: plain });
-
   const carriage = Buffer.from("a\r\nb\r\n");
-  expect(patchCandidates(carriage)).toEqual({ raw: carriage, lf: plain });
+  const lfOnly = patchCandidates(plain);
+  expect(lfOnly).toEqual({ raw: plain, crlf: carriage });
+  expect(lfOnly.lf).toBeUndefined();
+
+  const crBearing = patchCandidates(carriage);
+  expect(crBearing).toEqual({ raw: carriage, lf: plain });
+  expect(crBearing.crlf).toBeUndefined();
 });
 
 test("CRLF patch on CRLF target bytes applies byte-exact and probes as applied", () => {
@@ -163,11 +168,13 @@ test("both candidates refused: raw error, one fallback note, target untouched", 
   });
 });
 
-test("a patch without CR gets no fallback and no note", () => {
-  withFixture(TARGET_CRLF, ({ apply }) => {
-    const result = applyPatchBytes(apply, PATCH_LF);
-    expect(result.rc).not.toBe(0);
-    expect(result.err).not.toContain("LF-normalized");
-    expect(apply.attempts).toEqual([PATCH_LF]);
+test("LF patch on a CRLF target falls back to the CRLF-normalized copy", () => {
+  withFixture(TARGET_CRLF, ({ target, apply, probe }) => {
+    expect(applyPatchBytes(apply, PATCH_LF).rc).toBe(0);
+    expect(readFileSync(target).equals(PATCHED_CRLF)).toBe(true);
+    expect(apply.attempts).toEqual([PATCH_LF, PATCH_CRLF]);
+    // The already-applied probe makes the same choice.
+    expect(applyPatchBytes(probe, PATCH_LF).rc).toBe(0);
+    expect(probe.attempts).toEqual([PATCH_LF, PATCH_CRLF]);
   });
 });
