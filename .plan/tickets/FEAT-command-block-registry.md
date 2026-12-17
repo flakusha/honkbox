@@ -76,10 +76,10 @@ Finalization commands:
 - `cargo test --locked -p honkbox-server --test blocks`
 - `cargo test --locked -p honkbox-server --test command_plan`
 - `cargo clippy --workspace --all-targets -- -D warnings`
-- `bun run codegen` and `bun run codegen:check`
+- `cargo test --locked -p honkbox-api-types` and `bun scripts/codegen-openapi-check.ts` (regenerate `packages/web-ui/src/gen/`), then `bun run codegen:check`
 
 Known risks:
-- Code and tests are UNRUN; `packages/web-ui/src/gen/` requires `bun run codegen` at finalization for `BlockAvailability` and the optional `availability` field on `BlockDescriptor`/`ScenarioDescriptor`.
+- Code and tests are UNRUN; `packages/web-ui/src/gen/` requires `cargo test --locked -p honkbox-api-types` and `bun scripts/codegen-openapi-check.ts` at finalization for `BlockAvailability` and the optional `availability` field on `BlockDescriptor`/`ScenarioDescriptor` (drift-gated by `bun run codegen:check`).
 - `BlockDescriptor::sha256` changes for `image.generate@1` and `image.edit@1` because `requirements` is now canonically sorted (`artifact_store`, `sd_pipeline`); any external pinned digest must recompute from canonical JSON.
 
 ## Remaining

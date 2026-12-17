@@ -76,10 +76,10 @@ Finalization commands:
 - `cargo test --locked -p honkbox-server --test job_content`
 - `cargo test --locked -p honkbox-server --test capabilities`
 - `cargo clippy --workspace --all-targets -- -D warnings`
-- `bun run codegen` and `bun run codegen:check`
+- `cargo test --locked -p honkbox-api-types` and `bun scripts/codegen-openapi-check.ts` (regenerate `packages/web-ui/src/gen/`), then `bun run codegen:check`
 
 Known risks:
-- Code and tests are UNRUN; `packages/web-ui/src/gen/` requires `bun run codegen` at finalization for `CommandStageRecord` and additive fields on `CommandRequest`/`CommandStage`/`CommandResponse`/`JobEvent`.
+- Code and tests are UNRUN; `packages/web-ui/src/gen/` requires `cargo test --locked -p honkbox-api-types` and `bun scripts/codegen-openapi-check.ts` at finalization for `CommandStageRecord` and additive fields on `CommandRequest`/`CommandStage`/`CommandResponse`/`JobEvent` (drift-gated by `bun run codegen:check`).
 - `image.refine@1` stays `verification.state = registered` (honest) until its stub conformance test runs at finalization.
 
 git issue: 99b738b
