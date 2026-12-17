@@ -448,7 +448,7 @@ pub(crate) static TOKEN_ENV_OVERRIDES: Mutex<Option<HashMap<String, String>>> = 
 /// Resolve the credential VALUE behind a `token_env` NAME at fetch time
 /// (the only place the value is ever read; it is never stored, logged or
 /// echoed). Real process env wins; the XDG-state env file is the fallback.
-/// Missing value → `None` → fetch-time `invalid_request`.
+/// Missing or empty/whitespace value → `None` → fetch-time `invalid_request`.
 pub(crate) fn resolve_token_env(name: &str) -> Option<String> {
     #[cfg(test)]
     if let Some(map) = TOKEN_ENV_OVERRIDES
@@ -457,9 +457,20 @@ pub(crate) fn resolve_token_env(name: &str) -> Option<String> {
         .as_ref()
         .and_then(|map| map.get(name).cloned())
     {
-        return Some(map);
+        let v = map.trim();
+        return if v.is_empty() {
+            None
+        } else {
+            Some(v.to_owned())
+        };
     }
-    crate::config::get(name)
+    let v = crate::config::get(name)?;
+    let v = v.trim();
+    if v.is_empty() {
+        None
+    } else {
+        Some(v.to_owned())
+    }
 }
 
 /// Outcome of one fetch attempt.
@@ -507,5 +518,37 @@ impl Outcome {
             keep_part: true,
             failure_class,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use super::{TOKEN_ENV_OVERRIDES, resolve_token_env};
+
+    struct OverrideGuard;
+    impl Drop for OverrideGuard {
+        fn drop(&mut self) {
+            *TOKEN_ENV_OVERRIDES
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        }
+    }
+
+    #[test]
+    fn resolve_token_env_rejects_empty_or_whitespace() {
+        let _guard = OverrideGuard;
+        *TOKEN_ENV_OVERRIDES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(HashMap::from([
+            ("EMPTY".to_owned(), String::new()),
+            ("BLANK".to_owned(), "   \t  ".to_owned()),
+            ("GOOD".to_owned(), "  token123  ".to_owned()),
+        ]));
+        assert_eq!(resolve_token_env("EMPTY"), None);
+        assert_eq!(resolve_token_env("BLANK"), None);
+        assert_eq!(resolve_token_env("MISSING"), None);
+        assert_eq!(resolve_token_env("GOOD").as_deref(), Some("token123"));
     }
 }
