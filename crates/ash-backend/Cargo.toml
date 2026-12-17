@@ -76,7 +76,7 @@ sha2 = { workspace = true }
 honkbox-residency = { workspace = true, optional = true }
 honkbox-sd-core = { workspace = true, optional = true }
 honkbox-llm-worker = { path = "../llm-worker", optional = true }
-honkbox-audio-worker = { path = "../audio-worker", optional = true }
+honkbox-audio-worker = { path = "../audio-worker", default-features = false, optional = true }
 
 [dev-dependencies]
 honkbox-residency = { workspace = true }

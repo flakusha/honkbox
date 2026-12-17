@@ -77,7 +77,6 @@ pub struct EmbeddedUi;
 #[openapi(
     paths(
         health,
-        get_version,
         get_capabilities,
         get_models,
         get_models_fit,
@@ -92,6 +91,8 @@ pub struct EmbeddedUi;
         get_memory,
         openapi_json,
         metrics_endpoint,
+        crate::routes::docs::docs_index,
+        crate::routes::docs::docs_file,
         get_status_warnings,
         post_chat,
         post_chat_stream,

@@ -1,4 +1,3 @@
-import { readdirSync } from "node:fs";
 import { scanMountedRoutes } from "./openapi-route-scan";
 
 // Regenerates packages/web-ui/src/gen/openapi.json from the server's
@@ -39,13 +38,31 @@ console.log(`wrote ${out}`);
 // `git diff --exit-code` drift gate above cannot see this class — a route
 // missing from the `#[openapi(paths(...))]` list regenerates identically every
 // time, so the served reference just silently loses the endpoint.
-// Production routes are mounted in salvo_routes/*.rs; the codegen JSON
-// exposes only a subset, so read the router builders themselves.
-const salvoDir = "crates/server/src/salvo_routes";
+// Production routes are mounted by `salvo_app.rs`; the codegen JSON exposes
+// only a subset, so read the router builders themselves. Derive the list from
+// the mounts so a router outside `salvo_routes/` (e.g. `routes/docs.rs`)
+// cannot silently escape coverage.
+const appSource = await Bun.file("crates/server/src/salvo_app.rs").text();
+const routerFiles = new Set<string>();
+for (
+  const mount of appSource.matchAll(
+    /\.push\(((?:crate::)?(?:salvo_routes|routes))::(\w+)::router\(\)\)/g,
+  )
+) {
+  const prefix = mount[1] as string;
+  const module = mount[2] as string;
+  routerFiles.add(
+    prefix.startsWith("crate::")
+      ? `crates/server/src/routes/${module}.rs`
+      : `crates/server/src/salvo_routes/${module}.rs`,
+  );
+}
+if (routerFiles.size === 0) {
+  console.error("honkbox codegen: no mounted routers found in salvo_app.rs");
+  process.exit(1);
+}
 const salvoSources = await Promise.all(
-  readdirSync(salvoDir)
-    .filter((name) => name.endsWith(".rs"))
-    .map((name) => Bun.file(`${salvoDir}/${name}`).text()),
+  [...routerFiles].map((file) => Bun.file(file).text()),
 );
 
 // Const-mounted paths (`Router::with_path(crate::…::CONST)`) are invisible to

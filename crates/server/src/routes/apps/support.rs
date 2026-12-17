@@ -40,54 +40,8 @@ pub(crate) fn named_501(what: &str, reason: &str) -> Response {
     )
 }
 
-/// Admin scope check, layered on top of the router's bearer gate. Scoped keys
-/// need `admin` for every app verb; the legacy single-key mode is unchanged.
 pub(crate) fn app_error(error: AppError) -> Response {
     text_response(error.status, error.message)
-}
-
-pub(crate) fn require_admin(headers: &HeaderMap) -> Option<Response> {
-    let (enabled, scopes) = super::super::runtime_config::scope_facts();
-    require_admin_with_scopes(headers, enabled, &scopes)
-}
-
-/// Pure scope check behind `require_admin`: the legacy single-key mode
-/// (disabled or empty scopes) skips the admin requirement. Takes facts as
-/// args so tests never read the process-global snapshot.
-pub(crate) fn require_admin_with_scopes(
-    headers: &HeaderMap,
-    enabled: bool,
-    scopes: &[(String, Vec<String>)],
-) -> Option<Response> {
-    if !enabled || scopes.is_empty() {
-        return None;
-    }
-    let presented = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| {
-            value
-                .strip_prefix("Bearer ")
-                .or_else(|| value.strip_prefix("bearer "))
-        })
-        .map(str::trim);
-    let allowed = scopes.iter().any(|(name, granted)| {
-        granted.iter().any(|scope| scope == "admin")
-            && std::env::var(name)
-                .ok()
-                .filter(|key| !key.is_empty())
-                .is_some_and(|key| {
-                    presented.is_some_and(|value| {
-                        super::super::middleware::constant_time_eq(value.as_bytes(), key.as_bytes())
-                    })
-                })
-    });
-    (!allowed).then(|| {
-        text_response(
-            StatusCode::FORBIDDEN,
-            "Missing required scope: admin".to_owned(),
-        )
-    })
 }
 pub(crate) fn comfy_unavailable() -> Response {
     named_501("comfyui", "no probed ready app")

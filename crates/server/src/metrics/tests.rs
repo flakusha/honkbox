@@ -36,6 +36,17 @@ fn route_label_templates_slashed_catalog_ids() {
     );
 }
 
+/// `/v1/docs` is the browse index and its tail wildcard serves nested
+/// markdown paths: both keep their own label, never `"other"`.
+#[test]
+fn route_label_templates_docs_paths() {
+    assert_eq!(route_label("/v1/docs"), "/v1/docs");
+    assert_eq!(
+        route_label("/v1/docs/guide/configuration.md"),
+        "/v1/docs/{**path}"
+    );
+}
+
 /// Numeric tail of the first exposition line with the given prefix.
 fn series_value(body: &str, prefix: &str) -> u64 {
     body.lines()
@@ -388,7 +399,7 @@ const EXPECTED_FAMILIES: [&str; 30] = [
 
 /// Independent copy of the closed route vocabulary: drift in `ROUTES` must
 /// fail this golden, not silently update it.
-const EXPECTED_ROUTES: [&str; 96] = [
+const EXPECTED_ROUTES: [&str; 98] = [
     "/health",
     "/api/version",
     "/v1/openapi.json",
@@ -492,6 +503,9 @@ const EXPECTED_ROUTES: [&str; 96] = [
     "/v1/content-urls",
     // apps_ui
     "/comfyui/start",
+    // docs
+    "/v1/docs",
+    "/v1/docs/{**path}",
 ];
 const EXPECTED_CODES: [&str; 11] = [
     "200", "400", "401", "403", "404", "409", "413", "415", "429", "500", "503",

@@ -65,24 +65,6 @@
         }
       }
     },
-    "/api/version": {
-      "get": {
-        "summary": "Binary name + version.",
-        "operationId": "honkbox.salvo_version.get_version",
-        "responses": {
-          "200": {
-            "description": "Binary name and version",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/honkbox.salvo_version.Version"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/comfyui/history/{id}": {
       "get": {
         "tags": [],
@@ -1474,6 +1456,54 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/v1/docs": {
+      "get": {
+        "tags": [
+          "crate::routes::docs"
+        ],
+        "summary": "`GET /v1/docs`: every markdown file under the docs root.",
+        "operationId": "docs_index",
+        "responses": {
+          "200": {
+            "description": "Every markdown file under the docs root, sorted by relative path",
+            "content": {
+              "application/json": {}
+            }
+          }
+        }
+      }
+    },
+    "/v1/docs/{path}": {
+      "get": {
+        "tags": [
+          "crate::routes::docs"
+        ],
+        "summary": "`GET /v1/docs/{**path}`: the raw markdown bytes of one file.",
+        "operationId": "docs_file",
+        "parameters": [
+          {
+            "name": "path",
+            "in": "path",
+            "description": "Markdown file path relative to the docs root",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Raw markdown bytes",
+            "content": {
+              "text/markdown": {}
+            }
+          },
+          "404": {
+            "description": "Not a markdown file under the docs root"
           }
         }
       }
@@ -4229,6 +4259,24 @@
           },
           "500": {
             "description": "Transcription failed"
+          }
+        }
+      }
+    },
+    "/api/version": {
+      "get": {
+        "summary": "Binary name + version.",
+        "operationId": "honkbox.salvo_version.get_version",
+        "responses": {
+          "200": {
+            "description": "Binary name and version",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/honkbox.salvo_version.Version"
+                }
+              }
+            }
           }
         }
       }

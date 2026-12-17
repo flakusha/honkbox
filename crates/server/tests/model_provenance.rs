@@ -464,6 +464,17 @@ async fn salvo_bearer_negative_auth() {
         )
         .await;
     assert_eq!(ok.status, StatusCode::OK);
+    // The env key stays admin on the lifecycle verb the middleware owns:
+    // provenance refresh passes the gate (the handler owns the reply).
+    let refresh = server
+        .request(
+            client
+                .post(server.url("/v1/catalog/provenance/refresh"))
+                .header("Authorization", "Bearer prov-secret"),
+        )
+        .await;
+    assert_ne!(refresh.status, StatusCode::UNAUTHORIZED);
+    assert_ne!(refresh.status, StatusCode::FORBIDDEN);
     server.shutdown().await;
 }
 
@@ -873,6 +884,17 @@ async fn salvo_jwt_negative_auth_matrix() {
         .await,
         StatusCode::FORBIDDEN
     );
+    // Provenance refresh is an admin verb: a write token is refused 403.
+    assert_eq!(
+        req(
+            &server,
+            reqwest::Method::POST,
+            "/v1/catalog/provenance/refresh",
+            Some(&read_only)
+        )
+        .await,
+        StatusCode::FORBIDDEN
+    );
     assert_eq!(
         req(
             &server,
@@ -923,6 +945,17 @@ async fn salvo_jwt_negative_auth_matrix() {
     .await;
     assert_ne!(delete, StatusCode::UNAUTHORIZED);
     assert_ne!(delete, StatusCode::FORBIDDEN);
+    // The admin token also passes provenance refresh (the removed handler
+    // re-check used to 403 every JWT bearer here).
+    let refresh = req(
+        &server,
+        reqwest::Method::POST,
+        "/v1/catalog/provenance/refresh",
+        Some(&full),
+    )
+    .await;
+    assert_ne!(refresh, StatusCode::UNAUTHORIZED);
+    assert_ne!(refresh, StatusCode::FORBIDDEN);
     routes::set_env_var(SECRET_ENV, None);
     server.shutdown().await;
 }

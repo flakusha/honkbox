@@ -701,3 +701,81 @@ async fn configured_but_stopped_comfyui_app_is_named_501() {
     set_manager_for_tests(None);
     set_env_var(KEY_ENV, None);
 }
+
+async fn post_app(server: &TestServer, path: &str, auth: &str) -> listener::ResponseEnvelope {
+    server
+        .request(
+            TestServer::client()
+                .post(server.url(path))
+                .header("Authorization", auth),
+        )
+        .await
+}
+
+/// The admin gate on app start/stop (and the `/comfyui/start` alias) is the
+/// router's, so a JWT bearer with the `admin` scope passes exactly like the
+/// env key; a non-admin JWT gets the middleware's named 403 envelope.
+#[tokio::test]
+async fn app_admin_routes_accept_jwt_admin_and_reject_non_admin() {
+    const KEY_ENV: &str = "HONKBOX_TEST_APPS_KEY";
+    const JWT_ENV: &str = "HONKBOX_TEST_APPS_JWT_SECRET";
+    let _slot_serial = SLOT_LOCK.lock().await;
+    set_env_var(KEY_ENV, Some("test-apps-key"));
+    set_env_var(JWT_ENV, Some("apps-jwt-secret"));
+    let manager = Arc::new(
+        ManagedAppManager::new(ManagedAppsConfig::default(), None, "http://127.0.0.1:8188")
+            .unwrap(),
+    );
+    set_manager_for_tests(Some(Arc::clone(&manager)));
+    let mut config = test_app_config();
+    config.auth.jwt = crate::config::JwtConfig {
+        secret_env: Some(JWT_ENV.to_owned()),
+        ..crate::config::JwtConfig::default()
+    };
+    let server = TestServer::start(salvo_app::router(&Arc::new(config))).await;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let token = |scope: &str| {
+        jsonwebtoken::encode(
+            &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
+            &serde_json::json!({"exp": now + 3600, "scope": scope}),
+            &jsonwebtoken::EncodingKey::from_secret(b"apps-jwt-secret"),
+        )
+        .unwrap()
+    };
+    let admin = token("admin");
+    let rw = token("read write");
+    let paths = [
+        "/v1/apps/comfyui/start",
+        "/v1/apps/comfyui/stop",
+        "/comfyui/start",
+    ];
+    // JWT admin passes the gate; the handler answers its usual branch.
+    for path in paths {
+        let response = post_app(&server, path, &format!("Bearer {admin}")).await;
+        assert_ne!(response.status, StatusCode::UNAUTHORIZED, "{path}");
+        assert_ne!(response.status, StatusCode::FORBIDDEN, "{path}");
+    }
+    // Non-admin JWT: the same named 403 envelope the middleware renders.
+    for path in paths {
+        let response = post_app(&server, path, &format!("Bearer {rw}")).await;
+        assert_eq!(response.status, StatusCode::FORBIDDEN, "{path}");
+        let body = response.text();
+        assert!(
+            body.contains("insufficient_scope") && body.contains("admin"),
+            "{path}: {body}"
+        );
+    }
+    // The env key keeps working (the JWT arm is additive).
+    for path in paths {
+        let response = post_app(&server, path, "Bearer test-apps-key").await;
+        assert_ne!(response.status, StatusCode::UNAUTHORIZED, "{path}");
+        assert_ne!(response.status, StatusCode::FORBIDDEN, "{path}");
+    }
+    server.shutdown().await;
+    set_manager_for_tests(None);
+    set_env_var(KEY_ENV, None);
+    set_env_var(JWT_ENV, None);
+}

@@ -93,8 +93,8 @@ pub(crate) async fn get_app(id: String) -> Response {
         (status = 501, description = "App not enabled or unsupported platform")
     )
 )]
-pub(crate) async fn post_app_start(headers: HeaderMap, id: String) -> Response {
-    start_managed_app(&headers, &id, "managed apps").await
+pub(crate) async fn post_app_start(_headers: HeaderMap, id: String) -> Response {
+    start_managed_app(&id, "managed apps").await
 }
 
 /// Calling `/comfyui` starts `ComfyUI`, llama-swap style: convenience alias for
@@ -108,17 +108,14 @@ pub(crate) async fn post_app_start(headers: HeaderMap, id: String) -> Response {
         (status = 501, description = "App not enabled or unsupported platform")
     )
 )]
-pub(crate) async fn post_comfyui_start(headers: HeaderMap) -> Response {
-    start_managed_app(&headers, "comfyui", "comfyui").await
+pub(crate) async fn post_comfyui_start(_headers: HeaderMap) -> Response {
+    start_managed_app("comfyui", "comfyui").await
 }
 
-/// Shared start core: admin scope, then manager start, then status DTO.
+/// Shared start core: manager start, then status DTO.
 /// `what` names the surface in the honest-501 voice (`managed apps` on the
 /// admin route, `comfyui` on the alias).
-async fn start_managed_app(headers: &HeaderMap, id: &str, what: &str) -> Response {
-    if let Some(forbidden) = require_admin(headers) {
-        return forbidden;
-    }
+async fn start_managed_app(id: &str, what: &str) -> Response {
     let Some(manager) = manager() else {
         return named_501(what, "no manager installed");
     };
@@ -142,10 +139,7 @@ async fn start_managed_app(headers: &HeaderMap, id: &str, what: &str) -> Respons
         (status = 500, description = "Teardown timed out")
     )
 )]
-pub(crate) async fn post_app_stop(headers: HeaderMap, id: String) -> Response {
-    if let Some(forbidden) = require_admin(&headers) {
-        return forbidden;
-    }
+pub(crate) async fn post_app_stop(_headers: HeaderMap, id: String) -> Response {
     let Some(manager) = manager() else {
         return named_501("managed apps", "no manager installed");
     };

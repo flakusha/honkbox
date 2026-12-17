@@ -43,7 +43,7 @@ use honkbox_residency::{Capacities, Committed, ResourceSnapshot};
 /// Known route labels (bounded cardinality); parameterized control routes
 /// collapse to their template, everything else counts under `"other"` so
 /// arbitrary fallback paths cannot explode the series set.
-const ROUTES: [&str; 96] = [
+const ROUTES: [&str; 98] = [
     "/health",
     "/api/version",
     "/v1/openapi.json",
@@ -147,6 +147,9 @@ const ROUTES: [&str; 96] = [
     "/v1/content-urls",
     // apps_ui
     "/comfyui/start",
+    // docs
+    "/v1/docs",
+    "/v1/docs/{**path}",
 ];
 
 /// Status codes tracked verbatim; any other code counts under `"other"`.
@@ -573,6 +576,8 @@ fn template_route(path: &str) -> Option<&'static str> {
         })
     {
         Some("/v1/jobs/{id}/content/{name}")
+    } else if path.starts_with("/v1/docs/") {
+        Some("/v1/docs/{**path}")
     } else {
         None
     }

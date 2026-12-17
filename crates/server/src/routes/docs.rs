@@ -43,8 +43,17 @@ fn canonical_root() -> Option<PathBuf> {
 }
 
 /// `GET /v1/docs`: every markdown file under the docs root.
+#[utoipa::path(
+    get,
+    path = "/v1/docs",
+    responses((
+        status = 200,
+        description = "Every markdown file under the docs root, sorted by relative path",
+        content_type = "application/json"
+    ))
+)]
 #[salvo::handler]
-fn docs_index(res: &mut Response) {
+pub(crate) fn docs_index(res: &mut Response) {
     let entries = match canonical_root() {
         Some(root) => list_entries(&root),
         None => Vec::new(),
@@ -73,8 +82,23 @@ fn docs_index(res: &mut Response) {
 }
 
 /// `GET /v1/docs/{**path}`: the raw markdown bytes of one file.
+// The tail wildcard is documented as one OpenAPI path parameter (`{path}`);
+// its value may contain slashes.
+#[utoipa::path(
+    get,
+    path = "/v1/docs/{path}",
+    params(("path" = String, Path, description = "Markdown file path relative to the docs root")),
+    responses(
+        (
+            status = 200,
+            description = "Raw markdown bytes",
+            content_type = "text/markdown"
+        ),
+        (status = 404, description = "Not a markdown file under the docs root")
+    )
+)]
 #[salvo::handler]
-fn docs_file(req: &mut Request, res: &mut Response) {
+pub(crate) fn docs_file(req: &mut Request, res: &mut Response) {
     let Some(requested) = requested_path(req) else {
         *res = not_found();
         return;

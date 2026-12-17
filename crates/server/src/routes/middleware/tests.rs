@@ -49,6 +49,58 @@ fn destructive_model_verbs_require_admin() {
     assert_eq!(required_scope(&Method::POST, "/api/models/unload"), "admin");
     assert_eq!(required_scope(&Method::POST, "/v1/chat"), "write");
 }
+
+/// App lifecycle and provenance refresh are admin verbs: a read/write key
+/// must never start, stop, or refresh.
+#[test]
+fn app_lifecycle_and_provenance_refresh_require_admin() {
+    for path in [
+        "/v1/apps/comfyui/start",
+        "/v1/apps/llama/stop",
+        "/comfyui/start",
+        "/v1/catalog/provenance/refresh",
+    ] {
+        assert_eq!(required_scope(&Method::POST, path), "admin", "{path}");
+    }
+    // The plain app read stays a read; an unrelated app write stays a write.
+    assert_eq!(required_scope(&Method::GET, "/v1/apps/comfyui"), "read");
+    assert_eq!(required_scope(&Method::POST, "/v1/apps"), "write");
+}
+
+/// The JWT arm enforces the same admin scope. The deleted handler re-check
+/// only knew env-key bearers, so a JWT admin could never pass it.
+#[tokio::test]
+async fn jwt_admin_scope_passes_app_lifecycle_and_provenance_refresh() {
+    let name = "HONKBOX_TEST_JWT_MW_ADMIN_ROUTES";
+    set_env_var(name, Some("topsekrit"));
+    let jwt = hs_config(name, None, None);
+    let token = |scope: &str| {
+        mint_hs256(
+            "topsekrit",
+            &serde_json::json!({"exp": epoch_now() + 3600, "scope": scope}),
+        )
+    };
+    let admin = token("admin");
+    let rw = token("read write");
+    for path in [
+        "/v1/apps/comfyui/start",
+        "/v1/apps/llama/stop",
+        "/comfyui/start",
+        "/v1/catalog/provenance/refresh",
+    ] {
+        assert_eq!(
+            jwt_verdict(Some(&admin), &jwt, &Method::POST, path).await,
+            JwtVerdict::Pass,
+            "{path}"
+        );
+        assert_eq!(
+            jwt_verdict(Some(&rw), &jwt, &Method::POST, path).await,
+            JwtVerdict::Forbidden("admin"),
+            "{path}"
+        );
+    }
+    set_env_var(name, None);
+}
 /// HS256 helper: config pinning `secret_env` to a per-test env NAME
 /// (parallel-safe: `ENV_OVERRIDES` is keyed by name) plus optional
 /// `iss`/`aud` pins.

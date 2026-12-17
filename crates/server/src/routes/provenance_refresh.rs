@@ -263,9 +263,6 @@ pub(crate) async fn refresh_provenance_route(
     config: AppConfig,
     req: &mut salvo::Request,
 ) -> Response {
-    if let Some(forbidden) = super::apps::require_admin(req.headers()) {
-        return forbidden;
-    }
     let request = match req.parse_json::<ProvenanceRefreshRequest>().await {
         Ok(request) => request,
         Err(err) => {

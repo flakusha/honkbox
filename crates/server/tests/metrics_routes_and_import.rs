@@ -93,18 +93,20 @@ fn verify_and_import_have_their_own_route_labels() {
     );
 }
 
-/// Every route mounted in `salvo_routes/*.rs`, fed with concrete sample
+/// Every router mounted by `salvo_app.rs`, fed with concrete sample
 /// segments, must label to its own template: never `"other"` and never a
 /// `{id}`/`{slug}` catch-all from another route.
 #[test]
 fn every_mounted_route_labels_to_its_template() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/salvo_routes");
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let app = std::fs::read_to_string(src.join("salvo_app.rs")).expect("salvo_app.rs");
+    let sources = mounted_router_sources(&app, &src);
+    assert!(
+        !sources.is_empty(),
+        "no mounted routers found in salvo_app.rs"
+    );
     let mut checked = 0;
-    for entry in std::fs::read_dir(&dir).expect("salvo_routes dir") {
-        let path = entry.expect("dir entry").path();
-        if path.extension().and_then(|ext| ext.to_str()) != Some("rs") {
-            continue;
-        }
+    for path in sources {
         let text = std::fs::read_to_string(&path).expect("mount source");
         for template in mounted_routes(&text, &path) {
             let sample = concrete_path(&template);
@@ -117,6 +119,26 @@ fn every_mounted_route_labels_to_its_template() {
         }
     }
     assert!(checked >= 90, "only {checked} mounted routes scanned");
+}
+
+/// Router sources pushed by `salvo_app.rs`, resolved to files: the Salvo
+/// batches under `salvo_routes/` plus native `routes/` modules (e.g. docs).
+fn mounted_router_sources(app: &str, src: &Path) -> Vec<PathBuf> {
+    let mut sources = Vec::new();
+    for (marker, dir) in [
+        (".push(salvo_routes::", "salvo_routes"),
+        (".push(crate::routes::", "routes"),
+    ] {
+        let mut rest = app;
+        while let Some(at) = rest.find(marker) {
+            rest = &rest[at + marker.len()..];
+            let name = rest.split("::router()").next().unwrap_or_default().trim();
+            sources.push(src.join(dir).join(format!("{name}.rs")));
+        }
+    }
+    sources.sort();
+    sources.dedup();
+    sources
 }
 
 /// `Router::with_path("...")` arguments, normalized to a leading slash. A

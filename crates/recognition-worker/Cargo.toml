@@ -60,7 +60,7 @@ rxing = { version = "0.9", default-features = false, features = [
 ocrs = { version = "0.14", default-features = false, features = ["onnx", "rten"], optional = true }
 rten = { version = "0.28", features = ["rten_format"], optional = true }
 # Face-detector ONNX runtime: the workspace-pinned `ort` shared with the audio VAD (no new vendor class). Non-default `face` feature only.
-ort = { version = "=2.0.0-rc.15", optional = true }
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "api-17"], optional = true }
 
 [lints]
 workspace = true
