@@ -21,12 +21,16 @@ export function markComments(text: string, rust: boolean): Uint8Array {
   while (i < text.length) {
     if (blockDepth > 0) {
       if (text.startsWith("/*", i)) {
+        marked[i] = 1;
+        marked[i + 1] = 1;
         blockDepth++;
         i += 2;
         continue;
       }
 
       if (text.startsWith("*/", i)) {
+        marked[i] = 1;
+        marked[i + 1] = 1;
         blockDepth--;
         i += 2;
         continue;
@@ -68,6 +72,8 @@ export function markComments(text: string, rust: boolean): Uint8Array {
     }
 
     if (text.startsWith("/*", i)) {
+      marked[i] = 1;
+      marked[i + 1] = 1;
       blockDepth = 1;
       i += 2;
       continue;

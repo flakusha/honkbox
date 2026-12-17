@@ -22,9 +22,26 @@ describe("markComments (Rust)", () => {
 
   test("nested /* /* */ */ blocks mark through the outer closer", () => {
     const text = "/* /* x */ y */";
-    // 0-1 outer open, 3-4 inner open, 8-9 inner close, 13-14 outer close.
-    // Nesting keeps " y " (indices 10-12) marked; flat handling would leave it code.
-    expect(marked(text, true)).toEqual([2, 5, 6, 7, 10, 11, 12]);
+    // 0-1 outer open, 3-4 inner open, 8-9 inner close, 13-14 outer close —
+    // all delimiters are marked comment characters too, so every index in the
+    // 15-char text is comment.
+    expect(marked(text, true)).toEqual([
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+    ]);
   });
 
   test("a // inside a string literal does not start a comment", () => {
@@ -73,11 +90,21 @@ describe("codeLines", () => {
     expect(codeLines("let s = \"x\";\n", true)).toBe(1);
   });
 
-  // BUG: block-comment-only lines still count as code lines — the scanner
-  // never marks the /* and */ delimiters themselves, and codeLines treats any
-  // unmarked non-whitespace character as code. markComments is fine (it marks
-  // the comment body); only the delimiters leak. Report, do not change.
-  test.skip("comment-only block comment line should be free", () => {
+  test("comment-only block comment line is free", () => {
+    // Line 1 is `/* c */`: with the delimiters marked, every character on the
+    // line is comment, so only lines 0 and 2 count.
     expect(codeLines("let a = 1;\n/* c */\nlet b = 2;\n", false)).toBe(2);
+  });
+
+  test("multi-line block comment contributes zero code lines", () => {
+    // Every line is inside the block (delimiters included on lines 0 and 3),
+    // so all four lines are comment-only and free.
+    expect(codeLines("/*\n a\n b\n*/\n", false)).toBe(0);
+  });
+
+  test("stray closing delimiter at depth 0 keeps the line counted as code", () => {
+    // `*/` at depth 0 opens nothing and closes nothing; both characters stay
+    // unmarked, so the line still counts as code.
+    expect(codeLines("let x = 1; */\n", false)).toBe(1);
   });
 });
