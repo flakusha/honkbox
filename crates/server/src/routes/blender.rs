@@ -232,6 +232,20 @@ pub(super) struct JobPlan {
     pub job_id: String,
 }
 
+/// The request shape and resolved input artifact, before the blocking model
+/// gate and stage mapping run.
+struct PendingPlan {
+    input: PathBuf,
+    format: BlenderMeshFormat,
+    artifacts: Arc<crate::artifacts::Registry>,
+    stages: Vec<BlenderStage>,
+    prefix: String,
+    seed: u64,
+    timeout: Duration,
+    max_output_bytes: u64,
+    input_id: String,
+}
+
 /// `POST /v1/jobs/blender` (FEAT-blender-job-route): admit a typed Blender
 /// asset job. The route validates the request, resolves the mesh from the
 /// artifact store, checks the engine contract against the probed Blender
@@ -357,10 +371,20 @@ async fn execute_blender_job(
             "blender_storage_unavailable",
         ));
     };
-    let mut plan = match plan_job(&req, config.artifacts.clone()) {
-        Ok(plan) => plan,
-        Err(rejection) => return Err(rejection),
-    };
+    let pending = pending_plan(&req, config.artifacts.clone())?;
+    let input = pending.input.clone();
+    let format = pending.format;
+    let validated = tokio::task::spawn_blocking(move || validate_input_artifact(&input, format))
+        .await
+        .map_err(|err| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("the model validation task failed: {err}"),
+                "blender_validation_sidecar_failed",
+            )
+        })?;
+    validated?;
+    let mut plan = finish_plan(pending)?;
     let engine = match engine_gate(&req) {
         Ok(engine) => engine,
         Err(rejection) => return Err(rejection),
@@ -489,12 +513,13 @@ fn process_groups_supported() -> bool {
     cfg!(unix)
 }
 
-/// Validate the typed request and resolve every artifact it names.
-/// `Err` is the named rejection (400 / 404 / 413).
-fn plan_job(
+/// Validate the typed request shape and resolve the input artifact path and
+/// size. `Err` is the named rejection (400 / 404 / 413). The blocking model
+/// gate runs after this, off the async worker thread.
+fn pending_plan(
     req: &BlenderJobRequest,
     artifacts: Arc<crate::artifacts::Registry>,
-) -> Result<JobPlan, Rejection> {
+) -> Result<PendingPlan, Rejection> {
     if req.manifest != 1 {
         return Err((
             StatusCode::BAD_REQUEST,
@@ -574,24 +599,50 @@ fn plan_job(
             "blender_input_too_large",
         ));
     }
-    validate_input_artifact(&input, req.input.format)?;
-    let mut stages = Vec::with_capacity(req.stages.len());
-    for stage in &req.stages {
-        stages.push(map_stage(stage, &artifacts)?);
-    }
-    Ok(JobPlan {
-        stages,
-        echo: req.stages.clone(),
+    Ok(PendingPlan {
         input,
-        format: mesh_format(req.input.format),
-        input_id: req.input.asset_id.to_ascii_lowercase(),
+        format: req.input.format,
+        artifacts,
+        stages: req.stages.clone(),
         prefix: prefix.to_string(),
         seed: params.map_or(0, |params| params.seed),
         timeout: Duration::from_secs(timeout_secs),
         max_output_bytes: req.output.max_bytes,
-        artifacts,
+        input_id: req.input.asset_id.to_ascii_lowercase(),
+    })
+}
+
+/// Map the validated request stages and build the execution plan.
+fn finish_plan(pending: PendingPlan) -> Result<JobPlan, Rejection> {
+    let mut stages = Vec::with_capacity(pending.stages.len());
+    for stage in &pending.stages {
+        stages.push(map_stage(stage, &pending.artifacts)?);
+    }
+    Ok(JobPlan {
+        stages,
+        echo: pending.stages,
+        input: pending.input,
+        format: mesh_format(pending.format),
+        input_id: pending.input_id,
+        prefix: pending.prefix,
+        seed: pending.seed,
+        timeout: pending.timeout,
+        max_output_bytes: pending.max_output_bytes,
+        artifacts: pending.artifacts,
         job_id: String::new(), // replaced with the guard's id at admission
     })
+}
+
+/// Thin synchronous entry point for unit tests that exercise the whole plan
+/// path without a tokio runtime.
+#[cfg(test)]
+fn plan_job(
+    req: &BlenderJobRequest,
+    artifacts: Arc<crate::artifacts::Registry>,
+) -> Result<JobPlan, Rejection> {
+    let pending = pending_plan(req, artifacts)?;
+    validate_input_artifact(&pending.input, pending.format)?;
+    finish_plan(pending)
 }
 
 /// Run the landed model-format gate on the resolved input mesh and write

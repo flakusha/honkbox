@@ -50,4 +50,4 @@ Wired into `POST /v1/jobs/blender` (`crates/server/src/routes/blender.rs`): the 
 - `cargo clippy --locked -p honkbox-server --all-targets -- -D warnings` — exit 0 (only pre-existing build-script/dependency warnings; no new dead-code finding)
 - `cargo test --locked -p honkbox-server --bin honkbox model_formats` — exit 0 (65 passed, 666 filtered out)
 - `cargo test --locked -p honkbox-server --test blender_jobs` — exit 0 (650 passed, 1 ignored)
-- `cargo test --locked -p honkbox-server --test model_formats fixture_corpus` — exit 0 (1 passed, 99 filtered out)
+- `cargo test --locked -p honkbox-server --test model_formats` — exit 0 (100 passed)
