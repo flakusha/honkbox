@@ -219,27 +219,6 @@ pub(crate) fn validate_token_env(name: Option<&str>) -> Result<Option<String>, E
     }
 }
 
-/// A per-request credential VALUE: shape-checked only (non-empty, no
-/// control characters incl. CR/LF header injection, bounded length).
-/// The bad-value error is the payload-free [`EnqueueError::InvalidSource`]
-/// — a token-shaped string must never be echoed into an error the way a
-/// bad `token_env` NAME is.
-///
-/// # Errors
-/// [`EnqueueError::InvalidSource`] for any non-conforming value.
-pub(crate) fn validate_request_token(token: Option<&str>) -> Result<Option<String>, EnqueueError> {
-    let Some(token) = token else {
-        return Ok(None);
-    };
-    let ok =
-        !token.trim().is_empty() && token.len() <= 4096 && !token.chars().any(char::is_control);
-    if ok {
-        Ok(Some(token.to_owned()))
-    } else {
-        Err(EnqueueError::InvalidSource)
-    }
-}
-
 /// A per-request `token` VALUE: non-empty, bounded, no whitespace or
 /// control characters (it becomes one `Authorization` header value).
 /// The error never carries the value.
