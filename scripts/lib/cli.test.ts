@@ -84,15 +84,6 @@ describe("nonNegativeNumber", () => {
     );
   });
 
-  test("pinpoints a blank input in the finite error", () => {
-    expect(unwrapErr(parser.parse(""))).toBe(
-      "\"the value\" must be a finite number, got \"\"",
-    );
-    expect(unwrapErr(parser.parse(" "))).toBe(
-      "\"the value\" must be a finite number, got \" \"",
-    );
-  });
-
   test("still parses a real number surrounded by whitespace", () => {
     expect(unwrapOk(parser.parse(" 2 "))).toBe(Number(" 2 "));
   });

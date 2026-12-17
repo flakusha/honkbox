@@ -5,7 +5,6 @@ import type { Panel } from "./types";
 
 export type MetricSample = { name: string; labels: string; value: number; };
 
-/** Parse a Prometheus text exposition into flat samples (comments ignored). */
 /** Find the closing `}` for the `{` at `open`, honouring quotes and backslash escapes; -1 if unbalanced. */
 function closingBrace(line: string, open: number): number {
   let quoted = false;
@@ -25,6 +24,7 @@ function closingBrace(line: string, open: number): number {
   return -1;
 }
 
+/** Parse a Prometheus text exposition into flat samples (comments ignored). */
 export function parseMetrics(text: string): MetricSample[] {
   const out: MetricSample[] = [];
   for (const raw of text.split("\n")) {
