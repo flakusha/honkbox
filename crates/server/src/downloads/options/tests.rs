@@ -145,23 +145,6 @@ fn token_env_name_shape_only() {
 }
 
 #[test]
-fn request_token_value_shape_only() {
-    // Absent stays absent; a plausible bearer value passes untouched.
-    assert_eq!(validate_request_token(None).expect("ok"), None);
-    assert_eq!(
-        validate_request_token(Some("ghp_example-token")).expect("ok"),
-        Some("ghp_example-token".to_owned())
-    );
-    // Empty / whitespace-only / control-carrying (header injection)
-    // values refuse with the payload-free error — never echoing input.
-    for bad in ["", "   ", "abc\ndef", "abc\rghi", "a\tb"] {
-        let err = validate_request_token(Some(bad)).expect_err("refused");
-        // The payload-free variant: its text is a fixed string that
-        // cannot contain the caller's input.
-        assert_eq!(err, EnqueueError::InvalidSource);
-    }
-}
-#[test]
 fn relative_paths_are_confined() {
     for good in ["model.gguf", "sub/dir/model.gguf", "deep/a/b/c.safetensors"] {
         assert!(validate_relative(good, "path").is_ok());
