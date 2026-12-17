@@ -1,23 +1,32 @@
 # Layer: F1 (plumbing — build.rs localize audio.cpp ggml, zero C++ source edit)
 # Upstream-PR: none (honkbox multi-ggml static-link isolation)
 # Provenance: honkbox, mirrors 0007-localize-sd-ggml.patch / 2000-localize-whisper-ggml.patch
-#   for audio.cpp's vendored ggml: fold engine_runtime+ggml into one relocatable
-#   object, localize strong globals except the Rust FFI surface, keep weak/COMDAT
-#   globals global so audio.cpp's ggml cannot duplicate llama.cpp's at final link.
+#   for audio.cpp's vendored ggml: fold engine_runtime+ggml+capi objects into one
+#   relocatable object, localize strong globals except the Rust FFI surface, keep
+#   weak/COMDAT globals global so audio.cpp's ggml cannot duplicate llama.cpp's at
+#   final link. capi.cpp is compiled to objects (not a separate static lib) and
+#   merged into the blob so its engine::runtime/io::json references resolve inside
+#   the localized blob (blocker B).
 # KLD: n/a — link-time symbol isolation only, no numeric surface.
 --- a/vendor/audio-cpp-sys-0.9.0/build.rs
 +++ b/vendor/audio-cpp-sys-0.9.0/build.rs
-@@ -1302,15 +1302,141 @@
+@@ -1302,15 +1302,174 @@
          "在 OUT_DIR 下未找到 engine_runtime 静态库（找到: {:?}）",
          lib_names
      );
 -    link_static_libs(&lib_names);
+     debug_log!("发现的静态库: {:?}", lib_names);
+ 
++    // 2. 用 bindgen 为 C shim 生成 Rust 绑定（localize 需要 bindings.rs 来识别 FFI 符号）。
++    generate_bindings(&manifest_dir, &out_dir, &os);
 +
 +    #[cfg(target_os = "linux")]
 +    {
-+        compile_capi_shim(&manifest_dir, &src_dir, &build_dir, &os);
-+        generate_bindings(&manifest_dir, &out_dir, &os);
-+        localize_audio_ggml(&search_dirs, &out_dir);
++        // Blocker B fix: compile capi.cpp to object(s) and merge into the same
++        // ld -r blob as engine_runtime+ggml so capi's engine:: references
++        // resolve inside the blob; only audiocpp_* FFI globals stay exported.
++        let capi_objs = compile_capi_shim_objects(&manifest_dir, &src_dir, &build_dir, &os);
++        localize_audio_ggml(&search_dirs, &out_dir, &capi_objs);
 +        let rest: Vec<String> = lib_names
 +            .iter()
 +            .filter(|n| n.as_str() != "engine_runtime" && !n.contains("ggml"))
@@ -31,33 +40,55 @@
 +    #[cfg(not(target_os = "linux"))]
 +    {
 +        link_static_libs(&lib_names);
++        // 2. 用 cc crate 编译 C shim（capi.cpp），以独立静态库形式提供 C ABI
++        //    符号。最终由 Rust 侧链接 engine_runtime 及其依赖库。
++        compile_capi_shim(&manifest_dir, &src_dir, &build_dir, &os);
 +    }
-     debug_log!("发现的静态库: {:?}", lib_names);
- 
++
      emit_platform_links(&os);
++}
  
 -    // 2. 用 cc crate 编译 C shim（capi.cpp），以独立静态库形式提供 C ABI
 -    //    符号。最终由 Rust 侧链接 engine_runtime 及其依赖库。
 -    compile_capi_shim(&manifest_dir, &src_dir, &build_dir, &os);
-+    #[cfg(not(target_os = "linux"))]
-+    {
-+        // 2. 用 cc crate 编译 C shim（capi.cpp），以独立静态库形式提供 C ABI
-+        //    符号。最终由 Rust 侧链接 engine_runtime 及其依赖库。
-+        compile_capi_shim(&manifest_dir, &src_dir, &build_dir, &os);
++/// Compile capi.cpp to object file(s) without emitting `cargo:rustc-link-lib`.
++/// Used by the Linux localization path so the capi object can be folded into
++/// the same ld -r blob as engine_runtime+ggml (blocker B: capi.o calls
++/// engine:: symbols that are localized inside that blob).
++#[cfg(target_os = "linux")]
++fn compile_capi_shim_objects(manifest_dir: &Path, src_dir: &Path, build_dir: &Path, os: &str) -> Vec<PathBuf> {
++    let mut cpp = cc::Build::new();
++    cpp.cpp(true)
++        .file(manifest_dir.join("capi.cpp"))
++        .include(src_dir.join("include"))
++        .include(src_dir.join("external/ggml/include"))
++        .include(src_dir.join("external/sentencepiece/src"))
++        .include(src_dir.join("external/llama_tokenizer"))
++        .include(src_dir.join("external/cJSON"))
++        .include(src_dir.join("external/libyaml/include"))
++        .include(build_dir.join("generated"))
++        .pic(true);
++    if os == "windows" {
++        // MSVC 使用 /std:c++17 语法；同时开启 /utf-8（capi.cpp 含中文注释）。
++        cpp.flag("/std:c++17").flag("/utf-8").flag("/EHsc");
++    } else {
++        cpp.flag_if_supported("-std=c++17");
++    }
++    if !cfg!(feature = "openmp") {
++        cpp.flag_if_supported("-fno-openmp");
++    }
++    cpp.compile_intermediates()
++}
  
 -    // 3. 用 bindgen 为 C shim 生成 Rust 绑定。
 -    generate_bindings(&manifest_dir, &out_dir, &os);
-+        // 3. 用 bindgen 为 C shim 生成 Rust 绑定。
-+        generate_bindings(&manifest_dir, &out_dir, &os);
-+    }
- }
 +// honkbox vendor patch: audio.cpp and llama.cpp each build their own,
-+// ABI-incompatible ggml. Fold audio.cpp's engine_runtime+ggml archives into
-+// one relocatable object, localize strong globals except the Rust FFI surface;
++// ABI-incompatible ggml. Fold engine_runtime+ggml+capi objects into one
++// relocatable object, localize strong globals except the Rust FFI surface;
 +// weak/COMDAT globals stay global. Mirrors 0007-localize-sd-ggml.patch /
 +// 2000-localize-whisper-ggml.patch. Linux/binutils only.
 +#[cfg(target_os = "linux")]
-+fn localize_audio_ggml(search_dirs: &[PathBuf], out: &Path) {
++fn localize_audio_ggml(search_dirs: &[PathBuf], out: &Path, capi_objs: &[PathBuf]) {
 +    use std::process::Command;
 +
 +    let mut archives = Vec::new();
@@ -90,6 +121,11 @@
 +    ld.arg("-r").arg("-o").arg(&obj).arg("--whole-archive");
 +    for archive in &archives {
 +        ld.arg(archive);
++    }
++    // Fold capi object(s) into the same relocatable so engine:: refs resolve
++    // inside the blob before localization.
++    for capi_obj in capi_objs {
++        ld.arg(capi_obj);
 +    }
 +    assert!(
 +        ld.arg("--no-whole-archive")
@@ -154,4 +190,4 @@
 +    );
 +    println!("cargo:rustc-link-search=native={}", out.display());
 +    println!("cargo:rustc-link-lib=static=honkbox-audio-local");
-+}
+ }
