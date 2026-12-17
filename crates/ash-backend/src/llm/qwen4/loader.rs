@@ -290,6 +290,74 @@ fn gdn_layer(
     })
 }
 
+/// One real Qwen4 GDN layer in the reference (`qwen4exp`) layout.
+///
+/// Qwen4 GDN uses 16 key heads and 32 value heads of width 128, merged
+/// `attn_qkv_gate` / `ssm_beta_alpha` projections and a gated RMS norm, so it
+/// does not fit [`Qwen35GdnWeights`]. The real-model probe is its only user.
+#[cfg(test)]
+pub(crate) struct Qwen4GdnLayer {
+    pub hidden: usize,
+    pub k_heads: usize,
+    pub v_heads: usize,
+    pub head_dim: usize,
+    pub kernel: usize,
+    /// `[hidden, 2*key_dim + value_dim + value_dim]`: qkv rows then the z gate.
+    pub qkv_gate: Vec<f32>,
+    /// `[kernel, 2*key_dim + value_dim]` depthwise convolution.
+    pub conv: Vec<f32>,
+    pub dt: Vec<f32>,
+    pub a: Vec<f32>,
+    /// `[hidden, 2*v_heads]`: beta rows then alpha rows of every token.
+    pub beta_alpha: Vec<f32>,
+}
+
+/// Load one real Qwen4 GDN layer without touching the rest of the model.
+#[cfg(test)]
+pub(crate) fn gdn_layer_real(
+    path: &Path,
+    map: &GgufMap,
+    index: usize,
+) -> Result<Qwen4GdnLayer, LlmError> {
+    let hidden = uint(map, path, "embedding_length")?;
+    let head_dim = uint(map, path, "ssm.state_size")?;
+    let k_heads = uint(map, path, "ssm.group_count")?;
+    let v_heads = uint(map, path, "ssm.time_step_rank")?;
+    let kernel = uint(map, path, "ssm.conv_kernel")?;
+    let key_dim = k_heads * head_dim;
+    let value_dim = v_heads * head_dim;
+    let conv_dim = 2 * key_dim + value_dim;
+    Ok(Qwen4GdnLayer {
+        hidden,
+        k_heads,
+        v_heads,
+        head_dim,
+        kernel,
+        qkv_gate: matrix(
+            path,
+            map,
+            &format!("blk.{index}.attn_qkv_gate.weight"),
+            hidden,
+            conv_dim + value_dim,
+        )?,
+        conv: values(
+            path,
+            map,
+            &format!("blk.{index}.ssm_conv1d.weight"),
+            &[kernel, conv_dim],
+        )?,
+        dt: values(path, map, &format!("blk.{index}.ssm_dt.bias"), &[v_heads])?,
+        a: values(path, map, &format!("blk.{index}.ssm_a"), &[v_heads])?,
+        beta_alpha: matrix(
+            path,
+            map,
+            &format!("blk.{index}.ssm_beta_alpha.weight"),
+            hidden,
+            2 * v_heads,
+        )?,
+    })
+}
+
 fn attention_layer(
     path: &Path,
     map: &GgufMap,

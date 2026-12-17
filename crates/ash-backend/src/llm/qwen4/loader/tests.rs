@@ -1,24 +1,7 @@
 use super::*;
 use crate::decoder_ops_gpu::GdnScan;
 use crate::device::VulkanDevice;
-use crate::llm::qwen35::{
-    DecoderOps, Qwen35GdnState, gdn_decode, gdn_decode_device, gdn_prefill, gdn_prefill_device,
-};
-use crate::matmul::MatMul;
-use honkbox_llm_worker::RequestCancel;
 use std::sync::Arc;
-
-const GDN_TENSORS: [&str; 9] = [
-    "ssm_qkv.weight",
-    "ssm_conv1d.weight",
-    "ssm_conv1d.bias",
-    "ssm_gate.weight",
-    "ssm_beta.weight",
-    "ssm_alpha.weight",
-    "ssm_a",
-    "ssm_dt.bias",
-    "ssm_out.weight",
-];
 
 fn max_abs(first: &[f32], second: &[f32]) -> f32 {
     first
@@ -28,9 +11,173 @@ fn max_abs(first: &[f32], second: &[f32]) -> f32 {
         .fold(0.0, f32::max)
 }
 
-/// Real-checkpoint probe: one GDN layer of an operator-supplied Qwen4
-/// shard, decoded through the GPU scan seam and compared with the host
-/// oracle. Loads only that layer, never the whole model.
+fn softplus(value: f32) -> f32 {
+    if value > 20.0 {
+        value
+    } else {
+        value.exp().ln_1p()
+    }
+}
+
+fn silu(value: f32) -> f32 {
+    value / (1.0 + (-value).exp())
+}
+
+/// `[tokens, input] x [input, output]` projection with row-major weights.
+fn matmul(x: &[f32], weights: &[f32], tokens: usize, input: usize, output: usize) -> Vec<f32> {
+    let mut out = vec![0.0_f32; tokens * output];
+    for (token, row) in x.chunks_exact(input).enumerate() {
+        for (column, value) in out[token * output..(token + 1) * output]
+            .iter_mut()
+            .enumerate()
+        {
+            *value = row
+                .iter()
+                .enumerate()
+                .map(|(i, x)| x * weights[i * output + column])
+                .sum();
+        }
+    }
+    out
+}
+
+/// Sequential delta-rule scan mirroring `gdn_scan.comp`.
+///
+/// `decay_first` runs the llama.cpp reference order (state scaled before the
+/// delta is read); `false` mirrors the shader (decay folded into the update).
+#[allow(clippy::cast_precision_loss)] // head width is far below 2^24
+fn scan_host(
+    q: &[f32],
+    k: &[f32],
+    v: &[f32],
+    gate: &[f32],
+    decay: &[f32],
+    step: &[f32],
+    tokens: usize,
+    heads: usize,
+    dim: usize,
+    decay_first: bool,
+) -> (Vec<f32>, Vec<f32>) {
+    let scale = 1.0 / (dim as f32).sqrt();
+    let mut state = vec![0.0_f32; heads * dim * dim];
+    let mut read = vec![0.0_f32; tokens * heads * dim];
+    let mut write = vec![0.0_f32; dim];
+    for token in 0..tokens {
+        for head in 0..heads {
+            let base = head * dim * dim;
+            let row = (token * heads + head) * dim;
+            let head_decay = decay[token * heads + head];
+            let head_step = step[token * heads + head];
+            if decay_first {
+                for cell in &mut state[base..base + dim * dim] {
+                    *cell *= head_decay;
+                }
+            }
+            for (value, delta) in write.iter_mut().enumerate() {
+                let mut dot = 0.0_f32;
+                for key in 0..dim {
+                    dot += state[base + key * dim + value] * k[row + key];
+                }
+                *delta = head_step * (v[row + value] - dot);
+            }
+            for key in 0..dim {
+                for (value, &delta) in write.iter().enumerate() {
+                    let cell = base + key * dim + value;
+                    state[cell] = if decay_first {
+                        state[cell] + k[row + key] * delta
+                    } else {
+                        head_decay * state[cell] + k[row + key] * delta
+                    };
+                }
+            }
+            for (value, out) in read[row..row + dim].iter_mut().enumerate() {
+                let mut sum = 0.0_f32;
+                for key in 0..dim {
+                    sum += state[base + key * dim + value] * q[row + key];
+                }
+                *out = sum * scale * silu(gate[row + value]);
+            }
+        }
+    }
+    (read, state)
+}
+
+/// Project and normalise one real GDN layer's inputs for `tokens` rows.
+///
+/// Returns `(q, k, v, gate, decay, step)` with q/k duplicated onto the value
+/// heads: value head `h` reads key head `h % k_heads`, as the reference does.
+/// `(q, k, v, gate, decay, step)` inputs of one scan window.
+type ScanInputs = (Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>);
+
+#[allow(clippy::too_many_arguments, clippy::cast_precision_loss)]
+fn layer_inputs(layer: &Qwen4GdnLayer, x: &[f32], tokens: usize, eps: f32) -> ScanInputs {
+    let hidden = layer.hidden;
+    let head_dim = layer.head_dim;
+    let k_heads = layer.k_heads;
+    let v_heads = layer.v_heads;
+    let kernel = layer.kernel;
+    let key_dim = k_heads * head_dim;
+    let value_dim = v_heads * head_dim;
+    let conv_dim = 2 * key_dim + value_dim;
+    let qkv_width = conv_dim + value_dim;
+    let qkvz = matmul(x, &layer.qkv_gate, tokens, hidden, qkv_width);
+    let ba = matmul(x, &layer.beta_alpha, tokens, hidden, 2 * v_heads);
+    // Depthwise causal convolution (zero history) and SiLU on the qkv rows.
+    let mut conv = vec![0.0_f32; tokens * conv_dim];
+    for token in 0..tokens {
+        for (channel, out) in conv[token * conv_dim..(token + 1) * conv_dim]
+            .iter_mut()
+            .enumerate()
+        {
+            let mut acc = 0.0_f32;
+            for k in 0..kernel.min(token + 1) {
+                acc += layer.conv[k + channel * kernel] * qkvz[(token - k) * qkv_width + channel];
+            }
+            *out = silu(acc);
+        }
+    }
+    let mut q = vec![0.0_f32; tokens * value_dim];
+    let mut k = vec![0.0_f32; tokens * value_dim];
+    let mut v = vec![0.0_f32; tokens * value_dim];
+    let mut gate = vec![0.0_f32; tokens * value_dim];
+    for token in 0..tokens {
+        for head in 0..v_heads {
+            let source = head % k_heads;
+            let row = (token * v_heads + head) * head_dim;
+            let conv_row = token * conv_dim;
+            for i in 0..head_dim {
+                q[row + i] = conv[conv_row + source * head_dim + i];
+                k[row + i] = conv[conv_row + key_dim + source * head_dim + i];
+                v[row + i] = conv[conv_row + 2 * key_dim + head * head_dim + i];
+                gate[row + i] = qkvz[token * qkv_width + conv_dim + head * head_dim + i];
+            }
+            for section in [&mut q, &mut k] {
+                let slice = &mut section[row..row + head_dim];
+                let norm = slice.iter().map(|value| value * value).sum::<f32>() + eps;
+                let scale = 1.0 / norm.sqrt();
+                for value in slice {
+                    *value *= scale;
+                }
+            }
+        }
+    }
+    let mut decay = vec![0.0_f32; tokens * v_heads];
+    let mut step = vec![0.0_f32; tokens * v_heads];
+    for token in 0..tokens {
+        for head in 0..v_heads {
+            let beta = ba[token * 2 * v_heads + head];
+            let alpha = ba[token * 2 * v_heads + v_heads + head];
+            decay[token * v_heads + head] =
+                (layer.a[head] * softplus(alpha + layer.dt[head])).exp();
+            step[token * v_heads + head] = 1.0 / (1.0 + (-beta).exp());
+        }
+    }
+    (q, k, v, gate, decay, step)
+}
+
+/// Real-checkpoint probe: one GDN layer of an operator-supplied Qwen4 shard,
+/// run through the GPU scan seam and compared with the host reference. Loads
+/// only that layer, never the whole model.
 #[test]
 #[ignore = "opt-in: real Qwen4 GGUF shard + real GPU; needs HONKBOX_QWEN4_GGUF"]
 fn qwen4_real_gdn_layer_gpu_matches_host() {
@@ -39,43 +186,15 @@ fn qwen4_real_gdn_layer_gpu_matches_host() {
     };
     let path = Path::new(&path);
     let map = GgufMap::read(path).expect("GGUF map");
-    let mut payload = 0;
-    for name in GDN_TENSORS {
-        if let Some(entry) = map.get(&format!("blk.0.{name}")) {
-            println!(
-                "blk.0.{name}: dtype {} shape {:?} bytes {}",
-                entry.dtype, entry.shape, entry.byte_len
-            );
-            payload += entry.byte_len;
-        }
-    }
-    println!("tensor payload bytes: {payload}");
-    let hidden = uint(&map, path, "embedding_length").expect("hidden");
-    let head_dim = uint(&map, path, "attention.key_length").expect("head_dim");
-    // The dense `feed_forward_length` key is absent from this MoE checkpoint;
-    // the GDN probe only needs a valid width, so reuse the expert width.
-    let hybrid = Qwen35Geometry {
-        hidden,
-        heads: uint(&map, path, "attention.head_count").expect("heads"),
-        kv_heads: uint(&map, path, "attention.head_count_kv").expect("kv heads"),
-        head_dim,
-        rotary_dim: optional_uint(&map, path, "rope.dimension_count")
-            .expect("rotary")
-            .unwrap_or(head_dim),
-        theta: float(&map, path, "rope.freq_base").expect("theta"),
-        eps: float(&map, path, "attention.layer_norm_rms_epsilon").expect("eps"),
-        gdn_kernel: uint(&map, path, "ssm.conv_kernel").expect("gdn kernel"),
-        ffn_width: uint(&map, path, "expert_feed_forward_length").expect("ffn"),
-        max_tokens: uint(&map, path, "context_length")
-            .expect("context")
-            .min(MAX_CONTEXT_TOKENS),
-    };
-    hybrid.validate().expect("valid geometry");
-    let gdn = gdn_layer(path, &map, 0, &hybrid).expect("gdn layer");
+    let layer = gdn_layer_real(path, &map, 0).expect("gdn layer");
+    let head_dim = layer.head_dim;
+    let v_heads = layer.v_heads;
+    let eps = float(&map, path, "attention.layer_norm_rms_epsilon").expect("eps");
     println!(
-        "hybrid geometry: hidden {} heads {} head_dim {} gdn_kernel {} max_tokens {}",
-        hybrid.hidden, hybrid.heads, hybrid.head_dim, hybrid.gdn_kernel, hybrid.max_tokens
+        "layer 0: hidden {} k_heads {} v_heads {} head_dim {} kernel {}",
+        layer.hidden, layer.k_heads, v_heads, head_dim, layer.kernel
     );
+
     let device = match VulkanDevice::headless() {
         Ok(device) => Arc::new(device),
         Err(error) => {
@@ -84,39 +203,64 @@ fn qwen4_real_gdn_layer_gpu_matches_host() {
         }
     };
     println!("device: {}", device.info.name);
-    let matmul = MatMul::new(Arc::clone(&device)).expect("matmul");
     let scan = GdnScan::new(Arc::clone(&device)).expect("gdn scan");
-    let ops = DecoderOps::matmul(&matmul).with_gdn_scan(&scan);
-    let cancel = RequestCancel::new();
+
     let mut seed = 0x1357_9BDF_u32;
     let mut next = || {
         seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
         (seed >> 8) as f32 / 16_777_216.0 - 0.5
     };
+    let state_len = v_heads * head_dim * head_dim;
     for tokens in [1usize, 2, 63, 64, 65] {
-        let x: Vec<f32> = (0..tokens * hidden).map(|_| next()).collect();
+        let x: Vec<f32> = (0..tokens * layer.hidden).map(|_| next()).collect();
+        let (q, k, v, gate, decay, step) = layer_inputs(&layer, &x, tokens, eps);
         let valid = vec![true; tokens];
-        let (host, _) = gdn_prefill(&x, &valid, &hybrid, &gdn).expect("host prefill");
-        let (gpu, _) = gdn_prefill_device(&x, &valid, &hybrid, &gdn, &ops).expect("gpu prefill");
-        println!("prefill {tokens}: max_abs={:e}", max_abs(&host, &gpu));
-        let mut host_state = Qwen35GdnState::new(&hybrid).expect("host state");
-        let mut gpu_state = Qwen35GdnState::new(&hybrid).expect("gpu state");
-        let mut host_rows = Vec::new();
-        let mut gpu_rows = Vec::new();
-        for token in 0..tokens {
-            let row = &x[token * hidden..(token + 1) * hidden];
-            host_rows.extend(
-                gdn_decode(&mut host_state, row, true, &hybrid, &gdn, &cancel)
-                    .expect("host decode"),
-            );
-            gpu_rows.extend(
-                gdn_decode_device(&mut gpu_state, row, true, &hybrid, &gdn, &ops, &cancel)
-                    .expect("gpu decode"),
-            );
+        let state = vec![0.0_f32; state_len];
+        let (gpu_read, gpu_history) = scan
+            .run(
+                &q, &k, &v, &gate, &decay, &step, &valid, &state, tokens, v_heads, head_dim,
+            )
+            .expect("gpu scan");
+        let (host_read, host_state) = scan_host(
+            &q, &k, &v, &gate, &decay, &step, tokens, v_heads, head_dim, false,
+        );
+        let (reference_read, reference_state) = scan_host(
+            &q, &k, &v, &gate, &decay, &step, tokens, v_heads, head_dim, true,
+        );
+        // Chunked run: carry the final state through 32-token launches.
+        let mut chunk_state = state;
+        let mut chunk_read = Vec::new();
+        for start in (0..tokens).step_by(32) {
+            let count = (tokens - start).min(32);
+            let window = |table: &[f32], width: usize| {
+                table[start * width..(start + count) * width].to_vec()
+            };
+            let (read, history) = scan
+                .run(
+                    &window(&q, v_heads * head_dim),
+                    &window(&k, v_heads * head_dim),
+                    &window(&v, v_heads * head_dim),
+                    &window(&gate, v_heads * head_dim),
+                    &window(&decay, v_heads),
+                    &window(&step, v_heads),
+                    &valid[start..start + count],
+                    &chunk_state,
+                    count,
+                    v_heads,
+                    head_dim,
+                )
+                .expect("chunked gpu scan");
+            chunk_read.extend(read);
+            chunk_state = history[..state_len].to_vec();
         }
         println!(
-            "decode {tokens}: max_abs={:e}",
-            max_abs(&host_rows, &gpu_rows)
+            "tokens {tokens}: read gpu-vs-host {:e}, state gpu-vs-host {:e}, chunk-vs-token read {:e} state {:e}, reference-order delta read {:e} state {:e}",
+            max_abs(&host_read, &gpu_read),
+            max_abs(&host_state, &gpu_history[..state_len]),
+            max_abs(&gpu_read, &chunk_read),
+            max_abs(&gpu_history[..state_len], &chunk_state),
+            max_abs(&reference_read, &host_read),
+            max_abs(&reference_state, &host_state),
         );
     }
     if let Ok(status) = std::fs::read_to_string("/proc/self/status") {
