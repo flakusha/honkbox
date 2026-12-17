@@ -93,7 +93,9 @@ struct TempDirGuard(PathBuf);
 
 impl TempDirGuard {
     fn new(prefix: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("{prefix}-{}", ulid::Ulid::new()));
+        let dir = honkbox_residency::bucket_dir("server-tests")
+            .expect("tmp bucket")
+            .join(format!("{prefix}-{}", ulid::Ulid::new()));
         std::fs::create_dir_all(&dir).expect("create temp dir");
         Self(dir)
     }

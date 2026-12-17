@@ -22,7 +22,9 @@ struct DeviceLease(std::fs::File);
 
 impl DeviceLease {
     fn acquire() -> Self {
-        let path = std::env::temp_dir().join("honkbox-ash-moss-vulkan-device.lock");
+        let path = honkbox_residency::bucket_dir("ash-tests")
+            .expect("tmp bucket")
+            .join("honkbox-ash-moss-vulkan-device.lock");
         let file = std::fs::OpenOptions::new()
             .create(true)
             .write(true)

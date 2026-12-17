@@ -215,7 +215,9 @@ use jobs_registry::JobKind;
 
 /// One test-scoped root, unique per run (tests share no bundle path).
 fn tmp_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("honkbox-terminal-{name}-{}", ulid::Ulid::new()));
+    let dir = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-terminal-{name}-{}", ulid::Ulid::new()));
     std::fs::create_dir_all(&dir).expect("test temp dir");
     dir
 }

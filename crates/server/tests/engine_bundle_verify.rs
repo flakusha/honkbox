@@ -27,7 +27,9 @@ static VERIFY_SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn scratch_dir() -> PathBuf {
     let id = VERIFY_SEQ.fetch_add(1, Ordering::SeqCst);
-    std::env::temp_dir().join(format!("honkbox-bundle-verify-{}-{id}", std::process::id()))
+    honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-bundle-verify-{}-{id}", std::process::id()))
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {

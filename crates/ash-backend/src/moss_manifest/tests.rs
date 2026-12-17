@@ -13,11 +13,13 @@ impl Drop for TempDir {
 }
 
 fn temp_dir() -> TempDir {
-    let path = std::env::temp_dir().join(format!(
-        "honkbox-moss-manifest-{}-{}",
-        std::process::id(),
-        TEMP_SEQ.fetch_add(1, Ordering::Relaxed)
-    ));
+    let path = honkbox_residency::bucket_dir("ash-tests")
+        .expect("tmp bucket")
+        .join(format!(
+            "honkbox-moss-manifest-{}-{}",
+            std::process::id(),
+            TEMP_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
     std::fs::create_dir_all(&path).expect("create temp dir");
     TempDir(path)
 }

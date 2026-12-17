@@ -46,11 +46,13 @@ use swap::{PrefixLayout, ResolvedIdentity};
 static DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn temp_dir() -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "honkbox-prompt-kv-{}-{}",
-        std::process::id(),
-        DIR_COUNTER.fetch_add(1, Ordering::Relaxed)
-    ));
+    let dir = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!(
+            "honkbox-prompt-kv-{}-{}",
+            std::process::id(),
+            DIR_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
     fs::create_dir_all(&dir).expect("temp dir");
     dir
 }

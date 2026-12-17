@@ -22,7 +22,9 @@ async fn unavailable_toolchain_is_a_named_501() {
 fn published_manifest_never_carries_host_paths() {
     use honkbox_external_tools::{OrmPack, OutputMap};
 
-    let dir = std::env::temp_dir().join(format!("honkbox-redact-{}", std::process::id()));
+    let dir = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-redact-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("bundle dir");
     let albedo = dir.join("albedo.tx");
     let manifest = PostprocessManifest {

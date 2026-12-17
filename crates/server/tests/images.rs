@@ -505,7 +505,9 @@ async fn unknown_model_is_404_envelope() {
 #[tokio::test]
 async fn job_bundle_written_per_generation() {
     let _slot = SLOT_LOCK.lock().await;
-    let data_dir = std::env::temp_dir().join(format!("honkbox-img-test-{}", ulid::Ulid::new()));
+    let data_dir = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-img-test-{}", ulid::Ulid::new()));
     std::fs::create_dir_all(&data_dir).unwrap();
     let (status, body) = images(
         &app_with(
@@ -703,7 +705,9 @@ async fn seed_determinism() {
 #[tokio::test]
 async fn bundle_records_requested_recipe() {
     let _slot = SLOT_LOCK.lock().await;
-    let data_dir = std::env::temp_dir().join(format!("honkbox-img-recipe-{}", ulid::Ulid::new()));
+    let data_dir = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-img-recipe-{}", ulid::Ulid::new()));
     std::fs::create_dir_all(&data_dir).unwrap();
     let (status, _) = images(
         &app_with(
@@ -979,7 +983,9 @@ async fn mixed_lora_dirs_is_400() {
 #[tokio::test]
 async fn loras_warn_and_record() {
     let _slot = SLOT_LOCK.lock().await;
-    let data_dir = std::env::temp_dir().join(format!("honkbox-img-lora-{}", ulid::Ulid::new()));
+    let data_dir = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-img-lora-{}", ulid::Ulid::new()));
     std::fs::create_dir_all(&data_dir).unwrap();
     let catalog = catalog_with(&[
         sd_entry("comfy:f.safetensors"),
@@ -1068,7 +1074,9 @@ async fn unknown_recipe_is_400() {
 #[tokio::test]
 async fn recipe_resolves_and_records() {
     let _slot = SLOT_LOCK.lock().await;
-    let data_dir = std::env::temp_dir().join(format!("honkbox-img-recipe-{}", ulid::Ulid::new()));
+    let data_dir = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-img-recipe-{}", ulid::Ulid::new()));
     std::fs::create_dir_all(&data_dir).unwrap();
     let (status, body) = images(
         &app_with(
@@ -1098,7 +1106,9 @@ async fn recipe_resolves_and_records() {
 #[tokio::test]
 async fn recipe_fields_overridden_by_explicit_request() {
     let _slot = SLOT_LOCK.lock().await;
-    let data_dir = std::env::temp_dir().join(format!("honkbox-img-override-{}", ulid::Ulid::new()));
+    let data_dir = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-img-override-{}", ulid::Ulid::new()));
     std::fs::create_dir_all(&data_dir).unwrap();
     let (status, body) = images(
         &app_with(
@@ -1254,7 +1264,9 @@ async fn conditioning_unsupported_from_pipeline_maps_to_501() {
 #[tokio::test]
 async fn hires_fix_accepted_and_recorded() {
     let _slot = SLOT_LOCK.lock().await;
-    let data_dir = std::env::temp_dir().join(format!("honkbox-img-hires-{}", ulid::Ulid::new()));
+    let data_dir = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-img-hires-{}", ulid::Ulid::new()));
     std::fs::create_dir_all(&data_dir).unwrap();
     let app = app_with_sd(
         catalog_with(&[sd_entry("comfy:f.safetensors")]),
@@ -1320,8 +1332,9 @@ async fn hires_fix_accepted_and_recorded() {
 #[tokio::test]
 async fn hires_upscaler_slug_unknown_400_and_stub_501() {
     let _slot = SLOT_LOCK.lock().await;
-    let weights =
-        std::env::temp_dir().join(format!("honkbox-upscaler-test-{}.pth", ulid::Ulid::new()));
+    let weights = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-upscaler-test-{}.pth", ulid::Ulid::new()));
     std::fs::write(&weights, b"fake").unwrap();
     let mut upscaler = sd_entry("upscale:RealESRGAN_x4plus.pth");
     upscaler.kind = ModelKind::Upscaler;
@@ -1398,7 +1411,9 @@ async fn bundle_sidecar_agrees_with_output_format() {
         ("jpeg", "final_00.jpg", "jpeg", "image/jpeg"),
         ("webp", "final_00.webp", "webp", "image/webp"),
     ] {
-        let data_dir = std::env::temp_dir().join(format!("honkbox-img-fmt-{}", ulid::Ulid::new()));
+        let data_dir = honkbox_residency::bucket_dir("server-tests")
+            .expect("tmp bucket")
+            .join(format!("honkbox-img-fmt-{}", ulid::Ulid::new()));
         std::fs::create_dir_all(&data_dir).unwrap();
         let (status, body) = images(
             &app_with(
@@ -1514,7 +1529,9 @@ async fn default_output_format_unchanged_png() {
 #[tokio::test]
 async fn batch_bundle_has_every_variant_and_bounded_sheet() {
     let _slot = SLOT_LOCK.lock().await;
-    let data_dir = std::env::temp_dir().join(format!("honkbox-batch-{}", ulid::Ulid::new()));
+    let data_dir = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-batch-{}", ulid::Ulid::new()));
     std::fs::create_dir_all(&data_dir).unwrap();
     let app = app_with(
         catalog_with(&[sd_entry("comfy:f.safetensors")]),
@@ -1573,7 +1590,9 @@ async fn batch_bundle_has_every_variant_and_bounded_sheet() {
 #[tokio::test]
 async fn batch_names_failed_variant_and_keeps_results() {
     let _slot = SLOT_LOCK.lock().await;
-    let data_dir = std::env::temp_dir().join(format!("honkbox-batch-fail-{}", ulid::Ulid::new()));
+    let data_dir = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-batch-fail-{}", ulid::Ulid::new()));
     std::fs::create_dir_all(&data_dir).unwrap();
     let app = app_with_sd(
         catalog_with(&[sd_entry("comfy:f.safetensors")]),

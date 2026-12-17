@@ -566,7 +566,9 @@ mod tests {
 
     fn scratch(tag: &str) -> Scratch {
         let pid = std::process::id();
-        let dir = std::env::temp_dir().join(format!("honkbox-media-manifest-{tag}-{pid}"));
+        let dir = honkbox_residency::bucket_dir("server-tests")
+            .expect("tmp bucket")
+            .join(format!("honkbox-media-manifest-{tag}-{pid}"));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("scratch dir created");
         Scratch(dir)

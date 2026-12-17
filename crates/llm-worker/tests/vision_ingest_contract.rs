@@ -107,7 +107,9 @@ fn vision_feature_compiled_gate_accepts_declared_support() {
 /// the mmproj - never a silently text-only start.
 #[test]
 fn load_refuses_missing_mmproj_naming_the_projector() {
-    let base = std::env::temp_dir().join(format!("honkbox-vision-contract-{}", std::process::id()));
+    let base = honkbox_residency::bucket_dir("llm-worker-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-vision-contract-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(&base).expect("temp dir");
     let model = base.join("model.gguf");

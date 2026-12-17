@@ -33,10 +33,12 @@ for role in os.environ.get('ROLES', 'albedo,normal,rough,metal,ao').split(','):
 const FAKE_MAKER_HANGING: &str = "#!/usr/bin/env python3\nimport sys, time\nif '--version' in sys.argv:\n    print('Material Maker 0.4.3')\nelse:\n    time.sleep(60)\n";
 
 fn dir(tag: &str) -> PathBuf {
-    let path = std::env::temp_dir().join(format!(
-        "honkbox-materialmaker-{}-{tag}",
-        std::process::id()
-    ));
+    let path = honkbox_residency::bucket_dir("external-tools-tests")
+        .expect("tmp bucket")
+        .join(format!(
+            "honkbox-materialmaker-{}-{tag}",
+            std::process::id()
+        ));
     std::fs::create_dir_all(&path).expect("scratch");
     path
 }

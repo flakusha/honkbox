@@ -22,8 +22,9 @@ impl TempDir {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |elapsed| elapsed.as_nanos());
-        let path =
-            std::env::temp_dir().join(format!("honkbox-rag-{tag}-{}-{nanos}", std::process::id()));
+        let path = honkbox_residency::bucket_dir("rag-tests")
+            .expect("tmp bucket")
+            .join(format!("honkbox-rag-{tag}-{}-{nanos}", std::process::id()));
         fs::create_dir(&path).expect("fresh temp dir");
         Self(path)
     }

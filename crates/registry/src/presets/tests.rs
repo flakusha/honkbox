@@ -5,11 +5,13 @@ use super::*;
 static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
 
 fn temp_data_dir(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "honkbox-presets-{tag}-{}-{}",
-        std::process::id(),
-        NEXT_DIR.fetch_add(1, Ordering::Relaxed)
-    ));
+    let dir = honkbox_residency::bucket_dir("registry-tests")
+        .expect("tmp bucket")
+        .join(format!(
+            "honkbox-presets-{tag}-{}-{}",
+            std::process::id(),
+            NEXT_DIR.fetch_add(1, Ordering::Relaxed)
+        ));
     std::fs::create_dir_all(dir.join("models/presets")).expect("preset parent dir");
     dir
 }

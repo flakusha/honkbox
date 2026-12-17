@@ -39,11 +39,13 @@ fn checkpoint(
         .duration_since(UNIX_EPOCH)
         .expect("clock")
         .as_nanos();
-    let path = std::env::temp_dir().join(format!(
-        "honkbox-ash-sd15-{}-{}-{stamp}.safetensors",
-        std::process::id(),
-        TEMP_SEQ.fetch_add(1, Ordering::Relaxed)
-    ));
+    let path = honkbox_residency::bucket_dir("ash-tests")
+        .expect("tmp bucket")
+        .join(format!(
+            "honkbox-ash-sd15-{}-{}-{stamp}.safetensors",
+            std::process::id(),
+            TEMP_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
     std::fs::write(&path, bytes).expect("write checkpoint");
     let map = CheckpointMap::read(&path).expect("map");
     (path, map)

@@ -220,7 +220,9 @@ fn discovery_extras_append_per_stage() {
 
 #[test]
 fn discovery_table_appends_to_models() {
-    let base = std::env::temp_dir().join(format!("honkbox-discovery-{}", std::process::id()));
+    let base = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-discovery-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(&base).expect("test dir");
     let path = base.join("honkbox.toml");
@@ -246,7 +248,9 @@ fn discovery_table_appends_to_models() {
 
 #[test]
 fn models_comfyui_dirs_merge_with_singular() {
-    let base = std::env::temp_dir().join(format!("honkbox-comfy-dirs-{}", std::process::id()));
+    let base = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-comfy-dirs-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(&base).expect("test dir");
     let path = base.join("honkbox.toml");
@@ -376,7 +380,9 @@ fn hf_env_roots_append_and_dedupe() {
 /// starter model dirs; a relative file key is ignored (treated unset).
 #[test]
 fn file_core_data_dir_refines() {
-    let base = std::env::temp_dir().join(format!("honkbox-core-{}", std::process::id()));
+    let base = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-core-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let dir = base.join("my-state");
     std::fs::create_dir_all(&dir).expect("test dir");
@@ -453,7 +459,9 @@ fn vram_budget_precedence() {
     assert_eq!(vram_budget_settings(None, Some("nope")), None);
     // `load` actually wires the file key through (no env in this
     // process's test env unless a sibling test leaked it).
-    let base = std::env::temp_dir().join(format!("honkbox-vram-{}", std::process::id()));
+    let base = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-vram-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(&base).expect("test dir");
     let path = base.join("honkbox.toml");
@@ -471,7 +479,9 @@ fn vram_budget_precedence() {
 /// roots.
 #[test]
 fn managed_download_roots_appended() {
-    let base = std::env::temp_dir().join(format!("honkbox-managed-{}", std::process::id()));
+    let base = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-managed-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(&base).expect("test dir");
     let path = base.join("honkbox.toml");
@@ -660,7 +670,9 @@ fn e_file() -> FileJobs {
 
 /// Write a config TOML and load it (isolated temp file per call).
 fn load_toml(tag: &str, text: &str) -> Result<LoadedConfig, String> {
-    let base = std::env::temp_dir().join(format!("honkbox-entry-{tag}-{}", std::process::id()));
+    let base = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-entry-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(&base).expect("test dir");
     let path = base.join("honkbox.toml");
@@ -1235,7 +1247,9 @@ fn env_names_are_trimmed_and_empty_rejected() {
 /// the value under an unknown key never reaches the warning text.
 #[test]
 fn unknown_config_keys_warn_but_load_succeeds() {
-    let base = std::env::temp_dir().join(format!("honkbox-unknown-keys-{}", std::process::id()));
+    let base = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-unknown-keys-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(&base).expect("test dir");
     let path = base.join("honkbox.toml");
@@ -1277,7 +1291,9 @@ fn unknown_config_keys_warn_but_load_succeeds() {
 /// keep their effective settings.
 #[test]
 fn known_config_keys_warn_never() {
-    let base = std::env::temp_dir().join(format!("honkbox-known-keys-{}", std::process::id()));
+    let base = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-known-keys-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(&base).expect("test dir");
     let path = base.join("honkbox.toml");
@@ -1347,7 +1363,9 @@ fn downloads_token_env_names_resolve_file_then_env() {
 
 #[test]
 fn env_file_resolve_and_init() {
-    let dir = std::env::temp_dir().join(format!("honkbox-env-test-{}", std::process::id()));
+    let dir = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-env-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("mkdir");
     let path = super::env_file::resolve_env_file(None, None, Some(dir.as_path()));
@@ -1379,7 +1397,9 @@ fn env_file_resolve_and_init() {
 
 #[test]
 fn env_file_loads_into_store() {
-    let dir = std::env::temp_dir().join(format!("honkbox-env-load-{}", std::process::id()));
+    let dir = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-env-load-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("mkdir");
     let path = dir.join("honkbox.env");

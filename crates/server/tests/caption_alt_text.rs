@@ -85,10 +85,12 @@ fn unique_temp_dir(label: &str) -> PathBuf {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
-    let dir = std::env::temp_dir().join(format!(
-        "honkbox-caption-sidecar-{label}-{}-{nanos}",
-        std::process::id()
-    ));
+    let dir = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!(
+            "honkbox-caption-sidecar-{label}-{}-{nanos}",
+            std::process::id()
+        ));
     fs::create_dir_all(&dir).expect("create temp dir");
     dir
 }

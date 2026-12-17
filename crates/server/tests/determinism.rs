@@ -73,8 +73,12 @@ fn sha256_hex_matches_reference() {
 /// dir names differ and are excluded by design.
 #[test]
 fn same_request_twice_writes_byte_identical_inputs() {
-    let a = std::env::temp_dir().join(format!("honkbox-det-a-{}", std::process::id()));
-    let b = std::env::temp_dir().join(format!("honkbox-det-b-{}", std::process::id()));
+    let a = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-det-a-{}", std::process::id()));
+    let b = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-det-b-{}", std::process::id()));
     for dir in [&a, &b] {
         let _ = std::fs::remove_dir_all(dir);
         std::fs::create_dir_all(dir).expect("test dir");

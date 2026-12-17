@@ -207,10 +207,12 @@ fn fresh_gc_root() -> PathBuf {
         .duration_since(SystemTime::UNIX_EPOCH)
         .expect("clock after epoch")
         .as_nanos();
-    let path = std::env::temp_dir().join(format!(
-        "honkbox-metrics-gc-{}-{nanos}-{unique}",
-        std::process::id()
-    ));
+    let path = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!(
+            "honkbox-metrics-gc-{}-{nanos}-{unique}",
+            std::process::id()
+        ));
     std::fs::create_dir_all(&path).expect("unique gc root");
     path
 }

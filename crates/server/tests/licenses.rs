@@ -40,8 +40,9 @@ struct TempDir(PathBuf);
 impl TempDir {
     fn new(tag: &str) -> Self {
         let id = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
-        let path =
-            std::env::temp_dir().join(format!("honkbox-license-{tag}-{}-{id}", std::process::id()));
+        let path = honkbox_residency::bucket_dir("server-tests")
+            .expect("tmp bucket")
+            .join(format!("honkbox-license-{tag}-{}-{id}", std::process::id()));
         let _ = fs::remove_dir_all(&path);
         fs::create_dir_all(&path).expect("per-test temp dir");
         Self(path)

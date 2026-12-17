@@ -10,11 +10,13 @@ struct TempDir(PathBuf);
 
 impl TempDir {
     fn new(label: &str) -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "honkbox-mc12-{label}-{}-{}",
-            std::process::id(),
-            NEXT_DIR.fetch_add(1, Ordering::Relaxed)
-        ));
+        let path = honkbox_residency::bucket_dir("ash-tests")
+            .expect("tmp bucket")
+            .join(format!(
+                "honkbox-mc12-{label}-{}-{}",
+                std::process::id(),
+                NEXT_DIR.fetch_add(1, Ordering::Relaxed)
+            ));
         fs::create_dir(&path).expect("create unique test directory");
         Self(path)
     }

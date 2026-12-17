@@ -70,10 +70,12 @@ fn checkpoint(
         .duration_since(UNIX_EPOCH)
         .expect("clock")
         .as_nanos();
-    let path = std::env::temp_dir().join(format!(
-        "honkbox-ash-unet-{}-{stamp}.safetensors",
-        std::process::id()
-    ));
+    let path = honkbox_residency::bucket_dir("ash-tests")
+        .expect("tmp bucket")
+        .join(format!(
+            "honkbox-ash-unet-{}-{stamp}.safetensors",
+            std::process::id()
+        ));
     std::fs::write(&path, &bytes).expect("write checkpoint");
     let map = CheckpointMap::read(&path).expect("map");
     (path, map)

@@ -103,11 +103,13 @@ fn sample_bundle_parses_and_verifies_byte_true() {
     assert_eq!(sha256_hex(&glb), manifest.glb.sha256);
     assert_eq!(sha256_hex(SAMPLE_ALBEDO), manifest.textures[0].sha256);
     // And the decoded layout verifies whole through the bundle verifier.
-    let dir = std::env::temp_dir().join(format!(
-        "honkbox-godot-fixture-{}-{}",
-        std::process::id(),
-        FIXTURE_SEQ.fetch_add(1, Ordering::SeqCst)
-    ));
+    let dir = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!(
+            "honkbox-godot-fixture-{}-{}",
+            std::process::id(),
+            FIXTURE_SEQ.fetch_add(1, Ordering::SeqCst)
+        ));
     std::fs::create_dir_all(&dir).expect("scratch dir");
     std::fs::write(dir.join("scene.glb"), &glb).expect("scene.glb");
     std::fs::write(dir.join("albedo.bin"), SAMPLE_ALBEDO).expect("albedo.bin");

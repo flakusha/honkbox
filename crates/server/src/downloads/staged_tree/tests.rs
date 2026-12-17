@@ -37,7 +37,9 @@ fn staging_dir_is_sibling_and_deterministic() {
 
 #[test]
 fn plan_identity_is_persisted_and_compared() {
-    let root = std::env::temp_dir().join("hb-staged-plan-test");
+    let root = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join("hb-staged-plan-test");
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(&root).expect("dir");
     let plan = StagedPlan {
@@ -58,7 +60,9 @@ fn plan_identity_is_persisted_and_compared() {
 
 #[test]
 fn verify_refuses_missing_and_mismatched_components() {
-    let root = std::env::temp_dir().join("hb-staged-verify-test");
+    let root = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join("hb-staged-verify-test");
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(&root).expect("dir");
     // Missing component.
@@ -86,7 +90,9 @@ fn verify_refuses_missing_and_mismatched_components() {
 
 #[test]
 fn unprobeable_weights_are_refused() {
-    let root = std::env::temp_dir().join("hb-staged-probe-test");
+    let root = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join("hb-staged-probe-test");
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(&root).expect("dir");
     fs::write(root.join("model.gguf"), b"not a gguf").expect("file");
@@ -99,7 +105,9 @@ fn unprobeable_weights_are_refused() {
 
 #[test]
 fn commit_is_no_replace_and_preserves_existing_targets() {
-    let root = std::env::temp_dir().join("hb-staged-commit-test");
+    let root = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join("hb-staged-commit-test");
     let staging = root.join(".staging-x");
     let dest = root.join("tree");
     let _ = fs::remove_dir_all(&root);
@@ -126,7 +134,9 @@ fn commit_is_no_replace_and_preserves_existing_targets() {
 
 #[test]
 fn discard_removes_the_staging_tree() {
-    let root = std::env::temp_dir().join("hb-staged-discard-test");
+    let root = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join("hb-staged-discard-test");
     fs::create_dir_all(&root).expect("dir");
     fs::write(root.join("x"), b"x").expect("file");
     discard(&root);

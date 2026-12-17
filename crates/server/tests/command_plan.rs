@@ -91,7 +91,9 @@ use routes::{AppConfig, AuthConfig};
 const ARTIFACT: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
 fn fresh_data_dir(tag: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("honkbox-plan-{tag}-{}", ulid::Ulid::new()));
+    let dir = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-plan-{tag}-{}", ulid::Ulid::new()));
     std::fs::create_dir_all(&dir).expect("create data dir");
     dir
 }

@@ -19,11 +19,13 @@ impl Scratch {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
-        let dir = std::env::temp_dir().join(format!(
-            "honkbox-prov-it-{tag}-{}-{nanos}-{}",
-            std::process::id(),
-            SEQ.fetch_add(1, Ordering::Relaxed)
-        ));
+        let dir = honkbox_residency::bucket_dir("registry-tests")
+            .expect("tmp bucket")
+            .join(format!(
+                "honkbox-prov-it-{tag}-{}-{nanos}-{}",
+                std::process::id(),
+                SEQ.fetch_add(1, Ordering::Relaxed)
+            ));
         std::fs::create_dir_all(&dir).expect("create scratch dir");
         Self { dir }
     }

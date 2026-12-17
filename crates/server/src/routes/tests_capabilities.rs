@@ -62,7 +62,9 @@ fn capabilities_override_kind_defaults() {
 /// both configs.
 #[test]
 fn sibling_mmproj_derives_vision_by_default() {
-    let base = std::env::temp_dir().join(format!("honkbox-vision-catalog-{}", std::process::id()));
+    let base = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-vision-catalog-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(&base).expect("test dir");
     let model_path = base.join("m1.gguf");

@@ -101,7 +101,9 @@ fn model_entry(
 #[test]
 fn cache_roundtrips_aliases_overrides_and_explicit_default() {
     // Hermetic cache path; nothing else runs in this binary.
-    let base = std::env::temp_dir().join(format!("honkbox-req2-roundtrip-{}", std::process::id()));
+    let base = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-req2-roundtrip-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(&base).expect("test dir");
     honkbox_registry::db::set_db_override(Some(base.join("registry.sqlite3")));

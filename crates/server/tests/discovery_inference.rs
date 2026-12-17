@@ -117,10 +117,12 @@ fn unique_temp_tree(tag: &str) -> TempTree {
         .unwrap_or_default()
         .as_nanos();
     let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!(
-        "honkbox-e2e-disc-{tag}-{}-{nanos}-{seq}",
-        std::process::id()
-    ));
+    let dir = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!(
+            "honkbox-e2e-disc-{tag}-{}-{nanos}-{seq}",
+            std::process::id()
+        ));
     std::fs::create_dir_all(&dir).expect("create temp tree");
     TempTree(dir)
 }

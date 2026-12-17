@@ -671,11 +671,13 @@ async fn artifact_result_frames_and_snapshot_agree() {
         calls: std::sync::atomic::AtomicUsize::new(0),
         gate: Arc::clone(&gate),
     });
-    let dir = std::env::temp_dir().join(format!(
-        "honkbox-jobs-artifact-meta-{}-{}",
-        std::process::id(),
-        ulid::Ulid::new()
-    ));
+    let dir = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!(
+            "honkbox-jobs-artifact-meta-{}-{}",
+            std::process::id(),
+            ulid::Ulid::new()
+        ));
     std::fs::create_dir_all(&dir).expect("test data dir");
     let app = server(test_app_with_entries(
         sd.clone(),

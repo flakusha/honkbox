@@ -196,11 +196,13 @@ impl TempCheckpoint {
     /// Write `bytes` to a new temp file.
     pub fn write(bytes: &[u8]) -> Self {
         static SEQ: AtomicU64 = AtomicU64::new(0);
-        let path = std::env::temp_dir().join(format!(
-            "honkbox-ash-block-goldens-{}-{}.safetensors",
-            std::process::id(),
-            SEQ.fetch_add(1, Ordering::Relaxed)
-        ));
+        let path = honkbox_residency::bucket_dir("ash-tests")
+            .expect("tmp bucket")
+            .join(format!(
+                "honkbox-ash-block-goldens-{}-{}.safetensors",
+                std::process::id(),
+                SEQ.fetch_add(1, Ordering::Relaxed)
+            ));
         std::fs::write(&path, bytes).expect("write stub checkpoint");
         Self(path)
     }

@@ -5,8 +5,9 @@ use super::store::Registry;
 
 #[test]
 fn put_bytes_publishes_blob_and_dedups() {
-    let base =
-        std::env::temp_dir().join(format!("honkbox-artifacts-putbytes-{}", std::process::id()));
+    let base = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-artifacts-putbytes-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let reg = Registry::new(Some(base.clone()), 1024 * 1024);
 

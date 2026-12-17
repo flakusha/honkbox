@@ -119,10 +119,12 @@ impl RecognitionPipeline for FakeFace {
 }
 
 fn temp_data_dir(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "honkbox-policy-decisions-{tag}-{}",
-        std::process::id()
-    ));
+    let dir = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!(
+            "honkbox-policy-decisions-{tag}-{}",
+            std::process::id()
+        ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp data dir");
     dir

@@ -102,13 +102,15 @@ fn control_type_from_name_uses_the_engine_name_table() {
 
 #[test]
 fn stage_control_threads_type_and_weights_and_refuses_missing_weights() {
-    let weights = std::env::temp_dir().join(format!(
-        "honkbox-test-cnet-{}-{}.safetensors",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos()),
-    ));
+    let weights = honkbox_residency::bucket_dir("sd-core-tests")
+        .expect("tmp bucket")
+        .join(format!(
+            "honkbox-test-cnet-{}-{}.safetensors",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos()),
+        ));
     std::fs::write(&weights, b"cn").expect("write weights");
     let png: &[u8] = b"\x89PNG\r\n\x1a\nfake";
 
@@ -245,7 +247,9 @@ fn temp_outputs_removed_even_when_generation_failed() {
         .duration_since(std::time::UNIX_EPOCH)
         .expect("clock")
         .as_nanos();
-    let dir = std::env::temp_dir().join(format!("honkbox-cleanup-{}-{nanos}", std::process::id()));
+    let dir = honkbox_residency::bucket_dir("sd-core-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-cleanup-{}-{nanos}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("test dir");
     let out = dir.join("out.png");
     let control = dir.join("control.png");
@@ -443,8 +447,9 @@ fn hires_vendor_params_modeled_latent_and_missing() {
         diffusion_rs::api::Upscaler::SD_HIRES_UPSCALER_LATENT
     );
     assert_eq!(latent.2, None);
-    let weights =
-        std::env::temp_dir().join(format!("honkbox-hires-test-{}.pth", std::process::id()));
+    let weights = honkbox_residency::bucket_dir("sd-core-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-hires-test-{}.pth", std::process::id()));
     std::fs::write(&weights, b"fake").expect("temp weights");
     let modeled = hires_vendor_params(&Txt2ImgRequest {
         hires: Some(HiresFix {

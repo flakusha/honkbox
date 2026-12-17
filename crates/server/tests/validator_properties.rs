@@ -1277,8 +1277,9 @@ async fn images_base_size_cap_is_backend_enforced() {
 // Deliberate: same std-guard serialization as above.
 #[allow(clippy::await_holding_lock)]
 async fn recipe_precedence_lands_in_sidecar() {
-    let dir =
-        std::env::temp_dir().join(format!("honkbox-contract-hardening-{}", std::process::id()));
+    let dir = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-contract-hardening-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let _guard = TempDirGuard(dir.clone());
     let slot = SLOT_LOCK

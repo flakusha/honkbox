@@ -2,7 +2,9 @@ use super::*;
 use serde_json::json;
 
 fn test_artifacts() -> (crate::artifacts::Registry, std::path::PathBuf) {
-    let dir = std::env::temp_dir().join(format!("honkbox-stage-map-{}", ulid::Ulid::new()));
+    let dir = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-stage-map-{}", ulid::Ulid::new()));
     std::fs::create_dir_all(&dir).expect("temp dir");
     let registry = crate::artifacts::Registry::new(
         Some(dir.clone()),

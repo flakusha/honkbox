@@ -90,7 +90,9 @@ impl DataDir {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |elapsed| elapsed.as_nanos());
-        let path = std::env::temp_dir().join(format!("honkbox-rag-{tag}-{nanos}"));
+        let path = honkbox_residency::bucket_dir("server-tests")
+            .expect("tmp bucket")
+            .join(format!("honkbox-rag-{tag}-{nanos}"));
         fs::create_dir_all(&path).expect("test data dir");
         Self(path)
     }

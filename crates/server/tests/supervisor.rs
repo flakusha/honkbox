@@ -39,7 +39,9 @@ use supervisor::{Spec, Termination};
 
 /// A per-test scratch directory (unique per test tag and process).
 fn scratch_dir(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("honkbox-supervisor-{}-{tag}", std::process::id()));
+    let dir = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-supervisor-{}-{tag}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("scratch dir");
     dir
 }

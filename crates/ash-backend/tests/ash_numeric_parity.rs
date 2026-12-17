@@ -218,8 +218,9 @@ struct OutputDir(PathBuf);
 impl OutputDir {
     /// A fresh directory private to this test process.
     fn fresh() -> Self {
-        let dir =
-            std::env::temp_dir().join(format!("honkbox-ash-numeric-parity-{}", std::process::id()));
+        let dir = honkbox_residency::bucket_dir("ash-tests")
+            .expect("tmp bucket")
+            .join(format!("honkbox-ash-numeric-parity-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("create output dir");
         Self(dir)
     }

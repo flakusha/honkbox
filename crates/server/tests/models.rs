@@ -100,8 +100,9 @@ fn catalog_with(slugs: &[&str]) -> ModelCatalog {
 /// slug lookup (`TASK-split-gguf-group-merge`).
 #[tokio::test]
 async fn split_gguf_probes_as_one_v1_models_entry_with_three_components() {
-    let base =
-        std::env::temp_dir().join(format!("honkbox-server-split-gguf-{}", std::process::id()));
+    let base = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-server-split-gguf-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let llm = base.join("llm");
     std::fs::create_dir_all(&llm).expect("temp llm dir");
@@ -378,7 +379,9 @@ async fn transcribe_validates_model_first() {
 async fn refresh_rescans_roots_and_updates_snapshot() {
     // Keep the test's temp-file models out of the real/default cache DB.
     honkbox_registry::db::set_db_override(None);
-    let base = std::env::temp_dir().join(format!("honkbox-refresh-test-{}", std::process::id()));
+    let base = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-refresh-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let llm = base.join("llm");
     std::fs::create_dir_all(&llm).expect("create test llm root");
@@ -427,7 +430,9 @@ async fn refresh_rescans_roots_and_updates_snapshot() {
 async fn refresh_picks_up_audio_roots() {
     // Keep the test's temp-file models out of the real/default cache DB.
     honkbox_registry::db::set_db_override(None);
-    let base = std::env::temp_dir().join(format!("honkbox-audio-refresh-{}", std::process::id()));
+    let base = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-audio-refresh-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let stt = base.join("stt");
     let tts = base.join("tts");
@@ -484,7 +489,8 @@ async fn refresh_is_idempotent_on_missing_roots() {
         catalog_with(&["llm:stale.gguf"]),
         honkbox_registry::ModelRoots {
             llm_dirs: vec![
-                std::env::temp_dir()
+                honkbox_residency::bucket_dir("server-tests")
+                    .expect("tmp bucket")
                     .join(format!("honkbox-refresh-missing-{}", std::process::id())),
             ],
             comfyui_dirs: Vec::new(),
@@ -584,7 +590,9 @@ fn seeded_swap(slug: &str) -> Arc<swap::SwapManager> {
 /// (permanent — no trash, no undo).
 #[tokio::test]
 async fn delete_removes_file_and_catalog_entry() {
-    let dir = std::env::temp_dir().join(format!("honkbox-delete-{}", ulid::Ulid::new()));
+    let dir = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-delete-{}", ulid::Ulid::new()));
     std::fs::create_dir_all(&dir).expect("mkdir");
     let file = dir.join("gone.gguf");
     std::fs::write(&file, b"weights").expect("write weight file");
@@ -637,7 +645,9 @@ async fn delete_unknown_slug_is_404() {
 #[tokio::test]
 async fn delete_resident_model_is_409() {
     let slug = "llm:resident.gguf";
-    let dir = std::env::temp_dir().join(format!("honkbox-delete-{}", ulid::Ulid::new()));
+    let dir = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-delete-{}", ulid::Ulid::new()));
     std::fs::create_dir_all(&dir).expect("mkdir");
     let file = dir.join("resident.gguf");
     std::fs::write(&file, b"weights").expect("write weight file");

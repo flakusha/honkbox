@@ -19,7 +19,9 @@ fn stamped_sidecar(sha: &str, bytes: u64, secs: u64, nanos: u32) -> String {
 /// digest, without hashing the weight.
 #[test]
 fn scan_surfaces_matching_sidecar_digest() {
-    let base = std::env::temp_dir().join(format!("honkbox-sidecar-ok-{}", std::process::id()));
+    let base = honkbox_residency::bucket_dir("registry-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-sidecar-ok-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let llm = base.join("llm");
     std::fs::create_dir_all(&llm).unwrap();
@@ -55,7 +57,9 @@ fn scan_surfaces_matching_sidecar_digest() {
 /// claimed, and the scan neither fails nor touches the stale sidecar.
 #[test]
 fn size_mismatch_yields_no_digest() {
-    let base = std::env::temp_dir().join(format!("honkbox-sidecar-size-{}", std::process::id()));
+    let base = honkbox_residency::bucket_dir("registry-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-sidecar-size-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let llm = base.join("llm");
     std::fs::create_dir_all(&llm).unwrap();
@@ -92,7 +96,9 @@ fn size_mismatch_yields_no_digest() {
 /// A sidecar whose recorded mtime no longer matches is stale: no digest.
 #[test]
 fn mtime_mismatch_yields_no_digest() {
-    let base = std::env::temp_dir().join(format!("honkbox-sidecar-mtime-{}", std::process::id()));
+    let base = honkbox_residency::bucket_dir("registry-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-sidecar-mtime-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let llm = base.join("llm");
     std::fs::create_dir_all(&llm).unwrap();
@@ -116,7 +122,9 @@ fn mtime_mismatch_yields_no_digest() {
 /// No sidecar: unchanged behaviour, no digest claimed.
 #[test]
 fn no_sidecar_yields_no_digest() {
-    let base = std::env::temp_dir().join(format!("honkbox-sidecar-none-{}", std::process::id()));
+    let base = honkbox_residency::bucket_dir("registry-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-sidecar-none-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let llm = base.join("llm");
     std::fs::create_dir_all(&llm).unwrap();
@@ -130,7 +138,9 @@ fn no_sidecar_yields_no_digest() {
 /// A malformed sidecar is ignored, never a scan failure.
 #[test]
 fn malformed_sidecar_is_ignored() {
-    let base = std::env::temp_dir().join(format!("honkbox-sidecar-bad-{}", std::process::id()));
+    let base = honkbox_residency::bucket_dir("registry-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-sidecar-bad-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let llm = base.join("llm");
     std::fs::create_dir_all(&llm).unwrap();
@@ -156,7 +166,9 @@ fn malformed_sidecar_is_ignored() {
 /// legacy sidecar without stamp fields is surfaced as-is.
 #[test]
 fn origin_and_shape_rules_match_the_server() {
-    let base = std::env::temp_dir().join(format!("honkbox-sidecar-orig-{}", std::process::id()));
+    let base = honkbox_residency::bucket_dir("registry-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-sidecar-orig-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let llm = base.join("llm");
     std::fs::create_dir_all(&llm).unwrap();

@@ -211,7 +211,9 @@ struct TempData(PathBuf);
 
 impl TempData {
     fn new() -> Self {
-        let path = std::env::temp_dir().join(format!("honkbox-minors-gate-{}", ulid::Ulid::new()));
+        let path = honkbox_residency::bucket_dir("server-tests")
+            .expect("tmp bucket")
+            .join(format!("honkbox-minors-gate-{}", ulid::Ulid::new()));
         std::fs::create_dir_all(&path).expect("temp data dir");
         Self(path)
     }

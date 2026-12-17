@@ -102,13 +102,15 @@ fn video_ffi_spike() {
     );
     let out_dir = std::env::var("HONKBOX_VIDEO_OUT_DIR").map_or_else(
         |_| {
-            std::env::temp_dir().join(format!(
-                "honkbox-video-spike-{}-{}",
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| d.as_nanos()),
-            ))
+            honkbox_residency::bucket_dir("sd-core-tests")
+                .expect("tmp bucket")
+                .join(format!(
+                    "honkbox-video-spike-{}-{}",
+                    std::process::id(),
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |d| d.as_nanos()),
+                ))
         },
         PathBuf::from,
     );

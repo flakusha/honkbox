@@ -1205,14 +1205,16 @@ async fn audio_cpp_families_come_from_the_worker_tables() {
 #[tokio::test]
 #[allow(clippy::too_many_lines)] // one contract table, one flat-list assertion
 async fn catalog_modalities_match_kinds_and_keep_the_flat_list() {
-    let dir = std::env::temp_dir().join(format!(
-        "honkbox-modalities-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos()
-    ));
+    let dir = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!(
+            "honkbox-modalities-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
     for rel in [
         "llm/chat.gguf",
         "llm/vision.gguf",
@@ -1412,14 +1414,16 @@ struct Qwen4Root(std::path::PathBuf);
 
 impl Qwen4Root {
     fn new(files: &[(&str, &[u8])]) -> Self {
-        let dir = std::env::temp_dir().join(format!(
-            "honkbox-qwen4-caps-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .expect("clock")
-                .as_nanos()
-        ));
+        let dir = honkbox_residency::bucket_dir("server-tests")
+            .expect("tmp bucket")
+            .join(format!(
+                "honkbox-qwen4-caps-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .expect("clock")
+                    .as_nanos()
+            ));
         for (name, bytes) in files {
             let path = dir.join(name);
             std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");

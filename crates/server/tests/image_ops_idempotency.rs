@@ -91,10 +91,12 @@ use routes::{AppConfig, AuthConfig, AuthMode, set_env_var};
 static OP_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn fresh_data_dir(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "honkbox-image-ops-idem-{tag}-{}",
-        ulid::Ulid::new()
-    ));
+    let dir = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!(
+            "honkbox-image-ops-idem-{tag}-{}",
+            ulid::Ulid::new()
+        ));
     std::fs::create_dir_all(&dir).expect("create data dir");
     dir
 }

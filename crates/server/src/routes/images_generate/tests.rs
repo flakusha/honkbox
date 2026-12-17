@@ -2,14 +2,16 @@ use super::*;
 
 #[test]
 fn file_sha256_tracks_content_with_a_bounded_buffer() {
-    let dir = std::env::temp_dir().join(format!(
-        "honkbox-cache-digest-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos()
-    ));
+    let dir = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!(
+            "honkbox-cache-digest-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
     std::fs::create_dir_all(&dir).expect("create temp dir");
     let a = dir.join("a.json");
     let b = dir.join("b.json");

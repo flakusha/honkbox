@@ -232,7 +232,9 @@ async fn assert_destructive_model_verbs_forbidden(server: &TestServer) {
 
 #[tokio::test]
 async fn downloads_reject_missing_invalid_and_non_admin_scopes() {
-    let dir = std::env::temp_dir().join(format!("hb-dl-auth-scopes-{}", std::process::id()));
+    let dir = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("hb-dl-auth-scopes-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
     let loaded = scoped_config(&dir);

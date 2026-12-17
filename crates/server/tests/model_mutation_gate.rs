@@ -174,7 +174,9 @@ fn lease_for(slug: &str) -> honkbox_residency::Lease<'static> {
 #[tokio::test]
 async fn delete_with_live_lease_is_409_model_busy() {
     let slug = "llm:busy.gguf";
-    let dir = std::env::temp_dir().join(format!("honkbox-gate-{}", ulid::Ulid::new()));
+    let dir = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-gate-{}", ulid::Ulid::new()));
     std::fs::create_dir_all(&dir).expect("mkdir");
     let file = dir.join("busy.gguf");
     std::fs::write(&file, b"weights").expect("write weight file");
@@ -222,7 +224,9 @@ async fn delete_with_live_lease_is_409_model_busy() {
 #[tokio::test]
 async fn delete_after_lease_release_commits() {
     let slug = "llm:released.gguf";
-    let dir = std::env::temp_dir().join(format!("honkbox-gate-{}", ulid::Ulid::new()));
+    let dir = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-gate-{}", ulid::Ulid::new()));
     std::fs::create_dir_all(&dir).expect("mkdir");
     let file = dir.join("released.gguf");
     std::fs::write(&file, b"weights").expect("write weight file");
@@ -259,7 +263,9 @@ async fn delete_after_lease_release_commits() {
 async fn unrelated_model_deletable_while_other_leased() {
     let held = "llm:held.gguf";
     let free = "llm:free.gguf";
-    let dir = std::env::temp_dir().join(format!("honkbox-gate-{}", ulid::Ulid::new()));
+    let dir = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-gate-{}", ulid::Ulid::new()));
     std::fs::create_dir_all(&dir).expect("mkdir");
     let file = dir.join("free.gguf");
     std::fs::write(&file, b"weights").expect("write weight file");

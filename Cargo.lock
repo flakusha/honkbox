@@ -2506,6 +2506,7 @@ dependencies = [
 name = "honkbox-rag"
 version = "0.1.0"
 dependencies = [
+ "honkbox-residency",
  "serde",
  "serde_json",
 ]

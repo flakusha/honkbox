@@ -14,3 +14,6 @@ workspace = true
 # deterministic, and the three model seams are traits the server adapts.
 serde = { workspace = true }
 serde_json = { workspace = true }
+
+[dev-dependencies]
+honkbox-residency = { workspace = true }

@@ -21,7 +21,9 @@ fn rel_posix_uses_slashes() {
 
 #[test]
 fn scan_tmp_tree() {
-    let base = std::env::temp_dir().join(format!("honkbox-scan-test-{}", std::process::id()));
+    let base = honkbox_residency::bucket_dir("registry-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-scan-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let llm = base.join("llm");
     let comfy = base.join("comfy");
@@ -66,7 +68,9 @@ fn scan_tmp_tree() {
 /// per-file entries (`TASK-split-gguf-group-merge`).
 #[test]
 fn catalog_groups_complete_split_gguf_sets() {
-    let base = std::env::temp_dir().join(format!("honkbox-split-test-{}", std::process::id()));
+    let base = honkbox_residency::bucket_dir("registry-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-split-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let llm = base.join("llm");
     std::fs::create_dir_all(&llm).unwrap();
@@ -125,7 +129,9 @@ fn catalog_groups_complete_split_gguf_sets() {
 
 #[test]
 fn catalog_maps_kinds() {
-    let base = std::env::temp_dir().join(format!("honkbox-catalog-test-{}", std::process::id()));
+    let base = honkbox_residency::bucket_dir("registry-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-catalog-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let llm = base.join("llm");
     let comfy = base.join("comfy");
@@ -170,7 +176,9 @@ fn catalog_maps_kinds() {
 
 #[test]
 fn audio_roots_scan_slugs_and_kinds() {
-    let base = std::env::temp_dir().join(format!("honkbox-audio-test-{}", std::process::id()));
+    let base = honkbox_residency::bucket_dir("registry-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-audio-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let stt = base.join("stt");
     let tts = base.join("tts");
@@ -208,7 +216,9 @@ fn audio_roots_scan_slugs_and_kinds() {
 fn anytts_kokoro_layout_scans_as_tts() {
     // any-tts 0.2 Kokoro layout: config.json + kokoro-v1_0.pth + voices/*.pt.
     // Only weight/voice extensions become entries; config.json is not a model file.
-    let base = std::env::temp_dir().join(format!("honkbox-kokoro-test-{}", std::process::id()));
+    let base = honkbox_residency::bucket_dir("registry-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-kokoro-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let tts = base.join("tts");
     std::fs::create_dir_all(tts.join("voices")).unwrap();
@@ -236,7 +246,9 @@ fn anytts_kokoro_layout_scans_as_tts() {
 
 #[test]
 fn multiple_comfy_roots_scan() {
-    let base = std::env::temp_dir().join(format!("honkbox-comfy2-test-{}", std::process::id()));
+    let base = honkbox_residency::bucket_dir("registry-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-comfy2-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let a = base.join("a");
     let b = base.join("b");
@@ -264,7 +276,9 @@ fn multiple_comfy_roots_scan() {
 
 #[test]
 fn mmproj_detection_and_sibling_lookup() {
-    let base = std::env::temp_dir().join(format!("honkbox-mmproj-test-{}", std::process::id()));
+    let base = honkbox_residency::bucket_dir("registry-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-mmproj-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let dir = base.join("qwen-vl");
     std::fs::create_dir_all(&dir).unwrap();
@@ -304,7 +318,9 @@ fn mmproj_detection_and_sibling_lookup() {
 
 #[test]
 fn nested_roots_are_scanned_per_kind() {
-    let base = std::env::temp_dir().join(format!("honkbox-nested-test-{}", std::process::id()));
+    let base = honkbox_residency::bucket_dir("registry-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-nested-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let models = base.join("models");
     let comfy = models.join("comfy");
@@ -341,7 +357,9 @@ fn nested_roots_are_scanned_per_kind() {
 fn symlink_cycle_in_one_root_is_guarded() {
     use std::os::unix::fs::symlink;
 
-    let base = std::env::temp_dir().join(format!("honkbox-cycle-test-{}", std::process::id()));
+    let base = honkbox_residency::bucket_dir("registry-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-cycle-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let root = base.join("cyc");
     let dir = root.join("dir");
@@ -368,7 +386,9 @@ fn symlink_cycle_in_one_root_is_guarded() {
 /// are skipped, ordinary layouts keep the parent-dir category.
 #[test]
 fn hf_cache_layout_sets_repo_category() {
-    let base = std::env::temp_dir().join(format!("honkbox-hf-cache-test-{}", std::process::id()));
+    let base = honkbox_residency::bucket_dir("registry-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-hf-cache-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let llm = base.join("llm");
     let repo = llm.join("hub/models--acme--tiny");
@@ -404,7 +424,9 @@ fn hf_cache_layout_sets_repo_category() {
 /// Non-HF LLM layouts keep the parent-dir category.
 #[test]
 fn ordinary_llm_layout_keeps_parent_category() {
-    let base = std::env::temp_dir().join(format!("honkbox-hf-plain-test-{}", std::process::id()));
+    let base = honkbox_residency::bucket_dir("registry-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-hf-plain-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let llm = base.join("llm");
     std::fs::create_dir_all(llm.join("org/model")).unwrap();
@@ -454,7 +476,9 @@ fn hf_repo_category_decodes_repo_id() {
 /// `.rten`/`.onnx` extension gate as the other model roots.
 #[test]
 fn ocr_roots_scan_slugs_and_kinds() {
-    let base = std::env::temp_dir().join(format!("honkbox-ocr-scan-{}", std::process::id()));
+    let base = honkbox_residency::bucket_dir("registry-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-ocr-scan-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let ocr = base.join("ocr");
     std::fs::create_dir_all(ocr.join("en")).unwrap();
@@ -524,7 +548,9 @@ fn gguf_bytes(kvs: &[(&str, &str)]) -> Vec<u8> {
 #[allow(clippy::too_many_lines)] // one flat fixture table: one line per slot under test
 #[test]
 fn tensor_cascade_beats_folder() {
-    let base = std::env::temp_dir().join(format!("honkbox-cascade-test-{}", std::process::id()));
+    let base = honkbox_residency::bucket_dir("registry-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-cascade-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let comfy = base.join("comfy");
     let sd = st_bytes(&[("model.diffusion_model.input_blocks.0.0.weight", "320, 320")]);
@@ -636,7 +662,9 @@ fn tensor_cascade_beats_folder() {
 /// bytes: no header, no cascade.
 #[test]
 fn folder_fallback_and_unknown() {
-    let base = std::env::temp_dir().join(format!("honkbox-fallback-test-{}", std::process::id()));
+    let base = honkbox_residency::bucket_dir("registry-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-fallback-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let comfy = base.join("comfy");
     let files: &[(&str, &[u8])] = &[
@@ -698,10 +726,12 @@ fn folder_fallback_and_unknown() {
 /// still use the folder fallback tested above.
 #[test]
 fn probed_unknown_headers_do_not_inherit_folder_kind() {
-    let base = std::env::temp_dir().join(format!(
-        "honkbox-unknown-header-test-{}",
-        std::process::id()
-    ));
+    let base = honkbox_residency::bucket_dir("registry-tests")
+        .expect("tmp bucket")
+        .join(format!(
+            "honkbox-unknown-header-test-{}",
+            std::process::id()
+        ));
     let _ = std::fs::remove_dir_all(&base);
     let comfy = base.join("comfy");
     let unknown = st_bytes(&[("mystery.weight", "1")]);
@@ -732,8 +762,9 @@ fn probed_unknown_headers_do_not_inherit_folder_kind() {
 /// modality even when a file name happens to contain a draft token.
 #[test]
 fn draft_file_name_does_not_override_dedicated_roots() {
-    let base =
-        std::env::temp_dir().join(format!("honkbox-draft-roots-test-{}", std::process::id()));
+    let base = honkbox_residency::bucket_dir("registry-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-draft-roots-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let files = [
         ("stt", "eagle.gguf"),
@@ -768,8 +799,9 @@ fn draft_file_name_does_not_override_dedicated_roots() {
 /// `model.layers.*` keys (the cascade is image-weights-only).
 #[test]
 fn header_ladder_groups_gguf_and_projectors() {
-    let base =
-        std::env::temp_dir().join(format!("honkbox-ladder-gguf-test-{}", std::process::id()));
+    let base = honkbox_residency::bucket_dir("registry-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-ladder-gguf-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let llm = base.join("llm");
     let chat = gguf_bytes(&[("general.architecture", "llama")]);

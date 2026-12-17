@@ -18,7 +18,9 @@ fn tmp_entry(
     category: &str,
     kind: honkbox_registry::ModelKind,
 ) -> honkbox_registry::CatalogEntry {
-    let dir = std::env::temp_dir().join(format!("honkbox-model-kind-{tag}-{}", std::process::id()));
+    let dir = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-model-kind-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("test dir");
     let path = dir.join(file);

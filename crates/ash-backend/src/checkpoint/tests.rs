@@ -27,11 +27,13 @@ fn checkpoint(entries: &serde_json::Value, payload: &[u8]) -> TempFile {
         .duration_since(UNIX_EPOCH)
         .expect("clock")
         .as_nanos();
-    let path = std::env::temp_dir().join(format!(
-        "honkbox-ash-map-{}-{}-{stamp}.safetensors",
-        std::process::id(),
-        TEMP_SEQ.fetch_add(1, Ordering::Relaxed)
-    ));
+    let path = honkbox_residency::bucket_dir("ash-tests")
+        .expect("tmp bucket")
+        .join(format!(
+            "honkbox-ash-map-{}-{}-{stamp}.safetensors",
+            std::process::id(),
+            TEMP_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
     let mut bytes = u64::try_from(header.len())
         .expect("len")
         .to_le_bytes()

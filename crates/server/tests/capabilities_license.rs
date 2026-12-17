@@ -131,11 +131,13 @@ fn shipped_license_ids_are_documented_and_capabilities_expose_the_block() {
 /// keys, and NC weights carry the flag. Each run owns a fresh temp dir.
 #[test]
 fn bundle_sidecar_stamps_curated_license_and_nc_flag() {
-    let dir = std::env::temp_dir().join(format!(
-        "honkbox-license-bundle-{}-{:?}",
-        std::process::id(),
-        std::thread::current().id()
-    ));
+    let dir = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!(
+            "honkbox-license-bundle-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("per-test temp dir");
 

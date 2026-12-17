@@ -14,11 +14,13 @@ struct Fixture(PathBuf);
 
 impl Fixture {
     fn new() -> Self {
-        let dir = std::env::temp_dir().join(format!(
-            "honkbox-gguf-merge-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
+        let dir = honkbox_residency::bucket_dir("server-tests")
+            .expect("tmp bucket")
+            .join(format!(
+                "honkbox-gguf-merge-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
         fs::create_dir_all(&dir).expect("fixture dir");
         Self(dir)
     }

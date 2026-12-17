@@ -54,7 +54,9 @@ impl TempDir {
             .as_nanos();
         let stem = format!("honkbox-ash-llm-{label}-{}-{stamp}", std::process::id());
         for attempt in 0..64u32 {
-            let dir = std::env::temp_dir().join(format!("{stem}-{attempt}"));
+            let dir = honkbox_residency::bucket_dir("ash-tests")
+                .expect("tmp bucket")
+                .join(format!("{stem}-{attempt}"));
             if fs::create_dir(&dir).is_ok() {
                 return Self(dir);
             }

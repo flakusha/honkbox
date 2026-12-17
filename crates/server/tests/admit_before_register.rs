@@ -227,7 +227,9 @@ fn scan_source(path: &std::path::Path, source: &str) -> Result<(), String> {
 /// item exempts only its own lines, never the production code after it.
 #[test]
 fn scanner_flags_raw_register_and_spares_the_seam() {
-    let dir = std::env::temp_dir().join(format!("admit-guard-selftest-{}", std::process::id()));
+    let dir = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("admit-guard-selftest-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
 
     let bad = "fn route() {\n    let job = registry.register(JobKind::Chat, None, false);\n}";
@@ -263,7 +265,9 @@ fn scanner_flags_raw_register_and_spares_the_seam() {
 /// `tests.rs`; their raw `register` calls are exempt, unlike normal sources.
 #[test]
 fn scanner_exempts_external_test_module_files() {
-    let dir = std::env::temp_dir().join(format!("admit-guard-testfile-{}", std::process::id()));
+    let dir = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("admit-guard-testfile-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
 
     let register = "fn t() { let job = registry.register(JobKind::Chat, None, false); }";

@@ -2,14 +2,16 @@ use super::LlmLoadPlan;
 use honkbox_residency::{AcquireError, Ledger, LedgerConfig};
 
 fn model_file(bytes: usize) -> std::path::PathBuf {
-    let path = std::env::temp_dir().join(format!(
-        "honkbox-load-plan-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos()
-    ));
+    let path = honkbox_residency::bucket_dir("llm-worker-tests")
+        .expect("tmp bucket")
+        .join(format!(
+            "honkbox-load-plan-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
     std::fs::write(&path, vec![0_u8; bytes]).expect("write test model");
     path
 }

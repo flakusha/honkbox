@@ -167,11 +167,13 @@ fn sd_entry(doc: &Value) -> &Value {
 }
 
 fn tmp_dir(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "honkbox-det-profile-{tag}-{}-{}",
-        std::process::id(),
-        ulid::Ulid::new()
-    ));
+    let dir = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!(
+            "honkbox-det-profile-{tag}-{}-{}",
+            std::process::id(),
+            ulid::Ulid::new()
+        ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("tmp dir");
     dir

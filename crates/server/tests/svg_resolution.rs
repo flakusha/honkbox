@@ -98,10 +98,12 @@ use routes::{AppConfig, AuthConfig};
 const SOURCE: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4\" height=\"3\"><rect width=\"4\" height=\"3\" fill=\"#ff0000\"/></svg>";
 
 fn fresh_data_dir(tag: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "honkbox-svg-resolution-{tag}-{}",
-        ulid::Ulid::new()
-    ));
+    let dir = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!(
+            "honkbox-svg-resolution-{tag}-{}",
+            ulid::Ulid::new()
+        ));
     std::fs::create_dir_all(&dir).expect("create data dir");
     dir
 }

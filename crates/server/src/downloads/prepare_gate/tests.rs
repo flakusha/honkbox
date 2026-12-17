@@ -73,11 +73,13 @@ fn component_keys_are_destination_independent() {
 }
 
 fn manager_with_root() -> (DownloadManager, PathBuf) {
-    let root = std::env::temp_dir().join(format!(
-        "hb-pg-{}-{}",
-        std::process::id(),
-        ulid::Ulid::new()
-    ));
+    let root = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!(
+            "hb-pg-{}-{}",
+            std::process::id(),
+            ulid::Ulid::new()
+        ));
     std::fs::create_dir_all(&root).expect("root");
     let manager = DownloadManager::new(Some(root.join("models"))).expect("manager");
     (manager, root)

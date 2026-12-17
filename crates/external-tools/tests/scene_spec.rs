@@ -12,11 +12,13 @@ struct TempDir(PathBuf);
 
 impl TempDir {
     fn new(label: &str) -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "honkbox-scene-spec-{}-{}-{label}",
-            std::process::id(),
-            TEMP_SEQ.fetch_add(1, Ordering::Relaxed)
-        ));
+        let path = honkbox_residency::bucket_dir("external-tools-tests")
+            .expect("tmp bucket")
+            .join(format!(
+                "honkbox-scene-spec-{}-{}-{label}",
+                std::process::id(),
+                TEMP_SEQ.fetch_add(1, Ordering::Relaxed)
+            ));
         std::fs::create_dir_all(&path).expect("create temp dir");
         Self(path)
     }

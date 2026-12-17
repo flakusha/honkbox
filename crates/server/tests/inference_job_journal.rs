@@ -20,11 +20,13 @@ impl TempDir {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "honkbox-job-journal-{}-{nonce}-{}",
-            std::process::id(),
-            NEXT_DIR.fetch_add(1, Ordering::Relaxed)
-        ));
+        let path = honkbox_residency::bucket_dir("server-tests")
+            .expect("tmp bucket")
+            .join(format!(
+                "honkbox-job-journal-{}-{nonce}-{}",
+                std::process::id(),
+                NEXT_DIR.fetch_add(1, Ordering::Relaxed)
+            ));
         std::fs::create_dir_all(&path).unwrap();
         Self(path)
     }

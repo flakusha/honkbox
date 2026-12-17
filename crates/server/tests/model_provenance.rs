@@ -134,7 +134,9 @@ fn wire_entry(slug: &str, path: &std::path::Path) -> ModelCatalogEntry {
 
 /// An unknown-identity verdict fixture.
 fn unknown_provenance() -> honkbox_api_types::ModelProvenance {
-    let path = std::env::temp_dir().join("honkbox-prov-unknown.gguf");
+    let path = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join("honkbox-prov-unknown.gguf");
     let entry = reg_entry("lora:local.gguf", honkbox_registry::ModelKind::Lora, &path);
     let record = routes::provenance::record_for(&entry);
     build_provenance(&entry, &record, false, None)
@@ -144,7 +146,9 @@ fn unknown_provenance() -> honkbox_api_types::ModelProvenance {
 /// survive; `probed_at` rides its own column.
 #[test]
 fn provenance_persists_across_db_close_reopen() {
-    let dir = std::env::temp_dir().join(format!("honkbox-prov-persist-{}", std::process::id()));
+    let dir = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-prov-persist-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
     let db_path = dir.join("registry.sqlite3");
@@ -175,7 +179,9 @@ fn provenance_persists_across_db_close_reopen() {
 /// is served with `stale: true`, never presented as fresh.
 #[test]
 fn offline_cache_absent_file_is_marked_stale() {
-    let dir = std::env::temp_dir().join(format!("honkbox-prov-stale-{}", std::process::id()));
+    let dir = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-prov-stale-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
     let db_path = dir.join("registry.sqlite3");
@@ -206,7 +212,9 @@ fn offline_cache_absent_file_is_marked_stale() {
 /// `derived_from` edge.
 #[test]
 fn component_edges_and_restrictive_parent_propagation() {
-    let dir = std::env::temp_dir().join(format!("honkbox-prov-comp-{}", std::process::id()));
+    let dir = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-prov-comp-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
     let base = dir.join("composite.gguf");
@@ -303,7 +311,9 @@ fn policy_ltx_and_minimax_revenue_territory() {
 /// ambiguous identity refuse; a local-only `user_supplied` file stays visible.
 #[test]
 fn provenance_refusal_before_bundle_hook() {
-    let path = std::env::temp_dir().join("honkbox-prov-refusal.gguf");
+    let path = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join("honkbox-prov-refusal.gguf");
     let mut entry = wire_entry("lora:local.gguf", &path);
     assert!(
         require_verified_provenance(&entry).is_ok(),
@@ -324,7 +334,9 @@ fn provenance_refusal_before_bundle_hook() {
 /// identity and digest changes do.
 #[test]
 fn canonical_hash_invariance_and_sensitivity() {
-    let path = std::env::temp_dir().join("honkbox-prov-hash.gguf");
+    let path = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join("honkbox-prov-hash.gguf");
     let entry = reg_entry("llm:hash.gguf", honkbox_registry::ModelKind::Llm, &path);
     let record = routes::provenance::record_for(&entry);
     let base = build_provenance(&entry, &record, false, Some("dl-1"));
@@ -549,7 +561,9 @@ fn assert_bundle_projection_shape(projection: &serde_json::Value) {
 /// it. The projection itself never carries the volatile fields.
 #[test]
 fn bundle_inputs_sha256_invariance_and_sensitivity() {
-    let path = std::env::temp_dir().join("honkbox-prov-bundle.gguf");
+    let path = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join("honkbox-prov-bundle.gguf");
     let entry = reg_entry("llm:bundle.gguf", honkbox_registry::ModelKind::Llm, &path);
     let record = routes::provenance::record_for(&entry);
     let prov = build_provenance(&entry, &record, false, Some("dl-1"));
@@ -669,7 +683,9 @@ fn offline_refresh_makes_zero_network_and_bundle_writes() {
         assert!(status.success(), "offline child failed");
         return;
     }
-    let dir = std::env::temp_dir().join(format!("honkbox-prov-offline-{}", std::process::id()));
+    let dir = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-prov-offline-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
     let db_path = dir.join("registry.sqlite3");
@@ -921,8 +937,12 @@ async fn projections_never_leak_credentials_or_paths() {
     // Weights and the registry DB live in separate dirs: the model file path
     // is legitimately served by `/v1/models`, only the DB dir must stay off
     // the wire.
-    let db_dir = std::env::temp_dir().join("honkbox-prov-dbmarker-db");
-    let secrets_dir = std::env::temp_dir().join("honkbox-prov-dbmarker-secrets");
+    let db_dir = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join("honkbox-prov-dbmarker-db");
+    let secrets_dir = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join("honkbox-prov-dbmarker-secrets");
     let weights = secrets_dir.join("weights.gguf");
     let entry = reg_entry("llm:leak.gguf", honkbox_registry::ModelKind::Llm, &weights);
     let prov = build_provenance(

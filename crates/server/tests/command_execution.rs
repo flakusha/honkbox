@@ -92,7 +92,9 @@ use serde_json::{Value, json};
 use routes::{AppConfig, AuthConfig};
 
 fn fresh_data_dir(tag: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("honkbox-commands-{tag}-{}", ulid::Ulid::new()));
+    let dir = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-commands-{tag}-{}", ulid::Ulid::new()));
     std::fs::create_dir_all(&dir).expect("create data dir");
     dir
 }

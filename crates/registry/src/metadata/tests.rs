@@ -7,7 +7,9 @@ fn probe(path: &Path, ext: &str) -> Option<ModelFileMetadata> {
 
 /// Per-test scratch file (tests run in parallel within one process).
 fn write_scratch(name: &str, bytes: &[u8]) -> std::path::PathBuf {
-    let path = std::env::temp_dir().join(format!("honkbox-meta-{}-{name}", std::process::id()));
+    let path = honkbox_residency::bucket_dir("registry-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-meta-{}-{name}", std::process::id()));
     std::fs::write(&path, bytes).expect("write scratch file");
     path
 }

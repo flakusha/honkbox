@@ -148,11 +148,13 @@ fn configure_for(state: &str) {
         "python-enabled-with-slug" => (true, "[\"ranker:stub\"]"),
         other => panic!("unknown rerank state {other}"),
     };
-    let dir = std::env::temp_dir().join(format!(
-        "honkbox-rerank-contract-{}-{}",
-        std::process::id(),
-        state
-    ));
+    let dir = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!(
+            "honkbox-rerank-contract-{}-{}",
+            std::process::id(),
+            state
+        ));
     std::fs::create_dir_all(&dir).expect("config dir");
     let path = dir.join("honkbox.toml");
     std::fs::write(

@@ -327,7 +327,9 @@ fn load_missing_mmproj_errors_before_backend_init() {
     // model load), so the error names the mmproj even though the "model"
     // file is also garbage — the misconfiguration is the operator's to
     // fix, never a silent text-only start.
-    let base = std::env::temp_dir().join(format!("honkbox-llm-mmproj-{}", std::process::id()));
+    let base = honkbox_residency::bucket_dir("llm-worker-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-llm-mmproj-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(&base).unwrap();
     let model = base.join("model.gguf");

@@ -209,7 +209,9 @@ fn identity_swap(
 
 /// Unique scratch dir with a drop guard that removes it.
 fn scratch(tag: &str) -> (PathBuf, DirGuard) {
-    let dir = std::env::temp_dir().join(format!("honkbox-icc-{tag}-{}", std::process::id()));
+    let dir = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-icc-{tag}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("scratch dir created");
     (dir.clone(), DirGuard(dir))

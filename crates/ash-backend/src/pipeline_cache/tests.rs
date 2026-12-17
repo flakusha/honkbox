@@ -19,10 +19,12 @@ fn identity() -> CacheIdentity {
 }
 
 fn scratch(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "honkbox-pipeline-cache-{}-{tag}",
-        std::process::id()
-    ));
+    let dir = honkbox_residency::bucket_dir("ash-tests")
+        .expect("tmp bucket")
+        .join(format!(
+            "honkbox-pipeline-cache-{}-{tag}",
+            std::process::id()
+        ));
     let _ = std::fs::remove_dir_all(&dir);
     dir
 }

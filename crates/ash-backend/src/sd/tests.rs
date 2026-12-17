@@ -29,11 +29,13 @@ fn temp_checkpoint(ext: &str, bytes: &[u8]) -> TempFile {
         .duration_since(UNIX_EPOCH)
         .expect("clock")
         .as_nanos();
-    let path = std::env::temp_dir().join(format!(
-        "honkbox-ash-{}-{}-{stamp}.{ext}",
-        std::process::id(),
-        TEMP_SEQ.fetch_add(1, Ordering::Relaxed)
-    ));
+    let path = honkbox_residency::bucket_dir("ash-tests")
+        .expect("tmp bucket")
+        .join(format!(
+            "honkbox-ash-{}-{}-{stamp}.{ext}",
+            std::process::id(),
+            TEMP_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
     std::fs::write(&path, bytes).expect("write temp checkpoint");
     TempFile(path)
 }
@@ -348,7 +350,9 @@ fn checkpoint_admission_checks_unet_tensor() {
 
 #[test]
 fn checkpoint_admission_rejects_bad_inputs() {
-    let missing = std::env::temp_dir().join("honkbox-ash-no-such-checkpoint.safetensors");
+    let missing = honkbox_residency::bucket_dir("ash-tests")
+        .expect("tmp bucket")
+        .join("honkbox-ash-no-such-checkpoint.safetensors");
     let empty = temp_checkpoint("safetensors", b"");
     let wrong_ext = temp_checkpoint("bin", b"data");
     let bad_magic = temp_checkpoint("gguf", b"NOTGGUF!");

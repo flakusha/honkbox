@@ -4,11 +4,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
 
 fn scratch(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "honkbox-unirig-{}-{}-{tag}",
-        std::process::id(),
-        NEXT_DIR.fetch_add(1, Ordering::Relaxed)
-    ));
+    let dir = honkbox_residency::bucket_dir("external-tools-tests")
+        .expect("tmp bucket")
+        .join(format!(
+            "honkbox-unirig-{}-{}-{tag}",
+            std::process::id(),
+            NEXT_DIR.fetch_add(1, Ordering::Relaxed)
+        ));
     std::fs::create_dir_all(&dir).expect("scratch dir");
     dir
 }

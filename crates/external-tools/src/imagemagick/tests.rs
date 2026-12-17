@@ -45,8 +45,9 @@ const FAKE_MAGICK_NO_OUTPUT: &str = "#!/usr/bin/env python3\nimport sys\nif '-ve
 const FAKE_MAGICK_HANGING: &str = "#!/usr/bin/env python3\nimport sys, time\nif '-version' in sys.argv:\n    print('Version: ImageMagick 7.1.1-0')\nelse:\n    time.sleep(60)\n";
 
 fn dir(tag: &str) -> PathBuf {
-    let path =
-        std::env::temp_dir().join(format!("honkbox-imagemagick-{}-{tag}", std::process::id()));
+    let path = honkbox_residency::bucket_dir("external-tools-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-imagemagick-{}-{tag}", std::process::id()));
     std::fs::create_dir_all(&path).expect("scratch");
     path
 }

@@ -12,11 +12,13 @@ struct Scratch(PathBuf);
 
 impl Scratch {
     fn new() -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "honkbox-quadriflow-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
+        let path = honkbox_residency::bucket_dir("external-tools-tests")
+            .expect("tmp bucket")
+            .join(format!(
+                "honkbox-quadriflow-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
         std::fs::create_dir_all(&path).expect("scratch directory");
         Self(path)
     }

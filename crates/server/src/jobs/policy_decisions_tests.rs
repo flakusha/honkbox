@@ -1,7 +1,9 @@
 use super::*;
 
 fn dir(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("honkbox-policy-{tag}-{}", std::process::id()));
+    let dir = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-policy-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
     dir

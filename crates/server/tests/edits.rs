@@ -547,7 +547,9 @@ async fn unknown_model_is_404() {
 #[tokio::test]
 async fn img2img_without_mask_records_default_strength() {
     let _slot = SLOT_LOCK.lock().await;
-    let data_dir = std::env::temp_dir().join(format!("honkbox-edit-test-{}", ulid::Ulid::new()));
+    let data_dir = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-edit-test-{}", ulid::Ulid::new()));
     std::fs::create_dir_all(&data_dir).unwrap();
     let (status, body) = edits(
         &app_with(
@@ -583,7 +585,9 @@ async fn img2img_without_mask_records_default_strength() {
 #[tokio::test]
 async fn inpaint_with_mask_records_explicit_strength() {
     let _slot = SLOT_LOCK.lock().await;
-    let data_dir = std::env::temp_dir().join(format!("honkbox-edit-mask-{}", ulid::Ulid::new()));
+    let data_dir = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-edit-mask-{}", ulid::Ulid::new()));
     std::fs::create_dir_all(&data_dir).unwrap();
     let mask = png_bytes(4, 4);
     let (status, body) = edits(
@@ -778,7 +782,9 @@ fn jpeg_exif_record(bytes: &[u8]) -> Value {
 #[tokio::test]
 async fn jpeg_output_format_and_bundle_agree() {
     let _slot = SLOT_LOCK.lock().await;
-    let data_dir = std::env::temp_dir().join(format!("honkbox-edit-fmt-{}", ulid::Ulid::new()));
+    let data_dir = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-edit-fmt-{}", ulid::Ulid::new()));
     std::fs::create_dir_all(&data_dir).unwrap();
     let (status, body) = edits(
         &app_with(
@@ -1007,7 +1013,9 @@ async fn known_base_model_mismatch_is_400() {
 #[tokio::test]
 async fn matching_base_model_tags_are_recorded_in_sidecar() {
     let _slot = SLOT_LOCK.lock().await;
-    let data_dir = std::env::temp_dir().join(format!("honkbox-edit-base-{}", ulid::Ulid::new()));
+    let data_dir = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-edit-base-{}", ulid::Ulid::new()));
     std::fs::create_dir_all(&data_dir).unwrap();
     let catalog = catalog_with(&[
         tagged_entry(sd_entry("comfy:sd15.safetensors"), "sd15"),
@@ -1135,7 +1143,9 @@ async fn edits_mixed_lora_dirs_is_400() {
 #[tokio::test]
 async fn edits_loras_warn_and_record() {
     let _slot = SLOT_LOCK.lock().await;
-    let data_dir = std::env::temp_dir().join(format!("honkbox-edit-lora-{}", ulid::Ulid::new()));
+    let data_dir = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-edit-lora-{}", ulid::Ulid::new()));
     std::fs::create_dir_all(&data_dir).unwrap();
     let catalog = catalog_with(&[
         sd_entry("comfy:f.safetensors"),
@@ -1387,8 +1397,9 @@ async fn inline_delivery_with_mask_keeps_base64_response() {
 #[tokio::test]
 async fn artifact_delivery_with_mask_registers_live_job_and_emits_result() {
     let _slot = SLOT_LOCK.lock().await;
-    let data_dir =
-        std::env::temp_dir().join(format!("honkbox-edit-artifact-{}", ulid::Ulid::new()));
+    let data_dir = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-edit-artifact-{}", ulid::Ulid::new()));
     std::fs::create_dir_all(&data_dir).unwrap();
     let gate = Arc::new(Gate::new());
     let entered = Arc::new(AtomicBool::new(false));
@@ -1490,8 +1501,9 @@ async fn inline_delivery_with_lora_keeps_warning_and_base64() {
 #[tokio::test]
 async fn artifact_delivery_with_lora_emits_matching_result() {
     let _slot = SLOT_LOCK.lock().await;
-    let data_dir =
-        std::env::temp_dir().join(format!("honkbox-edit-lora-artifact-{}", ulid::Ulid::new()));
+    let data_dir = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-edit-lora-artifact-{}", ulid::Ulid::new()));
     std::fs::create_dir_all(&data_dir).unwrap();
     let catalog = catalog_with(&[
         sd_entry("comfy:f.safetensors"),

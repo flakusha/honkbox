@@ -108,7 +108,9 @@ use routes::{AppConfig, AuthConfig};
 /// Per-test data dir (the runner pattern from `edits.rs`): unique ULID
 /// suffix, deterministic teardown at the end of the test.
 fn fresh_data_dir(tag: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("honkbox-image-ops-{tag}-{}", ulid::Ulid::new()));
+    let dir = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-image-ops-{tag}-{}", ulid::Ulid::new()));
     std::fs::create_dir_all(&dir).expect("create data dir");
     dir
 }
@@ -1463,7 +1465,9 @@ async fn bundle_artifacts_resolve_after_restart() {
 /// to fail deterministically.
 #[tokio::test]
 async fn bundle_write_failure_is_advisory_with_one_named_warning() {
-    let path = std::env::temp_dir().join(format!("honkbox-ops-no-dir-{}", ulid::Ulid::new()));
+    let path = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-ops-no-dir-{}", ulid::Ulid::new()));
     std::fs::write(&path, b"a file, not a directory").expect("blocking file");
     let (status, _, body) = image_ops(
         &app_with(Some(&path)).await,

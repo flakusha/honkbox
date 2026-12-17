@@ -56,11 +56,13 @@ fn header_shaped(keys: &[(&str, &[usize])]) -> (TempFile, CheckpointMap) {
         .duration_since(UNIX_EPOCH)
         .expect("clock")
         .as_nanos();
-    let path = std::env::temp_dir().join(format!(
-        "honkbox-ash-family-{}-{}-{stamp}.safetensors",
-        std::process::id(),
-        TEMP_SEQ.fetch_add(1, Ordering::Relaxed)
-    ));
+    let path = honkbox_residency::bucket_dir("ash-tests")
+        .expect("tmp bucket")
+        .join(format!(
+            "honkbox-ash-family-{}-{}-{stamp}.safetensors",
+            std::process::id(),
+            TEMP_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
     std::fs::write(&path, file).expect("write checkpoint");
     (
         TempFile(path.clone()),

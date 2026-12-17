@@ -147,7 +147,9 @@ fn test_manifest(artifacts: Vec<AssetArtifact>) -> AssetManifest {
 /// the published manifest and terminal record.
 #[test]
 fn multi_artifact_commit_emits_one_primary_matching_manifest() {
-    let root = std::env::temp_dir().join(format!("honkbox-blender-meta-{}", ulid::Ulid::new()));
+    let root = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-blender-meta-{}", ulid::Ulid::new()));
     let _root_cleanup = TempRoot(root.clone());
     let staging = root.join("staging");
     let bundle = root.join("bundle");

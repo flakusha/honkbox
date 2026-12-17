@@ -236,7 +236,9 @@ async fn availability_is_reported_separately_from_verification_evidence() {
         assert_eq!(block.verification.state, BlockVerificationState::Registered);
     }
 
-    let data_dir = std::env::temp_dir().join(format!("honkbox-blocks-{}", ulid::Ulid::new()));
+    let data_dir = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-blocks-{}", ulid::Ulid::new()));
     std::fs::create_dir_all(&data_dir).expect("create temp data dir");
     let mut online_cfg = test_app();
     online_cfg.data_dir = Some(data_dir.clone());

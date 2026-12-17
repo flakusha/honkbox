@@ -27,8 +27,9 @@ use llama_cpp_4::{LlamaBackend, LlamaModel, LlamaModelParams};
 /// test.
 #[test]
 fn vendored_loader_refuses_the_qwen4exp_40_layer_fixture() {
-    let path =
-        std::env::temp_dir().join(format!("honkbox-qwen4exp-40l-{}.gguf", std::process::id()));
+    let path = honkbox_residency::bucket_dir("llm-worker-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-qwen4exp-40l-{}.gguf", std::process::id()));
     std::fs::write(&path, fixtures::qwen4_35b_a3b().bytes()).expect("write fixture");
     let backend = LlamaBackend::init().expect("llama backend");
     let loaded = LlamaModel::load_from_file(&backend, &path, &LlamaModelParams::default());
@@ -39,8 +40,9 @@ fn vendored_loader_refuses_the_qwen4exp_40_layer_fixture() {
     );
 
     // Post-bump success leg: the minimal fully-tensored trunk loads.
-    let path =
-        std::env::temp_dir().join(format!("honkbox-qwen4exp-min-{}.gguf", std::process::id()));
+    let path = honkbox_residency::bucket_dir("llm-worker-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-qwen4exp-min-{}.gguf", std::process::id()));
     std::fs::write(
         &path,
         fixtures::qwen4exp_minimal_tensored().bytes_zero_filled(),

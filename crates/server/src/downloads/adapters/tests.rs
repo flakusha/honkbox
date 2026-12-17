@@ -156,7 +156,9 @@ fn write_manifest(
 
 #[test]
 fn prestaged_manifest_resolves_locally() {
-    let root = std::env::temp_dir().join(format!("hb-adapters-{}", std::process::id()));
+    let root = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("hb-adapters-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     // The manifest and its declared source_root both resolve under the
     // managed kind dir.
@@ -183,7 +185,9 @@ fn prestaged_manifest_resolves_locally() {
 
 #[test]
 fn prestaged_missing_weight_is_a_refusal_not_a_fetch() {
-    let root = std::env::temp_dir().join(format!("hb-adapters-miss-{}", std::process::id()));
+    let root = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("hb-adapters-miss-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let kind_dir = root.join("models/sd");
     let manifest = kind_dir.join("comfy/manifest.json");
@@ -201,7 +205,9 @@ fn prestaged_missing_weight_is_a_refusal_not_a_fetch() {
 
 #[test]
 fn prestaged_digest_mismatch_and_bad_mirror_are_refused() {
-    let root = std::env::temp_dir().join(format!("hb-adapters-sha-{}", std::process::id()));
+    let root = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("hb-adapters-sha-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let kind_dir = root.join("models/sd");
     write_manifest(

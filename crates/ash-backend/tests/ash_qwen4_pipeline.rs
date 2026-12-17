@@ -48,8 +48,9 @@ impl TempDir {
             .duration_since(UNIX_EPOCH)
             .expect("clock after epoch")
             .as_nanos();
-        let path =
-            std::env::temp_dir().join(format!("ash-qwen4.{label}.{}.{unique}", std::process::id()));
+        let path = honkbox_residency::bucket_dir("ash-tests")
+            .expect("tmp bucket")
+            .join(format!("ash-qwen4.{label}.{}.{unique}", std::process::id()));
         fs::create_dir_all(&path).expect("fixture dir");
         Self(path)
     }

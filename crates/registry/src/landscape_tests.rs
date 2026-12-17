@@ -17,10 +17,12 @@ fn scratch(label: &str) -> PathBuf {
         .duration_since(UNIX_EPOCH)
         .expect("clock")
         .as_nanos();
-    std::env::temp_dir().join(format!(
-        "honkbox-landscape-{label}-{}-{stamp}",
-        std::process::id()
-    ))
+    honkbox_residency::bucket_dir("registry-tests")
+        .expect("tmp bucket")
+        .join(format!(
+            "honkbox-landscape-{label}-{}-{stamp}",
+            std::process::id()
+        ))
 }
 
 /// A scratch LLM root holding one file per `(name, bytes)`; removed on drop.

@@ -173,11 +173,13 @@ fn write_fixture(label: &str, tensors: Vec<TensorSpec>) -> Fixture {
     bytes.extend_from_slice(&header_bytes);
     bytes.extend_from_slice(&payload);
 
-    let path = std::env::temp_dir().join(format!(
-        "honkbox-ash-parity-{label}-{}-{}.safetensors",
-        std::process::id(),
-        FIXTURE_SEQ.fetch_add(1, Ordering::Relaxed)
-    ));
+    let path = honkbox_residency::bucket_dir("ash-tests")
+        .expect("tmp bucket")
+        .join(format!(
+            "honkbox-ash-parity-{label}-{}-{}.safetensors",
+            std::process::id(),
+            FIXTURE_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
     std::fs::write(&path, bytes).expect("write safetensors fixture");
     Fixture(path)
 }

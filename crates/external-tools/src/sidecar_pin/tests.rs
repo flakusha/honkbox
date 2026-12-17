@@ -8,7 +8,9 @@ use super::*;
 
 /// A tiny fake executable in a fresh temp dir; returns its path.
 fn fake_binary(body: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("sidecar-pin-test-{}", std::process::id()));
+    let dir = honkbox_residency::bucket_dir("external-tools-tests")
+        .expect("tmp bucket")
+        .join(format!("sidecar-pin-test-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("temp dir");
     let path = dir.join(format!("tool-{:x}", sha_fingerprint(body)));
     std::fs::write(&path, body).expect("write fake binary");
