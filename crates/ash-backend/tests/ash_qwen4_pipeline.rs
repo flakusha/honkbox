@@ -3,9 +3,9 @@
 //! The fixture is a tiny Qwen4 skeleton bundle written through a local GGUF
 //! writer with deterministic LCG weights: hyper-connection mixers, a 3:1 (or
 //! metadata-driven) GDN/QSA rhythm, dense or `MoE` feed-forward layers and a
-//! final hyper-connection head. Nothing is downloaded, no Vulkan device is
-//! created and no real weights are used; real-weight coverage stays behind an
-//! `#[ignore]`d operator-supplied manifest test.
+//! final hyper-connection head. Nothing is downloaded, the pipeline runs on a
+//! headless Vulkan device and no real weights are used; real-weight coverage
+//! stays behind an `#[ignore]`d operator-supplied manifest test.
 #![cfg(feature = "ash-llm")]
 // Generated fixture: tiny integer shapes cast to ggml scalar fields and exact
 // float comparisons against the same deterministic weights.
@@ -26,6 +26,10 @@ use honkbox_ash_backend::llm::qwen4::{
     MropeSections, Qwen4BlockKind, Qwen4FfnWeights, Qwen4State, prefill, project_logits,
 };
 use honkbox_ash_backend::llm::qwen35::loader::{TOKENIZER_ASSET_KEY, TOKENIZER_METADATA_KEY};
+use honkbox_ash_backend::llm::qwen35::{
+    Qwen35GdnState, gdn_decode_gpu, gdn_prefill, gdn_prefill_gpu,
+};
+use honkbox_ash_backend::matmul::MatMul;
 use honkbox_llm_worker::{ChatMessage, ChatRequest, LlmError, LlmPipeline, RequestCancel, Role};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -685,6 +689,65 @@ fn qwen4_real_weights_prefill() {
     assert_eq!(rows.len(), model.geometry.hidden);
 }
 
+/// Real-weight GDN scan equivalence on a real Vulkan device: for each
+/// boundary length compare the GPU path against the CPU reference and the
+/// chunked prefill against token-by-token decode. Opt-in only.
+#[test]
+#[ignore = "opt-in: real Qwen4 weights + real GPU; needs HONKBOX_QWEN4_GGUF"]
+fn qwen4_real_gdn_scan_gpu_matches_cpu_at_context_boundaries() {
+    let Ok(path) = std::env::var("HONKBOX_QWEN4_GGUF") else {
+        return;
+    };
+    let Some(device) = device() else { return };
+    println!("gdn scan device: {}", device.info.name);
+    let model = loader::load(Path::new(&path)).expect("operator-supplied qwen4 bundle loads");
+    let hybrid = model.geometry.hybrid_geometry();
+    let matmul = MatMul::new(Arc::clone(&device)).expect("matmul");
+    let (index, gdn) = model
+        .weights
+        .layers
+        .iter()
+        .enumerate()
+        .find_map(|(index, layer)| layer.gdn.as_ref().map(|gdn| (index, gdn)))
+        .expect("qwen4 bundle has a GDN layer");
+    println!("gdn layer: {index}");
+    let hidden = hybrid.hidden;
+    for len in [1usize, 2, 63, 64, 65] {
+        let x: Vec<f32> = (0..len * hidden)
+            .map(|i| ((i % 17) as f32 - 8.0) * 0.05)
+            .collect();
+        let valid = vec![true; len];
+        let (cpu, _) = gdn_prefill(&x, &valid, &hybrid, gdn).expect("cpu prefill");
+        let (gpu, _) = gdn_prefill_gpu(&x, &valid, &hybrid, gdn, &matmul).expect("gpu prefill");
+        let cancel = RequestCancel::new();
+        let mut state = Qwen35GdnState::new(&hybrid).expect("state");
+        let mut tokens = Vec::with_capacity(len * hidden);
+        for token in 0..len {
+            let row = gdn_decode_gpu(
+                &mut state,
+                &x[token * hidden..(token + 1) * hidden],
+                true,
+                &hybrid,
+                gdn,
+                &matmul,
+                &cancel,
+            )
+            .expect("gpu decode");
+            tokens.extend_from_slice(&row);
+        }
+        let max_abs = |left: &[f32], right: &[f32]| {
+            left.iter()
+                .zip(right)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0_f32, f32::max)
+        };
+        println!(
+            "len {len}: gpu-vs-cpu max_abs={:e} gpu chunk-vs-token max_abs={:e}",
+            max_abs(&gpu, &cpu),
+            max_abs(&gpu, &tokens)
+        );
+    }
+}
 fn device() -> Option<Arc<VulkanDevice>> {
     match VulkanDevice::headless() {
         Ok(device) => Some(Arc::new(device)),

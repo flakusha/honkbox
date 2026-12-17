@@ -38,7 +38,7 @@ use std::sync::Arc;
 
 use crate::{
     VkError,
-    decoder_ops_gpu::{RmsNorm, Rope, ShortConv, SwiGlu},
+    decoder_ops_gpu::{GdnScan, RmsNorm, Rope, ShortConv, SwiGlu},
     device::VulkanDevice,
     dit::block::matmul_rows,
     matmul::{MatMul, PreparedMatMul},
@@ -217,6 +217,7 @@ pub struct DecoderOps<'a> {
     rope: Option<&'a Rope>,
     swiglu: Option<&'a SwiGlu>,
     short_conv: Option<&'a ShortConv>,
+    gdn_scan: Option<&'a GdnScan>,
 }
 
 impl<'a> DecoderOps<'a> {
@@ -260,6 +261,7 @@ impl<'a> DecoderOps<'a> {
             rope: Some(rope),
             swiglu: Some(swiglu),
             short_conv: Some(short_conv),
+            gdn_scan: None,
         }
     }
 
@@ -283,6 +285,13 @@ impl<'a> DecoderOps<'a> {
             prepared: Some(prepared),
             ..Self::device(matmul, rms_norm, rope, swiglu, short_conv)
         }
+    }
+
+    /// Attach the GDN recurrent scan pipeline to this seam.
+    #[must_use]
+    pub fn with_gdn_scan(mut self, scan: &'a GdnScan) -> Self {
+        self.gdn_scan = Some(scan);
+        self
     }
 
     /// Run one dense projection into an explicit output buffer.
@@ -818,6 +827,53 @@ fn project_gdn(
     })
 }
 
+/// Per-head decay and delta step, shared by the host recurrence and the scan
+/// driver so the GPU receives exactly the scalars the host path would use.
+fn gdn_decay_step(
+    alpha_row: &[f32],
+    beta_row: &[f32],
+    head: usize,
+    head_dim: usize,
+    a: f32,
+    dt: f32,
+) -> (f32, f32) {
+    let step_size = head_scalar(alpha_row, head, head_dim) + dt;
+    let decay = (a * softplus(step_size)).exp();
+    let step = head_scalar(beta_row, head, head_dim);
+    (decay, step)
+}
+
+/// Flatten the `[tokens, heads]` decay/step tables the scan shader consumes.
+fn gdn_scan_scalars(
+    alpha: &[f32],
+    beta: &[f32],
+    a: &[f32],
+    dt: &[f32],
+    tokens: usize,
+    hidden: usize,
+    heads: usize,
+    head_dim: usize,
+) -> (Vec<f32>, Vec<f32>) {
+    let mut decay = Vec::with_capacity(tokens * heads);
+    let mut step = Vec::with_capacity(tokens * heads);
+    for token in 0..tokens {
+        let row = token * hidden;
+        for head in 0..heads {
+            let (token_decay, token_step) = gdn_decay_step(
+                &alpha[row..row + hidden],
+                &beta[row..row + hidden],
+                head,
+                head_dim,
+                a[head],
+                dt[head],
+            );
+            decay.push(token_decay);
+            step.push(token_step);
+        }
+    }
+    (decay, step)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn update_gdn(
     q: &[f32],
@@ -839,9 +895,14 @@ fn update_gdn(
     let scale = 1.0 / (head_dim as f32).sqrt();
     for head in 0..heads {
         let head_base = head * head_dim;
-        let step_size = head_scalar(&alpha[row..row + hidden], head, head_dim) + dt[head];
-        let decay = (a[head] * softplus(step_size)).exp();
-        let step = head_scalar(&beta[row..row + hidden], head, head_dim);
+        let (decay, step) = gdn_decay_step(
+            &alpha[row..row + hidden],
+            &beta[row..row + hidden],
+            head,
+            head_dim,
+            a[head],
+            dt[head],
+        );
         let state = &mut states[head];
         let mut write = vec![0.0; head_dim];
         for value in 0..head_dim {
@@ -958,13 +1019,46 @@ fn gdn_prefill_with(
     l2_heads(&k, &mut kn, tokens, heads, head_dim, "key")?;
 
     let matrix_len = area(head_dim, head_dim, "state")?;
+    let state_len = area(heads, matrix_len, "state")?;
     let mut matrices = vec![vec![0.0; matrix_len]; heads];
     let keep = geometry.gdn_kernel - 1;
     let mut convolution = vec![0.0; area(channels, keep, "conv_history")?];
     let mut updates = Vec::with_capacity(tokens);
     let mut read = vec![0.0; tokens * hidden];
+    let scan = match projection.gdn_scan {
+        Some(gpu) => {
+            let (decay, step) = gdn_scan_scalars(
+                &projections.alpha,
+                &projections.beta,
+                &weights.a,
+                &weights.dt,
+                tokens,
+                hidden,
+                heads,
+                head_dim,
+            );
+            let initial = vec![0.0; state_len];
+            Some(gpu.run(
+                &qn,
+                &kn,
+                &v,
+                &projections.gate,
+                &decay,
+                &step,
+                valid,
+                &initial,
+                tokens,
+                heads,
+                head_dim,
+            )?)
+        }
+        None => None,
+    };
+    if let Some((gpu_read, _)) = &scan {
+        read.copy_from_slice(gpu_read);
+    }
     for token in 0..tokens {
-        if valid[token] {
+        if valid[token] && scan.is_none() {
             update_gdn(
                 &qn,
                 &kn,
@@ -981,6 +1075,12 @@ fn gdn_prefill_with(
                 heads,
                 head_dim,
             );
+        }
+        if let Some((_, history)) = &scan {
+            for (head, matrix) in matrices.iter_mut().enumerate() {
+                let base = (token + 1) * state_len + head * matrix_len;
+                matrix.copy_from_slice(&history[base..base + matrix_len]);
+            }
         }
         if keep > 0 {
             for channel in 0..channels {
@@ -1118,9 +1218,43 @@ fn gdn_decode_with(
     l2_heads(&q, &mut qn, 1, heads, head_dim, "query")?;
     l2_heads(&k, &mut kn, 1, heads, head_dim, "key")?;
 
+    let matrix_len = area(head_dim, head_dim, "state")?;
     let mut matrices = views.matrices.to_vec();
     let mut read = vec![0.0; hidden];
-    if valid {
+    if let Some(gpu) = projection.gdn_scan {
+        let (decay, step) = gdn_scan_scalars(
+            &projections.alpha,
+            &projections.beta,
+            &weights.a,
+            &weights.dt,
+            1,
+            hidden,
+            heads,
+            head_dim,
+        );
+        let initial: Vec<f32> = matrices
+            .iter()
+            .flat_map(|matrix| matrix.iter().copied())
+            .collect();
+        let (gpu_read, history) = gpu.run(
+            &qn,
+            &kn,
+            &v,
+            &projections.gate,
+            &decay,
+            &step,
+            &[valid],
+            &initial,
+            1,
+            heads,
+            head_dim,
+        )?;
+        read.copy_from_slice(&gpu_read);
+        for (head, matrix) in matrices.iter_mut().enumerate() {
+            let base = heads * matrix_len + head * matrix_len;
+            matrix.copy_from_slice(&history[base..base + matrix_len]);
+        }
+    } else if valid {
         update_gdn(
             &qn,
             &kn,

@@ -7,8 +7,8 @@
 use crate::{
     VkError,
     compute::{
-        GpuBuffer, Kernel, RMS_NORM_SPIRV, ROPE_SPIRV, SHORT_CONV_SPIRV, SWIGLU_SPIRV, f32_bytes,
-        f32_from_bytes, spirv_words,
+        GDN_SCAN_SPIRV, GpuBuffer, Kernel, RMS_NORM_SPIRV, ROPE_SPIRV, SHORT_CONV_SPIRV,
+        SWIGLU_SPIRV, f32_bytes, f32_from_bytes, spirv_words,
     },
     device::{CapacityRequirements, VulkanDevice},
 };
@@ -236,6 +236,63 @@ fn validate_short_conv(
     element_count(len, "short_conv")?;
     element_count(weight_len, "short_conv")?;
     Ok(len)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn validate_gdn_scan(
+    q: &[f32],
+    k: &[f32],
+    v: &[f32],
+    gate: &[f32],
+    decay: &[f32],
+    step: &[f32],
+    valid: &[bool],
+    state: &[f32],
+    tokens: usize,
+    heads: usize,
+    head_dim: usize,
+) -> Result<(usize, usize, usize), VkError> {
+    nonzero(tokens, "gdn_scan", "tokens")?;
+    nonzero(heads, "gdn_scan", "heads")?;
+    nonzero(head_dim, "gdn_scan", "head_dim")?;
+    let rows = checked_mul(
+        checked_mul(tokens, heads, "gdn_scan", "tokens * heads")?,
+        head_dim,
+        "gdn_scan",
+        "rows",
+    )?;
+    for (name, values) in [("q", q), ("k", k), ("v", v), ("gate", gate)] {
+        require_len(values.len(), rows, "gdn_scan", name)?;
+        require_finite(values, "gdn_scan", name)?;
+    }
+    let scalars = checked_mul(tokens, heads, "gdn_scan", "tokens * heads")?;
+    for (name, values) in [("decay", decay), ("step", step)] {
+        require_len(values.len(), scalars, "gdn_scan", name)?;
+        require_finite(values, "gdn_scan", name)?;
+    }
+    require_len(valid.len(), tokens, "gdn_scan", "valid")?;
+    let state_len = checked_mul(
+        checked_mul(heads, head_dim, "gdn_scan", "heads * head_dim")?,
+        head_dim,
+        "gdn_scan",
+        "state",
+    )?;
+    require_len(state.len(), state_len, "gdn_scan", "state")?;
+    require_finite(state, "gdn_scan", "state")?;
+    element_count(
+        checked_mul(rows, 4, "gdn_scan", "packed vectors")?,
+        "gdn_scan",
+    )?;
+    element_count(
+        checked_mul(scalars, 2, "gdn_scan", "packed scalars")?,
+        "gdn_scan",
+    )?;
+    let history = checked_mul(state_len, tokens + 1, "gdn_scan", "state history")?;
+    let workspace = history
+        .checked_add(rows)
+        .ok_or_else(|| invalid("gdn_scan", "workspace", "element count overflow"))?;
+    element_count(workspace, "gdn_scan")?;
+    Ok((rows, state_len, workspace))
 }
 
 /// Reusable `RMSNorm` pipeline; also dispatches per-head QK norm.
@@ -471,6 +528,100 @@ impl ShortConv {
             [groups, 1, 1],
         )?;
         Ok(f32_from_bytes(&result))
+    }
+}
+
+/// Reusable Gated DeltaNet recurrent scan pipeline.
+///
+/// One invocation owns one `(head, value)` column of the recurrent matrix
+/// state and walks the time axis in order, so the recurrence order matches the
+/// host reference. The short convolution, L2 norm and projections stay
+/// outside; this op is only the stateful delta-rule update and read-out.
+pub struct GdnScan {
+    kernel: Kernel,
+}
+
+impl GdnScan {
+    /// Create the shader module, descriptor layout and compute pipeline.
+    pub fn new(device: Arc<VulkanDevice>) -> Result<Self, VkError> {
+        Ok(Self {
+            kernel: Kernel::new(device, &spirv_words(GDN_SCAN_SPIRV))?,
+        })
+    }
+
+    /// Run the delta-rule recurrence over `tokens` rows.
+    ///
+    /// `q`/`k`/`v`/`gate` are `[tokens, heads, head_dim]`, `decay`/`step` are
+    /// the `[tokens, heads]` scalars from the host formula, `valid` masks rows
+    /// (masked rows leave the state unchanged and read zero) and `state` is the
+    /// `[heads, head_dim, head_dim]` initial state. Returns the
+    /// `[tokens, heads, head_dim]` read-out and the state history: the final
+    /// state followed by the snapshot after every row.
+    #[allow(clippy::too_many_arguments)]
+    pub fn run(
+        &self,
+        q: &[f32],
+        k: &[f32],
+        v: &[f32],
+        gate: &[f32],
+        decay: &[f32],
+        step: &[f32],
+        valid: &[bool],
+        state: &[f32],
+        tokens: usize,
+        heads: usize,
+        head_dim: usize,
+    ) -> Result<(Vec<f32>, Vec<f32>), VkError> {
+        let (rows, state_len, workspace_len) = validate_gdn_scan(
+            q, k, v, gate, decay, step, valid, state, tokens, heads, head_dim,
+        )?;
+        let threads = checked_mul(heads, head_dim, "gdn_scan", "heads * head_dim")?;
+        let groups = workgroups(threads, "gdn_scan")?;
+        let mut values = Vec::with_capacity(rows * 4);
+        for section in [q, k, v, gate] {
+            values.extend_from_slice(section);
+        }
+        let mut scalars = Vec::with_capacity(decay.len() * 2);
+        scalars.extend_from_slice(decay);
+        scalars.extend_from_slice(step);
+        let mut workspace = vec![0.0_f32; workspace_len];
+        workspace[..state_len].copy_from_slice(state);
+        let mut params = vec![
+            u32_dim(tokens, "gdn_scan", "tokens")?,
+            u32_dim(heads, "gdn_scan", "heads")?,
+            u32_dim(head_dim, "gdn_scan", "head_dim")?,
+        ];
+        params.extend(valid.iter().map(|&flag| u32::from(flag)));
+        let value_bytes = byte_len(values.len(), "gdn_scan")?;
+        let scalar_bytes = byte_len(scalars.len(), "gdn_scan")?;
+        let workspace_bytes = byte_len(workspace_len, "gdn_scan")?;
+        let param_bytes = byte_len(params.len(), "gdn_scan")?;
+        let sizes = admit(
+            &self.kernel,
+            "gdn_scan",
+            groups,
+            [value_bytes, scalar_bytes, workspace_bytes, param_bytes],
+        )?;
+        let input = GpuBuffer::new(&self.kernel.device, &f32_bytes(&values))?;
+        let scalar_buffer = GpuBuffer::new(&self.kernel.device, &f32_bytes(&scalars))?;
+        let workspace_buffer = GpuBuffer::new(&self.kernel.device, &f32_bytes(&workspace))?;
+        let param_buffer = GpuBuffer::new(
+            &self.kernel.device,
+            &params
+                .iter()
+                .flat_map(|value| value.to_le_bytes())
+                .collect::<Vec<u8>>(),
+        )?;
+        let result = self.kernel.dispatch(
+            &[input, scalar_buffer, workspace_buffer, param_buffer],
+            sizes,
+            2,
+            workspace_bytes,
+            [groups, 1, 1],
+        )?;
+        let decoded = f32_from_bytes(&result);
+        let (history, read) = decoded.split_at(workspace_len - rows);
+        Ok((read.to_vec(), history.to_vec()))
     }
 }
 

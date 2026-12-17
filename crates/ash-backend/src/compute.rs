@@ -58,6 +58,7 @@ pub(crate) static ROPE_SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/
 pub(crate) static SWIGLU_SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/swiglu.spv"));
 pub(crate) static SHORT_CONV_SPIRV: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/short_conv.spv"));
+pub(crate) static GDN_SCAN_SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/gdn_scan.spv"));
 pub(crate) static DEQUANT_Q8_0_SPIRV: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/dequant_q8_0.spv"));
 

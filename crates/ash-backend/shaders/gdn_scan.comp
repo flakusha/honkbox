@@ -1,0 +1,65 @@
+// Provenance: original (delta-rule recurrent scan written from first principles; no upstream derivative).
+// License: AGPL-3.0-or-later via REUSE.toml (repo has no per-file SPDX headers).
+#version 450
+
+// One invocation per (head, value) column of the recurrent matrix state.
+// The time loop stays inside the invocation: the only cross-column coupling
+// is a read-only reduction over the key axis, so no shared memory or barrier
+// is needed. The recurrence order matches the host reference exactly.
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+// q || k || v || gate, each [tokens, heads, head_dim].
+layout(std430, binding = 0) readonly buffer Input { float values[]; };
+// decay[tokens * heads] || step[tokens * heads], from the host formula.
+layout(std430, binding = 1) readonly buffer Scalars { float scalars[]; };
+// Workspace: live state[heads*d*d] || snapshot after each token
+// [tokens * heads * d * d] || read-out [tokens * heads * d].
+layout(std430, binding = 2) buffer Workspace { float workspace[]; };
+// [tokens, heads, head_dim, valid[tokens]].
+layout(std430, binding = 3) readonly buffer Params { uint params[]; };
+
+void main() {
+    uint tokens = params[0];
+    uint heads = params[1];
+    uint dim = params[2];
+    uint index = gl_GlobalInvocationID.x;
+    if (index >= heads * dim) {
+        return;
+    }
+    uint head = index / dim;
+    uint value = index % dim;
+    uint vectors = tokens * heads * dim;
+    uint state_len = heads * dim * dim;
+    uint state_base = head * dim * dim;
+    uint read_base = state_len * (tokens + 1);
+    float scale = inversesqrt(float(dim));
+    for (uint t = 0; t < tokens; ++t) {
+        uint row = (t * heads + head) * dim;
+        uint snapshot = state_len + t * state_len + head * dim * dim;
+        if (params[3 + t] == 0u) {
+            for (uint key = 0; key < dim; ++key) {
+                workspace[snapshot + key * dim + value] =
+                    workspace[state_base + key * dim + value];
+            }
+            continue;
+        }
+        float dot = 0.0;
+        for (uint key = 0; key < dim; ++key) {
+            dot += workspace[state_base + key * dim + value] * values[vectors + row + key];
+        }
+        float write = scalars[tokens * heads + t * heads + head]
+            * (values[2 * vectors + row + value] - dot);
+        float decay = scalars[t * heads + head];
+        for (uint key = 0; key < dim; ++key) {
+            uint cell = state_base + key * dim + value;
+            workspace[cell] = decay * workspace[cell] + values[vectors + row + key] * write;
+            workspace[snapshot + key * dim + value] = workspace[cell];
+        }
+        float sum = 0.0;
+        for (uint key = 0; key < dim; ++key) {
+            sum += workspace[state_base + key * dim + value] * values[row + key];
+        }
+        float gate = values[3 * vectors + row + value];
+        workspace[read_base + row + value] = sum * scale * (gate / (1.0 + exp(-gate)));
+    }
+}
