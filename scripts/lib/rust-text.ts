@@ -96,7 +96,7 @@ export interface FnItem {
 }
 
 const FN_RE = /^(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+([A-Za-z0-9_]+)/gm;
-const ATTR_RE = /#\[([A-Za-z0-9_:]+)\]/g;
+const ATTR_RE = /^#\[([A-Za-z0-9_:]+)\]/;
 
 /** Every `fn` item in a Rust source file, with its brace-matched body. */
 export function fnItems(src: string): Map<string, FnItem> {
@@ -106,8 +106,20 @@ export function fnItems(src: string): Map<string, FnItem> {
     const open = clean.indexOf("{", m.index + m[0].length);
     if (open === -1) continue;
     const end = matchPair(clean, open);
-    const head = clean.slice(Math.max(0, m.index - 200), m.index);
-    const attrs = [...head.matchAll(ATTR_RE)].pop()?.[1] ?? "";
+    // An item's attributes are the contiguous `#[...]` lines directly above it,
+    // blank lines allowed; the first other line ends the item's head. When
+    // several attributes are stacked the last plain-named one (nearest the fn)
+    // wins; attributes with arguments are skipped.
+    const head = clean.slice(0, m.index).split("\n");
+    let attrs = "";
+    for (let i = head.length - 1; i >= 0; i--) {
+      const line = head[i]!.trim();
+      if (line === "") continue;
+      if (!line.startsWith("#[")) break;
+      // Attributes with arguments (#[ignore = ".."]) are not named attributes.
+      const attr = ATTR_RE.exec(line)?.[1];
+      if (attr !== undefined) attrs ||= attr;
+    }
     out.set(m[1]!, {
       name: m[1]!,
       body: src.slice(open, end),
