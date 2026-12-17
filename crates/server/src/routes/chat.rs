@@ -75,6 +75,7 @@ fn admit_journal(
         (status = 500, description = "Inference failed")
     )
 )]
+#[allow(clippy::too_many_lines)]
 pub(crate) async fn post_chat(
     config: AppConfig,
     req: ChatRequest,

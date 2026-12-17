@@ -208,19 +208,18 @@ async fn synthesize(
     let resolved_entry = (!model_slug.is_empty())
         .then(|| super::resolve_model_entry(&model_slug, &catalog))
         .flatten();
-    if let Some(entry) = &resolved_entry {
-        if honkbox_registry::artifact_meta::checksum_state(std::path::Path::new(&entry.path))
+    if let Some(entry) = &resolved_entry
+        && honkbox_registry::artifact_meta::checksum_state(std::path::Path::new(&entry.path))
             == honkbox_registry::artifact_meta::ChecksumState::Mismatch
-        {
-            return Err((
-                StatusCode::CONFLICT,
-                format!(
-                    "model checksum mismatch for {:?}: sha256 sidecar disagrees with bytes; inference refused, bytes kept (code: {})",
-                    entry.slug,
-                    honkbox_registry::artifact_meta::PUBLISHER_DIGEST_MISMATCH,
-                ),
-            ));
-        }
+    {
+        return Err((
+            StatusCode::CONFLICT,
+            format!(
+                "model checksum mismatch for {:?}: sha256 sidecar disagrees with bytes; inference refused, bytes kept (code: {})",
+                entry.slug,
+                honkbox_registry::artifact_meta::PUBLISHER_DIGEST_MISMATCH,
+            ),
+        ));
     }
     let model_sha256 = resolved_entry
         .as_ref()
