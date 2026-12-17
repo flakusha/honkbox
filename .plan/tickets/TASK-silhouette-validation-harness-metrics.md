@@ -5,12 +5,13 @@
 
 <!-- markdownlint-disable MD013 MD034 -->
 
-Status: proposed
+Status: in-progress (2026-12-17; all acceptance boxes verified by scoped gates, full `bun run test:server` not run)
+- Verified: `cargo fmt --all -- --check` EXIT 0; `cargo check --locked -p honkbox-server --all-targets` EXIT 0; `cargo clippy --locked -p honkbox-server --all-targets -- -D warnings` EXIT 0; `cargo test --locked -p honkbox-server --test silhouette_metrics` EXIT 0 (11 passed / 0 failed, post-review contract fixes). Original `--bin honkbox silhouette` does not reach this test-only `#[path]` module.
 Priority: P2
 Epic: epic-model-feedback
 Owner: unassigned
 Acceptance: the harness reports silhouette IoU, contour Chamfer, boundary F-score and mask-area ratio with the declared τ, working resolution, alignment matrix and both input digests; `incomparable` is a first-class outcome and no pass/fail threshold is asserted.
-Verification: `cargo test --locked -p honkbox-server --bin honkbox silhouette`, `bun run test:server`
+Verification: `cargo test --locked -p honkbox-server --test silhouette_metrics` (the module is test-only; `--bin honkbox silhouette` does not reach it), `bun run test:server`
 Links: `.tmp/research/procedural-modeling-image-reference-maps-2026-12-13.md` (§8 harness, §7.2 verdicts), `.tmp/intercom/RECONCILE-ticket-candidates-2026-12-13.md` (C37), `.tmp/intercom/INVENTORY-plan-3d-downloads-2026-12-13.md` (§5 area-D gap: no contour/silhouette/shape-validation ticket)
 Resources: small reference/render mask fixtures with known alignment; no estimator weights, no corpus
 
@@ -32,11 +33,11 @@ lives is OD-15.
 
 ## Acceptance criteria
 
-- [ ] All four metrics are reported with the declared τ, working resolution, alignment matrix and both input digests.
-- [ ] `incomparable` is returned for a missing camera, a missing reference mask and a mismatched resolution, and is never a pass.
-- [ ] No report string claims a match; the verdict vocabulary is `consistent` / `outline_differs` / `incomparable`.
-- [ ] The harness report type has no threshold field (asserted by a fixture that constructs a report and checks its fields), while the declared τ is reported as a metric input.
-- [ ] An estimated map entering the pipeline carries its own sha256 and estimator pin.
+- [x] All four metrics are reported with the declared τ, working resolution, alignment matrix and both input digests.
+- [x] `incomparable` is returned for a missing camera, a missing reference mask and a mismatched resolution, and is never a pass.
+- [x] No report string claims a match; the verdict vocabulary is `consistent` / `outline_differs` / `incomparable`.
+- [x] The harness report type has no threshold field (asserted by a fixture that constructs a report and checks its fields), while the declared τ is reported as a metric input.
+- [x] An estimated map entering the pipeline carries its own sha256 and estimator pin.
 
 ## Non-goals
 
