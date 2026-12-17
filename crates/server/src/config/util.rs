@@ -93,6 +93,6 @@ mod tests {
         // absolute and joining "x" keeps it as the final component.
         let expanded = expand_home("~/x");
         assert!(expanded.is_absolute());
-        assert_eq!(expanded.file_name(), Some(std::path::Path::new("x")));
+        assert_eq!(expanded.file_name(), Some(std::ffi::OsStr::new("x")));
     }
 }

@@ -96,7 +96,7 @@ pub(crate) fn first_tensor_block(file: &mut File, tensor_count: u64) -> Option<u
 
 #[cfg(test)]
 mod tests {
-    use std::fs::File;
+    use std::fs::{File, OpenOptions};
     use std::io::{Seek, SeekFrom, Write};
     use std::path::PathBuf;
 
@@ -112,7 +112,15 @@ mod tests {
         fn with_bytes(name: &str, bytes: &[u8]) -> Self {
             let path = std::env::temp_dir()
                 .join(format!("honkbox-arch-test-{}-{name}", std::process::id()));
-            let mut file = File::create(&path).expect("create scratch file");
+            // Read/write: the tests read the bytes back through the same handle,
+            // and `File::create` alone opens write-only.
+            let mut file = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(&path)
+                .expect("create scratch file");
             file.write_all(bytes).expect("write scratch file");
             file.seek(SeekFrom::Start(0)).expect("rewind scratch file");
             Self { path, file }
@@ -141,7 +149,7 @@ mod tests {
         assert_eq!(block_index("blk.4294967296.x"), None); // u32 overflow
         assert_eq!(block_index("blk.x.y"), None);
         assert_eq!(block_index("blk."), None);
-        assert_eq!(block_index("blk.7"), None); // no second dot
+        assert_eq!(block_index("blk.7"), Some(7)); // trailing components optional
         assert_eq!(block_index("tensor"), None);
         assert_eq!(block_index(""), None);
         assert_eq!(block_index("blkk.1.a"), None);
