@@ -156,6 +156,7 @@ async function main(): Promise<void> {
     console.error(
       "honkbox default-link: no workspace crates discovered — manifest parser is broken",
     );
+
     process.exit(1);
   }
 
