@@ -183,6 +183,7 @@ fn export_ts() {
         ImageOpRotate::decl(&config),
         ImageOpInput::decl(&config),
         ImageOpArtifact::decl(&config),
+        ImageOpResolution::decl(&config),
         ImageOpRequest::decl(&config),
         ImageOpOutput::decl(&config),
         ImageOpResponse::decl(&config),
