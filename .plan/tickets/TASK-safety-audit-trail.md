@@ -1,6 +1,20 @@
 # TASK: Safety policy decision audit trail
 
-Status: in-progress
+Status: in-progress (landed slice verified 2026-12-18; `voice_consent`
+outstanding)
+
+- Verified 2026-12-18 (lane plan-scout-impl): `cargo test --locked -p
+  honkbox-server --test realtime_envelopes --test policy_decisions` EXIT 0 —
+  both integration suites pass; the same invocation ran the full server bin
+  unittest set (685 passed / 0 failed / 1 ignored), which includes the four
+  `policy_decisions_tests` unit tests (chain + verify, tamper detection,
+  append-only flush + pointer digest, policy-only bundle pointer).
+  `cargo fmt --all -- --check` EXIT 0; `cargo clippy --locked -p
+  honkbox-server --all-targets -- -D warnings` EXIT 0 (only vendored
+  `whisper-rs-sys` bindings warnings, pre-existing). The "edited without
+  compiling" risk is closed: the call sites compile and the bin suites pass
+  under this invocation.
+
 Priority: P1
 Epic: epic-trust-safety
 Owner: p1-lane
@@ -40,10 +54,10 @@ depend on order. Teardown removes temp roots in `finally`/RAII.
 Classifier training, CSAM hashing, age-gate UI, C2PA signing, new safety routes,
 and storing attempted prompts in cleartext.
 
-
 ## Outcome
 
-written, UNVERIFIED (no build/test by operator order)
+written; verified 2026-12-18 for everything except the reserved
+`voice_consent` decision point (see Status header)
 
 - `crates/server/src/jobs/policy_decisions.rs`: the fixed-schema
   `PolicyDecision` record (job id, decision point, named action + reason,
@@ -69,7 +83,8 @@ written, UNVERIFIED (no build/test by operator order)
   `face_consent_asserted`); every deny is persisted before it is returned.
 - Wired into `/v1/images/generations` and `/v1/images/edits` (inline,
   artifact and batch bundle writers take the trail).
-- Tests written, UNRUN: `crates/server/tests/policy_decisions.rs` (4
+- Tests written, RUN 2026-12-18 (both suites pass; see the Verified
+  line in the Status header): `crates/server/tests/policy_decisions.rs` (4
   contract tests) and `crates/server/src/jobs/policy_decisions_tests.rs`
   (4 unit tests: chain + verify, tamper detection, append-only flush and
   pointer digest, policy-only bundle pointer).
