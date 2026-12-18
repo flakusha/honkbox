@@ -10,9 +10,9 @@
 //! reading any other file.
 //!
 //! The emitter takes validated inputs and returns the file bytes (ending in
-//! one `\n`); bundle writing follows `FEAT-video-i2v-frames` (no frame
-//! sequences exist yet, so there is no bundle field to extend in this hunk).
-//! Key order is the construction order below and the only floats are the
+//! one `\n`); the emitter lives under `jobs` and is emitted by the
+//! frame-sequence bundle writer in `jobs/video_frames.rs` alongside
+//! `timeline.json` (see `FEAT-video-i2v-frames`). Key order is the construction order below and the only floats are the
 //! caller-supplied `fps`, so the same timeline always serializes to the same
 //! bytes.
 
