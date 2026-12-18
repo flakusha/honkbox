@@ -78,7 +78,7 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use honkbox_api_types::{
@@ -871,7 +871,10 @@ async fn hf_tree_component_oid_digest_is_enforced() {
 
 // --------------------------------------- precedence / sentinel / gated crawl
 
-/// Captures formatted log lines while a test's subscriber guard is alive.
+/// Captures formatted log lines. Installed as the process-global default
+/// subscriber ONCE for the whole test binary: the per-thread
+/// `set_default` would miss the download work that runs inside
+/// `tokio::spawn` on other runtime threads.
 #[derive(Clone)]
 struct LogCapture(Arc<Mutex<Vec<String>>>);
 
@@ -896,6 +899,48 @@ impl std::io::Write for LogWriter {
 
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
+    }
+}
+
+static GLOBAL_LOG_CAPTURE: OnceLock<Arc<Mutex<Vec<String>>>> = OnceLock::new();
+static GLOBAL_LOG_SUBSCRIBER: std::sync::Once = std::sync::Once::new();
+
+/// The process-global capture buffer, installing the capturing subscriber
+/// exactly once on first use. `set_global_default` would panic if any
+/// other test already installed one, so the install is best-effort: if it
+/// loses the race the existing global subscriber stays (and this test
+/// binary installs none of its own outside this helper), so the buffer
+/// still fills from whichever capture won.
+fn global_log_capture() -> Arc<Mutex<Vec<String>>> {
+    GLOBAL_LOG_SUBSCRIBER.call_once(|| {
+        let capture = Arc::new(Mutex::new(Vec::new()));
+        GLOBAL_LOG_CAPTURE.set(Arc::clone(&capture)).ok();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::TRACE)
+            .with_writer(LogCapture(capture))
+            .finish();
+        let _ = tracing::subscriber::set_global_default(subscriber);
+    });
+    GLOBAL_LOG_CAPTURE
+        .get()
+        .expect("global capture installed")
+        .clone()
+}
+
+/// RAII for the global test token-env override: clears on drop so a
+/// failing assertion cannot leak the override into parallel tests.
+struct TokenEnvGuard(&'static str);
+
+impl TokenEnvGuard {
+    fn set(name: &'static str, value: &str) -> Self {
+        downloads::DownloadManager::set_token_env_override(name, Some(value));
+        Self(name)
+    }
+}
+
+impl Drop for TokenEnvGuard {
+    fn drop(&mut self) {
+        downloads::DownloadManager::set_token_env_override(self.0, None);
     }
 }
 
@@ -969,8 +1014,8 @@ async fn token_precedence_request_beats_default_beats_anonymous() {
     const DEFAULT_ENV: &str = "HONKBOX_DL_PRECEDENCE_DEFAULT";
     const REQUEST_ENV: &str = "HONKBOX_DL_PRECEDENCE_REQUEST";
     let root = temp_root("precedence");
-    downloads::DownloadManager::set_token_env_override(DEFAULT_ENV, Some("operator-default-value"));
-    downloads::DownloadManager::set_token_env_override(REQUEST_ENV, Some("request-token-value"));
+    let _default_guard = TokenEnvGuard::set(DEFAULT_ENV, "operator-default-value");
+    let _request_guard = TokenEnvGuard::set(REQUEST_ENV, "request-token-value");
 
     // Arm 1 — request `token_env` wins over the operator default.
     let seen = run_hf_arm(&root, "arm1", Some(DEFAULT_ENV), Some(REQUEST_ENV)).await;
@@ -1002,8 +1047,6 @@ async fn token_precedence_request_beats_default_beats_anonymous() {
         "anonymous is the default when no credential is configured"
     );
 
-    downloads::DownloadManager::set_token_env_override(DEFAULT_ENV, None);
-    downloads::DownloadManager::set_token_env_override(REQUEST_ENV, None);
     std::fs::remove_dir_all(&root).ok();
 }
 
@@ -1021,24 +1064,32 @@ async fn token_precedence_request_beats_default_beats_anonymous() {
 async fn sentinel_value_absent_from_dto_log_cache_entry_and_sidecar() {
     const TOKEN_ENV: &str = "HONKBOX_DL_SENTINEL_ALL_FOUR";
     const SENTINEL: &str = "sentinel-credential-all-four";
-    let capture = LogCapture(Arc::new(Mutex::new(Vec::new())));
-    let subscriber = tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::TRACE)
-        .with_writer(capture.clone())
-        .finish();
-    let _guard = tracing::subscriber::set_default(subscriber);
-    tracing::warn!("log-capture-probe");
-    assert!(
-        capture
+    let capture = LogCapture(global_log_capture());
+    // Prove the GLOBAL capture covers spawned work (the download runs
+    // inside `tokio::spawn`) before trusting the absence assertions.
+    tokio::spawn(async {
+        tracing::warn!("spawned-log-capture-probe");
+    });
+    let mut probe_seen = false;
+    for _ in 0..250 {
+        if capture
             .0
             .lock()
             .expect("logs")
             .iter()
-            .any(|line| line.contains("log-capture-probe")),
-        "log capture is not wired"
+            .any(|line| line.contains("spawned-log-capture-probe"))
+        {
+            probe_seen = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        probe_seen,
+        "the global log capture does not cover tokio::spawn work"
     );
 
-    downloads::DownloadManager::set_token_env_override(TOKEN_ENV, Some(SENTINEL));
+    let _token_guard = TokenEnvGuard::set(TOKEN_ENV, SENTINEL);
     let root = temp_root("sentinel-four");
     let seen = Arc::new(Mutex::new(Vec::new()));
     // Raw loopback fixture: the resolve answer declares a longer
@@ -1153,7 +1204,6 @@ async fn sentinel_value_absent_from_dto_log_cache_entry_and_sidecar() {
         "sentinel leaked in cache entry"
     );
 
-    downloads::DownloadManager::set_token_env_override(TOKEN_ENV, None);
     std::fs::remove_dir_all(&root).ok();
 }
 
@@ -1190,7 +1240,7 @@ async fn gated_metadata_succeeds_with_token_and_fails_closed_anonymous() {
             }
         }
     });
-    downloads::DownloadManager::set_token_env_override(GATED_ENV, Some("gate-token"));
+    let _token_guard = TokenEnvGuard::set(GATED_ENV, "gate-token");
     let make_manager = || {
         let mut dl = downloads::DownloadManager::new_for_fixture(Some(root.join("models")))
             .expect("download manager");
@@ -1239,7 +1289,6 @@ async fn gated_metadata_succeeds_with_token_and_fails_closed_anonymous() {
         "want named metadata class, got {err:?}"
     );
 
-    downloads::DownloadManager::set_token_env_override(GATED_ENV, None);
     std::fs::remove_dir_all(&root).ok();
 }
 
