@@ -3,6 +3,7 @@ import * as fsSync from "node:fs";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
+import { tmpBucket } from "./lib/tmp-root";
 
 // Exercises the real .githooks/pre-commit script against disposable git repos.
 // All tool invocations are per-test shims; real dprint/oxlint/cargo are never
@@ -13,7 +14,7 @@ import * as path from "node:path";
 
 const REPO_DIR = path.resolve(import.meta.dir, "..");
 const HOOK_PATH = path.join(REPO_DIR, ".githooks", "pre-commit");
-const TMP_PREFIX = path.join(os.tmpdir(), "honkbox-hook-");
+const TMP_PREFIX = path.join(tmpBucket("pre-commit-hook-tests"), "honkbox-hook-");
 const ORIGINAL_PATH = process.env.PATH ?? "";
 
 // The hook still needs these utilities in tests that remove the PATH entries

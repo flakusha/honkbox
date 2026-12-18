@@ -8,8 +8,8 @@
 // Deterministic and isolated; never touches repo files.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { tmpBucket } from "./lib/tmp-root";
 
 // eslint-disable-next-line no-underscore-dangle -- read only via the ++ below
 let _runCounter = 0;
@@ -70,7 +70,7 @@ const b = 3;
 
 describe("check-padding", () => {
   beforeEach(() => {
-    worktree = mkdtempSync(`${tmpdir()}/check-padding-`);
+    worktree = mkdtempSync(join(tmpBucket("check-padding-tests"), "wt-"));
   });
 
   afterEach(() => {

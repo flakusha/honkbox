@@ -246,7 +246,7 @@ mod tests {
 
     #[test]
     fn three_parts_group_and_removing_one_reverts_to_ungrouped() {
-        let dir = Path::new("/tmp/models");
+        let dir = Path::new("/tmp/honkbox/models");
         let parts = vec![
             fake_model(dir, "family-7b-q4-00001-of-00003.gguf", 100),
             fake_model(dir, "family-7b-q4-00002-of-00003.gguf", 200),
@@ -267,7 +267,7 @@ mod tests {
 
     #[test]
     fn lone_part_stays_ungrouped_and_unsupported_convention_is_refused() {
-        let dir = Path::new("/tmp/models");
+        let dir = Path::new("/tmp/honkbox/models");
         let lone = group_split_gguf(vec![fake_model(
             dir,
             "family-7b-q4-00001-of-00002.gguf",
@@ -283,12 +283,16 @@ mod tests {
 
     #[test]
     fn merge_output_path_requires_first_part() {
-        let out = merge_output_path(Path::new("/tmp/models/family-7b-q4-00001-of-00003.gguf"))
-            .expect("part 1 valid");
-        assert_eq!(out, PathBuf::from("/tmp/models/family-7b-q4.gguf"));
+        let out = merge_output_path(Path::new(
+            "/tmp/honkbox/models/family-7b-q4-00001-of-00003.gguf",
+        ))
+        .expect("part 1 valid");
+        assert_eq!(out, PathBuf::from("/tmp/honkbox/models/family-7b-q4.gguf"));
 
-        let err = merge_output_path(Path::new("/tmp/models/family-7b-q4-00002-of-00003.gguf"))
-            .expect_err("part 2 must fail");
+        let err = merge_output_path(Path::new(
+            "/tmp/honkbox/models/family-7b-q4-00002-of-00003.gguf",
+        ))
+        .expect_err("part 2 must fail");
         assert!(matches!(err, SplitGgufError::NotFirstPart(_)));
     }
 }

@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import * as fsSync from "node:fs";
-import { tmpdir } from "node:os";
 import * as path from "node:path";
+import { tmpBucket } from "./lib/tmp-root";
 
 // Exercises the real scripts/glslc-limit/glslc shim against a fake `glslc`
 // that logs when it starts and stops. The shim is a POSIX script holding
@@ -39,7 +39,7 @@ type Fixture = {
 let activeScratch: string | null = null;
 
 function fixture(): Fixture {
-  const dir = fsSync.mkdtempSync(path.join(tmpdir(), "honkbox-glslc-"));
+  const dir = fsSync.mkdtempSync(path.join(tmpBucket("glslc-limit-tests"), "honkbox-glslc-"));
   activeScratch = dir;
   const bin = path.join(dir, "bin");
   const runtime = path.join(dir, "runtime");

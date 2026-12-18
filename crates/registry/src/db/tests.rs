@@ -163,10 +163,10 @@ fn disabled_mode_is_no_op() {
     assert_eq!(db_path_from(Some(OsString::new()), None), None);
     assert_eq!(
         db_path_from(
-            Some("/tmp/honkbox-db-test-envpath.sqlite3".into()),
+            Some("/tmp/honkbox/db-test-envpath.sqlite3".into()),
             Some(PathBuf::from("/default/ignored"))
         ),
-        Some(PathBuf::from("/tmp/honkbox-db-test-envpath.sqlite3"))
+        Some(PathBuf::from("/tmp/honkbox/db-test-envpath.sqlite3"))
     );
     // Unset env: the injected default wins when absolute; a relative or
     // missing default disables rather than landing in an arbitrary cwd.
@@ -180,10 +180,10 @@ fn disabled_mode_is_no_op() {
         None
     );
     // Override wins over env/default; `set_db_override(None)` disables.
-    set_db_override(Some(PathBuf::from("/tmp/honkbox-db-override.sqlite3")));
+    set_db_override(Some(PathBuf::from("/tmp/honkbox/db-override.sqlite3")));
     assert_eq!(
         env_db_path(Some(PathBuf::from("/default/registry.sqlite3"))),
-        Some(PathBuf::from("/tmp/honkbox-db-override.sqlite3"))
+        Some(PathBuf::from("/tmp/honkbox/db-override.sqlite3"))
     );
     set_db_override(None);
     assert_eq!(env_db_path(None), None);

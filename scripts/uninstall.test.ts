@@ -2,8 +2,8 @@
 // parser runs, while every filesystem effect stays inside the temp dir.
 import { afterEach, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { tmpBucket } from "./lib/tmp-root";
 
 const BIN = process.platform === "win32" ? "honkbox.exe" : "honkbox";
 const SCRIPT = join(import.meta.dir, "uninstall.ts");
@@ -11,7 +11,7 @@ const temps: string[] = [];
 
 // A temp HOME with a managed link in place: <home>/bin/<BIN> -> prefix bin copy.
 function sandbox(): { home: string; prefix: string; state: string; link: string; } {
-  const home = mkdtempSync(join(tmpdir(), "honkbox-uninstall-"));
+  const home = mkdtempSync(join(tmpBucket("uninstall-tests"), "honkbox-uninstall-"));
   temps.push(home);
   const prefix = join(home, "share/honkbox");
   const binary = join(prefix, "bin", BIN);

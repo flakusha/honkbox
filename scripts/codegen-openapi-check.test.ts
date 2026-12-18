@@ -9,7 +9,8 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import * as realFs from "node:fs";
-import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { tmpBucket } from "./lib/tmp-root";
 
 // eslint-disable-next-line no-underscore-dangle -- read only via the ++ below
 let _caseCounter = 0;
@@ -69,7 +70,7 @@ const doc = (paths: string[]) => ({
 
 describe("codegen-openapi-check", () => {
   beforeEach(() => {
-    process.chdir(mkdtempSync(`${tmpdir()}/codegen-check-`));
+    process.chdir(mkdtempSync(join(tmpBucket("codegen-check-tests"), "cwd-")));
   });
 
   afterEach(() => {

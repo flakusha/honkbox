@@ -10,16 +10,16 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { defaultLayout, installFiles, releaseBinary, uninstallFiles } from "./install";
 import type { Layout } from "./install";
+import { honkboxTmpRoot, tmpBucket } from "./lib/tmp-root";
 
 const BIN = process.platform === "win32" ? "honkbox.exe" : "honkbox";
 const temps: string[] = [];
 
 function sandbox(): { root: string; source: string; layout: Layout; } {
-  const root = mkdtempSync(join(tmpdir(), "honkbox-install-"));
+  const root = mkdtempSync(join(tmpBucket("install-tests"), "honkbox-install-"));
   temps.push(root);
   const build = join(root, "build");
   mkdirSync(build, { recursive: true });
@@ -52,7 +52,7 @@ test("default layout honours XDG_DATA_HOME", () => {
 });
 
 test("release binary path honours CARGO_TARGET_DIR", () => {
-  const custom = join(tmpdir(), "honkbox-target");
+  const custom = join(honkboxTmpRoot(), "honkbox-target");
   expect(releaseBinary("/repo", { CARGO_TARGET_DIR: custom })).toBe(
     join(custom, "release", BIN),
   );

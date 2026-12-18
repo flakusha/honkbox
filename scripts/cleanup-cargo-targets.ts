@@ -1,7 +1,8 @@
 // Prunes stale Cargo target directories: dry-run by default, --apply removes.
 //
 // Usage: bun scripts/cleanup-cargo-targets.ts [--apply] [--hours N] [DIR ...]
-// With no DIRs, checks ./target and ./.tmp/target of the current worktree.
+// With no DIRs, checks ./target and ./.tmp/target of the current worktree
+// plus /tmp/honkbox/cargo.
 // Only dirs with CACHEDIR.TAG, idle for N hours and absent from any live
 // cargo/rustc command line are candidates.
 
@@ -61,7 +62,7 @@ export async function main(): Promise<void> {
     { programName: "bun scripts/cleanup-cargo-targets.ts" },
   );
 
-  for (const raw of dirs.length ? dirs : ["target", ".tmp/target"]) {
+  for (const raw of dirs.length ? dirs : ["target", ".tmp/target", "/tmp/honkbox/cargo"]) {
     const dir = resolve(raw);
     if (!existsSync(resolve(dir, "CACHEDIR.TAG"))) {
       console.log(`SKIP ${dir} (not a Cargo target dir)`);
