@@ -46,6 +46,26 @@ impl LlamaCppEmbed {
     /// Returns [`LlmError::Load`] when the file is missing or llama.cpp
     /// refuses it.
     pub fn load(model_path: &Path, opts: &LlmOptions) -> Result<Self, LlmError> {
+        // P1 gate (process-isolated load, parity with backend.rs): never
+        // attempt an in-process GPU embed load unless the isolated child
+        // probe allowed this exact model/config (cached process-wide).
+        // The fail-fast existence check runs BEFORE the probe: a load
+        // already doomed by a missing file must not spawn a child (and
+        // under `cargo test` the child would be the test harness itself).
+        let gpu_denied = model_path.is_file()
+            && opts.n_gpu_layers > 0
+            && matches!(
+                super::probe::gpu_load_allowed(model_path, opts.n_gpu_layers),
+                super::probe::ProbeOutcome::Denied(_)
+            );
+        Self::load_inner(model_path, opts, gpu_denied)
+    }
+
+    fn load_inner(
+        model_path: &Path,
+        opts: &LlmOptions,
+        gpu_denied: bool,
+    ) -> Result<Self, LlmError> {
         if !model_path.is_file() {
             return Err(LlmError::Load(format!(
                 "model file not found: {}",
@@ -73,6 +93,7 @@ impl LlamaCppEmbed {
             },
             opts.n_gpu_layers,
             model_path,
+            gpu_denied,
         )?;
         #[cfg(not(feature = "llm-cuda"))]
         if std::env::var_os("GGML_VK_VISIBLE_DEVICES").is_some_and(|v| v.is_empty()) {
@@ -200,7 +221,19 @@ fn load_with_cpu_fallback<M>(
     mut try_load: impl FnMut(bool) -> Result<M, llama_cpp_4::LlamaModelLoadError>,
     n_gpu_layers: u32,
     model_path: &Path,
+    gpu_denied: bool,
 ) -> Result<(M, bool), LlmError> {
+    // Probe-denied (P1 gate): straight to the CPU selection, never a GPU
+    // attempt — the isolated child already crashed/refused for this
+    // model/config; honestly labelled via the `true` cpu flag.
+    if gpu_denied {
+        return try_load(true).map(|model| (model, true)).map_err(|e| {
+            LlmError::Load(format!(
+                "CPU load after probe denial {} failed: {e:?}",
+                model_path.display()
+            ))
+        });
+    }
     match try_load(false) {
         Ok(model) => Ok((model, false)),
         Err(e) if matches!(e, llama_cpp_4::LlamaModelLoadError::NullResult) && n_gpu_layers > 0 => {
@@ -249,6 +282,7 @@ mod tests {
             },
             99,
             Path::new("embed.gguf"),
+            false,
         )
         .unwrap();
         assert_eq!(model, "cpu-model");
@@ -266,6 +300,7 @@ mod tests {
             },
             99,
             Path::new("embed.gguf"),
+            false,
         )
         .unwrap_err();
         assert_loud_load(err, "CPU fallback");
@@ -284,6 +319,7 @@ mod tests {
             },
             99,
             Path::new("embed.gguf"),
+            false,
         )
         .unwrap_err();
         assert_loud_load(err, "PathToStrError");
@@ -300,9 +336,45 @@ mod tests {
             },
             0,
             Path::new("embed.gguf"),
+            false,
         )
         .unwrap_err();
         assert_loud_load(err, "NullResult");
         assert_eq!(*calls.borrow(), [false]);
+    }
+
+    #[test]
+    fn probe_denied_loads_cpu_only_never_gpu() {
+        let calls = RefCell::new(Vec::new());
+        let (model, cpu) = load_with_cpu_fallback(
+            |is_cpu| {
+                calls.borrow_mut().push(is_cpu);
+                Ok("cpu-model")
+            },
+            99,
+            Path::new("embed.gguf"),
+            true,
+        )
+        .unwrap();
+        assert_eq!(model, "cpu-model");
+        assert!(cpu);
+        assert_eq!(*calls.borrow(), [true]);
+    }
+
+    #[test]
+    fn probe_denied_cpu_failure_is_loud() {
+        let calls = RefCell::new(Vec::new());
+        let err = load_with_cpu_fallback::<&str>(
+            |is_cpu| {
+                calls.borrow_mut().push(is_cpu);
+                Err(LlamaModelLoadError::NullResult)
+            },
+            99,
+            Path::new("embed.gguf"),
+            true,
+        )
+        .unwrap_err();
+        assert_loud_load(err, "probe denial");
+        assert_eq!(*calls.borrow(), [true]);
     }
 }
