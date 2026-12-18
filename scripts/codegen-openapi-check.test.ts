@@ -68,6 +68,9 @@ const doc = (paths: string[]) => ({
   salvo: JSON.stringify({ paths: {}, components: { schemas: {} } }),
 });
 
+// Fixtures must carry a `.push(salvo_routes::…::router())` mount line: the
+// script derives the router files to scan from mounts in salvo_app.rs, and
+// the Bun.file mock serves fixture text for every path (app + router files).
 describe("codegen-openapi-check", () => {
   beforeEach(() => {
     process.chdir(mkdtempSync(join(tmpBucket("codegen-check-tests"), "cwd-")));
@@ -89,7 +92,11 @@ describe("codegen-openapi-check", () => {
   });
 
   test("mounted literal route missing from the OpenAPI doc fails the gate", async () => {
-    await runScript(`let r = Router::with_path("/v1/missing");`, doc([]));
+    await runScript(
+      `.push(salvo_routes::fixture::router())
+let r = Router::with_path("/v1/missing");`,
+      doc([]),
+    );
     expect(captured.exitCode).toBe(1);
     expect(captured.errors.join("\n")).toContain(
       "1 mounted route(s) missing from the OpenAPI document",
@@ -98,13 +105,21 @@ describe("codegen-openapi-check", () => {
   });
 
   test("mounted literal route present in the OpenAPI doc passes", async () => {
-    await runScript(`let r = Router::with_path("/v1/present");`, doc(["/v1/present"]));
+    await runScript(
+      `.push(salvo_routes::fixture::router())
+let r = Router::with_path("/v1/present");`,
+      doc(["/v1/present"]),
+    );
     expect(captured.exitCode).toBeNull();
     expect(captured.logs.join("\n")).toContain("openapi covers all 1 mounted routes");
   });
 
   test("tail-wildcard mount matches the documented single-param path", async () => {
-    await runScript(`let r = Router::with_path("/v1/x/{**id}");`, doc(["/v1/x/{id}"]));
+    await runScript(
+      `.push(salvo_routes::fixture::router())
+let r = Router::with_path("/v1/x/{**id}");`,
+      doc(["/v1/x/{id}"]),
+    );
     expect(captured.exitCode).toBeNull();
     expect(captured.logs.join("\n")).toContain("openapi covers all 1 mounted routes");
   });
@@ -114,7 +129,11 @@ describe("codegen-openapi-check", () => {
     // `const SOME_CONST: &str = "…"` under crates/server/src; the mocked
     // scratch cwd has none, so the mount is unresolved and the gate exits 1
     // instead of silently dropping the route (previous known-gap behavior).
-    await runScript(`let r = Router::with_path(SOME_CONST);`, doc([]));
+    await runScript(
+      `.push(salvo_routes::fixture::router())
+let r = Router::with_path(SOME_CONST);`,
+      doc([]),
+    );
     expect(captured.exitCode).toBe(1);
     expect(captured.errors.join("\n")).toContain(
       "mounted route(s) not resolvable to a path: SOME_CONST",
