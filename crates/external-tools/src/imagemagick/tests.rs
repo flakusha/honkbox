@@ -272,6 +272,29 @@ fn live_contact_sheet() {
     assert_eq!(manifest["output"]["height"], 2);
 }
 
+#[test]
+fn streamed_sha256_matches_whole_buffer_digest() {
+    let dir = dir("sha256-streamed");
+    std::fs::create_dir_all(&dir).expect("dir creates");
+    // Non-aligned multi-chunk length: 3.5 chunks of 64 KiB.
+    let payload: Vec<u8> = (0..(64 * 1024 * 3 + 32 * 1024))
+        .map(|i| u8::try_from(i % 251).expect("i % 251 fits u8"))
+        .collect();
+    let path = dir.join("payload.bin");
+    std::fs::write(&path, &payload).expect("payload writes");
+    assert_eq!(
+        sha256_hex_streamed(&path).expect("streamed digest"),
+        sha256_hex(&payload)
+    );
+
+    let empty = dir.join("empty.bin");
+    std::fs::write(&empty, b"").expect("empty writes");
+    assert_eq!(
+        sha256_hex_streamed(&empty).expect("empty digest"),
+        sha256_hex(b"")
+    );
+}
+
 /// Fake `ImageMagick` that waits for the cancel marker and then fails.
 #[cfg(unix)]
 const FAKE_MAGICK_CANCELLED: &str = "#!/usr/bin/env python3\nimport os, sys, time\nif '-version' in sys.argv:\n    print('Version: ImageMagick 7.1.1-0')\nelse:\n    for _ in range(200):\n        if os.path.exists('contact_sheet.cancel'):\n            print('cancelled', file=sys.stderr)\n            sys.exit(3)\n        time.sleep(0.05)\n    sys.exit(4)\n";

@@ -182,9 +182,15 @@ pub fn binary_available(binary: &Path) -> bool {
 }
 
 /// `setsid` starts the child as a session leader, making its pid the process
-/// group id; the fallback kills only the direct child.
+/// group id; `/bin/kill` delivers the group signal. Both binaries must exist,
+/// otherwise the group kill could silently no-op while the fallback (no
+/// session wrapper) kills only the direct child.
 fn session_program() -> Option<PathBuf> {
     let setsid = PathBuf::from("/usr/bin/setsid");
+    let kill = PathBuf::from("/bin/kill");
+    if !kill.is_file() {
+        return None;
+    }
     setsid.is_file().then_some(setsid)
 }
 

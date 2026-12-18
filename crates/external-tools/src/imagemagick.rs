@@ -17,6 +17,7 @@
 #![allow(clippy::module_name_repetitions)]
 
 use std::fmt;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
@@ -24,6 +25,8 @@ use std::time::Duration;
 use serde::Serialize;
 
 use crate::external_process::{ProcessError, RunRequest, run as run_process};
+use sha2::{Digest, Sha256};
+
 use crate::recipe::{png_dimensions, sha256_hex};
 use crate::{Capability, Status, ToolId, Unavailable};
 
@@ -177,6 +180,31 @@ pub fn rows(frames: usize, columns: u32) -> u32 {
     u32::try_from(frames.div_ceil(columns as usize)).unwrap_or(u32::MAX)
 }
 
+/// The `sha256` of a file, streamed through the digest in fixed 64 KiB
+/// chunks, so one frame is never materialised whole. Byte-identical to
+/// [`recipe_sha256`](crate::recipe::sha256_hex) over the file contents.
+fn sha256_hex_streamed(path: &Path) -> Result<String, ImagemagickError> {
+    const CHUNK_BYTES: usize = 64 * 1024;
+    let mut file = std::fs::File::open(path).map_err(|e| ImagemagickError::Io(e.to_string()))?;
+    let mut digest = Sha256::new();
+    let mut chunk = vec![0u8; CHUNK_BYTES];
+    loop {
+        let read = file
+            .read(&mut chunk)
+            .map_err(|e| ImagemagickError::Io(e.to_string()))?;
+        if read == 0 {
+            break;
+        }
+        digest.update(&chunk[..read]);
+    }
+    let mut hex = String::with_capacity(64);
+    for byte in digest.finalize() {
+        use std::fmt::Write as _;
+        let _ = write!(hex, "{byte:02x}");
+    }
+    Ok(hex)
+}
+
 /// Validate bounds and staged PNG inputs before a process starts. Returns the
 /// explicit contact-sheet dimensions the output must have.
 pub fn check_job(job: &ContactSheetJob) -> Result<(u32, u32), ImagemagickError> {
@@ -291,10 +319,10 @@ pub fn run(
     }
     let mut frames = Vec::with_capacity(job.frames.len());
     for frame in &job.frames {
-        let bytes = std::fs::read(frame).map_err(|e| ImagemagickError::Io(e.to_string()))?;
+        let digest = sha256_hex_streamed(frame)?;
         frames.push(serde_json::json!({
             "path": frame.display().to_string(),
-            "sha256": sha256_hex(&bytes),
+            "sha256": digest,
         }));
     }
     let pin = crate::sidecar_pin::pin_or(

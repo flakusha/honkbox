@@ -25,7 +25,6 @@ pub mod provenance;
 pub mod refresh;
 mod shared_library;
 pub mod split_gguf;
-// hint: Structural and logic conflict. Both design and behavior differ.
 
 pub use db::env_db_path as registry_db_path;
 pub use db::{AliasRow, DB_ENV, Db, DbError, DbResult, EntryOverride, SCHEMA_VERSION};
@@ -274,10 +273,16 @@ impl CatalogEntry {
     /// download commit, when its size+mtime stamp still describes the file
     /// on disk ([`artifact_meta::sidecar_sha256`]). `None` claims nothing; a
     /// `local` admission sidecar is not a publisher digest — use
-    /// [`Self::checksum_state`] for the recorded admission state.
+    /// [`Self::checksum_state`] for the recorded admission state. A grouped
+    /// split-GGUF set is a digest of part 1 only, so no digest is claimed for
+    /// the set.
     #[must_use]
     pub fn sha256(&self) -> Option<String> {
-        artifact_meta::sidecar_sha256(&self.path)
+        if self.components.is_empty() {
+            artifact_meta::sidecar_sha256(&self.path)
+        } else {
+            None
+        }
     }
 
     /// Checksum state for this file (`artifact_meta::checksum_state`):
