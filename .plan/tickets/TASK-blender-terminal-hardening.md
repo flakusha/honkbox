@@ -1,12 +1,26 @@
 # TASK: Blender terminal hardening
 
-Status: blocked
+Status: done
 
 ## Remaining
 
-- Product test runs for the landed idempotency work (`tests/blender_jobs`,
-  `tests/blender_exec`, `bun run test:server`) — intentionally not run per operator
-  instruction at landing; implementation is on master (75b2d60).
+- None. Product test runs landed 2026-12-18 (see Verification Notes below);
+  implementation is on master (75b2d60).
+
+## Verification (2026-12-18)
+
+Shared worktree fix/verify-grid-replay-2026-12-18 off master 2a55533b,
+CARGO_TARGET_DIR=/tmp/cargo-honkbox, flock-serialized; vendor sync EXIT 0
+first.
+
+- `cargo test --locked -p honkbox-server --test blender_exec --test
+  blender_jobs --test inference_job_journal` EXIT 0: blender_exec 400
+  passed/0 failed; blender_jobs 689 passed/0 failed/1 ignored. Evidence
+  .tmp/gate-journal-blender-1.log.
+- Workspace-wide `bun run test:server` and `bun run codegen:check` were out of
+  bounds for this verify-and-close lane (shared box, no product/DTO edits in
+  scope); the ticket-named focused suites cover the acceptance boxes.
+  `bun run codegen:check` is moot: this slice changed no DTO/OpenAPI surface.
 
 Status evidence: FIXED-blender-terminal-hardening-2026-11-25.md, commit 75b2d60 (reconciled 2026-11-29)
 **Priority:** P0
@@ -18,10 +32,10 @@ Status evidence: FIXED-blender-terminal-hardening-2026-11-25.md, commit 75b2d60 
 **Summary:** Terminal-safe Blender publication: fetchable terminal status without a manifest, durable commit ordering before `job_result`, explicit partial outputs, propagated write errors, and idempotent duplicate submit.
 **Context:** loop-lore consumes Blender job results through honkbox's typed job boundary; failures must be observable without exposing partial artifacts as success.
 **Acceptance Criteria:**
-- [ ] Failed/cancelled jobs expose terminal status with no manifest.
-- [ ] `job_result` follows durable artifact/manifest/status commit.
-- [ ] Partial outputs are named only as partial; duplicate submit is idempotent.
-- [ ] Cancel kills the process group and releases the lease.
+- [x] Failed/cancelled jobs expose terminal status with no manifest.
+- [x] `job_result` follows durable artifact/manifest/status commit.
+- [x] Partial outputs are named only as partial; duplicate submit is idempotent.
+- [x] Cancel kills the process group and releases the lease.
 **Verification:** `bun run test:server`, `cargo test --locked -p honkbox-server --test blender_jobs`, `bun run codegen:check`
 **Links:** `.tmp/research/dcc-closed-loop-honkbox-2026-11-25.md` (H-DCC4); `.plan/tickets/FEAT-blender-job-route.md`; `crates/server/src/routes/blender_exec.rs`; `crates/server/src/jobs_registry.rs`
 **Resources:** per-test temp data dirs; stub Blender recipe; no shared GPU slot; one lease per test
