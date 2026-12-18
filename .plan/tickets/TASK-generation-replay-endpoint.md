@@ -53,14 +53,16 @@ verified 2026-12-18 on master `2a55533b` (lane
 Worktree `tree/fix-verify-grid-replay-2026-12-18`, master `2a55533b`,
 `--locked`, `CARGO_TARGET_DIR=/tmp/cargo-honkbox`.
 
-- `cargo test --locked -p honkbox-server --test job_replay` — EXIT 0, 684
-  passed, 0 failed, 1 ignored, including
+- `cargo test --locked -p honkbox-server --test job_replay` — EXIT 0;
+  per-suite count not recorded (job_replay = 3 tests in file; the 684/685
+  summary lines are bin-unittest totals), including
   `replay_acquires_fresh_lease_and_bundle_and_compares_hashes_without_cache_hit`
   (fresh lease + new bundle + old/new hash comparison + `cache_hit:
   false`), `replay_validates_overrides_and_id_before_touching_gpu_slot`,
   and `replay_respects_busy_gpu_slot_with_429`.
-- `cargo test --locked -p honkbox-server --test job_records` — EXIT 0,
-  685 passed, 0 failed, 1 ignored (shared sidecar reader unchanged).
+- `cargo test --locked -p honkbox-server --test job_records` — EXIT 0;
+  per-suite count not recorded (job_records = 4 tests in file; the 685
+  summary line is a bin-unittest total; shared sidecar reader unchanged).
 - `bun run audit:gpu-slot` — EXIT 0; the derived route table lists
   `/v1/jobs/{id}/replay (post_job_replay)` and every GPU-requesting test
   is serialized by a lock.

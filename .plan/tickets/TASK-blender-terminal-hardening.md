@@ -1,11 +1,16 @@
 # TASK: Blender terminal hardening
 
-Status: done
+Status: in-progress
 
 ## Remaining
 
-- None. Product test runs landed 2026-12-18 (see Verification Notes below);
-  implementation is on master (75b2d60).
+- Cancel/process-group/lease leg unrun: proving tests exist in
+  `crates/server/tests/supervisor.rs` but were not run in this lane (no gates
+  by operator order 2026-12-18); owed `cargo test --locked -p honkbox-server
+  --test supervisor`.
+- Duplicate-submit idempotency (`routes/blender.rs` idempotency ledger) has no
+  test on master; the box stays unticked until one exists.
+  Implementation is on master (75b2d60).
 
 ## Verification (2026-12-18)
 
@@ -14,8 +19,10 @@ CARGO_TARGET_DIR=/tmp/cargo-honkbox, flock-serialized; vendor sync EXIT 0
 first.
 
 - `cargo test --locked -p honkbox-server --test blender_exec --test
-  blender_jobs --test inference_job_journal` EXIT 0: blender_exec 400
-  passed/0 failed; blender_jobs 689 passed/0 failed/1 ignored. Evidence
+  blender_jobs --test inference_job_journal` EXIT 0 for all three suites;
+  per-suite counts not recorded (the log's summary lines are bin-unittest
+  totals: blender_exec has 10 tests in file, blender_jobs 8,
+  inference_job_journal 15/0 — the only honest per-suite number). Evidence
   .tmp/gate-journal-blender-1.log.
 - Workspace-wide `bun run test:server` and `bun run codegen:check` were out of
   bounds for this verify-and-close lane (shared box, no product/DTO edits in
@@ -34,8 +41,12 @@ Status evidence: FIXED-blender-terminal-hardening-2026-11-25.md, commit 75b2d60 
 **Acceptance Criteria:**
 - [x] Failed/cancelled jobs expose terminal status with no manifest.
 - [x] `job_result` follows durable artifact/manifest/status commit.
-- [x] Partial outputs are named only as partial; duplicate submit is idempotent.
-- [x] Cancel kills the process group and releases the lease.
+- [ ] Partial outputs are named only as partial; duplicate submit is idempotent.
+
+  Not tested: duplicate-submit idempotency (`routes/blender.rs` idempotency ledger) has no test on master; partial-output naming is proved by `blender_exec.rs`.
+- [ ] Cancel kills the process group and releases the lease.
+
+  Proving tests exist (`crates/server/tests/supervisor.rs`: the_timeout_kills_the_process_group, a_cancel_kills_the_group_and_leaves_no_orphan, a_cancelled_job_releases_its_lease) but were not run in this lane (no gates by operator order 2026-12-18); owed: `cargo test --locked -p honkbox-server --test supervisor`.
 **Verification:** `bun run test:server`, `cargo test --locked -p honkbox-server --test blender_jobs`, `bun run codegen:check`
 **Links:** `.tmp/research/dcc-closed-loop-honkbox-2026-11-25.md` (H-DCC4); `.plan/tickets/FEAT-blender-job-route.md`; `crates/server/src/routes/blender_exec.rs`; `crates/server/src/jobs_registry.rs`
 **Resources:** per-test temp data dirs; stub Blender recipe; no shared GPU slot; one lease per test

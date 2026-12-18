@@ -83,7 +83,8 @@ Worktree `tree/fix-verify-grid-replay-2026-12-18`, master `2a55533b`,
   `rejects_unknown_fields_on_axis_declaration`,
   `existing_request_without_grid_axes_stays_compatible`).
 - `cargo test --locked -p honkbox-server --test batch_generation` — EXIT
-  0, 684 passed, 0 failed, 1 ignored, including
+  0; per-suite count not recorded (suite = 3 tests in file: the three named
+  grid_sweep tests), including
   `grid_sweep_rejects_invalid_axes_oversized_sweeps_and_unknown_presets_before_admission`,
   `grid_sweep_partial_failure_names_failed_cell_and_marks_sheet_empty`,
   and
