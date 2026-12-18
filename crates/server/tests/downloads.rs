@@ -82,8 +82,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use honkbox_api_types::{
-    DownloadFailureClass, DownloadKind, DownloadProvider, DownloadRequest, DownloadStatus,
-    DownloadVerificationState,
+    DownloadFailureClass, DownloadKind, DownloadProvider, DownloadRefreshOutcome, DownloadRequest,
+    DownloadStatus, DownloadVerificationState,
 };
 use listener::{ResponseEnvelope, TestServer};
 use reqwest::StatusCode;
@@ -1048,6 +1048,50 @@ async fn resume_206_wrong_offset_retries_cold() {
     std::fs::remove_dir_all(&root).ok();
 }
 
+/// An unusable resume (a 206 at the wrong offset) must self-heal with one
+/// cold retry and NEVER surface the `resume_not_possible` failure class:
+/// the defensive mapping (`fetch.rs` / `staged_tree.rs`) stays unreachable
+/// while the cold retry can still commit.
+#[tokio::test]
+async fn unusable_resume_self_heals_without_resume_not_possible_class() {
+    let root = temp_root("resume-class");
+    let full = b"cold-retry-wins".to_vec();
+    let calls = Arc::new(Mutex::new(0usize));
+    let seen = Arc::clone(&calls);
+    let full_payload = full.clone();
+    let server = MockServer::new(move |req| {
+        let mut calls = seen.lock().expect("calls lock");
+        *calls += 1;
+        if *calls == 1 {
+            MockResponse::once(
+                206,
+                vec![
+                    ("ETag".to_owned(), "\"shared-etag\"".to_owned()),
+                    ("Accept-Ranges".to_owned(), "bytes".to_owned()),
+                    // Offset 0 != the seeded prefix size (6): unusable resume.
+                    ("Content-Range".to_owned(), "bytes 0-14/15".to_owned()),
+                ],
+                full_payload.clone(),
+            )
+        } else {
+            assert_eq!(req.header("range"), None, "retry must be cold");
+            MockResponse::once(200, Vec::new(), full_payload.clone())
+        }
+    });
+    let url = server.url("resume-class.gguf");
+    let target = target_for(&root, DownloadKind::Llm, "resume-class.gguf");
+    seed_part(&target, b"PREFIX", &url, Some("\"shared-etag\""));
+    let mgr = manager(&root);
+    let accepted = mgr.enqueue(llm_request(url)).await.expect("enqueue");
+    let state = wait_state(&mgr, &accepted.id, |s| s == &DownloadStatus::Done).await;
+    assert_eq!(*calls.lock().expect("calls lock"), 2);
+    // The unusable resume repaired itself: no failure, no taxonomy class.
+    assert_eq!(state.failure_class, None);
+    assert_eq!(std::fs::read(&target).expect("final file"), full);
+    assert!(!with_part(&target).exists(), "sidecars consumed by commit");
+    std::fs::remove_dir_all(&root).ok();
+}
+
 /// `Content-Range: bytes N-M/*` leaves the total unknown but the range valid:
 /// the suffix still appends and the DTO keeps `bytes_total: None`.
 #[tokio::test]
@@ -1333,6 +1377,72 @@ async fn already_present_short_circuits() {
         std::fs::read(&target).expect("final untouched"),
         b"already-here"
     );
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// Post-download refresh metadata: a fresh commit reports
+/// `refresh_outcome: queued`, an already-present target reports `skipped`,
+/// and `mark_refresh` (the `rescan_on_downloads` loop body,
+/// `routes/catalog.rs`) lands queued entries on `succeeded`/`failed` — a
+/// failed refresh never touches the committed file.
+#[tokio::test]
+async fn refresh_outcome_reports_queued_skipped_and_rescan_result() {
+    let root = temp_root("refresh");
+    let body = b"refreshed-body".to_vec();
+    let payload = body.clone();
+    let server = MockServer::new(move |_| MockResponse::once(200, Vec::new(), payload.clone()));
+    let mgr = manager(&root);
+
+    // Fresh commit → `queued` (the commit fired the rescan signal).
+    let fresh = mgr
+        .enqueue(llm_request(server.url("fresh.gguf")))
+        .await
+        .expect("enqueue fresh");
+    let state = wait_state(&mgr, &fresh.id, |s| s == &DownloadStatus::Done).await;
+    assert_eq!(state.refresh_outcome, Some(DownloadRefreshOutcome::Queued));
+
+    // Pre-existing target → `skipped` (no refresh signal is fired).
+    let target = target_for(&root, DownloadKind::Llm, "present.gguf");
+    std::fs::create_dir_all(target.parent().expect("dir")).expect("dir");
+    std::fs::write(&target, b"already-here").expect("seed final");
+    let present = mgr
+        .enqueue(llm_request(server.url("present.gguf")))
+        .await
+        .expect("enqueue present");
+    let state = wait_state(&mgr, &present.id, |s| s == &DownloadStatus::Done).await;
+    assert!(state.already_present);
+    assert_eq!(state.refresh_outcome, Some(DownloadRefreshOutcome::Skipped));
+
+    // A failed rescan lands `queued` → `failed` + detail; metadata only.
+    mgr.mark_refresh(&Err("rescan failed: operator binding conflict".to_owned()));
+    let state = mgr.state(&fresh.id).expect("fresh state");
+    assert_eq!(state.refresh_outcome, Some(DownloadRefreshOutcome::Failed));
+    assert_eq!(
+        state.refresh_error.as_deref(),
+        Some("rescan failed: operator binding conflict")
+    );
+    assert_eq!(
+        std::fs::read(target_for(&root, DownloadKind::Llm, "fresh.gguf")).expect("committed"),
+        body,
+        "a failed refresh never touches the committed file"
+    );
+    // `skipped` entries are deliberately not rewritten by `mark_refresh`.
+    let state = mgr.state(&present.id).expect("present state");
+    assert_eq!(state.refresh_outcome, Some(DownloadRefreshOutcome::Skipped));
+
+    // A later successful rescan lands a fresh `queued` on `succeeded`.
+    let later = mgr
+        .enqueue(llm_request(server.url("later.gguf")))
+        .await
+        .expect("enqueue later");
+    wait_state(&mgr, &later.id, |s| s == &DownloadStatus::Done).await;
+    mgr.mark_refresh(&Ok(()));
+    let state = mgr.state(&later.id).expect("later state");
+    assert_eq!(
+        state.refresh_outcome,
+        Some(DownloadRefreshOutcome::Succeeded)
+    );
+    assert_eq!(state.refresh_error, None);
     std::fs::remove_dir_all(&root).ok();
 }
 
