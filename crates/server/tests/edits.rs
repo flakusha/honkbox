@@ -935,6 +935,86 @@ async fn edits_unknown_lora_slug_is_400() {
     }
 }
 
+/// A mismatch-marked `LoRA` sidecar refuses with named 409 `checksum_mismatch`;
+/// an unknown-identity verdict keeps the declared 412.
+#[tokio::test]
+async fn edits_lora_checksum_mismatch_is_409_and_unknown_provenance_is_412() {
+    let _slot = SLOT_LOCK.lock().await;
+    let path = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!(
+            "honkbox-edit-lora-mismatch-{}.safetensors",
+            ulid::Ulid::new()
+        ));
+    std::fs::write(&path, b"weights").expect("write lora weights");
+    let sidecar = format!("{}.sha256.json", path.display());
+    std::fs::write(
+        &sidecar,
+        serde_json::json!({
+            "sha256": "0".repeat(64),
+            "origin": "source",
+            "checksum_state": "mismatch",
+        })
+        .to_string(),
+    )
+    .expect("write mismatch sidecar");
+
+    let mismatch_slug = "comfy:loras/mismatch.safetensors";
+    let unknown_slug = "comfy:loras/unknown.safetensors";
+    let mut unknown = lora_entry(unknown_slug, "/models/loras/unknown.safetensors");
+    let registry_entry = honkbox_registry::CatalogEntry {
+        slug: unknown_slug.to_owned(),
+        kind: honkbox_registry::ModelKind::Lora,
+        category: "loras".to_owned(),
+        path: std::path::PathBuf::from("/models/loras/unknown.safetensors"),
+        bytes: 1,
+        metadata: None,
+        components: Vec::new(),
+    };
+    let record = routes::provenance::record_for(&registry_entry);
+    unknown.provenance = Some(routes::provenance::build_provenance(
+        &registry_entry,
+        &record,
+        false,
+        None,
+    ));
+
+    let path_text = path.to_string_lossy().into_owned();
+    let catalog = catalog_with(&[
+        sd_entry("comfy:f.safetensors"),
+        lora_entry(mismatch_slug, &path_text),
+        unknown,
+    ]);
+    let app = app_with(catalog, None).await;
+
+    let (status, body) = edits(
+        &app,
+        &[
+            png_part("image", png_bytes(4, 4)),
+            part("prompt", "redo this"),
+            loras_part(&json!([{"slug": mismatch_slug}])),
+        ],
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], "checksum_mismatch", "{body}");
+
+    let (status, body) = edits(
+        &app,
+        &[
+            png_part("image", png_bytes(4, 4)),
+            part("prompt", "redo this"),
+            loras_part(&json!([{"slug": unknown_slug}])),
+        ],
+    )
+    .await;
+    assert_eq!(status, StatusCode::PRECONDITION_FAILED, "{body}");
+    assert_eq!(body["error"]["code"], "model_provenance_unknown", "{body}");
+
+    std::fs::remove_file(&path).ok();
+    std::fs::remove_file(&sidecar).ok();
+}
+
 /// One standalone-VAE catalog entry (registry-scan shape).
 fn vae_entry(id: &str) -> ModelCatalogEntry {
     ModelCatalogEntry {
@@ -1566,4 +1646,128 @@ async fn unknown_delivery_header_is_named_400() {
             .is_some_and(|m| m.contains("X-Honkbox-Delivery")),
         "{body}"
     );
+}
+
+/// A second `image` or `mask` part is refused by name instead of silently
+/// keeping only the last one.
+#[tokio::test]
+async fn repeated_image_or_mask_part_is_single_image_only_400() {
+    let _slot = SLOT_LOCK.lock().await;
+    let app = app_with(catalog_with(&[sd_entry("comfy:f.safetensors")]), None).await;
+    let cases: [(&str, Vec<Part>); 2] = [
+        (
+            "image",
+            vec![
+                png_part("image", png_bytes(4, 4)),
+                png_part("image", png_bytes(4, 4)),
+                part("prompt", "redo this"),
+            ],
+        ),
+        (
+            "mask",
+            vec![
+                png_part("image", png_bytes(4, 4)),
+                png_part("mask", png_bytes(4, 4)),
+                png_part("mask", png_bytes(4, 4)),
+                part("prompt", "redo this"),
+            ],
+        ),
+    ];
+    for (field, parts) in cases {
+        let (status, body) = edits(&app, &parts).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(body["error"]["code"], "duplicate_image_field", "{body}");
+        let message = body["error"]["message"].as_str().unwrap_or_default();
+        assert!(
+            message.contains(field) && message.contains("single-image only"),
+            "{body}"
+        );
+    }
+}
+
+/// Array-style `image[...]` and `mask[...]` part names are refused by name.
+#[tokio::test]
+async fn array_style_image_or_mask_part_is_named_400() {
+    let _slot = SLOT_LOCK.lock().await;
+    let app = app_with(catalog_with(&[sd_entry("comfy:f.safetensors")]), None).await;
+    let cases: [(&str, Vec<Part>); 3] = [
+        (
+            "image[]",
+            vec![
+                png_part("image[]", png_bytes(4, 4)),
+                part("prompt", "redo this"),
+            ],
+        ),
+        (
+            "image[0]",
+            vec![
+                png_part("image[0]", png_bytes(4, 4)),
+                part("prompt", "redo this"),
+            ],
+        ),
+        (
+            "mask[]",
+            vec![
+                png_part("image", png_bytes(4, 4)),
+                png_part("mask[]", png_bytes(4, 4)),
+                part("prompt", "redo this"),
+            ],
+        ),
+    ];
+    for (field, parts) in cases {
+        let (status, body) = edits(&app, &parts).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(body["error"]["code"], "array_image_field", "{body}");
+        let message = body["error"]["message"].as_str().unwrap_or_default();
+        assert!(
+            message.contains(field) && message.contains("single-image only"),
+            "{body}"
+        );
+    }
+}
+
+/// `n` other than exactly 1 is a named 400; it is never clamped to one image.
+#[tokio::test]
+async fn n_other_than_one_is_400() {
+    let _slot = SLOT_LOCK.lock().await;
+    let (status, body) = edits(
+        &app_with(catalog_with(&[sd_entry("comfy:f.safetensors")]), None).await,
+        &[
+            png_part("image", png_bytes(4, 4)),
+            part("prompt", "redo this"),
+            part("n", "2"),
+        ],
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"]["code"], "invalid_n", "{body}");
+    let message = body["error"]["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("n must be 1 or absent") && message.contains("got `2`"),
+        "{body}"
+    );
+}
+
+/// `n=1` and an absent `n` both keep the single-image success path.
+#[tokio::test]
+async fn n_one_or_absent_renders_one_image() {
+    let _slot = SLOT_LOCK.lock().await;
+    let app = app_with(catalog_with(&[sd_entry("comfy:f.safetensors")]), None).await;
+    for parts in [
+        vec![
+            png_part("image", png_bytes(4, 4)),
+            part("prompt", "redo this"),
+        ],
+        vec![
+            png_part("image", png_bytes(4, 4)),
+            part("prompt", "redo this"),
+            part("n", "1"),
+        ],
+    ] {
+        let (status, body) = edits(&app, &parts).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let data = body["data"].as_array().expect("data array");
+        assert_eq!(data.len(), 1, "{body}");
+        assert_png(&data[0], 4, 4);
+    }
 }

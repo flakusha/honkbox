@@ -15,7 +15,7 @@ use crate::routes::{
     openscad, presets, rag, recognition, rerank, scene_spec, shader_validate, texture_postprocess,
     tokenize,
 };
-use crate::salvo_support::{config, json, path, query, respond};
+use crate::salvo_support::{config, path, query, respond};
 
 /// Route table for this batch.
 pub fn router() -> Router {
@@ -63,10 +63,14 @@ async fn raw_body(req: &mut Request, limit: usize) -> Result<Vec<u8>, salvo::htt
         .map(|payload| payload.to_vec())
 }
 
-/// JSON body with the old 2 MiB extractor ceiling.
-async fn json_body<T: DeserializeOwned>(req: &mut Request) -> Result<T, StatusError> {
-    req.set_secure_max_size(2 * 1024 * 1024);
-    json::<T>(req).await
+/// The old 2 MiB JSON extractor ceiling.
+const JSON_BODY_LIMIT_BYTES: usize = 2 * 1024 * 1024;
+
+/// JSON body with the old 2 MiB extractor ceiling. `PayloadTooLarge` is
+/// preserved so each route can answer the shared 413 envelope.
+async fn json_body<T: DeserializeOwned>(req: &mut Request) -> Result<T, salvo::http::ParseError> {
+    req.set_secure_max_size(JSON_BODY_LIMIT_BYTES);
+    req.parse_json::<T>().await
 }
 
 /// Named 400 for failed salvo-side extraction, using the plain-text shape the
@@ -106,7 +110,15 @@ async fn post_transcribe(req: &mut Request, depot: &mut Depot, res: &mut Respons
 async fn post_synthesize(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     let body = match json_body::<SynthesizeRequest>(req).await {
         Ok(body) => body,
-        Err(error) => return bad_request(res, error),
+        Err(salvo::http::ParseError::PayloadTooLarge) => {
+            return respond(
+                res,
+                crate::salvo_support::body_too_large(JSON_BODY_LIMIT_BYTES),
+            );
+        }
+        Err(error) => {
+            return bad_request(res, StatusError::bad_request().detail(error.to_string()));
+        }
     };
     respond(
         res,
@@ -229,7 +241,13 @@ async fn post_openscad_job(req: &mut Request, depot: &mut Depot, res: &mut Respo
 async fn post_texture_postprocess(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     let body = match json_body::<texture_postprocess::TexturePostprocessRequest>(req).await {
         Ok(body) => Ok(body),
-        Err(error) => Err(error.detail.unwrap_or_default()),
+        Err(salvo::http::ParseError::PayloadTooLarge) => {
+            return respond(
+                res,
+                crate::salvo_support::body_too_large(JSON_BODY_LIMIT_BYTES),
+            );
+        }
+        Err(error) => Err(error.to_string()),
     };
     respond(
         res,
@@ -241,7 +259,13 @@ async fn post_texture_postprocess(req: &mut Request, depot: &mut Depot, res: &mu
 async fn post_shader_validate(req: &mut Request, _depot: &mut Depot, res: &mut Response) {
     let body = match json_body::<shader_validate::ShaderValidateRequest>(req).await {
         Ok(body) => Ok(body),
-        Err(error) => Err(error.detail.unwrap_or_default()),
+        Err(salvo::http::ParseError::PayloadTooLarge) => {
+            return respond(
+                res,
+                crate::salvo_support::body_too_large(JSON_BODY_LIMIT_BYTES),
+            );
+        }
+        Err(error) => Err(error.to_string()),
     };
     respond(res, shader_validate::post_shader_validate(body).await);
 }
@@ -250,7 +274,13 @@ async fn post_shader_validate(req: &mut Request, _depot: &mut Depot, res: &mut R
 async fn post_recognize(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     let body = match json_body::<RecognizeRequest>(req).await {
         Ok(body) => Ok(body),
-        Err(error) => Err(error.detail.unwrap_or_default()),
+        Err(salvo::http::ParseError::PayloadTooLarge) => {
+            return respond(
+                res,
+                crate::salvo_support::body_too_large(JSON_BODY_LIMIT_BYTES),
+            );
+        }
+        Err(error) => Err(error.to_string()),
     };
     respond(res, recognition::post_recognize(config(depot), body).await);
 }
@@ -298,7 +328,15 @@ async fn post_job_replay(req: &mut Request, depot: &mut Depot, res: &mut Respons
     };
     let body = match json_body::<JobReplayRequest>(req).await {
         Ok(body) => body,
-        Err(error) => return bad_request(res, error),
+        Err(salvo::http::ParseError::PayloadTooLarge) => {
+            return respond(
+                res,
+                crate::salvo_support::body_too_large(JSON_BODY_LIMIT_BYTES),
+            );
+        }
+        Err(error) => {
+            return bad_request(res, StatusError::bad_request().detail(error.to_string()));
+        }
     };
     respond(
         res,

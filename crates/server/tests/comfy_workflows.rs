@@ -1265,10 +1265,7 @@ async fn live_chord_map_set_passes_pbr_validation() {
     let ckpt = std::env::var("HONKBOX_COMFYUI_CHORD_CKPT").expect("HONKBOX_COMFYUI_CHORD_CKPT");
     let parsed = reqwest::Url::parse(&upstream).expect("live base URL");
     assert!(
-        matches!(
-            parsed.host_str(),
-            Some("127.0.0.1" | "localhost" | "[::1]" | "::1")
-        ),
+        matches!(parsed.host_str(), Some("127.0.0.1" | "localhost" | "::1")),
         "the live upstream is loopback-only"
     );
     const MANIFEST: &[u8] = include_bytes!("../assets/comfy_workflows/templates.json");

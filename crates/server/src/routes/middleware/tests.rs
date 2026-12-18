@@ -4,28 +4,75 @@ use super::*;
 
 #[test]
 fn signed_exemption_parses_query_pairs_not_substrings() {
-    let request = |uri: &str| {
-        let mut req = Request::new();
-        *req.method_mut() = Method::GET;
-        *req.uri_mut() = uri.parse().expect("uri");
-        req
-    };
-    assert!(!is_signed_content_request(&request(
+    assert!(!is_signed_content_request(&signed_get(
         "/v1/jobs/01J/content/out.png?junk=expires=0&junk2=sig=0"
     )));
-    assert!(is_signed_content_request(&request(
+    assert!(is_signed_content_request(&signed_get(
         "/v1/jobs/01J/content/out.png?expires=1&sig=deadbeef"
     )));
     // A bearer client may forward the optional scope (or a partial set);
     // that must not enter signed mode and reject an otherwise valid bearer.
-    assert!(!is_signed_content_request(&request(
+    assert!(!is_signed_content_request(&signed_get(
         "/v1/jobs/01J/content/out.png?scope=read"
     )));
-    assert!(!is_signed_content_request(&request(
+    assert!(!is_signed_content_request(&signed_get(
         "/v1/jobs/01J/content/out.png?expires=1"
     )));
 }
 
+/// The exemption is an exact route shape, never a substring: the two mounted
+/// content routes keep it, and every other path (the docs catch-all, a wrong
+/// segment count, traversal or percent-encoded segments) stays on the bearer
+/// path.
+#[test]
+fn signed_exemption_matches_only_the_two_mounted_content_routes() {
+    let query = "?expires=1&sig=deadbeef";
+    for path in ["/v1/jobs/01J/content/out.png", "/v1/jobs/01J/bundle.zip"] {
+        let uri = format!("{path}{query}");
+        assert!(is_signed_content_request(&signed_get(&uri)), "{uri}");
+    }
+    for path in [
+        // The defect: another route that merely contains `/content/`.
+        "/v1/docs/guide/content/x",
+        "/v1/docs/content/out.png",
+        "/content/out.png",
+        "/v1/jobs/01J/other.zip",
+        // Wrong segment count.
+        "/v1/jobs/01J/content",
+        "/v1/jobs/01J/content/",
+        "/v1/jobs/01J/content/out.png/extra",
+        "/v1/jobs/01J/bundle.zip/extra",
+        "/v1/jobs//content/out.png",
+        // Traversal-looking and percent-encoded segments.
+        "/v1/jobs/../content/out.png",
+        "/v1/jobs/01J/content/..",
+        "/v1/jobs/01J/content/.",
+        "/v1/jobs/01J/content/%2e%2e",
+        "/v1/jobs/01J/content/a%2Fb",
+        "/v1/jobs/..%2fcontent/out.png",
+    ] {
+        let uri = format!("{path}{query}");
+        assert!(!is_signed_content_request(&signed_get(&uri)), "{uri}");
+    }
+}
+
+/// Both mandatory params must be present and non-empty on a real content
+/// route; a partial or substring-shaped pair stays on the bearer path.
+#[test]
+fn signed_exemption_requires_both_params_non_empty() {
+    for query in [
+        "",
+        "expires=1",
+        "sig=deadbeef",
+        "expires=&sig=deadbeef",
+        "expires=1&sig=",
+        "scope=read",
+        "junk=expires=0&junk2=sig=0",
+    ] {
+        let uri = format!("/v1/jobs/01J/content/out.png?{query}");
+        assert!(!is_signed_content_request(&signed_get(&uri)), "{uri}");
+    }
+}
 #[test]
 fn minting_a_read_credential_requires_read_scope() {
     assert!(mints_read_credential(&Method::POST, "/v1/content-urls"));
@@ -248,4 +295,12 @@ fn jwt_arm_enabled_only_with_material() {
         ..crate::config::JwtConfig::default()
     };
     assert!(jwks_only.enabled());
+}
+
+/// A GET request for `uri`, exactly as the bearer hoop sees it.
+fn signed_get(uri: &str) -> Request {
+    let mut req = Request::new();
+    *req.method_mut() = Method::GET;
+    *req.uri_mut() = uri.parse().expect("uri");
+    req
 }

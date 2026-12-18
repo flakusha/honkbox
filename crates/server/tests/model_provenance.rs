@@ -330,6 +330,51 @@ fn provenance_refusal_before_bundle_hook() {
     assert_eq!(err.code(), "model_provenance_ambiguous");
 }
 
+/// Checksum sidecar state at the provenance gate: absent (`unknown`) and
+/// verified sidecars do not refuse; a `mismatch` marker refuses with the
+/// existing named code before bundle/admission hooks and keeps the bytes.
+#[test]
+fn checksum_mismatch_refuses_and_unknown_or_verified_pass_gate() {
+    let path = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-prov-checksum-{}.gguf", ulid::Ulid::new()));
+    std::fs::write(&path, b"weights").expect("write weights");
+    let entry = wire_entry("lora:checksum.gguf", &path);
+    assert!(
+        require_verified_provenance(&entry).is_ok(),
+        "absent sidecar (unknown) passes"
+    );
+    let admitted = honkbox_registry::artifact_meta::admit(&path).expect("admit loose file");
+    assert_eq!(
+        admitted.state,
+        honkbox_registry::artifact_meta::ChecksumState::Verified
+    );
+    assert!(
+        require_verified_provenance(&entry).is_ok(),
+        "verified sidecar passes"
+    );
+    let sidecar = format!("{}.sha256.json", path.display());
+    std::fs::write(
+        &sidecar,
+        serde_json::json!({
+            "sha256": "0".repeat(64),
+            "origin": "source",
+            "bytes": 7,
+            "mtime_secs": 0,
+            "mtime_nanos": 0,
+            "checksum_state": "mismatch",
+        })
+        .to_string(),
+    )
+    .expect("write mismatch sidecar");
+    let err = require_verified_provenance(&entry).expect_err("mismatch refuses");
+    assert_eq!(err.code(), "checksum_mismatch");
+    assert_eq!(err.status(), StatusCode::CONFLICT);
+    assert!(err.message().contains("bytes kept"), "{}", err.message());
+    assert!(path.exists(), "mismatch bytes must be kept");
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_file(&sidecar);
+}
 /// Canonical projection: `probed_at` and `download_id` never move the hash;
 /// identity and digest changes do.
 #[test]

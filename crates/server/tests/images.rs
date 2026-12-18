@@ -773,6 +773,78 @@ async fn unknown_lora_slug_is_400() {
     }
 }
 
+/// A mismatch-marked `LoRA` sidecar refuses with named 409 `checksum_mismatch`;
+/// an unknown-identity verdict keeps the declared 412.
+#[tokio::test]
+async fn lora_checksum_mismatch_is_409_and_unknown_provenance_is_412() {
+    let _slot = SLOT_LOCK.lock().await;
+    let path = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!(
+            "honkbox-lora-mismatch-{}.safetensors",
+            ulid::Ulid::new()
+        ));
+    std::fs::write(&path, b"weights").expect("write lora weights");
+    let sidecar = format!("{}.sha256.json", path.display());
+    std::fs::write(
+        &sidecar,
+        serde_json::json!({
+            "sha256": "0".repeat(64),
+            "origin": "source",
+            "checksum_state": "mismatch",
+        })
+        .to_string(),
+    )
+    .expect("write mismatch sidecar");
+
+    let mismatch_slug = "comfy:loras/mismatch.safetensors";
+    let unknown_slug = "comfy:loras/unknown.safetensors";
+    let mut unknown = lora_entry(unknown_slug, "/models/loras/unknown.safetensors");
+    let registry_entry = honkbox_registry::CatalogEntry {
+        slug: unknown_slug.to_owned(),
+        kind: honkbox_registry::ModelKind::Lora,
+        category: "loras".to_owned(),
+        path: std::path::PathBuf::from("/models/loras/unknown.safetensors"),
+        bytes: 1,
+        metadata: None,
+        components: Vec::new(),
+    };
+    let record = routes::provenance::record_for(&registry_entry);
+    unknown.provenance = Some(routes::provenance::build_provenance(
+        &registry_entry,
+        &record,
+        false,
+        None,
+    ));
+
+    let path_text = path.to_string_lossy().into_owned();
+    let catalog = catalog_with(&[
+        sd_entry("comfy:f.safetensors"),
+        lora_entry(mismatch_slug, &path_text),
+        unknown,
+    ]);
+    let app = app_with(catalog, None).await;
+
+    let (status, body) = images(
+        &app,
+        json!({"prompt": "hi", "loras": [{"slug": mismatch_slug}]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], "checksum_mismatch", "{body}");
+
+    let (status, body) = images(
+        &app,
+        json!({"prompt": "hi", "loras": [{"slug": unknown_slug}]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::PRECONDITION_FAILED, "{body}");
+    assert_eq!(body["error"]["code"], "model_provenance_unknown", "{body}");
+
+    std::fs::remove_file(&path).ok();
+    std::fs::remove_file(&sidecar).ok();
+}
+
 /// One standalone-VAE catalog entry (registry-scan shape).
 fn vae_entry(id: &str) -> ModelCatalogEntry {
     ModelCatalogEntry {

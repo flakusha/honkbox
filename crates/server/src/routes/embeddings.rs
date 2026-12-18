@@ -129,7 +129,15 @@ pub(crate) async fn post_embeddings(config: AppConfig, body: Vec<u8>) -> Respons
     let pipe = match tokio::task::spawn_blocking(move || cache.get(&load_entry, keep_alive)).await {
         Ok(Ok(pipe)) => pipe,
         Ok(Err(message)) => {
-            return openai_error_response(StatusCode::INTERNAL_SERVER_ERROR, message, None);
+            let (status, code) = if crate::swap::is_checksum_mismatch_message(&message) {
+                (
+                    StatusCode::CONFLICT,
+                    Some(honkbox_registry::artifact_meta::PUBLISHER_DIGEST_MISMATCH),
+                )
+            } else {
+                (StatusCode::INTERNAL_SERVER_ERROR, None)
+            };
+            return openai_error_response(status, message, code);
         }
         Err(err) => {
             return openai_error_response(

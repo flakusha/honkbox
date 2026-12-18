@@ -864,12 +864,13 @@ pub(crate) async fn post_images_generations(
     ) {
         Ok(resolved) => resolved,
         Err((message, code)) => {
-            let status =
-                if code.starts_with("model_license_") || code.starts_with("model_provenance_") {
-                    StatusCode::PRECONDITION_FAILED
-                } else {
-                    StatusCode::BAD_REQUEST
-                };
+            let status = if code == honkbox_registry::artifact_meta::PUBLISHER_DIGEST_MISMATCH {
+                StatusCode::CONFLICT
+            } else if code.starts_with("model_license_") || code.starts_with("model_provenance_") {
+                StatusCode::PRECONDITION_FAILED
+            } else {
+                StatusCode::BAD_REQUEST
+            };
             return super::openai_error_response(status, message, Some(code));
         }
     };

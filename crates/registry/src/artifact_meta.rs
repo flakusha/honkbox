@@ -34,18 +34,31 @@ pub const PUBLISHER_DIGEST_MISMATCH: &str = "checksum_mismatch";
 const HASH_BUF: usize = 1024 * 1024;
 
 /// Checksum state of a loose model file's sidecar.
+///
+/// Derived only from the sidecar and the file stamp: a well-formed sidecar
+/// whose stamp still describes the bytes on disk is [`Self::Verified`]; an
+/// explicit mismatch marker (bytes differ from the recorded digest) is
+/// [`Self::Mismatch`]; a missing, malformed, stale or unreadable sidecar is
+/// [`Self::Unknown`] and is never treated as verified.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChecksumState {
-    /// No mismatch detected (sidecar reusable/missing; admission may be needed).
-    Ok,
-    /// Bytes do not match a trusted declared digest; inference must refuse.
+    /// Sidecar is well-formed and its recorded stamp still describes the file
+    /// on disk (the recorded digest is the admitted digest of these bytes).
+    Verified,
+    /// Bytes differ from a recorded sidecar digest; inference must refuse and
+    /// the bytes are kept (repair is never automatic).
     Mismatch,
+    /// No usable sidecar (absent, malformed, stale) or hashing was not
+    /// performed / failed.
+    Unknown,
 }
 
 /// Outcome of admitting a loose model file (sidecar ensured).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Admission {
-    /// The file's SHA-256 (lowercase hex), computed or reused.
+    /// The file's SHA-256 (lowercase hex), computed or reused. On
+    /// [`ChecksumState::Mismatch`] this is the recorded sidecar digest the
+    /// bytes disagreed with (never claimed as the hash of the bytes on disk).
     pub sha256: String,
     /// Observed checksum state.
     pub state: ChecksumState,
@@ -57,14 +70,16 @@ pub enum AdmissionError {
     /// File could not be read/statted/hashed.
     Io(String),
     /// A trusted (publisher-declared, source/legacy) digest disagrees with the
-    /// freshly hashed bytes. Fail closed; bytes are kept; sidecar is marked
-    /// mismatch. The string is the named code (`PUBLISHER_DIGEST_MISMATCH`).
+    /// bytes on disk. Fail closed; bytes are kept; sidecar is marked mismatch.
+    /// The string is the named code (`PUBLISHER_DIGEST_MISMATCH`).
     PublisherDigestMismatch {
         /// Named machine code (`PUBLISHER_DIGEST_MISMATCH`).
         code: &'static str,
         /// The publisher-declared digest that was expected.
         expected: String,
-        /// The digest actually computed from the bytes on disk.
+        /// The digest actually computed from the bytes on disk, or empty when
+        /// the mismatch marker already describes the current bytes and the
+        /// file was deliberately not re-hashed.
         actual: String,
     },
 }
@@ -77,10 +92,19 @@ impl fmt::Display for AdmissionError {
                 code,
                 expected,
                 actual,
-            } => write!(
-                f,
-                "{code}: publisher-declared digest mismatch (expected {expected}, got {actual})"
-            ),
+            } => {
+                if actual.is_empty() {
+                    write!(
+                        f,
+                        "{code}: publisher-declared digest mismatch (expected {expected})"
+                    )
+                } else {
+                    write!(
+                        f,
+                        "{code}: publisher-declared digest mismatch (expected {expected}, got {actual})"
+                    )
+                }
+            }
         }
     }
 }
@@ -186,81 +210,106 @@ pub fn sidecar_sha256(target: &Path) -> Option<String> {
     Some(meta.sha256)
 }
 
-/// Checksum state recorded for `target`. `Mismatch` only when a sidecar is
-/// explicitly marked mismatch (a trusted declared digest disagreed with the
-/// bytes at admission/verification). Missing/malformed/stale sidecars are
-/// `Ok` here (no mismatch recorded); admission decides what to do next.
+/// Checksum state recorded for `target`. `Mismatch` when a sidecar is marked
+/// mismatch (the marker stays authoritative until admission re-hashes the
+/// bytes and clears it). `Verified` when a well-formed sidecar's stamp still
+/// describes the file on disk (a legacy unstamped publisher sidecar is trusted
+/// as verified, matching [`sidecar_sha256`]). A missing, malformed, stale or
+/// unreadable sidecar is `Unknown` — never `Verified`.
 #[must_use]
 pub fn checksum_state(target: &Path) -> ChecksumState {
     let Some(meta) = read_sidecar(target) else {
-        return ChecksumState::Ok;
+        return ChecksumState::Unknown;
     };
-    if !meta.is_mismatch() {
-        return ChecksumState::Ok;
+    if meta.is_mismatch() {
+        return ChecksumState::Mismatch;
     }
-    // A mismatch marker is authoritative only while the sidecar still
-    // describes this file version (stamp matches). A stale mismatch marker
-    // means the file changed since the mismatch was recorded; re-admission
-    // will re-evaluate.
+    if !meta.looks_like_sha() {
+        return ChecksumState::Unknown;
+    }
     if meta.stamped() {
         let Ok(stamp) = FileStamp::of(target) else {
-            return ChecksumState::Mismatch;
+            return ChecksumState::Unknown;
         };
         if !stamp.matches(&meta) {
-            return ChecksumState::Ok;
+            return ChecksumState::Unknown;
         }
+        return ChecksumState::Verified;
     }
-    ChecksumState::Mismatch
+    if meta.is_trusted_publisher_digest() {
+        ChecksumState::Verified
+    } else {
+        ChecksumState::Unknown
+    }
 }
 
 /// Admit a loose model file: ensure a `<file>.sha256.json` sidecar exists
 /// and is consistent. A stamp-matching well-formed sidecar is reused (no
-/// rehash, no whole-file read). Otherwise the file is streamed through
-/// SHA-256 with a bounded buffer (`HASH_BUF`) and a sidecar is written.
+/// rehash, no whole-file read) and reported [`ChecksumState::Verified`].
+/// Otherwise the file is streamed through SHA-256 with a bounded buffer
+/// (`HASH_BUF`) and the sidecar is reconciled with the observed state.
 ///
-/// - No sidecar / stale stamp / malformed sidecar => hash (admission).
-/// - Previous sidecar carried a trusted publisher-declared digest (source or
-///   legacy) and the recomputed hash differs => **fail closed** with named
-///   code [`PUBLISHER_DIGEST_MISMATCH`], mark sidecar `checksum_state:
-///   "mismatch"`, keep bytes, never repair automatically.
-/// - Otherwise write/refresh a local-origin sidecar for the current bytes.
+/// - No sidecar / malformed sidecar => hash and write a local-origin sidecar
+///   (`Verified`).
+/// - A sidecar whose digest disagrees with the freshly hashed bytes: a
+///   trusted publisher-declared digest (`source` or legacy) **fails closed**
+///   with named code [`PUBLISHER_DIGEST_MISMATCH`]; an operator-placed
+///   `local` sidecar records [`ChecksumState::Mismatch`]. In both cases the
+///   sidecar is marked `checksum_state: "mismatch"`, bytes are kept, and
+///   repair is never automatic.
+/// - A stale sidecar whose bytes now match the recorded digest (restored file
+///   or only mtime touched) clears any mismatch marker and is rewritten.
 pub fn admit(target: &Path) -> Result<Admission, AdmissionError> {
     let stamp = FileStamp::of(target).map_err(|e| AdmissionError::Io(io_err(&e)))?;
     if let Some(meta) = read_sidecar(target) {
-        if meta.is_mismatch() && meta.stamped() && stamp.matches(&meta) && meta.looks_like_sha() {
-            return Err(AdmissionError::PublisherDigestMismatch {
-                code: PUBLISHER_DIGEST_MISMATCH,
-                expected: meta.sha256.clone(),
-                actual: String::new(),
-            });
-        }
-        if !meta.is_mismatch() && meta.looks_like_sha() && meta.stamped() && stamp.matches(&meta) {
+        let well_formed = meta.looks_like_sha();
+        if well_formed && meta.is_mismatch() {
+            if meta.stamped() && stamp.matches(&meta) {
+                if meta.is_trusted_publisher_digest() {
+                    return Err(AdmissionError::PublisherDigestMismatch {
+                        code: PUBLISHER_DIGEST_MISMATCH,
+                        expected: meta.sha256,
+                        actual: String::new(),
+                    });
+                }
+                return Ok(Admission {
+                    sha256: meta.sha256,
+                    state: ChecksumState::Mismatch,
+                });
+            }
+            // Stale mismatch marker: fall through to re-hash; only bytes
+            // matching the recorded digest clear the marker.
+        } else if well_formed && meta.stamped() && stamp.matches(&meta) {
             return Ok(Admission {
                 sha256: meta.sha256,
-                state: ChecksumState::Ok,
+                state: ChecksumState::Verified,
             });
         }
         // Stale/malformed/unusable: fall through to rehash (admission).
-        // If the stale sidecar was a trusted publisher digest, a differing
-        // recomputed hash is a publisher-declared mismatch (fail closed).
         let actual = hash_file_bounded(target, &stamp)?;
-        if meta.looks_like_sha() && meta.is_trusted_publisher_digest() && meta.sha256 != actual {
-            write_mismatch_sidecar(target, &meta.sha256, &stamp);
-            return Err(AdmissionError::PublisherDigestMismatch {
-                code: PUBLISHER_DIGEST_MISMATCH,
-                expected: meta.sha256,
-                actual,
+        if well_formed && meta.sha256 != actual {
+            write_mismatch_sidecar(target, &meta.sha256, &stamp, meta.origin.as_deref());
+            if meta.is_trusted_publisher_digest() {
+                return Err(AdmissionError::PublisherDigestMismatch {
+                    code: PUBLISHER_DIGEST_MISMATCH,
+                    expected: meta.sha256,
+                    actual,
+                });
+            }
+            return Ok(Admission {
+                sha256: meta.sha256,
+                state: ChecksumState::Mismatch,
             });
         }
         // Re-confirmed publisher digest keeps source origin; otherwise local.
-        if meta.looks_like_sha() && meta.is_trusted_publisher_digest() && meta.sha256 == actual {
+        if well_formed && meta.is_trusted_publisher_digest() {
             write_source_sidecar(target, &actual, &stamp);
         } else {
             write_local_sidecar(target, &actual, &stamp);
         }
         return Ok(Admission {
             sha256: actual,
-            state: ChecksumState::Ok,
+            state: ChecksumState::Verified,
         });
     }
     // No sidecar: admission hash.
@@ -268,7 +317,7 @@ pub fn admit(target: &Path) -> Result<Admission, AdmissionError> {
     write_local_sidecar(target, &actual, &stamp);
     Ok(Admission {
         sha256: actual,
-        state: ChecksumState::Ok,
+        state: ChecksumState::Verified,
     })
 }
 
@@ -353,13 +402,25 @@ fn write_source_sidecar(target: &Path, sha256: &str, stamp: &FileStamp) {
     write_sidecar(target, &meta);
 }
 
-/// Persist a mismatch marker. Keeps the publisher-declared expected digest and
-/// the file's current stamp so the mismatch is observable and stable until the
-/// file changes; never writes the actual mismatched hash as trusted.
-fn write_mismatch_sidecar(target: &Path, expected_sha256: &str, stamp: &FileStamp) {
+/// Persist a mismatch marker. Keeps the expected digest (publisher-declared or
+/// the operator file's recorded local digest) and the file's current stamp so
+/// the mismatch is observable and stable until the file changes; preserves a
+/// `local` origin so it is never mistaken for a publisher claim, and never
+/// writes the actual mismatched hash as trusted.
+fn write_mismatch_sidecar(
+    target: &Path,
+    expected_sha256: &str,
+    stamp: &FileStamp,
+    prior_origin: Option<&str>,
+) {
+    let origin = if prior_origin == Some("local") {
+        "local"
+    } else {
+        "source"
+    };
     let meta = ArtifactSidecar {
         sha256: expected_sha256.to_owned(),
-        origin: Some("source".to_owned()),
+        origin: Some(origin.to_owned()),
         bytes: Some(stamp.bytes),
         mtime_secs: Some(stamp.mtime_secs),
         mtime_nanos: Some(stamp.mtime_nanos),

@@ -165,6 +165,11 @@ async fn content(_req: &mut Request, res: &mut Response) {
 }
 
 #[handler]
+async fn docs(_req: &mut Request, res: &mut Response) {
+    res.render(Text::Plain("docs"));
+}
+
+#[handler]
 async fn ui(res: &mut Response) {
     res.render(Text::Plain("ui"));
 }
@@ -177,7 +182,9 @@ fn router(key_env: &str) -> Router {
         .push(Router::with_path("v1/ping").get(small_json))
         .push(Router::with_path("v1/big").get(large_json))
         .push(Router::with_path("v1/events").get(sse))
-        .push(Router::with_path("v1/jobs/{id}/content/{name}").get(content));
+        .push(Router::with_path("v1/jobs/{id}/content/{name}").get(content))
+        .push(Router::with_path("v1/jobs/{id}/bundle.zip").get(content))
+        .push(Router::with_path("v1/docs/{**path}").get(docs));
     let api = salvo_middleware::api_hoops(config(key_env))
         .into_iter()
         .fold(api, |router, hoop| router.hoop(hoop));
@@ -241,6 +248,41 @@ async fn signed_content_query_bypasses_bearer() {
         .get("/v1/jobs/01J/content/out.png?junk=expires=0&junk2=sig=0")
         .await;
     assert_eq!(forged.status, StatusCode::UNAUTHORIZED);
+    set_env_var(key_env, None);
+    server.shutdown().await;
+}
+
+/// The signed-content exemption is an exact route shape: a forged
+/// `expires`+`sig` pair opens the two content routes only, never another route
+/// whose path merely contains `/content/` (the docs catch-all).
+#[tokio::test]
+async fn signed_pair_bypasses_bearer_only_on_the_content_routes() {
+    let key_env = "HONKBOX_SALVO_MW_SIGNED_SHAPE_KEY";
+    set_env_var(key_env, Some("shape-key"));
+    let server = TestServer::start(router(key_env)).await;
+
+    for path in [
+        "/v1/jobs/01J/content/out.png?expires=1&sig=deadbeef",
+        "/v1/jobs/01J/bundle.zip?expires=1&sig=deadbeef",
+    ] {
+        let response = server.get(path).await;
+        assert_eq!(response.status, StatusCode::OK, "{path}");
+    }
+
+    for path in [
+        // The defect: a `/content/`-bearing path on another route.
+        "/v1/docs/guide/content/x?expires=1&sig=deadbeef",
+        "/v1/docs/content/out.png?expires=1&sig=deadbeef",
+        // Partial or substring-shaped pairs on a real content route.
+        "/v1/jobs/01J/content/out.png?expires=1",
+        "/v1/jobs/01J/content/out.png?sig=deadbeef",
+        "/v1/jobs/01J/content/out.png?expires=&sig=deadbeef",
+        "/v1/jobs/01J/content/out.png?junk=expires=0&junk2=sig=0",
+    ] {
+        let response = server.get(path).await;
+        assert_eq!(response.status, StatusCode::UNAUTHORIZED, "{path}");
+    }
+
     set_env_var(key_env, None);
     server.shutdown().await;
 }

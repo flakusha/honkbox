@@ -125,7 +125,10 @@ pub(crate) struct ImageEditUpload {
 }
 
 /// Collect the multipart fields. Unknown fields are ignored (client SDKs
-/// add extras). The boxed error is the ready-made `OpenAI` envelope.
+/// add extras). Inputs this route cannot honor are named 400s: a second
+/// `image` or `mask` part, array-style `image[...]`/`mask[...]` names, and
+/// an `n` other than exactly `1`. The boxed error is the ready-made
+/// `OpenAI` envelope.
 #[allow(clippy::result_large_err)] // Err is Salvo Response; boxing it would change the helper contract
 async fn parse_image_edit_upload(req: &mut Request) -> Result<ImageEditUpload, Response> {
     let mut edit = ImageEditUpload {
@@ -172,6 +175,18 @@ async fn parse_image_edit_upload(req: &mut Request) -> Result<ImageEditUpload, R
         let name = field.name().unwrap_or("").to_owned();
         match name.as_str() {
             "image" | "mask" => {
+                let already = if name == "image" {
+                    edit.image.is_some()
+                } else {
+                    edit.mask.is_some()
+                };
+                if already {
+                    return Err(openai_error_response(
+                        StatusCode::BAD_REQUEST,
+                        format!("second `{name}` part is not supported: single-image only"),
+                        Some("duplicate_image_field"),
+                    ));
+                }
                 let content_type = field.content_type().map_or_default(ToString::to_string);
                 let bytes = field
                     .bytes()
@@ -181,6 +196,31 @@ async fn parse_image_edit_upload(req: &mut Request) -> Result<ImageEditUpload, R
                     edit.image = Some((content_type, bytes));
                 } else {
                     edit.mask = Some((content_type, bytes));
+                }
+            }
+            other if other.starts_with("image[") || other.starts_with("mask[") => {
+                return Err(openai_error_response(
+                    StatusCode::BAD_REQUEST,
+                    format!(
+                        "`{other}` is not supported: use one `image` and optional one `mask` (single-image only)"
+                    ),
+                    Some("array_image_field"),
+                ));
+            }
+            "n" => {
+                let text = field
+                    .text()
+                    .await
+                    .map_err(|err| bad_edit_multipart(format!("unreadable {name} field: {err}")))?;
+                if text.trim() != "1" {
+                    return Err(openai_error_response(
+                        StatusCode::BAD_REQUEST,
+                        format!(
+                            "n must be 1 or absent: single-image only, got `{}`",
+                            text.trim()
+                        ),
+                        Some("invalid_n"),
+                    ));
                 }
             }
             "prompt" | "model" | "size" | "recipe" | "sampler" | "scheduler"
@@ -487,7 +527,9 @@ pub(crate) async fn post_images_edits(
     ) {
         Ok(resolved) => resolved,
         Err((message, code)) => {
-            let status = if code.starts_with("model_license_") {
+            let status = if code == honkbox_registry::artifact_meta::PUBLISHER_DIGEST_MISMATCH {
+                StatusCode::CONFLICT
+            } else if code.starts_with("model_license_") || code.starts_with("model_provenance_") {
                 StatusCode::PRECONDITION_FAILED
             } else {
                 StatusCode::BAD_REQUEST

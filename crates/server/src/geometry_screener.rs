@@ -16,8 +16,10 @@
 //! names exactly these fields and nothing else.
 //!
 //! Not wired into the model-format gate — that seam is
-//! `FEAT-model-format-gate-wiring`'s job. Until then this file is reachable
-//! only through the `#[path]` include in `crates/server/tests/geometry_screener.rs`.
+//! `FEAT-model-format-gate-wiring`'s job.
+//! Compiled into the bin via `main.rs` but has no production caller; the
+//! `FEAT-geometry-screener-metrics` wiring blocker is the missing GLB/PLY
+//! geometry decoder, with `model_formats::validate_model` as the intended seam.
 
 use std::collections::HashMap;
 

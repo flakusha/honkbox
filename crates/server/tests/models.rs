@@ -183,12 +183,20 @@ fn test_app_with_roots(
     catalog: ModelCatalog,
     roots: honkbox_registry::ModelRoots,
 ) -> Arc<AppConfig> {
+    test_app_with_catalog_and_swap(Arc::new(RwLock::new(Arc::new(catalog))), roots, None)
+}
+
+fn test_app_with_catalog_and_swap(
+    catalog: Arc<RwLock<Arc<ModelCatalog>>>,
+    roots: honkbox_registry::ModelRoots,
+    swap_manager: Option<Arc<swap::SwapManager>>,
+) -> Arc<AppConfig> {
     Arc::new(AppConfig {
         recognition: Arc::new(honkbox_recognition_worker::StubRecognition),
         auth: AuthConfig::default(),
         dev: false,
         web_dist_dir: "web-dist".into(),
-        catalog: Arc::new(RwLock::new(Arc::new(catalog))),
+        catalog,
         roots,
         llm_model: None,
         stt_model: None,
@@ -198,7 +206,7 @@ fn test_app_with_roots(
         tts: Arc::new(StubTts),
         sd: std::sync::Arc::new(honkbox_sd_core::StubPipeline),
         sd_model: None,
-        swap: None,
+        swap: swap_manager,
         embed: Arc::new(swap::stub_embed_cache()),
         swap_max_ttl: std::time::Duration::from_hours(24),
         data_dir: None,
@@ -664,5 +672,160 @@ async fn delete_resident_model_is_409() {
             .is_some_and(|m| m.contains("resident")),
         "{parsed}"
     );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A `mismatch` checksum sidecar refuses model resolution (LLM + embed
+/// resolver/loader) and the provenance gate with the named code, keeping
+/// the bytes on disk.
+#[test]
+fn checksum_mismatch_refuses_model_resolution() {
+    let dir = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-checksum-mismatch-{}", ulid::Ulid::new()));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let path = dir.join("mismatch.gguf");
+    std::fs::write(&path, b"weights").expect("write weights");
+    let sidecar = format!("{}.sha256.json", path.display());
+    std::fs::write(
+        &sidecar,
+        json!({
+            "sha256": "0".repeat(64),
+            "origin": "source",
+            "bytes": 7,
+            "mtime_secs": 0,
+            "mtime_nanos": 0,
+            "checksum_state": "mismatch",
+        })
+        .to_string(),
+    )
+    .expect("write mismatch sidecar");
+
+    let slug = "llm:mismatch.gguf";
+    let mut entry = entry_with(slug, slug);
+    entry.path = path.display().to_string();
+    let catalog = Arc::new(RwLock::new(Arc::new(ModelCatalog {
+        object: "list".to_owned(),
+        data: vec![entry.clone()],
+    })));
+    let err = match swap::catalog_llm_inputs(&catalog, &swap::CachePolicy::default(), slug, None) {
+        Ok(_) => panic!("mismatch must refuse resolution"),
+        Err(err) => err,
+    };
+    assert!(
+        err.is_checksum_mismatch(),
+        "refusal must carry the mismatch marker"
+    );
+    let msg = err.to_string();
+    assert!(msg.contains("checksum_mismatch"), "{msg}");
+    assert!(msg.contains("bytes kept"), "{msg}");
+    let embed_err = match swap::catalog_embed_identity_resolver()(&entry) {
+        Ok(_) => panic!("mismatch must refuse embed identity"),
+        Err(err) => err,
+    };
+    assert!(embed_err.contains("checksum_mismatch"), "{embed_err}");
+    let loader_err = match swap::catalog_embed_loader()(&entry) {
+        Ok(_) => panic!("mismatch must refuse embed load"),
+        Err(err) => err,
+    };
+    assert!(loader_err.contains("checksum_mismatch"), "{loader_err}");
+    let refusal = routes::provenance::require_verified_provenance(&entry)
+        .expect_err("mismatch must fail closed at the provenance gate");
+    assert_eq!(refusal.code(), "checksum_mismatch");
+    assert_eq!(refusal.status(), StatusCode::CONFLICT);
+    assert!(path.exists(), "mismatch bytes must be kept");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// `/v1/chat/stream` with a declared prefix layout resolves through the swap
+/// manager; a checksum-mismatch refusal must be a named 409, not a 500 `Load`.
+#[tokio::test]
+async fn chat_stream_prefix_layout_checksum_mismatch_is_409() {
+    let dir = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!(
+            "honkbox-chat-stream-mismatch-{}",
+            ulid::Ulid::new()
+        ));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let path = dir.join("mismatch.gguf");
+    std::fs::write(&path, b"weights").expect("write weights");
+    let sidecar = format!("{}.sha256.json", path.display());
+    std::fs::write(
+        &sidecar,
+        json!({
+            "sha256": "0".repeat(64),
+            "origin": "source",
+            "bytes": 7,
+            "mtime_secs": 0,
+            "mtime_nanos": 0,
+            "checksum_state": "mismatch",
+        })
+        .to_string(),
+    )
+    .expect("write mismatch sidecar");
+
+    let slug = "llm:mismatch.gguf";
+    let mut entry = entry_with(slug, slug);
+    entry.path = path.display().to_string();
+    let catalog = Arc::new(RwLock::new(Arc::new(ModelCatalog {
+        object: "list".to_owned(),
+        data: vec![entry],
+    })));
+    let settings = swap::SwapSettings {
+        llm_ttl: std::time::Duration::from_secs(60),
+        llm_max_loaded: 1,
+        max_ttl: std::time::Duration::from_secs(3600),
+        pinned: std::collections::HashSet::new(),
+        max_resident_bytes: None,
+        prefix_layout_diagnostics: false,
+        estimator: None,
+    };
+    let loader = Arc::new(
+        |_: &str,
+         _: Option<honkbox_llm_worker::KvQuant>|
+         -> Result<Arc<dyn honkbox_llm_worker::LlmPipeline>, swap::SwapError> {
+            panic!("checksum mismatch must refuse before loading weights")
+        },
+    );
+    let manager = Arc::new(swap::SwapManager::with_identity(
+        settings,
+        loader,
+        swap::catalog_identity_resolver(Arc::clone(&catalog), swap::CachePolicy::default()),
+    ));
+    let roots = honkbox_registry::ModelRoots {
+        llm_dirs: Vec::new(),
+        comfyui_dirs: Vec::new(),
+        stt_dirs: Vec::new(),
+        tts_dirs: Vec::new(),
+        ocr_dirs: Vec::new(),
+    };
+    let app = test_app_with_catalog_and_swap(catalog, roots, Some(manager));
+    let server = TestServer::start(salvo_app::router(&app)).await;
+    let response = server
+        .request(
+            TestServer::client()
+                .post(server.url("/v1/chat/stream"))
+                .json(&json!({
+                    "model": slug,
+                    "messages": [{"role": "user", "content": "hi"}],
+                    "prefix_layout": {
+                        "prefix_tokens": 128,
+                        "layers": 8,
+                        "kv_dim": 512,
+                        "quant": "q8_0"
+                    }
+                })),
+        )
+        .await;
+    let status = response.status;
+    let body = response.text();
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(
+        body.contains("(code: checksum_mismatch)"),
+        "named code expected in refusal: {body}"
+    );
+    assert!(path.exists(), "mismatch bytes must be kept");
+    server.shutdown().await;
     std::fs::remove_dir_all(&dir).ok();
 }

@@ -12,6 +12,9 @@ mod container;
 mod downloads;
 mod engine_bundle;
 mod formats;
+#[allow(dead_code)]
+// FEAT-geometry-screener-metrics: needs a GLB/PLY geometry decoder; no production caller yet
+mod geometry_screener;
 mod gguf_merge_cli;
 mod job_journal;
 #[cfg(test)]
@@ -470,7 +473,7 @@ struct EnvArgs {
 /// `env` actions.
 #[derive(Debug, Subcommand)]
 enum EnvAction {
-    /// Print the resolved env file path.
+    /// Print candidate env file paths in load order (exists/missing; first existing marked wins; all existing files load, first key wins).
     Path,
     /// Create the env file template if missing (never overwrites).
     Init,

@@ -51,15 +51,23 @@ async fn refresh_models_endpoint(_req: &mut Request, depot: &mut Depot, res: &mu
 /// root (FEAT-models-local-path-import).
 #[salvo::handler]
 async fn post_model_import_endpoint(req: &mut Request, depot: &mut Depot, res: &mut Response) {
-    let Ok(body) = req
+    let body = match req
         .payload_with_max_size(crate::routes::model_import::IMPORT_BODY_CAP)
         .await
-    else {
-        res.status_code(salvo::http::StatusCode::BAD_REQUEST);
-        res.render("request body missing or too large");
-        return;
+    {
+        Ok(payload) => payload.to_vec(),
+        Err(ParseError::PayloadTooLarge) => {
+            *res =
+                crate::salvo_support::body_too_large(crate::routes::model_import::IMPORT_BODY_CAP);
+            return;
+        }
+        Err(_) => {
+            res.status_code(salvo::http::StatusCode::BAD_REQUEST);
+            res.render("request body missing or too large");
+            return;
+        }
     };
-    *res = crate::routes::model_import::post_model_import(config(depot), body.to_vec()).await;
+    *res = crate::routes::model_import::post_model_import(config(depot), body).await;
 }
 
 /// POST /v1/catalog/provenance/refresh: admin-gated bounded metadata refresh.

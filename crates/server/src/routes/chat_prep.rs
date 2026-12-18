@@ -355,8 +355,13 @@ pub(super) fn clamp_ttl_seconds(max: Duration, value: Option<u64>) -> Option<u64
 
 /// Map a swap error onto the HTTP contract: an unknown / non-LLM slug is a
 /// 400 (same semantics as `validate_model`), a failed construction is a 500
-/// naming the cause (the cache stays consistent — nothing was inserted).
+/// naming the cause (the cache stays consistent — nothing was inserted),
+/// except a checksum-mismatch refusal, which maps to 409 with code
+/// `checksum_mismatch`.
 pub(super) fn swap_rejection(err: crate::swap::SwapError) -> (StatusCode, String) {
+    if err.is_checksum_mismatch() {
+        return (StatusCode::CONFLICT, err.to_string());
+    }
     match err {
         crate::swap::SwapError::UnknownSlug(message) => (StatusCode::BAD_REQUEST, message),
         crate::swap::SwapError::Load(message) => (StatusCode::INTERNAL_SERVER_ERROR, message),

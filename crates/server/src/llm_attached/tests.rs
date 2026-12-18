@@ -82,6 +82,17 @@ fn ipv6_loopback_is_accepted_credential_free_only() {
 }
 
 #[test]
+fn ipv6_loopback_normalizes_and_non_loopback_refused() {
+    assert_eq!(
+        loopback_base("http://[::1]:8080/").expect("ipv6 loopback"),
+        "http://[::1]:8080"
+    );
+    assert!(loopback_base("http://[2001:db8::1]:8080").is_err());
+    let err = AttachedLlm::new("http://[2001:db8::1]:8080", None).expect_err("refused");
+    assert!(matches!(err, LlmError::Upstream { status: 502, .. }));
+}
+
+#[test]
 fn userinfo_cannot_spoof_loopback() {
     for url in [
         "http://127.0.0.1:80@evil.invalid",

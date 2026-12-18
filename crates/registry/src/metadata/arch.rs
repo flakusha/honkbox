@@ -264,6 +264,21 @@ mod tests {
     }
 
     #[test]
+    fn take_reports_read_failure_on_truncated_u64_nextn() {
+        // Ported from the codegen branch (045d4d6f) onto the Scratch harness:
+        // a short read for the u64-typed nextn slot is a read failure, and
+        // the slot stays empty.
+        let mut scratch = Scratch::with_bytes("short-u64", &[1u8, 2, 3, 4]);
+        let mut meta = ArchMetadata::default();
+
+        assert_eq!(
+            meta.take(Some("qwen2"), "qwen2.nextn_predict_layers", 10, &mut scratch.file),
+            Some(false)
+        );
+        assert_eq!(meta.nextn_predict_layers, None);
+    }
+
+    #[test]
     fn default_metadata_is_all_none_and_eq() {
         let meta = ArchMetadata::default();
         assert_eq!(meta.block_count, None);

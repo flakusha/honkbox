@@ -101,6 +101,18 @@ pub use texture_postprocess::{
 /// Default `ComfyUI` base URL (loopback — honkbox is local-first).
 pub const DEFAULT_COMFYUI_URL: &str = "http://127.0.0.1:8188";
 
+/// Environment variable naming the operator-supplied `FFmpeg` binary.
+pub const FFMPEG_ENV: &str = "HONKBOX_FFMPEG";
+
+/// Binary used for `FFmpeg` when [`FFMPEG_ENV`] is unset.
+pub const DEFAULT_FFMPEG: &str = "ffmpeg";
+
+/// Environment variable naming the operator-supplied `FFprobe` binary.
+pub const FFPROBE_ENV: &str = "HONKBOX_FFPROBE";
+
+/// Binary used for `FFprobe` when [`FFPROBE_ENV`] is unset.
+pub const DEFAULT_FFPROBE: &str = "ffprobe";
+
 /// Marker the Blender Cycles probe prints before its JSON payload.
 const CYCLES_MARKER: &str = "HONKBOX_CYCLES=";
 
@@ -135,6 +147,12 @@ pub enum ToolId {
     /// Operator-provisioned `Tesseract` OCR, driven through its CLI as a
     /// supervised external process (never linked).
     Tesseract,
+    /// Operator-supplied `FFmpeg`: the registry discovers availability and
+    /// version only; ad-hoc call sites still resolve their own binary.
+    Ffmpeg,
+    /// Operator-supplied `FFprobe`: the registry discovers availability and
+    /// version only; call sites resolving it keep their own binary lookup.
+    Ffprobe,
     /// Operator-installed `ImageMagick` CLI, driven through its command line
     /// as a supervised external process (never linked). It is a job tool with
     /// its own probe, not a registry-discovered capability.
@@ -143,7 +161,7 @@ pub enum ToolId {
 
 impl ToolId {
     /// Every tool the registry probes at discovery, in a stable order.
-    pub const ALL: [ToolId; 10] = [
+    pub const ALL: [ToolId; 12] = [
         ToolId::Blender,
         ToolId::ComfyUi,
         ToolId::MaterialMaker,
@@ -154,6 +172,8 @@ impl ToolId {
         ToolId::SbsRender,
         ToolId::LlamaServer,
         ToolId::Tesseract,
+        ToolId::Ffmpeg,
+        ToolId::Ffprobe,
     ];
 
     /// Stable lowercase identifier (never user data).
@@ -170,6 +190,8 @@ impl ToolId {
             Self::SbsRender => "sbsrender",
             Self::LlamaServer => "llama_server",
             Self::Tesseract => "tesseract",
+            Self::Ffmpeg => "ffmpeg",
+            Self::Ffprobe => "ffprobe",
             Self::ImageMagick => "imagemagick",
         }
     }
@@ -224,6 +246,12 @@ pub enum Capability {
     /// The operator-installed `ImageMagick` CLI answered a version probe.
     /// Only the CLI itself is claimed; no composition operation is.
     ImageMagick,
+    /// The operator-supplied `FFmpeg` CLI answered its version probe.
+    /// Only the CLI itself is claimed; no mux/pack operation is.
+    Ffmpeg,
+    /// The operator-supplied `FFprobe` CLI answered its version probe.
+    /// Only the CLI itself is claimed; no inspection operation is.
+    Ffprobe,
 }
 
 impl Capability {
@@ -245,6 +273,8 @@ impl Capability {
             Self::Ocr => "ocr",
             Self::OpenAiCompat => "openai_compat",
             Self::ImageMagick => "imagemagick",
+            Self::Ffmpeg => "ffmpeg",
+            Self::Ffprobe => "ffprobe",
         }
     }
 
@@ -425,7 +455,7 @@ impl Registry {
     /// tool that hangs until the probe timeout must not serialize the other.
     /// The blocking chain runs on `spawn_blocking`, so it never occupies a
     /// runtime worker.
-    #[allow(clippy::too_many_lines)] // ten bounded probes in one join
+    #[allow(clippy::too_many_lines)] // thirteen bounded probes in one join
     pub async fn reload(&mut self) {
         let blender = tokio::task::spawn_blocking({
             let config = self.config.clone();
@@ -474,6 +504,22 @@ impl Registry {
         });
         let unirig =
             tokio::task::spawn_blocking(move || unirig::status(&unirig::binary(), timeout));
+        let ffmpeg = tokio::task::spawn_blocking(move || {
+            probe_media_tool(
+                ToolId::Ffmpeg,
+                Capability::Ffmpeg,
+                &ffmpeg_binary(),
+                timeout,
+            )
+        });
+        let ffprobe = tokio::task::spawn_blocking(move || {
+            probe_media_tool(
+                ToolId::Ffprobe,
+                Capability::Ffprobe,
+                &ffprobe_binary(),
+                timeout,
+            )
+        });
         let (
             blender,
             comfyui,
@@ -486,6 +532,8 @@ impl Registry {
             unirig,
             openscad,
             tesseract,
+            ffmpeg,
+            ffprobe,
         ) = tokio::join!(
             blender,
             comfyui,
@@ -497,7 +545,9 @@ impl Registry {
             shader,
             unirig,
             openscad,
-            tesseract
+            tesseract,
+            ffmpeg,
+            ffprobe
         );
         let (blender_status, blender_addons) = match blender {
             Ok(probed) => probed,
@@ -539,6 +589,12 @@ impl Registry {
         let tesseract_status = tesseract.unwrap_or_else(|err| {
             unavailable_status(ToolId::Tesseract, Unavailable::ProbeFailed(err.to_string()))
         });
+        let ffmpeg_status = ffmpeg.unwrap_or_else(|err| {
+            unavailable_status(ToolId::Ffmpeg, Unavailable::ProbeFailed(err.to_string()))
+        });
+        let ffprobe_status = ffprobe.unwrap_or_else(|err| {
+            unavailable_status(ToolId::Ffprobe, Unavailable::ProbeFailed(err.to_string()))
+        });
         let llama_server_status = llama_server::status(
             llama_server.unwrap_or_else(|err| Err(Unavailable::ProbeFailed(err.to_string()))),
             llama_endpoint,
@@ -556,6 +612,8 @@ impl Registry {
                 ToolId::SbsRender => sbsrender_status.clone(),
                 ToolId::LlamaServer => llama_server_status.clone(),
                 ToolId::Tesseract => tesseract_status.clone(),
+                ToolId::Ffmpeg => ffmpeg_status.clone(),
+                ToolId::Ffprobe => ffprobe_status.clone(),
                 // OIIO is a job tool with its own probe (`texture_tools_status`),
                 // not a registry-discovered capability; it is never in `ALL`.
                 ToolId::Oiio => unreachable!("OIIO is not registry-discovered"),
@@ -959,17 +1017,55 @@ pub(crate) fn probe_version(binary: &Path, timeout: Duration) -> Result<String, 
         }
         Err(err) => return Err(err),
     };
+    first_version_token(&stdout).ok_or_else(|| {
+        Unavailable::ProbeFailed(format!(
+            "{}: no version token in probe output",
+            binary.display()
+        ))
+    })
+}
+
+/// Version token from a tool's banner output: the first whitespace-separated
+/// token carrying a digit.
+fn first_version_token(stdout: &str) -> Option<String> {
     stdout
         .lines()
         .flat_map(|line| line.split_whitespace())
         .find(|token| token.chars().any(|c| c.is_ascii_digit()))
         .map(str::to_string)
-        .ok_or_else(|| {
-            Unavailable::ProbeFailed(format!(
-                "{}: no version token in probe output",
-                binary.display()
-            ))
-        })
+}
+
+/// The configured `FFmpeg` binary (never a value from a request).
+#[must_use]
+pub fn ffmpeg_binary() -> PathBuf {
+    std::env::var_os(FFMPEG_ENV).map_or_else(|| PathBuf::from(DEFAULT_FFMPEG), PathBuf::from)
+}
+
+/// The configured `FFprobe` binary (never a value from a request).
+#[must_use]
+pub fn ffprobe_binary() -> PathBuf {
+    std::env::var_os(FFPROBE_ENV).map_or_else(|| PathBuf::from(DEFAULT_FFPROBE), PathBuf::from)
+}
+
+/// Probe an `FFmpeg`/`FFprobe` binary through its `-version` flag. The
+/// reported version token proves the CLI answers; no media work is done.
+fn probe_media_tool(
+    id: ToolId,
+    capability: Capability,
+    binary: &Path,
+    timeout: Duration,
+) -> Status {
+    let probed = run_tool(binary, &["-version"], timeout).and_then(|stdout| {
+        first_version_token(&stdout)
+            .map(|version| (version, vec![capability]))
+            .ok_or_else(|| {
+                Unavailable::ProbeFailed(format!(
+                    "{}: no version token in probe output",
+                    binary.display()
+                ))
+            })
+    });
+    status_from_probe(id, probed)
 }
 
 /// What one bounded process run produced, including a nonzero exit.

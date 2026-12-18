@@ -118,7 +118,7 @@ fn every_mounted_route_labels_to_its_template() {
             checked += 1;
         }
     }
-    assert!(checked >= 90, "only {checked} mounted routes scanned");
+    assert!(checked >= 99, "only {checked} mounted routes scanned");
 }
 
 /// Router sources pushed by `salvo_app.rs`, resolved to files: the Salvo

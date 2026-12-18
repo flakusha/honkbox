@@ -51,6 +51,12 @@ pub(crate) enum ProvenanceRefusal {
         /// Human-readable policy reason.
         message: String,
     },
+    /// The model's checksum sidecar is marked `mismatch` (bytes disagree
+    /// with the recorded digest); bytes are kept, repair is never automatic.
+    ChecksumMismatch {
+        /// Refused registry slug.
+        slug: String,
+    },
 }
 
 impl ProvenanceRefusal {
@@ -60,16 +66,25 @@ impl ProvenanceRefusal {
             Self::Unknown { .. } => "model_provenance_unknown",
             Self::Ambiguous { .. } => "model_provenance_ambiguous",
             Self::PolicyRefused { .. } => "model_provenance_policy_refused",
+            Self::ChecksumMismatch { .. } => {
+                honkbox_registry::artifact_meta::PUBLISHER_DIGEST_MISMATCH
+            }
         }
     }
 
-    /// HTTP status for the refusal: always `412 Precondition Failed` — the
-    /// serving/bundling precondition (verified provenance) is not met.
+    /// HTTP status for the refusal: `409 Conflict` for a checksum mismatch
+    /// (matching the inference routes), otherwise `412 Precondition Failed`
+    /// — the serving/bundling precondition (verified provenance) is not met.
     // Only the `model_provenance` harness asserts it today; production maps
     // the refusal to its status inline.
-    #[allow(dead_code, clippy::unused_self)]
+    #[allow(dead_code)]
     pub(crate) fn status(&self) -> salvo::http::StatusCode {
-        salvo::http::StatusCode::PRECONDITION_FAILED
+        match self {
+            Self::ChecksumMismatch { .. } => salvo::http::StatusCode::CONFLICT,
+            Self::Unknown { .. } | Self::Ambiguous { .. } | Self::PolicyRefused { .. } => {
+                salvo::http::StatusCode::PRECONDITION_FAILED
+            }
+        }
     }
 
     /// Human message naming the slug and the missing/failed evidence.
@@ -88,18 +103,30 @@ impl ProvenanceRefusal {
             Self::PolicyRefused { slug, message, .. } => {
                 format!("model {slug:?}: provenance policy refused ({message})")
             }
+            Self::ChecksumMismatch { slug } => format!(
+                "model checksum mismatch for {slug:?}: sha256 sidecar disagrees with bytes; inference refused, bytes kept (code: {})",
+                honkbox_registry::artifact_meta::PUBLISHER_DIGEST_MISMATCH,
+            ),
         }
     }
 }
 
-/// Gate admission/bundling on a verified provenance verdict. Local-only
-/// `user_supplied` files (no record at all) stay visible with `unknown`
-/// provenance; curated entries with unknown/ambiguous identity or a refused
-/// policy are refused with a named error before GPU admission or bundle
-/// writes.
+/// Gate admission/bundling on a verified provenance verdict. A checksum
+/// sidecar marked `mismatch` refuses first with the existing named code;
+/// local-only `user_supplied` files (no record at all) stay visible with
+/// `unknown` provenance; curated entries with unknown/ambiguous identity or
+/// a refused policy are refused with a named error before GPU admission or
+/// bundle writes.
 pub(crate) fn require_verified_provenance(
     entry: &ModelCatalogEntry,
 ) -> Result<(), ProvenanceRefusal> {
+    if honkbox_registry::artifact_meta::checksum_state(std::path::Path::new(&entry.path))
+        == honkbox_registry::artifact_meta::ChecksumState::Mismatch
+    {
+        return Err(ProvenanceRefusal::ChecksumMismatch {
+            slug: entry.slug.clone(),
+        });
+    }
     let Some(provenance) = entry.provenance.as_ref() else {
         return Ok(());
     };

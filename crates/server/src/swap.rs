@@ -138,8 +138,9 @@ impl fmt::Debug for SwapSettings {
 }
 
 /// Swap failures, mapped to HTTP by the routes (`UnknownSlug` → 400, the
-/// same contract as `validate_model`; `Load` → 500; `Busy` → 429;
-/// `OverBudget` → 503).
+/// same contract as `validate_model`; `Load` → 500, except the checksum-
+/// mismatch refusal mapped to 409 via `SwapError::is_checksum_mismatch`;
+/// `Busy` → 429; `OverBudget` → 503).
 #[derive(Debug)]
 pub enum SwapError {
     /// Slug absent from the catalog, or present but not LLM weights.
@@ -168,6 +169,30 @@ impl fmt::Display for SwapError {
 }
 
 impl std::error::Error for SwapError {}
+
+/// Marker carried by the checksum-mismatch refusal's [`SwapError::Load`]
+/// message; route arms call [`SwapError::is_checksum_mismatch`] instead of
+/// matching free-form error text.
+pub(crate) const CHECKSUM_MISMATCH_MARKER: &str = "inference refused, bytes kept";
+
+impl SwapError {
+    /// Whether this failure is the checksum-mismatch refusal that routes map
+    /// to 409 with the named code `checksum_mismatch` (other `Load` failures
+    /// stay 500).
+    #[allow(dead_code)] // unused in harnesses that include swap.rs without routes.rs (prefix_layout, prompt_kv)
+    #[must_use]
+    pub(crate) fn is_checksum_mismatch(&self) -> bool {
+        matches!(self, Self::Load(message) if is_checksum_mismatch_message(message))
+    }
+}
+
+/// Whether an error message carries the checksum-mismatch refusal marker.
+/// Needed where the embed cache returns `SwapError::Load` as a plain string.
+#[allow(dead_code)] // unused in harnesses that include swap.rs without routes.rs (prefix_layout, prompt_kv)
+#[must_use]
+pub(crate) fn is_checksum_mismatch_message(message: &str) -> bool {
+    message.contains(CHECKSUM_MISMATCH_MARKER)
+}
 
 /// Explicit K/V layout of a reusable prefix. The [`LlmPipeline`] trait has
 /// no shape introspection, so the caller supplies it; a resident records
@@ -1251,6 +1276,25 @@ pub fn catalog_llm_loader(
     })
 }
 
+/// Refuse resolution when a model's checksum sidecar is marked mismatch
+/// (a trusted declared digest disagreed with the bytes). Bytes are kept;
+/// repair is never automatic. The refusal carries the existing named code
+/// (`PUBLISHER_DIGEST_MISMATCH`).
+#[must_use]
+pub(crate) fn checksum_mismatch_refusal(entry: &ModelCatalogEntry) -> Option<SwapError> {
+    if honkbox_registry::artifact_meta::checksum_state(Path::new(&entry.path))
+        != honkbox_registry::artifact_meta::ChecksumState::Mismatch
+    {
+        return None;
+    }
+    Some(SwapError::Load(format!(
+        "model checksum mismatch for {:?}: sha256 sidecar disagrees with bytes; {} (code: {})",
+        entry.slug,
+        CHECKSUM_MISMATCH_MARKER,
+        honkbox_registry::artifact_meta::PUBLISHER_DIGEST_MISMATCH,
+    )))
+}
+
 /// The one source of a catalog slug's concrete inputs: the current
 /// snapshot's entry (matching the served alias `id` or the registry slug),
 /// the per-slug cache knobs ([`CachePolicy::for_slug`]), and sibling
@@ -1258,7 +1302,7 @@ pub fn catalog_llm_loader(
 /// [`catalog_identity_resolver`] fingerprints, so the two can never drift.
 /// Non-LLM catalog entries (STT/TTS/SD weights) and unknown slugs are
 /// [`SwapError::UnknownSlug`] — a 400 at the route.
-fn catalog_llm_inputs(
+pub(crate) fn catalog_llm_inputs(
     catalog: &Arc<RwLock<Arc<ModelCatalog>>>,
     policy: &CachePolicy,
     slug: &str,
@@ -1277,6 +1321,9 @@ fn catalog_llm_inputs(
             "unknown model {slug:?}: not a catalog slug (see GET /v1/models)"
         )));
     };
+    if let Some(err) = checksum_mismatch_refusal(entry) {
+        return Err(err);
+    }
     if entry.kind != ModelKind::Llm {
         return Err(SwapError::UnknownSlug(format!(
             "model {slug:?} is not LLM weights; the chat pipeline loads `llm:` slugs only"
@@ -1452,6 +1499,9 @@ pub fn catalog_embed_identity_resolver() -> EmbedIdentityResolver {
         std::sync::Mutex<HashMap<std::path::PathBuf, (crate::downloads::FileStamp, String)>>,
     > = Arc::new(std::sync::Mutex::new(HashMap::new()));
     Arc::new(move |entry: &ModelCatalogEntry| {
+        if let Some(err) = checksum_mismatch_refusal(entry) {
+            return Err(err.to_string());
+        }
         let digest = {
             let path = Path::new(&entry.path);
             let stamp = crate::downloads::FileStamp::stamp_of(path).map_err(|err| {
@@ -1557,6 +1607,9 @@ pub type EmbedLoader =
 #[allow(dead_code)] // bin wiring uses it; the `--test swap` harness does not
 pub fn catalog_embed_loader() -> EmbedLoader {
     Arc::new(|entry: &ModelCatalogEntry| {
+        if let Some(err) = checksum_mismatch_refusal(entry) {
+            return Err(err.to_string());
+        }
         if !entry.capabilities.embeddings {
             return Err(format!(
                 "model {:?} is not embeddings-capable (capabilities.embeddings = false)",

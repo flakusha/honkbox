@@ -267,6 +267,13 @@ pub(crate) async fn post_chat_completions(config: AppConfig, body: Vec<u8>) -> R
             // prefix-layout admission path.
             let verified = match swap.resolve(&slug, kv_override).await {
                 Ok(identity) => Some(identity.key),
+                Err(err) if err.is_checksum_mismatch() => {
+                    return openai_error_response(
+                        StatusCode::CONFLICT,
+                        err.to_string(),
+                        Some(honkbox_registry::artifact_meta::PUBLISHER_DIGEST_MISMATCH),
+                    );
+                }
                 Err(crate::swap::SwapError::UnknownSlug(message)) => {
                     return openai_error_response(StatusCode::NOT_FOUND, message, None);
                 }
@@ -298,6 +305,13 @@ pub(crate) async fn post_chat_completions(config: AppConfig, body: Vec<u8>) -> R
                 .await
             {
                 Ok(pipe) => pipe,
+                Err(err) if err.is_checksum_mismatch() => {
+                    return openai_error_response(
+                        StatusCode::CONFLICT,
+                        err.to_string(),
+                        Some(honkbox_registry::artifact_meta::PUBLISHER_DIGEST_MISMATCH),
+                    );
+                }
                 Err(crate::swap::SwapError::UnknownSlug(message)) => {
                     return openai_error_response(StatusCode::NOT_FOUND, message, None);
                 }

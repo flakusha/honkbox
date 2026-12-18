@@ -54,7 +54,7 @@ fn scan_surfaces_matching_sidecar_digest() {
 }
 
 /// A sidecar whose recorded size no longer matches is stale: no digest is
-/// claimed, and the scan neither fails nor touches the stale sidecar.
+/// claimed, and scan admission records the mismatch without failing.
 #[test]
 fn size_mismatch_yields_no_digest() {
     let base = honkbox_residency::bucket_dir("registry-tests")
@@ -203,8 +203,12 @@ fn admit_writes_sidecar_for_loose_file() {
     std::fs::write(&model, b"weights").unwrap();
 
     let out = super::admit(&model).expect("admit");
-    assert_eq!(out.state, super::ChecksumState::Ok);
+    assert_eq!(out.state, super::ChecksumState::Verified);
     assert_eq!(out.sha256.len(), 64);
+    assert_eq!(
+        super::checksum_state(&model),
+        super::ChecksumState::Verified
+    );
     // Sidecar exists and is reusable on second admission (no rehash needed).
     let raw = std::fs::read_to_string(super::sidecar_path(&model)).unwrap();
     assert!(raw.contains("\"origin\":\"local\""));
@@ -327,38 +331,156 @@ fn publisher_declared_mismatch_fails_closed_and_marks_mismatch() {
     std::fs::remove_dir_all(&base).unwrap();
 }
 
-/// A stale local-origin sidecar is re-admitted (rehashed) and rewritten as local;
-/// this is not a publisher mismatch and not "repair" of a trusted digest.
+/// Changed bytes on an operator-placed file with a local sidecar are a
+/// mismatch: state is recorded as `mismatch`, bytes are kept, the sidecar is
+/// never auto-repaired into a fresh digest, and later admissions stay mismatch.
 #[test]
-fn stale_local_sidecar_is_readmitted() {
+fn changed_bytes_mark_local_sidecar_mismatch_and_keep_bytes() {
     let base = honkbox_residency::bucket_dir("registry-tests")
         .expect("tmp bucket")
-        .join(format!("honkbox-admit-local-stale-{}", std::process::id()));
+        .join(format!(
+            "honkbox-admit-local-mismatch-{}",
+            std::process::id()
+        ));
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(&base).unwrap();
     let model = base.join("model.gguf");
-    std::fs::write(&model, b"new-bytes").unwrap();
+    std::fs::write(&model, b"weights").unwrap();
+
+    let first = super::admit(&model).expect("initial admit");
+    assert_eq!(first.state, super::ChecksumState::Verified);
+    assert_eq!(
+        super::checksum_state(&model),
+        super::ChecksumState::Verified
+    );
+
+    // Same-path replacement: different bytes invalidate the recorded stamp.
+    std::fs::write(&model, b"tampered-bytes").unwrap();
+    assert_eq!(
+        super::checksum_state(&model),
+        super::ChecksumState::Unknown,
+        "a stale sidecar must not be reported verified"
+    );
+
+    let out = super::admit(&model).expect("admit detects mismatch");
+    assert_eq!(out.state, super::ChecksumState::Mismatch);
+    assert_eq!(out.sha256, first.sha256, "recorded digest is kept");
+    assert_eq!(std::fs::read(&model).unwrap(), b"tampered-bytes");
+
+    let raw = std::fs::read_to_string(super::sidecar_path(&model)).unwrap();
+    assert!(raw.contains("\"checksum_state\":\"mismatch\""));
+    assert!(raw.contains("\"origin\":\"local\""));
+    assert_eq!(
+        super::checksum_state(&model),
+        super::ChecksumState::Mismatch
+    );
+
+    // Repair is never automatic: re-admission keeps the mismatch and the bytes.
+    let again = super::admit(&model).expect("mismatch stays recorded");
+    assert_eq!(again.state, super::ChecksumState::Mismatch);
+    assert_eq!(std::fs::read(&model).unwrap(), b"tampered-bytes");
+    assert_eq!(
+        std::fs::read_to_string(super::sidecar_path(&model)).unwrap(),
+        raw
+    );
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
+/// A loose model file placed directly in a model root gets a sidecar at scan
+/// admission (streamed hash, local origin) and reports `Verified`; local
+/// origin stays excluded from the publisher-sidecar digest surface.
+#[test]
+fn scan_admission_writes_sidecar_for_loose_file() {
+    let base = honkbox_residency::bucket_dir("registry-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-scan-admit-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let llm = base.join("llm");
+    std::fs::create_dir_all(&llm).unwrap();
+    let model = llm.join("loose.gguf");
+    std::fs::write(&model, b"loose-weights").unwrap();
+    let roots = crate::ModelRoots {
+        llm_dirs: vec![llm],
+        comfyui_dirs: Vec::new(),
+        stt_dirs: Vec::new(),
+        tts_dirs: Vec::new(),
+        ocr_dirs: Vec::new(),
+    };
+    let found = crate::scan_roots(&roots);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].checksum_state(), super::ChecksumState::Verified);
+    assert_eq!(found[0].sha256(), None);
+    let raw = std::fs::read_to_string(super::sidecar_path(&model)).unwrap();
+    assert!(raw.contains("\"origin\":\"local\""));
+    assert!(!raw.contains("checksum_state"));
+    let parsed: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    let digest = parsed["sha256"].as_str().unwrap();
+    assert_eq!(digest.len(), 64);
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
+/// Missing, malformed and stale sidecars yield the honest `Unknown` state
+/// (never a false `Verified`); a well-formed stamp-matching sidecar is verified.
+#[test]
+fn malformed_and_stale_sidecars_yield_unknown_not_verified() {
+    let base = honkbox_residency::bucket_dir("registry-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-state-honest-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let model = base.join("model.gguf");
+    std::fs::write(&model, b"weights").unwrap();
     let meta = model.metadata().unwrap();
     let age = meta
         .modified()
         .unwrap()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap();
-    // Stale local sidecar (wrong size).
+
+    assert_eq!(super::checksum_state(&model), super::ChecksumState::Unknown);
+    write_sidecar(&model, "{not json");
+    assert_eq!(super::checksum_state(&model), super::ChecksumState::Unknown);
+    write_sidecar(&model, "{\"sha256\":\"not-a-hash\",\"origin\":\"local\"}");
+    assert_eq!(super::checksum_state(&model), super::ChecksumState::Unknown);
     write_sidecar(
         &model,
-        &format!(
-            "{{\"sha256\":\"{DIGEST}\",\"origin\":\"local\",\"bytes\":{},\"mtime_secs\":{},\"mtime_nanos\":{}}}",
-            meta.len() + 1,
-            age.as_secs(),
-            age.subsec_nanos()
-        ),
+        &stamped_sidecar(DIGEST, meta.len() + 1, age.as_secs(), age.subsec_nanos()),
     );
-    let out = super::admit(&model).expect("re-admit");
-    assert_eq!(out.state, super::ChecksumState::Ok);
-    assert_ne!(out.sha256, DIGEST);
-    let raw = std::fs::read_to_string(super::sidecar_path(&model)).unwrap();
-    assert!(raw.contains("\"origin\":\"local\""));
-    assert!(!raw.contains("checksum_state"));
+    assert_eq!(super::checksum_state(&model), super::ChecksumState::Unknown);
+    write_sidecar(
+        &model,
+        &stamped_sidecar(DIGEST, meta.len(), age.as_secs(), age.subsec_nanos()),
+    );
+    assert_eq!(
+        super::checksum_state(&model),
+        super::ChecksumState::Verified
+    );
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
+/// When the admission hash cannot be computed the file is never reported
+/// verified: admission errors and the recorded state is `Unknown`.
+#[test]
+fn unhashable_file_yields_unknown_state() {
+    let base = honkbox_residency::bucket_dir("registry-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-unhashable-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    // A directory at the model path stats fine but cannot be read as a file.
+    let model = base.join("model.gguf");
+    std::fs::create_dir_all(&model).unwrap();
+    let err = super::admit(&model).expect_err("hashing a directory fails");
+    assert!(matches!(err, super::AdmissionError::Io(_)));
+    assert_eq!(super::checksum_state(&model), super::ChecksumState::Unknown);
+    assert!(!super::sidecar_path(&model).exists());
+
+    // A missing target is likewise unknown, never verified.
+    let missing = base.join("absent.gguf");
+    assert!(super::admit(&missing).is_err());
+    assert_eq!(
+        super::checksum_state(&missing),
+        super::ChecksumState::Unknown
+    );
     std::fs::remove_dir_all(&base).unwrap();
 }

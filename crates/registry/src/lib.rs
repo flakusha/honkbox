@@ -118,14 +118,15 @@ pub struct FoundModel {
 }
 
 impl FoundModel {
-    /// The verified SHA-256 recorded beside this file by the download
-    /// commit, when its size+mtime stamp still describes the file on disk:
-    /// [`artifact_meta::sidecar_sha256`]. `None` claims nothing — a stale
-    /// or missing sidecar is today behaviour, and the scan never hashes
-    /// the weight. The known length+mtime-preserving replacement gap is
-    /// documented there, not closed.
-    /// A grouped split-GGUF set is a digest of part 1 only, so no digest
-    /// is claimed for the set.
+    /// The publisher-sidecar SHA-256 recorded beside this file by the
+    /// download commit, when its size+mtime stamp still describes the file
+    /// on disk ([`artifact_meta::sidecar_sha256`]). `None` claims nothing: a
+    /// stale, missing or malformed sidecar, a mismatch marker, or a `local`
+    /// admission sidecar (written by the scan's bounded admission hash, see
+    /// [`Self::checksum_state`]) is not a publisher digest. The known
+    /// length+mtime-preserving replacement gap is documented there, not
+    /// closed. A grouped split-GGUF set is a digest of part 1 only, so no
+    /// digest is claimed for the set.
     #[must_use]
     pub fn sha256(&self) -> Option<String> {
         if self.components.is_empty() {
@@ -142,8 +143,11 @@ impl FoundModel {
         artifact_meta::sidecar_sha256(&self.path)
     }
 
-    /// Checksum state for this file. `Mismatch` means a trusted declared
-    /// digest disagreed with the bytes — inference must refuse, bytes kept.
+    /// Checksum state for this file (`artifact_meta::checksum_state`):
+    /// `Verified` when a well-formed sidecar stamp still describes these bytes,
+    /// `Mismatch` when bytes differ from the recorded digest — inference must
+    /// refuse, bytes kept — and `Unknown` when the sidecar is absent,
+    /// malformed, stale or unreadable.
     #[must_use]
     pub fn checksum_state(&self) -> artifact_meta::ChecksumState {
         artifact_meta::checksum_state(&self.path)
@@ -266,16 +270,21 @@ pub struct CatalogEntry {
 }
 
 impl CatalogEntry {
-    /// The verified SHA-256 recorded beside this file by the download
-    /// commit, when its size+mtime stamp still describes the file on disk:
-    /// [`artifact_meta::sidecar_sha256`]. `None` claims nothing.
+    /// The publisher-sidecar SHA-256 recorded beside this file by the
+    /// download commit, when its size+mtime stamp still describes the file
+    /// on disk ([`artifact_meta::sidecar_sha256`]). `None` claims nothing; a
+    /// `local` admission sidecar is not a publisher digest — use
+    /// [`Self::checksum_state`] for the recorded admission state.
     #[must_use]
     pub fn sha256(&self) -> Option<String> {
         artifact_meta::sidecar_sha256(&self.path)
     }
 
-    /// Checksum state for this file. `Mismatch` means a trusted declared
-    /// digest disagreed with the bytes — inference must refuse, bytes kept.
+    /// Checksum state for this file (`artifact_meta::checksum_state`):
+    /// `Verified` when a well-formed sidecar stamp still describes these bytes,
+    /// `Mismatch` when bytes differ from the recorded digest — inference must
+    /// refuse, bytes kept — and `Unknown` when the sidecar is absent,
+    /// malformed, stale or unreadable.
     #[must_use]
     pub fn checksum_state(&self) -> artifact_meta::ChecksumState {
         artifact_meta::checksum_state(&self.path)
@@ -768,16 +777,19 @@ fn visit(
     };
     // `bytes` is best-effort: a file vanishing mid-scan reports 0, not an error.
     let bytes = path.metadata().map_or(0, |m| m.len());
-    // Admission: ensure a checksum sidecar exists (streamed, bounded hash).
-    // A publisher-declared digest mismatch is recorded as mismatch (fail
-    // closed, bytes kept, no automatic repair); the entry is still surfaced.
-    if let Err(err) = artifact_meta::admit(&path) {
-        if matches!(
-            err,
-            artifact_meta::AdmissionError::PublisherDigestMismatch { .. }
-        ) {
+    // Admission: ensure a checksum sidecar exists (streamed, bounded hash)
+    // and reconcile the recorded state. A mismatch is recorded on the sidecar
+    // (fail closed, bytes kept, no automatic repair); the entry is still
+    // surfaced so the server inference paths can refuse it.
+    match artifact_meta::admit(&path) {
+        Ok(admission) if admission.state == artifact_meta::ChecksumState::Mismatch => {
+            tracing::warn!(path = %path.display(), "model checksum mismatch at admission");
+        }
+        Ok(_) => {}
+        Err(err @ artifact_meta::AdmissionError::PublisherDigestMismatch { .. }) => {
             tracing::warn!(path = %path.display(), %err, "model checksum mismatch at admission");
-        } else {
+        }
+        Err(err) => {
             tracing::debug!(path = %path.display(), %err, "model admission sidecar skipped");
         }
     }

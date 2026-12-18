@@ -58,3 +58,145 @@ impl Geometry {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Per-test scratch file (mirrors `metadata::tests::write_scratch`).
+    fn write_scratch(name: &str, bytes: &[u8]) -> std::path::PathBuf {
+        let path = honkbox_residency::bucket_dir("registry-tests")
+            .expect("tmp bucket")
+            .join(format!("honkbox-meta-{}-{name}", std::process::id()));
+        std::fs::write(&path, bytes).expect("write scratch file");
+        path
+    }
+
+    #[test]
+    fn take_captures_every_geometry_field() {
+        let mut bytes = Vec::new();
+        for value in [10u32, 2, 2, 4, 6] {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        let mut geom = Geometry::default();
+        let path = write_scratch("geom-fields.gguf", &bytes);
+        let mut file = File::open(&path).expect("open scratch file");
+        assert_eq!(
+            geom.take(Some("llama"), "llama.embedding_length", 4, &mut file),
+            Some(true)
+        );
+        assert_eq!(
+            geom.take(Some("llama"), "llama.attention.head_count", 4, &mut file),
+            Some(true)
+        );
+        assert_eq!(
+            geom.take(Some("llama"), "llama.attention.head_count_kv", 4, &mut file),
+            Some(true)
+        );
+        assert_eq!(
+            geom.take(Some("llama"), "llama.attention.key_length", 4, &mut file),
+            Some(true)
+        );
+        assert_eq!(
+            geom.take(Some("llama"), "llama.attention.value_length", 4, &mut file),
+            Some(true)
+        );
+        std::fs::remove_file(&path).ok();
+        assert_eq!(geom.embedding_length, Some(10));
+        assert_eq!(geom.head_count, Some(2));
+        assert_eq!(geom.head_count_kv, Some(2));
+        assert_eq!(geom.key_length, Some(4));
+        assert_eq!(geom.value_length, Some(6));
+    }
+
+    #[test]
+    fn take_captures_u64_and_narrows() {
+        let mut geom = Geometry::default();
+        let path = write_scratch("geom-u64.gguf", &8u64.to_le_bytes());
+        let mut file = File::open(&path).expect("open scratch file");
+        let result = geom.take(Some("llama"), "llama.embedding_length", 10, &mut file);
+        std::fs::remove_file(&path).ok();
+        assert_eq!(result, Some(true));
+        assert_eq!(geom.embedding_length, Some(8));
+
+        let mut geom = Geometry::default();
+        let overflow = u64::from(u32::MAX) + 1;
+        let path = write_scratch("geom-u64-overflow.gguf", &overflow.to_le_bytes());
+        let mut file = File::open(&path).expect("open scratch file");
+        let result = geom.take(Some("llama"), "llama.embedding_length", 10, &mut file);
+        std::fs::remove_file(&path).ok();
+        assert_eq!(result, Some(false));
+        assert_eq!(geom.embedding_length, None);
+    }
+
+    #[test]
+    fn take_rejects_duplicate_key_without_overwriting_slot() {
+        let mut geom = Geometry::default();
+        let path = write_scratch("geom-dup-first.gguf", &6u32.to_le_bytes());
+        let mut file = File::open(&path).expect("open scratch file");
+        assert_eq!(
+            geom.take(Some("llama"), "llama.attention.head_count", 4, &mut file),
+            Some(true)
+        );
+        std::fs::remove_file(&path).ok();
+        assert_eq!(geom.head_count, Some(6));
+
+        let path = write_scratch("geom-dup-second.gguf", &8u32.to_le_bytes());
+        let mut file = File::open(&path).expect("open scratch file");
+        let result = geom.take(Some("llama"), "llama.attention.head_count", 4, &mut file);
+        std::fs::remove_file(&path).ok();
+        assert_eq!(result, None);
+        assert_eq!(geom.head_count, Some(6));
+    }
+
+    #[test]
+    fn take_ignores_unknown_fields_and_leaves_value_unread() {
+        let mut geom = Geometry::default();
+        let path = write_scratch("geom-unread.gguf", &5u32.to_le_bytes());
+        let mut file = File::open(&path).expect("open scratch file");
+        assert_eq!(
+            geom.take(Some("llama"), "llama.context_length", 4, &mut file),
+            None
+        );
+        assert_eq!(
+            geom.take(Some("llama"), "llama.attention.head_count", 8, &mut file),
+            None
+        );
+        assert_eq!(
+            geom.take(Some("other"), "llama.attention.head_count", 4, &mut file),
+            None
+        );
+        assert_eq!(
+            geom.take(None, "llama.attention.head_count", 4, &mut file),
+            None
+        );
+        assert_eq!(
+            geom.take(Some("llama"), "llama.attention.head_count", 4, &mut file),
+            Some(true)
+        );
+        std::fs::remove_file(&path).ok();
+        assert_eq!(geom.head_count, Some(5));
+    }
+
+    #[test]
+    fn take_reports_read_failure_and_leaves_slot_empty() {
+        let mut geom = Geometry::default();
+        let path = write_scratch("geom-eof.gguf", &[]);
+        let mut file = File::open(&path).expect("open scratch file");
+        assert_eq!(
+            geom.take(Some("llama"), "llama.embedding_length", 4, &mut file),
+            Some(false)
+        );
+        std::fs::remove_file(&path).ok();
+        assert_eq!(geom.embedding_length, None);
+
+        let path = write_scratch("geom-short.gguf", &[1u8, 2, 3, 4]);
+        let mut file = File::open(&path).expect("open scratch file");
+        assert_eq!(
+            geom.take(Some("llama"), "llama.attention.key_length", 10, &mut file),
+            Some(false)
+        );
+        std::fs::remove_file(&path).ok();
+        assert_eq!(geom.key_length, None);
+    }
+}

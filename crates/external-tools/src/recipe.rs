@@ -415,4 +415,18 @@ mod tests {
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
     }
+
+    #[test]
+    fn parse_progress_handles_empty_and_whitespace() {
+        assert!(parse_progress("").is_empty());
+        let event = ProgressEvent {
+            stage: "rig".to_owned(),
+            event: "done".to_owned(),
+        };
+        assert_eq!(
+            parse_progress("  HONKBOX_PROGRESS={\"stage\":\"rig\",\"event\":\"done\"}\n"),
+            vec![event]
+        );
+    }
+
 }

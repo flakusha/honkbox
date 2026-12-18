@@ -663,3 +663,71 @@ async fn missing_sbsrender_is_not_installed() {
     assert_eq!(status.capabilities, Vec::new());
     assert!(!registry.is_available(ToolId::SbsRender));
 }
+
+#[test]
+fn missing_ffmpeg_is_not_installed() {
+    let bin = scratch_dir("missing-ffmpeg").join("no-such-ffmpeg");
+    let status = probe_media_tool(
+        ToolId::Ffmpeg,
+        Capability::Ffmpeg,
+        &bin,
+        Duration::from_secs(2),
+    );
+    assert_eq!(status.id, ToolId::Ffmpeg);
+    assert!(!status.is_available());
+    assert_eq!(status.unavailable, Some(Unavailable::NotInstalled));
+    assert!(status.version.is_none());
+    assert_eq!(status.capabilities, Vec::new());
+}
+
+#[test]
+fn missing_ffprobe_is_not_installed() {
+    let bin = scratch_dir("missing-ffprobe").join("no-such-ffprobe");
+    let status = probe_media_tool(
+        ToolId::Ffprobe,
+        Capability::Ffprobe,
+        &bin,
+        Duration::from_secs(2),
+    );
+    assert_eq!(status.id, ToolId::Ffprobe);
+    assert!(!status.is_available());
+    assert_eq!(status.unavailable, Some(Unavailable::NotInstalled));
+    assert!(status.version.is_none());
+    assert_eq!(status.capabilities, Vec::new());
+}
+
+#[cfg(unix)]
+#[test]
+fn ffmpeg_probe_reports_version_and_capability() {
+    let bin = write_fake_blender(
+        "ffmpeg-version",
+        "#!/bin/sh\nif [ \"$1\" = \"-version\" ]; then\n  echo \"ffmpeg version 7.1.1 Copyright (c) 2000-2025 the FFmpeg developers\"\n  exit 0\nfi\nexit 2\n",
+    );
+    let status = probe_media_tool(
+        ToolId::Ffmpeg,
+        Capability::Ffmpeg,
+        &bin,
+        Duration::from_secs(2),
+    );
+    assert!(status.is_available(), "{status:?}");
+    assert_eq!(status.version.as_deref(), Some("7.1.1"));
+    assert_eq!(status.capabilities, vec![Capability::Ffmpeg]);
+}
+
+#[cfg(unix)]
+#[test]
+fn ffprobe_probe_reports_version_and_capability() {
+    let bin = write_fake_blender(
+        "ffprobe-version",
+        "#!/bin/sh\nif [ \"$1\" = \"-version\" ]; then\n  echo \"ffprobe version 7.1.1 Copyright (c) 2000-2025 the FFmpeg developers\"\n  exit 0\nfi\nexit 2\n",
+    );
+    let status = probe_media_tool(
+        ToolId::Ffprobe,
+        Capability::Ffprobe,
+        &bin,
+        Duration::from_secs(2),
+    );
+    assert!(status.is_available(), "{status:?}");
+    assert_eq!(status.version.as_deref(), Some("7.1.1"));
+    assert_eq!(status.capabilities, vec![Capability::Ffprobe]);
+}

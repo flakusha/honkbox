@@ -53,18 +53,49 @@ pub(crate) fn is_probe_exempt(method: &salvo::http::Method, path: &str) -> bool 
     method == salvo::http::Method::GET && (path == "/health" || path == "/metrics")
 }
 
+/// One path segment that can only be a literal id or file name: non-empty, no
+/// percent-encoding (nothing may decode into another shape) and no `.`/`..`
+/// traversal. Segment COUNT is matched by [`is_content_route_path`], so extra
+/// or missing segments never reach here.
+fn is_plain_segment(segment: &str) -> bool {
+    !segment.is_empty() && !segment.contains("%") && segment != "." && !segment.contains("..")
+}
+
+/// Exactly the two mounted content routes (`salvo_routes::specials::router`):
+/// `GET /v1/jobs/{id}/bundle.zip` and `GET /v1/jobs/{id}/content/{name}`, each
+/// with its precise segment count. Every other path stays on the bearer path —
+/// including the `/v1/docs/{**path}` catch-all, which a substring test would
+/// wrongly qualify.
+fn is_content_route_path(path: &str) -> bool {
+    let Some(rest) = path.strip_prefix("/v1/jobs/") else {
+        return false;
+    };
+    let mut segments = rest.split("/");
+    match (
+        segments.next(),
+        segments.next(),
+        segments.next(),
+        segments.next(),
+    ) {
+        (Some(id), Some("bundle.zip"), None, None) => is_plain_segment(id),
+        (Some(id), Some("content"), Some(name), None) => {
+            is_plain_segment(id) && is_plain_segment(name)
+        }
+        _ => false,
+    }
+}
 /// Signed content requests carry their credential in additive query params.
 /// Both mandatory params (`expires`, `sig`) must be present for this layer to
 /// step aside: `job_content` then verifies the HMAC and expiry before any file
 /// read, so a forged pair still gets the named `invalid_signed_url` 401. A
 /// partial set stays on the bearer path, never a silent bypass. Only the two
-/// content routes qualify.
+/// mounted content routes qualify, matched by exact shape (see
+/// [`is_content_route_path`]) — never by substring.
 pub(crate) fn is_signed_content_request(req: &Request) -> bool {
     if req.method() != salvo::http::Method::GET {
         return false;
     }
-    let path = req.uri().path();
-    if !(path.contains("/content/") || path.ends_with("/bundle.zip")) {
+    if !is_content_route_path(req.uri().path()) {
         return false;
     }
     // `scope` is optional in the signature (it defaults to `read`), so only
