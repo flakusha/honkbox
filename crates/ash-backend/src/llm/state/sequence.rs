@@ -220,18 +220,18 @@ impl KvState {
     fn decode_key_head(&self, head: usize, dim: usize, out: &mut Vec<f32>) {
         match self {
             Self::F32 { keys, .. } => {
-                for token in 0..keys[head].len() {
-                    out.extend_from_slice(&keys[head][token]);
+                for row in &keys[head] {
+                    out.extend_from_slice(row);
                 }
             }
             Self::F16 { keys, .. } => {
-                for token in 0..keys[head].len() {
-                    super::kv::decode_f16_into(&keys[head][token], out);
+                for row in &keys[head] {
+                    super::kv::decode_f16_into(row, out);
                 }
             }
             Self::Q8_0 { keys, .. } => {
-                for token in 0..keys[head].len() {
-                    super::kv::decode_q8_0_into(&keys[head][token], dim, out);
+                for row in &keys[head] {
+                    super::kv::decode_q8_0_into(row, dim, out);
                 }
             }
         }
@@ -240,18 +240,18 @@ impl KvState {
     fn decode_value_head(&self, head: usize, dim: usize, out: &mut Vec<f32>) {
         match self {
             Self::F32 { values, .. } => {
-                for token in 0..values[head].len() {
-                    out.extend_from_slice(&values[head][token]);
+                for row in &values[head] {
+                    out.extend_from_slice(row);
                 }
             }
             Self::F16 { values, .. } => {
-                for token in 0..values[head].len() {
-                    super::kv::decode_f16_into(&values[head][token], out);
+                for row in &values[head] {
+                    super::kv::decode_f16_into(row, out);
                 }
             }
             Self::Q8_0 { values, .. } => {
-                for token in 0..values[head].len() {
-                    super::kv::decode_q8_0_into(&values[head][token], dim, out);
+                for row in &values[head] {
+                    super::kv::decode_q8_0_into(row, dim, out);
                 }
             }
         }
@@ -484,6 +484,7 @@ impl SequenceState {
         Ok(())
     }
 
+    #[allow(clippy::too_many_lines)] // one validated append dispatch over all layer states
     fn append_validated(&mut self, update: TokenUpdate, op: &str) -> Result<(), LlmError> {
         let position = TokenPosition {
             segment: update.segment,
@@ -1316,6 +1317,7 @@ impl SequenceState {
         self.bytes_for(query_tokens)
     }
 
+    #[allow(clippy::too_many_lines)] // flat per-layer byte accounting ladder
     fn metadata_bytes(&self) -> Result<u64, LlmError> {
         let mut bytes =
             allocated_bytes(size_of::<Self>(), 1, "bytes", "sequence", "inline metadata")?;

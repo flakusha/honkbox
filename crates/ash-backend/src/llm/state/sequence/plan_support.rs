@@ -71,6 +71,7 @@ impl StatePlan {
     }
 }
 
+#[allow(clippy::too_many_lines)] // flat per-layer-kind construction ladder
 pub(crate) fn empty_layers(plan: &StatePlan) -> Result<Vec<LayerState>, LlmError> {
     let mut layers = Vec::new();
     layers

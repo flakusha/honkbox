@@ -1,6 +1,11 @@
 //! KV storage helpers (f16, q8_0). No deps; encode/decode only.
 
 /// Encode one f32 to f16 bits (round-to-nearest-even).
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss
+)] // rebias casts bounded by construction
 #[must_use]
 pub fn f32_to_f16(value: f32) -> u16 {
     let bits = value.to_bits();
@@ -59,9 +64,9 @@ pub fn f32_to_f16(value: f32) -> u16 {
 /// Decode one f16 bits to f32.
 #[must_use]
 pub fn f16_to_f32(bits: u16) -> f32 {
-    let sign = ((bits as u32) & 0x8000) << 16;
-    let exp = ((bits >> 10) & 0x1f) as u32;
-    let mant = (bits & 0x03ff) as u32;
+    let sign = (u32::from(bits) & 0x8000) << 16;
+    let exp = u32::from((bits >> 10) & 0x1f);
+    let mant = u32::from(bits & 0x03ff);
     let out = if exp == 0 {
         if mant == 0 {
             sign
@@ -110,6 +115,7 @@ pub fn q8_0_encoded_len(n: usize) -> usize {
 
 /// Encode f32 values into Q8_0 blocks (34 bytes per 32 values, tail padded).
 #[must_use]
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // clamped to [-127, 127] before cast
 pub fn encode_q8_0(values: &[f32]) -> Vec<u8> {
     let mut out = Vec::with_capacity(q8_0_encoded_len(values.len()));
     for chunk in values.chunks(Q8_0_BLOCK_VALUES) {
@@ -135,6 +141,7 @@ pub fn encode_q8_0(values: &[f32]) -> Vec<u8> {
 /// Decode Q8_0 blocks into f32 values, appending exactly `n` values into `out`.
 ///
 /// Panics if `bytes` is shorter than the encoded length for `n` values.
+#[allow(clippy::cast_possible_wrap)] // deliberate two's-complement reinterpret
 pub fn decode_q8_0_into(bytes: &[u8], n: usize, out: &mut Vec<f32>) {
     let blocks = n.div_ceil(Q8_0_BLOCK_VALUES);
     assert!(
@@ -187,6 +194,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cast_precision_loss)] // small test range values
     fn q8_0_round_trip_and_bounds() {
         let values: Vec<f32> = (0..64).map(|i| (i as f32 - 32.0) * 0.03125).collect();
         let enc = encode_q8_0(&values);

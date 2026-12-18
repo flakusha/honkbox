@@ -347,6 +347,7 @@ fn prefill_cancel_mid_chunk_restores_prefix() {
 }
 
 #[test]
+#[allow(clippy::cast_precision_loss)] // small step/index test values
 fn f16_kv_round_trip_rewind_and_bytes() {
     let make = |element_bytes: usize| {
         StatePlan::new(vec![LayerPlan::Kv(KvPlan {
@@ -422,6 +423,7 @@ fn f16_kv_round_trip_rewind_and_bytes() {
 }
 
 #[test]
+#[allow(clippy::cast_precision_loss)] // small step/index test values
 fn q8_0_kv_round_trip_rewind_and_bytes() {
     let make = |element_bytes: usize| {
         StatePlan::new(vec![LayerPlan::Kv(KvPlan {
@@ -473,7 +475,7 @@ fn q8_0_kv_round_trip_rewind_and_bytes() {
     assert_eq!(v_step.values, v_prefill.values);
 
     let v8 = q8.attention_views("kv").expect("q8 views");
-    let v16 = f16.attention_views("kv").expect("f16 views");
+    let _v16 = f16.attention_views("kv").expect("f16 views");
     let v32 = f32s.attention_views("kv").expect("f32 views");
     assert_eq!(v8.positions, v32.positions);
     let mut max_key_err = 0.0f32;

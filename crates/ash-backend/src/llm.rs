@@ -108,7 +108,7 @@ struct PrefixIdentity(u64);
 
 /// Hash the loaded model identity: family, geometry, vocabulary, context and
 /// the session options that shape decode state (KV dtype, attention, MTP).
-fn prefix_identity(runtime: &Runtime, options: &AshLlmOptions) -> PrefixIdentity {
+fn prefix_identity(runtime: &Runtime, options: AshLlmOptions) -> PrefixIdentity {
     let mut hasher = DefaultHasher::new();
     match &runtime.model {
         RuntimeModel::Qwen35(model) => {
@@ -420,7 +420,7 @@ impl Session {
         device: &Arc<VulkanDevice>,
         tokens: &[u32],
         cancel: &RequestCancel,
-        options: &AshLlmOptions,
+        options: AshLlmOptions,
         cache: &Mutex<PrefixCache>,
     ) -> Result<Self, LlmError> {
         if tokens.is_empty() {
@@ -528,7 +528,7 @@ impl Qwen35Session {
         device: &Arc<VulkanDevice>,
         tokens: &[u32],
         cancel: &RequestCancel,
-        options: &AshLlmOptions,
+        options: AshLlmOptions,
         cached: Option<(Qwen35DenseState, usize, Vec<f32>)>,
     ) -> Result<Self, LlmError> {
         let geometry = &model.geometry;
@@ -663,7 +663,7 @@ impl Qwen4Session {
         device: &Arc<VulkanDevice>,
         tokens: &[u32],
         cancel: &RequestCancel,
-        options: &AshLlmOptions,
+        options: AshLlmOptions,
         cached: Option<(Qwen4State, usize, Vec<f32>)>,
     ) -> Result<Self, LlmError> {
         let geometry = &model.geometry;
@@ -975,7 +975,7 @@ impl AshLlmPipeline {
             &self.device,
             tokens,
             &RequestCancel::new(),
-            &self.options,
+            self.options,
             &self.prefix,
         )
     }
@@ -1037,7 +1037,7 @@ impl AshLlmPipeline {
             &self.device,
             &prompt.ids,
             run_cancel.token(),
-            &options,
+            options,
             &self.prefix,
         )?;
         let prefill_ms = elapsed_ms(&prefill_start);
@@ -1152,7 +1152,7 @@ impl LlmPipeline for AshLlmPipeline {
             &self.device,
             &encoded.ids,
             run_cancel.token(),
-            &self.options,
+            self.options,
             &self.prefix,
         )?;
         let n_vocab = u32::try_from(self.vocab())
@@ -1239,7 +1239,7 @@ mod tests {
         let prompt = [1_u32, 2];
         let run = |options: AshLlmOptions| -> (Vec<u32>, u32) {
             let mut session =
-                Qwen4Session::prefill(&model, &device, &prompt, &cancel, &options, None)
+                Qwen4Session::prefill(&model, &device, &prompt, &cancel, options, None)
                     .expect("prefill");
             let mut tokens = Vec::new();
             for _ in 0..6 {
@@ -1283,16 +1283,15 @@ mod tests {
             qwen4_mtp: true,
             ..AshLlmOptions::default()
         };
-        let error = match Qwen4Session::prefill(
+        let Err(error) = Qwen4Session::prefill(
             &model,
             &device,
             &[1, 2],
             &RequestCancel::new(),
-            &options,
+            options,
             None,
-        ) {
-            Ok(_) => panic!("a sidecar-less checkpoint must be refused"),
-            Err(error) => error,
+        ) else {
+            panic!("a sidecar-less checkpoint must be refused")
         };
         assert!(
             matches!(&error, LlmError::Unsupported(reason) if reason.contains("MTP draft sidecar missing")),
@@ -1334,11 +1333,11 @@ mod tests {
             cache.take(PrefixIdentity(8), &[1, 2, 3]).is_none(),
             "another identity"
         );
-        let stats = cache.stats;
-        assert_eq!(stats.hits, 2);
-        assert_eq!(stats.misses, 2);
-        assert_eq!(stats.reused_tokens, 6);
-        assert!(stats.reused_bytes > 0);
+        let cache_stats = cache.stats;
+        assert_eq!(cache_stats.hits, 2);
+        assert_eq!(cache_stats.misses, 2);
+        assert_eq!(cache_stats.reused_tokens, 6);
+        assert!(cache_stats.reused_bytes > 0);
     }
 
     #[test]

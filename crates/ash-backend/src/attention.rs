@@ -880,7 +880,7 @@ impl MaskedAttentionShape {
             || self.heads == 0
             || self.kv_heads == 0
             || self.head_dim == 0
-            || self.heads % self.kv_heads != 0
+            || !self.heads.is_multiple_of(self.kv_heads)
         {
             return Err(invalid());
         }

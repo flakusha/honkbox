@@ -735,7 +735,7 @@ fn masked_attention(
     masked_attention_rows(q, k, v, mask, out, rows, rows, heads, head_dim, field)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::float_cmp)] // rescale == 1.0 is the exact exp(0) identity shortcut
 fn masked_attention_rows(
     q: &[f32],
     k: &[f32],
