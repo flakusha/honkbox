@@ -8006,6 +8006,7 @@
           "sd",
           "stt",
           "tts",
+          "ocr",
           "upscaler",
           "asset"
         ]

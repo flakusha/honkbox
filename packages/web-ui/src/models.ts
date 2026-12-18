@@ -20,7 +20,7 @@ const PILL_LABEL: Record<string, string> = { ok: "fits", slow: "tight", fail: "o
 // DownloadKind is the request-side modality union; the catalog's ModelKind
 // is wider, so gate on this exact set instead of a hand-written comparison.
 const DOWNLOADABLE = new Set<string>(
-  ["llm", "sd", "stt", "tts", "upscaler"] satisfies DownloadKind[],
+  ["llm", "sd", "stt", "tts", "upscaler", "ocr"] satisfies DownloadKind[],
 );
 
 function baseName(path: string): string {

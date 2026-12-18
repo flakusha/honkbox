@@ -2173,7 +2173,7 @@ export type RunningList = {
    */
   running: Array<RunningModel>;
 };
-export type DownloadKind = "llm" | "sd" | "stt" | "tts" | "upscaler" | "asset";
+export type DownloadKind = "llm" | "sd" | "stt" | "tts" | "ocr" | "upscaler" | "asset";
 export type DownloadStatus = "queued" | "running" | "resuming" | "done" | "failed" | "cancelled";
 export type DownloadProvider =
   | "hf"

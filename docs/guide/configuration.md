@@ -594,10 +594,10 @@ The `kind` label is FOUR disjoint namespaces that must not be joined:
 | model (`api-types::ModelKind`) | 17 | `metrics.rs:185-203` (`KIND_LABELS`; enum in `crates/api-types`) |
 | ledger (`ResourceKind`) | 10 | `crates/residency/src/lib.rs:61-119` (`ALL`, `label`) |
 | job (`JobKind`) | 14 | `metrics.rs:208-223` (`JOB_KIND_LABELS`) |
-| download (`DownloadKind`) | 6 | `crates/server/src/downloads/metrics.rs:7-25` (`KIND_LABELS`, `kind_slot`) |
+| download (`DownloadKind`) | 7 | `crates/server/src/downloads/metrics.rs:7-28` (`KIND_LABELS`, `kind_slot`) |
 
 `embedding` is a model kind while `embed` is the ledger kind, and the `ocr`
-label exists in both the model and ledger namespaces with different meanings —
+label exists in the model, ledger and download namespaces with different meanings —
 so a cross-family join on `kind=` mixes namespaces and is always wrong.
 
 Drift rules when something new is added:

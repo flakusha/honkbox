@@ -129,13 +129,13 @@ function els(node: FakeEl): FakeEl[] {
   ];
 }
 
-test("kind select offers every DownloadKind including upscaler", () => {
+test("kind select offers every DownloadKind including upscaler and ocr", () => {
   const host = new FakeEl("section");
   mountDownloads(host as unknown as HTMLElement);
   const select = els(host).find((node) => node.tag === "select");
   expect(select).toBeDefined();
   const options = (select as FakeEl).children.map(textOf);
-  expect(options).toEqual(["llm", "sd", "stt", "tts", "upscaler"]);
+  expect(options).toEqual(["llm", "sd", "stt", "tts", "upscaler", "ocr"]);
 });
 
 test("finished row enrichment names the dropped credential reason", async () => {

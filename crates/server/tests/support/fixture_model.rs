@@ -166,6 +166,7 @@ pub fn managed_target(data_dir: &Path, kind: DownloadKind, file: &str) -> PathBu
         DownloadKind::Sd => models.join("sd").join("checkpoints"),
         DownloadKind::Stt => models.join("stt"),
         DownloadKind::Tts => models.join("tts"),
+        DownloadKind::Ocr => models.join("ocr"),
         DownloadKind::Upscaler => models.join("sd").join("upscale_models"),
         DownloadKind::Asset => models.join("asset"),
     };

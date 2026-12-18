@@ -15,7 +15,7 @@ import { errMessage, httpJson, humanBytes, jsonInit, num } from "./util";
 export type DownloadsPanel = { nudge: () => void; };
 
 const ACTIVE: ReadonlySet<DownloadStatus> = new Set(["queued", "running", "resuming"]);
-const KINDS: DownloadKind[] = ["llm", "sd", "stt", "tts", "upscaler"];
+const KINDS: DownloadKind[] = ["llm", "sd", "stt", "tts", "upscaler", "ocr"];
 const POLL_MS = 1000;
 
 function progress(state: DownloadState): string {

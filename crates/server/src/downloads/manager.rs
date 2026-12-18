@@ -1452,6 +1452,7 @@ impl DownloadManager {
             DownloadKind::Sd => root.join("sd").join("checkpoints"),
             DownloadKind::Stt => root.join("stt"),
             DownloadKind::Tts => root.join("tts"),
+            DownloadKind::Ocr => root.join("ocr"),
             DownloadKind::Upscaler => root.join("sd").join("upscale_models"),
             // Poly Haven CC0 assets: not model weights, no scan root
             // catalogs them (see `DownloadKind::Asset`).

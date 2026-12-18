@@ -20,6 +20,8 @@ pub enum DownloadKind {
     Stt,
     /// Text-to-speech weights (`<data_dir>/models/tts`).
     Tts,
+    /// OCR weights (`<data_dir>/models/ocr`).
+    Ocr,
     /// ESRGAN-style upscaler weights (`<data_dir>/models/sd/upscale_models` —
     /// the scanned `ComfyUI` `upscale_models` category, so the rescan picks
     /// the file up; a `models/upscale_models` root is covered by no scan

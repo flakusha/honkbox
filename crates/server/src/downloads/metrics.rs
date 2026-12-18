@@ -5,15 +5,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use honkbox_api_types::DownloadKind;
 
 /// Download kinds, in metrics-slot order.
-const KIND_LABELS: [&str; 6] = ["llm", "sd", "stt", "tts", "upscaler", "asset"];
+const KIND_LABELS: [&str; 7] = ["llm", "sd", "stt", "tts", "upscaler", "asset", "ocr"];
 
 /// `honkbox_download_bytes_total{kind}` grid (`llm`, `sd`, `stt`, `tts`,
-/// `upscaler`, `asset`).
-pub(super) static DOWNLOAD_BYTES: LazyLock<[AtomicU64; 6]> =
-    LazyLock::new(|| [const { AtomicU64::new(0) }; 6]);
+/// `upscaler`, `asset`, `ocr`).
+pub(super) static DOWNLOAD_BYTES: LazyLock<[AtomicU64; 7]> =
+    LazyLock::new(|| [const { AtomicU64::new(0) }; 7]);
 /// `honkbox_download_failures_total{kind}` grid, same slot order.
-pub(super) static DOWNLOAD_FAILURES: LazyLock<[AtomicU64; 6]> =
-    LazyLock::new(|| [const { AtomicU64::new(0) }; 6]);
+pub(super) static DOWNLOAD_FAILURES: LazyLock<[AtomicU64; 7]> =
+    LazyLock::new(|| [const { AtomicU64::new(0) }; 7]);
 
 /// Metrics slot for a download kind (index into `KIND_LABELS`/grids).
 pub(super) fn kind_slot(kind: DownloadKind) -> usize {
@@ -24,6 +24,7 @@ pub(super) fn kind_slot(kind: DownloadKind) -> usize {
         DownloadKind::Tts => 3,
         DownloadKind::Upscaler => 4,
         DownloadKind::Asset => 5,
+        DownloadKind::Ocr => 6,
     }
 }
 
@@ -75,13 +76,14 @@ mod tests {
 
     /// Every `DownloadKind` variant, listed explicitly so a newly added
     /// variant breaks this test until it is updated.
-    const ALL_KINDS: [DownloadKind; 6] = [
+    const ALL_KINDS: [DownloadKind; 7] = [
         DownloadKind::Llm,
         DownloadKind::Sd,
         DownloadKind::Stt,
         DownloadKind::Tts,
         DownloadKind::Upscaler,
         DownloadKind::Asset,
+        DownloadKind::Ocr,
     ];
 
     /// Exhaustive match over `DownloadKind`; adding a variant fails to
@@ -94,6 +96,7 @@ mod tests {
             DownloadKind::Tts => 3,
             DownloadKind::Upscaler => 4,
             DownloadKind::Asset => 5,
+            DownloadKind::Ocr => 6,
         }
     }
 
@@ -101,7 +104,7 @@ mod tests {
     fn kind_labels_match_slot_order() {
         assert_eq!(
             KIND_LABELS,
-            ["llm", "sd", "stt", "tts", "upscaler", "asset"]
+            ["llm", "sd", "stt", "tts", "upscaler", "asset", "ocr"]
         );
     }
 
@@ -109,7 +112,7 @@ mod tests {
     fn kind_slots_cover_all_variants() {
         // Wire labels come from `serde(rename_all = "lowercase")` on the
         // enum, so each variant serializes to its lowercased name.
-        let expected = ["llm", "sd", "stt", "tts", "upscaler", "asset"];
+        let expected = ["llm", "sd", "stt", "tts", "upscaler", "asset", "ocr"];
         for kind in ALL_KINDS {
             let slot = kind_slot(kind);
             assert!(

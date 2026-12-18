@@ -391,6 +391,7 @@ fn target_for(root: &Path, kind: DownloadKind, name: &str) -> PathBuf {
         DownloadKind::Sd => models.join("sd").join("checkpoints").join(name),
         DownloadKind::Stt => models.join("stt").join(name),
         DownloadKind::Tts => models.join("tts").join(name),
+        DownloadKind::Ocr => models.join("ocr").join(name),
         DownloadKind::Upscaler => models.join("sd").join("upscale_models").join(name),
         DownloadKind::Asset => models.join("asset").join(name),
     }
@@ -498,6 +499,59 @@ async fn upscaler_download_lands_in_scanned_upscale_models_slot() {
     );
     let expo = downloads::exposition();
     assert!(expo.contains("honkbox_download_bytes_total{kind=\"upscaler\"}"));
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// OCR download lands in the scanned `models/ocr` root beside the other
+/// `text-detection*`/`text-rec*` weights the ocrs backend discovers, not
+/// a generic or unscanned root, and the `ocr` metrics series is present.
+#[tokio::test]
+async fn ocr_download_lands_in_scanned_ocr_root() {
+    let root = temp_root("ocr");
+    let body = b"ocr-detection-weights-body".to_vec();
+    let payload = body.clone();
+    let server = MockServer::new(move |_| {
+        MockResponse::once(
+            200,
+            vec![
+                ("ETag".to_owned(), "\"etag-ocr\"".to_owned()),
+                ("Accept-Ranges".to_owned(), "bytes".to_owned()),
+            ],
+            payload.clone(),
+        )
+    });
+    let mgr = manager(&root);
+    let request = DownloadRequest {
+        hf_kind: None,
+        repo: None,
+        file: None,
+        url: Some(server.url("text-detection.rten")),
+        kind: DownloadKind::Ocr,
+        provider: None,
+        revision: None,
+        path: None,
+        allow_patterns: Vec::new(),
+        ignore_patterns: Vec::new(),
+        destination_root: None,
+        token_env: None,
+        token: None,
+        expected_sha256: None,
+        dry_run: None,
+        resume: None,
+    };
+    let accepted = mgr.enqueue(request).await.expect("enqueue");
+    assert_eq!(accepted.state, DownloadStatus::Queued);
+    let state = wait_state(&mgr, &accepted.id, |s| s == &DownloadStatus::Done).await;
+    assert_eq!(state.bytes_done, body.len() as u64);
+    let target = target_for(&root, DownloadKind::Ocr, "text-detection.rten");
+    assert_eq!(
+        target,
+        root.join("models").join("ocr").join("text-detection.rten"),
+        "ocr target must sit under the scanned models/ocr root"
+    );
+    assert_eq!(std::fs::read(&target).expect("final file"), body);
+    let expo = downloads::exposition();
+    assert!(expo.contains("honkbox_download_bytes_total{kind=\"ocr\"}"));
     std::fs::remove_dir_all(&root).ok();
 }
 
