@@ -1253,6 +1253,7 @@ async fn serve(args: ServeArgs, config: Option<PathBuf>, data_dir_flag: Option<P
     // them from here instead of widening AppConfig (tests rebuild that).
     routes::capabilities::install_moe_cache_settings(moe_cache);
     routes::capabilities::install_spec_decode_settings(llm_spec_decode);
+    let catalog_for_recognition = catalog.clone();
     let app_config = AppConfig {
         dev,
         web_dist_dir,
@@ -1275,7 +1276,7 @@ async fn serve(args: ServeArgs, config: Option<PathBuf>, data_dir_flag: Option<P
         downloads,
         artifacts,
         auth,
-        recognition: crate::backends::make_recognition(&found),
+        recognition: crate::backends::make_recognition(&found, catalog_for_recognition),
     };
     let rescan_signal = app_config.downloads.rescan_signal();
     tokio::spawn(routes::rescan_on_downloads(

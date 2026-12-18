@@ -6,6 +6,9 @@
 
 use std::sync::Arc;
 
+#[cfg(feature = "ocr-ocrs")]
+use std::path::PathBuf;
+
 use clap::ValueEnum as _;
 
 use honkbox_audio_worker::{KokoroTts, SttPipeline, StubStt, StubTts, TtsPipeline, WhisperStt};
@@ -501,6 +504,11 @@ pub fn make_tts(
     }
 }
 
+/// Shared live catalog snapshot handle (`AppConfig.catalog`): readers clone
+/// the snapshot `Arc` under a short read lock; refresh/rescan swaps it
+/// wholesale — the generation signal the OCR router watches.
+pub(crate) type CatalogHandle = Arc<std::sync::RwLock<Arc<honkbox_api_types::ModelCatalog>>>;
+
 /// Recognition pipeline, feature-off build: the rxing barcode backend when
 /// compiled, otherwise the stub. OCR is not in the wire vocabulary of this
 /// build (no `ocrs-rten` engine exists here).
@@ -508,6 +516,7 @@ pub fn make_tts(
 #[must_use]
 pub fn make_recognition(
     _found: &[honkbox_registry::FoundModel],
+    _catalog: CatalogHandle,
 ) -> Arc<dyn honkbox_recognition_worker::RecognitionPipeline> {
     if honkbox_recognition_worker::BARCODE_COMPILED {
         Arc::new(honkbox_recognition_worker::BarcodeRecognition)
@@ -520,10 +529,78 @@ pub fn make_recognition(
 /// names `ocrs-rten` whenever that engine is compiled: the route's first-gate
 /// 501 for absent OCR weights must name the missing engine, not rxing.
 #[cfg(feature = "ocr-ocrs")]
+use honkbox_recognition_worker::OcrRecognition;
+
+#[cfg(feature = "ocr-ocrs")]
 struct RecognitionRouter {
-    ocr: Arc<dyn honkbox_recognition_worker::RecognitionPipeline>,
+    /// Live catalog handle shared with `AppConfig`: a completed download's
+    /// rescan swaps the snapshot, which is how weights landing in
+    /// `models/ocr` after startup reach the engine without a restart.
+    catalog: CatalogHandle,
+    /// Generation-checked OCR engine cache (see `ocr_engine`).
+    cache: std::sync::Mutex<Option<OcrCache>>,
     barcode: Option<Arc<dyn honkbox_recognition_worker::RecognitionPipeline>>,
     id: &'static str,
+}
+
+/// Cached OCR engine plus the snapshot generation and weight pair it was
+/// built from. Rebuilt only when a swapped snapshot names a different pair.
+#[cfg(feature = "ocr-ocrs")]
+struct OcrCache {
+    snapshot: Arc<honkbox_api_types::ModelCatalog>,
+    pair: (Option<PathBuf>, Option<PathBuf>),
+    engine: Arc<OcrRecognition>,
+}
+
+/// (detection, recognition) weight pair named by a catalog snapshot: the
+/// `ocr:` entries whose file names carry the `text-detection` / `text-rec`
+/// prefixes (the startup-scan contract). Catalog data is sorted by id, so
+/// first match per role is deterministic.
+#[cfg(feature = "ocr-ocrs")]
+fn ocr_pair(snapshot: &honkbox_api_types::ModelCatalog) -> (Option<PathBuf>, Option<PathBuf>) {
+    let mut detection = None;
+    let mut recognition = None;
+    for entry in snapshot.data.iter().filter(|e| e.slug.starts_with("ocr:")) {
+        let name = std::path::Path::new(&entry.path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if name.starts_with("text-detection") {
+            detection = detection.or(Some(PathBuf::from(&entry.path)));
+        } else if name.starts_with("text-rec") {
+            recognition = recognition.or(Some(PathBuf::from(&entry.path)));
+        }
+    }
+    (detection, recognition)
+}
+
+#[cfg(feature = "ocr-ocrs")]
+impl RecognitionRouter {
+    /// Engine for the current catalog generation: fast path when the
+    /// snapshot `Arc` is unchanged; on swap, rebuild only if the OCR
+    /// weight pair changed (an unrelated refresh never reloads the engine).
+    /// Lock ordering: the catalog read guard drops before the cache lock.
+    fn ocr_engine(&self) -> Arc<OcrRecognition> {
+        let snapshot = Arc::clone(&self.catalog.read().expect("catalog lock poisoned"));
+        let mut cache = self.cache.lock().expect("ocr engine cache lock poisoned");
+        if let Some(cached) = cache.as_ref()
+            && Arc::ptr_eq(&cached.snapshot, &snapshot)
+        {
+            return Arc::clone(&cached.engine);
+        }
+        let pair = ocr_pair(&snapshot);
+        let engine = match cache.as_ref() {
+            Some(cached) if cached.pair == pair => Arc::clone(&cached.engine),
+            _ => Arc::new(OcrRecognition::new(pair.0.as_deref(), pair.1.as_deref())),
+        };
+        *cache = Some(OcrCache {
+            snapshot,
+            pair,
+            engine: Arc::clone(&engine),
+        });
+        engine
+    }
 }
 
 #[cfg(feature = "ocr-ocrs")]
@@ -539,7 +616,7 @@ impl honkbox_recognition_worker::RecognitionPipeline for RecognitionRouter {
                 .barcode
                 .as_ref()
                 .map_or(self.id, |backend| backend.backend_id_for(kind)),
-            RecKind::Ocr => self.ocr.backend_id_for(kind),
+            RecKind::Ocr => self.ocr_engine().backend_id_for(kind),
             // No server-side face backend yet (worker `FaceDetection` exists but the router does not construct it — weight discovery + construction is an open follow-up); the router names itself so the 501 names the missing kind, not a wrong engine.
             RecKind::Face => self.id,
             // Tagging spike is worker-side only: no wire route until promoted.
@@ -559,7 +636,7 @@ impl honkbox_recognition_worker::RecognitionPipeline for RecognitionRouter {
             honkbox_recognition_worker::RecKind::Barcode => {
                 self.barcode.as_ref().is_some_and(|b| b.serves(kind))
             }
-            honkbox_recognition_worker::RecKind::Ocr => self.ocr.serves(kind),
+            honkbox_recognition_worker::RecKind::Ocr => self.ocr_engine().serves(kind),
             // Unserved until the router constructs the worker backend (open follow-up: feature + weight discovery + construction).
             honkbox_recognition_worker::RecKind::Face => false,
             // Worker-only spike kind: no server route advertises it.
@@ -583,7 +660,7 @@ impl honkbox_recognition_worker::RecognitionPipeline for RecognitionRouter {
                 },
                 |b| b.recognize(req),
             ),
-            RecKind::Ocr => self.ocr.recognize(req),
+            RecKind::Ocr => self.ocr_engine().recognize(req),
             // No constructed face backend yet — honest 501 (open follow-up: wire worker `FaceDetection` here).
             RecKind::Face => Err(RecError::Unsupported {
                 kind: req.kind,
@@ -598,44 +675,31 @@ impl honkbox_recognition_worker::RecognitionPipeline for RecognitionRouter {
     }
 
     fn cancel(&self) {
-        self.ocr.cancel();
+        if let Ok(cache) = self.cache.lock()
+            && let Some(cached) = cache.as_ref()
+        {
+            cached.engine.cancel();
+        }
         if let Some(barcode) = &self.barcode {
             barcode.cancel();
         }
     }
 }
 
-/// Recognition pipeline, `ocr-ocrs` build: locate user-downloaded OCR
-/// weights in the scan result and construct the engine. Missing weights
+/// Recognition pipeline, `ocr-ocrs` build: the OCR engine is built lazily
+/// from the live catalog snapshot (generation-checked in the router), so
+/// weights present at startup serve immediately and weights downloaded
+/// later go live on the next catalog refresh — no restart. Missing weights
 /// leave it absent — `serves(Ocr)` is false and the named 501 follows from
 /// the same predicate. Barcode dispatch is preserved when compiled.
 #[cfg(feature = "ocr-ocrs")]
 #[must_use]
 pub fn make_recognition(
-    found: &[honkbox_registry::FoundModel],
+    _found: &[honkbox_registry::FoundModel],
+    catalog: CatalogHandle,
 ) -> Arc<dyn honkbox_recognition_worker::RecognitionPipeline> {
-    use honkbox_recognition_worker::{
-        BarcodeRecognition, OCRS_BACKEND_ID, OcrRecognition, RecognitionPipeline,
-    };
-    use honkbox_registry::RootKind;
+    use honkbox_recognition_worker::{BarcodeRecognition, OCRS_BACKEND_ID, RecognitionPipeline};
 
-    let mut detection = None;
-    let mut recognition = None;
-    // `found` is sorted by slug; `or` picks the first match deterministically.
-    for entry in found.iter().filter(|e| e.root == RootKind::Ocr) {
-        let name = entry
-            .path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        if name.starts_with("text-detection") {
-            detection = detection.or(Some(entry.path.as_path()));
-        } else if name.starts_with("text-rec") {
-            recognition = recognition.or(Some(entry.path.as_path()));
-        }
-    }
-    let ocr = Arc::new(OcrRecognition::new(detection, recognition));
     let barcode: Option<Arc<dyn RecognitionPipeline>> =
         if honkbox_recognition_worker::BARCODE_COMPILED {
             Some(Arc::new(BarcodeRecognition))
@@ -643,7 +707,8 @@ pub fn make_recognition(
             None
         };
     Arc::new(RecognitionRouter {
-        ocr,
+        catalog,
+        cache: std::sync::Mutex::new(None),
         barcode,
         id: OCRS_BACKEND_ID,
     })
