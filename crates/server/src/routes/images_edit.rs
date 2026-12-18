@@ -124,6 +124,29 @@ pub(crate) struct ImageEditUpload {
     pub(super) clip: Option<String>,
 }
 
+/// One-pass multipart stream over the buffered edit body.
+type EditMultipart<'a> = multra::Multipart<'a>;
+
+/// Read the whole body once and hand it back as a one-chunk multipart stream.
+#[allow(clippy::result_large_err)] // Err is Salvo Response; boxing it would change the helper contract
+async fn edit_multipart(req: &mut Request) -> Result<EditMultipart<'_>, Response> {
+    let payload = req
+        .payload_with_max_size(crate::routes::AUDIO_BODY_LIMIT_BYTES)
+        .await
+        .map_err(|err| bad_edit_multipart(format!("invalid multipart body: {err}")))?
+        .clone();
+    let boundary = multra::parse_boundary(
+        req.headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default(),
+    )
+    .map_err(|err| bad_edit_multipart(format!("invalid multipart body: {err}")))?;
+    let stream = tokio_stream::iter(std::iter::once(Ok::<Bytes, std::convert::Infallible>(
+        payload,
+    )));
+    Ok(multra::Multipart::new(stream, boundary))
+}
 /// Collect the multipart fields. Unknown fields are ignored (client SDKs
 /// add extras). Inputs this route cannot honor are named 400s: a second
 /// `image` or `mask` part, array-style `image[...]`/`mask[...]` names, and
@@ -151,22 +174,7 @@ async fn parse_image_edit_upload(req: &mut Request) -> Result<ImageEditUpload, R
         vae: None,
         clip: None,
     };
-    let payload = req
-        .payload_with_max_size(crate::routes::AUDIO_BODY_LIMIT_BYTES)
-        .await
-        .map_err(|err| bad_edit_multipart(format!("invalid multipart body: {err}")))?
-        .clone();
-    let boundary = multra::parse_boundary(
-        req.headers()
-            .get(header::CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok())
-            .unwrap_or_default(),
-    )
-    .map_err(|err| bad_edit_multipart(format!("invalid multipart body: {err}")))?;
-    let stream = tokio_stream::iter(std::iter::once(Ok::<Bytes, std::convert::Infallible>(
-        payload,
-    )));
-    let mut multipart = multra::Multipart::new(stream, boundary);
+    let mut multipart = edit_multipart(req).await?;
     while let Some(field) = multipart
         .next_field()
         .await

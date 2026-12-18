@@ -58,7 +58,7 @@ pub(crate) fn is_probe_exempt(method: &salvo::http::Method, path: &str) -> bool 
 /// traversal. Segment COUNT is matched by [`is_content_route_path`], so extra
 /// or missing segments never reach here.
 fn is_plain_segment(segment: &str) -> bool {
-    !segment.is_empty() && !segment.contains("%") && segment != "." && !segment.contains("..")
+    !segment.is_empty() && !segment.contains('%') && segment != "." && !segment.contains("..")
 }
 
 /// Exactly the two mounted content routes (`salvo_routes::specials::router`):
@@ -70,7 +70,7 @@ fn is_content_route_path(path: &str) -> bool {
     let Some(rest) = path.strip_prefix("/v1/jobs/") else {
         return false;
     };
-    let mut segments = rest.split("/");
+    let mut segments = rest.split('/');
     match (
         segments.next(),
         segments.next(),
