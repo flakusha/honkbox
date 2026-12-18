@@ -73,4 +73,17 @@ Landed in this tree (worker + server wiring):
   tree (per-entry weight/tokenizer/template/projector identity
   verification), so the reuse keying contract is satisfiable.
 
+## Verified (2026-12-18, ash-side prefix cache slice)
+
+- Landed on master `9ab9747c` (`e7abee54`/`0ec4cdf0`/`9ab9747c`;
+  evidence `.tmp/intercom/FIXED-ash-p1-land-2026-12-18.md`): ash-side
+  `PrefixCache` keyed on model/geometry/vocab/options identity with
+  exact-token-extension lookup, COW take, hit/miss/reused-token stats,
+  256 MiB byte budget; tests `prefix_cache_matches_only_an_exact_prefix`
+  + `prefix_cache_reuse_is_copy_on_write` pass in the ash-llm suite
+  (530 passed, clippy/fmt/check EXIT 0; unicode test fixed by `63545f34`).
+- Still unproven (unticked): measured prefill-latency benefit on
+  long-prefix workloads and `[models] vram_budget_bytes` integration
+  for the ash path. Status stays `in progress`.
+
 git issue: 86ad425
