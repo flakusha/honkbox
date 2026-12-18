@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { libclangEnv, presetLibclangDir, probeLibclang, searchEntries } from "./llvm.ts";
+import { libclangEnv, presetLibclangDir, probeLibclang, searchEntries } from "./llvm";
 
 describe("presetLibclangDir", () => {
   const exists = (p: string) => p.startsWith("/preset");

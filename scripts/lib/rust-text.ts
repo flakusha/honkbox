@@ -120,6 +120,7 @@ export function fnItems(src: string): Map<string, FnItem> {
       const attr = ATTR_RE.exec(line)?.[1];
       if (attr !== undefined) attrs ||= attr;
     }
+
     out.set(m[1]!, {
       name: m[1]!,
       body: src.slice(open, end),

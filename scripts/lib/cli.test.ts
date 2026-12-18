@@ -1,7 +1,7 @@
 import { formatMessage } from "@optique/core/message";
 import type { ValueParserResult } from "@optique/core/valueparser";
 import { describe, expect, test } from "bun:test";
-import { nonNegativeNumber, positiveNumber } from "./cli.ts";
+import { nonNegativeNumber, positiveNumber } from "./cli";
 
 function unwrapOk(result: ValueParserResult<number>): number {
   expect(result.success).toBe(true);

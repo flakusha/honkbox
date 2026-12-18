@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import { spawnSync } from "node:child_process";
-import { libclangEnv } from "./lib/llvm.ts";
+import { libclangEnv } from "./lib/llvm";
 
 const env = libclangEnv();
 const args = process.argv.slice(2);

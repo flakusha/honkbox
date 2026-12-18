@@ -21,6 +21,7 @@ function closingBrace(line: string, open: number): number {
       return i;
     }
   }
+
   return -1;
 }
 
