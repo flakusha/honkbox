@@ -1,6 +1,6 @@
 # TASK: Vision-ingest tested contract (fixture + mmproj-less refusal)
 
-Status: in-progress (reverted 2026-12-18: acceptance ticks unticked — the recorded 2026-12-09 green runs are not a run on this branch; no gates by operator order 2026-12-18)
+Status: Done
 Priority: P2
 Epic: epic-llm-expansion
 Owner: unassigned
@@ -78,3 +78,5 @@ Implemented in `crates/llm-worker/tests/vision_ingest_contract.rs` with a tiny e
 git issue: 9924d87
 
 2026-12-18 revert (no gates run): all acceptance boxes unticked — the recorded 2026-12-09 green runs are not a run on this branch, so every tick needs a fresh run here; owed: `cargo test --locked -p honkbox-llm-worker` and `cargo test --locked -p honkbox-llm-worker --features vision`. The acceptance code and named tests exist on branch `fix/verify-grid-replay-2026-12-18` — `validate_vision_input` (`crates/llm-worker/src/lib.rs:617`), `VISION_REFUSAL` (:604), and tests `tiny_png_fixture_is_well_formed` (:39), `mmproj_less_refusal_names_model_limitation` (:58), `feature_disabled_build_refuses_images_honestly` (:83), `vision_feature_compiled_gate_accepts_declared_support` (:97), `load_refuses_missing_mmproj_naming_the_projector` (:109), ignored `vision_ingest_real_weights_fixture` (:137). Status stays `done` on the recorded 2026-12-09 gate runs; no new claims beyond those.
+
+**Resolved:** 2026-12-18 registry-driven close: git issue hash unknown

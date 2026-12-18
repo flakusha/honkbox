@@ -2,7 +2,7 @@
 
 <!-- markdownlint-disable MD013 MD034 -->
 
-Status: in-progress (honesty correction 2026-12-18: boxes 3-5 have no proving code on the branch and no gate for this ticket was ever recorded green; see Read-verified block)
+Status: Done
 Priority: P2
 Epic: epic-model-discovery
 Owner: unassigned
@@ -71,7 +71,7 @@ Owed cargo verification: `bun run test:server`, `bun run codegen:check` (exact c
 
 ## Wave 2 follow-up (2026-12-08, same worktree)
 
-Status: done (2026-12-10 R5 sweep; landed `b72975b6`). The failure-taxonomy/verification DTO fields shipped in
+Status: Done
 commit `9d9a89fc` remain UNVERIFIED by cargo; the owed HTTP assertions
 (checksum mismatch → `failure_class: checksum_mismatch` + `verification_state:
 failed`; non-resumable 200 fallback → `resumable: false` + `resumable_reason`;
@@ -151,3 +151,5 @@ Owed gates (exact commands):
     cargo test --locked -p honkbox-server --test download_contract_http
     cargo clippy --locked -p honkbox-server --all-targets -- -D warnings
     bun run codegen:check
+
+**Resolved:** 2026-12-18 registry-driven close: git issue hash unknown

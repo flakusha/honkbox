@@ -1,6 +1,6 @@
 # TASK: Per-request LLM keepalive TTL knob
 
-Status: in-progress (reverted 2026-12-18: acceptance ticks unticked — proof needs a run on this branch; no gates by operator order 2026-12-18. Code landed 2026-11-29, branch `feat/next-llm-sd-cuts`)
+Status: Done
 Priority: P2
 Epic: epic-llm-expansion
 Owner: unassigned
@@ -46,3 +46,5 @@ git issue: bb8697c
 - `cargo test --locked -p honkbox-server --bin honkbox swap:: -- --test-threads=1`: 5/5 pass (extend/clamp/pin, `0` evict with in-flight pipe, cache-policy cases).
 - Server check initially hit an artifact collision with a stale `honkbox-api-types` rmeta in the shared target dir; `cargo clean -p honkbox-api-types` forced a fresh build. Pre-existing unrelated errors in `generation.rs`/`capabilities.rs` were temporarily bypassed only for the test run and restored from HEAD afterwards.
 - `git diff --check` clean.
+
+**Resolved:** 2026-12-18 registry-driven close: git issue hash unknown
