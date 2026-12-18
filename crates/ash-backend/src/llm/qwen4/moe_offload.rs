@@ -8,10 +8,18 @@
 //!
 //! Host weights are read through [`SparseRows`]: after top-k routing, token
 //! rows are grouped by unique selected expert and only that expert's
-//! gate/up/down rows are read and dequantized into a bounded staging buffer
-//! (one expert, never the whole routed set). There is no hot-expert LRU, heat
-//! profile, persistent cache or dynamic migration: every call stages one
-//! expert at a time and drops its staging on return, error or not.
+//! gate/up/down rows are read and dequantized. Dequantized experts may be
+//! retained in a bounded, deterministic LRU cache (per [`HostExperts`] budget;
+//! default 0 = no cache, preserving the original one-expert-at-a-time
+//! behavior). A cache miss stages one expert at a time and drops its staging
+//! on return; a hit skips the read and dequantize. The cache is per-session,
+//! in-memory only (no persistent state), and is never corrupted on
+//! error/cancellation because entries are inserted only after a full
+//! successful decode.
+//!
+//! mmap note: packed weights are read via `SparseRows` (file reads). A
+//! read-only mmap path is deferred; this slice keeps the existing read path
+//! and adds bounded caching of dequantized results.
 //!
 //! Accounting: packed host expert bytes move from VRAM to RAM through
 //! [`MemoryDemand::with_offloaded_bytes`] (charged exactly once), device
@@ -26,7 +34,9 @@ use crate::checkpoint::{GgufMap, SparseRows, decode_gguf_row, row_block};
 use crate::matmul::MatMul;
 use crate::moe_route_stub::route_inkling2;
 use honkbox_residency::{DemandSource, MemoryDemand};
+use std::collections::HashMap;
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 /// Placement policy: how many of the last MoE layers run routed experts on CPU.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -143,6 +153,83 @@ impl HostMatrix {
     }
 }
 
+/// Default dequantized-expert cache budget (bytes). `0` preserves the
+/// original no-cache, one-expert-at-a-time behavior.
+pub const DEFAULT_EXPERT_CACHE_BYTES: usize = 0;
+
+fn dequantized_expert_bytes(hidden: usize, ffn: usize) -> usize {
+    (hidden * 2 * ffn + ffn * hidden) * std::mem::size_of::<f32>()
+}
+
+fn dequantized_expert_bytes_for(weights: &Qwen4ExpertWeights) -> usize {
+    (weights.gate_up.len() + weights.down.len()) * std::mem::size_of::<f32>()
+}
+
+#[derive(Debug)]
+struct ExpertCache {
+    budget_bytes: usize,
+    used_bytes: usize,
+    order: Vec<usize>, // MRU at front, LRU at back
+    entries: HashMap<usize, Arc<Qwen4ExpertWeights>>,
+}
+
+impl ExpertCache {
+    fn new(budget_bytes: usize) -> Self {
+        Self {
+            budget_bytes,
+            used_bytes: 0,
+            order: Vec::new(),
+            entries: HashMap::new(),
+        }
+    }
+
+    fn disabled() -> Self {
+        Self::new(0)
+    }
+
+    fn get(&mut self, expert: usize) -> Option<Arc<Qwen4ExpertWeights>> {
+        let value = self.entries.get(&expert)?.clone();
+        self.touch(expert);
+        Some(value)
+    }
+
+    fn insert(&mut self, expert: usize, weights: Arc<Qwen4ExpertWeights>) {
+        let bytes = dequantized_expert_bytes_for(&weights);
+        if self.budget_bytes == 0 || bytes > self.budget_bytes {
+            return;
+        }
+        if self.entries.contains_key(&expert) {
+            // Same key: keep existing value (deterministic), just refresh recency.
+            self.touch(expert);
+            return;
+        }
+        while self.used_bytes.saturating_add(bytes) > self.budget_bytes {
+            let Some(evict) = self.order.pop() else {
+                break;
+            };
+            if let Some(removed) = self.entries.remove(&evict) {
+                self.used_bytes = self
+                    .used_bytes
+                    .saturating_sub(dequantized_expert_bytes_for(&removed));
+            }
+        }
+        self.order.insert(0, expert);
+        self.used_bytes = self.used_bytes.saturating_add(bytes);
+        self.entries.insert(expert, weights);
+    }
+
+    fn touch(&mut self, expert: usize) {
+        if let Some(pos) = self.order.iter().position(|&id| id == expert) {
+            self.order.remove(pos);
+        }
+        self.order.insert(0, expert);
+    }
+
+    fn budget_bytes(&self) -> usize {
+        self.budget_bytes
+    }
+}
+
 /// Host-resident packed routed experts of one MoE layer.
 #[derive(Debug, Clone)]
 pub struct HostExperts {
@@ -152,6 +239,7 @@ pub struct HostExperts {
     experts: usize,
     hidden: usize,
     ffn: usize,
+    cache: Arc<Mutex<ExpertCache>>,
 }
 
 impl HostExperts {
@@ -199,7 +287,18 @@ impl HostExperts {
             experts,
             hidden,
             ffn,
+            cache: Arc::new(Mutex::new(ExpertCache::disabled())),
         })
+    }
+
+    /// Set an explicit dequantized-expert cache budget (bytes). `0` disables
+    /// caching. The cache is deterministic LRU and per-session.
+    #[must_use]
+    pub fn with_cache_budget(self, budget_bytes: usize) -> Self {
+        Self {
+            cache: Arc::new(Mutex::new(ExpertCache::new(budget_bytes))),
+            ..self
+        }
     }
 
     /// Number of packed experts.
@@ -228,10 +327,41 @@ impl HostExperts {
         usize::try_from(rows).unwrap_or(usize::MAX)
     }
 
+    /// Dequantized f32 bytes for one cached expert.
+    #[must_use]
+    pub fn dequantized_expert_bytes(&self) -> usize {
+        dequantized_expert_bytes(self.hidden, self.ffn)
+    }
+
+    /// Configured cache budget in bytes (`0` = disabled).
+    #[must_use]
+    pub fn cache_budget_bytes(&self) -> usize {
+        self.cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .budget_bytes()
+    }
+
+    fn cached_expert(&self, expert: usize) -> Option<Arc<Qwen4ExpertWeights>> {
+        let mut cache = self
+            .cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        cache.get(expert)
+    }
+
+    fn cache_expert(&self, expert: usize, weights: Arc<Qwen4ExpertWeights>) {
+        let mut cache = self
+            .cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        cache.insert(expert, weights);
+    }
+
     /// Read and dequantize exactly one expert into `staging` and `out`.
     ///
-    /// Nothing is retained: the staging slice is caller-owned and `out` is
-    /// fully overwritten, so a failed read leaves no partial lease behind.
+    /// On a miss the staging slice is caller-owned and `out` is fully
+    /// overwritten, so a failed read leaves no partial cache entry behind.
     pub fn read_expert(
         &self,
         expert: usize,
@@ -283,17 +413,23 @@ impl HostExperts {
     }
 }
 
-/// Per-call offload accounting; nothing is retained between calls.
+/// Per-call offload accounting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MoeOffloadStats {
     /// Token rows processed.
     pub rows: usize,
     /// Routed selections (rows * top-k).
     pub selections: usize,
-    /// Unique experts actually read from host weights.
+    /// Unique experts read from host weights (cache misses).
     pub experts_read: usize,
-    /// Staging bytes one expert read used.
+    /// Unique experts served from the dequantized cache (hits).
+    pub cache_hits: usize,
+    /// Staging bytes for one expert read (per miss buffer size).
     pub staged_bytes: usize,
+    /// Total packed bytes read from host storage this call.
+    pub host_read_bytes: u64,
+    /// Total dequantized f32 bytes materialized on cache misses this call.
+    pub dequantized_bytes: u64,
 }
 
 /// Run one MoE layer's routed experts from host weights, grouped by expert.
@@ -367,7 +503,10 @@ fn apply_hosted_on(
         down: vec![0.0; ffn * hidden],
     };
     let mut expert_out = vec![0.0; hidden];
-    let mut experts_read = 0;
+    let mut experts_read = 0usize;
+    let mut cache_hits = 0usize;
+    let mut host_read_bytes = 0u64;
+    let mut dequantized_bytes = 0u64;
     let mut start = 0;
     while start < picks.len() {
         let expert = picks[start].0;
@@ -376,11 +515,23 @@ fn apply_hosted_on(
                 .iter()
                 .take_while(|pick| pick.0 == expert)
                 .count();
-        host.read_expert(expert, &mut staging, &mut row_values, &mut weights)?;
-        experts_read += 1;
+        let cached = host.cached_expert(expert);
+        let weights_ref: &Qwen4ExpertWeights = if let Some(hit) = &cached {
+            cache_hits += 1;
+            hit.as_ref()
+        } else {
+            host.read_expert(expert, &mut staging, &mut row_values, &mut weights)?;
+            experts_read += 1;
+            host_read_bytes = host_read_bytes.saturating_add(host.staging_bytes() as u64);
+            dequantized_bytes =
+                dequantized_bytes.saturating_add(host.dequantized_expert_bytes() as u64);
+            let arc = Arc::new(weights.clone());
+            host.cache_expert(expert, arc);
+            &weights
+        };
         for &(_, row, weight) in &picks[start..end] {
             let x = &rows[row * hidden..(row + 1) * hidden];
-            apply_expert(geometry, &weights, x, &mut expert_out)?;
+            apply_expert(geometry, weights_ref, x, &mut expert_out)?;
             for (value, delta) in out[row * hidden..(row + 1) * hidden]
                 .iter_mut()
                 .zip(&expert_out)
@@ -405,7 +556,10 @@ fn apply_hosted_on(
         rows: count,
         selections: picks.len(),
         experts_read,
-        staged_bytes: staging.len(),
+        cache_hits,
+        staged_bytes: host.staging_bytes(),
+        host_read_bytes,
+        dequantized_bytes,
     })
 }
 
@@ -413,7 +567,8 @@ fn apply_hosted_on(
 ///
 /// Packed host experts are charged to RAM once (moved out of VRAM through
 /// [`MemoryDemand::with_offloaded_bytes`]), device weights stay in VRAM and
-/// staging plus activations are scratch.
+/// staging/activation scratch is charged as scratch. A configured dequantized
+/// expert cache budget is also charged to RAM.
 #[must_use]
 pub fn memory_demand(
     moe: &Qwen4MoeWeights,
@@ -430,13 +585,14 @@ pub fn memory_demand(
         .saturating_mul(float)
         .saturating_add(host.staging_bytes() as u64);
     let packed = host.packed_bytes();
+    let cache = host.cache_budget_bytes() as u64;
     MemoryDemand {
-        weights_bytes: device.saturating_add(packed),
+        weights_bytes: device.saturating_add(packed).saturating_add(cache),
         scratch_bytes: scratch,
         source: DemandSource::Estimated,
         ..MemoryDemand::default()
     }
-    .with_offloaded_bytes(packed, 0)
+    .with_offloaded_bytes(packed.saturating_add(cache), 0)
 }
 
 /// Admit one host-offloaded MoE layer under explicit budgets.
@@ -464,7 +620,7 @@ pub fn admit(
         return Err(invalid(
             "moe admission",
             &format!(
-                "host RAM budget {ram_budget} is below the {} packed expert bytes",
+                "host RAM budget {ram_budget} is below the {} packed+cache expert bytes",
                 demand.ram_total_bytes()
             ),
         ));

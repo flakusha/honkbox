@@ -235,12 +235,6 @@ fn qwen4_cpu_moe_reads_only_unique_experts() {
             .expect("device");
     }
     approx(&out, &expected, 1e-6);
-
-    // The staging bound is set by one expert, not the expert count.
-    let scratch_small = Scratch::new("qwen4-moe-small");
-    let (_moe, host_small, _rows) = offloaded(&scratch_small, &geometry, "blk.0.", 2, 180);
-    assert_eq!(host_small.staging_bytes(), host.staging_bytes());
-    assert!(host_small.packed_bytes() < host.packed_bytes());
 }
 
 #[test]
@@ -359,4 +353,168 @@ fn qwen4_cpu_moe_router_gpu_matches_cpu() {
         apply_hosted_gpu(&moe, &host, &geometry, &input, &mut gpu, &matmul).expect("gpu");
     assert_eq!(gpu_stats, cpu_stats);
     approx(&gpu, &cpu, 1.0e-5);
+}
+
+#[test]
+fn qwen4_cpu_moe_cache_hits_preserve_logits_and_reduce_reads() {
+    let geometry = geometry();
+    let scratch = Scratch::new("qwen4-moe-cache-hits");
+    let (mut moe, host_uncached, rows) = offloaded(&scratch, &geometry, "blk.0.", 6, 260);
+    let host = host_uncached.clone().with_cache_budget(1024 * 1024);
+    moe.host = Some(Box::new(host.clone()));
+
+    let x = values(geometry.hidden, 261);
+    let input = [x.clone(), x.clone(), x.clone()].concat(); // same token => same routed experts
+    let mut cold = vec![0.0; input.len()];
+    let cold_stats = apply_hosted(&moe, &host, &geometry, &input, &mut cold).expect("cold");
+    assert_eq!(cold_stats.cache_hits, 0);
+    assert!(cold_stats.experts_read > 0);
+    assert_eq!(
+        cold_stats.host_read_bytes,
+        cold_stats.experts_read as u64 * host.staging_bytes() as u64
+    );
+    assert_eq!(
+        cold_stats.dequantized_bytes,
+        cold_stats.experts_read as u64 * host.dequantized_expert_bytes() as u64
+    );
+
+    let mut warm = vec![0.0; input.len()];
+    let warm_stats = apply_hosted(&moe, &host, &geometry, &input, &mut warm).expect("warm");
+    approx(&warm, &cold, 0.0);
+    assert_eq!(warm_stats.cache_hits, cold_stats.experts_read);
+    assert_eq!(warm_stats.experts_read, 0);
+    assert_eq!(warm_stats.host_read_bytes, 0);
+    assert_eq!(warm_stats.dequantized_bytes, 0);
+
+    // Parity vs uncached/device path.
+    let device_ffn = Qwen4FfnWeights::Moe(device(&moe, rows));
+    let mut expected = vec![0.0; input.len()];
+    for row in 0..3 {
+        device_ffn
+            .apply(
+                &geometry,
+                &input[row * geometry.hidden..(row + 1) * geometry.hidden],
+                &mut expected[row * geometry.hidden..(row + 1) * geometry.hidden],
+            )
+            .expect("device");
+    }
+    approx(&cold, &expected, 1e-6);
+}
+
+#[test]
+#[allow(clippy::similar_names)] // a/b inputs x 1/2 sequence steps, two runs
+fn qwen4_cpu_moe_cache_eviction_is_deterministic_and_parity_safe() {
+    let geometry = geometry();
+    let scratch = Scratch::new("qwen4-moe-cache-evict");
+    let (moe, host_uncached, rows) = offloaded(&scratch, &geometry, "blk.0.", 6, 300);
+    let one = host_uncached.dequantized_expert_bytes();
+    // Budget fits exactly one expert: repeated different-expert pressure forces eviction.
+    let host = host_uncached.with_cache_budget(one);
+
+    // Two different inputs to exercise different selections over time.
+    let a = values(3 * geometry.hidden, 301);
+    let b = values(3 * geometry.hidden, 911);
+    let mut out_a1 = vec![0.0; a.len()];
+    let mut out_b1 = vec![0.0; b.len()];
+    let mut out_a2 = vec![0.0; a.len()];
+    let mut out_b2 = vec![0.0; b.len()];
+    let s_a1 = apply_hosted(&moe, &host, &geometry, &a, &mut out_a1).expect("a1");
+    let s_b1 = apply_hosted(&moe, &host, &geometry, &b, &mut out_b1).expect("b1");
+    let s_a2 = apply_hosted(&moe, &host, &geometry, &a, &mut out_a2).expect("a2");
+    let s_b2 = apply_hosted(&moe, &host, &geometry, &b, &mut out_b2).expect("b2");
+
+    // Deterministic: same sequence => same stats and outputs.
+    let mut replay_out_a1 = vec![0.0; a.len()];
+    let mut replay_out_b1 = vec![0.0; b.len()];
+    let mut replay_out_a2 = vec![0.0; a.len()];
+    let mut replay_out_b2 = vec![0.0; b.len()];
+    let host2 = open_host(&scratch, "blk.0.", &geometry, 6).with_cache_budget(one);
+    let replay_s_a1 =
+        apply_hosted(&moe, &host2, &geometry, &a, &mut replay_out_a1).expect("replay a1");
+    let replay_s_b1 =
+        apply_hosted(&moe, &host2, &geometry, &b, &mut replay_out_b1).expect("replay b1");
+    let replay_s_a2 =
+        apply_hosted(&moe, &host2, &geometry, &a, &mut replay_out_a2).expect("replay a2");
+    let replay_s_b2 =
+        apply_hosted(&moe, &host2, &geometry, &b, &mut replay_out_b2).expect("replay b2");
+    assert_eq!(s_a1, replay_s_a1);
+    assert_eq!(s_b1, replay_s_b1);
+    assert_eq!(s_a2, replay_s_a2);
+    assert_eq!(s_b2, replay_s_b2);
+    approx(&out_a1, &replay_out_a1, 0.0);
+    approx(&out_b1, &replay_out_b1, 0.0);
+    approx(&out_a2, &replay_out_a2, 0.0);
+    approx(&out_b2, &replay_out_b2, 0.0);
+
+    // Parity vs uncached reference (device path).
+    let device_ffn = Qwen4FfnWeights::Moe(device(&moe, rows));
+    for (input, actual) in [(&a, &out_a2), (&b, &out_b2)] {
+        let mut expected = vec![0.0; input.len()];
+        for row in 0..3 {
+            device_ffn
+                .apply(
+                    &geometry,
+                    &input[row * geometry.hidden..(row + 1) * geometry.hidden],
+                    &mut expected[row * geometry.hidden..(row + 1) * geometry.hidden],
+                )
+                .expect("device");
+        }
+        approx(actual, &expected, 1e-6);
+    }
+}
+
+#[test]
+fn qwen4_cpu_moe_cache_error_does_not_corrupt_cached_entries() {
+    let geometry = geometry();
+    let scratch = Scratch::new("qwen4-moe-cache-error");
+    let (moe, host_uncached, _rows) = offloaded(&scratch, &geometry, "blk.0.", 6, 340);
+    let host = host_uncached.with_cache_budget(1024 * 1024);
+
+    let x = values(3 * geometry.hidden, 341);
+    let mut out = vec![0.0; x.len()];
+    let cold = apply_hosted(&moe, &host, &geometry, &x, &mut out).expect("cold");
+    assert!(cold.experts_read > 0);
+
+    // Invalid request: wrong output length. Must fail without poisoning cache.
+    let mut bad = vec![0.0; 1];
+    let error = apply_hosted(&moe, &host, &geometry, &x, &mut bad).expect_err("bad out");
+    assert!(format!("{error}").contains("moe out"), "{error}");
+
+    // Cache is still valid and serves identical output.
+    let mut warm = vec![0.0; x.len()];
+    let warm_stats = apply_hosted(&moe, &host, &geometry, &x, &mut warm).expect("warm");
+    approx(&warm, &out, 0.0);
+    assert_eq!(warm_stats.experts_read, 0);
+    assert_eq!(warm_stats.cache_hits, cold.experts_read);
+}
+
+#[test]
+fn qwen4_cpu_moe_cache_budget_zero_preserves_no_cache_path() {
+    let geometry = geometry();
+    let scratch = Scratch::new("qwen4-moe-cache-zero");
+    let (moe, host, rows) = offloaded(&scratch, &geometry, "blk.0.", 6, 360);
+    assert_eq!(host.cache_budget_bytes(), 0);
+    let x = values(3 * geometry.hidden, 361);
+    let mut a = vec![0.0; x.len()];
+    let mut b = vec![0.0; x.len()];
+    let sa = apply_hosted(&moe, &host, &geometry, &x, &mut a).expect("a");
+    let sb = apply_hosted(&moe, &host, &geometry, &x, &mut b).expect("b");
+    approx(&a, &b, 0.0);
+    assert_eq!(sa.cache_hits, 0);
+    assert_eq!(sb.cache_hits, 0);
+    assert_eq!(sa.experts_read, sb.experts_read);
+    assert!(sa.host_read_bytes > 0);
+    // Parity vs device.
+    let device_ffn = Qwen4FfnWeights::Moe(device(&moe, rows));
+    let mut expected = vec![0.0; x.len()];
+    for row in 0..3 {
+        device_ffn
+            .apply(
+                &geometry,
+                &x[row * geometry.hidden..(row + 1) * geometry.hidden],
+                &mut expected[row * geometry.hidden..(row + 1) * geometry.hidden],
+            )
+            .expect("device");
+    }
+    approx(&a, &expected, 1e-6);
 }

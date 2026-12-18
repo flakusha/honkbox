@@ -595,17 +595,7 @@ impl Qwen4MoeWeights {
                 ..MemoryDemand::default()
             };
         };
-        // Device: router plus the shared expert. Host: every packed expert
-        // byte, charged to RAM exactly once via \`with_offloaded_bytes\`.
-        let device = ((self.router.len() + per_expert) * float) as u64;
-        let packed = host.packed_bytes();
-        MemoryDemand {
-            weights_bytes: device.saturating_add(packed),
-            scratch_bytes: scratch.saturating_add(host.staging_bytes() as u64),
-            source: DemandSource::Estimated,
-            ..MemoryDemand::default()
-        }
-        .with_offloaded_bytes(packed, 0)
+        moe_offload::memory_demand(self, host, geometry)
     }
 }
 
