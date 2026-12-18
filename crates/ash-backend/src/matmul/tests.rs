@@ -277,3 +277,72 @@ fn q8_0_matmul_matches_cpu_dequant_reference_on_vulkan_device() {
         assert_close(&via_resident, &expected, 1e-4, 1e-3);
     }
 }
+
+// Fixture indices are bounded by small moduli, exact in f32.
+#[allow(clippy::cast_precision_loss)]
+#[test]
+fn scratch_reuses_lhs_output_shape_buffers() {
+    let device = match VulkanDevice::headless() {
+        Ok(device) => Arc::new(device),
+        Err(VkError::Loader(_) | VkError::NoDevices | VkError::NoComputeQueue) => {
+            eprintln!("skipping: no usable Vulkan environment");
+            return;
+        }
+        Err(e) => panic!("vulkan api failed: {e:?}"),
+    };
+    let kernel = MatMul::new(Arc::clone(&device)).expect("pipeline creation");
+    let (rows, inner, cols) = (2usize, 64usize, 48usize);
+    let lhs_a: Vec<f32> = (0..rows * inner).map(|i| (i % 7) as f32 * 0.1).collect();
+    let lhs_b: Vec<f32> = (0..rows * inner).map(|i| (i % 5) as f32 * 0.2).collect();
+    let rhs: Vec<f32> = (0..inner * cols).map(|i| (i % 3) as f32 - 0.5).collect();
+    let resident =
+        PreparedMatMul::resident(Arc::clone(&device), &rhs, inner, cols).expect("resident rhs");
+
+    assert_eq!(kernel.scratch_alloc_count(), 0);
+    let out_a = kernel
+        .run_prepared(&resident, &lhs_a, rows)
+        .expect("dispatch a");
+    let allocs_after_first = kernel.scratch_alloc_count();
+    let reused_after_first = kernel.scratch_reused_upload_bytes();
+    assert_eq!(allocs_after_first, 3, "lhs+output+shape allocated once");
+    assert_eq!(reused_after_first, 0);
+
+    let out_b = kernel
+        .run_prepared(&resident, &lhs_b, rows)
+        .expect("dispatch b");
+    assert_eq!(
+        kernel.scratch_alloc_count(),
+        allocs_after_first,
+        "no new buffer allocs on reuse"
+    );
+    assert!(
+        kernel.scratch_reused_upload_bytes() > reused_after_first,
+        "reused uploads counted"
+    );
+
+    // Parity: reused-scratch path matches fresh run().
+    let fresh_a = kernel
+        .run(&lhs_a, &rhs, rows, inner, cols)
+        .expect("fresh a");
+    let fresh_b = kernel
+        .run(&lhs_b, &rhs, rows, inner, cols)
+        .expect("fresh b");
+    assert_eq!(out_a, fresh_a);
+    assert_eq!(out_b, fresh_b);
+
+    // Q8_0 path reuses the same scratch buffers (same shape).
+    let q8_rhs = encode_q8_0_file_layout(&rhs, inner, cols);
+    let q8_resident = PreparedMatMul::resident_q8_0(Arc::clone(&device), &q8_rhs, inner, cols)
+        .expect("resident q8 rhs");
+    let q8_out = kernel
+        .run_prepared(&q8_resident, &lhs_a, rows)
+        .expect("q8 dispatch");
+    assert_eq!(
+        kernel.scratch_alloc_count(),
+        allocs_after_first,
+        "q8 path reuses same-shape scratch"
+    );
+    let dequant = dequant_q8_0_file_to_reference(&q8_rhs, inner, cols);
+    let q8_expected = cpu_matmul_ref(&lhs_a, &dequant, rows, inner, cols);
+    assert_close(&q8_out, &q8_expected, 1e-4, 1e-3);
+}

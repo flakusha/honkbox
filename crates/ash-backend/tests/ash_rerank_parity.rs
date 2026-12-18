@@ -264,7 +264,7 @@ pub mod matmul {
     pub enum MatMul {
         Cpu,
         #[cfg(feature = "ash-compute")]
-        Device(honkbox_ash_backend::matmul::MatMul),
+        Device(Box<honkbox_ash_backend::matmul::MatMul>),
     }
 
     impl MatMul {
@@ -288,7 +288,7 @@ pub mod matmul {
                     }
                 };
                 match honkbox_ash_backend::matmul::MatMul::new(device) {
-                    Ok(matmul) => return Some(Self::Device(matmul)),
+                    Ok(matmul) => return Some(Self::Device(Box::new(matmul))),
                     Err(error) => eprintln!("skipping device matmul: {error}"),
                 }
             }

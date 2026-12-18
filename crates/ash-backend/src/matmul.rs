@@ -11,7 +11,7 @@ use crate::{
     },
     device::{CapacityRequirements, VulkanDevice},
 };
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 const Q8_0_BLOCK_VALUES: usize = 32;
 const Q8_0_BLOCK_BYTES: usize = 34;
@@ -143,10 +143,46 @@ fn validated_q8_0_bytes(rhs: &[u8], inner: usize, cols: usize) -> Result<(), VkE
     Ok(())
 }
 
+struct ScratchSlot {
+    buf: GpuBuffer<'static>,
+    cap: usize,
+}
+
+#[derive(Default)]
+struct MatMulScratch {
+    lhs: Option<ScratchSlot>,
+    output: Option<ScratchSlot>,
+    shape: Option<ScratchSlot>,
+    /// Scratch GPU-buffer allocations (grows when capacity is insufficient).
+    alloc_count: u64,
+    /// Bytes uploaded into already-allocated scratch buffers.
+    reused_upload_bytes: u64,
+}
+
+impl MatMulScratch {
+    fn ensure_slot(
+        slot: &mut Option<ScratchSlot>,
+        device: &Arc<VulkanDevice>,
+        len: usize,
+        alloc_count: &mut u64,
+    ) -> Result<(), VkError> {
+        let needs_alloc = slot.as_ref().is_none_or(|s| s.cap < len);
+        if needs_alloc {
+            *slot = Some(ScratchSlot {
+                buf: GpuBuffer::resident_zeroed(Arc::clone(device), len)?,
+                cap: len,
+            });
+            *alloc_count += 1;
+        }
+        Ok(())
+    }
+}
+
 /// Reusable Vulkan pipeline for `C = A * B` (row-major f32 matrices).
 pub struct MatMul {
     kernel: Kernel,
     q8_kernel: Kernel,
+    scratch: Mutex<MatMulScratch>,
 }
 
 impl MatMul {
@@ -156,7 +192,24 @@ impl MatMul {
         Ok(Self {
             kernel: Kernel::new(device, &spirv_words(MATMUL_SPIRV))?,
             q8_kernel,
+            scratch: Mutex::new(MatMulScratch::default()),
         })
+    }
+
+    /// Scratch GPU-buffer allocations performed (test/diagnostic metric).
+    pub fn scratch_alloc_count(&self) -> u64 {
+        self.scratch
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .alloc_count
+    }
+
+    /// Bytes uploaded into reused scratch buffers (test/diagnostic metric).
+    pub fn scratch_reused_upload_bytes(&self) -> u64 {
+        self.scratch
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .reused_upload_bytes
     }
 
     /// Multiply `lhs` (rows × inner) by `rhs` (inner × cols).
@@ -273,22 +326,40 @@ impl MatMul {
             ..CapacityRequirements::default()
         })?;
 
-        let left = GpuBuffer::new(&self.q8_kernel.device, &f32_bytes(lhs))?;
-        let output = GpuBuffer::new(&self.q8_kernel.device, &vec![0u8; output_bytes])?;
-        let shape = GpuBuffer::new(&self.q8_kernel.device, &dims_bytes)?;
+        let lhs_data = f32_bytes(lhs);
         let sizes = [
             as_u64(lhs_bytes)?,
             as_u64(rhs_bytes)?,
             as_u64(output_bytes)?,
             as_u64(dims_bytes.len())?,
         ];
+        let mut scratch = self
+            .scratch
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let device = &self.q8_kernel.device;
+        let mut allocs = 0u64;
+        MatMulScratch::ensure_slot(&mut scratch.lhs, device, lhs_bytes, &mut allocs)?;
+        MatMulScratch::ensure_slot(&mut scratch.output, device, output_bytes, &mut allocs)?;
+        MatMulScratch::ensure_slot(&mut scratch.shape, device, dims_bytes.len(), &mut allocs)?;
+        scratch.alloc_count += allocs;
+        let reused = allocs == 0;
+        let lhs_buf = &scratch.lhs.as_ref().expect("ensured").buf;
+        let out_buf = &scratch.output.as_ref().expect("ensured").buf;
+        let shape_buf = &scratch.shape.as_ref().expect("ensured").buf;
+        lhs_buf.write(&lhs_data)?;
+        shape_buf.write(&dims_bytes)?;
         let bytes = self.q8_kernel.dispatch(
-            &[&left, rhs, &output, &shape],
+            &[lhs_buf, rhs, out_buf, shape_buf],
             sizes,
             2,
             output_bytes,
             [groups_x, groups_y, 1],
         )?;
+        if reused {
+            scratch.reused_upload_bytes += (lhs_data.len() + dims_bytes.len()) as u64;
+        }
+        drop(scratch);
         Ok(f32_from_bytes(&bytes))
     }
 
@@ -350,20 +421,34 @@ impl MatMul {
             ..CapacityRequirements::default()
         })?;
 
-        let left = GpuBuffer::new(&self.kernel.device, &f32_bytes(lhs))?;
-        let output = GpuBuffer::new(&self.kernel.device, &vec![0u8; output_bytes])?;
-        let shape = GpuBuffer::new(&self.kernel.device, &dims_bytes)?;
+        let lhs_data = f32_bytes(lhs);
         let sizes = [
             as_u64(lhs_bytes)?,
             as_u64(rhs_bytes)?,
             as_u64(output_bytes)?,
             as_u64(dims_bytes.len())?,
         ];
+        let mut scratch = self
+            .scratch
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let device = &self.kernel.device;
+        let mut allocs = 0u64;
+        MatMulScratch::ensure_slot(&mut scratch.lhs, device, lhs_bytes, &mut allocs)?;
+        MatMulScratch::ensure_slot(&mut scratch.output, device, output_bytes, &mut allocs)?;
+        MatMulScratch::ensure_slot(&mut scratch.shape, device, dims_bytes.len(), &mut allocs)?;
+        scratch.alloc_count += allocs;
+        let reused = allocs == 0;
+        let lhs_buf = &scratch.lhs.as_ref().expect("ensured").buf;
+        let out_buf = &scratch.output.as_ref().expect("ensured").buf;
+        let shape_buf = &scratch.shape.as_ref().expect("ensured").buf;
+        lhs_buf.write(&lhs_data)?;
+        shape_buf.write(&dims_bytes)?;
         let bytes = match rhs {
             Rhs::Bytes(rhs) => {
                 let right = GpuBuffer::new(&self.kernel.device, rhs)?;
                 self.kernel.dispatch(
-                    &[&left, &right, &output, &shape],
+                    &[lhs_buf, &right, out_buf, shape_buf],
                     sizes,
                     2,
                     output_bytes,
@@ -371,13 +456,17 @@ impl MatMul {
                 )?
             }
             Rhs::Buffer(right) => self.kernel.dispatch(
-                &[&left, right, &output, &shape],
+                &[lhs_buf, right, out_buf, shape_buf],
                 sizes,
                 2,
                 output_bytes,
                 [groups_x, groups_y, 1],
             )?,
         };
+        if reused {
+            scratch.reused_upload_bytes += (lhs_data.len() + dims_bytes.len()) as u64;
+        }
+        drop(scratch);
         Ok(f32_from_bytes(&bytes))
     }
 }

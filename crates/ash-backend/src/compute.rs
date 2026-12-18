@@ -176,6 +176,17 @@ impl<'a> GpuBuffer<'a> {
             memory,
         })
     }
+
+    /// Allocate a resident buffer of `len` zero bytes.
+    pub(crate) fn resident_zeroed(device: Arc<VulkanDevice>, len: usize) -> Result<Self, VkError> {
+        Self::resident(device, &vec![0u8; len])
+    }
+
+    /// Overwrite the buffer contents. `bytes.len()` must not exceed the
+    /// allocation size (caller tracks capacity).
+    pub(crate) fn write(&self, bytes: &[u8]) -> Result<(), VkError> {
+        raw::write_host_memory(self.device.get().logical(), self.memory, bytes)
+    }
 }
 
 impl Drop for GpuBuffer<'_> {
