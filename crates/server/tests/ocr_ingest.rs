@@ -443,6 +443,28 @@ async fn corrupt_persistent_cache_recomputes_instead_of_replaying() {
     assert!(!recomputed.cache_hit);
     assert_eq!(recomputed.pages, first.pages);
 }
+
+#[tokio::test]
+async fn cache_write_failure_still_publishes_completed_job_bundle() {
+    let _lock = OCR_LOCK.lock().await;
+    wait_idle();
+    let dir = temp_data_dir("cache-write-failure");
+    std::fs::create_dir_all(dir.join("cache")).expect("cache parent");
+    let blocker = dir
+        .join("cache")
+        .join(routes::ocr_ingest::OCR_CACHE_NAMESPACE);
+    std::fs::write(&blocker, b"not a directory").expect("block cache namespace");
+    let app = app(base_config(Some(dir.clone()), true));
+    let body = request(&png_data_uri(43), "layout_regions");
+    let (status, response) = post(&app, body).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{response}");
+    let result = wait_for_result(&dir, &HashSet::new());
+    assert!(!result.cache_hit);
+    assert_eq!(result.page_count, 1);
+    assert_eq!(result.mode, OcrIngestMode::LayoutRegions);
+    assert!(blocker.is_file());
+}
+
 #[test]
 fn cancel_stops_between_pages_and_reports_partial_progress() {
     let texts = vec!["p0".to_owned(), "p1".to_owned(), "p2".to_owned()];

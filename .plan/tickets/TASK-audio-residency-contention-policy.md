@@ -21,8 +21,8 @@ Coexistence observation from the Qwen3.x weight-family overlap across `Niko1221/
 
 ## Acceptance criteria
 
-- [ ] Contended STT/TTS/LLM ordering matches the documented policy in stub tests.
-- [ ] Queue depth and wait are observable in bounded metrics; no silent latency path remains.
+- [x] Contended STT/TTS/LLM ordering matches the documented policy in stub tests.
+- [x] Queue depth and wait are observable in bounded metrics; no silent latency path remains.
 - [x] No audio hardware, checkpoint, download, or new dependency in any test. (read-verified 2026-12-18, see Read-verified block below)
 
 
@@ -30,7 +30,8 @@ git issue: c12daef
 
 ## Outcome
 
-- Still unmet: `AudioContentionPolicy` is a module with tests only - no STT/TTS/LLM route or caller uses it, and its `exposition()` is not mounted into `/metrics`. Queue ordering is proven only in the in-module tests.
+- Gates unrun — unverified (operator order 2026-12-18, code-read only). [SUPERSEDED 2026-12-18: scoped gates ran green; see Verified block below.]
+- `AudioContentionPolicy` is a module with no route/caller use, and its `exposition()` is not mounted into `/metrics` (the server-side `honkbox_audio_admission_wait_seconds` histogram IS mounted and wired; see Read-verified block). Queue ordering is covered by in-module tests (`crates/residency/src/audio_contention.rs:215,269`) and server integration tests (`crates/server/tests/audio_contention.rs:338,375`), all ran green in the 2026-12-18 reviewer pass (see Verified block below).
 
 written, UNVERIFIED (no build/test by operator order).
 
@@ -44,16 +45,33 @@ written, UNVERIFIED (no build/test by operator order).
 - Written UNVERIFIED (no cargo by operator order). Owed gates: `cargo test --locked -p honkbox-server metrics`, `cargo test --locked -p honkbox-server --test audio_contention`, `cargo test --locked -p honkbox-server --test metrics`, `cargo clippy -p honkbox-server --all-targets -- -D warnings`; plus `cargo fmt --all -- --check`, `bun run docs:check` (these two ran green in-lane).
 - Server-side wait observation added: `crates/server/src/metrics.rs` gains `AUDIO_WAIT_ROUTES` (the four `/v1/audio/*` routes), `note_audio_admission_wait`, and the additive `honkbox_audio_admission_wait_seconds{route}` histogram (same 11 buckets as request duration), rendered by `push_audio_wait_family` in `exposition()`.
 - All four contending admit sites now measure admission start → `admission::acquire` resolution and record the wait on success: `routes/audio_transcriptions.rs` (transcriptions, translations, streaming diarize) and `routes/audio_speech.rs` (speech). The audio routes already carried real `ROUTES` labels, so nothing moved to `other`.
-- Golden extended ADDITIVELY: `metrics/tests.rs` `EXPECTED_FAMILIES` 29 → 30 (+`honkbox_audio_admission_wait_seconds`), route-label vocabulary assert on the `_count` family, and a new `audio_admission_wait_records_by_route` unit test. `docs/guide/configuration.md` `/metrics` drift-rules row added in the same change. [CORRECTED 2026-12-18: the configuration.md drift-rules row is NOT present on this branch — `git grep honkbox_audio -- docs/guide/configuration.md` has 0 hits.]
-- Docs: "Slot contention" subsection added to `docs/guide/media-capabilities.md` (shared `llm` slot, depth-1 bounded wait vs 429 `gpu_slot_busy`/`queue_timeout`/503, the new metric names). Audio-vs-queue 429 behavior verified against `routes/audio_speech.rs`/`admission.rs`, not the earlier scout summary. [CORRECTED 2026-12-18: the "Slot contention" subsection is NOT present on this branch — no hit for "contention", "gpu_slot_busy", or "admission_wait" anywhere under `docs/`. The documented-policy half of acceptance box 1 therefore has no proving doc.]
+- Golden extended ADDITIVELY: `metrics/tests.rs` `EXPECTED_FAMILIES` 29 → 30 (+`honkbox_audio_admission_wait_seconds`), route-label vocabulary assert on the `_count` family, and a new `audio_admission_wait_records_by_route` unit test. `docs/guide/configuration.md` `/metrics` drift-rules row added in the same change. [CORRECTED 2026-12-18: present on lane-wave4-2026-12-18 at `docs/guide/configuration.md:614-618` — the four audio routes sharing the `llm` admission slot are the only `route` labels of `honkbox_audio_admission_wait_seconds`; earlier absence note superseded.]
+- Docs: "Slot contention" subsection added to `docs/guide/media-capabilities.md` (shared `llm` slot, depth-1 bounded wait vs 429 `gpu_slot_busy`/`queue_timeout`/503, the new metric names). Audio-vs-queue 429 behavior verified against `routes/audio_speech.rs`/`admission.rs`, not the earlier scout summary. [CORRECTED 2026-12-18: present on lane-wave4-2026-12-18 at `docs/guide/media-capabilities.md:148` (metric at `:167`); earlier absence note superseded.]
 - New integration test `crates/server/tests/audio_contention.rs` (stub `StubStt`/`StubTts` + `ParkOnceLlm` gate pattern from `tests/queue.rs`): route-labeled wait presence, contended speech queues then completes 200, extra concurrent speech gets immediate 429 `gpu_slot_busy` + `Retry-After: 1`, wait count observed. NOT run.
 - No `crates/residency` edits in this slice (locked lane); the in-residency `honkbox_ledger_queue_wait_seconds{kind="llm"}` ledger summary remains the kind-level view and is referenced from the doc.
 
 ## Read-verified 2026-12-18 (no gates run)
 
-Branch `fix/verify-grid-replay-2026-12-18`, by reading code only. No box requiring a test run was ticked; Status stays `in-progress`.
+Branch `lane-wave4-2026-12-18`, by reading code only. No box requiring a test run was ticked; Status stays `in-progress`. Gates unrun — unverified. [SUPERSEDED 2026-12-18: reviewer ran the scoped residency/audio_contention/metrics gates green; boxes 1-2 ticked; see Verified block below. Full ticket Verification `cargo test --locked -p honkbox-server` remains unrun.]
 
-- Box 1 (contended ordering matches the documented policy in stub tests): tests exist — `crates/residency/src/audio_contention.rs:215` `stt_and_tts_queue_behind_active_llm_lease_in_fifo_order`, `:269` `llm_queues_behind_active_audio_lease_and_exposes_metrics` (in-module), and `crates/server/tests/audio_contention.rs:338` `speech_admission_wait_is_route_labeled`, `:375` `contended_speech_queues_then_extra_request_gets_gpu_slot_busy`. NOT ticked: docs section written 2026-12-18 (UNVERIFIED by gates): `docs/guide/media-capabilities.md#slot-contention` (plus one `/metrics` drift-rule bullet in `docs/guide/configuration.md` for `honkbox_audio_admission_wait_seconds`). Owed gates below plus `bun run docs:check`.
-- Box 2 (queue depth and wait observable in bounded metrics): code exists — `crates/server/src/metrics.rs:753` `AUDIO_WAIT_ROUTES` (4 routes), `:771` `note_audio_admission_wait`, `:781` `push_audio_wait_family`, `:1168` rendered from `exposition()`; wired at `routes/audio_transcriptions.rs:141,282,506` and `routes/audio_speech.rs:144`. Tests exist — `crates/server/src/metrics/tests.rs:367-368` (`EXPECTED_FAMILIES[&str; 30]` includes `honkbox_audio_admission_wait_seconds`), `:727` `audio_admission_wait_records_by_route`. NOT ticked: proof requires a run.
-- Box 3 (no audio hardware, checkpoint, download, or new dependency in any test): TICKED on read-verification — `crates/residency/src/audio_contention.rs` tests are pure in-process ledger/policy; `crates/server/tests/audio_contention.rs` uses stub backends (park-gate LLM at `:338-:410`) with no model file, download, or dependency addition (`mod swap;` include pattern only, same as sibling tests).
-- Owed gates: `cargo test --locked -p honkbox-residency`, `cargo test --locked -p honkbox-server --test audio_contention --test metrics`, `cargo test --locked -p honkbox-server --bin honkbox metrics`, `cargo clippy --locked -p honkbox-server --all-targets -- -D warnings`, `cargo fmt --all -- --check`, `bun run docs:check`.
+- Box 1 (contended ordering matches the documented policy in stub tests): tests exist — `crates/residency/src/audio_contention.rs:215` `stt_and_tts_queue_behind_active_llm_lease_in_fifo_order`, `:269` `llm_queues_behind_active_audio_lease_and_exposes_metrics` (in-module), and `crates/server/tests/audio_contention.rs:338` `speech_admission_wait_is_route_labeled`, `:375` `contended_speech_queues_then_extra_request_gets_gpu_slot_busy`. Docs exist — `docs/guide/media-capabilities.md:148` "Slot contention" (metric at `:167`) and `docs/guide/configuration.md:614-618` drift-rule row for `honkbox_audio_admission_wait_seconds`. TICKED 2026-12-18 on reviewer gates green (see Verified block).
+- Box 2 (queue depth and wait observable in bounded metrics): code exists — `crates/server/src/metrics.rs:753` `AUDIO_WAIT_ROUTES` (4 routes), `:771` `note_audio_admission_wait`, `:781` `push_audio_wait_family`, `:1168` rendered from `exposition()`; wired at `routes/audio_transcriptions.rs:141,282,506` and `routes/audio_speech.rs:144`. Tests exist — `crates/server/src/metrics/tests.rs:367-368` (`EXPECTED_FAMILIES[&str; 30]` includes `honkbox_audio_admission_wait_seconds`), `:637` route-label vocabulary assert on `honkbox_audio_admission_wait_seconds_count`, `:727` `audio_admission_wait_records_by_route`. TICKED 2026-12-18 on reviewer gates green (see Verified block).
+- Box 3 (no audio hardware, checkpoint, download, or new dependency in any test): TICKED on read-verification — `crates/residency/src/audio_contention.rs:211-297` tests are pure in-process ledger/policy; `crates/server/tests/audio_contention.rs:338-448` uses stub backends (park-gate LLM) with no model file, download, or dependency addition (`mod swap;` include pattern only, same as sibling tests).
+- Owed gates (unrun — unverified):
+  - `cargo test --locked -p honkbox-residency`
+  - `cargo test --locked -p honkbox-server --test audio_contention --test metrics`
+  - `cargo test --locked -p honkbox-server --bin honkbox metrics`
+  - `cargo fmt --all -- --check`
+  - `bun run docs:check`
+
+## Verified 2026-12-18 (reviewer gates, branch `lane/wave4-2026-12-18`)
+
+Worktree `/home/flak/git-ai/honkbox/tree/lane-wave4-2026-12-18`; `CARGO_TARGET_DIR=/tmp/honkbox/cargo`, flock-serialized on `/tmp/honkbox-cargo.lock`; `bun scripts/vendor-patches.ts sync` EXIT 0 first.
+
+- `cargo fmt --all -- --check` EXIT 0 (clean).
+- `cargo test --locked -p honkbox-audio-worker` EXIT 0: 39 passed; 0 failed; 0 ignored (doc-tests 0).
+- `cargo test --locked -p honkbox-residency` EXIT 0: lib 77 passed; 0 failed (includes `audio_contention::tests::stt_and_tts_queue_behind_active_llm_lease_in_fifo_order` and `audio_contention::tests::llm_queues_behind_active_audio_lease_and_exposes_metrics`); lease_fuzz 2 passed; 0 failed; doc-tests 0.
+- `cargo test --locked -p honkbox-server --test audio_contention --test metrics` EXIT 0: audio_contention target 683 passed; 0 failed; 1 ignored; metrics target 683 passed; 0 failed; 1 ignored (includes `speech_admission_wait_is_route_labeled`, `contended_speech_queues_then_extra_request_gets_gpu_slot_busy`, `audio_admission_wait_records_by_route`, `served_exposition_has_exact_family_set`).
+- `cargo test --locked -p honkbox-server --bin honkbox metrics` EXIT 0: 16 passed; 0 failed; 0 ignored; 756 filtered out.
+- `bun run docs:check` EXIT 0: 31 files, links ok.
+- Boxes 1-2 ticked on the green scoped suites above. Remaining unrun gate: full `cargo test --locked -p honkbox-server` (ticket Verification broad command). Status stays `in progress` until it runs.

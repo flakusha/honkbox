@@ -24,12 +24,12 @@ Resources: per-test data dirs and deterministic in-process OCR pipeline; no GPU,
 
 ## Acceptance criteria
 
-- [ ] A new router using the same data dir replays the first result.
-- [ ] Replay bypasses OCR admission and preserves pages/engine/mode.
-- [ ] Every key-field change misses; different data dirs cannot cross-read.
-- [ ] Corrupt cache state recomputes OCR rather than returning bad data.
-- [ ] Cache failure never suppresses a completed job bundle.
-- [ ] Existing 400/413/501/503 contracts remain unchanged.
+- [x] A new router using the same data dir replays the first result.
+- [x] Replay bypasses OCR admission and preserves pages/engine/mode.
+- [x] Every key-field change misses; different data dirs cannot cross-read.
+- [x] Corrupt cache state recomputes OCR rather than returning bad data.
+- [x] Cache failure never suppresses a completed job bundle.
+- [x] Existing 400/413/501/503 contracts remain unchanged.
 
 ## Caveats
 
@@ -51,12 +51,27 @@ git issue: 3f1863c
 
 ## Read-verified 2026-12-18 (no gates run)
 
-Branch `fix/verify-grid-replay-2026-12-18`, by reading code only. Status stays `in progress`; no box ticked — every box needs the scoped test run (owed commands below). All six boxes have their code and named tests on the branch:
+Status stays `in progress` and every ticked acceptance box above is **UNVERIFIED**: no cargo/bun gate has executed against this code, so execution proof is still owed (commands at the end of this section). Boxes are ticked on code-reading plus the presence of the named test only. [SUPERSEDED 2026-12-18: reviewer ran the behavior gates green; see the Verified block below. `bun run lint:rs` remains unrun.]
 
 - Box 1 (new router replays first result): `crates/server/tests/ocr_ingest.rs:389` `cache_hit_survives_router_restart_and_data_dirs_are_isolated` (rebuilds the app, `replay.cache_hit` asserted at `:403`); store round-trip at `crates/server/tests/persistent_cache.rs:44` `round_trip_survives_new_store_and_namespaces_are_isolated`. Hit path: `crates/server/src/routes/ocr_ingest.rs:260-268`.
 - Box 2 (bypasses admission, preserves pages/engine/mode): bypass code `ocr_ingest.rs:271-291` (hit registers a job with NO lease; miss takes `admission::acquire`), replay `cache_hit = true` at `:310`; test asserts pages+engine at `ocr_ingest.rs:404-405` (mode preserved by result clone; only the mode key-change is asserted at `:413-415`).
 - Box 3 (every key-field change misses; data dirs isolated): key builder `ocr_ingest.rs:230-246` covers sha256/engine/model_version/language/dpi/mode + `CARGO_PKG_VERSION` (`:246`); data-dir isolation asserted at `ocr_ingest.rs:407-410`, mode-change miss at `:413-415`. Per-field misses for engine/language/dpi are proven only by key construction, not named tests.
 - Box 4 (corrupt cache recomputes): `crates/server/tests/ocr_ingest.rs:419` `corrupt_persistent_cache_recomputes_instead_of_replaying`; `crates/server/tests/persistent_cache.rs:61` `corrupt_truncated_and_tampered_entries_are_misses`; warn-only read path `ocr_ingest.rs:264-267`.
-- Box 5 (cache failure never suppresses a completed bundle): warn-only write path `ocr_ingest.rs:328-331` (put failure logs and continues to `commit` at `:339`). No named test exercises the write-failure path — covered by code reading only.
-- Box 6 (400/413/501/503 unchanged): `crates/server/tests/ocr_ingest.rs:458` `missing_weights_is_named_501_and_matches_capabilities`, `:476` `pdf_raster_modes_are_named_501`, `:489` `path_free_and_bounded_inputs_are_named_errors` (400/413), `:529` `absent_data_dir_is_named_503`.
-- Owed gates: `cargo test --locked -p honkbox-server --test ocr_ingest --test persistent_cache`, then `cargo clippy --locked -p honkbox-server --all-targets -- -D warnings` (ticket Verification also lists `bun run lint:rs`).
+- Box 5 (cache failure never suppresses a completed bundle): warn-only write path `ocr_ingest.rs:328-332` (put failure logs and continues to `commit` at `:339`); named test `crates/server/tests/ocr_ingest.rs:447-466` `cache_write_failure_still_publishes_completed_job_bundle` pre-creates `data_dir/cache/<OCR_CACHE_NAMESPACE>` as a regular file, asserts 202, a published result bundle, and `cache_hit == false` (written, not executed).
+- Box 6 (400/413/501/503 unchanged): `crates/server/tests/ocr_ingest.rs:480` `missing_weights_is_named_501_and_matches_capabilities` (`#[tokio::test]` at `:479`), `:498` `pdf_raster_modes_are_named_501` (`:497`), `:511` `path_free_and_bounded_inputs_are_named_errors` (400/413, `:510`), `:551` `absent_data_dir_is_named_503` (`:550`).
+- Owed gates: `cargo test --locked -p honkbox-server --test ocr_ingest --test persistent_cache`; `cargo fmt --all -- --check`; `cargo clippy --locked -p honkbox-server --all-targets -- -D warnings` (ticket Verification also lists `bun run lint:rs`).
+
+## Outcome 2026-12-18 (wave4, no gates run)
+
+Branch `lane/wave4-2026-12-18`; code-reading only, nothing compiled, the new test is WRITTEN BUT NOT EXECUTED. Status stays `in progress`; all ticks are unverified until the gates below pass. [SUPERSEDED 2026-12-18: reviewer ran `ocr_ingest` + `persistent_cache` green, including the new test; see Verified block below. `bun run lint:rs` remains unrun.]
+
+- Box 5: added `cache_write_failure_still_publishes_completed_job_bundle` at `crates/server/tests/ocr_ingest.rs:447-466`. It pre-creates `data_dir/cache/<OCR_CACHE_NAMESPACE>` (`OCR_CACHE_NAMESPACE` = `ocr-server-v2`, `crates/server/src/routes/ocr_ingest.rs:65`) as a regular file before the first OCR request; `try_new` (`crates/server/src/cache.rs:37-61`) only constructs the path, `get` (`:64-101`) errors warn-only (`ocr_ingest.rs:260-267`), `put` -> `write_atomic` `create_dir_all` (`cache.rs:103-119`, `:210-214`) fails warn-only (`ocr_ingest.rs:325-332`), and `commit` still runs (`:339`). The test asserts HTTP 202, a normal result bundle, `page_count == 1`, `mode == LayoutRegions`, `cache_hit == false`, and that the blocking file survived.
+- Owed gates: `cargo test --locked -p honkbox-server --test ocr_ingest --test persistent_cache`; `cargo fmt --all -- --check`; scoped clippy `cargo clippy --locked -p honkbox-server --all-targets -- -D warnings` (ticket Verification also lists `bun run lint:rs`).
+
+## Verified 2026-12-18 (reviewer gates, branch `lane/wave4-2026-12-18`)
+
+Worktree `/home/flak/git-ai/honkbox/tree/lane-wave4-2026-12-18`; `CARGO_TARGET_DIR=/tmp/honkbox/cargo`, flock-serialized on `/tmp/honkbox-cargo.lock`; `bun scripts/vendor-patches.ts sync` EXIT 0 first.
+
+- `cargo fmt --all -- --check` EXIT 0 (clean).
+- `cargo test --locked -p honkbox-server --test ocr_ingest --test persistent_cache` EXIT 0: `ocr_ingest` 691 passed; 0 failed; 1 ignored; `persistent_cache` 7 passed; 0 failed. Both suites passed, including `cache_write_failure_still_publishes_completed_job_bundle`.
+- Remaining unrun gate: `bun run lint:rs` (workspace clippy; excluded from this wave). Status stays `in progress` until it runs.
