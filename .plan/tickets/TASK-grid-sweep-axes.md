@@ -1,6 +1,6 @@
 # TASK: Named-axis grid sweep over batch generation
 
-Status: in-progress
+Status: done
 Priority: P2
 Epic: epic-full-ai-cycle
 Owner: surfaces-lane
@@ -45,11 +45,56 @@ git issue: 5a9d255
 
 ## Outcome
 
-written, UNVERIFIED (no build/test by operator order).
+verified 2026-12-18 on master `2a55533b` (lane
+`fix/verify-grid-replay-2026-12-18`).
 
-- Added additive `grid_axes: Option<Vec<GridSweepAxis>>` with closed `GridAxisKind` (`sampler|steps|cfg|seed|model|preset|prompt`), `GridAxisValue`, and `ImageVariantFailure::cell_name` in `crates/api-types/src/api/images.rs`, registered in `crates/api-types/src/tests.rs` and `crates/server/src/routes/openapi.rs`, plus DTO unit tests (`grid_sweep_tests`).
-- Added `crates/server/src/routes/grid_sweep.rs` validating axes, value types/bounds (rejecting unknown axes, non-finite numbers, empty lists, duplicates, unknown presets/models, and >16 total cells before GPU admission), resolving presets server-side per cell with canonical `preset.sha256` and `model_sha256`, and computing canonical `cell_hash` via `determinism::canonical_hash`.
-- Integrated grid sweeps into `POST /v1/images/generations` (`crates/server/src/routes/images_generate.rs`, `crates/server/src/routes/presets.rs`, `crates/server/src/jobs.rs`): one lease covers serial cells, no new route, failed cells are named in `batch_failures` and `contact_sheet.json`/PNG metadata with empty sheet slots, and labeled `grid_sweep` provenance is written to both `contact_sheet.json` and the `contact_sheet.png` `honkbox_generation_record` PNG text chunk via `image_metadata::embed_record`.
+- Added additive `grid_axes: Option<Vec<GridSweepAxis>>` with closed
+  `GridAxisKind` (`sampler|steps|cfg|seed|model|preset|prompt`),
+  `GridAxisValue`, and `ImageVariantFailure::cell_name` in
+  `crates/api-types/src/api/images.rs`, registered in
+  `crates/api-types/src/tests.rs` and
+  `crates/server/src/routes/openapi.rs`, plus DTO unit tests
+  (`grid_sweep_tests`).
+- Added `crates/server/src/routes/grid_sweep.rs` validating axes, value
+  types/bounds (rejecting unknown axes, non-finite numbers, empty lists,
+  duplicates, unknown presets/models, and >16 total cells before GPU
+  admission), resolving presets server-side per cell with canonical
+  `preset.sha256` and `model_sha256`, and computing canonical `cell_hash`
+  via `determinism::canonical_hash`.
+- Integrated grid sweeps into `POST /v1/images/generations`
+  (`crates/server/src/routes/images_generate.rs`,
+  `crates/server/src/routes/presets.rs`, `crates/server/src/jobs.rs`): one
+  lease covers serial cells, no new route, failed cells are named in
+  `batch_failures` and `contact_sheet.json`/PNG metadata with empty sheet
+  slots, and labeled `grid_sweep` provenance is written to both
+  `contact_sheet.json` and the `contact_sheet.png`
+  `honkbox_generation_record` PNG text chunk via
+  `image_metadata::embed_record`.
 - Added integration test suite `crates/server/tests/batch_generation.rs`.
-- Finalization commands owed: `cargo test --locked -p honkbox-api-types grid_sweep`, `cargo test --locked -p honkbox-server --test batch_generation`, `bun run codegen:check`, `bun run check` (note: `packages/web-ui/src/gen/` regeneration owed at finalization).
-- Known risks: code and tests were formatted with `rustfmt --edition 2024` only and are UNRUN.
+
+## Verified (2026-12-18)
+
+Worktree `tree/fix-verify-grid-replay-2026-12-18`, master `2a55533b`,
+`--locked`, `CARGO_TARGET_DIR=/tmp/cargo-honkbox`.
+
+- `cargo test --locked -p honkbox-api-types grid_sweep` — EXIT 0, 4
+  passed, 0 failed (`closed_axis_vocabulary_round_trips`,
+  `rejects_unknown_and_raw_axis_names`,
+  `rejects_unknown_fields_on_axis_declaration`,
+  `existing_request_without_grid_axes_stays_compatible`).
+- `cargo test --locked -p honkbox-server --test batch_generation` — EXIT
+  0, 684 passed, 0 failed, 1 ignored, including
+  `grid_sweep_rejects_invalid_axes_oversized_sweeps_and_unknown_presets_before_admission`,
+  `grid_sweep_partial_failure_names_failed_cell_and_marks_sheet_empty`,
+  and
+  `grid_sweep_renders_labeled_sheet_with_canonical_cell_hashes_and_presets`.
+- `bun run codegen:check` — EXIT 0 after one environmental retry: the
+  first run EXIT 101 on a sibling-lane race in the shared `/tmp/cargo`
+  target dir during the whisper-rs-sys cmake step (no drift); the pass
+  reports api-types 61 passed, openapi covers all 98 mounted routes, ash
+  shaders align 26/26.
+- Acceptance is met per the tests above: closed axis declaration with a
+  bounded cell count, canonical per-cell hash, derived sheet with sidecar
+  and PNG text chunk, failed cells named and marked empty, one lease and
+  no new route. The workspace-wide `bun run check` gate was not run
+  (lane minimization order); nothing else is owed.
