@@ -25,6 +25,11 @@ pub(super) const SVG_FALLBACK_MAX_SOURCE_BYTES: u64 = 16 * 1024 * 1024;
 /// Fallback ceiling for the SVG element count, used only when the sniffed
 /// registry row carries no element budget.
 pub(super) const SVG_FALLBACK_MAX_ELEMENTS: u64 = 100_000;
+/// Ceiling for the SVG open-element nesting depth. The registry row has no
+/// depth budget, so this named ceiling always applies: 256 admits every
+/// realistic SVG (editor exports nest well under ~30) while rejecting
+/// pathological nesting before traversal can exhaust the stack.
+pub(super) const SVG_FALLBACK_MAX_DEPTH: u64 = 256;
 /// Fallback ceiling for the ORA archive entry count, used only when the
 /// sniffed registry row carries no entry budget.
 pub(super) const ORA_FALLBACK_MAX_ENTRIES: u64 = 4096;
@@ -49,6 +54,7 @@ pub(super) fn svg_read_limits(row: &crate::formats::FormatInfo) -> crate::svg::S
             .uncompressed_bytes
             .unwrap_or(SVG_FALLBACK_MAX_SOURCE_BYTES),
         max_elements: row.budget.elements.unwrap_or(SVG_FALLBACK_MAX_ELEMENTS),
+        max_depth: SVG_FALLBACK_MAX_DEPTH,
         max_pixels: row
             .budget
             .decoded_pixels

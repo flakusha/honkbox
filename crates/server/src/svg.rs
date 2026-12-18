@@ -8,7 +8,8 @@
 //! The validation is one streaming pass over the source with `quick-xml`
 //! (no DTD processing, no entity expansion) and it rejects, by name:
 //! scripts, external references, DTD/entity declarations, oversized
-//! sources, too many elements and too many pixels.
+//! sources, too many elements, too deeply nested documents and too many
+//! pixels.
 //!
 //! `resvg` is compiled WITHOUT its `text` feature, so no system font is
 //! ever loaded and `<text>` is not rasterized: the same bytes always
@@ -43,6 +44,8 @@ pub(crate) struct SvgLimits {
     pub max_source_bytes: u64,
     /// The largest accepted number of elements.
     pub max_elements: u64,
+    /// The largest accepted open-element nesting depth.
+    pub max_depth: u64,
     /// The largest accepted pixel count (`width * height`).
     pub max_pixels: u64,
 }
@@ -62,6 +65,13 @@ pub(crate) enum SvgError {
         /// The element limit that was broken.
         limit: u64,
         /// The element count that was found.
+        found: u64,
+    },
+    /// The document is nested deeper than the depth limit.
+    TooDeep {
+        /// The nesting-depth limit that was broken.
+        limit: u64,
+        /// The nesting depth that was found.
         found: u64,
     },
     /// The document carries a script.
@@ -105,6 +115,10 @@ impl fmt::Display for SvgError {
                 f,
                 "the SVG has {found} elements, over the {limit} element limit"
             ),
+            SvgError::TooDeep { limit, found } => write!(
+                f,
+                "the SVG is nested {found} elements deep, over the {limit} element depth limit"
+            ),
             SvgError::Script => write!(
                 f,
                 "the SVG carries a script (`<script>` or an `on*` handler)"
@@ -144,8 +158,9 @@ pub(crate) struct SvgDocument {
 /// # Errors
 ///
 /// Returns [`SvgError`] when the source is too big, carries a script or an
-/// external reference, declares a DTD or an entity, is not well-formed XML
-/// or describes a viewport that is over the pixel limit.
+/// external reference, declares a DTD or an entity, has too many elements,
+/// is nested too deeply, is not well-formed XML or describes a viewport
+/// that is over the pixel limit.
 pub(crate) fn validate_svg(bytes: &[u8], limits: &SvgLimits) -> Result<SvgDocument, SvgError> {
     inspect(bytes, limits).map(|(_, document)| document)
 }
@@ -283,7 +298,7 @@ fn scan(text: &str, limits: &SvgLimits) -> Result<RootShape, SvgError> {
     // closes one that was never opened) is not well-formed, and the
     // validator must say so instead of passing a broken document on to
     // the rasterizer.
-    let mut depth: usize = 0;
+    let mut depth: u64 = 0;
     let mut in_style = false;
     let mut style_text = String::new();
 
@@ -292,6 +307,12 @@ fn scan(text: &str, limits: &SvgLimits) -> Result<RootShape, SvgError> {
             Ok(Event::Start(element)) => {
                 count_element(&mut elements, limits)?;
                 depth = depth.saturating_add(1);
+                if depth > limits.max_depth {
+                    return Err(SvgError::TooDeep {
+                        limit: limits.max_depth,
+                        found: depth,
+                    });
+                }
                 let local_name = element.local_name();
                 let name = local_name.as_ref();
                 if name.eq_ignore_ascii_case(b"script") {
@@ -308,6 +329,13 @@ fn scan(text: &str, limits: &SvgLimits) -> Result<RootShape, SvgError> {
             }
             Ok(Event::Empty(element)) => {
                 count_element(&mut elements, limits)?;
+                let found = depth.saturating_add(1);
+                if found > limits.max_depth {
+                    return Err(SvgError::TooDeep {
+                        limit: limits.max_depth,
+                        found,
+                    });
+                }
                 let local_name = element.local_name();
                 let name = local_name.as_ref();
                 if name.eq_ignore_ascii_case(b"script") {

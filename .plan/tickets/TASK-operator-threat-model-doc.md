@@ -1,6 +1,6 @@
 # TASK: Operator threat-model page
 
-Status: in-progress
+Status: done
 Priority: P2
 Epic: epic-trust-safety
 Owner: decision-lane
@@ -49,3 +49,23 @@ the boundary is already pinned by `check_bind_auth_is_fail_closed`
 not built — the doc points at the job records that exist.
 
 git issue: b096920
+
+## Verified (2026-12-18, lane/wave3-2026-12-18)
+
+Acceptance boxes checked against `docs/guide/threat-model.md`:
+
+- [x] Bearer-key boundary and loopback exemption — `docs/guide/threat-model.md:7-17` (bearer with `api_key_env` requires the key on every route; default `auth = "none"` does not, safe only because `--host` defaults to `127.0.0.1`; the loopback exemption in `check_bind_auth` deliberately does not distinguish local users; non-loopback with `auth = "none"` refuses to start).
+- [x] Cleartext prompts/models inside TLS or localhost — `docs/guide/threat-model.md:19-26` (plain HTTP, no in-process TLS; prompts, images, audio, model traffic cross in cleartext; default loopback bind keeps that on-host; non-loopback must sit behind operator-terminated TLS).
+- [x] Tripwire + classifier + consumer-gate split with audit-trail lookup — `docs/guide/threat-model.md:28-43` (three independent refusals in order: prompt tripwire, `[safety.nsfw]` classifier, consumer gates; audit trail is `GET /v1/jobs`, `job_result` frames with `sha256`, bundle manifests, event annotations).
+- [x] Consent-record requirement for reference voices and face images — `docs/guide/threat-model.md:71-81` (face requires explicit `consent: true`, otherwise `face_consent_required` 403; no reference-voice input today, TTS voices are fixed names; any future voice surface inherits the same out-of-band consent record rule).
+- [x] Fail-closed `allow_unauthenticated_bind` default — `docs/guide/threat-model.md:83-91` (`false` unless passed; no other knob implies it; unauthenticated reachable bind is explicit operator acknowledgement).
+- [x] No gate is called a guarantee — `docs/guide/threat-model.md:3-4,28` ("No gate below is a guarantee"; heading "none alone is a guarantee").
+
+Nav entry: `docs/README.md:36` lists `guide/threat-model.md`.
+
+Commands observed:
+- `cd /home/flak/git-ai/honkbox/tree/lane-wave3-2026-12-18 && bun run docs:check` → EXIT 0 (`docs:check: 31 files, links ok`).
+- `grep -n markdownlint package.json` → EXIT 1 (no markdownlint entry in `package.json`; no script added per task).
+- Reviewer (2026-12-18): `bunx markdownlint-cli2 docs/guide/threat-model.md` → EXIT 0 (markdownlint-cli2 v0.24.2, 0 issues); one-off only, no `package.json` change.
+
+Status set to `done`: every acceptance box is proven by the document content and `docs:check` exits 0.

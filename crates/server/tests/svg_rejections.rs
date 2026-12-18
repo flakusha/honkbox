@@ -226,3 +226,15 @@ async fn oversized_svg_reports_the_limit() {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert_named_rejection(&body, "elements");
 }
+
+/// A pathologically nested element tree names the depth limit.
+#[tokio::test]
+async fn deeply_nested_svg_reports_the_limit() {
+    let groups = format!("{}{}", "<g>".repeat(257), "</g>".repeat(257));
+    let source = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4\" height=\"3\">{groups}</svg>"
+    );
+    let (status, body) = post_svg(&source, "svg-vocab-depth", "depth").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_named_rejection(&body, "depth");
+}

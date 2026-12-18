@@ -1,6 +1,6 @@
 # TASK: Decide EXIF/XMP preserve-or-strip on transform
 
-Status: in-progress
+Status: done
 Priority: P3
 Epic: epic-output-formats
 Owner: p3-infra-contracts lane
@@ -71,3 +71,33 @@ Owed regeneration: `bun run codegen` (the new `preserve_color_profile` field on 
 ### Finalization, in order
 
 `bun scripts/vendor-patches.ts sync`; `cargo test --locked -p honkbox-sd-core`; `cargo test --locked -p honkbox-api-types`; `cargo test --locked -p honkbox-server --test image_ops`; `cargo test --locked -p honkbox-server --test image_ops_idempotency`; `cargo test --locked -p honkbox-server` (covers `jobs` and the command-plan path through `run_resize_stage`); `cargo clippy --workspace --all-targets -- -D warnings`; `bun run codegen`; `bun run codegen:check`; `bun run test:server`.
+
+## Verified (2026-12-18, lane/wave3-2026-12-18)
+
+Re-verified against the worktree (base master 7ef618fb); ticket-only slice, no source edited. Light gates only, per lane assignment; the reviewer final gates own the unrun heavy commands listed at the end.
+
+### Commands run (worktree cwd; cargo via flock --timeout 900 /tmp/honkbox/cargo.lock env CARGO_TARGET_DIR=/tmp/honkbox/cargo, --locked)
+
+- `cargo test --locked -p honkbox-sd-core` — exit 0. lib: 65 passed / 0 failed; tests/parity.rs: 9 passed / 0 failed / 2 ignored (opt-in real-leg, no model); tests/video_ffi_spike.rs: 0 tests; doc-tests: 0.
+- `cargo test --locked -p honkbox-api-types` — exit 0. 61 passed / 0 failed / 0 ignored (plus 0 doc-tests). First attempt hit the 300 s tool deadline with no result and was retried with a longer timeout; only the retry (exit 0, 61 pass) is claimed.
+- `cargo test --locked -p honkbox-server --test image_ops --test image_ops_idempotency` — exit 0, compiled on first try (no in-progress svg breakage). image_ops: 710 passed / 0 failed / 1 ignored. image_ops_idempotency: 685 passed / 0 failed / 1 ignored. Both binaries include server lib unit tests, so counts overlap lib tests. The three metadata tests below all ran and passed.
+- `cargo fmt -p honkbox-sd-core -p honkbox-api-types -p honkbox-server -- --check` — exit 0 (scoped; --all not run, no other-lane files touched or judged).
+- `bun run codegen:check` — exit 0, no drift. Constituent parts: api-types test 61 passed / 0 failed; codegen-openapi-check wrote packages/web-ui/src/gen/openapi.json and reported openapi covers all 98 mounted routes; ash shaders 26 sources / 26 includes aligned; final git diff --exit-code -- packages/web-ui/src/gen/ passed, so generated files match HEAD (no drift recorded, nothing hand-edited).
+
+### Per-box verdicts (all proven)
+
+- [x] One policy for every image op, documented in the DTO: strip-by-default, preserve_color_profile the sole opt-in covering ICC only — crates/api-types/src/api/images.rs:544-550 (policy doc) and :578-587 (field doc, serde(default) pub preserve_color_profile: bool).
+- [x] EXIF/XMP/IPTC (incl. GPS/thumbnail) never forwarded, with or without the opt-in, by construction (decode to pixels, then pixel-only encode): crates/server/src/routes/image_ops_meta.rs:1-16, :26 (METADATA_POLICY strip), :141-146 (RGB-header rule, offset 16). Test exif_xmp_and_profiles_stay_behind_by_default (crates/server/tests/image_ops.rs:1712, asserts :1763-1771) passed over 5 ops x 4 output containers.
+- [x] Opt-in carries an RGB ICC profile byte-identically on output and JPEG master; non-RGB (CMYK) stripped even under opt-in; profile-less input stays none: image_ops_meta.rs:75-84 (ColorProfile::of), :105-120 (encode via encode_image_with_master_profile); crates/sd-core/src/profile_encode.rs:1-23 (None = metadata-silent default bytes). Test preserve_color_profile_carries_the_icc_profile_and_nothing_else (image_ops.rs:1791) passed (png/jpeg/webp plus master).
+- [x] No silent change for existing callers: field defaults false (images.rs:586-587); OutputSpec::strip forces preserve_color_profile false for non-route callers (image_ops_meta.rs:44-54); profile-aware encode reachable only via the opt-in (profile_encode.rs:7-8).
+- [x] Matting plus opt-in is the named 400 invalid_image_op_matting_profile, never silently ignored: crates/server/src/routes/image_ops_route.rs:68-73; OpenAPI 400 description at packages/web-ui/src/gen/openapi.json:1988.
+- [x] Flag joins the canonical command hash (flip under a used attempt id = 409 conflict, not replay): image_ops_route.rs:181-189 (preserve_color_profile at :186). Test preserve_color_profile_is_refused_for_matting_and_joins_the_command_hash (image_ops.rs:1896) passed.
+- [x] Policy recorded in sidecar/job record: image_ops_exec.rs:538-548 (per-input color_profile label), image_ops_settle.rs:321 (request flag to OutputSpec), :404-417 (metadata_policy METADATA_POLICY, icc_sha256 uniform_profile_sha256); image_ops_exec.rs:25-27 carries profile_sha256. Uniform-rule and RGB-rule unit tests: image_ops_meta.rs:165-193. Manifest color.icc_sha256 asserted in both metadata tests (image_ops.rs:1768-1771, :1880-1888).
+- [x] Codegen owed in Outcome :69 is landed and current: packages/web-ui/src/gen/api-types.ts:1126 (preserve_color_profile: boolean), packages/web-ui/src/gen/openapi.json:9665-9668 (schema property) and :1988 (400 description); codegen:check exit 0 with no drift (above).
+
+### Deliberately not done here (reviewer-owned finalization, flow :71-73)
+
+- bun scripts/vendor-patches.ts sync, cargo test --locked -p honkbox-server (full), cargo clippy --workspace --all-targets -- -D warnings, bun run codegen (write), bun run test:server, bun run check/ci — not run in this light-gate slice; no pass claimed for any of them. A reviewer re-run failing on unrelated lane edits does not reopen the boxes above.
+- No source file edited; no generated file hand-edited; sibling-owned paths untouched.
+
+Status done on the strength of the proven boxes above; the written-unverified warning at :26 is superseded by this section.

@@ -60,6 +60,17 @@ Both remaining boxes closed in the shared lane worktree, WRITTEN UNVERIFIED (no 
 - Owed gates (not run here): `cargo test --locked -p honkbox-api-types`, `cargo test --locked -p honkbox-server --test svg_resolution --test svg_rejections --test svg_safety --test image_ops --test jobs`, `cargo clippy --locked -p honkbox-api-types -p honkbox-server --all-targets -- -D warnings` (note: `write_ops_bundle_with_masters` cognitive-complexity counter rose +3).
 
 
+## Verified (2026-12-18, lane/wave3-2026-12-18)
+
+Nesting-depth cap (the previously missing cap): `SvgLimits.max_depth` + named `SvgError::TooDeep { limit, found }`. Scan enforces on `Start` (increment then check), on `End` (decrement), and on `Empty`/self-closing (checked at current depth+1 without inflating depth afterwards, so sibling leaves do not accumulate). Malformed XML keeps its existing `Invalid` precedence. Production default `SVG_FALLBACK_MAX_DEPTH = 256` (`image_ops_limits.rs`, registry row carries no depth budget so it always applies): admits every repo fixture (16 `.svg` files measured, max depth 6) and realistic editor exports (well under ~30) while rejecting pathological nesting; chosen over the recon-suggested 128 for headroom above editor exports.
+
+Gates actually run (worktree `lane/wave3-2026-12-18`, `flock /tmp/honkbox/cargo.lock`, `CARGO_TARGET_DIR=/tmp/honkbox/cargo`, `--locked`):
+
+- `cargo test --locked -p honkbox-server --test svg_safety --test svg_rejections --test svg_resolution`: EXIT 0 (svg_safety 24 passed/0 failed; svg_rejections 687 passed/0 failed/1 ignored; svg_resolution 683 passed/0 failed/1 ignored). New coverage: at-cap accepted, one-past-cap `TooDeep` for both start tags and self-closing children, sibling self-closing leaves not over-counted, HTTP 400 `invalid_image_op_inputs` naming the depth limit.
+- `cargo test --locked -p honkbox-server --test image_ops`: EXIT 0 (710 passed/0 failed/1 ignored).
+- `cargo fmt -p honkbox-server -- --check`: EXIT 0. `cargo fmt --all -- --check`: EXIT 0.
+
+Still unmet: `Status` left `in-progress` deliberately (light gates only in this lane; `cargo test -p honkbox-api-types`, `--test jobs`, and clippy from the 2026-12-16 block remain unrun here). Sibling branch `feat/dev-items-6-2026-12-18` also edits this ticket — landing conflict risk on append.
 ## Verified (2026-12-18, tree/lane-codegen2-2026-12-18)
 
 - `resolution` DTO: `crates/api-types/src/api/images.rs:520-525` (`pub struct ImageOpResolution { width, height }`) and `:592` (`pub resolution: Option<ImageOpResolution>`) - "Optional rasterization resolution for a vector (`svg`) input".

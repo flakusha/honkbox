@@ -31,8 +31,23 @@ fn limits() -> SvgLimits {
     SvgLimits {
         max_source_bytes: 4096,
         max_elements: 16,
+        max_depth: 4,
         max_pixels: 4096,
     }
+}
+
+/// A document nested `depth` open elements deep (including the root `<svg>`).
+fn nested_svg(depth: usize) -> String {
+    let mut source =
+        String::from("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\">");
+    for _ in 1..depth {
+        source.push_str("<g>");
+    }
+    for _ in 1..depth {
+        source.push_str("</g>");
+    }
+    source.push_str("</svg>");
+    source
 }
 
 /// A minimal valid SVG with the given viewport.
@@ -215,6 +230,56 @@ fn viewport_over_the_pixel_limit_is_rejected() {
             assert_eq!(found, 100_000_000);
         }
         other => panic!("expected RasterTooLarge, got {other:?}"),
+    }
+}
+
+/// A document exactly at the nesting-depth cap is accepted.
+#[test]
+fn document_at_the_depth_cap_is_accepted() {
+    let source = nested_svg(4);
+    svg::validate_svg(source.as_bytes(), &limits()).expect("depth at the cap is accepted");
+}
+
+/// One level past the nesting-depth cap is rejected by name.
+#[test]
+fn document_over_the_depth_cap_is_rejected() {
+    let source = nested_svg(5);
+    match svg::validate_svg(source.as_bytes(), &limits()) {
+        Err(SvgError::TooDeep { limit, found }) => {
+            assert_eq!(limit, 4);
+            assert_eq!(found, 5);
+        }
+        other => panic!("expected TooDeep, got {other:?}"),
+    }
+}
+
+/// Self-closing children at the depth cap do not inflate the depth count.
+#[test]
+fn self_closing_children_do_not_inflate_depth() {
+    let mut source = nested_svg(3);
+    let leaves = "<rect/>".repeat(8);
+    let at = source
+        .find("</g>")
+        .expect("the nested document has a closing tag");
+    source.insert_str(at, &leaves);
+    svg::validate_svg(source.as_bytes(), &limits())
+        .expect("self-closing children do not add nesting depth");
+}
+
+/// A self-closing child one level past the cap is rejected by name.
+#[test]
+fn self_closing_child_over_the_depth_cap_is_rejected() {
+    let mut source = nested_svg(4);
+    let at = source
+        .find("</g>")
+        .expect("the nested document has a closing tag");
+    source.insert_str(at, "<rect/>");
+    match svg::validate_svg(source.as_bytes(), &limits()) {
+        Err(SvgError::TooDeep { limit, found }) => {
+            assert_eq!(limit, 4);
+            assert_eq!(found, 5);
+        }
+        other => panic!("expected TooDeep, got {other:?}"),
     }
 }
 
