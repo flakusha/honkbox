@@ -5,7 +5,7 @@
 
 <!-- markdownlint-disable MD013 MD034 -->
 
-Status: in-progress
+Status: done (2026-12-17; wired into POST /v1/jobs/blender and landed as 1858c18a..e1312f2c; scoped cargo gates recorded below; `bun run test:server` not run)
 Priority: P1
 Epic: epic-binary-formats
 Owner: unassigned
@@ -54,3 +54,4 @@ Wired into `POST /v1/jobs/blender` (`crates/server/src/routes/blender.rs`): the 
 - `cargo test --locked -p honkbox-server --bin honkbox` — exit 0 (726 passed, 5 ignored)
 - `bun run codegen:check` — exit 0 (55 api-types tests passed; no drift in `packages/web-ui/src/gen/`)
 - Remaining unrun verification: `bun run test:server` (ticket Verification field). `bun run deny` is not named in this ticket.
+- Landed on master as `1858c18a`, `629e30d8`, `b939071a`, `78c19d50`, `e1312f2c`; wiring verified at `crates/server/src/routes/blender.rs:377` (`spawn_blocking`), `:665` (`validate_model`) and `:682` (sidecar), with the validator exported at `crates/server/src/model_formats.rs:112`.

@@ -5,7 +5,7 @@
 
 <!-- markdownlint-disable MD013 MD034 -->
 
-Status: proposed
+Status: done (2026-12-17; landed as 8b51f1d4 with clippy follow-ups 40c594c0/1cb71345; all acceptance boxes verified from code and tests; scoped cargo gates not run in this reconciliation lane)
 Priority: P2
 Epic: epic-binary-formats
 Owner: unassigned
@@ -30,13 +30,21 @@ unmeasured; the ticket must name the measurement rather than assert a number.
 
 ## Acceptance criteria
 
-- [ ] A loose model file gets a `<file>.sha256.json` sidecar at admission.
-- [ ] The admission hash is always streamed with a bounded buffer (a fixture proves no whole-file read).
-- [ ] A publisher-declared digest mismatch fails closed with a named code.
-- [ ] An operator-placed mismatch sets `checksum_state: "mismatch"`, refuses the inference path and keeps the bytes.
-- [ ] Repair is never automatic.
-- [ ] Hash throughput and second-pass cost are named as **measurements to run**, not asserted.
+- [x] A loose model file gets a `<file>.sha256.json` sidecar at admission.
+- [x] The admission hash is always streamed with a bounded buffer (a fixture proves no whole-file read).
+- [x] A publisher-declared digest mismatch fails closed with a named code.
+- [x] An operator-placed mismatch sets `checksum_state: "mismatch"`, refuses the inference path and keeps the bytes.
+- [x] Repair is never automatic.
+- [x] Hash throughput and second-pass cost are named as **measurements to run**, not asserted.
 
 ## Non-goals
 
 - No BLAKE3 second digest (OD-09), no automatic repair or deletion, no cross-store dedup ledger.
+
+## Verified
+
+- `crates/registry/src/artifact_meta.rs:28-34` sidecar suffix, named `checksum_mismatch` code and the fixed 1 MiB `HASH_BUF`; `:227-273` `admit` streams the hash, reuses stamp-matching sidecars, fails closed on a publisher-declared mismatch (marks `checksum_state: "mismatch"`, keeps the bytes) and never repairs automatically.
+- `crates/registry/src/lib.rs:774` calls `artifact_meta::admit` for every loose model file the scan admits.
+- Refusal gates on `ChecksumState::Mismatch`: `crates/server/src/routes/chat_prep.rs:385`, `chat.rs:97`, `openai_chat.rs:85`, `embeddings.rs:69`, `audio_speech.rs:116`.
+- Tests: `crates/registry/src/artifact_meta/tests.rs:194` sidecar written at admission, `:222` bounded streamed hash, `:267` publisher mismatch fails closed and marks mismatch; `crates/server/src/routes/tests_bindings.rs:203` mismatch refuses the inference path (CONFLICT), keeps the bytes and is never auto-repaired.
+- Landed on master as `8b51f1d4` (clippy follow-ups `40c594c0`, `1cb71345`).

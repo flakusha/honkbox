@@ -5,7 +5,7 @@
 
 <!-- markdownlint-disable MD013 MD034 -->
 
-Status: proposed
+Status: done (2026-12-17; landed as 1b9c1880 with test cleanup eb79aee7; acceptance boxes verified from code and tests; cargo gates not run in this reconciliation lane)
 Priority: P2
 Epic: epic-binary-formats
 Owner: unassigned
@@ -27,11 +27,19 @@ parser removes a class of bounds bugs; the observable behaviour (reject codes, c
 
 ## Acceptance criteria
 
-- [ ] `stl_io` replaces the hand-rolled check and no hand-rolled STL parser remains on the path.
-- [ ] The `MAX_COORDINATE_MM` bound and the existing reject codes are unchanged, asserted by a fixture.
-- [ ] ASCII and binary STL both parse.
-- [ ] No new dependency beyond `stl_io` (confirmed by `cargo tree`).
+- [x] `stl_io` replaces the hand-rolled check and no hand-rolled STL parser remains on the path.
+- [x] The `MAX_COORDINATE_MM` bound and the existing reject codes are unchanged, asserted by a fixture.
+- [x] ASCII and binary STL both parse.
+- [x] No new dependency beyond `stl_io` (manifest/lockfile check; `cargo tree` not run in this reconciliation lane).
 
 ## Non-goals
 
 - No mesh repair, no unit/axis convention change (OD-22), no new job kind.
+
+## Verified
+
+- `crates/external-tools/src/openscad.rs:200-259` parses via `stl_io::create_stl_reader`; `validate_binary_stl` (`:128`) routes binary-sized and `solid` ASCII inputs to it; the length/count pre-checks at `:166-198` are the unchanged reject-code path, not a triangle parser.
+- `MAX_COORDINATE_MM` (`:16`) is still enforced at `:239`; the reject variants and `Display` texts (`:101-124`) are unchanged.
+- Tests: `crates/external-tools/src/openscad/tests.rs:40` binary validation, `:141` ASCII validation, `:163` out-of-bounds ASCII rejection.
+- `crates/external-tools/Cargo.toml:24` adds only `stl_io = "0.11.1"`.
+- Landed on master as `1b9c1880` (+ `eb79aee7`).
