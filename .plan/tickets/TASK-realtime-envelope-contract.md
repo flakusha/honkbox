@@ -1,6 +1,17 @@
 # TASK: Transport-agnostic realtime envelope contract
 
-Status: in-progress
+Status: done (2026-12-18)
+
+- Verified 2026-12-18 (lane plan-scout-impl): `cargo test --locked -p
+  honkbox-server --test realtime_envelopes` EXIT 0 (server target set: 685
+  passed / 0 failed / 1 ignored, incl. `sse_stream_emits_documented_envelopes`,
+  `ws_route_emits_identical_payloads_to_sse`,
+  `capabilities_advertises_realtime_carriers`); `bun run codegen:check` EXIT 0
+  (openapi covers all 98 mounted routes, zero `packages/web-ui/src/gen/` drift
+  — the stale-until-run risk did not materialize); `bunx markdownlint-cli2
+  docs/guide/realtime-envelopes.md` EXIT 0 after wrapping the one over-length
+  line.
+
 Priority: P2
 Epic: epic-full-ai-cycle
 Owner: decision-lane
@@ -34,22 +45,22 @@ Resources: none (doc + contract test only).
 New endpoints, queue-semantics changes, binary/audio payload design (text
 JSON only in v1; OpenAI-Realtime-style event lifecycle if voice ever needs it).
 
-
 ## Outcome
 
-Written, UNVERIFIED (no build/test by operator order). `POST
+Written and VERIFIED (2026-12-18, lane plan-scout-impl). `POST
 /v1/chat/stream` token-delta / `[DONE]` / error frames, `GET /v1/events`
 transition + `events_dropped` frames, and `features.realtime` are pinned
 as DTOs (`crates/api-types/src/api/realtime.rs`), spec
 (`docs/guide/realtime-envelopes.md`), and parity test
 (`crates/server/tests/realtime_envelopes.rs`: wire-shape pins, SSE
 envelope test, SSE==WS payload-equality test, capability-flag test).
-Finalization: `cargo test --locked -p honkbox-server --test
-realtime_envelopes`, `bun run codegen:check` (regenerates
-`packages/web-ui/src/gen/` from the five new `export_ts` decls —
-checked-in bindings are stale until run), `bunx markdownlint-cli2`
-on the new doc. Risks: TS `gen/` drift until the verifier runs the
-export test; WS==SSE equality rests on the adapter forwarding payloads
-verbatim (no separate WS framing logic exists to drift).
+Finalization gates all green 2026-12-18: `cargo test --locked -p
+honkbox-server --test realtime_envelopes` (EXIT 0, shared
+`/tmp/cargo-honkbox` target), `bun run codegen:check` (EXIT 0; checked-in
+bindings already matched the `export_ts` decls, worktree clean after the
+run), `bunx markdownlint-cli2` on the doc (EXIT 0 after wrapping one
+over-length line). Residual note: WS==SSE equality rests on the adapter
+forwarding payloads verbatim (no separate WS framing logic exists to
+drift).
 
 git issue: 2475645
