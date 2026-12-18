@@ -29,6 +29,13 @@ pub(crate) mod asset_packs;
 pub(crate) mod license_gate;
 #[path = "licenses.rs"]
 pub(crate) mod licenses;
+// Fixture-licence allowlist (TASK-fixture-license-allowlist): declared next
+// to `licenses` so the existing gate and the fixture harness reach it
+// through the catalog module. Only tests consume it until OD-16 names the
+// corpus sources, hence the dead-code allowance.
+#[allow(dead_code)]
+#[path = "license_allowlist.rs"]
+pub(crate) mod license_allowlist;
 
 /// Checked-in curated asset-pack manifest (kept separate from the model
 /// array so existing `catalog.json` consumers keep their array shape).

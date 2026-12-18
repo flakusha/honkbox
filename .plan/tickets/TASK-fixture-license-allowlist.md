@@ -5,7 +5,7 @@
 
 <!-- markdownlint-disable MD013 MD034 -->
 
-Status: in-progress
+Status: in-progress (module wired into the server crate; the ticket's listed verification commands are outstanding)
 Priority: P1
 Epic: epic-model-feedback
 Owner: unassigned
@@ -43,6 +43,8 @@ mechanism ships, the list does not, until that is answered.
 - `rustfmt --edition 2024 --check crates/server/tests/license_allowlist.rs` — EXIT 0.
 - `cargo test --locked -p honkbox-server --test license_allowlist` — EXIT 0 (recorded earlier in this lane): `11 passed; 0 failed` (the three D3 tests `allowlist_file_exists_and_admits_nothing`, `every_fixture_record_carries_source_license_and_attribution` and `nc_fixture_is_refused_by_the_existing_gate` plus the 8 in-transitive `catalog::tests` cases). Earlier attempts hit environment failures (`/tmp` ENOSPC at 100%, `Bus error` in `ld`); no `cargo clean` was run, and the only extra target dir used was the throwaway `/home/flak/cargo-d3` (since removed). D1's flate2 dep-graph move was reverted in this finisher pass; Cargo.toml has flate2 in `[dev-dependencies]` only.
 
+- 2026-12-18 wiring pass: `rustfmt --edition 2024 --check crates/server/src/license_allowlist.rs crates/server/src/catalog.rs crates/server/tests/license_allowlist.rs` EXIT 0; `CARGO_TARGET_DIR=/tmp/cargo-honkbox cargo test --locked --manifest-path crates/server/Cargo.toml -p honkbox-server --test license_allowlist` EXIT 0 (12 passed; 0 failed). The ticket's listed commands (`cargo test --locked -p honkbox-server --bin honkbox fixtures`, `bun run test:server`, `bun run deny`) were NOT run in this lane.
+
 ## Delivered
 
 - `crates/server/src/license_allowlist.rs` (NEW): the allowlist + per-fixture record schema.
@@ -64,12 +66,13 @@ mechanism ships, the list does not, until that is answered.
 
 ## Scope boundaries (honest)
 
-- **No shared file was touched.** `crates/server/src/catalog.rs`, `main.rs` and `routes.rs` are unchanged:
-  `mod license_allowlist;` was deliberately **not** added, per the lane's ownership rules. The new module is
-  reached only from `crates/server/tests/license_allowlist.rs` via
-  `#[path = "../src/license_allowlist.rs"]`, so it is currently compiled only by that test target, not by the
-  server binary. Wiring it into the server crate (a `mod` declaration next to `mod licenses;` in
-  `catalog.rs`) is the follow-up step and is **not** done here.
+- **Wired through `catalog.rs` only.** `crates/server/src/catalog.rs` now declares
+  `#[allow(dead_code)] #[path = "license_allowlist.rs"] pub(crate) mod license_allowlist;` next to
+  `mod licenses;`; `main.rs` and `routes.rs` are unchanged and the catalog's public surface is stable.
+  `crates/server/tests/license_allowlist.rs` no longer carries its own `#[path]` include of the module: it
+  reaches it through the `catalog` module it already includes by `#[path]`, so the module is compiled once
+  per target instead of twice. `dead_code` is allowed because only tests consume the API until OD-16 names
+  the corpus sources.
 - The NC fixture record names a `https://example.invalid/…` source URL: the corpus does not exist, so no real
   source is invented. No admitted licence id is listed for the same reason (OD-16 open).
 - No api-types change, no new dependency, no `Cargo.toml` / `Cargo.lock` edit.

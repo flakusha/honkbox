@@ -5,13 +5,10 @@
 //! present-but-empty: no source is admitted and none is invented. An empty
 //! admitted list admits nothing (fail closed).
 //!
-//! Wiring boundary: this module is not declared in `main.rs` / `routes.rs` /
-//! `catalog.rs` — those are shared files this lane may not touch. It is
-//! reached from `crates/server/tests/license_allowlist.rs` via
-//! `#[path = "../src/license_allowlist.rs"]`. When it lands in the server
-//! crate, `mod license_allowlist;` goes next to `mod licenses;` in
-//! `catalog.rs`, and fixture admission reuses the existing
-//! `crate::catalog::license_gate` refusal codes.
+//! Wiring: declared by `catalog.rs` next to `licenses`, so the server crate
+//! and every `#[path]` harness that includes the catalog compile it once.
+//! Fixture admission reuses the existing `crate::catalog::license_gate`
+//! refusal codes.
 
 use std::fmt;
 use std::path::Path;

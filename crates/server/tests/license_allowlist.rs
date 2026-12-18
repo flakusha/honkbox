@@ -6,16 +6,12 @@
 //! the corpus does not exist yet (OD-16), so no admitted source is invented
 //! here; the code handles the empty case (an empty list admits nothing).
 //!
-//! The new module is reached by `#[path]`, not by a `mod` declaration in a
-//! shared file: `catalog.rs` / `main.rs` / `routes.rs` are not touched by
-//! this lane.
+//! The allowlist module is declared by `catalog.rs` (included here by
+//! `#[path]`), so it is compiled once, through the catalog module.
 
 #[allow(dead_code)]
 #[path = "../src/catalog.rs"]
 mod catalog;
-#[allow(dead_code)]
-#[path = "../src/license_allowlist.rs"]
-mod license_allowlist;
 // Only the three resolved license knobs are in scope; config parsing and GC
 // constants have their own tests and would pull unrelated server modules here.
 #[allow(dead_code)]
@@ -40,8 +36,8 @@ mod config {
 
 use std::path::{Path, PathBuf};
 
+use catalog::license_allowlist::{FixtureLicenseRecord, LicenseAllowlist};
 use catalog::license_gate::{LicenseRefusal, check};
-use license_allowlist::{FixtureLicenseRecord, LicenseAllowlist};
 
 fn fixtures_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/licenses")
