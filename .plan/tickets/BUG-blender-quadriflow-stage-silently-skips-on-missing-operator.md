@@ -3,7 +3,7 @@
 
 # BUG: Blender QuadriFlow stage silently skips on missing operator
 
-**Status:** In Progress
+**Status:** Done
 **Priority:** high
 **Effort:** Medium
 **Epic:** epic-blender-assets
@@ -19,7 +19,12 @@ The Blender asset recipe is the single owner of stage execution. Correct the ope
 
 **Acceptance Criteria:**
 
-- [ ] Recipe invokes `bpy.ops.object.quadriflow_remesh(target_faces=…)` on the object the recipe stage already prepared; the operator takes only `target_faces` (no seed, mode or selection kwargs — corrected 2026-12-17 to the shipped contract).
-- [ ] A missing operator, an operator exception, a non-`FINISHED` result set or a `None` result on a required stage raises a hard `RecipeError`; the wrapper cannot convert that failure into a successful warning.
-- [ ] Fake-`bpy` regression proves the correct operator call and hard-fails when the operator is absent.
-- [ ] Targeted external-tools tests and formatting pass without requiring a live Blender install.
+- [x] Recipe invokes `bpy.ops.object.quadriflow_remesh(target_faces=…)` on the object the recipe stage already prepared; the operator takes only `target_faces` (no seed, mode or selection kwargs — corrected 2026-12-17 to the shipped contract).
+- [x] A missing operator, an operator exception, a non-`FINISHED` result set or a `None` result on a required stage raises a hard `RecipeError`; the wrapper cannot convert that failure into a successful warning.
+- [x] Fake-`bpy` regression proves the correct operator call and hard-fails when the operator is absent.
+- [x] Targeted external-tools tests and formatting pass without requiring a live Blender install.
+
+## Verified (2026-12-18)
+
+- `cargo test --locked -p honkbox-external-tools --test blender_quadriflow` — EXIT 0 (1 passed; fake-`bpy` harness covers success/default/missing/raises/cancelled/none, no live Blender).
+- `rustfmt --edition 2024 --check crates/external-tools/tests/blender_quadriflow.rs crates/external-tools/src/blender_assets.rs crates/external-tools/src/blender_assets/tests.rs` — EXIT 0.

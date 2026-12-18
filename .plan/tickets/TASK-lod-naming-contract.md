@@ -22,7 +22,7 @@ An engine importer can order LODs from the manifest alone; renamed files fail
 validation with a named error.
 ## Outcome
 
-written, UNVERIFIED (no build/test by operator order 2026-12-05). Only `rustfmt --edition 2024` ran; no cargo, no bun. `Status` is `in-progress`; the boxes above stay unticked until the finalization commands below pass.
+written 2026-12-05, originally UNVERIFIED by operator order. Focused unit tests pass 2026-12-18 (see `Verified (2026-12-18)`); `Status` stays `in-progress` until the remaining finalization gates below pass.
 
 ### The contract (what `crates/external-tools/src/lod.rs` owns)
 
@@ -31,16 +31,21 @@ written, UNVERIFIED (no build/test by operator order 2026-12-05). Only `rustfmt 
 - Validation (`validate`, pure: no fs/network/clock): one shared base and container, indices exactly `0..n` (gaps and duplicates are one `level_gap`), lowercase-hex source hash identical on every level, identical material slot vectors, non-increasing triangle counts down the ladder, LOD0 carries no decimation, present decimation records are well-formed. Every rejection is a named `LodError { code, field }`. Success returns levels ordered ascending with a sha256 digest over the canonical JSON bytes, so input declaration order never affects the manifest.
 - No `docs/` contract page: the ticket names none, so none was added.
 
-### Tests written, not run
+### Tests written
 
 `crates/external-tools/src/lod/tests.rs`: name round-trips (incl. separator-in-base), deterministic ordering + digest across shuffled input, renamed/mixed-base/mixed-container failures, gaps/duplicates/empty/version, triangle growth vs non-increasing acceptance, slot/source/hash-shape mismatch, decimation rules (redundant on LOD0, honest-absent allowed, malformed rejected).
 
 ### Known risks
 
-1. Nothing was compiled.
+1. 2026-12-18: compiled and focused unit tests pass; clippy and `bun run test:server` remain owed.
 2. No HTTP route or DTO was added, so no `bun run codegen` is owed; engine importers read the manifest fragment directly.
 3. `sha256_hex` duplicates the three-line helper already in `scene_spec.rs` / `blender_assets.rs` / `texture_postprocess.rs` rather than sharing it: the crate has no shared-util module and each copy is four lines.
 
 ### Finalization, in order
 
 `bun scripts/vendor-patches.ts sync`; `cargo test --locked -p honkbox-external-tools lod`; `cargo clippy --locked -p honkbox-external-tools --all-targets -- -D warnings`; `bun run test:server`.
+
+## Verified (2026-12-18)
+
+- `cargo test --locked -p honkbox-external-tools lod` — EXIT 0 (7 passed, 256 filtered out).
+- Still owed before `Status: done`: `cargo clippy --locked -p honkbox-external-tools --all-targets -- -D warnings` and `bun run test:server` (not run in this light-gate lane).

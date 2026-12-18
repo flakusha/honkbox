@@ -3,8 +3,11 @@
 
 use std::fs::Permissions;
 use std::os::unix::fs::PermissionsExt;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::*;
+
+static NEXT: AtomicU64 = AtomicU64::new(0);
 
 /// A tiny fake executable in a fresh temp dir; returns its path.
 fn fake_binary(body: &str) -> PathBuf {
@@ -12,7 +15,11 @@ fn fake_binary(body: &str) -> PathBuf {
         .expect("tmp bucket")
         .join(format!("sidecar-pin-test-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("temp dir");
-    let path = dir.join(format!("tool-{:x}", sha_fingerprint(body)));
+    let path = dir.join(format!(
+        "tool-{:x}-{}",
+        sha_fingerprint(body),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
     std::fs::write(&path, body).expect("write fake binary");
     std::fs::set_permissions(&path, Permissions::from_mode(0o755)).expect("chmod");
     path

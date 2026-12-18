@@ -71,3 +71,11 @@ version-independent recipe pins, and the opt-in live-Blender fixtures cover a re
   `No space left on device (os error 28)` after the server build filled zram `/tmp` to 100% (this lane makes
   no api-types change, so no gen drift exists). Both gates are owed on a disk-backed target dir; Status
   stays in-progress for that reason.
+
+## Focused re-check (2026-12-18)
+
+- `cargo test --locked -p honkbox-external-tools blender_assets` — EXIT 0 (19 passed, 2 ignored; includes
+  the per-map view-settings, result-without-view lineage, recipe-bake-pass drift, and pre-flight rejection
+  tests).
+- Still owed, not run in this light-gate lane: `cargo test --locked -p honkbox-server --test blender_jobs`,
+  `bun run test:server`, `bun run codegen:check`. Status remains in-progress until those pass.
