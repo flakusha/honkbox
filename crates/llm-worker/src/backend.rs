@@ -706,6 +706,36 @@ impl std::fmt::Debug for LlamaCppLlm {
     }
 }
 
+/// CPU-only model-load params: `n_gpu_layers=0` alone is not CPU-only
+/// upstream (the default layer split still allocates on the GPU device
+/// and reproduces the load crash); `NONE` + `main_gpu < 0` is the only
+/// selection that clears the device list. Shared by the probe-denied
+/// path and the `bad_alloc` retry in `load_inner`.
+fn cpu_model_params(load_mtp: bool) -> LlamaModelParams {
+    #[cfg(not(feature = "spec-decode"))]
+    let _ = load_mtp;
+    let params = LlamaModelParams::default()
+        .with_n_gpu_layers(0)
+        .with_main_gpu(-1)
+        .with_split_mode(llama_cpp_4::model::params::LlamaSplitMode::None);
+    #[cfg(feature = "spec-decode")]
+    let params = params.with_load_mtp(load_mtp);
+    params
+}
+
+/// Probe-child load (see [`super::probe`]): the real GPU load with NO
+/// probe gate — this process IS the probe, so a loader crash here is
+/// the contained signal the parent decides on. The pipeline (model +
+/// backend guard) is dropped — full unload — before returning.
+pub(crate) fn probe_load(model_path: &Path, n_gpu_layers: u32) -> Result<(), LlmError> {
+    let opts = LlmOptions {
+        n_gpu_layers,
+        ..LlmOptions::default()
+    };
+    let _pipeline = LlamaCppLlm::load_inner(model_path, &opts, false)?;
+    Ok(())
+}
+
 impl LlamaCppLlm {
     /// Load a GGUF file. Checks the path first so a missing file never
     /// initializes the process-global backend.
@@ -714,8 +744,32 @@ impl LlamaCppLlm {
     ///
     /// Returns [`LlmError::Load`] when the file is missing or llama.cpp
     /// refuses it.
-    #[allow(clippy::too_many_lines)]
     pub fn load(model_path: &Path, opts: &LlmOptions) -> Result<Self, LlmError> {
+        // P1 gate (process-isolated load): never attempt an in-process
+        // GPU load unless the isolated child probe allowed this exact
+        // model/config earlier in this process lifetime (cached). A
+        // denied probe goes straight to the honest CPU selection.
+        // The fail-fast existence checks run BEFORE the probe: a load
+        // already doomed by a missing model/mmproj must not spawn a
+        // child (and under `cargo test` the child would be the test
+        // harness itself — spawning it recursively re-runs the suite).
+        let probeable =
+            model_path.is_file() && opts.mmproj_path.as_ref().is_none_or(|path| path.is_file());
+        let gpu_denied = probeable
+            && opts.n_gpu_layers > 0
+            && matches!(
+                super::probe::gpu_load_allowed(model_path, opts.n_gpu_layers),
+                super::probe::ProbeOutcome::Denied(_)
+            );
+        Self::load_inner(model_path, opts, gpu_denied)
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn load_inner(
+        model_path: &Path,
+        opts: &LlmOptions,
+        gpu_denied: bool,
+    ) -> Result<Self, LlmError> {
         if !model_path.is_file() {
             return Err(LlmError::Load(format!(
                 "model file not found: {}",
@@ -738,7 +792,7 @@ impl LlamaCppLlm {
         if std::env::var_os("HONKBOX_LLAMA_LOG").is_none() {
             backend.void_logs();
         }
-        let mut n_gpu_layers = opts.n_gpu_layers;
+        let mut n_gpu_layers = if gpu_denied { 0 } else { opts.n_gpu_layers };
         let params = LlamaModelParams::default().with_n_gpu_layers(n_gpu_layers);
         // Speculative decoding (TASK-llm-speculative-model-draft): load the
         // model's built-in MTP head whenever a spec session could use it
@@ -751,43 +805,50 @@ impl LlamaCppLlm {
         // every GGUF on the GPU path while CPU loads the same bytes. Retry
         // ONCE on CPU (n_gpu_layers=0), loudly — never silent, never a lie
         // about which backend served the session (see cpu_fallback/backend_id).
-        let (model, mut cpu_fallback) = match LlamaModel::load_from_file(
-            &backend, model_path, &params,
-        ) {
-            Ok(model) => (model, false),
-            Err(e)
-                if matches!(e, llama_cpp_4::LlamaModelLoadError::NullResult)
-                    && n_gpu_layers > 0 =>
-            {
-                tracing::warn!(
-                    "llama model load {} failed: {e:?}; falling back to CPU (n_gpu_layers=0)",
-                    model_path.display()
-                );
-                n_gpu_layers = 0;
-                // n_gpu_layers=0 alone is not CPU-only upstream (default
-                // LAYER split still allocates on the GPU device and
-                // reproduces the bad_alloc); NONE + main_gpu<0 is the
-                // only selection that clears the device list.
-                let cpu_params = LlamaModelParams::default()
-                    .with_n_gpu_layers(0)
-                    .with_main_gpu(-1)
-                    .with_split_mode(llama_cpp_4::model::params::LlamaSplitMode::None);
-                #[cfg(feature = "spec-decode")]
-                let cpu_params = cpu_params.with_load_mtp(opts.spec_decode.is_some());
-                let model = LlamaModel::load_from_file(&backend, model_path, &cpu_params)
+        let (model, mut cpu_fallback) = if gpu_denied {
+            // Probe-denied: straight to the CPU-only selection (the same
+            // params the bad_alloc retry below uses), honestly labelled.
+            let cpu_params = cpu_model_params(opts.spec_decode.is_some());
+            let model =
+                LlamaModel::load_from_file(&backend, model_path, &cpu_params).map_err(|e| {
+                    LlmError::Load(format!(
+                        "CPU load after probe denial {} failed: {e:?}",
+                        model_path.display()
+                    ))
+                })?;
+            (model, true)
+        } else {
+            match LlamaModel::load_from_file(&backend, model_path, &params) {
+                Ok(model) => (model, false),
+                Err(e)
+                    if matches!(e, llama_cpp_4::LlamaModelLoadError::NullResult)
+                        && n_gpu_layers > 0 =>
+                {
+                    tracing::warn!(
+                        "llama model load {} failed: {e:?}; falling back to CPU (n_gpu_layers=0)",
+                        model_path.display()
+                    );
+                    n_gpu_layers = 0;
+                    // n_gpu_layers=0 alone is not CPU-only upstream (default
+                    // LAYER split still allocates on the GPU device and
+                    // reproduces the bad_alloc); NONE + main_gpu<0 is the
+                    // only selection that clears the device list.
+                    let cpu_params = cpu_model_params(opts.spec_decode.is_some());
+                    let model = LlamaModel::load_from_file(&backend, model_path, &cpu_params)
                     .map_err(|cpu_e| {
                         LlmError::Load(format!(
                             "load {} failed: {e:?}; CPU fallback (n_gpu_layers=0) also failed: {cpu_e:?}",
                             model_path.display()
                         ))
                     })?;
-                (model, true)
-            }
-            Err(e) => {
-                return Err(LlmError::Load(format!(
-                    "load {} failed: {e:?}",
-                    model_path.display()
-                )));
+                    (model, true)
+                }
+                Err(e) => {
+                    return Err(LlmError::Load(format!(
+                        "load {} failed: {e:?}",
+                        model_path.display()
+                    )));
+                }
             }
         };
         // Operator hid Vulkan entirely (GGML_VK_VISIBLE_DEVICES=): the load

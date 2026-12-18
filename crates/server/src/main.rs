@@ -561,6 +561,12 @@ fn build_swap_manager(
 
 #[tokio::main]
 async fn main() {
+    // P1 probe child (env-triggered, before clap/env-file/serve): this
+    // process exists only to attempt one real GPU load in isolation so a
+    // loader SIGSEGV cannot kill a serving process. Exit code is the verdict.
+    if honkbox_llm_worker::probe::probe_child_requested() {
+        std::process::exit(honkbox_llm_worker::probe::run_probe_child());
+    }
     let matches = top_level_command().get_matches();
     let Cli {
         command,

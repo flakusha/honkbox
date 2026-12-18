@@ -7,6 +7,7 @@ pub mod kv_spill;
 pub mod load_plan;
 pub mod moe_tier;
 pub mod prefix_kv;
+pub mod probe;
 pub mod spec_decode;
 pub mod speculative;
 
