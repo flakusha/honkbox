@@ -49,6 +49,60 @@ export function parseBuildProfile(value: string): BuildProfile {
   throw new Error(`install: --profile must be one of ${names} (got ${value})`);
 }
 
+/** ort consumers are off `download-binaries` (2026-12-17), so a `release`
+ * build links only when ORT_LIB_PATH/ORT_LIB_LOCATION is set directly, or
+ * HONKBOX_ORT_LINK_SOURCE names a pinned/system prefix that the
+ * native-lib-source gate validates and turns into ORT_LIB_PATH. */
+export function withOrtLinkSource(
+  profile: BuildProfile,
+  env: NodeJS.ProcessEnv,
+  cargoArgs: string[],
+): string[] {
+  if (!BUILD_PROFILES[profile].features.includes("release")) return cargoArgs;
+  if (env.ORT_LIB_PATH?.trim() || env.ORT_LIB_LOCATION?.trim()) return cargoArgs;
+  const source = env.HONKBOX_ORT_LINK_SOURCE?.trim();
+  if (source && source !== "vendor") {
+    const prefix = source.startsWith("pinned:")
+      ? source.slice("pinned:".length)
+      : source.startsWith("system:")
+      ? source.slice("system:".length)
+      : null;
+    let kind: string | undefined;
+    if (prefix) {
+      try {
+        kind = readFileSync(join(prefix, "honkbox-lib-identity.toml"), "utf8").match(
+          /^kind\s*=\s*(\S+)/m,
+        )?.[1];
+      } catch {
+        kind = undefined; // the gate reports unreadable/invalid prefixes
+      }
+    }
+    if (kind === "shared") {
+      throw new Error(
+        "install: shared ONNX Runtime prefixes are unsupported for install:local "
+          + "(no rpath or sidecar .so is installed, so the binary would not start): use a static prefix",
+      );
+    }
+    return [
+      "cargo",
+      "run",
+      "--quiet",
+      "--manifest-path",
+      "tools/native-lib-source/Cargo.toml",
+      "--",
+      "ort",
+      "--",
+      ...cargoArgs,
+    ];
+  }
+  throw new Error(
+    "install: no ONNX Runtime link source for the ort consumers in the `release` feature set "
+      + "(ort download-binaries is off by design): set ORT_LIB_PATH=<prefix>/lib (or ORT_LIB_LOCATION), "
+      + "or HONKBOX_ORT_LINK_SOURCE=pinned:<absolute-prefix>|system:<prefix> pointing at a validated "
+      + "ONNX Runtime prefix (see tools/native-lib-source)",
+  );
+}
+
 const COPY_MARKER = ".honkbox-link-copy";
 
 export interface Layout {
@@ -265,6 +319,7 @@ export async function buildServer(
   root: string = ROOT,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<void> {
+  withOrtLinkSource(profile, env, []); // preflight: fail before vendor/web builds
   const bun = process.execPath;
   await run([bun, "scripts/vendor-patches.ts", "sync"], root, env);
   await run([bun, "run", "build:web"], root, env);
@@ -294,7 +349,15 @@ export async function buildServer(
     buildEnv.RUSTFLAGS = base ? `${base} ${flag}` : flag;
   }
 
-  await run(cargoArgs, root, buildEnv);
+  if (BUILD_PROFILES[profile].features.includes("release") && process.platform === "linux") {
+    // Fat LTO bundles protobuf-lite objects from both audio-cpp-sys and the
+    // static ONNX Runtime into the final link (duplicate symbols); the
+    // linker keeps the first definition. See .tmp/intercom/lto-commit-ort.md.
+    const base = buildEnv.RUSTFLAGS?.trim();
+    const flag = "-Clink-arg=-Wl,--allow-multiple-definition";
+    buildEnv.RUSTFLAGS = base ? `${base} ${flag}` : flag;
+  }
+  await run(withOrtLinkSource(profile, env, cargoArgs), root, buildEnv);
 }
 
 /** Backward-compat alias (release profile). */

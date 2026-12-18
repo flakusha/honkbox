@@ -11,7 +11,13 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
-import { defaultLayout, installFiles, releaseBinary, uninstallFiles } from "./install";
+import {
+  defaultLayout,
+  installFiles,
+  releaseBinary,
+  uninstallFiles,
+  withOrtLinkSource,
+} from "./install";
 import type { Layout } from "./install";
 import { honkboxTmpRoot, tmpBucket } from "./lib/tmp-root";
 
@@ -142,9 +148,45 @@ test("uninstall removes a marker-managed copy", () => {
   expect(existsSync(layout.binary)).toBe(true);
 });
 
+test("ort link source: release profiles fail clearly without any prefix", () => {
+  expect(() => withOrtLinkSource("release-lto", {}, ["cargo"])).toThrow(
+    /ORT_LIB_PATH.*HONKBOX_ORT_LINK_SOURCE/s,
+  );
+  expect(() => withOrtLinkSource("release", { HONKBOX_ORT_LINK_SOURCE: "vendor" }, ["cargo"]))
+    .toThrow(/no ONNX Runtime link source/);
+});
+
+test("ort link source: direct env passes through, pinned prefix routes via gate", () => {
+  const args = ["cargo", "build"];
+  expect(withOrtLinkSource("release", { ORT_LIB_PATH: "/x/lib" }, args)).toBe(args);
+  expect(withOrtLinkSource("dev-opt", {}, args)).toBe(args);
+  expect(
+    withOrtLinkSource("release-lto", { HONKBOX_ORT_LINK_SOURCE: "pinned:/x" }, args),
+  ).toEqual([
+    "cargo",
+    "run",
+    "--quiet",
+    "--manifest-path",
+    "tools/native-lib-source/Cargo.toml",
+    "--",
+    "ort",
+    "--",
+    "cargo",
+    "build",
+  ]);
+});
 test("uninstall refuses an unmanaged regular file at the link path", () => {
   const { layout } = sandbox();
   mkdirSync(layout.bindir, { recursive: true });
   writeFileSync(layout.link, "unrelated");
   expect(() => uninstallFiles(layout)).toThrow(/not an installer-managed copy/);
+});
+
+test("ort link source: shared prefixes fail loud (static only)", () => {
+  const prefix = mkdtempSync(join(honkboxTmpRoot(), "ort-shared-"));
+  temps.push(prefix);
+  writeFileSync(join(prefix, "honkbox-lib-identity.toml"), "kind = shared\n");
+  expect(() =>
+    withOrtLinkSource("release-lto", { HONKBOX_ORT_LINK_SOURCE: `system:${prefix}` }, ["cargo"])
+  ).toThrow(/shared ONNX Runtime prefixes are unsupported/);
 });
