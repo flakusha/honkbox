@@ -45,7 +45,7 @@ pub struct KvPlan {
     pub context_capacity: usize,
     /// Optional causal window; must not exceed `context_capacity`.
     pub sliding_window: Option<usize>,
-    /// Stored element width. This f32 runtime supports exactly four bytes.
+    /// Stored element width: 2 (f16), 4 (f32), or 0 (q8_0 block-quantized, 34B/32 values).
     pub element_bytes: usize,
 }
 
@@ -206,6 +206,19 @@ fn require_element_bytes(value: usize, op: &str, layer: &str) -> Result<(), LlmE
     }
 }
 
+fn require_kv_element_bytes(value: usize, op: &str, layer: &str) -> Result<(), LlmError> {
+    if value == 0 || value == 2 || value == 4 {
+        Ok(())
+    } else {
+        Err(error(
+            op,
+            layer,
+            "element_bytes",
+            "must be 0 (q8_0), 2 (f16), or 4 (f32) for KV state",
+        ))
+    }
+}
+
 fn validate_kv(plan: &KvPlan) -> Result<(), LlmError> {
     let name = plan.name.as_str();
     for (field, value) in [
@@ -218,7 +231,7 @@ fn validate_kv(plan: &KvPlan) -> Result<(), LlmError> {
         nonzero(value, "plan", name, field)?;
         u32_shape(value, "plan", name, field)?;
     }
-    require_element_bytes(plan.element_bytes, "plan", name)?;
+    require_kv_element_bytes(plan.element_bytes, "plan", name)?;
     if !plan.query_heads.is_multiple_of(plan.kv_heads) {
         return Err(error(
             "plan",

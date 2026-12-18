@@ -502,3 +502,21 @@ fn qwen4_real_pipeline_prefill_and_decode() {
     println!("vram: not tracked per process; only transient MatMul uploads");
     println!("total {:?}", started.elapsed());
 }
+
+#[test]
+fn qwen4_load_options_default_host_expert_cache_budget_is_zero() {
+    let options = Qwen4LoadOptions::default();
+    assert_eq!(
+        options.host_expert_cache_bytes,
+        crate::llm::qwen4::moe_offload::DEFAULT_EXPERT_CACHE_BYTES
+    );
+    assert_eq!(options.host_expert_cache_bytes, 0);
+    assert!(!options.mtp);
+
+    let options = Qwen4LoadOptions {
+        host_expert_cache_bytes: 8 * 1024 * 1024,
+        mtp: true,
+    };
+    assert_eq!(options.host_expert_cache_bytes, 8 * 1024 * 1024);
+    assert!(options.mtp);
+}

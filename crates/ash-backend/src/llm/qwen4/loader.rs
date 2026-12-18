@@ -660,6 +660,7 @@ pub(super) fn ffn_layer(
     index: usize,
     geometry: &Qwen4Geometry,
     host_experts: bool,
+    expert_cache_budget_bytes: usize,
 ) -> Result<Qwen4FfnWeights, LlmError> {
     let hidden = geometry.hidden;
     let ffn = geometry.ffn_width;
@@ -687,7 +688,8 @@ pub(super) fn ffn_layer(
     )?;
     if host_experts {
         let host = super::moe_offload::HostExperts::open(path, map, &prefix, geometry, experts)
-            .map_err(|error| load_error(path, error))?;
+            .map_err(|error| load_error(path, error))?
+            .with_cache_budget(expert_cache_budget_bytes);
         return Ok(Qwen4FfnWeights::Moe(Qwen4MoeWeights {
             router,
             experts: Vec::new(),
@@ -909,7 +911,7 @@ fn ple_layer(
 /// `nextn` head tensors. The sidecar is present exactly when
 /// `blk.<layers>.nextn.eh_proj.weight` exists; `mtp.rope_theta` defaults to
 /// [`DEFAULT_MTP_ROPE_THETA`] (10M) when the file does not set it.
-fn mtp_layer(
+pub(super) fn mtp_layer(
     path: &Path,
     map: &GgufMap,
     geometry: &Qwen4Geometry,
@@ -961,7 +963,7 @@ fn mtp_layer(
             gdn_dims: None,
             attention: Some(attention_layer(path, map, index, geometry)?),
             indexer: Some(indexer_layer(path, map, index, geometry)?),
-            ffn: ffn_layer(path, map, index, geometry, false)?,
+            ffn: ffn_layer(path, map, index, geometry, false, 0)?,
             ple: None,
         },
         theta,
@@ -1109,7 +1111,7 @@ pub fn load(path: &Path) -> Result<Qwen4Model, LlmError> {
             indexer: qsa
                 .then(|| indexer_layer(path, &map, index, &geometry))
                 .transpose()?,
-            ffn: ffn_layer(path, &map, index, &geometry, false)?,
+            ffn: ffn_layer(path, &map, index, &geometry, false, 0)?,
             ple: match &ple_spec {
                 Some((layer, ple_geometry)) if *layer == index => {
                     Some(ple_layer(path, &map, index, &geometry, ple_geometry)?)
@@ -1157,6 +1159,26 @@ fn shared_expert(
     })
 }
 
+/// Options controlling Qwen4 lazy-load construction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Qwen4LoadOptions {
+    /// Dequantized host-expert cache budget in bytes. `0` disables caching
+    /// (default), preserving one-expert-at-a-time staging.
+    pub host_expert_cache_bytes: usize,
+    /// Materialize the MTP draft sidecar and enable MTP drafting for the
+    /// loaded pipeline. Default: false (draft-only weights stay unread).
+    pub mtp: bool,
+}
+
+impl Default for Qwen4LoadOptions {
+    fn default() -> Self {
+        Self {
+            host_expert_cache_bytes: super::moe_offload::DEFAULT_EXPERT_CACHE_BYTES,
+            mtp: false,
+        }
+    }
+}
+
 /// Load a Qwen4 checkpoint with layer-at-a-time residency: only the tensor
 /// tables, the shared tensors and one block at a time are in memory.
 ///
@@ -1165,9 +1187,28 @@ fn shared_expert(
 /// [`LlmError::Load`] for any metadata or shared-tensor rejection; block
 /// tensors are validated when the forward pass materializes them.
 pub fn load_lazy(path: &Path) -> Result<Qwen4Model, LlmError> {
-    let store = std::sync::Arc::new(super::lazy::Qwen4LazyStore::open(path)?);
+    load_lazy_with_options(path, Qwen4LoadOptions::default())
+}
+
+/// Load a Qwen4 checkpoint with layer-at-a-time residency and explicit load
+/// options (for example host-expert cache budget or MTP sidecar materialization).
+///
+/// # Errors
+///
+/// [`LlmError::Load`] for any metadata or shared-tensor rejection; block
+/// tensors are validated when the forward pass materializes them.
+pub fn load_lazy_with_options(
+    path: &Path,
+    options: Qwen4LoadOptions,
+) -> Result<Qwen4Model, LlmError> {
+    let store = std::sync::Arc::new(
+        super::lazy::Qwen4LazyStore::open_with_host_expert_cache_bytes(
+            path,
+            options.host_expert_cache_bytes,
+        )?,
+    );
     let geometry = *store.geometry();
-    let weights = std::sync::Arc::clone(&store).shared()?;
+    let weights = std::sync::Arc::clone(&store).shared(options.mtp)?;
     Ok(Qwen4Model { geometry, weights })
 }
 

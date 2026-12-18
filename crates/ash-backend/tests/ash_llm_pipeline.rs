@@ -16,7 +16,7 @@
 #![allow(clippy::too_many_lines)] // one fixture writer plus the pipeline contract table
 use honkbox_ash_backend::device::VulkanDevice;
 use honkbox_ash_backend::llm::qwen35::loader::{self, TOKENIZER_ASSET_KEY, TOKENIZER_METADATA_KEY};
-use honkbox_ash_backend::llm::{AshLlmPipeline, qwen35};
+use honkbox_ash_backend::llm::{AshLlmPipeline, PrefixCacheStats, qwen35};
 
 use honkbox_llm_worker::{ChatMessage, ChatRequest, LlmError, LlmPipeline, RequestCancel, Role};
 use std::fs;
@@ -640,4 +640,33 @@ fn ash_llm_pipeline_is_bound_to_the_requested_device() {
     let Some(device) = device() else { return };
     let pipeline = AshLlmPipeline::load(&path, Arc::clone(&device)).expect("pipeline loads");
     assert_eq!(pipeline.device().info.name, device.info.name);
+}
+
+#[test]
+fn ash_llm_prefix_cache_reuses_the_exact_prompt_prefix() {
+    let dir = TempDir::new("prefix");
+    let Some((pipeline, _)) = load(&dir, &Fixture::default()) else {
+        return;
+    };
+    let first = pipeline.logits_topk("hello", 3, 2).expect("dump");
+    assert_eq!(pipeline.prefix_cache_stats().hits, 0);
+    assert_eq!(pipeline.prefix_cache_stats().misses, 1);
+    let again = pipeline.logits_topk("hello", 3, 2).expect("dump");
+    let stats = pipeline.prefix_cache_stats();
+    assert_eq!(stats.hits, 1);
+    assert_eq!(stats.reused_tokens, u64::from(first.prompt_tokens));
+    assert!(stats.reused_bytes > 0);
+    assert_eq!(first.steps.len(), again.steps.len());
+    for (left, right) in first.steps.iter().zip(&again.steps) {
+        assert_eq!(left.sampled, right.sampled);
+        for ((left_id, left_logit), (right_id, right_logit)) in left.top_k.iter().zip(&right.top_k)
+        {
+            assert_eq!(left_id, right_id);
+            assert_eq!(left_logit.to_bits(), right_logit.to_bits());
+        }
+    }
+    pipeline.clear_prefix_cache();
+    assert_eq!(pipeline.prefix_cache_stats(), PrefixCacheStats::default());
+    let _ = pipeline.logits_topk("hello", 3, 2).expect("dump");
+    assert_eq!(pipeline.prefix_cache_stats().misses, 1);
 }

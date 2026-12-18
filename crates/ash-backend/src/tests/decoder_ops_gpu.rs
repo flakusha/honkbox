@@ -511,3 +511,43 @@ fn ash_decoder_ops_gpu_short_conv_dispatch_on_vulkan_device() {
         );
     }
 }
+
+#[test]
+fn ash_decoder_ops_gpu_scratch_reuse_on_repeated_calls() {
+    let Some(device) = device() else { return };
+    let norm = RmsNorm::new(device.clone()).expect("rms pipeline");
+    let values: Vec<f32> = (0..20).map(|index| (index as f32 - 9.5) * 0.25).collect();
+    let gain = [0.8_f32, 1.2, -0.5, 2.0, 0.25];
+    let first = norm.run(&values, 4, 5, &gain, 1e-5).expect("rms dispatch");
+    let allocated = norm.scratch_stats();
+    assert!(allocated.alloc_count > 0, "first call allocates");
+    assert_eq!(allocated.reuse_count, 0);
+    for _ in 0..3 {
+        let again = norm.run(&values, 4, 5, &gain, 1e-5).expect("rms dispatch");
+        assert_close(&again, &first);
+    }
+    let reused = norm.scratch_stats();
+    assert_eq!(reused.alloc_count, allocated.alloc_count, "no regrowth");
+    assert_eq!(reused.reuse_count, 3);
+    assert_close(&first, &reference_rms(&values, 5, &gain, 1e-5));
+
+    let gated = SwiGlu::new(device).expect("swiglu pipeline");
+    let gate: Vec<f32> = (0..33)
+        .map(|index| (index as f32 % 7.0 - 3.0) * 0.5)
+        .collect();
+    let up: Vec<f32> = (0..33)
+        .map(|index| (index as f32 % 5.0 - 2.0) * 0.25)
+        .collect();
+    let first = gated.run(&gate, &up).expect("swiglu dispatch");
+    let allocated = gated.scratch_stats();
+    assert!(allocated.alloc_count > 0, "first call allocates");
+    assert_eq!(allocated.reuse_count, 0);
+    for _ in 0..3 {
+        let again = gated.run(&gate, &up).expect("swiglu dispatch");
+        assert_close(&again, &first);
+    }
+    let reused = gated.scratch_stats();
+    assert_eq!(reused.alloc_count, allocated.alloc_count, "no regrowth");
+    assert_eq!(reused.reuse_count, 3);
+    assert_close(&first, &reference_swiglu(&gate, &up));
+}

@@ -227,3 +227,51 @@ fn causal_mask_blocks_future_keys() {
         }
     }
 }
+
+#[test]
+fn resident_kv_matches_staged_attention_and_uploads_constant_bytes() {
+    let device = match VulkanDevice::headless() {
+        Ok(device) => Arc::new(device),
+        Err(VkError::Loader(_) | VkError::NoDevices | VkError::NoComputeQueue) => {
+            eprintln!("skipping: no usable Vulkan environment");
+            return;
+        }
+        Err(e) => panic!("vulkan api failed: {e:?}"),
+    };
+    let attention = MaskedAttention::new(device).expect("attention pipeline");
+    let (heads, kv_heads, head_dim) = (4usize, 2usize, 8usize);
+    let kv_width = kv_heads * head_dim;
+    let value = |i: usize| f32::from(u8::try_from(i % 11).expect("0..11")) * 0.125 - 0.5;
+    let q: Vec<f32> = (0..heads * head_dim).map(value).collect();
+    let mut keys = Vec::new();
+    let mut values = Vec::new();
+    let mut resident = ResidentKv::empty();
+    let mut uploads = Vec::new();
+    for step in 1..=6 {
+        keys.extend((0..kv_width).map(|i| value(i + step)));
+        values.extend((0..kv_width).map(|i| value(i + 3 * step)));
+        let mask = vec![0.0_f32; step];
+        let shape = MaskedAttentionShape {
+            query_rows: 1,
+            key_rows: step,
+            heads,
+            kv_heads,
+            head_dim,
+        };
+        let staged = attention
+            .run(&q, &keys, &values, &mask, shape)
+            .expect("staged attention");
+        let before = resident.uploaded();
+        let decoded = attention
+            .run_resident(&mut resident, &q, &keys, &values, &mask, shape)
+            .expect("resident attention");
+        uploads.push(resident.uploaded() - before);
+        assert_close(&decoded, &staged);
+    }
+    // The first step allocates the initial capacity; every later step uploads
+    // exactly the query plus one K/V row, never the growing key prefix.
+    assert!(resident.capacity() >= 6);
+    let per_step =
+        u64::try_from((heads * head_dim + 2 * kv_width) * size_of::<f32>()).expect("small");
+    assert_eq!(&uploads[1..], &[per_step; 5][..]);
+}

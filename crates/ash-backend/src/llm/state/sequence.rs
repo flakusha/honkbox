@@ -45,6 +45,28 @@ pub struct KvAttentionViews {
     pub positions: Vec<TokenPosition>,
 }
 
+/// Unique-head attention inputs as raw f16 bits (stored form, no decode).
+#[derive(Debug, Clone, PartialEq)]
+pub struct KvHalfAttentionViews {
+    /// One `[token, head_dim]` f16-bit buffer per unique KV head.
+    pub keys: Vec<Vec<u16>>,
+    /// One `[token, value_dim]` f16-bit buffer per unique KV head.
+    pub values: Vec<Vec<u16>>,
+    /// Absolute positions of the retained keys.
+    pub positions: Vec<TokenPosition>,
+}
+
+/// Unique-head attention inputs as raw Q8_0 blocks (stored form, no decode).
+#[derive(Debug, Clone, PartialEq)]
+pub struct KvQ8AttentionViews {
+    /// One `[token, head_dim]` Q8_0 block buffer per unique KV head.
+    pub keys: Vec<Vec<u8>>,
+    /// One `[token, value_dim]` Q8_0 block buffer per unique KV head.
+    pub values: Vec<Vec<u8>>,
+    /// Absolute positions of the retained keys.
+    pub positions: Vec<TokenPosition>,
+}
+
 /// Borrowed current recurrent slots for caller-owned update equations.
 #[derive(Debug, Clone, Copy)]
 pub struct RecurrentViews<'a> {
@@ -81,10 +103,159 @@ pub(super) enum LayerState {
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct KvState {
+pub(super) enum KvState {
     // Append journal: one COW block per committed token per unique head.
-    keys: Vec<VecDeque<Arc<[f32]>>>,
-    values: Vec<VecDeque<Arc<[f32]>>>,
+    F32 {
+        keys: Vec<VecDeque<Arc<[f32]>>>,
+        values: Vec<VecDeque<Arc<[f32]>>>,
+    },
+    /// F16 storage (element_bytes=2): encode-on-append, decode-on-read.
+    F16 {
+        keys: Vec<VecDeque<Arc<[u16]>>>,
+        values: Vec<VecDeque<Arc<[u16]>>>,
+    },
+    /// Q8_0 storage (element_bytes=0): block-quantized (f16 scale + 32*i8 per 32 values).
+    Q8_0 {
+        keys: Vec<VecDeque<Arc<[u8]>>>,
+        values: Vec<VecDeque<Arc<[u8]>>>,
+    },
+}
+
+impl KvState {
+    fn len(&self) -> usize {
+        match self {
+            Self::F32 { keys, .. } => keys[0].len(),
+            Self::F16 { keys, .. } => keys[0].len(),
+            Self::Q8_0 { keys, .. } => keys[0].len(),
+        }
+    }
+
+    fn clear(&mut self) {
+        match self {
+            Self::F32 { keys, values } => {
+                for head in keys {
+                    head.clear();
+                }
+                for head in values {
+                    head.clear();
+                }
+            }
+            Self::F16 { keys, values } => {
+                for head in keys {
+                    head.clear();
+                }
+                for head in values {
+                    head.clear();
+                }
+            }
+            Self::Q8_0 { keys, values } => {
+                for head in keys {
+                    head.clear();
+                }
+                for head in values {
+                    head.clear();
+                }
+            }
+        }
+    }
+
+    fn pop_front(&mut self) {
+        match self {
+            Self::F32 { keys, values } => {
+                for head in keys {
+                    head.pop_front();
+                }
+                for head in values {
+                    head.pop_front();
+                }
+            }
+            Self::F16 { keys, values } => {
+                for head in keys {
+                    head.pop_front();
+                }
+                for head in values {
+                    head.pop_front();
+                }
+            }
+            Self::Q8_0 { keys, values } => {
+                for head in keys {
+                    head.pop_front();
+                }
+                for head in values {
+                    head.pop_front();
+                }
+            }
+        }
+    }
+
+    fn pop_back(&mut self) {
+        match self {
+            Self::F32 { keys, values } => {
+                for head in keys {
+                    head.pop_back();
+                }
+                for head in values {
+                    head.pop_back();
+                }
+            }
+            Self::F16 { keys, values } => {
+                for head in keys {
+                    head.pop_back();
+                }
+                for head in values {
+                    head.pop_back();
+                }
+            }
+            Self::Q8_0 { keys, values } => {
+                for head in keys {
+                    head.pop_back();
+                }
+                for head in values {
+                    head.pop_back();
+                }
+            }
+        }
+    }
+
+    fn decode_key_head(&self, head: usize, dim: usize, out: &mut Vec<f32>) {
+        match self {
+            Self::F32 { keys, .. } => {
+                for token in 0..keys[head].len() {
+                    out.extend_from_slice(&keys[head][token]);
+                }
+            }
+            Self::F16 { keys, .. } => {
+                for token in 0..keys[head].len() {
+                    super::kv::decode_f16_into(&keys[head][token], out);
+                }
+            }
+            Self::Q8_0 { keys, .. } => {
+                for token in 0..keys[head].len() {
+                    super::kv::decode_q8_0_into(&keys[head][token], dim, out);
+                }
+            }
+        }
+    }
+
+    fn decode_value_head(&self, head: usize, dim: usize, out: &mut Vec<f32>) {
+        match self {
+            Self::F32 { values, .. } => {
+                for token in 0..values[head].len() {
+                    out.extend_from_slice(&values[head][token]);
+                }
+            }
+            Self::F16 { values, .. } => {
+                for token in 0..values[head].len() {
+                    super::kv::decode_f16_into(&values[head][token], out);
+                }
+            }
+            Self::Q8_0 { values, .. } => {
+                for token in 0..values[head].len() {
+                    super::kv::decode_q8_0_into(&values[head][token], dim, out);
+                }
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -185,14 +356,7 @@ impl SequenceState {
         for state in &mut self.layers {
             match state {
                 LayerState::Stateless => {}
-                LayerState::Kv(kv) => {
-                    for head in &mut kv.keys {
-                        head.clear();
-                    }
-                    for head in &mut kv.values {
-                        head.clear();
-                    }
-                }
+                LayerState::Kv(kv) => kv.clear(),
                 LayerState::Recurrent(recurrent) => {
                     recurrent.convolution.fill(0.0);
                     for matrix in &mut recurrent.matrices {
@@ -297,7 +461,7 @@ impl SequenceState {
                         require_values(&values.key, key_len, op, name, "key")?;
                         require_values(&values.value, value_len, op, name, "value")?;
                         let remaining = updates.len();
-                        let retained = kv.keys[0].len();
+                        let retained = kv.len();
                         let final_len =
                             checked_add(retained, remaining, op, name, "context length")?;
                         if plan.sliding_window.is_none() && final_len > plan.context_capacity {
@@ -333,23 +497,61 @@ impl SequenceState {
                 (LayerPlan::Stateless { .. }, LayerState::Stateless, _) => {}
                 (LayerPlan::Kv(plan), LayerState::Kv(kv), LayerUpdate { key, value, .. }) => {
                     let retention = plan.sliding_window.unwrap_or(plan.context_capacity);
-                    if kv.keys[0].len() >= retention {
-                        for head in &mut kv.keys {
-                            head.pop_front();
-                        }
-                        for head in &mut kv.values {
-                            head.pop_front();
-                        }
+                    if kv.len() >= retention {
+                        kv.pop_front();
                     }
-                    for (values, head) in key.chunks_exact(plan.head_dim).zip(&mut kv.keys) {
-                        head.try_reserve(1)
-                            .map_err(|_| error(op, &plan.name, "key", "allocation failed"))?;
-                        head.push_back(Arc::<[f32]>::from(values));
-                    }
-                    for (values, head) in value.chunks_exact(plan.value_dim).zip(&mut kv.values) {
-                        head.try_reserve(1)
-                            .map_err(|_| error(op, &plan.name, "value", "allocation failed"))?;
-                        head.push_back(Arc::<[f32]>::from(values));
+                    match kv {
+                        KvState::F32 { keys, values } => {
+                            for (src, head) in key.chunks_exact(plan.head_dim).zip(keys.iter_mut())
+                            {
+                                head.try_reserve(1).map_err(|_| {
+                                    error(op, &plan.name, "key", "allocation failed")
+                                })?;
+                                head.push_back(Arc::<[f32]>::from(src));
+                            }
+                            for (src, head) in
+                                value.chunks_exact(plan.value_dim).zip(values.iter_mut())
+                            {
+                                head.try_reserve(1).map_err(|_| {
+                                    error(op, &plan.name, "value", "allocation failed")
+                                })?;
+                                head.push_back(Arc::<[f32]>::from(src));
+                            }
+                        }
+                        KvState::F16 { keys, values } => {
+                            for (src, head) in key.chunks_exact(plan.head_dim).zip(keys.iter_mut())
+                            {
+                                head.try_reserve(1).map_err(|_| {
+                                    error(op, &plan.name, "key", "allocation failed")
+                                })?;
+                                head.push_back(Arc::<[u16]>::from(super::kv::encode_f16(src)));
+                            }
+                            for (src, head) in
+                                value.chunks_exact(plan.value_dim).zip(values.iter_mut())
+                            {
+                                head.try_reserve(1).map_err(|_| {
+                                    error(op, &plan.name, "value", "allocation failed")
+                                })?;
+                                head.push_back(Arc::<[u16]>::from(super::kv::encode_f16(src)));
+                            }
+                        }
+                        KvState::Q8_0 { keys, values } => {
+                            for (src, head) in key.chunks_exact(plan.head_dim).zip(keys.iter_mut())
+                            {
+                                head.try_reserve(1).map_err(|_| {
+                                    error(op, &plan.name, "key", "allocation failed")
+                                })?;
+                                head.push_back(Arc::<[u8]>::from(super::kv::encode_q8_0(src)));
+                            }
+                            for (src, head) in
+                                value.chunks_exact(plan.value_dim).zip(values.iter_mut())
+                            {
+                                head.try_reserve(1).map_err(|_| {
+                                    error(op, &plan.name, "value", "allocation failed")
+                                })?;
+                                head.push_back(Arc::<[u8]>::from(super::kv::encode_q8_0(src)));
+                            }
+                        }
                     }
                 }
                 (
@@ -437,7 +639,7 @@ impl SequenceState {
         for (layer_plan, state) in self.plan.layers().iter().zip(&mut self.layers) {
             match (layer_plan, state) {
                 (LayerPlan::Kv(plan), LayerState::Kv(kv)) => {
-                    let oldest = self.positions.len() - kv.keys[0].len();
+                    let oldest = self.positions.len() - kv.len();
                     if target < oldest {
                         return Err(error(
                             "rewind",
@@ -447,15 +649,8 @@ impl SequenceState {
                         ));
                     }
                     let keep = target - oldest;
-                    for head in &mut kv.keys {
-                        while head.len() > keep {
-                            head.pop_back();
-                        }
-                    }
-                    for head in &mut kv.values {
-                        while head.len() > keep {
-                            head.pop_back();
-                        }
+                    while kv.len() > keep {
+                        kv.pop_back();
                     }
                 }
                 (LayerPlan::Recurrent(_), LayerState::Recurrent(recurrent)) => {
@@ -523,7 +718,7 @@ impl SequenceState {
         let LayerState::Kv(kv) = &self.layers[layer_index] else {
             return Err(error("views", layer, "layer", "must be KV"));
         };
-        let len = kv.keys[0].len();
+        let len = kv.len();
         let mut keys = Vec::new();
         let mut values = Vec::new();
         keys.try_reserve_exact(plan.kv_heads)
@@ -543,16 +738,123 @@ impl SequenceState {
             value
                 .try_reserve_exact(value_len)
                 .map_err(|_| error("views", layer, "value", "allocation failed"))?;
-            for token in 0..len {
-                key.extend_from_slice(&kv.keys[head][token]);
-                value.extend_from_slice(&kv.values[head][token]);
-            }
+            kv.decode_key_head(head, plan.head_dim, &mut key);
+            kv.decode_value_head(head, plan.value_dim, &mut value);
             keys.push(key);
             values.push(value);
         }
         Ok(KvAttentionViews {
             keys,
             values,
+            positions: self.visible_positions(layer)?,
+        })
+    }
+
+    /// Materialize unique-head K/V views as raw f16 bits without decoding.
+    ///
+    /// Only F16 KV storage has a raw view; f32 and q8_0 keep the decoded
+    /// [`Self::attention_views`] contract.
+    pub fn attention_half_views(&self, layer: &str) -> Result<KvHalfAttentionViews, LlmError> {
+        let plan = self.plan.kv(layer)?;
+        if plan.element_bytes != 2 {
+            return Err(error("views", layer, "kv", "must be f16 storage"));
+        }
+        let layer_index = self
+            .plan
+            .layers()
+            .iter()
+            .position(|plan| plan.name() == layer)
+            .ok_or_else(|| error("views", layer, "layer", "is not in the plan"))?;
+        let LayerState::Kv(KvState::F16 { keys, values }) = &self.layers[layer_index] else {
+            return Err(error("views", layer, "layer", "must be f16 KV"));
+        };
+        let len = keys[0].len();
+        let mut key_heads = Vec::new();
+        let mut value_heads = Vec::new();
+        key_heads
+            .try_reserve_exact(plan.kv_heads)
+            .map_err(|_| error("views", layer, "keys", "allocation failed"))?;
+        value_heads
+            .try_reserve_exact(plan.kv_heads)
+            .map_err(|_| error("views", layer, "values", "allocation failed"))?;
+        for head in 0..plan.kv_heads {
+            let key_len = checked_mul(len, plan.head_dim, "views", layer, "key")?;
+            let value_len = checked_mul(len, plan.value_dim, "views", layer, "value")?;
+            u32_shape(key_len, "views", layer, "key")?;
+            u32_shape(value_len, "views", layer, "value")?;
+            let mut key = Vec::new();
+            let mut value = Vec::new();
+            key.try_reserve_exact(key_len)
+                .map_err(|_| error("views", layer, "key", "allocation failed"))?;
+            value
+                .try_reserve_exact(value_len)
+                .map_err(|_| error("views", layer, "value", "allocation failed"))?;
+            for token in 0..len {
+                key.extend_from_slice(&keys[head][token]);
+                value.extend_from_slice(&values[head][token]);
+            }
+            key_heads.push(key);
+            value_heads.push(value);
+        }
+        Ok(KvHalfAttentionViews {
+            keys: key_heads,
+            values: value_heads,
+            positions: self.visible_positions(layer)?,
+        })
+    }
+
+    /// Materialize unique-head K/V views as raw Q8_0 blocks without decoding.
+    ///
+    /// Only Q8_0 KV storage has this view; f32 and f16 keep the decoded
+    /// [`Self::attention_views`] and raw [`Self::attention_half_views`]
+    /// contracts.
+    pub fn attention_q8_views(&self, layer: &str) -> Result<KvQ8AttentionViews, LlmError> {
+        let plan = self.plan.kv(layer)?;
+        if plan.element_bytes != 0 {
+            return Err(error("views", layer, "kv", "must be q8_0 storage"));
+        }
+        let layer_index = self
+            .plan
+            .layers()
+            .iter()
+            .position(|plan| plan.name() == layer)
+            .ok_or_else(|| error("views", layer, "layer", "is not in the plan"))?;
+        let LayerState::Kv(KvState::Q8_0 { keys, values }) = &self.layers[layer_index] else {
+            return Err(error("views", layer, "layer", "must be q8_0 KV"));
+        };
+        let len = keys[0].len();
+        let key_bytes = super::kv::q8_0_encoded_len(plan.head_dim);
+        let value_bytes = super::kv::q8_0_encoded_len(plan.value_dim);
+        let mut key_heads = Vec::new();
+        let mut value_heads = Vec::new();
+        key_heads
+            .try_reserve_exact(plan.kv_heads)
+            .map_err(|_| error("views", layer, "keys", "allocation failed"))?;
+        value_heads
+            .try_reserve_exact(plan.kv_heads)
+            .map_err(|_| error("views", layer, "values", "allocation failed"))?;
+        for head in 0..plan.kv_heads {
+            let key_len = checked_mul(len, key_bytes, "views", layer, "key")?;
+            let value_len = checked_mul(len, value_bytes, "views", layer, "value")?;
+            u32_shape(key_len, "views", layer, "key")?;
+            u32_shape(value_len, "views", layer, "value")?;
+            let mut key = Vec::new();
+            let mut value = Vec::new();
+            key.try_reserve_exact(key_len)
+                .map_err(|_| error("views", layer, "key", "allocation failed"))?;
+            value
+                .try_reserve_exact(value_len)
+                .map_err(|_| error("views", layer, "value", "allocation failed"))?;
+            for token in 0..len {
+                key.extend_from_slice(&keys[head][token]);
+                value.extend_from_slice(&values[head][token]);
+            }
+            key_heads.push(key);
+            value_heads.push(value);
+        }
+        Ok(KvQ8AttentionViews {
+            keys: key_heads,
+            values: value_heads,
             positions: self.visible_positions(layer)?,
         })
     }
@@ -773,7 +1075,7 @@ impl SequenceState {
         let LayerState::Kv(kv) = &self.layers[layer_index] else {
             return Err(error("positions", layer, "layer", "must be KV"));
         };
-        let len = kv.keys[0].len();
+        let len = kv.len();
         Ok(self.positions[self.len() - len..].to_vec())
     }
 
@@ -787,36 +1089,88 @@ impl SequenceState {
         for (layer_plan, state) in self.plan.layers().iter().zip(&self.layers) {
             let name = layer_plan.name();
             match (layer_plan, state) {
-                (LayerPlan::Kv(plan), LayerState::Kv(kv)) => {
-                    for head in &kv.keys {
-                        kv_bytes = add_bytes(
-                            kv_bytes,
-                            allocated_bytes(
-                                head.capacity(),
-                                plan.head_dim * size_of::<f32>(),
-                                "bytes",
+                (LayerPlan::Kv(plan), LayerState::Kv(kv)) => match kv {
+                    KvState::F32 { keys, values } => {
+                        for cap in keys.iter().map(std::collections::VecDeque::capacity) {
+                            kv_bytes = add_bytes(
+                                kv_bytes,
+                                allocated_bytes(
+                                    cap,
+                                    plan.head_dim * size_of::<f32>(),
+                                    "bytes",
+                                    name,
+                                    "key",
+                                )?,
                                 name,
                                 "key",
-                            )?,
-                            name,
-                            "key",
-                        )?;
-                    }
-                    for head in &kv.values {
-                        kv_bytes = add_bytes(
-                            kv_bytes,
-                            allocated_bytes(
-                                head.capacity(),
-                                plan.value_dim * size_of::<f32>(),
-                                "bytes",
+                            )?;
+                        }
+                        for cap in values.iter().map(std::collections::VecDeque::capacity) {
+                            kv_bytes = add_bytes(
+                                kv_bytes,
+                                allocated_bytes(
+                                    cap,
+                                    plan.value_dim * size_of::<f32>(),
+                                    "bytes",
+                                    name,
+                                    "value",
+                                )?,
                                 name,
                                 "value",
-                            )?,
-                            name,
-                            "value",
-                        )?;
+                            )?;
+                        }
                     }
-                }
+                    KvState::F16 { keys, values } => {
+                        for cap in keys.iter().map(std::collections::VecDeque::capacity) {
+                            kv_bytes = add_bytes(
+                                kv_bytes,
+                                allocated_bytes(
+                                    cap,
+                                    plan.head_dim * size_of::<u16>(),
+                                    "bytes",
+                                    name,
+                                    "key",
+                                )?,
+                                name,
+                                "key",
+                            )?;
+                        }
+                        for cap in values.iter().map(std::collections::VecDeque::capacity) {
+                            kv_bytes = add_bytes(
+                                kv_bytes,
+                                allocated_bytes(
+                                    cap,
+                                    plan.value_dim * size_of::<u16>(),
+                                    "bytes",
+                                    name,
+                                    "value",
+                                )?,
+                                name,
+                                "value",
+                            )?;
+                        }
+                    }
+                    KvState::Q8_0 { keys, values } => {
+                        let key_bytes = super::kv::q8_0_encoded_len(plan.head_dim);
+                        let value_bytes = super::kv::q8_0_encoded_len(plan.value_dim);
+                        for cap in keys.iter().map(std::collections::VecDeque::capacity) {
+                            kv_bytes = add_bytes(
+                                kv_bytes,
+                                allocated_bytes(cap, key_bytes, "bytes", name, "key")?,
+                                name,
+                                "key",
+                            )?;
+                        }
+                        for cap in values.iter().map(std::collections::VecDeque::capacity) {
+                            kv_bytes = add_bytes(
+                                kv_bytes,
+                                allocated_bytes(cap, value_bytes, "bytes", name, "value")?,
+                                name,
+                                "value",
+                            )?;
+                        }
+                    }
+                },
                 (LayerPlan::Recurrent(_), LayerState::Recurrent(recurrent)) => {
                     recurrent_bytes = add_bytes(
                         recurrent_bytes,
@@ -982,23 +1336,34 @@ impl SequenceState {
             match state {
                 LayerState::Stateless => {}
                 LayerState::Kv(kv) => {
+                    let (key_heads, value_heads, slot_size) = match kv {
+                        KvState::F32 { keys, values } => (
+                            keys.capacity(),
+                            values.capacity(),
+                            size_of::<VecDeque<Arc<[f32]>>>(),
+                        ),
+                        KvState::F16 { keys, values } => (
+                            keys.capacity(),
+                            values.capacity(),
+                            size_of::<VecDeque<Arc<[u16]>>>(),
+                        ),
+                        KvState::Q8_0 { keys, values } => (
+                            keys.capacity(),
+                            values.capacity(),
+                            size_of::<VecDeque<Arc<[u8]>>>(),
+                        ),
+                    };
                     bytes = add_bytes(
                         bytes,
-                        allocated_bytes(
-                            kv.keys.capacity(),
-                            size_of::<VecDeque<Arc<[f32]>>>(),
-                            "bytes",
-                            "sequence",
-                            "key heads",
-                        )?,
+                        allocated_bytes(key_heads, slot_size, "bytes", "sequence", "key heads")?,
                         "sequence",
                         "key heads",
                     )?;
                     bytes = add_bytes(
                         bytes,
                         allocated_bytes(
-                            kv.values.capacity(),
-                            size_of::<VecDeque<Arc<[f32]>>>(),
+                            value_heads,
+                            slot_size,
                             "bytes",
                             "sequence",
                             "value heads",

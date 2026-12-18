@@ -80,26 +80,83 @@ pub(crate) fn empty_layers(plan: &StatePlan) -> Result<Vec<LayerState>, LlmError
         let state = match layer {
             LayerPlan::Stateless { .. } => LayerState::Stateless,
             LayerPlan::Kv(plan) => {
-                let mut keys = Vec::new();
-                let mut values = Vec::new();
-                keys.try_reserve_exact(plan.kv_heads).map_err(|_| {
-                    error("construct", &plan.name, "key heads", "allocation failed")
-                })?;
-                values.try_reserve_exact(plan.kv_heads).map_err(|_| {
-                    error("construct", &plan.name, "value heads", "allocation failed")
-                })?;
-                for _ in 0..plan.kv_heads {
-                    let mut key = VecDeque::new();
-                    let mut value = VecDeque::new();
-                    key.try_reserve(plan.context_capacity)
-                        .map_err(|_| error("construct", &plan.name, "key", "allocation failed"))?;
-                    value.try_reserve(plan.context_capacity).map_err(|_| {
-                        error("construct", &plan.name, "value", "allocation failed")
+                if plan.element_bytes == 0 {
+                    let mut keys = Vec::new();
+                    let mut values = Vec::new();
+                    keys.try_reserve_exact(plan.kv_heads).map_err(|_| {
+                        error("construct", &plan.name, "key heads", "allocation failed")
                     })?;
-                    keys.push(key);
-                    values.push(value);
+                    values.try_reserve_exact(plan.kv_heads).map_err(|_| {
+                        error("construct", &plan.name, "value heads", "allocation failed")
+                    })?;
+                    for _ in 0..plan.kv_heads {
+                        let mut key = VecDeque::new();
+                        let mut value = VecDeque::new();
+                        key.try_reserve(plan.context_capacity).map_err(|_| {
+                            error("construct", &plan.name, "key", "allocation failed")
+                        })?;
+                        value.try_reserve(plan.context_capacity).map_err(|_| {
+                            error("construct", &plan.name, "value", "allocation failed")
+                        })?;
+                        keys.push(key);
+                        values.push(value);
+                    }
+                    LayerState::Kv(KvState::Q8_0 { keys, values })
+                } else if plan.element_bytes == 2 {
+                    let mut keys = Vec::new();
+                    let mut values = Vec::new();
+                    keys.try_reserve_exact(plan.kv_heads).map_err(|_| {
+                        error("construct", &plan.name, "key heads", "allocation failed")
+                    })?;
+                    values.try_reserve_exact(plan.kv_heads).map_err(|_| {
+                        error("construct", &plan.name, "value heads", "allocation failed")
+                    })?;
+                    for _ in 0..plan.kv_heads {
+                        let mut key = VecDeque::new();
+                        let mut value = VecDeque::new();
+                        key.try_reserve(plan.context_capacity).map_err(|_| {
+                            error("construct", &plan.name, "key", "allocation failed")
+                        })?;
+                        value.try_reserve(plan.context_capacity).map_err(|_| {
+                            error("construct", &plan.name, "value", "allocation failed")
+                        })?;
+                        keys.push(key);
+                        values.push(value);
+                    }
+                    LayerState::Kv(KvState::F16 { keys, values })
+                } else if plan.element_bytes == 4 {
+                    let mut keys = Vec::new();
+                    let mut values = Vec::new();
+                    keys.try_reserve_exact(plan.kv_heads).map_err(|_| {
+                        error("construct", &plan.name, "key heads", "allocation failed")
+                    })?;
+                    values.try_reserve_exact(plan.kv_heads).map_err(|_| {
+                        error("construct", &plan.name, "value heads", "allocation failed")
+                    })?;
+                    for _ in 0..plan.kv_heads {
+                        let mut key = VecDeque::new();
+                        let mut value = VecDeque::new();
+                        key.try_reserve(plan.context_capacity).map_err(|_| {
+                            error("construct", &plan.name, "key", "allocation failed")
+                        })?;
+                        value.try_reserve(plan.context_capacity).map_err(|_| {
+                            error("construct", &plan.name, "value", "allocation failed")
+                        })?;
+                        keys.push(key);
+                        values.push(value);
+                    }
+                    LayerState::Kv(KvState::F32 { keys, values })
+                } else {
+                    return Err(error(
+                        "construct",
+                        &plan.name,
+                        "element_bytes",
+                        &format!(
+                            "unsupported KV element_bytes {}; expected 0 (q8_0), 2 (f16), or 4 (f32)",
+                            plan.element_bytes
+                        ),
+                    ));
                 }
-                LayerState::Kv(KvState { keys, values })
             }
             LayerPlan::Recurrent(plan) => {
                 let convolution_len = plan

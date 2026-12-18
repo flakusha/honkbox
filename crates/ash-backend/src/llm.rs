@@ -12,7 +12,8 @@
 //! primitives (RMSNorm/QK norm, RoPE, SwiGLU, short convolution) once and
 //! threads them through every layer via [`qwen35::DecoderOps`]; the embedding
 //! gather, GDN recurrent scan, attention masking/softmax and KV expansion,
-//! gating, residual math and sampling stay on the host. The GPU path fails
+//! gating, residual math and sampling stay on the host by default, and the
+//! fused masked-attention kernel is opt-in through [`AshLlmOptions`]. The GPU path fails
 //! loudly instead of falling back to CPU when a dispatch errors.
 //!
 //! Cancellation: every request runs on its own [`RequestCancel`] checkpointed
@@ -21,11 +22,13 @@
 //! [`LlmPipeline::abort`] bumps a generation counter that the next checkpoint
 //! of every in-flight request on this pipeline observes.
 
+use crate::attention::MaskedAttention;
 use crate::checkpoint::GgufMap;
 use crate::decoder_ops_gpu::{RmsNorm, Rope, ShortConv, SwiGlu};
 use crate::device::VulkanDevice;
 use crate::llm::qwen4::Qwen4State;
 use crate::llm::qwen4::loader::Qwen4Model;
+use crate::llm::qwen4::mtp::{DEFAULT_MTP_DRAFT_MAX, MtpAdmission, MtpPolicy, MtpState};
 use crate::llm::qwen35::loader::{self, Qwen35Model, Qwen35Tokenizer};
 use crate::llm::qwen35::{
     DecoderOps, Qwen35DenseState, ResidentWeights, prepare_logits, project_logits_gpu_prepared,
@@ -38,8 +41,11 @@ use honkbox_llm_worker::{
     RequestCancel, Role,
 };
 use std::cell::Cell;
+use std::collections::VecDeque;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
@@ -79,12 +85,208 @@ impl Runtime {
     }
 }
 
+/// Session-construction options for [`AshLlmPipeline`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct AshLlmOptions {
+    /// KV cache dtype for Qwen3.5 attention state. Default: F32.
+    pub qwen35_kv_dtype: qwen35::Qwen35KvDtype,
+    /// Fused device attention for Qwen3.5 decode. Default: false (host reference).
+    pub qwen35_gpu_attention: bool,
+    /// MTP speculative decode for Qwen4 (requires a draft sidecar and greedy
+    /// sampling). Default: false.
+    pub qwen4_mtp: bool,
+}
+
+/// Byte ceiling for the one cached prompt prefix (its payloads are
+/// copy-on-write, so the entry shares storage with nothing live).
+const PREFIX_CACHE_BUDGET_BYTES: u64 = 256 * 1024 * 1024;
+
+/// Identity of the model, geometry and session options a cached prefix
+/// belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PrefixIdentity(u64);
+
+/// Hash the loaded model identity: family, geometry, vocabulary, context and
+/// the session options that shape decode state (KV dtype, attention, MTP).
+fn prefix_identity(runtime: &Runtime, options: &AshLlmOptions) -> PrefixIdentity {
+    let mut hasher = DefaultHasher::new();
+    match &runtime.model {
+        RuntimeModel::Qwen35(model) => {
+            loader::ARCHITECTURE.hash(&mut hasher);
+            format!("{:?}", model.geometry).hash(&mut hasher);
+        }
+        RuntimeModel::Qwen4(model) => {
+            qwen4::ARCHITECTURE.hash(&mut hasher);
+            format!("{:?}", model.geometry).hash(&mut hasher);
+        }
+    }
+    runtime.vocab().hash(&mut hasher);
+    runtime.max_tokens().hash(&mut hasher);
+    format!("{options:?}").hash(&mut hasher);
+    PrefixIdentity(hasher.finish())
+}
+
+/// Copy-on-write decode state owned by one cached prefix.
+#[derive(Debug, Clone)]
+enum CachedState {
+    Qwen35(Qwen35DenseState),
+    Qwen4(Qwen4State),
+}
+
+impl CachedState {
+    /// Committed token count of the cached state.
+    fn len(&self) -> usize {
+        match self {
+            Self::Qwen35(state) => state.len(),
+            Self::Qwen4(state) => state.len(),
+        }
+    }
+
+    /// Persistent state bytes (KV/recurrent payloads, positions, metadata).
+    fn bytes(&self) -> Result<u64, LlmError> {
+        match self {
+            Self::Qwen35(state) => state.bytes().map_err(|error| decode_error(&error)),
+            Self::Qwen4(state) => state.bytes().map_err(|error| decode_error(&error)),
+        }
+    }
+}
+
+/// One cached prompt prefix: the exact tokens, the COW state positioned after
+/// them and the last token's logits.
+#[derive(Debug)]
+struct PrefixEntry {
+    identity: PrefixIdentity,
+    tokens: Vec<u32>,
+    state: CachedState,
+    logits: Vec<f32>,
+    bytes: u64,
+}
+
+impl PrefixEntry {
+    /// Length of the cached token prefix when `tokens` extends it exactly and
+    /// the entry belongs to `identity`; any mismatch is a miss.
+    fn reusable_prefix(&self, identity: PrefixIdentity, tokens: &[u32]) -> Option<usize> {
+        if self.identity != identity
+            || self.tokens.is_empty()
+            || self.tokens.len() > tokens.len()
+            || self.state.len() != self.tokens.len()
+        {
+            return None;
+        }
+        self.tokens
+            .iter()
+            .eq(tokens[..self.tokens.len()].iter())
+            .then_some(self.tokens.len())
+    }
+}
+
+/// A prefix the cache served: a COW state after `prefix` tokens plus the
+/// cached logits of the last prefix token.
+struct PrefixReuse {
+    state: CachedState,
+    prefix: usize,
+    logits: Vec<f32>,
+}
+
+/// Cumulative prefix-reuse counters reported by
+/// [`AshLlmPipeline::prefix_cache_stats`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PrefixCacheStats {
+    /// Requests that started from a cached prefix.
+    pub hits: u64,
+    /// Requests that prefilled from scratch.
+    pub misses: u64,
+    /// Prompt tokens served from cached state instead of prefill.
+    pub reused_tokens: u64,
+    /// State bytes those reused tokens had already paid for.
+    pub reused_bytes: u64,
+}
+
+/// Bounded store of at most one prompt prefix (explicit byte budget).
+#[derive(Debug)]
+struct PrefixCache {
+    entry: Option<PrefixEntry>,
+    stats: PrefixCacheStats,
+    budget_bytes: u64,
+}
+
+impl Default for PrefixCache {
+    fn default() -> Self {
+        Self {
+            entry: None,
+            stats: PrefixCacheStats::default(),
+            budget_bytes: PREFIX_CACHE_BUDGET_BYTES,
+        }
+    }
+}
+
+impl PrefixCache {
+    /// Clone the COW state when `tokens` extends the cached prefix exactly.
+    /// A miss never returns a partial state.
+    fn take(&mut self, identity: PrefixIdentity, tokens: &[u32]) -> Option<PrefixReuse> {
+        let Some(entry) = &self.entry else {
+            self.stats.misses += 1;
+            return None;
+        };
+        let Some(prefix) = entry.reusable_prefix(identity, tokens) else {
+            self.stats.misses += 1;
+            return None;
+        };
+        self.stats.hits += 1;
+        self.stats.reused_tokens = self.stats.reused_tokens.saturating_add(prefix as u64);
+        self.stats.reused_bytes = self.stats.reused_bytes.saturating_add(entry.bytes);
+        Some(PrefixReuse {
+            state: entry.state.clone(),
+            prefix,
+            logits: entry.logits.clone(),
+        })
+    }
+
+    /// Replace the cached prefix when `state` covers exactly `tokens` and
+    /// fits the byte budget; otherwise the cache stays empty.
+    fn put(
+        &mut self,
+        identity: PrefixIdentity,
+        tokens: &[u32],
+        state: CachedState,
+        logits: Vec<f32>,
+    ) {
+        if tokens.is_empty() || state.len() != tokens.len() {
+            return;
+        }
+        let Ok(bytes) = state.bytes() else {
+            // Byte-accounting overflow only skips the cache; the request is
+            // unaffected.
+            return;
+        };
+        if bytes > self.budget_bytes {
+            self.entry = None;
+            return;
+        }
+        self.entry = Some(PrefixEntry {
+            identity,
+            tokens: tokens.to_vec(),
+            state,
+            logits,
+            bytes,
+        });
+    }
+}
+
+fn lock_prefix(cache: &Mutex<PrefixCache>) -> std::sync::MutexGuard<'_, PrefixCache> {
+    cache
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// Direct-Vulkan chat pipeline (backend id `ash-llm`).
 #[derive(Debug)]
 pub struct AshLlmPipeline {
     device: Arc<VulkanDevice>,
     runtime: Arc<Runtime>,
     abort: Arc<AtomicU64>,
+    options: AshLlmOptions,
+    prefix: Mutex<PrefixCache>,
 }
 
 /// One request's cancellation: the caller's token plus the pipeline-level
@@ -218,13 +420,56 @@ impl Session {
         device: &Arc<VulkanDevice>,
         tokens: &[u32],
         cancel: &RequestCancel,
+        options: &AshLlmOptions,
+        cache: &Mutex<PrefixCache>,
     ) -> Result<Self, LlmError> {
-        match &runtime.model {
-            RuntimeModel::Qwen35(model) => Qwen35Session::prefill(model, device, tokens, cancel)
-                .map(|session| Self::Qwen35(Box::new(session))),
-            RuntimeModel::Qwen4(model) => Qwen4Session::prefill(model, device, tokens, cancel)
-                .map(|session| Self::Qwen4(Box::new(session))),
+        if tokens.is_empty() {
+            return Err(LlmError::InvalidRequest(
+                "prompt tokenized to zero tokens".to_owned(),
+            ));
         }
+        let identity = prefix_identity(runtime, options);
+        let reuse = lock_prefix(cache).take(identity, tokens);
+        let session = match &runtime.model {
+            RuntimeModel::Qwen35(model) => {
+                let cached = reuse.as_ref().and_then(|reuse| match &reuse.state {
+                    CachedState::Qwen35(state) => {
+                        Some((state.clone(), reuse.prefix, reuse.logits.clone()))
+                    }
+                    CachedState::Qwen4(_) => None,
+                });
+                Qwen35Session::prefill(model, device, tokens, cancel, options, cached)
+                    .map(|session| Self::Qwen35(Box::new(session)))
+            }
+            RuntimeModel::Qwen4(model) => {
+                let cached = reuse.as_ref().and_then(|reuse| match &reuse.state {
+                    CachedState::Qwen4(state) => {
+                        Some((state.clone(), reuse.prefix, reuse.logits.clone()))
+                    }
+                    CachedState::Qwen35(_) => None,
+                });
+                Qwen4Session::prefill(model, device, tokens, cancel, options, cached)
+                    .map(|session| Self::Qwen4(Box::new(session)))
+            }
+        }?;
+        {
+            let mut cache = lock_prefix(cache);
+            match &session {
+                Self::Qwen35(session) => cache.put(
+                    identity,
+                    tokens,
+                    CachedState::Qwen35(session.state.copy()),
+                    session.logits.clone(),
+                ),
+                Self::Qwen4(session) => cache.put(
+                    identity,
+                    tokens,
+                    CachedState::Qwen4(session.state.copy()),
+                    session.logits.clone(),
+                ),
+            }
+        }
+        Ok(session)
     }
 
     fn advance(
@@ -252,6 +497,14 @@ impl Session {
             Self::Qwen4(session) => &session.logits,
         }
     }
+
+    /// Speculative counters: drafted, accepted (`(0, 0)` without MTP).
+    fn speculation(&self) -> (u32, u32) {
+        match self {
+            Self::Qwen35(_) => (0, 0),
+            Self::Qwen4(session) => session.speculation(),
+        }
+    }
 }
 
 /// Qwen3.5 dense reference state with its device-bound decoder primitives.
@@ -264,6 +517,7 @@ pub(crate) struct Qwen35Session {
     rope: Rope,
     swiglu: SwiGlu,
     short_conv: ShortConv,
+    attention: Option<MaskedAttention>,
     head: PreparedMatMul,
     prepared: ResidentWeights,
 }
@@ -274,41 +528,67 @@ impl Qwen35Session {
         device: &Arc<VulkanDevice>,
         tokens: &[u32],
         cancel: &RequestCancel,
+        options: &AshLlmOptions,
+        cached: Option<(Qwen35DenseState, usize, Vec<f32>)>,
     ) -> Result<Self, LlmError> {
         let geometry = &model.geometry;
         let weights = &model.weights;
-        let mut state =
-            Qwen35DenseState::new(geometry, weights).map_err(|error| decode_error(&error))?;
         let matmul = MatMul::new(Arc::clone(device)).map_err(|error| decode_error(&error))?;
         let rms_norm = RmsNorm::new(Arc::clone(device)).map_err(|error| decode_error(&error))?;
         let rope = Rope::new(Arc::clone(device)).map_err(|error| decode_error(&error))?;
         let swiglu = SwiGlu::new(Arc::clone(device)).map_err(|error| decode_error(&error))?;
         let short_conv =
             ShortConv::new(Arc::clone(device)).map_err(|error| decode_error(&error))?;
+        let attention = if options.qwen35_gpu_attention {
+            Some(MaskedAttention::new(Arc::clone(device)).map_err(|error| decode_error(&error))?)
+        } else {
+            None
+        };
         let prepared = ResidentWeights::prepare(Arc::clone(device), geometry, weights)
             .map_err(|error| decode_error(&error))?;
-        let ops =
+        let mut ops =
             DecoderOps::device_prepared(&matmul, &rms_norm, &rope, &swiglu, &short_conv, &prepared);
-        let rows = state
-            .decode_chunk_device(
-                tokens,
-                &vec![true; tokens.len()],
-                geometry,
-                weights,
-                &ops,
-                cancel,
-            )
-            .map_err(|error| step_error(&error, cancel))?;
+        if let Some(attention) = &attention {
+            ops = ops.with_attention(attention);
+        }
+        let (mut state, cached_logits) = match cached {
+            Some((state, prefix, logits)) if state.len() == prefix && prefix <= tokens.len() => {
+                (state, Some(logits))
+            }
+            _ => (
+                Qwen35DenseState::new_with_kv_dtype(geometry, weights, options.qwen35_kv_dtype)
+                    .map_err(|error| decode_error(&error))?,
+                None,
+            ),
+        };
+        let rows = if state.len() < tokens.len() {
+            let remaining = &tokens[state.len()..];
+            state
+                .decode_chunk_device(
+                    remaining,
+                    &vec![true; remaining.len()],
+                    geometry,
+                    weights,
+                    &ops,
+                    cancel,
+                )
+                .map_err(|error| step_error(&error, cancel))?
+        } else {
+            Vec::new()
+        };
         let head = prepare_logits(geometry, weights, Arc::clone(device))
             .map_err(|error| decode_error(&error))?;
-        let logits = project_logits_gpu_prepared(
-            last_row(&rows, geometry.hidden),
-            geometry,
-            weights,
-            &matmul,
-            &head,
-        )
-        .map_err(|error| decode_error(&error))?;
+        let logits = match cached_logits {
+            Some(logits) if rows.is_empty() => logits,
+            _ => project_logits_gpu_prepared(
+                last_row(&rows, geometry.hidden),
+                geometry,
+                weights,
+                &matmul,
+                &head,
+            )
+            .map_err(|error| decode_error(&error))?,
+        };
         Ok(Self {
             state,
             rows,
@@ -318,6 +598,7 @@ impl Qwen35Session {
             rope,
             swiglu,
             short_conv,
+            attention,
             head,
             prepared,
         })
@@ -331,7 +612,7 @@ impl Qwen35Session {
     ) -> Result<(), LlmError> {
         let geometry = &model.geometry;
         let weights = &model.weights;
-        let ops = DecoderOps::device_prepared(
+        let mut ops = DecoderOps::device_prepared(
             &self.matmul,
             &self.rms_norm,
             &self.rope,
@@ -339,6 +620,9 @@ impl Qwen35Session {
             &self.short_conv,
             &self.prepared,
         );
+        if let Some(attention) = &self.attention {
+            ops = ops.with_attention(attention);
+        }
         self.rows = self
             .state
             .decode_token_device(token, geometry, weights, &ops, cancel)
@@ -356,6 +640,21 @@ pub(crate) struct Qwen4Session {
     rows: Vec<f32>,
     logits: Vec<f32>,
     matmul: MatMul,
+    /// MTP draft state; `None` when drafting is off or was abandoned.
+    mtp: Option<MtpState>,
+    /// Tokens the target holds but the draft block has not consumed yet.
+    mtp_pending: Vec<u32>,
+    /// Verified tokens already committed to `state`, each with the hidden row
+    /// the target produced for it; rows are handed to the sampler in order.
+    ahead: VecDeque<(u32, Vec<f32>)>,
+    /// Target length before the committed `ahead` prefix (divergence rewind).
+    ahead_base: usize,
+    /// `ahead` entries already handed to the sampler.
+    ahead_done: usize,
+    /// Speculative tokens drafted during this request.
+    drafted: u32,
+    /// Speculative tokens accepted during this request.
+    accepted: u32,
 }
 
 impl Qwen4Session {
@@ -364,22 +663,75 @@ impl Qwen4Session {
         device: &Arc<VulkanDevice>,
         tokens: &[u32],
         cancel: &RequestCancel,
+        options: &AshLlmOptions,
+        cached: Option<(Qwen4State, usize, Vec<f32>)>,
     ) -> Result<Self, LlmError> {
         let geometry = &model.geometry;
         let weights = &model.weights;
-        let mut state = Qwen4State::new(geometry, weights).map_err(|error| decode_error(&error))?;
         let matmul = MatMul::new(Arc::clone(device)).map_err(|error| decode_error(&error))?;
-        let rows = state
-            .decode_chunk_gpu(tokens, geometry, weights, &matmul, cancel)
-            .map_err(|error| step_error(&error, cancel))?;
-        let logits =
-            qwen4::project_logits_gpu(last_row(&rows, geometry.hidden), geometry, weights, &matmul)
-                .map_err(|error| decode_error(&error))?;
+        let (mut state, cached_logits) = match cached {
+            Some((state, prefix, logits)) if state.len() == prefix && prefix <= tokens.len() => {
+                (state, Some(logits))
+            }
+            _ => (
+                Qwen4State::new(geometry, weights).map_err(|error| decode_error(&error))?,
+                None,
+            ),
+        };
+        let rows = if state.len() < tokens.len() {
+            let remaining = &tokens[state.len()..];
+            state
+                .decode_chunk_gpu(remaining, geometry, weights, &matmul, cancel)
+                .map_err(|error| step_error(&error, cancel))?
+        } else {
+            Vec::new()
+        };
+        let logits = match cached_logits {
+            Some(logits) if rows.is_empty() => logits,
+            _ => qwen4::project_logits_gpu(
+                last_row(&rows, geometry.hidden),
+                geometry,
+                weights,
+                &matmul,
+            )
+            .map_err(|error| decode_error(&error))?,
+        };
+        let mtp = if options.qwen4_mtp {
+            let policy = MtpPolicy {
+                n_draft_max: DEFAULT_MTP_DRAFT_MAX,
+            };
+            match policy.admit(weights) {
+                MtpAdmission::Accepted { .. } => {
+                    let mut draft =
+                        MtpState::new(geometry, weights).map_err(|error| decode_error(&error))?;
+                    // The draft state trails the target by one token: it holds
+                    // everything before the anchor, which the first draft step
+                    // consumes itself.
+                    let prefix = &tokens[..tokens.len().saturating_sub(1)];
+                    draft
+                        .advance_tokens(prefix, geometry, weights, cancel, Some(&matmul))
+                        .map_err(|error| step_error(&error, cancel))?;
+                    Some(draft)
+                }
+                MtpAdmission::Refused(reason) => {
+                    return Err(LlmError::Unsupported(format!("qwen4 MTP: {reason}")));
+                }
+            }
+        } else {
+            None
+        };
         Ok(Self {
             state,
             rows,
             logits,
             matmul,
+            mtp,
+            mtp_pending: Vec::new(),
+            ahead: VecDeque::new(),
+            ahead_base: 0,
+            ahead_done: 0,
+            drafted: 0,
+            accepted: 0,
         })
     }
 
@@ -391,12 +743,105 @@ impl Qwen4Session {
     ) -> Result<(), LlmError> {
         let geometry = &model.geometry;
         let weights = &model.weights;
+        if self
+            .ahead
+            .front()
+            .is_some_and(|(queued, _)| *queued == token)
+        {
+            let (_, hidden) = self.ahead.pop_front().expect("front checked above");
+            self.ahead_done += 1;
+            self.rows = hidden;
+            self.logits = qwen4::project_logits_gpu(&self.rows, geometry, weights, &self.matmul)
+                .map_err(|error| decode_error(&error))?;
+            return Ok(());
+        }
+        if !self.ahead.is_empty() {
+            // The sampler left the verified greedy path: keep the consumed
+            // prefix, drop the lookahead and stop drafting for this request.
+            self.state
+                .rewind(self.ahead_base + self.ahead_done)
+                .map_err(|error| decode_error(&error))?;
+            self.ahead.clear();
+            self.mtp = None;
+            self.mtp_pending.clear();
+        }
         self.rows = self
             .state
             .decode_token_gpu(token, geometry, weights, &self.matmul, cancel)
             .map_err(|error| step_error(&error, cancel))?;
         self.logits = qwen4::project_logits_gpu(&self.rows, geometry, weights, &self.matmul)
             .map_err(|error| decode_error(&error))?;
+        if self.mtp.is_some() {
+            self.draft(token, model, cancel)?;
+        }
+        Ok(())
+    }
+
+    /// Speculative counters: drafted, accepted.
+    fn speculation(&self) -> (u32, u32) {
+        (self.drafted, self.accepted)
+    }
+
+    /// Draft and verify an MTP continuation after `anchor` was decoded.
+    ///
+    /// Accepted tokens are already committed to `state`; their hidden rows
+    /// are queued so the sampler sees exactly the rows plain greedy decode
+    /// would have produced, one step at a time.
+    fn draft(
+        &mut self,
+        anchor: u32,
+        model: &Qwen4Model,
+        cancel: &RequestCancel,
+    ) -> Result<(), LlmError> {
+        let geometry = &model.geometry;
+        let weights = &model.weights;
+        let policy = MtpPolicy {
+            n_draft_max: DEFAULT_MTP_DRAFT_MAX,
+        };
+        // Verification may probe `n_draft_max` tokens past the anchor; stay
+        // inside the context so the request ends through the stop rule, not
+        // a decode error.
+        if self.state.len().saturating_add(policy.n_draft_max) > geometry.max_tokens {
+            return Ok(());
+        }
+        let pending = std::mem::take(&mut self.mtp_pending);
+        let Some(draft) = self.mtp.as_mut() else {
+            self.mtp_pending = pending;
+            return Ok(());
+        };
+        for token in pending {
+            draft
+                .advance_tokens(&[token], geometry, weights, cancel, Some(&self.matmul))
+                .map_err(|error| step_error(&error, cancel))?;
+        }
+        let outcome = qwen4::mtp::draft_and_verify_gpu(
+            &mut self.state,
+            draft,
+            policy,
+            &self.rows,
+            anchor,
+            geometry,
+            weights,
+            cancel,
+            &self.matmul,
+        )
+        .map_err(|error| step_error(&error, cancel))?;
+        self.drafted = self
+            .drafted
+            .saturating_add(u32::try_from(outcome.drafted.len()).unwrap_or(u32::MAX));
+        self.accepted = self
+            .accepted
+            .saturating_add(u32::try_from(outcome.accepted.len()).unwrap_or(u32::MAX));
+        // The draft state now trails the last accepted token (or the anchor
+        // when nothing was accepted); it catches up before the next draft.
+        self.mtp_pending
+            .push(outcome.accepted.last().copied().unwrap_or(anchor));
+        if !outcome.accepted.is_empty() {
+            self.ahead_base = self.state.len() - outcome.accepted.len();
+            self.ahead_done = 0;
+            self.ahead
+                .extend(outcome.accepted.into_iter().zip(outcome.accepted_hidden));
+        }
         Ok(())
     }
 }
@@ -435,6 +880,8 @@ impl AshLlmPipeline {
             device,
             runtime: Arc::new(Runtime { model, tokenizer }),
             abort: Arc::new(AtomicU64::new(0)),
+            options: AshLlmOptions::default(),
+            prefix: Mutex::new(PrefixCache::default()),
         })
     }
 
@@ -446,6 +893,21 @@ impl AshLlmPipeline {
     /// [`LlmError::Load`] for a foreign architecture or any loader rejection
     /// (see [`qwen4::loader::load_lazy`]).
     pub fn load_lazy(path: &Path, device: Arc<VulkanDevice>) -> Result<Self, LlmError> {
+        Self::load_lazy_with_options(path, device, qwen4::loader::Qwen4LoadOptions::default())
+    }
+
+    /// Load a `qwen4exp` GGUF bundle with layer-at-a-time residency and
+    /// explicit Qwen4 load options (for example host-expert cache budget).
+    ///
+    /// # Errors
+    ///
+    /// [`LlmError::Load`] for a foreign architecture or any loader rejection
+    /// (see [`qwen4::loader::load_lazy_with_options`]).
+    pub fn load_lazy_with_options(
+        path: &Path,
+        device: Arc<VulkanDevice>,
+        options: qwen4::loader::Qwen4LoadOptions,
+    ) -> Result<Self, LlmError> {
         let map = GgufMap::read(path)
             .map_err(|error| LlmError::Load(format!("ash-llm {}: {error}", path.display())))?;
         if map.architecture() != qwen4::ARCHITECTURE {
@@ -456,7 +918,7 @@ impl AshLlmPipeline {
                 qwen4::ARCHITECTURE
             )));
         }
-        let model = qwen4::loader::load_lazy(path)?;
+        let model = qwen4::loader::load_lazy_with_options(path, options)?;
         let tokenizer = qwen4::loader::read_tokenizer(&map, path)?;
         Ok(Self {
             device,
@@ -465,7 +927,34 @@ impl AshLlmPipeline {
                 tokenizer,
             }),
             abort: Arc::new(AtomicU64::new(0)),
+            // Asking the loader for the draft sidecar is asking to use it.
+            options: AshLlmOptions {
+                qwen4_mtp: options.mtp,
+                ..AshLlmOptions::default()
+            },
+            prefix: Mutex::new(PrefixCache::default()),
         })
+    }
+
+    /// Override session-construction options (default: F32 Qwen3.5 KV cache).
+    #[must_use]
+    pub fn with_options(mut self, options: AshLlmOptions) -> Self {
+        self.options = options;
+        self
+    }
+
+    /// Cumulative prefix-reuse counters since load or the last
+    /// [`Self::clear_prefix_cache`].
+    #[must_use]
+    pub fn prefix_cache_stats(&self) -> PrefixCacheStats {
+        lock_prefix(&self.prefix).stats
+    }
+
+    /// Drop the cached prefix and reset its counters.
+    pub fn clear_prefix_cache(&self) {
+        let mut cache = lock_prefix(&self.prefix);
+        cache.entry = None;
+        cache.stats = PrefixCacheStats::default();
     }
 
     /// The device this seam is bound to.
@@ -481,7 +970,14 @@ impl AshLlmPipeline {
     /// Test seam: prefill `tokens` and return the request-local session.
     #[cfg(test)]
     pub(crate) fn prefill_tokens(&self, tokens: &[u32]) -> Result<Session, LlmError> {
-        Session::prefill(&self.runtime, &self.device, tokens, &RequestCancel::new())
+        Session::prefill(
+            &self.runtime,
+            &self.device,
+            tokens,
+            &RequestCancel::new(),
+            &self.options,
+            &self.prefix,
+        )
     }
 
     /// Test seam: one decode step on `session`.
@@ -530,9 +1026,20 @@ impl AshLlmPipeline {
             .map_err(|_| LlmError::Context("prompt token count exceeds u32".to_owned()))?;
         let mut sampler = TokenSampler::from_request(req)?;
         let run_cancel = RunCancel::new(&self.abort, cancel);
+        // MTP verifies the target greedily: only greedy sampling can consume
+        // its verified prefix, so it stays off for stochastic requests.
+        let mut options = self.options;
+        options.qwen4_mtp &= sampler.is_greedy();
 
         let prefill_start = Instant::now();
-        let mut session = Session::prefill(runtime, &self.device, &prompt.ids, run_cancel.token())?;
+        let mut session = Session::prefill(
+            runtime,
+            &self.device,
+            &prompt.ids,
+            run_cancel.token(),
+            &options,
+            &self.prefix,
+        )?;
         let prefill_ms = elapsed_ms(&prefill_start);
         let pending = Cell::new(None);
         let mut next_logits = |_step: u32| -> Result<Vec<f32>, LlmError> {
@@ -562,6 +1069,7 @@ impl AshLlmPipeline {
             sink,
         )?;
         let decode_ms = elapsed_ms(&decode_start);
+        let (drafted, accepted) = session.speculation();
         let millis = elapsed_ms(&started).max(prefill_ms.saturating_add(decode_ms));
         Ok(ChatResponse {
             backend_id: self.backend_id().to_owned(),
@@ -574,8 +1082,8 @@ impl AshLlmPipeline {
             decode_ms,
             sampler_ms: 0,
             projector_ms: None,
-            drafted: 0,
-            accepted: 0,
+            drafted,
+            accepted,
         })
     }
 }
@@ -639,8 +1147,14 @@ impl LlmPipeline for AshLlmPipeline {
             )));
         }
         let run_cancel = RunCancel::new(&self.abort, &RequestCancel::new());
-        let mut session =
-            Session::prefill(runtime, &self.device, &encoded.ids, run_cancel.token())?;
+        let mut session = Session::prefill(
+            runtime,
+            &self.device,
+            &encoded.ids,
+            run_cancel.token(),
+            &self.options,
+            &self.prefix,
+        )?;
         let n_vocab = u32::try_from(self.vocab())
             .map_err(|_| LlmError::Decode("vocabulary exceeds u32".to_owned()))?;
         let mut steps = Vec::new();
@@ -686,3 +1200,219 @@ const _: () = {
 
 // Unit-level pipeline contracts live in `tests/ash_llm_pipeline.rs` over a
 // generated synthetic GGUF bundle.
+
+#[cfg(test)]
+mod tests {
+    use super::{AshLlmOptions, CachedState, PrefixCache, PrefixIdentity, Qwen4Session};
+    use crate::llm::qwen4::{self, Qwen4State, loader::Qwen4Model};
+    use crate::llm::qwen35::Qwen35KvDtype;
+    use honkbox_llm_worker::{LlmError, RequestCancel};
+
+    #[test]
+    fn ash_llm_options_default_qwen35_kv_dtype_is_f32() {
+        let options = AshLlmOptions::default();
+        assert_eq!(options.qwen35_kv_dtype, Qwen35KvDtype::F32);
+        assert!(!options.qwen35_gpu_attention);
+        assert!(!options.qwen4_mtp);
+    }
+
+    #[test]
+    fn ash_llm_options_accepts_non_default_qwen35_kv_dtype() {
+        let options = AshLlmOptions {
+            qwen35_kv_dtype: Qwen35KvDtype::Q8_0,
+            ..AshLlmOptions::default()
+        };
+        assert_eq!(options.qwen35_kv_dtype, Qwen35KvDtype::Q8_0);
+    }
+
+    #[test]
+    fn qwen4_mtp_session_draft_on_matches_draft_off() {
+        let Some(device) = qwen4::tests::device() else {
+            return;
+        };
+        let geometry = qwen4::tests::geometry();
+        let model = Qwen4Model {
+            geometry,
+            weights: qwen4::mtp::tests::mtp_model(&geometry),
+        };
+        let cancel = RequestCancel::new();
+        let prompt = [1_u32, 2];
+        let run = |options: AshLlmOptions| -> (Vec<u32>, u32) {
+            let mut session =
+                Qwen4Session::prefill(&model, &device, &prompt, &cancel, &options, None)
+                    .expect("prefill");
+            let mut tokens = Vec::new();
+            for _ in 0..6 {
+                let logits = &session.logits;
+                let mut best = 0;
+                for (index, &value) in logits.iter().enumerate() {
+                    if value > logits[best] {
+                        best = index;
+                    }
+                }
+                let token = u32::try_from(best).expect("token id");
+                tokens.push(token);
+                session.advance(token, &model, &cancel).expect("advance");
+            }
+            (tokens, session.speculation().0)
+        };
+        let (plain, plain_drafted) = run(AshLlmOptions::default());
+        let (drafted, drafted_count) = run(AshLlmOptions {
+            qwen4_mtp: true,
+            ..AshLlmOptions::default()
+        });
+        assert_eq!(plain_drafted, 0);
+        assert!(drafted_count > 0, "MTP must actually draft on this prompt");
+        assert_eq!(
+            drafted, plain,
+            "draft-on greedy decode must equal draft-off"
+        );
+    }
+
+    #[test]
+    fn qwen4_mtp_session_refuses_without_the_draft_sidecar() {
+        let Some(device) = qwen4::tests::device() else {
+            return;
+        };
+        let geometry = qwen4::tests::geometry();
+        let model = Qwen4Model {
+            geometry,
+            weights: qwen4::tests::dense_weights(&geometry),
+        };
+        let options = AshLlmOptions {
+            qwen4_mtp: true,
+            ..AshLlmOptions::default()
+        };
+        let error = match Qwen4Session::prefill(
+            &model,
+            &device,
+            &[1, 2],
+            &RequestCancel::new(),
+            &options,
+            None,
+        ) {
+            Ok(_) => panic!("a sidecar-less checkpoint must be refused"),
+            Err(error) => error,
+        };
+        assert!(
+            matches!(&error, LlmError::Unsupported(reason) if reason.contains("MTP draft sidecar missing")),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn prefix_cache_matches_only_an_exact_prefix() {
+        let geometry = qwen4::tests::geometry();
+        let weights = qwen4::tests::dense_weights(&geometry);
+        let cancel = RequestCancel::new();
+        let mut state = Qwen4State::new(&geometry, &weights).expect("state");
+        for token in [1_u32, 2, 3] {
+            state
+                .decode_token(token, &geometry, &weights, &cancel)
+                .expect("decode");
+        }
+        let identity = PrefixIdentity(7);
+        let mut cache = PrefixCache::default();
+        cache.put(
+            identity,
+            &[1, 2, 3],
+            CachedState::Qwen4(state),
+            vec![0.5, -0.5],
+        );
+        let exact = cache.take(identity, &[1, 2, 3]).expect("exact prefix");
+        assert_eq!(exact.prefix, 3);
+        assert_eq!(exact.logits, vec![0.5, -0.5]);
+        let extended = cache
+            .take(identity, &[1, 2, 3, 4])
+            .expect("extended prefix");
+        assert_eq!(extended.prefix, 3);
+        assert!(
+            cache.take(identity, &[1, 2, 9]).is_none(),
+            "diverging prefix"
+        );
+        assert!(
+            cache.take(PrefixIdentity(8), &[1, 2, 3]).is_none(),
+            "another identity"
+        );
+        let stats = cache.stats;
+        assert_eq!(stats.hits, 2);
+        assert_eq!(stats.misses, 2);
+        assert_eq!(stats.reused_tokens, 6);
+        assert!(stats.reused_bytes > 0);
+    }
+
+    #[test]
+    fn prefix_cache_reuse_is_copy_on_write() {
+        let geometry = qwen4::tests::geometry();
+        let weights = qwen4::tests::dense_weights(&geometry);
+        let cancel = RequestCancel::new();
+        let mut state = Qwen4State::new(&geometry, &weights).expect("state");
+        for token in [1_u32, 2] {
+            state
+                .decode_token(token, &geometry, &weights, &cancel)
+                .expect("decode");
+        }
+        let identity = PrefixIdentity(1);
+        let mut cache = PrefixCache::default();
+        cache.put(identity, &[1, 2], CachedState::Qwen4(state), vec![1.0]);
+        let reuse = cache.take(identity, &[1, 2]).expect("hit");
+        let CachedState::Qwen4(mut session) = reuse.state else {
+            panic!("qwen4 entry");
+        };
+        session
+            .decode_token(3, &geometry, &weights, &cancel)
+            .expect("decode");
+        assert_eq!(session.len(), 3);
+        let again = cache.take(identity, &[1, 2]).expect("entry intact");
+        let CachedState::Qwen4(cached) = again.state else {
+            panic!("qwen4 entry");
+        };
+        assert_eq!(cached.len(), 2, "mutating a reuse leaves the entry intact");
+        assert_eq!(again.logits, vec![1.0]);
+    }
+
+    #[test]
+    fn prefix_reuse_matches_fresh_prefill() {
+        let geometry = qwen4::tests::geometry();
+        let weights = qwen4::tests::dense_weights(&geometry);
+        let cancel = RequestCancel::new();
+        let prompt = [1_u32, 2, 3, 4];
+        let split = 2_usize;
+        let mut fresh = Qwen4State::new(&geometry, &weights).expect("state");
+        let mut expected = Vec::new();
+        for &token in &prompt {
+            expected = fresh
+                .decode_token(token, &geometry, &weights, &cancel)
+                .expect("decode");
+        }
+        let mut prefix = Qwen4State::new(&geometry, &weights).expect("state");
+        for &token in &prompt[..split] {
+            prefix
+                .decode_token(token, &geometry, &weights, &cancel)
+                .expect("decode");
+        }
+        let identity = PrefixIdentity(2);
+        let mut cache = PrefixCache::default();
+        cache.put(
+            identity,
+            &prompt[..split],
+            CachedState::Qwen4(prefix),
+            Vec::new(),
+        );
+        let reuse = cache.take(identity, &prompt).expect("prefix hit");
+        assert_eq!(reuse.prefix, split);
+        let CachedState::Qwen4(mut state) = reuse.state else {
+            panic!("qwen4 entry");
+        };
+        let mut reused = Vec::new();
+        for &token in &prompt[split..] {
+            reused = state
+                .decode_token(token, &geometry, &weights, &cancel)
+                .expect("decode");
+        }
+        assert_eq!(expected, reused, "reuse reproduces the fresh hidden row");
+        let fresh_logits = qwen4::project_logits(&expected, &geometry, &weights).expect("logits");
+        let reused_logits = qwen4::project_logits(&reused, &geometry, &weights).expect("logits");
+        assert_eq!(fresh_logits, reused_logits);
+    }
+}

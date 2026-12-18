@@ -149,6 +149,13 @@ impl TokenSampler {
         })
     }
 
+    /// Whether this sampler always takes the highest-scoring token.
+    #[must_use]
+    #[allow(clippy::float_cmp)] // Exact equality matches `sample`'s greedy branch.
+    pub fn is_greedy(&self) -> bool {
+        self.temperature == 0.0
+    }
+
     /// Select one token from committed logits.
     ///
     /// `-infinity` masks are preserved; NaN, positive infinity and an

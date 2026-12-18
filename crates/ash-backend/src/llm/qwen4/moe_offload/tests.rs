@@ -502,6 +502,7 @@ fn qwen4_cpu_moe_cache_budget_zero_preserves_no_cache_path() {
     approx(&a, &b, 0.0);
     assert_eq!(sa.cache_hits, 0);
     assert_eq!(sb.cache_hits, 0);
+    assert_eq!(sa.cache_budget_rejections, 0);
     assert_eq!(sa.experts_read, sb.experts_read);
     assert!(sa.host_read_bytes > 0);
     // Parity vs device.
@@ -517,4 +518,61 @@ fn qwen4_cpu_moe_cache_budget_zero_preserves_no_cache_path() {
             .expect("device");
     }
     approx(&a, &expected, 1e-6);
+}
+
+#[test]
+fn qwen4_cpu_moe_cache_budget_below_one_expert_is_reported() {
+    let geometry = geometry();
+    let scratch = Scratch::new("qwen4-moe-cache-tiny-budget");
+    let (moe, host_uncached, _rows) = offloaded(&scratch, &geometry, "blk.0.", 6, 380);
+    let one = host_uncached.dequantized_expert_bytes();
+    assert!(one > 1, "one dequantized expert is more than one byte");
+    let host = host_uncached.with_cache_budget(one - 1);
+    assert_eq!(host.cache_budget_bytes(), one - 1);
+
+    let x = values(3 * geometry.hidden, 381);
+    let mut first = vec![0.0; x.len()];
+    let mut second = vec![0.0; x.len()];
+    let first_stats = apply_hosted(&moe, &host, &geometry, &x, &mut first).expect("first");
+    let second_stats = apply_hosted(&moe, &host, &geometry, &x, &mut second).expect("second");
+    approx(&first, &second, 0.0);
+    assert!(first_stats.experts_read > 0);
+    assert_eq!(first_stats.cache_hits, 0);
+    assert_eq!(
+        first_stats.cache_budget_rejections,
+        first_stats.experts_read
+    );
+    assert_eq!(second_stats.experts_read, first_stats.experts_read);
+    assert_eq!(second_stats.cache_hits, 0);
+    assert_eq!(
+        second_stats.cache_budget_rejections,
+        first_stats.cache_budget_rejections
+    );
+}
+
+#[test]
+fn qwen4_cpu_moe_cache_budget_counts_dequantized_bytes_only() {
+    let geometry = geometry();
+    let experts = 4;
+    let scratch = Scratch::new("qwen4-moe-cache-budget");
+    let (moe, host, _rows) = offloaded(&scratch, &geometry, "blk.0.", experts, 420);
+    // A miss stages one expert's three row payloads, never the packed tensors.
+    let staged = geometry.ffn_width * host.gate.row_bytes_usize().expect("gate rows")
+        + geometry.ffn_width * host.up.row_bytes_usize().expect("up rows")
+        + geometry.hidden * host.down.row_bytes_usize().expect("down rows");
+    assert_eq!(host.staging_bytes(), staged);
+    assert_eq!(
+        host.staging_bytes() as u64 * experts as u64,
+        host.packed_bytes()
+    );
+    let uncached = memory_demand(&moe, &host, &geometry);
+    let one = host.dequantized_expert_bytes();
+    let host = host.with_cache_budget(one);
+    let cached = memory_demand(&moe, &host, &geometry);
+    // The budget is f32 expert bytes: exactly the RAM delta over packed weights.
+    assert_eq!(cached.ram_bytes - uncached.ram_bytes, one as u64);
+    assert_eq!(cached.ram_bytes, host.packed_bytes() + one as u64);
+    // Cache lives in RAM only: VRAM and the per-read staging are unchanged.
+    assert_eq!(cached.vram_total_bytes(), uncached.vram_total_bytes());
+    assert_eq!(cached.scratch_bytes, uncached.scratch_bytes);
 }

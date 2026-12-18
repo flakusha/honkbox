@@ -1430,6 +1430,26 @@ impl Qwen4State {
         self.clone()
     }
 
+    /// Persistent state bytes across every block plus the PLE history.
+    pub fn bytes(&self) -> Result<u64, VkError> {
+        let mut total = 0_u64;
+        for layer in &self.layers {
+            let bytes = match layer {
+                Qwen4LayerState::Gdn(state) => state.bytes()?,
+                Qwen4LayerState::Qsa(state) => state.bytes()?,
+            };
+            total = total
+                .checked_add(bytes)
+                .ok_or_else(|| invalid("bytes", "state byte overflow"))?;
+        }
+        if let Some(history) = &self.ple {
+            total = total
+                .checked_add(history.bytes())
+                .ok_or_else(|| invalid("bytes", "state byte overflow"))?;
+        }
+        Ok(total)
+    }
+
     /// Reset every layer while retaining its validated plan.
     pub fn clear(&mut self) {
         for layer in &mut self.layers {
@@ -1667,4 +1687,4 @@ impl Qwen4State {
 
 #[cfg(test)]
 #[path = "qwen4/tests.rs"]
-mod tests;
+pub(crate) mod tests;

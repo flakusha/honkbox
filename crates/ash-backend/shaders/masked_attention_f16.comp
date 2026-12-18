@@ -1,0 +1,74 @@
+// Provenance: original (fused masked GQA decode attention over f16-stored K/V; no upstream derivative).
+// License: AGPL-3.0-or-later via REUSE.toml (repo has no per-file SPDX headers).
+#version 450
+
+// One invocation owns one (query row, query head) and walks the key axis in
+// order with an online softmax. K/V stay in their stored f16 form: each
+// element is unpacked on read instead of being decoded to f32 on the host.
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+// q [query_rows, heads, head_dim] || mask [query_rows, key_rows], both f32.
+layout(std430, binding = 0) readonly buffer QueryMask { float values[]; };
+// k || v as f16 pairs: [key_rows, kv_heads, head_dim] each, low half first.
+layout(std430, binding = 1) readonly buffer Halves { uint halves[]; };
+// Attended output [query_rows, heads, head_dim].
+layout(std430, binding = 2) buffer Out { float attended[]; };
+// [query_rows, key_rows, heads, kv_heads, head_dim].
+layout(std430, binding = 3) readonly buffer Params { uint params[]; };
+
+float half_at(uint index) {
+    vec2 pair = unpackHalf2x16(halves[index >> 1]);
+    return (index & 1u) == 0u ? pair.x : pair.y;
+}
+
+void main() {
+    uint query_rows = params[0];
+    uint key_rows = params[1];
+    uint heads = params[2];
+    uint kv_heads = params[3];
+    uint head_dim = params[4];
+    uint index = gl_GlobalInvocationID.x;
+    if (index >= query_rows * heads) {
+        return;
+    }
+    uint row = index / heads;
+    uint head = index % heads;
+    uint kv_head = head / (heads / kv_heads);
+    uint query_base = index * head_dim;
+    uint mask_base = query_rows * heads * head_dim;
+    uint kv_stride = kv_heads * head_dim;
+    uint value_base = key_rows * kv_stride;
+    float neg_inf = uintBitsToFloat(0xFF800000u);
+    float maximum = neg_inf;
+    float total = 0.0;
+    for (uint dim = 0; dim < head_dim; ++dim) {
+        attended[query_base + dim] = 0.0;
+    }
+    for (uint key = 0; key < key_rows; ++key) {
+        uint slot = key * kv_stride + kv_head * head_dim;
+        float dot = 0.0;
+        for (uint dim = 0; dim < head_dim; ++dim) {
+            dot += values[query_base + dim] * half_at(slot + dim);
+        }
+        float score = dot / sqrt(float(head_dim)) + values[mask_base + row * key_rows + key];
+        if (score == neg_inf) {
+            continue;
+        }
+        float updated = max(maximum, score);
+        float rescale = exp(maximum - updated);
+        float weight = exp(score - updated);
+        total = total * rescale + weight;
+        for (uint dim = 0; dim < head_dim; ++dim) {
+            attended[query_base + dim] = attended[query_base + dim] * rescale
+                + weight * half_at(value_base + slot + dim);
+        }
+        maximum = updated;
+    }
+    if (maximum == neg_inf) {
+        return;
+    }
+    float inverse = 1.0 / total;
+    for (uint dim = 0; dim < head_dim; ++dim) {
+        attended[query_base + dim] *= inverse;
+    }
+}

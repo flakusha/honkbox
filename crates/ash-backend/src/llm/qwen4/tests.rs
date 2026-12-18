@@ -12,7 +12,7 @@ use crate::decoder_ops_gpu::{RmsNorm, Rope, ShortConv, SwiGlu};
 use crate::model::decoder_ops::rope;
 use honkbox_llm_worker::RequestCancel;
 
-pub(super) fn geometry() -> Qwen4Geometry {
+pub(crate) fn geometry() -> Qwen4Geometry {
     Qwen4Geometry {
         hidden: 4,
         heads: 1,
@@ -134,7 +134,7 @@ pub(super) fn expert(geometry: &Qwen4Geometry, seed: u64) -> Qwen4ExpertWeights 
     }
 }
 
-pub(super) fn dense_weights(geometry: &Qwen4Geometry) -> Qwen4DenseWeights {
+pub(crate) fn dense_weights(geometry: &Qwen4Geometry) -> Qwen4DenseWeights {
     let hidden = geometry.hidden;
     let vocab = 5;
     let layers = (0..geometry.layers)
@@ -1221,7 +1221,7 @@ fn qwen4_moe_memory_demand_is_bounded_by_resident_experts() {
 }
 
 /// Bound Vulkan device, or `None` on a host without Vulkan.
-pub(super) fn device() -> Option<std::sync::Arc<crate::device::VulkanDevice>> {
+pub(crate) fn device() -> Option<std::sync::Arc<crate::device::VulkanDevice>> {
     match crate::device::VulkanDevice::headless() {
         Ok(device) => Some(std::sync::Arc::new(device)),
         Err(

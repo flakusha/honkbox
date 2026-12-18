@@ -8,9 +8,9 @@
 //! `mixed = t0*m[0] ^ ... ^ t(n-1)*m[n-1]` (wrapping u64) and each head `h` of
 //! that gram maps to row `mixed % vocab[h] + offset[h]`.
 //!
-//! The table is a standard GGUF `IQ4_NL` tensor: rows are read on demand into
-//! caller-owned staging, never materialized as a whole, so a 20.5B table costs
-//! one row per lookup.
+//! The table is a standard GGUF `IQ4_NL` tensor: rows are read on demand,
+//! read-only, into caller-owned staging, never materialized as a whole, so a
+//! 20.5B table costs one row per lookup.
 
 use super::{Qwen4Geometry, area, invalid, require_finite, require_len, silu};
 use crate::VkError;
@@ -489,6 +489,20 @@ impl PleHistory {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.tokens.is_empty()
+    }
+
+    /// Persistent history bytes (token ids and convolution input rows).
+    pub fn bytes(&self) -> u64 {
+        let bytes = self
+            .tokens
+            .capacity()
+            .saturating_mul(std::mem::size_of::<u32>())
+            .saturating_add(
+                self.rows
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<f32>()),
+            );
+        u64::try_from(bytes).unwrap_or(u64::MAX)
     }
 
     /// Drop everything at or after `target` tokens.

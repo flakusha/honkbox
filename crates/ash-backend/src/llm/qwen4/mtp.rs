@@ -31,6 +31,9 @@ use honkbox_llm_worker::RequestCancel;
 /// `mtp.rope_theta` from the Qwen4 config when the GGUF does not override it.
 pub const DEFAULT_MTP_ROPE_THETA: f32 = 10_000_000.0;
 
+/// Draft depth used when MTP is enabled without an explicit policy.
+pub const DEFAULT_MTP_DRAFT_MAX: usize = 3;
+
 /// Draft-side knobs, mirroring the worker's spec-decode policy surface.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MtpPolicy {
@@ -152,6 +155,10 @@ pub struct DraftVerify {
     pub drafted: Vec<u32>,
     /// Leading drafts the target confirmed.
     pub accepted: Vec<u32>,
+    /// Target hidden row after each accepted token, in order: the row
+    /// `accepted[j]` produces is `accepted_hidden[j]`, so the last one equals
+    /// `hidden` when anything was accepted.
+    pub accepted_hidden: Vec<Vec<f32>>,
     /// Target hidden row after the accepted prefix.
     pub hidden: Vec<f32>,
 }
@@ -302,6 +309,29 @@ impl MtpState {
         Ok(())
     }
 
+    /// Consume `tokens` into the draft block, discarding their logits.
+    ///
+    /// # Errors
+    ///
+    /// [`VkError`] when `weights.mtp` is absent or any draft step fails.
+    pub fn advance_tokens(
+        &mut self,
+        tokens: &[u32],
+        geometry: &Qwen4Geometry,
+        weights: &Qwen4DenseWeights,
+        cancel: &RequestCancel,
+        matmul: Option<&MatMul>,
+    ) -> Result<(), VkError> {
+        let mtp = weights
+            .mtp
+            .as_ref()
+            .ok_or_else(|| invalid("mtp", "draft sidecar missing"))?;
+        for &token in tokens {
+            self.advance(token, geometry, weights, mtp, cancel, matmul)?;
+        }
+        Ok(())
+    }
+
     /// Draft up to `n_draft` tokens greedily from `token`.
     fn draft(
         &mut self,
@@ -438,18 +468,25 @@ fn draft_and_verify_on(
     }
 
     // Commit the accepted prefix; the target is deterministic, so it lands on
-    // exactly the probe's state.
-    let hidden = if accepted.is_empty() {
-        last_hidden.to_vec()
+    // exactly the probe's state. The queued hidden rows come from the committed
+    // state, not the probe.
+    let rows = if accepted.is_empty() {
+        Vec::new()
     } else {
-        let rows = match matmul {
+        match matmul {
             Some(matmul) => {
                 target.decode_chunk_gpu(&accepted, geometry, weights, matmul, cancel)?
             }
             None => target.decode_chunk(&accepted, geometry, weights, cancel)?,
-        };
+        }
+    };
+    let hidden = if rows.is_empty() {
+        last_hidden.to_vec()
+    } else {
         rows[rows.len() - geometry.hidden..].to_vec()
     };
+    let accepted_hidden: Vec<Vec<f32>> =
+        rows.chunks(geometry.hidden).map(<[f32]>::to_vec).collect();
 
     // Resync the draft state: replay the anchor and every accepted draft but
     // the last, keeping the one-token trail so the next call can consume the
@@ -464,6 +501,7 @@ fn draft_and_verify_on(
     Ok(DraftVerify {
         drafted,
         accepted,
+        accepted_hidden,
         hidden,
     })
 }
@@ -484,4 +522,4 @@ fn head_logits(
 
 #[cfg(test)]
 #[path = "mtp/tests.rs"]
-mod tests;
+pub(crate) mod tests;

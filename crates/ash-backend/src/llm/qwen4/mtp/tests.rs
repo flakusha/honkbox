@@ -35,7 +35,7 @@ fn mtp_weights(geometry: &Qwen4Geometry) -> MtpWeights {
     }
 }
 
-fn mtp_model(geometry: &Qwen4Geometry) -> Qwen4DenseWeights {
+pub(crate) fn mtp_model(geometry: &Qwen4Geometry) -> Qwen4DenseWeights {
     let mut weights = dense_weights(geometry);
     weights.mtp = Some(mtp_weights(geometry));
     weights

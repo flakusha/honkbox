@@ -255,7 +255,9 @@ impl MatMul {
     }
 
     /// Multiply `lhs` (rows × inner) by a Q8_0-packed rhs in file layout
-    /// `[cols, inner]` (one output row per `inner` values).
+    /// `[cols, inner]` (one output row per `inner` values). Uploads rhs for
+    /// this call only; use [`PreparedMatMul::resident_q8_0`] +
+    /// [`MatMul::run_prepared`] to keep it resident across calls.
     ///
     /// # Errors
     ///
@@ -268,15 +270,13 @@ impl MatMul {
         inner: usize,
         cols: usize,
     ) -> Result<Vec<f32>, VkError> {
-        validated_q8_0_bytes(rhs_q8_0, inner, cols)?;
-        let prepared = PreparedMatMul {
-            rhs: PreparedRhs::Bytes(Vec::new()), // unused
+        let prepared = PreparedMatMul::resident_q8_0(
+            Arc::clone(&self.q8_kernel.device),
+            rhs_q8_0,
             inner,
             cols,
-        };
-        let _ = prepared;
-        let buffer = GpuBuffer::new(&self.kernel.device, rhs_q8_0)?;
-        self.run_rhs_q8_0(lhs, &buffer, rows, inner, cols)
+        )?;
+        self.run_prepared(&prepared, lhs, rows)
     }
 
     fn run_rhs_q8_0(

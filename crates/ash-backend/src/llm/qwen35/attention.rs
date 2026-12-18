@@ -6,6 +6,7 @@ use super::{
     validate_attention_weights,
 };
 use crate::VkError;
+use crate::attention::ResidentKv;
 use crate::llm::state::{
     KvPlan, LayerPlan, LayerUpdate, MaskMode, SequenceState, StatePlan, TokenUpdate, check_cancel,
 };
@@ -20,18 +21,83 @@ fn state_error(error: LlmError) -> VkError {
     VkError::Device(format!("qwen35 attention state: {error}"))
 }
 
+/// KV cache storage dtype for Qwen3.5 attention state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Qwen35KvDtype {
+    /// f32 (default, existing behavior).
+    #[default]
+    F32,
+    /// f16 (half precision).
+    F16,
+    /// Q8_0 block quantization (34 bytes per 32 values).
+    Q8_0,
+}
+
+impl Qwen35KvDtype {
+    /// Stored element-width sentinel used by the shared state plan.
+    #[must_use]
+    pub const fn element_bytes(self) -> usize {
+        match self {
+            Self::F32 => 4,
+            Self::F16 => 2,
+            Self::Q8_0 => 0,
+        }
+    }
+}
+
 /// Request-local Qwen3.5 gated-attention K/V cache.
 ///
 /// The shared [`SequenceState`] owns positions, exact rewind, deep-copy isolation
 /// and cancellation checkpoints. This type owns only the Qwen projection math.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct Qwen35AttentionState {
     sequence: SequenceState,
+    /// Device-resident f32 K/V staging for the masked-attention decode path.
+    resident: Option<ResidentKv>,
+}
+
+// Copies never share device K/V: the resident staging is request-scoped and is
+// rebuilt lazily from the host sequence on first GPU attention.
+#[allow(clippy::non_canonical_clone_impl)]
+impl Clone for Qwen35AttentionState {
+    fn clone(&self) -> Self {
+        // The device staging mirrors the host K/V; a copy rebuilds it lazily
+        // instead of sharing a buffer.
+        Self {
+            sequence: self.sequence.clone(),
+            resident: None,
+        }
+    }
 }
 
 impl Qwen35AttentionState {
-    /// Allocate an empty cache for one validated geometry.
+    /// Allocate an empty cache for one validated geometry (f32 KV).
     pub fn new(geometry: &Qwen35Geometry) -> Result<Self, VkError> {
+        Self::with_element_bytes(geometry, 4)
+    }
+
+    /// Allocate an empty cache with f16 KV storage (2 bytes per element).
+    pub fn new_f16(geometry: &Qwen35Geometry) -> Result<Self, VkError> {
+        Self::with_element_bytes(geometry, 2)
+    }
+
+    /// Allocate an empty cache with Q8_0 KV storage (34 bytes per 32 values).
+    pub fn new_q8_0(geometry: &Qwen35Geometry) -> Result<Self, VkError> {
+        Self::with_element_bytes(geometry, 0)
+    }
+
+    /// Allocate an empty cache with the selected KV storage dtype.
+    pub fn new_with_kv_dtype(
+        geometry: &Qwen35Geometry,
+        kv_dtype: Qwen35KvDtype,
+    ) -> Result<Self, VkError> {
+        Self::with_element_bytes(geometry, kv_dtype.element_bytes())
+    }
+
+    fn with_element_bytes(
+        geometry: &Qwen35Geometry,
+        element_bytes: usize,
+    ) -> Result<Self, VkError> {
         geometry.validate()?;
         let plan = StatePlan::new(vec![LayerPlan::Kv(KvPlan {
             name: LAYER.into(),
@@ -41,11 +107,12 @@ impl Qwen35AttentionState {
             value_dim: geometry.head_dim,
             context_capacity: geometry.max_tokens,
             sliding_window: None,
-            element_bytes: 4,
+            element_bytes,
         })])
         .map_err(state_error)?;
         Ok(Self {
             sequence: SequenceState::new(plan, 0).map_err(state_error)?,
+            resident: None,
         })
     }
 
@@ -61,22 +128,38 @@ impl Qwen35AttentionState {
         self.sequence.is_empty()
     }
 
+    /// Allocated KV element storage in bytes for the committed tokens.
+    pub fn kv_bytes(&self) -> Result<u64, VkError> {
+        self.sequence
+            .bytes()
+            .map(|bytes| bytes.kv_bytes)
+            .map_err(state_error)
+    }
+
     /// Deep-copy this cache without sharing K/V or positions.
     #[must_use]
     pub fn copy(&self) -> Self {
         Self {
             sequence: self.sequence.copy(),
+            resident: None,
         }
     }
 
     /// Reset the cache while retaining its validated plan.
     pub fn clear(&mut self) {
         self.sequence.clear();
+        if let Some(resident) = &mut self.resident {
+            resident.truncate(0);
+        }
     }
 
     /// Rewind to an exact logical token count.
     pub fn rewind(&mut self, target: usize) -> Result<(), VkError> {
-        self.sequence.rewind(target).map_err(state_error)
+        self.sequence.rewind(target).map_err(state_error)?;
+        if let Some(resident) = &mut self.resident {
+            resident.truncate(target);
+        }
+        Ok(())
     }
 
     /// Append one valid token and return its gated-attention row.
@@ -148,6 +231,8 @@ impl Qwen35AttentionState {
         {
             return Err(invalid("geometry", "does not match state plan"));
         }
+        // Copied out so the plan borrow ends before the KV decode below.
+        let kv_element_bytes = plan.element_bytes;
         if self.sequence.len() >= geometry.max_tokens {
             return Err(invalid("tokens", "outside 1..=max_tokens"));
         }
@@ -189,21 +274,93 @@ impl Qwen35AttentionState {
                         .copy_from_slice(&views.values[head][source..source + head_dim]);
                 }
             }
-            let (k, v) =
-                expand_attention_kv(&keys, &values, key_rows, geometry.heads, kv_heads, head_dim)?;
-            let mut attended = vec![0.0; q_width];
-            masked_attention_rows(
-                &qr,
-                &k,
-                &v,
-                &mask,
-                &mut attended,
-                1,
+            let shape = crate::attention::MaskedAttentionShape {
+                query_rows: 1,
                 key_rows,
-                geometry.heads,
+                heads: geometry.heads,
+                kv_heads,
                 head_dim,
-                "attention",
-            )?;
+            };
+            let mut attended = match projection.attention {
+                Some(attention) if kv_element_bytes == Qwen35KvDtype::F16.element_bytes() => {
+                    let halves = self
+                        .sequence
+                        .attention_half_views(LAYER)
+                        .map_err(state_error)?;
+                    let mut half_keys = vec![0_u16; key_rows * kv_dim];
+                    let mut half_values = vec![0_u16; key_rows * kv_dim];
+                    for token in 0..key_rows {
+                        for head in 0..kv_heads {
+                            let source = token * head_dim;
+                            let target = token * kv_dim + head * head_dim;
+                            half_keys[target..target + head_dim]
+                                .copy_from_slice(&halves.keys[head][source..source + head_dim]);
+                            half_values[target..target + head_dim]
+                                .copy_from_slice(&halves.values[head][source..source + head_dim]);
+                        }
+                    }
+                    attention.run_f16(&qr, &half_keys, &half_values, &mask, shape)?
+                }
+                Some(attention) if kv_element_bytes == Qwen35KvDtype::Q8_0.element_bytes() => {
+                    let blocks = self
+                        .sequence
+                        .attention_q8_views(LAYER)
+                        .map_err(state_error)?;
+                    let block_bytes = crate::attention::q8_0_block_bytes(head_dim);
+                    let block_width = kv_heads * block_bytes;
+                    let mut key_blocks = vec![0_u8; key_rows * block_width];
+                    let mut value_blocks = vec![0_u8; key_rows * block_width];
+                    for token in 0..key_rows {
+                        for head in 0..kv_heads {
+                            let source = token * block_bytes;
+                            let target = token * block_width + head * block_bytes;
+                            key_blocks[target..target + block_bytes]
+                                .copy_from_slice(&blocks.keys[head][source..source + block_bytes]);
+                            value_blocks[target..target + block_bytes].copy_from_slice(
+                                &blocks.values[head][source..source + block_bytes],
+                            );
+                        }
+                    }
+                    attention.run_q8_0(&qr, &key_blocks, &value_blocks, &mask, shape)?
+                }
+                Some(attention) => {
+                    let resident = self.resident.get_or_insert_with(ResidentKv::empty);
+                    match attention.run_resident(resident, &qr, &keys, &values, &mask, shape) {
+                        Ok(rows) => rows,
+                        // The resident buffer could not be admitted: drop it and
+                        // keep the existing per-dispatch staging path.
+                        Err(VkError::InsufficientCapacity { .. }) => {
+                            self.resident = None;
+                            attention.run(&qr, &keys, &values, &mask, shape)?
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
+                None => {
+                    let (k, v) = expand_attention_kv(
+                        &keys,
+                        &values,
+                        key_rows,
+                        geometry.heads,
+                        kv_heads,
+                        head_dim,
+                    )?;
+                    let mut attended = vec![0.0; q_width];
+                    masked_attention_rows(
+                        &qr,
+                        &k,
+                        &v,
+                        &mask,
+                        &mut attended,
+                        1,
+                        key_rows,
+                        geometry.heads,
+                        head_dim,
+                        "attention",
+                    )?;
+                    attended
+                }
+            };
             for (value, &raw) in attended.iter_mut().zip(&projections.gate) {
                 *value *= 1.0 / (1.0 + (-raw).exp());
             }
@@ -216,14 +373,23 @@ impl Qwen35AttentionState {
             Ok(out) => {
                 if cancel.is_cancelled() {
                     self.sequence = checkpoint;
+                    self.truncate_resident();
                     return Err(invalid("attention", "cancelled"));
                 }
                 Ok(out)
             }
             Err(failure) => {
                 self.sequence = checkpoint;
+                self.truncate_resident();
                 Err(failure)
             }
+        }
+    }
+
+    /// Drop resident rows the restored sequence no longer owns.
+    fn truncate_resident(&mut self) {
+        if let Some(resident) = &mut self.resident {
+            resident.truncate(self.sequence.len());
         }
     }
 

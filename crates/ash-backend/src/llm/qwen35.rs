@@ -8,7 +8,8 @@
 //! supplies device-bound pipelines, RMSNorm/QK norm, RoPE, SwiGLU and short
 //! convolution run on the device, otherwise on the host reference. The
 //! recurrent GDN scan, attention masking and softmax, gating and state
-//! bookkeeping stay on the host. `project_logits_gpu`
+//! bookkeeping stay on the host unless the seam carries the fused attention
+//! kernel. `project_logits_gpu`
 //! dispatches the output head the same way (see `output`).
 
 // size-allow: 2100
@@ -25,7 +26,7 @@
 )]
 
 mod attention;
-pub use attention::Qwen35AttentionState;
+pub use attention::{Qwen35AttentionState, Qwen35KvDtype};
 mod decode;
 pub use decode::Qwen35DenseState;
 pub mod loader;
@@ -38,6 +39,7 @@ use std::sync::Arc;
 
 use crate::{
     VkError,
+    attention::MaskedAttention,
     decoder_ops_gpu::{GdnScan, RmsNorm, Rope, ShortConv, SwiGlu},
     device::VulkanDevice,
     dit::block::matmul_rows,
@@ -338,6 +340,7 @@ pub struct DecoderOps<'a> {
     swiglu: Option<&'a SwiGlu>,
     short_conv: Option<&'a ShortConv>,
     gdn_scan: Option<&'a GdnScan>,
+    attention: Option<&'a MaskedAttention>,
 }
 
 impl<'a> DecoderOps<'a> {
@@ -382,6 +385,7 @@ impl<'a> DecoderOps<'a> {
             swiglu: Some(swiglu),
             short_conv: Some(short_conv),
             gdn_scan: None,
+            attention: None,
         }
     }
 
@@ -411,6 +415,13 @@ impl<'a> DecoderOps<'a> {
     #[must_use]
     pub fn with_gdn_scan(mut self, scan: &'a GdnScan) -> Self {
         self.gdn_scan = Some(scan);
+        self
+    }
+
+    /// Attach the fused masked GQA attention kernel to this seam.
+    #[must_use]
+    pub fn with_attention(mut self, attention: &'a MaskedAttention) -> Self {
+        self.attention = Some(attention);
         self
     }
 
@@ -737,6 +748,7 @@ fn masked_attention_rows(
     head_dim: usize,
     field: &str,
 ) -> Result<(), VkError> {
+    const KEY_TILE: usize = 64;
     let per_row = area(heads, head_dim, field)?;
     let query_len = area(query_rows, per_row, field)?;
     let key_len = area(key_rows, per_row, field)?;
@@ -752,34 +764,67 @@ fn masked_attention_rows(
         return Err(invalid(field, "mask must be finite or negative infinity"));
     }
     let scale = (head_dim as f32).sqrt();
-    let mut scores = vec![0.0; key_rows];
+    let mut tile_scores = [0.0_f32; KEY_TILE];
+    let mut acc = vec![0.0_f32; head_dim];
     for row in 0..query_rows {
         for head in 0..heads {
             let base = head * head_dim;
-            for col in 0..key_rows {
-                let mut dot = 0.0_f32;
-                for dim in 0..head_dim {
-                    dot += q[row * per_row + base + dim] * k[col * per_row + base + dim];
+            let q_off = row * per_row + base;
+            acc.fill(0.0);
+            let mut max_score = f32::NEG_INFINITY;
+            let mut sum_exp = 0.0_f32;
+            let mut col = 0;
+            while col < key_rows {
+                let tile_len = (key_rows - col).min(KEY_TILE);
+                let mut tile_max = f32::NEG_INFINITY;
+                for (i, slot) in tile_scores[..tile_len].iter_mut().enumerate() {
+                    let key_row = col + i;
+                    let mut dot = 0.0_f32;
+                    let k_off = key_row * per_row + base;
+                    for dim in 0..head_dim {
+                        dot += q[q_off + dim] * k[k_off + dim];
+                    }
+                    let score = dot / scale + mask[row * key_rows + key_row];
+                    *slot = score;
+                    tile_max = tile_max.max(score);
                 }
-                scores[col] = dot / scale + mask[row * key_rows + col];
+                let new_max = max_score.max(tile_max);
+                if !new_max.is_finite() {
+                    col += tile_len;
+                    continue;
+                }
+                let rescale = if max_score.is_finite() {
+                    (max_score - new_max).exp()
+                } else {
+                    0.0
+                };
+                if rescale != 1.0 {
+                    sum_exp *= rescale;
+                    for value in &mut acc {
+                        *value *= rescale;
+                    }
+                }
+                for (i, &score) in tile_scores[..tile_len].iter().enumerate() {
+                    let w = (score - new_max).exp();
+                    sum_exp += w;
+                    let v_off = (col + i) * per_row + base;
+                    for dim in 0..head_dim {
+                        acc[dim] += w * v[v_off + dim];
+                    }
+                }
+                max_score = new_max;
+                col += tile_len;
             }
-            let max = scores.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-            if !max.is_finite() {
+            if !max_score.is_finite() {
                 return Err(invalid(field, "scores must be finite"));
             }
-            for score in &mut scores {
-                *score = (*score - max).exp();
-            }
-            let total: f32 = scores.iter().sum();
-            if !total.is_finite() || total <= 0.0 {
+            if !sum_exp.is_finite() || sum_exp <= 0.0 {
                 return Err(invalid(field, "softmax denominator invalid"));
             }
-            for dim in 0..head_dim {
-                let mut value = 0.0_f32;
-                for (col, score) in scores.iter().enumerate() {
-                    value += *score / total * v[col * per_row + base + dim];
-                }
-                out[row * per_row + base + dim] = value;
+            let inv_sum = 1.0 / sum_exp;
+            let out_off = row * per_row + base;
+            for (dim, value) in acc.iter().enumerate() {
+                out[out_off + dim] = *value * inv_sum;
             }
         }
     }
@@ -839,6 +884,21 @@ impl Qwen35GdnState {
     /// Whether no token has been committed.
     pub fn is_empty(&self) -> bool {
         self.sequence.is_empty()
+    }
+
+    /// Persistent state bytes: recurrent slots, exact rewind snapshots,
+    /// positions and plan metadata (scratch excluded).
+    pub fn bytes(&self) -> Result<u64, VkError> {
+        let bytes = self.sequence.bytes_for(1).map_err(state_error)?;
+        [
+            bytes.kv_bytes,
+            bytes.recurrent_bytes,
+            bytes.position_bytes,
+            bytes.metadata_bytes,
+        ]
+        .into_iter()
+        .try_fold(0_u64, u64::checked_add)
+        .ok_or_else(|| invalid("bytes", "state byte overflow"))
     }
 
     /// Deep-copy this state, including exact rewind snapshots.
@@ -2206,6 +2266,9 @@ fn prefill_with(
     )?;
     Ok(out)
 }
+#[cfg(test)]
+#[path = "qwen35/kv_dtype_quality.rs"]
+mod kv_dtype_quality;
 #[cfg(test)]
 #[path = "qwen35/tests.rs"]
 mod tests;

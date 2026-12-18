@@ -396,6 +396,38 @@ pub fn write_host_memory(
     Ok(())
 }
 
+/// Copy host bytes into `offset` of a mapped host-visible allocation.
+///
+/// `len` is the whole allocation size: the mapping covers it, so `offset`
+/// need not respect the driver's minimum map alignment.
+pub fn write_host_memory_at(
+    device: &Device,
+    memory: vk::DeviceMemory,
+    len: u64,
+    offset: usize,
+    bytes: &[u8],
+) -> Result<(), VkError> {
+    let end = offset
+        .checked_add(bytes.len())
+        .and_then(|end| u64::try_from(end).ok())
+        .ok_or_else(|| VkError::Device("buffer too large".into()))?;
+    if end > len {
+        return Err(VkError::Device("write exceeds buffer".into()));
+    }
+    // SAFETY: `memory` is host-visible + host-coherent and `len` is its
+    // allocation size; the mapping is unmapped before this returns.
+    let ptr = unsafe { device.map_memory(memory, 0, len, vk::MemoryMapFlags::empty()) }
+        .map_err(|res| VkError::device("vkMapMemory", res))?;
+    // SAFETY: `ptr` points to `len` writable mapped bytes and
+    // `offset + bytes.len() <= len`; `bytes` is a disjoint caller-owned slice.
+    unsafe {
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr.cast::<u8>().add(offset), bytes.len());
+    }
+    // SAFETY: the mapping created just above is still current.
+    unsafe { device.unmap_memory(memory) };
+    Ok(())
+}
+
 /// Read `len` bytes from a mapped host-visible allocation.
 pub fn read_host_memory(
     device: &Device,

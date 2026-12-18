@@ -243,3 +243,95 @@ fn qwen35_gpu_attention_append_matches_cpu_reference() {
     }
     assert_eq!(gpu.len(), cpu.len());
 }
+
+#[test]
+fn qwen35_attention_f16_matches_f32_reference_within_tolerance() {
+    for len in [1, 2, 17] {
+        let geometry = geometry(len);
+        let weights = weights();
+        let x = values(len * geometry.hidden, 11 + len);
+        let valid = vec![true; len];
+        let full = gated_attention(&x, &valid, &geometry, &weights).expect("prefill reference");
+        let cancel = RequestCancel::new();
+
+        let mut f16 = Qwen35AttentionState::new_f16(&geometry).expect("f16 state");
+        let mut f32s = Qwen35AttentionState::new(&geometry).expect("f32 state");
+        for token in 0..len {
+            let start = token * geometry.hidden;
+            let row = &x[start..start + geometry.hidden];
+            let out_f16 = f16.append(row, &geometry, &weights, &cancel).expect("f16");
+            let out_f32 = f32s.append(row, &geometry, &weights, &cancel).expect("f32");
+            let reference = &full[start..start + geometry.hidden];
+
+            // F16 decode parity vs stateless f32 reference.
+            for (i, (a, b)) in out_f16.iter().zip(reference).enumerate() {
+                let tol = 0.01 * b.abs().max(1.0);
+                assert!(
+                    (a - b).abs() <= tol,
+                    "f16 vs ref len={len} token={token} i={i}: {a} vs {b}"
+                );
+            }
+            // F16 decode parity vs f32-state decode.
+            for (i, (a, b)) in out_f16.iter().zip(&out_f32).enumerate() {
+                let tol = 0.01 * b.abs().max(1.0);
+                assert!(
+                    (a - b).abs() <= tol,
+                    "f16 vs f32 len={len} token={token} i={i}: {a} vs {b}"
+                );
+            }
+        }
+        assert_eq!(f16.len(), len);
+    }
+}
+
+#[test]
+fn qwen35_attention_kv_dtype_selects_storage_width() {
+    let geometry = geometry(4);
+    for (dtype, element_bytes) in [
+        (Qwen35KvDtype::F32, 4),
+        (Qwen35KvDtype::F16, 2),
+        (Qwen35KvDtype::Q8_0, 0),
+    ] {
+        let state = Qwen35AttentionState::new_with_kv_dtype(&geometry, dtype).expect("state");
+        let plan = state.sequence.plan().kv(LAYER).expect("plan");
+        assert_eq!(plan.element_bytes, element_bytes, "{dtype:?}");
+    }
+}
+
+#[test]
+fn qwen35_attention_q8_0_matches_f32_reference_within_tolerance() {
+    for len in [1, 2, 17] {
+        let geometry = geometry(len);
+        let weights = weights();
+        let x = values(len * geometry.hidden, 11 + len);
+        let valid = vec![true; len];
+        let full = gated_attention(&x, &valid, &geometry, &weights).expect("prefill reference");
+        let cancel = RequestCancel::new();
+
+        let mut q8 = Qwen35AttentionState::new_q8_0(&geometry).expect("q8_0 state");
+        let mut f32s = Qwen35AttentionState::new(&geometry).expect("f32 state");
+        for token in 0..len {
+            let start = token * geometry.hidden;
+            let row = &x[start..start + geometry.hidden];
+            let out_q8 = q8.append(row, &geometry, &weights, &cancel).expect("q8_0");
+            let out_f32 = f32s.append(row, &geometry, &weights, &cancel).expect("f32");
+            let reference = &full[start..start + geometry.hidden];
+
+            for (i, (a, b)) in out_q8.iter().zip(reference).enumerate() {
+                let tol = 0.05 * b.abs().max(1.0);
+                assert!(
+                    (a - b).abs() <= tol,
+                    "q8_0 vs ref len={len} token={token} i={i}: {a} vs {b}"
+                );
+            }
+            for (i, (a, b)) in out_q8.iter().zip(&out_f32).enumerate() {
+                let tol = 0.05 * b.abs().max(1.0);
+                assert!(
+                    (a - b).abs() <= tol,
+                    "q8_0 vs f32 len={len} token={token} i={i}: {a} vs {b}"
+                );
+            }
+        }
+        assert_eq!(q8.len(), len);
+    }
+}

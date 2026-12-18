@@ -17,9 +17,15 @@
 //! error/cancellation because entries are inserted only after a full
 //! successful decode.
 //!
-//! mmap note: packed weights are read via `SparseRows` (file reads). A
-//! read-only mmap path is deferred; this slice keeps the existing read path
-//! and adds bounded caching of dequantized results.
+//! Mmap note: packed weights are read via [`SparseRows`], which is strictly
+//! read-only (no mapping and no aliasing: bytes are copied into caller-owned
+//! staging through the page cache). No mapping machinery exists in this crate
+//! and none is added for it, so a read-only mmap stays deferred instead of
+//! becoming a second layer. Budget accounting: the packed payload is charged
+//! to host RAM once as offloaded weights (conservative, since the file pages
+//! are reclaimable), while the dequantized-expert cache budget counts only
+//! materialized f32 expert bytes, never the file-backed packed payload or the
+//! staging scratch.
 //!
 //! Accounting: packed host expert bytes move from VRAM to RAM through
 //! [`MemoryDemand::with_offloaded_bytes`] (charged exactly once), device
@@ -165,6 +171,17 @@ fn dequantized_expert_bytes_for(weights: &Qwen4ExpertWeights) -> usize {
     (weights.gate_up.len() + weights.down.len()) * std::mem::size_of::<f32>()
 }
 
+/// Outcome of one cache insertion attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CacheInsert {
+    /// Cached (newly inserted or already present).
+    Cached,
+    /// Caching is disabled (`budget_bytes == 0`).
+    Disabled,
+    /// One expert exceeds the configured non-zero budget, so it is not cached.
+    ExceedsBudget,
+}
+
 #[derive(Debug)]
 struct ExpertCache {
     budget_bytes: usize,
@@ -193,15 +210,18 @@ impl ExpertCache {
         Some(value)
     }
 
-    fn insert(&mut self, expert: usize, weights: Arc<Qwen4ExpertWeights>) {
+    fn insert(&mut self, expert: usize, weights: Arc<Qwen4ExpertWeights>) -> CacheInsert {
         let bytes = dequantized_expert_bytes_for(&weights);
-        if self.budget_bytes == 0 || bytes > self.budget_bytes {
-            return;
+        if self.budget_bytes == 0 {
+            return CacheInsert::Disabled;
+        }
+        if bytes > self.budget_bytes {
+            return CacheInsert::ExceedsBudget;
         }
         if self.entries.contains_key(&expert) {
             // Same key: keep existing value (deterministic), just refresh recency.
             self.touch(expert);
-            return;
+            return CacheInsert::Cached;
         }
         while self.used_bytes.saturating_add(bytes) > self.budget_bytes {
             let Some(evict) = self.order.pop() else {
@@ -216,6 +236,7 @@ impl ExpertCache {
         self.order.insert(0, expert);
         self.used_bytes = self.used_bytes.saturating_add(bytes);
         self.entries.insert(expert, weights);
+        CacheInsert::Cached
     }
 
     fn touch(&mut self, expert: usize) {
@@ -350,12 +371,12 @@ impl HostExperts {
         cache.get(expert)
     }
 
-    fn cache_expert(&self, expert: usize, weights: Arc<Qwen4ExpertWeights>) {
+    fn cache_expert(&self, expert: usize, weights: Arc<Qwen4ExpertWeights>) -> CacheInsert {
         let mut cache = self
             .cache
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        cache.insert(expert, weights);
+        cache.insert(expert, weights)
     }
 
     /// Read and dequantize exactly one expert into `staging` and `out`.
@@ -424,6 +445,9 @@ pub struct MoeOffloadStats {
     pub experts_read: usize,
     /// Unique experts served from the dequantized cache (hits).
     pub cache_hits: usize,
+    /// Cache insertions refused because one expert exceeds the configured
+    /// non-zero budget (these experts are re-read on every call).
+    pub cache_budget_rejections: usize,
     /// Staging bytes for one expert read (per miss buffer size).
     pub staged_bytes: usize,
     /// Total packed bytes read from host storage this call.
@@ -505,6 +529,7 @@ fn apply_hosted_on(
     let mut expert_out = vec![0.0; hidden];
     let mut experts_read = 0usize;
     let mut cache_hits = 0usize;
+    let mut cache_budget_rejections = 0usize;
     let mut host_read_bytes = 0u64;
     let mut dequantized_bytes = 0u64;
     let mut start = 0;
@@ -526,7 +551,9 @@ fn apply_hosted_on(
             dequantized_bytes =
                 dequantized_bytes.saturating_add(host.dequantized_expert_bytes() as u64);
             let arc = Arc::new(weights.clone());
-            host.cache_expert(expert, arc);
+            if host.cache_expert(expert, arc) == CacheInsert::ExceedsBudget {
+                cache_budget_rejections += 1;
+            }
             &weights
         };
         for &(_, row, weight) in &picks[start..end] {
@@ -557,6 +584,7 @@ fn apply_hosted_on(
         selections: picks.len(),
         experts_read,
         cache_hits,
+        cache_budget_rejections,
         staged_bytes: host.staging_bytes(),
         host_read_bytes,
         dequantized_bytes,
@@ -569,6 +597,10 @@ fn apply_hosted_on(
 /// [`MemoryDemand::with_offloaded_bytes`]), device weights stay in VRAM and
 /// staging/activation scratch is charged as scratch. A configured dequantized
 /// expert cache budget is also charged to RAM.
+///
+/// The cache budget is counted in dequantized f32 expert bytes: it excludes
+/// the file-backed packed payload (already charged once above) and the
+/// per-read staging scratch.
 #[must_use]
 pub fn memory_demand(
     moe: &Qwen4MoeWeights,

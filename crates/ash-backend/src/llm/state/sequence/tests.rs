@@ -345,3 +345,179 @@ fn prefill_cancel_mid_chunk_restores_prefix() {
     assert!(matches!(err, honkbox_llm_worker::LlmError::Cancelled));
     assert_state_eq(&state, &before);
 }
+
+#[test]
+fn f16_kv_round_trip_rewind_and_bytes() {
+    let make = |element_bytes: usize| {
+        StatePlan::new(vec![LayerPlan::Kv(KvPlan {
+            name: "kv".into(),
+            query_heads: 2,
+            kv_heads: 1,
+            head_dim: 4,
+            value_dim: 4,
+            context_capacity: 8,
+            sliding_window: None,
+            element_bytes,
+        })])
+        .expect("plan")
+    };
+    let cancel = RequestCancel::new();
+    let updates: Vec<_> = (0..5u64)
+        .map(|step| TokenUpdate {
+            segment: 0,
+            layers: vec![LayerUpdate {
+                key: (0..4)
+                    .map(|i| step as f32 * 0.1 + i as f32 * 0.01)
+                    .collect(),
+                value: (0..4)
+                    .map(|i| -(step as f32 * 0.1 + i as f32 * 0.01) - 0.5)
+                    .collect(),
+                convolution: Vec::new(),
+                matrices: Vec::new(),
+            }],
+        })
+        .collect();
+
+    let mut f16 = SequenceState::new(make(2), 0).expect("f16");
+    let mut f32s = SequenceState::new(make(4), 0).expect("f32");
+    for u in &updates {
+        f16.decode(u.clone(), &cancel).expect("f16 decode");
+        f32s.decode(u.clone(), &cancel).expect("f32 decode");
+    }
+
+    let v16 = f16.attention_views("kv").expect("f16 views");
+    let v32 = f32s.attention_views("kv").expect("f32 views");
+    assert_eq!(v16.positions, v32.positions);
+    for (h16, h32) in v16.keys.iter().zip(&v32.keys) {
+        for (a, b) in h16.iter().zip(h32) {
+            let tol = b.abs() * 0.002 + 0.002;
+            assert!((a - b).abs() <= tol, "key {a} vs {b}");
+        }
+    }
+    for (h16, h32) in v16.values.iter().zip(&v32.values) {
+        for (a, b) in h16.iter().zip(h32) {
+            let tol = b.abs() * 0.002 + 0.002;
+            assert!((a - b).abs() <= tol, "value {a} vs {b}");
+        }
+    }
+
+    let b16 = f16.bytes_for(1).expect("bytes").kv_bytes;
+    let b32 = f32s.bytes_for(1).expect("bytes").kv_bytes;
+    assert!(b16 < b32, "f16 kv bytes {b16} should be < f32 {b32}");
+    assert!(
+        b16 <= b32 / 2,
+        "f16 should be about half of f32: {b16} vs {b32}"
+    );
+
+    // Rewind preserves exact f16-stored values.
+    f16.rewind(3).expect("rewind");
+    let mut fresh = SequenceState::new(make(2), 0).expect("fresh");
+    for u in updates.iter().take(3) {
+        fresh.decode(u.clone(), &cancel).expect("fresh decode");
+    }
+    let rewound = f16.attention_views("kv").expect("rewound");
+    let expected = fresh.attention_views("kv").expect("fresh views");
+    assert_eq!(rewound.keys, expected.keys);
+    assert_eq!(rewound.values, expected.values);
+}
+
+#[test]
+fn q8_0_kv_round_trip_rewind_and_bytes() {
+    let make = |element_bytes: usize| {
+        StatePlan::new(vec![LayerPlan::Kv(KvPlan {
+            name: "kv".into(),
+            query_heads: 2,
+            kv_heads: 1,
+            head_dim: 64,
+            value_dim: 64,
+            context_capacity: 8,
+            sliding_window: None,
+            element_bytes,
+        })])
+        .expect("plan")
+    };
+    let cancel = RequestCancel::new();
+    let updates: Vec<_> = (0..5u64)
+        .map(|step| TokenUpdate {
+            segment: 0,
+            layers: vec![LayerUpdate {
+                key: (0..64)
+                    .map(|i| step as f32 * 0.01 + i as f32 * 0.001)
+                    .collect(),
+                value: (0..64)
+                    .map(|i| -(step as f32 * 0.01 + i as f32 * 0.001) - 0.25)
+                    .collect(),
+                convolution: Vec::new(),
+                matrices: Vec::new(),
+            }],
+        })
+        .collect();
+
+    let mut q8 = SequenceState::new(make(0), 0).expect("q8_0");
+    let mut f16 = SequenceState::new(make(2), 0).expect("f16");
+    let mut f32s = SequenceState::new(make(4), 0).expect("f32");
+    for u in &updates {
+        q8.decode(u.clone(), &cancel).expect("q8 decode");
+        f16.decode(u.clone(), &cancel).expect("f16 decode");
+        f32s.decode(u.clone(), &cancel).expect("f32 decode");
+    }
+
+    // Prefill equivalence: chunk append matches stepwise decode.
+    let mut q8_prefill = SequenceState::new(make(0), 0).expect("q8 prefill");
+    q8_prefill
+        .append_prefill(updates.clone(), &cancel)
+        .expect("q8 prefill");
+    let v_step = q8.attention_views("kv").expect("q8 step views");
+    let v_prefill = q8_prefill.attention_views("kv").expect("q8 prefill views");
+    assert_eq!(v_step.keys, v_prefill.keys);
+    assert_eq!(v_step.values, v_prefill.values);
+
+    let v8 = q8.attention_views("kv").expect("q8 views");
+    let v16 = f16.attention_views("kv").expect("f16 views");
+    let v32 = f32s.attention_views("kv").expect("f32 views");
+    assert_eq!(v8.positions, v32.positions);
+    let mut max_key_err = 0.0f32;
+    let mut max_val_err = 0.0f32;
+    for (h8, h32) in v8.keys.iter().zip(&v32.keys) {
+        for (&a, &b) in h8.iter().zip(h32) {
+            let err = (a - b).abs();
+            max_key_err = max_key_err.max(err);
+            let tol = b.abs() / 127.0 + 0.01;
+            assert!((a - b).abs() <= tol, "q8 key {a} vs f32 {b} (tol {tol})");
+        }
+    }
+    for (h8, h32) in v8.values.iter().zip(&v32.values) {
+        for (&a, &b) in h8.iter().zip(h32) {
+            let err = (a - b).abs();
+            max_val_err = max_val_err.max(err);
+            let tol = b.abs() / 127.0 + 0.01;
+            assert!((a - b).abs() <= tol, "q8 value {a} vs f32 {b} (tol {tol})");
+        }
+    }
+    assert!(
+        max_key_err > 0.0 || max_val_err > 0.0,
+        "q8 should quantize non-zero values"
+    );
+
+    let b8 = q8.bytes_for(1).expect("bytes").kv_bytes;
+    let b16 = f16.bytes_for(1).expect("bytes").kv_bytes;
+    let b32 = f32s.bytes_for(1).expect("bytes").kv_bytes;
+    assert!(b8 < b16, "q8 kv bytes {b8} should be < f16 {b16}");
+    assert!(b16 < b32, "f16 kv bytes {b16} should be < f32 {b32}");
+    // head_dim=64: q8 = 2 blocks * 34 = 68 bytes/token/head vs f16 = 128, f32 = 256.
+    assert!(
+        b8 <= b16 * 3 / 4,
+        "q8 should be materially smaller than f16: {b8} vs {b16}"
+    );
+
+    // Rewind preserves exact q8-stored values (journaled encoded blocks).
+    q8.rewind(3).expect("rewind");
+    let mut fresh = SequenceState::new(make(0), 0).expect("fresh");
+    for u in updates.iter().take(3) {
+        fresh.decode(u.clone(), &cancel).expect("fresh decode");
+    }
+    let rewound = q8.attention_views("kv").expect("rewound");
+    let expected = fresh.attention_views("kv").expect("fresh views");
+    assert_eq!(rewound.keys, expected.keys);
+    assert_eq!(rewound.values, expected.values);
+}

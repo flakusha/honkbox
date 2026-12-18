@@ -4,12 +4,20 @@
 //! bounded staging buffer, so a multi-gigabyte table costs one row per read.
 //! Offsets are checked u64 arithmetic and every read verifies the file length
 //! is still the one validated at header time.
+//!
+//! Strictly read-only: the file is opened for reading, bytes are copied into
+//! caller-owned staging, and no reference into file contents (shared or
+//! mutable) is ever handed out, so there is no aliasing to reason about.
+//! There is no mmap layer: reads go through the OS page cache, whose pages are
+//! reclaimable and therefore not part of any in-process memory budget. A
+//! read-only mapping would only remove the copy, not change these ownership
+//! rules.
 
 use super::{GgufMap, invalid};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-/// One tensor payload addressed row by row.
+/// One tensor payload addressed row by row, read-only.
 #[derive(Debug, Clone)]
 pub struct SparseRows {
     path: PathBuf,
@@ -66,7 +74,8 @@ impl SparseRows {
 
     /// Read `rows.len()` rows into caller-owned `staging` (`rows.len() * row_bytes`).
     ///
-    /// Consecutive row indices are coalesced into one seek and read.
+    /// The file is opened read-only and nothing is written back; consecutive
+    /// row indices are coalesced into one seek and read.
     pub fn read_rows<T>(&self, rows: &[T], staging: &mut [u8]) -> std::io::Result<()>
     where
         T: Copy + TryInto<u64>,
@@ -115,7 +124,7 @@ impl SparseRows {
         Ok(())
     }
 
-    /// Read `out.len()` bytes at `offset` inside the tensor payload.
+    /// Read `out.len()` bytes at `offset` inside the tensor payload, read-only.
     pub fn read_range(&self, offset: u64, out: &mut [u8]) -> std::io::Result<()> {
         let len = u64::try_from(out.len()).map_err(|_| invalid("GGUF: range exceeds u64"))?;
         let end = offset

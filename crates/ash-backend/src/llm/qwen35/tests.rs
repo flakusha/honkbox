@@ -1417,3 +1417,228 @@ fn qwen35_gpu_decoder_ops_match_cpu_reference() {
         .expect("device chunk");
     assert_close(&actual, &expected, "decode chunk decoder ops");
 }
+
+#[test]
+fn masked_attention_rows_tiled_matches_reference_for_gqa_long_prefix() {
+    // GQA-like shape: 4 query heads, head_dim 8, key rows expanded to 4 heads.
+    // key_rows > KEY_TILE (64) exercises the tiled path.
+    let heads = 4;
+    let head_dim = 8;
+    let query_rows = 1;
+    let key_rows = 80;
+    let per_row = heads * head_dim;
+    let mut q = vec![0.0_f32; query_rows * per_row];
+    let mut k = vec![0.0_f32; key_rows * per_row];
+    let mut v = vec![0.0_f32; key_rows * per_row];
+    for i in 0..q.len() {
+        q[i] = ((i % 11) as f32 - 5.0) * 0.03;
+    }
+    for i in 0..k.len() {
+        k[i] = ((i % 13) as f32 - 6.0) * 0.02;
+    }
+    for i in 0..v.len() {
+        v[i] = ((i % 7) as f32 - 3.0) * 0.05;
+    }
+    // Causal-like mask: allow a prefix, mask last few.
+    let mut mask = vec![0.0_f32; query_rows * key_rows];
+    for col in 72..key_rows {
+        mask[col] = -1e30;
+    }
+
+    let mut actual = vec![0.0_f32; query_rows * per_row];
+    super::masked_attention_rows(
+        &q,
+        &k,
+        &v,
+        &mask,
+        &mut actual,
+        query_rows,
+        key_rows,
+        heads,
+        head_dim,
+        "test",
+    )
+    .expect("tiled attention");
+
+    // Naive reference (old two-pass algorithm).
+    let mut expected = vec![0.0_f32; query_rows * per_row];
+    let scale = (head_dim as f32).sqrt();
+    let mut scores = vec![0.0_f32; key_rows];
+    for row in 0..query_rows {
+        for head in 0..heads {
+            let base = head * head_dim;
+            for col in 0..key_rows {
+                let mut dot = 0.0_f32;
+                for dim in 0..head_dim {
+                    dot += q[row * per_row + base + dim] * k[col * per_row + base + dim];
+                }
+                scores[col] = dot / scale + mask[row * key_rows + col];
+            }
+            let max = scores.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+            for score in &mut scores {
+                *score = (*score - max).exp();
+            }
+            let total: f32 = scores.iter().sum();
+            for dim in 0..head_dim {
+                let mut value = 0.0_f32;
+                for (col, score) in scores.iter().enumerate() {
+                    value += *score / total * v[col * per_row + base + dim];
+                }
+                expected[row * per_row + base + dim] = value;
+            }
+        }
+    }
+
+    for (idx, (&a, &e)) in actual.iter().zip(&expected).enumerate() {
+        let diff = (a - e).abs();
+        assert!(
+            diff <= 1e-5,
+            "mismatch at {idx}: actual={a} expected={e} diff={diff}"
+        );
+    }
+}
+
+#[test]
+fn masked_attention_gpu_matches_host_reference() {
+    let Some(device) = gpu_device() else { return };
+    let kernel = crate::attention::MaskedAttention::new(device).expect("attention pipeline");
+    let (query_rows, key_rows, heads, kv_heads, head_dim) =
+        (2_usize, 9_usize, 4_usize, 2_usize, 8_usize);
+    let q = values(query_rows * heads * head_dim, 3);
+    let k = values(key_rows * kv_heads * head_dim, 5);
+    let v = values(key_rows * kv_heads * head_dim, 7);
+    // Causal mask over the trailing query rows: row r sits at position
+    // key_rows - query_rows + r and blocks every later key.
+    let mut mask = vec![0.0_f32; query_rows * key_rows];
+    for row in 0..query_rows {
+        let position = key_rows - query_rows + row;
+        for key in (position + 1)..key_rows {
+            mask[row * key_rows + key] = f32::NEG_INFINITY;
+        }
+    }
+    // The host reference consumes head-expanded K/V, so the GQA kernel is
+    // compared through the same expansion the decode path performs.
+    let (k_expanded, v_expanded) =
+        expand_attention_kv(&k, &v, key_rows, heads, kv_heads, head_dim).expect("expanded kv");
+    let mut expected = vec![0.0_f32; query_rows * heads * head_dim];
+    masked_attention_rows(
+        &q,
+        &k_expanded,
+        &v_expanded,
+        &mask,
+        &mut expected,
+        query_rows,
+        key_rows,
+        heads,
+        head_dim,
+        "test",
+    )
+    .expect("host attention");
+    let actual = kernel
+        .run(
+            &q,
+            &k,
+            &v,
+            &mask,
+            crate::attention::MaskedAttentionShape {
+                query_rows,
+                key_rows,
+                heads,
+                kv_heads,
+                head_dim,
+            },
+        )
+        .expect("gpu attention");
+    assert_eq!(actual.len(), expected.len());
+    let mut error = 0.0_f32;
+    let mut reference = 0.0_f32;
+    for (actual, expected) in actual.iter().zip(&expected) {
+        error += (actual - expected).powi(2);
+        reference += expected * expected;
+    }
+    let relative_l2 = (error / reference).sqrt();
+    assert!(relative_l2 <= 1e-4, "relative L2 {relative_l2}");
+}
+
+#[test]
+fn qwen35_gpu_attention_matches_host_reference() {
+    let Some(device) = gpu_device() else { return };
+    let attention = crate::attention::MaskedAttention::new(device).expect("attention pipeline");
+    // Only the attention core moves to the device; every projection still
+    // runs on the host oracle, so the comparison isolates the kernel.
+    let ops = DecoderOps::cpu().with_attention(&attention);
+    let geometry = geometry();
+    let weights = dense_weights();
+    let tokens = [1, 2, 3];
+    let valid = [true; 3];
+    let expected = prefill(&tokens, &valid, &geometry, &weights).expect("cpu prefill");
+    let actual =
+        prefill_with(&tokens, &valid, &geometry, &weights, &ops).expect("gpu attention prefill");
+    assert_close(&actual, &expected, "gpu attention prefill");
+
+    let cancel = RequestCancel::new();
+    let mut cpu = Qwen35DenseState::new(&geometry, &weights).expect("state");
+    let mut gpu = Qwen35DenseState::new(&geometry, &weights).expect("state");
+    let expected = cpu
+        .decode_chunk(&tokens, &valid, &geometry, &weights, &cancel)
+        .expect("cpu chunk");
+    let actual = gpu
+        .decode_chunk_device(&tokens, &valid, &geometry, &weights, &ops, &cancel)
+        .expect("gpu attention chunk");
+    assert_close(&actual, &expected, "gpu attention decode chunk");
+}
+
+#[test]
+fn qwen35_gpu_attention_f16_kv_matches_host_reference() {
+    let Some(device) = gpu_device() else { return };
+    let attention = crate::attention::MaskedAttention::new(device).expect("attention pipeline");
+    let ops = DecoderOps::cpu().with_attention(&attention);
+    let geometry = geometry();
+    let weights = dense_weights();
+    let tokens = [1, 2, 3];
+    let valid = [true; 3];
+    let cancel = RequestCancel::new();
+    let expected = prefill(&tokens, &valid, &geometry, &weights).expect("f32 host prefill");
+    let mut state = Qwen35DenseState::new_with_kv_dtype(&geometry, &weights, Qwen35KvDtype::F16)
+        .expect("f16 state");
+    let actual = state
+        .decode_chunk_device(&tokens, &valid, &geometry, &weights, &ops, &cancel)
+        .expect("f16 gpu attention");
+    assert_eq!(actual.len(), expected.len());
+    let mut error = 0.0_f32;
+    let mut reference = 0.0_f32;
+    for (actual, expected) in actual.iter().zip(&expected) {
+        error += (actual - expected).powi(2);
+        reference += expected * expected;
+    }
+    let relative_l2 = (error / reference).sqrt();
+    assert!(relative_l2 <= 1e-4, "relative L2 {relative_l2}");
+}
+
+#[test]
+fn qwen35_gpu_attention_q8_0_kv_matches_host_reference_within_tolerance() {
+    let Some(device) = gpu_device() else { return };
+    let attention = crate::attention::MaskedAttention::new(device).expect("attention pipeline");
+    let ops = DecoderOps::cpu().with_attention(&attention);
+    let geometry = geometry();
+    let weights = dense_weights();
+    let tokens = [1, 2, 3];
+    let valid = [true; 3];
+    let cancel = RequestCancel::new();
+    let expected = prefill(&tokens, &valid, &geometry, &weights).expect("f32 host prefill");
+    let mut state = Qwen35DenseState::new_with_kv_dtype(&geometry, &weights, Qwen35KvDtype::Q8_0)
+        .expect("q8_0 state");
+    let actual = state
+        .decode_chunk_device(&tokens, &valid, &geometry, &weights, &ops, &cancel)
+        .expect("q8_0 gpu attention");
+    assert_eq!(actual.len(), expected.len());
+    let mut error = 0.0_f32;
+    let mut reference = 0.0_f32;
+    for (actual, expected) in actual.iter().zip(&expected) {
+        error += (actual - expected).powi(2);
+        reference += expected * expected;
+    }
+    let relative_l2 = (error / reference).sqrt();
+    // Q8_0 KV quantization error dominates; this is not an F16-parity bound.
+    assert!(relative_l2 <= 0.05, "relative L2 {relative_l2}");
+}

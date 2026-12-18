@@ -12,7 +12,7 @@ use crate::{
     },
     device::{CapacityRequirements, VulkanDevice},
 };
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 const LOCAL_SIZE: usize = 64;
 
@@ -294,9 +294,62 @@ fn validate_gdn_scan(
     Ok((rows, state_len, workspace))
 }
 
+struct ScratchSlot {
+    buf: GpuBuffer<'static>,
+    cap: usize,
+}
+
+/// Reusable device buffers for one decoder op.
+///
+/// `crate::tensor_residency` is deliberately not used here: it is a
+/// request-scoped pool with generation-checked handles over a sub-allocating
+/// backend, while each op owns one fixed four-binding pipeline whose buffers
+/// live exactly as long as the pipeline. One grow-to-fit slot per binding is
+/// the whole allocation demand, so a pool would add lifetime plumbing without
+/// sharing anything between ops.
+#[derive(Default)]
+struct OpScratch {
+    input: Option<ScratchSlot>,
+    aux: Option<ScratchSlot>,
+    output: Option<ScratchSlot>,
+    shape: Option<ScratchSlot>,
+    alloc_count: u64,
+    reuse_count: u64,
+}
+
+impl OpScratch {
+    /// Grow `slot` to `len` bytes, counting the allocation when it grows.
+    fn ensure_slot(
+        slot: &mut Option<ScratchSlot>,
+        device: &Arc<VulkanDevice>,
+        len: usize,
+        alloc_count: &mut u64,
+    ) -> Result<(), VkError> {
+        let needs_alloc = slot.as_ref().is_none_or(|s| s.cap < len);
+        if needs_alloc {
+            *slot = Some(ScratchSlot {
+                buf: GpuBuffer::resident_zeroed(Arc::clone(device), len)?,
+                cap: len,
+            });
+            *alloc_count += 1;
+        }
+        Ok(())
+    }
+}
+
+/// Scratch-buffer allocation and reuse counters for one decoder op.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DecoderScratchStats {
+    /// Buffers allocated so far (a slot allocates only when it must grow).
+    pub alloc_count: u64,
+    /// Dispatches served entirely from already-allocated buffers.
+    pub reuse_count: u64,
+}
+
 /// Reusable `RMSNorm` pipeline; also dispatches per-head QK norm.
 pub struct RmsNorm {
     kernel: Kernel,
+    scratch: Mutex<OpScratch>,
 }
 
 impl RmsNorm {
@@ -304,7 +357,20 @@ impl RmsNorm {
     pub fn new(device: Arc<VulkanDevice>) -> Result<Self, VkError> {
         Ok(Self {
             kernel: Kernel::new(device, &spirv_words(RMS_NORM_SPIRV))?,
+            scratch: Mutex::new(OpScratch::default()),
         })
+    }
+
+    /// Scratch-buffer allocation/reuse counters (test/diagnostic metric).
+    pub fn scratch_stats(&self) -> DecoderScratchStats {
+        let scratch = self
+            .scratch
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        DecoderScratchStats {
+            alloc_count: scratch.alloc_count,
+            reuse_count: scratch.reuse_count,
+        }
     }
 
     /// Compute `x * rsqrt(mean(x^2) + eps) * gain` independently per row.
@@ -359,10 +425,27 @@ impl RmsNorm {
             groups,
             [bytes, gain_bytes, bytes, shape.len()],
         )?;
-        let input = GpuBuffer::new(&self.kernel.device, &f32_bytes(values))?;
-        let gain_buffer = GpuBuffer::new(&self.kernel.device, &f32_bytes(gain))?;
-        let output = GpuBuffer::new(&self.kernel.device, &vec![0u8; bytes])?;
-        let params = GpuBuffer::new(&self.kernel.device, &shape)?;
+        let mut scratch = self
+            .scratch
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let device = &self.kernel.device;
+        let mut allocs = 0_u64;
+        OpScratch::ensure_slot(&mut scratch.input, device, bytes, &mut allocs)?;
+        OpScratch::ensure_slot(&mut scratch.aux, device, gain_bytes, &mut allocs)?;
+        OpScratch::ensure_slot(&mut scratch.output, device, bytes, &mut allocs)?;
+        OpScratch::ensure_slot(&mut scratch.shape, device, shape.len(), &mut allocs)?;
+        scratch.alloc_count += allocs;
+        if allocs == 0 {
+            scratch.reuse_count += 1;
+        }
+        let input = &scratch.input.as_ref().expect("ensured").buf;
+        let gain_buffer = &scratch.aux.as_ref().expect("ensured").buf;
+        let output = &scratch.output.as_ref().expect("ensured").buf;
+        let params = &scratch.shape.as_ref().expect("ensured").buf;
+        input.write(&f32_bytes(values))?;
+        gain_buffer.write(&f32_bytes(gain))?;
+        params.write(&shape)?;
         let result = self.kernel.dispatch(
             &[input, gain_buffer, output, params],
             sizes,
@@ -370,6 +453,7 @@ impl RmsNorm {
             bytes,
             [groups, 1, 1],
         )?;
+        drop(scratch);
         Ok(f32_from_bytes(&result))
     }
 }
@@ -438,6 +522,7 @@ impl Rope {
 /// Reusable elementwise `SwiGLU` pipeline.
 pub struct SwiGlu {
     kernel: Kernel,
+    scratch: Mutex<OpScratch>,
 }
 
 impl SwiGlu {
@@ -445,7 +530,20 @@ impl SwiGlu {
     pub fn new(device: Arc<VulkanDevice>) -> Result<Self, VkError> {
         Ok(Self {
             kernel: Kernel::new(device, &spirv_words(SWIGLU_SPIRV))?,
+            scratch: Mutex::new(OpScratch::default()),
         })
+    }
+
+    /// Scratch-buffer allocation/reuse counters (test/diagnostic metric).
+    pub fn scratch_stats(&self) -> DecoderScratchStats {
+        let scratch = self
+            .scratch
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        DecoderScratchStats {
+            alloc_count: scratch.alloc_count,
+            reuse_count: scratch.reuse_count,
+        }
     }
 
     /// Compute `silu(gate[i]) * up[i]` for equal-length non-empty vectors.
@@ -460,10 +558,27 @@ impl SwiGlu {
             groups,
             [bytes, bytes, bytes, shape.len()],
         )?;
-        let gate_buffer = GpuBuffer::new(&self.kernel.device, &f32_bytes(gate))?;
-        let up_buffer = GpuBuffer::new(&self.kernel.device, &f32_bytes(up))?;
-        let output = GpuBuffer::new(&self.kernel.device, &vec![0u8; bytes])?;
-        let params = GpuBuffer::new(&self.kernel.device, &shape)?;
+        let mut scratch = self
+            .scratch
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let device = &self.kernel.device;
+        let mut allocs = 0_u64;
+        OpScratch::ensure_slot(&mut scratch.input, device, bytes, &mut allocs)?;
+        OpScratch::ensure_slot(&mut scratch.aux, device, bytes, &mut allocs)?;
+        OpScratch::ensure_slot(&mut scratch.output, device, bytes, &mut allocs)?;
+        OpScratch::ensure_slot(&mut scratch.shape, device, shape.len(), &mut allocs)?;
+        scratch.alloc_count += allocs;
+        if allocs == 0 {
+            scratch.reuse_count += 1;
+        }
+        let gate_buffer = &scratch.input.as_ref().expect("ensured").buf;
+        let up_buffer = &scratch.aux.as_ref().expect("ensured").buf;
+        let output = &scratch.output.as_ref().expect("ensured").buf;
+        let params = &scratch.shape.as_ref().expect("ensured").buf;
+        gate_buffer.write(&f32_bytes(gate))?;
+        up_buffer.write(&f32_bytes(up))?;
+        params.write(&shape)?;
         let result = self.kernel.dispatch(
             &[gate_buffer, up_buffer, output, params],
             sizes,
@@ -471,6 +586,7 @@ impl SwiGlu {
             bytes,
             [groups, 1, 1],
         )?;
+        drop(scratch);
         Ok(f32_from_bytes(&result))
     }
 }

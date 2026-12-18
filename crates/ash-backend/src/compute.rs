@@ -34,6 +34,12 @@ pub(crate) static COOPMAT_GROUPED_SPIRV: &[u8] =
 pub(crate) static COOPMAT_GROUPED_ID_SPIRV: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/coopmat_grouped_matmul_id.spv"));
 pub(crate) static SOFTMAX_SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/softmax.spv"));
+pub(crate) static MASKED_ATTENTION_SPIRV: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/masked_attention.spv"));
+pub(crate) static MASKED_ATTENTION_F16_SPIRV: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/masked_attention_f16.spv"));
+pub(crate) static MASKED_ATTENTION_Q8_0_SPIRV: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/masked_attention_q8_0.spv"));
 pub(crate) static LAYER_NORM_SPIRV: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/layer_norm.spv"));
 pub(crate) static CONV2D_SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/conv2d.spv"));
@@ -121,6 +127,8 @@ pub(crate) struct GpuBuffer<'a> {
     device: DeviceHandle<'a>,
     pub(crate) buffer: vk::Buffer,
     pub(crate) memory: vk::DeviceMemory,
+    /// Whole allocation size in bytes.
+    len: u64,
 }
 
 impl<'a> GpuBuffer<'a> {
@@ -174,6 +182,7 @@ impl<'a> GpuBuffer<'a> {
             device,
             buffer,
             memory,
+            len: size,
         })
     }
 
@@ -186,6 +195,17 @@ impl<'a> GpuBuffer<'a> {
     /// allocation size (caller tracks capacity).
     pub(crate) fn write(&self, bytes: &[u8]) -> Result<(), VkError> {
         raw::write_host_memory(self.device.get().logical(), self.memory, bytes)
+    }
+
+    /// Overwrite `bytes` starting `offset` bytes into the allocation.
+    pub(crate) fn write_at(&self, offset: usize, bytes: &[u8]) -> Result<(), VkError> {
+        raw::write_host_memory_at(
+            self.device.get().logical(),
+            self.memory,
+            self.len,
+            offset,
+            bytes,
+        )
     }
 }
 

@@ -84,3 +84,17 @@ fn sparse_rows_rejects_a_changed_file() {
     assert!(table.read_rows(&[0], &mut staging).is_err());
     assert!(table.read_range(0, &mut staging).is_err());
 }
+
+#[test]
+fn sparse_rows_reads_are_read_only() {
+    let (scratch, _map, table) = open(16);
+    let before = std::fs::read(&scratch.path).expect("checkpoint");
+    let mut staging = [0_u8; ROW_BYTES as usize * 2];
+    table.read_rows(&[3u64, 4], &mut staging).expect("rows");
+    let mut range = [0_u8; ROW_BYTES as usize];
+    table.read_range(7 * ROW_BYTES, &mut range).expect("range");
+    let after = std::fs::read(&scratch.path).expect("checkpoint");
+    assert_eq!(before, after, "reads must never modify the checkpoint");
+    // One read stages exactly the requested rows, never the whole payload.
+    assert_eq!(staging.len() as u64, 2 * table.row_bytes());
+}

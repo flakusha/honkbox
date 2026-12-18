@@ -10,7 +10,7 @@
 
 use super::{
     DecoderOps, Qwen35AttentionState, Qwen35DenseWeights, Qwen35GdnState, Qwen35Geometry,
-    apply_ffn_with, area, gdn_decode_with, invalid, require_finite, rms_norm_with,
+    Qwen35KvDtype, apply_ffn_with, area, gdn_decode_with, invalid, require_finite, rms_norm_with,
     validate_dense_weights,
 };
 use crate::VkError;
@@ -62,8 +62,17 @@ pub struct Qwen35DenseState {
 }
 
 impl Qwen35DenseState {
-    /// Validate weights and allocate empty per-layer caches.
+    /// Validate weights and allocate empty per-layer caches (default f32 KV).
     pub fn new(geometry: &Qwen35Geometry, weights: &Qwen35DenseWeights) -> Result<Self, VkError> {
+        Self::new_with_kv_dtype(geometry, weights, Qwen35KvDtype::F32)
+    }
+
+    /// Validate weights and allocate empty per-layer caches with the selected KV dtype.
+    pub fn new_with_kv_dtype(
+        geometry: &Qwen35Geometry,
+        weights: &Qwen35DenseWeights,
+        kv_dtype: Qwen35KvDtype,
+    ) -> Result<Self, VkError> {
         geometry.validate()?;
         validate_dense_weights(geometry, weights)?;
         let mut layers = Vec::with_capacity(weights.layers.len());
@@ -71,7 +80,7 @@ impl Qwen35DenseState {
             let state = if layer.gdn.is_some() {
                 LayerState::Gdn(Qwen35GdnState::new(geometry)?)
             } else if layer.attention.is_some() {
-                LayerState::Attention(Qwen35AttentionState::new(geometry)?)
+                LayerState::Attention(Qwen35AttentionState::new_with_kv_dtype(geometry, kv_dtype)?)
             } else {
                 return Err(invalid("layer", "missing hybrid branch"));
             };
@@ -90,6 +99,36 @@ impl Qwen35DenseState {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+
+    /// Allocated KV element storage in bytes summed over attention layers.
+    pub fn kv_bytes(&self) -> Result<u64, VkError> {
+        let mut total = 0_u64;
+        for layer in &self.layers {
+            if let LayerState::Attention(state) = layer {
+                total = total
+                    .checked_add(state.kv_bytes()?)
+                    .ok_or_else(|| invalid("bytes", "KV byte overflow"))?;
+            }
+        }
+        Ok(total)
+    }
+
+    /// Persistent state bytes across every layer: KV element storage for
+    /// attention layers plus the full recurrent/position/metadata accounting
+    /// of GDN layers.
+    pub fn bytes(&self) -> Result<u64, VkError> {
+        let mut total = 0_u64;
+        for layer in &self.layers {
+            let bytes = match layer {
+                LayerState::Gdn(state) => state.bytes()?,
+                LayerState::Attention(state) => state.kv_bytes()?,
+            };
+            total = total
+                .checked_add(bytes)
+                .ok_or_else(|| invalid("bytes", "state byte overflow"))?;
+        }
+        Ok(total)
     }
 
     /// Deep-copy all layer caches and exact rewind snapshots.

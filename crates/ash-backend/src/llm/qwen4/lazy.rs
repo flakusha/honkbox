@@ -6,7 +6,8 @@
 //! reaches it; inside a MoE block the routed experts stay packed on the host
 //! and only the experts a token selects are read (`moe_offload`). Shards split
 //! across files are read through one lookup, with metadata inherited from the
-//! shard that carries it and payloads read from the file that holds them.
+//! shard that carries it and payloads read read-only from the file that holds
+//! them (no mmap: see `SparseRows` for the ownership rules).
 
 use super::Qwen4BlockKind;
 use super::Qwen4DenseWeights;
@@ -110,6 +111,7 @@ pub struct Qwen4LazyStore {
     ple: Option<(usize, PleGeometry)>,
     gdn_dims: Option<GdnDims>,
     vocab: usize,
+    host_expert_cache_bytes: usize,
 }
 
 impl Qwen4LazyStore {
@@ -121,6 +123,23 @@ impl Qwen4LazyStore {
     /// [`LlmError::Load`] for an unreadable file, a foreign architecture, or
     /// missing/mistyped metadata.
     pub fn open(path: &Path) -> Result<Self, LlmError> {
+        Self::open_with_host_expert_cache_bytes(
+            path,
+            super::moe_offload::DEFAULT_EXPERT_CACHE_BYTES,
+        )
+    }
+
+    /// Open with an explicit host-expert dequant cache budget (bytes). `0`
+    /// preserves the original no-cache, one-expert-at-a-time behavior.
+    ///
+    /// # Errors
+    ///
+    /// [`LlmError::Load`] for an unreadable file, a foreign architecture, or
+    /// missing/mistyped metadata.
+    pub fn open_with_host_expert_cache_bytes(
+        path: &Path,
+        host_expert_cache_bytes: usize,
+    ) -> Result<Self, LlmError> {
         let shards = Shards::open(path)?;
         let (primary, map) = shards.primary();
         if map.architecture() != super::ARCHITECTURE {
@@ -146,6 +165,7 @@ impl Qwen4LazyStore {
             ple,
             gdn_dims,
             vocab,
+            host_expert_cache_bytes,
         })
     }
 
@@ -162,12 +182,13 @@ impl Qwen4LazyStore {
     }
 
     /// Materialize the always-resident tensors (embedding, head, final mixer)
-    /// and keep every block lazy.
+    /// and keep every block lazy. `mtp` also materializes the optional draft
+    /// sidecar from the primary shard so MTP drafting can be enabled.
     ///
     /// # Errors
     ///
     /// [`LlmError::Load`] for a missing, mistyped or misshapen shared tensor.
-    pub fn shared(self: Arc<Self>) -> Result<Qwen4DenseWeights, LlmError> {
+    pub fn shared(self: Arc<Self>, mtp: bool) -> Result<Qwen4DenseWeights, LlmError> {
         let (path, map) = self.shards.primary();
         let hidden = self.geometry.hidden;
         let output_head = match map.get("output.weight") {
@@ -179,8 +200,12 @@ impl Qwen4LazyStore {
             layers: Layers::Lazy(Arc::clone(&self)),
             hc_head: hc_mixer(path, map, "output_hc", &self.geometry, false)?,
             output_head,
-            // Draft-only sidecar: prefill/decode never read the MTP block.
-            mtp: None,
+            // Draft-only sidecar: only read when MTP drafting is requested.
+            mtp: if mtp {
+                super::loader::mtp_layer(path, map, &self.geometry)?
+            } else {
+                None
+            },
         })
     }
 
@@ -218,7 +243,14 @@ impl Qwen4LazyStore {
             indexer: qsa
                 .then(|| indexer_layer(path, map, index, &self.geometry))
                 .transpose()?,
-            ffn: ffn_layer(path, map, index, &self.geometry, true)?,
+            ffn: ffn_layer(
+                path,
+                map,
+                index,
+                &self.geometry,
+                true,
+                self.host_expert_cache_bytes,
+            )?,
             ple: match &self.ple {
                 Some((layer, ple)) if *layer == index => Some(self.ple_layer(index, ple)?),
                 _ => None,

@@ -572,6 +572,11 @@ impl QsaState {
         self.indexer.clear();
     }
 
+    /// Persistent attention KV element bytes (indexer state excluded).
+    pub fn bytes(&self) -> Result<u64, VkError> {
+        self.attention.kv_bytes()
+    }
+
     /// Append one valid token: index it, select the sparse key set, and run
     /// the gated attention over exactly those keys.
     pub fn attend(
