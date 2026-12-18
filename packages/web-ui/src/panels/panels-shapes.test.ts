@@ -42,6 +42,18 @@ describe("parseMetrics", () => {
     expect(parseMetrics("not_a_metric\nhonkbox_x abc\n")).toEqual([]);
   });
 
+  test("parses a label value containing spaces", () => {
+    expect(parseMetrics("m{path=\"/tmp/a b\"} 7")).toEqual([
+      { name: "m", labels: "path=\"/tmp/a b\"", value: 7 },
+    ]);
+  });
+
+  test("parses multiple label values containing spaces", () => {
+    expect(parseMetrics("k{a=\"x y\",b=\"z\"} 1.5")).toEqual([
+      { name: "k", labels: "a=\"x y\",b=\"z\"", value: 1.5 },
+    ]);
+  });
+
   test("never throws on malformed exposition text", () => {
     expect(parseMetrics("garbage {unclosed\nx{a=} 1\n\n###\nno_value_here")).toEqual([
       { name: "x", labels: "a=", value: 1 },

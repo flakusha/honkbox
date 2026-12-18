@@ -21,8 +21,9 @@ function fakeApply(results: GitResult[]): { apply: GitApply; calls: Buffer[]; } 
 describe("patchCandidates", () => {
   test("LF-only bytes produce the raw candidate plus the CRLF copy, equal to LF→CRLF normalization", () => {
     const bytes = Buffer.from("diff --git a/x b/x\n+let a = 1;\n");
-    const { raw, crlf } = patchCandidates(bytes);
+    const { raw, crlf, lf } = patchCandidates(bytes);
     expect(Buffer.compare(raw, bytes)).toBe(0);
+    expect(lf).toBeUndefined();
     const expected = Buffer.from(bytes.toString("binary").replace(/\n/g, "\r\n"), "binary");
     expect(crlf).toBeDefined();
     expect(Buffer.compare(crlf!, expected)).toBe(0);

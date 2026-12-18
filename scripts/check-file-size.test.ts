@@ -56,12 +56,29 @@ describe("markComments (Rust)", () => {
   test("a char literal \u0027{\u0027 is not treated as a quote", () => {
     expect(noneMarked("let c = \u0027{\u0027;\nlet d = \u0027}\u0027;\n", true)).toBe(true);
   });
+
+  test("a lifetime apostrophe does not swallow a later // comment", () => {
+    expect(marked("let s: &'static str = \"x\"; // tail\n", true)).toEqual([
+      27,
+      28,
+      29,
+      30,
+      31,
+      32,
+      33,
+    ]);
+  });
 });
 
 describe("markComments (TS)", () => {
   test("a quote inside a string does not open a comment and // stays string content", () => {
     // Apostrophe inside a double-quoted string; // inside the string.
     expect(noneMarked("let s = \"it\u0027s //fine\";\n", false)).toBe(true);
+  });
+
+  test("single-quoted string keeps quotes and comment markers as content", () => {
+    expect(noneMarked("let s = 'a \"q\" /* fine */ // fine';\n", false)).toBe(true);
+    expect(noneMarked("let s = 'a\\'b//c';\n", false)).toBe(true);
   });
 
   test("template literal with ${} and quotes marks only the trailing // comment", () => {

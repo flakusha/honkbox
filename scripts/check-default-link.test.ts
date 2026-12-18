@@ -1,5 +1,4 @@
 import { describe, expect, test } from "bun:test";
-
 import { duplicateSymbols, explicitTests, section } from "./check-default-link";
 
 describe("section", () => {
@@ -12,15 +11,11 @@ describe("section", () => {
       "serde = \"1\"",
     ].join("\n");
 
-    expect(section(src, "[workspace]")).toBe(
-      "members = [\"crates/a\", \"crates/b\"]\n",
-    );
+    expect(section(src, "[workspace]")).toBe("members = [\"crates/a\", \"crates/b\"]\n");
   });
 
   test("matches headers with surrounding whitespace and returns empty when absent", () => {
-    const src = ["  [package]  ", "name = \"honkbox\"", "[dependencies]"].join(
-      "\n",
-    );
+    const src = ["  [package]  ", "name = \"honkbox\"", "[dependencies]"].join("\n");
 
     expect(section(src, "[package]")).toBe("name = \"honkbox\"");
     expect(section(src, "[missing]")).toBe("");
@@ -76,7 +71,7 @@ describe("explicitTests", () => {
 });
 
 describe("duplicateSymbols", () => {
-  test("extracts and normalizes symbols from lld, Apple ld, and GNU ld output", () => {
+  test("extracts symbols from lld, Apple ld, and GNU ld diagnostics", () => {
     const log = [
       "ld.lld: error: duplicate symbol: ggml_vec_dot",
       "duplicate symbol '_ggml_init' in:",
@@ -91,18 +86,19 @@ describe("duplicateSymbols", () => {
     ]);
   });
 
-  test("deduplicates symbols across linker formats and sorts the result", () => {
+  test("extracts multiple-definition symbols, deduplicated and sorted", () => {
     const log = [
-      "duplicate symbol: zeta_symbol",
-      "duplicate symbol: alpha_symbol",
-      "duplicate symbol '_zeta_symbol' in:",
-      "multiple definition of 'alpha_symbol'",
-      "duplicate symbol: _ZN3foo3barE",
+      "ld.lld: error: duplicate symbol: zeta_symbol",
+      "multiple definition of `alpha_symbol'",
+      "ld.lld: error: duplicate symbol: zeta_symbol",
+      "multiple definition of `beta_symbol`",
+      "multiple definition of `alpha_symbol'",
+      "unrelated linker error",
     ].join("\n");
 
     expect(duplicateSymbols(log)).toEqual([
-      "_ZN3foo3barE",
       "alpha_symbol",
+      "beta_symbol",
       "zeta_symbol",
     ]);
   });

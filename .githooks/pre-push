@@ -84,7 +84,18 @@ if [ -n "$(changed 'packages/web-ui/src/gen/**' 'crates/api-types/**' \
   if bun run codegen:check; then
     echo "PASS: codegen:check"
   else
-    echo "FAIL: codegen:check — run 'bun run codegen' (or regenerate) and commit"
+    echo "FAIL: codegen:check — regenerated packages/web-ui/src/gen/ has drift; review and commit it, then re-run 'bun run codegen:check'"
+    failures=$((failures + 1))
+  fi
+fi
+
+# --- config-example parity: FileConfig sections vs the example TOML --------
+if [ -n "$(changed 'honkbox.example.toml' 'scripts/check-config-example-parity.ts' \
+                'crates/server/src/config/file.rs' 'package.json')" ]; then
+  if bun run audit:config-example; then
+    echo "PASS: audit:config-example"
+  else
+    echo "FAIL: audit:config-example — run 'bun run audit:config-example'"
     failures=$((failures + 1))
   fi
 fi
