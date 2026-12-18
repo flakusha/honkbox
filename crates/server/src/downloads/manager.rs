@@ -717,12 +717,21 @@ impl DownloadManager {
                 );
                 // Source-published digest must agree with a
                 // caller-supplied one, and fills the gap otherwise.
+                // Credential for this metadata call, in precedence order:
+                // per-request VALUE, else the env value behind the
+                // `token_env` NAME. Neither is stored anywhere.
+                let token_val = token.clone().or_else(|| {
+                    token_env
+                        .as_deref()
+                        .and_then(super::state::resolve_token_env)
+                });
                 let info = hf_sibling_info(
                     &self.client,
                     &self.hf_api_base_for(hf_kind),
                     repo,
                     revision.as_deref(),
                     &repo_path,
+                    token_val.as_deref(),
                 )
                 .await?;
                 if let Some(published) = info.as_ref().and_then(|i| i.sha256.clone()) {
@@ -1773,14 +1782,19 @@ async fn hf_sibling_info(
     repo: &str,
     revision: Option<&str>,
     file: &str,
+    token: Option<&str>,
 ) -> Result<Option<SiblingInfo>, EnqueueError> {
     let url = match revision {
         Some(rev) => format!("{api_base}/{repo}/revision/{rev}?blobs=true"),
         None => format!("{api_base}/{repo}?blobs=true"),
     };
-    let response = client
-        .get(&url)
-        .timeout(METADATA_TIMEOUT)
+    // Same credential discipline as the fetch: the VALUE rides this one
+    // bearer header only — never a log line, DTO, cache entry or sidecar.
+    let mut request = client.get(&url).timeout(METADATA_TIMEOUT);
+    if let Some(value) = token {
+        request = request.header(reqwest::header::AUTHORIZATION, format!("Bearer {value}"));
+    }
+    let response = request
         .send()
         .await
         .map_err(|err| EnqueueError::Metadata(format!("HF metadata lookup failed: {err}")))?;

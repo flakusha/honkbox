@@ -77,6 +77,7 @@ use std::fmt::Write as _;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -865,5 +866,440 @@ async fn hf_tree_component_oid_digest_is_enforced() {
         state.failure_class,
         Some(DownloadFailureClass::ChecksumMismatch)
     );
+    std::fs::remove_dir_all(&root).ok();
+}
+
+// --------------------------------------- precedence / sentinel / gated crawl
+
+/// Captures formatted log lines while a test's subscriber guard is alive.
+#[derive(Clone)]
+struct LogCapture(Arc<Mutex<Vec<String>>>);
+
+struct LogWriter(Arc<Mutex<Vec<String>>>);
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogCapture {
+    type Writer = LogWriter;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        LogWriter(Arc::clone(&self.0))
+    }
+}
+
+impl std::io::Write for LogWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0
+            .lock()
+            .expect("log capture")
+            .push(String::from_utf8_lossy(buf).into_owned());
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Recorded `(path, Authorization)` pairs from one mock server.
+type SeenAuth = Arc<Mutex<Vec<(String, Option<String>)>>>;
+
+/// One HF file download against a fresh loopback fixture that records every
+/// Authorization header. `defaults_env` configures the operator default
+/// token-env NAME on the manager; `request_env` sets the request's
+/// `token_env`. Values are resolved from the global test override map.
+async fn run_hf_arm(
+    root: &Path,
+    destination: &str,
+    defaults_env: Option<&str>,
+    request_env: Option<&str>,
+) -> Vec<(String, Option<String>)> {
+    let seen: SeenAuth = Arc::new(Mutex::new(Vec::new()));
+    let seen_out = Arc::clone(&seen);
+    let server = MockServer::new(move |req| {
+        seen_out.lock().expect("seen").push((
+            req.path.clone(),
+            req.header("authorization").map(str::to_owned),
+        ));
+        if req.path.contains("/resolve/") {
+            MockResponse {
+                status: 200,
+                body: gguf_bytes(b"arm-body"),
+            }
+        } else {
+            let meta = serde_json::json!({"siblings": [{"rfilename": "m.gguf"}]});
+            MockResponse {
+                status: 200,
+                body: meta.to_string().into_bytes(),
+            }
+        }
+    });
+    let mut dl = downloads::DownloadManager::new_for_fixture(Some(root.join("models")))
+        .expect("download manager");
+    dl.set_hf_fixture_base(Some(server.base.clone()));
+    if let Some(name) = defaults_env {
+        dl = dl.with_download_defaults(Some(name.to_owned()), None, None, None, None);
+    }
+    let mgr = Arc::new(dl);
+    let mut request = llm_request(String::new());
+    request.repo = Some("owner/repo".to_owned());
+    request.file = Some("m.gguf".to_owned());
+    request.provider = Some(honkbox_api_types::DownloadProvider::Hf);
+    request.url = None;
+    request.destination_root = Some(destination.to_owned());
+    request.token_env = request_env.map(str::to_owned);
+    let accepted = mgr.enqueue(request).await.expect("enqueue arm");
+    wait_state(&mgr, &accepted.id, |s| s == &DownloadStatus::Done).await;
+    std::mem::take(&mut *seen.lock().expect("seen"))
+}
+
+/// The fetch request of a recorded arm (the `/resolve/` hit).
+fn fetch_auth(seen: &[(String, Option<String>)]) -> Option<String> {
+    seen.iter()
+        .find(|(path, _)| path.contains("/resolve/"))
+        .map(|(_, auth)| auth.clone())
+        .expect("resolve fetch seen")
+}
+
+/// The documented precedence chain, exercised for all three arms over the
+/// HF provider: (1) a request `token_env` beats the operator default,
+/// (2) the operator default applies when the request names nothing, and
+/// (3) with neither configured the fetch is anonymous (no Authorization
+/// header at all).
+#[tokio::test]
+async fn token_precedence_request_beats_default_beats_anonymous() {
+    const DEFAULT_ENV: &str = "HONKBOX_DL_PRECEDENCE_DEFAULT";
+    const REQUEST_ENV: &str = "HONKBOX_DL_PRECEDENCE_REQUEST";
+    let root = temp_root("precedence");
+    downloads::DownloadManager::set_token_env_override(DEFAULT_ENV, Some("operator-default-value"));
+    downloads::DownloadManager::set_token_env_override(REQUEST_ENV, Some("request-token-value"));
+
+    // Arm 1 — request `token_env` wins over the operator default.
+    let seen = run_hf_arm(&root, "arm1", Some(DEFAULT_ENV), Some(REQUEST_ENV)).await;
+    assert_eq!(
+        fetch_auth(&seen),
+        Some("Bearer request-token-value".to_owned()),
+        "request token_env must beat the operator default"
+    );
+    // The metadata call rides the same resolved credential.
+    assert!(
+        seen.iter().any(|(path, auth)| !path.contains("/resolve/")
+            && auth.as_deref() == Some("Bearer request-token-value")),
+        "metadata call must carry the request credential"
+    );
+
+    // Arm 2 — no request `token_env`: the operator default applies.
+    let seen = run_hf_arm(&root, "arm2", Some(DEFAULT_ENV), None).await;
+    assert_eq!(
+        fetch_auth(&seen),
+        Some("Bearer operator-default-value".to_owned()),
+        "operator default must apply when the request names nothing"
+    );
+
+    // Arm 3 — neither configured: anonymous (no Authorization header).
+    let seen = run_hf_arm(&root, "arm3", None, None).await;
+    assert_eq!(
+        fetch_auth(&seen),
+        None,
+        "anonymous is the default when no credential is configured"
+    );
+
+    downloads::DownloadManager::set_token_env_override(DEFAULT_ENV, None);
+    downloads::DownloadManager::set_token_env_override(REQUEST_ENV, None);
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// One fixture, four assertions: while a sentinel credential VALUE is live
+/// in the process, it appears in no DTO JSON, no log line, no
+/// provider-metadata cache entry, and no `.part.meta.json` sidecar (the
+/// sidecar survives the deliberately truncated fetch). The
+/// log capture is proven live by a probe event before the absence
+/// assertions are trusted; the cache assertion is a second identical
+/// catalog search provably served from the bounded in-process cache (the
+/// provider saw exactly one request) whose cached DTO serializes
+/// sentinel-free — cache keys and values never carry credentials.
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn sentinel_value_absent_from_dto_log_cache_entry_and_sidecar() {
+    const TOKEN_ENV: &str = "HONKBOX_DL_SENTINEL_ALL_FOUR";
+    const SENTINEL: &str = "sentinel-credential-all-four";
+    let capture = LogCapture(Arc::new(Mutex::new(Vec::new())));
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::TRACE)
+        .with_writer(capture.clone())
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    tracing::warn!("log-capture-probe");
+    assert!(
+        capture
+            .0
+            .lock()
+            .expect("logs")
+            .iter()
+            .any(|line| line.contains("log-capture-probe")),
+        "log capture is not wired"
+    );
+
+    downloads::DownloadManager::set_token_env_override(TOKEN_ENV, Some(SENTINEL));
+    let root = temp_root("sentinel-four");
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    // Raw loopback fixture: the resolve answer declares a longer
+    // Content-Length than it sends, so the fetch FAILS after the headers
+    // landed and the .part.meta.json sidecar survives for inspection.
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let addr = listener.local_addr().expect("loopback addr");
+    let base = format!("http://{addr}");
+    let meta_body = serde_json::json!({"siblings": [{"rfilename": "four.gguf"}]}).to_string();
+    let meta_resp = format!(
+        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{meta_body}",
+        meta_body.len()
+    )
+    .into_bytes();
+    let fetch_body = gguf_bytes(b"four-body");
+    let truncated_head = format!(
+        "HTTP/1.1 200 OK\r\ncontent-type: application/octet-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+        fetch_body.len() + 64
+    )
+    .into_bytes();
+    let seen_in = Arc::clone(&seen);
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten().take(4) {
+            let mut stream = stream;
+            let Some(req) = read_request(&mut stream) else {
+                continue;
+            };
+            if let Some(auth) = req.header("authorization") {
+                seen_in.lock().expect("seen").push(auth.to_owned());
+            }
+            let response = if req.path.contains("/resolve/") {
+                let mut raw = truncated_head.clone();
+                raw.extend_from_slice(&fetch_body);
+                raw
+            } else {
+                meta_resp.clone()
+            };
+            let _ = stream.write_all(&response);
+        }
+    });
+    let mut dl = downloads::DownloadManager::new_for_fixture(Some(root.join("models")))
+        .expect("download manager");
+    dl.set_hf_fixture_base(Some(base.clone()));
+    let mgr = Arc::new(dl);
+    let mut request = llm_request(String::new());
+    request.repo = Some("owner/repo".to_owned());
+    request.file = Some("four.gguf".to_owned());
+    request.provider = Some(honkbox_api_types::DownloadProvider::Hf);
+    request.url = None;
+    request.token_env = Some(TOKEN_ENV.to_owned());
+    let accepted = mgr.enqueue(request).await.expect("enqueue");
+    let state = wait_state(&mgr, &accepted.id, |s| s == &DownloadStatus::Failed).await;
+    // The sentinel rode the outbound headers exactly as expected: once
+    // on the metadata call, once on the fetch.
+    assert_eq!(
+        seen.lock().expect("seen").clone(),
+        vec![format!("Bearer {SENTINEL}"), format!("Bearer {SENTINEL}")]
+    );
+
+    // (1) DTO (the failed state) and (4) the surviving .part.meta.json
+    // sidecar (a failed pull keeps it for resume).
+    let json = serde_json::to_string(&state).expect("state json");
+    assert!(!json.contains(SENTINEL), "sentinel leaked in DTO: {json}");
+    let meta_path = root.join("models/llm/four.gguf.part.meta.json");
+    let sidecar = std::fs::read_to_string(&meta_path).expect("sidecar survives a failed pull");
+    assert!(
+        !sidecar.contains(SENTINEL),
+        "sentinel leaked in sidecar: {sidecar}"
+    );
+
+    // (2) Log lines: nothing the pipeline logged carried the value.
+    for line in capture.0.lock().expect("logs").iter() {
+        assert!(!line.contains(SENTINEL), "sentinel leaked in log: {line}");
+    }
+
+    // (3) Cache entry: first search fills the cache, second identical
+    // search is provably served from it (provider hit count stays 1),
+    // and the cached value serializes sentinel-free.
+    let page_body = r#"[{"id": "org/sentinel-probe", "downloads": 1}]"#;
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let addr = listener.local_addr().expect("loopback addr");
+    let hits = Arc::new(AtomicUsize::new(0));
+    let response = format!(
+        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{page_body}",
+        page_body.len()
+    );
+    let counter = Arc::clone(&hits);
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten().take(4) {
+            let mut stream = stream;
+            counter.fetch_add(1, Ordering::SeqCst);
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf);
+            let _ = stream.write_all(response.as_bytes());
+        }
+    });
+    let base = format!("http://{addr}");
+    routes::model_catalog_search::search_models(&base, "sentinel-cache-probe", 5)
+        .await
+        .expect("first search");
+    let cached = routes::model_catalog_search::search_models(&base, "sentinel-cache-probe", 5)
+        .await
+        .expect("cached search");
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        1,
+        "second lookup must be served from the cache"
+    );
+    let cached_json = serde_json::to_string(&cached).expect("cached dto json");
+    assert!(
+        !cached_json.contains(SENTINEL),
+        "sentinel leaked in cache entry"
+    );
+
+    downloads::DownloadManager::set_token_env_override(TOKEN_ENV, None);
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// A gated fake provider refuses anonymous metadata with 401: the same
+/// repo succeeds end-to-end when a token is configured, and without one
+/// the enqueue fails closed with the named `Metadata` class (anonymous
+/// stays the default — nothing impersonates credentials).
+#[tokio::test]
+async fn gated_metadata_succeeds_with_token_and_fails_closed_anonymous() {
+    const GATED_ENV: &str = "HONKBOX_DL_GATED_TOKEN";
+    let root = temp_root("gated-meta");
+    let seen: SeenAuth = Arc::new(Mutex::new(Vec::new()));
+    let seen_out = Arc::clone(&seen);
+    let server = MockServer::new(move |req| {
+        seen_out.lock().expect("seen").push((
+            req.path.clone(),
+            req.header("authorization").map(str::to_owned),
+        ));
+        if req.path.contains("/resolve/") {
+            MockResponse {
+                status: 200,
+                body: gguf_bytes(b"gated-body"),
+            }
+        } else if req.header("authorization") == Some("Bearer gate-token") {
+            let meta = serde_json::json!({"siblings": [{"rfilename": "gated.gguf"}]});
+            MockResponse {
+                status: 200,
+                body: meta.to_string().into_bytes(),
+            }
+        } else {
+            MockResponse {
+                status: 401,
+                body: b"gated".to_vec(),
+            }
+        }
+    });
+    downloads::DownloadManager::set_token_env_override(GATED_ENV, Some("gate-token"));
+    let make_manager = || {
+        let mut dl = downloads::DownloadManager::new_for_fixture(Some(root.join("models")))
+            .expect("download manager");
+        dl.set_hf_fixture_base(Some(server.base.clone()));
+        Arc::new(dl)
+    };
+
+    // With a token: metadata 200, fetch 200, download commits.
+    let mgr = make_manager();
+    let mut request = llm_request(String::new());
+    request.repo = Some("owner/gated".to_owned());
+    request.file = Some("gated.gguf".to_owned());
+    request.provider = Some(honkbox_api_types::DownloadProvider::Hf);
+    request.url = None;
+    request.destination_root = Some("with-token".to_owned());
+    request.token_env = Some(GATED_ENV.to_owned());
+    let accepted = mgr
+        .enqueue(request)
+        .await
+        .expect("gated metadata with token");
+    wait_state(&mgr, &accepted.id, |s| s == &DownloadStatus::Done).await;
+    assert!(
+        seen.lock()
+            .expect("seen")
+            .iter()
+            .any(|(path, auth)| !path.contains("/resolve/")
+                && auth.as_deref() == Some("Bearer gate-token")),
+        "the metadata call must carry the bearer token"
+    );
+
+    // Anonymous (no token, no default): the gated metadata 401 fails the
+    // enqueue closed with the named `Metadata` class.
+    let anon = make_manager();
+    let mut request = llm_request(String::new());
+    request.repo = Some("owner/gated".to_owned());
+    request.file = Some("gated.gguf".to_owned());
+    request.provider = Some(honkbox_api_types::DownloadProvider::Hf);
+    request.url = None;
+    request.destination_root = Some("anonymous".to_owned());
+    let err = anon
+        .enqueue(request)
+        .await
+        .expect_err("anonymous is refused");
+    assert!(
+        matches!(err, downloads::EnqueueError::Metadata(_)),
+        "want named metadata class, got {err:?}"
+    );
+
+    downloads::DownloadManager::set_token_env_override(GATED_ENV, None);
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// No startup crawl: manager and HTTP server are up and an unrelated
+/// request is served, yet ZERO provider requests happen before the first
+/// user action (the download enqueue); that action then visibly reaches
+/// the provider exactly once for metadata and once for the fetch.
+#[tokio::test]
+async fn zero_provider_requests_before_first_user_action() {
+    let root = temp_root("zero-crawl");
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_out = Arc::clone(&hits);
+    let server = MockServer::new(move |req| {
+        hits_out.fetch_add(1, Ordering::SeqCst);
+        if req.path.contains("/resolve/") {
+            MockResponse {
+                status: 200,
+                body: gguf_bytes(b"crawl-body"),
+            }
+        } else {
+            let meta = serde_json::json!({"siblings": [{"rfilename": "crawl.gguf"}]});
+            MockResponse {
+                status: 200,
+                body: meta.to_string().into_bytes(),
+            }
+        }
+    });
+    let mut dl = downloads::DownloadManager::new_for_fixture(Some(root.join("models")))
+        .expect("download manager");
+    dl.set_hf_fixture_base(Some(server.base.clone()));
+    let mgr = Arc::new(dl);
+    let app = TestServer::start(salvo_app::router(&Arc::new(app_config(
+        &root,
+        Arc::clone(&mgr),
+    ))))
+    .await;
+    // Startup plus one unrelated user request must not touch the provider.
+    let jobs = app.get("/v1/jobs").await;
+    assert_eq!(jobs.status, StatusCode::OK);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        0,
+        "startup crawled the provider before any user action"
+    );
+
+    // The first user action DOES reach the provider.
+    let mut request = llm_request(String::new());
+    request.repo = Some("owner/repo".to_owned());
+    request.file = Some("crawl.gguf".to_owned());
+    request.provider = Some(honkbox_api_types::DownloadProvider::Hf);
+    request.url = None;
+    request.destination_root = Some("crawl".to_owned());
+    let accepted = mgr.enqueue(request).await.expect("enqueue");
+    wait_state(&mgr, &accepted.id, |s| s == &DownloadStatus::Done).await;
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        2,
+        "exactly the metadata call and the fetch may reach the provider"
+    );
+    app.shutdown().await;
     std::fs::remove_dir_all(&root).ok();
 }
