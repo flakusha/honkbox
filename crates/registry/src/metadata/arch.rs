@@ -272,7 +272,12 @@ mod tests {
         let mut meta = ArchMetadata::default();
 
         assert_eq!(
-            meta.take(Some("qwen2"), "qwen2.nextn_predict_layers", 10, &mut scratch.file),
+            meta.take(
+                Some("qwen2"),
+                "qwen2.nextn_predict_layers",
+                10,
+                &mut scratch.file
+            ),
             Some(false)
         );
         assert_eq!(meta.nextn_predict_layers, None);
