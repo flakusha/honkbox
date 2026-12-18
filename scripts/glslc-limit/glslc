@@ -62,9 +62,9 @@ case $jobs in
 esac
 
 # One lock file per slot; a slot is free while nobody holds its flock.
-base=${XDG_RUNTIME_DIR:-/tmp}
-[ -d "$base" ] || base=/tmp
-slots="$base/honkbox-glslc-$(id -u 2>/dev/null || echo user)"
+root=${HONKBOX_TMP_ROOT:-${LOOP_LORE_TMP_ROOT:-/tmp}}
+[ -d "$root" ] || root=/tmp
+slots="$root/honkbox/glslc-slots-$(id -u 2>/dev/null || echo user)"
 if command -v flock >/dev/null 2>&1 &&
   mkdir -p "$slots" 2>/dev/null &&
   chmod 700 "$slots" 2>/dev/null &&

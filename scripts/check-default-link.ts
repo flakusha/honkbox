@@ -19,7 +19,7 @@ import { runCli } from "./lib/cli";
 
 const ROOT = join(import.meta.dir, "..");
 const MANIFEST = join(ROOT, "Cargo.toml");
-const TARGET_DIR = "/tmp/cargo-honkbox";
+const TARGET_DIR = "/tmp/honkbox/cargo";
 const CARGO_ARGS = ["test", "--workspace", "--locked", "--no-run"];
 
 interface CrateTests {

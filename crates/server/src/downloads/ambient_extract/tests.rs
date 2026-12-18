@@ -3,13 +3,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 fn scratch(label: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "honkbox-ambient-extract-{}-{label}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("scratch dir");
-    dir
+    honkbox_residency::scratch_dir(&format!("ambient-extract-{label}")).expect("scratch dir")
 }
 
 fn write_zip(path: &Path, entries: &[(&str, &[u8])]) {

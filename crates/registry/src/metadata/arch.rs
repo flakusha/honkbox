@@ -110,7 +110,8 @@ mod tests {
 
     impl Scratch {
         fn with_bytes(name: &str, bytes: &[u8]) -> Self {
-            let path = std::env::temp_dir()
+            let path = honkbox_residency::bucket_dir("registry-arch-tests")
+                .expect("tmp bucket")
                 .join(format!("honkbox-arch-test-{}-{name}", std::process::id()));
             // Read/write: the tests read the bytes back through the same handle,
             // and `File::create` alone opens write-only.
@@ -135,6 +136,12 @@ mod tests {
         fn drop(&mut self) {
             drop(std::fs::remove_file(&self.path));
         }
+    }
+
+    #[test]
+    fn scratch_files_live_under_the_honkbox_temp_root() {
+        let scratch = Scratch::with_bytes("temp-root", b"x");
+        assert!(scratch.path.starts_with(honkbox_residency::tmp_root()));
     }
 
     #[test]

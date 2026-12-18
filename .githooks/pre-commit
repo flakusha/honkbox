@@ -13,7 +13,8 @@ failures=0
 # keeps it private; trap installed only after successful creation.
 umask 077
 TMPDIR_BASE="${TMPDIR:-${TEMP:-${TMP:-/tmp}}}"
-TMPDIR=$(mktemp -d "${TMPDIR_BASE%/}/honkbox-pre-commit.XXXXXX") || exit 1
+mkdir -p "${TMPDIR_BASE%/}/honkbox"
+TMPDIR=$(mktemp -d "${TMPDIR_BASE%/}/honkbox/pre-commit.XXXXXX") || exit 1
 trap 'rm -rf "$TMPDIR"' EXIT
 
 # Staged paths (renames and type changes included), newline-delimited.

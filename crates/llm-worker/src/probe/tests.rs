@@ -170,11 +170,13 @@ fn depth_env_parse_defaults_zero() {
 #[cfg(unix)]
 fn marker_executor(depth: u32) -> (RealExecutor, PathBuf) {
     static COUNTER: AtomicUsize = AtomicUsize::new(0);
-    let marker = std::env::temp_dir().join(format!(
-        "honkbox-probe-depth-{}-{}",
-        std::process::id(),
-        COUNTER.fetch_add(1, Ordering::SeqCst)
-    ));
+    let marker = honkbox_residency::bucket_dir("probe-depth-tests")
+        .expect("tmp bucket")
+        .join(format!(
+            "honkbox-probe-depth-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::SeqCst)
+        ));
     let _ = std::fs::remove_file(&marker);
     let mut exec = RealExecutor::with_program(
         PathBuf::from("/bin/sh"),

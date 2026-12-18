@@ -37,7 +37,9 @@ fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 fn temp_root(tag: &str) -> PathBuf {
-    let root = std::env::temp_dir().join(format!("hb-dl-hfds-{tag}-{}", std::process::id()));
+    let root = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("hb-dl-hfds-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(root.join("models")).expect("models root");
     root

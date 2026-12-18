@@ -3,7 +3,7 @@
 // (2026-12-10 incident: quote, unicode-ident, syn). Dry-run by default; --apply deletes.
 //
 // Usage: bun scripts/repair-cargo-target.ts [--apply] [--target <path>] [--force-active]
-// Resolution: --target > $CARGO_TARGET_DIR > /tmp/cargo-honkbox (never ./target silently).
+// Resolution: --target > $CARGO_TARGET_DIR > /tmp/honkbox/cargo (never ./target silently).
 // Rule (debug/ only, one direction — the inverse orphan check is deliberately not done):
 // for each debug/.fingerprint/<crate>-<hash>/, if debug/build/<crate>/<hash> is missing,
 // the fingerprint dir and matching debug/deps/<crate>-<hash>* artifacts are stale.
@@ -123,7 +123,7 @@ function resolveTarget(explicit?: string): string {
     ? process.env.CARGO_TARGET_DIR
     : undefined;
 
-  const raw = explicit ?? fromEnv ?? "/tmp/cargo-honkbox";
+  const raw = explicit ?? fromEnv ?? "/tmp/honkbox/cargo";
 
   if (!raw.startsWith("/")) {
     throw new Error(

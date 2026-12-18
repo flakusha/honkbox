@@ -218,7 +218,7 @@ jobs:
     timeout-minutes: 45
     env:
       LLAMA_BUILD_SHARED_LIBS: "OFF"
-      CARGO_TARGET_DIR: /tmp/cargo-honkbox
+      CARGO_TARGET_DIR: /tmp/honkbox/cargo
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
