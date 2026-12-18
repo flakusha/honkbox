@@ -708,9 +708,9 @@ fn checksum_mismatch_refuses_model_resolution() {
         object: "list".to_owned(),
         data: vec![entry.clone()],
     })));
-    let err = match swap::catalog_llm_inputs(&catalog, &swap::CachePolicy::default(), slug, None) {
-        Ok(_) => panic!("mismatch must refuse resolution"),
-        Err(err) => err,
+    let Err(err) = swap::catalog_llm_inputs(&catalog, &swap::CachePolicy::default(), slug, None)
+    else {
+        panic!("mismatch must refuse resolution")
     };
     assert!(
         err.is_checksum_mismatch(),
@@ -719,14 +719,12 @@ fn checksum_mismatch_refuses_model_resolution() {
     let msg = err.to_string();
     assert!(msg.contains("checksum_mismatch"), "{msg}");
     assert!(msg.contains("bytes kept"), "{msg}");
-    let embed_err = match swap::catalog_embed_identity_resolver()(&entry) {
-        Ok(_) => panic!("mismatch must refuse embed identity"),
-        Err(err) => err,
+    let Err(embed_err) = swap::catalog_embed_identity_resolver()(&entry) else {
+        panic!("mismatch must refuse embed identity")
     };
     assert!(embed_err.contains("checksum_mismatch"), "{embed_err}");
-    let loader_err = match swap::catalog_embed_loader()(&entry) {
-        Ok(_) => panic!("mismatch must refuse embed load"),
-        Err(err) => err,
+    let Err(loader_err) = swap::catalog_embed_loader()(&entry) else {
+        panic!("mismatch must refuse embed load")
     };
     assert!(loader_err.contains("checksum_mismatch"), "{loader_err}");
     let refusal = routes::provenance::require_verified_provenance(&entry)
