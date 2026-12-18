@@ -26,14 +26,15 @@ byte-for-byte as text frames, so WS and SSE outputs agree exactly
 | `job_registered` | `job_registered` | route admitted the request |
 | `job_cancelled` | `job_cancelled` | cancel REQUESTED, not completed |
 | `job_finished` | `job_finished` | request left the registry (any outcome) |
-| `job_progress` | `job_progress` | `step`, `total_steps`, `pct` (omit at 0) |
+| `job_progress` | `job_progress` | `step`, `total_steps`, `pct` |
 | `job_result` | `job_result` | `artifact_id`, `sha256`, `size_bytes` |
 | backpressure | `events_dropped` | `{"event":"events_dropped","skipped":N}` |
 
 `data:` carries the `JobEvent` JSON; the frame's `event:` line carries
 its label. `events_dropped` is NOT a transition: the cursor predates
 the retained window (or a live subscriber lagged), and N names the
-honest gap. "Not listed" is not "drained" — drain honesty holds.
+honest gap. "Not listed" is not "drained" — drain honesty holds. On
+`job_progress`, `pct` is omitted when the total is 0.
 
 ## Capability flags
 

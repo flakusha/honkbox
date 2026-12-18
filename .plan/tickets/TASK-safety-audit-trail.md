@@ -99,9 +99,11 @@ Finalization commands:
 
 Known risks / gaps:
 
-- Voice-consent check: no voice-clone consent code exists on master
-  (`TASK-voice-clone-policy` is still proposed), so there is nothing to
-  record yet; the `voice_consent` decision point is reserved in the schema.
+- Voice-consent check: the `voice_consent` seam exists on master
+  (`crates/audio-worker/src/voice_consent.rs`, `admit()` + named errors,
+  landed in `ab562d09`; `TASK-voice-clone-policy` is in-progress), but no
+  server route calls it yet, so the `voice_consent` decision point is not
+  emitted; it stays reserved in the schema.
 - The NSFW `block` and classifier-unavailable denials are not exercised by
   a test (no classifier in the test build); the allow / not-classified path
   is.

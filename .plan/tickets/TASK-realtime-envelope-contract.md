@@ -3,14 +3,22 @@
 Status: done (2026-12-18)
 
 - Verified 2026-12-18 (lane plan-scout-impl): `cargo test --locked -p
-  honkbox-server --test realtime_envelopes` EXIT 0 (server target set: 685
-  passed / 0 failed / 1 ignored, incl. `sse_stream_emits_documented_envelopes`,
-  `ws_route_emits_identical_payloads_to_sse`,
-  `capabilities_advertises_realtime_carriers`); `bun run codegen:check` EXIT 0
-  (openapi covers all 98 mounted routes, zero `packages/web-ui/src/gen/` drift
-  — the stale-until-run risk did not materialize); `bunx markdownlint-cli2
-  docs/guide/realtime-envelopes.md` EXIT 0 after wrapping the one over-length
-  line.
+  honkbox-server --test realtime_envelopes` EXIT 0 — the invocation also
+  builds and runs the server bin unittest set (685 passed / 0 failed /
+  1 ignored); the `realtime_envelopes` suite itself passed, including
+  `sse_stream_emits_documented_envelopes`,
+  `ws_route_emits_identical_payloads_to_sse` and
+  `capabilities_advertises_realtime_carriers` (per-suite counts not
+  recorded); `bun run codegen:check` EXIT 0 (openapi covers all 98 mounted
+  routes, zero `packages/web-ui/src/gen/` drift — the stale-until-run risk
+  did not materialize); `bunx markdownlint-cli2
+  docs/guide/realtime-envelopes.md` EXIT 0 after wrapping the one
+  over-length line.
+- Not implemented: presence/seen-state envelopes — narrowed out on
+  2026-12-18 because `crates/api-types/src/api/realtime.rs` defines no
+  presence/seen DTO and no server route emits one; the shipped set covers
+  token deltas, progress, `events_dropped` and capability flags. Carried
+  by `epic-full-ai-cycle` for a future envelope addition.
 
 Priority: P2
 Epic: epic-full-ai-cycle
