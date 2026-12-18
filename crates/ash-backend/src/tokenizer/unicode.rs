@@ -97,13 +97,21 @@ pub(super) static RANGES_FLAGS: &[(u32, u16)] = &[";
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
     }
 
-    /// `unicode-data.cpp` of the vendored llama.cpp, when the checkout exists.
+    /// `unicode-data.cpp` of the pinned vendored llama.cpp
+    /// (`llama-cpp-sys-4-0.12.0`, the rev the committed tables transcribe),
+    /// when that checkout exists. Pinning matters: fetched scratch may also
+    /// hold older vendor dirs (e.g. `llama-cpp-sys-4-0.11.0`) whose
+    /// `llama.cpp/src/unicode-data.cpp` must never be picked by first match.
     fn vendored() -> Option<std::io::Result<String>> {
         let dir = std::fs::read_dir(workspace().join("vendor"))
             .ok()?
             .filter_map(Result::ok)
             .map(|entry| entry.path())
-            .find(|path| path.join("llama.cpp/src/unicode-data.cpp").is_file())?;
+            .find(|path| {
+                path.file_name()
+                    .is_some_and(|name| name == "llama-cpp-sys-4-0.12.0")
+                    && path.join("llama.cpp/src/unicode-data.cpp").is_file()
+            })?;
         Some(std::fs::read_to_string(
             dir.join("llama.cpp/src/unicode-data.cpp"),
         ))
