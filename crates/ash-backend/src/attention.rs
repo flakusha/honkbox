@@ -767,6 +767,9 @@ impl MaskedAttention {
         if shape.query_rows != 1 {
             return Err(invalid());
         }
+        if shape.key_rows == 0 {
+            return Err(invalid());
+        }
         let (dims, [query_len, key_len, mask_len]) = shape.dims()?;
         if q.len() != query_len
             || keys.len() != key_len
