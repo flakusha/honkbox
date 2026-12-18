@@ -159,7 +159,8 @@ export function planAssembly(opts: AssembleOptions = {}): Plan {
     ? resolve(opts.lib)
     : findCachedLib(cacheHome(env), targetTriple) ?? `${dfbinUrl(targetTriple)} (download)`;
   const header = opts.header ?? env.HONKBOX_ORT_HEADER ?? `${headerUrl()} (download)`;
-  if (destNonEmpty(dest) && !opts.force) {
+  const refused = destNonEmpty(dest) && !opts.force;
+  if (refused && !opts.dryRun) {
     throw new Error(
       `assemble-ort-prefix: dest ${dest} already exists and is non-empty (pass --force to replace it)`,
     );
@@ -172,6 +173,9 @@ export function planAssembly(opts: AssembleOptions = {}): Plan {
     `manifest:      ${
       join(dest, "honkbox-lib-identity.toml")
     } (kind=static, backend_flags=cpu, source_rev=onnxruntime-v${ORT_VERSION})`,
+    ...(refused
+      ? [`dest_exists:    ${dest} already exists and is non-empty; would refuse without --force`]
+      : []),
   ];
   return { dest, targetTriple, libSource: lib, headerSource: header, lines };
 }

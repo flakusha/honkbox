@@ -1,6 +1,14 @@
 // ORT prefix assembly tests: fake lib/header bytes in temp dirs only.
 import { afterEach, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import {
   assemble,
@@ -97,6 +105,22 @@ test("dry-run plan prints sources without writing", async () => {
   });
   expect(plan.dest).toBe(dest);
   expect(existsSync(dest)).toBe(false);
+});
+
+test("dry-run reports populated dest as plan output without writing", async () => {
+  const root = sandbox();
+  const dest = join(root, "prefix");
+  mkdirSync(dest, { recursive: true });
+  writeFileSync(join(dest, "marker.txt"), "keep me");
+  const plan = await assemble({
+    dest,
+    targetTriple: "x86_64-unknown-linux-gnu",
+    dryRun: true,
+    env: { HOME: root },
+  });
+  expect(plan.lines.join("\n")).toContain("would refuse without --force");
+  expect(readFileSync(join(dest, "marker.txt"), "utf8")).toBe("keep me");
+  expect(readdirSync(root).filter((name) => name.includes(".staging-"))).toEqual([]);
 });
 
 test("assemble writes a complete prefix and refuses to clobber without --force", async () => {
