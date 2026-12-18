@@ -5,7 +5,7 @@
 
 <!-- markdownlint-disable MD013 MD034 -->
 
-Status: done (module + tests landed; route wiring outstanding — deliberately out of scope per FEAT-model-format-gate-wiring)
+Status: done (module + tests landed; route wiring NOT landed — `geometry_screener::screen` has no production caller and still needs decoded geometry)
 Priority: P1
 Epic: epic-binary-formats
 Owner: unassigned
@@ -25,11 +25,13 @@ corpus that does not exist (`TASK-fixture-license-allowlist` and the deferred co
 - A one-page note maps every metric to a stable name before code lands.
 - A pure module computes bounding box, NaN/Inf presence, index range and edge incidence.
 - Each violation is a named rejection, never a panic.
-- The module is wired into the `FEAT-model-format-gate-wiring` seam. **[BLOCKED — needs GLB/PLY accessor/geometry decoder]**
-  The seam exists (`POST /v1/jobs/blender` → `crates/server/src/routes/blender.rs` `validate_input_artifact` →
-  `model_formats::validate_model`), but `model_formats` is header/structure-only (`crates/server/src/model_formats.rs:1-33`)
+- The module is wired into the `FEAT-model-format-gate-wiring` seam. **[BLOCKED — needs decoded GLB/PLY geometry]**
+  The seam exists and is wired (`POST /v1/jobs/blender` → `crates/server/src/routes/blender.rs:652-673`
+  `validate_input_artifact` → `model_formats::validate_model`), but `model_formats` validates headers and accessor
+  tables without decoding vertex positions or triangle indices (`crates/server/src/model_formats.rs:1-42`),
   while `geometry_screener::screen` requires decoded `positions`/`indices` (`crates/server/src/geometry_screener.rs:120`),
-  so wiring is blocked on a GLB/PLY accessor/geometry decoder (see `.plan/tickets/FEAT-glb-native-reader-accessor-validator.md`).
+  so wiring still needs a GLB/PLY geometry decoder (`.plan/tickets/FEAT-glb-native-reader-accessor-validator.md`
+  validates accessor tables but decodes no vertices). `geometry_screener` has no production caller.
   Both wiring options were evaluated and fail as-is: metrics-only in the sidecar leaves `GeometryScreening.rejections` dead
   under `clippy -D warnings`; rejections-as-route-400 would assert a pass/fail verdict the ticket's non-goals forbid before a
   corpus exists.
@@ -61,10 +63,17 @@ corpus that does not exist (`TASK-fixture-license-allowlist` and the deferred co
 - `docs/decisions/geometry-screener-metrics.md` + one index row in `docs/README.md`.
 - No threshold and no verdict is asserted anywhere; no corpus exists, so nothing is claimed about "good" geometry.
 - No new dependency; `Cargo.toml`/`Cargo.lock` untouched; no api-types, `vendor/`, `downloads/`, `routes/` or
-- No new dependency; `Cargo.toml`/`Cargo.lock` untouched; no api-types, `vendor/`, `downloads/`, `routes/` or
   `model_formats/` change.
-- Verified (2026-12-17, this worktree b74c4b21): re-read `crates/server/src/geometry_screener.rs` (all six named
-  rejection codes and exactly the ten metrics above) and `crates/server/tests/geometry_screener.rs:9-12`
-  (`#[path = "../src/geometry_screener.rs"]` include); no `mod geometry_screener;` in `main.rs`/`routes.rs`/
-  `model_formats.rs` — route wiring stays out of scope (FEAT-model-format-gate-wiring is still `proposed`, its
-  gate itself has no route consumer). No cargo gate run in this reconciliation lane.
+- Verified (2026-12-18, this worktree): re-read `crates/server/src/geometry_screener.rs` (all six named
+  rejection codes and exactly the ten metrics above), `crates/server/tests/geometry_screener.rs:9-12`
+  (`#[path = "../src/geometry_screener.rs"]` include), and `docs/decisions/geometry-screener-metrics.md`.
+  `geometry_screener` is still not wired: `crates/server/src/main.rs:15-17` now declares
+  `mod geometry_screener;` behind a narrow `#[allow(dead_code)]` with a one-line blocker comment; the
+  module is compiled into the bin but has NO production caller, and wiring remains blocked on the missing
+  GLB/PLY geometry decoder (`model_formats::validate_model` as the intended seam).
+  `crates/server/src/routes/blender.rs:652-673` calls only
+  `model_formats::validate_model` (`FEAT-model-format-gate-wiring` is in-progress, not `proposed`).
+  No cargo gate run in this reconciliation lane. Codegen wave gates: `rustfmt --edition 2024 --check
+  crates/server/src/main.rs crates/server/src/geometry_screener.rs` exit 0; `CARGO_TARGET_DIR=/tmp/cargo-honkbox
+  cargo check --locked -p honkbox-server --no-default-features --all-targets` exit 0 (0 errors, 29 pre-existing
+  dependency warnings, no diagnostics mentioning `geometry_screener` or `main.rs`).

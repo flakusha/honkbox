@@ -29,7 +29,9 @@ linked into the Rust workspace.
   (`honkbox-external-tools`): `ToolId` / `Capability` / `Status` /
   `Unavailable`, a Blender CLI probe (`--version` plus the headless Cycles
   device probe), ComfyUI `/system_stats` + `/object_info` probes (workflow is
-  claimed only when the node catalog is present), probe-once caching and an
+  claimed only when the node catalog is present), and `FFmpeg`/`FFprobe`
+  version probes (`-version`, `HONKBOX_FFMPEG`/`HONKBOX_FFPROBE` binary
+  overrides; `ToolId::ALL` carries 12 tools). Probe-once caching and an
   explicit `reload`. `Unavailable::NotInstalled` stays distinct from
   `Unavailable::ProbeFailed(reason)`, and a capability is claimed only after
   the probe that proves it succeeded.
@@ -47,10 +49,16 @@ linked into the Rust workspace.
   `ExternalToolsCapability` DTOs are exported to TS/OpenAPI; the documented
   `external_tools` block appears in `Capabilities`; `GET /v1/external-tools`,
   `GET /v1/external-tools/{id}` and `POST /v1/external-tools/reload` read and
-  refresh the cached snapshot. A missing tool or unproven capability returns
+  refresh the cached snapshot; the list/detail routes iterate `ToolId::ALL`
+  (`crates/server/src/routes/external_tools.rs:173-180,219-221`), so all 12
+  probed tools appear. A missing tool or unproven capability returns
   a named 501 (`external tool {id} unavailable: …`), never a stack trace.
-- Read-only test harnesses that do not start the server see both known tools
-  marked `not installed` — no probe is spawned from a test process.
+- Read-only test harnesses that do not start the server see all twelve known tools
+  marked `not installed` — no probe is spawned from a test process
+  (`crates/server/tests/capabilities.rs:1018-1024` asserts 12 tools).
+- FFmpeg/FFprobe discovery verified 2026-12-18: `ToolId::{Ffmpeg,Ffprobe}` in
+  `ToolId::ALL` (12) at `crates/external-tools/src/lib.rs:150-177`; probes at
+  `:507-536,1050-1069`; capability ids at `:249-278`.
 - The process supervisor (`TASK-process-supervisor`) is the other half of
   this epic; it needs a process-group kill design that the workspace-wide
   `unsafe_code = "forbid"` rules out (`killpg` lives in `libc`).

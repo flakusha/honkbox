@@ -5,7 +5,7 @@
 
 <!-- markdownlint-disable MD013 MD034 -->
 
-Status: in-progress (code landed; cargo test gates not run in this reconciliation lane; one-off live-Hub measurement still owed)
+Status: in-progress (code landed; cargo test gates outstanding)
 Priority: P0
 Epic: epic-managed-model-acquisition
 Owner: unassigned

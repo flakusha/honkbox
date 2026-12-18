@@ -13,9 +13,9 @@ Resources: owner-controlled merge/promotion; normal server tests for feature/cap
 
 - **[FACT]** `crates/ash-backend` implements reduced SD1.5 generation, SD2 header/spec acceptance, SDXL inspection and shader provenance annotations. The provenance checker exists but is not wired into `bun run spdx`; this is crate implementation, not HTTP availability.
 - **[FACT]** `crates/server/src/main.rs:196,225,976-1023` contains CLI `generate`/diagnostic Ash code behind `cfg(feature = "ash-sd")`.
-- **[FACT]** `crates/server/Cargo.toml:88-137` declares only empty `experimental-ash-sd = []`; it declares neither `ash-sd` nor a `honkbox-ash-backend` dependency. The CLI cfg path is therefore not manifest-reachable on master.
-- **[FACT]** HTTP `serve` calls `backends::make_sd` (`main.rs:677`); `SdBackend` has only `Stub` and `SdCpp` (`backends.rs:101-128`).
-- **[FACT]** `routes/capabilities.rs:212` derives `experimental_ash_sd` from the empty feature, so capability output can claim Ash without a compile-reachable pipeline.
+- **[FACT]** `crates/server/Cargo.toml:128-133` declares `ash-sd`, `ash-llm`, `ash-stt` and `ash-tts` forwarding to `honkbox-ash-backend` (optional dependency at `:95`), and the empty `experimental-ash-sd` feature is gone. The CLI cfg path is manifest-reachable on master.
+- **[FACT]** HTTP `serve` calls `backends::make_sd` (`main.rs:1173`); `SdBackend` includes `Stub`, `SdCpp`, the feature-gated `AshSd` arm (`backends.rs:289-302`), and the automatic routing modes.
+- **[FACT]** `routes/capabilities.rs:502` derives `experimental_ash_sd` from `ASH_SD_COMPILED = cfg!(feature = "ash-sd")` (`:34`), the same feature that gates the compile-reachable `make_sd` Ash arm, so capability output cannot claim Ash without a compile-reachable pipeline.
 - **[UNKNOWN]** No compile, GPU correctness, image-quality, latency or VRAM result was produced by this planning pass.
 - **[FACT]** `BUG-ash-sd15-numerics.md` records two current SD1.5 numerical mismatches: interleaved timestep slots and missing SiLU before ResBlock `emb_layers.1`.
 - **[FACT]** `TASK-ash-verification-gates.md` records missing package scripts, unwired shader provenance and a stale CI server-feature check.

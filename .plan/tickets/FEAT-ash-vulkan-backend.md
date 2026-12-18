@@ -12,7 +12,7 @@ Links: `.tmp/research/ash-vulkan-backend-licensing-extensibility-2026-11-24.md`,
 
 ## Master reconciliation (2026-11-25)
 
-- The slice history below includes worktree/branch-only server claims. Current master `crates/server/Cargo.toml:91` defines only empty `experimental-ash-sd`; the slice 15/16 `server/ash-llm`, `server/ash-stt` and `server/ash-tts` forwarding is not present on master and must not be read as landed server capability.
+- The slice history below includes worktree/branch-only server claims. Current master `crates/server/Cargo.toml:128-133` declares `ash-sd`, `ash-llm`, `ash-stt` and `ash-tts` (forwarding to the optional `honkbox-ash-backend` dependency at `:95`; no empty `experimental-ash-sd` feature remains), so the slice 15/16 `server/ash-llm`, `server/ash-stt` and `server/ash-tts` forwarding is present on master.
 - Current crate source also has the two SD1.5 numerical mismatches owned by `BUG-ash-sd15-numerics.md`; shader provenance annotations exist, but the checker is not wired into `bun run spdx` (`TASK-ash-verification-gates.md`).
 - Master CLI/HTTP promotion remains owned by `TASK-ash-backend-promote.md` and is blocked on those two tickets.
 
