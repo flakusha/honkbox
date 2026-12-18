@@ -440,3 +440,64 @@ async fn checksum_mismatch_refused_on_inference_and_bytes_kept() {
         "sidecar not repaired: {sidecar_raw}"
     );
 }
+
+/// Stream twin of `checksum_mismatch_refused_on_inference_and_bytes_kept`:
+/// `POST /v1/chat/stream` must answer the same named 409 plain-text refusal
+/// before admission — the SSE route shares the sync route's checksum gate.
+#[tokio::test]
+async fn checksum_mismatch_refused_on_chat_stream_and_bytes_kept() {
+    honkbox_registry::db::set_db_override(None);
+    let base = unique_temp_tree("cksum-stream");
+    let data_dir = base.0.join("data");
+    let llm_root = data_dir.join("models").join("llm");
+    std::fs::create_dir_all(&llm_root).expect("create llm root");
+    let model_path = llm_root.join("tiny-chat.gguf");
+    let bytes = gguf_header();
+    std::fs::write(&model_path, &bytes).expect("write llm fixture");
+    let meta = std::fs::metadata(&model_path).expect("fixture metadata");
+    let age = meta
+        .modified()
+        .expect("mtime")
+        .duration_since(UNIX_EPOCH)
+        .expect("mtime after epoch");
+    let sidecar = llm_root.join("tiny-chat.gguf.sha256.json");
+    std::fs::write(
+        &sidecar,
+        format!(
+            "{{\"sha256\":\"{}\",\"origin\":\"source\",\"bytes\":{},\"mtime_secs\":{},\"mtime_nanos\":{}}}",
+            "a".repeat(64),
+            meta.len() + 1,
+            age.as_secs(),
+            age.subsec_nanos()
+        ),
+    )
+    .expect("write mismatch sidecar");
+
+    let app = test_app(managed_roots(&data_dir), data_dir);
+    let server = TestServer::start(salvo_app::router(&app)).await;
+    let response = server
+        .request(TestServer::client().post(server.url("/v1/models/refresh")))
+        .await;
+    assert_eq!(
+        response.status,
+        StatusCode::OK,
+        "refresh: {}",
+        response.text()
+    );
+    server.shutdown().await;
+
+    let (status, text) = post_chat(app, "/v1/chat/stream", LLM_SLUG).await;
+    assert_eq!(status, StatusCode::CONFLICT, "chat stream: {text}");
+    assert!(
+        text.contains("checksum mismatch"),
+        "plain-text refusal names the mismatch: {text}"
+    );
+
+    // Kept: not deleted, not repaired.
+    assert_eq!(std::fs::read(&model_path).expect("model kept"), bytes);
+    let sidecar_raw = std::fs::read_to_string(&sidecar).expect("sidecar kept");
+    assert!(
+        sidecar_raw.contains("\"checksum_state\":\"mismatch\""),
+        "sidecar not repaired: {sidecar_raw}"
+    );
+}

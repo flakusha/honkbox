@@ -387,7 +387,11 @@ pub(crate) async fn post_chat_completions(config: AppConfig, body: Vec<u8>) -> R
     ) {
         Ok(pair) => pair,
         Err((status, message)) => {
-            return openai_error_response(status, message, Some("gpu_slot_busy"));
+            // Only the transient 429 rejections are rate-limit shaped; the
+            // 503 hard-capacity refusal carries no code (same line the audio
+            // routes draw).
+            let code = (status == StatusCode::TOO_MANY_REQUESTS).then_some("gpu_slot_busy");
+            return openai_error_response(status, message, code);
         }
     };
     if streaming {

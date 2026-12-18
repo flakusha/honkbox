@@ -203,6 +203,46 @@ fn embed_body(model: &str, input: &Value) -> Value {
     json!({"model": model, "input": input})
 }
 
+/// License enforcement parity with `/v1/chat/completions`: install the
+/// opt-in `[licenses] enforce = true` knobs once for this binary
+/// (`OnceLock`, first call wins, like `main.rs` at startup). The shipped
+/// manifest's `qwen-image-21` row is non-commercial, so a fixture entry named
+/// `qwen-image-21` resolves to a curated NC record via the manifest-id
+/// fallback and is refused with the named 412 envelope; the
+/// `qwen2.5-0.5b-q4` row (apache-2.0, commercial) serves. Sibling tests stay
+/// safe: their `llm:*.gguf` fixtures match no shipped manifest row, and an
+/// uncurated local file resolves to the all-rights-reserved local-only
+/// record, which enforcement serves.
+fn install_license_enforcement() {
+    config::install_licenses(config::Config {
+        enforce: true,
+        territory: "unknown".to_owned(),
+        commercial: true,
+    });
+}
+
+/// A curated NC model is refused 412 `model_license_non_commercial` before
+/// the embed cache or the GPU slot is touched; a curated allowed row serves.
+#[tokio::test]
+async fn embeddings_license_refusal_is_412_and_allowed_row_serves() {
+    install_license_enforcement();
+    let app = test_app(vec![
+        entry("qwen-image-21", ModelKind::Embedding, true),
+        entry("qwen2.5-0.5b-q4", ModelKind::Embedding, true),
+    ]);
+
+    let (status, body) = embed(app.clone(), embed_body("qwen-image-21", &json!("hi"))).await;
+    assert_eq!(status, StatusCode::PRECONDITION_FAILED, "{body}");
+    let parsed: Value = serde_json::from_str(&body).expect("envelope");
+    assert_eq!(
+        parsed["error"]["code"], "model_license_non_commercial",
+        "{body}"
+    );
+
+    let (status, body) = embed(app, embed_body("qwen2.5-0.5b-q4", &json!("hi"))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
 /// The catalog the negative tests share: one chat model (embeddings off —
 /// the `Llm` default), one embedding GGUF (the `Embedding` default).
 fn default_catalog() -> Vec<ModelCatalogEntry> {

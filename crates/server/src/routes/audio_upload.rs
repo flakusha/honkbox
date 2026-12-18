@@ -61,6 +61,40 @@ pub(crate) async fn post_transcribe(
     }
 }
 
+/// Content-type dispatch for `/v1/transcribe` (`audio/wav` -> `decode_wav`,
+/// `audio/pcm-s16le` -> raw LE bytes + required `?sample_rate=`). Sync so it
+/// can run on the blocking pool.
+fn decode_transcribe_audio(
+    content_type: &str,
+    body: &[u8],
+    sample_rate_hint: Option<u32>,
+) -> Result<(u32, Vec<i16>), (StatusCode, String)> {
+    match content_type {
+        "audio/wav" | "audio/wave" | "audio/x-wav" => {
+            decode_wav(body).map_err(|err| (StatusCode::BAD_REQUEST, format!("invalid wav: {err}")))
+        }
+        "audio/pcm-s16le" => {
+            let sample_rate = sample_rate_hint.ok_or((
+                StatusCode::BAD_REQUEST,
+                "audio/pcm-s16le requires ?sample_rate=".to_owned(),
+            ))?;
+            if !body.len().is_multiple_of(2) {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    "odd audio/pcm-s16le length".to_owned(),
+                ));
+            }
+            let (pairs, _) = body.as_chunks::<2>();
+            let pcm = pairs.iter().map(|pair| i16::from_le_bytes(*pair)).collect();
+            Ok((sample_rate, pcm))
+        }
+        other => Err((
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            format!("unsupported content-type {other:?}; use audio/wav or audio/pcm-s16le"),
+        )),
+    }
+}
+
 async fn transcribe(
     config: AppConfig,
     query: AudioTranscribeQuery,
@@ -84,30 +118,18 @@ async fn transcribe(
         .unwrap_or("")
         .trim()
         .to_ascii_lowercase();
-    let (sample_rate, pcm): (u32, Vec<i16>) = match content_type.as_str() {
-        "audio/wav" | "audio/wave" | "audio/x-wav" => decode_wav(&body)
-            .map_err(|err| (StatusCode::BAD_REQUEST, format!("invalid wav: {err}")))?,
-        "audio/pcm-s16le" => {
-            let sample_rate = query.sample_rate.ok_or((
-                StatusCode::BAD_REQUEST,
-                "audio/pcm-s16le requires ?sample_rate=".to_owned(),
-            ))?;
-            if !body.len().is_multiple_of(2) {
-                return Err((
-                    StatusCode::BAD_REQUEST,
-                    "odd audio/pcm-s16le length".to_owned(),
-                ));
-            }
-            let (pairs, _) = body.as_chunks::<2>();
-            let pcm = pairs.iter().map(|pair| i16::from_le_bytes(*pair)).collect();
-            (sample_rate, pcm)
-        }
-        other => {
-            return Err((
-                StatusCode::UNSUPPORTED_MEDIA_TYPE,
-                format!("unsupported content-type {other:?}; use audio/wav or audio/pcm-s16le"),
-            ));
-        }
+    // The whole body becomes a PCM buffer: decode off the async runtime.
+    let (sample_rate, pcm): (u32, Vec<i16>) = {
+        tokio::task::spawn_blocking(move || {
+            decode_transcribe_audio(&content_type, &body, query.sample_rate)
+        })
+        .await
+        .map_err(|err| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("audio decode task failed: {err}"),
+            )
+        })??
     };
     let worker_req = WorkerTranscribeRequest {
         model: query.model.unwrap_or_default(),

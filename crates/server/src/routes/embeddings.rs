@@ -78,6 +78,19 @@ fn validate_embeddings_request(
             code: "checksum_mismatch",
         });
     }
+    // License-gate parity with `/v1/chat/completions`: checksum first, then
+    // the opt-in license refusal (a curated row the policy refuses answers
+    // the named 412; the raw startup-configured model with no catalog entry
+    // passes — the gate sits after the entry resolution there too).
+    if let Err(refusal) =
+        crate::catalog::license_gate::gate(&entry.slug, &catalog, crate::config::licenses())
+    {
+        return Err(EmbeddingsRejection {
+            status: crate::catalog::license_gate::LicenseRefusal::status(),
+            message: refusal.message(),
+            code: refusal.code(),
+        });
+    }
     let inputs = req.input.into_vec();
     if inputs.is_empty() || inputs.iter().any(String::is_empty) {
         return Err(EmbeddingsRejection {
@@ -101,7 +114,8 @@ fn validate_embeddings_request(
 /// (`EmbedCache`: load-once, idle-TTL reuse, capacity 1) outside the
 /// slot; the embed call itself runs inside the lease.
 ///
-/// Errors: 400 bad body / not-embeddings-capable, 404 unknown model, 429
+/// Errors: 400 bad body / not-embeddings-capable, 404 unknown model, 412
+/// license refusal (named code, parity with `/v1/chat/completions`), 429
 /// busy slot (+`Retry-After` via the shared middleware), 500 embed failure.
 #[utoipa::path(
     post,
@@ -111,6 +125,7 @@ fn validate_embeddings_request(
         (status = 200, description = "Embeddings", body = EmbeddingsResponse),
         (status = 400, description = "Bad request or not an embeddings-capable model", body = OpenAiError),
         (status = 404, description = "Unknown model", body = OpenAiError),
+        (status = 412, description = "License-policy refusal for a curated model", body = OpenAiError),
         (status = 429, description = "GPU slot busy", body = OpenAiError),
         (status = 500, description = "Embedding failed", body = OpenAiError)
     )
@@ -160,7 +175,11 @@ pub(crate) async fn post_embeddings(config: AppConfig, body: Vec<u8>) -> Respons
     ) {
         Ok(pair) => pair,
         Err((status, message)) => {
-            return openai_error_response(status, message, Some("gpu_slot_busy"));
+            // Only the transient 429 rejections are rate-limit shaped; the
+            // 503 hard-capacity refusal carries no code (same line the audio
+            // routes draw).
+            let code = (status == StatusCode::TOO_MANY_REQUESTS).then_some("gpu_slot_busy");
+            return openai_error_response(status, message, code);
         }
     };
     let reply = tokio::task::spawn_blocking(move || {

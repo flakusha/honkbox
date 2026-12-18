@@ -31,6 +31,23 @@ use super::audio_upload::{run_transcription, status_from};
 use super::chat_prep::admit_then_register;
 use super::{AppConfig, validate_model};
 
+/// Decode the uploaded body off the async runtime (a 16 MiB body becomes a
+/// full `Vec<i16>` PCM buffer); the error mapping matches the sync call.
+async fn decode_upload_audio_blocking(
+    content_type: String,
+    bytes: Vec<u8>,
+    sample_rate: Option<u32>,
+) -> Result<(u32, Vec<i16>), (StatusCode, String)> {
+    tokio::task::spawn_blocking(move || decode_upload_audio(&content_type, &bytes, sample_rate))
+        .await
+        .map_err(|err| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("audio decode task failed: {err}"),
+            )
+        })?
+}
+
 /// Query carried over from the native route: `audio/pcm-s16le` uploads
 /// without a `sample_rate` form field. `stream` is the additive SSE switch.
 #[derive(Debug, Deserialize)]
@@ -123,10 +140,11 @@ pub(crate) async fn post_audio_transcriptions(
     ) {
         return openai_error(StatusCode::BAD_REQUEST, message, None);
     }
-    let (sample_rate, pcm) = match decode_upload_audio(&content_type, &bytes, upload.sample_rate) {
-        Ok(pair) => pair,
-        Err((code, message)) => return openai_error(code, message, None),
-    };
+    let (sample_rate, pcm) =
+        match decode_upload_audio_blocking(content_type, bytes, upload.sample_rate).await {
+            Ok(pair) => pair,
+            Err((code, message)) => return openai_error(code, message, None),
+        };
     let worker_req = WorkerTranscribeRequest {
         model: upload.model.unwrap_or_default(),
         language: upload.language,
@@ -264,10 +282,11 @@ pub(crate) async fn post_audio_translations(
     ) {
         return openai_error(StatusCode::BAD_REQUEST, message, None);
     }
-    let (sample_rate, pcm) = match decode_upload_audio(&content_type, &bytes, upload.sample_rate) {
-        Ok(pair) => pair,
-        Err((code, message)) => return openai_error(code, message, None),
-    };
+    let (sample_rate, pcm) =
+        match decode_upload_audio_blocking(content_type, bytes, upload.sample_rate).await {
+            Ok(pair) => pair,
+            Err((code, message)) => return openai_error(code, message, None),
+        };
     let worker_req = WorkerTranscribeRequest {
         model: upload.model.unwrap_or_default(),
         language: None,
@@ -472,10 +491,11 @@ pub(super) async fn post_audio_transcriptions_stream(
     ) {
         return openai_error(StatusCode::BAD_REQUEST, message, None);
     }
-    let (sample_rate, pcm) = match decode_upload_audio(&content_type, &bytes, upload.sample_rate) {
-        Ok(pair) => pair,
-        Err((code, message)) => return openai_error(code, message, None),
-    };
+    let (sample_rate, pcm) =
+        match decode_upload_audio_blocking(content_type, bytes, upload.sample_rate).await {
+            Ok(pair) => pair,
+            Err((code, message)) => return openai_error(code, message, None),
+        };
     if sample_rate == 0 || pcm.is_empty() {
         return openai_error(
             StatusCode::BAD_REQUEST,

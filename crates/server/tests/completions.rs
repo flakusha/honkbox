@@ -138,6 +138,12 @@ fn test_app(catalog: ModelCatalog) -> TestApp {
 }
 
 fn test_app_with_llm(catalog: ModelCatalog, llm: Arc<dyn LlmPipeline>) -> TestApp {
+    // Install enforcement before this app's first request can read the
+    // process-global license config: install_licenses is first-call-wins,
+    // and any sibling test hitting a license gate would otherwise pin the
+    // enforce=false default. Uncurated fixtures are unaffected (the
+    // local-only record passes the gate under enforcement).
+    install_license_enforcement();
     TestApp {
         config: Arc::new(AppConfig {
             recognition: Arc::new(honkbox_recognition_worker::StubRecognition),
@@ -1426,4 +1432,68 @@ async fn native_route_classifies_invalid_request() {
     assert_eq!(response.status, StatusCode::BAD_REQUEST);
     let text = response.text();
     assert!(text.contains("prompt does not fit"), "{text}");
+}
+
+/// License enforcement for the native routes (parity with
+/// `/v1/chat/completions`, which gates after the catalog-entry resolution):
+/// install the opt-in `[licenses] enforce = true` knobs once for this binary
+/// (`OnceLock`, first call wins, like `main.rs` at startup). The shipped
+/// manifest's `qwen-image-21` row is non-commercial, so a fixture entry named
+/// `qwen-image-21` resolves to a curated NC record via the manifest-id
+/// fallback and is refused 412; the `qwen2.5-0.5b-q4` row (apache-2.0,
+/// commercial) passes. Sibling tests stay safe: their `llm:*.gguf` fixtures
+/// match no shipped manifest row, and an uncurated local file resolves to the
+/// all-rights-reserved local-only record, which enforcement serves.
+fn install_license_enforcement() {
+    config::install_licenses(config::Config {
+        enforce: true,
+        territory: "unknown".to_owned(),
+        commercial: true,
+    });
+}
+
+/// `POST /v1/chat`: a curated NC model is refused 412 plain text (the named
+/// code is envelope-only); a curated allowed row serves under enforcement.
+#[tokio::test]
+async fn native_chat_license_refusal_is_412_and_allowed_row_serves() {
+    let _slot = SLOT_LOCK.lock().await;
+    install_license_enforcement();
+    let app = test_app(catalog_with(&["qwen-image-21", "qwen2.5-0.5b-q4"]));
+
+    let response = native_post(
+        &app,
+        "/v1/chat",
+        json!({"model": "qwen-image-21", "messages": [{"role": "user", "content": "hi"}]}),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::PRECONDITION_FAILED);
+    let text = response.text();
+    assert!(text.contains("non-commercial"), "{text}");
+    assert!(text.contains("qwen-image-21"), "{text}");
+
+    let response = native_post(
+        &app,
+        "/v1/chat",
+        json!({"model": "qwen2.5-0.5b-q4", "messages": [{"role": "user", "content": "hi"}]}),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK);
+}
+
+/// `POST /v1/chat/stream`: same gate, same refusal, before any SSE frame.
+#[tokio::test]
+async fn native_chat_stream_license_refusal_is_412() {
+    let _slot = SLOT_LOCK.lock().await;
+    install_license_enforcement();
+    let app = test_app(catalog_with(&["qwen-image-21"]));
+    let response = native_post(
+        &app,
+        "/v1/chat/stream",
+        json!({"model": "qwen-image-21", "messages": [{"role": "user", "content": "hi"}]}),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::PRECONDITION_FAILED);
+    let text = response.text();
+    assert!(text.contains("non-commercial"), "{text}");
+    assert!(text.contains("qwen-image-21"), "{text}");
 }

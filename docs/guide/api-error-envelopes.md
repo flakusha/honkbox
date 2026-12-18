@@ -55,11 +55,11 @@ unless a row says otherwise. Anchors are listed after the table.
 
 | # | Route family | Status | Body | `error.code` | `param` |
 | --- | --- | --- | --- | --- | --- |
-| 1 | Chat completions, sync and stream | 400, 404, 429, 5xx | envelope | `model_required`, `model_not_found`, `gpu_slot_busy`; none for body and worker errors | `features.<field>` on the feature gate |
-| 2 | Embeddings | 400, 404, 429, 500 | envelope | `model_not_found`, `gpu_slot_busy` | null |
-| 3 | Images generations and edits | 400, 404, 412, 429, 501 | envelope | named per field (`invalid_size`, `invalid_batch`, `batch_conflicts_with_n`, `model_not_found`, license codes); null on 429 | null |
+| 1 | Chat completions, sync and stream | 400, 404, 429, 409, 5xx | envelope | `model_required`, `model_not_found`, `gpu_slot_busy` (429 only — a 503 hard-capacity refusal carries none), `deps_downloading` (503), `checksum_mismatch` (409), license codes (412); none for body and worker errors | `features.<field>` on the feature gate |
+| 2 | Embeddings | 400, 404, 412, 429, 409, 500, 503 | envelope | `invalid_json_body`, `not_embeddings_capable`, `input_required` (400), `model_not_found`, license codes (412), `gpu_slot_busy` (429 only — a 503 hard-capacity refusal carries none), `checksum_mismatch` (409); none for the 503 | null |
+| 3 | Images generations and edits | 400, 404, 409, 412, 429, 500, 501 | envelope | named per field (`invalid_size`, `invalid_batch`, `batch_conflicts_with_n`, `model_not_found`, license codes, `job_cancelled` on 409, `generation_failed` on 500); null on 429 | null |
 | 4 | Audio transcriptions, translations, speech | 400, 415, 429, 500 | envelope | `input_too_long`, `gpu_slot_busy`; none for a bad format, field or upload | null |
-| 5 | Native chat, transcribe, synthesize | 400, 413, 429, 500 | plain text; 413 envelope | none; `payload_too_large` on 413 | none |
+| 5 | Native chat, transcribe, synthesize | 400, 409, 412, 413, 429, 500, 503 | plain text; 413 envelope | none; the 412 license message carries the refusal text (native chat only, no code); `payload_too_large` on 413 | none |
 | 6 | Image ops | 400, 409, 501 | envelope | named per field; `idempotency-conflict` | `request_id` on 409 only |
 | 7 | Mesh reroute | 400, 409, 502 | envelope | `mesh_invalid_*`, `mesh_target_conflict`, `mesh_disabled`, `upstream_unavailable` | null |
 | 8 | ComfyUI and managed apps | 400, 404, 501 | mixed | none | none |
@@ -73,7 +73,9 @@ unless a row says otherwise. Anchors are listed after the table.
 Rows that are easy to misread:
 
 - **Images 429 carries no code.** The images routes pass `None` for an
-  admission rejection; chat and embeddings pass `gpu_slot_busy`.
+  admission rejection; chat and embeddings pass `gpu_slot_busy` on the 429s
+  (a 503 hard-capacity admission refusal carries none:
+  `openai_chat.rs:389-395`, `embeddings.rs:162-168`).
 - **409 is `server_error`** wherever `OpenAiError::new` derives it (mesh
   target conflict, upload conflict). Image ops build their 409 by hand with
   `invalid_request_error`, `param: "request_id"` and two digest fields
@@ -84,6 +86,12 @@ Rows that are easy to misread:
 - **ComfyUI and apps are mixed**: `POST /v1/jobs/comfyui` documents 400 and
   501 as envelope, while the read routes answer plain text (`invalid view
   parameters`, `unknown app`).
+- **Native chat 412 is message-only**: the license gate maps the refusal to
+  412 + the refusal message via `license_refusal`
+  (`crates/server/src/routes/chat.rs:100-119`, gates at `:145` and `:415`);
+  native routes render plain text, so the named code stays envelope-only.
+  Embeddings keeps the code in the envelope
+  (`crates/server/src/routes/embeddings.rs:82-96`).
 - **A feature refusal is a named 501** in the envelope, never an empty
   result: `controlnet_unsupported`, `conditioning_unsupported`,
   `recognition_kind_unsupported`, `matting_unavailable`.

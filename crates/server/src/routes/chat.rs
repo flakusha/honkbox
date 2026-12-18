@@ -62,6 +62,46 @@ fn admit_journal(
     }
 }
 
+/// Checksum mismatch refuses inference (bytes kept, no auto-repair): the
+/// named 409 shared by `/v1/chat` and `/v1/chat/stream`.
+pub(super) fn checksum_refusal(
+    entry: &honkbox_api_types::ModelCatalogEntry,
+) -> Option<(StatusCode, String)> {
+    if honkbox_registry::artifact_meta::checksum_state(std::path::Path::new(&entry.path))
+        != honkbox_registry::artifact_meta::ChecksumState::Mismatch
+    {
+        return None;
+    }
+    Some((
+        StatusCode::CONFLICT,
+        format!(
+            "model checksum mismatch for {:?}: sha256 sidecar disagrees with bytes; inference refused, bytes kept (code: {})",
+            entry.slug,
+            honkbox_registry::artifact_meta::PUBLISHER_DIGEST_MISMATCH,
+        ),
+    ))
+}
+
+/// Curated-license parity with `/v1/chat/completions`: a model whose catalog
+/// row fails the opt-in license policy is refused 412 with the same message
+/// the `OpenAI` envelope carries (the named code is envelope-only; native
+/// routes render plain text, so the message stands alone). Called only for a
+/// catalog-resolved model — the raw startup-configured model (no catalog
+/// entry) passes, exactly like the `OpenAI` route, where the gate sits after
+/// the entry resolution.
+pub(super) fn license_refusal(
+    slug: &str,
+    catalog: &honkbox_api_types::ModelCatalog,
+) -> Option<(StatusCode, String)> {
+    crate::catalog::license_gate::gate(slug, catalog, crate::config::licenses())
+        .err()
+        .map(|refusal| {
+            (
+                crate::catalog::license_gate::LicenseRefusal::status(),
+                refusal.message(),
+            )
+        })
+}
 /// `POST /v1/chat`: sync worker call inside `spawn_blocking`; the residency
 /// lease is held across the call. Only the server edge is async.
 #[utoipa::path(
@@ -71,6 +111,7 @@ fn admit_journal(
     responses(
         (status = 200, description = "Chat completion", body = ChatResponse),
         (status = 400, description = "Unknown model slug"),
+        (status = 412, description = "License-policy refusal for a curated model"),
         (status = 429, description = "GPU slot busy"),
         (status = 500, description = "Inference failed")
     )
@@ -94,17 +135,14 @@ pub(crate) async fn post_chat(
         .map_or_else(|| req.model.clone(), str::to_owned);
     // Checksum mismatch refuses inference (bytes kept, no auto-repair).
     if let Some(entry) = super::resolve_model_entry(&slug, &catalog) {
-        if honkbox_registry::artifact_meta::checksum_state(std::path::Path::new(&entry.path))
-            == honkbox_registry::artifact_meta::ChecksumState::Mismatch
-        {
-            return Err((
-                StatusCode::CONFLICT,
-                format!(
-                    "model checksum mismatch for {:?}: sha256 sidecar disagrees with bytes; inference refused, bytes kept (code: {})",
-                    entry.slug,
-                    honkbox_registry::artifact_meta::PUBLISHER_DIGEST_MISMATCH,
-                ),
-            ));
+        if let Some(refusal) = checksum_refusal(entry) {
+            return Err(refusal);
+        }
+        // License-gate parity with `/v1/chat/completions`: checksum first,
+        // then the opt-in license refusal, then the capability gate (the
+        // completions order).
+        if let Some(refusal) = license_refusal(&slug, &catalog) {
+            return Err(refusal);
         }
         // Chat-capability parity with the completions gate: a catalog entry
         // declaring `chat = false` (a projector `mmproj*.gguf`, a declared
@@ -342,6 +380,7 @@ impl<S> Drop for CancelOnDrop<S> {
     responses(
         (status = 200, description = "SSE token stream"),
         (status = 400, description = "Unknown model slug"),
+        (status = 412, description = "License-policy refusal for a curated model"),
         (status = 429, description = "GPU slot busy"),
         (status = 500, description = "Inference failed")
     )
@@ -364,6 +403,17 @@ pub(crate) async fn post_chat_stream(
     super::chat_prep::deps_ready(&config, &[req.model.as_str()])?;
     let slug = super::resolve_model_slug(&req.model, &catalog)
         .map_or_else(|| req.model.clone(), str::to_owned);
+    // Checksum-mismatch parity with `post_chat` (bytes kept, no auto-repair).
+    if let Some(entry) = super::resolve_model_entry(&slug, &catalog)
+        && let Some(refusal) = checksum_refusal(entry)
+    {
+        return Err(refusal);
+    }
+    // License-gate parity with `post_chat` (checksum, then license, then
+    // capability — the completions order).
+    if let Some(refusal) = license_refusal(&slug, &catalog) {
+        return Err(refusal);
+    }
     // Chat-capability parity with the completions gate (see `post_chat`).
     if let Some(entry) = super::resolve_model_entry(&slug, &catalog)
         && !entry.capabilities.chat
