@@ -1,7 +1,7 @@
 # BUG: comfy_workflows tests assert plain-text errors routes no longer return
 
 <!-- markdownlint-disable MD013 MD034 -->
-Status: proposed
+Status: done
 Priority: P1
 Epic: epic-comfyui-managed-runtime
 Owner: unassigned
@@ -79,15 +79,38 @@ Which body shape is the contract for the apps/comfy workflow error routes?
 Do not decide unilaterally if the evidence stays ambiguous — record the
 decision and its pointer in this ticket when made.
 
+## Decision: Option A (recorded 2026-12-18)
+
+The envelope is the contract for the apps/comfy workflow error routes. Both
+pointers confirmed on master `f0eaeef8`:
+
+- `crates/server/src/routes/apps/support.rs:31`: `text_response`'s doc
+  comment says "Error body in the documented `OpenAI` envelope (status codes
+  unchanged)" and the body delegates to `openai_error_response`.
+- `docs/guide/api-error-envelopes.md` row 8 ("ComfyUI and managed apps") and
+  the "easy to misread" note mark the family envelope-first; its plain-text
+  carve-outs name only the apps *read* routes (`invalid view parameters`,
+  `unknown app`), not the workflow-run error path these tests exercise. The
+  failing tests themselves are wire evidence: the body on those routes is
+  the JSON envelope.
+
+Not ambiguous, so no Option B consideration applies.
+
 ## Acceptance criteria
 
-- [ ] Decision recorded above (Option A or B) with its evidence pointer.
-- [ ] `cargo test --locked -p honkbox-server --test comfy_workflows` exits 0;
+- [x] Decision recorded above (Option A) with its evidence pointer.
+- [x] `cargo test --locked -p honkbox-server --test comfy_workflows` exits 0;
       the 3 named tests pass (`audio_without_container_magic_never_publishes`,
       `video_without_container_magic_never_publishes`, and the slot-type
       rejection cases in the third assertion's loop).
-- [ ] No other test's result changes; if Option B is chosen, the diff is
-      confined to the apps error path and its callers.
+      Observed 2026-12-18 on `fix/comfy-envelope-2026-12-18`: exit 0,
+      720 passed / 0 failed / 2 ignored (run with `--features
+      no-vulkan-tests`, the feature the `[[test]]` target requires; the
+      featureless invocation errors at the cargo layer with a suite that
+      still carries the stale assertions: 717 passed / 3 failed).
+- [x] No other test's result changes; the diff is confined to
+      `crates/server/tests/comfy_workflows.rs` (a shared `error_envelope`
+      helper plus the three assertions), no production code touched.
 
 ## Related lanes
 

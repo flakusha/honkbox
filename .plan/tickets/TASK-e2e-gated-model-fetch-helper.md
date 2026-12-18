@@ -5,7 +5,7 @@
 
 <!-- markdownlint-disable MD013 MD034 -->
 
-Status: proposed
+Status: in-progress (helper, offline proof and pilot landed; see Landed 2026-12-18 below for what is still owed)
 Priority: P3
 Epic: epic-managed-model-acquisition
 Owner: unassigned
@@ -32,11 +32,44 @@ Resources: one local `TcpListener` fake upstream; no live Hugging Face calls in 
 
 ## Acceptance criteria
 
-- [ ] Helper exists, deny-by-default, and returns `Skip` with a printed reason when the gate is unset.
-- [ ] With `HONKBOX_TEST_FETCH=allow` and a fake upstream, the artifact lands in the managed root with a verified sha256.
+- [x] Helper exists, deny-by-default; the gate-unset path returns
+      `EnsureError::AutoDownloadDisabled` (caller skips on it) instead of a
+      literal `Skip` variant. (fixture_model.rs)
+- [x] With the gate on (`HONKBOX_E2E_AUTO_DOWNLOAD=1` + required byte cap;
+      renamed from the original `HONKBOX_TEST_FETCH` sketch) and a fake
+      upstream, the artifact lands in the managed root with a verified
+      sha256. (tests/fixture_model.rs `happy_path_downloads_polls_done_and_publishes_slug`)
 - [ ] One pilot test uses it; normal `cargo test` remains offline and green.
-- [ ] No CI workflow change and no download in CI.
-- [ ] `bun run check` passes.
+      (Pilot exists but is `#[ignore]`-gated; suite-green claim not run.)
+- [x] No CI workflow change and no download in CI. (no gate env in ci.yml)
+- [ ] `bun run check` passes. (not run)
+
+## Landed 2026-12-18 (verified by reading master `f0eaeef8`)
+
+- Helper exists: `crates/server/tests/support/fixture_model.rs`
+  (`ensure_model` / `ensure_model_with`), `#[path]`-included next to
+  `listener.rs` exactly as designed.
+- Deny-by-default gate is `HONKBOX_E2E_AUTO_DOWNLOAD` (`parse_auto_download`),
+  with a REQUIRED `HONKBOX_E2E_DOWNLOAD_MAX_BYTES` cap when on — a stricter
+  contract than the original `HONKBOX_TEST_FETCH=allow` sketch. Unset gate
+  returns `EnsureError::AutoDownloadDisabled` (a typed refusal the caller
+  skips on), not a literal `Skip` variant.
+- Offline proof: `crates/server/tests/fixture_model.rs` — flag-off => refusal
+  with zero origin requests, present-file short-circuit, dry-run byte-cap
+  refusal, happy path through `POST /v1/downloads` against a local
+  `MockServer` landing the file in the managed root with the pinned sha256
+  and the slug published via the async rescan, plus the flag/cap parse
+  contract.
+- Pilot caller: `crates/server/src/llama_cli/tests.rs:386-413`
+  (`auto_download_live_model`), used by the `#[ignore]`-gated
+  `live_perplexity_passthrough_smoke`.
+- CI: `.github/workflows/ci.yml` sets neither gate env var; no CI step added.
+
+Still owed: the pilot is an `#[ignore]` opt-in live smoke rather than a
+plain pilot test, so "normal `cargo test` remains offline and green" needs
+the server suite run to confirm (not done in this bookkeeping pass);
+`bun run check` not run; only one model family (`tiny-llm-stories260k`) has
+a verified `KNOWN_MODELS` entry.
 
 ## Non-goals
 

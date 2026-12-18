@@ -508,6 +508,26 @@ fn body_of(response: salvo::http::Response) -> (StatusCode, String, String) {
     (status, String::from_utf8_lossy(&bytes).into_owned(), job_id)
 }
 
+/// The apps/comfy error contract is the documented OpenAI JSON envelope:
+/// parse the body and return the inner `error` object after asserting the
+/// envelope shape (`error` key with `message` and `type` present).
+fn error_envelope(text: &str) -> Value {
+    let body: Value =
+        serde_json::from_str(text).expect("error body parses as the JSON OpenAI envelope");
+    let error = body
+        .get("error")
+        .expect("envelope carries the `error` object");
+    assert!(
+        error.get("message").is_some(),
+        "envelope carries `error.message`: {text}"
+    );
+    assert!(
+        error.get("type").is_some(),
+        "envelope carries `error.type`: {text}"
+    );
+    error.clone()
+}
+
 /// Accepted template: 202, one prompt, an artifact, an atomic bundle and
 /// the full lifecycle event vocabulary with the `comfy_workflow` label.
 #[tokio::test]
@@ -2077,7 +2097,12 @@ async fn audio_without_container_magic_never_publishes() {
     let response = routes::apps::run_comfy_workflow(&deps(&fixture), &sfx_request(4)).await;
     let (status, text, _) = body_of(response);
     assert_eq!(status, StatusCode::BAD_GATEWAY, "{text}");
-    assert_eq!(text, "output does not match its declared container");
+    let error = error_envelope(&text);
+    assert_eq!(
+        error["message"],
+        "output does not match its declared container"
+    );
+    assert_eq!(error["type"], "server_error");
     assert!(
         std::fs::read_dir(fixture.data_dir.join("jobs"))
             .map_or(true, |entries| entries.count() <= 1),
@@ -2444,7 +2469,12 @@ async fn video_without_container_magic_never_publishes() {
     let response = routes::apps::run_comfy_workflow(&deps(&fixture), &body).await;
     let (status, text, _) = body_of(response);
     assert_eq!(status, StatusCode::BAD_GATEWAY, "{text}");
-    assert_eq!(text, "output does not match its declared container");
+    let error = error_envelope(&text);
+    assert_eq!(
+        error["message"],
+        "output does not match its declared container"
+    );
+    assert_eq!(error["type"], "server_error");
     if let Ok(entries) = std::fs::read_dir(fixture.data_dir.join("jobs")) {
         for entry in entries.flatten() {
             assert!(
@@ -2866,7 +2896,9 @@ async fn invalid_audio_source_parameters_are_named_400s() {
             routes::apps::run_comfy_workflow(&deps(&fixture), &v2a_request(&source, extra)).await;
         let (status, text, job_id) = body_of(response);
         assert_eq!(status, StatusCode::BAD_REQUEST, "{name}: {text}");
-        assert_eq!(text, expected, "{name}");
+        let error = error_envelope(&text);
+        assert_eq!(error["message"], expected, "{name}");
+        assert_eq!(error["type"], "invalid_request_error", "{name}");
         assert!(job_id.is_empty(), "{name}: no job for a rejected request");
         assert!(
             fixture.fake.requests().is_empty(),
