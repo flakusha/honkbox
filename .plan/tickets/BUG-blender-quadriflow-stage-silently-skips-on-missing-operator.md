@@ -32,7 +32,7 @@ The Blender asset recipe is the single owner of stage execution. Correct the ope
 - Fake-`bpy` regression: harness `blender_quadriflow.rs:33-96`, runner `:99-137`. Executed directly here with python3: all six modes (`success default missing raises cancelled none`) exit 0, including the absent-operator hard-fail.
 - Tests + formatting without Blender: the six-mode harness run passes against a stubbed `bpy` (no Blender install); `rustfmt --edition 2024 --check crates/external-tools/tests/blender_quadriflow.rs` EXIT 0.
 
-Caveat: the cargo test wrapper itself was not invoked in this sweep (no cargo in this lane); its embedded harness was run verbatim, and the codegen wave previously recorded this test green.
+Verification gates run 2026-12-18 in worktree `tree/lane-codegen2-2026-12-18` with `CARGO_TARGET_DIR=/tmp/cargo-honkbox`: `cargo test --locked -p honkbox-external-tools --test blender_quadriflow` -> EXIT 0, 1 passed / 0 failed (`quadriflow_pins_the_shipped_operator_contract`; the embedded fake-`bpy` harness runs all six modes against a stubbed `bpy`, no live Blender install); `cargo fmt --all -- --check` -> EXIT 0. Note: the filter form `cargo test --locked -p honkbox-external-tools blender_quadriflow` exits 0 but matches 0 tests because the test function name does not contain `blender_quadriflow`; use `--test blender_quadriflow`. Not run: full `honkbox-external-tools` crate suite and clippy.
 ## Verified (2026-12-18)
 
 - `cargo test --locked -p honkbox-external-tools --test blender_quadriflow` — EXIT 0 (1 passed; fake-`bpy` harness covers success/default/missing/raises/cancelled/none, no live Blender).

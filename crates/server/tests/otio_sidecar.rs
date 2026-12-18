@@ -3,9 +3,11 @@
 //! The emitter lives in `src/timeline_otio.rs` (declared under `jobs`, emitted
 //! by the frame-sequence bundle writer in `src/jobs/video_frames.rs`). These
 //! tests pin the interchange promise: identical bundles give byte-identical
-//! sidecars, every media reference is bundle-relative, and a third-party
-//! reader recovers clip order, paths, rate and duration from the sidecar alone
-//! — with no wall-clock or host metadata anywhere.
+//! sidecars, every media reference is bundle-relative, flat bundle
+//! `frame_NN.png` references and nested relative media paths stay
+//! bundle-relative, multi-frame clip durations are preserved, and a
+//! third-party reader recovers clip order, paths, rate and duration from the
+//! sidecar alone — with no wall-clock or host metadata anywhere.
 //!
 //! Resource contract: in-memory fixtures only; no files, no temp dirs, no
 //! ports, no shared state.
@@ -24,16 +26,16 @@ fn two_clip_timeline() -> OtioTimeline {
         fps: 24.0,
         clips: vec![
             OtioClip {
-                name: "shot-a".to_owned(),
-                media_path: "frames/frame_00001.png".to_owned(),
-                start_frame: 1,
-                frame_count: 48,
+                name: "frame_00".to_owned(),
+                media_path: "frame_00.png".to_owned(),
+                start_frame: 0,
+                frame_count: 1,
             },
             OtioClip {
-                name: "shot-b".to_owned(),
-                media_path: "frames/frame_00049.png".to_owned(),
-                start_frame: 49,
-                frame_count: 24,
+                name: "frame_01".to_owned(),
+                media_path: "frame_01.png".to_owned(),
+                start_frame: 1,
+                frame_count: 1,
             },
         ],
     }
@@ -80,18 +82,12 @@ fn sidecar_carries_order_paths_rate_and_duration() {
         .as_array()
         .expect("track children");
     assert_eq!(clips.len(), 2, "clip order is the bundle order");
-    assert_eq!(clips[0]["name"], "shot-a");
-    assert_eq!(clips[1]["name"], "shot-b");
-    assert_eq!(
-        clips[0]["media_reference"]["target_url"],
-        "frames/frame_00001.png"
-    );
-    assert_eq!(
-        clips[1]["media_reference"]["target_url"],
-        "frames/frame_00049.png"
-    );
+    assert_eq!(clips[0]["name"], "frame_00");
+    assert_eq!(clips[1]["name"], "frame_01");
+    assert_eq!(clips[0]["media_reference"]["target_url"], "frame_00.png");
+    assert_eq!(clips[1]["media_reference"]["target_url"], "frame_01.png");
     assert_eq!(clips[0]["media_reference"]["OTIO_SCHEMA"], "External.1");
-    for (clip, duration) in [(0, 48), (1, 24)] {
+    for (clip, duration) in [(0, 1), (1, 1)] {
         let range = &clips[clip]["source_range"];
         assert_eq!(range["OTIO_SCHEMA"], "TimeRange.1");
         assert_eq!(range["start_time"]["rate"], 24.0);
@@ -105,6 +101,56 @@ fn sidecar_carries_order_paths_rate_and_duration() {
         !bytes.contains("b64_json") && !bytes.contains("\"bytes\""),
         "no media bytes in the sidecar, only references"
     );
+}
+
+/// Nested relative media paths and multi-frame clip durations stay intact
+/// (the general emitter contract, beyond the flat 1-frame bundle shape).
+#[test]
+fn nested_paths_and_multi_frame_durations_are_preserved() {
+    let timeline = OtioTimeline {
+        name: "honkbox-shots".to_owned(),
+        fps: 24.0,
+        clips: vec![
+            OtioClip {
+                name: "shot-a".to_owned(),
+                media_path: "shots/a/frame_00001.png".to_owned(),
+                start_frame: 0,
+                frame_count: 48,
+            },
+            OtioClip {
+                name: "shot-b".to_owned(),
+                media_path: "shots/b/frame_00049.png".to_owned(),
+                start_frame: 48,
+                frame_count: 24,
+            },
+        ],
+    };
+    let bytes = timeline_otio_json(&timeline).expect("valid timeline");
+    let document: Value = serde_json::from_str(&bytes).expect("sidecar is JSON");
+    let clips = document["tracks"]["children"][0]["children"]
+        .as_array()
+        .expect("track children");
+    assert_eq!(clips.len(), 2, "clip order is the timeline order");
+    assert_eq!(clips[0]["name"], "shot-a");
+    assert_eq!(clips[1]["name"], "shot-b");
+    assert_eq!(
+        clips[0]["media_reference"]["target_url"],
+        "shots/a/frame_00001.png"
+    );
+    assert_eq!(
+        clips[1]["media_reference"]["target_url"],
+        "shots/b/frame_00049.png"
+    );
+    for (clip, start, duration) in [(0, 0, 48), (1, 48, 24)] {
+        let range = &clips[clip]["source_range"];
+        assert_eq!(range["start_time"]["rate"], 24.0);
+        assert_eq!(range["start_time"]["value"], start);
+        assert_eq!(range["duration"]["value"], duration);
+        assert_eq!(
+            clips[clip]["media_reference"]["available_range"]["duration"]["value"],
+            duration
+        );
+    }
 }
 
 /// Absolute paths, parent escapes and backslashes are rejected by name.

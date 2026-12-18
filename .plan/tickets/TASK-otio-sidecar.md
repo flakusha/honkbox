@@ -24,27 +24,52 @@ A third-party OTIO reader can determine clip order and duration without
 reading any other file; bundle artifacts remain the source of truth.
 ## Outcome
 
-New pure emitter `crates/server/src/timeline_otio.rs` (deliberately
-unwired: no frame-sequence bundles exist until `FEAT-video-i2v-frames`
-lands, so there is no bundle field to extend yet; contract tests compile it
-via `#[path]`) plus `crates/server/tests/otio_sidecar.rs`: byte-identity of
-two runs with one trailing `\n`, no wall-clock/host substrings, third-party
-readability (order, relative paths, rate, duration), and named rejections
-(absolute/`..`/backslash/empty paths, bad fps, clipless, empty frames).
+WIRED 2026-12-18 (`lane/codegen2-2026-12-18`): frame-sequence job bundles now
+carry `timeline.otio` alongside frames and `timeline.json`.
 
-Per-gate results (run 2026-12-05, worktree `feat/p3-editor-media`,
-`CARGO_TARGET_DIR=/tmp/cargo`, `LIBCLANG_PATH=/usr/lib/llvm/23/lib64`):
-- `cargo test --locked -p honkbox-server --test otio_sidecar`: 3 passed,
-  1 failed on the first run — the failure was a bad assertion of mine
-  (`"media_reference"` contains `"media"`), fixed; the rerun is
-  SKIPPED-lock-contention (shared `/tmp/cargo/serialize.lock` held by a
-  sibling lane; two attempts, zero build output; no retry loop). The fix
-  itself is a two-line assertion change, but its execution is UNVERIFIED.
-- `rustfmt --edition 2024 --check` on both new files: PASS.
-- The fixed assertion also removes the only failing gate in the lane.
+- `crates/server/src/jobs.rs`: declares `#[path = "timeline_otio.rs"] pub mod
+  timeline_otio;` so the emitter is in production, not test-only.
+- `crates/server/src/jobs/video_frames.rs`: `OTIO_SIDECAR_NAME`; in
+  `write_video_bundle_into` (public signatures unchanged) the FPS is read from
+  the existing `sidecar_bytes` `FrameSidecar` JSON and one OTIO clip is emitted
+  per committed frame in bundle order (`name` `frame_NN`, relative `media_path`
+  `frame_NN.png`, `start_frame` index, `frame_count` 1) via `timeline_otio_json`.
+  The OTIO bytes are added to the `MAX_BUNDLE_BYTES` total before anything is
+  written (over-cap rejected, never truncated), and commit order is frames ->
+  `timeline.otio` -> `timeline.json` (sidecars after frames, `timeline.json`
+  last), with cancel checks before each sidecar write.
+- `crates/server/src/timeline_otio.rs`: doc comments updated; emitter logic and
+  contract unchanged (single trailing `\n`, stable construction key order, only
+  caller-supplied `fps` as float).
+- `crates/server/tests/otio_sidecar.rs`: flat real-bundle fixture
+  (`frame_00.png` / `frame_01.png`) kept; added
+  `nested_paths_and_multi_frame_durations_are_preserved` proving the emitter
+  accepts nested relative media paths (`shots/a/frame_00001.png`) and preserves
+  multi-frame clip durations (48/24 frames, start 0/48) with rate 24. The
+  emitter already expresses multi-frame durations via `OtioClip.frame_count`, so
+  no emitter change was needed. Byte-identity, no-host-metadata,
+  reader-recovery and named-rejection assertions kept.
+- `crates/server/src/jobs/video_frames.rs` unit test
+  `otio_sidecar_matches_bundle_and_is_deterministic` pins real bundle clips,
+  relative paths, rate 24, per-clip duration 1 and byte-identical OTIO across
+  two identical bundle writes. `preset_cancel_aborts_render_and_commit` now uses
+  a real sidecar and asserts the exact cancel error plus an empty bundle dir, so
+  cancellation is proven independently of sidecar parsing.
 
-Finalization: `giwt commit-wt feat/p3-editor-media --no-verify` per ticket.
+Determinism: layout frame names (`frame_{i:02}.png`) and the sidecar FPS are
+both deterministic inputs; the OTIO document contains no timestamps, host
+paths or absolute paths, and serializes with fixed key/construction order.
 
+Gates run 2026-12-18 in worktree `tree/lane-codegen2-2026-12-18` with
+`CARGO_TARGET_DIR=/tmp/cargo-honkbox` and explicit `--manifest-path`:
+- `cargo test --locked --manifest-path /home/flak/git-ai/honkbox/tree/lane-codegen2-2026-12-18/Cargo.toml -p honkbox-server --test otio_sidecar --test video_frames`
+  -> EXIT 0, 327 passed / 0 failed across the 2 test binaries.
+- `cargo fmt --all --manifest-path /home/flak/git-ai/honkbox/tree/lane-codegen2-2026-12-18/Cargo.toml -- --check` -> EXIT 0.
+
+Still owed (not run in this slice): `bun run test:server`, full `cargo test
+--locked -p honkbox-server`, clippy/workspace gates (`bun run check`/`ci`),
+and the `#[ignore]` live `video` feature bundle test. Status stays in-progress
+until the ticket Verification gates run.
 ## Outcome (2026-12-18, wiring slice)
 
 Wired the existing pure emitter into the server crate: `timeline_otio` is

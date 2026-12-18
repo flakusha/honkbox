@@ -79,6 +79,7 @@ use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use honkbox_api_types::{
@@ -114,6 +115,17 @@ impl MockRequest {
 struct MockResponse {
     status: u16,
     body: Vec<u8>,
+    headers: Vec<(String, String)>,
+}
+
+impl MockResponse {
+    fn ok(body: impl Into<Vec<u8>>) -> Self {
+        Self {
+            status: 200,
+            body: body.into(),
+            headers: Vec::new(),
+        }
+    }
 }
 
 /// Local HTTP server answering every connection from `handler`
@@ -158,9 +170,13 @@ fn serve_connection(
         return;
     };
     let response = handler(&request);
-    let head = format!(
-        "HTTP/1.1 {} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        response.status,
+    let mut head = format!("HTTP/1.1 {} X\r\n", response.status);
+    for (name, value) in &response.headers {
+        let _ = write!(head, "{name}: {value}\r\n");
+    }
+    let _ = write!(
+        head,
+        "Content-Length: {}\r\nConnection: close\r\n\r\n",
         response.body.len()
     );
     if stream.write_all(head.as_bytes()).is_err() {
@@ -326,6 +342,225 @@ fn hf_meta(siblings: &[(&str, &str)]) -> serde_json::Value {
         })).collect::<Vec<_>>()
     })
 }
+// ------------------------------------------------- provider-auth fixtures
+
+/// Guard for a scoped process-global `token_env` override: clears only the
+/// key this fixture owns on drop so parallel fixtures stay independent.
+struct TokenEnvGuard(&'static str);
+
+impl TokenEnvGuard {
+    fn set(name: &'static str, value: &str) -> Self {
+        downloads::DownloadManager::set_token_env_override(name, Some(value));
+        Self(name)
+    }
+}
+
+impl Drop for TokenEnvGuard {
+    fn drop(&mut self) {
+        downloads::DownloadManager::set_token_env_override(self.0, None);
+    }
+}
+
+/// Formatted `tracing` output captured for sentinel non-leak assertions.
+#[derive(Clone)]
+struct LogCapture {
+    buffer: Arc<Mutex<Vec<u8>>>,
+}
+
+impl LogCapture {
+    fn new() -> Self {
+        Self {
+            buffer: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    fn text(&self) -> String {
+        let bytes = self
+            .buffer
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+}
+
+impl std::io::Write for LogCapture {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.buffer
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogCapture {
+    type Writer = Self;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        self.clone()
+    }
+}
+
+/// Recorded `(path, authorization)` for every request reaching a fixture.
+type RecordedRequests = Arc<Mutex<Vec<(String, Option<String>)>>>;
+
+/// Serve every request through `handler`, recording path + bearer header and
+/// exposing the fixture base (known only once the listener is bound).
+fn recording_server(
+    handler: impl Fn(&MockRequest, &str) -> MockResponse + Send + Sync + 'static,
+) -> (MockServer, RecordedRequests) {
+    let recorded: RecordedRequests = Arc::new(Mutex::new(Vec::new()));
+    let recorded_out = Arc::clone(&recorded);
+    let base_cell = Arc::new(std::sync::OnceLock::<String>::new());
+    let cell = Arc::clone(&base_cell);
+    let server = MockServer::new(move |req| {
+        let base = cell.get().expect("fixture base set").clone();
+        recorded_out
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((
+                req.path.clone(),
+                req.header("authorization").map(str::to_owned),
+            ));
+        handler(req, &base)
+    });
+    let _ = base_cell.set(server.base.clone());
+    (server, recorded)
+}
+
+/// Loopback HTTP endpoint for the production `GET /v1/model-catalog/search`
+/// route: the real handler pins `HF_API_BASE` to huggingface.co, so this
+/// fixture server binds the same user-facing path and delegates to the
+/// production `parse_search_params` + `search_models` with the loopback base.
+#[salvo::handler]
+async fn fixture_catalog_search_hoop(
+    req: &mut salvo::prelude::Request,
+    depot: &mut salvo::prelude::Depot,
+    res: &mut salvo::prelude::Response,
+    ctrl: &mut salvo::prelude::FlowCtrl,
+) {
+    if req.uri().path() != "/v1/model-catalog/search" {
+        ctrl.call_next(req, depot, res).await;
+        return;
+    }
+    let base = depot
+        .get_typed::<String>()
+        .expect("fixture catalog base")
+        .clone();
+    let outcome = routes::model_catalog_search::parse_search_params(req.uri().query()).map(
+        |(q, _source, limit)| {
+            (
+                q,
+                limit.unwrap_or(routes::model_catalog_search::DEFAULT_LIMIT),
+            )
+        },
+    );
+    match outcome {
+        Ok((q, limit)) => {
+            match routes::model_catalog_search::search_models(&base, &q, limit).await {
+                Ok(page) => res.render(salvo::prelude::Json(page)),
+                Err(err) => {
+                    res.status_code(salvo::http::StatusCode::BAD_GATEWAY);
+                    res.render(salvo::prelude::Text::Plain(err.to_string()));
+                }
+            }
+        }
+        Err(err) => {
+            res.status_code(salvo::http::StatusCode::BAD_REQUEST);
+            res.render(salvo::prelude::Text::Plain(err.to_string()));
+        }
+    }
+    ctrl.skip_rest();
+}
+
+const GITHUB_ASSET: &[u8] = b"fake-github-release-asset";
+const GITHUB_TAG: &str = "v1.2.3";
+
+/// GitHub release-metadata JSON for one asset with the published digest.
+fn github_release_metadata(asset_url: &str) -> MockResponse {
+    let digest = sha256_hex(GITHUB_ASSET);
+    let body = serde_json::json!({
+        "tag_name": GITHUB_TAG,
+        "assets": [{
+            "name": "model.gguf",
+            "size": GITHUB_ASSET.len(),
+            "digest": format!("sha256:{digest}"),
+            "browser_download_url": asset_url,
+        }]
+    });
+    MockResponse {
+        status: 200,
+        body: body.to_string().into_bytes(),
+        headers: Vec::new(),
+    }
+}
+
+/// GitHub release-shaped download request for `repo`.
+fn github_request(repo: &str) -> DownloadRequest {
+    let mut request = llm_request(String::new());
+    request.url = None;
+    request.repo = Some(repo.to_owned());
+    request.file = Some("model.gguf".to_owned());
+    request.provider = Some(honkbox_api_types::DownloadProvider::GithubRelease);
+    request.revision = Some(GITHUB_TAG.to_owned());
+    request
+}
+
+/// Run one GitHub metadata+asset download and assert every outbound request
+/// carried exactly `Bearer <expected>`.
+async fn assert_github_bearer(
+    root_tag: &str,
+    default_github_env: Option<&str>,
+    configure: impl FnOnce(&mut DownloadRequest),
+    expected: &str,
+) {
+    let root = temp_root(root_tag);
+    let (server, recorded) = recording_server(|req, base| {
+        if req.path.contains("/releases/") {
+            github_release_metadata(&format!("{base}/dl/model.gguf"))
+        } else {
+            MockResponse::ok(GITHUB_ASSET.to_vec())
+        }
+    });
+    let mut dl = downloads::DownloadManager::new_for_fixture(Some(root.join("models")))
+        .expect("download manager");
+    downloads::DownloadManager::set_github_fixture_base(&mut dl, Some(server.base.clone()));
+    let dl = dl.with_download_defaults(
+        None,
+        None,
+        default_github_env.map(|env| env.to_owned()),
+        None,
+        None,
+    );
+    let mgr = Arc::new(dl);
+    let mut request = github_request("owner/repo");
+    configure(&mut request);
+    let accepted = mgr.enqueue(request).await.expect("enqueue");
+    wait_state(&mgr, &accepted.id, |s| s == &DownloadStatus::Done).await;
+    let seen = recorded
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    assert_eq!(
+        seen.len(),
+        2,
+        "{root_tag}: expected metadata + asset requests, saw {seen:?}"
+    );
+    let want = format!("Bearer {expected}");
+    for (path, auth) in &seen {
+        assert_eq!(
+            auth.as_deref(),
+            Some(want.as_str()),
+            "{root_tag}: request {path} carried the wrong credential: {seen:?}"
+        );
+    }
+    std::fs::remove_dir_all(&root).ok();
+}
 
 // ------------------------------------------------------------------ tests
 
@@ -371,6 +606,7 @@ async fn sentinel_token_env_never_leaks() {
         MockResponse {
             status: 200,
             body: b"token-body".to_vec(),
+            headers: Vec::new(),
         }
     });
     downloads::DownloadManager::set_token_env_override(TOKEN_ENV, Some(SENTINEL));
@@ -456,6 +692,7 @@ async fn staged_tree_race_preserves_preexisting_target() {
             MockResponse {
                 status: 200,
                 body: meta.to_string().into_bytes(),
+                headers: Vec::new(),
             }
         } else if req.path.ends_with("/weights/model.gguf") {
             // The race: the final target appears DURING the fetch.
@@ -466,11 +703,13 @@ async fn staged_tree_race_preserves_preexisting_target() {
             MockResponse {
                 status: 200,
                 body: weights_body.clone(),
+                headers: Vec::new(),
             }
         } else {
             MockResponse {
                 status: 200,
                 body: b"CONFIG".to_vec(),
+                headers: Vec::new(),
             }
         }
     });
@@ -538,17 +777,20 @@ async fn staged_tree_mismatched_component_publishes_nothing() {
             MockResponse {
                 status: 200,
                 body: meta.to_string().into_bytes(),
+                headers: Vec::new(),
             }
         } else if req.path.ends_with("/weights/model.gguf") {
             // Wrong bytes for the pinned digest.
             MockResponse {
                 status: 200,
                 body: b"MISMATCHED".to_vec(),
+                headers: Vec::new(),
             }
         } else {
             MockResponse {
                 status: 200,
                 body: b"CONFIG".to_vec(),
+                headers: Vec::new(),
             }
         }
     });
@@ -620,16 +862,19 @@ async fn distinct_revision_and_digest_do_not_join() {
             MockResponse {
                 status: 200,
                 body: meta.to_string().into_bytes(),
+                headers: Vec::new(),
             }
         } else if req.path.contains(&format!("resolve/{rev_a_in_mock}/")) {
             MockResponse {
                 status: 200,
                 body: b"rev-a-body".to_vec(),
+                headers: Vec::new(),
             }
         } else {
             MockResponse {
                 status: 200,
                 body: b"rev-b-body".to_vec(),
+                headers: Vec::new(),
             }
         }
     });
@@ -685,6 +930,7 @@ async fn failure_taxonomy_and_verification_dtos() {
     let server_bad = MockServer::new(|_| MockResponse {
         status: 200,
         body: b"real-body".to_vec(),
+        headers: Vec::new(),
     });
     let mgr = manager(&root);
     let accepted = mgr
@@ -719,6 +965,7 @@ async fn failure_taxonomy_and_verification_dtos() {
     let server_ok = MockServer::new(move |_| MockResponse {
         status: 200,
         body: body.clone(),
+        headers: Vec::new(),
     });
     let url = server_ok.url("/nometa.gguf");
     let target = root.join("models/llm/nometa.gguf");
@@ -752,6 +999,7 @@ async fn prepare_gate_refuses_downloading_slug_before_any_job() {
     let server = MockServer::new(move |_| MockResponse {
         status: 200,
         body: body.clone(),
+        headers: Vec::new(),
     });
     let mgr = manager(&root);
     let accepted = mgr
@@ -824,6 +1072,7 @@ async fn hf_metadata_unavailable_fails_enqueue() {
     let server = MockServer::new(|_| MockResponse {
         status: 500,
         body: b"boom".to_vec(),
+        headers: Vec::new(),
     });
     let mut dl = downloads::DownloadManager::new_for_fixture(Some(root.join("models")))
         .expect("download manager");
@@ -852,6 +1101,7 @@ async fn hf_metadata_without_digest_proceeds_unverified() {
             MockResponse {
                 status: 200,
                 body: b"plain-body".to_vec(),
+                headers: Vec::new(),
             }
         } else {
             let meta = serde_json::json!({
@@ -860,6 +1110,7 @@ async fn hf_metadata_without_digest_proceeds_unverified() {
             MockResponse {
                 status: 200,
                 body: meta.to_string().into_bytes(),
+                headers: Vec::new(),
             }
         }
     });
@@ -893,6 +1144,7 @@ async fn hf_tree_component_oid_digest_is_enforced() {
             MockResponse {
                 status: 200,
                 body: b"WRONG-BYTES".to_vec(),
+                headers: Vec::new(),
             }
         } else {
             let meta = serde_json::json!({
@@ -905,6 +1157,7 @@ async fn hf_tree_component_oid_digest_is_enforced() {
             MockResponse {
                 status: 200,
                 body: meta.to_string().into_bytes(),
+                headers: Vec::new(),
             }
         }
     });
@@ -1640,6 +1893,355 @@ async fn provider_destination_root_keeps_the_provider_host() {
             Some("Bearer destination-root-token".to_owned()),
         ],
         "{seen:?}"
+/// Acceptance box 1, arm 1: a per-request `token` VALUE outranks the
+/// per-request `token_env` env value and the operator default.
+#[tokio::test]
+async fn precedence_arm1_per_request_token_wins() {
+    const REQUEST_ENV: &str = "HONKBOX_DL_PRECEDENCE_ARM1_REQUEST";
+    const DEFAULT_ENV: &str = "HONKBOX_DL_PRECEDENCE_ARM1_DEFAULT";
+    let _request_env = TokenEnvGuard::set(REQUEST_ENV, "request-env-value");
+    let _default_env = TokenEnvGuard::set(DEFAULT_ENV, "operator-default-value");
+    assert_github_bearer(
+        "precedence-arm1",
+        Some(DEFAULT_ENV),
+        |request| {
+            request.token = Some("per-request-value".to_owned());
+            request.token_env = Some(REQUEST_ENV.to_owned());
+        },
+        "per-request-value",
+    )
+    .await;
+}
+
+/// Acceptance box 1, arm 2: the env value behind the per-request
+/// `token_env` NAME outranks the operator default.
+#[tokio::test]
+async fn precedence_arm2_request_token_env_wins() {
+    const REQUEST_ENV: &str = "HONKBOX_DL_PRECEDENCE_ARM2_REQUEST";
+    const DEFAULT_ENV: &str = "HONKBOX_DL_PRECEDENCE_ARM2_DEFAULT";
+    let _request_env = TokenEnvGuard::set(REQUEST_ENV, "request-env-value");
+    let _default_env = TokenEnvGuard::set(DEFAULT_ENV, "operator-default-value");
+    assert_github_bearer(
+        "precedence-arm2",
+        Some(DEFAULT_ENV),
+        |request| {
+            request.token_env = Some(REQUEST_ENV.to_owned());
+        },
+        "request-env-value",
+    )
+    .await;
+}
+
+/// Acceptance box 1, arm 3: operator default `[downloads] github_token_env`
+/// supplies the credential when the request omits both token fields.
+#[tokio::test]
+async fn precedence_arm3_operator_default_wins() {
+    const DEFAULT_ENV: &str = "HONKBOX_DL_PRECEDENCE_ARM3_DEFAULT";
+    let _default_env = TokenEnvGuard::set(DEFAULT_ENV, "operator-default-value");
+    assert_github_bearer(
+        "precedence-arm3",
+        Some(DEFAULT_ENV),
+        |_| {},
+        "operator-default-value",
+    )
+    .await;
+}
+
+/// Acceptance box 2 (partial): ONE fixture asserts a sentinel credential
+/// VALUE appears in no DTO JSON, captured log line, or artifact sidecar
+/// (while it IS sent outbound where expected). The provider-metadata cache
+/// surface is not exercised here: `search_models` has no credential input,
+/// and the catalog route never reads Authorization, so no token-bearing path
+/// into the cached value exists.
+#[tokio::test(flavor = "current_thread")]
+async fn sentinel_token_absent_from_dto_log_and_sidecar() {
+    const TOKEN_ENV: &str = "HONKBOX_DL_BOX2_SENTINEL";
+    const SENTINEL: &str = "box2-sentinel-secret-value";
+    let _guard = TokenEnvGuard::set(TOKEN_ENV, SENTINEL);
+    let root = temp_root("box2-sentinel");
+    let (server, recorded) = recording_server(|req, base| {
+        if req.path.contains("/releases/") {
+            github_release_metadata(&format!("{base}/dl/model.gguf"))
+        } else if req.path == "/dl/model.gguf" {
+            let port = base.rsplit(':').next().expect("fixture port");
+            MockResponse {
+                status: 302,
+                body: Vec::new(),
+                headers: vec![(
+                    "Location".to_owned(),
+                    format!("http://localhost:{port}/cdn/model.gguf"),
+                )],
+            }
+        } else if req.path == "/cdn/model.gguf" {
+            MockResponse::ok(GITHUB_ASSET.to_vec())
+        } else {
+            MockResponse {
+                status: 404,
+                body: Vec::new(),
+                headers: Vec::new(),
+            }
+        }
+    });
+
+    let logs = LogCapture::new();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(logs.clone())
+        .with_ansi(false)
+        .with_max_level(tracing::Level::TRACE)
+        .finish();
+    let _dispatch = tracing::subscriber::set_default(subscriber);
+
+    let mut dl = downloads::DownloadManager::new_for_fixture(Some(root.join("models")))
+        .expect("download manager");
+    downloads::DownloadManager::set_github_fixture_base(&mut dl, Some(server.base.clone()));
+    let mgr = Arc::new(dl);
+    let mut request = github_request("owner/repo");
+    request.token_env = Some(TOKEN_ENV.to_owned());
+    let accepted = mgr.enqueue(request).await.expect("enqueue");
+    let state = wait_state(&mgr, &accepted.id, |s| s == &DownloadStatus::Done).await;
+
+    // The sentinel rode the outbound metadata + same-host fetch requests and
+    // was dropped on the cross-host redirect hop (which logs a warning).
+    let seen = recorded
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    let bearer = format!("Bearer {SENTINEL}");
+    assert!(
+        seen.iter()
+            .any(|(path, auth)| path.contains("/releases/")
+                && auth.as_deref() == Some(bearer.as_str())),
+        "metadata request did not carry the sentinel bearer: {seen:?}"
+    );
+    assert!(
+        seen.iter().any(
+            |(path, auth)| path == "/dl/model.gguf" && auth.as_deref() == Some(bearer.as_str())
+        ),
+        "same-host fetch did not carry the sentinel bearer: {seen:?}"
+    );
+    assert!(
+        seen.iter()
+            .any(|(path, auth)| path == "/cdn/model.gguf" && auth.is_none()),
+        "cross-host redirect hop must drop the credential: {seen:?}"
+    );
+
+    // 1. DTO JSON.
+    let dto = serde_json::to_string(&state).expect("state json");
+    assert!(!dto.contains(SENTINEL), "sentinel leaked in DTO: {dto}");
+
+    // 2. Captured log output (must include the auth-drop warning).
+    let logs_text = logs.text();
+    assert!(
+        logs_text.contains("provider credential dropped on cross-host redirect"),
+        "fixture did not capture the auth-drop log line: {logs_text}"
+    );
+    assert!(
+        !logs_text.contains(SENTINEL),
+        "sentinel leaked in log output: {logs_text}"
+    );
+
+    // 3. Sidecar (the verified artifact digest sidecar beside the target).
+    let sidecar = root.join("models/llm/model.gguf.sha256.json");
+    let sidecar_text = std::fs::read_to_string(&sidecar).expect("artifact sidecar");
+    assert!(
+        !sidecar_text.contains(SENTINEL),
+        "sentinel leaked in sidecar: {sidecar_text}"
+    );
+
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// Acceptance box 3: private/gated fake-provider metadata succeeds with a
+/// token, while anonymous stays the default (no Authorization header, gated
+/// metadata refused, public metadata still works).
+#[tokio::test]
+async fn private_provider_metadata_needs_token_anonymous_is_default() {
+    const PRIVATE_TOKEN: &str = "private-provider-token";
+    let root = temp_root("private-metadata");
+    let (server, recorded) = recording_server(|req, base| {
+        let private = req.path.starts_with("/private/repo");
+        let bearer = format!("Bearer {PRIVATE_TOKEN}");
+        if private && req.header("authorization") != Some(bearer.as_str()) {
+            return MockResponse {
+                status: 401,
+                body: b"unauthorized".to_vec(),
+                headers: Vec::new(),
+            };
+        }
+        if req.path.contains("/releases/") {
+            let repo = if private {
+                "private/repo"
+            } else {
+                "public/repo"
+            };
+            github_release_metadata(&format!("{base}/{repo}/dl/model.gguf"))
+        } else {
+            MockResponse::ok(GITHUB_ASSET.to_vec())
+        }
+    });
+    let mut dl = downloads::DownloadManager::new_for_fixture(Some(root.join("models")))
+        .expect("download manager");
+    downloads::DownloadManager::set_github_fixture_base(&mut dl, Some(server.base.clone()));
+    let mgr = Arc::new(dl);
+
+    // Private metadata + asset succeed with the token.
+    let mut request = github_request("private/repo");
+    request.token = Some(PRIVATE_TOKEN.to_owned());
+    let accepted = mgr
+        .enqueue(request)
+        .await
+        .expect("private metadata succeeds with token");
+    wait_state(&mgr, &accepted.id, |s| s == &DownloadStatus::Done).await;
+    let seen = recorded
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    let want = format!("Bearer {PRIVATE_TOKEN}");
+    assert_eq!(seen.len(), 2, "private metadata + asset: {seen:?}");
+    assert!(
+        seen.iter()
+            .all(|(_, auth)| auth.as_deref() == Some(want.as_str())),
+        "private provider calls must carry the token: {seen:?}"
+    );
+
+    // Anonymous private metadata is refused and sends no credential.
+    std::fs::remove_dir_all(root.join("models")).ok();
+    recorded
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clear();
+    let err = mgr
+        .enqueue(github_request("private/repo"))
+        .await
+        .expect_err("anonymous gated metadata must be refused");
+    assert!(
+        matches!(err, downloads::EnqueueError::Metadata(_)),
+        "want Metadata refusal, got {err:?}"
+    );
+    let seen = recorded
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    assert_eq!(
+        seen.len(),
+        1,
+        "anonymous private stops at metadata: {seen:?}"
+    );
+    assert_eq!(seen[0].0, "/private/repo/releases/tags/v1.2.3");
+    assert_eq!(
+        seen[0].1, None,
+        "anonymous default must send no Authorization header"
+    );
+
+    // Public metadata still works anonymously with no Authorization header.
+    recorded
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clear();
+    let accepted = mgr
+        .enqueue(github_request("public/repo"))
+        .await
+        .expect("anonymous public metadata succeeds");
+    wait_state(&mgr, &accepted.id, |s| s == &DownloadStatus::Done).await;
+    let seen = recorded
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    assert_eq!(seen.len(), 2, "public metadata + asset: {seen:?}");
+    assert!(
+        seen.iter().all(|(_, auth)| auth.is_none()),
+        "anonymous default must send no Authorization header: {seen:?}"
+    );
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// Acceptance box 4: no startup crawl — constructing and starting the server
+/// makes zero provider requests; the first user-triggered search is the first
+/// request, and no background sync follows.
+#[tokio::test]
+async fn no_startup_crawl_before_first_user_action() {
+    let root = temp_root("no-startup-crawl");
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_out = Arc::clone(&hits);
+    let server = MockServer::new(move |req| {
+        hits_out.fetch_add(1, Ordering::SeqCst);
+        if req.path.starts_with("/api/models") {
+            MockResponse::ok(
+                br#"[{"id": "org/startup-probe", "downloads": 7, "gated": false}]"#.to_vec(),
+            )
+        } else {
+            MockResponse {
+                status: 500,
+                body: b"unexpected provider request".to_vec(),
+                headers: Vec::new(),
+            }
+        }
+    });
+    // Start the production router, with the fixture hoop bound to the same
+    // user-facing `GET /v1/model-catalog/search` path.
+    let production = salvo_app::router(&Arc::new(app_config(&root, manager(&root))));
+    let app = TestServer::start(
+        salvo::Router::new()
+            .hoop(salvo::affix_state::inject(server.base.clone()))
+            .hoop(fixture_catalog_search_hoop)
+            .push(production),
+    )
+    .await;
+
+    // Startup + a quiet window: zero upstream requests.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        0,
+        "server startup must not contact any provider"
+    );
+
+    // First user action: HTTP search reaches the provider exactly once.
+    let first = app
+        .get("/v1/model-catalog/search?q=startup-probe&limit=5")
+        .await;
+    assert_eq!(first.status, StatusCode::OK, "body: {}", first.text());
+    let first_body: serde_json::Value = first.json().expect("search response json");
+    assert_eq!(
+        first_body["results"].as_array().map(Vec::len),
+        Some(1),
+        "user-triggered search body: {}",
+        first.text()
+    );
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        1,
+        "first user request must issue exactly one provider request"
+    );
+
+    // Repeat identical HTTP request: served from the bounded metadata cache.
+    let repeated = app
+        .get("/v1/model-catalog/search?q=startup-probe&limit=5")
+        .await;
+    assert_eq!(repeated.status, StatusCode::OK, "body: {}", repeated.text());
+    assert_eq!(
+        repeated.text(),
+        first.text(),
+        "cache hit must replay the stored response"
+    );
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        1,
+        "repeated user request must be served from cache"
+    );
+
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        1,
+        "no background crawl or sync after the user action"
+    );
+    app.shutdown().await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        1,
+        "no background crawl or sync after shutdown"
     );
     std::fs::remove_dir_all(&root).ok();
 }

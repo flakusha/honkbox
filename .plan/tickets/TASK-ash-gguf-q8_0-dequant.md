@@ -1,5 +1,6 @@
 # TASK: Ash GGUF Q8_0 dequant and pooled embedding parity
 
+// hint: Structural and logic conflict. Both design and behavior differ.
 // hint: Structural change (rename/retype). Check callers of this entity.
 Status: in-progress
 Priority: high
@@ -54,6 +55,8 @@ Code-read only (no cargo in this sweep): each box is backed by the decoder, read
 - Pooling: `crates/ash-backend/src/embedding_pool.rs:9-16` `PoolMode::{Mean,Cls,Last}`; `:23-67` `pool_rows` with an explicit mask and shape errors; `:69-97` `l2_normalize`; `crates/ash-backend/src/embedding_pool/tests.rs:4-19` hand-computed mean/CLS/last, `:22-31` L2 plus the zero-vector policy, `:34-40` bad shapes.
 - End to end: `crates/ash-backend/src/checkpoint/gguf_dequant/tests.rs:132-142` decodes a Q8_0 block, pools with a mask and L2-normalises to `[0.5; 4]` with no device or model file.
 - No new surface: `embedding_pool` is referenced only under `crates/ash-backend/` (repo-wide grep outside that crate: no hits); the `q8_0` hits elsewhere are the pre-existing KV-cache quant setting, not this decoder. No route, DTO, availability flag or benchmark claim was added.
+
+Review 2026-12-18: Status reverted from `done` to `in-progress` because none of the ticket Verification gates (`gguf_dequant`, `embedding_pool`, `cargo fmt --all -- --check`, `bun run audit:ash-provenance`) were run; the boxes remain code-read evidence only until those gates pass.
 ## Verified (2026-12-18, lane feat/dev-items-6-2026-12-18)
 
 - `cargo test --locked -p honkbox-ash-backend --features ash-compute gguf_dequant`: EXIT 0 (16 passed / 517 filtered) in the shared lane worktree (`CARGO_TARGET_DIR=/tmp/cargo-honkbox`); includes `gguf_dequant_q8_0_matches_hand_computed_values`, `gguf_dequant_q8_0_multiple_blocks_and_refusals` and the end-to-end `gguf_dequant_q8_0_feeds_pooled_embedding_reference`.
