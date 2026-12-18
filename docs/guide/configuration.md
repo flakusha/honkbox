@@ -77,10 +77,26 @@ The whole on-disk state lives under ONE **data dir**, resolved as:
 
 Derived paths: `<data_dir>/honkbox.toml` (config), `<data_dir>/jobs/`,
 `<data_dir>/logs/honkbox.log`, `<data_dir>/registry.sqlite3` (registry cache),
-and starter model dirs `<data_dir>/models/{stt,tts}`. The startup log names the
-active data dir. Model/discovery roots stay explicit (external weight trees);
-transient scratch PNGs use the OS temp dir (`%TEMP%` on Windows, `$TMPDIR` on
-macOS, usually `/tmp` or `$TMPDIR` on Linux).
+`<data_dir>/artifacts/` (artifact blobs/uploads), and `<data_dir>/fizgig/`
+(sidecar work dirs, swept by GC with the job bundles). Starter model dirs are
+`<data_dir>/models/{stt,tts}`; managed download roots also live under
+`<data_dir>/models/`. Rebuildable caches:
+`<data_dir>/cache/llama-server/<generation>/` (managed `llama_server` with
+`disk_prompt_cache = true` only) and `<located_data_dir>/ash/pipeline-cache/`
+(pre-refinement located data dir; compiled only when an `ash-*` feature is
+enabled). The startup log names the active data dir. Model/discovery roots
+stay explicit (external weight trees).
+
+Transient scratch lives under `<base>/honkbox/<subsystem>`, never bare in the
+OS temp dir, where `<base>` resolves as `$HONKBOX_TMP_ROOT` (non-blank) >
+`$LOOP_LORE_TMP_ROOT` (non-blank) > the OS temp dir (`%TEMP%` on Windows,
+`$TMPDIR` on macOS, usually `/tmp` or `$TMPDIR` on Linux). `bucket_dir` /
+`scratch_dir` subsystems are `sd-decode`, `sd-control`, `images-edit`, `nsfw`,
+`fizgig-probe`, and `python-sidecar`; `shader-validate` and
+`ocr-tesseract/<job-id>` use direct `tmp_root()` joins under the same root.
+GC sweeps `.png` files in `sd-decode`/`sd-control` and directories directly
+under `ocr-tesseract` older than the active GC max age (`[jobs] gc_ttl` /
+`HONKBOX_GC_TTL`, or `honkbox gc --max-age-secs`).
 
 To relocate an installed binary's runtime state without reinstalling it:
 
@@ -119,7 +135,7 @@ set those in the real process environment or in `honkbox.toml`.
 Allocate the template (never overwrites an existing file):
 
 ```sh
-honkbox env init          # creates <data_dir>/honkbox.env (0600) if missing
+honkbox env init          # creates the selected env file (<located_data_dir>/honkbox.env by default; best-effort 0600 on Unix) if missing
 honkbox env path          # list every candidate env file path, which exists and wins
 honkbox --env-file /path/to/honkbox.env serve  # explicit path (or HONKBOX_ENV_FILE)
 ```
@@ -154,10 +170,11 @@ those starters. The managed download roots are appended independently:
 configured, so completed downloads appear in `GET /v1/models`; exact duplicates
 are removed.
 
-HuggingFace conventions: default LLM root `~/.cache/huggingface` (i.e.
-`$HF_HOME`, or `$XDG_CACHE_HOME/huggingface`); a hub cache at
+HuggingFace conventions: built-in default LLM root `~/.cache/huggingface`
+(used unless `[models] llm_dirs` or `HONKBOX_LLM_DIRS` replaces the base
+roots; `$HF_HOME`/`$XDG_CACHE_HOME` do not replace it); a hub cache at
 `$HF_HUB_CACHE`, `$HF_HOME/hub`, or `$XDG_CACHE_HOME/huggingface/hub` is
-appended as an LLM root. The registry understands
+appended as an extra LLM root when set. The registry understands
 `hub/models--<owner>--<name>/snapshots/<sha>/...` and reports category
 `<owner>/<name>`; `hf download --local-dir` flat trees work under ordinary
 roots.
@@ -361,7 +378,7 @@ rather than being hot-reloaded from the config file. Adding them to
 | `HONKBOX_OIIO_BIN` / `HONKBOX_MAKETX_BIN` | Probe-time, frozen for the process lifetime | `oiiotool` / `maketx` resolved on `PATH` | Binary overrides for the texture toolchain. One 5 s version probe behind a `LazyLock` caches the outcome; both tools must pass for `TexturePostprocessCapability.available`. Changing either env after the first probe has no effect — restart to re-probe. The server executes these binaries, so set only trusted paths. (`texture_postprocess.rs:20-49`) |
 | `HONKBOX_ASSET_PACK_MIRROR` | Request-time (asset-pack fetch enqueue and write seam) | unset: only the curated publisher origin | Operator mirror base URL. A `source_url` is accepted only when its scheme/host/port origin matches the curated publisher or this mirror; userinfo and non-HTTP(S) URLs are refused. The gate runs both when enqueuing and before fetching; invalid sources get 400 `invalid_source_url`. Bytes are still checked against the curated sha256. Do not point the mirror at an untrusted host. (`asset_packs.rs:124-177,252-261`, `routes/asset_packs.rs:89-104,119-130`) |
 | `LLAMA_API_KEY` | Startup (attached-backend client construction) | unset: no `Authorization` header | Optional bearer for the attached llama-server only. The URL is validated as credential-free loopback HTTP (`127.0.0.1`/`localhost`/`[::1]`, no query/fragment) and redirects are disabled, so the key cannot be redirected off-host. It is **never forwarded as honkbox API auth**, never stored in config, and never advertised by capabilities. (`llm_attached.rs:36-96`) |
-| `GGML_VK_VISIBLE_DEVICES` | Startup hint (CLI `generate`, Vulkan builds) | unset: sd.cpp selects Vulkan device 0 | Not a honkbox config key: the value belongs to sd.cpp. When unset, `generate` prints a hint that device 0 may be an iGPU (slow; 1024² can abort with context-lost) and suggests exporting the dGPU index, e.g. `1`. honkbox does not validate or manage it; see [media capabilities](media-capabilities.md#multi-gpu-vulkan). (`main.rs:1334-1338`) |
+| `GGML_VK_VISIBLE_DEVICES` | Startup hint (CLI `generate`, Vulkan builds) | unset: sd.cpp selects Vulkan device 0 | Not a honkbox config key: the value belongs to sd.cpp. When unset, `generate` prints a hint that device 0 may be an iGPU (slow; 1024² can abort with context-lost) and suggests exporting the dGPU index, e.g. `1`. honkbox does not validate or manage it; see [media capabilities](media-capabilities.md#multi-gpu-vulkan). (`main.rs:1337-1343`) |
 
 <!-- markdownlint-enable MD060 -->
 
@@ -665,8 +682,10 @@ Defaults and env overrides (file → env, env wins when parseable):
   default; no auto-start unless `auto_start` below). Keys: `enabled`, `launch`
   (`path`/`installation`/`script`; llama-server accepts `path` only),
   `binary`, `installation`, `script`, `model`, `host` (loopback or `unix`),
-  `port`, `health_timeout_secs` (default 120, floor 15, ceiling 3600), `disk_prompt_cache`,
-  and llama-server-only `auto_start` (default false; `serve()` starts and
+  `port`, `health_timeout_secs` (default 120, floor 15, ceiling 3600),
+  `disk_prompt_cache`, `resource_kind` (`llm` / `comfy`; default `llm` for
+  `[apps.llama_server]`, `comfy` for `[apps.comfyui]`), and llama-server-only
+  `auto_start` (default false; `serve()` starts and
   waits for Ready before advertising chat when `--llm-backend llama-server`
   is set), `n_gpu_layers` (`--n-gpu-layers`; omit = all layers, `0` = CPU;
   `HONKBOX_LLAMA_SERVER_N_GPU_LAYERS`), `n_ctx` (`--ctx-size`;
@@ -681,9 +700,9 @@ Defaults and env overrides (file → env, env wins when parseable):
 - `[tools]`: `blender_path`, `openscad_path`, `materialmaker_path`,
   `sbsrender_path`, `comfyui_url`, `llama_server_url`, `tesseract_path`,
   `imagemagick_path`, `tessdata_dir`, `timeout_secs` (default 5).
-- `[licenses]`: `enforce` (default false), `territory` (default `unknown`;
-  `HONKBOX_LICENSES_TERRITORY`), `commercial` (default true;
-  `HONKBOX_LICENSES_COMMERCIAL`; `HONKBOX_LICENSES_ENFORCE`).
+- `[licenses]`: `enforce` (default false; `HONKBOX_LICENSES_ENFORCE`),
+  `territory` (default `unknown`; `HONKBOX_LICENSES_TERRITORY`), `commercial`
+  (default true; `HONKBOX_LICENSES_COMMERCIAL`).
 - `[llm]`: `backend` (`HONKBOX_LLM_BACKEND`:
   stub|llama-cpp|attached|llama-server|ash; the explicit `--llm-backend` flag
   wins over it; unset prefers a configured-and-healthy llama-server — the
@@ -700,6 +719,13 @@ Defaults and env overrides (file → env, env wins when parseable):
   IP/CIDR entries; file-only, no env stage). Fetches are pinned and
   re-authorized on every redirect, capped at 10 MiB / 10 s per hop, and
   limited to `image/png`, `image/jpeg`, `image/webp`.
+- `[downloads]`: default token env-var NAMES only (never secret values):
+  `hf_token_env` (`HONKBOX_DOWNLOADS_HF_TOKEN_ENV`), `civitai_token_env`
+  (`HONKBOX_DOWNLOADS_CIVITAI_TOKEN_ENV`), `github_token_env`
+  (`HONKBOX_DOWNLOADS_GITHUB_TOKEN_ENV`), `modelscope_token_env`
+  (`HONKBOX_DOWNLOADS_MODELSCOPE_TOKEN_ENV`); unset means no default token
+  env is configured. See
+  [Default download provider tokens](#default-download-provider-tokens-downloads).
 
 Other runtime env vars (outside config load) are documented in the research
 note and include `HONKBOX_API_KEY`, `HONKBOX_SIGNED_URL_SECRET`,

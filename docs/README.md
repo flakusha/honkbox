@@ -26,6 +26,7 @@ higher-authority source is wrong or aspirational and must be marked as such.
 | `guide/vision-backend-parity.md` | Vision/chat image-input parity by backend (llama.cpp mtmd / managed mmproj / ash-llm no vision) |
 | `guide/recognition-rerank-audio-contract.md` | Recognition, rerank, OCR, STT/TTS/diarize/translation route contract matrix (inputs, requires, errors/limits) |
 | `guide/capabilities-matrix.md` | Hand-authored matrix of `Capabilities` fields/feature flags grounded in `crates/api-types/src/api/capabilities.rs` |
+| `guide/capability-matrix.md` | `features.*` flags and optional capability blocks: routes, preconditions, honest absent cases |
 | `guide/content-provenance.md` | Embedded image records and unsigned C2PA-shaped job manifests |
 | `guide/voice-clone-policy.md` | Voice cloning consent policy and its named rejection codes |
 | `guide/realtime-envelopes.md` | Realtime envelope contract: SSE/WS/WT shapes, terminal states, backpressure |

@@ -56,8 +56,12 @@ Pins (all full-SHA / sha256, `vendor.manifest.toml`): diffusion-rs
 `eeda9ec4` (`:127-130`), libwebp `0c9546f7` (`:136`), libwebm `5bf12267`
 (`:138-140`); crates llama-cpp-sys-4 0.12.0 git (`:66-75`), llama-cpp-4 0.12.0
 tarball (`:94-99`), audio-cpp-sys 0.9.0 (`:101-106`), whisper-rs-sys 0.15.0
-(`:109-114`). Declared patch entries: **24** (12 diffusion-rs, 3
-llama-cpp-sys-4, 4 llama-cpp-4, 1 audio-cpp-sys, 4 whisper-rs-sys).
+(`:109-114`). Declared patch entries: **28**
+(`vendor.manifest.toml:34,70,99,106,114`): 12 diffusion-rs, 3
+llama-cpp-sys-4, 4 llama-cpp-4, 4 audio-cpp-sys, 5 whisper-rs-sys.
+Sequence prefixes are not unique: two diffusion-rs entries share `0009`
+(`0009-sd-link-source-selector.patch`, then `0009-video-generation-api.patch`
+in manifest order); apply order is list position, not filename order.
 
 "Reverse" = read-only `git apply --check --reverse` probes documented in
 `.tmp/research/vendor-applied-state-bump-contract-2026-12-05.md:28-43`
@@ -119,7 +123,7 @@ Ordered cheapest-first within each phase. Anchors: gate definitions
    `sha256sum vendor_patches/*.patch`; record the hashes in the bump ticket.
 4. Record the applied prefix from a real sync's `patches already applied (N)`
    line (`scripts/vendor-patches.ts:741-743`) — N must equal the declared
-   entry count (24 today).
+   entry count (28 today).
 
 ### The bump
 
@@ -137,7 +141,7 @@ Ordered cheapest-first within each phase. Anchors: gate definitions
 2. Real sync ×2: the second run must apply 0 patches (CI runs sync twice for
    exactly this reason, `.github/workflows/ci.yml:351,353` per
    `vendor-applied-state-…-2026-12-05.md:52`). Applied count must equal the
-   declared count (24).
+   declared count (28).
 3. NOTICE / license: update the static rev lines in `about.hbs`, regenerate
    with `bun run notice`, then `bun run notice:check` (regenerates **and**
    diffs NOTICE, `package.json:84`; CI job `.github/workflows/ci.yml:290`).

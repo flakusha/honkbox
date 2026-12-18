@@ -63,6 +63,22 @@ serves image input on models with a sibling mmproj projector.
 `--no-default-features` builds a text-only server where image parts get
 the named `vision_unsupported` 400 — never a silently flattened image.
 
+The capability projection adds backend preconditions on top of the compile
+probe: `features.vision.built` is true only when `llm-vision` is compiled and
+neither Ash nor a managed backend serves chat, or when a managed `llama-server`
+resolved an mmproj — `(compiled && !ash && !managed) || (managed && mmproj)`
+(`crates/server/src/routes/capabilities.rs:252-254`, `383-391`). `ash` is the
+direct-Vulkan `ash-llm` backend with no swap manager
+(`crates/server/src/routes/capabilities.rs:258-260`); `managed` is the
+`llama-server-managed` backend (`:241-246`), and `mmproj` requires the manager
+to resolve a projector (`:383-385`). When Ash LLM serves chat, or a managed
+`llama-server` has no resolved mmproj, `features.vision.built` is `false` and
+`features.vision.models` is forced to `0`
+(`crates/server/src/routes/capabilities.rs:412-419`). `remote_urls` mirrors
+`[vision] remote_image_urls` (`:415-418`;
+`crates/api-types/src/api/capabilities.rs:446-450`); a vision-less model still
+400s before any fetch.
+
 ### Shortlist multimodal families
 
 The catalog uses one rule for every family: a chat-capable LLM with a sibling
@@ -98,6 +114,16 @@ quantized KV type with a smaller context often fits where `f16` at the
 native context does not; the printed bound is the largest honest one for
 the chosen type. The 12 GB tier is useful for the small models; for a large
 model it normally reports `none`.
+
+## Recognition, OCR, transcription, and rerank
+
+| Surface (route) | Required feature / binary / model | Refusal when absent |
+| --- | --- | --- |
+| `POST /v1/recognize` (`crates/server/src/routes/recognition.rs:68`) | `config.recognition.serves(kind)` (`recognition.rs:113`); barcode needs the `barcode` feature (`crates/recognition-worker/src/lib.rs:50`; `crates/server/src/backends.rs:512-516`); local OCR needs `ocr-ocrs` compiled with discovered `text-detection*` and `text-rec*` weights under an OCR root (`crates/server/src/backends.rs:608-650`); `engine: "vlm-mtmd"` needs `llm-vision` compiled, a vision-capable catalog model, and a non-Ash chat backend (`crates/server/src/routes/vlm_ocr.rs:36-44`); face needs its serving predicate (`HONKBOX_FACE_ENABLED=1` plus a data dir), though the `ocr-ocrs` router reports `serves(Face) == false` (`crates/server/src/routes/recognition.rs:29-42`; `crates/server/src/backends.rs:557-567`) | unserved kind: 501 `recognition_kind_unsupported` (`recognition.rs:134-145`), except face which is 501 `face_unsupported` (`:134-145`); face predicate failure after the kind gate: 403 `face_disabled` (`:166-172`); unavailable `vlm-mtmd` or unknown engine: 501 `recognition_engine_unsupported` (`:107-111`, `147-157`); OCR with only a vision model available and no engine selected: 501 `recognition_engine_unsupported` (`:118-131`) |
+| `POST /v1/ocr/ingest` (`crates/server/src/routes/ocr_ingest.rs:115`) | default in-process OCR via `config.recognition.serves(OCR)` = `ocr-ocrs` build with discovered OCR weights (`crates/server/src/routes/ocr_ingest.rs:183-196`; `crates/server/src/backends.rs:608-650`), or `engine: "tesseract"` with the external `tesseract` tool probed (`crates/server/src/routes/ocr_ingest.rs:144-170`); a data dir for job bundles (`:247-253`); PDF text layers only — raster modes are not implemented (`:7-9`, `214-221`) | 501 `ocr_engine_unavailable` (`:160-168`, `187-196`); 501 `ocr_engine_unsupported` (`:172-180`); 501 `ocr_tesseract_host_unsupported` on non-unix hosts (`:147-153`); 501 `ocr_pdf_raster_unavailable` (`:214-221`); 503 `ocr_storage_unavailable` without a data dir (`:247-253`) |
+| `POST /v1/audio/transcriptions` (`crates/server/src/routes/audio_transcriptions.rs:69`) and `POST /v1/audio/translations` (`:209`) | an STT pipeline chosen by `--stt-backend` (`crates/server/src/backends.rs:156-166`, `406-456`): default `StubStt`; `whisper` requires `--stt-model`; `audio-cpp` requires the `audio-cpp` feature and `--stt-model` (`crates/server/Cargo.toml:177-186`) | none on the wire while the default stub answers; misconfigured real backends exit at startup naming the missing `--stt-model` or `audio-cpp` feature (`crates/server/src/backends.rs:415-441`, `445-452`). An unknown request `model` is 400 (`crates/server/src/routes/audio_transcriptions.rs:118-125`; `crates/server/src/routes/ui.rs:28-42`); `/v1/audio/translations` rejects a `language` field with 400 (`crates/server/src/routes/audio_transcriptions.rs:239-245`) |
+| `POST /v1/rerank` (`crates/server/src/routes/rerank.rs:189`) and `POST /v1/rerank/` (`:205`) | Python sidecar enabled with a non-empty first `[python]` allowlist slug: `rerank_supported()` (`crates/server/src/runtime_config.rs:125-136`); request `model` or the first allowlist slug (`crates/server/src/routes/rerank.rs:152-158`); a reachable sidecar | no configured ranker: 501 plain text `rerank unavailable: no ranker model configured; see GET /v1/capabilities rerank` (`:103-110`, `149-151`, `156-158`); sidecar unavailable: 501 (`:168-172`) |
+
 ## Audio formats & translation
 
 `/v1/audio/transcriptions`

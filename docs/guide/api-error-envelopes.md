@@ -40,6 +40,14 @@ an API root (`/v1`, `/api`, `/comfyui`, `/health`, `/metrics`,
 
 The two families are not normalized and no unified code is added.
 
+One refusal is shared by both families: a request body over a route's byte
+ceiling answers 413 in the envelope (`error.type` `server_error`, `error.code`
+`payload_too_large`) through `crates/server/src/salvo_support.rs:29-35`. This
+includes the plain-text routes (native chat, transcribe, synthesize) and the
+JSON routes `/v1/texture-postprocess`, `/v1/shader-validate`, `/v1/recognize`,
+`/v1/jobs/{id}/replay` and `/v1/models/import`; the ceiling is checked before
+the handler runs.
+
 ## Route families
 
 "Envelope" means the OpenAI-shaped body; "type" follows the table above
@@ -51,11 +59,11 @@ unless a row says otherwise. Anchors are listed after the table.
 | 2 | Embeddings | 400, 404, 429, 500 | envelope | `model_not_found`, `gpu_slot_busy` | null |
 | 3 | Images generations and edits | 400, 404, 412, 429, 501 | envelope | named per field (`invalid_size`, `invalid_batch`, `batch_conflicts_with_n`, `model_not_found`, license codes); null on 429 | null |
 | 4 | Audio transcriptions, translations, speech | 400, 415, 429, 500 | envelope | `input_too_long`, `gpu_slot_busy`; none for a bad format, field or upload | null |
-| 5 | Native chat, transcribe, synthesize | 400, 429, 500 | plain text | none | none |
+| 5 | Native chat, transcribe, synthesize | 400, 413, 429, 500 | plain text; 413 envelope | none; `payload_too_large` on 413 | none |
 | 6 | Image ops | 400, 409, 501 | envelope | named per field; `idempotency-conflict` | `request_id` on 409 only |
 | 7 | Mesh reroute | 400, 409, 502 | envelope | `mesh_invalid_*`, `mesh_target_conflict`, `mesh_disabled`, `upstream_unavailable` | null |
 | 8 | ComfyUI and managed apps | 400, 404, 501 | mixed | none | none |
-| 9 | Recognition and OCR ingest | 400, 403, 501, 500 | envelope | `recognition_kind_unsupported`, `ocr_*` | null |
+| 9 | Recognition and OCR ingest | 400, 403, 413, 501, 500 | envelope | `recognition_kind_unsupported`, `ocr_*`, `payload_too_large` | null |
 | 10 | Downloads | 404 | plain text | none | none |
 | 11 | Content URLs | 400, 503 | envelope | `invalid_job_id`, `invalid_job_content_name`, `signed_urls_disabled`, `signed_url_unavailable` | null |
 | 12 | Jobs and artifacts | 400 to 500 | envelope | one named code per refusal | null |
@@ -107,8 +115,12 @@ deriving one.
 | Chat, unknown model | 404 | `invalid_request_error` | `model_not_found` |
 | Chat, GPU slot held | 429 | `rate_limit_error` | `gpu_slot_busy` |
 | Native chat, unknown model | 400 | plain text | none |
+| Over-limit JSON body (synthesize, texture, shader, recognize, replay, model import) | 413 | `server_error` | `payload_too_large` |
 
-The fixture is `crates/server/tests/fixtures/compat/error-envelope.json`.
+The fixture is `crates/server/tests/fixtures/compat/error-envelope.json`; the
+over-limit 413 row is asserted inline by
+`oversized_json_bodies_answer_413_envelope` in
+`crates/server/tests/compat_matrix/error_contract.rs`.
 
 ## Anchors
 

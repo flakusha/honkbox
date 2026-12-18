@@ -200,6 +200,67 @@ without a probe or a pin record, and every other template in the manifest is
 pinned as usual; a run of that template is refused with the node and input to
 set. Set the input to a staged file and load again to pin it.
 
+### Typed workflow templates: video profiles
+
+The curated operator-install manifest
+(`crates/server/assets/comfy_workflows/templates.json`) ships five
+video-capable profiles. It is copied to the data dir's
+`comfy_workflows/templates.json` by the operator and is not a runtime
+default (`crates/server/assets/comfy_workflows/README.md:3-6`;
+`crates/server/src/routes/apps/workflow_templates.rs:509-533`). Every profile
+is version `1` and names its loader weights as `operator-set-*` placeholders,
+so a run is refused until the installed copy names staged weights
+(`crates/server/src/routes/apps/workflow_weights.rs:37-40`;
+`crates/server/src/routes/apps/workflow_run.rs:416-425`).
+
+All `templates.json` line references below are
+`crates/server/assets/comfy_workflows/templates.json`.
+
+| Template id | Slots (required unless marked optional) | Outputs | Sidecar |
+| --- | --- | --- | --- |
+| `ltx25-t2v` | `prompt` (text), `seed` (u64), `negative` (text, optional) (`templates.json:893-915`) | one MP4: `media_key: "images"`, `ext: "mp4"`, `kind: "video"` (`:916-923`) | `video` (`:961`) |
+| `ltx25-i2v` | `image` (artifact), `prompt` (text), `seed` (u64), `negative` (text, optional) (`:1262-1291`) | one MP4, `kind: "video"` (`:1292-1299`) | `video` (`:1342`) |
+| `h3-t2v` | `prompt` (text), `seed` (u64) (`:1522-1537`) | one MP4, `kind: "video"` (`:1538-1545`) | `video` (`:1578`) |
+| `ltx25-v2a-audio-source` | `video` (artifact_name, `ext: "mp4"`), `prompt` (text), `seed` (u64); optional `negative` (text), `audio_source` (enum: `generate`, `mix_original`, `reference_original`), `merge_method` (enum: `add`, `mean`, `subtract`, `multiply`), `original_gain_db` and `generated_gain_db` (i64, `-100..100`) (`:1959-2030`). The optional `audio_source` selector rewires the graph for `mix_original` or `reference_original`; absent leaves the base graph (`:2082-2135`) | one MP4 `kind: "video"` plus `media_key: "audio"`, `ext: "flac"`, `kind: "audio"` (`:2031-2044`) | `audio_source` (`:2136`) |
+| `wan21-t2v-1_3b` | `prompt` (text), `seed` (u64), `negative` (text, optional) (`:2288-2310`) | one MP4 `kind: "video"` plus PNG frames `kind: "frames"` (`:2311-2324`) | `video` (`:2357`) |
+
+Template ids and versions are declared at `templates.json:647-648`,
+`964-965`, `1345-1346`, `1581-1582`, and `2139-2140`. Each profile's graph
+still names `operator-set-*` weights, e.g. LTX-2.5's distilled transformer,
+video/audio VAEs, and text encoder (`:671-697`) and H3's loader inputs
+(`:1364-1389`).
+
+#### Example request for `POST /v1/jobs/comfyui`
+
+The route (`crates/server/src/salvo_routes/generation.rs:45`;
+`crates/server/src/routes/apps.rs:335-388`) accepts JSON with `template_id`,
+`template_version`, optional `template_sha256`, and a `slots` object mapping
+slot names to `{ "kind", "value" }` entries; unknown fields are rejected and
+the body cap is 64 KiB (`crates/server/src/routes/apps/workflow_run.rs:10-25`,
+`398-401`; `crates/server/src/routes/apps/workflow_templates.rs:18`). A
+`ltx25-t2v` request against the installed manifest:
+
+```json
+{
+  "template_id": "ltx25-t2v",
+  "template_version": "1",
+  "slots": {
+    "prompt": { "kind": "text", "value": "a lighthouse at dusk" },
+    "negative": { "kind": "text", "value": "blurry, distorted" },
+    "seed": { "kind": "u64", "value": 42 }
+  }
+}
+```
+
+A valid run answers `202` with `BlenderJobAccepted` (`job_id`, `status`,
+`bundle`) and an `X-Job-Id` header (`crates/server/src/routes/apps.rs:341-346`;
+`crates/server/src/routes/apps/workflow_run.rs:52-58`). An unknown template id
+or version is `404`, a `template_sha256` mismatch is `409`, a missing required
+slot or wrong slot kind is `400`, and an unavailable ComfyUI upstream is the
+named `501` (`crates/server/src/routes/apps/workflow_run.rs:104-109`,
+`188-191`, `402-415`; `crates/server/src/routes/apps/support.rs:92-94`;
+`crates/server/src/routes/apps.rs:341-357`, `371-374`).
+
 ### Ash pipeline cache
 
 With an `ash-*` backend enabled, every Vulkan pipeline creation is logged

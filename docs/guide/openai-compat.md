@@ -41,6 +41,26 @@ value is rejected rather than clamped. `batch` never overrides the `n`
 clamp path: the two fields cannot be combined at all. Normalizing to one
 policy would break one of the two contracts and is not planned.
 
+## Images edits: single image, `n` must be 1
+
+`POST /v1/images/edits` accepts exactly one `image` part and at most one
+`mask` part. Inputs it cannot honor are named 400s in the OpenAI error
+envelope rather than silent ignores or overwrites:
+
+- A second `image` or `mask` part: 400 `duplicate_image_field`, message
+  ``second `image` part is not supported: single-image only`` (the field is
+  named in the message).
+- An array-style part name (`image[]`, `image[0]`, `mask[]`): 400
+  `array_image_field`, message
+  `` `image[0]` is not supported: use one `image` and optional one `mask` (single-image only)``
+  (the part name is named in the message).
+- `n` present and not exactly `1`: 400 `invalid_n`, message
+  ``n must be 1 or absent: single-image only, got `2` ``.
+
+`n=1` and an absent `n` behave exactly like the existing single-image path;
+`n > 1` is not supported. Every other unknown multipart field is still
+ignored, so client SDKs that add extras keep working.
+
 ## Speech: `response_format`
 
 `POST /v1/audio/speech` accepts `wav` (default), `pcm`, `flac` and `opus`.
