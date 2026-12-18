@@ -113,6 +113,38 @@ Box status unchanged (all unticked): boxes 1, 2 (partially proven — missing th
 resume-not-possible class assertion), 3 (unit-level only), 4 (no test), 5 need
 a gate run to tick.
 
+### Fixture follow-up 2026-12-18 (worker `dl-ux-fixtures`, no gates run)
+
+- (a) resume-not-possible: WRITTEN-UNRUN at the lowest HTTP-triggerable layer —
+  `unusable_resume_self_heals_without_resume_not_possible_class`
+  (`crates/server/tests/downloads.rs:1056`) reproduces the unusable-resume
+  condition (206 at wrong offset, the `RetryCold` producer in
+  `crates/server/src/downloads/resume.rs:121`) and asserts the download
+  self-heals to `done` with `failure_class: None`. The
+  `ResumeNotPossible` mapping itself (`fetch.rs:111`, `staged_tree.rs:463`) is
+  a defensive arm that is UNREACHABLE over the public path by construction:
+  `fetch_one`'s second (cold) attempt cannot produce `RetryCold` (its
+  `resume` input is always false), so no fixture can assert the variant
+  end-to-end without new product code; the precondition (mismatched 206) is
+  the closest triggerable condition and is what the fixture proves.
+- (b) ENOSPC: NOT-WRITTEN (missing seam). The write path
+  (`crates/server/src/downloads/fetch.rs:493-497`, `tokio::fs` File) has no
+  injectable error or fault hook, so no HTTP/manager fixture can surface
+  ENOSPC through `/v1/downloads`; an HTTP fixture needs a fault-injection
+  seam on the `.part` writer. Unit classification remains proven by
+  `enospc_classifies_as_disk_full_with_actionable_message`
+  (`crates/server/src/downloads/options/tests.rs:406`).
+- (c) refresh_outcome: WRITTEN-UNRUN —
+  `refresh_outcome_reports_queued_skipped_and_rescan_result`
+  (`crates/server/tests/downloads.rs:1389`) asserts `queued` after a fresh
+  commit, `skipped` for an already-present target, `mark_refresh(&Err)` →
+  `failed` + `refresh_error` with the committed file byte-identical,
+  `skipped` not rewritten, and `mark_refresh(&Ok)` → `succeeded`.
+
+Owed (fixture follow-up): cargo test --locked -p honkbox-server --test
+download_contract_http --test downloads (+ the unit target if touched); cargo
+fmt --all -- --check; scoped clippy.
+
 Owed gates (exact commands):
 
     cargo test --locked -p honkbox-server --test downloads --test download_options
