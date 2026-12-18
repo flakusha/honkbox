@@ -79,7 +79,6 @@ use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use honkbox_api_types::{
@@ -344,30 +343,13 @@ fn hf_meta(siblings: &[(&str, &str)]) -> serde_json::Value {
 }
 // ------------------------------------------------- provider-auth fixtures
 
-/// Guard for a scoped process-global `token_env` override: clears only the
-/// key this fixture owns on drop so parallel fixtures stay independent.
-struct TokenEnvGuard(&'static str);
-
-impl TokenEnvGuard {
-    fn set(name: &'static str, value: &str) -> Self {
-        downloads::DownloadManager::set_token_env_override(name, Some(value));
-        Self(name)
-    }
-}
-
-impl Drop for TokenEnvGuard {
-    fn drop(&mut self) {
-        downloads::DownloadManager::set_token_env_override(self.0, None);
-    }
-}
-
 /// Formatted `tracing` output captured for sentinel non-leak assertions.
 #[derive(Clone)]
-struct LogCapture {
+struct Cg2LogCapture {
     buffer: Arc<Mutex<Vec<u8>>>,
 }
 
-impl LogCapture {
+impl Cg2LogCapture {
     fn new() -> Self {
         Self {
             buffer: Arc::new(Mutex::new(Vec::new())),
@@ -384,7 +366,7 @@ impl LogCapture {
     }
 }
 
-impl std::io::Write for LogCapture {
+impl std::io::Write for Cg2LogCapture {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         self.buffer
             .lock()
@@ -398,7 +380,7 @@ impl std::io::Write for LogCapture {
     }
 }
 
-impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogCapture {
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Cg2LogCapture {
     type Writer = Self;
 
     fn make_writer(&'a self) -> Self::Writer {
@@ -501,7 +483,7 @@ fn github_release_metadata(asset_url: &str) -> MockResponse {
 }
 
 /// GitHub release-shaped download request for `repo`.
-fn github_request(repo: &str) -> DownloadRequest {
+fn github_request_for(repo: &str) -> DownloadRequest {
     let mut request = llm_request(String::new());
     request.url = None;
     request.repo = Some(repo.to_owned());
@@ -533,12 +515,12 @@ async fn assert_github_bearer(
     let dl = dl.with_download_defaults(
         None,
         None,
-        default_github_env.map(|env| env.to_owned()),
+        default_github_env.map(str::to_owned),
         None,
         None,
     );
     let mgr = Arc::new(dl);
-    let mut request = github_request("owner/repo");
+    let mut request = github_request_for("owner/repo");
     configure(&mut request);
     let accepted = mgr.enqueue(request).await.expect("enqueue");
     wait_state(&mgr, &accepted.id, |s| s == &DownloadStatus::Done).await;
@@ -1277,12 +1259,14 @@ async fn run_hf_arm(
         ));
         if req.path.contains("/resolve/") {
             MockResponse {
+                headers: Vec::new(),
                 status: 200,
                 body: gguf_bytes(b"arm-body"),
             }
         } else {
             let meta = serde_json::json!({"siblings": [{"rfilename": "m.gguf"}]});
             MockResponse {
+                headers: Vec::new(),
                 status: 200,
                 body: meta.to_string().into_bytes(),
             }
@@ -1535,17 +1519,20 @@ async fn gated_metadata_succeeds_with_token_and_fails_closed_anonymous() {
         ));
         if req.path.contains("/resolve/") {
             MockResponse {
+                headers: Vec::new(),
                 status: 200,
                 body: gguf_bytes(b"gated-body"),
             }
         } else if req.header("authorization") == Some("Bearer gate-token") {
             let meta = serde_json::json!({"siblings": [{"rfilename": "gated.gguf"}]});
             MockResponse {
+                headers: Vec::new(),
                 status: 200,
                 body: meta.to_string().into_bytes(),
             }
         } else {
             MockResponse {
+                headers: Vec::new(),
                 status: 401,
                 body: b"gated".to_vec(),
             }
@@ -1616,12 +1603,14 @@ async fn zero_provider_requests_before_first_user_action() {
         hits_out.fetch_add(1, Ordering::SeqCst);
         if req.path.contains("/resolve/") {
             MockResponse {
+                headers: Vec::new(),
                 status: 200,
                 body: gguf_bytes(b"crawl-body"),
             }
         } else {
             let meta = serde_json::json!({"siblings": [{"rfilename": "crawl.gguf"}]});
             MockResponse {
+                headers: Vec::new(),
                 status: 200,
                 body: meta.to_string().into_bytes(),
             }
@@ -1701,16 +1690,19 @@ fn github_fixture(gated: bool) -> GithubFixture {
         if req.path.contains("/releases/") {
             if gated && req.header("authorization").is_none() {
                 return MockResponse {
+                    headers: Vec::new(),
                     status: 401,
                     body: b"requires a credential".to_vec(),
                 };
             }
             MockResponse {
+                headers: Vec::new(),
                 status: 200,
                 body: metadata.clone().into_bytes(),
             }
         } else {
             MockResponse {
+                headers: Vec::new(),
                 status: 200,
                 body: ASSET.to_vec(),
             }
@@ -1893,6 +1885,9 @@ async fn provider_destination_root_keeps_the_provider_host() {
             Some("Bearer destination-root-token".to_owned()),
         ],
         "{seen:?}"
+    );
+    std::fs::remove_dir_all(&root).ok();
+}
 /// Acceptance box 1, arm 1: a per-request `token` VALUE outranks the
 /// per-request `token_env` env value and the operator default.
 #[tokio::test]
@@ -1983,7 +1978,7 @@ async fn sentinel_token_absent_from_dto_log_and_sidecar() {
         }
     });
 
-    let logs = LogCapture::new();
+    let logs = Cg2LogCapture::new();
     let subscriber = tracing_subscriber::fmt()
         .with_writer(logs.clone())
         .with_ansi(false)
@@ -1995,7 +1990,7 @@ async fn sentinel_token_absent_from_dto_log_and_sidecar() {
         .expect("download manager");
     downloads::DownloadManager::set_github_fixture_base(&mut dl, Some(server.base.clone()));
     let mgr = Arc::new(dl);
-    let mut request = github_request("owner/repo");
+    let mut request = github_request_for("owner/repo");
     request.token_env = Some(TOKEN_ENV.to_owned());
     let accepted = mgr.enqueue(request).await.expect("enqueue");
     let state = wait_state(&mgr, &accepted.id, |s| s == &DownloadStatus::Done).await;
@@ -2085,7 +2080,7 @@ async fn private_provider_metadata_needs_token_anonymous_is_default() {
     let mgr = Arc::new(dl);
 
     // Private metadata + asset succeed with the token.
-    let mut request = github_request("private/repo");
+    let mut request = github_request_for("private/repo");
     request.token = Some(PRIVATE_TOKEN.to_owned());
     let accepted = mgr
         .enqueue(request)
@@ -2111,7 +2106,7 @@ async fn private_provider_metadata_needs_token_anonymous_is_default() {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clear();
     let err = mgr
-        .enqueue(github_request("private/repo"))
+        .enqueue(github_request_for("private/repo"))
         .await
         .expect_err("anonymous gated metadata must be refused");
     assert!(
@@ -2139,7 +2134,7 @@ async fn private_provider_metadata_needs_token_anonymous_is_default() {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clear();
     let accepted = mgr
-        .enqueue(github_request("public/repo"))
+        .enqueue(github_request_for("public/repo"))
         .await
         .expect("anonymous public metadata succeeds");
     wait_state(&mgr, &accepted.id, |s| s == &DownloadStatus::Done).await;
