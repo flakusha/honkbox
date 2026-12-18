@@ -64,7 +64,7 @@ impl std::fmt::Debug for AttachedLlm {
 fn loopback_base(base: &str) -> Result<String, String> {
     let parsed =
         reqwest::Url::parse(base).map_err(|err| format!("invalid llama-server URL: {err}"))?;
-    let loopback = matches!(parsed.host_str(), Some("127.0.0.1" | "localhost" | "::1"));
+    let loopback = matches!(parsed.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"));
     if parsed.scheme() != "http"
         || !loopback
         || !parsed.username().is_empty()
