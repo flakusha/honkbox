@@ -166,6 +166,7 @@ fn request() -> DownloadRequest {
         token_env: None,
         token: None,
         expected_sha256: None,
+        hf_kind: None,
         dry_run: None,
         resume: None,
     }
