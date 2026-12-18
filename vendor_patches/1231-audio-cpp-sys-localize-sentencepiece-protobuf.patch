@@ -1,0 +1,67 @@
+# Layer: F1 (plumbing — build.rs localize audio.cpp sentencepiece/protobuf-lite, zero C++ source edit)
+# Upstream-PR: none (honkbox multi-vendor static-link isolation)
+# Provenance: honkbox, extends 1230-audio-cpp-sys-localize-ggml.patch
+#   libsentencepiece.a embeds sentencepiece's vendored protobuf-lite
+#   (external/sentencepiece/third_party/protobuf-lite/{wire_format_lite,coded_stream,...}.cc).
+#   Its strong globals duplicate ONNX Runtime's protobuf-lite objects inside
+#   libonnxruntime.a at the final honkbox-server link. The two copies are NOT
+#   identical: different protobuf-lite versions (symbol sets/sizes differ, e.g.
+#   ORT-only *_SIZE helpers with packed-tag-size signatures, audio-only
+#   ReadPackedEnumPreserveUnknowns), so `-Wl,--allow-multiple-definition`
+#   (first definition wins) is unsafe. Fix mirrors 1230: also fold
+#   libsentencepiece.a into the ld -r blob and localize its strong globals
+#   (engine_runtime references only 3 sentencepiece symbols, all resolved
+#   inside the blob before localization). Remove sentencepiece from the
+#   separately-linked `rest` set. Linux/binutils only, same gate as 1230.
+# KLD: n/a — link-time symbol isolation only, no numeric surface.
+--- a/vendor/audio-cpp-sys-0.9.0/build.rs
++++ b/vendor/audio-cpp-sys-0.9.0/build.rs
+@@ -1312,11 +1312,19 @@
+         // Blocker B fix: compile capi.cpp to object(s) and merge into the same
+         // ld -r blob as engine_runtime+ggml so capi's engine:: references
+         // resolve inside the blob; only audiocpp_* FFI globals stay exported.
++        // libsentencepiece.a is folded in too: it embeds sentencepiece's own
++        // protobuf-lite (third_party/protobuf-lite/*.cc), whose strong globals
++        // otherwise duplicate ONNX Runtime's protobuf-lite at final link
++        // (different protobuf-lite version — first-wins is not safe).
+         let capi_objs = compile_capi_shim_objects(&manifest_dir, &src_dir, &build_dir, &os);
+         localize_audio_ggml(&search_dirs, &out_dir, &capi_objs);
+         let rest: Vec<String> = lib_names
+             .iter()
+-            .filter(|n| n.as_str() != "engine_runtime" && !n.contains("ggml"))
++            .filter(|n| {
++                n.as_str() != "engine_runtime"
++                    && !n.contains("ggml")
++                    && !n.contains("sentencepiece")
++            })
+             .cloned()
+             .collect();
+         if !rest.is_empty() {
+@@ -1365,10 +1373,12 @@
+ }
+ 
+ // honkbox vendor patch: audio.cpp and llama.cpp each build their own,
+-// ABI-incompatible ggml. Fold engine_runtime+ggml+capi objects into one
+-// relocatable object, localize strong globals except the Rust FFI surface;
+-// weak/COMDAT globals stay global. Mirrors 0007-localize-sd-ggml.patch /
+-// 2000-localize-whisper-ggml.patch. Linux/binutils only.
++// ABI-incompatible ggml. Fold engine_runtime+ggml+sentencepiece+capi objects
++// into one relocatable object, localize strong globals except the Rust FFI
++// surface; weak/COMDAT globals stay global. Mirrors 0007-localize-sd-ggml.patch /
++// 2000-localize-whisper-ggml.patch. Linux/binutils only. sentencepiece is
++// folded in because its embedded protobuf-lite strong globals duplicate ONNX
++// Runtime's (different version) at final link.
+ #[cfg(target_os = "linux")]
+ fn localize_audio_ggml(search_dirs: &[PathBuf], out: &Path, capi_objs: &[PathBuf]) {
+     use std::process::Command;
+@@ -1386,7 +1396,9 @@
+                 }
+             } else if path.extension().and_then(|e| e.to_str()) == Some("a") {
+                 let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+-                let is_target = name == "libengine_runtime.a" || name.contains("ggml");
++                let is_target = name == "libengine_runtime.a"
++                    || name == "libsentencepiece.a"
++                    || name.contains("ggml");
+                 if is_target && !path.components().any(|c| c.as_os_str() == "CMakeFiles")
+                     && seen.insert(path.clone())
+                 {

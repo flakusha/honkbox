@@ -106,7 +106,7 @@ name = "audio-cpp-sys"
 version = "0.9.0"
 sha256 = "638ae5556095ba8d044aa4b8234e2e3f1d0addbe1069be2974574bfa8f81401f"
 dir = "audio-cpp-sys-0.9.0"
-patches = ["1200-audio-cpp-sys-lib-source-selector.patch", "1210-audio-cpp-cmake-guard-tests.patch", "1220-audio-cpp-sys-rename-ggml-comdat.patch", "1230-audio-cpp-sys-localize-ggml.patch"]
+patches = ["1200-audio-cpp-sys-lib-source-selector.patch", "1210-audio-cpp-cmake-guard-tests.patch", "1220-audio-cpp-sys-rename-ggml-comdat.patch", "1230-audio-cpp-sys-localize-ggml.patch", "1231-audio-cpp-sys-localize-sentencepiece-protobuf.patch"]
 # whisper-rs-sys 0.15.0: the crates.io tarball ships whisper.cpp inline; vendored
 # so its build.rs can localize ggml globals that otherwise duplicate llama.cpp's.
 [[vendor.crate]]

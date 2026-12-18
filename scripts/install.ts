@@ -411,14 +411,6 @@ export async function buildServer(
     buildEnv.RUSTFLAGS = base ? `${base} ${flag}` : flag;
   }
 
-  if (BUILD_PROFILES[profile].features.includes("release") && process.platform === "linux") {
-    // Fat LTO bundles protobuf-lite objects from both audio-cpp-sys and the
-    // static ONNX Runtime into the final link (duplicate symbols); the
-    // linker keeps the first definition. See .tmp/intercom/lto-commit-ort.md.
-    const base = buildEnv.RUSTFLAGS?.trim();
-    const flag = "-Clink-arg=-Wl,--allow-multiple-definition";
-    buildEnv.RUSTFLAGS = base ? `${base} ${flag}` : flag;
-  }
   await run(withOrtLinkSource(profile, env, cargoArgs), root, buildEnv);
 }
 
