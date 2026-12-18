@@ -6,7 +6,7 @@ Priority: P1
 Epic: epic-comfyui-managed-runtime
 Owner: unassigned
 Acceptance: `cargo test --locked -p honkbox-server --test comfy_workflows` exits 0 with the error-body contract made explicit (see Decision needed below); no other test in the suite changes result.
-Verification: `cargo test --locked -p honkbox-server --test comfy_workflows`
+Verification: `CARGO_TARGET_DIR=/tmp/cargo-honkbox cargo test --locked -p honkbox-server --features no-vulkan-tests --test comfy_workflows`
 Links: `crates/server/src/routes/apps/support.rs`, `crates/server/src/routes/openai_constraints.rs`, `crates/server/src/routes/apps/workflow_run.rs`, `crates/server/tests/comfy_workflows.rs`
 Resources: none; existing fake-ComfyUI fixtures only
 
@@ -104,10 +104,14 @@ Not ambiguous, so no Option B consideration applies.
       `video_without_container_magic_never_publishes`, and the slot-type
       rejection cases in the third assertion's loop).
       Observed 2026-12-18 on `fix/comfy-envelope-2026-12-18`: exit 0,
-      720 passed / 0 failed / 2 ignored (run with `--features
-      no-vulkan-tests`, the feature the `[[test]]` target requires; the
-      featureless invocation errors at the cargo layer with a suite that
-      still carries the stale assertions: 717 passed / 3 failed).
+      720 passed / 0 failed / 2 ignored. The `[[test]] comfy_workflows`
+      target requires `--features no-vulkan-tests`
+      (`crates/server/Cargo.toml:31`), so the feature-enabled command is the
+      real Verification. The 717 passed / 3 failed figure is the pre-fix
+      baseline, run on the master checkout at `f0eaeef8` before this
+      branch's edits: the featureless cargo invocation there errors at the
+      cargo layer (`requires the features: no-vulkan-tests`) without
+      running assertions.
 - [x] No other test's result changes; the diff is confined to
       `crates/server/tests/comfy_workflows.rs` (a shared `error_envelope`
       helper plus the three assertions), no production code touched.
