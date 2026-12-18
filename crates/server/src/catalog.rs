@@ -31,8 +31,9 @@ pub(crate) mod license_gate;
 pub(crate) mod licenses;
 // Fixture-licence allowlist (TASK-fixture-license-allowlist): declared next
 // to `licenses` so the existing gate and the fixture harness reach it
-// through the catalog module. Only tests consume it until OD-16 names the
-// corpus sources, hence the dead-code allowance.
+// through the catalog module. The catalog scan consults its allowlist in
+// `build_with_allowlist`; loading records/files stays test-only until an
+// admitted-source list exists (OD-16), hence the dead-code allowance.
 #[allow(dead_code)]
 #[path = "license_allowlist.rs"]
 pub(crate) mod license_allowlist;
@@ -171,8 +172,22 @@ fn file_name_of(path: &str) -> &str {
 /// fields omitted).
 #[must_use]
 pub fn build(snapshot: &ModelCatalog, budget: Option<u64>) -> CatalogList {
+    build_with_allowlist(snapshot, budget, None)
+}
+
+/// [`build`] consulting `allowlist` when supplied: only manifest rows whose
+/// licence id it admits are listed (an empty allowlist admits nothing - fail
+/// closed). Production passes `None` until an allowlist source exists
+/// (OD-16); the admission policy lives in [`license_allowlist`].
+#[must_use]
+pub(crate) fn build_with_allowlist(
+    snapshot: &ModelCatalog,
+    budget: Option<u64>,
+    allowlist: Option<&license_allowlist::LicenseAllowlist>,
+) -> CatalogList {
     let mut data: Vec<CatalogEntry> = manifest()
         .iter()
+        .filter(|m| allowlist.is_none_or(|allowlist| allowlist.is_admitted(&m.license)))
         .map(|m| {
             let local = snapshot
                 .data
@@ -224,7 +239,6 @@ pub fn build(snapshot: &ModelCatalog, budget: Option<u64>) -> CatalogList {
         data,
     }
 }
-
 #[cfg(test)]
 #[path = "catalog/tests.rs"]
 mod tests;

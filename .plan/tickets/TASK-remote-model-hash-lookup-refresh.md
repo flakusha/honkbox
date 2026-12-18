@@ -65,6 +65,16 @@ Local files may exist without enough provenance to connect them to a known upstr
 - InvokeAI model manager/probe patterns (inventory reconciliation inspiration): https://github.com/invoke-ai/InvokeAI/blob/main/invokeai/app/api/routers/model_manager.py, https://github.com/invoke-ai/InvokeAI/blob/main/invokeai/backend/model_manager/search.py, https://github.com/invoke-ai/InvokeAI/blob/main/invokeai/backend/model_manager/metadata/metadata_base.py
 - Open Model DB (lightweight metadata-source inspiration): https://openmodeldb.info/
 
+
+## Verified (2026-12-18, tree/lane-codegen2-2026-12-18)
+
+- Planner taxonomy/seam: `crates/registry/src/refresh.rs:43-56` (`LookupOutcome` found/not_found/rate_limited/unavailable/ambiguous), `:58-66` (`HashLookup`), `:129-148` (`SlugRefresh`/`RefreshReport` structured report).
+- Conservative merge: `refresh.rs:164-182` (`merge_found` never overwrites an established `repo_id`, never invents revision/license); `:188-218` (`merge_remote_fields` fills only `None` slots when the digest agrees, so enrichment survives rescans).
+- Manual and bounded: `refresh.rs:226-301` - missing/invalid digest is skipped before any lookup (`:252-255`), and the consecutive rate-limit/unavailable threshold aborts the batch (`:279-291`).
+- HF adapter and route: `crates/server/src/routes/provenance_refresh.rs:37-49` (documented repository-tree API only), `:70-76` (hintless digest -> `Unavailable`, no crawl), `:147-234` (load/scope/plan/upsert persisted provenance, loud 500 on persistence failure), `:251-283` (admin-gated `POST /v1/catalog/provenance/refresh`, blocking work on `spawn_blocking`).
+- DTO regen is present: `packages/web-ui/src/gen/api-types.ts:1854-1891` and `packages/web-ui/src/gen/openapi.json:13548-13623` carry `ProvenanceRefreshRequest/Outcome/SlugResult/Report` (the "regen owed" gate is stale).
+
+Not rerun in this sweep: `bun run test:registry`, `bun run test:server`, `bun run codegen:check` (no cargo/bun in this lane). Focused gates recorded at implementation: registry `refresh` 8 passed, server `provenance_refresh` 6 passed per binary.
 ## Verified (2026-12-18, lane feat/dev-items-6-2026-12-18)
 
 Focused gates re-run in the shared lane worktree (`CARGO_TARGET_DIR=/tmp/cargo-honkbox`, `--locked`):

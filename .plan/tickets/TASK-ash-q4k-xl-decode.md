@@ -56,6 +56,18 @@ clippy clean apart from the pre-existing `device.rs:273` /
 `pipeline_cache.rs:171` clippy-1.100 findings, `cargo fmt --all --check` 0,
 `docs:check` 0.
 
+
+## Verified (2026-12-18, tree/lane-codegen2-2026-12-18)
+
+Code-read only (no cargo in this sweep).
+
+- Geometry: `crates/ash-backend/src/q4k_xl_stub.rs:19-24` dtype 13, 256 values and 176 bytes per block.
+- Validation before allocation: `crates/ash-backend/src/q4k_xl_stub.rs:31-62` refuses zero/non-multiple counts (`:32-36`), `checked_mul` overflow (`:38-40`), any length other than exactly 176 bytes per block (`:41-46`), and non-finite `d`/`dmin` with distinct per-block named messages (`:47-60`); `:65-69` reserves only after `validate`.
+- Hand-computed block: `crates/ash-backend/src/q4k_xl_stub/tests.rs:22-91` builds the block by field offsets, unpacks the reference independently (`:26-38`) and pins hand-computed spot values (`:69-90`), including `qh`-before-`qs` order.
+- Refusals: `crates/ash-backend/src/q4k_xl_stub/tests.rs:93-106` infinite scale and NaN min as `VkError::Device`; `:108-119` short, long and non-multiple payloads.
+- Stability and storage order: `crates/ash-backend/src/q4k_xl_stub/tests.rs:121-132` two blocks decode twice identically and the first block matches the single-block decode.
+
+Remaining gap: box 4 is a lane-process claim that a code read cannot verify, and the tree now also registers the module at `crates/ash-backend/src/lib.rs:314`; the ticket's own `## Ported (2026-12-09)` section records commit `5663631`. Left unticked rather than assumed.
 ## Verified (2026-12-18, lane feat/dev-items-6-2026-12-18)
 
 - `cargo test --locked -p honkbox-ash-backend --features ash-compute q4k_xl`: EXIT 0 (4 passed / 529 filtered) in the shared lane worktree (`CARGO_TARGET_DIR=/tmp/cargo-honkbox`).

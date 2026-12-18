@@ -5,6 +5,7 @@
 
 <!-- markdownlint-disable MD013 MD034 -->
 
+// hint: Logic changed on both sides. Requires understanding intent of each change.
 Status: in-progress (module wired into the server crate; the ticket's listed verification commands are outstanding)
 Priority: P1
 Epic: epic-model-feedback
@@ -64,6 +65,42 @@ mechanism ships, the list does not, until that is answered.
   nothing; every fixture record carries source URL + licence id + attribution; the NC fixture is refused by
   `catalog::license_gate::check` with code `model_license_non_commercial`.
 
+
+## Scope boundaries (honest):
+
+- **Wired through `catalog.rs`** (`tree/lane-codegen2-2026-12-18`, 2026-12-18): `main.rs` and `routes.rs` stay
+  untouched. `catalog.rs` declares `#[path = "license_allowlist.rs"] pub(crate) mod license_allowlist;` next to
+  `mod licenses;`, and the catalog scan consults it in `build_with_allowlist` (`build` passes `None` until a
+  runtime allowlist source exists). The record/file-loading half keeps a narrow `#[allow(dead_code)]` until
+  OD-16 admits sources; `crates/server/tests/license_allowlist.rs` reaches the module through `catalog` now,
+  not a second `#[path]` include.
+- The NC fixture record names a `https://example.invalid/…` source URL: the corpus does not exist, so no real
+  source is invented. No admitted licence id is listed for the same reason (OD-16 open).
+- No api-types change, no new dependency, no `Cargo.toml` / `Cargo.lock` edit.
+
+
+## Verified (2026-12-18, tree/lane-codegen2-2026-12-18)
+
+- `crates/server/src/catalog.rs:32-37` declares `#[path = "license_allowlist.rs"] pub(crate) mod
+  license_allowlist;` next to `mod licenses;` (narrow `#[allow(dead_code)]` covers only the record/file
+  loading half that has no bin-side caller until an admitted-source list exists, OD-16).
+- `crates/server/src/catalog.rs:172-188` is the consultation point in the catalog scan: `build` delegates to
+  `build_with_allowlist(snapshot, budget, None)`, and a supplied allowlist filters manifest rows by
+  `LicenseAllowlist::is_admitted(m.license)` (empty list admits nothing - fail closed).
+- `crates/server/tests/license_allowlist.rs:124-161` `catalog_scan_consults_the_allowlist`: the checked-in
+  empty allowlist admits no catalog row, one admitted licence id keeps exactly the rows carrying it, and
+  `None` is exactly the plain `build`. `:9-14` reaches the module through `catalog` (the duplicate `#[path]`
+  include is gone), so the declaration is proven by the test target.
+- Gate: `CARGO_TARGET_DIR=/tmp/cargo-honkbox cargo test --locked -p honkbox-server --test license_allowlist`
+  EXIT 0 - rtk summary `cargo test: 13 passed (1 suite, 0.00s)` (the raw `test result:` line is compressed by
+  the rtk wrapper; 13 = the 4 contract tests + the 9 transitive `catalog::tests` cases).
+- Gate: `CARGO_TARGET_DIR=/tmp/cargo-honkbox cargo check --locked -p honkbox-server --no-default-features`
+  EXIT 0 - `cargo check: 0 errors, 29 warnings (16 crates)`, all pre-existing vendor/bindgen/ts-rs noise.
+- Gate: `cargo fmt --manifest-path tree/lane-codegen2-2026-12-18/Cargo.toml --all -- --check` EXIT 0.
+- Not claimed: no runtime allowlist source exists yet, so production passes `None` and the admission policy
+  becomes effective only once OD-16 admits sources and a config/file source is wired. The NC refusal itself
+  was already proven by `nc_fixture_is_refused_by_the_existing_gate`.
+// hint: Structural and logic conflict. Both design and behavior differ.
 ## Scope boundaries (honest)
 
 - **Wired through `catalog.rs` only.** `crates/server/src/catalog.rs` now declares

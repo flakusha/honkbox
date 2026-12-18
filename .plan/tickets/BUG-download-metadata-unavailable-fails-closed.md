@@ -63,6 +63,16 @@ Focused gates (worktree, `CARGO_TARGET_DIR=/tmp/cargo-honkbox-fixes`):
 
 Not run here: `bun run test:server`, `bun run codegen:check`, `bun run check` (full gates).
 
+
+## Verified (2026-12-18, tree/lane-codegen2-2026-12-18)
+
+- Metadata unavailable fails closed: `crates/server/src/downloads/manager.rs:1781-1796` returns `EnqueueError::Metadata` for a transport error, a non-success HTTP status and an undecodable body; the single-file enqueue propagates it with `?` at `:720-727`, and the tree listing at `:1291-1308`. The class renders as "source metadata unavailable (plan refused)" (`crates/server/src/downloads/state.rs:123-125,200-202`).
+- Metadata available with no digest is distinct: `manager.rs:1797-1808` returns `Ok(None)` - "Metadata is available; it simply publishes nothing for this file" - and the caller proceeds only in the existing `digest_source: None` vocabulary (`:728-740`).
+- One LFS reader: `crates/server/src/downloads/adapters.rs:479-489` (`hf_lfs_digest`: `lfs.sha256` then `lfs.oid`), used by the single-file path (`manager.rs:1810`) and the tree path (`manager.rs:1320`); `filter_tree` carries it into the component (`adapters.rs:663-667`), so a published digest no longer lands as `NotRequested` (`NotRequested` remains only for plans with no pin at all: `manager.rs:969-977,1093-1097`).
+- Fixtures: `crates/server/tests/download_contract_http.rs:761-780` (metadata `500` -> `EnqueueError::Metadata`), `:786-` (no digest -> unverified proceed), `:824-` (tree component that publishes only `lfs.oid` carries that digest).
+- OD-02 untouched: no refusal-or-badge rule was added; the no-digest path proceeds as before. Xet `xetHash` stays an open question (Outcome above), not a passing criterion.
+
+Not rerun in this sweep: `bun run test:server`, `bun run codegen:check`, `bun run check`; the focused gates recorded in the Outcome are from the implementing lane.
 ## Verified (2026-12-18, lane feat/dev-items-6-2026-12-18)
 
 Focused gate re-run in the shared lane worktree (`CARGO_TARGET_DIR=/tmp/cargo-honkbox`, `--locked`):

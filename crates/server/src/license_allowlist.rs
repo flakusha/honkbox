@@ -7,7 +7,9 @@
 //!
 //! Wiring: declared by `catalog.rs` next to `licenses`, so the server crate
 //! and every `#[path]` harness that includes the catalog compile it once.
-//! Fixture admission reuses the existing `crate::catalog::license_gate`
+//! The catalog scan consults the allowlist in `catalog::build_with_allowlist`
+//! (production passes none until an allowlist source exists - OD-16), and
+//! fixture admission reuses the existing `crate::catalog::license_gate`
 //! refusal codes.
 
 use std::fmt;

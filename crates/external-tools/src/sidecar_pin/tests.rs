@@ -10,7 +10,11 @@ use super::*;
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
 /// A tiny fake executable in a fresh temp dir; returns its path.
+///
+/// Every call gets a unique path (counter suffix) even for an identical body:
+/// callers may rewrite their file, and tests run in parallel.
 fn fake_binary(body: &str) -> PathBuf {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
     let dir = honkbox_residency::bucket_dir("external-tools-tests")
         .expect("tmp bucket")
         .join(format!("sidecar-pin-test-{}", std::process::id()));

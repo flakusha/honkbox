@@ -24,6 +24,15 @@ The Blender asset recipe is the single owner of stage execution. Correct the ope
 - [x] Fake-`bpy` regression proves the correct operator call and hard-fails when the operator is absent.
 - [x] Targeted external-tools tests and formatting pass without requiring a live Blender install.
 
+
+## Verified (2026-12-18, tree/lane-codegen2-2026-12-18)
+
+- Operator contract: `crates/external-tools/src/blender_asset.py:269` (`operator = bpy.ops.object.quadriflow_remesh`), `:275` (`operator(target_faces=int(op.get("target_faces", 1000)))` - only `target_faces`). Harness `crates/external-tools/tests/blender_quadriflow.rs:90` asserts `calls == [{"target_faces": target}]` and `:94-95` asserts no `seed`/`mode`.
+- Hard failure, never a warning: `blender_asset.py:270-273` (missing operator), `:274-277` (exception), `:278-279` (`None` result), `:280-281` (non-`FINISHED`); the runner writes a failed-stage result and re-raises (`:513-525`), so nothing downgrades it.
+- Fake-`bpy` regression: harness `blender_quadriflow.rs:33-96`, runner `:99-137`. Executed directly here with python3: all six modes (`success default missing raises cancelled none`) exit 0, including the absent-operator hard-fail.
+- Tests + formatting without Blender: the six-mode harness run passes against a stubbed `bpy` (no Blender install); `rustfmt --edition 2024 --check crates/external-tools/tests/blender_quadriflow.rs` EXIT 0.
+
+Caveat: the cargo test wrapper itself was not invoked in this sweep (no cargo in this lane); its embedded harness was run verbatim, and the codegen wave previously recorded this test green.
 ## Verified (2026-12-18)
 
 - `cargo test --locked -p honkbox-external-tools --test blender_quadriflow` — EXIT 0 (1 passed; fake-`bpy` harness covers success/default/missing/raises/cancelled/none, no live Blender).

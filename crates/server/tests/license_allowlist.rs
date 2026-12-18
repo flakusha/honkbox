@@ -7,7 +7,8 @@
 //! here; the code handles the empty case (an empty list admits nothing).
 //!
 //! The allowlist module is declared by `catalog.rs` (included here by
-//! `#[path]`), so it is compiled once, through the catalog module.
+//! `#[path]`), so it is compiled once, through the catalog module, which
+//! declares it next to `mod licenses;` and consults it during the catalog scan.
 
 #[allow(dead_code)]
 #[path = "../src/catalog.rs"]
@@ -119,4 +120,43 @@ fn nc_fixture_is_refused_by_the_existing_gate() {
     .expect_err("an NC fixture is refused");
     assert_eq!(refusal.code(), "model_license_non_commercial");
     assert!(matches!(refusal, LicenseRefusal::NonCommercial { .. }));
+}
+
+#[test]
+fn catalog_scan_consults_the_allowlist() {
+    let snapshot = honkbox_api_types::ModelCatalog {
+        object: "list".to_owned(),
+        data: Vec::new(),
+    };
+    let empty = LicenseAllowlist::load(&fixtures_dir().join("allowlist.json"))
+        .expect("allowlist file exists and parses");
+    // Fail closed: nothing is admitted, so no catalog row is scanned in.
+    assert!(
+        catalog::build_with_allowlist(&snapshot, None, Some(&empty))
+            .data
+            .is_empty(),
+        "an empty allowlist admits no catalog entry"
+    );
+    // One admitted licence id keeps exactly the rows that carry it.
+    let admitted = catalog::manifest()
+        .iter()
+        .find(|row| row.license == "apache-2.0")
+        .expect("the manifest has an apache-2.0 row")
+        .license
+        .clone();
+    let allowlist = LicenseAllowlist {
+        admitted_license_ids: vec![admitted.clone()],
+        use_constraints: Vec::new(),
+    };
+    let list = catalog::build_with_allowlist(&snapshot, None, Some(&allowlist));
+    assert!(!list.data.is_empty(), "the admitted licence keeps its rows");
+    assert!(
+        list.data.iter().all(|entry| entry.license == admitted),
+        "only admitted licences are listed"
+    );
+    // No allowlist: the scan is exactly the plain build.
+    assert_eq!(
+        catalog::build_with_allowlist(&snapshot, None, None),
+        catalog::build(&snapshot, None)
+    );
 }

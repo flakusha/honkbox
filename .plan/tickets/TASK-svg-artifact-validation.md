@@ -59,6 +59,19 @@ Both remaining boxes closed in the shared lane worktree, WRITTEN UNVERIFIED (no 
 - New `crates/server/tests/svg_resolution.rs`: two HTTP-layer fixtures (deterministic 64x48 output + byte-identical replay; bundle carries `source.svg` + matching `ops.json svg.sha256`), written NOT run.
 - Owed gates (not run here): `cargo test --locked -p honkbox-api-types`, `cargo test --locked -p honkbox-server --test svg_resolution --test svg_rejections --test svg_safety --test image_ops --test jobs`, `cargo clippy --locked -p honkbox-api-types -p honkbox-server --all-targets -- -D warnings` (note: `write_ops_bundle_with_masters` cognitive-complexity counter rose +3).
 
+
+## Verified (2026-12-18, tree/lane-codegen2-2026-12-18)
+
+- `resolution` DTO: `crates/api-types/src/api/images.rs:520-525` (`pub struct ImageOpResolution { width, height }`) and `:592` (`pub resolution: Option<ImageOpResolution>`) - "Optional rasterization resolution for a vector (`svg`) input".
+- Exact render size, deterministic: `crates/server/src/svg.rs:162-213` - `:173` `resolution.unwrap_or((document.width, document.height))`, `:198-206` scale from the natural viewport at render time ("same source and resolution are byte-identical"), `:174-180` an over-budget resolution is still the named `RasterTooLarge`.
+- Named 400: `crates/server/src/routes/image_ops_exec.rs:296-310` maps every `SvgError` to code `invalid_image_op_inputs` ("cannot rasterize svg: {e}"); `:495-500` clamps each edge to `IMAGE_OP_MAX_EDGE`.
+- Threading and bundle: `crates/server/src/routes/image_ops_settle.rs:279-282` (first admitted svg bytes), `:318-323` (`resolution: req.resolution` into `OutputSpec`), `:418-426` (svg source into the writer); `crates/server/src/jobs.rs:1224` (`svg_source`), `:1260-1266` (sha256/bytes sidecar), `:1293` (`svg` in `ops.json`), `:1322-1324` (`source.svg` written), `:1349` (`manifest.json` last).
+- Rejection pins: `crates/server/tests/svg_rejections.rs:182-221` (script, event handler, external href, DOCTYPE, oversized; each asserts `error.code == invalid_image_op_inputs` at `:173`); `crates/server/tests/svg_safety.rs` corpus; `crates/server/tests/svg_resolution.rs:205-271` (exact 64x48 replay + bundle `source.svg`/`ops.json` hash).
+
+Remaining gap (status stays `in-progress`):
+
+- No explicit nesting-depth cap: `SvgLimits` (`crates/server/src/svg.rs:41-48`) has only `max_source_bytes` / `max_elements` / `max_pixels`; `scan` tracks `depth` only for well-formedness (`:286,294,339,348`) and never rejects on depth (bounded only transitively by `max_elements`). The Change bullet "Cap element count, nesting depth, and decoded byte size" is therefore not fully met.
+- The `svg_resolution` / `svg_rejections` binaries were not executed in this sweep (no cargo in this lane); the last execution evidence is the 2026-12-13 `svg_rejections` run above.
 ## Verified (2026-12-18, lane feat/dev-items-6-2026-12-18)
 
 Focused gates re-run in the shared lane worktree (`CARGO_TARGET_DIR=/tmp/cargo-honkbox`, `--locked`):

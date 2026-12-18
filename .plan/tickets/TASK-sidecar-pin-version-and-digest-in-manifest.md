@@ -99,6 +99,27 @@ blender_jobs` and `bun run test:server` confirm green on the merged tree. No
 `BlenderJobCompletion` DTO change was needed: the manifests' new fields are
 additive and serde-skipped when absent.
 
+## Verified (2026-12-18, tree/lane-codegen2-2026-12-18)
+
+Pre-existing flaky `sidecar_pin` test race fixed in
+`crates/external-tools/src/sidecar_pin/tests.rs` (no `sidecar_pin.rs` change):
+`fake_binary` (:14-28) named files by `sha_fingerprint(body)` alone, so
+`a_real_file_yields_its_own_sha256_and_the_contract_class` (:42) and
+`flipping_one_byte_changes_the_digest` (:66, rewriting the file at :70)
+shared one path and raced under parallel execution. Each call now appends a
+process-wide `AtomicU64` counter (:6, :15, :20-24), keeping the fingerprint.
+No assertion weakened, no test removed or ignored, no global lock.
+
+Gates (shared `CARGO_TARGET_DIR=/tmp/cargo-honkbox`):
+
+- `cargo test --locked -p honkbox-external-tools sidecar_pin` x3 - exit 0 each; `test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 244 filtered out` (plus the two 0-test integration binaries).
+- `cargo fmt --all -- --check` - exit 0.
+
+Remaining gap (broader than this race; status left `in-progress`): the
+ticket verification still owes `cargo test --locked -p honkbox-server --test
+blender_jobs` and `bun run test:server` green on the merged tree, as recorded
+in the 2026-12-14 block.
+
 ## Non-goals
 
 - No new external tool, no installer or package manager, no pinned version for a research-only candidate.

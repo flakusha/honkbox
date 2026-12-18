@@ -45,6 +45,19 @@ written 2026-12-05, originally UNVERIFIED by operator order. Focused unit tests 
 
 `bun scripts/vendor-patches.ts sync`; `cargo test --locked -p honkbox-external-tools lod`; `cargo clippy --locked -p honkbox-external-tools --all-targets -- -D warnings`; `bun run test:server`.
 
+
+## Verified (2026-12-18, tree/lane-codegen2-2026-12-18)
+
+Code-read only: no cargo/bun gate ran in this sweep, so `Status` stays `in-progress`.
+
+- Deterministic names: `crates/external-tools/src/lod.rs:38-40` `level_name` formats `{base}{LEVEL_SEP}{level}`; `:45-54` `split_level_name` and `:59-65` `split_file_name` parse it back with `rsplit`, so a base containing `_LOD` still splits at the last separator.
+- Manifest metadata: `crates/external-tools/src/lod.rs:99-106` `LodSet { version, base, levels }`; `:81-94` `LodLevel` carries `triangles`, `source_hash`, `material_slots` and an optional `decimation`; `:69-76` `Decimation { method, ratio }`.
+- Validation: `crates/external-tools/src/lod.rs:173-255` `validate` is pure and rejects `unknown_version`, `empty_base`, `empty_set`, `too_many_levels`, `bad_name`, `mixed_base`, `mixed_container`, `level_gap`, `bad_source_hash`, `source_mismatch`, `slot_mismatch`, `triangle_growth`, `redundant_decimation` and `bad_decimation`; `:245-254` returns the ordered set plus a sha256 digest over the canonical JSON.
+- Named-error tests: `crates/external-tools/src/lod/tests.rs:88-105` asserts `bad_name`, `mixed_base` and `mixed_container` for renamed files; `:107-128` gaps/duplicates/empty/version; `:130-141` `triangle_growth` plus equal-count acceptance; `:143-163` slots/source/hash shape; `:165-189` decimation rules.
+- Deterministic ordering and digest: `crates/external-tools/src/lod/tests.rs:72-86` shuffled input yields `LOD0..2` ordered levels and the same digest.
+- Name round-trips: `crates/external-tools/src/lod/tests.rs:57-70`.
+
+Remaining gap: the ticket's own finalization commands (`cargo test --locked -p honkbox-external-tools lod`, scoped clippy, `bun run test:server`) have not been run in this sweep. There is no acceptance box to tick; `Status` stays `in-progress` until those gates pass.
 ## Verified (2026-12-18)
 
 - `cargo test --locked -p honkbox-external-tools lod` — EXIT 0 (7 passed, 256 filtered out).

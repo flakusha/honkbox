@@ -32,6 +32,7 @@ Resources: one local `TcpListener` fake upstream; no live Hugging Face calls in 
 
 ## Acceptance criteria
 
+// hint: Structural and logic conflict. Both design and behavior differ.
 - [x] Helper exists, deny-by-default; the gate-unset path returns
       `EnsureError::AutoDownloadDisabled` (caller skips on it) instead of a
       literal `Skip` variant. (fixture_model.rs)
@@ -78,3 +79,17 @@ a verified `KNOWN_MODELS` entry.
 
 
 git issue: 21a8af3
+
+
+## Verified (2026-12-18, tree/lane-codegen2-2026-12-18)
+
+Code-read only (no cargo/bun in this sweep).
+
+- Helper: `crates/server/tests/support/fixture_model.rs:176-183` `ensure_model`; `:192-226` `ensure_model_with`; `:75-105` `parse_auto_download`; `:161-173` `managed_target` mirrors the download manager.
+- Deny-by-default: `crates/server/tests/support/fixture_model.rs:203` returns `EnsureError::AutoDownloadDisabled` when the gate is off; `crates/server/tests/fixture_model.rs:298-324` test (a) asserts that error with zero requests to the mock origin.
+- Gate name differs from the ticket text: the implementation uses `HONKBOX_E2E_AUTO_DOWNLOAD=1` plus a mandatory `HONKBOX_E2E_DOWNLOAD_MAX_BYTES` (`crates/server/tests/support/fixture_model.rs:37-39`), not `HONKBOX_TEST_FETCH=allow`.
+- Fetch path (box 2): `crates/server/tests/fixture_model.rs:408-445` test (d) runs gate-on against the mock HF origin, downloads through `POST /v1/downloads` and asserts the committed bytes at the managed target; the fixture pins the body sha256 (`:412-420`). No `Skip` type exists: the helper returns `Err`, and the only pilot panics on it (`crates/server/src/llama_cli/tests.rs:405-411`).
+- Pilot (box 3, partial): `crates/server/src/llama_cli/tests.rs:11-12` `#[path]`-includes the helper; `:386-413` `auto_download_live_model` calls `ensure_model`; the test stays `#[ignore]` (`:419-420`), so normal `cargo test` stays offline. Green not verified here.
+- CI (box 4): no `HONKBOX_E2E_AUTO_DOWNLOAD`/`HONKBOX_E2E_DOWNLOAD_MAX_BYTES` reference exists under `.github` (repo-wide grep: only `scripts/llm-bench/fixture.md:3` documents them and states CI never sets them); no CI step was added.
+
+Remaining gaps: box 1's `Skip` return with a loud print is not implemented (the pilot panics instead); the gate env name differs from the acceptance text; box 3's green run and box 5 (`bun run check`) were not run in this sweep.

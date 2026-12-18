@@ -1,5 +1,6 @@
 # TASK: Ash GGUF Q8_0 dequant and pooled embedding parity
 
+// hint: Structural change (rename/retype). Check callers of this entity.
 Status: in-progress
 Priority: high
 Epic: epic-ash-native-families
@@ -29,6 +30,7 @@ Resources: deterministic in-memory byte blocks and hand-computed vectors; no dev
 ## Acceptance criteria
 
 - [x] Q8_0 decode matches hand-computed vectors for every quant boundary and multiple blocks; non-finite scales and malformed payloads fail by name.
+// hint: Logic changed on both sides. Requires understanding intent of each change.
 - [ ] Reader layout admits dtype 8 with (32, 34) and rejects overflow/truncation before allocation.
 - [x] Pooling modes, masks and L2 normalisation match independent vectors, including the zero-vector policy.
 - [x] End-to-end fixture reaches the expected embedding vector without a device, real weights, download or new dependency.
@@ -40,6 +42,18 @@ Quantization/encoding; GPU dequant kernels; Q5_K, IQ or FP8 formats; real-checkp
 
 git issue: 21e3fe8
 
+
+## Verified (2026-12-18, tree/lane-codegen2-2026-12-18)
+
+Code-read only (no cargo in this sweep): each box is backed by the decoder, reader or test that owns it.
+
+- Decode and refusals: `crates/ash-backend/src/checkpoint/gguf_dequant.rs:390-406` `decode_q8_0` reads one F16 scale plus 32 signed quants per 34-byte block and returns a named non-finite-scale error at `:396-400`; `:55-91` validates dtype-8 geometry, block multiple and exact payload length with named errors before decoding.
+- Hand-computed vectors: `crates/ash-backend/src/checkpoint/gguf_dequant/tests.rs:94-111` expected values are written from `i % 5`, not produced by the decoder; `:114-120` decodes two blocks with different scales (0.5 and 2.0).
+- Malformed and non-finite refusals: `crates/ash-backend/src/checkpoint/gguf_dequant/tests.rs:122-128` covers non-multiple elements, a 33-byte payload and a NaN scale whose message contains `non-finite`.
+- Reader layout: `crates/ash-backend/src/checkpoint/gguf.rs:202` `8 => Some((32, 34)), // Q8_0`; `:544-554` rejects unsupported dtype, non-multiple element counts and `checked_mul` overflow; `:583-595` rejects tensor ranges past the file length before any allocation.
+- Pooling: `crates/ash-backend/src/embedding_pool.rs:9-16` `PoolMode::{Mean,Cls,Last}`; `:23-67` `pool_rows` with an explicit mask and shape errors; `:69-97` `l2_normalize`; `crates/ash-backend/src/embedding_pool/tests.rs:4-19` hand-computed mean/CLS/last, `:22-31` L2 plus the zero-vector policy, `:34-40` bad shapes.
+- End to end: `crates/ash-backend/src/checkpoint/gguf_dequant/tests.rs:132-142` decodes a Q8_0 block, pools with a mask and L2-normalises to `[0.5; 4]` with no device or model file.
+- No new surface: `embedding_pool` is referenced only under `crates/ash-backend/` (repo-wide grep outside that crate: no hits); the `q8_0` hits elsewhere are the pre-existing KV-cache quant setting, not this decoder. No route, DTO, availability flag or benchmark claim was added.
 ## Verified (2026-12-18, lane feat/dev-items-6-2026-12-18)
 
 - `cargo test --locked -p honkbox-ash-backend --features ash-compute gguf_dequant`: EXIT 0 (16 passed / 517 filtered) in the shared lane worktree (`CARGO_TARGET_DIR=/tmp/cargo-honkbox`); includes `gguf_dequant_q8_0_matches_hand_computed_values`, `gguf_dequant_q8_0_multiple_blocks_and_refusals` and the end-to-end `gguf_dequant_q8_0_feeds_pooled_embedding_reference`.
