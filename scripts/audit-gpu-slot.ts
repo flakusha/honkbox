@@ -51,7 +51,10 @@ const PIN = "x-job-id";
  */
 const PINNED_NO_SLOT: Record<string, string[]> = {
   "embeddings.rs": ["embeddings_model_refused_by_chat_completions"],
-  "models.rs": ["transcribe_validates_model_first"],
+  "models.rs": [
+    "transcribe_validates_model_first",
+    "chat_stream_prefix_layout_checksum_mismatch_is_409",
+  ],
   "audio.rs": ["synthesize_input_over_cap_is_rejected"],
   "blender_jobs.rs": [
     "the_request_shape_is_checked_before_the_store",

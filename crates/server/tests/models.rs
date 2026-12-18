@@ -819,6 +819,14 @@ async fn chat_stream_prefix_layout_checksum_mismatch_is_409() {
         )
         .await;
     let status = response.status;
+    // The checksum gate runs BEFORE the route registers a job or takes the
+    // GPU slot (resolution precedes admission): a gated 409
+    // carries no job-id header, so the request never reached the
+    // ledger and needs no slot lock (the GPU-slot audit requires that pin).
+    assert!(
+        response.headers.get("x-job-id").is_none(),
+        "a gated 409 must not reach the GPU slot"
+    );
     let body = response.text();
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert!(

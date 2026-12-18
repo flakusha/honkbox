@@ -109,17 +109,20 @@ fn f32_to_f16_bits(v: f32) -> u16 {
     let b = v.to_bits();
     let sign = ((b >> 16) & 0x8000) as u16;
     let mantissa = b & 0x007f_ffff;
-    let exp = ((b >> 23) & 0xff) as i32;
+    let exp = i32::try_from((b >> 23) & 0xff).expect("8-bit exponent fits i32");
     let new_exp = exp - 127 + 15;
     if new_exp <= 0 {
         sign
     } else if new_exp >= 31 {
         sign | 0x7c00
     } else {
-        sign | ((new_exp as u16) << 10) | ((mantissa >> 13) as u16)
+        sign | (u16::try_from(new_exp).expect("new_exp < 31 here") << 10)
+            | u16::try_from(mantissa >> 13).expect("7-bit mantissa slice fits u16")
     }
 }
 
+// The clamp to [-128, 127] before the i32 cast makes it exact.
+#[allow(clippy::cast_possible_truncation)]
 fn encode_q8_0_block(values: &[f32; 32]) -> [u8; 34] {
     let amax = values.iter().map(|v| v.abs()).fold(0.0f32, f32::max);
     let scale = amax / 127.0;
@@ -129,8 +132,9 @@ fn encode_q8_0_block(values: &[f32; 32]) -> [u8; 34] {
     out[0] = sb[0];
     out[1] = sb[1];
     for (i, &v) in values.iter().enumerate() {
-        let q = (v * inv).round().clamp(-128.0, 127.0) as i8;
-        out[2 + i] = q as u8;
+        let q = i8::try_from((v * inv).round().clamp(-128.0, 127.0) as i32)
+            .expect("clamped to i8 range");
+        out[2 + i] = q.cast_unsigned();
     }
     out
 }
@@ -143,9 +147,9 @@ fn encode_q8_0_file_layout(reference_inner_cols: &[f32], inner: usize, cols: usi
     for col in 0..cols {
         for block in 0..(inner / 32) {
             let mut vals = [0.0f32; 32];
-            for j in 0..32 {
+            for (j, val) in vals.iter_mut().enumerate() {
                 let i = block * 32 + j;
-                vals[j] = reference_inner_cols[i * cols + col];
+                *val = reference_inner_cols[i * cols + col];
             }
             bytes.extend_from_slice(&encode_q8_0_block(&vals));
         }
@@ -165,6 +169,9 @@ fn dequant_q8_0_file_to_reference(bytes: &[u8], inner: usize, cols: usize) -> Ve
     reference
 }
 
+// The relative error narrows f64 -> f32 for comparison against the f32
+// tolerance parameters; that narrowing is the assertion's intent.
+#[allow(clippy::cast_possible_truncation)]
 fn assert_close(actual: &[f32], expected: &[f32], rel_l2_max: f32, scaled_max_abs_max: f32) {
     assert_eq!(actual.len(), expected.len());
     let mut l2 = 0.0f64;
@@ -172,21 +179,21 @@ fn assert_close(actual: &[f32], expected: &[f32], rel_l2_max: f32, scaled_max_ab
     let mut max_abs = 0.0f32;
     let mut scale = 0.0f32;
     for (&a, &e) in actual.iter().zip(expected.iter()) {
-        let d = (a - e) as f64;
+        let d = f64::from(a - e);
         l2 += d * d;
-        ref_l2 += (e as f64) * (e as f64);
+        ref_l2 += f64::from(e) * f64::from(e);
         max_abs = max_abs.max((a - e).abs());
         scale = scale.max(e.abs());
     }
-    let rel_l2 = (l2.sqrt() / ref_l2.sqrt().max(1e-12)) as f32;
+    let rel_err = (l2.sqrt() / ref_l2.sqrt().max(1e-12)) as f32;
     let scaled_max_abs = max_abs / scale.max(1e-12);
     assert!(
-        rel_l2 <= rel_l2_max,
-        "rel_l2 {rel_l2} > {rel_l2_max} (scaled_max_abs {scaled_max_abs})"
+        rel_err <= rel_l2_max,
+        "rel_l2 {rel_err} > {rel_l2_max} (scaled_max_abs {scaled_max_abs})"
     );
     assert!(
         scaled_max_abs <= scaled_max_abs_max,
-        "scaled_max_abs {scaled_max_abs} > {scaled_max_abs_max} (rel_l2 {rel_l2})"
+        "scaled_max_abs {scaled_max_abs} > {scaled_max_abs_max} (rel_l2 {rel_err})"
     );
 }
 
@@ -210,6 +217,8 @@ fn cpu_matmul_ref(
     out
 }
 
+// Fixture indices are bounded by small moduli, exact in f32.
+#[allow(clippy::cast_precision_loss)]
 #[test]
 fn q8_0_layout_dequant_roundtrip_cpu() {
     // inner multiple of 32, tail-ish cols not multiple of 8
@@ -225,6 +234,8 @@ fn q8_0_layout_dequant_roundtrip_cpu() {
     assert_close(&back2, &back, 0.0, 0.0);
 }
 
+// Fixture indices are bounded by small moduli, exact in f32.
+#[allow(clippy::cast_precision_loss)]
 #[test]
 fn q8_0_matmul_matches_cpu_dequant_reference_on_vulkan_device() {
     let device = match VulkanDevice::headless() {

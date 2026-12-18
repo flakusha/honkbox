@@ -1,3 +1,7 @@
+//! Consumer-level proofs for the request-local sequence-state plan
+//! application: KV and recurrent layer updates over synthetic plans, with
+//! no GPU device or model assets read.
+
 #![cfg(feature = "ash-llm")]
 
 use honkbox_ash_backend::llm::state::{
@@ -52,6 +56,9 @@ fn mixed_plan() -> StatePlan {
     .expect("plan")
 }
 
+// Test steps and indices are tiny (bounded well below 2^24), so the
+// fixture-value casts to f32 are exact.
+#[allow(clippy::cast_precision_loss)]
 fn token_update(plan: &StatePlan, step: u64, segment: u32) -> TokenUpdate {
     let mut layers = Vec::new();
     for layer in plan.layers() {
@@ -109,8 +116,8 @@ fn assert_state_eq(actual: &SequenceState, expected: &SequenceState) {
     let ar = actual.recurrent_views("r").expect("actual r");
     let er = expected.recurrent_views("r").expect("expected r");
     assert_eq!(ar.convolution, er.convolution);
-    let am: Vec<Vec<f32>> = ar.matrices.iter().map(|m| m.to_vec()).collect();
-    let em: Vec<Vec<f32>> = er.matrices.iter().map(|m| m.to_vec()).collect();
+    let am: Vec<Vec<f32>> = ar.matrices.to_vec();
+    let em: Vec<Vec<f32>> = er.matrices.to_vec();
     assert_eq!(am, em);
 }
 
@@ -135,11 +142,11 @@ fn randomized_append_rewind_replay_equivalent() {
     let mut state = SequenceState::new(plan.clone(), 7).expect("state");
     let mut history: Vec<TokenUpdate> = Vec::new();
 
-    let mut rng: u64 = 0xC0FFEE1234;
+    let mut rng: u64 = 0xC0_FFEE_1234;
     let mut rand = |bound: u64| -> u64 {
         rng = rng
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
         (rng >> 32) % bound.max(1)
     };
 
@@ -147,19 +154,19 @@ fn randomized_append_rewind_replay_equivalent() {
         let op = if history.is_empty() { 0 } else { rand(4) };
         match op {
             0 => {
-                let seg = (rand(3) as u32) + 1;
+                let seg = u32::try_from(rand(3)).expect("rand(3) fits u32") + 1;
                 let update = token_update(&plan, step, seg);
                 state.decode(update.clone(), &cancel).expect("decode");
                 history.push(update);
             }
             1 => {
-                let n = (rand(4) as usize) + 1;
+                let n = usize::try_from(rand(4)).expect("rand(4) fits usize") + 1;
                 let mut chunk = Vec::new();
                 for i in 0..n {
                     chunk.push(token_update(
                         &plan,
                         step * 10 + i as u64,
-                        (rand(2) as u32) + 1,
+                        u32::try_from(rand(2)).expect("rand(2) fits u32") + 1,
                     ));
                 }
                 state
@@ -168,7 +175,8 @@ fn randomized_append_rewind_replay_equivalent() {
                 history.extend(chunk);
             }
             2 => {
-                let target = rand((history.len() + 1) as u64) as usize;
+                let target = usize::try_from(rand((history.len() + 1) as u64))
+                    .expect("history length fits usize");
                 state.rewind(target).expect("rewind");
                 history.truncate(target);
             }

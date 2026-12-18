@@ -209,7 +209,7 @@ impl<'a> PieceBuffer<'a> {
 /// A fresh request-local decode state positioned after the prompt.
 pub(crate) enum Session {
     Qwen35(Box<Qwen35Session>),
-    Qwen4(Qwen4Session),
+    Qwen4(Box<Qwen4Session>),
 }
 
 impl Session {
@@ -222,9 +222,8 @@ impl Session {
         match &runtime.model {
             RuntimeModel::Qwen35(model) => Qwen35Session::prefill(model, device, tokens, cancel)
                 .map(|session| Self::Qwen35(Box::new(session))),
-            RuntimeModel::Qwen4(model) => {
-                Qwen4Session::prefill(model, device, tokens, cancel).map(Self::Qwen4)
-            }
+            RuntimeModel::Qwen4(model) => Qwen4Session::prefill(model, device, tokens, cancel)
+                .map(|session| Self::Qwen4(Box::new(session))),
         }
     }
 
