@@ -35,6 +35,7 @@
     "clean:targets:apply": "bun scripts/cleanup-cargo-targets.ts --apply",
     "target:repair": "bun scripts/repair-cargo-target.ts",
     "target:repair:apply": "bun scripts/repair-cargo-target.ts --apply",
+    "assemble-ort-prefix": "bun scripts/assemble-ort-prefix.ts",
     "install:local": "bun scripts/install.ts",
     "install:local:lto": "bun scripts/install.ts -- --profile release-lto",
     "install:local:pgo": "bun scripts/install.ts -- --profile pgo",
