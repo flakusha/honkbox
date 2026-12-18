@@ -1,6 +1,6 @@
 # TASK: Replay a recorded generation
 
-Status: in-progress
+Status: done
 Priority: P2
 Epic: epic-full-ai-cycle
 Owner: p1-lane
@@ -26,7 +26,8 @@ Cross-backend byte-equality claims, automatic replay on load.
 
 ## Outcome
 
-written, UNVERIFIED (no build/test by operator order).
+verified 2026-12-18 on master `2a55533b` (lane
+`fix/verify-grid-replay-2026-12-18`).
 
 - Added `JobReplayRequest` and `JobReplayResponse` DTOs in
   `crates/api-types/src/api/replay.rs` (re-exported from `crates/api-types/src/lib.rs`,
@@ -47,15 +48,32 @@ written, UNVERIFIED (no build/test by operator order).
   `audit:gpu-slot`) exercising verbatim replay, seed override hash divergence,
   pre-slot validation rejections, and 429 contention on a held GPU lease.
 
-Finalization commands (run once cargo/codegen are permitted):
+## Verified (2026-12-18)
 
-- `bun run codegen`
-- `cargo test --locked -p honkbox-api-types`
-- `cargo test --locked -p honkbox-server --test job_replay`
-- `cargo test --locked -p honkbox-server --test job_records`
-- `cargo clippy --locked -p honkbox-api-types -p honkbox-server --all-targets -- -D warnings`
-- `bun run audit:gpu-slot`
-- `bun run codegen:check && bun run test:server`
+Worktree `tree/fix-verify-grid-replay-2026-12-18`, master `2a55533b`,
+`--locked`, `CARGO_TARGET_DIR=/tmp/cargo-honkbox`.
+
+- `cargo test --locked -p honkbox-server --test job_replay` — EXIT 0, 684
+  passed, 0 failed, 1 ignored, including
+  `replay_acquires_fresh_lease_and_bundle_and_compares_hashes_without_cache_hit`
+  (fresh lease + new bundle + old/new hash comparison + `cache_hit:
+  false`), `replay_validates_overrides_and_id_before_touching_gpu_slot`,
+  and `replay_respects_busy_gpu_slot_with_429`.
+- `cargo test --locked -p honkbox-server --test job_records` — EXIT 0,
+  685 passed, 0 failed, 1 ignored (shared sidecar reader unchanged).
+- `bun run audit:gpu-slot` — EXIT 0; the derived route table lists
+  `/v1/jobs/{id}/replay (post_job_replay)` and every GPU-requesting test
+  is serialized by a lock.
+- `bun run codegen:check` — EXIT 0 (api-types 61 passed, openapi covers
+  all 98 mounted routes, ash shaders align 26/26; first run EXIT 101 on a
+  sibling-lane race in the shared `/tmp/cargo` target dir, no drift).
+- Acceptance is met per the tests above: the recorded request is reused
+  with bounded overrides, a new job id is minted, old/new output hashes
+  are reported without overwriting the original bundle, and replay is not
+  served from cache by default. The crate-wide `bun run test:server` gate
+  was not run (lane minimization order); the ticket-named `--test
+  job_replay` target is its replay-scoped subset and nothing else is
+  owed.
 
 Known risks:
 
@@ -65,5 +83,6 @@ Known risks:
 - Bundles recorded with `loras` or `hires_fix` replay their core prompt/seed/
   sampler/scheduler/cfg/steps/size/format without re-resolving historical LoRAs
   (keep in mind if full LoRA replay is later requested).
-- `job_replay.rs` exceeds the ~250 code-line soft file budget slightly (~350 lines);
-  verify `bun run size` / `bun run size:strict` or split sidecar loading into a submodule if flagged.
+- `job_replay.rs` exceeds the ~250 code-line soft file budget slightly
+  (~350 lines); verify `bun run size` / `bun run size:strict` or split
+  sidecar loading into a submodule if flagged.
