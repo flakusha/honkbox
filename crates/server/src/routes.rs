@@ -217,7 +217,9 @@ use self::asset_packs::{__path_post_asset_pack_fetch, post_asset_pack_fetch};
 #[allow(unused_imports)] // main.rs and in-file tests use these via routes::
 pub use self::bindings::{ModelBindings, bind_entries, build_catalog};
 #[allow(unused_imports)] // main.rs and in-file tests use these via routes::
-pub use self::catalog::{refresh_catalog, rescan_catalog, rescan_on_downloads};
+pub use self::catalog::{
+    admit_pending_catalog, refresh_catalog, rescan_catalog, rescan_on_downloads,
+};
 #[allow(unused_imports)]
 use self::downloads::{
     __path_delete_download, __path_get_download, __path_list_downloads, __path_post_download,

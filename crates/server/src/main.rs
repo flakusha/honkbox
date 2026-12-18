@@ -1282,6 +1282,10 @@ async fn serve(args: ServeArgs, config: Option<PathBuf>, data_dir_flag: Option<P
         app_config.clone(),
         rescan_signal,
     ));
+    // Deferred admission hashing: unstamped loose files hash+stamp in the
+    // background (the startup scan never hashes, so listen is not gated on
+    // hashing hundreds of GB); the fill rescans when it verifies any.
+    tokio::spawn(routes::admit_pending_catalog(app_config.clone()));
     let server = salvo::Server::new(acceptor);
     let handle = server.handle();
     tokio::spawn(async move {

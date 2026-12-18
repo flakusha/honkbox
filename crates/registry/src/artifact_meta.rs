@@ -259,7 +259,39 @@ pub fn checksum_state(target: &Path) -> ChecksumState {
 ///   repair is never automatic.
 /// - A stale sidecar whose bytes now match the recorded digest (restored file
 ///   or only mtime touched) clears any mismatch marker and is rewritten.
+///
+/// Admission hashing is deliberately NOT part of the registry catalog
+/// scan (that would stream-hash every unstamped multi-GB weight before
+/// the server listens). The server runs [`admit_shared`] over pending
+/// entries in a background fill pass after startup; until then an
+/// unstamped file honestly reports [`ChecksumState::Unknown`].
 pub fn admit(target: &Path) -> Result<Admission, AdmissionError> {
+    let mut no_cache: Option<
+        &mut std::collections::HashMap<
+            DigestCacheKey,
+            String,
+            std::collections::hash_map::RandomState,
+        >,
+    > = None;
+    admit_inner(target, &mut no_cache)
+}
+
+/// [`admit`] with a caller-owned cross-call digest cache keyed by file
+/// identity (`(dev, inode, size, mtime)` on Unix): hardlinked copies of
+/// one blob (HF cache snapshots) are hashed once and reconciled per
+/// path. A cached digest is reused only while size+mtime still match,
+/// so a same-inode rewrite rehashes. Non-Unix: no dedupe, == [`admit`].
+pub fn admit_shared<S: std::hash::BuildHasher>(
+    target: &Path,
+    cache: &mut std::collections::HashMap<DigestCacheKey, String, S>,
+) -> Result<Admission, AdmissionError> {
+    admit_inner(target, &mut Some(cache))
+}
+
+fn admit_inner<S: std::hash::BuildHasher>(
+    target: &Path,
+    cache: &mut Option<&mut std::collections::HashMap<DigestCacheKey, String, S>>,
+) -> Result<Admission, AdmissionError> {
     let stamp = FileStamp::of(target).map_err(|e| AdmissionError::Io(io_err(&e)))?;
     if let Some(meta) = read_sidecar(target) {
         let well_formed = meta.looks_like_sha();
@@ -286,7 +318,7 @@ pub fn admit(target: &Path) -> Result<Admission, AdmissionError> {
             });
         }
         // Stale/malformed/unusable: fall through to rehash (admission).
-        let actual = hash_file_bounded(target, &stamp)?;
+        let actual = hash_cached(target, &stamp, cache)?;
         if well_formed && meta.sha256 != actual {
             write_mismatch_sidecar(target, &meta.sha256, &stamp, meta.origin.as_deref());
             if meta.is_trusted_publisher_digest() {
@@ -313,12 +345,53 @@ pub fn admit(target: &Path) -> Result<Admission, AdmissionError> {
         });
     }
     // No sidecar: admission hash.
-    let actual = hash_file_bounded(target, &stamp)?;
+    let actual = hash_cached(target, &stamp, cache)?;
     write_local_sidecar(target, &actual, &stamp);
     Ok(Admission {
         sha256: actual,
         state: ChecksumState::Verified,
     })
+}
+
+#[cfg(unix)]
+type DigestCacheKey = (u64, u64, u64, u64, u32);
+#[cfg(not(unix))]
+type DigestCacheKey = ();
+
+/// Hash `target`, reusing the fill-pass cache when this exact file
+/// identity was already hashed. Reconcile stays per-path in `admit_inner`.
+fn hash_cached<S: std::hash::BuildHasher>(
+    target: &Path,
+    stamp: &FileStamp,
+    cache: &mut Option<&mut std::collections::HashMap<DigestCacheKey, String, S>>,
+) -> Result<String, AdmissionError> {
+    #[cfg(unix)]
+    if let Some(cache) = cache.as_mut()
+        && let Some(key) = digest_key(target, stamp)
+    {
+        if let Some(digest) = cache.get(&key) {
+            return Ok(digest.clone());
+        }
+        let digest = hash_file_bounded(target, stamp)?;
+        cache.insert(key, digest.clone());
+        return Ok(digest);
+    }
+    #[cfg(not(unix))]
+    let _ = cache;
+    hash_file_bounded(target, stamp)
+}
+
+#[cfg(unix)]
+fn digest_key(target: &Path, stamp: &FileStamp) -> Option<DigestCacheKey> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::metadata(target).ok()?;
+    Some((
+        meta.dev(),
+        meta.ino(),
+        stamp.bytes,
+        stamp.mtime_secs,
+        stamp.mtime_nanos,
+    ))
 }
 
 /// Read and parse the sidecar; malformed JSON or a missing file is absent.

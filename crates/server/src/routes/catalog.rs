@@ -55,6 +55,32 @@ pub async fn rescan_on_downloads(config: AppConfig, signal: Arc<Notify>) {
     }
 }
 
+/// Background admission fill, spawned once at startup after the listener
+/// is armed: hashes+stamps every catalog file not already `Verified`,
+/// off the serve path (the scan itself never hashes), then rescans so
+/// the new states surface in `/v1/models`. Until a file's turn comes it
+/// honestly reports unknown verification; load-time refusal of
+/// mismatch-marked sidecars is unchanged.
+#[cfg_attr(test, allow(dead_code))]
+pub async fn admit_pending_catalog(config: AppConfig) {
+    let roots = config.roots.clone();
+    let admitted =
+        tokio::task::spawn_blocking(move || honkbox_registry::admit_pending(&roots)).await;
+    match admitted {
+        Ok(0) => {}
+        Ok(n) => {
+            tracing::info!(
+                admitted = n,
+                "background admission fill verified pending model files"
+            );
+            if let Err(err) = rescan_catalog(&config).await {
+                tracing::warn!(%err, "post-admission rescan failed");
+            }
+        }
+        Err(err) => tracing::warn!(%err, "background admission fill failed"),
+    }
+}
+
 /// Registry scan hits → `/v1/models` body, with SQLite cache sync.
 ///
 /// The file walk stays the **source of truth**; `HONKBOX_REGISTRY_DB` (off

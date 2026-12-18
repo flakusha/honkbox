@@ -122,7 +122,7 @@ impl FoundModel {
     /// download commit, when its size+mtime stamp still describes the file
     /// on disk ([`artifact_meta::sidecar_sha256`]). `None` claims nothing: a
     /// stale, missing or malformed sidecar, a mismatch marker, or a `local`
-    /// admission sidecar (written by the scan's bounded admission hash, see
+    /// admission sidecar (written by the deferred admission fill, see
     /// [`Self::checksum_state`]) is not a publisher digest. The known
     /// length+mtime-preserving replacement gap is documented there, not
     /// closed. A grouped split-GGUF set is a digest of part 1 only, so no
@@ -735,6 +735,42 @@ pub fn catalog(roots: &ModelRoots) -> Vec<CatalogEntry> {
     scan_roots(roots).iter().map(CatalogEntry::from).collect()
 }
 
+/// Background admission fill: hash+stamp every scanned file that is not
+/// already `Verified`, deduping hardlinked blobs by file identity (one
+/// hash per inode). Returns how many files this pass newly verified.
+/// `Mismatch`-marked files are re-admitted too: a stamp-matching marker
+/// resolves without hashing, a stale marker rehashes and reconciles —
+/// exactly the old scan-time `admit` semantics, just off the serve path.
+#[must_use]
+pub fn admit_pending(roots: &ModelRoots) -> usize {
+    let mut cache = std::collections::HashMap::new();
+    let mut admitted = 0usize;
+    for found in scan_roots(roots) {
+        let mut paths = vec![found.path];
+        paths.extend(found.components.into_iter().map(|c| c.path));
+        for path in paths {
+            if artifact_meta::checksum_state(&path) == artifact_meta::ChecksumState::Verified {
+                continue;
+            }
+            match artifact_meta::admit_shared(&path, &mut cache) {
+                Ok(admission) if admission.state == artifact_meta::ChecksumState::Verified => {
+                    admitted += 1;
+                }
+                Ok(_) => {
+                    tracing::warn!(path = %path.display(), "model checksum mismatch at admission");
+                }
+                Err(err @ artifact_meta::AdmissionError::PublisherDigestMismatch { .. }) => {
+                    tracing::warn!(path = %path.display(), %err, "model checksum mismatch at admission");
+                }
+                Err(err) => {
+                    tracing::debug!(path = %path.display(), %err, "model admission sidecar skipped");
+                }
+            }
+        }
+    }
+    admitted
+}
+
 /// Handle one directory entry: push subdirs onto the stack, push model files
 /// into `out`. Every per-file IO failure skips the entry (dangling symlinks,
 /// unreadable files) — the walk never panics below a missing root.
@@ -777,21 +813,15 @@ fn visit(
     };
     // `bytes` is best-effort: a file vanishing mid-scan reports 0, not an error.
     let bytes = path.metadata().map_or(0, |m| m.len());
-    // Admission: ensure a checksum sidecar exists (streamed, bounded hash)
-    // and reconcile the recorded state. A mismatch is recorded on the sidecar
-    // (fail closed, bytes kept, no automatic repair); the entry is still
-    // surfaced so the server inference paths can refuse it.
-    match artifact_meta::admit(&path) {
-        Ok(admission) if admission.state == artifact_meta::ChecksumState::Mismatch => {
-            tracing::warn!(path = %path.display(), "model checksum mismatch at admission");
-        }
-        Ok(_) => {}
-        Err(err @ artifact_meta::AdmissionError::PublisherDigestMismatch { .. }) => {
-            tracing::warn!(path = %path.display(), %err, "model checksum mismatch at admission");
-        }
-        Err(err) => {
-            tracing::debug!(path = %path.display(), %err, "model admission sidecar skipped");
-        }
+    // No admission hashing at scan time: stream-hashing every unstamped
+    // weight here blocked startup for hours on large roots. A
+    // mismatch-marked sidecar still warns (one tiny sidecar read, no file
+    // hash); unstamped files honestly report `Unknown` until the server's
+    // background admission fill (`admit_pending`, spawned after listen)
+    // hashes and stamps them. The entry is surfaced either way so the
+    // server inference paths can refuse marked mismatches.
+    if artifact_meta::checksum_state(&path) == artifact_meta::ChecksumState::Mismatch {
+        tracing::warn!(path = %path.display(), "model checksum mismatch at admission");
     }
     out.push(FoundModel {
         root: kind,

@@ -386,9 +386,11 @@ fn changed_bytes_mark_local_sidecar_mismatch_and_keep_bytes() {
     std::fs::remove_dir_all(&base).unwrap();
 }
 
-/// A loose model file placed directly in a model root gets a sidecar at scan
-/// admission (streamed hash, local origin) and reports `Verified`; local
-/// origin stays excluded from the publisher-sidecar digest surface.
+/// A loose model file placed directly in a model root is NOT admitted by
+/// the scan (no hashing on the serve path): it surfaces `Unknown` with no
+/// sidecar until the deferred `admit_pending` fill (streamed hash, local
+/// origin) stamps it `Verified`; local origin stays excluded from the
+/// publisher-sidecar digest surface.
 #[test]
 fn scan_admission_writes_sidecar_for_loose_file() {
     let base = honkbox_residency::bucket_dir("registry-tests")
@@ -408,6 +410,9 @@ fn scan_admission_writes_sidecar_for_loose_file() {
     };
     let found = crate::scan_roots(&roots);
     assert_eq!(found.len(), 1);
+    assert_eq!(found[0].checksum_state(), super::ChecksumState::Unknown);
+    assert!(!super::sidecar_path(&model).exists(), "scan must not hash");
+    assert_eq!(crate::admit_pending(&roots), 1);
     assert_eq!(found[0].checksum_state(), super::ChecksumState::Verified);
     assert_eq!(found[0].sha256(), None);
     let raw = std::fs::read_to_string(super::sidecar_path(&model)).unwrap();
@@ -482,5 +487,81 @@ fn unhashable_file_yields_unknown_state() {
         super::checksum_state(&missing),
         super::ChecksumState::Unknown
     );
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
+/// The catalog scan must never hash: an unstamped (even large) file scans
+/// in metadata time, surfaces as `Unknown` with no sidecar written, and
+/// only the deferred `admit_pending` fill hashes+stamps it (idempotently).
+#[test]
+fn scan_never_hashes_and_admit_pending_fills() {
+    let base = honkbox_residency::bucket_dir("registry-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-scan-nohash-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let llm = base.join("llm");
+    std::fs::create_dir_all(&llm).unwrap();
+    // Sparse 256 MiB weight: hashing it would take seconds; scanning must not.
+    let model = llm.join("big.gguf");
+    let f = std::fs::File::create(&model).unwrap();
+    f.set_len(256 * 1024 * 1024).unwrap();
+    drop(f);
+    let roots = crate::ModelRoots {
+        llm_dirs: vec![llm],
+        comfyui_dirs: Vec::new(),
+        stt_dirs: Vec::new(),
+        tts_dirs: Vec::new(),
+        ocr_dirs: Vec::new(),
+    };
+    let started = std::time::Instant::now();
+    let found = crate::scan_roots(&roots);
+    let elapsed = started.elapsed();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].checksum_state(), super::ChecksumState::Unknown);
+    assert_eq!(found[0].sha256(), None);
+    assert!(
+        !super::sidecar_path(&model).exists(),
+        "scan wrote a sidecar"
+    );
+    assert!(
+        elapsed < std::time::Duration::from_secs(2),
+        "scan took {elapsed:?} on a 256MiB unstamped file (hashing leaked in?)"
+    );
+    // Deferred fill: hashes+stamps once, second pass is a no-op.
+    assert_eq!(crate::admit_pending(&roots), 1);
+    // `FoundModel` reads its sidecar live, so the same handle now verifies.
+    assert_eq!(found[0].checksum_state(), super::ChecksumState::Verified);
+    assert_eq!(
+        super::checksum_state(&model),
+        super::ChecksumState::Verified
+    );
+    assert!(super::sidecar_path(&model).exists());
+    assert_eq!(crate::admit_pending(&roots), 0, "fill must be idempotent");
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
+/// Hardlinked copies of one blob share one hash in a fill pass (the HF
+/// snapshot double-hash), while each path still gets its own sidecar.
+#[cfg(unix)]
+#[test]
+fn admit_shared_dedupes_hardlinked_blob() {
+    let base = honkbox_residency::bucket_dir("registry-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-dedupe-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let a = base.join("a.gguf");
+    let b = base.join("b.gguf");
+    std::fs::write(&a, b"shared-blob-bytes").unwrap();
+    std::fs::hard_link(&a, &b).unwrap();
+    let mut cache = std::collections::HashMap::new();
+    let first = super::admit_shared(&a, &mut cache).unwrap();
+    let second = super::admit_shared(&b, &mut cache).unwrap();
+    assert_eq!(first.state, super::ChecksumState::Verified);
+    assert_eq!(second.state, super::ChecksumState::Verified);
+    assert_eq!(first.sha256, second.sha256);
+    assert_eq!(cache.len(), 1, "same inode must hash once per fill pass");
+    assert!(super::sidecar_path(&a).exists());
+    assert!(super::sidecar_path(&b).exists());
     std::fs::remove_dir_all(&base).unwrap();
 }
