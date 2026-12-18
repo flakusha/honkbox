@@ -13,6 +13,7 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   readlinkSync,
   rmSync,
@@ -49,10 +50,60 @@ export function parseBuildProfile(value: string): BuildProfile {
   throw new Error(`install: --profile must be one of ${names} (got ${value})`);
 }
 
+/** Default ONNX Runtime prefix under the install data dir (`<prefix>/lib/`,
+ * the same layout `defaultLayout` resolves for `bin/`): directories named
+ * `onnxruntime-*-static` whose identity manifest says `kind = static` and
+ * that hold `lib/`. Exactly one candidate wins; zero yields undefined and
+ * more than one throws (never silently pick a version). The gate still
+ * fully validates the chosen prefix at build time. */
+export function discoverOrtPrefix(env: NodeJS.ProcessEnv): string | undefined {
+  let libDir: string;
+  try {
+    libDir = join(defaultLayout(env).prefix, "lib");
+  } catch {
+    return undefined; // no usable HOME/XDG: caller keeps the fail-fast error
+  }
+  let dirs: string[];
+  try {
+    dirs = readdirSync(libDir, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => entry.name);
+  } catch {
+    return undefined;
+  }
+  const candidates = dirs
+    .filter((name) => {
+      if (!/^onnxruntime-.+-static$/.test(name)) return false;
+      if (!existsSync(join(libDir, name, "lib"))) return false;
+      try {
+        return readFileSync(join(libDir, name, "honkbox-lib-identity.toml"), "utf8")
+          .match(/^kind\s*=\s*(\S+)/m)?.[1] === "static";
+      } catch {
+        return false;
+      }
+    })
+    .sort();
+  if (candidates.length > 1) {
+    throw new Error(
+      `install: multiple auto-discovered ONNX Runtime prefixes under ${libDir}: ${
+        candidates.join(", ")
+      } — set HONKBOX_ORT_LINK_SOURCE explicitly`,
+    );
+  }
+  const chosen = candidates[0];
+  return chosen ? join(libDir, chosen) : undefined;
+}
+
 /** ort consumers are off `download-binaries` (2026-12-17), so a `release`
  * build links only when ORT_LIB_PATH/ORT_LIB_LOCATION is set directly, or
  * HONKBOX_ORT_LINK_SOURCE names a pinned/system prefix that the
- * native-lib-source gate validates and turns into ORT_LIB_PATH. */
+ * native-lib-source gate validates and turns into ORT_LIB_PATH. * Precedence: ORT_LIB_PATH/ORT_LIB_LOCATION > explicit
+ * HONKBOX_ORT_LINK_SOURCE (incl. `vendor`, which keeps the fail-fast throw)
+ * > `discoverOrtPrefix` under the default layout (internal `--prefix`
+ * installs still use the default data dir here; explicit env wins) > throw.
+ * Discovery sets `env.HONKBOX_ORT_LINK_SOURCE` (the gate re-reads it; the
+ * preflight call at `buildServer` mutates env before its `{...env}` copy)
+ * and never derives ORT_LIB_PATH itself. */
 export function withOrtLinkSource(
   profile: BuildProfile,
   env: NodeJS.ProcessEnv,
@@ -60,7 +111,18 @@ export function withOrtLinkSource(
 ): string[] {
   if (!BUILD_PROFILES[profile].features.includes("release")) return cargoArgs;
   if (env.ORT_LIB_PATH?.trim() || env.ORT_LIB_LOCATION?.trim()) return cargoArgs;
-  const source = env.HONKBOX_ORT_LINK_SOURCE?.trim();
+  let source = env.HONKBOX_ORT_LINK_SOURCE?.trim();
+  if (!source) {
+    const discovered = discoverOrtPrefix(env);
+    if (discovered) {
+      source = `pinned:${discovered}`;
+      // buildServer spreads env after its preflight call, so the synthesized
+      // value is what the gate child sees; later calls see it as explicit
+      // and do not re-log. Never set ORT_LIB_PATH here (gate-only).
+      env.HONKBOX_ORT_LINK_SOURCE = source;
+      console.warn(`install: auto-discovered ONNX Runtime prefix ${discovered}`);
+    }
+  }
   if (source && source !== "vendor") {
     const prefix = source.startsWith("pinned:")
       ? source.slice("pinned:".length)
