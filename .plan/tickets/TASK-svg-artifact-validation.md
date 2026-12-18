@@ -70,7 +70,8 @@ Gates actually run (worktree `lane/wave3-2026-12-18`, `flock /tmp/honkbox/cargo.
 - `cargo test --locked -p honkbox-server --test image_ops`: EXIT 0 (710 passed/0 failed/1 ignored).
 - `cargo fmt -p honkbox-server -- --check`: EXIT 0. `cargo fmt --all -- --check`: EXIT 0.
 
-Still unmet: `Status` left `in-progress` deliberately (light gates only in this lane; `cargo test -p honkbox-api-types`, `--test jobs`, and clippy from the 2026-12-16 block remain unrun here). Sibling branch `feat/dev-items-6-2026-12-18` also edits this ticket — landing conflict risk on append.
+Rebased onto master `0981fcda` (2026-12-18): the wave3 lane originally left `Status` `in-progress` deliberately (light gates only here; `cargo test -p honkbox-api-types`, `--test jobs`, and clippy from the 2026-12-16 block unrun in this lane), but master's `Status: done` is kept — the sibling `feat/dev-items-6` block below re-ran api-types, the svg trio, image_ops+jobs and fmt, and post-rebase light gates (fmt, svg trio + image_ops, registry, docs:check, codegen:check) all exit 0. Sibling branch `feat/dev-items-6-2026-12-18` also edited this ticket — both Verified blocks are kept.
+
 ## Verified (2026-12-18, tree/lane-codegen2-2026-12-18)
 
 - `resolution` DTO: `crates/api-types/src/api/images.rs:520-525` (`pub struct ImageOpResolution { width, height }`) and `:592` (`pub resolution: Option<ImageOpResolution>`) - "Optional rasterization resolution for a vector (`svg`) input".
