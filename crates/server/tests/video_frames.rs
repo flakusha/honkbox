@@ -33,8 +33,8 @@ use std::sync::atomic::AtomicBool;
 
 use honkbox_sd_core::{GeneratedImage, OutputFormat, encode_image_ref};
 use jobs::video_frames::{
-    FRAME_SIDECAR_NAME, VideoFramesJob, build_sidecar, decode_init_png, encode_frames_png,
-    render_cpu_frames, sidecar_json, validate_job, write_video_bundle,
+    FRAME_SIDECAR_NAME, OTIO_SIDECAR_NAME, VideoFramesJob, build_sidecar, decode_init_png,
+    encode_frames_png, render_cpu_frames, validate_job, write_video_bundle,
 };
 
 /// One pre-cleaned data dir per test name and process.
@@ -93,7 +93,7 @@ fn full_pipeline_writes_inspectable_bundle() {
     let frames = render_cpu_frames(&back, valid.frames, valid.seed, &live).expect("render");
     let frames_png = encode_frames_png(&frames).expect("encode");
     let sha = jobs::determinism::sha256_hex(&png);
-    let sidecar = sidecar_json(&build_sidecar(&valid, &sha)).expect("sidecar");
+    let sidecar = build_sidecar(&valid, &sha);
 
     let (dir, names) = write_video_bundle(&data_dir, &frames_png, &sidecar, &live).expect("bundle");
     assert_eq!(names.len(), 5);
@@ -128,6 +128,26 @@ fn full_pipeline_writes_inspectable_bundle() {
         std::fs::read(dir.join(FRAME_SIDECAR_NAME)).expect("first sidecar"),
         std::fs::read(dir2.join(FRAME_SIDECAR_NAME)).expect("second sidecar"),
     );
+    let otio = std::fs::read(dir.join(OTIO_SIDECAR_NAME)).expect("OTIO sidecar committed");
+    assert_eq!(
+        otio,
+        std::fs::read(dir2.join(OTIO_SIDECAR_NAME)).expect("second OTIO sidecar"),
+        "identical bundles emit byte-identical OTIO sidecars"
+    );
+    let document: serde_json::Value = serde_json::from_slice(&otio).expect("OTIO sidecar JSON");
+    let clips = document["tracks"]["children"][0]["children"]
+        .as_array()
+        .expect("track children");
+    assert_eq!(clips.len(), 5, "one clip per committed frame");
+    for (index, clip) in clips.iter().enumerate() {
+        assert_eq!(clip["source_range"]["start_time"]["rate"], 24.0);
+        assert_eq!(
+            clip["media_reference"]["target_url"],
+            format!("frame_{index:02}.png"),
+            "clip order matches the committed frame order"
+        );
+        assert_eq!(clip["source_range"]["duration"]["value"], 1);
+    }
     for dir in [&dir, &dir2] {
         assert!(
             std::fs::read_dir(dir)
@@ -157,8 +177,7 @@ fn cancelled_pipeline_writes_no_bundle_files() {
     assert!(render_cpu_frames(&back, 5, 7, &cancelled).is_err());
     let frames = render_cpu_frames(&back, 5, 7, &AtomicBool::new(false)).expect("render");
     let frames_png = encode_frames_png(&frames).expect("encode");
-    let sidecar = sidecar_json(&build_sidecar(&validate_job(&job()).expect("valid"), "sha"))
-        .expect("sidecar");
+    let sidecar = build_sidecar(&validate_job(&job()).expect("valid"), "sha");
     assert!(
         jobs::video_frames::write_video_bundle_into(&dir, &frames_png, &sidecar, &cancelled)
             .is_err()
@@ -259,7 +278,7 @@ fn live_checkpoint_frames_land_in_bundle() {
     let (dir, names) = write_video_bundle(
         &data_dir,
         &frames_png,
-        &sidecar_json(&build_sidecar(&valid, &acceptance)).expect("sidecar"),
+        &build_sidecar(&valid, &acceptance),
         &live,
     )
     .expect("live bundle");

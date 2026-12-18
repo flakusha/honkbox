@@ -2,9 +2,11 @@
 //!
 //! Renders a deterministic frame sequence from a generated job PNG used as
 //! the init image (via `honkbox_sd_core::video_cpu`) and commits it into a
-//! job bundle as `frame_00.png` … plus a `timeline.json` sidecar. No
-//! container muxer: the content route serves `frame_*.png` and
-//! `timeline.json` by plain name like any other bundle file.
+//! job bundle as `frame_00.png` … plus `timeline.json` (the render
+//! parameters) and `timeline.otio` (the interchange timeline: clip order,
+//! relative artifact paths, frame rate, duration). No container muxer: the
+//! content route serves `frame_*.png`, `timeline.json` and `timeline.otio`
+//! by plain name like any other bundle file.
 //!
 //! Every file lands via [`super::write_atomic`] (`<name>.part` + fsync +
 //! rename) with the sidecar committed last, so a crash never leaves a
@@ -25,6 +27,7 @@ use honkbox_sd_core::{GeneratedImage, OutputFormat, encode_image_ref};
 #[cfg(test)]
 use super::determinism::sha256_hex;
 use super::media_manifest::MAX_BUNDLE_BYTES;
+use super::timeline_otio::{frame_sequence_timeline, timeline_otio_json};
 use super::write_atomic;
 /// Bounded frame-sequence output shape for `<data_dir>/jobs/<ulid>/`.
 /// Frames are `frame_00.png` … in generation order; `timeline.json` records
@@ -59,6 +62,9 @@ pub fn layout_for(frame_count: u32, has_audio: bool) -> Option<VideoBundleLayout
 
 /// Sidecar file name: the frame parameters every bundle carries.
 pub const FRAME_SIDECAR_NAME: &str = "timeline.json";
+
+/// OTIO interchange sidecar: clip order, relative paths, rate and duration.
+pub const OTIO_SIDECAR_NAME: &str = "timeline.otio";
 
 /// One image-to-video render request: a generated job PNG plus the frame
 /// parameters. Width/height/frames are capped; fps follows the sd-core
@@ -234,13 +240,27 @@ pub fn sidecar_json(sidecar: &FrameSidecar) -> Result<Vec<u8>, String> {
     serde_json::to_vec_pretty(sidecar).map_err(|e| format!("sidecar encode failed: {e}"))
 }
 
-/// Commit frames plus sidecar into an existing bundle `dir`. Names come
-/// from the video job class shape; the sidecar commits last. The total is
-/// capped like image bundles: over-cap is rejected, never truncated.
+/// Serialize both bundle sidecars: the frame parameters and the OTIO
+/// interchange timeline for the committed frame order.
+fn bundle_sidecars(
+    layout: &VideoBundleLayout,
+    sidecar: &FrameSidecar,
+) -> Result<(Vec<u8>, Vec<u8>), String> {
+    let sidecar_bytes = sidecar_json(sidecar)?;
+    let otio_bytes = timeline_otio_json(&frame_sequence_timeline(sidecar.fps, &layout.frames))
+        .map_err(|e| format!("timeline sidecar encode failed: {e}"))?
+        .into_bytes();
+    Ok((sidecar_bytes, otio_bytes))
+}
+
+/// Commit frames plus both sidecars into an existing bundle `dir`. Names
+/// come from the video job class shape; `timeline.json` and then
+/// `timeline.otio` commit last. The total is capped like image bundles:
+/// over-cap is rejected, never truncated.
 pub fn write_video_bundle_into(
     dir: &Path,
     frames_png: &[Vec<u8>],
-    sidecar_bytes: &[u8],
+    sidecar: &FrameSidecar,
     cancel: &AtomicBool,
 ) -> Result<Vec<String>, String> {
     let count =
@@ -248,7 +268,8 @@ pub fn write_video_bundle_into(
     let layout = layout_for(count, false).ok_or_else(|| {
         format!("video frames {count} outside {MIN_VIDEO_FRAMES}..={MAX_VIDEO_FRAMES}")
     })?;
-    let mut total = sidecar_bytes.len() as u64;
+    let (sidecar_bytes, otio_bytes) = bundle_sidecars(&layout, sidecar)?;
+    let mut total = sidecar_bytes.len() as u64 + otio_bytes.len() as u64;
     for png in frames_png {
         total = total
             .checked_add(png.len() as u64)
@@ -268,7 +289,8 @@ pub fn write_video_bundle_into(
     if cancel.load(Ordering::Relaxed) {
         return Err("video bundle commit cancelled".to_owned());
     }
-    write_atomic(dir, FRAME_SIDECAR_NAME, sidecar_bytes)?;
+    write_atomic(dir, FRAME_SIDECAR_NAME, &sidecar_bytes)?;
+    write_atomic(dir, OTIO_SIDECAR_NAME, &otio_bytes)?;
     Ok(layout.frames)
 }
 
@@ -277,13 +299,13 @@ pub fn write_video_bundle_into(
 pub fn write_video_bundle(
     data_dir: &Path,
     frames_png: &[Vec<u8>],
-    sidecar_bytes: &[u8],
+    sidecar: &FrameSidecar,
     cancel: &AtomicBool,
 ) -> Result<(PathBuf, Vec<String>), String> {
     let dir = data_dir.join("jobs").join(ulid::Ulid::new().to_string());
     std::fs::create_dir_all(&dir)
         .map_err(|e| format!("cannot create video bundle dir {}: {e}", dir.display()))?;
-    let names = write_video_bundle_into(&dir, frames_png, sidecar_bytes, cancel)?;
+    let names = write_video_bundle_into(&dir, frames_png, sidecar, cancel)?;
     Ok((dir, names))
 }
 
@@ -371,9 +393,10 @@ mod tests {
         let (init, _) = gradient_png();
         assert!(render_cpu_frames(&init, 5, 11, &cancelled).is_err());
         let png = encode_frames_png(std::slice::from_ref(&init)).expect("encode");
+        let sidecar = build_sidecar(&validate_job(&job()).expect("valid"), "sha");
         let dir = honkbox_residency::scratch_dir("video-frames").expect("scratch");
         assert!(
-            write_video_bundle_into(&dir, &png, b"{}", &cancelled).is_err(),
+            write_video_bundle_into(&dir, &png, &sidecar, &cancelled).is_err(),
             "cancelled commit writes nothing itself"
         );
     }
@@ -402,8 +425,7 @@ mod tests {
         let (init, _) = gradient_png();
         let frames = render_cpu_frames(&init, 5, 11, &live).expect("render");
         let png = encode_frames_png(&frames).expect("encode");
-        let sidecar = sidecar_json(&build_sidecar(&validate_job(&job()).expect("valid"), "sha"))
-            .expect("sidecar");
+        let sidecar = build_sidecar(&validate_job(&job()).expect("valid"), "sha");
         let dir = honkbox_residency::scratch_dir("video-frames").expect("scratch");
         let names = write_video_bundle_into(&dir, &png, &sidecar, &live).expect("bundle");
         assert_eq!(names.len(), 5);
@@ -413,6 +435,7 @@ mod tests {
             assert!(dir.join(name).exists(), "{name} committed");
         }
         assert!(dir.join(FRAME_SIDECAR_NAME).exists());
+        assert!(dir.join(OTIO_SIDECAR_NAME).exists());
         assert!(
             std::fs::read_dir(&dir).expect("list").all(|entry| {
                 entry.is_ok_and(|entry| {
@@ -432,6 +455,7 @@ mod tests {
     fn empty_sequence_is_refused() {
         let live = AtomicBool::new(false);
         let dir = honkbox_residency::scratch_dir("video-frames").expect("scratch");
-        assert!(write_video_bundle_into(&dir, &[], b"{}", &live).is_err());
+        let sidecar = build_sidecar(&validate_job(&job()).expect("valid"), "sha");
+        assert!(write_video_bundle_into(&dir, &[], &sidecar, &live).is_err());
     }
 }

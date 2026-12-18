@@ -1,11 +1,11 @@
 //! Deterministic `timeline.otio` sidecar (TASK-otio-sidecar).
 //!
-//! The emitter lives in `src/timeline_otio.rs` (unwired: no frame-sequence
-//! bundles exist until `FEAT-video-i2v-frames` lands, so this binary is the
-//! contract). These tests pin the interchange promise: identical bundles give
-//! byte-identical sidecars, every media reference is bundle-relative, and a
-//! third-party reader recovers clip order, paths, rate and duration from the
-//! sidecar alone — with no wall-clock or host metadata anywhere.
+//! The emitter lives in `src/timeline_otio.rs` (declared under `jobs`, emitted
+//! by the frame-sequence bundle writer in `src/jobs/video_frames.rs`). These
+//! tests pin the interchange promise: identical bundles give byte-identical
+//! sidecars, every media reference is bundle-relative, and a third-party
+//! reader recovers clip order, paths, rate and duration from the sidecar alone
+//! — with no wall-clock or host metadata anywhere.
 //!
 //! Resource contract: in-memory fixtures only; no files, no temp dirs, no
 //! ports, no shared state.
@@ -14,7 +14,9 @@
 mod timeline_otio;
 
 use serde_json::Value;
-use timeline_otio::{OtioClip, OtioError, OtioTimeline, timeline_otio_json};
+use timeline_otio::{
+    OtioClip, OtioError, OtioTimeline, frame_sequence_timeline, timeline_otio_json,
+};
 
 fn two_clip_timeline() -> OtioTimeline {
     OtioTimeline {
@@ -154,5 +156,43 @@ fn malformed_timelines_are_rejected() {
     assert_eq!(
         timeline_otio_json(&timeline),
         Err(OtioError::EmptyClipName { index: 1 })
+    );
+}
+
+/// A frame-sequence bundle maps to one ordered clip per committed frame:
+/// the same bundle always emits the same bytes, and a reader recovers
+/// order, relative paths, rate and total duration from the sidecar alone.
+#[test]
+fn frame_sequence_bundle_maps_to_deterministic_timeline() {
+    let frames: Vec<String> = (0..5)
+        .map(|index| format!("frame_{index:02}.png"))
+        .collect();
+    let first = timeline_otio_json(&frame_sequence_timeline(24, &frames)).expect("valid");
+    let second = timeline_otio_json(&frame_sequence_timeline(24, &frames)).expect("valid");
+    assert_eq!(
+        first, second,
+        "identical bundles give byte-identical sidecars"
+    );
+    let document: Value = serde_json::from_str(&first).expect("sidecar is JSON");
+    let clips = document["tracks"]["children"][0]["children"]
+        .as_array()
+        .expect("track children");
+    assert_eq!(clips.len(), frames.len(), "one clip per frame");
+    let mut total_frames = 0.0;
+    for (index, clip) in clips.iter().enumerate() {
+        assert_eq!(clip["media_reference"]["target_url"], frames[index]);
+        assert_eq!(clip["source_range"]["start_time"]["rate"], 24.0);
+        assert_eq!(
+            clip["source_range"]["start_time"]["value"],
+            u64::try_from(index).expect("fits")
+        );
+        assert_eq!(clip["source_range"]["duration"]["value"], 1);
+        total_frames += clip["source_range"]["duration"]["value"]
+            .as_f64()
+            .expect("duration number");
+    }
+    assert_eq!(
+        total_frames, 5.0,
+        "duration is the frame total over the rate"
     );
 }

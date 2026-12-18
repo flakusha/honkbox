@@ -170,3 +170,27 @@ pub(crate) fn timeline_otio_json(timeline: &OtioTimeline) -> Result<String, Otio
     out.push('\n');
     Ok(out)
 }
+
+/// The timeline for a frame-sequence bundle: one clip per committed frame, in
+/// play order, at `fps` frames per second.
+///
+/// Media paths are the bundle-relative frame names the writer commits, so an
+/// identical bundle always maps to an identical timeline (and thus identical
+/// bytes).
+#[must_use]
+pub(crate) fn frame_sequence_timeline(fps: u32, frames: &[String]) -> OtioTimeline {
+    OtioTimeline {
+        name: "honkbox-frame-sequence".to_owned(),
+        fps: f64::from(fps),
+        clips: frames
+            .iter()
+            .enumerate()
+            .map(|(index, frame)| OtioClip {
+                name: format!("frame-{index:02}"),
+                media_path: frame.clone(),
+                start_frame: index as u64,
+                frame_count: 1,
+            })
+            .collect(),
+    }
+}

@@ -35,6 +35,11 @@ pub mod media_manifest;
 
 #[path = "jobs/video_frames.rs"]
 pub mod video_frames;
+
+// OTIO sidecar emitter (TASK-otio-sidecar) is registered here for the same
+// reason as determinism above: main.rs is owned by the binary-formats wave.
+#[path = "timeline_otio.rs"]
+pub(crate) mod timeline_otio;
 /// Internal classification of one admission attempt (TASK-scheduler-lifecycle-spec).
 ///
 /// Pure bookkeeping: every variant maps onto the status code and reason label

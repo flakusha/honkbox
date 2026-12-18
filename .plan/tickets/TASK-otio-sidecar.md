@@ -44,3 +44,28 @@ Per-gate results (run 2026-12-05, worktree `feat/p3-editor-media`,
 - The fixed assertion also removes the only failing gate in the lane.
 
 Finalization: `giwt commit-wt feat/p3-editor-media --no-verify` per ticket.
+
+## Outcome (2026-12-18, wiring slice)
+
+Wired the existing pure emitter into the server crate: `timeline_otio` is
+declared under `jobs` (`#[path]`, same pattern as `determinism`), and the
+frame-sequence bundle writer in `jobs/video_frames.rs` now commits
+`timeline.otio` after `timeline.json` (one ordered clip per frame,
+bundle-relative paths, frame rate, per-clip duration). The writer takes the
+`FrameSidecar`, so the OTIO rate and the recorded fps cannot diverge. No new
+emitter logic, no new dependency, no DTO change.
+
+Gates (worktree `feat/dev-items-6-2026-12-18`, `CARGO_TARGET_DIR=/tmp/cargo-honkbox`):
+- `rustfmt --edition 2024 --check` on the five touched Rust files: EXIT 0.
+- `cargo test --locked -p honkbox-server --test otio_sidecar`: EXIT 0, 5 passed
+  (the previously UNVERIFIED assertion fix now passes; new frame-sequence
+  determinism test).
+- `cargo test --locked -p honkbox-server --test video_frames`: EXIT 0, 321
+  passed, 0 failed (bundle carries `timeline.otio`; identical bundles emit
+  byte-identical OTIO sidecars).
+- `cargo test --locked -p honkbox-server --bin honkbox otio`: EXIT 0 (bin
+  compiles with the new module; 0 matching unit tests).
+- `cargo test --locked -p honkbox-server otio` (all targets): EXIT 101,
+  ENVIRONMENT, not code: concurrent `/tmp/cargo-honkbox` target-dir cleanup
+  made rustc fail to create object files ("No such file or directory"); the
+  narrower targets above pass.
