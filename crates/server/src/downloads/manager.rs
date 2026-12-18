@@ -16,10 +16,9 @@ use tokio_util::sync::CancellationToken;
 use super::adapters;
 use super::fetch::run_download;
 use super::options::{
-    check_url_credentials, strip_query, validate_hf_kind, validate_modelscope_revision,
-    validate_options, validate_relative, validate_release_tag, validate_revision, validate_sha256,
-    validate_token, validate_token_env, validate_zenodo_record,
-    check_url_credentials, strip_query, validate_ambientcg_asset, validate_modelscope_revision,
+    check_url_credentials, strip_query, validate_ambientcg_asset, validate_hf_kind,
+    validate_modelscope_revision, validate_options, validate_relative, validate_release_tag,
+    validate_revision, validate_sha256, validate_token, validate_token_env, validate_zenodo_record,
 };
 use super::prepare_gate;
 use super::sidecars::remove_sidecars;
@@ -27,14 +26,6 @@ use super::staged_tree::{self, StagedPlan, TreeComponent};
 use super::state::{
     CancelError, DownloadManager, EnqueueError, Entry, FlightKey, HfKind, Job, MAX_CONCURRENT,
     METADATA_TIMEOUT,
-    check_url_credentials, strip_query, validate_ambientcg_asset, validate_modelscope_revision,
-    validate_token, validate_token_env, validate_zenodo_record,
-    validate_options, validate_relative, validate_release_tag, validate_revision, validate_sha256,
-};
-
-
-};
-};
 };
 
 /// Resolved `HF` sibling metadata for one file: published digest + size.
