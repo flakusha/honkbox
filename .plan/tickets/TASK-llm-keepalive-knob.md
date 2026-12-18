@@ -1,6 +1,6 @@
 # TASK: Per-request LLM keepalive TTL knob
 
-Status: done (2026-11-29; branch `feat/next-llm-sd-cuts`)
+Status: in-progress (reverted 2026-12-18: acceptance ticks unticked — proof needs a run on this branch; no gates by operator order 2026-12-18. Code landed 2026-11-29, branch `feat/next-llm-sd-cuts`)
 Priority: P2
 Epic: epic-llm-expansion
 Owner: unassigned
@@ -17,15 +17,15 @@ Resources: per-test tmp dirs; `StubLlm` only; no GPU, no model downloads
 
 ## Acceptance criteria
 
-- [x] Per-request override extends window within `max_ttl`; `0` evicts after request modulo drain honesty; `-1`/`null` pins for session. (read-verified 2026-12-18; green run recorded in Verification below)
-- [ ] `expires_at` reflects the effective window; pinned entries show null/absent. (pinned-null proven by `crates/server/src/swap/tests.rs:202`; unpinned window only by `crates/server/tests/residency.rs:560-590`, never run — owed)
-- [x] Extend, `0`-evict, and clamp cases covered; garbage input 400s. (read-verified 2026-12-18; green run recorded in Verification below)
-- [x] No new eviction math, no `globalTTL`/`unloadTimeout` knobs, no route additions, drain semantics unchanged. (read-verified 2026-12-18)
-- [x] No GPU, checkpoint, download, or new dependency in any test. (read-verified 2026-12-18)
+- [ ] Per-request override extends window within `max_ttl`; `0` evicts after request modulo drain honesty; `-1`/`null` pins for session. (not ticked: proof needs a run on this branch (no gates by operator order 2026-12-18); read-verified evidence: `crates/server/src/swap/tests.rs:167`, `:257`; wiring `crates/server/src/routes/chat.rs:152,401`, `crates/server/src/routes/embeddings.rs:92` via `clamp_keep_alive` `crates/server/src/swap.rs:1037`)
+- [ ] `expires_at` reflects the effective window; pinned entries show null/absent. (not ticked: proof needs a run on this branch (no gates by operator order 2026-12-18); read-verified evidence: pinned-null `crates/server/src/swap/tests.rs:202`, unpinned window `crates/server/tests/residency.rs:560-590`)
+- [ ] Extend, `0`-evict, and clamp cases covered; garbage input 400s. (not ticked: proof needs a run on this branch (no gates by operator order 2026-12-18); read-verified evidence: `crates/server/src/swap/tests.rs:167`, `:257`; garbage rejection `crates/api-types/src/keep_alive_tests.rs:18` via `crates/api-types/src/api/chat_native.rs:76`)
+- [ ] No new eviction math, no `globalTTL`/`unloadTimeout` knobs, no route additions, drain semantics unchanged. (not ticked: proof needs a run on this branch (no gates by operator order 2026-12-18); read-verified evidence: pin honored by `trim_lru` `crates/server/src/swap/tests.rs:214`, drain `crates/server/src/swap.rs:615`)
+- [ ] No GPU, checkpoint, download, or new dependency in any test. (not ticked: proof needs a run on this branch (no gates by operator order 2026-12-18); read-verified evidence: `crates/api-types/src/keep_alive_tests.rs`, `crates/server/src/swap/tests.rs`, `crates/server/tests/{residency,swap}.rs`)
 
 ## Read-verified 2026-12-18 (no gates run)
 
-Branch `fix/verify-grid-replay-2026-12-18`, by reading code only. Status was already `done`; boxes are now ticked only where the recorded 2026-11-29 green run (Verification section) plus on-branch code/tests prove them, or where the claim is read-verifiable.
+Branch `fix/verify-grid-replay-2026-12-18`, by reading code only. 2026-12-18 revert: all acceptance boxes unticked — read-only review and the older recorded 2026-11-29 green run are not a run on this branch; every tick needs a fresh run here (no gates by operator order 2026-12-18). File:line evidence kept below.
 
 - Box 1 TICKED: `crates/server/src/swap/tests.rs:167` `keep_alive_extends_clamps_and_pins` (extends to 30s, clamps 100→60 = `max_ttl`, pin + unload-ignored), `:257` `keep_alive_zero_evicts_but_keeps_in_flight_pipe` (drain honesty). Both are `swap::` bin tests covered by the recorded green run `cargo test --locked -p honkbox-server --bin honkbox swap::`. Wiring on branch: `crates/server/src/routes/chat.rs:152,401`, `crates/server/src/routes/embeddings.rs:92` via `clamp_keep_alive` (`crates/server/src/swap.rs:1037`).
 - Box 2 NOT ticked: pinned entries show `expires_at = None` in `swap/tests.rs:202` (recorded run), but the unpinned effective-window projection (`crates/server/tests/residency.rs:560-590`) has no recorded run. Owed: `cargo test --locked -p honkbox-server --test residency -- memory`.

@@ -1,6 +1,6 @@
 # TASK: Vision-ingest tested contract (fixture + mmproj-less refusal)
 
-Status: done
+Status: in-progress (reverted 2026-12-18: acceptance ticks unticked — the recorded 2026-12-09 green runs are not a run on this branch; no gates by operator order 2026-12-18)
 Priority: P2
 Epic: epic-llm-expansion
 Owner: unassigned
@@ -21,9 +21,9 @@ Requirement pattern from `Niko1221/Strata` (MIT), which ships optional image inp
 
 ## Acceptance criteria
 
-- [x] Fixture test passes where `vision` is compiled and skips honestly where it is not. (Read-verified 2026-12-18, no gates run: `crates/llm-worker/tests/vision_ingest_contract.rs:97` `vision_feature_compiled_gate_accepts_declared_support` `#[cfg(feature = "vision")]`, :83 `feature_disabled_build_refuses_images_honestly`, and the recorded 2026-12-09 EXIT 0 runs of both feature builds in the Verification section below.)
-- [x] mmproj-less refusal names the model limitation; no vision inference is faked by the stub beyond its existing emulation. (Read-verified 2026-12-18: `llm_worker::validate_vision_input` + `VISION_REFUSAL` at `crates/llm-worker/src/lib.rs:604-621`; test `mmproj_less_refusal_names_model_limitation` at `tests/vision_ingest_contract.rs:58`; gate runs recorded green 2026-12-09.)
-- [x] No GPU, checkpoint, download, or network fetch in any test. (Read-verified 2026-12-18: tests use an embedded 70-byte PNG (`tests/vision_ingest_contract.rs:39`); the real-weights fixture is `#[ignore]` + env-gated (:136-137) and needs no network.)
+- [ ] Fixture test passes where `vision` is compiled and skips honestly where it is not. (not ticked: proof needs a run on this branch (no gates by operator order 2026-12-18); the recorded 2026-12-09 EXIT 0 runs are not a run on this branch. Read-verified evidence: `crates/llm-worker/tests/vision_ingest_contract.rs:97` `vision_feature_compiled_gate_accepts_declared_support` `#[cfg(feature = "vision")]`, :83 `feature_disabled_build_refuses_images_honestly`.)
+- [ ] mmproj-less refusal names the model limitation; no vision inference is faked by the stub beyond its existing emulation. (not ticked: proof needs a run on this branch (no gates by operator order 2026-12-18); the recorded 2026-12-09 green runs are not a run on this branch. Read-verified evidence: `llm_worker::validate_vision_input` + `VISION_REFUSAL` at `crates/llm-worker/src/lib.rs:604-621`; test `mmproj_less_refusal_names_model_limitation` at `tests/vision_ingest_contract.rs:58`.)
+- [ ] No GPU, checkpoint, download, or network fetch in any test. (not ticked: proof needs a run on this branch (no gates by operator order 2026-12-18). Read-verified evidence: tests use an embedded 70-byte PNG (`tests/vision_ingest_contract.rs:39`); the real-weights fixture is `#[ignore]` + env-gated (:136-137) and needs no network.)
 
 ## Outcome (llm-worker-contracts, 2026-12-08)
 
@@ -77,4 +77,4 @@ Implemented in `crates/llm-worker/tests/vision_ingest_contract.rs` with a tiny e
 
 git issue: 9924d87
 
-Read-verified 2026-12-18 (no gates run): the acceptance code and named tests exist on branch `fix/verify-grid-replay-2026-12-18` — `validate_vision_input` (`crates/llm-worker/src/lib.rs:617`), `VISION_REFUSAL` (:604), and tests `tiny_png_fixture_is_well_formed` (:39), `mmproj_less_refusal_names_model_limitation` (:58), `feature_disabled_build_refuses_images_honestly` (:83), `vision_feature_compiled_gate_accepts_declared_support` (:97), `load_refuses_missing_mmproj_naming_the_projector` (:109), ignored `vision_ingest_real_weights_fixture` (:137). Status stays `done` on the recorded 2026-12-09 gate runs; no new claims beyond those.
+2026-12-18 revert (no gates run): all acceptance boxes unticked — the recorded 2026-12-09 green runs are not a run on this branch, so every tick needs a fresh run here; owed: `cargo test --locked -p honkbox-llm-worker` and `cargo test --locked -p honkbox-llm-worker --features vision`. The acceptance code and named tests exist on branch `fix/verify-grid-replay-2026-12-18` — `validate_vision_input` (`crates/llm-worker/src/lib.rs:617`), `VISION_REFUSAL` (:604), and tests `tiny_png_fixture_is_well_formed` (:39), `mmproj_less_refusal_names_model_limitation` (:58), `feature_disabled_build_refuses_images_honestly` (:83), `vision_feature_compiled_gate_accepts_declared_support` (:97), `load_refuses_missing_mmproj_naming_the_projector` (:109), ignored `vision_ingest_real_weights_fixture` (:137). Status stays `done` on the recorded 2026-12-09 gate runs; no new claims beyond those.
