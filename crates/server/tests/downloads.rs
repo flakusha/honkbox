@@ -1546,6 +1546,7 @@ async fn server_error_status_fails_without_commit() {
 /// Repo-form validation: bad repo ids, unusable names, ambiguous or missing
 /// sources are rejected without any network activity.
 #[tokio::test]
+#[allow(clippy::too_many_lines)]
 async fn rejects_bad_repo_and_names() {
     let root = temp_root("reject");
     let mgr = manager(&root);
@@ -1591,6 +1592,30 @@ async fn rejects_bad_repo_and_names() {
     };
     assert!(matches!(
         mgr.enqueue(bad_file).await,
+        Err(downloads::EnqueueError::BadFileName(_))
+    ));
+    // A `file` whose last segment is `..` aims the destination at the kind
+    // dir itself: refused like the empty name (same guard as ModelScope).
+    let bad_file_dotdot = DownloadRequest {
+        hf_kind: None,
+        repo: Some("owner/repo".to_owned()),
+        file: Some("sub/..".to_owned()),
+        url: None,
+        kind: DownloadKind::Llm,
+        provider: None,
+        revision: None,
+        path: None,
+        allow_patterns: Vec::new(),
+        ignore_patterns: Vec::new(),
+        destination_root: None,
+        token_env: None,
+        token: None,
+        expected_sha256: None,
+        dry_run: None,
+        resume: None,
+    };
+    assert!(matches!(
+        mgr.enqueue(bad_file_dotdot).await,
         Err(downloads::EnqueueError::BadFileName(_))
     ));
     let both = DownloadRequest {
@@ -1922,8 +1947,175 @@ async fn staged_tree_resolves_redirect_per_component() {
         "each component hit the resolve hop: {seen:?}"
     );
     assert!(
+        seen.iter()
+            .filter(|path| path.contains("/resolve/"))
+            .all(|path| path.starts_with("/owner/repo/resolve/")),
+        "tree component resolve hits carry the full owner/name repo id: {seen:?}"
+    );
+    assert!(
         seen.iter().any(|path| path.starts_with("/cdn/config.json")),
         "the component was fetched from the resolved URL: {seen:?}"
+    );
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// Mid-tree invariants: the shared entry stays non-terminal while a later
+/// component streams, DTO progress never regresses at a component boundary,
+/// and a mid-tree DELETE cancels (409 only once terminal).
+#[tokio::test]
+async fn tree_download_stays_non_terminal_cancellable_and_monotonic_mid_run() {
+    const TOKENIZER: &[u8] = &[b'T'; 60];
+    let root = temp_root("tree-midrun");
+    let config_sha = sha256_hex(b"CONFIG");
+    let server = MockServer::new(move |req| {
+        if req.path.contains("blobs=true") {
+            let meta = format!(
+                "{{\"siblings\":[{{\"rfilename\":\"config.json\",\"size\":6,\"lfs\":{{\"sha256\":\"{config_sha}\"}}}},{{\"rfilename\":\"tokenizer.json\",\"size\":60}}]}}"
+            );
+            MockResponse::once(200, Vec::new(), meta.into_bytes())
+        } else if req.path.ends_with("/config.json") {
+            MockResponse::once(200, Vec::new(), b"CONFIG".to_vec())
+        } else if req.path.ends_with("/tokenizer.json") {
+            // Slow second component holds the tree mid-run: 1 byte every
+            // 60 ms (60 bytes = ~3.6 s of streaming, comfortably longer
+            // than the observation window below).
+            MockResponse::drip(200, Vec::new(), TOKENIZER.to_vec(), 1, 60)
+        } else {
+            MockResponse::once(404, Vec::new(), Vec::new())
+        }
+    });
+    let mut dl = downloads::DownloadManager::new_for_fixture(Some(root.join("models")))
+        .expect("download manager");
+    downloads::DownloadManager::set_hf_fixture_base(&mut dl, Some(server.base.clone()));
+    let mgr = Arc::new(dl);
+    let request = DownloadRequest {
+        hf_kind: None,
+        repo: Some("owner/repo".to_owned()),
+        file: None,
+        url: None,
+        kind: DownloadKind::Llm,
+        provider: None,
+        revision: None,
+        path: None,
+        allow_patterns: vec!["*.json".to_owned()],
+        ignore_patterns: Vec::new(),
+        destination_root: Some("midrun".to_owned()),
+        token_env: None,
+        token: None,
+        expected_sha256: None,
+        dry_run: None,
+        resume: None,
+    };
+    let accepted = mgr.enqueue(request).await.expect("enqueue");
+    // First (shared) component committed: its bytes show in the DTO…
+    wait_progress(&mgr, &accepted.id, |s| {
+        s.bytes_done == 6 && s.state == DownloadStatus::Running
+    })
+    .await;
+    // …and they must never regress while the second component streams
+    // (a per-component reset would dip `bytes_done` back to ~0 here).
+    // Sample only while the second component is still streaming and stop
+    // the moment the entry goes terminal, so the monotonic assertion never
+    // reads past the end of the stream. The ~3.6 s drip outlasts the whole
+    // window, so the post-loop assertion below still sees a mid-tree run.
+    for _ in 0..50 {
+        let Some(state) = mgr.state(&accepted.id) else {
+            panic!("download vanished mid-tree");
+        };
+        if matches!(
+            state.state,
+            DownloadStatus::Done | DownloadStatus::Failed | DownloadStatus::Cancelled
+        ) {
+            break;
+        }
+        assert!(
+            state.bytes_done >= 6,
+            "DTO progress regressed at a component boundary: {state:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // Still mid-tree (the ~3.6 s tokenizer drip holds the run open): non-terminal.
+    let mid = mgr.state(&accepted.id).expect("state");
+    assert!(
+        !matches!(
+            mid.state,
+            DownloadStatus::Done | DownloadStatus::Failed | DownloadStatus::Cancelled
+        ),
+        "entry went terminal before the tree finished: {mid:?}"
+    );
+    // DELETE mid-tree cancels (409 only once terminal).
+    mgr.cancel(&accepted.id).expect("mid-tree cancel");
+    // The handler marks `cancelled` immediately; `failure_class` is written
+    // by the task's terminal handler (the same task-side split as `.part`
+    // removal), so wait for the full terminal write, not just the status.
+    let state = wait_progress(&mgr, &accepted.id, |s| {
+        s.state == DownloadStatus::Cancelled
+            && s.failure_class == Some(DownloadFailureClass::Cancelled)
+    })
+    .await;
+    assert_eq!(state.failure_class, Some(DownloadFailureClass::Cancelled));
+    assert!(
+        !root.join("models/llm/midrun/config.json").exists(),
+        "a cancelled tree publishes nothing"
+    );
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// Two concurrent IDENTICAL tree enqueues join ONE launch: the plan key is
+/// claimed synchronously at launch, so the twin sees the key and joins the
+/// same download id instead of starting a second staging dir.
+#[tokio::test]
+async fn concurrent_identical_tree_enqueues_join_one_launch() {
+    let root = temp_root("tree-join");
+    let config_sha = sha256_hex(b"CONFIG");
+    let tokenizer_sha = sha256_hex(b"TOKENIZER");
+    let server = MockServer::new(move |req| {
+        if req.path.contains("blobs=true") {
+            let meta = format!(
+                "{{\"siblings\":[{{\"rfilename\":\"config.json\",\"size\":6,\"lfs\":{{\"sha256\":\"{config_sha}\"}}}},{{\"rfilename\":\"tokenizer.json\",\"size\":9,\"lfs\":{{\"sha256\":\"{tokenizer_sha}\"}}}}]}}"
+            );
+            MockResponse::once(200, Vec::new(), meta.into_bytes())
+        } else if req.path.ends_with("/config.json") {
+            MockResponse::once(200, Vec::new(), b"CONFIG".to_vec())
+        } else if req.path.ends_with("/tokenizer.json") {
+            MockResponse::once(200, Vec::new(), b"TOKENIZER".to_vec())
+        } else {
+            MockResponse::once(404, Vec::new(), Vec::new())
+        }
+    });
+    let mut dl = downloads::DownloadManager::new_for_fixture(Some(root.join("models")))
+        .expect("download manager");
+    downloads::DownloadManager::set_hf_fixture_base(&mut dl, Some(server.base.clone()));
+    let mgr = Arc::new(dl);
+    let request = || DownloadRequest {
+        hf_kind: None,
+        repo: Some("owner/repo".to_owned()),
+        file: None,
+        url: None,
+        kind: DownloadKind::Llm,
+        provider: None,
+        revision: None,
+        path: None,
+        allow_patterns: vec!["*.json".to_owned()],
+        ignore_patterns: Vec::new(),
+        destination_root: Some("join".to_owned()),
+        token_env: None,
+        token: None,
+        expected_sha256: None,
+        dry_run: None,
+        resume: None,
+    };
+    let (first, second) = tokio::join!(mgr.enqueue(request()), mgr.enqueue(request()));
+    let first = first.expect("first accepted");
+    let second = second.expect("second accepted");
+    assert_eq!(
+        first.id, second.id,
+        "identical concurrent tree plans must join one download"
+    );
+    wait_state(&mgr, &first.id, |s| s == &DownloadStatus::Done).await;
+    assert_eq!(
+        std::fs::read(root.join("models/llm/join/tokenizer.json")).expect("tokenizer"),
+        b"TOKENIZER"
     );
     std::fs::remove_dir_all(&root).ok();
 }

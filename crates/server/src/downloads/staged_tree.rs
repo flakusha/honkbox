@@ -309,12 +309,19 @@ fn component_url(manager: &DownloadManager, job: &Job, rel: &str) -> String {
     {
         return job.url.clone();
     }
+    let base = manager.hf_resolve_base_for(job.hf_kind);
+    // The tree `state_source` is the full repo ROOT (`{base}/owner/name`;
+    // the datasets namespace is part of the resolve base). Keep the WHOLE
+    // remainder as the repo id: taking only the last segment would drop
+    // the owner and build an unresolvable `{base}/name/resolve/...` URL.
+    let repo = job
+        .state_source
+        .strip_prefix(base.as_str())
+        .map(|repo| repo.trim_start_matches('/'))
+        .filter(|repo| !repo.is_empty() && repo.contains('/'))
+        .unwrap_or_else(|| job.state_source.rsplit('/').next().unwrap_or(""));
     let rev = job.revision.as_deref().unwrap_or("main");
-    format!(
-        "{}/{}/resolve/{rev}/{rel}",
-        manager.hf_resolve_base_for(job.hf_kind),
-        job.state_source.rsplit('/').next().unwrap_or("")
-    )
+    format!("{base}/{repo}/resolve/{rev}/{rel}")
 }
 
 /// Map a staging failure onto the operator-visible failure class.
@@ -401,6 +408,9 @@ pub(super) async fn run_tree_download(
             return;
         }
     };
+    // DTO progress accumulates across components: the fetcher patches the
+    // shared entry with `progress_offset + this component's bytes`.
+    let mut progress_offset = 0u64;
     for comp in &comps {
         let staged_path = staging.join(&comp.rel_path);
         if let Some(parent) = staged_path.parent()
@@ -433,12 +443,21 @@ pub(super) async fn run_tree_download(
             token: job.token.clone(),
             component_keys: Vec::new(),
             key: job.key.clone(),
+            progress_offset,
             staging: Some(staging.clone()),
             allow_loopback_redirect: job.allow_loopback_redirect,
             entry: Arc::clone(&job.entry),
         };
         match fetch_one(&manager.client, &sub, &token).await {
-            Outcome::Done | Outcome::AlreadyPresent => {}
+            Outcome::Done | Outcome::AlreadyPresent => {
+                // Next component starts where this one ended (monotonic
+                // `bytes_done` in the DTO; no reset at component bounds).
+                progress_offset = job
+                    .entry
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .bytes_done;
+            }
             Outcome::Cancelled => {
                 discard(&staging);
                 finish_cancelled(&manager, &job).await;

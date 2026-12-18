@@ -237,11 +237,16 @@ pub(super) async fn send_get(
             None => return Err(Outcome::Cancelled),
             // Transport errors can embed the fetched URL; redact it (query
             // and fragment stripped) before the text reaches a DTO or log.
+            // After a redirect hop the error text carries the TARGET url,
+            // which may bear credential-shaped query parameters that
+            // `check_url_credentials` never screened (only the enqueue and
+            // metadata URLs are screened), so the target is redacted too;
+            // `redact_error` replaces exact full-URL occurrences, which is
+            // the form reqwest renders.
             Some(Err(err)) => {
-                return Err(Outcome::failed(redact_error(
-                    format!("request failed: {err}"),
-                    &job.url,
-                )));
+                let message = format!("request failed: {err}");
+                let message = redact_error(message, &job.url);
+                return Err(Outcome::failed(redact_error(message, &url)));
             }
             Some(Ok(response)) => response,
         };

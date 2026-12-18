@@ -247,6 +247,7 @@ mod tests {
                 expected_sha: None,
             },
             component_keys: Vec::new(),
+            progress_offset: 0,
             staging: None,
             allow_loopback_redirect: false,
             entry: Arc::new(Mutex::new(Entry {

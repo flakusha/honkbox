@@ -417,6 +417,9 @@ pub(super) struct Job {
     /// components registered here let independent tree plans join one
     /// fetch instead of duplicating bytes.
     pub(super) component_keys: Vec<FlightKey>,
+    /// Bytes earlier tree components already streamed (DTO progress
+    /// accumulation across components; always 0 for single-file plans).
+    pub(super) progress_offset: u64,
     /// Staging directory for staged plans (`None`: legacy `.part` flow).
     pub(super) staging: Option<PathBuf>,
     /// Fixture-only SSRF relaxation: loopback redirect targets are accepted

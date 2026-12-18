@@ -37,6 +37,40 @@ struct SiblingInfo {
     size: Option<u64>,
 }
 
+/// RAII rollback for the synchronous single-flight claim in
+/// [`DownloadManager::launch`]: the plan key is claimed before any await so
+/// a concurrent identical enqueue can never fall through to a second
+/// launch, and this guard removes the claim on every fallible early-return
+/// between the claim and the task spawn. Disarmed once the spawned task
+/// owns the download (its terminal writers release the key).
+struct KeyClaimGuard<'a> {
+    in_flight: &'a Mutex<HashMap<FlightKey, String>>,
+    key: FlightKey,
+    id: String,
+    armed: bool,
+}
+
+impl KeyClaimGuard<'_> {
+    fn disarm(mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for KeyClaimGuard<'_> {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let mut in_flight = self
+            .in_flight
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if in_flight.get(&self.key).map(String::as_str) == Some(self.id.as_str()) {
+            in_flight.remove(&self.key);
+        }
+    }
+}
+
 /// A fully validated, provider-resolved download plan (internal). Built by
 /// [`DownloadManager::prepare`]; consumed by [`DownloadManager::launch`].
 pub(super) struct Plan {
@@ -614,6 +648,12 @@ impl DownloadManager {
                             return Err(EnqueueError::BadFileName(file.to_owned()));
                         }
                         let local = file.rsplit('/').next().unwrap_or(file).to_owned();
+                        // The local name is one path segment: `..`/`.` would
+                        // aim the destination outside (or at) the kind dir
+                        // itself (same guard as the ModelScope arm).
+                        if local.is_empty() || local == "." || local == ".." {
+                            return Err(EnqueueError::BadFileName(file.to_owned()));
+                        }
                         (file.to_owned(), local)
                     } else if let Some(path) = request.path.as_deref() {
                         validate_relative(path, "path")?;
@@ -950,31 +990,75 @@ impl DownloadManager {
     /// `.part` flow or staged plan/commit boundary).
     #[allow(clippy::too_many_lines)] // one linear resume → verify → launch pipeline
     async fn launch(self: &Arc<Self>, plan: Plan) -> Result<DownloadAccepted, EnqueueError> {
+        let id = format!("dl_{}", ulid::Ulid::new());
         // Single-flight: join only an IDENTICAL plan (identity includes
         // provider, source, revision, destination and expected digest).
-        {
-            let in_flight = self
+        // The key is CLAIMED here — synchronously, before any await — so a
+        // concurrent identical enqueue can never slip past this check and
+        // discard this launch's staging dir mid-setup (a `resume != true`
+        // relaunch discards staging). `guard` rolls the claim back on every
+        // early-return below and is disarmed once the task owns the
+        // download.
+        let guard = loop {
+            // Check + claim under ONE lock scope: on a multi-thread runtime
+            // a gap between the two acquisitions would let two threads both
+            // observe `None` and both insert (the race this loop closes).
+            let claimed = {
+                let mut in_flight = self
+                    .in_flight
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                match in_flight.get(&plan.key) {
+                    None => {
+                        in_flight.insert(plan.key.clone(), id.clone());
+                        None
+                    }
+                    Some(owner) => Some(owner.clone()),
+                }
+            };
+            let Some(owner) = claimed else {
+                break KeyClaimGuard {
+                    in_flight: &self.in_flight,
+                    key: plan.key.clone(),
+                    id: id.clone(),
+                    armed: true,
+                };
+            };
+            // The owner's entry is inserted later in its own launch;
+            // bounded-wait for it before deciding join vs takeover.
+            let Some(entry) = self.wait_join_entry(&plan.key, &owner).await else {
+                // Owner vanished (or stalled past the bound) without an
+                // entry: reclaim its stale key so this loop terminates.
+                let mut in_flight = self
+                    .in_flight
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if in_flight.get(&plan.key).map(String::as_str) == Some(owner.as_str()) {
+                    in_flight.remove(&plan.key);
+                }
+                drop(in_flight);
+                continue;
+            };
+            {
+                let guard = entry
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if !guard.is_terminal() {
+                    let state = guard.state;
+                    drop(guard);
+                    return Ok(DownloadAccepted { id: owner, state });
+                }
+            }
+            // Terminal owner: drop its stale claim and take over (loop back
+            // to the synchronous claim; a live newer twin joins instead).
+            let mut in_flight = self
                 .in_flight
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(id) = in_flight.get(&plan.key) {
-                let entries = self
-                    .entries
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if let Some(entry) = entries.get(id) {
-                    let guard = entry
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if !guard.is_terminal() {
-                        return Ok(DownloadAccepted {
-                            id: id.clone(),
-                            state: guard.state,
-                        });
-                    }
-                }
+            if in_flight.get(&plan.key).map(String::as_str) == Some(owner.as_str()) {
+                in_flight.remove(&plan.key);
             }
-        }
+        };
         // Pre-staged plans never fetch: the manifest-resolved weights
         // were verified during prepare, so the download resolves as an
         // already-present done entry without touching the fetcher.
@@ -1087,7 +1171,6 @@ impl DownloadManager {
                 return Err(EnqueueError::TargetBusy(plan.dest.display().to_string()));
             }
         }
-        let id = format!("dl_{}", ulid::Ulid::new());
         let verified_pending = plan.expected_sha.is_some()
             || plan.tree.iter().all(|comp| comp.expected_sha256.is_some());
         let entry = Arc::new(Mutex::new(Entry {
@@ -1135,10 +1218,6 @@ impl DownloadManager {
                 in_flight.insert(key.clone(), id.clone());
             }
         }
-        self.in_flight
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(plan.key.clone(), id.clone());
         #[cfg(test)]
         let allow_loopback_redirect = self.allow_non_public_hosts;
         #[cfg(not(test))]
@@ -1158,6 +1237,7 @@ impl DownloadManager {
             token: plan.token,
             component_keys,
             key: plan.key,
+            progress_offset: 0,
             staging: staging.clone(),
             allow_loopback_redirect,
             entry,
@@ -1194,10 +1274,48 @@ impl DownloadManager {
         } else {
             tokio::spawn(run_download(Arc::clone(self), job));
         }
+        // The task owns the download (its terminal writers release the key
+        // and the destination claim); the rollback guard is spent.
+        guard.disarm();
         Ok(DownloadAccepted {
             id,
             state: DownloadStatus::Queued,
         })
+    }
+
+    /// Bounded wait for a join target's registry entry: the owner inserts
+    /// it later in its own `launch` (after its synchronous key claim), so a
+    /// concurrent joiner may briefly see the key without an entry. `None`
+    /// when the key stops mapping to `owner` (owner failed and its rollback
+    /// guard removed the claim — exit immediately, never spin) or after the
+    /// bound (owner still launching; the caller reclaims). The tick and
+    /// iteration count mirror the owner's own longest legitimate
+    /// pre-entry wait (`prepare_gate::JOIN_WAIT` × `JOIN_WAIT_ITERATIONS` =
+    /// 5 min), so a live owner is never reclaimed early.
+    async fn wait_join_entry(&self, key: &FlightKey, owner: &str) -> Option<Arc<Mutex<Entry>>> {
+        for _ in 0..prepare_gate::JOIN_WAIT_ITERATIONS {
+            let found = self
+                .entries
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(owner)
+                .cloned();
+            if found.is_some() {
+                return found;
+            }
+            let still_owners = self
+                .in_flight
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(key)
+                .map(String::as_str)
+                == Some(owner);
+            if !still_owners {
+                return None;
+            }
+            tokio::time::sleep(prepare_gate::JOIN_WAIT).await;
+        }
+        None
     }
 
     /// A pre-existing single-file target: verify the existing bytes when a

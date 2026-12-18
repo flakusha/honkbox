@@ -28,9 +28,9 @@ use super::state::{DownloadManager, Entry, FlightKey};
 /// How long a launch waits on a joined in-flight component before
 /// refusing: the owning download terminates on its own (success, failure
 /// or cancel), so the wait is bounded by that task's lifetime.
-const JOIN_WAIT: Duration = Duration::from_millis(50);
+pub(super) const JOIN_WAIT: Duration = Duration::from_millis(50);
 /// Join-wait iteration ceiling (5 minutes at 50 ms).
-const JOIN_WAIT_ITERATIONS: u64 = 6_000;
+pub(super) const JOIN_WAIT_ITERATIONS: u64 = 6_000;
 
 /// Model components a multi-file plan usually shares across pulls, in the
 /// order they should be fetched before the primary weight file.

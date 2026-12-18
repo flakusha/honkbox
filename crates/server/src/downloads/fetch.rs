@@ -309,7 +309,9 @@ async fn finalize(
     }
     let outcome = commit(job, part, verified).await;
     if outcome == Outcome::Done {
-        patch_entry(&job.entry, |e| e.bytes_done = done);
+        patch_entry(&job.entry, |e| {
+            e.bytes_done = done.saturating_add(job.progress_offset);
+        });
     }
     outcome
 }
@@ -389,9 +391,14 @@ async fn fetch_attempt(
         } else {
             DownloadStatus::Running
         };
-        e.bytes_done = if resume { resumed_size } else { 0 };
+        // Tree components accumulate DTO progress: `progress_offset` is
+        // what earlier components already streamed (0 for single-file).
+        e.bytes_done = if resume { resumed_size } else { 0 }.saturating_add(job.progress_offset);
         e.bytes_total = if resume {
-            saved.as_ref().and_then(|meta| meta.bytes_total)
+            saved
+                .as_ref()
+                .and_then(|meta| meta.bytes_total)
+                .map(|total| total.saturating_add(job.progress_offset))
         } else {
             None
         };
@@ -427,8 +434,10 @@ async fn fetch_attempt(
     };
 
     patch_entry(&job.entry, |e| {
-        e.bytes_done = negotiated.start_done;
-        e.bytes_total = negotiated.total;
+        e.bytes_done = negotiated.start_done.saturating_add(job.progress_offset);
+        e.bytes_total = negotiated
+            .total
+            .map(|total| total.saturating_add(job.progress_offset));
         e.resumable = negotiated.can_resume;
         e.resumable_reason = if negotiated.can_resume {
             None
