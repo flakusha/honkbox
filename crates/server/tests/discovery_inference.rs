@@ -191,6 +191,11 @@ fn test_app(roots: honkbox_registry::ModelRoots, data_dir: std::path::PathBuf) -
 
 /// `POST /v1/chat` with a JSON body carrying `model`; returns status + body.
 async fn chat(app: Arc<AppConfig>, model: &str) -> (StatusCode, String) {
+    post_chat(app, "/v1/chat", model).await
+}
+
+/// One chat-shaped POST to `path`; returns status + body.
+async fn post_chat(app: Arc<AppConfig>, path: &str, model: &str) -> (StatusCode, String) {
     // The GPU slot is process-global; serialize slot-reserving requests or
     // one test's reserve would 429 another's (same contract as `models.rs`).
     let _slot = SLOT_LOCK.lock().await;
@@ -203,7 +208,7 @@ async fn chat(app: Arc<AppConfig>, model: &str) -> (StatusCode, String) {
     let response = server
         .request(
             TestServer::client()
-                .post(server.url("/v1/chat"))
+                .post(server.url(path))
                 .header("content-type", "application/json")
                 .body(body),
         )
@@ -368,5 +373,70 @@ async fn empty_models_dir_empty_discovery_and_clean_inference_errors() {
     assert!(
         body.to_string().contains("unknown model"),
         "image body should name the unknown model: {body}"
+    );
+}
+
+/// Mismatch-marked sidecar: the scan records `checksum_state: "mismatch"`
+/// for a deliberately disagreeing publisher digest, and the chat inference
+/// path refuses the model with the named 409 while keeping the bytes.
+#[tokio::test]
+async fn checksum_mismatch_refused_on_inference_and_bytes_kept() {
+    honkbox_registry::db::set_db_override(None);
+    let base = unique_temp_tree("cksum");
+    let data_dir = base.0.join("data");
+    let llm_root = data_dir.join("models").join("llm");
+    std::fs::create_dir_all(&llm_root).expect("create llm root");
+    let model_path = llm_root.join("tiny-chat.gguf");
+    let bytes = gguf_header();
+    std::fs::write(&model_path, &bytes).expect("write llm fixture");
+    let meta = std::fs::metadata(&model_path).expect("fixture metadata");
+    let age = meta
+        .modified()
+        .expect("mtime")
+        .duration_since(UNIX_EPOCH)
+        .expect("mtime after epoch");
+    // A publisher-declared digest that disagrees with the bytes, with a
+    // stamp that no longer describes the file: admission must fail closed
+    // and mark the sidecar instead of trusting or repairing it.
+    let sidecar = llm_root.join("tiny-chat.gguf.sha256.json");
+    std::fs::write(
+        &sidecar,
+        format!(
+            "{{\"sha256\":\"{}\",\"origin\":\"source\",\"bytes\":{},\"mtime_secs\":{},\"mtime_nanos\":{}}}",
+            "a".repeat(64),
+            meta.len() + 1,
+            age.as_secs(),
+            age.subsec_nanos()
+        ),
+    )
+    .expect("write mismatch sidecar");
+
+    let app = test_app(managed_roots(&data_dir), data_dir);
+    let server = TestServer::start(salvo_app::router(&app)).await;
+    let response = server
+        .request(TestServer::client().post(server.url("/v1/models/refresh")))
+        .await;
+    assert_eq!(
+        response.status,
+        StatusCode::OK,
+        "refresh: {}",
+        response.text()
+    );
+    server.shutdown().await;
+
+    let (status, text) = post_chat(app, "/v1/chat/completions", LLM_SLUG).await;
+    assert_eq!(status, StatusCode::CONFLICT, "chat: {text}");
+    let body: Value = serde_json::from_str(&text).expect("chat json");
+    assert_eq!(
+        body["error"]["code"], "checksum_mismatch",
+        "named refusal: {text}"
+    );
+
+    // Kept: not deleted, not repaired.
+    assert_eq!(std::fs::read(&model_path).expect("model kept"), bytes);
+    let sidecar_raw = std::fs::read_to_string(&sidecar).expect("sidecar kept");
+    assert!(
+        sidecar_raw.contains("\"checksum_state\":\"mismatch\""),
+        "sidecar not repaired: {sidecar_raw}"
     );
 }
