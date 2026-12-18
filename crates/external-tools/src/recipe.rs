@@ -418,7 +418,7 @@ mod tests {
 
     #[test]
     fn parse_progress_handles_empty_and_whitespace() {
-        assert!(parse_progress("").is_empty());
+        assert_eq!(parse_progress(""), [] as [ProgressEvent; 0]);
         let event = ProgressEvent {
             stage: "rig".to_owned(),
             event: "done".to_owned(),
