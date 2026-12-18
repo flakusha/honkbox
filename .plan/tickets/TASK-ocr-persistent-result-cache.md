@@ -48,3 +48,15 @@ No GPU lease changes, new public cache controls, cross-tenant reuse, model-backe
 image response caching, or complete-response replay API.
 
 git issue: 3f1863c
+
+## Read-verified 2026-12-18 (no gates run)
+
+Branch `fix/verify-grid-replay-2026-12-18`, by reading code only. Status stays `in progress`; no box ticked — every box needs the scoped test run (owed commands below). All six boxes have their code and named tests on the branch:
+
+- Box 1 (new router replays first result): `crates/server/tests/ocr_ingest.rs:389` `cache_hit_survives_router_restart_and_data_dirs_are_isolated` (rebuilds the app, `replay.cache_hit` asserted at `:403`); store round-trip at `crates/server/tests/persistent_cache.rs:44` `round_trip_survives_new_store_and_namespaces_are_isolated`. Hit path: `crates/server/src/routes/ocr_ingest.rs:260-268`.
+- Box 2 (bypasses admission, preserves pages/engine/mode): bypass code `ocr_ingest.rs:271-291` (hit registers a job with NO lease; miss takes `admission::acquire`), replay `cache_hit = true` at `:310`; test asserts pages+engine at `ocr_ingest.rs:404-405` (mode preserved by result clone; only the mode key-change is asserted at `:413-415`).
+- Box 3 (every key-field change misses; data dirs isolated): key builder `ocr_ingest.rs:230-246` covers sha256/engine/model_version/language/dpi/mode + `CARGO_PKG_VERSION` (`:246`); data-dir isolation asserted at `ocr_ingest.rs:407-410`, mode-change miss at `:413-415`. Per-field misses for engine/language/dpi are proven only by key construction, not named tests.
+- Box 4 (corrupt cache recomputes): `crates/server/tests/ocr_ingest.rs:419` `corrupt_persistent_cache_recomputes_instead_of_replaying`; `crates/server/tests/persistent_cache.rs:61` `corrupt_truncated_and_tampered_entries_are_misses`; warn-only read path `ocr_ingest.rs:264-267`.
+- Box 5 (cache failure never suppresses a completed bundle): warn-only write path `ocr_ingest.rs:328-331` (put failure logs and continues to `commit` at `:339`). No named test exercises the write-failure path — covered by code reading only.
+- Box 6 (400/413/501/503 unchanged): `crates/server/tests/ocr_ingest.rs:458` `missing_weights_is_named_501_and_matches_capabilities`, `:476` `pdf_raster_modes_are_named_501`, `:489` `path_free_and_bounded_inputs_are_named_errors` (400/413), `:529` `absent_data_dir_is_named_503`.
+- Owed gates: `cargo test --locked -p honkbox-server --test ocr_ingest --test persistent_cache`, then `cargo clippy --locked -p honkbox-server --all-targets -- -D warnings` (ticket Verification also lists `bun run lint:rs`).

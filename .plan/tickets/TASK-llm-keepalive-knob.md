@@ -17,11 +17,22 @@ Resources: per-test tmp dirs; `StubLlm` only; no GPU, no model downloads
 
 ## Acceptance criteria
 
-- [ ] Per-request override extends window within `max_ttl`; `0` evicts after request modulo drain honesty; `-1`/`null` pins for session.
-- [ ] `expires_at` reflects the effective window; pinned entries show null/absent.
-- [ ] Extend, `0`-evict, and clamp cases covered; garbage input 400s.
-- [ ] No new eviction math, no `globalTTL`/`unloadTimeout` knobs, no route additions, drain semantics unchanged.
-- [ ] No GPU, checkpoint, download, or new dependency in any test.
+- [x] Per-request override extends window within `max_ttl`; `0` evicts after request modulo drain honesty; `-1`/`null` pins for session. (read-verified 2026-12-18; green run recorded in Verification below)
+- [ ] `expires_at` reflects the effective window; pinned entries show null/absent. (pinned-null proven by `crates/server/src/swap/tests.rs:202`; unpinned window only by `crates/server/tests/residency.rs:560-590`, never run — owed)
+- [x] Extend, `0`-evict, and clamp cases covered; garbage input 400s. (read-verified 2026-12-18; green run recorded in Verification below)
+- [x] No new eviction math, no `globalTTL`/`unloadTimeout` knobs, no route additions, drain semantics unchanged. (read-verified 2026-12-18)
+- [x] No GPU, checkpoint, download, or new dependency in any test. (read-verified 2026-12-18)
+
+## Read-verified 2026-12-18 (no gates run)
+
+Branch `fix/verify-grid-replay-2026-12-18`, by reading code only. Status was already `done`; boxes are now ticked only where the recorded 2026-11-29 green run (Verification section) plus on-branch code/tests prove them, or where the claim is read-verifiable.
+
+- Box 1 TICKED: `crates/server/src/swap/tests.rs:167` `keep_alive_extends_clamps_and_pins` (extends to 30s, clamps 100→60 = `max_ttl`, pin + unload-ignored), `:257` `keep_alive_zero_evicts_but_keeps_in_flight_pipe` (drain honesty). Both are `swap::` bin tests covered by the recorded green run `cargo test --locked -p honkbox-server --bin honkbox swap::`. Wiring on branch: `crates/server/src/routes/chat.rs:152,401`, `crates/server/src/routes/embeddings.rs:92` via `clamp_keep_alive` (`crates/server/src/swap.rs:1037`).
+- Box 2 NOT ticked: pinned entries show `expires_at = None` in `swap/tests.rs:202` (recorded run), but the unpinned effective-window projection (`crates/server/tests/residency.rs:560-590`) has no recorded run. Owed: `cargo test --locked -p honkbox-server --test residency -- memory`.
+- Box 3 TICKED: extend/clamp/0-evict proven as above; garbage rejection proven by `crates/api-types/src/keep_alive_tests.rs:18` `rejects_garbage` (covered by the recorded green `cargo test --locked -p honkbox-api-types` 20/20) with the `Deserialize` error at `crates/api-types/src/api/chat_native.rs:76` surfacing as a 400 body rejection.
+- Box 4 TICKED (read-verified): no eviction-math change — eviction still via `trim_lru` (`crates/server/src/swap.rs`, pin honored in `swap/tests.rs:214` `trim_lru_keeps_session_pin_on_identity_key`); no `globalTTL`/`unloadTimeout` knob exists (`git grep` 0 hits); no route additions; drain semantics unchanged (`swap.rs:615` removes only the handle, keeps the in-flight pipe).
+- Box 5 TICKED (read-verified): all cited tests use `StubLlm`/in-process managers and per-test tmp state; no GPU, checkpoint file, download, or new crate dependency in `crates/api-types/src/keep_alive_tests.rs`, `crates/server/src/swap/tests.rs`, `crates/server/tests/{residency,swap}.rs`.
+- Owed gate for the remaining box: `cargo test --locked -p honkbox-server --test residency -- memory`.
 
 Licensing: neural-network weight/tokenizer license and inference-use applicability are the operator's responsibility; honkbox records digest/source and never clears, grants, or assumes a license.
 
