@@ -70,6 +70,12 @@ class FakeAudioContext {
     return { onaudioprocess: null, connect: () => {}, disconnect: () => {} };
   }
 
+  // The capture path routes the script processor through a muted gain into
+  // the destination (the processor only pumps when it reaches one).
+  createGain(): { gain: { value: number; }; connect: () => void; } {
+    return { gain: { value: 1 }, connect: () => {} };
+  }
+
   close(): Promise<void> {
     return Promise.resolve();
   }
@@ -282,4 +288,72 @@ test("the voice picker is populated from /v1/audio/voices", async () => {
   expect(options.map((option) => option.text)).toEqual(["voice (default)", "af_bella (en/female)"]);
   expect(options[1]?.value).toBe("af_bella");
   expect(select.getAttribute("aria-label")).toBe("voice");
+});
+
+test("recording routes the mic through a muted gain, never straight to the output", async () => {
+  const gainNodes: Array<{ gain: { value: number; }; }> = [];
+  const boom = FakeAudioContext.prototype.createGain;
+  FakeAudioContext.prototype.createGain = function() {
+    const node = boom.call(this);
+    gainNodes.push(node);
+    return node;
+  };
+
+  transcribe = () => Promise.resolve(Response.json({ text: "hello" }));
+  const host = mount();
+  try {
+    await flush();
+    const btn = first(host, "button");
+    btn.click();
+    await flush();
+    btn.click();
+    await flush();
+    expect(first(host, "p").textContent).toBe("done");
+    // Exactly one gain node between the capture and the destination, muted.
+    expect(gainNodes.length).toBe(1);
+    expect(gainNodes[0]?.gain.value).toBe(0);
+  } finally {
+    FakeAudioContext.prototype.createGain = boom;
+  }
+});
+
+test("a failed recording setup still stops the mic tracks", async () => {
+  const stops: string[] = [];
+  const savedNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", {
+    value: {
+      mediaDevices: {
+        getUserMedia: (): Promise<{ getTracks: () => Array<{ stop: () => void; }>; }> =>
+          Promise.resolve({ getTracks: () => [{ stop: () => stops.push("track") }] }),
+      },
+    },
+    configurable: true,
+    writable: true,
+  });
+
+  const boom = FakeAudioContext.prototype.createScriptProcessor;
+  FakeAudioContext.prototype.createScriptProcessor = function(): {
+    onaudioprocess: ((ev: unknown) => void) | null;
+    connect: () => void;
+    disconnect: () => void;
+  } {
+    throw new Error("no script processor");
+  } as typeof boom;
+
+  const host = mount();
+  try {
+    await flush();
+    first(host, "button").click();
+    await flush();
+    // The failure must not leave the microphone running, and the panel
+    // reports the error instead of hanging on "recording…".
+    expect(stops).toEqual(["track"]);
+    expect(first(host, "p").textContent).toContain("error:");
+    expect(first(host, "button").textContent).toBe("Record");
+  } finally {
+    FakeAudioContext.prototype.createScriptProcessor = boom;
+    if (savedNavigator !== undefined) {
+      Object.defineProperty(globalThis, "navigator", savedNavigator);
+    }
+  }
 });

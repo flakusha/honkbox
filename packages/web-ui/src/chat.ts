@@ -66,7 +66,13 @@ async function postChat(
     body: chatBody(model, messages, params),
   });
 
-  if (!res.ok) throw new Error(`chat ${res.status}`);
+  if (!res.ok) {
+    // The server answers errors in the OpenAI envelope: keep its message so
+    // the user sees the named reason, not a bare status.
+    const detail = openaiErrorMessage(await res.json().catch(() => null));
+    throw new Error(detail ?? `chat ${res.status}`);
+  }
+
   const body = (await res.json()) as { text: string; };
   return body.text;
 }
@@ -85,7 +91,11 @@ export async function streamChat(
     body: chatBody(model, messages, params),
   });
 
-  if (!res.ok || !res.body) throw new Error(`stream ${res.status}`);
+  if (!res.ok || !res.body) {
+    const detail = openaiErrorMessage(await res.json().catch(() => null));
+    throw new Error(detail ?? `stream ${res.status}`);
+  }
+
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
   let buf = "";
@@ -187,6 +197,7 @@ async function streamChatOpenAI(
   const decoder = new TextDecoder();
   let buf = "";
   let out = "";
+  let sawDone = false;
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
@@ -197,7 +208,11 @@ async function streamChatOpenAI(
       buf = buf.slice(idx + 1);
       if (!line.startsWith("data:")) continue;
       const data = line.slice(5).trim();
-      if (data === "[DONE]") break;
+      if (data === "[DONE]") {
+        sawDone = true;
+        break;
+      }
+
       try {
         const chunk = JSON.parse(data) as OpenAiChunk;
         const piece = chunk.choices[0]?.delta.content;
@@ -209,8 +224,13 @@ async function streamChatOpenAI(
         // Skip keep-alive / partial frames.
       }
     }
+
+    if (sawDone) break;
   }
 
+  // The server said [DONE]: release the underlying stream instead of
+  // waiting for the peer to close the connection.
+  if (sawDone) await reader.cancel().catch(() => {});
   if (!out) throw new Error("empty stream");
   return out;
 }

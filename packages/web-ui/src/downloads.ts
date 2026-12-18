@@ -8,7 +8,7 @@ import type {
   DownloadStatus,
 } from "./gen/api-types";
 
-import { errMessage, httpJson, humanBytes, jsonInit, num } from "./util";
+import { errMessage, httpJson, humanBytes, jsonInit, num, openaiErrorMessage } from "./util";
 
 // Panel handle so sibling panels (curated catalog rows) can kick the poll
 // loop when they enqueue a pull.
@@ -126,12 +126,22 @@ export function mountDownloads(host: HTMLElement): DownloadsPanel {
     void start(body);
   });
 
+  // A failed cancel must survive the next successful poll (mirrors the
+  // jobs.ts cancelError pattern), or it is wiped within a second.
+  let cancelError = "";
   async function cancel(id: string): Promise<void> {
     try {
       const res = await fetch(`/v1/downloads/${encodeURIComponent(id)}`, { method: "DELETE" });
-      if (!res.ok) errorLine.textContent = `cancel ${id} → ${res.status}`;
+      if (!res.ok) {
+        const detail = openaiErrorMessage(await res.json().catch(() => null));
+        cancelError = `cancel ${id} → ${res.status}${detail ? ` · ${detail}` : ""}`;
+        errorLine.textContent = cancelError;
+      } else {
+        cancelError = "";
+      }
     } catch (err) {
-      errorLine.textContent = `cancel ${id}: ${errMessage(err)}`;
+      cancelError = `cancel ${id}: ${errMessage(err)}`;
+      errorLine.textContent = cancelError;
     }
 
     nudge();
@@ -141,6 +151,9 @@ export function mountDownloads(host: HTMLElement): DownloadsPanel {
   const emptyActive = el("p", "no active downloads");
   activeBox.append(emptyActive);
   let doneSig = "";
+  // Set on the first successful poll. Until then the loop must keep
+  // retrying: an error before any snapshot proves nothing about idle state.
+  let polledOk = false;
 
   function renderActive(active: DownloadState[]): void {
     emptyActive.hidden = active.length > 0;
@@ -179,12 +192,19 @@ export function mountDownloads(host: HTMLElement): DownloadsPanel {
     try {
       list = await httpJson<DownloadList>("/v1/downloads");
     } catch (err) {
-      // Keep polling: one transient failure must not freeze the panel.
+      // Keep polling while rows are live — one transient failure must not
+      // freeze the panel. Before the first successful poll, keep retrying
+      // too: the panel may have mounted on an unreachable server and must
+      // recover when it comes up. Only an error AFTER a snapshot that
+      // showed nothing active stops the loop (no retry spin on a dead
+      // server with nothing in flight); a new download or a cancel nudges
+      // the loop back to life from there.
       errorLine.textContent = `downloads: ${errMessage(err)}`;
-      return true;
+      return !polledOk || activeRows.size > 0;
     }
 
-    errorLine.textContent = "";
+    polledOk = true;
+    errorLine.textContent = cancelError;
     const active = list.downloads.filter((state) => ACTIVE.has(state.state));
     const done = list.downloads.filter((state) => !ACTIVE.has(state.state));
     renderActive(active);

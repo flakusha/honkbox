@@ -197,5 +197,10 @@ export function mountModels(host: HTMLElement, downloads?: DownloadsPanel): void
       });
   });
 
-  void refresh();
+  void refresh().catch((err: unknown) => {
+    // A render-half failure must not surface as an unhandled rejection
+    // with the panel stuck on "loading…" (the Rescan path has its own
+    // catch; the mount-time call is the only unguarded one).
+    status.textContent = `models: ${errMessage(err)}`;
+  });
 }

@@ -47,41 +47,52 @@ async function responseError(res: Response, what: string): Promise<never> {
 // fly when the device runs at a higher rate.
 async function record16k(stop: () => Promise<void>): Promise<Float32Array> {
   const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  // Everything after getUserMedia is wrapped so a failure (unsupported
+  // sample rate, node creation, …) can never leave the mic tracks running.
   const ctx = new AudioContext({ sampleRate: RATE });
-  const src = ctx.createMediaStreamSource(stream);
-  // Deprecated but dependency-free and universally supported; a
-  // worklet would need a separate module file for the same capture.
-  const proc = ctx.createScriptProcessor(4096, 1, 1);
-  const chunks: Float32Array[] = [];
-  const ratio = ctx.sampleRate / RATE;
-  proc.onaudioprocess = (ev) => {
-    const ch = ev.inputBuffer.getChannelData(0);
-    if (ratio === 1) {
-      chunks.push(new Float32Array(ch));
-    } else {
-      const len = Math.floor(ch.length / ratio);
-      const down = new Float32Array(len);
-      for (let i = 0; i < len; i++) down[i] = ch[Math.floor(i * ratio)] ?? 0;
-      chunks.push(down);
+  try {
+    const src = ctx.createMediaStreamSource(stream);
+    // Deprecated but dependency-free and universally supported; a
+    // worklet would need a separate module file for the same capture.
+    const proc = ctx.createScriptProcessor(4096, 1, 1);
+    const chunks: Float32Array[] = [];
+    const ratio = ctx.sampleRate / RATE;
+    proc.onaudioprocess = (ev) => {
+      const ch = ev.inputBuffer.getChannelData(0);
+      if (ratio === 1) {
+        chunks.push(new Float32Array(ch));
+      } else {
+        const len = Math.floor(ch.length / ratio);
+        const down = new Float32Array(len);
+        for (let i = 0; i < len; i++) down[i] = ch[Math.floor(i * ratio)] ?? 0;
+        chunks.push(down);
+      }
+    };
+
+    src.connect(proc);
+    // ScriptProcessor only pumps when it reaches a destination, but it must
+    // not be audible: route through a muted gain so the mic is never played
+    // back (echo/feedback while recording).
+    const mute = ctx.createGain();
+    mute.gain.value = 0;
+    proc.connect(mute);
+    mute.connect(ctx.destination);
+    await stop();
+    src.disconnect();
+    proc.disconnect();
+    const total = chunks.reduce((a, c) => a + c.length, 0);
+    const out = new Float32Array(total);
+    let off = 0;
+    for (const c of chunks) {
+      out.set(c, off);
+      off += c.length;
     }
-  };
 
-  src.connect(proc);
-  proc.connect(ctx.destination);
-  await stop();
-  src.disconnect();
-  proc.disconnect();
-  const total = chunks.reduce((a, c) => a + c.length, 0);
-  const out = new Float32Array(total);
-  let off = 0;
-  for (const c of chunks) {
-    out.set(c, off);
-    off += c.length;
+    return out;
+  } finally {
+    stream.getTracks().forEach((t) => t.stop());
+    await ctx.close();
   }
-
-  stream.getTracks().forEach((t) => t.stop());
-  await ctx.close();
-  return out;
 }
 
 export function mountVoice(host: HTMLElement): void {

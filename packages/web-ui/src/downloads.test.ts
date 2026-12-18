@@ -45,6 +45,10 @@ class FakeEl {
     this.handlers.set(type, [...(this.handlers.get(type) ?? []), fn]);
   }
 
+  click(): void {
+    for (const fn of this.handlers.get("click") ?? []) fn();
+  }
+
   remove(): void {
     if (this.parent === null) return;
     const index = this.parent.children.indexOf(this);
@@ -92,11 +96,15 @@ beforeAll(() => {
     calls.push(url);
     if (url === "/v1/downloads") return Response.json(list);
     throw new Error(`unexpected fetch: ${url}`);
-  }) as typeof fetch;
+  }) as unknown as typeof fetch;
   jest.useFakeTimers();
 });
 
 beforeEach(() => {
+  // Tests end with poll loops still pending on the shared fake timers (the
+  // retry contract keeps them alive); drop those timers so a leaked loop
+  // cannot poll through the next test's fetch double.
+  jest.clearAllTimers();
   calls.length = 0;
   list = { downloads: [] };
 });
@@ -129,6 +137,10 @@ function els(node: FakeEl): FakeEl[] {
   ];
 }
 
+function buttons(host: FakeEl): FakeEl[] {
+  return els(host).filter((node) => node.tag === "button");
+}
+
 test("kind select offers every DownloadKind including upscaler and ocr", () => {
   const host = new FakeEl("section");
   mountDownloads(host as unknown as HTMLElement);
@@ -153,4 +165,115 @@ test("row without enrichment extras renders no bracket", async () => {
   mountDownloads(host as unknown as HTMLElement);
   await flush();
   expect(textOf(host)).not.toContain("[");
+});
+
+test("cancel failure carries the envelope reason and survives the next poll", async () => {
+  const original = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    if (init?.method === "DELETE") {
+      return Response.json({ error: { message: "already terminal" } }, { status: 409 });
+    }
+
+    if (url === "/v1/downloads") return Response.json(list);
+    throw new Error(`unexpected fetch: ${url}`);
+  }) as unknown as typeof fetch;
+
+  try {
+    list = { downloads: [doneState({ state: "running", bytes_done: 5 })] };
+    const host = new FakeEl("section");
+    mountDownloads(host as unknown as HTMLElement);
+    await flush();
+    const cancel = buttons(host).find((node) => textOf(node) === "Cancel");
+    expect(cancel).toBeDefined();
+
+    (cancel as FakeEl).click();
+    await flush();
+    expect(textOf(host)).toContain("cancel dl_1 → 409 · already terminal");
+
+    // One more successful poll must not wipe the message.
+    jest.advanceTimersByTime(2000);
+    await flush();
+    expect(textOf(host)).toContain("already terminal");
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test("poll keeps retrying while active rows remain", async () => {
+  const original = globalThis.fetch;
+  let down = true;
+  globalThis.fetch = (async () => {
+    if (down) throw new Error("server down");
+    return Response.json(list);
+  }) as unknown as typeof fetch;
+
+  try {
+    list = { downloads: [doneState({ state: "running", bytes_done: 5 })] };
+    const host = new FakeEl("section");
+    mountDownloads(host as unknown as HTMLElement);
+    await flush();
+    down = false;
+    jest.advanceTimersByTime(2000);
+    await flush();
+    // The loop recovers and paints the snapshot once the server answers.
+    expect(textOf(host)).not.toContain("server down");
+    expect(textOf(host)).toContain("dl_1");
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test("an error before the first successful poll keeps retrying", async () => {
+  const original = globalThis.fetch;
+  let attempts = 0;
+  globalThis.fetch = (async () => {
+    attempts += 1;
+    throw new Error("server down");
+  }) as unknown as typeof fetch;
+
+  try {
+    const host = new FakeEl("section");
+    mountDownloads(host as unknown as HTMLElement);
+    await flush();
+    expect(textOf(host)).toContain("server down");
+    const early = attempts;
+
+    // No snapshot yet: the panel may have mounted on an unreachable server,
+    // so the loop must keep trying until one poll succeeds.
+    jest.advanceTimersByTime(5000);
+    await flush();
+    expect(attempts).toBeGreaterThan(early);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test("poll stays idle once a successful empty snapshot ended the loop", async () => {
+  const original = globalThis.fetch;
+  let down = false;
+  let attempts = 0;
+  globalThis.fetch = (async () => {
+    attempts += 1;
+    if (down) throw new Error("server down");
+    return Response.json(list);
+  }) as unknown as typeof fetch;
+
+  try {
+    const host = new FakeEl("section");
+    mountDownloads(host as unknown as HTMLElement);
+    await flush();
+    expect(attempts).toBe(1);
+    expect(textOf(host)).toContain("no active downloads");
+
+    // The empty snapshot ended the loop: no 1 Hz spin on a later dead
+    // server with nothing in flight. A new download or a cancel nudges
+    // the loop back to life.
+    down = true;
+    jest.advanceTimersByTime(10_000);
+    await flush();
+    expect(attempts).toBe(1);
+  } finally {
+    globalThis.fetch = original;
+  }
 });

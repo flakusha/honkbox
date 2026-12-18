@@ -219,8 +219,12 @@ export function insertDataUri(
 // `Blob.arrayBuffer` + `btoa` keeps this testable outside a browser.
 export async function fileToDataUri(file: Blob & { type?: string; }): Promise<string> {
   const bytes = new Uint8Array(await file.arrayBuffer());
+  // Chunked conversion: per-byte string concat is quadratic and stalls the
+  // main thread on multi-MB images.
   let binary = "";
-  for (let i = 0; i < bytes.length; i += 1) binary += String.fromCharCode(bytes[i] ?? 0);
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
 
   const type = file.type === undefined || file.type === "" ? "application/octet-stream" : file.type;
   return `data:${type};base64,${btoa(binary)}`;

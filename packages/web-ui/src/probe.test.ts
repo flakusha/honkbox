@@ -680,3 +680,17 @@ test("probe assumptions match the generated OpenAPI document", () => {
     "SSE with stream:true",
   );
 });
+
+test("fileToDataUri survives chunk boundaries on a >64 KiB blob", async () => {
+  // 0x8000-byte chunks: this length leaves a misaligned final chunk, where
+  // a chunked binary build would corrupt output.
+  const bytes = new Uint8Array(0x8000 * 2 + 7);
+  for (let i = 0; i < bytes.length; i++) bytes[i] = i % 251;
+  const uri = await fileToDataUri(new Blob([bytes]));
+  const [, base64] = uri.split(",");
+  expect(uri.startsWith("data:application/octet-stream;base64,")).toBe(true);
+  // Round-trip: decode the base64 back and compare byte-for-byte.
+  const round = Uint8Array.from(atob(base64 ?? ""), (c) => c.charCodeAt(0));
+  expect(round.length).toBe(bytes.length);
+  expect(Array.from(round)).toEqual(Array.from(bytes));
+});

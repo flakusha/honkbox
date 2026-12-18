@@ -52,3 +52,20 @@ test("streamChat still reports the server error frame", async () => {
     globalThis.fetch = original;
   }
 });
+
+test("streamChat reports the OpenAI error envelope, not a bare status", async () => {
+  const original = globalThis.fetch;
+  globalThis.fetch =
+    (async () =>
+      Response.json({ error: { message: "gpu_slot_busy", type: "server_error" } }, {
+        status: 429,
+      })) as unknown as typeof fetch;
+
+  try {
+    await expect(
+      streamChat("m", [{ role: "user", content: "hi" }], () => {}),
+    ).rejects.toThrow("gpu_slot_busy");
+  } finally {
+    globalThis.fetch = original;
+  }
+});
