@@ -8,5 +8,6 @@ if (args.length === 0) {
   console.error("cargo: missing arguments");
   process.exit(2);
 }
+
 const result = spawnSync("cargo", args, { stdio: "inherit", env });
 process.exit(result.status ?? (result.error ? 1 : 0));
