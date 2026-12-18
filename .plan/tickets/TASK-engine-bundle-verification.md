@@ -1,6 +1,6 @@
 # TASK: Engine bundle verification fixtures
 
-Status: in-progress
+Status: blocked (header corrected 2026-12-18: the 2026-11-20 note and the 2026-12-13 Verified section both keep this blocked on the external pinned-SDK acceptance; the offline suite is green)
 Priority: P2
 Epic: epic-game-engine-export
 Owner: unassigned
@@ -53,3 +53,14 @@ no RenPy/SDK pinning here (external to honkbox per the ticket).
 - `cargo fmt --all -- --check`: EXIT 0.
 - 2026-12-13 follow-up: `cargo clippy --locked -p honkbox-residency --all-targets -- -D warnings` EXIT 0; `cargo clippy --locked -p honkbox-api-types --all-targets -- -D warnings` EXIT 0; `cargo clippy --locked -p honkbox-server --all-targets -- -D warnings` EXIT 0 (no findings); `bun run codegen:check` EXIT 0 with zero `packages/web-ui/src/gen/` drift.
 - Offline verify suite is executed and green (11 passed / 2 ignored); the external acceptance (Godot import verdict, RenPy pinned-SDK distribute, gltf-transform validate) remains open and unexecuted here, so the ticket stays blocked per its own 2026-11-20 note.
+
+## Read-verified 2026-12-18 (no gates run)
+
+- Implementation and tests present on branch `fix/verify-grid-replay-2026-12-18`: `check_import_layout` (`crates/server/src/engine_bundle.rs:306`); named tests in `crates/server/tests/engine_bundle_verify.rs` — `exported_bundle_verifies_against_bevy_allowlist` (:118), `denied_extension_fails_bevy_verification` (:144), `import_shaped_check_accepts_a_complete_project` (:160), `import_shaped_check_names_a_missing_project_file` (:177), opt-in `#[ignore]` `live_godot_headless_import` (:196, skip-ok without a Godot binary).
+- No checkbox list in this ticket; the Status header now reads `blocked`, matching the ticket body. The 2026-12-13 gate record (suite + fmt + clippy + codegen EXIT 0) is the branch-carried evidence; no new run claimed by this lane.
+
+Owed gates for any future re-verify (exact commands):
+
+    cargo test --locked -p honkbox-server --test engine_bundle_verify
+    cargo clippy --locked -p honkbox-server --all-targets -- -D warnings
+    bun run codegen:check

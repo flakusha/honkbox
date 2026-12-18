@@ -2,7 +2,7 @@
 
 <!-- markdownlint-disable MD013 MD034 -->
 
-Status: done
+Status: in-progress (honesty correction 2026-12-18: boxes 3-5 have no proving code on the branch and no gate for this ticket was ever recorded green; see Read-verified block)
 Priority: P2
 Epic: epic-model-discovery
 Owner: unassigned
@@ -80,3 +80,42 @@ unit assertions were added to `downloads/options/tests.rs` this round) need a
 cargo lane: `cargo test --locked -p honkbox-server --test downloads --test
 download_options`, `cargo clippy --locked -p honkbox-server --all-targets --
 -D warnings`.
+
+## Read-verified 2026-12-18 (no gates run)
+
+Worker `tickets-dl-honesty`, branch `fix/verify-grid-replay-2026-12-18`
+(includes the landed auth-fixtures download fixtures, master `8523a89d`).
+
+- DTO surface present: `DownloadFailureClass` (`crates/api-types/src/api/downloads.rs:104`),
+  `DownloadVerificationState` (:131), `DownloadRefreshOutcome` (:166); fields
+  `failure_class` (:348), `verification_state` (:351), `refresh_outcome` (:364),
+  `already_present_reason` (:370). Failure mapping incl. `ResumeNotPossible`
+  (`crates/server/src/downloads/fetch.rs:111`) and ENOSPC→`DiskFull` with
+  actionable message (`fetch.rs:494-495`, `downloads/options.rs:441-455`).
+- Wave-2 HTTP fixtures PRESENT in `crates/server/tests/download_contract_http.rs`:
+  `failure_taxonomy_and_verification_dtos` (:682) asserts checksum mismatch →
+  `failure_class: checksum_mismatch` + `verification_state: failed` (:699-706)
+  and the non-resumable 200-fallback → `resumable: false` + non-empty
+  `resumable_reason` (:729-740).
+- Wave-2 fixtures MISSING on the branch: (a) no HTTP fixture asserts the
+  `resume_not_possible` FAILURE class (only the field mapping at
+  `fetch.rs:111` / `staged_tree.rs:463`; no test asserts the variant);
+  (b) no ENOSPC HTTP fixture — the only ENOSPC proof is the helper unit test
+  `enospc_classifies_as_disk_full_with_actionable_message`
+  (`crates/server/src/downloads/options/tests.rs:406-416`); (c) no fixture for
+  the post-download refresh metadata (`refresh_outcome`; wiring exists at
+  `crates/server/src/downloads/manager.rs:369` `mark_refresh` +
+  `crates/server/src/routes/catalog.rs:54`, but no test anywhere asserts it).
+- No dedicated enum wire-stability unit test in `crates/api-types`; enum serde
+  round-trip is exercised only through the HTTP taxonomy test above.
+
+Box status unchanged (all unticked): boxes 1, 2 (partially proven — missing the
+resume-not-possible class assertion), 3 (unit-level only), 4 (no test), 5 need
+a gate run to tick.
+
+Owed gates (exact commands):
+
+    cargo test --locked -p honkbox-server --test downloads --test download_options
+    cargo test --locked -p honkbox-server --test download_contract_http
+    cargo clippy --locked -p honkbox-server --all-targets -- -D warnings
+    bun run codegen:check
