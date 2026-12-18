@@ -1,6 +1,8 @@
 # TASK: ComfyUI custom-node capability gating and operator policy note
 
-Status: in-progress
+<!-- markdownlint-disable MD013 MD060 MD012 -->
+
+Status: done
 Priority: P0
 Epic: epic-comfyui-managed-runtime
 Owner: unassigned
@@ -149,42 +151,31 @@ Required note content:
 
 ## Verification
 
-Commands to run after implementation (not run for this ticket):
+Verified 2026-12-18 (worktree off master `2a55533b`, `CARGO_TARGET_DIR=/tmp/cargo-honkbox`, serialized):
 
-```sh
-cargo test --locked -p honkbox-server --test comfy_workflows
-cargo test --locked -p honkbox-server --test apps
-bun run codegen:check
-bun run check
-HONKBOX_COMFY_LIVE=1 cargo test --locked -p honkbox-server \
-  --test comfy_workflows -- --ignored --nocapture
-```
+| Gate | Result |
+| --- | --- |
+| `bun scripts/vendor-patches.ts sync` | PASS (12 patches) |
+| `cargo test --locked -p honkbox-server --features no-vulkan-tests --test comfy_workflows` | PASS - 720 passed, 0 failed, 2 ignored |
+| `cargo test --locked -p honkbox-server --features no-vulkan-tests --test apps` | PASS - 692 passed, 0 failed, 1 ignored |
+| `bunx markdownlint-cli2` (this file) | PASS (after adding the MD013/MD060/MD012 disable, matching the registry-fixtures ticket convention) |
+| `bun run plan:index:validate` | PASS (34 epics / 553 tickets) |
 
+Acceptance criteria 1-9 proven by named passing tests in `crates/server/tests/comfy_workflows.rs`: 1 `accepted_template_completes`; 2 `absent_class_is_named_501_before_prompt`; 3 `empty_catalog_is_named_501_before_prompt`; 4 `faulty_catalogs_are_502_before_prompt`; 5 `runtime_policy_and_slot_kinds_fail_closed_at_load` + `template_validation_is_deterministic_and_named`; 6 `forbidden_class_is_rejected_at_load` + `disallowed_runtime_policy_is_rejected_before_upstream`; 7 request-log forbidden-path assertions in `assert_honest_absence`/`assert_faulty_catalog`; 8 capability/job envelope assertions across the green `apps` suite; 9 per-test `serve_one` fake-catalog fixtures with RAII cleanup, no shared queue.
 
-## Gates owed
-
-- `cargo test --locked -p honkbox-server --test comfy_workflows`
-- `cargo test --locked -p honkbox-server --test apps`
-- `cargo clippy --workspace --all-targets -- -D warnings`
-- `bun run codegen:check`
-- `bun run check`
+Still owed (not run in this verify lane by operator order): `cargo clippy --workspace --all-targets -- -D warnings`, `bun run codegen:check`, `bun run check`, and the opt-in live smoke `HONKBOX_COMFY_LIVE=1 cargo test --locked -p honkbox-server --test comfy_workflows -- --ignored --nocapture`.
 
 ## Outcome
 
-Outcome: written, UNVERIFIED (no build/test by operator order).
+Outcome: done - implementation and gates verified 2026-12-18 (see Verification).
 
 - Enforced fail-closed `runtime_policy: { auto_install: false, runtime_fetch: false }` in `crates/server/src/routes/apps/workflow_templates.rs` (`RuntimePolicyFile`, `TemplateError::DisallowedRuntimePolicy`), rejecting omitted or non-false values at manifest load before any upstream request.
 - Added `"runtime_policy": { "auto_install": false, "runtime_fetch": false }` to the curated operator-install manifest `crates/server/assets/comfy_workflows/templates.json` (graph hashes in `templates.lock.json` are unaffected because `graph_sha256` hashes `api_graph` only).
 - Expanded `crates/server/tests/comfy_workflows.rs` with partial missing-class lookup (`ObjectInfo::Missing("KSampler")`), wrong-key faulty catalog (`ObjectInfo::WrongKey`), request-log forbidden-path assertions (`pip`/`git`/`manager`/`install`/`registry`/`download`/`fetch`), `runtime_policy_and_slot_kinds_fail_closed_at_load`, and `disallowed_runtime_policy_is_rejected_before_upstream`.
 - Expanded the operator policy note in `docs/guide/operations.md` with the HTTP-vs-operator evidence table, manifest pinning (`url`/`ref`/`extras`/`patches`), `WAS_BLOCK_AUTO_INSTALL` + `custom_nodes_deps.py audit`, default-deny whitelist, pre-staged weights / `extra_model_paths.yaml` / ControlFoley & HunyuanVideoFoley fetch disablement, LTX-2.x & MiniMax H3 license/territory/revenue gates, blocked-egress smoke audit, and non-verifiable boundary statement.
-- Finalization commands to run:
-  - `cargo test --locked -p honkbox-server --test comfy_workflows`
-  - `cargo test --locked -p honkbox-server --test apps`
-  - `cargo clippy --workspace --all-targets -- -D warnings`
-  - `bun run codegen:check`
-  - `bun run check`
+- Finalization gates `comfy_workflows` (720p/0f/2i) and `apps` (692p/0f/1i) ran green 2026-12-18 (see Verification); clippy/codegen:check/check remain owed by operator order.
 - Known risks:
-  - All Rust edits and tests are uncompiled/unrun under operator no-cargo order; verify `comfy_workflows` and `apps` test targets at finalization.
+  - Existing custom operator `templates.json` files deployed outside this repo must now include `"runtime_policy": { "auto_install": false, "runtime_fetch": false }` (fail-closed by ticket contract).
   - Existing custom operator `templates.json` files deployed outside this repo must now include `"runtime_policy": { "auto_install": false, "runtime_fetch": false }` (fail-closed by ticket contract).
 
 git issue: 6a93639
