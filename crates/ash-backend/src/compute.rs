@@ -19,6 +19,8 @@ const ELEMENTWISE_LOCAL_SIZE: u32 = 64;
 pub(crate) static ELEMENTWISE_SPIRV: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/elementwise_add.spv"));
 pub(crate) static MATMUL_SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/matmul.spv"));
+pub(crate) static MATMUL_Q8_0_SPIRV: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/matmul_q8_0.spv"));
 #[cfg(feature = "coopmat")]
 pub(crate) static COOPMAT_SPIRV: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/coopmat_matmul.spv"));

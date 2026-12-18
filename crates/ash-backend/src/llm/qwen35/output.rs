@@ -63,21 +63,21 @@ fn projection_dims(
     Ok((rows, vocab, hidden))
 }
 
-/// Resolve the lm-head rhs as `[hidden, vocab]`, transposing the tied
-/// embedding table when `output_head` is absent.
+/// Resolve the lm-head rhs as `[hidden, vocab]` in f32 reference layout,
+/// transposing the tied embedding table when `output_head` is absent.
 fn head_rhs(
     hidden: usize,
     vocab: usize,
     weights: &Qwen35DenseWeights,
 ) -> Result<Cow<'_, [f32]>, VkError> {
-    if let Some(head) = weights.output_head.as_deref() {
+    if let Some(head) = &weights.output_head {
         require_len(
             head.len(),
             area(hidden, vocab, "output_head")?,
             "output_head",
         )?;
-        require_finite(head, "output_head")?;
-        return Ok(Cow::Borrowed(head));
+        head.require_finite("output_head")?;
+        return Ok(head.as_f32_reference());
     }
     let mut transposed = vec![0.0; area(hidden, vocab, "output_head")?];
     for (token, embedding_row) in weights.embedding.chunks_exact(hidden).enumerate() {
@@ -102,15 +102,16 @@ pub fn project_logits(
 ) -> Result<Vec<f32>, VkError> {
     let (rows, vocab, hidden) = projection_dims(hidden_rows, geometry, weights)?;
     let mut out = vec![0.0; area(rows, vocab, "logits")?];
-    match weights.output_head.as_deref() {
+    match &weights.output_head {
         Some(head) => {
             require_len(
                 head.len(),
                 area(hidden, vocab, "output_head")?,
                 "output_head",
             )?;
-            require_finite(head, "output_head")?;
-            matmul_rows(hidden_rows, head, &mut out, rows, hidden, vocab)?;
+            head.require_finite("output_head")?;
+            let head = head.as_f32_reference();
+            matmul_rows(hidden_rows, &head, &mut out, rows, hidden, vocab)?;
         }
         // Tied head: the embedding table is `[vocab, hidden]`, one row per
         // token, so each logit is a dot product rather than a `[hidden, vocab]`
@@ -146,8 +147,24 @@ pub fn project_logits_gpu(
     matmul: &MatMul,
 ) -> Result<Vec<f32>, VkError> {
     let (rows, vocab, hidden) = projection_dims(hidden_rows, geometry, weights)?;
-    let head = head_rhs(hidden, vocab, weights)?;
-    let out = matmul.run(hidden_rows, &head, rows, hidden, vocab)?;
+    let out = match &weights.output_head {
+        Some(super::ProjectionWeight::Q8_0 { bytes, .. }) => {
+            matmul.run_q8_0(hidden_rows, bytes, rows, hidden, vocab)?
+        }
+        Some(super::ProjectionWeight::F32(head_w)) => {
+            require_len(
+                head_w.len(),
+                area(hidden, vocab, "output_head")?,
+                "output_head",
+            )?;
+            require_finite(head_w, "output_head")?;
+            matmul.run(hidden_rows, head_w, rows, hidden, vocab)?
+        }
+        None => {
+            let head = head_rhs(hidden, vocab, weights)?;
+            matmul.run(hidden_rows, &head, rows, hidden, vocab)?
+        }
+    };
     require_finite(&out, "logits")?;
     Ok(out)
 }
@@ -162,8 +179,24 @@ pub fn prepare_logits(
     device: Arc<VulkanDevice>,
 ) -> Result<PreparedMatMul, VkError> {
     let (vocab, hidden) = geometry_dims(geometry, weights)?;
-    let head = head_rhs(hidden, vocab, weights)?;
-    PreparedMatMul::resident(device, &head, hidden, vocab)
+    match &weights.output_head {
+        Some(super::ProjectionWeight::Q8_0 { bytes, .. }) => {
+            PreparedMatMul::resident_q8_0(device, bytes, hidden, vocab)
+        }
+        Some(super::ProjectionWeight::F32(head_w)) => {
+            require_len(
+                head_w.len(),
+                area(hidden, vocab, "output_head")?,
+                "output_head",
+            )?;
+            require_finite(head_w, "output_head")?;
+            PreparedMatMul::resident(device, head_w, hidden, vocab)
+        }
+        None => {
+            let head = head_rhs(hidden, vocab, weights)?;
+            PreparedMatMul::resident(device, &head, hidden, vocab)
+        }
+    }
 }
 
 /// [`project_logits_gpu`] with a head prepared by [`prepare_logits`].

@@ -1,6 +1,6 @@
 use super::*;
 use crate::dit::DitBlockWeights;
-use crate::llm::qwen35::{Qwen35GdnWeights, Qwen35LayerWeights};
+use crate::llm::qwen35::{ProjectionWeight, Qwen35GdnWeights, Qwen35LayerWeights};
 use crate::moss_image::MossTextWeights;
 use crate::moss_manifest::{Component, MossFlavor, MossGeometry};
 use crate::moss_vae::flux2_spec;
@@ -83,20 +83,20 @@ fn qwen_weights() -> Qwen35DenseWeights {
                 pre_norm: vec![1.0; 4],
                 ffn_norm: vec![1.0; 4],
                 gdn: Some(Qwen35GdnWeights {
-                    qkv: values(4 * 12, 2 + index),
+                    qkv: ProjectionWeight::from(values(4 * 12, 2 + index)),
                     conv: values(12 * 3, 4 + index),
                     conv_bias: values(12, 13 + index),
-                    gate: values(4 * 4, 6 + index),
-                    beta: values(4 * 4, 8 + index),
-                    alpha: values(4 * 4, 10 + index),
+                    gate: ProjectionWeight::from(values(4 * 4, 6 + index)),
+                    beta: ProjectionWeight::from(values(4 * 4, 8 + index)),
+                    alpha: ProjectionWeight::from(values(4 * 4, 10 + index)),
                     a: vec![-1.0],
                     dt: values(1, 14 + index),
-                    out: values(4 * 4, 12 + index),
+                    out: ProjectionWeight::from(values(4 * 4, 12 + index)),
                     norm: Vec::new(),
                 }),
                 attention: None,
-                gate_up: values(4 * 16, 14 + index),
-                down: values(8 * 4, 16 + index),
+                gate_up: ProjectionWeight::from(values(4 * 16, 14 + index)),
+                down: ProjectionWeight::from(values(8 * 4, 16 + index)),
             })
             .collect(),
         final_norm: vec![1.0; 4],

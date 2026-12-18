@@ -59,11 +59,11 @@ fn attention(geometry: &Qwen4Geometry) -> Qwen35AttentionWeights {
         *value = 0.25 + (index % 7) as f32 * 0.125;
     }
     Qwen35AttentionWeights {
-        qkv,
-        gate: vec![0.5; hidden * hidden],
+        qkv: crate::llm::qwen35::ProjectionWeight::from(qkv),
+        gate: crate::llm::qwen35::ProjectionWeight::from(vec![0.5; hidden * hidden]),
         q_norm: vec![1.0; geometry.head_dim],
         k_norm: vec![1.0; geometry.head_dim],
-        out: vec![0.5; hidden * hidden],
+        out: crate::llm::qwen35::ProjectionWeight::from(vec![0.5; hidden * hidden]),
     }
 }
 

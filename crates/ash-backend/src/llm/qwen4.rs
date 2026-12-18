@@ -106,7 +106,7 @@ fn project(
         require_finite(lhs, "lhs")?;
         require_finite(rhs, "rhs")?;
         return match prepared {
-            Some(prepared) => prepared.project(matmul, lhs, rhs, rows, inner, cols),
+            Some(prepared) => prepared.project_f32(matmul, lhs, rhs, rows, inner, cols),
             None => matmul.run(lhs, rhs, rows, inner, cols),
         };
     }
@@ -884,20 +884,20 @@ impl ResidentWeights {
         let width = area(ffn_width, 2, "gate_up")?;
         match ffn {
             Qwen4FfnWeights::Dense(expert) => {
-                self.insert(&expert.gate_up, hidden, width)?;
-                self.insert(&expert.down, ffn_width, hidden)?;
+                self.insert_f32(&expert.gate_up, hidden, width)?;
+                self.insert_f32(&expert.down, ffn_width, hidden)?;
             }
             Qwen4FfnWeights::Moe(moe) => {
                 if moe.host.is_some() {
                     return Ok(());
                 }
-                self.insert(&moe.router, hidden, moe.experts.len())?;
+                self.insert_f32(&moe.router, hidden, moe.experts.len())?;
                 for expert in &moe.experts {
-                    self.insert(&expert.gate_up, hidden, width)?;
-                    self.insert(&expert.down, ffn_width, hidden)?;
+                    self.insert_f32(&expert.gate_up, hidden, width)?;
+                    self.insert_f32(&expert.down, ffn_width, hidden)?;
                 }
-                self.insert(&moe.shared.gate_up, hidden, width)?;
-                self.insert(&moe.shared.down, ffn_width, hidden)?;
+                self.insert_f32(&moe.shared.gate_up, hidden, width)?;
+                self.insert_f32(&moe.shared.down, ffn_width, hidden)?;
             }
         }
         Ok(())

@@ -86,6 +86,74 @@ fn require_finite(values: &[f32], field: &str) -> Result<(), VkError> {
     }
 }
 
+/// One projection matrix: f32 (reference/fallback) or Q8_0 packed bytes in file
+/// layout `[cols, inner]` (one output row per `inner` values), contiguous along
+/// `inner`.
+#[derive(Debug, Clone)]
+pub enum ProjectionWeight {
+    /// Row-major `[inner, cols]` f32.
+    F32(Vec<f32>),
+    /// Raw Q8_0 blocks, file-layout `[cols, inner]`.
+    Q8_0 {
+        /// Packed Q8_0 block bytes.
+        bytes: Vec<u8>,
+        /// Input dimension (`k`).
+        inner: usize,
+        /// Output dimension (`n`).
+        cols: usize,
+    },
+}
+
+impl ProjectionWeight {
+    /// Borrow f32 reference-layout data, dequantizing Q8_0 on demand (CPU fallback).
+    pub fn as_f32_reference(&self) -> std::borrow::Cow<'_, [f32]> {
+        match self {
+            Self::F32(v) => std::borrow::Cow::Borrowed(v),
+            Self::Q8_0 { bytes, inner, cols } => {
+                let elements = inner * cols;
+                let file = crate::dequant_q8_0::dequant_q8_0_cpu(bytes, elements)
+                    .expect("validated q8_0 projection");
+                let mut out = vec![0.0f32; elements];
+                for row in 0..*cols {
+                    for column in 0..*inner {
+                        out[column * *cols + row] = file[row * *inner + column];
+                    }
+                }
+                std::borrow::Cow::Owned(out)
+            }
+        }
+    }
+
+    /// Logical element count (`inner * cols`).
+    #[must_use]
+    pub fn len(&self) -> usize {
+        match self {
+            Self::F32(v) => v.len(),
+            Self::Q8_0 { inner, cols, .. } => inner * cols,
+        }
+    }
+
+    /// Whether this holds no elements.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Finite-value check for f32 weights; Q8_0 is validated at load.
+    pub fn require_finite(&self, field: &str) -> Result<(), VkError> {
+        match self {
+            Self::F32(v) => require_finite(v, field),
+            Self::Q8_0 { .. } => Ok(()),
+        }
+    }
+}
+
+impl From<Vec<f32>> for ProjectionWeight {
+    fn from(v: Vec<f32>) -> Self {
+        Self::F32(v)
+    }
+}
+
 /// Device-resident dense projections keyed by the host weight slice each was
 /// uploaded from.
 ///
@@ -113,22 +181,31 @@ impl ResidentWeights {
         }
     }
 
-    /// Upload `rhs` (`[inner, cols]`) once and keep it resident; a slice
-    /// already registered is a no-op.
+    /// Upload `rhs` once and keep it resident; a slice already registered is a no-op.
     ///
     /// # Errors
     ///
-    /// The same shape errors as [`PreparedMatMul::new`], plus any buffer
-    /// allocation or upload failure.
-    pub fn insert(&mut self, rhs: &[f32], inner: usize, cols: usize) -> Result<(), VkError> {
+    /// Shape errors, plus any buffer allocation or upload failure.
+    pub fn insert(
+        &mut self,
+        rhs: &ProjectionWeight,
+        inner: usize,
+        cols: usize,
+    ) -> Result<(), VkError> {
         if self.entry(rhs).is_some() {
             return Ok(());
         }
-        let prepared = PreparedMatMul::resident(Arc::clone(&self.device), rhs, inner, cols)?;
-        self.entries.push(ResidentEntry {
-            key: (rhs.as_ptr().addr(), rhs.len()),
-            prepared,
-        });
+        let (key, prepared) = match rhs {
+            ProjectionWeight::F32(v) => (
+                (v.as_ptr().addr(), v.len()),
+                PreparedMatMul::resident(Arc::clone(&self.device), v, inner, cols)?,
+            ),
+            ProjectionWeight::Q8_0 { bytes, .. } => (
+                (bytes.as_ptr().addr(), bytes.len()),
+                PreparedMatMul::resident_q8_0(Arc::clone(&self.device), bytes, inner, cols)?,
+            ),
+        };
+        self.entries.push(ResidentEntry { key, prepared });
         Ok(())
     }
 
@@ -138,30 +215,73 @@ impl ResidentWeights {
         &self,
         matmul: &MatMul,
         lhs: &[f32],
-        rhs: &[f32],
+        rhs: &ProjectionWeight,
         rows: usize,
         inner: usize,
         cols: usize,
     ) -> Result<Vec<f32>, VkError> {
         match self.entry(rhs) {
             Some(prepared) => matmul.run_prepared(prepared, lhs, rows),
-            None => matmul.run(lhs, rhs, rows, inner, cols),
+            None => match rhs {
+                ProjectionWeight::F32(v) => matmul.run(lhs, v, rows, inner, cols),
+                ProjectionWeight::Q8_0 { bytes, .. } => {
+                    matmul.run_q8_0(lhs, bytes, rows, inner, cols)
+                }
+            },
         }
     }
 
     /// Whether `rhs` is registered (test probe for the resident path).
     #[cfg(test)]
-    pub(crate) fn contains(&self, rhs: &[f32]) -> bool {
+    pub(crate) fn contains(&self, rhs: &ProjectionWeight) -> bool {
         self.entry(rhs).is_some()
     }
 
-    /// Resident handle for `rhs`, when it was uploaded by [`Self::insert`].
-    fn entry(&self, rhs: &[f32]) -> Option<&PreparedMatMul> {
+    /// Compat for f32-only callers (qwen4 path).
+    #[cfg(test)]
+    pub(crate) fn contains_f32(&self, rhs: &[f32]) -> bool {
         let key = (rhs.as_ptr().addr(), rhs.len());
+        self.entries.iter().any(|entry| entry.key == key)
+    }
+
+    /// Resident handle for `rhs`, when it was uploaded.
+    fn entry(&self, rhs: &ProjectionWeight) -> Option<&PreparedMatMul> {
+        let key = match rhs {
+            ProjectionWeight::F32(v) => (v.as_ptr().addr(), v.len()),
+            ProjectionWeight::Q8_0 { bytes, .. } => (bytes.as_ptr().addr(), bytes.len()),
+        };
         self.entries
             .iter()
             .find(|entry| entry.key == key)
             .map(|entry| &entry.prepared)
+    }
+
+    /// Compat for f32-only callers (qwen4 path).
+    pub(crate) fn project_f32(
+        &self,
+        matmul: &MatMul,
+        lhs: &[f32],
+        rhs: &[f32],
+        rows: usize,
+        inner: usize,
+        cols: usize,
+    ) -> Result<Vec<f32>, VkError> {
+        let key = (rhs.as_ptr().addr(), rhs.len());
+        if let Some(entry) = self.entries.iter().find(|entry| entry.key == key) {
+            return matmul.run_prepared(&entry.prepared, lhs, rows);
+        }
+        matmul.run(lhs, rhs, rows, inner, cols)
+    }
+
+    /// Compat for f32-only callers (qwen4 path).
+    pub fn insert_f32(&mut self, rhs: &[f32], inner: usize, cols: usize) -> Result<(), VkError> {
+        let key = (rhs.as_ptr().addr(), rhs.len());
+        if self.entries.iter().any(|entry| entry.key == key) {
+            return Ok(());
+        }
+        let prepared = PreparedMatMul::resident(Arc::clone(&self.device), rhs, inner, cols)?;
+        self.entries.push(ResidentEntry { key, prepared });
+        Ok(())
     }
 
     /// Upload every dense projection of `weights` for `geometry`.
@@ -298,18 +418,26 @@ impl<'a> DecoderOps<'a> {
     fn run_into(
         &self,
         lhs: &[f32],
-        rhs: &[f32],
+        rhs: &ProjectionWeight,
         out: &mut [f32],
         rows: usize,
         inner: usize,
         cols: usize,
     ) -> Result<(), VkError> {
         match self.matmul {
-            None => matmul_rows(lhs, rhs, out, rows, inner, cols),
+            None => {
+                let rhs = rhs.as_f32_reference();
+                matmul_rows(lhs, &rhs, out, rows, inner, cols)
+            }
             Some(matmul) => {
                 let projected = match self.prepared {
                     Some(prepared) => prepared.project(matmul, lhs, rhs, rows, inner, cols)?,
-                    None => matmul.run(lhs, rhs, rows, inner, cols)?,
+                    None => match rhs {
+                        ProjectionWeight::F32(v) => matmul.run(lhs, v, rows, inner, cols)?,
+                        ProjectionWeight::Q8_0 { bytes, .. } => {
+                            matmul.run_q8_0(lhs, bytes, rows, inner, cols)?
+                        }
+                    },
                 };
                 require_len(out.len(), projected.len(), "projection")?;
                 out.copy_from_slice(&projected);
@@ -322,7 +450,7 @@ impl<'a> DecoderOps<'a> {
     fn run(
         &self,
         lhs: &[f32],
-        rhs: &[f32],
+        rhs: &ProjectionWeight,
         rows: usize,
         inner: usize,
         cols: usize,
@@ -501,23 +629,23 @@ impl Qwen35Geometry {
 #[derive(Debug, Clone)]
 pub struct Qwen35GdnWeights {
     /// `[D, 3D]` joint query/key/value projection.
-    pub qkv: Vec<f32>,
+    pub qkv: ProjectionWeight,
     /// `[3D, kernel]` depthwise causal convolution.
     pub conv: Vec<f32>,
     /// `[3D]` convolution bias (zeros when the checkpoint has none).
     pub conv_bias: Vec<f32>,
     /// `[D, D]` output gate projection; SiLU is applied per element.
-    pub gate: Vec<f32>,
+    pub gate: ProjectionWeight,
     /// `[D, D]` beta projection; sigmoid is applied per head mean.
-    pub beta: Vec<f32>,
+    pub beta: ProjectionWeight,
     /// `[D, D]` decay projection; softplus of its head mean plus `dt` is scaled by `a`.
-    pub alpha: Vec<f32>,
+    pub alpha: ProjectionWeight,
     /// `[heads]` per-head decay scale `-exp(A_log)` (`ssm_a`).
     pub a: Vec<f32>,
     /// `[heads]` per-head time-step bias (`ssm_dt.bias`).
     pub dt: Vec<f32>,
     /// `[D, D]` output projection over gated recurrent reads.
-    pub out: Vec<f32>,
+    pub out: ProjectionWeight,
     /// `[value_head_dim]` read-out RMSNorm gain (empty: no norm).
     pub norm: Vec<f32>,
 }
@@ -527,16 +655,16 @@ pub struct Qwen35GdnWeights {
 pub struct Qwen35AttentionWeights {
     /// `[D, Q + 2 * KV]` joint query/key/value projection, `Q = heads *
     /// head_dim` wide and `KV = kv_heads * head_dim` per shared head.
-    pub qkv: Vec<f32>,
+    pub qkv: ProjectionWeight,
     /// `[D, Q]` sigmoid attention-gate projection, one value per query
     /// dimension.
-    pub gate: Vec<f32>,
+    pub gate: ProjectionWeight,
     /// `[head_dim]` per-head query RMSNorm gain.
     pub q_norm: Vec<f32>,
     /// `[head_dim]` per-head key RMSNorm gain.
     pub k_norm: Vec<f32>,
     /// `[Q, D]` output projection over gated attention rows.
-    pub out: Vec<f32>,
+    pub out: ProjectionWeight,
 }
 
 fn l2_heads(
@@ -893,18 +1021,22 @@ pub(crate) fn validate_gdn_weights(
         require_len(weights.norm.len(), dims.value_head_dim, "norm")?;
     }
     for (name, values) in [
-        ("qkv", &weights.qkv),
         ("conv", &weights.conv),
         ("conv_bias", &weights.conv_bias),
-        ("gate", &weights.gate),
-        ("beta", &weights.beta),
-        ("alpha", &weights.alpha),
         ("a", &weights.a),
         ("dt", &weights.dt),
-        ("out", &weights.out),
         ("norm", &weights.norm),
     ] {
         require_finite(values, name)?;
+    }
+    for (name, values) in [
+        ("qkv", &weights.qkv),
+        ("gate", &weights.gate),
+        ("beta", &weights.beta),
+        ("alpha", &weights.alpha),
+        ("out", &weights.out),
+    ] {
+        values.require_finite(name)?;
     }
     Ok(())
 }
@@ -1609,14 +1741,15 @@ fn validate_attention_weights(
         area(geometry.q_width(), hidden, "out")?,
         "out",
     )?;
+    for (name, values) in [("q_norm", &weights.q_norm), ("k_norm", &weights.k_norm)] {
+        require_finite(values, name)?;
+    }
     for (name, values) in [
         ("qkv", &weights.qkv),
         ("gate", &weights.gate),
-        ("q_norm", &weights.q_norm),
-        ("k_norm", &weights.k_norm),
         ("out", &weights.out),
     ] {
-        require_finite(values, name)?;
+        values.require_finite(name)?;
     }
     Ok(())
 }
@@ -1833,9 +1966,9 @@ pub struct Qwen35LayerWeights {
     /// Gated attention branch; exactly one hybrid branch must be present.
     pub attention: Option<Qwen35AttentionWeights>,
     /// Fused gate/up projection, `[hidden, 2 * ffn_width]`.
-    pub gate_up: Vec<f32>,
+    pub gate_up: ProjectionWeight,
     /// Down projection, `[ffn_width, hidden]`.
-    pub down: Vec<f32>,
+    pub down: ProjectionWeight,
 }
 
 /// Caller-owned weights for a dense Qwen3.5 model reference.
@@ -1848,7 +1981,7 @@ pub struct Qwen35DenseWeights {
     /// Final RMSNorm gain applied to hidden rows.
     pub final_norm: Vec<f32>,
     /// Output projection `[vocab, hidden]`; `None` ties it to `embedding`.
-    pub output_head: Option<Vec<f32>>,
+    pub output_head: Option<ProjectionWeight>,
 }
 
 fn check_gain(gain: &[f32], geometry: &Qwen35Geometry, field: &str) -> Result<(), VkError> {
@@ -1896,8 +2029,8 @@ fn validate_dense_weights(
         if layer.down.len() != expected_down {
             return Err(invalid(&format!("{tag}.down"), "shape mismatch"));
         }
-        require_finite(&layer.gate_up, &format!("{tag}.gate_up"))?;
-        require_finite(&layer.down, &format!("{tag}.down"))?;
+        layer.gate_up.require_finite(&format!("{tag}.gate_up"))?;
+        layer.down.require_finite(&format!("{tag}.down"))?;
         if let Some(gdn) = &layer.gdn {
             validate_gdn_weights(geometry, &GdnDims::from_geometry(geometry), gdn)?;
         } else if let Some(attention) = &layer.attention {

@@ -8,6 +8,9 @@ use super::plan::{
 use crate::attention::{Attention, AttentionShape};
 use honkbox_llm_worker::{LlmError, RequestCancel};
 use std::collections::VecDeque;
+use std::sync::Arc;
+
+const RECURRENT_CHECKPOINT_INTERVAL: usize = 32;
 
 /// Caller-produced state for one layer at one token.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -79,23 +82,35 @@ pub(super) enum LayerState {
 
 #[derive(Debug, Clone)]
 pub(super) struct KvState {
-    keys: Vec<VecDeque<Vec<f32>>>,
-    values: Vec<VecDeque<Vec<f32>>>,
+    // Append journal: one COW block per committed token per unique head.
+    keys: Vec<VecDeque<Arc<[f32]>>>,
+    values: Vec<VecDeque<Arc<[f32]>>>,
+}
+
+#[derive(Debug, Clone)]
+struct RecurrentSnapshot {
+    convolution: Arc<[f32]>,
+    matrices: Vec<Arc<[f32]>>,
 }
 
 #[derive(Debug, Clone)]
 pub(super) struct RecurrentState {
     convolution: Vec<f32>,
     matrices: Vec<Vec<f32>>,
-    convolution_history: Vec<Vec<f32>>,
-    matrix_history: Vec<Vec<Vec<f32>>>,
+    // Append journal of post-token states (index 0 = initial state). Entries
+    // are COW-shared so sequence checkpoints clone without deep-copying data.
+    journal: Vec<RecurrentSnapshot>,
+    // Sparse checkpoint indices (every RECURRENT_CHECKPOINT_INTERVAL tokens,
+    // always including 0). Rewind restores the nearest checkpoint and replays
+    // the journal forward to the target.
+    checkpoint_indices: Vec<usize>,
 }
 
 /// One sequence's complete request-local state.
 ///
-/// Cloning is a deep copy. No buffer, position counter or rewind snapshot is
-/// shared with another sequence. The runtime stores caller-supplied values; it
-/// deliberately contains no family update equations, tokenizer or sampler.
+/// Cloning is cheap: token payloads are copy-on-write shared and not duplicated.
+/// The runtime stores caller-supplied values; it deliberately contains no
+/// family update equations, tokenizer or sampler.
 #[derive(Debug, Clone)]
 pub struct SequenceState {
     plan: StatePlan,
@@ -183,18 +198,11 @@ impl SequenceState {
                     for matrix in &mut recurrent.matrices {
                         matrix.fill(0.0);
                     }
-                    recurrent.convolution_history.clear();
-                    recurrent.matrix_history.clear();
-                    recurrent
-                        .convolution_history
-                        .push(vec![0.0; recurrent.convolution.len()]);
-                    recurrent.matrix_history.push(
-                        recurrent
-                            .matrices
-                            .iter()
-                            .map(|matrix| vec![0.0; matrix.len()])
-                            .collect(),
-                    );
+                    let snapshot = snapshot_from_current(recurrent);
+                    recurrent.journal.clear();
+                    recurrent.journal.push(snapshot);
+                    recurrent.checkpoint_indices.clear();
+                    recurrent.checkpoint_indices.push(0);
                 }
             }
         }
@@ -233,13 +241,19 @@ impl SequenceState {
         check_cancel(cancel)?;
         nonzero(updates.len(), op, "sequence", "updates")?;
         self.validate_updates(&updates, op)?;
-        // ponytail: whole-chunk deep checkpoint; replace with an undo log if
-        // profiling shows large sliding chunks make this copy dominate.
+        // ponytail: whole-chunk checkpoint (COW clone, no payload deep-copy);
+        // replace with an undo log if profiling shows metadata copies dominate.
         let checkpoint = self.clone();
         for (index, update) in updates.into_iter().enumerate() {
-            check_cancel(cancel)?;
+            if let Err(e) = check_cancel(cancel) {
+                *self = checkpoint;
+                return Err(e);
+            }
             before_append(index);
-            check_cancel(cancel)?;
+            if let Err(e) = check_cancel(cancel) {
+                *self = checkpoint;
+                return Err(e);
+            }
             if let Err(failure) = self.append_validated(update, op) {
                 *self = checkpoint;
                 return Err(failure);
@@ -330,12 +344,12 @@ impl SequenceState {
                     for (values, head) in key.chunks_exact(plan.head_dim).zip(&mut kv.keys) {
                         head.try_reserve(1)
                             .map_err(|_| error(op, &plan.name, "key", "allocation failed"))?;
-                        head.push_back(values.to_vec());
+                        head.push_back(Arc::<[f32]>::from(values));
                     }
                     for (values, head) in value.chunks_exact(plan.value_dim).zip(&mut kv.values) {
                         head.try_reserve(1)
                             .map_err(|_| error(op, &plan.name, "value", "allocation failed"))?;
-                        head.push_back(values.to_vec());
+                        head.push_back(Arc::<[f32]>::from(values));
                     }
                 }
                 (
@@ -349,16 +363,18 @@ impl SequenceState {
                 ) => {
                     recurrent.convolution = convolution;
                     recurrent.matrices = matrices;
-                    recurrent.convolution_history.try_reserve(1).map_err(|_| {
-                        error(op, &plan.name, "convolution snapshot", "allocation failed")
+                    let snapshot = snapshot_from_current(recurrent);
+                    recurrent.journal.try_reserve(1).map_err(|_| {
+                        error(op, &plan.name, "recurrent journal", "allocation failed")
                     })?;
-                    recurrent.matrix_history.try_reserve(1).map_err(|_| {
-                        error(op, &plan.name, "matrix snapshot", "allocation failed")
-                    })?;
-                    recurrent
-                        .convolution_history
-                        .push(recurrent.convolution.clone());
-                    recurrent.matrix_history.push(recurrent.matrices.clone());
+                    recurrent.journal.push(snapshot);
+                    let token = recurrent.journal.len() - 1;
+                    if token % RECURRENT_CHECKPOINT_INTERVAL == 0 {
+                        recurrent.checkpoint_indices.try_reserve(1).map_err(|_| {
+                            error(op, &plan.name, "recurrent checkpoint", "allocation failed")
+                        })?;
+                        recurrent.checkpoint_indices.push(token);
+                    }
                 }
                 _ => {
                     return Err(error(
@@ -443,10 +459,19 @@ impl SequenceState {
                     }
                 }
                 (LayerPlan::Recurrent(_), LayerState::Recurrent(recurrent)) => {
-                    recurrent.convolution = recurrent.convolution_history[target].clone();
-                    recurrent.matrices = recurrent.matrix_history[target].clone();
-                    recurrent.convolution_history.truncate(target + 1);
-                    recurrent.matrix_history.truncate(target + 1);
+                    // ponytail: sparse checkpoint + short replay, no per-token
+                    // deep-copy snapshot growth.
+                    let checkpoint = nearest_checkpoint(&recurrent.checkpoint_indices, target);
+                    let start = recurrent.journal[checkpoint].clone();
+                    restore_recurrent(recurrent, &start);
+                    for index in (checkpoint + 1)..=target {
+                        let snap = recurrent.journal[index].clone();
+                        restore_recurrent(recurrent, &snap);
+                    }
+                    recurrent.journal.truncate(target + 1);
+                    recurrent
+                        .checkpoint_indices
+                        .retain(|index| *index <= target);
                 }
                 _ => {}
             }
@@ -819,11 +844,35 @@ impl SequenceState {
                             "matrix",
                         )?;
                     }
-                    for snapshot in &recurrent.convolution_history {
+                    recurrent_bytes = add_bytes(
+                        recurrent_bytes,
+                        allocated_bytes(
+                            recurrent.journal.capacity(),
+                            size_of::<RecurrentSnapshot>(),
+                            "bytes",
+                            name,
+                            "recurrent journal",
+                        )?,
+                        name,
+                        "recurrent journal",
+                    )?;
+                    recurrent_bytes = add_bytes(
+                        recurrent_bytes,
+                        allocated_bytes(
+                            recurrent.checkpoint_indices.capacity(),
+                            size_of::<usize>(),
+                            "bytes",
+                            name,
+                            "recurrent checkpoints",
+                        )?,
+                        name,
+                        "recurrent checkpoints",
+                    )?;
+                    for snapshot in &recurrent.journal {
                         recurrent_bytes = add_bytes(
                             recurrent_bytes,
                             allocated_bytes(
-                                snapshot.capacity(),
+                                snapshot.convolution.len(),
                                 size_of::<f32>(),
                                 "bytes",
                                 name,
@@ -832,13 +881,23 @@ impl SequenceState {
                             name,
                             "convolution snapshot",
                         )?;
-                    }
-                    for snapshots in &recurrent.matrix_history {
-                        for snapshot in snapshots {
+                        recurrent_bytes = add_bytes(
+                            recurrent_bytes,
+                            allocated_bytes(
+                                snapshot.matrices.capacity(),
+                                size_of::<Arc<[f32]>>(),
+                                "bytes",
+                                name,
+                                "matrix snapshot slots",
+                            )?,
+                            name,
+                            "matrix snapshot slots",
+                        )?;
+                        for matrix in &snapshot.matrices {
                             recurrent_bytes = add_bytes(
                                 recurrent_bytes,
                                 allocated_bytes(
-                                    snapshot.capacity(),
+                                    matrix.len(),
                                     size_of::<f32>(),
                                     "bytes",
                                     name,
@@ -927,7 +986,7 @@ impl SequenceState {
                         bytes,
                         allocated_bytes(
                             kv.keys.capacity(),
-                            size_of::<VecDeque<Vec<f32>>>(),
+                            size_of::<VecDeque<Arc<[f32]>>>(),
                             "bytes",
                             "sequence",
                             "key heads",
@@ -939,7 +998,7 @@ impl SequenceState {
                         bytes,
                         allocated_bytes(
                             kv.values.capacity(),
-                            size_of::<VecDeque<Vec<f32>>>(),
+                            size_of::<VecDeque<Arc<[f32]>>>(),
                             "bytes",
                             "sequence",
                             "value heads",
@@ -964,33 +1023,33 @@ impl SequenceState {
                     bytes = add_bytes(
                         bytes,
                         allocated_bytes(
-                            recurrent.convolution_history.capacity(),
-                            size_of::<Vec<f32>>(),
+                            recurrent.journal.capacity(),
+                            size_of::<RecurrentSnapshot>(),
                             "bytes",
                             "sequence",
-                            "convolution history",
+                            "recurrent journal",
                         )?,
                         "sequence",
-                        "convolution history",
+                        "recurrent journal",
                     )?;
                     bytes = add_bytes(
                         bytes,
                         allocated_bytes(
-                            recurrent.matrix_history.capacity(),
-                            size_of::<Vec<Vec<f32>>>(),
+                            recurrent.checkpoint_indices.capacity(),
+                            size_of::<usize>(),
                             "bytes",
                             "sequence",
-                            "matrix history",
+                            "recurrent checkpoints",
                         )?,
                         "sequence",
-                        "matrix history",
+                        "recurrent checkpoints",
                     )?;
-                    for matrices in &recurrent.matrix_history {
+                    for snapshot in &recurrent.journal {
                         bytes = add_bytes(
                             bytes,
                             allocated_bytes(
-                                matrices.capacity(),
-                                size_of::<Vec<f32>>(),
+                                snapshot.matrices.capacity(),
+                                size_of::<Arc<[f32]>>(),
                                 "bytes",
                                 "sequence",
                                 "matrix snapshot slots",
@@ -1083,6 +1142,41 @@ impl SequenceState {
         Ok(total)
     }
 }
+
+fn snapshot_from_current(recurrent: &RecurrentState) -> RecurrentSnapshot {
+    RecurrentSnapshot {
+        convolution: Arc::from(recurrent.convolution.as_slice()),
+        matrices: recurrent
+            .matrices
+            .iter()
+            .map(|matrix| Arc::<[f32]>::from(matrix.as_slice()))
+            .collect(),
+    }
+}
+
+fn restore_recurrent(recurrent: &mut RecurrentState, snapshot: &RecurrentSnapshot) {
+    recurrent.convolution.clear();
+    recurrent
+        .convolution
+        .extend_from_slice(snapshot.convolution.as_ref());
+    for (dst, src) in recurrent.matrices.iter_mut().zip(&snapshot.matrices) {
+        dst.clear();
+        dst.extend_from_slice(src.as_ref());
+    }
+}
+
+fn nearest_checkpoint(checkpoints: &[usize], target: usize) -> usize {
+    checkpoints
+        .iter()
+        .copied()
+        .rev()
+        .find(|index| *index <= target)
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+#[path = "sequence/tests.rs"]
+mod tests;
 
 #[path = "sequence/plan_support.rs"]
 mod plan_support;

@@ -116,31 +116,18 @@ pub(crate) fn empty_layers(plan: &StatePlan) -> Result<Vec<LayerState>, LlmError
                     let len = checked_mul(slot.rows, slot.cols, "construct", &plan.name, "matrix")?;
                     matrices.push(zero_vec(len, "construct", &plan.name, "matrix")?);
                 }
-                let mut convolution_history = Vec::new();
-                convolution_history.try_reserve_exact(1).map_err(|_| {
-                    error(
-                        "construct",
-                        &plan.name,
-                        "convolution history",
-                        "allocation failed",
-                    )
-                })?;
-                convolution_history.push(convolution.clone());
-                let mut matrix_history = Vec::new();
-                matrix_history.try_reserve_exact(1).map_err(|_| {
-                    error(
-                        "construct",
-                        &plan.name,
-                        "matrix history",
-                        "allocation failed",
-                    )
-                })?;
-                matrix_history.push(matrices.clone());
+                let snapshot = super::RecurrentSnapshot {
+                    convolution: std::sync::Arc::from(convolution.as_slice()),
+                    matrices: matrices
+                        .iter()
+                        .map(|matrix| std::sync::Arc::<[f32]>::from(matrix.as_slice()))
+                        .collect(),
+                };
                 LayerState::Recurrent(RecurrentState {
                     convolution,
                     matrices,
-                    convolution_history,
-                    matrix_history,
+                    journal: vec![snapshot],
+                    checkpoint_indices: vec![0],
                 })
             }
         };

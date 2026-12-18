@@ -104,3 +104,165 @@ fn resident_prepared_timing() {
         "decode projection {rows}x{inner}x{cols}: unprepared {unprepared_us} us/token, resident {resident_us} us/token"
     );
 }
+
+fn f32_to_f16_bits(v: f32) -> u16 {
+    let b = v.to_bits();
+    let sign = ((b >> 16) & 0x8000) as u16;
+    let mantissa = b & 0x007f_ffff;
+    let exp = ((b >> 23) & 0xff) as i32;
+    let new_exp = exp - 127 + 15;
+    if new_exp <= 0 {
+        sign
+    } else if new_exp >= 31 {
+        sign | 0x7c00
+    } else {
+        sign | ((new_exp as u16) << 10) | ((mantissa >> 13) as u16)
+    }
+}
+
+fn encode_q8_0_block(values: &[f32; 32]) -> [u8; 34] {
+    let amax = values.iter().map(|v| v.abs()).fold(0.0f32, f32::max);
+    let scale = amax / 127.0;
+    let inv = if scale == 0.0 { 0.0 } else { 1.0 / scale };
+    let mut out = [0u8; 34];
+    let sb = f32_to_f16_bits(scale).to_le_bytes();
+    out[0] = sb[0];
+    out[1] = sb[1];
+    for (i, &v) in values.iter().enumerate() {
+        let q = (v * inv).round().clamp(-128.0, 127.0) as i8;
+        out[2 + i] = q as u8;
+    }
+    out
+}
+
+fn encode_q8_0_file_layout(reference_inner_cols: &[f32], inner: usize, cols: usize) -> Vec<u8> {
+    // reference layout [inner, cols] -> file layout [cols, inner]
+    assert_eq!(reference_inner_cols.len(), inner * cols);
+    assert_eq!(inner % 32, 0);
+    let mut bytes = Vec::with_capacity((cols * inner / 32) * 34);
+    for col in 0..cols {
+        for block in 0..(inner / 32) {
+            let mut vals = [0.0f32; 32];
+            for j in 0..32 {
+                let i = block * 32 + j;
+                vals[j] = reference_inner_cols[i * cols + col];
+            }
+            bytes.extend_from_slice(&encode_q8_0_block(&vals));
+        }
+    }
+    bytes
+}
+
+fn dequant_q8_0_file_to_reference(bytes: &[u8], inner: usize, cols: usize) -> Vec<f32> {
+    let elements = inner * cols;
+    let file = crate::dequant_q8_0::dequant_q8_0_cpu(bytes, elements).expect("dequant");
+    let mut reference = vec![0.0f32; elements];
+    for row in 0..cols {
+        for column in 0..inner {
+            reference[column * cols + row] = file[row * inner + column];
+        }
+    }
+    reference
+}
+
+fn assert_close(actual: &[f32], expected: &[f32], rel_l2_max: f32, scaled_max_abs_max: f32) {
+    assert_eq!(actual.len(), expected.len());
+    let mut l2 = 0.0f64;
+    let mut ref_l2 = 0.0f64;
+    let mut max_abs = 0.0f32;
+    let mut scale = 0.0f32;
+    for (&a, &e) in actual.iter().zip(expected.iter()) {
+        let d = (a - e) as f64;
+        l2 += d * d;
+        ref_l2 += (e as f64) * (e as f64);
+        max_abs = max_abs.max((a - e).abs());
+        scale = scale.max(e.abs());
+    }
+    let rel_l2 = (l2.sqrt() / ref_l2.sqrt().max(1e-12)) as f32;
+    let scaled_max_abs = max_abs / scale.max(1e-12);
+    assert!(
+        rel_l2 <= rel_l2_max,
+        "rel_l2 {rel_l2} > {rel_l2_max} (scaled_max_abs {scaled_max_abs})"
+    );
+    assert!(
+        scaled_max_abs <= scaled_max_abs_max,
+        "scaled_max_abs {scaled_max_abs} > {scaled_max_abs_max} (rel_l2 {rel_l2})"
+    );
+}
+
+fn cpu_matmul_ref(
+    lhs: &[f32],
+    rhs_ref: &[f32],
+    rows: usize,
+    inner: usize,
+    cols: usize,
+) -> Vec<f32> {
+    let mut out = vec![0.0f32; rows * cols];
+    for row in 0..rows {
+        for col in 0..cols {
+            let mut sum = 0.0f32;
+            for k in 0..inner {
+                sum += lhs[row * inner + k] * rhs_ref[k * cols + col];
+            }
+            out[row * cols + col] = sum;
+        }
+    }
+    out
+}
+
+#[test]
+fn q8_0_layout_dequant_roundtrip_cpu() {
+    // inner multiple of 32, tail-ish cols not multiple of 8
+    let (inner, cols) = (64usize, 5usize);
+    let reference: Vec<f32> = (0..inner * cols)
+        .map(|i| ((i % 37) as f32) - 18.0)
+        .collect();
+    let bytes = encode_q8_0_file_layout(&reference, inner, cols);
+    let back = dequant_q8_0_file_to_reference(&bytes, inner, cols);
+    // Q8_0 quantizes; roundtrip through our own encode/dequant must be stable (layout check).
+    let bytes2 = encode_q8_0_file_layout(&back, inner, cols);
+    let back2 = dequant_q8_0_file_to_reference(&bytes2, inner, cols);
+    assert_close(&back2, &back, 0.0, 0.0);
+}
+
+#[test]
+fn q8_0_matmul_matches_cpu_dequant_reference_on_vulkan_device() {
+    let device = match VulkanDevice::headless() {
+        Ok(device) => Arc::new(device),
+        Err(VkError::Loader(_) | VkError::NoDevices | VkError::NoComputeQueue) => {
+            eprintln!("skipping: no usable Vulkan environment");
+            return;
+        }
+        Err(e) => panic!("vulkan api failed: {e:?}"),
+    };
+    let kernel = MatMul::new(Arc::clone(&device)).expect("pipeline creation");
+
+    let cases = [
+        (1usize, 64usize, 5usize),  // decode-like rows=1, tail-ish cols
+        (3usize, 64usize, 9usize),  // prefill-like rows>1, odd cols
+        (2usize, 128usize, 1usize), // GEMV-ish tail output col
+    ];
+    for (rows, inner, cols) in cases {
+        let lhs: Vec<f32> = (0..rows * inner)
+            .map(|i| ((i % 23) as f32 - 11.0) * 0.03125)
+            .collect();
+        let reference_rhs: Vec<f32> = (0..inner * cols)
+            .map(|i| ((i % 41) as f32) - 20.0)
+            .collect();
+        let q8_bytes = encode_q8_0_file_layout(&reference_rhs, inner, cols);
+        let dequant_ref = dequant_q8_0_file_to_reference(&q8_bytes, inner, cols);
+        let expected = cpu_matmul_ref(&lhs, &dequant_ref, rows, inner, cols);
+
+        let actual = kernel
+            .run_q8_0(&lhs, &q8_bytes, rows, inner, cols)
+            .expect("q8_0 gpu dispatch");
+        assert_close(&actual, &expected, 1e-4, 1e-3);
+
+        let resident = PreparedMatMul::resident_q8_0(Arc::clone(&device), &q8_bytes, inner, cols)
+            .expect("resident q8_0 rhs");
+        let via_resident = kernel
+            .run_prepared(&resident, &lhs, rows)
+            .expect("q8_0 resident dispatch");
+        assert_close(&via_resident, &expected, 1e-4, 1e-3);
+    }
+}

@@ -8,7 +8,7 @@
 #![cfg(feature = "ash-llm")]
 
 use honkbox_ash_backend::llm::qwen35::{
-    Qwen35AttentionWeights, Qwen35DenseWeights, Qwen35GdnWeights, Qwen35Geometry,
+    ProjectionWeight, Qwen35AttentionWeights, Qwen35DenseWeights, Qwen35GdnWeights, Qwen35Geometry,
     Qwen35LayerWeights, prefill,
 };
 use serde::Deserialize;
@@ -64,15 +64,15 @@ struct Gdn {
 impl From<Gdn> for Qwen35GdnWeights {
     fn from(value: Gdn) -> Self {
         Self {
-            qkv: value.qkv,
+            qkv: ProjectionWeight::from(value.qkv),
             conv: value.conv,
             conv_bias: value.conv_bias,
-            gate: value.gate,
-            beta: value.beta,
-            alpha: value.alpha,
+            gate: ProjectionWeight::from(value.gate),
+            beta: ProjectionWeight::from(value.beta),
+            alpha: ProjectionWeight::from(value.alpha),
             a: value.a,
             dt: value.dt,
-            out: value.out,
+            out: ProjectionWeight::from(value.out),
             norm: Vec::new(),
         }
     }
@@ -90,11 +90,11 @@ struct Attention {
 impl From<Attention> for Qwen35AttentionWeights {
     fn from(value: Attention) -> Self {
         Self {
-            qkv: value.qkv,
-            gate: value.gate,
+            qkv: ProjectionWeight::from(value.qkv),
+            gate: ProjectionWeight::from(value.gate),
             q_norm: value.q_norm,
             k_norm: value.k_norm,
-            out: value.out,
+            out: ProjectionWeight::from(value.out),
         }
     }
 }
@@ -116,8 +116,8 @@ impl From<Layer> for Qwen35LayerWeights {
             ffn_norm: value.ffn_norm,
             gdn: value.gdn.map(Into::into),
             attention: value.attention.map(Into::into),
-            gate_up: value.gate_up,
-            down: value.down,
+            gate_up: ProjectionWeight::from(value.gate_up),
+            down: ProjectionWeight::from(value.down),
         }
     }
 }
@@ -137,7 +137,7 @@ impl From<Weights> for Qwen35DenseWeights {
             embedding: value.embedding,
             layers: value.layers.into_iter().map(Into::into).collect(),
             final_norm: value.final_norm,
-            output_head: value.output_head,
+            output_head: value.output_head.map(ProjectionWeight::from),
         }
     }
 }

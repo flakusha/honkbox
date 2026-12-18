@@ -45,6 +45,7 @@ use std::time::Instant;
 
 pub mod qwen35;
 pub mod qwen4;
+pub mod recovery_harness;
 pub mod sampling;
 pub mod state;
 

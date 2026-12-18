@@ -1,0 +1,51 @@
+// Provenance: original (fused Q8_0 dequant + row-major GEMM); Q8_0 block layout
+// from pinned MIT llama.cpp ggml/include/ggml-common.h:251-256; decode equation
+// from ggml/src/ggml-quants.c:556-570 (llama-cpp-sys-4 0.11.0). Written from
+// first principles with checked Vulkan buffers.
+// License: AGPL-3.0-or-later via REUSE.toml (repo has no per-file SPDX headers).
+#version 450
+
+// One thread per output element. rhs is Q8_0 blocks in file layout [n, k]
+// (n output rows, k input cols), contiguous along k. This computes
+// C[m,n] = A[m,k] * B_file[n,k]^T equivalent to the f32 reference
+// C[row,col] = sum_i lhs[row*k+i] * rhs_ref[i*n+col].
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(std430, binding = 0) readonly buffer Left { float lhs[]; };
+layout(std430, binding = 1) readonly buffer RightPacked { uint rhs_words[]; };
+layout(std430, binding = 2) buffer Out { float result[]; };
+layout(std430, binding = 3) readonly buffer Shape { uint dims[3]; }; // m, k, n
+
+uint byte_at(uint byte_index) {
+    uint word = rhs_words[byte_index >> 2u];
+    return (word >> ((byte_index & 3u) * 8u)) & 0xffu;
+}
+
+void main() {
+    uint row = gl_GlobalInvocationID.x;
+    uint col = gl_GlobalInvocationID.y;
+    uint m = dims[0];
+    uint k = dims[1];
+    uint n = dims[2];
+    if (row >= m || col >= n) {
+        return;
+    }
+    uint blocks_per_row = k / 32u;
+    uint row_block_base = col * blocks_per_row;
+    float sum = 0.0;
+    for (uint b = 0; b < blocks_per_row; ++b) {
+        uint base = (row_block_base + b) * 34u;
+        uint bits = byte_at(base) | (byte_at(base + 1u) << 8u);
+        float scale = unpackHalf2x16(bits).x;
+        uint k_base = b * 32u;
+        for (uint j = 0; j < 32u; ++j) {
+            uint raw = byte_at(base + 2u + j);
+            int quant = int(raw);
+            if (quant > 127) {
+                quant -= 256;
+            }
+            sum += lhs[row * k + k_base + j] * (float(quant) * scale);
+        }
+    }
+    result[row * n + col] = sum;
+}

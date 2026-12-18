@@ -36,6 +36,20 @@ pub fn validate(bytes: &[u8], elements: usize) -> Result<usize, VkError> {
     Ok(blocks)
 }
 
+/// CPU dequantize Q8_0 blocks into flat f32 in GGUF storage order.
+pub(crate) fn dequant_q8_0_cpu(bytes: &[u8], elements: usize) -> Result<Vec<f32>, VkError> {
+    let _blocks = validate(bytes, elements)?;
+    let mut out = Vec::with_capacity(elements);
+    for block in bytes.as_chunks::<BYTES_PER_BLOCK>().0 {
+        let scale = crate::checkpoint::half_bits_to_f32(u16::from_le_bytes([block[0], block[1]]));
+        for &raw in &block[2..] {
+            let q = i8::from_le_bytes([raw]);
+            out.push(f32::from(q) * scale);
+        }
+    }
+    Ok(out)
+}
+
 /// One-shot `Q8_0` dequant kernel. Output is flat f32 in GGUF storage order.
 pub struct Q8Dequant {
     kernel: Kernel,

@@ -36,26 +36,26 @@ fn assert_gdn_state_eq(actual: &Qwen35GdnState, expected: &Qwen35GdnState) {
 
 fn gdn_weights() -> Qwen35GdnWeights {
     Qwen35GdnWeights {
-        qkv: values(16 * 48, 1),
+        qkv: crate::llm::qwen35::ProjectionWeight::from(values(16 * 48, 1)),
         conv: values(48 * 3, 2),
         conv_bias: values(48, 7),
-        gate: values(16 * 16, 3),
-        beta: values(16 * 16, 4),
-        alpha: values(16 * 16, 5),
+        gate: crate::llm::qwen35::ProjectionWeight::from(values(16 * 16, 3)),
+        beta: crate::llm::qwen35::ProjectionWeight::from(values(16 * 16, 4)),
+        alpha: crate::llm::qwen35::ProjectionWeight::from(values(16 * 16, 5)),
         a: vec![-1.0; 2],
         dt: values(2, 8),
-        out: values(16 * 16, 6),
+        out: crate::llm::qwen35::ProjectionWeight::from(values(16 * 16, 6)),
         norm: Vec::new(),
     }
 }
 
 fn attention_weights() -> Qwen35AttentionWeights {
     Qwen35AttentionWeights {
-        qkv: values(16 * 32, 7),
-        gate: values(16 * 16, 8),
+        qkv: crate::llm::qwen35::ProjectionWeight::from(values(16 * 32, 7)),
+        gate: crate::llm::qwen35::ProjectionWeight::from(values(16 * 16, 8)),
         q_norm: values(8, 9),
         k_norm: values(8, 10),
-        out: values(16 * 16, 11),
+        out: crate::llm::qwen35::ProjectionWeight::from(values(16 * 16, 11)),
     }
 }
 
@@ -104,15 +104,15 @@ fn qwen35_gdn_decode_matches_prefill_at_context_boundaries() {
             max_tokens: 65,
         };
         let weights = Qwen35GdnWeights {
-            qkv: values(4 * 12, 1),
+            qkv: crate::llm::qwen35::ProjectionWeight::from(values(4 * 12, 1)),
             conv: values(12 * 4, 2),
             conv_bias: values(12, 7),
-            gate: values(4 * 4, 3),
-            beta: values(4 * 4, 4),
-            alpha: values(4 * 4, 5),
+            gate: crate::llm::qwen35::ProjectionWeight::from(values(4 * 4, 3)),
+            beta: crate::llm::qwen35::ProjectionWeight::from(values(4 * 4, 4)),
+            alpha: crate::llm::qwen35::ProjectionWeight::from(values(4 * 4, 5)),
             a: vec![-1.0],
             dt: values(1, 8),
-            out: values(4 * 4, 6),
+            out: crate::llm::qwen35::ProjectionWeight::from(values(4 * 4, 6)),
             norm: Vec::new(),
         };
         let x = values(len * geometry.hidden, 16 + len);
@@ -170,15 +170,15 @@ fn qwen35_gdn_decode_masked_rows_match_prefill() {
         max_tokens: 4,
     };
     let weights = Qwen35GdnWeights {
-        qkv: values(4 * 12, 1),
+        qkv: crate::llm::qwen35::ProjectionWeight::from(values(4 * 12, 1)),
         conv: values(12 * 3, 2),
         conv_bias: values(12, 7),
-        gate: values(4 * 4, 3),
-        beta: values(4 * 4, 4),
-        alpha: values(4 * 4, 5),
+        gate: crate::llm::qwen35::ProjectionWeight::from(values(4 * 4, 3)),
+        beta: crate::llm::qwen35::ProjectionWeight::from(values(4 * 4, 4)),
+        alpha: crate::llm::qwen35::ProjectionWeight::from(values(4 * 4, 5)),
         a: vec![-1.0],
         dt: values(1, 8),
-        out: values(4 * 4, 6),
+        out: crate::llm::qwen35::ProjectionWeight::from(values(4 * 4, 6)),
         norm: Vec::new(),
     };
     let x = values(4 * geometry.hidden, 29);
@@ -421,7 +421,12 @@ fn qwen35_gdn_rejects_bad_inputs_without_mutation() {
     assert_gdn_state_eq(&state, &checkpoint);
 
     let mut bad_weights = weights.clone();
-    bad_weights.qkv.pop();
+    match &mut bad_weights.qkv {
+        crate::llm::qwen35::ProjectionWeight::F32(v) => {
+            v.pop();
+        }
+        _ => panic!("expected f32"),
+    }
     let error = gdn_decode(
         &mut state,
         &x[..geometry.hidden],
@@ -435,7 +440,12 @@ fn qwen35_gdn_rejects_bad_inputs_without_mutation() {
     assert_gdn_state_eq(&state, &checkpoint);
 
     let mut bad_weights = weights.clone();
-    bad_weights.out[0] = f32::NAN;
+    match &mut bad_weights.out {
+        crate::llm::qwen35::ProjectionWeight::F32(v) => {
+            v[0] = f32::NAN;
+        }
+        _ => panic!("expected f32"),
+    }
     assert!(
         gdn_decode(
             &mut state,
@@ -531,8 +541,11 @@ fn dense_weights() -> Qwen35DenseWeights {
             ffn_norm: values(hidden, 30 + index),
             gdn: None,
             attention: None,
-            gate_up: values(hidden * 2 * ffn, 40 + index),
-            down: values(ffn * hidden, 50 + index),
+            gate_up: crate::llm::qwen35::ProjectionWeight::from(values(
+                hidden * 2 * ffn,
+                40 + index,
+            )),
+            down: crate::llm::qwen35::ProjectionWeight::from(values(ffn * hidden, 50 + index)),
         };
         if index == 3 {
             layer.attention = Some(attention_weights());
@@ -605,7 +618,8 @@ fn scalar_dense_logits(
         }
         let normed = scalar_rms(&x, &layer.ffn_norm, hidden, geometry.eps);
         let width = 2 * ffn;
-        let gate_up = scalar_matmul(&normed, &layer.gate_up, tokens.len(), hidden, width);
+        let gate_up_w = layer.gate_up.as_f32_reference();
+        let gate_up = scalar_matmul(&normed, &gate_up_w, tokens.len(), hidden, width);
         let mut activated = vec![0.0; tokens.len() * ffn];
         for row in 0..tokens.len() {
             for col in 0..ffn {
@@ -614,7 +628,8 @@ fn scalar_dense_logits(
                 activated[row * ffn + col] = (gate / (1.0 + (-gate).exp()) * up) as f32;
             }
         }
-        let down = scalar_matmul(&activated, &layer.down, tokens.len(), ffn, hidden);
+        let down_w = layer.down.as_f32_reference();
+        let down = scalar_matmul(&activated, &down_w, tokens.len(), ffn, hidden);
         for (value, delta) in x.iter_mut().zip(&down) {
             *value += delta;
         }
@@ -622,7 +637,8 @@ fn scalar_dense_logits(
     let normed = scalar_rms(&x, &weights.final_norm, hidden, geometry.eps);
     // Untied head is `[hidden, vocab]`; a tied head is the `[vocab, hidden]`
     // embedding table, so each logit is the dot product with one token row.
-    if let Some(head) = weights.output_head.as_deref() {
+    if let Some(head) = weights.output_head.as_ref().map(|w| w.as_f32_reference()) {
+        let head: &[f32] = &head;
         return scalar_matmul(&normed, head, tokens.len(), hidden, vocab);
     }
     {
@@ -648,7 +664,10 @@ fn qwen35_dense_logits_match_scalar_reference() {
         let geometry = geometry();
         let mut weights = dense_weights();
         if untied {
-            weights.output_head = Some(values(weights.embedding.len(), 71));
+            weights.output_head = Some(crate::llm::qwen35::ProjectionWeight::from(values(
+                weights.embedding.len(),
+                71,
+            )));
         }
         let tokens = [1, 2, 3];
         let valid = [true; 3];
@@ -710,12 +729,24 @@ fn qwen35_logits_reject_bad_output_head() {
     let tokens = [1];
     let valid = [true];
     let mut weights = dense_weights();
-    weights.output_head = Some(vec![0.0; weights.embedding.len() - 1]);
+    weights.output_head = Some(crate::llm::qwen35::ProjectionWeight::from(vec![
+        0.0;
+        weights
+            .embedding
+            .len()
+            - 1
+    ]));
     let error = logits(&tokens, &valid, &geometry, &weights).expect_err("bad head shape");
     assert!(error.to_string().contains("output_head"));
 
-    weights.output_head = Some(values(weights.embedding.len(), 72));
-    weights.output_head.as_mut().unwrap()[0] = f32::NAN;
+    weights.output_head = Some(crate::llm::qwen35::ProjectionWeight::from(values(
+        weights.embedding.len(),
+        72,
+    )));
+    match weights.output_head.as_mut().unwrap() {
+        crate::llm::qwen35::ProjectionWeight::F32(v) => v[0] = f32::NAN,
+        _ => panic!("expected f32"),
+    }
     let error = logits(&tokens, &valid, &geometry, &weights).expect_err("non-finite head");
     assert!(error.to_string().contains("output_head"));
 }
@@ -772,7 +803,10 @@ fn qwen35_dense_full_chunk_and_token_decode_match() {
         let geometry = geometry();
         let mut weights = dense_weights();
         if untied {
-            weights.output_head = Some(values(weights.embedding.len(), 73));
+            weights.output_head = Some(crate::llm::qwen35::ProjectionWeight::from(values(
+                weights.embedding.len(),
+                73,
+            )));
         }
         let tokens = [1, 2, 3, 4];
         let valid = [true; 4];
@@ -918,7 +952,10 @@ fn qwen35_dense_decode_validation_cancel_and_context_are_atomic() {
     assert_eq!(state.len(), 1);
 
     let mut nonfinite = dense_weights();
-    nonfinite.layers[3].attention.as_mut().unwrap().out[0] = f32::NAN;
+    match &mut nonfinite.layers[3].attention.as_mut().unwrap().out {
+        crate::llm::qwen35::ProjectionWeight::F32(v) => v[0] = f32::NAN,
+        _ => panic!("expected f32"),
+    }
     assert!(
         state
             .decode_token(2, &geometry, &nonfinite, &cancel)
@@ -1079,15 +1116,15 @@ fn qwen35_gdn_grouped_value_heads_match_prefill() {
         value_head_dim: 8,
     };
     let weights = Qwen35GdnWeights {
-        qkv: values(16 * 32, 1),
+        qkv: crate::llm::qwen35::ProjectionWeight::from(values(16 * 32, 1)),
         conv: values(32 * 4, 2),
         conv_bias: values(32, 7),
-        gate: values(16 * 16, 3),
-        beta: values(16 * 2, 4),
-        alpha: values(16 * 2, 5),
+        gate: crate::llm::qwen35::ProjectionWeight::from(values(16 * 16, 3)),
+        beta: crate::llm::qwen35::ProjectionWeight::from(values(16 * 2, 4)),
+        alpha: crate::llm::qwen35::ProjectionWeight::from(values(16 * 2, 5)),
         a: vec![-1.0, -2.0],
         dt: values(2, 8),
-        out: values(16 * 16, 6),
+        out: crate::llm::qwen35::ProjectionWeight::from(values(16 * 16, 6)),
         norm: values(8, 9),
     };
     let x = values(3 * geometry.hidden, 17);

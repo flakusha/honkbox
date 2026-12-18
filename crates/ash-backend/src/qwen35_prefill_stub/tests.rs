@@ -32,26 +32,26 @@ fn values(len: usize, seed: usize) -> Vec<f32> {
 
 fn gdn_weights() -> Qwen35GdnWeights {
     Qwen35GdnWeights {
-        qkv: values(4 * 12, 1),
+        qkv: crate::llm::qwen35::ProjectionWeight::from(values(4 * 12, 1)),
         conv: values(12 * 2, 2),
         conv_bias: values(12, 7),
-        gate: values(4 * 4, 3),
-        beta: values(4 * 4, 4),
-        alpha: values(4 * 4, 5),
+        gate: crate::llm::qwen35::ProjectionWeight::from(values(4 * 4, 3)),
+        beta: crate::llm::qwen35::ProjectionWeight::from(values(4 * 4, 4)),
+        alpha: crate::llm::qwen35::ProjectionWeight::from(values(4 * 4, 5)),
         a: vec![-1.0],
         dt: values(1, 8),
-        out: values(4 * 4, 6),
+        out: crate::llm::qwen35::ProjectionWeight::from(values(4 * 4, 6)),
         norm: Vec::new(),
     }
 }
 
 fn attention_weights() -> Qwen35AttentionWeights {
     Qwen35AttentionWeights {
-        qkv: values(4 * 12, 7),
-        gate: values(4 * 4, 8),
+        qkv: crate::llm::qwen35::ProjectionWeight::from(values(4 * 12, 7)),
+        gate: crate::llm::qwen35::ProjectionWeight::from(values(4 * 4, 8)),
         q_norm: values(4, 9),
         k_norm: values(4, 10),
-        out: values(4 * 4, 11),
+        out: crate::llm::qwen35::ProjectionWeight::from(values(4 * 4, 11)),
     }
 }
 
@@ -64,8 +64,8 @@ fn dense_weights() -> Qwen35DenseWeights {
             ffn_norm: values(4, 30 + index),
             gdn: (!is_attention).then(gdn_weights),
             attention: is_attention.then(attention_weights),
-            gate_up: values(4 * 16, 40 + index),
-            down: values(8 * 4, 50 + index),
+            gate_up: crate::llm::qwen35::ProjectionWeight::from(values(4 * 16, 40 + index)),
+            down: crate::llm::qwen35::ProjectionWeight::from(values(8 * 4, 50 + index)),
         })
         .collect();
     Qwen35DenseWeights {

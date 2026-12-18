@@ -9,7 +9,7 @@ use honkbox_ash_backend::VkError;
 use honkbox_ash_backend::dit::DitBlockWeights;
 #[cfg(feature = "ash-llm")]
 use honkbox_ash_backend::llm::qwen35::{
-    Qwen35DenseWeights, Qwen35GdnWeights, Qwen35Geometry, Qwen35LayerWeights,
+    ProjectionWeight, Qwen35DenseWeights, Qwen35GdnWeights, Qwen35Geometry, Qwen35LayerWeights,
 };
 #[cfg(feature = "ash-llm")]
 use honkbox_ash_backend::moss_conditioning::condition_with_qwen_prefill;
@@ -294,20 +294,20 @@ fn qwen_weights() -> Qwen35DenseWeights {
             pre_norm: vec_of(4, 1.0),
             ffn_norm: vec_of(4, 1.0),
             gdn: Some(Qwen35GdnWeights {
-                qkv: pattern(4 * 12, 3, 0.02),
+                qkv: ProjectionWeight::from(pattern(4 * 12, 3, 0.02)),
                 conv: pattern(12 * 3, 3, 0.02),
                 conv_bias: pattern(12, 5, 0.02),
-                gate: pattern(4 * 4, 3, 0.02),
-                beta: pattern(4 * 4, 3, 0.02),
-                alpha: pattern(4 * 4, 3, 0.02),
+                gate: ProjectionWeight::from(pattern(4 * 4, 3, 0.02)),
+                beta: ProjectionWeight::from(pattern(4 * 4, 3, 0.02)),
+                alpha: ProjectionWeight::from(pattern(4 * 4, 3, 0.02)),
                 a: vec![-1.0],
                 dt: pattern(1, 7, 0.02),
-                out: pattern(4 * 4, 3, 0.02),
+                out: ProjectionWeight::from(pattern(4 * 4, 3, 0.02)),
                 norm: Vec::new(),
             }),
             attention: None,
-            gate_up: pattern(4 * 16, 5, 0.02),
-            down: pattern(8 * 4, 5, 0.02),
+            gate_up: ProjectionWeight::from(pattern(4 * 16, 5, 0.02)),
+            down: ProjectionWeight::from(pattern(8 * 4, 5, 0.02)),
         }],
         final_norm: vec_of(4, 1.0),
         output_head: None,

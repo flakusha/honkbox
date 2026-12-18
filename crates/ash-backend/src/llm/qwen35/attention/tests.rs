@@ -21,11 +21,11 @@ fn geometry(max_tokens: usize) -> Qwen35Geometry {
 
 fn weights() -> Qwen35AttentionWeights {
     Qwen35AttentionWeights {
-        qkv: values(8 * 16, 1),
-        gate: values(8 * 8, 2),
+        qkv: crate::llm::qwen35::ProjectionWeight::from(values(8 * 16, 1)),
+        gate: crate::llm::qwen35::ProjectionWeight::from(values(8 * 8, 2)),
         q_norm: values(2, 3),
         k_norm: values(2, 4),
-        out: values(8 * 8, 5),
+        out: crate::llm::qwen35::ProjectionWeight::from(values(8 * 8, 5)),
     }
 }
 

@@ -27,7 +27,7 @@
 
 use crate::checkpoint::{GgufMap, GgufTensor, GgufValue, decode_gguf_tensor};
 use crate::llm::qwen35::{
-    Qwen35AttentionWeights, Qwen35DenseWeights, Qwen35GdnWeights, Qwen35Geometry,
+    ProjectionWeight, Qwen35AttentionWeights, Qwen35DenseWeights, Qwen35GdnWeights, Qwen35Geometry,
     Qwen35LayerWeights,
 };
 use crate::tokenizer::{
@@ -99,13 +99,39 @@ fn values(path: &Path, map: &GgufMap, name: &str, shape: &[usize]) -> Result<Vec
 }
 
 /// `[in, out]` row-major projection: GGUF `ne = [in, out]` is `out`-major.
+///
+/// Q8_0 tensors keep packed file-layout bytes (`[output, input]`, contiguous
+/// along input) for the direct GPU kernel; other supported dtypes dequantize to
+/// f32 in reference row-major `[input, output]` layout.
 fn matrix(
     path: &Path,
     map: &GgufMap,
     name: &str,
     input: usize,
     output: usize,
-) -> Result<Vec<f32>, LlmError> {
+) -> Result<ProjectionWeight, LlmError> {
+    let entry = tensor(path, map, name)?;
+    expect_shape(path, entry, &[input, output])?;
+    if entry.dtype == 8 && input.is_multiple_of(32) {
+        let bytes = map
+            .read_tensor(path, name)
+            .map_err(|error| load_error(path, format!("tensor '{name}' read failed: {error}")))?;
+        let expected = (input * output / 32) * 34;
+        if bytes.len() != expected {
+            return Err(load_error(
+                path,
+                format!("tensor '{name}' q8_0 payload length mismatch"),
+            ));
+        }
+        // Validate scales before keeping the bytes.
+        crate::dequant_q8_0::validate(&bytes, input * output)
+            .map_err(|error| load_error(path, format!("tensor '{name}' q8_0 invalid: {error}")))?;
+        return Ok(ProjectionWeight::Q8_0 {
+            bytes,
+            inner: input,
+            cols: output,
+        });
+    }
     let file = values(path, map, name, &[input, output])?;
     let mut out = vec![0.0; file.len()];
     for row in 0..output {
@@ -113,7 +139,7 @@ fn matrix(
             out[column * output + row] = file[row * input + column];
         }
     }
-    Ok(out)
+    Ok(ProjectionWeight::F32(out))
 }
 
 fn uint(map: &GgufMap, path: &Path, field: &str) -> Result<usize, LlmError> {
@@ -319,7 +345,7 @@ fn layer_matrix(
     role: &str,
     input: usize,
     output: usize,
-) -> Result<Vec<f32>, LlmError> {
+) -> Result<ProjectionWeight, LlmError> {
     matrix(path, map, &format!("blk.{index}.{role}"), input, output)
 }
 
@@ -397,12 +423,14 @@ fn attention_layer(
 }
 
 /// Fuse file-major `ffn_gate` and `ffn_up` into row-major `[hidden, 2 * ffn]`.
+///
+/// Q8_0 sources are dequantized to f32 for the fuse (fallback, not packed).
 fn fused_gate_up(
     path: &Path,
     map: &GgufMap,
     index: usize,
     geometry: &Qwen35Geometry,
-) -> Result<Vec<f32>, LlmError> {
+) -> Result<ProjectionWeight, LlmError> {
     let (hidden, ffn) = (geometry.hidden, geometry.ffn_width);
     let read = |role: &str| values(path, map, &format!("blk.{index}.{role}"), &[hidden, ffn]);
     let gate = read("ffn_gate.weight")?;
@@ -415,7 +443,7 @@ fn fused_gate_up(
             fused[base + ffn + row] = up[row * hidden + column];
         }
     }
-    Ok(fused)
+    Ok(ProjectionWeight::F32(fused))
 }
 
 /// Load one dense Qwen3.5 reference GGUF.
@@ -516,38 +544,47 @@ pub fn load_with_budget(
     Ok((model, read_tokenizer(&map, path)?))
 }
 
-/// Bytes the decoded f32 weights occupy (4 per value).
+/// Bytes the decoded weights occupy (f32 = 4/value, Q8_0 packed = 34/32 values).
 #[must_use]
 pub fn weights_bytes(model: &Qwen35Model) -> u64 {
     fn tensor(values: &[f32]) -> u64 {
         u64::try_from(values.len()).expect("length fits u64") * 4
     }
+    fn proj(values: &ProjectionWeight) -> u64 {
+        match values {
+            ProjectionWeight::F32(v) => u64::try_from(v.len()).expect("length fits u64") * 4,
+            ProjectionWeight::Q8_0 { bytes, .. } => {
+                u64::try_from(bytes.len()).expect("length fits u64")
+            }
+        }
+    }
     let weights = &model.weights;
     let mut total = tensor(&weights.embedding)
         + tensor(&weights.final_norm)
-        + weights
-            .output_head
-            .as_ref()
-            .map_or(0, |values| tensor(values));
+        + weights.output_head.as_ref().map_or(0, proj);
     for layer in &weights.layers {
         total += tensor(&layer.pre_norm)
             + tensor(&layer.ffn_norm)
-            + tensor(&layer.gate_up)
-            + tensor(&layer.down);
+            + proj(&layer.gate_up)
+            + proj(&layer.down);
         if let Some(gdn) = &layer.gdn {
-            total += tensor(&gdn.qkv)
+            total += proj(&gdn.qkv)
                 + tensor(&gdn.conv)
-                + tensor(&gdn.gate)
-                + tensor(&gdn.beta)
-                + tensor(&gdn.alpha)
-                + tensor(&gdn.out);
+                + tensor(&gdn.conv_bias)
+                + proj(&gdn.gate)
+                + proj(&gdn.beta)
+                + proj(&gdn.alpha)
+                + tensor(&gdn.a)
+                + tensor(&gdn.dt)
+                + proj(&gdn.out)
+                + tensor(&gdn.norm);
         }
         if let Some(attention) = &layer.attention {
-            total += tensor(&attention.qkv)
-                + tensor(&attention.gate)
+            total += proj(&attention.qkv)
+                + proj(&attention.gate)
                 + tensor(&attention.q_norm)
                 + tensor(&attention.k_norm)
-                + tensor(&attention.out);
+                + proj(&attention.out);
         }
     }
     total

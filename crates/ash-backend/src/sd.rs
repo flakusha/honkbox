@@ -423,6 +423,12 @@ pub(crate) fn rgba(pixels: &[f32], width: usize, height: usize) -> Result<Vec<u8
     Ok(out)
 }
 
+fn planned_kernel_name(req: &Txt2ImgRequest) -> Option<&'static str> {
+    sampler_defaults::plan_for(req)
+        .ok()
+        .map(|plan| plan.executed_kernel())
+}
+
 impl SdPipeline for AshSdPipeline {
     fn backend_id(&self) -> &'static str {
         ASH_SD_BACKEND_ID
@@ -433,11 +439,7 @@ impl SdPipeline for AshSdPipeline {
     }
 
     fn executed_kernel_for(&self, req: &Txt2ImgRequest) -> Option<&'static str> {
-        Some(
-            sampler_defaults::plan_for(req).map_or(sampler_plan::ASH_SD_DDIM_KERNEL, |plan| {
-                plan.executed_kernel()
-            }),
-        )
+        planned_kernel_name(req)
     }
 
     fn generate(

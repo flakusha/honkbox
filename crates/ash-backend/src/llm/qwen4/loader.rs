@@ -296,13 +296,13 @@ pub(super) fn gdn_layer(
     };
     Ok((
         Qwen35GdnWeights {
-            qkv: matrix(
+            qkv: crate::llm::qwen35::ProjectionWeight::F32(matrix(
                 path,
                 map,
                 &format!("blk.{index}.ssm_qkv.weight"),
                 hidden,
                 channels,
-            )?,
+            )?),
             conv: values(
                 path,
                 map,
@@ -310,27 +310,27 @@ pub(super) fn gdn_layer(
                 &[geometry.gdn_kernel, channels],
             )?,
             conv_bias,
-            gate: matrix(
+            gate: crate::llm::qwen35::ProjectionWeight::F32(matrix(
                 path,
                 map,
                 &format!("blk.{index}.ssm_gate.weight"),
                 hidden,
                 hidden,
-            )?,
-            beta: matrix(
+            )?),
+            beta: crate::llm::qwen35::ProjectionWeight::F32(matrix(
                 path,
                 map,
                 &format!("blk.{index}.ssm_beta.weight"),
                 hidden,
                 hidden,
-            )?,
-            alpha: matrix(
+            )?),
+            alpha: crate::llm::qwen35::ProjectionWeight::F32(matrix(
                 path,
                 map,
                 &format!("blk.{index}.ssm_alpha.weight"),
                 hidden,
                 hidden,
-            )?,
+            )?),
             a: values(path, map, &format!("blk.{index}.ssm_a"), &[geometry.heads])?,
             dt: values(
                 path,
@@ -338,13 +338,13 @@ pub(super) fn gdn_layer(
                 &format!("blk.{index}.ssm_dt.bias"),
                 &[geometry.heads],
             )?,
-            out: matrix(
+            out: crate::llm::qwen35::ProjectionWeight::F32(matrix(
                 path,
                 map,
                 &format!("blk.{index}.ssm_out.weight"),
                 hidden,
                 hidden,
-            )?,
+            )?),
             norm: Vec::new(),
         },
         GdnDims::from_geometry(geometry),
@@ -484,21 +484,31 @@ pub(crate) fn gdn_layer_weights(
     let beta_alpha = &layer.beta_alpha;
     Ok((
         Qwen35GdnWeights {
-            qkv: columns(qkv_gate, hidden, qkv_width, 0, conv_dim),
+            qkv: crate::llm::qwen35::ProjectionWeight::F32(columns(
+                qkv_gate, hidden, qkv_width, 0, conv_dim,
+            )),
             conv: layer.conv,
             conv_bias: vec![0.0; conv_dim],
-            gate: columns(qkv_gate, hidden, qkv_width, conv_dim, value_dim),
-            beta: columns(beta_alpha, hidden, beta_alpha_width, 0, value_heads),
-            alpha: columns(
+            gate: crate::llm::qwen35::ProjectionWeight::F32(columns(
+                qkv_gate, hidden, qkv_width, conv_dim, value_dim,
+            )),
+            beta: crate::llm::qwen35::ProjectionWeight::F32(columns(
+                beta_alpha,
+                hidden,
+                beta_alpha_width,
+                0,
+                value_heads,
+            )),
+            alpha: crate::llm::qwen35::ProjectionWeight::F32(columns(
                 beta_alpha,
                 hidden,
                 beta_alpha_width,
                 value_heads,
                 value_heads,
-            ),
+            )),
             a: layer.a,
             dt: layer.dt,
-            out: layer.out,
+            out: crate::llm::qwen35::ProjectionWeight::F32(layer.out),
             norm: layer.norm,
         },
         GdnDims {
@@ -564,17 +574,23 @@ pub(super) fn attention_layer(
             .copy_from_slice(&v[row * v_width..(row + 1) * v_width]);
     }
     Ok(Qwen35AttentionWeights {
-        qkv,
-        gate: columns(&q_gate, hidden, 2 * q_width, q_width, q_width),
+        qkv: crate::llm::qwen35::ProjectionWeight::F32(qkv),
+        gate: crate::llm::qwen35::ProjectionWeight::F32(columns(
+            &q_gate,
+            hidden,
+            2 * q_width,
+            q_width,
+            q_width,
+        )),
         q_norm: norm("attn_q_norm.weight")?,
         k_norm: norm("attn_k_norm.weight")?,
-        out: matrix(
+        out: crate::llm::qwen35::ProjectionWeight::F32(matrix(
             path,
             map,
             &format!("blk.{index}.attn_output.weight"),
             q_width,
             hidden,
-        )?,
+        )?),
     })
 }
 

@@ -91,15 +91,15 @@ pub(super) fn hc_weights(
 fn gdn_weights(geometry: &Qwen4Geometry) -> Qwen35GdnWeights {
     let hidden = geometry.hidden;
     Qwen35GdnWeights {
-        qkv: values(hidden * 3 * hidden, 11),
+        qkv: crate::llm::qwen35::ProjectionWeight::from(values(hidden * 3 * hidden, 11)),
         conv: values(3 * hidden * geometry.gdn_kernel, 12),
         conv_bias: vec![0.0; 3 * hidden],
-        gate: values(hidden * hidden, 13),
-        beta: values(hidden * hidden, 14),
-        alpha: values(hidden * hidden, 15),
+        gate: crate::llm::qwen35::ProjectionWeight::from(values(hidden * hidden, 13)),
+        beta: crate::llm::qwen35::ProjectionWeight::from(values(hidden * hidden, 14)),
+        alpha: crate::llm::qwen35::ProjectionWeight::from(values(hidden * hidden, 15)),
         a: vec![-0.5; geometry.heads],
         dt: vec![0.0; geometry.heads],
-        out: values(hidden * hidden, 16),
+        out: crate::llm::qwen35::ProjectionWeight::from(values(hidden * hidden, 16)),
         norm: Vec::new(),
     }
 }
@@ -108,11 +108,11 @@ pub(super) fn attention_weights(geometry: &Qwen4Geometry) -> Qwen35AttentionWeig
     let hidden = geometry.hidden;
     let kv_dim = geometry.kv_heads * geometry.head_dim;
     Qwen35AttentionWeights {
-        qkv: values(hidden * (hidden + 2 * kv_dim), 21),
-        gate: values(hidden * hidden, 22),
+        qkv: crate::llm::qwen35::ProjectionWeight::from(values(hidden * (hidden + 2 * kv_dim), 21)),
+        gate: crate::llm::qwen35::ProjectionWeight::from(values(hidden * hidden, 22)),
         q_norm: vec![1.0; geometry.head_dim],
         k_norm: vec![1.0; geometry.head_dim],
-        out: values(hidden * hidden, 23),
+        out: crate::llm::qwen35::ProjectionWeight::from(values(hidden * hidden, 23)),
     }
 }
 
@@ -1271,7 +1271,7 @@ fn qwen4_gpu_twins_match_cpu_oracles() {
         .prepare_qwen4_ffn(&geometry, &ffn)
         .expect("prepared ffn");
     if let Qwen4FfnWeights::Moe(moe) = &ffn {
-        assert!(prepared.contains(&moe.shared.gate_up));
+        assert!(prepared.contains_f32(&moe.shared.gate_up));
     }
     let mut gpu = vec![0.0; rows.len()];
     ffn.apply_rows_gpu(

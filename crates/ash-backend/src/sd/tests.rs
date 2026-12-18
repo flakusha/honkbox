@@ -218,6 +218,27 @@ fn sampling_request_dispatches_landed_names_and_refuses_rest() {
 }
 
 #[test]
+fn invalid_sampler_request_does_not_report_ddim_kernel() {
+    let valid = request(64, 64);
+    assert_eq!(planned_kernel_name(&valid), Some("ash-sd:ddim-discrete"));
+
+    let mut euler_a = request(64, 64);
+    euler_a.sampler = Some(Sampler::EulerA);
+    assert_eq!(
+        planned_kernel_name(&euler_a),
+        Some("ash-sd:euler-a-discrete")
+    );
+
+    let mut invalid_sampler = request(64, 64);
+    invalid_sampler.sampler = Some(Sampler::Lcm);
+    assert_eq!(planned_kernel_name(&invalid_sampler), None);
+
+    let mut invalid_scheduler = request(64, 64);
+    invalid_scheduler.scheduler = Some(Scheduler::Ays);
+    assert_eq!(planned_kernel_name(&invalid_scheduler), None);
+}
+
+#[test]
 fn conditioning_guard_names_every_unsupported_field() {
     let mut lora = request(64, 64);
     lora.loras = Some(vec![honkbox_sd_core::LoraRef {
