@@ -181,9 +181,13 @@ impl ProbeExecutor for RealExecutor {
                 Err(_) => break ProbeOutcome::Denied(ProbeFail::Spawn),
             }
         };
-        for handle in drains.into_iter().flatten() {
-            let _ = handle.join();
-        }
+        // The kill/wait above ends the child, which closes its pipe write
+        // ends and lets both drain threads hit EOF on their own. Joining
+        // would wait for pipe EOF anyway — and would block FOREVER if the
+        // child left its pipe fds open in a surviving grandchild, past the
+        // timeout this function promises. Drop the handles instead; the
+        // threads are detached and die at EOF.
+        drop(drains);
         outcome
     }
 }

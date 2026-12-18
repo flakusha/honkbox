@@ -11,7 +11,9 @@ use whisper_rs::{
     convert_integer_to_float_audio,
 };
 
-/// Fixed-text hermetic STT: one segment spanning the whole input.
+/// Fixed-text hermetic STT: one segment spanning the whole input. Same
+/// input contract as [`WhisperStt`]: zero samples and a zero sample rate are
+/// named [`SttError`] rejections.
 #[derive(Debug, Default)]
 pub struct StubStt;
 
@@ -24,6 +26,11 @@ impl SttPipeline for StubStt {
     ) -> Result<Transcript, SttError> {
         if pcm16.is_empty() {
             return Err(SttError::Empty);
+        }
+        // Same input contract as [`WhisperStt`]: a zero rate is a named
+        // rejection on every backend, never a silent 1 Hz substitution.
+        if sample_rate == 0 {
+            return Err(SttError::Format("sample rate must be non-zero".into()));
         }
         let started = Instant::now();
         #[allow(

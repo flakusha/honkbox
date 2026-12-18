@@ -29,6 +29,17 @@ fn stub_rejects_empty() {
 }
 
 #[test]
+fn stub_rejects_zero_sample_rate_like_whisper() {
+    // Same input contract as the whisper backend: a zero rate is a named
+    // `Format` rejection, never a silent 1 Hz substitution.
+    let pcm = vec![0i16; 16];
+    assert!(matches!(
+        StubStt.transcribe(&pcm, 0, &req()),
+        Err(SttError::Format(_))
+    ));
+}
+
+#[test]
 fn whisper_load_missing_file_errors() {
     let err = WhisperStt::load(Path::new("/nonexistent/ggml-tiny.bin")).unwrap_err();
     assert!(matches!(err, SttError::Io(_)));

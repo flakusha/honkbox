@@ -57,6 +57,27 @@ fn split_bounded_drops_empty_and_preserves_short() {
 }
 
 #[test]
+fn push_span_drops_degenerate_and_inverted_timestamps() {
+    // Speech first seen in the zero-padded tail clamps both timestamps to
+    // `total_duration_ms`: start == end must never surface as a span.
+    let mut spans = Vec::new();
+    push_span(&mut spans, 62, 62);
+    assert!(spans.is_empty());
+    // Inverted input is dropped the same way.
+    push_span(&mut spans, 40, 20);
+    assert!(spans.is_empty());
+    // A real span passes through untouched.
+    push_span(&mut spans, 0, 32);
+    assert_eq!(
+        spans,
+        vec![VadSpan {
+            start_ms: 0,
+            end_ms: 32
+        }]
+    );
+}
+
+#[test]
 fn frame_start_ms_exact_multiple_of_window_is_unclamped() {
     // 1024 samples = exactly two 512-sample frames = 64 ms at 16 kHz.
     assert_eq!(total_duration_ms(1024), 64);

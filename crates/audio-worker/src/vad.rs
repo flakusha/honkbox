@@ -52,6 +52,10 @@ impl SileroVad {
     }
 
     /// Speech spans over mono PCM16 at `sample_rate` Hz (resampled to 16 kHz).
+    /// Timestamps are frame-start times, so a span that closes on frame `idx`
+    /// reports `end_ms` up to one 32 ms window early; spans whose timestamps
+    /// degenerate to `end_ms == start_ms` (speech first seen only in the
+    /// zero-padded tail) are never pushed.
     pub fn spans(&self, pcm16: &[i16], sample_rate: u32) -> Result<Vec<VadSpan>, VadError> {
         if pcm16.is_empty() {
             return Err(VadError::Empty);
@@ -106,17 +110,11 @@ impl SileroVad {
                     open = Some(t);
                 }
             } else if let Some(start) = open.take() {
-                spans.push(VadSpan {
-                    start_ms: start,
-                    end_ms: t,
-                });
+                push_span(&mut spans, start, t);
             }
         }
         if let Some(start) = open.take() {
-            spans.push(VadSpan {
-                start_ms: start,
-                end_ms: total_ms,
-            });
+            push_span(&mut spans, start, total_ms);
         }
         Ok(spans)
     }
@@ -152,6 +150,17 @@ fn total_duration_ms(resampled_len: usize) -> u32 {
 /// zero-padded tail cannot push a frame past it.
 fn frame_start_ms(idx: usize, resampled_len: usize) -> u32 {
     (idx as u64 * 32).min(u64::from(total_duration_ms(resampled_len))) as u32
+}
+
+/// Push one speech span unless the clamped frame timestamps degenerate.
+/// Speech first seen only in the zero-padded tail window clamps both
+/// timestamps to `total_duration_ms`, so `end_ms == start_ms`; such
+/// degenerate spans are never surfaced (`bounded_spans` already dropped
+/// them via its `start < end` loop).
+fn push_span(spans: &mut Vec<VadSpan>, start_ms: u32, end_ms: u32) {
+    if end_ms > start_ms {
+        spans.push(VadSpan { start_ms, end_ms });
+    }
 }
 
 /// Split VAD speech spans into bounded windows. Pure and model-free so the
