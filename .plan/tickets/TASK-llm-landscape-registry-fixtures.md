@@ -21,7 +21,8 @@ Resources: synthetic in-repo GGUF fixtures only (kv_u32 keys per arch); no weigh
 
 - [x] One fixture per shortlist arch loads and classifies as LLM with the expected context key.
 - [x] Draft fixtures classify via both arch-id and file-name token paths.
-- [x] Tests green at the pinned vendor rev. [ ] Post-bump leg UNVERIFIED: the vendor rev bump is a separate lane and heavy worker cargo is out of bounds here.
+- [x] Tests green at the pinned vendor rev.
+- [x] Post-bump leg verified 2026-12-18: `bun scripts/vendor-patches.ts sync` (12 patches applied to the bumped vendored tree) then both suites green off master `2a55533b` (see Outcome gate table).
 
 ## Outcome
 
@@ -31,11 +32,11 @@ Resources: synthetic in-repo GGUF fixtures only (kv_u32 keys per arch); no weigh
 |---|---|
 | `cargo fmt --all -- --check` | PASS |
 | `cargo test --locked -p honkbox-registry` (serialized, codegen target dir) | PASS - 73 lib + 6 integration, 0 failed |
-| `cargo test --locked -p honkbox-llm-worker` (vendored type-case split) | UNVERIFIED - vendor bump is out of bounds and the worker links vendored llama.cpp |
+| `cargo test --locked -p honkbox-llm-worker` (vendored type-case split) | PASS 2026-12-18 post-bump - 101 lib + 2 constrained_output_eval + 4 vision_ingest_contract passed, 0 failed, 1 ignored (real-backend eval) |
 | `bun run size` / `bun run lint:padding` / `bun run docs:check` | PASS |
 | `giwt plan check-links` | PASS |
 
-Gaps: the post-bump loader gate and any tensor-correctness check stay with the vendor/smoke lanes; file-type numbers are fixture-only where no header was captured.
+Post-bump leg closed 2026-12-18: `bun scripts/vendor-patches.ts sync` PASS (12 patches), `cargo test --locked -p honkbox-registry` PASS (151 lib + 6 integration, 0 failed), `cargo test --locked -p honkbox-llm-worker` PASS (101 lib + 6 integration, 0 failed, 1 ignored) against the bumped vendored tree, both under `CARGO_TARGET_DIR=/tmp/cargo-honkbox` off master `2a55533b`. Gaps: any tensor-correctness check stays with the smoke lane; file-type numbers are fixture-only where no header was captured.
 
 ## Non-goals
 
