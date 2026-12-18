@@ -888,10 +888,14 @@ impl DownloadManager {
                 (url, redacted)
             };
             // `ambient_cg` is always staged: the ZIP must pass the
-            // digest/size check inside staging before extraction.
+            // digest/size check inside staging before extraction. Only the
+            // HF single-file plan resolves per-component URLs from a repo
+            // root, so only it stages just for a `destination_root`; for
+            // every other provider that would rebuild the fetch URL from
+            // the repo root and send the provider credential elsewhere.
             let staged = request.path.is_some()
-                || request.destination_root.is_some()
-                || provider == DownloadProvider::AmbientCg;
+                || provider == DownloadProvider::AmbientCg
+                || (request.destination_root.is_some() && provider == DownloadProvider::Hf);
             let dest = dest_root.join(&local);
             (fetch_url, state_source, dest, Vec::new(), None, staged)
         };

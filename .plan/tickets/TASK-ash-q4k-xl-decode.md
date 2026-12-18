@@ -1,6 +1,6 @@
 # TASK: Ash Q4_K_XL 176-byte block decode primitive
 
-Status: proposed
+Status: in-progress
 Priority: high
 Epic: epic-ash-native-families
 Owner: unassigned
@@ -29,9 +29,9 @@ Resources: in-memory 176-byte fixture and hand-computed f32 vector; no device, m
 
 ## Acceptance criteria
 
-- [ ] One 176-byte block decodes to 256 finite f32 values matching the independent hand-computed vector exactly.
-- [ ] Non-finite super scales/mins and wrong-length payloads fail with named errors before allocation.
-- [ ] Repeated decode calls on the same bytes produce identical vectors; multi-block payloads decode in storage order.
+- [x] One 176-byte block decodes to 256 finite f32 values matching the independent hand-computed vector exactly.
+- [x] Non-finite super scales/mins and wrong-length payloads fail with named errors before allocation.
+- [x] Repeated decode calls on the same bytes produce identical vectors; multi-block payloads decode in storage order.
 - [ ] Only the new source file, this ticket and the lane outcome change; no workspace build, git state command or commit.
 
 ## Non-goals
@@ -55,3 +55,9 @@ ash-compute/ash-sd/ash-llm crate tests (375 passed / 0 failed on ash-llm),
 clippy clean apart from the pre-existing `device.rs:273` /
 `pipeline_cache.rs:171` clippy-1.100 findings, `cargo fmt --all --check` 0,
 `docs:check` 0.
+
+## Verified (2026-12-18, lane feat/dev-items-6-2026-12-18)
+
+- `cargo test --locked -p honkbox-ash-backend --features ash-compute q4k_xl`: EXIT 0 (4 passed / 529 filtered) in the shared lane worktree (`CARGO_TARGET_DIR=/tmp/cargo-honkbox`).
+- `rustfmt --edition 2024 --check crates/ash-backend/src/q4k_xl_stub.rs`: EXIT 0.
+- Box 4 stays open: it describes the original disconnected-lane scope, but the module is now registered at `crates/ash-backend/src/lib.rs:314` behind `#[cfg(feature = "ash-compute")]` with tests in `q4k_xl_stub/tests.rs`, and this verification itself ran a workspace cargo command.

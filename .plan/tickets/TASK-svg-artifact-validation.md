@@ -1,6 +1,6 @@
 # TASK: Safe SVG artifact validation
 
-Status: in-progress
+Status: done
 Priority: P2
 Epic: epic-vector-materials
 Owner: unassigned
@@ -58,3 +58,14 @@ Both remaining boxes closed in the shared lane worktree, WRITTEN UNVERIFIED (no 
 - Raw SVG in bundle: `write_ops_bundle_with_masters` gains `svg_source: Option<&[u8]>`; `source.svg` (exact request bytes) is written with the artifacts BEFORE `manifest.json` (manifest-last invariant kept), and `ops.json` gains an `svg` sidecar (`file`/`sha256`/`bytes`), mirroring the `ora` sidecar; the settle path feeds the first admitted svg input's bytes.
 - New `crates/server/tests/svg_resolution.rs`: two HTTP-layer fixtures (deterministic 64x48 output + byte-identical replay; bundle carries `source.svg` + matching `ops.json svg.sha256`), written NOT run.
 - Owed gates (not run here): `cargo test --locked -p honkbox-api-types`, `cargo test --locked -p honkbox-server --test svg_resolution --test svg_rejections --test svg_safety --test image_ops --test jobs`, `cargo clippy --locked -p honkbox-api-types -p honkbox-server --all-targets -- -D warnings` (note: `write_ops_bundle_with_masters` cognitive-complexity counter rose +3).
+
+## Verified (2026-12-18, lane feat/dev-items-6-2026-12-18)
+
+Focused gates re-run in the shared lane worktree (`CARGO_TARGET_DIR=/tmp/cargo-honkbox`, `--locked`):
+
+- `cargo test --locked -p honkbox-api-types`: EXIT 0 (61 passed).
+- `cargo test --locked -p honkbox-server --test svg_resolution --test svg_rejections --test svg_safety`: EXIT 0 (1389 passed / 2 ignored).
+- `cargo test --locked -p honkbox-server --test image_ops --test jobs`: EXIT 0 (1405 passed / 2 ignored).
+- `cargo fmt --all -- --check`: EXIT 0.
+
+Generated `ImageOpResolution` and `ImageOpRequest.resolution` are present in `packages/web-ui/src/gen/api-types.ts:1005,1064`. Not re-run in this lane: the scoped clippy gates (recorded green 2026-12-13 above) and the full `bun run test:server`.

@@ -5,7 +5,7 @@
 
 <!-- markdownlint-disable MD013 MD034 -->
 
-Status: in-progress
+Status: done
 Priority: P0
 Epic: epic-managed-model-acquisition
 Owner: unassigned
@@ -62,3 +62,11 @@ Focused gates (worktree, `CARGO_TARGET_DIR=/tmp/cargo-honkbox-fixes`):
 - `cargo check --locked -p honkbox-server --no-default-features --all-targets` EXIT 0
 
 Not run here: `bun run test:server`, `bun run codegen:check`, `bun run check` (full gates).
+
+## Verified (2026-12-18, lane feat/dev-items-6-2026-12-18)
+
+Focused gate re-run in the shared lane worktree (`CARGO_TARGET_DIR=/tmp/cargo-honkbox`, `--locked`):
+
+- `cargo test --locked -p honkbox-server --test downloads --test download_options`: EXIT 0 (837 passed / 1 ignored).
+
+Still not re-run in this lane: `bun run test:server`, `bun run codegen:check`, `bun run check` (finalize gates).

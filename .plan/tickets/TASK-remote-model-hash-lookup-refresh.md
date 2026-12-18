@@ -2,7 +2,7 @@
 
 <!-- markdownlint-disable MD013 MD034 -->
 
-Status: in-progress
+Status: done
 Priority: P3
 Epic: epic-model-discovery
 Owner: remote-hash-refresh (epic-model-discovery)
@@ -64,3 +64,13 @@ Local files may exist without enough provenance to connect them to a known upstr
 - Civitai API docs (hash lookup / model version identity, optional later): https://developer.civitai.com/site/reference/model-versions.md, https://developer.civitai.com/site/reference/models.md, https://developer.civitai.com/docs/api/public-rest
 - InvokeAI model manager/probe patterns (inventory reconciliation inspiration): https://github.com/invoke-ai/InvokeAI/blob/main/invokeai/app/api/routers/model_manager.py, https://github.com/invoke-ai/InvokeAI/blob/main/invokeai/backend/model_manager/search.py, https://github.com/invoke-ai/InvokeAI/blob/main/invokeai/backend/model_manager/metadata/metadata_base.py
 - Open Model DB (lightweight metadata-source inspiration): https://openmodeldb.info/
+
+## Verified (2026-12-18, lane feat/dev-items-6-2026-12-18)
+
+Focused gates re-run in the shared lane worktree (`CARGO_TARGET_DIR=/tmp/cargo-honkbox`, `--locked`):
+
+- `cargo test --locked -p honkbox-registry refresh`: EXIT 0 (8 passed / 148 filtered).
+- `cargo test --locked -p honkbox-server --bin honkbox provenance_refresh`: EXIT 0 (8 passed / 764 filtered).
+- Codegen debt is closed: `ProvenanceRefreshRequest/Outcome/SlugResult/Report` are present in `packages/web-ui/src/gen/api-types.ts:1736-1759` and in `packages/web-ui/src/gen/openapi.json` (9 occurrences).
+
+Not re-run in this lane: full `bun run test:registry`, `bun run test:server`, `bun run codegen:check`.

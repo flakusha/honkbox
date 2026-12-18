@@ -82,7 +82,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use honkbox_api_types::{
-    DownloadFailureClass, DownloadKind, DownloadRequest, DownloadStatus, DownloadVerificationState,
+    DownloadFailureClass, DownloadKind, DownloadProvider, DownloadRequest, DownloadStatus,
+    DownloadVerificationState,
 };
 use listener::TestServer;
 use reqwest::StatusCode;
@@ -124,6 +125,15 @@ struct MockServer {
 impl MockServer {
     fn new(handler: impl Fn(&MockRequest) -> MockResponse + Send + Sync + 'static) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
+        Self::serve(listener, handler)
+    }
+
+    /// Serve `handler` on an already-bound listener, so a fixture that must
+    /// know its own base URL before building responses can bind first.
+    fn serve(
+        listener: TcpListener,
+        handler: impl Fn(&MockRequest) -> MockResponse + Send + Sync + 'static,
+    ) -> Self {
         let base = format!("http://{}", listener.local_addr().expect("mock addr"));
         let handler: Arc<dyn Fn(&MockRequest) -> MockResponse + Send + Sync> = Arc::new(handler);
         std::thread::spawn(move || {
@@ -319,13 +329,38 @@ fn hf_meta(siblings: &[(&str, &str)]) -> serde_json::Value {
 
 // ------------------------------------------------------------------ tests
 
+/// One capturing log writer: every `tracing` line lands in the shared
+/// buffer, so the sentinel scan covers real log output, not a guess.
+struct CaptureWriter(Arc<Mutex<Vec<u8>>>);
+
+impl Write for CaptureWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().expect("log buffer").extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 /// `token_env`: the sentinel VALUE rides the outbound `Authorization`
-/// header only — never in `DownloadState`, error strings, or the
+/// header only. One fixture asserts it reaches none of the four stores:
+/// a DTO, a log line, the in-memory entry cache, or the
 /// `.part.meta.json` sidecar.
 #[tokio::test]
 async fn sentinel_token_env_never_leaks() {
     const TOKEN_ENV: &str = "HONKBOX_DL_SENTINEL_TOKEN";
     const SENTINEL: &str = "sentinel-credential-value";
+    let logs = Arc::new(Mutex::new(Vec::new()));
+    let writer_logs = Arc::clone(&logs);
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || CaptureWriter(Arc::clone(&writer_logs)))
+        .with_ansi(false)
+        .with_max_level(tracing::Level::TRACE)
+        .finish();
+    let _capture = tracing::subscriber::set_default(subscriber);
+
     let root = temp_root("sentinel");
     let seen = Arc::new(Mutex::new(Vec::new()));
     let seen_out = Arc::clone(&seen);
@@ -344,7 +379,8 @@ async fn sentinel_token_env_never_leaks() {
     let mut request = llm_request(server.url("/sentinel.gguf"));
     request.token_env = Some(TOKEN_ENV.to_owned());
     let accepted = mgr.enqueue(request).await.expect("enqueue");
-    // While in flight: DTO JSON and the meta sidecar must be sentinel-free.
+    // While in flight: DTO JSON, the entry cache and the meta sidecar must
+    // be sentinel-free.
     for _ in 0..250 {
         if let Some(state) = mgr.state(&accepted.id)
             && state.state == DownloadStatus::Done
@@ -354,6 +390,11 @@ async fn sentinel_token_env_never_leaks() {
         if let Some(state) = mgr.state(&accepted.id) {
             let json = serde_json::to_string(&state).expect("state json");
             assert!(!json.contains(SENTINEL), "sentinel leaked in DTO: {json}");
+            let cache = serde_json::to_string(&mgr.states()).expect("entry cache json");
+            assert!(
+                !cache.contains(SENTINEL),
+                "sentinel leaked in entry cache: {cache}"
+            );
             let meta = root.join("models/llm/sentinel.gguf.part.meta.json");
             if let Ok(raw) = std::fs::read_to_string(&meta) {
                 assert!(!raw.contains(SENTINEL), "sentinel leaked in sidecar: {raw}");
@@ -362,16 +403,33 @@ async fn sentinel_token_env_never_leaks() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     let state = wait_state(&mgr, &accepted.id, |s| s == &DownloadStatus::Done).await;
-    // After completion: DTO + any residual state text stay sentinel-free.
+    // After completion: DTO + entry cache stay sentinel-free.
     let json = serde_json::to_string(&state).expect("state json");
     assert!(
         !json.contains(SENTINEL),
         "sentinel leaked in final DTO: {json}"
     );
+    let cache = serde_json::to_string(&mgr.states()).expect("entry cache json");
+    assert!(
+        !cache.contains(SENTINEL),
+        "sentinel leaked in final entry cache: {cache}"
+    );
     // The bearer header WAS sent on the outbound fetch — exactly once,
     // exactly as `Bearer <sentinel>`.
     let seen = seen.lock().expect("seen").clone();
     assert_eq!(seen, vec![format!("Bearer {SENTINEL}")]);
+    // Log lines: a probe proves the capture is live, then the whole
+    // buffer is scanned for the sentinel.
+    tracing::info!(target: "sentinel_probe", "capture probe");
+    let logs = String::from_utf8_lossy(&logs.lock().expect("log buffer")).into_owned();
+    assert!(
+        logs.contains("capture probe"),
+        "log capture not live: {logs}"
+    );
+    assert!(
+        !logs.contains(SENTINEL),
+        "sentinel leaked in log lines: {logs}"
+    );
     downloads::DownloadManager::set_token_env_override(TOKEN_ENV, None);
     std::fs::remove_dir_all(&root).ok();
 }
@@ -1350,5 +1408,236 @@ async fn zero_provider_requests_before_first_user_action() {
         "exactly the metadata call and the fetch may reach the provider"
     );
     app.shutdown().await;
+// ------------------------------------------------- provider credentials
+
+/// GitHub release loopback fixture: release metadata for `owner/repo@v1`
+/// advertising one asset `model.gguf`, whose bytes come from a second
+/// loopback host. Gated metadata answers 401 unless the request carries an
+/// `Authorization` header. Every request's `authorization` header is
+/// recorded in order (metadata call first, then the asset fetch).
+struct GithubFixture {
+    base: String,
+    auth_seen: Arc<Mutex<Vec<Option<String>>>>,
+}
+
+impl GithubFixture {
+    fn drain_auth(&self) -> Vec<Option<String>> {
+        std::mem::take(&mut *self.auth_seen.lock().expect("auth log"))
+    }
+}
+
+fn github_fixture(gated: bool) -> GithubFixture {
+    const ASSET: &[u8] = b"github-asset-body";
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
+    let base = format!("http://{}", listener.local_addr().expect("mock addr"));
+    let metadata = format!(
+        "{{\"tag_name\":\"v1\",\"assets\":[{{\"name\":\"model.gguf\",\"size\":{},\
+         \"digest\":\"sha256:{}\",\"browser_download_url\":\"{base}/dl/model.gguf\"}}]}}",
+        ASSET.len(),
+        sha256_hex(ASSET),
+    );
+    let auth_seen: Arc<Mutex<Vec<Option<String>>>> = Arc::new(Mutex::new(Vec::new()));
+    let recorded = Arc::clone(&auth_seen);
+    let server = MockServer::serve(listener, move |req| {
+        recorded
+            .lock()
+            .expect("auth log")
+            .push(req.header("authorization").map(str::to_owned));
+        if req.path.contains("/releases/") {
+            if gated && req.header("authorization").is_none() {
+                return MockResponse {
+                    status: 401,
+                    body: b"requires a credential".to_vec(),
+                };
+            }
+            MockResponse {
+                status: 200,
+                body: metadata.clone().into_bytes(),
+            }
+        } else {
+            MockResponse {
+                status: 200,
+                body: ASSET.to_vec(),
+            }
+        }
+    });
+    GithubFixture {
+        base: server.base,
+        auth_seen,
+    }
+}
+
+/// GitHub release request for the fixture's single asset.
+fn github_request() -> DownloadRequest {
+    DownloadRequest {
+        provider: Some(DownloadProvider::GithubRelease),
+        repo: Some("owner/repo".to_owned()),
+        file: Some("model.gguf".to_owned()),
+        revision: Some("v1".to_owned()),
+        url: None,
+        ..llm_request(String::new())
+    }
+}
+
+/// Fixture supervisor with the GitHub metadata base and an optional
+/// `[downloads] github_token_env` operator default.
+fn github_manager(
+    root: &Path,
+    base: &str,
+    github_default: Option<&str>,
+) -> Arc<downloads::DownloadManager> {
+    let mut dl = downloads::DownloadManager::new_for_fixture(Some(root.join("models")))
+        .expect("download manager");
+    dl.set_github_fixture_base(Some(base.to_owned()));
+    Arc::new(dl.with_download_defaults(None, None, github_default.map(str::to_owned), None, None))
+}
+
+/// The credential precedence chain, all three arms over the loopback
+/// GitHub fixture: explicit per-request `token` > request `token_env` value
+/// > `[downloads]` operator default. Both the metadata call and the asset
+/// fetch carry the winning credential, and nothing else.
+#[tokio::test]
+async fn provider_token_precedence_explicit_then_request_env_then_operator_default() {
+    const REQUEST_ENV: &str = "HONKBOX_DL_PRECEDENCE_REQUEST";
+    const OPERATOR_ENV: &str = "HONKBOX_DL_PRECEDENCE_OPERATOR";
+    let root = temp_root("token-precedence");
+    let fixture = github_fixture(false);
+    let mgr = github_manager(&root, &fixture.base, Some(OPERATOR_ENV));
+    downloads::DownloadManager::set_token_env_override(REQUEST_ENV, Some("request-env-value"));
+    downloads::DownloadManager::set_token_env_override(
+        OPERATOR_ENV,
+        Some("operator-default-value"),
+    );
+
+    // Arm 1: the explicit per-request VALUE wins over both env sources.
+    let mut req = github_request();
+    req.token = Some("explicit-token-value".to_owned());
+    req.token_env = Some(REQUEST_ENV.to_owned());
+    req.destination_root = Some("arm-explicit".to_owned());
+    let accepted = mgr.enqueue(req).await.expect("explicit token enqueue");
+    wait_state(&mgr, &accepted.id, |s| s == &DownloadStatus::Done).await;
+    let seen = fixture.drain_auth();
+    assert!(seen.len() >= 2, "metadata + fetch expected: {seen:?}");
+    assert!(
+        seen.iter()
+            .all(|auth| auth.as_deref() == Some("Bearer explicit-token-value")),
+        "{seen:?}"
+    );
+
+    // Arm 2: no VALUE, so the env value behind the request's NAME wins.
+    let mut req = github_request();
+    req.token_env = Some(REQUEST_ENV.to_owned());
+    req.destination_root = Some("arm-request-env".to_owned());
+    let accepted = mgr.enqueue(req).await.expect("request env enqueue");
+    wait_state(&mgr, &accepted.id, |s| s == &DownloadStatus::Done).await;
+    let seen = fixture.drain_auth();
+    assert!(seen.len() >= 2, "metadata + fetch expected: {seen:?}");
+    assert!(
+        seen.iter()
+            .all(|auth| auth.as_deref() == Some("Bearer request-env-value")),
+        "{seen:?}"
+    );
+
+    // Arm 3: the request names neither, so the operator default applies.
+    let mut req = github_request();
+    req.destination_root = Some("arm-operator-default".to_owned());
+    let accepted = mgr.enqueue(req).await.expect("operator default enqueue");
+    wait_state(&mgr, &accepted.id, |s| s == &DownloadStatus::Done).await;
+    let seen = fixture.drain_auth();
+    assert!(seen.len() >= 2, "metadata + fetch expected: {seen:?}");
+    assert!(
+        seen.iter()
+            .all(|auth| auth.as_deref() == Some("Bearer operator-default-value")),
+        "{seen:?}"
+    );
+
+    downloads::DownloadManager::set_token_env_override(REQUEST_ENV, None);
+    downloads::DownloadManager::set_token_env_override(OPERATOR_ENV, None);
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// Private/gated provider metadata: a token opens the gated GitHub fixture,
+/// while an anonymous request stays the default (no credential invented)
+/// and fails closed with the named `Metadata` class.
+#[tokio::test]
+async fn gated_provider_metadata_succeeds_with_token_and_stays_anonymous_by_default() {
+    let root = temp_root("gated-metadata");
+    let fixture = github_fixture(true);
+    let mgr = github_manager(&root, &fixture.base, None);
+
+    // Anonymous is the default: no token, no token_env, no operator default.
+    let err = mgr
+        .enqueue(github_request())
+        .await
+        .expect_err("gated metadata without a credential");
+    assert!(
+        matches!(err, downloads::EnqueueError::Metadata(_)),
+        "want named metadata class, got {err:?}"
+    );
+    assert_eq!(
+        fixture.drain_auth(),
+        vec![None],
+        "anonymous request must not invent a bearer"
+    );
+
+    // The same gated metadata succeeds once a token is supplied.
+    let mut req = github_request();
+    req.token = Some("gated-token-value".to_owned());
+    let accepted = mgr.enqueue(req).await.expect("gated metadata with token");
+    wait_state(&mgr, &accepted.id, |s| s == &DownloadStatus::Done).await;
+    let seen = fixture.drain_auth();
+    assert_eq!(
+        seen.first().and_then(|auth| auth.as_deref()),
+        Some("Bearer gated-token-value"),
+        "{seen:?}"
+    );
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// No startup crawl: constructing the supervisor and its route config
+/// contacts no provider; the first user action (an enqueue) is what does.
+#[tokio::test]
+async fn no_provider_requests_before_the_first_user_action() {
+    let root = temp_root("no-startup-crawl");
+    let fixture = github_fixture(false);
+    let mgr = github_manager(&root, &fixture.base, None);
+    let _config = app_config(&root, Arc::clone(&mgr));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(
+        fixture.drain_auth().is_empty(),
+        "provider was contacted before any user action"
+    );
+    let accepted = mgr.enqueue(github_request()).await.expect("enqueue");
+    wait_state(&mgr, &accepted.id, |s| s == &DownloadStatus::Done).await;
+    assert!(
+        !fixture.drain_auth().is_empty(),
+        "enqueue performed no provider call"
+    );
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// A single-file provider download with a `destination_root` still fetches
+/// from the provider host (never a rebuilt HF repo URL) and carries the
+/// credential only there.
+#[tokio::test]
+async fn provider_destination_root_keeps_the_provider_host() {
+    let root = temp_root("dest-root-host");
+    let fixture = github_fixture(false);
+    let mgr = github_manager(&root, &fixture.base, None);
+    let mut req = github_request();
+    req.token = Some("destination-root-token".to_owned());
+    req.destination_root = Some("sub".to_owned());
+    let accepted = mgr.enqueue(req).await.expect("enqueue");
+    let state = wait_state(&mgr, &accepted.id, |s| s == &DownloadStatus::Done).await;
+    assert_eq!(state.target_path.as_deref(), Some("llm/sub/model.gguf"));
+    let seen = fixture.drain_auth();
+    assert_eq!(
+        seen,
+        vec![
+            Some("Bearer destination-root-token".to_owned()),
+            Some("Bearer destination-root-token".to_owned()),
+        ],
+        "{seen:?}"
+    );
     std::fs::remove_dir_all(&root).ok();
 }

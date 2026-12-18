@@ -1,6 +1,6 @@
 # TASK: Ash GGUF Q8_0 dequant and pooled embedding parity
 
-Status: proposed
+Status: in-progress
 Priority: high
 Epic: epic-ash-native-families
 Owner: unassigned
@@ -28,14 +28,22 @@ Resources: deterministic in-memory byte blocks and hand-computed vectors; no dev
 
 ## Acceptance criteria
 
-- [ ] Q8_0 decode matches hand-computed vectors for every quant boundary and multiple blocks; non-finite scales and malformed payloads fail by name.
+- [x] Q8_0 decode matches hand-computed vectors for every quant boundary and multiple blocks; non-finite scales and malformed payloads fail by name.
 - [ ] Reader layout admits dtype 8 with (32, 34) and rejects overflow/truncation before allocation.
-- [ ] Pooling modes, masks and L2 normalisation match independent vectors, including the zero-vector policy.
-- [ ] End-to-end fixture reaches the expected embedding vector without a device, real weights, download or new dependency.
-- [ ] No route, DTO, model graph, availability flag or performance/quality claim is added.
+- [x] Pooling modes, masks and L2 normalisation match independent vectors, including the zero-vector policy.
+- [x] End-to-end fixture reaches the expected embedding vector without a device, real weights, download or new dependency.
+- [x] No route, DTO, model graph, availability flag or performance/quality claim is added.
 
 ## Non-goals
 
 Quantization/encoding; GPU dequant kernels; Q5_K, IQ or FP8 formats; real-checkpoint parity; tokenizer, chat template, model graph, KV cache, sampling, server wiring, bundled weights, multi-GPU, throughput or VRAM claims.
 
 git issue: 21e3fe8
+
+## Verified (2026-12-18, lane feat/dev-items-6-2026-12-18)
+
+- `cargo test --locked -p honkbox-ash-backend --features ash-compute gguf_dequant`: EXIT 0 (16 passed / 517 filtered) in the shared lane worktree (`CARGO_TARGET_DIR=/tmp/cargo-honkbox`); includes `gguf_dequant_q8_0_matches_hand_computed_values`, `gguf_dequant_q8_0_multiple_blocks_and_refusals` and the end-to-end `gguf_dequant_q8_0_feeds_pooled_embedding_reference`.
+- `cargo test --locked -p honkbox-ash-backend --features ash-compute embedding_pool`: EXIT 0 (9 passed / 524 filtered).
+- `cargo fmt --all -- --check`: EXIT 0; `bun run audit:ash-provenance`: EXIT 0 (26 ash shaders carry `// Provenance:`).
+- Box 5 basis: no `embedding_pool` reference exists in `crates/server/src` or `crates/api-types/src`; the new modules are library-only behind `ash-compute`.
+- Box 2 stays open: `storage_layout(8) = (32, 34)` and the checked byte-length/overflow arithmetic are code-read at `crates/ash-backend/src/checkpoint/gguf.rs:197,544-573`, but no focused reader test pins dtype 8 admission (`gguf_reader_stub` exercises only dtype 0 and unknown dtype 99).
