@@ -145,6 +145,37 @@ build with the feature but no model answers a named 503
 (`diarization_unavailable`) — never an empty turn list. The capability
 document lists the family under `features.audio_cpp.diarization`.
 
+## Slot contention
+
+STT, TTS, and diarization share the single `llm` admission slot with chat
+(`ResourceKind::Llm`; `crates/server/src/admission.rs:1-15`). When the slot
+is idle the request is granted immediately. When a job holds it, exactly one
+request may queue and wait up to `[server] queue_wait_secs` (default 10, `0`
+disables queueing); every further concurrent request is refused at once with
+429 `gpu_slot_busy` and `Retry-After: 1`
+(`admission.rs:95-105,182-184,237-262`), and a waiter past its bound gets
+the same 429 (`queue_timeout` wording, `admission.rs:208,241-242,255-258`).
+The queue is depth-1 on purpose: grants within the ledger queue are strict
+FIFO, but a fresh fast-path arrival can beat a queued waiter's wake-up, so
+cross-kind ordering is best-effort, not a promised FIFO
+(`admission.rs:9-15`). 503 is reserved for demand that can never fit the
+configured capacity, never for transient contention (`admission.rs:17-25`).
+
+Every wait is observable: the four contending audio routes
+(`/v1/audio/{transcriptions,translations,diarize,speech}`) record the time
+from admission start to lease grant in the
+`honkbox_audio_admission_wait_seconds{route}` histogram, one series per
+fixed route label with unknown labels ignored
+(`crates/server/src/metrics.rs:753-777`, recorded at
+`routes/audio_transcriptions.rs:141,282,506` and `routes/audio_speech.rs:144`).
+The `workload`-labeled counters (`honkbox_audio_llm_queue_depth`,
+`honkbox_audio_llm_queued_total`, `honkbox_audio_llm_wait_micros_total`)
+exist in the residency policy module but are not mounted into `/metrics`
+(`crates/residency/src/audio_contention.rs:163-207`). There is no
+per-workload configuration knob; the policy is fixed, and no weights,
+contexts, or caches are shared between the LLM and audio backends
+(`audio_contention.rs:4-11`).
+
 ## Release feature flags
 
 

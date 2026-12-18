@@ -611,6 +611,11 @@ Drift rules when something new is added:
 - A new `JobKind` label is only a string filter in `note_job_started`
   (`metrics.rs:700-704`): a caller passing an unlisted string is silently
   uncounted.
+- The four audio routes sharing the `llm` admission slot are the only
+  `route` labels of `honkbox_audio_admission_wait_seconds`
+  (`AUDIO_WAIT_ROUTES`, `metrics.rs:753-758`); a caller passing any other
+  label is silently ignored (`metrics.rs:771-777`), keeping the family
+  bounded at four series.
 
 The ledger `reason="committed"` series is the sum of admission-time estimates
 held by live leases, never a device measurement (see the resource-ledger
