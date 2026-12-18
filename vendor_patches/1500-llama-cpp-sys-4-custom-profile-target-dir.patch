@@ -1,0 +1,81 @@
+# Layer: F1 (plumbing - build.rs only; zero C++ change)
+# Upstream-PR: none (honkbox-only build-script patch)
+# Provenance: honkbox 2026-12-18; written against llama-cpp-sys-4 0.12.0
+#   (llama.cpp d3178706c4). Cargo sets PROFILE to the inherited builtin
+#   for custom profiles (release-lto->release, dev-opt->debug) while the
+#   on-disk profile dir uses the custom name, so upstream
+#   get_cargo_target_dir finds no PROFILE component and panics with
+#   "not found" at build.rs:2428 under `install:local:lto`. Verified with
+#   a probe crate printing PROFILE/OUT_DIR/LD_LIBRARY_PATH per profile.
+# KLD: n/a - build-script target-dir discovery only; no numeric surface.
+diff --git a/vendor/llama-cpp-sys-4-0.12.0/build.rs b/vendor/llama-cpp-sys-4-0.12.0/build.rs
+--- a/vendor/llama-cpp-sys-4-0.12.0/build.rs
++++ b/vendor/llama-cpp-sys-4-0.12.0/build.rs
+@@ -43,19 +43,26 @@ fn get_cargo_target_dir() -> Result<std::path::PathBuf, Box<dyn std::error::Error
+         for path in std::env::split_paths(&paths) {
+             if path
+                 .file_name()
+                 .is_some_and(|name| name == std::ffi::OsStr::new(&profile))
+             {
+                 return Ok(path);
+             }
+             if path.file_name().is_some_and(|name| name == "deps") {
+                 if let Some(parent) = path.parent() {
+                     if parent
+                         .file_name()
+                         .is_some_and(|name| name == std::ffi::OsStr::new(&profile))
+                     {
+                         return Ok(parent.to_path_buf());
+                     }
+                 }
+             }
++            // honkbox patch 1500: custom profiles (`release-lto` inheriting
++            // `release`, `dev-opt` inheriting `dev`) get PROFILE=<builtin>
++            // but cargo puts the *custom-named* profile dir first on the
++            // runtime search path. It is the entry carrying a `deps/` dir.
++            if path.join("deps").is_dir() {
++                return Ok(path);
++            }
+         }
+     }
+@@ -63,13 +70,39 @@ fn get_cargo_target_dir() -> Result<std::path::PathBuf, Box<dyn std::error::Error
+     let out_dir = std::path::PathBuf::from(std::env::var("OUT_DIR")?);
+     let mut target_dir = None;
+     let mut sub_path = out_dir.as_path();
+     while let Some(parent) = sub_path.parent() {
+         if parent.ends_with(&profile) {
+             target_dir = Some(parent);
+             break;
+         }
+         sub_path = parent;
+     }
+-    let target_dir = target_dir.ok_or("not found")?;
++    // honkbox patch 1500: structural fallback for custom profiles, whose
++    // directory name never equals PROFILE. OUT_DIR always has the shape
++    // <profile-dir>/build/<crate>/<hash>/out under cargo's target dir.
++    let target_dir = match target_dir {
++        Some(dir) => dir.to_path_buf(),
++        None => {
++            let mut sub_path = out_dir.as_path();
++            let mut found = None;
++            while let Some(parent) = sub_path.parent() {
++                if parent
++                    .file_name()
++                    .is_some_and(|name| name == std::ffi::OsStr::new("build"))
++                {
++                    found = parent.parent().map(std::path::Path::to_path_buf);
++                    break;
++                }
++                sub_path = parent;
++            }
++            found.ok_or_else(|| -> Box<dyn std::error::Error> {
++                format!(
++                    "cargo target profile dir not found (PROFILE={profile}, OUT_DIR={})",
++                    out_dir.display()
++                )
++                .into()
++            })?
++        }
++    };
+     Ok(target_dir.to_path_buf())
+ }
