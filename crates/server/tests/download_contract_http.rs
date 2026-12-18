@@ -1408,6 +1408,8 @@ async fn zero_provider_requests_before_first_user_action() {
         "exactly the metadata call and the fetch may reach the provider"
     );
     app.shutdown().await;
+    std::fs::remove_dir_all(&root).ok();
+}
 // ------------------------------------------------- provider credentials
 
 /// GitHub release loopback fixture: release metadata for `owner/repo@v1`
