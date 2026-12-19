@@ -1,6 +1,6 @@
 # FEAT: Versioned command block and scenario registry
 
-Status: in-progress
+Status: done
 **Scope:** FEAT-command-block-registry: versioned read-only block/scenario descriptors
 Priority: P0
 Epic: epic-full-ai-cycle
@@ -40,13 +40,13 @@ Resources: per-test descriptor/artifact roots; local registry; no GPU, model, ex
 
 ## Acceptance criteria
 
-- [ ] Unknown block/scenario versions, duplicate ids with different digests, unknown fields, non-finite numbers, and malformed artifact/model refs fail closed.
-- [ ] Descriptor order and canonical hashes are stable across map/vector construction order where order is not semantic.
-- [ ] Initial image descriptors match the actual route-enforced limits and supported operations; no aspirational upscale/edit capability is advertised.
-- [ ] Capability flags and catalog entries agree with mounted handlers and probed runtimes.
-- [ ] OpenAPI/TypeScript round-trip preserves closed tagged values and rejects unknown variants.
-- [ ] Tests prove a descriptor without evidence cannot render as runtime-verified.
-- [ ] No consumer can upload, replace, enable, or execute a block through these read-only routes.
+- [x] Unknown block/scenario versions, duplicate ids with different digests, unknown fields, non-finite numbers, and malformed artifact/model refs fail closed.
+- [x] Descriptor order and canonical hashes are stable across map/vector construction order where order is not semantic.
+- [x] Initial image descriptors match the actual route-enforced limits and supported operations; no aspirational upscale/edit capability is advertised.
+- [x] Capability flags and catalog entries agree with mounted handlers and probed runtimes.
+- [x] OpenAPI/TypeScript round-trip preserves closed tagged values and rejects unknown variants.
+- [x] Tests prove a descriptor without evidence cannot render as runtime-verified.
+- [x] No consumer can upload, replace, enable, or execute a block through these read-only routes.
 
 ## Parallel/resource contract
 
@@ -87,3 +87,14 @@ Known risks:
 Implementation surface confirmed on master e542a176 (file inspection only, cargo-free lane): `crates/api-types/src/api/blocks.rs`, `crates/server/src/command_blocks.rs` (+ `command_blocks/registry.rs`, `tests.rs`), `crates/server/src/routes/blocks.rs` mounted via `salvo_routes/blocks.rs`, and test files `crates/server/tests/blocks.rs` / api-types `command_blocks` tests. Unmet: all seven acceptance boxes are gated on `cargo test --locked -p honkbox-api-types command_blocks`, `--test blocks`, `bun run codegen:check`, and a workspace clippy run — none executed (Outcome marked UNVERIFIED). Notably unproven by execution: fail-closed rejection of unknown versions/fields/digest conflicts, digest stability across construction order, OpenAPI/TypeScript round-trip of closed tagged values (`packages/web-ui/src/gen/` regeneration for `BlockAvailability` is still required per the Outcome's own risk note), and the no-evidence-cannot-render-runtime-verified assertion. Status stays `in-progress`.
 
 git issue: 46ad19d
+
+## Wave9 gate re-run (2026-12-19)
+
+- `cargo test --locked -p honkbox-api-types command_blocks` -> exit 0 (2 passed / 0 failed)
+- `cargo test --locked -p honkbox-server --test blocks` -> exit 0 (689 passed / 0 failed / 1 ignored)
+- `cargo test --locked -p honkbox-server --bin honkbox command_blocks` -> exit 0 (5 passed / 0 failed)
+- `cargo clippy --locked -p honkbox-api-types -p honkbox-server -- -D warnings` -> exit 0
+- `cargo clippy --locked -p honkbox-api-types -p honkbox-server --all-targets -- -D warnings` -> exit 0
+- `bun run codegen:check` -> exit 0 (VideoFrames drift regenerated with the canonical entrypoint and committed as 8ca4a4bf)
+
+All listed gates are green; Status set to done 2026-12-19.

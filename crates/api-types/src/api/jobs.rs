@@ -103,6 +103,11 @@ pub struct GenerationRecord {
     /// etc.). Absent on historical sidecars written before this field landed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub determinism_profile: Option<DeterminismProfile>,
+    /// Bounded alt-text description from the additive `caption.json` sidecar
+    /// (`POST /v1/images/caption`). Absent on bundles without a caption and
+    /// on historical records.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
 }
 
 /// `GET /v1/jobs/records` page of persisted generation records.

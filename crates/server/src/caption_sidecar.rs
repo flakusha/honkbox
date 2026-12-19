@@ -8,8 +8,10 @@
 
 use std::fmt::{self, Write as _};
 use std::fs::{self, File};
-use std::io::Write as _;
+use std::future::Future;
+use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
@@ -28,6 +30,8 @@ pub enum CaptionError {
     EmptyImage,
     /// Captioner produced an empty/whitespace-only description.
     EmptyDescription,
+    /// Input image bytes could not be decoded by the backend.
+    InvalidImage(String),
     /// Backend inference failed.
     Backend(String),
     /// Filesystem persistence failed.
@@ -39,6 +43,7 @@ impl fmt::Display for CaptionError {
         match self {
             Self::EmptyImage => write!(f, "cannot caption empty image bytes"),
             Self::EmptyDescription => write!(f, "captioner returned an empty description"),
+            Self::InvalidImage(msg) => write!(f, "invalid image for captioning: {msg}"),
             Self::Backend(msg) => write!(f, "caption backend error: {msg}"),
             Self::Io(msg) => write!(f, "caption sidecar I/O error: {msg}"),
         }
@@ -54,6 +59,10 @@ pub struct CaptionRequest<'a> {
     pub prompt_hint: Option<&'a str>,
 }
 
+/// Boxed future returned by [`Captioner::describe`] (no async-trait dependency).
+pub type CaptionFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<String, CaptionError>> + Send + 'a>>;
+
 /// Trait seam for image captioners (VLM/OCR-backed or deterministic stub).
 pub trait Captioner: Send + Sync {
     /// Stable backend identifier recorded in the sidecar.
@@ -63,7 +72,7 @@ pub trait Captioner: Send + Sync {
     ///
     /// # Errors
     /// Returns [`CaptionError`] on invalid input or backend failure.
-    fn describe(&self, req: &CaptionRequest<'_>) -> Result<String, CaptionError>;
+    fn describe<'a>(&'a self, req: &'a CaptionRequest<'a>) -> CaptionFuture<'a>;
 }
 
 /// Deterministic offline stub captioner for tests and feature-off builds.
@@ -75,25 +84,27 @@ impl Captioner for StubCaptioner {
         "stub-captioner"
     }
 
-    fn describe(&self, req: &CaptionRequest<'_>) -> Result<String, CaptionError> {
-        if req.image_bytes.is_empty() {
-            return Err(CaptionError::EmptyImage);
-        }
-        let digest = sha256_hex(req.image_bytes);
-        let short = &digest[..12];
-        let text = match req.prompt_hint.map(str::trim).filter(|s| !s.is_empty()) {
-            Some(hint) => format!(
-                "Generated image ({}, {} bytes): {hint}",
-                short,
-                req.image_bytes.len()
-            ),
-            None => format!(
-                "Generated image ({}, {} bytes)",
-                short,
-                req.image_bytes.len()
-            ),
-        };
-        Ok(text)
+    fn describe<'a>(&'a self, req: &'a CaptionRequest<'a>) -> CaptionFuture<'a> {
+        Box::pin(async move {
+            if req.image_bytes.is_empty() {
+                return Err(CaptionError::EmptyImage);
+            }
+            let digest = sha256_hex(req.image_bytes);
+            let short = &digest[..12];
+            let text = match req.prompt_hint.map(str::trim).filter(|s| !s.is_empty()) {
+                Some(hint) => format!(
+                    "Generated image ({}, {} bytes): {hint}",
+                    short,
+                    req.image_bytes.len()
+                ),
+                None => format!(
+                    "Generated image ({}, {} bytes)",
+                    short,
+                    req.image_bytes.len()
+                ),
+            };
+            Ok(text)
+        })
     }
 }
 
@@ -138,9 +149,11 @@ fn sha256_hex(bytes: &[u8]) -> String {
 /// Run `captioner` over `req`, bound the description, and atomically write
 /// `caption.json` inside `bundle_dir` (`.part` + fsync + rename).
 ///
+/// The blocking file work runs on the tokio blocking pool.
+///
 /// # Errors
 /// Returns [`CaptionError`] if the image is empty, captioning fails, or persistence fails.
-pub fn write_caption_sidecar(
+pub async fn write_caption_sidecar(
     bundle_dir: &Path,
     captioner: &dyn Captioner,
     req: &CaptionRequest<'_>,
@@ -148,7 +161,7 @@ pub fn write_caption_sidecar(
     if req.image_bytes.is_empty() {
         return Err(CaptionError::EmptyImage);
     }
-    let raw = captioner.describe(req)?;
+    let raw = captioner.describe(req).await?;
     let (description, truncated) = bound_description(&raw)?;
     let sidecar = CaptionSidecar {
         schema_version: CAPTION_SCHEMA_VERSION,
@@ -157,10 +170,22 @@ pub fn write_caption_sidecar(
         truncated,
         image_sha256: sha256_hex(req.image_bytes),
     };
+    let dir = bundle_dir.to_owned();
+    let to_write = sidecar.clone();
+    let target = tokio::task::spawn_blocking(move || persist_caption_sidecar(&dir, &to_write))
+        .await
+        .map_err(|e| CaptionError::Io(format!("caption sidecar task failed: {e}")))??;
+    Ok((target, sidecar))
+}
+
+fn persist_caption_sidecar(
+    bundle_dir: &Path,
+    sidecar: &CaptionSidecar,
+) -> Result<PathBuf, CaptionError> {
     fs::create_dir_all(bundle_dir).map_err(|e| CaptionError::Io(e.to_string()))?;
     let target = bundle_dir.join(CAPTION_SIDECAR_NAME);
     let part = bundle_dir.join(format!("{CAPTION_SIDECAR_NAME}.part"));
-    let payload = serde_json::to_vec_pretty(&sidecar)
+    let payload = serde_json::to_vec_pretty(sidecar)
         .map_err(|e| CaptionError::Io(format!("serialize caption sidecar: {e}")))?;
     let mut file = File::create(&part).map_err(|e| CaptionError::Io(e.to_string()))?;
     file.write_all(&payload)
@@ -169,15 +194,31 @@ pub fn write_caption_sidecar(
         .map_err(|e| CaptionError::Io(e.to_string()))?;
     drop(file);
     fs::rename(&part, &target).map_err(|e| CaptionError::Io(e.to_string()))?;
-    Ok((target, sidecar))
+    Ok(target)
 }
+
+/// Largest `caption.json` admitted from a bundle directory.
+const MAX_SIDECAR_BYTES: u64 = 256 * 1024;
 
 /// Read an optional additive `caption.json` sidecar from `bundle_dir`.
 ///
-/// Missing or unreadable sidecars return `None` so existing bundle consumers
-/// remain unaffected.
+/// Missing, malformed, oversized, or symlinked sidecars return `None` so
+/// existing bundle consumers remain unaffected.
 #[must_use]
 pub fn read_caption_sidecar(bundle_dir: &Path) -> Option<CaptionSidecar> {
-    let bytes = fs::read(bundle_dir.join(CAPTION_SIDECAR_NAME)).ok()?;
+    let path = bundle_dir.join(CAPTION_SIDECAR_NAME);
+    let meta = fs::symlink_metadata(&path).ok()?;
+    if !meta.is_file() || meta.len() > MAX_SIDECAR_BYTES {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    File::open(&path)
+        .ok()?
+        .take(MAX_SIDECAR_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 > MAX_SIDECAR_BYTES {
+        return None;
+    }
     serde_json::from_slice(&bytes).ok()
 }

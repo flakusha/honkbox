@@ -21,6 +21,7 @@ use salvo::http::StatusCode;
 use salvo::prelude::Response;
 
 use super::audio_multipart::{json_response, openai_error};
+use super::caption_sidecar::{CaptionError, CaptionFuture, CaptionRequest, Captioner};
 use super::chat_prep::{
     MEDIA_MARKER, admit_then_register, chat_pipeline, vision_unsupported_message, with_job_id,
 };
@@ -115,6 +116,87 @@ pub(super) fn ocr_capability(config: &AppConfig) -> OcrRecognitionCapability {
     }
 }
 
+/// Fixed alt-text instruction plus an optional bounded caller context hint.
+fn caption_prompt(prompt_hint: Option<&str>) -> String {
+    const BASE: &str = "Describe this image as concise accessible alt text. Return only the description, with no commentary.";
+    match prompt_hint.map(str::trim).filter(|hint| !hint.is_empty()) {
+        Some(hint) => {
+            let hint: String = hint.chars().take(256).collect();
+            format!("{BASE} Context hint: {hint}")
+        }
+        None => BASE.to_owned(),
+    }
+}
+
+/// Shared vision-chat seam: deterministic vision-model choice, chat pipeline,
+/// one GPU lease, chat job registration and blocking `complete`. OCR and the
+/// VLM captioner both run through this single path.
+async fn run_vision_chat(
+    config: &AppConfig,
+    prompt: String,
+    bytes: Vec<u8>,
+    max_tokens: u32,
+    task_label: &str,
+) -> Result<(String, u64, String), (StatusCode, String, Option<&'static str>)> {
+    let Some(model) = vision_model(config) else {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            vision_unsupported_message("(no vision-capable model)"),
+            Some("vision_unsupported"),
+        ));
+    };
+    let resolved = chat_pipeline(config, &model, KeepAlive::default(), None)
+        .await
+        .map_err(|(status, message)| (status, message, None))?;
+    let message = WorkerChatMessage {
+        role: Role::User,
+        content: format!("{prompt}{MEDIA_MARKER}"),
+        images: vec![WorkerChatImage::new(bytes)],
+        ..WorkerChatMessage::default()
+    };
+    let worker_req = WorkerChatRequest {
+        model: model.clone(),
+        messages: vec![message],
+        max_tokens: Some(max_tokens),
+        temperature: Some(0.0),
+        ..WorkerChatRequest::default()
+    };
+    // Identical lease class to chat: one GPU slot, one chat job, no new
+    // admission policy. Registration follows admission (the chat seam).
+    let (lease, job) = admit_then_register(
+        crate::jobs_registry::global(),
+        crate::admission::acquire(honkbox_residency::ResourceKind::Llm).await,
+        crate::jobs_registry::JobKind::Chat,
+        Some(model),
+        false,
+    )
+    .map_err(|(status, message)| (status, message, None))?;
+    let reply = match tokio::task::spawn_blocking(move || {
+        let _lease = lease;
+        resolved.pipe.complete(&worker_req).map_err(|err| {
+            let (status, code, message) = super::openai_constraints::llm_error_class(&err);
+            (status, code, message)
+        })
+    })
+    .await
+    {
+        Ok(Ok(reply)) => reply,
+        Ok(Err((status, code, message))) => return Err((status, message, Some(code))),
+        Err(err) => {
+            return Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("{task_label} task failed: {err}"),
+                Some("recognition_engine_failed"),
+            ));
+        }
+    };
+    Ok((
+        reply.text.trim().to_owned(),
+        reply.millis,
+        job.id().to_owned(),
+    ))
+}
+
 /// Run one page through vision chat. The 400 shape names `vision_unsupported`
 /// when the selected model has no projector — the same error code and gate
 /// the chat routes use; failures never turn into fake OCR text.
@@ -132,66 +214,19 @@ pub(super) async fn recognize(
             Some("invalid_recognize_input"),
         );
     }
-    let Some(model) = vision_model(config) else {
-        return openai_error(
-            StatusCode::BAD_REQUEST,
-            vision_unsupported_message("(no vision-capable model)"),
-            Some("vision_unsupported"),
-        );
-    };
-    let resolved = match chat_pipeline(config, &model, KeepAlive::default(), None).await {
-        Ok(resolved) => resolved,
-        Err((status, message)) => return openai_error(status, message, None),
-    };
     let profile = req.profile.unwrap_or(VlmOcrProfile::Quality);
-    let message = WorkerChatMessage {
-        role: Role::User,
-        content: format!(
-            "{}{MEDIA_MARKER}",
-            profile_prompt(profile, req.language.as_deref())
-        ),
-        images: vec![WorkerChatImage::new(bytes)],
-        ..WorkerChatMessage::default()
-    };
-    let worker_req = WorkerChatRequest {
-        model: model.clone(),
-        messages: vec![message],
-        max_tokens: Some(1024),
-        temperature: Some(0.0),
-        ..WorkerChatRequest::default()
-    };
-    // Identical lease class to chat: one GPU slot, one chat job, no new
-    // admission policy. Registration follows admission (the chat seam).
-    let (lease, job) = match admit_then_register(
-        crate::jobs_registry::global(),
-        crate::admission::acquire(honkbox_residency::ResourceKind::Llm).await,
-        crate::jobs_registry::JobKind::Chat,
-        Some(model),
-        false,
-    ) {
-        Ok(pair) => pair,
-        Err((status, message)) => return openai_error(status, message, None),
-    };
-    let reply = match tokio::task::spawn_blocking(move || {
-        let _lease = lease;
-        resolved.pipe.complete(&worker_req).map_err(|err| {
-            let (status, code, message) = super::openai_constraints::llm_error_class(&err);
-            (status, code, message)
-        })
-    })
+    let (text, millis, job_id) = match run_vision_chat(
+        config,
+        profile_prompt(profile, req.language.as_deref()),
+        bytes,
+        1024,
+        "vlm OCR",
+    )
     .await
     {
-        Ok(Ok(reply)) => reply,
-        Ok(Err((status, code, message))) => return openai_error(status, message, Some(code)),
-        Err(err) => {
-            return openai_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("vlm OCR task failed: {err}"),
-                Some("recognition_engine_failed"),
-            );
-        }
+        Ok(outcome) => outcome,
+        Err((status, message, code)) => return openai_error(status, message, code),
     };
-    let text = reply.text.trim().to_owned();
     let pages = if text.is_empty() {
         Vec::new()
     } else {
@@ -211,13 +246,84 @@ pub(super) async fn recognize(
                     version: None,
                     bbox_support: false,
                     profiles: vec![profile],
-                    millis: Some(reply.millis),
+                    millis: Some(millis),
                 },
                 pages,
             },
         ),
-        job.id(),
+        &job_id,
     )
+}
+
+/// Backend id recorded for captions produced by the shared vision chat seam.
+pub(super) const VLM_CAPTION_BACKEND_ID: &str = "vlm-mtmd-captioner";
+
+/// Describe an image through the shared vision chat seam
+/// (`POST /v1/images/caption`).
+async fn caption(
+    config: &AppConfig,
+    image_bytes: Vec<u8>,
+    prompt_hint: Option<&str>,
+) -> Result<String, (StatusCode, String, Option<&'static str>)> {
+    if let Err(err) = image::load_from_memory(&image_bytes) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            format!("undecodable image: {err}"),
+            Some("invalid_caption_image"),
+        ));
+    }
+    let (text, _millis, _job_id) = run_vision_chat(
+        config,
+        caption_prompt(prompt_hint),
+        image_bytes,
+        512,
+        "vlm caption",
+    )
+    .await?;
+    if text.is_empty() {
+        return Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "vision captioner returned an empty description".to_owned(),
+            Some("caption_empty_description"),
+        ));
+    }
+    Ok(text)
+}
+
+/// VLM-backed [`Captioner`] over the existing vision chat/OCR seam.
+pub(super) struct VlmCaptioner {
+    config: AppConfig,
+}
+
+impl VlmCaptioner {
+    pub(super) fn new(config: &AppConfig) -> Self {
+        Self {
+            config: config.clone(),
+        }
+    }
+}
+
+impl Captioner for VlmCaptioner {
+    fn backend_id(&self) -> &'static str {
+        VLM_CAPTION_BACKEND_ID
+    }
+
+    fn describe<'a>(&'a self, req: &'a CaptionRequest<'a>) -> CaptionFuture<'a> {
+        let config = self.config.clone();
+        let bytes = req.image_bytes.to_vec();
+        let hint = req.prompt_hint.map(str::to_owned);
+        Box::pin(async move {
+            caption(&config, bytes, hint.as_deref())
+                .await
+                .map_err(|(_, message, code)| {
+                    if code == Some("invalid_caption_image") {
+                        CaptionError::InvalidImage(message)
+                    } else {
+                        CaptionError::Backend(message)
+                    }
+                })
+        })
+    }
 }
 
 #[cfg(test)]

@@ -7,8 +7,8 @@ use salvo::http::StatusCode;
 use salvo::prelude::{Depot, Json, Request, Response};
 
 use super::caption_sidecar::{
-    CAPTION_SCHEMA_VERSION, CaptionRequest, Captioner, StubCaptioner, bound_description,
-    write_caption_sidecar,
+    CAPTION_SCHEMA_VERSION, CaptionError, CaptionRequest, Captioner, StubCaptioner,
+    bound_description, write_caption_sidecar,
 };
 use crate::salvo_support::{config, json, respond};
 
@@ -53,6 +53,31 @@ fn validate_job_id(raw: Option<String>) -> Result<String, String> {
     }
 }
 
+fn caption_failure_response(err: &CaptionError) -> Response {
+    match err {
+        CaptionError::InvalidImage(message) => openai_error_response(
+            StatusCode::BAD_REQUEST,
+            message.clone(),
+            Some("invalid_caption_request"),
+        ),
+        CaptionError::Io(_) => openai_error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            err.to_string(),
+            Some("caption_sidecar_error"),
+        ),
+        CaptionError::Backend(_) | CaptionError::EmptyImage => openai_error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            err.to_string(),
+            Some("caption_backend_error"),
+        ),
+        CaptionError::EmptyDescription => openai_error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            err.to_string(),
+            Some("caption_empty_description"),
+        ),
+    }
+}
+
 /// `POST /v1/images/caption`: describe an image via the captioner seam and
 /// write a bounded `description` into `data_dir/jobs/job_id/caption.json`.
 #[utoipa::path(
@@ -82,21 +107,23 @@ pub(crate) async fn post_image_caption(config: &AppConfig, req: ImageCaptionRequ
         }
     };
 
-    let captioner = StubCaptioner;
+    let stub = StubCaptioner;
+    let vlm = super::vlm_ocr::VlmCaptioner::new(config);
+    let captioner: &dyn Captioner = if super::vlm_ocr::available(config) {
+        &vlm
+    } else {
+        &stub
+    };
     let prompt_hint = req.prompt_hint;
+    let cap_req = CaptionRequest {
+        image_bytes: &image_bytes,
+        prompt_hint: prompt_hint.as_deref(),
+    };
 
     if let Some(data_dir) = config.data_dir.as_deref() {
         let bundle_dir = data_dir.join("jobs").join(&job_id);
-        let written = tokio::task::spawn_blocking(move || {
-            let cap_req = CaptionRequest {
-                image_bytes: &image_bytes,
-                prompt_hint: prompt_hint.as_deref(),
-            };
-            write_caption_sidecar(&bundle_dir, &StubCaptioner, &cap_req)
-        })
-        .await;
-        let body = match written {
-            Ok(Ok((_path, sidecar))) => ImageCaptionResponse {
+        let body = match write_caption_sidecar(&bundle_dir, captioner, &cap_req).await {
+            Ok((_path, sidecar)) => ImageCaptionResponse {
                 job_id,
                 schema_version: sidecar.schema_version,
                 description: sidecar.description,
@@ -105,20 +132,7 @@ pub(crate) async fn post_image_caption(config: &AppConfig, req: ImageCaptionRequ
                 image_sha256: sidecar.image_sha256,
                 sidecar_written: true,
             },
-            Ok(Err(err)) => {
-                return openai_error_response(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    err.to_string(),
-                    Some("caption_sidecar_error"),
-                );
-            }
-            Err(err) => {
-                return openai_error_response(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("caption worker failed: {err}"),
-                    Some("caption_sidecar_error"),
-                );
-            }
+            Err(err) => return caption_failure_response(&err),
         };
         let mut response = Response::new();
         response.status_code(StatusCode::OK);
@@ -126,29 +140,13 @@ pub(crate) async fn post_image_caption(config: &AppConfig, req: ImageCaptionRequ
         return response;
     }
 
-    let cap_req = CaptionRequest {
-        image_bytes: &image_bytes,
-        prompt_hint: prompt_hint.as_deref(),
-    };
-    let raw = match captioner.describe(&cap_req) {
+    let raw = match captioner.describe(&cap_req).await {
         Ok(text) => text,
-        Err(err) => {
-            return openai_error_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                err.to_string(),
-                Some("caption_backend_error"),
-            );
-        }
+        Err(err) => return caption_failure_response(&err),
     };
     let (description, truncated) = match bound_description(&raw) {
         Ok(bounded) => bounded,
-        Err(err) => {
-            return openai_error_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                err.to_string(),
-                Some("caption_empty_description"),
-            );
-        }
+        Err(err) => return caption_failure_response(&err),
     };
     let body = ImageCaptionResponse {
         job_id,

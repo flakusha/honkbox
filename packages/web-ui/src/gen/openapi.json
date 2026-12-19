@@ -9166,6 +9166,13 @@
           "inputs_sha256"
         ],
         "properties": {
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Bounded alt-text description from the additive `caption.json` sidecar\n(`POST /v1/images/caption`). Absent on bundles without a caption and\non historical records."
+          },
           "determinism_profile": {
             "oneOf": [
               {

@@ -70,6 +70,11 @@ fn read_record(dir: &Path) -> Option<GenerationRecord> {
         determinism_profile: sidecar
             .get("determinism_profile")
             .and_then(|value| serde_json::from_value(value.clone()).ok()),
+        description: super::caption_sidecar::read_caption_sidecar(dir)
+            .and_then(|caption| {
+                super::caption_sidecar::bound_description(&caption.description).ok()
+            })
+            .map(|(bounded, _truncated)| bounded),
     })
 }
 

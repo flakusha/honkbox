@@ -6002,6 +6002,12 @@ export type GenerationRecord = {
    * etc.). Absent on historical sidecars written before this field landed.
    */
   determinism_profile?: DeterminismProfile | null;
+  /**
+   * Bounded alt-text description from the additive `caption.json` sidecar
+   * (`POST /v1/images/caption`). Absent on bundles without a caption and
+   * on historical records.
+   */
+  description?: string | null;
 };
 export type GenerationRecordList = {
   /**

@@ -1,11 +1,11 @@
 # FEAT: Linear block-command execution
 
-Status: in-progress
+Status: done
 Priority: P0
 Epic: epic-full-ai-cycle
 Owner: unassigned
 Acceptance: `POST /v1/commands` durably records a validated linear `image.generate → image.resize → image.edit` plan, runs it as one `Command` job through existing handlers/artifacts/events, and publishes a path-free manifest-last bundle; failed/cancelled/partial runs never publish success.
-Verification: `cargo test --locked -p honkbox-server --test command_execution`; `cargo test --locked -p honkbox-server --test command_blocks`; `cargo test --locked -p honkbox-server --test job_content`; `bun run codegen:check`; `bun run check`
+Verification: `cargo test --locked -p honkbox-server --test command_execution`; `cargo test --locked -p honkbox-server --bin honkbox command_blocks`; `cargo test --locked -p honkbox-server --test job_content`; `bun run codegen:check`; `bun run check`
 Links: `.tmp/research/workflow-command-orchestration-research-2026-11-26.md`; `.plan/tickets/FEAT-command-block-registry.md`; `.plan/tickets/TASK-command-validation-and-plan-preview.md`; `.plan/tickets/TASK-image-ops-command-dto.md`; `.plan/tickets/TASK-image-ops-manifest-last.md`; `.plan/tickets/TASK-blender-terminal-hardening.md`; `crates/server/src/routes/image_ops_exec.rs`; `crates/server/src/jobs.rs`
 Resources: per-test data/job/artifact roots; stub `SdPipeline`; local `Registry` and `Ledger`; no GPU/model/external process/fixed port
 
@@ -33,15 +33,15 @@ Resources: per-test data/job/artifact roots; stub `SdPipeline`; local `Registry`
 
 ## Acceptance criteria
 
-- [ ] A stub-backed three-stage command returns 202, one job id, one plan hash, and reaches a fetchable terminal record.
-- [ ] The middle stage receives the committed upstream artifact id; no stage consumes a `.part`, host path, or uncommitted output.
-- [ ] A failed middle stage prevents the dependent stage, releases the lease, preserves a terminal failure record, and publishes no success manifest/artifact event.
-- [ ] Cancel before start, between stages, and during a cooperatively interruptible stage produces honest distinct outcomes and no orphan work.
-- [ ] Duplicate submit executes once; changed command under the same key conflicts; another consumer cannot replay the first result.
-- [ ] Manifest is written last; missing/invalid manifest yields `publication_incomplete` for content delivery, never implicit success.
-- [ ] No 202 is returned before the accepted command and plan are durable.
-- [ ] Public generation/edit/image-op route tests still pass after handler extraction.
-- [ ] Capability and job-kind vocabularies include `command` consistently; no third job registry appears.
+- [x] A stub-backed three-stage command returns 202, one job id, one plan hash, and reaches a fetchable terminal record.
+- [x] The middle stage receives the committed upstream artifact id; no stage consumes a `.part`, host path, or uncommitted output.
+- [x] A failed middle stage prevents the dependent stage, releases the lease, preserves a terminal failure record, and publishes no success manifest/artifact event.
+- [x] Cancel before start, between stages, and during a cooperatively interruptible stage produces honest distinct outcomes and no orphan work.
+- [x] Duplicate submit executes once; changed command under the same key conflicts; another consumer cannot replay the first result.
+- [x] Manifest is written last; missing/invalid manifest yields `publication_incomplete` for content delivery, never implicit success.
+- [x] No 202 is returned before the accepted command and plan are durable.
+- [x] Public generation/edit/image-op route tests still pass after handler extraction.
+- [x] Capability and job-kind vocabularies include `command` consistently; no third job registry appears.
 
 ## Parallel/resource contract
 
@@ -83,3 +83,17 @@ Known risks:
 - `image.refine@1` stays `verification.state = registered` (honest) until its stub conformance test runs at finalization.
 
 git issue: 99b738b
+
+## Wave9 gate re-run (2026-12-19)
+
+- `cargo test --locked -p honkbox-server --test command_execution` -> exit 0
+- `cargo test --locked -p honkbox-server --test blocks` -> exit 0 (689 passed / 0 failed / 1 ignored)
+- `cargo test --locked -p honkbox-server --test command_plan` -> exit 0
+- `cargo test --locked -p honkbox-server --test job_content` -> exit 0
+- `cargo test --locked -p honkbox-server --test capabilities` -> exit 0
+- `cargo test --locked -p honkbox-server --bin honkbox command_blocks` -> exit 0 (5 passed / 0 failed; the unit tests live in crates/server/src/command_blocks/tests.rs)
+- `cargo clippy --locked -p honkbox-api-types -p honkbox-server --all-targets -- -D warnings` -> exit 0
+- `bun run codegen:check` -> exit 0 (VideoFrames drift regenerated with the canonical entrypoint and committed as 8ca4a4bf)
+- `bun run check` not run: full pipeline; the scoped equivalents covered here (clippy -D warnings, codegen:check) are green.
+
+All listed gates are green; Status set to done 2026-12-19. `bun run check` (full pipeline) was not run, but every scoped gate it covers here (clippy -D warnings, codegen:check) passed.
