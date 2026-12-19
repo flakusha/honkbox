@@ -1,7 +1,22 @@
 # TASK: Safety policy decision audit trail
 
 Status: in progress (landed slice verified 2026-12-18; `voice_consent`
-outstanding)
+outstanding — still reserved, no route exists per TASK-voice-clone-policy)
+
+- Wave14 d2 (2026-12-19, lane wave14/d2-safety-audit): the batch
+  per-variant C2PA pointer gap and the NSFW deny-path test gap below are
+  closed (see Outcome and the two CLOSED gap bullets). `voice_consent`
+  stays reserved. Scoped gates RUN 2026-12-19 (after the geometry lane
+  compiled; the earlier 14 geometry.rs compile errors were that lane's
+  mid-edit state, none in this slice's files): `cargo test --locked -p
+  honkbox-server --bin honkbox policy_decisions` EXIT 0 (4 passed / 0
+  failed); `cargo test --locked -p honkbox-server --test
+  policy_decisions` EXIT 0 (697 passed / 0 failed / 1 ignored, including
+  the three new d2 tests; one earlier failure was a wrong fixture count
+  in the new pointer test, fixed in the TEST only); `cargo clippy
+  --locked -p honkbox-server --all-targets -- -D warnings` EXIT 0;
+  `cargo fmt --all -- --check` EXIT 0. Logs: worktree
+  `.tmp/gate14/d2-*.log`.
 
 - Verified 2026-12-18 (lane plan-scout-impl): `cargo test --locked -p
   honkbox-server --test realtime_envelopes --test policy_decisions` EXIT 0 —
@@ -88,6 +103,18 @@ written; verified 2026-12-18 for everything except the reserved
   contract tests) and `crates/server/src/jobs/policy_decisions_tests.rs`
   (4 unit tests: chain + verify, tamper detection, append-only flush and
   pointer digest, policy-only bundle pointer).
+- Wave14 d2 (2026-12-19, added and RUN green; see the Status header): three tests in
+  `crates/server/tests/policy_decisions.rs` —
+  `batch_variant_manifests_carry_the_policy_pointer` (direct writer, no
+  model: two variants with a failed-slot gap; both
+  `final_XX_c2pa_manifest.json` carry the `honkbox.policy_decisions`
+  assertion with the trail digest, sidecars match, and the
+  `policy-decisions.pointer.json` equals the file sha256),
+  `nsfw_block_denial_records_the_trail_and_publishes_no_success_artifact`,
+  and `classifier_unavailable_denial_records_the_trail_with_score_none`.
+  No production code changed in this slice: the per-variant pointer
+  threading already existed on the branch base; the work was verification
+  (tests) plus honest ticket closeout.
 
 Finalization commands:
 
@@ -104,15 +131,28 @@ Known risks / gaps:
   landed in `ab562d09`; `TASK-voice-clone-policy` is in-progress), but no
   server route calls it yet, so the `voice_consent` decision point is not
   emitted; it stays reserved in the schema.
-- The NSFW `block` and classifier-unavailable denials are not exercised by
-  a test (no classifier in the test build); the allow / not-classified path
-  is.
+- CLOSED (wave14 d2, 2026-12-19): the two NSFW denial paths are now
+  exercised by deterministic tests with a fake classifier (a shell script
+  printing one JSON row — no model, no network, no GPU):
+  `nsfw_block_denial_records_the_trail_and_publishes_no_success_artifact`
+  (policy `block`, score 0.9 → 422, denial on disk, no success bundle /
+  contact sheet / C2PA manifest / rendered artifact) and
+  `classifier_unavailable_denial_records_the_trail_with_score_none`
+  (no classifier bin → 501, deny record with `score: null`, honest
+  `available: false` capability row). Both live in
+  `crates/server/tests/policy_decisions.rs`.
 - The rejection body carries the list version inside the `error.message`
   text; `OpenAiError` gained no new field (adding one would change every
   error envelope).
-- The batch (contact-sheet) bundle's per-variant C2PA manifests do not
-  carry the pointer; the bundle-level `policy-decisions.pointer.json`
-  does.
+- CLOSED (wave14 d2, 2026-12-19): every batch per-variant C2PA manifest
+  now carries the `honkbox.policy_decisions` assertion —
+  `write_batch_bundle_with_meta` threads `Option<&PolicyPointer>` into
+  `write_bundle_variant` (`crates/server/src/jobs.rs:905`), which pushes
+  the assertion next to `c2pa.actions`/`honkbox.generation`
+  (`crates/server/src/jobs.rs:834-843`); the route passes
+  `policy.pointer()` (`routes/images_generate.rs:437-447`) and the
+  bundle-level `policy-decisions.pointer.json` records the same digest.
+  Asserted by `batch_variant_manifests_carry_the_policy_pointer`.
 - `images_generate.rs` / `jobs.rs` / `nsfw.rs` / `images_edit.rs` /
   `recognition.rs` / `images_inputs.rs` were edited without compiling.
 - Policy stays in the existing config; no new policy engine, classifier or

@@ -83,7 +83,10 @@ use honkbox_llm_worker::StubLlm;
 use honkbox_recognition_worker::{
     RecError, RecKind, RecognitionPipeline, RecognizeOutput, RecognizeRequest,
 };
-use jobs::policy_decisions::{POLICY_FILE, PolicyDecision, verify};
+use jobs::policy_decisions::{
+    POLICY_FILE, PolicyDecision, PolicyDecisionDraft, PolicyDecisionLog, verify,
+};
+use jobs::{BundleInputs, write_batch_bundle_with_meta};
 use listener::TestServer;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
@@ -374,5 +377,247 @@ async fn no_prompt_text_is_ever_stored() {
         !trail.contains(secret),
         "prompt text must never reach the trail"
     );
+    std::fs::remove_dir_all(&data_dir).ok();
+}
+
+/// Executable classifier fixture: the server invokes it as `bin <image>` and
+/// it prints one bounded JSON row. No model, no network, no GPU.
+#[cfg(unix)]
+fn fake_classifier(dir: &Path, score: f64) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+
+    let bin = dir.join(format!("nsfw-classifier-{}", ulid::Ulid::new()));
+    std::fs::write(
+        &bin,
+        format!("#!/bin/sh\necho '{{\"score\":{score},\"classes\":[\"explicit\"]}}'\n"),
+    )
+    .expect("classifier script");
+    let mut perms = std::fs::metadata(&bin)
+        .expect("classifier metadata")
+        .permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&bin, perms).expect("classifier executable");
+    bin
+}
+
+/// A successful batch bundle points EVERY per-variant C2PA manifest at the
+/// trail, with the same digest the bundle-level pointer file records.
+#[test]
+fn batch_variant_manifests_carry_the_policy_pointer() {
+    let data = temp_data_dir("batch-pointer");
+    let inputs = |seed: u64| BundleInputs {
+        model_slug: "comfy:checkpoints/a.safetensors".to_owned(),
+        prompt: "a lighthouse at dawn".to_owned(),
+        seed,
+        steps: 1,
+        width: 8,
+        height: 8,
+        format: honkbox_sd_core::OutputFormat::Png,
+        backend_id: "stub",
+        model_sha256: None,
+        engine_version: None,
+        sampler: "euler".to_owned(),
+        executed_kernel: None,
+        scheduler: "normal".to_owned(),
+        cfg_scale: 7.0,
+        negative_prompt: None,
+        loras: Vec::new(),
+        strength: None,
+        mask_mode: None,
+        mask_sha256: None,
+        checkpoint_base_model: None,
+        recipe: None,
+        hires: None,
+        annotations: Vec::new(),
+        provenance: None,
+    };
+    let inputs = vec![inputs(1), inputs(2)];
+    // Slot numbers keep their request position even when a cell fails.
+    let indices = vec![0_u32, 2];
+    let images = vec![vec![1_u8, 2, 3], vec![4, 5, 6]];
+    let mut log = PolicyDecisionLog::new("job_batch".to_owned()).at(1_000);
+    log.append(PolicyDecisionDraft::new(
+        "minors_prompt_gate",
+        "allow",
+        "prompt_clear",
+    ));
+    log.append(PolicyDecisionDraft::new(
+        "nsfw_score_gate",
+        "allow",
+        "nsfw_not_classified",
+    ));
+    let expected = log.pointer().expect("non-empty trail");
+
+    let dir = write_batch_bundle_with_meta(
+        &data,
+        &inputs,
+        &images,
+        &indices,
+        b"contact-sheet-bytes",
+        5,
+        None,
+        None,
+        Some(&expected),
+    )
+    .expect("batch bundle");
+    // Same order as the route: trail file plus bundle-level pointer land
+    // after the variants.
+    jobs::policy_decisions::attach_to_bundle(&dir, &mut log).expect("attach");
+
+    let pointer: Value = serde_json::from_slice(
+        &std::fs::read(dir.join("policy-decisions.pointer.json")).expect("pointer file"),
+    )
+    .expect("pointer json");
+    assert_eq!(pointer["sha256"], expected.sha256.as_str());
+    assert_eq!(pointer["records"], 2);
+    let file = std::fs::read(dir.join(POLICY_FILE)).expect("trail");
+    assert_eq!(pointer["sha256"], sha256_hex(&file).as_str());
+    assert_eq!(verify(&file), Ok(2));
+    for slot in [0_usize, 2] {
+        let manifest: Value = serde_json::from_slice(
+            &std::fs::read(dir.join(format!("final_{slot:02}_c2pa_manifest.json")))
+                .unwrap_or_else(|err| panic!("manifest {slot}: {err}")),
+        )
+        .expect("manifest json");
+        let assertion = manifest["assertions"]
+            .as_array()
+            .expect("assertions")
+            .iter()
+            .find(|entry| entry["label"] == "honkbox.policy_decisions")
+            .unwrap_or_else(|| panic!("variant {slot} carries no policy assertion"));
+        assert_eq!(assertion["data"]["sha256"], expected.sha256.as_str());
+        assert_eq!(assertion["data"]["records"], 2);
+        let sidecar: Value = serde_json::from_slice(
+            &std::fs::read(dir.join(format!("final_{slot:02}.json"))).expect("sidecar"),
+        )
+        .expect("sidecar json");
+        assert_eq!(
+            sidecar["policy_decisions"]["sha256"],
+            expected.sha256.as_str()
+        );
+    }
+    std::fs::remove_dir_all(&data).ok();
+}
+
+/// Policy `block` with a classifier that returns a high score: the whole
+/// batch is refused, the denial is on disk, and no success artifact exists.
+#[cfg(unix)]
+#[tokio::test]
+async fn nsfw_block_denial_records_the_trail_and_publishes_no_success_artifact() {
+    let _guard = SLOT_LOCK.lock().await;
+    let data_dir = temp_data_dir("nsfw-block");
+    let app = Arc::new(base_config(Some(data_dir.clone()), false));
+    let facts_dir = temp_data_dir("nsfw-block-bin");
+    let _facts = routes::nsfw::test_support::scoped(
+        true,
+        "block",
+        0.5,
+        Some(fake_classifier(&facts_dir, 0.9)),
+    );
+    let (status, body) = post(
+        &app,
+        "/v1/images/generations",
+        json!({"prompt": "a lighthouse at dawn", "n": 2}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(error_code(&body), "nsfw_blocked");
+
+    // Exactly one bundle: the policy-only denial bundle. No batch bundle.
+    let bundles: Vec<PathBuf> = std::fs::read_dir(data_dir.join("jobs"))
+        .expect("jobs dir")
+        .flatten()
+        .map(|entry| entry.path())
+        .collect();
+    assert_eq!(
+        bundles.len(),
+        1,
+        "a deny publishes no success bundle: {bundles:?}"
+    );
+    let dir = wait_for_trail(&data_dir);
+    let trail = read_trail(&dir);
+    assert_eq!(trail.len(), 2);
+    assert_eq!(trail[0].decision_point, "minors_prompt_gate");
+    assert_eq!(trail[0].action, "allow");
+    let deny = &trail[1];
+    assert_eq!(deny.decision_point, "nsfw_score_gate");
+    assert_eq!(deny.action, "deny");
+    assert_eq!(deny.reason, "nsfw_blocked");
+    assert_eq!(deny.score, Some(0.9));
+    assert_eq!(deny.classifier.as_deref(), Some("nsfw/test-nsfw-v1"));
+    assert_eq!(deny.policy.as_deref(), Some("block"));
+    assert_eq!(deny.threshold, Some(0.5));
+    let row = deny.capability_row.clone().expect("capability row");
+    assert_eq!(row["available"], true);
+
+    // The sidecar is the pointer (an empty image writes no C2PA manifest),
+    // and no rendered artifact or contact sheet exists.
+    let file = std::fs::read(dir.join(POLICY_FILE)).expect("trail");
+    let digest = sha256_hex(&file);
+    let sidecar: Value =
+        serde_json::from_slice(&std::fs::read(dir.join("final_00.json")).expect("sidecar"))
+            .expect("sidecar json");
+    assert_eq!(sidecar["policy_decisions"]["sha256"], digest.as_str());
+    assert_eq!(sidecar["policy_decisions"]["records"], 2);
+    for entry in std::fs::read_dir(&dir).expect("bundle dir") {
+        let path = entry.expect("entry").path();
+        let name = path.file_name().map_or_else(
+            || path.to_string_lossy().into_owned(),
+            |name| name.to_string_lossy().into_owned(),
+        );
+        assert!(!name.contains("c2pa_manifest"), "{name}");
+        assert_ne!(name, "contact_sheet.png");
+        if path
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("png"))
+        {
+            let bytes = std::fs::read(&path).unwrap_or_default();
+            assert!(bytes.is_empty(), "{name} is a rendered success artifact");
+        }
+    }
+    std::fs::remove_dir_all(&data_dir).ok();
+    std::fs::remove_dir_all(&facts_dir).ok();
+}
+
+/// The classifier cannot run: the named denial still lands on disk with the
+/// score absent and the honest capability row.
+#[tokio::test]
+async fn classifier_unavailable_denial_records_the_trail_with_score_none() {
+    let _guard = SLOT_LOCK.lock().await;
+    let data_dir = temp_data_dir("nsfw-unavailable");
+    let app = Arc::new(base_config(Some(data_dir.clone()), false));
+    let _facts = routes::nsfw::test_support::scoped(true, "block", 0.5, None);
+    let (status, body) = post(
+        &app,
+        "/v1/images/generations",
+        json!({"prompt": "a lighthouse at dawn"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{body}");
+    assert_eq!(error_code(&body), "nsfw_classifier_unavailable");
+
+    let dir = wait_for_trail(&data_dir);
+    let trail = read_trail(&dir);
+    assert_eq!(trail.len(), 2);
+    let deny = &trail[1];
+    assert_eq!(deny.decision_point, "nsfw_score_gate");
+    assert_eq!(deny.action, "deny");
+    assert_eq!(deny.reason, "nsfw_classifier_unavailable");
+    assert_eq!(deny.score, None, "no score exists when nothing ran");
+    assert_eq!(deny.classifier.as_deref(), Some("nsfw/test-nsfw-v1"));
+    assert_eq!(deny.policy.as_deref(), Some("block"));
+    let row = deny.capability_row.clone().expect("capability row");
+    assert_eq!(row["available"], false);
+
+    // Policy-only bundle: sidecar pointer, no C2PA manifest, no artifact.
+    let file = std::fs::read(dir.join(POLICY_FILE)).expect("trail");
+    let digest = sha256_hex(&file);
+    assert!(!dir.join("c2pa_manifest.json").exists());
+    let sidecar: Value =
+        serde_json::from_slice(&std::fs::read(dir.join("final_00.json")).expect("sidecar"))
+            .expect("sidecar json");
+    assert_eq!(sidecar["policy_decisions"]["sha256"], digest.as_str());
+    assert_eq!(sidecar["policy_decisions"]["records"], 2);
+    assert_eq!(verify(&file), Ok(2));
     std::fs::remove_dir_all(&data_dir).ok();
 }
