@@ -339,7 +339,7 @@ test("rename with an edit is still gated by the cargo fmt check", async () => {
   expect((await h.calls()).split("\n")).toContain("cargo fmt --all -- --check");
 });
 
-test("staged generated files pass pre-commit; drift is gated by pre-push", async () => {
+test("staged generated files pass pre-commit; drift is gated by CI", async () => {
   const h = await setup();
   await h.bunx("pass", "pass");
   await h.stage("packages/web-ui/src/gen/api-types.ts", "// generated\n");
@@ -375,7 +375,7 @@ test("staged deletion of a non-generated .rs file passes", async () => {
   expect(result.out).toContain("No staged files for file gates - skipping");
 });
 
-test("staged deletion of a generated file passes pre-commit; drift is gated by pre-push", async () => {
+test("staged deletion of a generated file passes pre-commit; drift is gated by CI", async () => {
   const h = await setup();
   await h.bunx("pass", "pass");
   await h.stage("packages/web-ui/src/gen/api.ts", "// generated\n");
