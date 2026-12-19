@@ -186,7 +186,7 @@ pub(crate) fn frame_sequence_timeline(fps: u32, frames: &[String]) -> OtioTimeli
             .iter()
             .enumerate()
             .map(|(index, frame)| OtioClip {
-                name: format!("frame-{index:02}"),
+                name: format!("frame_{index:02}"),
                 media_path: frame.clone(),
                 start_frame: index as u64,
                 frame_count: 1,

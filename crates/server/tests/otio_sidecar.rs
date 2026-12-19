@@ -242,3 +242,35 @@ fn frame_sequence_bundle_maps_to_deterministic_timeline() {
         "duration is the frame total over the rate"
     );
 }
+
+/// Frame-sequence clip names follow the committed frame-file convention
+/// (`frame_NN`), and each clip name is the stem of its bundle-relative media
+/// path, so a consumer can join a clip to its media file by name.
+#[test]
+fn frame_sequence_clip_names_match_committed_frame_files() {
+    let frames: Vec<String> = (0..3)
+        .map(|index| format!("frame_{index:02}.png"))
+        .collect();
+    let bytes = timeline_otio_json(&frame_sequence_timeline(24, &frames)).expect("valid");
+    let document: Value = serde_json::from_str(&bytes).expect("sidecar is JSON");
+    let clips = document["tracks"]["children"][0]["children"]
+        .as_array()
+        .expect("track children");
+    let names: Vec<&str> = clips
+        .iter()
+        .map(|clip| clip["name"].as_str().expect("clip name"))
+        .collect();
+    assert_eq!(names, ["frame_00", "frame_01", "frame_02"]);
+    for (index, clip) in clips.iter().enumerate() {
+        let expected_frame = &frames[index];
+        assert_eq!(
+            clip["media_reference"]["target_url"], *expected_frame,
+            "clip {index} points at the committed frame file"
+        );
+        let stem = std::path::Path::new(expected_frame)
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .expect("frame stem");
+        assert_eq!(clip["name"], stem, "clip name matches its media stem");
+    }
+}

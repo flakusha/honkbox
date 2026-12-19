@@ -95,6 +95,45 @@ Gates (worktree `feat/dev-items-6-2026-12-18`, `CARGO_TARGET_DIR=/tmp/cargo-honk
   made rustc fail to create object files ("No such file or directory"); the
   narrower targets above pass.
 
+
+## Outcome (2026-12-18, clip-name fix)
+
+- `crates/server/src/timeline_otio.rs:189`: `frame_sequence_timeline` emits
+  clip `name` as `frame_{index:02}` (underscore) instead of
+  `frame-{index:02}`, matching the committed frame-file stem from
+  `crates/server/src/jobs/video_frames.rs:53-54`
+  (`format!("frame_{i:02}.png")`, passed in at
+  `crates/server/src/jobs/video_frames.rs:250`).
+- Constraining ticket wording (`.plan/tickets/TASK-otio-sidecar.md:34-36`):
+  "one OTIO clip is emitted per committed frame in bundle order (`name`
+  `frame_NN`, relative `media_path` `frame_NN.png`, `start_frame` index,
+  `frame_count` 1) via `timeline_otio_json`." The prior outcome recorded
+  `frame_NN` while the emitter produced `frame-NN`; the underscore form is
+  used so `name` equals the `media_path` stem.
+- `crates/server/tests/otio_sidecar.rs:246-276`: new
+  `frame_sequence_clip_names_match_committed_frame_files` uses a 3-frame
+  fixture (`frame_00.png`..`frame_02.png`), asserts the exact clip name
+  sequence `["frame_00", "frame_01", "frame_02"]`, asserts each
+  `media_reference.target_url` is the committed frame file, and asserts each
+  clip `name` equals the media path `file_stem`.
+- No signature/API change; determinism is unchanged (pure construction over
+  deterministic frame names).
+- WRITTEN BUT NOT EXECUTED: no gates, builds, or tests ran in this wave. The
+  new assertions are verified by reading code only; the scoped gates remain
+  owed.
+
+
+## Verified 2026-12-18 (wave5 reviewer gates)
+
+- `cargo test --locked -p honkbox-server --test otio_sidecar --test video_frames`
+  EXIT 0 with `CARGO_TARGET_DIR=/tmp/honkbox/cargo`:
+  `otio_sidecar` `running 7 tests`, `test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`;
+  new `frame_sequence_clip_names_match_committed_frame_files ... ok`;
+  `video_frames` `running 321 tests`, `test result: ok. 321 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`.
+  `cargo fmt --all -- --check` EXIT 0. Evidence:
+  `.tmp/intercom/gate-wave5-c.log`, `.tmp/intercom/gate-wave5-a.log`.
+- Still owed: `bun run test:server`, full `cargo test --locked -p honkbox-server`,
+  clippy/workspace gates, the `#[ignore]` live video feature bundle test.
 ## Verified (2026-12-19)
 
 Closeout lane `wave5-closeout-2026-12-19` (dev checkout, master `c9a8da0b`). Gates run from the repo root; cargo with `CARGO_TARGET_DIR=/tmp/honkbox/cargo` and `--locked`.

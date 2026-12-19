@@ -51,7 +51,7 @@ an `events_dropped` gap marker instead of the missed events. Its data is
 | `seq` | Monotonic per-process sequence; also the SSE `id:`. |
 | `event` | One of the five job event names above. |
 | `id` | Live registry id (`job_<ulid>`), matching `X-Job-Id`. |
-| `kind` | `chat`, `embeddings`, `images`, `transcribe`, `synthesize`, `translations`, `image_ops`, `blender`, or `ocr`. |
+| `kind` | `chat`, `embeddings`, `images`, `transcribe`, `synthesize`, `translations`, `image_ops`, `blender`, `openscad`, `ocr`, `comfy_workflow`, `command`, `video`, or `location_panorama`. |
 | `model` | Model slug when known. |
 | `started_at_ms` | Registration time in Unix milliseconds. |
 | `interruptible` | Whether the route can honor cancellation before completion. |

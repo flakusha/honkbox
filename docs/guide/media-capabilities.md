@@ -46,14 +46,28 @@ report `capabilities.vision: true` and `modalities: ["text", "vision"]`
 in `GET /v1/models`, and the chat pipeline loads the projector alongside
 the model. All three chat routes (`POST /v1/chat`, `/v1/chat/stream`,
 `/v1/chat/completions`) then accept OpenAI-style content-parts arrays:
-`image_url` parts accept inline data URIs only; the server decodes the
-bytes locally and never fetches remote URLs. Media markers retain their
-position in the message and pass through llama.cpp's mtmd projector before
-text generation. Image content on a text-only model (no sibling projector or
-operator `capabilities.vision = true` override) is rejected rather than
-silently flattened. A projector file itself (`mmproj*.gguf`) is listed by the
-scan but is not chat-capable (`capabilities.chat: false`): it is a component,
-not a model. Malformed image payloads are rejected rather than ignored.
+`image_url` parts accept inline `data:` URIs and decode the bytes locally.
+Remote `http(s)` image URLs stay rejected (400 `image_url_unsupported`)
+unless `[vision] remote_image_urls = true`, which defaults off; when on,
+each URL host must match a `[vision] remote_image_allowlist` entry (exact
+hostname or IP/CIDR), and the server fetches it with a pinned address,
+10 MiB body cap, 10 s per-hop timeout, up to 3 redirects re-authorized per
+hop, and `image/png|jpeg|webp`-only MIME. The vision gate still applies: a
+vision-less model 400s (`vision_unsupported`) before any fetch; the named
+codes are the OpenAI envelope on `/v1/chat/completions`, while `/v1/chat`
+and `/v1/chat/stream` return the same message as a plain-text 400. Media
+markers retain their position in the message and pass through llama.cpp's
+mtmd projector before text generation. Image content on a text-only
+model (no sibling projector or operator `capabilities.vision = true`
+override) is rejected rather than silently flattened. A projector file
+itself (`mmproj*.gguf`) is listed by the scan but is not chat-capable
+(`capabilities.chat: false`): it is a component, not a model. Malformed
+image payloads are rejected rather than ignored. The allowlist is
+fail-closed and mandatory for fetching: entries are exact hostnames or
+IP/CIDR only (no wildcard syntax), and an unparsable entry never matches.
+The 10 MiB cap is per remote image; inline `data:` images are instead
+bounded by the 1 MiB chat request body limit, and there is no per-message
+or total cap across multiple remote images.
 Default-on: the mtmd path compiles via feature `llm-vision` →
 `honkbox-llm-worker/vision`, and the `[patch.crates-io]` llama-cpp-sys-4
 vendor patch (workspace `Cargo.toml`, applied by

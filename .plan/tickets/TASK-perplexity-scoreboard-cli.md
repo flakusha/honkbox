@@ -6,7 +6,7 @@ Epic: epic-llm-expansion
 Owner: decision-lane
 Acceptance: Offline `honkbox perplexity` subcommand emits the full upstream stat set (mean PPL ± σ, KLD ± σ, ΔPPL, mean/RMS Δp, same-top-p) as JSONL rows that accumulate into a scoreboard file; imatrix flags mirrored.
 Verification: `cargo test --locked -p honkbox-server --bin honkbox perplexity` (stub/fixture only), `bunx markdownlint-cli2` on touched docs
-Links: `.tmp/research/llamacpp-inference-stats-validation-wiring-2026-12-03.md` W6–W9, `vendor/llama-cpp-sys-4-0.11.0/llama.cpp/tools/perplexity/README.md:16-33`, `vendor/llama-cpp-sys-4-0.11.0/llama.cpp/tools/imatrix/README.md`, `vendor/llama-cpp-sys-4-0.11.0/llama.cpp/tools/quantize/README.md:54-67`
+Links: `.tmp/research/llamacpp-inference-stats-validation-wiring-2026-12-03.md` W6–W9, `vendor/llama-cpp-sys-4-0.12.0/llama.cpp/tools/perplexity/README.md:16-33`, `vendor/llama-cpp-sys-4-0.12.0/llama.cpp/tools/imatrix/README.md`, `vendor/llama-cpp-sys-4-0.12.0/llama.cpp/tools/quantize/README.md:54-69`
 Resources: operator-supplied corpus + model paths; KLD logit dumps stay operator-local (11–37 GiB scale), never in CI
 
 ## Change
@@ -44,13 +44,76 @@ Licensing: neural-network weight/tokenizer license and inference-use applicabili
 
 ## Remaining
 
-The implementation surface exists on master e542a176 (`crates/server/src/perplexity.rs`; `Perplexity(llama_cli::PerplexityArgs)` at `crates/server/src/main.rs:117`, dispatched at `main.rs:465`), but the ticket's verification gate is unmet and unverifiable in this lane:
+The implementation surface exists on master e542a176 (`crates/server/src/perplexity.rs`; `Perplexity(llama_cli::PerplexityArgs)` at `crates/server/src/main.rs:138`, dispatched at `main.rs:589`), but the ticket's verification gate is unmet and unverifiable in this lane:
 
 - Acceptance box "Scoreboard row for a tiny fixture reproduces the vendored binary's stdout numbers exactly" and the Verification gate `cargo test --locked -p honkbox-server --bin honkbox perplexity` were never run (the Outcome itself is marked UNVERIFIED by operator order; this lane is cargo-free). The hand-computed fixture expectations remain unproven until that test executes.
 - The `bunx markdownlint-cli2` doc gate was not run here (uncertain offline availability).
 
 Status therefore stays `in-progress`; only an executed test run can close it.
 
+
+## Wave 5 W1 (2026-12-18) — log-space scoring stability (executed by wave5 reviewer gates, see Verified block below)
+
+Worker W1 ran no gates, builds, tests, `cargo`, `bun`, or git commands; the
+code and tests below were written unexecuted by W1 and then executed green
+by the wave5 reviewer gate B — see the Verified block below for the exact
+command and counts.
+
+Changes (all in `crates/server/src/perplexity.rs`):
+
+- `:71-87` replaced probability-space `softmax` with `log_softmax`
+  (max-logit-shifted log-sum-exp); each returned log probability stays
+  finite even when `exp(log p)` underflows to `0.0`.
+- `:89-107` `argmax` doc now states the input is compared in log space
+  (logits/log-probabilities); the lower-id tie break is unchanged.
+- `:109-122` `distribution` now returns log-probabilities after the same
+  duplicate-id and non-finite-logit validation.
+- `:124-197` `score_step` now derives `prob_base` / `prob_cand` as
+  `exp(log p)`, computes `kld = sum p * (log p - log q)` skipping terms
+  with underflowed `p == 0.0` (they contribute exactly `0.0`), and passes
+  the finite logits to `argmax` for `top_same`. Documented underflow
+  contract on the function: `ppl` / `ppl_base` may be `inf` when the
+  correct-token probability underflows; `kld` is finite for finite
+  same-support fixtures whose log-probability differences stay
+  representable, unclamped, and can reach `+inf` for logits near
+  `f64::MAX`; `delta_p` and `top_same` stay finite and deterministic;
+  support equality stays enforced by `perplexity_support_mismatch`.
+- `:546-557` added `extreme_negative_logits_keep_kld_finite` (both sides
+  contain a `-1000.0` logit; asserts finite, positive/as-zero `kld`).
+- `:559-575` added `underflowed_base_probability_reports_inf_ppl_not_nan`
+  (correct token at `-1000.0` in base; asserts finite `kld`/`ppl`/`delta_p`,
+  `ppl_base == +inf`, `top_same`).
+- Existing moderate-logit assertions (`tiny_fixture_scores_match_hand_computation`,
+  `single_step_has_zero_spread`) are left unchanged and remain inside the
+  same `1e-12` tolerances by construction.
+
+Read-provable acceptance check:
+
+- [x] Underflow edge cases are documented in the `score_step` doc comment
+  and covered by tests whose assertions fail if the log-space fix is
+  reverted (read from `crates/server/src/perplexity.rs:124-197` and
+  `:546-575`; executed green by gate B, see Verified block below).
+- [x] Verification gate `cargo test --locked -p honkbox-server --bin honkbox perplexity`
+  ran green 2026-12-18 (see Verified block below).
+
+Previous acceptance boxes at `:21-23` are unchanged and remain unverified by
+this card-free wave.
+
+
+## Verified 2026-12-18 (wave5 reviewer gates)
+
+- `cargo test --locked -p honkbox-server --bin honkbox perplexity` EXIT 0 with
+  `CARGO_TARGET_DIR=/tmp/honkbox/cargo`: `running 16 tests`,
+  `test result: ok. 14 passed; 0 failed; 2 ignored; 758 filtered out`. Both new
+  tests pass (`perplexity::tests::extreme_negative_logits_keep_kld_finite ... ok`,
+  `perplexity::tests::underflowed_base_probability_reports_inf_ppl_not_nan ... ok`);
+  the pre-existing `tiny_fixture_scores_match_hand_computation` and
+  `single_step_has_zero_spread` pass. `cargo fmt --all -- --check` EXIT 0 after
+  collapsing the new `log_softmax` `total` expression in
+  `crates/server/src/perplexity.rs`. Evidence:
+  `.tmp/intercom/gate-wave5-b.log`, `.tmp/intercom/gate-wave5-a.log`.
+- Still owed: `bunx markdownlint-cli2` on touched docs; the vendored-binary
+  stdout-equality acceptance box at `:21` is not proven by this gate.
 ## Verified (2026-12-19)
 
 Closeout lane `wave5-closeout-2026-12-19` (dev checkout, master `c9a8da0b`). Gates run from the repo root; cargo with `CARGO_TARGET_DIR=/tmp/honkbox/cargo` and `--locked`.

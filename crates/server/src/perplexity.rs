@@ -68,43 +68,46 @@ fn score_fixture_text(text: &str) -> Result<Vec<ScoredStep>, String> {
     Ok(steps)
 }
 
-/// Softmax over `(id, logit)` pairs, order preserved.
-fn softmax(logits: &[(u32, f64)]) -> Vec<(u32, f64)> {
+/// Log-softmax over `(id, logit)` pairs, order preserved.
+///
+/// Subtracting the max logit before the log-sum-exp keeps the log
+/// partition finite, and each returned log probability stays finite even
+/// when its probability underflows to `0.0`.
+fn log_softmax(logits: &[(u32, f64)]) -> Vec<(u32, f64)> {
     let max = logits
         .iter()
         .map(|(_, logit)| *logit)
         .fold(f64::NEG_INFINITY, f64::max);
-    let exps: Vec<f64> = logits
-        .iter()
-        .map(|(_, logit)| (logit - max).exp())
-        .collect();
-    let total: f64 = exps.iter().sum();
+    let total: f64 = logits.iter().map(|(_, logit)| (logit - max).exp()).sum();
+    let log_total = max + total.ln();
     logits
         .iter()
-        .zip(exps)
-        .map(|((id, _), exp)| (*id, exp / total))
+        .map(|(id, logit)| (*id, logit - log_total))
         .collect()
 }
 
-/// Argmax token id; ties break to the lower id (the `honkbox logits`
-/// convention), so the pick is deterministic on any fixture.
-fn argmax(dist: &[(u32, f64)]) -> u32 {
+/// Argmax token id over `(id, score)` pairs; ties break to the lower id
+/// (the `honkbox logits` convention), so the pick is deterministic on any
+/// fixture. Scores are compared in log space (logits/log-probabilities).
+fn argmax(scores: &[(u32, f64)]) -> u32 {
     let mut best: Option<(u32, f64)> = None;
-    for (id, prob) in dist {
+    for (id, score) in scores {
         // Strictly better wins; a smaller id wins ties without float `==`.
         let replace = match best {
             None => true,
-            Some((best_id, best_prob)) => {
-                *prob > best_prob || (*id < best_id && *prob >= best_prob)
+            Some((best_id, best_score)) => {
+                *score > best_score || (*id < best_id && *score >= best_score)
             }
         };
         if replace {
-            best = Some((*id, *prob));
+            best = Some((*id, *score));
         }
     }
     best.map_or(0, |(id, _)| id)
 }
 
+/// Validate unique ids and finite logits, then return log-probabilities in
+/// the same order.
 fn distribution(logits: &[(u32, f64)], side: &str) -> Result<Vec<(u32, f64)>, String> {
     let ids: BTreeSet<u32> = logits.iter().map(|(id, _)| *id).collect();
     if ids.len() != logits.len() {
@@ -115,11 +118,27 @@ fn distribution(logits: &[(u32, f64)], side: &str) -> Result<Vec<(u32, f64)>, St
             return Err(format!("perplexity_non_finite_logit in {side} logits"));
         }
     }
-    Ok(softmax(logits))
+    Ok(log_softmax(logits))
 }
 
 /// Score one fixture step: candidate/base PPL, KLD(P‖Q), Δp on the correct
 /// token, and whether both distributions agree on top-1.
+///
+/// Everything is computed from log-probabilities (`log_softmax` with the
+/// max-logit shift) and reported probabilities are `exp(log p)`, so a
+/// logit far below the max whose probability underflows to `0.0` still
+/// has a finite `log p`. Consequently:
+/// - `ppl` / `ppl_base` are `1.0 / p`, so an underflowed correct-token
+///   probability reports `inf` (the honest limit) and never `NaN`.
+/// - `kld` sums `p * (log p - log q)`; a term whose `p` is numerically
+///   zero contributes exactly `0.0`. Same-support inputs are enforced by
+///   the check above, so `log q` is defined for every term with `p > 0`.
+///   `kld` is finite for finite same-support fixtures whose
+///   log-probability differences stay representable; the sum is not
+///   clamped and can reach `+inf` for logits near `f64::MAX`.
+/// - `delta_p` is `p_candidate - p_base`, always in `[-1, 1]`.
+/// - `top_same` compares argmax in log space (over the finite logits)
+///   using the existing lower-id tie break.
 fn score_step(step: &FixtureStep) -> Result<ScoredStep, String> {
     let base = distribution(&step.base, "base")?;
     let candidate = distribution(&step.candidate, "candidate")?;
@@ -132,41 +151,48 @@ fn score_step(step: &FixtureStep) -> Result<ScoredStep, String> {
             candidate_ids.len()
         ));
     }
-    let prob = |dist: &[(u32, f64)]| {
+    let log_prob = |dist: &[(u32, f64)]| {
         dist.iter()
             .find(|(id, _)| *id == step.correct)
-            .map(|(_, prob)| *prob)
+            .map(|(_, log_prob)| *log_prob)
     };
-    let Some(prob_base) = prob(&base) else {
+    let Some(log_prob_base) = log_prob(&base) else {
         return Err(format!(
             "perplexity_missing_correct: token {} not in base logits",
             step.correct
         ));
     };
-    let Some(prob_cand) = prob(&candidate) else {
+    let Some(log_prob_cand) = log_prob(&candidate) else {
         return Err(format!(
             "perplexity_missing_correct: token {} not in candidate logits",
             step.correct
         ));
     };
+    let prob_base = log_prob_base.exp();
+    let prob_cand = log_prob_cand.exp();
     let kld = base
         .iter()
-        .map(|(id, prob_base)| {
-            let prob_cand = candidate
+        .map(|(id, log_prob_base)| {
+            let p = log_prob_base.exp();
+            if p <= 0.0 {
+                return 0.0;
+            }
+            // `base_ids == candidate_ids` above guarantees this id exists.
+            let log_prob_cand = candidate
                 .iter()
                 .find(|(other, _)| other == id)
-                .map_or(0.0, |(_, prob)| *prob);
-            prob_base * (prob_base / prob_cand).ln()
+                .map_or(0.0, |(_, log_prob)| *log_prob);
+            p * (log_prob_base - log_prob_cand)
         })
         .sum();
     Ok(ScoredStep {
-        // Softmax outputs are positive for finite logits, so the
-        // reciprocal is exact where `exp(-ln p)` would round-trip.
+        // exp(log p) matches the old probability-space result on moderate
+        // logits; an underflowed probability (p == 0.0) yields `inf` PPL.
         ppl: 1.0 / prob_cand,
         ppl_base: 1.0 / prob_base,
         kld,
         delta_p: prob_cand - prob_base,
-        top_same: argmax(&candidate) == argmax(&base),
+        top_same: argmax(&step.candidate) == argmax(&step.base),
     })
 }
 
@@ -515,6 +541,37 @@ mod tests {
             "top {}",
             row.same_top_p
         );
+    }
+
+    #[test]
+    fn extreme_negative_logits_keep_kld_finite() {
+        let steps = score_fixture_text(concat!(
+            "{\"step\":0,\"correct\":1,\"base\":[[0,0.0],[1,-1000.0]],\"candidate\":[[0,-1000.0],[1,0.0]]}\n",
+            "{\"step\":1,\"correct\":0,\"base\":[[0,0.0],[1,-1000.0]],\"candidate\":[[0,0.0],[1,-1000.0]]}\n",
+        ))
+        .expect("extreme fixture scores");
+        assert!(steps[0].kld.is_finite(), "kld {}", steps[0].kld);
+        assert!(steps[0].kld > 0.0, "kld {}", steps[0].kld);
+        assert!(steps[1].kld.is_finite(), "kld {}", steps[1].kld);
+        assert!(steps[1].kld.abs() < 1e-12, "kld {}", steps[1].kld);
+    }
+
+    #[test]
+    fn underflowed_base_probability_reports_inf_ppl_not_nan() {
+        let steps = score_fixture_text(
+            "{\"step\":0,\"correct\":1,\"base\":[[0,0.0],[1,-1000.0]],\"candidate\":[[0,0.0],[1,0.0]]}\n",
+        )
+        .expect("underflow fixture scores");
+        let step = &steps[0];
+        assert!(step.kld.is_finite(), "kld {}", step.kld);
+        assert!(!step.ppl.is_nan(), "ppl {}", step.ppl);
+        assert!(
+            step.ppl_base.is_infinite() && step.ppl_base > 0.0,
+            "ppl_base {}",
+            step.ppl_base
+        );
+        assert!(step.delta_p.is_finite(), "delta_p {}", step.delta_p);
+        assert!(step.top_same, "both distributions top id 0");
     }
 
     #[test]

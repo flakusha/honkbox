@@ -1,6 +1,6 @@
 # TASK: Constrained-output eval with checked-in goldens
 
-Status: done
+Status: in-progress
 Priority: P2
 Epic: epic-llm-expansion
 Owner: unassigned
@@ -73,3 +73,18 @@ dependencies; a pure-std SHA-256 lives inside the test file).
 - `cargo fmt --all -- --check` EXIT 0; `bun run docs:check` EXIT 0.
 
 git issue: 33ad043
+
+## Reconciliation 2026-12-18 (wave5, no gates run)
+
+NO gates were run in this wave (no cargo/build/test/git commands).
+
+- Contradiction found: `Status: done` (line 3) while all three acceptance boxes (lines 24-26) are unticked. The only executed-gate evidence is historical `## Verification (2026-12-09)` (lines 68-73): `cargo test --locked -p honkbox-llm-worker` EXIT 0 (61 lib + eval/fixture suites), clippy `--all-targets -- -D warnings` EXIT 0 (also with `--features vision`), fmt check EXIT 0; the 2026-12-08 Outcome (lines 28-66) was codegen-only with no cargo run. No run exists on this branch.
+- Changed: `Status: done` -> `Status: in-progress`. Boxes left unticked (no executed evidence on this branch; operator order: no gates 2026-12-18). Prior dated history preserved unchanged.
+- Code-read evidence (read-only verification against worktree source) and one honest caveat:
+  - Fixture with 7 prompt schemas + goldens: `crates/llm-worker/tests/fixtures/constrained_output_goldens.json:3-77,78-107`.
+  - Stub golden test hashes canonical JSON and panics naming prompt id, expected/actual JSON and SHA-256: `crates/llm-worker/tests/constrained_output_eval.rs:197-224`. Sampler-extremes test crosses 7 extremes with every schema: `:229-282`.
+  - Real-backend eval is `#[ignore]` and env-gated on `HONKBOX_EVAL_LLM_MODEL`: `crates/llm-worker/tests/constrained_output_eval.rs:297-337`; re-export `json_schema_to_grammar` at crate root: `crates/llm-worker/src/lib.rs:24`.
+  - Caveat vs box 1: box 1 says "Goldens match on stub and real backend; mismatch names the prompt and field", but code compares hash goldens only on the stub (`constrained_output_eval.rs:197-224`); the real-backend path checks schema conformance (object + declared properties, mismatch names prompt id and property key) and has no golden hash comparison (`:317-335`), matching the Outcome statement that goldens stay stub-only (lines 46-50). Stub mismatch naming is per prompt id + JSON/hash, not a per-field name. Box left unticked; whether the box wording should be narrowed is an operator call.
+- Owed gate commands:
+  - `cargo test --locked -p honkbox-llm-worker`
+  - `cargo test --locked -p honkbox-llm-worker -- --ignored` (opt-in real-backend eval; needs `HONKBOX_EVAL_LLM_MODEL`)

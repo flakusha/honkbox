@@ -1,6 +1,6 @@
 # TASK: Vision-ingest tested contract (fixture + mmproj-less refusal)
 
-Status: Done
+Status: in-progress
 Priority: P2
 Epic: epic-llm-expansion
 Owner: unassigned
@@ -27,7 +27,7 @@ Requirement pattern from `Niko1221/Strata` (MIT), which ships optional image inp
 
 ## Outcome (llm-worker-contracts, 2026-12-08)
 
-Landed on master `74c482ac` (llm-worker-contracts finalize, 2026-12-10; see `.tmp/intercom/FIXED-finalize-A-2026-12-10.md`). Status swept done 2026-12-10 (R5).
+Landed on master `74c482ac` (llm-worker-contracts finalize, 2026-12-10; see `.tmp/intercom/FIXED-finalize-A-2026-12-10.md`). Status swept done 2026-12-10 (R5) [historical; superseded by the 2026-12-18 reconciliation below: `Status:` is `in-progress`].
 
 Implemented in `crates/llm-worker/tests/vision_ingest_contract.rs` with a tiny embedded
 70-byte valid 1x1 transparent PNG (no binary fixture file, no download).
@@ -77,6 +77,33 @@ Implemented in `crates/llm-worker/tests/vision_ingest_contract.rs` with a tiny e
 
 git issue: 9924d87
 
-2026-12-18 revert (no gates run): all acceptance boxes unticked — the recorded 2026-12-09 green runs are not a run on this branch, so every tick needs a fresh run here; owed: `cargo test --locked -p honkbox-llm-worker` and `cargo test --locked -p honkbox-llm-worker --features vision`. The acceptance code and named tests exist on branch `fix/verify-grid-replay-2026-12-18` — `validate_vision_input` (`crates/llm-worker/src/lib.rs:617`), `VISION_REFUSAL` (:604), and tests `tiny_png_fixture_is_well_formed` (:39), `mmproj_less_refusal_names_model_limitation` (:58), `feature_disabled_build_refuses_images_honestly` (:83), `vision_feature_compiled_gate_accepts_declared_support` (:97), `load_refuses_missing_mmproj_naming_the_projector` (:109), ignored `vision_ingest_real_weights_fixture` (:137). Status stays `done` on the recorded 2026-12-09 gate runs; no new claims beyond those.
+2026-12-18 revert (no gates run): all acceptance boxes unticked — the recorded 2026-12-09 green runs are not a run on this branch, so every tick needs a fresh run here; owed: `cargo test --locked -p honkbox-llm-worker` and `cargo test --locked -p honkbox-llm-worker --features vision`. The acceptance code and named tests exist on branch `fix/verify-grid-replay-2026-12-18` — `validate_vision_input` (`crates/llm-worker/src/lib.rs:617`), `VISION_REFUSAL` (:604), and tests `tiny_png_fixture_is_well_formed` (:39), `mmproj_less_refusal_names_model_limitation` (:58), `feature_disabled_build_refuses_images_honestly` (:83), `vision_feature_compiled_gate_accepts_declared_support` (:97), `load_refuses_missing_mmproj_naming_the_projector` (:109), ignored `vision_ingest_real_weights_fixture` (:137). Status stays `done` on the recorded 2026-12-09 gate runs [superseded by the 2026-12-18 reconciliation below: `Status:` is `in-progress`; the recorded 2026-12-09 runs are historical, not a run on this branch]; no new claims beyond those.
 
-**Resolved:** 2026-12-18 registry-driven close: git issue hash unknown
+**Resolved:** 2026-12-18 registry-driven close: git issue hash unknown [superseded by the 2026-12-18 reconciliation below: `Status:` is `in-progress`, not closed]
+
+## Reconciliation 2026-12-18 (wave5, no gates run)
+
+NO gates were run in this wave (no cargo/build/test/git commands).
+
+- Contradiction found: `Status: Done` (line 3) while all three acceptance boxes (lines 24-26) are unticked, and the 2026-12-18 revert note (line 80) disagreed with itself: it says ticks were reverted for lack of a run on this branch, yet its last sentence still said `Status stays done` on the recorded 2026-12-09 gate runs. Recorded 2026-12-09 evidence (lines 74-76): `cargo test --locked -p honkbox-llm-worker` EXIT 0 and `--features vision` EXIT 0 (61 lib passed; vision build adds 2 eval + 4 vision tests), clippy `-D warnings` EXIT 0 both feature sets, fmt check EXIT 0. That is historical, not a run on this branch.
+- Changed: `Status: Done` -> `Status: in-progress`. Boxes left unticked (no executed run on this branch; operator order: no gates 2026-12-18). Prior dated history (`Outcome` 2026-12-08, `Verification` 2026-12-09, revert note) preserved unchanged.
+- Code-read evidence (read-only verification against worktree source):
+  - `VISION_REFUSAL`: `crates/llm-worker/src/lib.rs:604`; fail-closed `validate_vision_input`: `crates/llm-worker/src/lib.rs:617-621`.
+  - Tests in `crates/llm-worker/tests/vision_ingest_contract.rs`: `tiny_png_fixture_is_well_formed` :39, `mmproj_less_refusal_names_model_limitation` :58, `feature_disabled_build_refuses_images_honestly` :83 (feature-off cfg at :81), `vision_feature_compiled_gate_accepts_declared_support` :97 (`#[cfg(feature = "vision")]` at :95), `load_refuses_missing_mmproj_naming_the_projector` :109, ignored env-gated `vision_ingest_real_weights_fixture` :137 (`#[ignore]` :136, cfg at :134). No network/GPU/model download in the non-ignored tests.
+- Exact owed gate commands:
+  - `cargo test --locked -p honkbox-llm-worker`
+  - `cargo test --locked -p honkbox-llm-worker --features vision`
+  - `cargo test --locked -p honkbox-llm-worker --features vision -- --ignored` (real-weights fixture; needs `HONKBOX_EVAL_LLM_MODEL`)
+
+## Reconciliation 2026-12-18 (wave7, no gates run)
+
+NO gates, builds, tests, cargo/bun runs, or git commands were run for this edit.
+
+- Contradiction fixed: line 30 (`Outcome` block) read "Status swept done 2026-12-10 (R5)." while `Status:` is `in-progress`. Amended in place: "Status swept done 2026-12-10 (R5) [historical; superseded by the 2026-12-18 reconciliation below: `Status:` is `in-progress`]."
+- Contradiction fixed: line 80 (2026-12-18 revert note) ended with "Status stays `done` on the recorded 2026-12-09 gate runs; no new claims beyond those." while `Status:` is `in-progress`. Amended in place: old -> new "Status stays `done` on the recorded 2026-12-09 gate runs [superseded by the 2026-12-18 reconciliation below: `Status:` is `in-progress`; the recorded 2026-12-09 runs are historical, not a run on this branch]; no new claims beyond those."
+- Contradiction fixed: line 82 read "**Resolved:** 2026-12-18 registry-driven close: git issue hash unknown" while `Status:` is `in-progress`. Old -> new: "**Resolved:** 2026-12-18 registry-driven close: git issue hash unknown [superseded by the 2026-12-18 reconciliation below: `Status:` is `in-progress`, not closed]".
+- `Status: in-progress` and all three acceptance boxes are unchanged (none ticked). No gate command text, gate count, or recorded result was altered; prior dated history (`Outcome` 2026-12-08, `Verification` 2026-12-09, revert note) and the wave5 reconciliation block are preserved.
+- Owed gates (NOT run):
+  - `cargo test --locked -p honkbox-llm-worker`
+  - `cargo test --locked -p honkbox-llm-worker --features vision`
+  - `cargo test --locked -p honkbox-llm-worker --features vision -- --ignored` (real-weights fixture; needs `HONKBOX_EVAL_LLM_MODEL`)

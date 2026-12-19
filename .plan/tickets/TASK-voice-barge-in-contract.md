@@ -9,7 +9,7 @@ generation but keeps STT partials as the next-turn prefix; short backchannel
 blips do not cancel; played-audio timestamps are published for consumer AEC;
 stage-level cancel events are observable and no whole-job kill is used.
 Verification: `cargo test --locked -p honkbox-server --test voice_barge_in`;
-`cargo test --locked -p honkbox-server --test realtime_events`;
+`cargo test --locked -p honkbox-server --test realtime_envelopes`;
 `bun run codegen:check`; `bun run check`
 Links: `.tmp/research/realtime-voice-pipeline-2026-11-26.md` §§2, 4;
 `TASK-cancel-checkpoint-taxonomy.md`; `TASK-realtime-envelope-contract.md`;
@@ -57,8 +57,24 @@ written, UNVERIFIED (no build/test by operator order)
   and `aec_required: true` (consumer AEC is required; server-side echo
   removal is not provided). `BoundedEventSink` keeps the newest N events and
   counts evictions.
-- Tests written, UNRUN: `crates/server/tests/voice_barge_in.rs` (8 tests;
-  STT and TTS stages run over the landed `StubStt` / `StubTts`).
+- Tests written, UNRUN: `crates/server/tests/voice_barge_in.rs` (10 tests;
+  STT, TTS and LLM stages run over the landed `StubStt` / `StubTts` /
+  `StubLlm`).
+- Wave 5 (2026-12-18), WRITTEN BUT NOT EXECUTED (no gates ran this wave):
+  added `barge_in_cancels_in_flight_llm_stream_through_its_stage_token`
+  (`crates/server/tests/voice_barge_in.rs:198`) driving `StubLlm` over the
+  `LlmPipeline::complete_stream` seam while polling
+  `tokens().cancel_requested(VoiceStage::Llm)` and calling `abort()`, and
+  `barge_in_records_decision_then_llm_cancellation_in_order`
+  (`crates/server/tests/voice_barge_in.rs:253`) pinning decision-before-
+  cancellation seq/field ordering. Test harness doc/import updated at
+  `crates/server/tests/voice_barge_in.rs:4-7,18`. No production code changed
+  (`crates/server/src/voice_barge_in.rs` unchanged; the existing
+  `llm_started` / `tokens` / `on_user_speech` / `BoundedEventSink` surface
+  already carries the LLM stage). Verification target corrected from the
+  nonexistent `--test realtime_events` to `--test realtime_envelopes`
+  (verified by listing `crates/server/tests/`: `realtime_envelopes.rs`
+  exists, no `realtime_events.rs`).
 
 Finalization commands:
 
@@ -70,14 +86,33 @@ Known risks / gaps:
 
 - No realtime transport exists yet (`TASK-realtime-envelope-contract` is
   still proposed), so this is a shadow harness: the module is declared in
-  `main.rs` under `allow(dead_code)` like `prompt_layout.rs`, and the
-  `--test realtime_events` target named in Verification does not exist.
-- The LLM stage is exercised through its cancel token only; the landed
-  `StubLlm` body is not driven by the contract test.
+  `main.rs` under `allow(dead_code)` like `prompt_layout.rs`. Verification
+  now names the existing `realtime_envelopes` target
+  (`crates/server/tests/realtime_envelopes.rs`).
+- The LLM stage now drives the landed `StubLlm` `complete_stream` seam by
+  polling the stage token and calling `LlmPipeline::abort`
+  (`crates/server/tests/voice_barge_in.rs:198`); the test is written but
+  NOT executed, and only the `StubLlm` path is covered (no real model).
 - `packages/web-ui/src/gen/` untouched (codegen owed at finalization).
 
 git issue: 2241053
 
+
+## Verified 2026-12-18 (wave5 reviewer gates)
+
+- `cargo test --locked -p honkbox-server --test voice_barge_in` EXIT 0 with
+  `CARGO_TARGET_DIR=/tmp/honkbox/cargo`: `running 10 tests`,
+  `test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`.
+  Both new tests pass
+  (`barge_in_cancels_in_flight_llm_stream_through_its_stage_token ... ok`,
+  `barge_in_records_decision_then_llm_cancellation_in_order ... ok`), together
+  with the eight pre-existing barge-in tests. `cargo fmt --all -- --check`
+  EXIT 0 after rewrapping a new `assert!` in
+  `crates/server/tests/voice_barge_in.rs`: `.tmp/intercom/gate-wave5-d.log`,
+  `.tmp/intercom/gate-wave5-a.log`.
+- Still owed: `cargo test --locked -p honkbox-server --test realtime_envelopes`,
+  `bun run codegen:check`, `bun run check`,
+  `cargo clippy --workspace --all-targets -- -D warnings`.
 ## Verified (2026-12-19)
 
 Closeout lane `wave5-closeout-2026-12-19` (dev checkout, master `c9a8da0b`). Gates run from the repo root; cargo with `CARGO_TARGET_DIR=/tmp/honkbox/cargo` and `--locked`.

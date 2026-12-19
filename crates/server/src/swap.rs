@@ -1032,7 +1032,8 @@ pub fn advice_from(ttl_seconds: Option<u64>, keep_alive: KeepAlive) -> KeepAlive
 
 /// Clamp an over-cap `keep_alive` duration to `[swap] max_ttl_secs` with a
 /// warning (never a 400), preserving pin/unload/absent advice unchanged.
-#[allow(dead_code)] // advice clamp consumed by the chat/embedding routes
+#[allow(dead_code)]
+// used by the chat/embedding routes; standalone test harnesses compile swap.rs without the routes module
 #[must_use]
 pub fn clamp_keep_alive(max: Duration, advice: KeepAlive) -> KeepAlive {
     let KeepAlive::Seconds(secs) = advice else {

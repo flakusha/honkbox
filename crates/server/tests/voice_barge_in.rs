@@ -1,8 +1,9 @@
 //! `TASK-voice-barge-in-contract`: sustained user speech during TTS
 //! playback cancels the TTS and LLM stages by name and keeps the STT
 //! partials; short backchannel blips cancel nothing; played-audio
-//! timestamps are published for consumer AEC. STT and TTS stages run over
-//! the landed stub pipelines; the LLM stage is its cancel token. No mic,
+//! timestamps are published for consumer AEC. STT, TTS and LLM stages run
+//! over the landed stub pipelines; each stage runner polls its own
+//! `StageTokens` flag (the LLM stream also aborts its `StubLlm`). No mic,
 //! speaker, model, GPU, fixed port, or process-global cancel state.
 
 #[path = "../src/voice_barge_in.rs"]
@@ -14,6 +15,7 @@ use honkbox_api_types::{
 use honkbox_audio_worker::{
     SttPipeline, StubStt, StubTts, SynthesizeRequest, TranscribeRequest, TtsPipeline,
 };
+use honkbox_llm_worker::{ChatMessage, ChatRequest, LlmPipeline, StubLlm};
 use voice_barge_in::{
     BoundedEventSink, DEFAULT_MIN_SPEECH_MS, DEFAULT_SINK_CAPACITY, Playback, VoiceTurn,
 };
@@ -190,6 +192,86 @@ fn speech_before_playback_cancels_only_the_llm_and_tts_never_starts() {
     assert_eq!(turn.playback(), Playback::Idle);
     assert!(!turn.on_chunk_played(0, 500, 0, &sink));
     assert_eq!(events_of(&sink, VoiceEventType::PlayedAudio).len(), 0);
+}
+
+#[test]
+fn barge_in_cancels_in_flight_llm_stream_through_its_stage_token() {
+    let sink = BoundedEventSink::new(DEFAULT_SINK_CAPACITY);
+    let mut turn = VoiceTurn::new(DEFAULT_MIN_SPEECH_MS);
+    listen(&mut turn, 1600);
+    assert!(turn.llm_started());
+
+    let request = ChatRequest {
+        messages: vec![ChatMessage {
+            content: "hello".to_owned(),
+            ..ChatMessage::default()
+        }],
+        ..ChatRequest::default()
+    };
+    let stub = StubLlm::default();
+    let full = stub.complete(&request).expect("stub completion");
+    let mut accepted: Vec<String> = Vec::new();
+    let mut cancel_observed = false;
+    // The LLM stage runner polls its own stage token between streamed
+    // pieces and aborts the pipeline when the token is marked, the same
+    // way `speak` polls the TTS token between played chunks.
+    let streamed = stub
+        .complete_stream(&request, &mut |piece| {
+            if turn.tokens().cancel_requested(VoiceStage::Llm) {
+                cancel_observed = true;
+                stub.abort();
+                return;
+            }
+            accepted.push(piece.to_owned());
+            if accepted.len() == 1 {
+                assert_eq!(turn.on_user_speech(400, &sink), BargeInVerdict::CancelLlm);
+            }
+        })
+        .expect("stub stream");
+
+    assert!(
+        cancel_observed,
+        "the in-flight LLM stage must observe the barge-in cancel token"
+    );
+    assert_eq!(accepted.len(), 1);
+    assert!(
+        streamed.tokens < full.tokens && streamed.text.len() < full.text.len(),
+        "the aborted stub stream must stop before the full reply"
+    );
+    assert!(turn.tokens().cancel_requested(VoiceStage::Llm));
+    assert!(!turn.tokens().cancel_requested(VoiceStage::Tts));
+    assert!(!turn.tokens().cancel_requested(VoiceStage::Stt));
+    assert_eq!(turn.playback(), Playback::Idle);
+    assert_eq!(turn.barge_ins(), 1);
+    // STT partials remain the next-turn prefix and no stage restarts.
+    assert_eq!(turn.stt_prefix(), "stub transcription");
+    assert!(!turn.llm_started());
+    assert!(!turn.tts_started());
+}
+
+#[test]
+fn barge_in_records_decision_then_llm_cancellation_in_order() {
+    let sink = BoundedEventSink::new(DEFAULT_SINK_CAPACITY);
+    let mut turn = VoiceTurn::new(DEFAULT_MIN_SPEECH_MS);
+    assert!(turn.llm_started());
+
+    assert_eq!(turn.on_user_speech(300, &sink), BargeInVerdict::CancelLlm);
+    let events = sink.snapshot();
+    assert_eq!(events.len(), 2);
+    // Decision first, then one cancellation per affected stage: LLM only.
+    assert_eq!(events[0].seq, 1);
+    assert_eq!(events[0].event, VoiceEventType::BargeInDecision);
+    assert_eq!(events[0].speech_ms, Some(300));
+    assert_eq!(events[0].verdict, Some(BargeInVerdict::CancelLlm));
+    assert_eq!(events[0].stage, None);
+    assert_eq!(events[0].reason, None);
+    assert_eq!(events[1].seq, 2);
+    assert_eq!(events[1].event, VoiceEventType::StageCancelled);
+    assert_eq!(events[1].stage, Some(VoiceStage::Llm));
+    assert_eq!(events[1].reason, Some(StageCancelReason::BargeIn));
+    assert_eq!(events[1].speech_ms, None);
+    assert_eq!(events[1].verdict, None);
+    assert_eq!(sink.dropped(), 0);
 }
 
 #[test]
