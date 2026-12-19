@@ -13,8 +13,8 @@
 //! overcount. Promote the already-transitive `unicode-width` only if
 //! real libraries misalign.
 
-// size-allow: 560 - one cohesive renderer (width probe, bands,
-// card/compact/full/wide layouts); its width helpers have no other caller.
+// size-allow: 890 - one cohesive renderer (width probe, bands,
+// card/compact/full/wide/show layouts + summary counts); helpers have no other caller.
 
 use std::io::IsTerminal;
 
@@ -46,6 +46,53 @@ pub(crate) struct TableRow {
     pub path: String,
 }
 
+/// One configured scan root, for the WIDE roots line and the
+/// empty-dir block (terminal plan §4.1/§4.4): `path: None` = kind not
+/// configured, `missing` = configured dir absent on disk.
+pub(crate) struct RootInfo {
+    pub label: String,
+    pub path: Option<String>,
+    pub missing: bool,
+}
+
+/// Single-model detail values (`models show <slug>`, plan §4.2),
+/// pre-formatted by the caller; `None` lines are omitted, never guessed.
+pub(crate) struct ShowDetail {
+    pub name: String,
+    pub support_state: crate::support::SupportState,
+    pub support_measured: bool,
+    pub support_reason: Option<String>,
+    pub kind: String,
+    pub arch: Option<String>,
+    pub quant: Option<String>,
+    pub size: String,
+    pub fit: Option<String>,
+    pub backend: Option<String>,
+    pub context: Option<String>,
+    pub tensors: Option<String>,
+    pub geometry: Option<String>,
+    pub components: Option<String>,
+    pub path: String,
+    pub checksum: String,
+    pub sha256: Option<String>,
+    pub siblings: Option<String>,
+}
+
+/// Wire label for a verdict state (sibling plan §4.1 strings, 1:1).
+pub(crate) fn state_label(state: crate::support::SupportState) -> &'static str {
+    use crate::support::SupportState;
+    match state {
+        SupportState::Supported => "supported",
+        SupportState::UnsupportedArch => "unsupported_arch",
+        SupportState::UnsupportedQuant => "unsupported_quant",
+        SupportState::UnsupportedKind => "unsupported_kind",
+        SupportState::UnknownArch => "unknown_arch",
+        SupportState::UnknownQuant => "unknown_quant",
+        SupportState::StubOnly => "stub_only",
+        SupportState::NotApplicable => "not_applicable",
+    }
+}
+
 /// Glyph/color selection: ASCII plain text vs unicode TTY.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Mode {
@@ -68,8 +115,13 @@ impl Mode {
     /// Plain sign glyph for a row (terminal plan §2.2); `measured` never
     /// changes the glyph, only the paint in [`Self::sign_cell`].
     fn sign_glyph(&self, row: &TableRow) -> &str {
+        self.glyph_for(row.support_state)
+    }
+
+    /// Plain glyph for a bare state (show-view header).
+    fn glyph_for(&self, support_state: crate::support::SupportState) -> &str {
         use crate::support::SupportState;
-        match row.support_state {
+        match support_state {
             SupportState::Supported => {
                 if self.ascii {
                     "+"
@@ -95,12 +147,20 @@ impl Mode {
     /// SGR color code for the sign (`"32"` proven, `"31"` refused, `"2"`
     /// dim), or `""` for plain. Applied only in color mode.
     fn sign_paint(&self, row: &TableRow) -> &'static str {
+        self.paint_for(row.support_state, row.support_measured)
+    }
+
+    fn paint_for(
+        &self,
+        support_state: crate::support::SupportState,
+        measured: bool,
+    ) -> &'static str {
         use crate::support::SupportState;
         if !self.color {
             return "";
         }
-        match row.support_state {
-            SupportState::Supported if row.support_measured => "32",
+        match support_state {
+            SupportState::Supported if measured => "32",
             SupportState::Supported => "",
             SupportState::UnsupportedArch
             | SupportState::UnsupportedQuant
@@ -383,6 +443,16 @@ fn field(value: &Option<String>, mode: &Mode) -> String {
 /// `width`. Every line is ≤ `width` display columns; the P0 columns
 /// (sign, name, size) are present at every width and never cut.
 pub(crate) fn render_list(rows: &[TableRow], width: u16, mode: &Mode, total: &str) -> String {
+    render_list_with_roots(rows, width, mode, total, &[])
+}
+
+pub(crate) fn render_list_with_roots(
+    rows: &[TableRow],
+    width: u16,
+    mode: &Mode,
+    total: &str,
+    roots: &[RootInfo],
+) -> String {
     let width = usize::from(width.clamp(20, 1000));
     let mut sorted: Vec<&TableRow> = rows.iter().collect();
     sorted.sort_by(|a, b| {
@@ -392,10 +462,28 @@ pub(crate) fn render_list(rows: &[TableRow], width: u16, mode: &Mode, total: &st
     });
     let mut ellipsized = false;
     let mut lines: Vec<String> = Vec::new();
-    let header = format!("honkbox models {} {} found", mode.dash(), sorted.len());
-    let (header, cut) = ellipsize_mid(&header, width, mode);
-    ellipsized |= cut;
-    lines.push(header);
+    let band = band_for(width as u16);
+    if sorted.is_empty() {
+        return render_empty(width, mode, roots);
+    }
+    let counts = support_counts(&sorted);
+    match band {
+        Band::Wide | Band::Full => {
+            let header = counts_line(sorted.len(), &counts, total, mode);
+            let (header, cut) = ellipsize_mid(&header, width, mode);
+            ellipsized |= cut;
+            lines.push(header);
+            if band == Band::Wide && !roots.is_empty() {
+                lines.push(ellipsize_mid(&roots_line(roots, mode), width, mode).0);
+            }
+        }
+        Band::Compact | Band::Card => {
+            let header = format!("honkbox models {} {} found", mode.dash(), sorted.len());
+            let (header, cut) = ellipsize_mid(&header, width, mode);
+            ellipsized |= cut;
+            lines.push(header);
+        }
+    }
     match band_for(width as u16) {
         Band::Card => {
             for row in &sorted {
@@ -433,13 +521,253 @@ pub(crate) fn render_list(rows: &[TableRow], width: u16, mode: &Mode, total: &st
             }
         }
     }
-    let footer = format!("{} models {} {} total", sorted.len(), mode.dot(), sanitize(total));
+    let footer = footer_line(&sorted, &counts, total, band, mode);
     let (footer, cut) = ellipsize_mid(&footer, width, mode);
     ellipsized |= cut;
     lines.push(footer);
     if ellipsized {
-        let note = format!("names ellipsized {} full names via --json", mode.dash());
+        let note = format!(
+            "names ellipsized {} full names: honkbox models show <slug>",
+            mode.dash()
+        );
         lines.push(ellipsize_mid(&note, width, mode).0);
+    }
+    lines.join("\n")
+}
+
+#[derive(Default)]
+struct Counts {
+    supported: usize,
+    unsupported: usize,
+    unknown: usize,
+    stub: usize,
+    component: usize,
+}
+
+fn support_counts(rows: &[&TableRow]) -> Counts {
+    use crate::support::SupportState;
+    let mut counts = Counts::default();
+    for row in rows {
+        match row.support_state {
+            SupportState::Supported => counts.supported += 1,
+            SupportState::UnsupportedArch
+            | SupportState::UnsupportedQuant
+            | SupportState::UnsupportedKind => counts.unsupported += 1,
+            SupportState::UnknownArch | SupportState::UnknownQuant => counts.unknown += 1,
+            SupportState::StubOnly => counts.stub += 1,
+            SupportState::NotApplicable => counts.component += 1,
+        }
+    }
+    counts
+}
+
+/// Nonzero support buckets, plan §4.5 order.
+fn count_segments(counts: &Counts) -> Vec<String> {
+    let mut segs = Vec::new();
+    for (n, label) in [
+        (counts.supported, "supported"),
+        (counts.unsupported, "unsupported"),
+        (counts.unknown, "unknown"),
+        (counts.stub, "stub"),
+        (counts.component, "component"),
+    ] {
+        if n > 0 {
+            segs.push(format!("{n} {label}"));
+        }
+    }
+    segs
+}
+
+/// Per-kind totals in kind-rank order (rows arrive sorted).
+fn by_kind_segments(rows: &[&TableRow]) -> Vec<String> {
+    let mut segs = Vec::new();
+    let mut start = 0;
+    while start < rows.len() {
+        let mut end = start + 1;
+        while end < rows.len() && rows[end].kind == rows[start].kind {
+            end += 1;
+        }
+        segs.push(format!("{} {}", end - start, sanitize(&rows[start].kind)));
+        start = end;
+    }
+    segs
+}
+
+fn counts_line(n: usize, counts: &Counts, total: &str, mode: &Mode) -> String {
+    let mut parts = vec![format!("honkbox models {} {} found", mode.dash(), n)];
+    parts.extend(count_segments(counts));
+    parts.push(format!("{} total", sanitize(total)));
+    parts.join(&format!(" {} ", mode.dot()))
+}
+
+fn roots_line(roots: &[RootInfo], mode: &Mode) -> String {
+    let segs: Vec<String> = roots
+        .iter()
+        .map(|root| {
+            let path = root
+                .path
+                .as_deref()
+                .map_or_else(|| mode.dash().to_owned(), sanitize);
+            format!("{}={path}", sanitize(&root.label))
+        })
+        .collect();
+    format!("roots: {}", segs.join(" "))
+}
+
+/// Duplicate-quant hint (plan §4.5): same arch + same slug tail with the
+/// quant token stripped, at >=2 distinct quants; ambiguous strips omit.
+fn duplicate_hint(rows: &[&TableRow]) -> Option<String> {
+    let mut groups: Vec<(String, String, Vec<&TableRow>)> = Vec::new();
+    for row in rows {
+        let (Some(arch), Some(quant)) = (&row.arch, &row.quant) else {
+            continue;
+        };
+        let tail = tail_name(&row.name).to_ascii_lowercase();
+        let needle = quant.to_ascii_lowercase();
+        let Some(pos) = tail.find(&needle) else {
+            continue;
+        };
+        let before_ok = pos == 0 || matches!(tail.as_bytes()[pos - 1], b'-' | b'_' | b'/');
+        let after = pos + needle.len();
+        let after_ok = after == tail.len()
+            || matches!(tail.as_bytes()[after], b'-' | b'_' | b'.' | b'/');
+        if !before_ok || !after_ok {
+            continue;
+        }
+        let mut base = format!("{}{}", &tail[..pos], &tail[after..])
+            .trim_matches(|c| c == '-' || c == '_')
+            .to_owned();
+        for ext in [".gguf", ".safetensors"] {
+            if let Some(stripped) = base.strip_suffix(ext) {
+                base = stripped.to_owned();
+            }
+        }
+        if base.is_empty() {
+            continue;
+        }
+        match groups.iter_mut().find(|(a, b, _)| a == arch && b == &base) {
+            Some((_, _, members)) => members.push(row),
+            None => groups.push((arch.clone(), base, vec![row])),
+        }
+    }
+    for (_, base, members) in &groups {
+        let mut quants: Vec<&str> = Vec::new();
+        for member in members {
+            let quant = member.quant.as_deref().unwrap_or_default();
+            if !quants.contains(&quant) {
+                quants.push(quant);
+            }
+        }
+        if members.len() >= 2 && quants.len() >= 2 {
+            let example = sanitize(tail_name(&members[0].name));
+            return Some(format!(
+                "quants of {base}: {} (show {example} for detail)",
+                quants.join(" ")
+            ));
+        }
+    }
+    None
+}
+
+fn footer_line(
+    rows: &[&TableRow],
+    counts: &Counts,
+    total: &str,
+    band: Band,
+    mode: &Mode,
+) -> String {
+    let mut parts = vec![format!("{} models", rows.len()), sanitize(total)];
+    match band {
+        Band::Card => parts.push("total".to_owned()),
+        Band::Compact => parts.extend(count_segments(counts)),
+        Band::Full => parts.extend(by_kind_segments(rows)),
+        Band::Wide => {
+            if let Some(hint) = duplicate_hint(rows) {
+                parts.push(sanitize(&hint));
+            } else {
+                parts.extend(by_kind_segments(rows));
+            }
+        }
+    }
+    parts.join(&format!(" {} ", mode.dot()))
+}
+
+/// Empty scan (plan §4.4): roots exist vs missing vs not configured,
+/// from config dirs the caller already loaded.
+fn render_empty(width: usize, mode: &Mode, roots: &[RootInfo]) -> String {
+    let mut lines = vec![ellipsize_mid(
+        &format!("honkbox models {} 0 found", mode.dash()),
+        width,
+        mode,
+    )
+    .0];
+    lines.push(ellipsize_mid("no model files under configured roots:", width, mode).0);
+    for root in roots {
+        let (path, suffix) = match &root.path {
+            Some(p) if root.missing => (sanitize(p), "(missing)"),
+            Some(p) => (sanitize(p), "(empty)"),
+            None => (mode.dash().to_owned(), "(not configured)"),
+        };
+        let line = format!("{} {} {}", pad_end(&sanitize(&root.label), 5), path, suffix);
+        lines.extend(wrap_text(&line, width, "  ", "  "));
+    }
+    lines.extend(wrap_text(
+        "hint: drop .gguf/.safetensors files there, or check [models] dirs",
+        width,
+        "",
+        "  ",
+    ));
+    lines.join("\n")
+}
+
+/// Single-model detail view (plan §4.2/§4.3): label:value lines;
+/// values wrap (never ellipsize) so no field is cut at any width.
+pub(crate) fn render_show(detail: &ShowDetail, width: u16, mode: &Mode) -> String {
+    let width = usize::from(width.clamp(20, 1000));
+    let mut lines: Vec<String> = Vec::new();
+    let glyph = mode.glyph_for(detail.support_state);
+    let head = format!("{} {}", glyph, sanitize(&detail.name));
+    let mut head_lines = wrap_text(&head, width, "", "  ");
+    let paint = mode.paint_for(detail.support_state, detail.support_measured);
+    if !paint.is_empty() {
+        if let Some(first) = head_lines.first_mut() {
+            if let Some(stripped) = first.strip_prefix(glyph) {
+                *first = format!("\x1b[{paint}m{glyph}\x1b[0m{stripped}");
+            }
+        }
+    }
+    lines.extend(head_lines);
+    let mut fields: Vec<(&str, String)> = vec![
+        ("kind", sanitize(&detail.kind)),
+        ("arch", field(&detail.arch, mode)),
+        ("quant", field(&detail.quant, mode)),
+        ("size", sanitize(&detail.size)),
+        ("fit@8GiB", field(&detail.fit, mode)),
+        ("backend", field(&detail.backend, mode)),
+        ("support", field(&detail.support, mode)),
+    ];
+    for (label, value) in [
+        ("context", &detail.context),
+        ("tensors", &detail.tensors),
+        ("geometry", &detail.geometry),
+        ("components", &detail.components),
+    ] {
+        if let Some(value) = value {
+            fields.push((label, sanitize(value)));
+        }
+    }
+    fields.push(("path", sanitize(&detail.path)));
+    fields.push(("checksum", sanitize(&detail.checksum)));
+    if let Some(value) = &detail.sha256 {
+        fields.push(("sha256", sanitize(value)));
+    }
+    if let Some(value) = &detail.siblings {
+        fields.push(("siblings", sanitize(value)));
+    }
+    let cont = " ".repeat(13);
+    for (label, value) in &fields {
+        let prefix = format!("  {}", pad_end(label, 11));
+        lines.extend(wrap_text(value, width, &prefix, &cont));
     }
     lines.join("\n")
 }

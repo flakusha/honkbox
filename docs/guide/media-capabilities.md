@@ -111,23 +111,41 @@ A build without `llm-vision` reports no image input for any row. Treat audio
 input for these families as unavailable through honkbox until a real-model
 smoke records it; the `/v1/audio/*` routes are separate STT/TTS surfaces.
 
-## Context and KV-cache guidance
 
-`honkbox models show` prints a `KV GUIDANCE (24G / 12G)` column. Each tier
-reports a context bound and a KV cache element type that fit that VRAM
-envelope, or `none` when the weights leave no room or the header lacks the
-geometry needed for an estimate. The estimate uses layer count, KV heads and
-KV dimensions from the model header, reserves room for runtime buffers, and
-prefers higher fidelity only when the model's native context still fits.
+## Model discovery output and context guidance
 
-This is advice, not enforcement: honkbox never silently truncates a
-request's context or changes its KV type. The server applies exactly the
-KV quant type it was configured with, and a request outside the advertised
-capability is refused by name. For large-context models on a 24 GB card, a
-quantized KV type with a smaller context often fits where `f16` at the
-native context does not; the printed bound is the largest honest one for
-the chosen type. The 12 GB tier is useful for the small models; for a large
-model it normally reports `none`.
+`honkbox models show` lists discovered models in a width-adaptive table.
+The output probes `--width`, then `COLUMNS`, then the terminal size, then
+falls back to 100 columns, and picks a layout band from the result: stacked
+cards below 60 columns, grouped compact rows at 60-99, and full rows at
+100+ (the absolute path only appears at 160+). Every layout keeps the
+support sign, name and size visible; wider layouts add, in order, the
+classified kind, architecture, quant, fit and serving backend. Unknown
+values render as a dash rather than a guess. Piped (non-terminal) output
+is plain ASCII with no color escapes. A summary header (100+ columns) and
+footer (every width) report totals by kind and support state, plus the
+configured scan roots on wide terminals; an empty scan lists each root as
+empty, missing, or not configured.
+
+`honkbox models show <slug>` prints one model's detail view instead of
+the list: classified kind, raw architecture and canonical family, quant,
+size, `fit@8GiB` band, serving backend and support verdict (state, reason,
+and whether it is measured; currently always unmeasured, so plausible is
+never dressed up as proven), training context and tensor count when the
+header carries them, split-GGUF parts, the absolute path, checksum state
+from the sidecar (`verified` / `mismatch` / `unknown`), and same-arch
+siblings. An unknown slug exits 1. With `--json`, a slug prints that one
+catalog entry object; without a slug `--json` is unchanged (the
+`GET /v1/models` catalog).
+
+The list no longer prints the old `KV GUIDANCE (24G / 12G)` column. Fit is
+now reported against a fixed 8 GiB budget (`fit@8GiB` in the list, the
+detail view, and card lines), comparable across machines; the detail view
+also surfaces the fit analysis' recommended context when one is derived
+from the header geometry. This is advice, not enforcement: honkbox never
+silently truncates a request's context or changes its KV type. The server
+applies exactly the KV quant type it was configured with, and a request
+outside the advertised capability is refused by name.
 
 ## Recognition, OCR, transcription, and rerank
 

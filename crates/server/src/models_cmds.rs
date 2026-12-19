@@ -10,6 +10,7 @@ use super::*;
 pub(crate) fn models_show(
     config: Option<PathBuf>,
     data_dir: Option<PathBuf>,
+    slug: Option<String>,
     json: bool,
     width: Option<u16>,
 ) {
@@ -26,6 +27,7 @@ pub(crate) fn models_show(
         tts_dirs: cfg.tts_dirs,
         ocr_dirs: cfg.ocr_dirs,
     };
+    let root_infos = root_infos(&roots);
     if json {
         let mut found = honkbox_registry::scan_roots(&roots);
         found.sort_by(|a, b| a.slug.cmp(&b.slug));
@@ -33,19 +35,48 @@ pub(crate) fn models_show(
         // the operator bindings applied (REQ-2); a binding conflict is the
         // same hard error the server exits on.
         let bindings = or_exit(routes::bind_entries(&cfg.entries, &found));
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&routes::build_catalog(&found, &bindings))
-                .expect("serialize models")
-        );
+        if let Some(slug) = &slug {
+            // Unknown slug: same loud exit-1 as `resolve_model`; known slug
+            // prints the single catalog entry object (no list envelope).
+            resolve_model(&found, slug);
+            let one: Vec<honkbox_registry::FoundModel> =
+                found.into_iter().filter(|m| &m.slug == slug).collect();
+            let catalog = routes::build_catalog(&one, &bindings);
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&catalog.data[0]).expect("serialize models")
+            );
+        } else {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&routes::build_catalog(&found, &bindings))
+                    .expect("serialize models")
+            );
+        }
     } else {
         let entries = honkbox_registry::catalog(&roots);
-        let rows: Vec<crate::models_table::TableRow> =
-            entries.iter().map(table_row).collect();
-        let total = human_size(entries.iter().map(|entry| entry.bytes).sum());
         let mode = crate::models_table::detect_mode();
         let width = crate::models_table::probe_width(width);
-        println!("{}", crate::models_table::render_list(&rows, width, &mode, &total));
+        if let Some(slug) = &slug {
+            let entry = entry_by_slug(&entries, slug).unwrap_or_else(|| {
+                eprintln!("error: unknown model {slug:?}; see `honkbox models show`");
+                std::process::exit(1);
+            });
+            println!(
+                "{}",
+                crate::models_table::render_show(&show_detail(entry, &entries), width, &mode)
+            );
+        } else {
+            let rows: Vec<crate::models_table::TableRow> =
+                entries.iter().map(table_row).collect();
+            let total = human_size(entries.iter().map(|entry| entry.bytes).sum());
+            println!(
+                "{}",
+                crate::models_table::render_list_with_roots(
+                    &rows, width, &mode, &total, &root_infos
+                )
+            );
+        }
     }
 }
 
@@ -91,6 +122,10 @@ fn kind_label(kind: honkbox_registry::ModelKind) -> String {
 /// machines; the budget is stated in the table as `fit@8GiB`).
 /// `None` when the analysis cannot assert a band.
 fn fit_label(entry: &honkbox_registry::CatalogEntry) -> Option<String> {
+    fit_band(&fit_report(entry))
+}
+
+fn fit_report(entry: &honkbox_registry::CatalogEntry) -> honkbox_registry::FitReport {
     let profile = honkbox_registry::MachineProfile {
         total_ram_bytes: None,
         available_ram_bytes: None,
@@ -100,16 +135,223 @@ fn fit_label(entry: &honkbox_registry::CatalogEntry) -> Option<String> {
         accelerator: honkbox_registry::AcceleratorKind::Vulkan,
         unified_memory: false,
     };
-    let report = honkbox_registry::analyze_fit(
+    honkbox_registry::analyze_fit(
         &profile,
         &honkbox_registry::ModelFitInput::from_catalog_entry(entry),
-    );
+    )
+}
+
+fn fit_band(report: &honkbox_registry::FitReport) -> Option<String> {
     match report.fit_level {
         honkbox_registry::FitLevel::Perfect => Some("Perfect".to_owned()),
         honkbox_registry::FitLevel::Good => Some("Good".to_owned()),
         honkbox_registry::FitLevel::Marginal => Some("Marginal".to_owned()),
         honkbox_registry::FitLevel::TooTight => Some("TooTight".to_owned()),
         honkbox_registry::FitLevel::Unknown => None,
+    }
+}
+
+/// Exact-slug lookup for the single-model show view; `None` = unknown slug
+/// (caller exits 1, mirroring `resolve_model`).
+fn entry_by_slug<'a>(
+    entries: &'a [honkbox_registry::CatalogEntry],
+    slug: &str,
+) -> Option<&'a honkbox_registry::CatalogEntry> {
+    entries.iter().find(|entry| entry.slug == slug)
+}
+
+/// Configured roots as printable lines, for the WIDE roots line and the
+/// empty-dir block (existence from the dirs config already loaded).
+fn root_infos(roots: &honkbox_registry::ModelRoots) -> Vec<crate::models_table::RootInfo> {
+    let mut out = Vec::new();
+    for (label, dirs) in [
+        ("llm", &roots.llm_dirs),
+        ("comfy", &roots.comfyui_dirs),
+        ("stt", &roots.stt_dirs),
+        ("tts", &roots.tts_dirs),
+        ("ocr", &roots.ocr_dirs),
+    ] {
+        if dirs.is_empty() {
+            out.push(crate::models_table::RootInfo {
+                label: label.to_owned(),
+                path: None,
+                missing: false,
+            });
+        } else {
+            for dir in dirs {
+                out.push(crate::models_table::RootInfo {
+                    label: label.to_owned(),
+                    path: Some(dir.display().to_string()),
+                    missing: !dir.is_dir(),
+                });
+            }
+        }
+    }
+    out
+}
+
+/// Same-arch siblings (other quants of this model) for the show view;
+/// `None` when the arch is unknown or no sibling shares it.
+fn siblings(
+    entry: &honkbox_registry::CatalogEntry,
+    entries: &[honkbox_registry::CatalogEntry],
+) -> Option<String> {
+    fn arch_of(entry: &honkbox_registry::CatalogEntry) -> Option<String> {
+        entry.metadata.as_ref().and_then(|meta| {
+            meta.family_id()
+                .map(str::to_owned)
+                .or_else(|| meta.arch_raw().map(str::to_owned))
+        })
+    }
+    let arch = arch_of(entry)?;
+    let mut sibs: Vec<String> = Vec::new();
+    for other in entries {
+        if other.slug == entry.slug || arch_of(other).as_deref() != Some(arch.as_str()) {
+            continue;
+        }
+        let tail = other.slug.rsplit('/').next().unwrap_or(&other.slug);
+        let quant = other
+            .metadata
+            .as_ref()
+            .and_then(honkbox_registry::ModelFileMetadata::quant_label)
+            .unwrap_or_else(|| "unknown".to_owned());
+        sibs.push(format!("{tail} ({quant}, {})", human_size(other.bytes)));
+    }
+    if sibs.is_empty() {
+        return None;
+    }
+    sibs.sort();
+    let shown = sibs.iter().take(3).cloned().collect::<Vec<_>>().join("; ");
+    let more = if sibs.len() > 3 {
+        format!("; +{} more", sibs.len() - 3)
+    } else {
+        String::new()
+    };
+    Some(format!("{shown}{more} \u{2014} same arch, other quants"))
+}
+
+/// Catalog entry -> single-model detail values (show plan §4.2): raw arch
+/// plus canonical family when known, header quant (+ `file_type`), fit at
+/// 8 GiB with the analysis' context recommendation when it gives one
+/// (the removed 24G/12G `kv_hint` tiers are not resurrected), checksum
+/// state + sidecar digest when cheaply available, split parts.
+fn show_detail(
+    entry: &honkbox_registry::CatalogEntry,
+    entries: &[honkbox_registry::CatalogEntry],
+) -> crate::models_table::ShowDetail {
+    use honkbox_registry::ModelFileMetadata;
+    let verdict = crate::support::verdict_for(entry);
+    let arch = entry.metadata.as_ref().and_then(|meta| {
+        match (meta.arch_raw(), meta.family_id()) {
+            (Some(raw), Some(family)) if raw != family => {
+                Some(format!("{raw} (family {family})"))
+            }
+            (Some(raw), _) => Some(raw.to_owned()),
+            (_, Some(family)) => Some(family.to_owned()),
+            _ => None,
+        }
+    });
+    let quant = entry.metadata.as_ref().and_then(|meta| {
+        meta.quant_label().map(|label| match meta {
+            ModelFileMetadata::Gguf(gguf) => match gguf.file_type {
+                Some(file_type) => format!("{label} (file_type {file_type})"),
+                None => label,
+            },
+            ModelFileMetadata::Safetensors(_) => label,
+        })
+    });
+    let (context, tensors, geometry) = match &entry.metadata {
+        Some(ModelFileMetadata::Gguf(gguf)) => {
+            let geometry = gguf.geometry.as_ref().and_then(|g| {
+                let mut parts: Vec<String> = Vec::new();
+                if let Some(v) = g.embedding_length {
+                    parts.push(format!("emb={v}"));
+                }
+                if let Some(v) = g.head_count {
+                    parts.push(format!("heads={v}"));
+                }
+                if let Some(v) = g.head_count_kv {
+                    parts.push(format!("kv_heads={v}"));
+                }
+                if let Some(v) = g.key_length {
+                    parts.push(format!("k={v}"));
+                }
+                if let Some(v) = g.value_length {
+                    parts.push(format!("v={v}"));
+                }
+                (!parts.is_empty()).then(|| parts.join(", "))
+            });
+            (
+                gguf.context_length.map(|n| format!("{n} (trained)")),
+                Some(gguf.tensor_count.to_string()),
+                geometry,
+            )
+        }
+        Some(ModelFileMetadata::Safetensors(st)) => {
+            (None, Some(st.tensor_count.to_string()), None)
+        }
+        None => (None, None, None),
+    };
+    let report = fit_report(entry);
+    let fit = fit_band(&report).map(|band| match report.recommended_context {
+        Some(ctx) => format!("{band} (try ctx<={ctx})"),
+        None => band,
+    });
+    let measured = if verdict.measured {
+        "measured"
+    } else {
+        "unmeasured"
+    };
+    let support = match verdict.reason {
+        Some(reason) => format!(
+            "{} \u{00b7} {reason} \u{00b7} {measured}",
+            crate::models_table::state_label(verdict.state)
+        ),
+        None => format!(
+            "{} \u{00b7} {measured}",
+            crate::models_table::state_label(verdict.state)
+        ),
+    };
+    let components = (!entry.components.is_empty()).then(|| {
+        let parts: Vec<String> = entry
+            .components
+            .iter()
+            .map(|part| {
+                let tail = part.slug.rsplit('/').next().unwrap_or(&part.slug);
+                format!("{} {tail} ({})", part.part_index, human_size(part.bytes))
+            })
+            .collect();
+        format!("{} parts: {}", parts.len(), parts.join("; "))
+    });
+    let sha256 = entry.sha256().map(|digest| {
+        let prefix: String = digest.chars().take(12).collect();
+        if digest.chars().count() > 12 {
+            format!("{prefix}\u{2026}")
+        } else {
+            prefix
+        }
+    });
+    crate::models_table::ShowDetail {
+        name: entry.slug.clone(),
+        support_state: verdict.state,
+        support_measured: verdict.measured,
+        support_reason: verdict.reason.map(str::to_owned),
+        kind: kind_label(entry.kind),
+        arch,
+        quant,
+        size: format!("{} ({} bytes)", human_size(entry.bytes), entry.bytes),
+        fit,
+        backend: (!verdict.backends.is_empty())
+            .then(|| verdict.backends.join(", ")),
+        support: Some(support),
+        context,
+        tensors,
+        geometry,
+        components,
+        path: entry.path.display().to_string(),
+        checksum: format!("{:?}", entry.checksum_state()).to_ascii_lowercase(),
+        sha256,
+        siblings: siblings(entry, entries),
     }
 }
 
@@ -287,4 +529,74 @@ pub(crate) fn or_exit<T, E: std::fmt::Display>(result: Result<T, E>) -> T {
         eprintln!("error: {e}");
         std::process::exit(1);
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn gguf_entry(slug: &str, file_type: u64, bytes: u64) -> honkbox_registry::CatalogEntry {
+        honkbox_registry::CatalogEntry {
+            slug: slug.to_owned(),
+            kind: honkbox_registry::ModelKind::Llm,
+            category: "root".to_owned(),
+            path: PathBuf::from("/nonexistent-lp1-test")
+                .join(slug.rsplit('/').next().unwrap_or(slug)),
+            bytes,
+            metadata: Some(honkbox_registry::ModelFileMetadata::Gguf(
+                honkbox_registry::GgufMetadata {
+                    version: 3,
+                    tensor_count: 501,
+                    name: None,
+                    architecture: Some("qwen35".to_owned()),
+                    context_length: Some(262_144),
+                    general_type: None,
+                    file_type: Some(file_type),
+                    quantization_version: None,
+                    arch: None,
+                    geometry: None,
+                    tensor_dtypes: Vec::new(),
+                },
+            )),
+            components: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn entry_by_slug_exact_match_only() {
+        let entries = vec![gguf_entry("llm:a.gguf", 15, 100)];
+        assert!(entry_by_slug(&entries, "llm:a.gguf").is_some());
+        assert!(entry_by_slug(&entries, "llm:missing.gguf").is_none());
+        assert!(entry_by_slug(&entries, "a.gguf").is_none());
+    }
+
+    #[test]
+    fn show_detail_p0_and_p2_fields() {
+        let entry = gguf_entry("llm:qwen3.5-9b-q4_k_m.gguf", 15, 5_800_000_000);
+        let sibling = gguf_entry("llm:qwen3.5-9b-q8_0.gguf", 7, 9_600_000_000);
+        let entries = vec![entry.clone(), sibling];
+        let detail = show_detail(&entry, &entries);
+        assert_eq!(detail.arch.as_deref(), Some("qwen35"));
+        assert_eq!(detail.quant.as_deref(), Some("Q4_K_M (file_type 15)"));
+        assert_eq!(detail.context.as_deref(), Some("262144 (trained)"));
+        assert_eq!(detail.tensors.as_deref(), Some("501"));
+        assert_eq!(detail.checksum, "unknown");
+        assert!(
+            detail
+                .support
+                .as_deref()
+                .is_some_and(|s| s.contains("unmeasured")),
+            "{:?}",
+            detail.support
+        );
+        assert!(
+            detail
+                .siblings
+                .as_deref()
+                .is_some_and(|s| s.contains("q8_0")),
+            "{:?}",
+            detail.siblings
+        );
+        assert!(detail.components.is_none());
+    }
 }

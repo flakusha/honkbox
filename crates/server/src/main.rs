@@ -483,7 +483,11 @@ enum EnvAction {
 enum ModelsAction {
     /// Show discovered models as a table, or `--json` for the catalog.
     Show {
+        /// Registry slug of one model for the detail view (exact match;
+        /// unknown slug exits 1). Omit for the full list.
+        slug: Option<String>,
         /// Emit the `GET /v1/models` catalog JSON (`{object, data}`) instead of the human table.
+        /// With a slug, emits that single catalog entry object.
         #[arg(long)]
         json: bool,
         /// Human-table width in columns (`0` = auto: `COLUMNS`, then the
@@ -630,7 +634,9 @@ async fn main() {
             println!("gc done");
         }
         Command::Models { action } => match action {
-            ModelsAction::Show { json, width } => models_show(config, data_dir, json, width),
+            ModelsAction::Show { slug, json, width } => {
+                models_show(config, data_dir, slug, json, width)
+            }
             #[cfg(feature = "ash-sd")]
             ModelsAction::InspectAsh { slug, all_missing } => {
                 models_inspect_ash(config, data_dir, &slug, all_missing);
