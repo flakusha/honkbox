@@ -1321,6 +1321,9 @@ mod models_cmds;
 #[path = "models_table.rs"]
 mod models_table;
 
+#[path = "support.rs"]
+mod support;
+
 #[cfg(feature = "ash-sd")]
 use models_cmds::models_inspect_ash;
 use models_cmds::{models_show, or_exit, resolve_model};

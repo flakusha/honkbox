@@ -89,8 +89,28 @@ fn gguf_parses_name_arch_and_skips_arrays() {
             quantization_version: Some(2),
             arch: None,
             geometry: None,
+            tensor_dtypes: Vec::new(),
         }))
     );
+}
+
+#[test]
+fn sniff_format_reads_magic_not_extension() {
+    let gguf = write_scratch(
+        "sniff-me.bak",
+        &gguf_fixture(&[("general.architecture", TestKv::Str("llama"))]),
+    );
+    assert_eq!(sniff_format(&gguf), Some("gguf"));
+    std::fs::remove_file(&gguf).ok();
+    let text = write_scratch("sniff-me.txt", b"not a weight file at all");
+    assert_eq!(sniff_format(&text), None);
+    std::fs::remove_file(&text).ok();
+    let mut st = Vec::new();
+    st.extend_from_slice(&2u64.to_le_bytes());
+    st.extend_from_slice(b"{}");
+    let st = write_scratch("sniff-me.bin", &st);
+    assert_eq!(sniff_format(&st), Some("safetensors"));
+    std::fs::remove_file(&st).ok();
 }
 
 #[test]
@@ -176,6 +196,7 @@ fn gguf_absent_quant_fields_serialize_byte_identically() {
         quantization_version: None,
         arch: None,
         geometry: None,
+        tensor_dtypes: Vec::new(),
     };
     assert_eq!(
         serde_json::to_string(&meta).expect("serialize gguf metadata"),
@@ -392,6 +413,7 @@ fn gguf_meta(architecture: Option<&str>, file_type: Option<u64>) -> ModelFileMet
         quantization_version: None,
         arch: None,
         geometry: None,
+        tensor_dtypes: Vec::new(),
     })
 }
 
@@ -400,6 +422,9 @@ fn family_normalization_case_whitespace_and_unknown() {
     assert_eq!(gguf_meta(Some(" Qwen35 "), Some(15)).family_id(), Some("qwen35"));
     assert_eq!(gguf_meta(Some("qwen35moe"), None).family_id(), Some("qwen35moe"));
     assert_eq!(gguf_meta(Some("muse_glimmer"), None).family_id(), Some("muse_glimmer"));
+    // Vendor spellings (`muse-glimmer`, `inkling2_loop`) map to the same ids.
+    assert_eq!(gguf_meta(Some("muse-glimmer"), None).family_id(), Some("muse_glimmer"));
+    assert_eq!(gguf_meta(Some("inkling2_loop"), None).family_id(), Some("inkling2-loop"));
     let unknown = gguf_meta(Some("mistral5"), None);
     assert_eq!(unknown.family_id(), None);
     assert_eq!(unknown.arch_raw(), Some("mistral5"));
@@ -408,14 +433,75 @@ fn family_normalization_case_whitespace_and_unknown() {
 }
 
 #[test]
-fn quant_label_unknown_file_types_stay_none() {
+fn quant_label_transcription_and_unknown_file_types() {
     assert_eq!(
         gguf_meta(Some("qwen35"), Some(15)).quant_label().as_deref(),
         Some("Q4_K_M")
     );
-    // file_type >= 20 is not transcribed here: honest None, never guessed.
-    assert_eq!(gguf_meta(Some("qwen35"), Some(24)).quant_label(), None);
+    // Transcribed from vendored `llama.h` LLAMA_FTYPE_* (20+ included).
+    for (number, label) in [
+        (19, "IQ2_XXS"),
+        (20, "IQ2_XS"),
+        (21, "Q2_K_S"),
+        (24, "IQ1_S"),
+        (25, "IQ4_NL"),
+        (30, "IQ4_XS"),
+        (32, "BF16"),
+        (42, "F8_E4M3"),
+    ] {
+        assert_eq!(
+            gguf_meta(Some("qwen35"), Some(number)).quant_label().as_deref(),
+            Some(label),
+            "file_type {number}"
+        );
+    }
+    // Removed (4-6, 33-35) and beyond-enum numbers stay honest None.
+    assert_eq!(gguf_meta(Some("qwen35"), Some(4)).quant_label(), None);
+    assert_eq!(gguf_meta(Some("qwen35"), Some(33)).quant_label(), None);
+    assert_eq!(gguf_meta(Some("qwen35"), Some(43)).quant_label(), None);
     assert_eq!(gguf_meta(Some("qwen35"), None).quant_label(), None);
+}
+
+#[test]
+fn quant_label_matches_vendored_llama_ftype_enum() {
+    let path = format!(
+        "{}/../../vendor/llama-cpp-sys-4-0.12.0/llama.cpp/include/llama.h",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    // Absent in packaged builds (vendor/ is sync-generated scratch).
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return;
+    };
+    let mut checked = 0u32;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with("//") {
+            continue;
+        }
+        let Some(rest) = line.strip_prefix("LLAMA_FTYPE_") else {
+            continue;
+        };
+        let Some((name, value)) = rest.split_once('=') else {
+            continue;
+        };
+        let name = name.trim();
+        let token = value.split_whitespace().next().unwrap_or_default();
+        let Ok(number) = token.trim_end_matches(',').parse::<u64>() else {
+            continue;
+        };
+        if name == "GUESSED" {
+            continue;
+        }
+        let label = name.strip_prefix("MOSTLY_").unwrap_or(name);
+        let expected = if name == "ALL_F32" { "F32" } else { label };
+        assert_eq!(
+            gguf_meta(Some("qwen35"), Some(number)).quant_label().as_deref(),
+            Some(expected),
+            "file_type {number}"
+        );
+        checked += 1;
+    }
+    assert!(checked >= 30, "vendored enum parse found only {checked} entries");
 }
 
 #[test]

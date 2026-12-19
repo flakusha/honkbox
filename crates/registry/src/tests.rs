@@ -385,6 +385,88 @@ fn symlink_cycle_in_one_root_is_guarded() {
 /// id (`<owner>/<name>`) as category; cache-internal `blobs`/`refs` dirs
 /// are skipped, ordinary layouts keep the parent-dir category.
 #[test]
+fn unknown_extension_gguf_magic_discovered_as_unknown_kind() {
+    let root = bucket_dir("registry-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-unknown-ext-{}", std::process::id()));
+    std::fs::create_dir_all(&root).expect("create root");
+    let weights = crate::fixtures::landscape("qwen35", 2, 4096, 15, "Test");
+    std::fs::write(root.join("weights.gguf.bak"), weights.bytes()).expect("write weights");
+    std::fs::write(root.join("notes.txt"), b"not a weight file").expect("write notes");
+    let entries = catalog(&ModelRoots {
+        llm_dirs: vec![root.clone()],
+        comfyui_dirs: Vec::new(),
+        stt_dirs: Vec::new(),
+        tts_dirs: Vec::new(),
+        ocr_dirs: Vec::new(),
+    });
+    let found = entries
+        .iter()
+        .find(|e| e.slug == "llm:weights.gguf.bak")
+        .expect("magic-sniffed entry listed");
+    // Header truth survives the unknown extension, but kind stays honest:
+    // a folder guess must never promote content-sniffed leftovers.
+    assert_eq!(found.kind, ModelKind::Unknown);
+    let Some(ModelFileMetadata::Gguf(meta)) = &found.metadata else {
+        panic!("expected gguf metadata, got {:?}", found.metadata);
+    };
+    assert_eq!(meta.family_id(), Some("qwen35"));
+    assert_eq!(meta.quant_label().as_deref(), Some("Q4_K_M"));
+    assert!(!entries.iter().any(|e| e.slug == "llm:notes.txt"));
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[cfg(unix)]
+#[test]
+fn dangling_symlink_listed_as_unknown() {
+    let root = bucket_dir("registry-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-dangling-{}", std::process::id()));
+    std::fs::create_dir_all(&root).expect("create root");
+    std::os::unix::fs::symlink("weights.gguf.missing", root.join("weights.gguf"))
+        .expect("symlink");
+    let entries = catalog(&ModelRoots {
+        llm_dirs: vec![root.clone()],
+        comfyui_dirs: Vec::new(),
+        stt_dirs: Vec::new(),
+        tts_dirs: Vec::new(),
+        ocr_dirs: Vec::new(),
+    });
+    let found = entries
+        .iter()
+        .find(|e| e.slug == "llm:weights.gguf")
+        .expect("dangling symlink listed");
+    assert_eq!(found.kind, ModelKind::Unknown);
+    assert_eq!(found.bytes, 0);
+    assert!(found.metadata.is_none());
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn corrupt_gguf_still_listed_with_folder_kind() {
+    let root = bucket_dir("registry-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-corrupt-{}", std::process::id()));
+    std::fs::create_dir_all(&root).expect("create root");
+    std::fs::write(root.join("bad.gguf"), b"not gguf at all - truncated header")
+        .expect("write corrupt");
+    let entries = catalog(&ModelRoots {
+        llm_dirs: vec![root.clone()],
+        comfyui_dirs: Vec::new(),
+        stt_dirs: Vec::new(),
+        tts_dirs: Vec::new(),
+        ocr_dirs: Vec::new(),
+    });
+    let found = entries.iter().find(|e| e.slug == "llm:bad.gguf").expect("corrupt listed");
+    // Readable-but-corrupt keeps the folder kind (the narrow unreadable
+    // rule only demotes files that cannot be opened at all); no metadata
+    // is fabricated from the bad header.
+    assert_eq!(found.kind, ModelKind::Llm);
+    assert!(found.metadata.is_none());
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
 fn hf_cache_layout_sets_repo_category() {
     let base = honkbox_residency::bucket_dir("registry-tests")
         .expect("tmp bucket")

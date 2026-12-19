@@ -51,6 +51,11 @@ use std::time::Instant;
 
 pub mod qwen35;
 pub mod qwen4;
+
+/// Architectures [`AshLlmPipeline::load`] dispatches, derived from the
+/// loader consts it matches on. The server support verdict reads this;
+/// adding a family is one dispatch arm plus this list (pinned by test).
+pub const ASH_LLM_ARCHES: &[&str] = &[loader::ARCHITECTURE, qwen4::ARCHITECTURE];
 pub mod recovery_harness;
 pub mod sampling;
 pub mod state;
@@ -1215,10 +1220,23 @@ const _: () = {
 
 #[cfg(test)]
 mod tests {
-    use super::{AshLlmOptions, CachedState, PrefixCache, PrefixIdentity, Qwen4Session};
+    use super::{
+        ASH_LLM_ARCHES, AshLlmOptions, CachedState, PrefixCache, PrefixIdentity, Qwen4Session,
+    };
     use crate::llm::qwen4::{self, Qwen4State, loader::Qwen4Model};
     use crate::llm::qwen35::Qwen35KvDtype;
     use honkbox_llm_worker::{LlmError, RequestCancel};
+
+    #[test]
+    fn ash_llm_arches_match_the_dispatch_loaders() {
+        assert_eq!(
+            ASH_LLM_ARCHES,
+            &[
+                crate::llm::qwen35::loader::ARCHITECTURE,
+                qwen4::ARCHITECTURE,
+            ]
+        );
+    }
 
     #[test]
     fn ash_llm_options_default_qwen35_kv_dtype_is_f32() {

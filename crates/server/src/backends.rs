@@ -297,6 +297,12 @@ pub fn make_llm(
 #[allow(dead_code)]
 pub const ASH_SD_COMPILED: bool = cfg!(feature = "ash-sd");
 
+/// Families the compiled Ash SD pipeline actually implements (its
+/// checkpoint gate admits SD 1.5 only). Broader than this is the
+/// `sd_routing` priority policy, not implemented support; the support
+/// verdict reads this list for the `ash-sd` leg.
+pub const SD_FAMILIES: &[&str] = &["sd15"];
+
 /// `--sd-backend` values: instant stub, real diffusion-rs pipeline, the
 /// opt-in direct-Vulkan Ash pipeline, or an automatic routing mode.
 #[derive(Debug, Clone, Copy, Default, clap::ValueEnum)]

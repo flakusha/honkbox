@@ -1,3 +1,4 @@
+// size-allow: 730 - probe parsers + sniff + quant transcription in one module
 //! Weight-file header probing for catalog metadata (feature-survey NEW-6).
 //!
 //! GGUF: magic + version + tensor count, plus the `general.name` /
@@ -61,12 +62,19 @@ pub struct GgufMetadata {
     /// so existing headers serialize without a new field.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub geometry: Option<Geometry>,
+    /// Distinct ggml tensor type ids from a complete tensor-info walk
+    /// (probe-only, never serialized): the ash quant leg judges these, not
+    /// the nominal `file_type` label. Empty = walk incomplete or unknown.
+    #[serde(skip)]
+    pub tensor_dtypes: Vec<u32>,
 }
 
 impl GgufMetadata {
-    /// Canonical llama.cpp weight quant label from `general.file_type`.
-    /// `None` for absent keys or numbers outside the known llama.cpp file
-    /// types — never a guess from the file name.
+    /// Canonical llama.cpp weight quant label from `general.file_type`,
+    /// transcribed from the vendored `enum llama_ftype` (`llama.h`, pin
+    /// 0.12.0; `ggml.h`'s `GGML_FTYPE_*` numbering differs from 11 on).
+    /// `None` for absent keys, removed numbers (4-6, 33-35), or numbers
+    /// beyond the vendored enum — never a guess from the file name.
     #[must_use]
     pub fn quant_label(&self) -> Option<&'static str> {
         match self.file_type? {
@@ -86,7 +94,27 @@ impl GgufMetadata {
             16 => Some("Q5_K_S"),
             17 => Some("Q5_K_M"),
             18 => Some("Q6_K"),
-            19 => Some("Q8_K"),
+            19 => Some("IQ2_XXS"),
+            20 => Some("IQ2_XS"),
+            21 => Some("Q2_K_S"),
+            22 => Some("IQ3_XS"),
+            23 => Some("IQ3_XXS"),
+            24 => Some("IQ1_S"),
+            25 => Some("IQ4_NL"),
+            26 => Some("IQ3_S"),
+            27 => Some("IQ3_M"),
+            28 => Some("IQ2_S"),
+            29 => Some("IQ2_M"),
+            30 => Some("IQ4_XS"),
+            31 => Some("IQ1_M"),
+            32 => Some("BF16"),
+            36 => Some("TQ1_0"),
+            37 => Some("TQ2_0"),
+            38 => Some("MXFP4_MOE"),
+            39 => Some("NVFP4"),
+            40 => Some("Q1_0"),
+            41 => Some("Q2_0"),
+            42 => Some("F8_E4M3"),
             _ => None,
         }
     }
@@ -185,9 +213,11 @@ pub fn canonical_family_id(raw: &str) -> Option<&'static str> {
         "lfm2" => "lfm2",
         "lfm2moe" => "lfm2moe",
         "lfm3" => "lfm3",
-        "muse_glimmer" => "muse_glimmer",
+        // Vendor `llama-arch.cpp` spells two of these `muse-glimmer` /
+        // `inkling2_loop`; accept both spellings, id stays Appendix B's.
+        "muse_glimmer" | "muse-glimmer" => "muse_glimmer",
         "inkling2" => "inkling2",
-        "inkling2-loop" => "inkling2-loop",
+        "inkling2-loop" | "inkling2_loop" => "inkling2-loop",
         "deepseek2" => "deepseek2",
         "phi3" => "phi3",
         "bert" => "bert",
@@ -230,7 +260,7 @@ impl ModelFileMetadata {
 
     /// Display quant label: the nominal GGUF label from
     /// `general.file_type` (never guessed from the file name;
-    /// `file_type >= 20` and other unknown numbers stay `None`), or
+    /// numbers outside the vendored llama_ftype enum stay `None`), or
     /// for safetensors the dominant tensor dtype (`None` on a tie or
     /// an empty header). Presence is a label, not loadability proof.
     #[must_use]
@@ -280,6 +310,26 @@ pub(crate) fn probe_with_tensors(
         },
         _ => (None, Vec::new()),
     }
+}
+
+/// Cheap content sniff for a file whose extension honkbox does not trust:
+/// GGUF magic, or a sane safetensors length prefix followed by `{`.
+/// Bounded (at most 9 bytes) and never fails a scan: any IO error is `None`.
+#[must_use]
+pub(crate) fn sniff_format(path: &Path) -> Option<&'static str> {
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut prefix = [0u8; 8];
+    file.read_exact(&mut prefix).ok()?;
+    if prefix[..4] == GGUF_MAGIC {
+        return Some("gguf");
+    }
+    let header_len = u64::from_le_bytes(prefix);
+    if !(1..=SAFETENSORS_MAX_HEADER).contains(&header_len) {
+        return None;
+    }
+    let mut first = [0u8; 1];
+    file.read_exact(&mut first).ok()?;
+    (first == [b'{']).then_some("safetensors")
 }
 
 /// GGUF magic (`GGUF`).
@@ -385,11 +435,13 @@ fn probe_gguf(path: &Path) -> Option<GgufMetadata> {
     let mut geometry = Geometry::default();
     let kvs = read_gguf_kvs(&mut file, kv_total, &mut arch, &mut geometry);
     let context_length = resolve_context_length(kvs.architecture.as_deref(), &kvs.context_lengths);
+    let (first_block, tensor_dtypes) = if kvs.tensor_infos_reachable {
+        arch::walk_tensor_infos(&mut file, tensor_count)
+    } else {
+        (None, Vec::new())
+    };
     let arch = ArchMetadata {
-        first_tensor_block: kvs
-            .tensor_infos_reachable
-            .then(|| arch::first_tensor_block(&mut file, tensor_count))
-            .flatten(),
+        first_tensor_block: first_block,
         ..arch
     };
     Some(GgufMetadata {
@@ -403,6 +455,7 @@ fn probe_gguf(path: &Path) -> Option<GgufMetadata> {
         quantization_version: kvs.quantization_version.and_then(|v| u32::try_from(v).ok()),
         arch: (arch != ArchMetadata::default()).then_some(arch),
         geometry: (geometry != Geometry::default()).then_some(geometry),
+        tensor_dtypes,
     })
 }
 

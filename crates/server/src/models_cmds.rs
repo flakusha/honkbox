@@ -63,6 +63,7 @@ fn table_row(entry: &honkbox_registry::CatalogEntry) -> crate::models_table::Tab
         ),
         None => (None, None),
     };
+    let verdict = crate::support::verdict_for(entry);
     crate::models_table::TableRow {
         name: entry.slug.clone(),
         kind: kind_label(entry.kind),
@@ -70,7 +71,10 @@ fn table_row(entry: &honkbox_registry::CatalogEntry) -> crate::models_table::Tab
         quant,
         size: human_size(entry.bytes),
         fit: fit_label(entry),
-        backend: None, // no support verdicts yet (K-P1); never guessed
+        backend: (!verdict.backends.is_empty())
+            .then(|| verdict.backends.join(",")),
+        support_state: verdict.state,
+        support_measured: verdict.measured,
         path: entry.path.display().to_string(),
     }
 }

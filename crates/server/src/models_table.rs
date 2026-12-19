@@ -13,7 +13,7 @@
 //! overcount. Promote the already-transitive `unicode-width` only if
 //! real libraries misalign.
 
-// size-allow: 510 - one cohesive renderer (width probe, bands,
+// size-allow: 560 - one cohesive renderer (width probe, bands,
 // card/compact/full/wide layouts); its width helpers have no other caller.
 
 use std::io::IsTerminal;
@@ -35,8 +35,13 @@ pub(crate) struct TableRow {
     pub size: String,
     /// Fit band at the fixed 8 GiB budget (`Good`, `Marginal`, …).
     pub fit: Option<String>,
-    /// Serving backend label; `None` until support verdicts exist (P1).
+    /// Serving backend label (joined verdict backends); `None` when no
+    /// backend serves this entry.
     pub backend: Option<String>,
+    /// Support verdict state driving the sign glyph (terminal plan §2.2).
+    pub support_state: crate::support::SupportState,
+    /// Evidence-registry backing; always `false` until that registry lands.
+    pub support_measured: bool,
     /// Absolute path (WIDE band flex column only).
     pub path: String,
 }
@@ -60,13 +65,61 @@ impl Mode {
     fn dot(&self) -> &'static str {
         if self.ascii { "-" } else { "·" }
     }
-    /// Support sign. No verdicts exist yet (K-P1), so this is `?`
-    /// (unknown) for every row — honest, never fabricated.
-    fn sign_cell(&self) -> String {
-        if self.color {
-            "\x1b[2m?\x1b[0m".to_owned()
+    /// Plain sign glyph for a row (terminal plan §2.2); `measured` never
+    /// changes the glyph, only the paint in [`Self::sign_cell`].
+    fn sign_glyph(&self, row: &TableRow) -> &str {
+        use crate::support::SupportState;
+        match row.support_state {
+            SupportState::Supported => {
+                if self.ascii {
+                    "+"
+                } else {
+                    "✓"
+                }
+            }
+            SupportState::UnsupportedArch
+            | SupportState::UnsupportedQuant
+            | SupportState::UnsupportedKind => {
+                if self.ascii {
+                    "x"
+                } else {
+                    "✗"
+                }
+            }
+            SupportState::UnknownArch | SupportState::UnknownQuant => "?",
+            SupportState::StubOnly => "~",
+            SupportState::NotApplicable => self.dash(),
+        }
+    }
+
+    /// SGR color code for the sign (`"32"` proven, `"31"` refused, `"2"`
+    /// dim), or `""` for plain. Applied only in color mode.
+    fn sign_paint(&self, row: &TableRow) -> &'static str {
+        use crate::support::SupportState;
+        if !self.color {
+            return "";
+        }
+        match row.support_state {
+            SupportState::Supported if row.support_measured => "32",
+            SupportState::Supported => "",
+            SupportState::UnsupportedArch
+            | SupportState::UnsupportedQuant
+            | SupportState::UnsupportedKind => "31",
+            SupportState::UnknownArch
+            | SupportState::UnknownQuant
+            | SupportState::StubOnly
+            | SupportState::NotApplicable => "2",
+        }
+    }
+
+    /// Support sign cell with paint applied (color mode only).
+    fn sign_cell(&self, row: &TableRow) -> String {
+        let glyph = self.sign_glyph(row);
+        let paint = self.sign_paint(row);
+        if paint.is_empty() {
+            glyph.to_owned()
         } else {
-            "?".to_owned()
+            format!("\x1b[{paint}m{glyph}\x1b[0m")
         }
     }
 }
@@ -397,7 +450,7 @@ fn compact_line(row: &TableRow, width: usize, mode: &Mode, ellipsized: &mut bool
     let (name, cut) = ellipsize_mid(&sanitize(tail_name(&row.name)), name_w, mode);
     *ellipsized |= cut;
     [
-        mode.sign_cell(),
+        mode.sign_cell(row),
         pad_end(&name, name_w),
         pad_end(&truncate_end(&field(&row.arch, mode), 10, mode), 10),
         pad_end(&truncate_end(&field(&row.quant, mode), 7, mode), 7),
@@ -432,7 +485,7 @@ fn full_line(row: &TableRow, width: usize, mode: &Mode, ellipsized: &mut bool) -
     let (name, cut) = ellipsize_mid(&sanitize(&row.name), name_w, mode);
     *ellipsized |= cut;
     [
-        mode.sign_cell(),
+        mode.sign_cell(row),
         pad_end(&name, name_w),
         pad_end(&truncate_end(&sanitize(&row.kind), 16, mode), 16),
         pad_end(&truncate_end(&field(&row.arch, mode), 10, mode), 10),
@@ -452,7 +505,7 @@ fn wide_line(row: &TableRow, width: usize, mode: &Mode, ellipsized: &mut bool) -
     let (path, cut) = ellipsize_mid(&sanitize(&row.path), path_w, mode);
     *ellipsized |= cut;
     [
-        mode.sign_cell(),
+        mode.sign_cell(row),
         pad_end(&name, 30),
         pad_end(&truncate_end(&sanitize(&row.kind), 16, mode), 16),
         pad_end(&truncate_end(&field(&row.arch, mode), 10, mode), 10),
@@ -467,12 +520,14 @@ fn wide_line(row: &TableRow, width: usize, mode: &Mode, ellipsized: &mut bool) -
 
 fn card_lines(row: &TableRow, width: usize, mode: &Mode) -> Vec<String> {
     let mut out = Vec::new();
-    let head = format!("? {}", sanitize(&row.name));
+    let glyph = mode.sign_glyph(row);
+    let head = format!("{glyph} {}", sanitize(&row.name));
     let mut head_lines = wrap_text(&head, width, "", "  ");
-    if mode.color {
+    let paint = mode.sign_paint(row);
+    if !paint.is_empty() {
         if let Some(first) = head_lines.first_mut() {
-            if let Some(stripped) = first.strip_prefix('?') {
-                *first = format!("\x1b[2m?\x1b[0m{stripped}");
+            if let Some(stripped) = first.strip_prefix(glyph) {
+                *first = format!("\x1b[{paint}m{glyph}\x1b[0m{stripped}");
             }
         }
     }

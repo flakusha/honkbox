@@ -1,3 +1,4 @@
+// size-allow: 950 - scan + catalog + kind ladder in one module
 //! Model-dir scan: find LLM + `ComfyUI` weight files under configured roots
 //! and collect them into a unified catalog (`catalog`).
 //!
@@ -304,11 +305,23 @@ impl CatalogEntry {
 impl From<&FoundModel> for CatalogEntry {
     fn from(m: &FoundModel) -> Self {
         let ext = ext_of(&m.path).unwrap_or_default();
+        // Unknown-extension files reach the catalog only via the content
+        // sniff (`visit`); probe those by sniffed container, never by name.
+        let sniffed = !matches!(ext.as_str(), "gguf" | "safetensors");
+        let sniff_hit = sniffed.then(|| metadata::sniff_format(&m.path)).flatten();
+        let probe_ext = sniff_hit.unwrap_or(&ext);
         let (metadata, tensors) =
-            metadata::probe_with_tensors(&m.path, &ext, m.root == RootKind::Comfy);
+            metadata::probe_with_tensors(&m.path, probe_ext, m.root == RootKind::Comfy);
         Self {
             slug: m.slug.clone(),
-            kind: classify_kind(m.root, &m.category, &m.path, metadata.as_ref(), &tensors),
+            kind: classify_kind(
+                m.root,
+                &m.category,
+                &m.path,
+                metadata.as_ref(),
+                &tensors,
+                sniff_hit.is_some(),
+            ),
             category: m.category.clone(),
             path: m.path.clone(),
             bytes: m.bytes,
@@ -329,6 +342,7 @@ fn classify_kind(
     path: &Path,
     metadata: Option<&ModelFileMetadata>,
     tensors: &[String],
+    sniffed: bool,
 ) -> ModelKind {
     // `general.type == lora-adapter` is authoritative under any root: an
     // adapter riding along with chat weights is never the chat model itself.
@@ -377,9 +391,25 @@ fn classify_kind(
         }
         return ModelKind::Unknown;
     }
+    // Sniffed containers whose header evidence stops here, and files that
+    // could not be read at all (dangling symlink, unreadable), are Unknown
+    // — never the folder's guessed kind. Readable-but-corrupt headers keep
+    // the folder routing kind; the support verdict carries their honesty.
+    if sniffed || probe_unreadable(path, metadata.is_none()) {
+        return ModelKind::Unknown;
+    }
     fallback_kind(root, category)
 }
 
+/// `true` when a probed file could not be read at all: missing (dangling
+/// symlink) or, for probed containers, unopenable. Readable-but-corrupt
+/// files are `false` — they keep their folder routing kind.
+fn probe_unreadable(path: &Path, unprobed: bool) -> bool {
+    unprobed
+        && (!path.exists()
+            || (matches!(ext_of(path).as_deref(), Some("gguf" | "safetensors"))
+                && std::fs::File::open(path).is_err()))
+}
 /// Modality from root kind + `ComfyUI` category: the ladder fallback for
 /// unprobed headers. Unrecognized `ComfyUI` slots are
 /// [`ModelKind::Unknown`]; the previous catch-all `Sd` misfiled every
@@ -658,28 +688,30 @@ fn comfy_category(rel: &str) -> String {
         .map_or_else(|| "root".to_owned(), ToOwned::to_owned)
 }
 
+/// Slug + category for one file under `kind`, before any extension gate.
+fn slug_category(kind: RootKind, path: &Path, rel: &str) -> (String, String) {
+    match kind {
+        // HF cache layout: the repo id (`<owner>/<name>`) is the category.
+        RootKind::Llm => (
+            format!("llm:{rel}"),
+            hf_repo_category(rel).unwrap_or_else(|| llm_category(path, rel)),
+        ),
+        RootKind::Comfy => (format!("comfy:{rel}"), comfy_category(rel)),
+        RootKind::Stt => (format!("stt:{rel}"), llm_category(path, rel)),
+        RootKind::Tts => (format!("tts:{rel}"), llm_category(path, rel)),
+        RootKind::Ocr => (format!("ocr:{rel}"), llm_category(path, rel)),
+    }
+}
 /// Classify one file; returns (slug, category) if its extension is allowed.
 fn classify(kind: RootKind, path: &Path, rel: &str, ext: &str) -> Option<(String, String)> {
-    match kind {
-        RootKind::Llm => LLM_EXTS.contains(&ext).then(|| {
-            // HF cache layout: the repo id (`<owner>/<name>`) is the category.
-            let cat = hf_repo_category(rel).unwrap_or_else(|| llm_category(path, rel));
-            (format!("llm:{rel}"), cat)
-        }),
-        RootKind::Comfy => {
-            let cat = comfy_category(rel);
-            comfy_allowed(&cat, ext).then(|| (format!("comfy:{rel}"), cat))
-        }
-        RootKind::Stt => STT_EXTS
-            .contains(&ext)
-            .then(|| (format!("stt:{rel}"), llm_category(path, rel))),
-        RootKind::Tts => TTS_EXTS
-            .contains(&ext)
-            .then(|| (format!("tts:{rel}"), llm_category(path, rel))),
-        RootKind::Ocr => OCR_EXTS
-            .contains(&ext)
-            .then(|| (format!("ocr:{rel}"), llm_category(path, rel))),
-    }
+    let allowed = match kind {
+        RootKind::Llm => LLM_EXTS.contains(&ext),
+        RootKind::Comfy => comfy_allowed(&comfy_category(rel), ext),
+        RootKind::Stt => STT_EXTS.contains(&ext),
+        RootKind::Tts => TTS_EXTS.contains(&ext),
+        RootKind::Ocr => OCR_EXTS.contains(&ext),
+    };
+    allowed.then(|| slug_category(kind, path, rel))
 }
 
 /// POSIX-relative path of `path` under `root`, `/`-separated. `None` when
@@ -789,8 +821,8 @@ pub fn admit_pending(roots: &ModelRoots) -> usize {
 }
 
 /// Handle one directory entry: push subdirs onto the stack, push model files
-/// into `out`. Every per-file IO failure skips the entry (dangling symlinks,
-/// unreadable files) — the walk never panics below a missing root.
+/// into `out`. Per-file IO failures never panic the walk: dangling
+/// symlinks are listed honestly, other failures skip the entry.
 fn visit(
     kind: RootKind,
     root: &Path,
@@ -807,7 +839,7 @@ fn visit(
         return;
     };
     // Symlinked dirs count as dirs; dangling links fail `is_dir` below and
-    // fall through to the file path, where the extension filter drops them.
+    // fall through to the file path, where they are listed (see below).
     if file_type.is_dir() || (file_type.is_symlink() && path.is_dir()) {
         // HF cache internals (`blobs`, `refs` inside a `models--*` repo).
         if is_hf_internal_dir(&path) {
@@ -825,7 +857,15 @@ fn visit(
         return;
     };
     let ext = ext_of(&path).unwrap_or_default();
-    let Some((slug, category)) = classify(kind, &path, &rel, &ext) else {
+    let Some((slug, category)) = classify(kind, &path, &rel, &ext).or_else(|| {
+        // Discovery widening: unknown-extension weights are listed when
+        // their content sniff matches a known container (renamed or
+        // wrong-root files), and dangling symlinks are listed honestly
+        // instead of dropped. Everything else stays invisible.
+        let dangling = file_type.is_symlink() && !path.exists();
+        (dangling || metadata::sniff_format(&path).is_some())
+            .then(|| slug_category(kind, &path, &rel))
+    }) else {
         return;
     };
     // `bytes` is best-effort: a file vanishing mid-scan reports 0, not an error.

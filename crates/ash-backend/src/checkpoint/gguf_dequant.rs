@@ -1,3 +1,4 @@
+// size-allow: 570 - reference decoders per dtype in one module
 //! Reference CPU decode for GGUF scalar, `Q8_0`, `Q4_1`, `Q4_K`, `Q5_K`,
 //! `Q6_K` and `IQ4_XS` tensors.
 //!
@@ -52,23 +53,12 @@ pub fn decode_gguf_tensor(bytes: &[u8], tensor: &GgufTensor) -> io::Result<Vec<f
             tensor.byte_len
         )));
     }
-    let (values_per_block, bytes_per_block) = match tensor.dtype {
-        0 => (1, 4),
-        1 | 30 => (1, 2),
-        3 => (Q4_1_VALUES, Q4_1_BYTES),
-        8 => (Q8_0_VALUES, Q8_0_BYTES),
-        12 => (Q4_K_VALUES, Q4_K_BYTES),
-        13 => (Q5_K_VALUES, Q5_K_BYTES),
-        14 => (Q6_K_VALUES, Q6_K_BYTES),
-        20 => (IQ4_NL_VALUES, IQ4_NL_BYTES),
-        23 => (IQ4_XS_VALUES, IQ4_XS_BYTES),
-        other => {
-            return Err(invalid(format!(
-                "GGUF tensor '{}': unsupported dtype {other}",
-                tensor.name
-            )));
-        }
-    };
+    let (values_per_block, bytes_per_block) = row_block(tensor.dtype).ok_or_else(|| {
+        invalid(format!(
+            "GGUF tensor '{}': unsupported dtype {}",
+            tensor.name, tensor.dtype
+        ))
+    })?;
     if elements % values_per_block != 0 {
         return Err(invalid(format!(
             "GGUF tensor '{}': element count {elements} is not a multiple of {values_per_block}",
@@ -245,6 +235,11 @@ fn decode_iq4_xs(bytes: &[u8], elements: usize, name: &str) -> io::Result<Vec<f3
     Ok(out)
 }
 
+/// ggml type ids the decoders in this module accept. [`row_block`] is the
+/// match both decoders dispatch through; this list is pinned against it by
+/// test so the server support verdict can read coverage from one place.
+pub const SUPPORTED_GGML_DTYPES: &[u32] = &[0, 1, 3, 8, 12, 13, 14, 20, 23, 30];
+
 /// Values and payload bytes in one quant block of `dtype`, when a row of it
 /// can be decoded by [`decode_gguf_row`]. `None` names an unsupported type.
 #[must_use]
@@ -270,22 +265,11 @@ pub fn row_block(dtype: u32) -> Option<(usize, usize)> {
 /// `Q6_K`, `IQ4_NL` and `IQ4_XS` are supported; any other dtype is a named
 /// error, never a silent fallback.
 pub fn decode_gguf_row(dtype: u32, bytes: &[u8], out: &mut [f32]) -> io::Result<()> {
-    let (values_per_block, bytes_per_block) = match dtype {
-        0 => (1, 4),
-        1 | 30 => (1, 2),
-        3 => (Q4_1_VALUES, Q4_1_BYTES),
-        8 => (Q8_0_VALUES, Q8_0_BYTES),
-        12 => (Q4_K_VALUES, Q4_K_BYTES),
-        13 => (Q5_K_VALUES, Q5_K_BYTES),
-        14 => (Q6_K_VALUES, Q6_K_BYTES),
-        20 => (IQ4_NL_VALUES, IQ4_NL_BYTES),
-        23 => (IQ4_XS_VALUES, IQ4_XS_BYTES),
-        other => {
-            return Err(invalid(format!(
-                "GGUF row: unsupported dtype {other}; supported are F32, F16, BF16, Q4_1, Q8_0, Q4_K, Q5_K, Q6_K, IQ4_NL and IQ4_XS"
-            )));
-        }
-    };
+    let (values_per_block, bytes_per_block) = row_block(dtype).ok_or_else(|| {
+        invalid(format!(
+            "GGUF row: unsupported dtype {dtype}; supported are F32, F16, BF16, Q4_1, Q8_0, Q4_K, Q5_K, Q6_K, IQ4_NL and IQ4_XS"
+        ))
+    })?;
     if out.is_empty() || !out.len().is_multiple_of(values_per_block) {
         return Err(invalid(format!(
             "GGUF row: {} values is not a non-zero multiple of {values_per_block}",

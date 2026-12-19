@@ -1,3 +1,4 @@
+// size-allow: 350 - arch capture + tensor-info walk in one module
 //! The `<arch>.*` keys the catalog probe captures on its single header pass:
 //! the block counts that separate a chat model from a multi-token-prediction
 //! (MTP) sidecar. Keys match by exact suffix after the declared architecture,
@@ -67,12 +68,16 @@ fn block_index(name: &str) -> Option<u32> {
     name.strip_prefix("blk.")?.split('.').next()?.parse().ok()
 }
 
-/// Lowest `blk.<n>.*` index among the `tensor_count` infos from the cursor
-/// (an intact KV walk leaves it on the first one). Stops as soon as block `0`
-/// is seen: nothing can be lower.
-pub(crate) fn first_tensor_block(file: &mut File, tensor_count: u64) -> Option<u32> {
+/// Walk the `tensor_count` infos from the cursor, returning the lowest
+/// `blk.<n>.*` index and the distinct ggml type ids. The dtype set is only
+/// claimed for a complete walk within the cap: a truncated or over-cap
+/// header yields an empty set instead of a partial one.
+pub(crate) fn walk_tensor_infos(file: &mut File, tensor_count: u64) -> (Option<u32>, Vec<u32>) {
     let mut first: Option<u32> = None;
-    for _ in 0..tensor_count.min(MAX_TENSOR_INFOS) {
+    let mut dtypes: Vec<u32> = Vec::new();
+    let total = tensor_count.min(MAX_TENSOR_INFOS);
+    let mut walked = 0u64;
+    for _ in 0..total {
         let Some(name) = read_gguf_string(file) else {
             break;
         };
@@ -81,17 +86,30 @@ pub(crate) fn first_tensor_block(file: &mut File, tensor_count: u64) -> Option<u
         let Some(dims) = read_u32(file) else {
             break;
         };
-        if !(1..=4).contains(&dims) || skip_bytes(file, u64::from(dims) * 8 + 12).is_none() {
+        if !(1..=4).contains(&dims) || skip_bytes(file, u64::from(dims) * 8).is_none() {
             break;
+        }
+        let Some(dtype) = read_u32(file) else {
+            break;
+        };
+        if skip_bytes(file, 8).is_none() {
+            break;
+        }
+        walked += 1;
+        if !dtypes.contains(&dtype) {
+            dtypes.push(dtype);
         }
         if let Some(block) = block_index(&name) {
             first = Some(first.map_or(block, |lowest| lowest.min(block)));
-            if block == 0 {
-                break;
-            }
         }
     }
-    first
+    let complete = walked == total && tensor_count <= MAX_TENSOR_INFOS;
+    (first, if complete { dtypes } else { Vec::new() })
+}
+
+/// Lowest tensor block; see [`walk_tensor_infos`].
+pub(crate) fn first_tensor_block(file: &mut File, tensor_count: u64) -> Option<u32> {
+    walk_tensor_infos(file, tensor_count).0
 }
 
 #[cfg(test)]

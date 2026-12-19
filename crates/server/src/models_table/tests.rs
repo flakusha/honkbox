@@ -11,6 +11,8 @@ fn row(name: &str, kind: &str, size: &str) -> TableRow {
         size: size.to_owned(),
         fit: Some("Good".to_owned()),
         backend: None,
+        support_state: crate::support::SupportState::UnknownArch,
+        support_measured: false,
         path: "/home/flak/models/llm/qwen35.gguf".to_owned(),
     }
 }
@@ -21,6 +23,41 @@ fn sample_rows() -> Vec<TableRow> {
         row("comfy:checkpoints/sdxl1.0.safetensors", "sd", "6.5GB"),
         row("llm:a-very-long-model-name-that-must-ellipsize-q8_0.gguf", "llm", "12MB"),
     ]
+}
+
+#[test]
+fn sign_glyphs_follow_terminal_plan_mapping() {
+    use crate::support::SupportState;
+    fn styled(state: SupportState, measured: bool) -> TableRow {
+        let mut r = row("llm:m.gguf", "llm", "1MB");
+        r.support_state = state;
+        r.support_measured = measured;
+        r
+    }
+    // ASCII (pipe) mode: plain glyph per state; measured changes nothing.
+    for (state, glyph) in [
+        (SupportState::Supported, '+'),
+        (SupportState::UnsupportedArch, 'x'),
+        (SupportState::UnsupportedQuant, 'x'),
+        (SupportState::UnsupportedKind, 'x'),
+        (SupportState::UnknownArch, '?'),
+        (SupportState::UnknownQuant, '?'),
+        (SupportState::StubOnly, '~'),
+        (SupportState::NotApplicable, '-'),
+    ] {
+        let out = render_list(&[styled(state, false)], 80, &ASCII, "1MB");
+        assert!(out.contains(glyph), "{state:?} should render {glyph:?}: {out}");
+        let measured = render_list(&[styled(state, true)], 80, &ASCII, "1MB");
+        assert!(measured.contains(glyph), "measured {state:?}: {measured}");
+    }
+    // Color mode: proven green, refused red, plausible supported plain.
+    let color = Mode { ascii: false, color: true };
+    let proven = render_list(&[styled(SupportState::Supported, true)], 80, &color, "1MB");
+    assert!(proven.contains("\x1b[32m✓"));
+    let plausible = render_list(&[styled(SupportState::Supported, false)], 80, &color, "1MB");
+    assert!(plausible.contains('✓') && !plausible.contains("\x1b[32m"));
+    let refused = render_list(&[styled(SupportState::UnsupportedArch, false)], 80, &color, "1MB");
+    assert!(refused.contains("\x1b[31m✗"));
 }
 
 #[test]

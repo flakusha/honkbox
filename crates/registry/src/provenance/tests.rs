@@ -29,6 +29,7 @@ fn gguf(name: &str, arch: &str) -> ModelFileMetadata {
         quantization_version: None,
         arch: None,
         geometry: None,
+        tensor_dtypes: Vec::new(),
     })
 }
 

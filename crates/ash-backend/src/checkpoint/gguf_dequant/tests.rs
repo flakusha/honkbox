@@ -27,6 +27,17 @@ fn q8_0_block(scale_bits: u16, quants: &[i8]) -> Vec<u8> {
 }
 
 #[test]
+fn supported_ggml_dtypes_match_row_block_coverage() {
+    for dtype in 0..64u32 {
+        assert_eq!(
+            SUPPORTED_GGML_DTYPES.contains(&dtype),
+            row_block(dtype).is_some(),
+            "dtype {dtype}"
+        );
+    }
+}
+
+#[test]
 fn gguf_dequant_q5_k_matches_hand_computed_values() {
     // d = dmin = 1. `qh` stays put across the four halves while its masks
     // shift left by two; `qs` advances 32 bytes per half.
