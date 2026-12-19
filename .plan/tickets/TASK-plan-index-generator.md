@@ -1,6 +1,6 @@
 # TASK: Make plan indexes regenerate from honkbox sources
 
-Status: in-progress
+Status: done
 Priority: P2
 Epic: epic-docs-tooling
 Owner: surfaces-lane
@@ -50,3 +50,31 @@ written, UNVERIFIED (no build/test by operator order).
 - Observed in this worktree: `giwt plan check-links` ran and exited 0 (no cargo invoked).
 - Finalization commands owed: `bun test --isolate scripts/plan-index.test.ts`, `bun run plan:index`, `bun run plan:index:check`, `bun run plan:index:validate`, `bun run plan:code-map crates/server/src/swap.rs`, `giwt plan check-links`, `bun run audit:plan-refs`, `bun run format`, `bun run lint`, `bun run typecheck`.
 - Known risks: generator and tests are UNRUN by operator order; `dprint` / `oxlint` / `tsc --noEmit` owed at finalization.
+
+## Verified (2026-12-19)
+
+Light-gate closeout in the dev checkout (no cargo, no commits; generated `.plan/` artifacts are gitignored and were regenerated freely).
+
+| Command | Exit | Result |
+| --- | ---: | --- |
+| `bun test --isolate scripts/plan-index.test.ts` | 0 | 20 pass / 0 fail, 96 `expect()` calls, 4 files matched (5 tests / 24 assertions in this checkout's `scripts/plan-index.test.ts`, plus the same file in 3 `tree/*` worktrees) |
+| `bun run plan:index` | 0 | `generated 7 plan artifacts (34 epics, 553 tickets, sha256=1168cb0ccff1)` |
+| `bun run plan:index:check` | 0 | `ok: 7 plan artifacts fresh (34 epics, 553 tickets)` |
+| `bun run plan:index:validate` | 0 | `ok: validated 34 epics and 553 tickets` |
+| `bun run docs:check` | 0 | `docs:check: 31 files, links ok` |
+| `bun run plan:code-map crates/server/src/swap.rs` | 0 | 7 owning tickets, `epics: []` |
+| `giwt plan check-links` | 0 | `OK - 621 markdown file(s), 0 source file(s); all internal links and comment citations resolve` |
+| `bun run audit:plan-refs` | 0 | `plan_md_files=591 repo_refs_checked=2803`; `all intra-repo plan references resolve` (advisory counters only) |
+| second `bun run plan:index` then `sha256sum -c` on all 7 artifacts | 0 | all 7 artifacts `OK` (byte-identical re-run) |
+
+Direct file inventory: `.plan/epics/epic-*.md` = 34; `.plan/tickets/(TASK|FEAT|BUG)-*.md` = 553 (all 553 ticket `.md` files match).
+
+### Acceptance verdicts
+
+- [x] **Counts match a direct file inventory: current epics and ticket count, with no epic counted as a ticket.** Proven: direct inventory 34 epics / 553 tickets matches `plan:index:validate` (`validated 34 epics and 553 tickets`) and `.plan/epics-index.md:5` (`Total epics: 34 | Total tickets: 553`). The "24 epics" figure in the 2026-11-25 header/acceptance text is historical (the observed-drift block itself says 24 epics at that date); current inventory is 34 epics. Separate directory filters: `scripts/plan-index-parse.ts:163-173` (epics from `.plan/epics/epic-*.md`; tickets from `.plan/tickets/(TASK|FEAT|BUG)-*.md`), mapped at `scripts/plan-index-parse.ts:175-224`.
+- [x] **A known done ticket and a known proposed epic appear in the correct aggregate columns; `epic-salvo-migration.md` appears once.** Proven: `TASK-salvo-migration-decision.md` is `done` in `.plan/feature-matrix.md:487` (raw `done`); proposed epic `epic-llm-training.md` is `proposed` in `.plan/epics-index.md:27`; summary `.plan/feature-matrix.md:9` shows Epics total 34 with 6 proposed (6 proposed epics in `.plan/epics-index.md`); `epic-salvo-migration` occurs once in `.plan/epics-index.md` (row `.plan/epics-index.md:37`). Fixture test asserts unique appearance (`scripts/plan-index.test.ts:88`) and suffix-preserving canonical status (`scripts/plan-index-parse.ts:66-74`).
+- [x] **`giwt plan code-map --find crates/server/src/swap.rs` (or the chosen equivalent) returns the tickets that actually own that path.** Proven by the chosen equivalent `bun run plan:code-map crates/server/src/swap.rs` exit 0, returning `FEAT-residency-control-plane`, `TASK-embed-cache-parity`, `TASK-inference-cache-correctness`, `TASK-llm-keepalive-knob`, `TASK-llm-prompt-cache`, `TASK-plan-index-generator`, `TASK-swap-byte-awareness`. Wiring: `package.json:83`, lookup `scripts/plan-index-render.ts:224-236`; unknown-path exit 1 covered at `scripts/plan-index.test.ts:128-138`.
+- [x] **Running either generator command twice produces byte-identical output; interrupting it leaves the previous complete artifact set intact.** Proven: second `bun run plan:index` followed by `sha256sum -c` over the 7 artifacts exited 0 (all OK); tests `scripts/plan-index.test.ts:107-126` (repeat byte-identical + stale/content mismatch fails `--check`) and `scripts/plan-index.test.ts:140-156` (interrupted staging leaves previous complete set intact and `--check` still passes). Implementation: `.part.<pid>` + `fsyncSync` + `renameSync` with temp cleanup on staging failure (`scripts/plan-index-render.ts:257-297`).
+- [x] **`giwt plan check-links` remains green and the scoped validation gates pass without hand edits or `--force`.** Proven: `giwt plan check-links` exit 0 (621 markdown files), `bun run plan:index:check` exit 0, `bun run plan:index:validate` exit 0, `bun run docs:check` exit 0, `bun run audit:plan-refs` exit 0; no `--force` used; no generated file hand-edited (byte comparison in `scripts/plan-index-render.ts:238-255` passed on the regenerated set). Premise note: the `Verification:` line's legacy `giwt plan gen-docs/code-map/links/validate` commands were deliberately superseded by the honkbox-owned generator (Outcome decision line above; `package.json:80-83`; documented in `.plan/README.md:27-32,79-82`), because `giwt plan` indexes only root `src/` and rejects honkbox's plain headers.
+
+Status flipped to `done`: all acceptance boxes are proven by gates actually run above. `bun run format`, `bun run lint`, and `bun run typecheck` were not run in this light-gate closeout (out of assigned gate set; no acceptance box depends on them).

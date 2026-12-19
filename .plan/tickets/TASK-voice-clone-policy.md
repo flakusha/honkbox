@@ -70,3 +70,16 @@ Worktree `/home/flak/git-ai/honkbox/tree/lane-wave4-2026-12-18`; `CARGO_TARGET_D
 - `cargo test --locked -p honkbox-audio-worker voice_consent` EXIT 0: 6 passed; 0 failed; 0 ignored; 33 filtered out.
 - `bun run docs:check` EXIT 0: 31 files, links ok.
 - Remaining unrun gate: `bun run spdx` (excluded from this wave). Status stays `in progress` until it runs.
+
+## Gate close-out 2026-12-19 (recorded evidence only; no gates run this turn)
+
+Status stays `in progress`: `bun run spdx` remains unrun. This ticket has no `- [ ]` acceptance checkboxes; its header Acceptance is covered by the policy page and named error contract verified in the block above.
+
+- Ticket Verification `cargo test --locked -p honkbox-audio-worker voice_consent` EXIT 0 (6 passed; 0 failed; 0 ignored; 33 filtered out) — `FIXED-wave4-2026-12-18.md` gate j.
+- `bun run docs:check` EXIT 0 (31 files, links ok) — `FIXED-wave4-2026-12-18.md` gate k; `FIXED-wave4-land-2026-12-18.md:36`.
+- Implementation re-verified on master `12486d7e`: `docs/guide/voice-clone-policy.md`; `docs/README.md:31`; `crates/audio-worker/src/lib.rs:26`; `crates/audio-worker/src/voice_consent.rs:13-20,55-102,120-165,207-256`; tests `crates/audio-worker/src/voice_consent/tests.rs:26,35,45,75,85,98`; `FEAT-voice-clone-job.md` and `.tmp/research/ReviewedExpansion-VoiceIdentity.md` remain absent as stated.
+- `bun run spdx` is not recorded in the allowed evidence for this change; no license/SPDX gate claim is made here.
+
+## Owed gates (2026-12-19)
+
+- `bun run spdx`

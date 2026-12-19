@@ -75,3 +75,17 @@ Worktree `/home/flak/git-ai/honkbox/tree/lane-wave4-2026-12-18`; `CARGO_TARGET_D
 - `cargo test --locked -p honkbox-server --bin honkbox metrics` EXIT 0: 16 passed; 0 failed; 0 ignored; 756 filtered out.
 - `bun run docs:check` EXIT 0: 31 files, links ok.
 - Boxes 1-2 ticked on the green scoped suites above. Remaining unrun gate: full `cargo test --locked -p honkbox-server` (ticket Verification broad command). Status stays `in progress` until it runs.
+
+## Gate close-out 2026-12-19 (recorded evidence only; no gates run this turn)
+
+Status stays `in-progress`: only the full ticket Verification server suite remains unrun.
+
+- Acceptance boxes 1-2 remain ticked on recorded reviewer gates: `FIXED-wave4-2026-12-18.md` gates c, g, h, i, k (all EXIT 0: audio-worker 39p; residency 77p + lease_fuzz 2p; audio_contention and metrics targets; bin metrics 16p; docs:check 31 files) and `FIXED-wave4-land-2026-12-18.md:29-36` (wave4 tip `e9791bf3`, fmt/clippy/lint:rs/docs green). Ticket Verification `cargo test --locked -p honkbox-audio-worker` EXIT 0 is recorded at `FIXED-wave4-2026-12-18.md` gate c (39 passed).
+- Box 3 remains ticked on the negative read-verification in the block above; re-confirmed on master `12486d7e`: `crates/residency/src/audio_contention.rs:211-297` tests are pure in-process policy/ledger; `crates/server/tests/audio_contention.rs:338-448` uses stub backends with no model file or download and adds no dependency.
+- Implementation re-verified on master `12486d7e`: `crates/residency/src/audio_contention.rs:21-28,87,145,163-207`; `crates/residency/src/lib.rs:47-50,1665`; `crates/server/src/metrics.rs:753-758,771-777,781-814,1168`; `crates/server/src/routes/audio_transcriptions.rs:157-160,299-302,524-527`; `crates/server/src/routes/audio_speech.rs:142-145`; tests `crates/server/tests/audio_contention.rs:338,375`; `crates/server/src/metrics/tests.rs:367-368,637,727`; docs `docs/guide/media-capabilities.md:148-177`, `docs/guide/configuration.md:614-618`.
+- [CORRECTED 2026-12-19] The Read-verified block above cites `routes/audio_transcriptions.rs:141,282,506` for the wait-recording sites; on master `12486d7e` the `note_audio_admission_wait` calls are at `:159`, `:301`, `:526` (admission calls `:157`, `:299`, `:524`; `audio_speech.rs:144` is exact). The same stale line numbers appear in `docs/guide/media-capabilities.md:170`, which this lane does not own and did not edit.
+- `AudioContentionPolicy::exposition()` remains unmounted in `/metrics`; `rg` over `crates/` and `docs/` finds no production caller (only `audio_contention.rs` tests and the re-export at `lib.rs:47-50`), matching the Outcome statement.
+
+## Owed gates (2026-12-19)
+
+- `cargo test --locked -p honkbox-server`

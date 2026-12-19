@@ -1,6 +1,6 @@
 # TASK: Persistent exact OCR result cache
 
-Status: in progress
+Status: done
 Priority: P1
 Epic: epic-persistent-inference-cache
 Owner: honkbox-cache-layout
@@ -74,4 +74,17 @@ Worktree `/home/flak/git-ai/honkbox/tree/lane-wave4-2026-12-18`; `CARGO_TARGET_D
 
 - `cargo fmt --all -- --check` EXIT 0 (clean).
 - `cargo test --locked -p honkbox-server --test ocr_ingest --test persistent_cache` EXIT 0: `ocr_ingest` 691 passed; 0 failed; 1 ignored; `persistent_cache` 7 passed; 0 failed. Both suites passed, including `cache_write_failure_still_publishes_completed_job_bundle`.
-- Remaining unrun gate: `bun run lint:rs` (workspace clippy; excluded from this wave). Status stays `in progress` until it runs.
+- Remaining unrun gate: `bun run lint:rs` (workspace clippy; excluded from this wave). Status stays `in progress` until it runs. [SUPERSEDED 2026-12-19: `bun run lint:rs` EXIT 0 recorded on exact tip in `FIXED-wave4-land-2026-12-18.md:34`; status now `done`, see Gate close-out 2026-12-19.]
+
+## Gate close-out 2026-12-19 (recorded evidence only; no gates run this turn)
+
+Status: done — all six acceptance boxes are ticked and every ticket Verification gate is recorded green.
+
+- `bun run lint:rs` EXIT 0 — `FIXED-wave4-land-2026-12-18.md:34` (gates on exact tip `e9791bf3`, the commit carrying this ticket's new test; finalized to master as `2955a046`). `cargo fmt --all -- --check` EXIT 0 at `:32`; `cargo clippy -p honkbox-server --all-targets -D warnings` EXIT 0 at `:33`.
+- `cargo test -p honkbox-server --test ocr_ingest --test persistent_cache` EXIT 0 — `FIXED-wave4-land-2026-12-18.md:29` (header `:28` states `--locked`); reviewer run `FIXED-wave4-2026-12-18.md` gate b and `.tmp/intercom/gate-wave4-b.log:875-902` (`cache_write_failure_still_publishes_completed_job_bundle ... ok` at `:876`, `ocr_ingest` 691 passed at `:889`, `persistent_cache` 7 passed at `:902`).
+- `bun run codegen:check` EXIT 0 post-land on master `12486d7e` — `FIXED-bughunt-finalize-2026-12-18.md:49` (extra workspace gate; ticket Verification does not require it and this slice changed no DTO/OpenAPI surface).
+- Implementation re-verified on current master `12486d7e`: `crates/server/src/routes/ocr_ingest.rs:65,230-246,260-268,271-291,310,328-332,339,354-368`; `crates/server/src/cache.rs:37-122`; tests `crates/server/tests/ocr_ingest.rs:389,419,448,480,498,511,551` and `crates/server/tests/persistent_cache.rs:44,61`.
+
+## Owed gates (2026-12-19)
+
+- None remaining for this ticket: ticket Verification `cargo test --locked -p honkbox-server --test persistent_cache`, `cargo test --locked -p honkbox-server --test ocr_ingest`, and `bun run lint:rs` are all covered by the recorded green runs cited above.
