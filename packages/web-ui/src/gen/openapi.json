@@ -8410,6 +8410,13 @@
             ],
             "description": "Repo-relative file path under the destination. The new-style single\nfile spelling; supplying both `file` and `path` is ambiguous and\nrejected. Confined to the managed subroot (no `..`, absolute paths,\nbackslashes or control characters). For `polyhaven`, the exact\nfile name to select from the asset file listing (plain name only)."
           },
+          "profile": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Named curated bootstrap profile (`starter`, `tts-kokoro`, or\n`chat-tiny`). When set, the request expands that profile through the\nsame managed download path and may not be combined with artifact\nsource fields (`repo`, `file`, `url`, `kind`, `provider`, `revision`,\n`path`, patterns, destination, tokens, or expected digest)."
+          },
           "provider": {
             "oneOf": [
               {

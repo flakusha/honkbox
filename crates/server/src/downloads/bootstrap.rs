@@ -29,6 +29,8 @@ pub(crate) const ERROR_CODE_DESTINATION_CONFLICT: &str = "bootstrap_destination_
 pub(crate) const ERROR_CODE_PLAN_FAILED: &str = "bootstrap_plan_failed";
 /// Named error code: enqueue through the existing download path failed.
 pub(crate) const ERROR_CODE_ENQUEUE_FAILED: &str = "bootstrap_enqueue_failed";
+/// Named error code: a profile request also carried ordinary artifact fields.
+pub(crate) const ERROR_CODE_MIXED_REQUEST: &str = "bootstrap_mixed_request";
 
 /// One curated role row: expands to exactly one pinned `DownloadRequest`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
