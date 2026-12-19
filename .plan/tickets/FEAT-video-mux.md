@@ -21,3 +21,5 @@ Resources: per-test mux output dirs; no shared vendor build artifacts
 
 Container bytes decode in a standard player; license/advisory gates stay green;
 no new model download enters CI.
+
+- Claimed 2026-12-19 by lane `wave14-2026-12-19`; Status stays `proposed` until code lands (`LANE-wave14-2026-12-19.md`).

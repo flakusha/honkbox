@@ -12,7 +12,7 @@ Resources: isolated per-test cache roots/scopes and one approved local model; no
 ## Blockers
 
 - Shadow quality/safety/tool/citation evidence is absent.
-- `TASK-llm-prefix-kv-reuse.md` is not implemented.
+- `TASK-llm-prefix-kv-reuse.md` is now `Status: done` (landed with the ash-P1 host-KV work; evidence `.tmp/intercom/FIXED-ash-p1-land-2026-12-18.md`). `Status: blocked` stays: the shadow quality/safety evidence and the authenticated consumer scope are still missing.
 - Current chat routes have no authenticated consumer scope source.
 
 ## Change if unblocked

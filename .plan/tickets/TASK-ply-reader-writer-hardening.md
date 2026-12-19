@@ -38,3 +38,5 @@ confirmed with `cargo tree` before this ticket is started.
 ## Non-goals
 
 - No PLY→GLB conversion pipeline, no point-cloud/LAS work, no geometry repair.
+
+- Claimed 2026-12-19 by lane `wave14-2026-12-19`; Status stays `proposed` until code lands (`LANE-wave14-2026-12-19.md`).
