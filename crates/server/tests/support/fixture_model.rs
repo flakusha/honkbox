@@ -292,6 +292,7 @@ fn download_request(fx: &FixtureModel) -> DownloadRequest {
         expected_sha256: fx.sha256.map(str::to_owned),
         dry_run: None,
         resume: None,
+        profile: None,
     }
 }
 

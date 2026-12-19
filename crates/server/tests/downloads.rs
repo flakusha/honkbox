@@ -380,6 +380,7 @@ fn llm_request(url: String) -> DownloadRequest {
         expected_sha256: None,
         dry_run: None,
         resume: None,
+        profile: None,
     }
 }
 
@@ -478,6 +479,7 @@ async fn upscaler_download_lands_in_scanned_upscale_models_slot() {
         expected_sha256: None,
         dry_run: None,
         resume: None,
+        profile: None,
     };
     let accepted = mgr.enqueue(request).await.expect("enqueue");
     assert_eq!(accepted.state, DownloadStatus::Queued);
@@ -538,6 +540,7 @@ async fn ocr_download_lands_in_scanned_ocr_root() {
         expected_sha256: None,
         dry_run: None,
         resume: None,
+        profile: None,
     };
     let accepted = mgr.enqueue(request).await.expect("enqueue");
     assert_eq!(accepted.state, DownloadStatus::Queued);
@@ -1567,6 +1570,7 @@ async fn rejects_bad_repo_and_names() {
         expected_sha256: None,
         dry_run: None,
         resume: None,
+        profile: None,
     };
     assert!(matches!(
         mgr.enqueue(bad_repo).await,
@@ -1589,6 +1593,7 @@ async fn rejects_bad_repo_and_names() {
         expected_sha256: None,
         dry_run: None,
         resume: None,
+        profile: None,
     };
     assert!(matches!(
         mgr.enqueue(bad_file).await,
@@ -1613,6 +1618,7 @@ async fn rejects_bad_repo_and_names() {
         expected_sha256: None,
         dry_run: None,
         resume: None,
+        profile: None,
     };
     assert!(matches!(
         mgr.enqueue(bad_file_dotdot).await,
@@ -1635,6 +1641,7 @@ async fn rejects_bad_repo_and_names() {
         expected_sha256: None,
         dry_run: None,
         resume: None,
+        profile: None,
     };
     assert_eq!(
         mgr.enqueue(both).await,
@@ -1657,6 +1664,7 @@ async fn rejects_bad_repo_and_names() {
         expected_sha256: None,
         dry_run: None,
         resume: None,
+        profile: None,
     };
     assert_eq!(
         mgr.enqueue(neither).await,
@@ -1926,6 +1934,7 @@ async fn staged_tree_resolves_redirect_per_component() {
         expected_sha256: None,
         dry_run: None,
         resume: None,
+        profile: None,
     };
     let accepted = mgr.enqueue(request).await.expect("enqueue");
     let state = wait_state(&mgr, &accepted.id, |s| *s == DownloadStatus::Done).await;
@@ -2005,6 +2014,7 @@ async fn tree_download_stays_non_terminal_cancellable_and_monotonic_mid_run() {
         expected_sha256: None,
         dry_run: None,
         resume: None,
+        profile: None,
     };
     let accepted = mgr.enqueue(request).await.expect("enqueue");
     // First (shared) component committed: its bytes show in the DTO…
@@ -2104,6 +2114,7 @@ async fn concurrent_identical_tree_enqueues_join_one_launch() {
         expected_sha256: None,
         dry_run: None,
         resume: None,
+        profile: None,
     };
     let (first, second) = tokio::join!(mgr.enqueue(request()), mgr.enqueue(request()));
     let first = first.expect("first accepted");

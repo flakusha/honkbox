@@ -171,6 +171,7 @@ fn request() -> DownloadRequest {
         hf_kind: None,
         dry_run: None,
         resume: None,
+        profile: None,
     }
 }
 

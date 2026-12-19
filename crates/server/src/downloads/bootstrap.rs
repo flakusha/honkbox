@@ -19,6 +19,8 @@ use crate::downloads::{DownloadManager, EnqueueError};
 
 /// Named error code: the requested profile is not in the curated table.
 pub(crate) const ERROR_CODE_UNKNOWN_PROFILE: &str = "bootstrap_unknown_profile";
+/// Named error code: a profile request also carried artifact fields.
+pub(crate) const ERROR_CODE_MIXED_REQUEST: &str = "bootstrap_mixed_request";
 /// Named error code: a curated row lacks an immutable revision or digest.
 pub(crate) const ERROR_CODE_UNPINNED_ARTIFACT: &str = "bootstrap_unpinned_artifact";
 /// Named error code: a destination conflict was found before enqueue.
@@ -276,7 +278,7 @@ fn is_hex(value: &str, len: usize) -> bool {
 /// Validate one curated role's immutable revision + digest and build its
 /// exact request. `use_path` chooses `path` (subdirectory destination)
 /// instead of legacy `file` (basename destination).
-fn pinned_request(
+pub(crate) fn pinned_request(
     role_label: &str,
     repo: &str,
     file: &str,
@@ -328,6 +330,7 @@ fn pinned_request(
         expected_sha256: Some(sha256.to_owned()),
         dry_run: None,
         resume: None,
+        profile: None,
     })
 }
 

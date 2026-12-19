@@ -453,6 +453,7 @@ impl DownloadManager {
             expected_sha256: expected_sha,
             dry_run: None,
             resume: None,
+            profile: None,
         };
         let mut plan = self.prepare(request).await?;
         // The caller's URL/`name` resolution outranks the helper's: keep

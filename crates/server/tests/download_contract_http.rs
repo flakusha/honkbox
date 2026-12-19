@@ -267,6 +267,7 @@ fn llm_request(url: String) -> DownloadRequest {
         expected_sha256: None,
         dry_run: None,
         resume: None,
+        profile: None,
     }
 }
 
@@ -716,6 +717,7 @@ async fn staged_tree_race_preserves_preexisting_target() {
         expected_sha256: None,
         dry_run: None,
         resume: None,
+        profile: None,
     };
     let accepted = mgr.enqueue(request).await.expect("enqueue");
     let state = wait_state(&mgr, &accepted.id, |s| s == &DownloadStatus::Done).await;
@@ -797,6 +799,7 @@ async fn staged_tree_mismatched_component_publishes_nothing() {
         expected_sha256: None,
         dry_run: None,
         resume: None,
+        profile: None,
     };
     let accepted = mgr.enqueue(request).await.expect("enqueue");
     let state = wait_state(&mgr, &accepted.id, |s| s == &DownloadStatus::Failed).await;

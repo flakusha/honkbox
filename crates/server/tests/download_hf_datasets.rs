@@ -159,6 +159,7 @@ fn dataset_request() -> DownloadRequest {
         expected_sha256: None,
         dry_run: None,
         resume: None,
+        profile: None,
     }
 }
 
