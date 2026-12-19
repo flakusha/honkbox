@@ -41,6 +41,8 @@
 mod adapters;
 #[path = "downloads/ambient_extract.rs"]
 mod ambient_extract;
+// Curated bootstrap profiles are compiled by the bootstrap_plans test harness
+// only: the ticket allows no new HTTP wire surface, so no dead code ships.
 #[path = "downloads/fetch.rs"]
 mod fetch;
 #[path = "downloads/manager.rs"]

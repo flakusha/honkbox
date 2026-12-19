@@ -4114,6 +4114,50 @@
         }
       }
     },
+    "/v1/shared-library/export": {
+      "post": {
+        "tags": [],
+        "summary": "`POST /v1/shared-library/export`: admin-gated shared-library export.",
+        "operationId": "post_shared_library_export",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SharedLibraryExportRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Export plan (dry-run) or executed export",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SharedLibraryExportResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed body, traversal, symlink escape or invalid source"
+          },
+          "403": {
+            "description": "Admin scope required"
+          },
+          "404": {
+            "description": "Source file missing"
+          },
+          "409": {
+            "description": "Digest conflict, cross-device hardlink or no-replace race"
+          },
+          "410": {
+            "description": "Dangling export reported"
+          }
+        }
+      }
+    },
     "/v1/status/warnings": {
       "get": {
         "tags": [],
@@ -15661,6 +15705,135 @@
             "description": "Crate version, from `CARGO_PKG_VERSION` (release version, NOT the\nwire-contract version)."
           }
         }
+      },
+      "SharedLibraryConflictAction": {
+        "type": "string",
+        "description": "Destination conflict action reported by the export planner.",
+        "enum": [
+          "create",
+          "skip",
+          "refuse"
+        ]
+      },
+      "SharedLibraryExportMethod": {
+        "type": "string",
+        "description": "Export method for `POST /v1/shared-library/export`.",
+        "enum": [
+          "symlink",
+          "hardlink",
+          "verified-copy",
+          "config-pointer"
+        ]
+      },
+      "SharedLibraryExportRequest": {
+        "type": "object",
+        "description": "Request body for `POST /v1/shared-library/export`. `dry_run` is\nmandatory: `true` reports the plan and writes nothing.",
+        "required": [
+          "slug",
+          "root",
+          "source_path",
+          "method",
+          "dry_run"
+        ],
+        "properties": {
+          "dry_run": {
+            "type": "boolean",
+            "description": "Mandatory dry-run flag; no write happens when `true`."
+          },
+          "method": {
+            "$ref": "#/components/schemas/SharedLibraryExportMethod",
+            "description": "Export method to plan or execute."
+          },
+          "root": {
+            "$ref": "#/components/schemas/SharedLibraryRoot",
+            "description": "Registry root the slug is routed under."
+          },
+          "slug": {
+            "type": "string",
+            "description": "Library slug (`<root>:<relative/path>`), validated for traversal."
+          },
+          "source_path": {
+            "type": "string",
+            "description": "Absolute source file path; the source is never moved or modified."
+          }
+        },
+        "additionalProperties": false
+      },
+      "SharedLibraryExportResult": {
+        "type": "object",
+        "description": "Export plan/result for `POST /v1/shared-library/export`.",
+        "required": [
+          "slug",
+          "dry_run",
+          "method",
+          "source_path",
+          "source_digest",
+          "source_bytes",
+          "destination",
+          "conflict_action",
+          "dangling",
+          "wrote",
+          "sidecar_path"
+        ],
+        "properties": {
+          "conflict_action": {
+            "$ref": "#/components/schemas/SharedLibraryConflictAction",
+            "description": "What execution will do or did at the destination."
+          },
+          "dangling": {
+            "type": "boolean",
+            "description": "`true` when the destination is a reported dangling link."
+          },
+          "destination": {
+            "type": "string",
+            "description": "Destination path under the honkbox library root."
+          },
+          "dry_run": {
+            "type": "boolean",
+            "description": "Echo of the request's mandatory dry-run flag."
+          },
+          "method": {
+            "$ref": "#/components/schemas/SharedLibraryExportMethod",
+            "description": "Export method that was planned or executed."
+          },
+          "sidecar_path": {
+            "type": "string",
+            "description": "Ownership sidecar path written beside the destination."
+          },
+          "slug": {
+            "type": "string",
+            "description": "Slug the plan targets."
+          },
+          "source_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Source byte length.",
+            "minimum": 0
+          },
+          "source_digest": {
+            "type": "string",
+            "description": "SHA-256 of the source bytes."
+          },
+          "source_path": {
+            "type": "string",
+            "description": "Canonical source path (only read; never moved)."
+          },
+          "wrote": {
+            "type": "boolean",
+            "description": "`true` only when execution created the destination."
+          }
+        }
+      },
+      "SharedLibraryRoot": {
+        "type": "string",
+        "description": "Registry root kind for a shared-library export destination.",
+        "enum": [
+          "llm",
+          "comfy",
+          "stt",
+          "tts",
+          "ocr"
+        ]
       },
       "SignedUrlCapability": {
         "type": "object",

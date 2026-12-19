@@ -70,13 +70,20 @@ pub(crate) async fn post_download(config: AppConfig, body: Vec<u8>) -> Response 
             }
         };
     }
-    match config.downloads.enqueue(request).await {
+    match enqueue_download(&config, request).await {
         Ok(accepted) => json_response(StatusCode::ACCEPTED, accepted),
         Err(err) => {
             let (status, message) = enqueue_rejection(&err);
             text_response(status, message)
         }
     }
+}
+
+async fn enqueue_download(
+    config: &AppConfig,
+    request: DownloadRequest,
+) -> Result<DownloadAccepted, crate::downloads::EnqueueError> {
+    config.downloads.enqueue(request).await
 }
 
 /// `GET /v1/downloads`: every known download with its progress (poll

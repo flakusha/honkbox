@@ -550,3 +550,89 @@ pub struct ProvenanceRefreshReport {
     /// `true` when the consecutive-failure threshold aborted the batch.
     pub aborted_after_consecutive_failures: bool,
 }
+
+/// Export method for `POST /v1/shared-library/export`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum SharedLibraryExportMethod {
+    /// Filesystem symlink into the shared library root.
+    Symlink,
+    /// Same-device hard link to the source file.
+    Hardlink,
+    /// Staged, digest-verified copy with a no-overwrite commit.
+    VerifiedCopy,
+    /// JSON path reference for consumers that cannot use links.
+    ConfigPointer,
+}
+
+/// Registry root kind for a shared-library export destination.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum SharedLibraryRoot {
+    /// Language-model root.
+    Llm,
+    /// `ComfyUI` root.
+    Comfy,
+    /// Speech-to-text root.
+    Stt,
+    /// Text-to-speech root.
+    Tts,
+    /// OCR root.
+    Ocr,
+}
+
+/// Destination conflict action reported by the export planner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum SharedLibraryConflictAction {
+    /// Create a new destination.
+    Create,
+    /// Same digest already present; skip the write.
+    Skip,
+    /// Different digest or dangling link; refuse the write.
+    Refuse,
+}
+
+/// Request body for `POST /v1/shared-library/export`. `dry_run` is
+/// mandatory: `true` reports the plan and writes nothing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SharedLibraryExportRequest {
+    /// Library slug (`<root>:<relative/path>`), validated for traversal.
+    pub slug: String,
+    /// Registry root the slug is routed under.
+    pub root: SharedLibraryRoot,
+    /// Absolute source file path; the source is never moved or modified.
+    pub source_path: String,
+    /// Export method to plan or execute.
+    pub method: SharedLibraryExportMethod,
+    /// Mandatory dry-run flag; no write happens when `true`.
+    pub dry_run: bool,
+}
+
+/// Export plan/result for `POST /v1/shared-library/export`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
+pub struct SharedLibraryExportResult {
+    /// Slug the plan targets.
+    pub slug: String,
+    /// Echo of the request's mandatory dry-run flag.
+    pub dry_run: bool,
+    /// Export method that was planned or executed.
+    pub method: SharedLibraryExportMethod,
+    /// Canonical source path (only read; never moved).
+    pub source_path: String,
+    /// SHA-256 of the source bytes.
+    pub source_digest: String,
+    /// Source byte length.
+    pub source_bytes: u64,
+    /// Destination path under the honkbox library root.
+    pub destination: String,
+    /// What execution will do or did at the destination.
+    pub conflict_action: SharedLibraryConflictAction,
+    /// `true` when the destination is a reported dangling link.
+    pub dangling: bool,
+    /// `true` only when execution created the destination.
+    pub wrote: bool,
+    /// Ownership sidecar path written beside the destination.
+    pub sidecar_path: String,
+}

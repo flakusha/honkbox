@@ -43,7 +43,7 @@ use honkbox_residency::{Capacities, Committed, ResourceSnapshot};
 /// Known route labels (bounded cardinality); parameterized control routes
 /// collapse to their template, everything else counts under `"other"` so
 /// arbitrary fallback paths cannot explode the series set.
-const ROUTES: [&str; 99] = [
+const ROUTES: [&str; 100] = [
     "/health",
     "/api/version",
     "/v1/openapi.json",
@@ -51,6 +51,7 @@ const ROUTES: [&str; 99] = [
     "/v1/models/refresh",
     "/v1/models/import",
     "/v1/models/{slug}/unload",
+    "/v1/shared-library/export",
     "/v1/memory",
     "/v1/chat",
     "/v1/chat/stream",

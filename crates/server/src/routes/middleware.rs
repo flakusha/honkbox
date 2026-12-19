@@ -181,6 +181,7 @@ pub(crate) fn mints_read_credential(method: &salvo::http::Method, path: &str) ->
 /// llama-swap-compat surfaces.
 pub(crate) fn required_scope(method: &salvo::http::Method, path: &str) -> &'static str {
     if path.starts_with("/v1/downloads")
+        || path.starts_with("/v1/shared-library")
         || path.starts_with("/v1/external-tools")
         || path == "/v1/models/refresh"
         || path == "/v1/models/import"

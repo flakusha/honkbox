@@ -2314,6 +2314,77 @@ export type ModelImportResult = {
    */
   sha256: string;
 };
+export type SharedLibraryExportMethod = "symlink" | "hardlink" | "verified-copy" | "config-pointer";
+export type SharedLibraryRoot = "llm" | "comfy" | "stt" | "tts" | "ocr";
+export type SharedLibraryConflictAction = "create" | "skip" | "refuse";
+export type SharedLibraryExportRequest = {
+  /**
+   * Library slug (`<root>:<relative/path>`), validated for traversal.
+   */
+  slug: string;
+  /**
+   * Registry root the slug is routed under.
+   */
+  root: SharedLibraryRoot;
+  /**
+   * Absolute source file path; the source is never moved or modified.
+   */
+  source_path: string;
+  /**
+   * Export method to plan or execute.
+   */
+  method: SharedLibraryExportMethod;
+  /**
+   * Mandatory dry-run flag; no write happens when `true`.
+   */
+  dry_run: boolean;
+};
+export type SharedLibraryExportResult = {
+  /**
+   * Slug the plan targets.
+   */
+  slug: string;
+  /**
+   * Echo of the request's mandatory dry-run flag.
+   */
+  dry_run: boolean;
+  /**
+   * Export method that was planned or executed.
+   */
+  method: SharedLibraryExportMethod;
+  /**
+   * Canonical source path (only read; never moved).
+   */
+  source_path: string;
+  /**
+   * SHA-256 of the source bytes.
+   */
+  source_digest: string;
+  /**
+   * Source byte length.
+   */
+  source_bytes: bigint;
+  /**
+   * Destination path under the honkbox library root.
+   */
+  destination: string;
+  /**
+   * What execution will do or did at the destination.
+   */
+  conflict_action: SharedLibraryConflictAction;
+  /**
+   * `true` when the destination is a reported dangling link.
+   */
+  dangling: boolean;
+  /**
+   * `true` only when execution created the destination.
+   */
+  wrote: boolean;
+  /**
+   * Ownership sidecar path written beside the destination.
+   */
+  sidecar_path: string;
+};
 export type DownloadRequest = {
   /**
    * `HuggingFace` repo id (`owner/name`); together with `file` it derives

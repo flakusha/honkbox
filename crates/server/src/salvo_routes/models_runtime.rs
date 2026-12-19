@@ -70,6 +70,33 @@ async fn post_model_import_endpoint(req: &mut Request, depot: &mut Depot, res: &
     *res = crate::routes::model_import::post_model_import(config(depot), body).await;
 }
 
+/// POST /v1/shared-library/export: admin-gated shared-library export.
+#[salvo::handler]
+async fn post_shared_library_export_endpoint(
+    req: &mut Request,
+    depot: &mut Depot,
+    res: &mut Response,
+) {
+    let body = match req
+        .payload_with_max_size(crate::routes::shared_library::EXPORT_BODY_CAP)
+        .await
+    {
+        Ok(payload) => payload.to_vec(),
+        Err(ParseError::PayloadTooLarge) => {
+            *res = crate::salvo_support::body_too_large(
+                crate::routes::shared_library::EXPORT_BODY_CAP,
+            );
+            return;
+        }
+        Err(_) => {
+            res.status_code(salvo::http::StatusCode::BAD_REQUEST);
+            res.render("request body missing or too large");
+            return;
+        }
+    };
+    *res = crate::routes::shared_library::post_shared_library_export(config(depot), body).await;
+}
+
 /// POST /v1/catalog/provenance/refresh: admin-gated bounded metadata refresh.
 #[salvo::handler]
 async fn refresh_provenance_endpoint(req: &mut Request, depot: &mut Depot, res: &mut Response) {
@@ -193,6 +220,10 @@ pub fn router() -> Router {
         .push(Router::with_path("/v1/catalog").get(get_catalog_endpoint))
         .push(Router::with_path("/v1/models/refresh").post(refresh_models_endpoint))
         .push(Router::with_path("/v1/models/import").post(post_model_import_endpoint))
+        .push(
+            Router::with_path("/v1/shared-library/export")
+                .post(post_shared_library_export_endpoint),
+        )
         .push(Router::with_path("/v1/catalog/provenance/refresh").post(refresh_provenance_endpoint))
         .push(Router::with_path("/v1/models/{slug}/unload").post(model_unload_endpoint))
         .push(Router::with_path("/v1/models/{slug}").delete(delete_model_endpoint))

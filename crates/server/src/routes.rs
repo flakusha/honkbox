@@ -131,6 +131,8 @@ pub(crate) mod provenance;
 pub(super) mod downloads;
 #[path = "routes/model_import.rs"]
 pub(super) mod model_import;
+#[path = "routes/shared_library.rs"]
+pub(super) mod shared_library;
 #[allow(unused_imports)]
 use self::model_import::{__path_post_model_import, post_model_import};
 #[path = "routes/provenance_refresh.rs"]
@@ -226,6 +228,8 @@ use self::downloads::{
     __path_post_download_verify, delete_download, get_download, list_downloads, post_download,
     post_download_verify,
 };
+#[allow(unused_imports)] // used by the Salvo mount and the OpenApi derive
+use self::shared_library::{__path_post_shared_library_export, post_shared_library_export};
 #[allow(unused_imports)] // shared by later route slices and the UI fallback registration
 pub(super) use self::ui::{fallback, resolve_model_slug, validate_model};
 

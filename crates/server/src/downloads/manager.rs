@@ -362,39 +362,21 @@ impl DownloadManager {
         self: &Arc<Self>,
         request: DownloadRequest,
     ) -> Result<DownloadDryRunPlan, EnqueueError> {
+        let (_, plan) = self.plan_and_dry_run(request).await?;
+        Ok(plan)
+    }
+
+    /// Resolve the internal validated [`Plan`] together with its public
+    /// [`DownloadDryRunPlan`]. Shared by [`DownloadManager::dry_run`] and the
+    /// bootstrap-profile aggregate planner, so both use one per-item planning
+    /// path.
+    pub(super) async fn plan_and_dry_run(
+        self: &Arc<Self>,
+        request: DownloadRequest,
+    ) -> Result<(Plan, DownloadDryRunPlan), EnqueueError> {
         let plan = self.prepare(request).await?;
-        let mut notes = Vec::new();
-        if plan.provider == DownloadProvider::Hf && plan.revision.is_none() {
-            notes.push(
-                "revision omitted: mutable default `main` (provenance records it mutable; no full SHA invented)"
-                    .to_owned(),
-            );
-        }
-        let files: Vec<DownloadDryRunFile> = if plan.tree.is_empty() {
-            vec![DownloadDryRunFile {
-                path: plan
-                    .dest
-                    .file_name()
-                    .map_or_default(|name| name.to_string_lossy().into_owned()),
-                bytes_total: plan.expected_size,
-                expected_sha256: plan.expected_sha.clone(),
-            }]
-        } else {
-            plan.tree
-                .iter()
-                .map(|comp| DownloadDryRunFile {
-                    path: comp.rel_path.clone(),
-                    bytes_total: comp.size,
-                    expected_sha256: comp.expected_sha256.clone(),
-                })
-                .collect()
-        };
-        Ok(DownloadDryRunPlan {
-            provider: plan.provider,
-            revision: plan.revision,
-            files,
-            notes,
-        })
+        let dry = dry_run_plan(&plan);
+        Ok((plan, dry))
     }
 
     /// Post-completion registry refresh reporting: every `done` entry whose
@@ -1385,7 +1367,7 @@ impl DownloadManager {
 
     /// SHA-256 of an existing file, computed on the blocking pool. `None`
     /// on read failure (callers refuse rather than guess).
-    async fn hash_existing(&self, path: &Path) -> Result<Option<String>, EnqueueError> {
+    pub(crate) async fn hash_existing(&self, path: &Path) -> Result<Option<String>, EnqueueError> {
         let path = path.to_path_buf();
         tokio::task::spawn_blocking(move || {
             let Ok(mut file) = std::fs::File::open(&path) else {
@@ -1614,6 +1596,43 @@ impl DownloadManager {
         } else {
             Err(EnqueueError::BadFileName(url.to_owned()))
         }
+    }
+}
+
+/// Public dry-run projection of an internal [`Plan`]. Shared by
+/// [`DownloadManager::dry_run`] and the bootstrap aggregate planner.
+fn dry_run_plan(plan: &Plan) -> DownloadDryRunPlan {
+    let mut notes = Vec::new();
+    if plan.provider == DownloadProvider::Hf && plan.revision.is_none() {
+        notes.push(
+            "revision omitted: mutable default `main` (provenance records it mutable; no full SHA invented)"
+                .to_owned(),
+        );
+    }
+    let files: Vec<DownloadDryRunFile> = if plan.tree.is_empty() {
+        vec![DownloadDryRunFile {
+            path: plan
+                .dest
+                .file_name()
+                .map_or_default(|name| name.to_string_lossy().into_owned()),
+            bytes_total: plan.expected_size,
+            expected_sha256: plan.expected_sha.clone(),
+        }]
+    } else {
+        plan.tree
+            .iter()
+            .map(|comp| DownloadDryRunFile {
+                path: comp.rel_path.clone(),
+                bytes_total: comp.size,
+                expected_sha256: comp.expected_sha256.clone(),
+            })
+            .collect()
+    };
+    DownloadDryRunPlan {
+        provider: plan.provider,
+        revision: plan.revision.clone(),
+        files,
+        notes,
     }
 }
 
