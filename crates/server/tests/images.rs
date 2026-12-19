@@ -1512,6 +1512,35 @@ async fn bundle_sidecar_agrees_with_output_format() {
             mime
         );
         assert_eq!(art.len(), decode_entry(&body["data"][0]).len());
+        let manifest: Value = serde_json::from_str(
+            &std::fs::read_to_string(dir.join("manifest.json")).expect("manifest.json"),
+        )
+        .expect("parse manifest");
+        assert_eq!(manifest["schema"], "honkbox.media-manifest/1");
+        let entries = manifest["artifacts"]
+            .as_array()
+            .expect("manifest artifacts");
+        let names: Vec<&str> = entries
+            .iter()
+            .map(|entry| entry["name"].as_str().expect("artifact name"))
+            .collect();
+        if format == "jpeg" {
+            assert_eq!(names, vec!["master_00.png", "final_00.jpg"], "{manifest}");
+            let master = std::fs::read(dir.join("master_00.png")).expect("jpeg master png");
+            assert_eq!(&master[..8], b"\x89PNG\r\n\x1a\n");
+            assert_eq!(entries[0]["role"], "master");
+            assert_eq!(entries[0]["lossless"], true);
+            assert_eq!(entries[1]["role"], "derived_final");
+            assert_eq!(entries[1]["lossless"], false);
+            assert_eq!(entries[1]["derived_from"]["name"], "master_00.png");
+            assert_eq!(entries[1]["derived_from"]["sha256"], entries[0]["sha256"]);
+        } else {
+            assert_eq!(names, vec!["final_00.webp", "final_00.webp"], "{manifest}");
+            assert_eq!(entries[0]["role"], "master");
+            assert_eq!(entries[0]["lossless"], true);
+            assert_eq!(entries[1]["role"], "derived_final");
+            assert_eq!(entries[1]["lossless"], true);
+        }
         std::fs::remove_dir_all(&data_dir).ok();
     }
 }

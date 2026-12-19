@@ -416,6 +416,17 @@ fn contact_sheet_png(images: &[(u32, &[u8])], count: u32) -> Result<Vec<u8>, Str
     Ok(out)
 }
 
+/// Artifact-promotion metadata collected during a multi-image loop and
+/// emitted only after the batch media manifest is durable.
+struct DeferredBatchResult {
+    id: String,
+    sha256: String,
+    size_bytes: u64,
+    name: String,
+    index: u32,
+    primary: bool,
+}
+
 /// Strict batch bundle write: every variant and its contact sheet share one
 /// job dir. A missing data dir fails artifact delivery loudly.
 #[allow(clippy::too_many_arguments)]
@@ -428,14 +439,14 @@ fn write_batch_bundle_strict(
     elapsed_ms: u64,
     cell_extras: Option<&[serde_json::Value]>,
     sheet_grid_meta: Option<&serde_json::Value>,
+    media: &crate::jobs::BatchBundleMedia<'_>,
     policy: &mut crate::jobs::policy_decisions::PolicyDecisionLog,
 ) -> Result<String, String> {
     let data_dir = config
         .data_dir
         .as_ref()
         .ok_or_else(|| "artifact delivery requires a configured data dir".to_owned())?;
-    let pointer = policy.pointer();
-    let dir = crate::jobs::write_batch_bundle_with_meta(
+    let dir = crate::jobs::write_batch_bundle_with_media(
         data_dir,
         inputs,
         images,
@@ -444,11 +455,10 @@ fn write_batch_bundle_strict(
         elapsed_ms,
         cell_extras,
         sheet_grid_meta,
-        pointer.as_ref(),
+        media,
+        Some(policy),
     )
     .map_err(|err| format!("job batch bundle write failed: {err}"))?;
-    crate::jobs::policy_decisions::attach_to_bundle(&dir, policy)
-        .map_err(|err| format!("job batch policy trail write failed: {err}"))?;
     Ok(dir.to_string_lossy().into_owned())
 }
 
@@ -1117,6 +1127,10 @@ pub(crate) async fn post_images_generations(
     let mut render_evidence: Vec<Vec<u8>> = Vec::with_capacity(total_slots as usize);
     let mut bundle_records: Vec<crate::jobs::BundleInputs> = Vec::new();
     let mut bundle_image_bytes: Vec<Vec<u8>> = Vec::new();
+    let mut bundle_master_pngs: Vec<Option<Vec<u8>>> = Vec::new();
+    let mut bundle_final_artifact_ids: Vec<Option<String>> = Vec::new();
+    let mut bundle_master_artifact_ids: Vec<Option<String>> = Vec::new();
+    let mut deferred_results: Vec<DeferredBatchResult> = Vec::new();
     let mut grid_cell_extras: Vec<serde_json::Value> = Vec::new();
     let mut success_indices: Vec<u32> = Vec::new();
     let mut batch_failures: Vec<ImageVariantFailure> = Vec::new();
@@ -1338,6 +1352,8 @@ pub(crate) async fn post_images_generations(
             success_indices.push(u32::try_from(i).unwrap_or(u32::MAX));
             bundle_records.push(bundle_inputs.clone());
             bundle_image_bytes.push(bytes.clone());
+            bundle_final_artifact_ids.push(None);
+            bundle_master_artifact_ids.push(None);
             if let Some(extra) = cell_extra {
                 grid_cell_extras.push(extra);
             }
@@ -1367,7 +1383,7 @@ pub(crate) async fn post_images_generations(
                 }
             }
             DeliveryMode::Artifact => {
-                if !multi_mode && config.data_dir.is_none() {
+                if config.data_dir.is_none() {
                     return with_job_id(
                         super::openai_error_response(
                             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1406,6 +1422,11 @@ pub(crate) async fn post_images_generations(
                     },
                     None => None,
                 };
+                let name = if multi_mode {
+                    format!("final_{i:02}.{}", format.extension())
+                } else {
+                    format!("final_00.{}", format.extension())
+                };
                 if !multi_mode {
                     let media = crate::jobs::BundleMediaMeta {
                         master_png: master_png.as_deref(),
@@ -1439,24 +1460,34 @@ pub(crate) async fn post_images_generations(
                     if bundle.is_none() {
                         bundle = Some(dir);
                     }
-                }
-                let name = if multi_mode {
-                    format!("final_{i:02}.{}", format.extension())
+                    crate::jobs_registry::global().emit_result(
+                        job.id(),
+                        &info.id,
+                        &info.sha256,
+                        info.size_bytes,
+                        crate::jobs_registry::ArtifactFrameMeta {
+                            name: &name,
+                            kind: "image",
+                            index: u32::try_from(i).unwrap_or(u32::MAX),
+                            primary: i == 0,
+                        },
+                    );
                 } else {
-                    format!("final_00.{}", format.extension())
-                };
-                crate::jobs_registry::global().emit_result(
-                    job.id(),
-                    &info.id,
-                    &info.sha256,
-                    info.size_bytes,
-                    crate::jobs_registry::ArtifactFrameMeta {
-                        name: &name,
-                        kind: "image",
+                    if let Some(last) = bundle_final_artifact_ids.last_mut() {
+                        *last = Some(info.id.clone());
+                    }
+                    if let Some(last) = bundle_master_artifact_ids.last_mut() {
+                        *last = master_info.as_ref().map(|m| m.id.clone());
+                    }
+                    deferred_results.push(DeferredBatchResult {
+                        id: info.id.clone(),
+                        sha256: info.sha256.clone(),
+                        size_bytes: info.size_bytes,
+                        name,
                         index: u32::try_from(i).unwrap_or(u32::MAX),
                         primary: i == 0,
-                    },
-                );
+                    });
+                }
                 if !annotations.is_empty() {
                     crate::jobs_registry::global().emit_annotations(job.id(), annotations.clone());
                 }
@@ -1472,6 +1503,9 @@ pub(crate) async fn post_images_generations(
             images.push(ImageB64 {
                 b64_json: base64::engine::general_purpose::STANDARD.encode(&bytes),
             });
+        }
+        if multi_mode {
+            bundle_master_pngs.push(master_png);
         }
     }
     // One batch = one bundle: every rendered variant, its sidecars and one
@@ -1538,6 +1572,40 @@ pub(crate) async fn post_images_generations(
                 );
             }
         };
+        let sheet_info = if delivery == DeliveryMode::Artifact {
+            match config.artifacts.put_bytes(&sheet_bytes, "image/png") {
+                Ok(info) => Some(info),
+                Err(err) => {
+                    return with_job_id(
+                        super::openai_error_response(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            format!("artifact store failed: {err}"),
+                            Some("artifact_store_failed"),
+                        ),
+                        job.id(),
+                    );
+                }
+            }
+        } else {
+            None
+        };
+        let master_refs: Vec<Option<&[u8]>> =
+            bundle_master_pngs.iter().map(Option::as_deref).collect();
+        let final_artifact_refs: Vec<Option<&str>> = bundle_final_artifact_ids
+            .iter()
+            .map(Option::as_deref)
+            .collect();
+        let master_artifact_refs: Vec<Option<&str>> = bundle_master_artifact_ids
+            .iter()
+            .map(Option::as_deref)
+            .collect();
+        let batch_media = crate::jobs::BatchBundleMedia {
+            master_pngs: &master_refs,
+            final_artifact_ids: &final_artifact_refs,
+            master_artifact_ids: &master_artifact_refs,
+            sheet_artifact_id: sheet_info.as_ref().map(|info| info.id.as_str()),
+            jpeg_quality: compression,
+        };
         let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let cell_extras_slice =
             (!grid_cell_extras.is_empty()).then_some(grid_cell_extras.as_slice());
@@ -1550,9 +1618,49 @@ pub(crate) async fn post_images_generations(
             elapsed_ms,
             cell_extras_slice,
             grid_sheet_meta.as_ref(),
+            &batch_media,
             &mut policy,
         ) {
-            Ok(dir) => bundle = Some(dir),
+            Ok(dir) => {
+                bundle = Some(dir);
+                if delivery == DeliveryMode::Artifact {
+                    for result in &deferred_results {
+                        crate::jobs_registry::global().emit_result(
+                            job.id(),
+                            &result.id,
+                            &result.sha256,
+                            result.size_bytes,
+                            crate::jobs_registry::ArtifactFrameMeta {
+                                name: &result.name,
+                                kind: "image",
+                                index: result.index,
+                                primary: result.primary,
+                            },
+                        );
+                    }
+                    if let Some(info) = sheet_info.as_ref() {
+                        let name = "contact_sheet.png";
+                        crate::jobs_registry::global().emit_result(
+                            job.id(),
+                            &info.id,
+                            &info.sha256,
+                            info.size_bytes,
+                            crate::jobs_registry::ArtifactFrameMeta {
+                                name,
+                                kind: "contact_sheet",
+                                index: count,
+                                primary: false,
+                            },
+                        );
+                        artifacts.push(ImageArtifact {
+                            artifact_id: info.id.clone(),
+                            content_type: info.content_type.clone(),
+                            size_bytes: info.size_bytes,
+                            job_id: job.id().to_owned(),
+                        });
+                    }
+                }
+            }
             Err(err) if delivery == DeliveryMode::Inline => {
                 tracing::warn!(error = %err, "batch bundle write failed for HTTP generation");
             }
@@ -1566,40 +1674,6 @@ pub(crate) async fn post_images_generations(
                     job.id(),
                 );
             }
-        }
-        if delivery == DeliveryMode::Artifact && bundle.is_some() {
-            let info = match config.artifacts.put_bytes(&sheet_bytes, "image/png") {
-                Ok(info) => info,
-                Err(err) => {
-                    return with_job_id(
-                        super::openai_error_response(
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            format!("artifact store failed: {err}"),
-                            Some("artifact_store_failed"),
-                        ),
-                        job.id(),
-                    );
-                }
-            };
-            let name = "contact_sheet.png";
-            crate::jobs_registry::global().emit_result(
-                job.id(),
-                &info.id,
-                &info.sha256,
-                info.size_bytes,
-                crate::jobs_registry::ArtifactFrameMeta {
-                    name,
-                    kind: "contact_sheet",
-                    index: count,
-                    primary: false,
-                },
-            );
-            artifacts.push(ImageArtifact {
-                artifact_id: info.id,
-                content_type: info.content_type,
-                size_bytes: info.size_bytes,
-                job_id: job.id().to_owned(),
-            });
         }
     }
     if let Some(journal) = journal.as_mut() {

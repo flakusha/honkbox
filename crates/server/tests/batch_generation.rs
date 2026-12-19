@@ -387,6 +387,32 @@ async fn grid_sweep_renders_labeled_sheet_with_canonical_cell_hashes_and_presets
         sheet_chunk["grid_sweep"]["cells"][3]["label"],
         "steps=20,preset=sketch"
     );
+
+    let manifest: Value = serde_json::from_str(
+        &std::fs::read_to_string(bundle.join("manifest.json")).expect("grid manifest"),
+    )
+    .expect("parse manifest");
+    let artifact_names: Vec<&str> = manifest["artifacts"]
+        .as_array()
+        .expect("manifest artifacts")
+        .iter()
+        .map(|entry| entry["name"].as_str().expect("artifact name"))
+        .collect();
+    assert_eq!(
+        artifact_names,
+        vec![
+            "final_00.png",
+            "final_00.png",
+            "final_01.png",
+            "final_01.png",
+            "final_02.png",
+            "final_02.png",
+            "final_03.png",
+            "final_03.png",
+            "contact_sheet.png",
+        ],
+        "grid manifest names every final plus the sheet"
+    );
 }
 
 #[tokio::test]
@@ -550,4 +576,175 @@ async fn grid_sweep_rejects_invalid_axes_oversized_sweeps_and_unknown_presets_be
         !data.path().join("jobs").exists(),
         "no job bundle created for rejected sweeps"
     );
+}
+
+/// JPEG batches retain the exact lossless PNG master for every variant, link
+/// each derived final to that master in a deterministic manifest, and publish
+/// every manifest artifact id as the same content-addressed bytes.
+#[tokio::test]
+async fn jpeg_batch_bundle_writes_masters_manifest_links_and_resolvable_artifacts() {
+    let _slot = SLOT_LOCK.lock().await;
+    let data = TempDirGuard::new("honkbox-batch-jpeg-manifest");
+    let app = app_with_sd(
+        catalog_with(&[sd_entry_with_path(
+            "comfy:f.safetensors",
+            "/models/f.safetensors",
+        )]),
+        Some(data.path().to_path_buf()),
+        Arc::new(honkbox_sd_core::StubPipeline),
+    )
+    .await;
+    let req = json!({
+        "prompt": "manifest me",
+        "model": "comfy:f.safetensors",
+        "batch": 2,
+        "size": "32x32",
+        "seed": 7,
+        "output_format": "jpeg",
+        "output_compression": 81
+    });
+    let (status, body) = post_images(&app, &req, "artifact").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let bundle = PathBuf::from(body["bundle"].as_str().expect("bundle path"));
+    let manifest_bytes = std::fs::read(bundle.join("manifest.json")).expect("manifest.json");
+    let manifest: Value = serde_json::from_slice(&manifest_bytes).expect("parse manifest");
+    assert_eq!(manifest["schema"], "honkbox.media-manifest/1");
+    let artifacts = manifest["artifacts"]
+        .as_array()
+        .expect("manifest artifacts");
+    assert_eq!(artifacts.len(), 5, "2 masters + 2 finals + sheet");
+    for idx in 0..2 {
+        let master_name = format!("master_{idx:02}.png");
+        let final_name = format!("final_{idx:02}.jpg");
+        let master = std::fs::read(bundle.join(&master_name)).expect("master png");
+        let final_bytes = std::fs::read(bundle.join(&final_name)).expect("final jpeg");
+        assert_eq!(&master[..8], b"\x89PNG\r\n\x1a\n", "{master_name}");
+        assert_eq!(&final_bytes[..3], &[0xFF, 0xD8, 0xFF], "{final_name}");
+        let decoded = image::load_from_memory(&master).expect("decode master");
+        assert_eq!(decoded.dimensions(), (32, 32));
+        assert_eq!(
+            decoded.color(),
+            image::ColorType::Rgba8,
+            "master stays RGBA8"
+        );
+        let master_entry = artifacts
+            .iter()
+            .find(|entry| entry["name"] == master_name.as_str())
+            .expect("master manifest entry");
+        assert_eq!(master_entry["role"], "master");
+        assert_eq!(master_entry["format"], "png");
+        assert_eq!(master_entry["lossless"], true);
+        assert!(master_entry["derived_from"].is_null());
+        assert_eq!(
+            master_entry["bytes"].as_u64(),
+            Some(u64::try_from(master.len()).unwrap())
+        );
+        assert_eq!(
+            master_entry["sha256"],
+            jobs::determinism::sha256_hex(&master)
+        );
+        let final_entry = artifacts
+            .iter()
+            .find(|entry| entry["name"] == final_name.as_str())
+            .expect("final manifest entry");
+        assert_eq!(final_entry["role"], "derived_final");
+        assert_eq!(final_entry["format"], "jpeg");
+        assert_eq!(final_entry["lossless"], false);
+        assert_eq!(
+            final_entry["bytes"].as_u64(),
+            Some(u64::try_from(final_bytes.len()).unwrap())
+        );
+        assert_eq!(
+            final_entry["sha256"],
+            jobs::determinism::sha256_hex(&final_bytes)
+        );
+        assert_eq!(final_entry["derived_from"]["name"], master_name.as_str());
+        assert_eq!(
+            final_entry["derived_from"]["sha256"],
+            master_entry["sha256"]
+        );
+        for (entry, expected) in [
+            (master_entry, master.as_slice()),
+            (final_entry, final_bytes.as_slice()),
+        ] {
+            let id = entry["artifact_id"]
+                .as_str()
+                .expect("content-addressed artifact id");
+            let fetched = app.get(&format!("/v1/artifacts/{id}/bytes")).await;
+            assert_eq!(fetched.status, StatusCode::OK, "artifact {id}");
+            assert_eq!(
+                fetched.body.as_slice(),
+                expected,
+                "artifact {id} resolves to manifest bytes"
+            );
+        }
+    }
+    let sheet = std::fs::read(bundle.join("contact_sheet.png")).expect("sheet png");
+    let sheet_entry = artifacts
+        .iter()
+        .find(|entry| entry["name"] == "contact_sheet.png")
+        .expect("sheet manifest entry");
+    assert_eq!(
+        sheet_entry["bytes"].as_u64(),
+        Some(u64::try_from(sheet.len()).unwrap())
+    );
+    assert_eq!(sheet_entry["sha256"], jobs::determinism::sha256_hex(&sheet));
+    let sheet_id = sheet_entry["artifact_id"]
+        .as_str()
+        .expect("sheet artifact id");
+    let fetched = app.get(&format!("/v1/artifacts/{sheet_id}/bytes")).await;
+    assert_eq!(fetched.status, StatusCode::OK);
+    assert_eq!(fetched.body, sheet);
+    let encode = manifest["transforms"]
+        .as_array()
+        .expect("transforms")
+        .iter()
+        .find(|transform| transform["op"] == "encode_container")
+        .expect("jpeg encode transform");
+    assert_eq!(encode["params"]["format"], "jpeg");
+    assert_eq!(encode["params"]["quality"], 81);
+    assert_eq!(encode["params"]["lossless"], false);
+    let prompt_source = manifest["sources"]
+        .as_array()
+        .expect("sources")
+        .iter()
+        .find(|source| source["kind"] == "prompt")
+        .expect("prompt source");
+    assert_eq!(
+        prompt_source["sha256"],
+        jobs::determinism::sha256_hex(b"manifest me")
+    );
+    let (status2, body2) = post_images(&app, &req, "artifact").await;
+    assert_eq!(status2, StatusCode::OK, "{body2}");
+    let bundle2 = PathBuf::from(body2["bundle"].as_str().expect("second bundle path"));
+    assert_eq!(
+        std::fs::read(bundle2.join("manifest.json")).expect("second manifest"),
+        manifest_bytes,
+        "identical batches produce byte-identical manifests"
+    );
+    // Ordering invariant: the policy trail is attached BEFORE the manifest's
+    // atomic write, so `manifest.json` is the last file written in the bundle.
+    assert!(
+        bundle.join("policy-decisions.jsonl").exists(),
+        "policy trail lives in the batch bundle"
+    );
+    assert!(bundle.join("policy-decisions.pointer.json").exists());
+    let manifest_mtime = std::fs::metadata(bundle.join("manifest.json"))
+        .expect("manifest metadata")
+        .modified()
+        .expect("manifest mtime");
+    for entry in std::fs::read_dir(&bundle).expect("bundle entries") {
+        let entry = entry.expect("bundle entry");
+        let name = entry.file_name();
+        let mtime = entry
+            .metadata()
+            .expect("entry metadata")
+            .modified()
+            .expect("entry mtime");
+        assert!(
+            mtime <= manifest_mtime,
+            "{} was written after manifest.json",
+            name.to_string_lossy()
+        );
+    }
 }
