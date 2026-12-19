@@ -63,6 +63,7 @@ export function discoverOrtPrefix(env: NodeJS.ProcessEnv): string | undefined {
   } catch {
     return undefined; // no usable HOME/XDG: caller keeps the fail-fast error
   }
+
   let dirs: string[];
   try {
     dirs = readdirSync(libDir, { withFileTypes: true })
@@ -71,6 +72,7 @@ export function discoverOrtPrefix(env: NodeJS.ProcessEnv): string | undefined {
   } catch {
     return undefined;
   }
+
   const candidates = dirs
     .filter((name) => {
       if (!/^onnxruntime-.+-static$/.test(name)) return false;
@@ -83,6 +85,7 @@ export function discoverOrtPrefix(env: NodeJS.ProcessEnv): string | undefined {
       }
     })
     .sort();
+
   if (candidates.length > 1) {
     throw new Error(
       `install: multiple auto-discovered ONNX Runtime prefixes under ${libDir}: ${
@@ -90,6 +93,7 @@ export function discoverOrtPrefix(env: NodeJS.ProcessEnv): string | undefined {
       } — set HONKBOX_ORT_LINK_SOURCE explicitly`,
     );
   }
+
   const chosen = candidates[0];
   return chosen ? join(libDir, chosen) : undefined;
 }
@@ -123,12 +127,14 @@ export function withOrtLinkSource(
       console.warn(`install: auto-discovered ONNX Runtime prefix ${discovered}`);
     }
   }
+
   if (source && source !== "vendor") {
     const prefix = source.startsWith("pinned:")
       ? source.slice("pinned:".length)
       : source.startsWith("system:")
       ? source.slice("system:".length)
       : null;
+
     let kind: string | undefined;
     if (prefix) {
       try {
@@ -139,12 +145,14 @@ export function withOrtLinkSource(
         kind = undefined; // the gate reports unreadable/invalid prefixes
       }
     }
+
     if (kind === "shared") {
       throw new Error(
         "install: shared ONNX Runtime prefixes are unsupported for install:local "
           + "(no rpath or sidecar .so is installed, so the binary would not start): use a static prefix",
       );
     }
+
     return [
       "cargo",
       "run",
@@ -157,6 +165,7 @@ export function withOrtLinkSource(
       ...cargoArgs,
     ];
   }
+
   throw new Error(
     "install: no ONNX Runtime link source for the ort consumers in the `release` feature set "
       + "(ort download-binaries is off by design): set ORT_LIB_PATH=<prefix>/lib (or ORT_LIB_LOCATION), "

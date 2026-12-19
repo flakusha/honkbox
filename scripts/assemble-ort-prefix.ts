@@ -28,6 +28,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { defaultLayout } from "./install";
 import { dryRunFlag, runCli } from "./lib/cli";
@@ -93,6 +94,7 @@ export function findCachedLib(cacheRoot: string, target: string): string | undef
     .map((entry) => join(base, entry.name, LIB_NAME))
     .filter((path) => existsSync(path))
     .sort();
+
   return found[0];
 }
 
@@ -103,6 +105,7 @@ function cacheHome(env: NodeJS.ProcessEnv): string {
   if (!home || !isAbsolute(home)) {
     throw new Error("assemble-ort-prefix: HOME must be set to an absolute path");
   }
+
   return join(home, ".cache");
 }
 
@@ -115,11 +118,13 @@ export function rustcTargetTriple(): string {
       })`,
     );
   }
+
   const host = run.stdout
     .split("\n")
     .find((line) => line.startsWith("host: "))
     ?.slice("host: ".length)
     .trim();
+
   if (!host) throw new Error("assemble-ort-prefix: rustc -vV has no host line");
   return host;
 }
@@ -158,6 +163,7 @@ export function planAssembly(opts: AssembleOptions = {}): Plan {
   const lib = opts.lib
     ? resolve(opts.lib)
     : findCachedLib(cacheHome(env), targetTriple) ?? `${dfbinUrl(targetTriple)} (download)`;
+
   const header = opts.header ?? env.HONKBOX_ORT_HEADER ?? `${headerUrl()} (download)`;
   const refused = destNonEmpty(dest) && !opts.force;
   if (refused && !opts.dryRun) {
@@ -165,6 +171,7 @@ export function planAssembly(opts: AssembleOptions = {}): Plan {
       `assemble-ort-prefix: dest ${dest} already exists and is non-empty (pass --force to replace it)`,
     );
   }
+
   const lines = [
     `dest:          ${dest}`,
     `target_triple: ${targetTriple}`,
@@ -177,6 +184,7 @@ export function planAssembly(opts: AssembleOptions = {}): Plan {
       ? [`dest_exists:    ${dest} already exists and is non-empty; would refuse without --force`]
       : []),
   ];
+
   return { dest, targetTriple, libSource: lib, headerSource: header, lines };
 }
 
@@ -202,6 +210,7 @@ function extractLib(tarball: string, workDir: string): string {
   } finally {
     closeSync(fd);
   }
+
   if (decoded.status !== 0) {
     throw new Error(
       `assemble-ort-prefix: xz raw-lzma2 decode of ${tarball} failed: ${
@@ -209,12 +218,14 @@ function extractLib(tarball: string, workDir: string): string {
       }`,
     );
   }
+
   const run = spawnSync("tar", ["-xf", tarPath, "-C", workDir], { encoding: "utf8" });
   if (run.status !== 0) {
     throw new Error(
       `assemble-ort-prefix: tar -xf ${tarPath} failed: ${run.stderr?.trim() || run.error?.message}`,
     );
   }
+
   const stack = [workDir];
   while (stack.length) {
     const dir = stack.pop() as string;
@@ -224,6 +235,7 @@ function extractLib(tarball: string, workDir: string): string {
       else if (entry.name === LIB_NAME) return path;
     }
   }
+
   throw new Error(`assemble-ort-prefix: no ${LIB_NAME} inside ${tarball}`);
 }
 
@@ -234,6 +246,7 @@ export async function assemble(opts: AssembleOptions = {}): Promise<Plan> {
     console.log("dry-run: no writes, no network");
     return plan;
   }
+
   const expectedLib = opts.expectedLibSha256 ?? EXPECTED_LIB_SHA256;
   const expectedHeader = opts.expectedHeaderSha256 ?? EXPECTED_HEADER_SHA256;
 
@@ -254,11 +267,13 @@ export async function assemble(opts: AssembleOptions = {}): Promise<Plan> {
           `assemble-ort-prefix: dist sha256 mismatch: got ${distSha}, want ${expectedDist}`,
         );
       }
+
       writeFileSync(tarball, bytes);
       libPath = extractLib(tarball, join(staging, "extracted"));
     } else {
       libPath = plan.libSource;
     }
+
     const libSha = sha256(readFileSync(libPath));
     if (libSha !== expectedLib) {
       throw new Error(
@@ -269,12 +284,14 @@ export async function assemble(opts: AssembleOptions = {}): Promise<Plan> {
     const headerBytes = plan.headerSource.endsWith("(download)")
       ? await fetchBytes(plan.headerSource.slice(0, -" (download)".length).trim())
       : readFileSync(resolve(plan.headerSource));
+
     const headerSha = sha256(headerBytes);
     if (headerSha !== expectedHeader) {
       throw new Error(
         `assemble-ort-prefix: header sha256 mismatch: got ${headerSha}, want ${expectedHeader}`,
       );
     }
+
     if (!new TextDecoder().decode(headerBytes).includes(ABI_SENTINEL)) {
       throw new Error(`assemble-ort-prefix: header lacks abi sentinel ${ABI_SENTINEL}`);
     }
@@ -293,6 +310,7 @@ export async function assemble(opts: AssembleOptions = {}): Promise<Plan> {
         headerSha256: headerSha,
       }),
     );
+
     rmSync(plan.dest, { recursive: true, force: true });
     mkdirSync(dirname(plan.dest), { recursive: true });
     renameSync(staging, plan.dest);
@@ -300,10 +318,12 @@ export async function assemble(opts: AssembleOptions = {}): Promise<Plan> {
     rmSync(staging, { recursive: true, force: true });
     throw err;
   }
+
   console.log(`assembled ${plan.dest}`);
   console.log(
     `validate: HONKBOX_ORT_LINK_SOURCE=system:${plan.dest} cargo run --quiet --manifest-path tools/native-lib-source/Cargo.toml -- ort -- echo OK`,
   );
+
   return plan;
 }
 
@@ -337,6 +357,7 @@ export async function main(): Promise<void> {
     }),
     { programName: "bun scripts/assemble-ort-prefix.ts" },
   );
+
   await assemble({
     dest: args.dest,
     lib: args.lib,
