@@ -43,7 +43,7 @@ Resources: one local `TcpListener` fake upstream; no live Hugging Face calls in 
 - [ ] One pilot test uses it; normal `cargo test` remains offline and green.
       (Pilot exists but is `#[ignore]`-gated; suite-green claim not run.)
 - [x] No CI workflow change and no download in CI. (no gate env in ci.yml)
-- [ ] `bun run check` passes. (not run)
+- [ ] `bun run check` passes. (not run — gate not run — operator hold 2026-12-20; `bun run check` is a heavy gate and stays excluded by assignment)
 
 ## Landed 2026-12-18 (verified by reading master `f0eaeef8`)
 
@@ -135,3 +135,20 @@ prove them were not run (see Owed gates); `Status` therefore stays
 - `bun run check` (box 5).
 - `bun run test:server`.
 - `bun run codegen:check`.
+
+## Verified (2026-12-20, lane wave15/l2-tickets)
+
+Code unchanged on this base (master `c240d29d`) vs the 2026-12-19 verified block above; boxes 1, 2
+and 4 remain code-backed by those citations. Gate status under the 2026-12-20 operator hold:
+
+| Gate | Exit | Result |
+|---|---:|---|
+| `cargo test --locked -p honkbox-server --test fixture_model` | — | NOT CLAIMED: started pre-hold but the run was aborted by a session restart before any result; nothing observed |
+| `cargo test --locked -p honkbox-server --bin honkbox auto_download` | — | gate not run — operator hold 2026-12-20 |
+| `bun run check` | — | gate not run — operator hold 2026-12-20 (heavy; excluded by assignment anyway) |
+
+Related evidence from the same lane: the sibling caption gate
+`cargo test --locked -p honkbox-server --bin honkbox jobs` exited 0 (112 passed, 663 filtered) after
+an api-types rebuild cleared a shared-target `E0063` contamination (see
+`TASK-caption-alt-text-sidecar.md`), so the `--bin honkbox` target itself compiles on this base.
+Boxes 3 and 5 stay unticked; `Status` stays `in-progress`.

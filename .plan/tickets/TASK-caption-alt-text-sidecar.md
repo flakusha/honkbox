@@ -98,3 +98,26 @@ Not run in this lane (out of scope per assignment; wide/master finalization gate
   - `bun run lint:rs`
   - and the scoped gates listed above re-run green.
 - Post-fix re-run (OCR error label restored to `vlm OCR task failed`): `vendor-patches.ts sync`, `cargo fmt --all -- --check`, `plan:index:validate`, `docs:check`, and `cargo test --locked -p honkbox-server --test caption_alt_text` all exit 0 (688 passed, 1 ignored). `cargo test --locked -p honkbox-server --bin honkbox jobs` exited 101 building `llama-cpp-sys-4` with `No space left on device`; `/tmp` was 85G used / 1.7M available, so `honkbox-api-types` and clippy re-runs were not attempted — environment failure in the shared `/tmp/honkbox/cargo` target dir, nothing cleaned.
+
+## Verified (2026-12-20, lane wave15/l2-tickets)
+
+Both owed scoped gates re-run green on base master `c240d29d` (`CARGO_TARGET_DIR=/tmp/honkbox/cargo`),
+before the 2026-12-20 operator hold on further checks:
+
+| Gate | Exit | Result |
+|---|---:|---|
+| `cargo test --locked -p honkbox-server --test caption_alt_text` | 0 | exit 0 (per-test counts not captured; prior 2026-12-19 run: 688 passed, 1 ignored) |
+| `cargo test --locked -p honkbox-server --bin honkbox jobs` | 0 | 112 passed, 0 failed, 663 filtered out |
+
+First `--bin honkbox jobs` attempt exited 101 with `E0063: missing fields animation_readiness,
+lod_set, origin ... in initializer of EngineBundleManifest` at `crates/server/src/engine_bundle.rs:357`
+even though both the struct (`crates/api-types/src/api/jobs_3d.rs:512-528`) and the literal carry the
+same seven fields on this base — shared-target-dir contamination: a sibling lane had built
+`honkbox-api-types` (with new `EngineBundleManifest` fields from its branch) into the shared
+`/tmp/honkbox/cargo`, and the server build reused that stale rmeta. NOT a master compile break and
+NOT the `DownloadRequest.profile` E0063 warned about for this base. Forcing an api-types rebuild
+(`touch crates/api-types/src/{lib.rs,api/jobs_3d.rs}` + `cargo build --locked -p honkbox-api-types`,
+exit 0) cleared it; the retry was green. One environmental retry, no `cargo clean`, nothing killed.
+
+Still owed (gate not run — operator hold 2026-12-20): `bun run test:server`, `bun run codegen:check`,
+`bun run lint:rs`. Status stays `in-progress`.
