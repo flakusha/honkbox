@@ -96,7 +96,10 @@ use reqwest::StatusCode;
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, LazyLock, RwLock};
+
+/// Serializes GPU-slot-reserving tests within this binary (see `chat`).
+static SLOT_LOCK: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(|| tokio::sync::Mutex::new(()));
 
 use routes::{AppConfig, AuthConfig};
 
@@ -210,6 +213,9 @@ async fn e2e_auto_discovery_catalog_and_stub_exercise() {
     let catalog = routes::refresh_catalog(&found, None, &[]).expect("refresh_catalog");
     let app = test_app(catalog, roots);
     let server = TestServer::start(salvo_app::router(&app)).await;
+    // Serialize every GPU-contending request below; the empty-discovery skip
+    // path returns above, so a skip never holds the slot.
+    let _slot = SLOT_LOCK.lock().await;
 
     let res = server.get("/v1/models").await;
     assert_eq!(res.status, StatusCode::OK, "GET /v1/models");

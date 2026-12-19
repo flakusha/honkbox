@@ -181,7 +181,7 @@ from admission start to lease grant in the
 `honkbox_audio_admission_wait_seconds{route}` histogram, one series per
 fixed route label with unknown labels ignored
 (`crates/server/src/metrics.rs:753-777`, recorded at
-`routes/audio_transcriptions.rs:141,282,506` and `routes/audio_speech.rs:144`).
+`routes/audio_transcriptions.rs:159,301,526` and `routes/audio_speech.rs:144`).
 The `workload`-labeled counters (`honkbox_audio_llm_queue_depth`,
 `honkbox_audio_llm_queued_total`, `honkbox_audio_llm_wait_micros_total`)
 exist in the residency policy module but are not mounted into `/metrics`

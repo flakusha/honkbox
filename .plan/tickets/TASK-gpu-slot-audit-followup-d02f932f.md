@@ -1,6 +1,6 @@
 # TASK: GPU-slot audit follow-up for commit d02f932f
 
-Status: proposed
+Status: in progress
 Priority: P2
 Epic: none
 Owner: unassigned
@@ -35,7 +35,24 @@ initializer sites outside the commit's files
 
 ## Acceptance criteria
 
-- [ ] `bun run audit:gpu-slot` exits 0 on master.
-- [ ] `bun test scripts/lib/rust-text.test.ts scripts/audit-gpu-slot.test.ts` passes, including the line-continuation regression test.
-- [ ] `cargo test --locked -p honkbox-server --test e2e_model_discovery` compiles and passes after the download-profile drift is resolved.
-- [ ] `d02f932f`'s changes are on master or explicitly superseded.
+- [x] `bun run audit:gpu-slot` exits 0 — observed EXIT 0 in lane worktree `tree/lane-wave16-2026-12-20` (branch `lane/wave16-2026-12-20`, base `c240d29d`); not yet on master.
+- [x] `bun test scripts/lib/rust-text.test.ts scripts/audit-gpu-slot.test.ts` passes, including the line-continuation regression test — 31 pass / 0 fail across 2 files, EXIT 0.
+- [ ] `cargo test --locked -p honkbox-server --test e2e_model_discovery` compiles and passes after the download-profile drift is resolved. NOT RUN: both cargo gates (`cargo test` and `cargo clippy --locked -p honkbox-server --test e2e_model_discovery -- -D warnings`) were deliberately NOT run in this lane and are deferred to finalization.
+- [ ] `d02f932f`'s changes are on master or explicitly superseded. Equivalent changes exist on the old branch `fix/check-reds-2026-12-19` (commit `d02f932f`) and are reimplemented on `lane/wave16-2026-12-20`, which supersedes `d02f932f` on landing. No master landing is claimed.
+
+## Outcome (wave16)
+
+Implemented on `lane/wave16-2026-12-20` (base `c240d29d`), three files:
+
+- `scripts/lib/rust-text.ts` — `STR_RE` now uses `\\[\s\S]` so a `\`-newline continuation inside a Rust string literal still parses (`.` never matches `\n`), and blanked string literals keep their newlines (`str.replace(/[^\n]/g, " ")` instead of `" ".repeat(str.length)`) so length and line numbers stay stable.
+- `scripts/lib/rust-text.test.ts` — one new regression test inside `describe("blank")`: a literal containing a backslash immediately followed by a newline is blanked as one literal, output length and newline count are preserved, and the comment/code after the continuation still blanks correctly.
+- `crates/server/tests/e2e_model_discovery.rs` — `use std::sync::{Arc, LazyLock, RwLock};`, module-scope `static SLOT_LOCK: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(|| tokio::sync::Mutex::new(()));` (mirroring `discovery_inference.rs`), and `let _slot = SLOT_LOCK.lock().await;` immediately after `TestServer::start` inside `e2e_auto_discovery_catalog_and_stub_exercise`, so the guard covers every subsequent GPU-contending request. No parallelism weakened, no exemptions added.
+
+Light gates observed in `tree/lane-wave16-2026-12-20`:
+
+- `bun run audit:gpu-slot` — EXIT 0 (`OK: every GPU-requesting test is serialized by a lock`).
+- `bun test scripts/lib/rust-text.test.ts scripts/audit-gpu-slot.test.ts` — EXIT 0 (31 pass, 0 fail, 2 files).
+- `bun run plan:index:validate` — EXIT 0 (`ok: validated 34 epics and 556 tickets`).
+- `git diff --check -- scripts/lib/rust-text.ts scripts/lib/rust-text.test.ts crates/server/tests/e2e_model_discovery.rs .plan/tickets/TASK-gpu-slot-audit-followup-d02f932f.md` — EXIT 0.
+
+Cargo gates NOT run (deferred to finalization): `cargo test --locked -p honkbox-server --test e2e_model_discovery` and `cargo clippy --locked -p honkbox-server --test e2e_model_discovery -- -D warnings`.

@@ -44,6 +44,7 @@ higher-authority source is wrong or aspirational and must be marked as such.
 | `decisions/remote-execution-shim-boundary.md` | Verdicts on AI Horde / remote ComfyUI shims and typed seams |
 | `decisions/remote-model-id-capability-mapping.md` | Cross-peer model id / capability mapping contract |
 | `decisions/geometry-screener-metrics.md` | Geometry screener metric names and rejection codes: measurements only, no thresholds |
+| `decisions/processing-history-ledger.md` | XDG processing-history ledger design: state-class root, CAS/signed-URL reuse, compression policy, reference-lease and open ODs |
 | `meta/docs-shipping.md` | Shipping/generation review: plain `.md` vs Pages vs VitePress |
 
 Planned, created when content exists: `spec/` (decisions and contracts),

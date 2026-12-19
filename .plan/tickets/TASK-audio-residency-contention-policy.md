@@ -147,3 +147,9 @@ Disclosed gates NOT run this lane: full `cargo test --locked -p honkbox-server` 
   assumes scan/refresh-time admission (green in the bughunt worktree:
   `.tmp/gates-bughunt-full-test-server-lane5-final.log:1605,1610`). Out of scope here.
 - Logs: `.tmp/gates-wave9/test-server-retry2.log`. Status stays `in-progress`.
+
+## Docs correction (2026-12-20)
+
+- `docs/guide/media-capabilities.md:184` now cites the verified wait-recording anchors `routes/audio_transcriptions.rs:159,301,526` — re-verified in this lane by grepping `note_audio_admission_wait` in `crates/server/src/routes/audio_transcriptions.rs` (call sites at `:159`, `:301`, `:526`; `routes/audio_speech.rs:144` was already exact). The stale `:141,282,506` references are gone from the guide; no other policy text changed.
+- The historical Read-verified 2026-12-18 block above still carries the old `:141,282,506` numbers and remains superseded history, as already recorded in the 2026-12-19 correction note.
+- Docs-only slice: no code touched, no cargo suite or gate run or claimed here, no acceptance box ticked, `Status` stays `in progress`.

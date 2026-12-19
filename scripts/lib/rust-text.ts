@@ -3,7 +3,10 @@
 // All functions keep byte offsets stable, so callers can slice the ORIGINAL
 // source with the same indices as the cleaned text.
 
-const STR_RE = /^"(?:[^"\\]|\\.)*"/;
+// `\\[\s\S]` (not `\\.`): `.` never matches `\n`, but Rust allows a `\`
+// newline continuation inside a string literal, and a missed literal desyncs
+// string/comment state for the rest of the file.
+const STR_RE = /^"(?:[^"\\]|\\[\s\S])*"/;
 
 /** The string literal starting at index 0 of `src`, or null. */
 function stringAt(src: string): string | null {
@@ -28,7 +31,7 @@ export function blank(src: string, keepStrings: boolean): string {
     } else {
       const str = c === "\"" ? stringAt(src.slice(i)) : null;
       if (str) {
-        out += keepStrings ? str : " ".repeat(str.length);
+        out += keepStrings ? str : str.replace(/[^\n]/g, " ");
         i += str.length;
       } else {
         out += c;

@@ -5,7 +5,7 @@
 
 <!-- markdownlint-disable MD013 MD034 -->
 
-Status: proposed
+Status: done
 Priority: P3
 Epic: epic-full-ai-cycle
 Owner: unassigned
@@ -31,12 +31,33 @@ OD-27 — the record must state which answers it was given and which remain open
 
 ## Acceptance criteria
 
-- [ ] The record fixes the state-class root, CAS layout, compression policy table and reference-lease rule.
-- [ ] It reuses the existing artifact CAS + signed-URL scheme and names the code that owns them.
-- [ ] It adds no code and no dependency; `zstd` stays an open decision (OD-27).
-- [ ] Every unmeasured quantity is listed as a measurement to run.
-- [ ] The design record lists OD-24/OD-25/OD-26/OD-10/OD-27 in one table with a column per decision holding either the answer or the word `open`.
+- [x] The record fixes the state-class root, CAS layout, compression policy table and reference-lease rule.
+- [x] It reuses the existing artifact CAS + signed-URL scheme and names the code that owns them.
+- [x] It adds no code and no dependency; `zstd` stays an open decision (OD-27).
+- [x] Every unmeasured quantity is listed as a measurement to run.
+- [x] The design record lists OD-24/OD-25/OD-26/OD-10/OD-27 in one table with a column per decision holding either the answer or the word `open`.
 
 ## Non-goals
 
 - No implementation, no migration, no new env var, no second resolver, no cross-store dedup ledger.
+
+## Outcome
+
+Wrote `docs/decisions/processing-history-ledger.md` and linked it from `docs/README.md`.
+
+- Fixes the state-class root `<data_dir>/history` via the existing resolver in `crates/server/src/config/core.rs`; no second resolver, no new env var.
+- Fixes the CAS layout reusing `crates/server/src/artifacts/store.rs` and read/range semantics reusing `crates/server/src/artifacts.rs` and `crates/server/src/artifacts/routes.rs`.
+- Reuses the signed-URL scheme in `crates/server/src/signed_urls.rs` and the mint route `crates/server/src/routes/content_urls.rs`; no second signing scheme.
+- Records the per-payload-class compression policy table; `zstd` direct dependency stays open as OD-27.
+- Records the named reference-lease rule and GC/quota/lineage/dedupe layout from the research.
+- Decision table covers OD-24, OD-25, OD-26, OD-10, OD-27: OD-24/OD-26/OD-10 answered; OD-25/OD-27 open.
+- Lists every unmeasured quantity under `Measurements to run`; no numbers invented.
+- Scope boundary: no code, no migration, no new env var, no second resolver, no new dependency, no cross-store dedup ledger; B1–B5 asset checksumming out of scope.
+
+## Verified
+
+- `bun run docs:check` — exit 0 (`docs:check: 32 files, links ok`).
+- `bun run audit:plan-refs` — exit 1; 42 pre-existing dangling `.plan/` references in unrelated files, none added by this change.
+- `bun run plan:index:validate` — exit 0 (`ok: validated 34 epics and 556 tickets`).
+- `git diff --check -- docs/decisions/processing-history-ledger.md docs/README.md .plan/tickets/TASK-processing-history-ledger-design-record.md` — exit 0.
+- `markdownlint`: skipped (no repo markdownlint script in `package.json`; offline `bunx markdownlint-cli2` not invoked per scoped-tooling rule).

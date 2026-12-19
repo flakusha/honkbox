@@ -58,6 +58,24 @@ describe("blank", () => {
     expect(kept.includes("c */")).toBe(false);
     expect(clean.includes("abc")).toBe(false);
   });
+
+  test("a string with a backslash-newline continuation is one literal", () => {
+    const src =
+      "eprintln!(\"a={:?} \\\n     b={:?}\", x, y); // tail\nlet _slot = L.lock().await;\n";
+    const clean = blank(src, false);
+    expect(clean.length).toBe(src.length);
+    // Newlines survive so line numbers stay stable across the literal.
+    expect([...clean].filter((c) => c === "\n").length).toBe(
+      [...src].filter((c) => c === "\n").length,
+    );
+    // The literal is blanked, and so is the comment after it.
+    expect(clean.includes("a={:?}")).toBe(false);
+    expect(clean.includes("b={:?}")).toBe(false);
+    expect(clean.includes("//")).toBe(false);
+    // Code after the continuation still blanks correctly.
+    expect(clean.includes("x, y);")).toBe(true);
+    expect(clean.includes("let _slot = L.lock().await;")).toBe(true);
+  });
 });
 
 describe("matchPair", () => {
