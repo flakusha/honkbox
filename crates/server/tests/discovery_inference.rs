@@ -423,6 +423,10 @@ async fn checksum_mismatch_refused_on_inference_and_bytes_kept() {
         response.text()
     );
     server.shutdown().await;
+    // The registry scan no longer hashes: admission is deferred to the
+    // post-listen fill. Run the same fill the server spawns in `main.rs`
+    // so the disagreeing publisher digest is marked mismatch first.
+    routes::admit_pending_catalog((*app).clone()).await;
 
     let (status, text) = post_chat(app, "/v1/chat/completions", LLM_SLUG).await;
     assert_eq!(status, StatusCode::CONFLICT, "chat: {text}");
@@ -485,6 +489,10 @@ async fn checksum_mismatch_refused_on_chat_stream_and_bytes_kept() {
         response.text()
     );
     server.shutdown().await;
+    // The registry scan no longer hashes: admission is deferred to the
+    // post-listen fill. Run the same fill the server spawns in `main.rs`
+    // so the disagreeing publisher digest is marked mismatch first.
+    routes::admit_pending_catalog((*app).clone()).await;
 
     let (status, text) = post_chat(app, "/v1/chat/stream", LLM_SLUG).await;
     assert_eq!(status, StatusCode::CONFLICT, "chat stream: {text}");
