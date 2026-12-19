@@ -59,11 +59,13 @@ async function postChat(
   model: string,
   messages: ChatMessage[],
   params: ChatParams = {},
+  signal?: AbortSignal,
 ): Promise<string> {
   const res = await fetch("/v1/chat", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: chatBody(model, messages, params),
+    signal,
   });
 
   if (!res.ok) {
@@ -84,11 +86,13 @@ export async function streamChat(
   messages: ChatMessage[],
   onToken: (token: string) => void,
   params: ChatParams = {},
+  signal?: AbortSignal,
 ): Promise<string> {
   const res = await fetch("/v1/chat/stream", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: chatBody(model, messages, params),
+    signal,
   });
 
   if (!res.ok || !res.body) {
@@ -97,68 +101,57 @@ export async function streamChat(
   }
 
   const reader = res.body.getReader();
-  // Release the stream when we stop early ([DONE] or an error frame), like
-  // the OpenAI path: the server may keep the connection alive otherwise.
-  const cancelReader = (): void => {
-    void reader.cancel().catch(() => {});
-  };
-
   const decoder = new TextDecoder();
   let buf = "";
   let out = "";
   let event = "message";
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buf += decoder.decode(value, { stream: true });
-    let idx: number;
-    while ((idx = buf.indexOf("\n")) >= 0) {
-      const line = buf.slice(0, idx).trim();
-      buf = buf.slice(idx + 1);
-      if (line.startsWith("event:")) {
-        event = line.slice(6).trim();
-        continue;
-      }
-
-      if (!line.startsWith("data:")) continue;
-      const data = line.slice(5).trim();
-      const name = event;
-      event = "message";
-      if (data === "[DONE]") {
-        cancelReader();
-        return out;
-      }
-
-      if (name === "error") {
-        cancelReader();
-        throw new Error(data);
-      }
-
-      let frame: unknown;
-      try {
-        frame = JSON.parse(data);
-      } catch {
-        // Skip keep-alive / partial frames.
-        continue;
-      }
-
-      // A frame is a JSON object: null, arrays and scalars are not frames
-      // and must not throw (RF-F9).
-      if (typeof frame !== "object" || frame === null) continue;
-      const obj = frame as { token?: string; error?: unknown; };
-      if (typeof obj.token !== "string") {
-        // The server's terminal error frame is a plain data: frame.
-        if ("error" in obj) {
-          cancelReader();
-          throw new Error(String(obj.error));
+  // Whatever way the loop exits — [DONE], a server error frame, or the
+  // caller's abort — the underlying stream is released instead of holding
+  // the response body until the peer closes it.
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      let idx: number;
+      while ((idx = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, idx).trim();
+        buf = buf.slice(idx + 1);
+        if (line.startsWith("event:")) {
+          event = line.slice(6).trim();
+          continue;
         }
 
-        continue;
-      }
+        if (!line.startsWith("data:")) continue;
+        const data = line.slice(5).trim();
+        const name = event;
+        event = "message";
+        if (data === "[DONE]") return out;
+        if (name === "error") throw new Error(data);
+        let frame: unknown;
+        try {
+          frame = JSON.parse(data);
+        } catch {
+          // Skip keep-alive / partial frames.
+          continue;
+        }
 
-      out += obj.token;
-      onToken(obj.token);
+        // A frame is a JSON object: null, arrays and scalars are not frames
+        // and must not throw (RF-F9).
+        if (typeof frame !== "object" || frame === null) continue;
+        const obj = frame as { token?: string; error?: unknown; };
+        if (typeof obj.token !== "string") {
+          // The server's terminal error frame is a plain data: frame.
+          if ("error" in obj) throw new Error(String(obj.error));
+          continue;
+        }
+
+        out += obj.token;
+        onToken(obj.token);
+      }
     }
+  } finally {
+    await reader.cancel().catch(() => {});
   }
 
   if (!out) throw new Error("empty stream");
@@ -169,11 +162,13 @@ async function postChatOpenAI(
   model: string,
   messages: ChatMessage[],
   params: ChatParams = {},
+  signal?: AbortSignal,
 ): Promise<string> {
   const res = await fetch("/v1/chat/completions", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ model, messages: messages.map(wireMessage), ...params }),
+    signal,
   });
 
   if (!res.ok) {
@@ -197,11 +192,13 @@ async function streamChatOpenAI(
   messages: ChatMessage[],
   onToken: (token: string) => void,
   params: ChatParams = {},
+  signal?: AbortSignal,
 ): Promise<string> {
   const res = await fetch("/v1/chat/completions", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ model, messages: messages.map(wireMessage), stream: true, ...params }),
+    signal,
   });
 
   if (!res.ok || !res.body) {
@@ -216,39 +213,42 @@ async function streamChatOpenAI(
   let buf = "";
   let out = "";
   let sawDone = false;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buf += decoder.decode(value, { stream: true });
-    let idx: number;
-    while ((idx = buf.indexOf("\n")) >= 0) {
-      const line = buf.slice(0, idx).trim();
-      buf = buf.slice(idx + 1);
-      if (!line.startsWith("data:")) continue;
-      const data = line.slice(5).trim();
-      if (data === "[DONE]") {
-        sawDone = true;
-        break;
-      }
-
-      try {
-        const chunk = JSON.parse(data) as OpenAiChunk;
-        const piece = chunk.choices[0]?.delta.content;
-        if (piece) {
-          out += piece;
-          onToken(piece);
+  // [DONE], a thrown error or the caller's abort: release the underlying
+  // stream instead of waiting for the peer to close the connection.
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      let idx: number;
+      while ((idx = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, idx).trim();
+        buf = buf.slice(idx + 1);
+        if (!line.startsWith("data:")) continue;
+        const data = line.slice(5).trim();
+        if (data === "[DONE]") {
+          sawDone = true;
+          break;
         }
-      } catch {
-        // Skip keep-alive / partial frames.
-      }
-    }
 
-    if (sawDone) break;
+        try {
+          const chunk = JSON.parse(data) as OpenAiChunk;
+          const piece = chunk.choices[0]?.delta.content;
+          if (piece) {
+            out += piece;
+            onToken(piece);
+          }
+        } catch {
+          // Skip keep-alive / partial frames.
+        }
+      }
+
+      if (sawDone) break;
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
   }
 
-  // The server said [DONE]: release the underlying stream instead of
-  // waiting for the peer to close the connection.
-  if (sawDone) await reader.cancel().catch(() => {});
   if (!out) throw new Error("empty stream");
   return out;
 }
@@ -362,13 +362,21 @@ export function mountChatCore(host: HTMLElement, controls: ChatControls): ChatCo
   const input = el("input");
   input.placeholder = "message";
   const send = el("button", "Send");
-  form.append(chips, attach, input, send);
+  // Cancel: enabled only while a turn is in flight; aborts the turn's
+  // fetch/stream so a stalled server cannot lock the composer forever.
+  const cancel = el("button", "Cancel");
+  cancel.type = "button";
+  cancel.disabled = true;
+  form.append(chips, attach, input, send, cancel);
   host.append(list, form);
 
   const history: ChatMessage[] = [];
   // One turn at a time: a second submit must not start a second generation
   // over the same history.
   let inFlight = false;
+  // The in-flight turn's controller; null when idle.
+  let controller: AbortController | null = null;
+  cancel.addEventListener("click", () => controller?.abort());
   form.addEventListener("submit", (ev) => {
     ev.preventDefault();
     if (inFlight) return;
@@ -390,8 +398,10 @@ export function mountChatCore(host: HTMLElement, controls: ChatControls): ChatCo
     // Partial output is tracked by a flag, not by the rendered text: the
     // guard below must not depend on the assistant label (RF-F9).
     let streamed = false;
+    let partial = "";
     const append = (token: string): void => {
       streamed = true;
+      partial += token;
       reply.textContent += token;
     };
 
@@ -409,14 +419,30 @@ export function mountChatCore(host: HTMLElement, controls: ChatControls): ChatCo
 
     inFlight = true;
     send.disabled = true;
+    cancel.disabled = false;
+    controller = new AbortController();
+    const signal = controller.signal;
     const release = (): void => {
       inFlight = false;
       send.disabled = false;
+      cancel.disabled = true;
+      controller = null;
     };
 
-    stream(model, history, append, params)
+    stream(model, history, append, params, signal)
       .then(finish)
-      .catch(async (err: unknown) => {
+      .catch((err: unknown) => {
+        // The operator pressed Cancel: keep whatever arrived, mark the turn
+        // cancelled, and never re-run anything over the aborted signal.
+        if (signal.aborted) {
+          if (streamed) history.push({ role: "assistant", content: partial });
+          reply.textContent = `assistant: ${partial}`;
+          const note = el("span", " cancelled");
+          note.style.fontStyle = "italic";
+          reply.append(note);
+          return;
+        }
+
         // Never re-run the whole generation over partial output: it doubles GPU
         // work and replaces what the user is already reading.
         if (streamed) {
@@ -424,7 +450,7 @@ export function mountChatCore(host: HTMLElement, controls: ChatControls): ChatCo
           return;
         }
 
-        await post(model, history, params).then(finish).catch(fail);
+        post(model, history, params, signal).then(finish).catch(fail);
       })
       .finally(release);
   });
