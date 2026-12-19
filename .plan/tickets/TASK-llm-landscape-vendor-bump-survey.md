@@ -24,6 +24,8 @@ Resources: upstream git clone + patch-stack regeneration; no model downloads; cr
 - [ ] Survey note lists per-arch verdicts with upstream commit references. (rev-move box — transferred to `TASK-qwen4-vendor-rev-bump.md`; survey half delivered current-pin verdicts at `1c2adc75f`, see box-status note below)
 - [ ] Existing LLM smoke and `bun run check` stay green. (rev-move box — transferred to `TASK-qwen4-vendor-rev-bump.md`)
 
+Deferred 2026-12-19: all three boxes are rev-move boxes transferred to TASK-qwen4-vendor-rev-bump.md (transferred ticket).
+
 Box status (2026-12-13 writeback): all three stay unticked — they are the rev-move acceptance, which has not run (the survey stopped before any bump). What the survey did deliver is recorded in the `Outcome`/`Verified` sections below: the manifest-verified pin table and 19-patch ledger, the current-pin per-arch verdicts at `1c2adc75f` with upstream commit references, the Qwen4 case-48-only blocker verified in-tree, the ordered bump checklist and gates, and the rollback triggers. The new-rev sync/link, the post-bump arch re-survey (still UNVERIFIED-offline) and the green LLM smoke/`bun run check` all belong to the bump lane (`TASK-qwen4-vendor-rev-bump.md`).
 
 ## Non-goals

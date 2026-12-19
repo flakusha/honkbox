@@ -33,6 +33,8 @@ Resources: synthetic expert tensors only; VRAM ledger friendly per `crates/resid
   (`qwen4_pipeline_dense_and_moe_layers_compose`, `qwen4_dense_and_moe_layers_compose`).
 - [ ] Composes on Vulkan (GPU-gated: needs a Vulkan device test kept `#[ignore]`d in this lane).
 
+Deferred 2026-12-19: the only open box is the Vulkan composition test, explicitly GPU-gated and kept #[ignore]d (hardware); CPU composition is verified 2026-12-15.
+
 ## Notes
 
 - Top-8 of 256 proven (`qwen4_moe_routes_top8_of_256_experts`): selection is

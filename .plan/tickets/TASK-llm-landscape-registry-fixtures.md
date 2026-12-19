@@ -24,6 +24,8 @@ Resources: synthetic in-repo GGUF fixtures only (kv_u32 keys per arch); no weigh
 - [x] Tests green at the pinned vendor rev.
 - [ ] Post-bump leg partially evidenced: vendored tree 0.12.0-bump compiles and llm-worker loader tests pass 2026-12-18, but the shortlist landscape fixtures have not been loaded against the bumped vendored type cases; keep with the vendor/smoke lane.
 
+Deferred 2026-12-19: post-bump fixture loading is only partially evidenced and needs a quiet cargo slot per the box text.
+
 ## Outcome
 
 `crates/registry/src/fixtures.rs` gains a minimal `landscape(arch, blocks, context, file_type, name)` header writer and named fixtures for qwen35 (64L), qwen35moe (40L), gemma4 E2B/E4B/26B-A4B/31B (35/42/30/60L), lfm3, lfm2moe, mistral3 and granite. The published granite arch id is `granite`, not `granitehybrid`; E2B/31B layer counts come from the captured `config.json` files, all other geometry from ranged header reads in `.tmp/qwen4-lane/headers/`. `crates/registry/src/landscape_tests.rs` pins kind, verbatim arch, context length and block count for each family, plus draft fixtures on the arch-id path (`eagle3`, `medusa`, `dflash`) and the file-name-token path (`mtp` with no declared arch). No registry allowlist or server route was touched.

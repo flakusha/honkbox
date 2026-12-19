@@ -34,6 +34,8 @@ Resources: operator axis 1, process half; depends on `TASK-llm-bench-harness.md`
 - [ ] First patch that lands after this ticket demonstrates the full gate end to end — the KLD gate step HAS executed against a real model 2026-12-03 (a locally available Qwen3.5-9B Q4_K_M GGUF, RX 7900 XTX; f16 determinism KLD 0.000000, quantized-KV types all PASS); the t/s gate step measurement is not yet run; the tooling (`honkbox logits` from 6bcf039 + `bun run bench:llm:kld`) is in place.
 - [x] No `vendor-patches.ts` code change in this ticket.
 
+Deferred 2026-12-19: the KLD gate executed 2026-12-03, but end-to-end demonstration by a later patch remains (dependent patch).
+
 ## Outcome
 
 **Process half landed (documentation + gate tooling).**

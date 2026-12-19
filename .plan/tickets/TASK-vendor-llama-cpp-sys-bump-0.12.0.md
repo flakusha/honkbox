@@ -44,6 +44,8 @@ Resources: `vendor/` re-sync (`rm -rf vendor/` + sync); GLSL build cost — 0.12
 - [ ] Baseline t/s + KLD re-run: NOT DONE — the KLD gate HAS run 2026-12-03 on a locally available Qwen3.5-9B Q4_K_M GGUF (discovered with `honkbox models show`, RX 7900 XTX RADV NAVI31; determinism KLD 0.000000); the t/s baseline measurement is not yet run (model available locally) (harness subcommand `honkbox logits` landed in 6bcf039 and is ready).
 - [x] §5 items 2–7 each answered with evidence in this ticket's Outcome.
 
+Deferred 2026-12-19: the t/s baseline needs a GPU run (hardware); KLD already ran 2026-12-03.
+
 ## Outcome
 
 **Bump landed.** `llama-cpp-sys-4` 0.12.0 (llama.cpp `1c2adc75f6` / b12388, incl. v1.0.0 — confirmed in the crate README) + `llama-cpp-4` 0.12.0.

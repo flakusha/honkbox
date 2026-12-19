@@ -38,6 +38,8 @@ Resources: operator machine with torch + gguf-py; model + corpus paths
   UNKNOWN, operator rerun outstanding. Revision mismatch fails closed
   with `converter_revision_mismatch` (unit-tested).
 - [x] No vendored Python, no workspace dependency, no HTTP surface;
+
+Deferred 2026-12-19: the operator rerun is UNKNOWN per the status line (quiet cargo slot).
   conversion documented as license-preserving (base-model license
   survives conversion).
 

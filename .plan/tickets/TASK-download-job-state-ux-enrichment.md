@@ -38,6 +38,8 @@ The supervisor is functionally solid but its operator-visible job state is thin.
 - [ ] Post-download registry refresh status is recorded as metadata; refresh failure does not corrupt a verified downloaded file.
 - [ ] No change to request-contract validation semantics owned by `TASK-download-options-contract.md`; no provider-specific download logic beyond existing HF LFS behavior.
 
+Deferred 2026-12-19: read-verified code only (2026-12-18, no gates run); the test-proof boxes need a quiet cargo slot.
+
 ## Non-goals
 
 - No new provider adapters, no remote catalog/search, no auto-retry loops.

@@ -23,6 +23,8 @@ Resources: synthetic draft/target fixture pairs; operator-run GPU timing; no dow
 - [ ] UNVERIFIED: no GPU smoke or tok/s number was recorded in this lane; the exact operator run is in the Outcome below.
 - [x] `resolve_spec` now returns a named error when an eagle3/dflash draft_model is missing; the old MTP/plain fallback was removed.
 
+Deferred 2026-12-19: the box is UNVERIFIED - no GPU smoke or tok/s number was recorded (GPU/hardware).
+
 ## Outcome
 
 `crates/llm-worker/src/spec_decode.rs` adds `DraftPairing::ALL` (`qwen4-mtp-sidecar`, `mistral-eagle`, `dflash2`, `nvidia-draft-pair`) and `accept_pairing`, returning `Accepted(SpecType)` or `Refused(&'static str)` with the exact missing setting. Qwen4 MTP sidecars are refused by name: they are separate draft GGUFs, while this worker wires only a built-in MTP head or EAGLE3/DFlash draft-model sessions. EAGLE3/DFlash pairings require the matching `spec_type` and a configured `draft_model`; a miss names both. `crates/llm-worker/src/backend.rs::resolve_spec` no longer falls back to MTP or to plain decoding when the draft GGUF is absent — it returns `LlmError::InvalidRequest` naming the setting. `crates/registry/src/landscape_tests.rs` proves all four draft fixtures classify as `SpeculativeDecoder` (Qwen4 by header evidence, Mistral/NVIDIA by arch id, DFlash2 by file-name token).

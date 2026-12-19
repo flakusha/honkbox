@@ -53,3 +53,5 @@ follow-up, API path unblocked.
 - [x] Implementation complete
 - [ ] Tests passing (written; execution env-blocked, see evidence)
 - [x] Documentation updated
+
+Deferred 2026-12-19: tests are written but execution is env-blocked (quiet cargo slot) per the box itself.

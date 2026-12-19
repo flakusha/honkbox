@@ -55,6 +55,8 @@ Resources: CPU-only synthetic requests and a fake error-returning pipeline; no m
 - [ ] Existing route-level Ash guard tests and ControlNet refusal tests remain
   green; no second error code or availability flag is introduced.
 - [ ] Missing Ash HTTP selection/capability truth is still reported under
+
+Deferred 2026-12-19: the server test target is blocked by master-owned compile errors (quiet cargo slot); the ash and sd-core gates pass per Verification evidence 2026-11-26.
   `TASK-ash-backend-promote`, not marked complete by this ticket.
 
 ## Verification

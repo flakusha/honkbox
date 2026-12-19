@@ -34,6 +34,8 @@ Resources: per-run temp model/slot dirs; GGUF fixture selected with `honkbox mod
 - [ ] No model download in any test; `.tmp/` scratch only.
 - [ ] Keep KV default F16 in all baselines until `TASK-llm-kv-type-widening.md` measures otherwise (sybil: q8_0 KV regressed 45.4 → 27.0 t/s, research §2.2).
 
+Deferred 2026-12-19: the baseline number needs the operator GPU (hardware) and no measurement exists yet.
+
 ## Outcome
 
 Implemented (step 1 of epic-llamacpp-vulkan-perf, 2026-12-02):

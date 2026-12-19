@@ -23,6 +23,8 @@ Resources: CPU-only fixtures; canonical reference weights are operator-supplied 
 - [ ] No G3+ depth (resnets, skip concat, further attn layers) lands in this ticket.
 - [ ] No download, network, or unrecorded artifact in any test. [UNKNOWN] exact golden values pending operator-supplied reference digest.
 
+Deferred 2026-12-19: G2 goldens need an operator-supplied reference digest (user-supplied asset); exact golden values remain [UNKNOWN].
+
 Licensing: neural-network weight/tokenizer license and inference-use applicability are the operator's responsibility; honkbox records digest/source and never clears, grants, or assumes a license. Reference weights are operator-supplied; any second-family weights stay gated on the operator's own license review.
 
 

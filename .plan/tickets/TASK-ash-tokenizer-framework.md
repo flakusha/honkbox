@@ -45,6 +45,8 @@ Resources: in-memory synthetic vocabularies; unique gitignored `.tmp/ash-tokeniz
 - [ ] The ignored golden-asset test verifies hashes/licenses and exact IDs from user-supplied assets; normal tests require no external asset.
 - [ ] No family graph, persistent state, sampler, second tokenizer convention, dependency, bundled weight, availability claim or performance claim is introduced.
 
+Deferred 2026-12-19: Unigram coverage and the ignored golden-asset box need user-supplied assets; the shared interface and adapters are already recorded in Verified 2026-12-08.
+
 ## Verification
 
 ```sh

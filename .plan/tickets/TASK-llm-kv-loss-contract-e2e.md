@@ -33,6 +33,8 @@ Implemented as a stub-backed contract module in the worker crate: `crates/llm-wo
 - [x] The contract is in ONE place and flips when restore lands - the plan-to-report mapping moved into `SpillPlan::stats()` (`crates/llm-worker/src/kv_spill.rs:109-123`), used by the backend (`crates/llm-worker/src/backend.rs:1349`), so the assertion and the production report cannot drift apart.
 - [ ] HTTP-level check - NOT implemented: surfacing the loss on the wire needs a `crates/api-types` DTO change, which is out of scope for this ticket (the worker response keeps the loss on the response-path warning only).
 
+Deferred 2026-12-19: the box is explicitly out of scope (needs an api-types DTO change).
+
 Gates verified 2026-12-13: `cargo test --locked -p honkbox-llm-worker --lib` 76 passed / 0 failed;
 `cargo clippy --locked -p honkbox-llm-worker --lib -- -D warnings` exit 0;
 `cargo fmt --all -- --check` exit 0. The HTTP-level check stays open by scope (it needs an

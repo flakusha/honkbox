@@ -39,6 +39,8 @@ Resources: owner-controlled merge/promotion; normal server tests for feature/cap
 - [x] Existing Stub/SdCpp tests pass with and without the feature.
 - [ ] Opt-in smoke evidence records checkpoint digest/license, device/driver and output hash; absence of hardware remains an explicit unmeasured result.
 
+Deferred 2026-12-19: the box needs an opt-in real checkpoint on hardware (GPU/hardware plus user-supplied asset); the Verified baseline records no GPU result.
+
 ## Non-goals
 
 Full SD2/SDXL generation, Ash LLM, new public performance flags, automatic model downloads, replacing the diffusers backend, or claiming parity/throughput without the separate evidence tickets.

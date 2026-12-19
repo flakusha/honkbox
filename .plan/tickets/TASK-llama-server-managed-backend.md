@@ -44,6 +44,8 @@ Resources: no new crate, no new dependency (reqwest + base64 already linked).
   ~35 s, 4-token chat length-capped, no crash). Known issue at the time: SIGTERM
   to honkbox orphans the child (teardown is API/graceful-path only) - see FIXED doc.
 - [x] SIGTERM/SIGINT teardown (2026-12-11, branch feat/sigterm-p0-2026-12-11,
+
+Deferred 2026-12-19: the box is explicitly DEFERRED (honest) for the phase-2 restart-child design (explicit out-of-scope).
   GPU-stabilization P0): `serve()` now races the Salvo graceful drain
   (30 s bound) against ctrl_c + unix SIGTERM, then runs the existing
   `apps.shutdown()` (process-group kill + reap, lease drop) and exits 0.
