@@ -1,4 +1,5 @@
 use super::*;
+use image::GenericImageView;
 
 fn req(kind: RecKind) -> RecognizeRequest {
     RecognizeRequest {
@@ -8,6 +9,49 @@ fn req(kind: RecKind) -> RecognizeRequest {
         mode: None,
         engine: None,
     }
+}
+
+/// A small image decodes through the shared limited reader (the one
+/// container-decode seam every backend uses).
+#[test]
+fn decode_limited_accepts_small_images() {
+    let img = image::RgbImage::from_fn(8, 8, |x, y| {
+        image::Rgb([
+            u8::try_from(x % 256).unwrap_or(0).saturating_mul(31),
+            u8::try_from(y % 256).unwrap_or(0).saturating_mul(31),
+            0,
+        ])
+    });
+    let mut png = Vec::new();
+    image::DynamicImage::ImageRgb8(img)
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .expect("encode PNG");
+    let decoded = decode_limited(&png).expect("small PNG must decode");
+    assert_eq!(decoded.dimensions(), (8, 8));
+}
+
+/// An image beyond the 4096px edge cap is a named [`RecError::Invalid`]
+/// rejected at the header — the decode never allocates past the cap (R3-8).
+/// The fixture itself is tiny (4097x1 encodes to a few bytes).
+#[test]
+fn decode_limited_rejects_oversized_dimensions() {
+    let img = image::RgbImage::from_fn(4097, 1, |x, _| {
+        image::Rgb([u8::try_from(x % 256).unwrap_or(0), 0, 0])
+    });
+    let mut png = Vec::new();
+    image::DynamicImage::ImageRgb8(img)
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .expect("encode PNG");
+    let err = decode_limited(&png).unwrap_err();
+    assert!(matches!(err, RecError::Invalid(_)), "got {err:?}");
+    assert!(err.to_string().contains("decode cap"));
+}
+
+/// Undecodable bytes stay a named invalid input (the historical contract).
+#[test]
+fn decode_limited_rejects_garbage() {
+    let err = decode_limited(&[1, 2, 3, 4]).unwrap_err();
+    assert!(matches!(err, RecError::Invalid(_)));
 }
 
 /// The stub is deterministic: two identical requests produce byte-equal

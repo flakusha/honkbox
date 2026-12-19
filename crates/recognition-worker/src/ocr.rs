@@ -116,9 +116,7 @@ impl RecognitionPipeline for OcrRecognition {
         }
         self.cancelled.store(false, Ordering::Relaxed);
 
-        let img = image::load_from_memory(&req.image)
-            .map_err(|e| RecError::Invalid(format!("image container did not decode: {e}")))?
-            .into_rgb8();
+        let img = super::decode_limited(&req.image)?.into_rgb8();
         let source = ImageSource::from_bytes(img.as_raw(), img.dimensions())
             .map_err(|e| RecError::Invalid(format!("image pixels unsupported: {e}")))?;
         let input = engine

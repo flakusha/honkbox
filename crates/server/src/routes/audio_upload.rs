@@ -265,7 +265,12 @@ async fn synthesize(
     )
     .map_err(|(code, message)| (status_from(code.as_u16()), message))?;
     let audio = run_synthesis(config.tts.clone(), worker_req, lease).await?;
-    let wav = encode_wav(audio.sample_rate, &audio.pcm16);
+    let wav = encode_wav(audio.sample_rate, &audio.pcm16).map_err(|err| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("wav encode failed: {err}"),
+        )
+    })?;
     let bundle_written = if let Some(data_dir) = config.data_dir.clone() {
         let bundle_job_id = job.id().to_owned();
         let spec = crate::jobs::media_manifest::SpeechBundleSpec {

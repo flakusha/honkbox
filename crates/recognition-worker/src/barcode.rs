@@ -54,8 +54,7 @@ fn bbox_from_points(points: &[(f32, f32)]) -> [f32; 4] {
 /// format set is exactly the workspace codec set (png/jpeg/webp) — the
 /// same vocabulary the route's data-URI MIME gate admits.
 fn container_to_luma(bytes: &[u8]) -> Result<image::GrayImage, RecError> {
-    let img = image::load_from_memory(bytes)
-        .map_err(|e| RecError::Invalid(format!("image container did not decode: {e}")))?;
+    let img = super::decode_limited(bytes)?;
     Ok(img.to_luma8())
 }
 

@@ -335,7 +335,7 @@ fn test_sine() -> Vec<i16> {
 
 /// A valid little-endian s16 mono WAV of [`test_sine`] (44-byte RIFF header).
 fn test_wav() -> Vec<u8> {
-    encode_wav(8000, &test_sine())
+    encode_wav(8000, &test_sine()).expect("encode wav")
 }
 
 /// [`test_sine`] as bare little-endian s16 samples: an `audio/pcm-s16le`

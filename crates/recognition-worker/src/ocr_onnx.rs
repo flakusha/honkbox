@@ -161,8 +161,10 @@ impl OcrOnnxRecognition {
 /// detections back into source pixels.
 fn letterbox(rgb: &RgbImage) -> (Vec<f32>, f32, f32, f32) {
     let scale = (DET_EDGE as f32 / rgb.width() as f32).min(DET_EDGE as f32 / rgb.height() as f32);
-    let new_w = (rgb.width() as f32 * scale).round() as u32;
-    let new_h = (rgb.height() as f32 * scale).round() as u32;
+    // The scaled edge never rounds down to zero: an extremely thin image
+    // (1x20000) would otherwise letterbox into an empty blob.
+    let new_w = ((rgb.width() as f32 * scale).round() as u32).max(1);
+    let new_h = ((rgb.height() as f32 * scale).round() as u32).max(1);
     let resized = image::imageops::resize(rgb, new_w, new_h, FilterType::Triangle);
     let pad_x = (DET_EDGE - new_w) / 2;
     let pad_y = (DET_EDGE - new_h) / 2;
@@ -423,9 +425,7 @@ impl RecognitionPipeline for OcrOnnxRecognition {
             return Err(RecError::Invalid("image input is empty".to_owned()));
         }
         self.cancelled.store(false, Ordering::Relaxed);
-        let rgb = image::load_from_memory(&req.image)
-            .map_err(|e| RecError::Invalid(format!("undecodable image: {e}")))?
-            .to_rgb8();
+        let rgb = super::decode_limited(&req.image)?.to_rgb8();
         if rgb.width() == 0 || rgb.height() == 0 {
             return Err(RecError::Invalid(
                 "decoded image has zero dimensions".to_owned(),

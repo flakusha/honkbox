@@ -5,7 +5,7 @@ fn wav_roundtrip_identity() {
     let pcm: Vec<i16> = (0..1600)
         .map(|i| i16::try_from(i * 37 % 1000 - 500).unwrap_or(i16::MAX))
         .collect();
-    let (rate, back) = decode_wav(&encode_wav(16_000, &pcm)).unwrap();
+    let (rate, back) = decode_wav(&encode_wav(16_000, &pcm).expect("encode wav")).unwrap();
     assert_eq!(rate, 16_000);
     assert_eq!(back, pcm);
 }
@@ -15,13 +15,40 @@ fn wav_rejects_non_pcm16_and_garbage() {
     assert!(decode_wav(b"nope").is_err());
     assert!(decode_wav(&[0u8; 8]).is_err());
     // float (format 3) disguised as wav
-    let mut wav = encode_wav(16_000, &[1, 2, 3]);
+    let mut wav = encode_wav(16_000, &[1, 2, 3]).expect("encode wav");
     wav[20] = 3;
     assert!(decode_wav(&wav).is_err());
     // stereo disguised as wav
-    let mut wav = encode_wav(16_000, &[1, 2, 3]);
+    let mut wav = encode_wav(16_000, &[1, 2, 3]).expect("encode wav");
     wav[22] = 2;
     assert!(decode_wav(&wav).is_err());
+}
+
+/// The RIFF-size guard, exercised on fake byte lengths (R3-10): a payload
+/// past the ceiling is refused — [`wav_data_len`] is `None` there — while
+/// a payload just inside it still encodes. No large allocation happens:
+/// the boundary lives in [`wav_data_len`], and `encode_wav` is proven on
+/// the small-input Ok path plus the constant arithmetic.
+#[test]
+fn wav_refuses_payload_over_riff_ceiling() {
+    // 2 GiB of samples: past the ceiling, refused without allocating.
+    let samples_over: usize = (u32::MAX as usize) / 2 + 1;
+    assert_eq!(wav_data_len(samples_over), None);
+    // usize overflow of len*2 is also `None`, never a wrapped length.
+    assert_eq!(wav_data_len(usize::MAX), None);
+    // A sample count just inside the ceiling maps to its exact u32 bytes.
+    let samples_under: usize = (WAV_MAX_PCM_BYTES - 2) / 2;
+    assert_eq!(
+        wav_data_len(samples_under),
+        Some(u32::try_from(samples_under * 2).unwrap())
+    );
+    assert!(encode_wav(16_000, &[0_i16; 3]).is_ok());
+    // Boundary arithmetic: RIFF size (36 + data_len) fits u32 at the
+    // ceiling; the 100-byte headroom keeps the full RIFF size inside u32
+    // and anything past it is refused above.
+    let wav_max_bytes = u64::try_from(WAV_MAX_PCM_BYTES).unwrap_or(u64::MAX);
+    assert!(u32::try_from(36u64 + wav_max_bytes).is_ok());
+    assert!(u32::try_from(36u64 + wav_max_bytes + 4).is_ok());
 }
 
 /// FLAC STREAMINFO field reader (big-endian bit layout, no decoder dep).

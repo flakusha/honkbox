@@ -1,5 +1,28 @@
 use super::*;
 
+/// A span closed on the first silent frame covers the FULL last voiced
+/// frame (32 ms), not just up to the silent frame's start (R3-13): the
+/// end timestamp is one window past the last voiced frame's start.
+#[test]
+fn frame_end_ms_covers_the_full_voiced_frame() {
+    let len = 16_000; // one second of 16 kHz audio
+    assert_eq!(frame_end_ms(0, len), 32);
+    assert_eq!(frame_end_ms(9, len), 320);
+    // Frame 311 starts at 9952 ms; its END (9984) stays inside the buffer.
+    assert_eq!(frame_start_ms(311, len), 9952);
+    assert_eq!(frame_end_ms(311, len), 9984);
+}
+
+/// The frame end clamps to the resampled duration: a span that would end
+/// past the zero-padded tail stops at the buffer length.
+#[test]
+fn frame_end_ms_clamps_tail_frame_to_duration() {
+    let len = 512 + 128; // one full window plus a 128-sample tail (8 ms)
+    assert_eq!(total_duration_ms(len), 40);
+    assert_eq!(frame_end_ms(0, len), 32);
+    assert_eq!(frame_end_ms(1, len), 40);
+}
+
 #[test]
 fn split_bounded_caps_window_length() {
     let spans = [VadSpan {

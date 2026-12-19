@@ -231,7 +231,7 @@ fn test_wav() -> Vec<u8> {
             (0.5 * (2.0 * std::f32::consts::PI * t * 440.0).sin() * f32::from(i16::MAX)) as i16
         })
         .collect();
-    encode_wav(16_000, &pcm)
+    encode_wav(16_000, &pcm).expect("encode wav")
 }
 
 /// Minimal request spec used by the existing wire assertions. It keeps the

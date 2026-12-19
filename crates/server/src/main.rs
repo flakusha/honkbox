@@ -1749,7 +1749,10 @@ fn synthesize(args: SynthesizeArgs, config: Option<PathBuf>, data_dir_flag: Opti
         sample_rate,
     }));
     let millis = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-    let wav = honkbox_audio_worker::encode_wav(audio.sample_rate, &audio.pcm16);
+    let wav = or_exit(
+        honkbox_audio_worker::encode_wav(audio.sample_rate, &audio.pcm16)
+            .map_err(|err| err.to_string()),
+    );
     or_exit(std::fs::write(&out, &wav).map_err(|err| format!("write {}: {err}", out.display())));
     println!(
         "{}",

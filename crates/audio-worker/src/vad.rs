@@ -53,9 +53,10 @@ impl SileroVad {
 
     /// Speech spans over mono PCM16 at `sample_rate` Hz (resampled to 16 kHz).
     /// Timestamps are frame-start times, so a span that closes on frame `idx`
-    /// reports `end_ms` up to one 32 ms window early; spans whose timestamps
-    /// degenerate to `end_ms == start_ms` (speech first seen only in the
-    /// zero-padded tail) are never pushed.
+    /// reports `end_ms` at the END of the last voiced frame (one 32 ms
+    /// window past its start, clamped to the buffer duration); spans whose
+    /// timestamps degenerate to `end_ms == start_ms` (speech first seen
+    /// only in the zero-padded tail) are never pushed.
     pub fn spans(&self, pcm16: &[i16], sample_rate: u32) -> Result<Vec<VadSpan>, VadError> {
         if pcm16.is_empty() {
             return Err(VadError::Empty);
@@ -110,7 +111,9 @@ impl SileroVad {
                     open = Some(t);
                 }
             } else if let Some(start) = open.take() {
-                push_span(&mut spans, start, t);
+                // Close at the END of the last voiced frame: the first
+                // silent frame's START would clip up to 32 ms of speech.
+                push_span(&mut spans, start, frame_end_ms(idx, audio.len()));
             }
         }
         if let Some(start) = open.take() {
@@ -150,6 +153,13 @@ fn total_duration_ms(resampled_len: usize) -> u32 {
 /// zero-padded tail cannot push a frame past it.
 fn frame_start_ms(idx: usize, resampled_len: usize) -> u32 {
     (idx as u64 * 32).min(u64::from(total_duration_ms(resampled_len))) as u32
+}
+
+/// End timestamp of frame `idx` in milliseconds: one full 32 ms window after
+/// its start, clamped to the resampled duration. Closing a span at the END
+/// of the last voiced frame keeps chunkers from clipping word endings.
+fn frame_end_ms(idx: usize, resampled_len: usize) -> u32 {
+    ((idx as u64 + 1) * 32).min(u64::from(total_duration_ms(resampled_len))) as u32
 }
 
 /// Push one speech span unless the clamped frame timestamps degenerate.

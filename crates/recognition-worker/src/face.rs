@@ -97,26 +97,59 @@ fn decode_stride(
     kps: Option<&[f32]>,
     stride: usize,
     out: &mut Vec<RawDet>,
-) {
-    // Rows are (cell, anchor) pairs, 2 anchors per grid cell.
+) -> Result<(), RecError> {
+    // Rows are (cell, anchor) pairs, 2 anchors per grid cell. Every tensor
+    // length is validated against `rows` BEFORE any indexing: a truncated
+    // head or an anchor-count mismatch between score/bbox/kps tensors is a
+    // named [`RecError::Engine`], never an index panic.
+    if boxes.len() % 4 != 0 {
+        return Err(RecError::Engine(format!(
+            "face bbox tensor carries {} f32 values, not a multiple of 4",
+            boxes.len()
+        )));
+    }
     let rows = boxes.len() / 4;
     if rows == 0 {
-        return;
+        return Ok(());
+    }
+    let cols = score_cols.max(1);
+    let needed = rows
+        .checked_mul(cols)
+        .ok_or_else(|| RecError::Engine("face score tensor rows overflow".to_owned()))?;
+    if scores.len() < needed {
+        return Err(RecError::Engine(format!(
+            "face score tensor carries {} values, expected at least {needed} \
+             ({rows} rows x {cols} cols)",
+            scores.len()
+        )));
+    }
+    if let Some(kps) = kps {
+        let kps_needed = rows
+            .checked_mul(10)
+            .ok_or_else(|| RecError::Engine("face kps tensor rows overflow".to_owned()))?;
+        if kps.len() < kps_needed {
+            return Err(RecError::Engine(format!(
+                "face kps tensor carries {} values, expected at least {kps_needed} \
+                 ({rows} rows x 10)",
+                kps.len()
+            )));
+        }
     }
     let gw = ((rows / 2) as f32).sqrt() as usize;
     if gw == 0 {
-        return;
+        return Ok(());
     }
     let stride = stride as f32;
     for i in 0..rows {
-        let score = if score_cols >= 2 {
+        let base = i * cols;
+        let score = if cols >= 2 {
             // Two-column bg/fg logits: softmax, take fg.
-            let b = scores[i * 2].exp();
-            let f = scores[i * 2 + 1].exp();
+            let b = scores[base].exp();
+            let f = scores[base + 1].exp();
             f / (b + f)
         } else {
             // Single logit: sigmoid.
-            1.0 / (1.0 + (-scores[i]).exp())
+            1.0 / (1.0 + (-scores[base]).exp())
         };
         if score < SCORE_THRESHOLD {
             continue;
@@ -179,8 +212,10 @@ fn letterbox(rgb: &image::RgbImage) -> (Vec<f32>, f32, f32, f32) {
     use image::imageops::FilterType;
     let (w, h) = (rgb.width() as f32, rgb.height() as f32);
     let scale = INPUT_EDGE as f32 / w.max(h);
-    let nw = (w * scale).round() as u32;
-    let nh = (h * scale).round() as u32;
+    // The scaled edge never rounds down to zero: an extremely thin image
+    // (1x20000) would otherwise letterbox into an empty blob.
+    let nw = ((w * scale).round() as u32).max(1);
+    let nh = ((h * scale).round() as u32).max(1);
     let resized = image::imageops::resize(rgb, nw, nh, FilterType::Triangle);
     let pad_x = (INPUT_EDGE as u32 - nw) / 2;
     let pad_y = (INPUT_EDGE as u32 - nh) / 2;
@@ -220,6 +255,9 @@ impl RecognitionPipeline for FaceDetection {
                 backend: self.backend_id(),
             });
         }
+        // Reset at the start of detection (the ocr/ocr_onnx/tag pattern): a
+        // cancel from a previous request must not poison this one.
+        self.cancelled.store(false, Ordering::Relaxed);
         if self.session.is_none() {
             return Err(RecError::Unsupported {
                 kind: req.kind,
@@ -229,12 +267,7 @@ impl RecognitionPipeline for FaceDetection {
         if req.image.is_empty() {
             return Err(RecError::Invalid("image input is empty".to_owned()));
         }
-        if self.cancelled() {
-            return Err(RecError::Engine("cancelled".to_owned()));
-        }
-        let rgb = image::load_from_memory(&req.image)
-            .map_err(|e| RecError::Invalid(format!("undecodable image: {e}")))?
-            .to_rgb8();
+        let rgb = super::decode_limited(&req.image)?.to_rgb8();
         let (src_w, src_h) = (rgb.width() as f32, rgb.height() as f32);
         let (blob, scale, pad_x, pad_y) = letterbox(&rgb);
         let input =
@@ -304,7 +337,7 @@ impl RecognitionPipeline for FaceDetection {
                 kps_vec.as_deref(),
                 *stride,
                 &mut dets,
-            );
+            )?;
         }
         let regions = nms(dets)
             .into_iter()

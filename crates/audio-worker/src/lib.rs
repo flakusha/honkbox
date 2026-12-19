@@ -329,12 +329,41 @@ pub(crate) fn resample_f32(input: &[f32], from_rate: u32, to_rate: u32) -> Vec<f
         .collect()
 }
 
+/// Ceiling on the WAV `data` chunk: RIFF sizes are u32 LE, so a payload
+/// that would not fit would silently wrap (a corrupt file mapped to
+/// success). 100 bytes of header keep `36 + data_len` inside `u32::MAX`.
+pub const WAV_MAX_PCM_BYTES: usize = u32::MAX as usize - 100;
+
+/// The WAV `data` chunk length for `pcm_len` PCM16 samples (2 bytes each):
+/// `None` past the RIFF ceiling. This IS the check [`encode_wav`]
+/// performs, factored out so the oversized boundary is unit-testable
+/// without materializing a 4 GiB buffer (R3-10).
+#[must_use]
+pub fn wav_data_len(pcm_len: usize) -> Option<u32> {
+    let bytes = pcm_len.checked_mul(2)?;
+    if bytes > WAV_MAX_PCM_BYTES {
+        return None;
+    }
+    u32::try_from(bytes).ok()
+}
+
 /// Encode mono PCM16 as a 16-bit RIFF/WAVE file.
-pub fn encode_wav(sample_rate: u32, pcm: &[i16]) -> Vec<u8> {
-    let data_len = pcm.len() * 2;
-    let mut out = Vec::with_capacity(44 + data_len);
+///
+/// # Errors
+///
+/// [`EncodeError::Format`] when the PCM payload exceeds the RIFF chunk
+/// ceiling ([`WAV_MAX_PCM_BYTES`]) — refused instead of writing wrapped
+/// u32 sizes (R3-10).
+pub fn encode_wav(sample_rate: u32, pcm: &[i16]) -> Result<Vec<u8>, EncodeError> {
+    let data_len = wav_data_len(pcm.len()).ok_or_else(|| {
+        EncodeError::Format(format!(
+            "pcm payload is {} bytes; the RIFF ceiling is {WAV_MAX_PCM_BYTES}",
+            pcm.len().saturating_mul(2)
+        ))
+    })?;
+    let mut out = Vec::with_capacity(44 + data_len as usize);
     out.extend_from_slice(b"RIFF");
-    out.extend_from_slice(&(36 + u32::try_from(data_len).unwrap_or(u32::MAX)).to_le_bytes());
+    out.extend_from_slice(&(36 + data_len).to_le_bytes());
     out.extend_from_slice(b"WAVEfmt ");
     out.extend_from_slice(&16u32.to_le_bytes());
     out.extend_from_slice(&1u16.to_le_bytes());
@@ -344,11 +373,11 @@ pub fn encode_wav(sample_rate: u32, pcm: &[i16]) -> Vec<u8> {
     out.extend_from_slice(&2u16.to_le_bytes());
     out.extend_from_slice(&16u16.to_le_bytes());
     out.extend_from_slice(b"data");
-    out.extend_from_slice(&u32::try_from(data_len).unwrap_or(u32::MAX).to_le_bytes());
+    out.extend_from_slice(&data_len.to_le_bytes());
     for s in pcm {
         out.extend_from_slice(&s.to_le_bytes());
     }
-    out
+    Ok(out)
 }
 
 /// Decode a 16-bit mono PCM WAV file; returns `(sample_rate, samples)`.

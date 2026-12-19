@@ -1595,6 +1595,18 @@ impl LlamaCppLlm {
             );
         }
 
+        // A prefix-hit restore (or an at-budget vision prefill) can land the
+        // KV at the window's end: with no generation slot left, refuse by
+        // name instead of returning an empty successful reply (R3-4). The
+        // spill path always keeps a generation reserve, so it never lands
+        // here.
+        if pos >= i32::try_from(self.opts.n_ctx).unwrap_or(i32::MAX) {
+            return Err(LlmError::Context(format!(
+                "prompt ({} tokens) fills n_ctx ({})",
+                prompt_len, self.opts.n_ctx
+            )));
+        }
+
         let seed = req.seed.map_or_else(wallclock_seed, |seed| {
             u32::try_from(seed).unwrap_or(u32::MAX)
         });
@@ -1886,7 +1898,17 @@ impl LlmPipeline for LlamaCppLlm {
         // token decode it is row 0 again.
         let mut logits_row = i32::try_from(tokens.len() - 1).unwrap_or(i32::MAX);
         let pos_start = i32::try_from(tokens.len()).unwrap_or(i32::MAX);
-        let pos_end = pos_start.saturating_add(i32::try_from(max_tokens).unwrap_or(i32::MAX));
+        // Clamp the dump to the context window and to at least one step:
+        // the chat loops stop at `pos >= n_ctx`, so a larger `max_tokens`
+        // truncates here instead of failing the decode mid-dump (R3-11).
+        let n_ctx = i32::try_from(self.opts.n_ctx).unwrap_or(i32::MAX);
+        let steps_budget = i32::try_from(max_tokens)
+            .unwrap_or(i32::MAX)
+            .clamp(1, i32::MAX);
+        let pos_end = pos_start
+            .saturating_add(steps_budget)
+            .min(n_ctx)
+            .max(pos_start.saturating_add(1));
         let mut steps = Vec::new();
         let mut step = LlamaBatch::new(1, 1);
         for pos in pos_start..pos_end {

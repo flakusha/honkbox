@@ -162,9 +162,7 @@ impl RecognitionPipeline for TagRecognition {
             return Err(RecError::Invalid("image input is empty".to_owned()));
         }
         self.cancelled.store(false, Ordering::Relaxed);
-        let rgb = image::load_from_memory(&req.image)
-            .map_err(|e| RecError::Invalid(format!("undecodable image: {e}")))?
-            .to_rgb8();
+        let rgb = super::decode_limited(&req.image)?.to_rgb8();
         if rgb.width() == 0 || rgb.height() == 0 {
             return Err(RecError::Invalid(
                 "decoded image has zero dimensions".to_owned(),

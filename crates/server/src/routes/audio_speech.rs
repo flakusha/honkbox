@@ -196,7 +196,11 @@ pub(crate) async fn post_audio_speech(config: AppConfig, req: SpeechRequest) -> 
                 }
                 ("audio/pcm-s16le", raw, true)
             }
-            SpeechFormat::Wav => ("audio/wav", encode_wav(audio.sample_rate, &audio.pcm16), false),
+            SpeechFormat::Wav => (
+                "audio/wav",
+                encode_wav(audio.sample_rate, &audio.pcm16)?,
+                false,
+            ),
             SpeechFormat::Flac => {
                 let flac = encode_flac(audio.sample_rate, &audio.pcm16)?;
                 ("audio/flac", flac, true)
