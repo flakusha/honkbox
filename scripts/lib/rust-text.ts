@@ -6,6 +6,7 @@
 // `\\[\s\S]` (not `\\.`): `.` never matches `\n`, but Rust allows a `\`
 // newline continuation inside a string literal, and a missed literal desyncs
 // string/comment state for the rest of the file.
+// Raw strings (r"..." / r#"..."#) are unhandled.
 const STR_RE = /^"(?:[^"\\]|\\[\s\S])*"/;
 
 /** The string literal starting at index 0 of `src`, or null. */
