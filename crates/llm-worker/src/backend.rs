@@ -1292,6 +1292,10 @@ impl LlamaCppLlm {
     ///   a diagnostic KV snapshot is written, the resident cache is cleared,
     ///   and only the newest window is decoded. Generation does NOT attend
     ///   to the dropped prefix; the loss is reported on the response path.
+    ///   `PagedRestore` (FEAT-llm-paged-kv-restore) requires every prompt
+    ///   token in attention; the in-process wrapper cannot page the prefix,
+    ///   so an over-budget prompt fails by name — never silently truncated
+    ///   or downgraded to `DropOldest`.
     /// - Prefix/KV reuse: a verified identity key + matching hashed token
     ///   prefix restores the captured sequence state and skips the prefill
     ///   entirely; a miss decodes normally and captures the state.

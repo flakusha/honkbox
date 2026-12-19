@@ -24,7 +24,8 @@
 //!
 //! No prompt token is silently dropped by any decision returned here, and no
 //! fallback is implemented in this module: it only records the decision and
-//! its bounds.
+//! its bounds. The paged-restore capability boundary, named refusals and
+//! vendor-change design record live in [`super::paged_kv`].
 
 /// The KV bytes a full-context CPU replay must hold on the host and transfer
 /// into the budgeted request context.

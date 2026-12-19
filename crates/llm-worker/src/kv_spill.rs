@@ -12,6 +12,14 @@
 //! `n_ctx` into the budgeted context. The loss is named on the response
 //! path, logged and counted (bytes, pages, tokens). Never silent.
 //!
+//! [`KvSpill::PagedRestore`] is the opt-in full-attention policy
+//! (FEAT-llm-paged-kv-restore): it plans host-held prefix pages and a
+//! resident window in [`super::paged_kv`] and refuses by name when the
+//! backend cannot stream attention over the prefix. The in-process
+//! `llama.cpp` wrapper cannot, so over-budget prompts under this policy fail
+//! by name instead of being silently truncated or downgraded to
+//! `DropOldest`.
+//!
 //! Spill-ladder idea from `ValerioDolci/capy-flash` (Apache-2.0); the
 //! policy enum, accounting, and tests here are honkbox-original against
 //! the existing [`clamp_n_ctx`] seam.
@@ -31,15 +39,25 @@ pub enum KvSpill {
     /// it back — generation attends only to the newest resident window.
     /// The loss is reported on the response path.
     DropOldest,
+    /// Operator opt-in paged-restore mode
+    /// (FEAT-llm-paged-kv-restore): every prompt token must stay in
+    /// attention via chunked-prefix attention, or the request fails by
+    /// name. The in-process `llama.cpp` wrapper cannot page attention
+    /// (see [`super::paged_kv`]), so an over-budget prompt under this policy
+    /// is refused by name — never silently truncated or downgraded to
+    /// [`Self::DropOldest`].
+    PagedRestore,
 }
 
 impl KvSpill {
-    /// The lowercase wire/config vocabulary (`refuse`, `drop_oldest`).
+    /// The lowercase wire/config vocabulary (`refuse`, `drop_oldest`,
+    /// `paged_restore`).
     #[must_use]
     pub fn label(self) -> &'static str {
         match self {
             Self::Refuse => "refuse",
             Self::DropOldest => "drop_oldest",
+            Self::PagedRestore => "paged_restore",
         }
     }
 
@@ -49,6 +67,7 @@ impl KvSpill {
         match label {
             "refuse" => Some(Self::Refuse),
             "drop_oldest" => Some(Self::DropOldest),
+            "paged_restore" => Some(Self::PagedRestore),
             _ => None,
         }
     }
@@ -126,12 +145,16 @@ impl SpillPlan {
 /// seam.
 ///
 /// - Under budget (or no ceiling): `Ok(None)` - byte-identical behavior on
-///   both policies.
+///   every policy.
 /// - Over budget under [`KvSpill::Refuse`]: `Err` carries the historical
 ///   "prompt fills `n_ctx`" message (byte-identical failure).
 /// - Over budget under [`KvSpill::DropOldest`]: `Ok(Some(plan))` - the
 ///   oldest tokens are permanently dropped; generation keeps only the
 ///   resident window.
+/// - Over budget under [`KvSpill::PagedRestore`]: `Err` carries the named
+///   paged-restore refusal (prefix tokens / `n_ctx`; vendor chunked-prefix
+///   attention is unavailable in the in-process `llama.cpp` wrapper, see
+///   [`super::paged_kv`]) - never a silent truncation.
 ///
 /// `per_token_bytes` is the conservative per-token KV estimate
 /// ([`super::kv_cache_bytes_per_token`]). `generation_reserve` leaves slots
@@ -147,7 +170,7 @@ pub fn plan_prompt_kv(
 ) -> Result<Option<SpillPlan>, String> {
     let prompt_len = u32::try_from(prompt_len).unwrap_or(u32::MAX);
     let resident = match spill {
-        KvSpill::Refuse => n_ctx,
+        KvSpill::Refuse | KvSpill::PagedRestore => n_ctx,
         // Leave at least one prompt token; the rest is generation headroom.
         KvSpill::DropOldest => {
             n_ctx.saturating_sub(generation_reserve.min(n_ctx.saturating_sub(1)))
@@ -170,6 +193,11 @@ pub fn plan_prompt_kv(
                 spill_bytes,
             }))
         }
+        KvSpill::PagedRestore => Err(super::paged_kv::llama_cpp_refusal(
+            usize::try_from(prompt_len).unwrap_or(usize::MAX),
+            n_ctx,
+        )
+        .to_string()),
     }
 }
 

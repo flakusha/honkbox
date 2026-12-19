@@ -6,6 +6,7 @@ mod embed;
 pub mod kv_spill;
 pub mod load_plan;
 pub mod moe_tier;
+pub mod paged_kv;
 pub mod prefix_kv;
 pub mod probe;
 pub mod spec_decode;
@@ -402,6 +403,10 @@ pub struct LlmOptions {
     /// lossy opt-in (`[llm] kv_spill = "drop_oldest"`): oldest prompt tokens
     /// are permanently dropped, never restored. Generation-only, explicitly
     /// warned on the response path; never full-prompt attention.
+    /// [`kv_spill::KvSpill::PagedRestore`] (`paged_restore`,
+    /// FEAT-llm-paged-kv-restore) requires full attention over paged prefix
+    /// KV and refuses by name when the backend cannot page (the in-process
+    /// `llama.cpp` wrapper cannot; see [`paged_kv`]).
     pub kv_spill: kv_spill::KvSpill,
     /// Opt-in prefix/KV reuse store configuration
     /// (`[llm] prefix_kv_reuse`, TASK-llm-prefix-kv-reuse). Default off:
