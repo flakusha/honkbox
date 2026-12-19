@@ -648,6 +648,9 @@ fn ash_llm_prefix_cache_reuses_the_exact_prompt_prefix() {
     let Some((pipeline, _)) = load(&dir, &Fixture::default()) else {
         return;
     };
+    let pipeline = Arc::try_unwrap(pipeline)
+        .expect("sole pipeline owner")
+        .with_prefix_cache_budget(256 * 1024 * 1024);
     let first = pipeline.logits_topk("hello", 3, 2).expect("dump");
     assert_eq!(pipeline.prefix_cache_stats().hits, 0);
     assert_eq!(pipeline.prefix_cache_stats().misses, 1);
@@ -697,6 +700,9 @@ fn ash_llm_prefix_cache_prefill_latency_gain() {
     let Some((pipeline, _)) = load(&dir, &Fixture::default()) else {
         return;
     };
+    let pipeline = Arc::try_unwrap(pipeline)
+        .expect("sole pipeline owner")
+        .with_prefix_cache_budget(256 * 1024 * 1024);
     // 8 x "hello " = 48 tokens, inside the fixture's 64-token context.
     let prompt = "hello ".repeat(8);
     let rounds = 8u64;

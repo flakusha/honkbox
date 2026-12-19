@@ -1065,3 +1065,31 @@ async fn http_profile_unknown_and_mixed_requests_are_refused_by_name() {
     http.shutdown().await;
     std::fs::remove_dir_all(&root).ok();
 }
+
+#[test]
+fn enqueue_error_carries_partial_accepts() {
+    let err = BootstrapError::Enqueue {
+        role: "b".to_owned(),
+        source: downloads::EnqueueError::NoModelsRoot,
+        accepted: vec![bootstrap::BootstrapAccepted {
+            role: "a".to_owned(),
+            accepted: honkbox_api_types::DownloadAccepted {
+                id: "dl_test".to_owned(),
+                state: DownloadStatus::Queued,
+                profile: None,
+                downloads: Vec::new(),
+            },
+        }],
+    };
+    assert_eq!(err.code(), bootstrap::ERROR_CODE_ENQUEUE_FAILED);
+    assert!(
+        err.to_string()
+            .contains("bootstrap enqueue failed for \"b\"")
+    );
+    let BootstrapError::Enqueue { accepted, .. } = err else {
+        panic!("enqueue variant");
+    };
+    assert_eq!(accepted.len(), 1);
+    assert_eq!(accepted[0].role, "a");
+    assert_eq!(accepted[0].accepted.id, "dl_test");
+}

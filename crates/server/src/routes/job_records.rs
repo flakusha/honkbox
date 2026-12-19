@@ -202,6 +202,7 @@ pub(crate) async fn get_job_record(config: AppConfig, id: String) -> Response {
     let dir = root.join(id);
     match tokio::task::spawn_blocking(move || read_record(&dir)).await {
         Ok(Some(record)) => json_response(StatusCode::OK, record),
-        _ => not_found(),
+        Ok(None) => not_found(),
+        Err(_) => storage_error("blocking task failed"),
     }
 }

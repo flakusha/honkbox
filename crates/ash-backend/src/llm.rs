@@ -97,10 +97,6 @@ pub struct AshLlmOptions {
     pub qwen4_mtp: bool,
 }
 
-/// Byte ceiling for the one cached prompt prefix (its payloads are
-/// copy-on-write, so the entry shares storage with nothing live).
-const PREFIX_CACHE_BUDGET_BYTES: u64 = 256 * 1024 * 1024;
-
 /// Identity of the model, geometry and session options a cached prefix
 /// belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -210,12 +206,13 @@ struct PrefixCache {
     budget_bytes: u64,
 }
 
+#[allow(clippy::derivable_impls)] // explicit: budget 0 = disabled (no silent cross-request retention)
 impl Default for PrefixCache {
     fn default() -> Self {
         Self {
             entry: None,
             stats: PrefixCacheStats::default(),
-            budget_bytes: PREFIX_CACHE_BUDGET_BYTES,
+            budget_bytes: 0,
         }
     }
 }
@@ -1326,7 +1323,10 @@ mod tests {
                 .expect("decode");
         }
         let identity = PrefixIdentity(7);
-        let mut cache = PrefixCache::default();
+        let mut cache = PrefixCache {
+            budget_bytes: 256 * 1024 * 1024,
+            ..PrefixCache::default()
+        };
         cache.put(
             identity,
             &[1, 2, 3],
@@ -1367,7 +1367,10 @@ mod tests {
                 .expect("decode");
         }
         let identity = PrefixIdentity(1);
-        let mut cache = PrefixCache::default();
+        let mut cache = PrefixCache {
+            budget_bytes: 256 * 1024 * 1024,
+            ..PrefixCache::default()
+        };
         cache.put(identity, &[1, 2], CachedState::Qwen4(state), vec![1.0]);
         let reuse = cache.take(identity, &[1, 2]).expect("hit");
         let CachedState::Qwen4(mut session) = reuse.state else {
@@ -1406,7 +1409,10 @@ mod tests {
                 .expect("decode");
         }
         let identity = PrefixIdentity(2);
-        let mut cache = PrefixCache::default();
+        let mut cache = PrefixCache {
+            budget_bytes: 256 * 1024 * 1024,
+            ..PrefixCache::default()
+        };
         cache.put(
             identity,
             &prompt[..split],

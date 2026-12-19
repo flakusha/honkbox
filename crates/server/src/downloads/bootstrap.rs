@@ -168,7 +168,7 @@ pub(crate) struct BootstrapDryRun {
 }
 
 /// One accepted download from submit mode.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct BootstrapAccepted {
     /// Role label whose request was accepted.
     pub(crate) role: String,
@@ -220,6 +220,8 @@ pub(crate) enum BootstrapError {
         role: String,
         /// Underlying manager rejection.
         source: EnqueueError,
+        /// Downloads already accepted before this failure (side effects not lost).
+        accepted: Vec<BootstrapAccepted>,
     },
 }
 
@@ -250,7 +252,7 @@ impl fmt::Display for BootstrapError {
             Self::Plan { role, source } => {
                 write!(f, "bootstrap plan failed for {role:?}: {source}")
             }
-            Self::Enqueue { role, source } => {
+            Self::Enqueue { role, source, .. } => {
                 write!(f, "bootstrap enqueue failed for {role:?}: {source}")
             }
         }
@@ -615,6 +617,7 @@ pub(crate) async fn submit_items(
                 .map_err(|source| BootstrapError::Enqueue {
                     role: role.clone(),
                     source,
+                    accepted: accepted.clone(),
                 })?;
         accepted.push(BootstrapAccepted {
             role,

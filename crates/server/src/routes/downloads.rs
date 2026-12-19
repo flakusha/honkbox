@@ -9,9 +9,9 @@ use salvo::prelude::Response;
 
 use super::openai_constraints::json_response;
 use honkbox_api_types::{
-    DownloadAccepted, DownloadCapability, DownloadIntegrity, DownloadList, DownloadProvider,
-    DownloadProviderCapability, DownloadRequest, DownloadState, DownloadVerifyRequest,
-    DownloadVerifyResult,
+    DownloadAccepted, DownloadCapability, DownloadIntegrity, DownloadList, DownloadProfileAccepted,
+    DownloadProvider, DownloadProviderCapability, DownloadRequest, DownloadState,
+    DownloadVerifyRequest, DownloadVerifyResult,
 };
 
 use super::AppConfig;
@@ -51,6 +51,54 @@ fn bootstrap_rejection(err: &crate::downloads::bootstrap::BootstrapError) -> Res
         }
     };
     text_response(status, message)
+}
+
+/// Partial-enqueue: some downloads were already accepted before an enqueue
+/// failure. Return the error status with an OpenAI error envelope plus the
+/// accepted downloads so the caller can track/cancel them (no silent loss).
+fn bootstrap_partial_enqueue_response(
+    profile: &str,
+    err: &crate::downloads::bootstrap::BootstrapError,
+) -> Option<Response> {
+    let crate::downloads::bootstrap::BootstrapError::Enqueue {
+        role: _,
+        source,
+        accepted,
+    } = err
+    else {
+        return None;
+    };
+    if accepted.is_empty() {
+        return None;
+    }
+    let (status, _) = enqueue_rejection(source);
+    let message = format!("{}: {err}", err.code());
+    let error_type = if status.is_server_error() {
+        "server_error"
+    } else {
+        "invalid_request_error"
+    };
+    let downloads: Vec<DownloadProfileAccepted> = accepted
+        .iter()
+        .map(|item| DownloadProfileAccepted {
+            role: item.role.clone(),
+            id: item.accepted.id.clone(),
+            state: item.accepted.state,
+        })
+        .collect();
+    Some(json_response(
+        status,
+        serde_json::json!({
+            "error": {
+                "message": message,
+                "type": error_type,
+                "param": serde_json::Value::Null,
+                "code": err.code(),
+            },
+            "profile": profile,
+            "downloads": downloads,
+        }),
+    ))
 }
 
 /// `POST /v1/downloads`: start one managed download into the configured
@@ -147,7 +195,12 @@ async fn post_bootstrap(config: &AppConfig, profile: &str, dry_run: Option<bool>
     }
     match crate::downloads::bootstrap::submit_profile(&config.downloads, profile).await {
         Ok(submission) => json_response(StatusCode::ACCEPTED, submission.to_download_accepted()),
-        Err(err) => bootstrap_rejection(&err),
+        Err(err) => {
+            if let Some(response) = bootstrap_partial_enqueue_response(profile, &err) {
+                return response;
+            }
+            bootstrap_rejection(&err)
+        }
     }
 }
 
