@@ -102,6 +102,11 @@ mod panorama;
 
 pub use panorama::*;
 
+#[path = "api/video.rs"]
+mod video;
+
+pub use video::*;
+
 #[path = "api/voice.rs"]
 mod voice;
 

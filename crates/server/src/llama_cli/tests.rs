@@ -379,11 +379,25 @@ fn live_config(
     }
 }
 
+/// Map `ensure_model`'s result to the live-smoke model path: `Ok(None)` is
+/// the skip-by-default path (`AutoDownloadDisabled` only); every other
+/// failure stays an error and is never downgraded to a skip.
+fn resolve_auto_download_outcome(
+    outcome: Result<PathBuf, fixture_model::EnsureError>,
+) -> Result<Option<PathBuf>, fixture_model::EnsureError> {
+    match outcome {
+        Ok(path) => Ok(Some(path)),
+        Err(fixture_model::EnsureError::AutoDownloadDisabled) => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
 /// Fallback when `HONKBOX_LIVE_GGUF` is unset: fetch the tiny pinned LLM
 /// fixture through honkbox's own `POST /v1/downloads` path (gated by
 /// `HONKBOX_E2E_AUTO_DOWNLOAD=1` + `HONKBOX_E2E_DOWNLOAD_MAX_BYTES`; with
 /// the flags off the helper refuses, so the gate stays skip-by-default).
-fn auto_download_live_model() -> PathBuf {
+/// `None` means the smoke skipped because the auto-download gate is off.
+fn auto_download_live_model() -> Option<PathBuf> {
     let data_dir = live_data_dir();
     let mgr = std::sync::Arc::new(
         crate::downloads::DownloadManager::new(Some(data_dir.join("models")))
@@ -394,22 +408,35 @@ fn auto_download_live_model() -> PathBuf {
         .enable_all()
         .build()
         .expect("runtime");
-    runtime.block_on(async move {
+    let outcome = runtime.block_on(async move {
         tokio::spawn(crate::routes::rescan_on_downloads(
             (*config).clone(),
             mgr.rescan_signal(),
         ));
         let server = listener::TestServer::start(crate::salvo_app::router(&config)).await;
-        let fx = fixture_model::known_model("tiny-llm-stories260k")
-            .expect("tiny LLM fixture entry");
+        let fx =
+            fixture_model::known_model("tiny-llm-stories260k").expect("tiny LLM fixture entry");
         let outcome = fixture_model::ensure_model(&server, fx, &data_dir).await;
         server.shutdown().await;
-        outcome.unwrap_or_else(|err| {
-            panic!(
-                "auto-download fixture unavailable: {err}; set HONKBOX_LIVE_GGUF to a local GGUF instead"
-            )
-        })
-    })
+        resolve_auto_download_outcome(outcome)
+    });
+    match outcome {
+        Ok(Some(path)) => Some(path),
+        Ok(None) => {
+            eprintln!(
+                "SKIP live_perplexity_passthrough_smoke: auto-download fixture unavailable \
+                 (model absent and {} is off); set {}=1 and {}=<bytes> to enable the \
+                 fetch, or HONKBOX_LIVE_GGUF to a local GGUF",
+                fixture_model::AUTO_DOWNLOAD_ENV,
+                fixture_model::AUTO_DOWNLOAD_ENV,
+                fixture_model::MAX_BYTES_ENV,
+            );
+            None
+        }
+        Err(err) => panic!(
+            "auto-download fixture unavailable: {err}; set HONKBOX_LIVE_GGUF to a local GGUF instead"
+        ),
+    }
 }
 
 /// Live gate: the real vendored tool on a real GGUF (`HONKBOX_LIVE_GGUF`).
@@ -421,7 +448,10 @@ fn auto_download_live_model() -> PathBuf {
 fn live_perplexity_passthrough_smoke() {
     let model = match std::env::var_os("HONKBOX_LIVE_GGUF") {
         Some(path) => PathBuf::from(path),
-        None => auto_download_live_model(),
+        None => match auto_download_live_model() {
+            Some(path) => path,
+            None => return,
+        },
     };
     let _fixture = Fixture::new();
     let mut stdout = Vec::new();
@@ -453,6 +483,32 @@ fn live_perplexity_passthrough_smoke() {
     )
     .expect("live perplexity runs");
     assert!(!stdout.is_empty(), "vendored tool prints statistics");
+}
+#[test]
+fn auto_download_skips_only_when_gate_disabled() {
+    use fixture_model::EnsureError;
+    let ready =
+        resolve_auto_download_outcome(Ok(PathBuf::from("/tmp/model.gguf"))).expect("ready path");
+    assert_eq!(ready, Some(PathBuf::from("/tmp/model.gguf")));
+    let skipped = resolve_auto_download_outcome(Err(EnsureError::AutoDownloadDisabled))
+        .expect("disabled gate is a skip");
+    assert_eq!(skipped, None);
+    for err in [
+        EnsureError::Misconfigured("cap missing".to_owned()),
+        EnsureError::TooLarge {
+            bytes_total: 2,
+            max_bytes: 1,
+        },
+        EnsureError::NoSizeReported,
+        EnsureError::Download("503".to_owned()),
+        EnsureError::SlugTimeout("llm:x".to_owned()),
+    ] {
+        let outcome = resolve_auto_download_outcome(Err(err));
+        assert!(
+            outcome.is_err(),
+            "real failure must stay an error: {outcome:?}"
+        );
+    }
 }
 #[test]
 fn perplexity_from_dumps_pairs_and_scores() {

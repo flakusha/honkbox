@@ -399,7 +399,7 @@ const EXPECTED_FAMILIES: [&str; 30] = [
 
 /// Independent copy of the closed route vocabulary: drift in `ROUTES` must
 /// fail this golden, not silently update it.
-const EXPECTED_ROUTES: [&str; 98] = [
+const EXPECTED_ROUTES: [&str; 99] = [
     "/health",
     "/api/version",
     "/v1/openapi.json",
@@ -469,6 +469,7 @@ const EXPECTED_ROUTES: [&str; 98] = [
     "/v1/images/generations",
     "/v1/jobs/comfyui",
     "/v1/jobs/openscad",
+    "/v1/jobs/video-frames",
     "/v1/scene-specs/plan",
     "/v1/texture-postprocess",
     "/v1/shader-validate",

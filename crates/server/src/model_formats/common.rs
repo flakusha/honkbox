@@ -40,6 +40,10 @@ pub(super) const SPZ_MAX_RATIO: u64 = 1024;
 /// Minimum honest bytes per point (the reference's `kMinBytesPerPoint`):
 /// the positions stream alone is 3 components × 3 bytes.
 pub(super) const SPZ_MIN_BYTES_PER_POINT: u64 = 9;
+/// Minimum legacy gzip envelope, restoring the old header-only gate's
+/// threshold: the fixed 10-byte gzip header plus the 8-byte deflate
+/// trailer — anything shorter is cut short.
+pub(super) const SPZ_GZIP_MIN_BYTES: usize = 18;
 /// The Adobe coordinate-system extension type (0xADBE0003): its payload
 /// names the coordinate system the data is stored in.
 pub(super) const SPZ_COORD_EXT_TYPE: u32 = 0xADBE_0003;
@@ -65,8 +69,8 @@ pub(crate) struct ValidatedModel {
     pub format: &'static str,
     /// Format version when the header carries one: GLB version (always 2
     /// here), PLY format version (1), SPZ NGSP version (4). `None` for
-    /// headerless splat records (gzip-wrapped legacy SPZ is refused before
-    /// this record is built).
+    /// headerless splat records and the opaque gzip-wrapped legacy SPZ
+    /// envelope (its header lives inside the compressed stream).
     pub format_version: Option<u32>,
     /// Lowercase-hex SHA-256 of the validated bytes (the established
     /// per-module digest form).

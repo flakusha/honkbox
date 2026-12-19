@@ -93,3 +93,45 @@ Code-read only (no cargo/bun in this sweep).
 - CI (box 4): no `HONKBOX_E2E_AUTO_DOWNLOAD`/`HONKBOX_E2E_DOWNLOAD_MAX_BYTES` reference exists under `.github` (repo-wide grep: only `scripts/llm-bench/fixture.md:3` documents them and states CI never sets them); no CI step was added.
 
 Remaining gaps: box 1's `Skip` return with a loud print is not implemented (the pilot panics instead); the gate env name differs from the acceptance text; box 3's green run and box 5 (`bun run check`) were not run in this sweep.
+
+## Verified (2026-12-19)
+
+- Pilot skip is honored: `crates/server/src/llama_cli/tests.rs:385-393`
+  `resolve_auto_download_outcome` maps `Err(EnsureError::AutoDownloadDisabled)`
+  to `Ok(None)` and forwards every other `EnsureError` unchanged;
+  `auto_download_live_model` (`:400-440`) returns `Option<PathBuf>` and
+  prints the loud `SKIP live_perplexity_passthrough_smoke` line naming the
+  reason (`HONKBOX_E2E_AUTO_DOWNLOAD` is off) and both enabling knobs
+  (`HONKBOX_E2E_AUTO_DOWNLOAD=1` + `HONKBOX_E2E_DOWNLOAD_MAX_BYTES`) at
+  `:426-433`. Any other error still panics at `:436-438`.
+- Smoke early-return: `crates/server/src/llama_cli/tests.rs:449-455`
+  `live_perplexity_passthrough_smoke` returns on `None`; `#[ignore]` gate
+  (`:446-448`) untouched; CI untouched.
+- New deterministic offline test: `crates/server/src/llama_cli/tests.rs:487-512`
+  `auto_download_skips_only_when_gate_disabled` covers `Ok` path, the
+  `AutoDownloadDisabled` skip, and all five other `EnsureError` variants
+  remaining errors.
+- Existing offline coverage unchanged and green: `crates/server/tests/fixture_model.rs`
+  (flag-off refusal, present file, cap refusal, happy path, parser contract).
+
+| Gate | Exit | Result |
+|---|---:|---|
+| `bun scripts/vendor-patches.ts sync` | 0 | 12 patches total, 0 applied now |
+| `CARGO_TARGET_DIR=/tmp/honkbox/cargo cargo fmt --all -- --check` | 0 | clean (52s) |
+| `CARGO_TARGET_DIR=/tmp/honkbox/cargo cargo test --locked -p honkbox-server --test fixture_model` | 0 | 686 passed, 1 ignored |
+| `CARGO_TARGET_DIR=/tmp/honkbox/cargo cargo test --locked -p honkbox-server --bin honkbox auto_download` | 0 | 1 passed, 772 filtered out |
+| `CARGO_TARGET_DIR=/tmp/honkbox/cargo cargo clippy --locked -p honkbox-server --all-targets -- -D warnings` | 0 | 0 errors (only generated-binding warnings) |
+| `bun run plan:index:validate` | 0 | validated 34 epics and 553 tickets |
+| `bun run docs:check` | 0 | 31 files, links ok |
+
+Acceptance note: boxes 3 and 5 stay unticked because the wide gates that
+prove them were not run (see Owed gates); `Status` therefore stays
+`in-progress`.
+
+## Owed gates (2026-12-19)
+
+- `cargo test --locked -p honkbox-server` (full server suite; proves box 3's
+  suite-green claim).
+- `bun run check` (box 5).
+- `bun run test:server`.
+- `bun run codegen:check`.

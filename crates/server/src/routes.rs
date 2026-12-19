@@ -334,6 +334,8 @@ pub(crate) mod ocr_ingest;
 
 #[path = "routes/panorama.rs"]
 pub(crate) mod panorama;
+#[path = "routes/video_i2v.rs"]
+pub(crate) mod video_i2v;
 
 #[path = "routes/voice_admission.rs"]
 // ponytail: contract surface is intentionally unwired until its route ticket lands.
@@ -518,6 +520,8 @@ use self::panorama::{__path_post_location_panorama, post_location_panorama};
 use self::recognition::{__path_post_recognize, post_recognize, recognition_501_message};
 #[allow(unused_imports)] // handler + generated __path symbol are used by the OpenApi derive
 use self::systemone::{__path_post_systemone, post_systemone};
+#[allow(unused_imports)] // used by the Salvo mount and the OpenApi derive's generated types
+use self::video_i2v::{__path_post_video_frames, post_video_frames};
 
 #[path = "routes/command_plan.rs"]
 pub(super) mod command_plan;

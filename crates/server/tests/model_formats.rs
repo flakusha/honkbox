@@ -456,35 +456,51 @@ fn spz_v4_ngsp_reports_facts_as_fields() {
 }
 
 #[test]
-fn spz_legacy_gzip_envelope_is_refused_explicitly() {
-    // Legacy v1–v3 gzip-wrapped SPZ is refused explicitly: the header
-    // lives inside the compressed stream and this slice does not decode
-    // it (nianticlabs/spz licence unresolved; no sidecar adopted).
+fn spz_legacy_gzip_envelope_matches_old_gate_parity() {
+    // Legacy v1–v3 gzip-wrapped SPZ: the old header-only gate accepted
+    // the envelope opaquely (no version, no facts) without decoding the
+    // header inside the compressed stream.
     let bytes = spz_gzip(64);
-    let err = validate_model(&bytes, "spz").expect_err("legacy gzip SPZ is refused");
-    assert_eq!(err.code(), "model_unsupported_variant");
-    assert!(
-        matches!(err, ModelReject::UnsupportedVariant { format: "spz", .. }),
-        "got {err:?}"
-    );
-    assert!(
-        err.detail()
-            .contains("legacy gzip-wrapped SPZ v1-v3 envelope not decoded in this slice"),
-        "got {:?}",
-        err.detail()
-    );
+    let validated = validate_model(&bytes, "spz").expect("legacy gzip envelope is accepted");
+    assert_eq!(validated.format, "spz");
+    assert_eq!(validated.format_version, None);
+    assert_eq!(validated.splat.point_count, None);
+    assert_eq!(validated.splat.sh_degree, None);
+    assert_eq!(validated.splat.coordinate_system, None);
+    assert_eq!(validated.splat.coordinate_family, None);
 
-    // A truncated gzip-looking envelope is still a gzip-wrapped legacy
-    // envelope: refused explicitly (not misreported as truncation of a
-    // supported variant).
-    let err = validate_model(&spz_gzip(12), "spz").expect_err("short gzip envelope is refused");
-    assert_eq!(err.code(), "model_unsupported_variant");
+    // A shorter gzip-looking envelope is truncated, exactly as the old
+    // gate reported it.
+    let err = validate_model(&spz_gzip(12), "spz").expect_err("short gzip envelope is rejected");
+    assert_eq!(err.code(), "model_truncated");
+    assert!(matches!(err, ModelReject::Truncated { .. }), "got {err:?}");
+    assert_eq!(
+        err.detail(),
+        "the model container is truncated: the gzip envelope is truncated (a gzip stream carries at least a 10-byte header and an 8-byte trailer)"
+    );
 
     // Neither NGSP nor gzip: named invalid.
     let err = validate_model(b"not an spz container at all", "spz")
         .expect_err("no recognizable envelope");
     assert_eq!(err.code(), "model_header_invalid");
     assert!(err.detail().contains("gzip"), "got {:?}", err.detail());
+}
+
+#[test]
+fn spz_legacy_gzip_envelope_minimum_length_boundary() {
+    // Old gate threshold: SPZ_GZIP_MIN_BYTES = 18 (10-byte gzip header +
+    // 8-byte trailer). Exactly 18 bytes is accepted; 17 is truncated.
+    let validated =
+        validate_model(&spz_gzip(18), "spz").expect("18-byte gzip envelope is accepted");
+    assert_eq!(validated.format_version, None);
+    assert_eq!(validated.splat.point_count, None);
+    assert_eq!(validated.splat.sh_degree, None);
+    assert_eq!(validated.splat.coordinate_system, None);
+    assert_eq!(validated.splat.coordinate_family, None);
+
+    let err = validate_model(&spz_gzip(17), "spz").expect_err("17-byte gzip envelope is short");
+    assert_eq!(err.code(), "model_truncated");
+    assert!(matches!(err, ModelReject::Truncated { .. }), "got {err:?}");
 }
 
 #[test]
@@ -552,9 +568,11 @@ fn glb_doc(doc: serde_json::Value, bin: Option<&[u8]>) -> Vec<u8> {
     glb(doc.to_string().as_bytes(), bin)
 }
 
-/// The golden wire-code fixture: every ONE of the six named codes still
+/// The golden wire-code fixture: every ONE of the five named codes still
 /// fires for the same class of bytes it fired for before the accessor
-/// gate landed — the new accessor codes are pure additions.
+/// gate landed — the new accessor codes are pure additions. (The legacy
+/// gzip envelope is now accepted opaquely for parity with the old gate,
+/// so `model_unsupported_variant` no longer fires for it.)
 #[test]
 fn reject_wire_codes_golden_fixture() {
     let too_many_points = {
@@ -583,10 +601,6 @@ fn reject_wire_codes_golden_fixture() {
         (
             validate_model(&too_many_points, "spz").expect_err("over the point budget"),
             "model_too_large",
-        ),
-        (
-            validate_model(&spz_gzip(64), "spz").expect_err("legacy envelope"),
-            "model_unsupported_variant",
         ),
     ];
     for (err, code) in codes {

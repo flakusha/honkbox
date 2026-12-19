@@ -61,8 +61,9 @@ use honkbox_api_types::{
     SystemOneResponse, SystemOneState, SystemOneUsage, TexturePostprocessCapability,
     TokenizeCapability, TokenizeRequest, TokenizeResponse, ToolCall, ToolCallType,
     ToolCallingCapability, ToolChoiceSpec, ToolType, Transcript, TranscriptSegment,
-    TranscriptionText, TranscriptionVerbose, UnloadAllResult, UnloadResult, Version, VisionFeature,
-    VlmOcrProfile, Voice, VoiceHold, VoiceList,
+    TranscriptionText, TranscriptionVerbose, UnloadAllResult, UnloadResult, Version,
+    VideoFramesAccepted, VideoFramesArtifactRef, VideoFramesInitImage, VideoFramesRequest,
+    VisionFeature, VlmOcrProfile, Voice, VoiceHold, VoiceList,
 };
 use rust_embed::Embed;
 use utoipa::OpenApi;
@@ -140,6 +141,7 @@ pub struct EmbeddedUi;
         post_recognize,
         post_ocr_ingest,
         post_location_panorama,
+        post_video_frames,
         get_external_tools,
         get_external_tool,
         post_external_tools_reload,
@@ -383,6 +385,10 @@ pub struct EmbeddedUi;
         LocationPanoramaRequest,
         LocationPanoramaAccepted,
         LocationPanoramaManifest,
+        VideoFramesRequest,
+        VideoFramesInitImage,
+        VideoFramesArtifactRef,
+        VideoFramesAccepted,
         OcrJobAccepted,
         JobArtifactRef,
         JobInfo,

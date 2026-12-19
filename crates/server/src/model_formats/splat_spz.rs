@@ -1,6 +1,7 @@
 //! The splat and SPZ gates: the headerless 32-byte-record splat contract
 //! and the SPZ reader (the v4 plaintext NGSP header; the legacy gzip
-//! envelope is refused, not decoded).
+//! envelope is accepted opaquely at the old gate's minimum length, not
+//! decoded).
 //!
 //! The reader reports the point count, the spherical-harmonic degree and
 //! the coordinate system as FIELDS on the verdict — never as new reject
@@ -9,8 +10,9 @@
 use crate::formats::FormatInfo;
 
 use super::common::{
-    ModelReject, SPLAT_RECORD_BYTES, SPZ_COORD_EXT_TYPE, SPZ_FLAG_HAS_EXTENSIONS, SPZ_HEADER_BYTES,
-    SPZ_MAX_POINTS, SPZ_MAX_RATIO, SPZ_MIN_BYTES_PER_POINT, SPZ_VERSION, SplatFacts,
+    ModelReject, SPLAT_RECORD_BYTES, SPZ_COORD_EXT_TYPE, SPZ_FLAG_HAS_EXTENSIONS,
+    SPZ_GZIP_MIN_BYTES, SPZ_HEADER_BYTES, SPZ_MAX_POINTS, SPZ_MAX_RATIO, SPZ_MIN_BYTES_PER_POINT,
+    SPZ_VERSION, SplatFacts,
 };
 
 /// The splat gate. The format is headerless by spec (verified against the
@@ -56,13 +58,14 @@ pub(super) fn validate_splat(
 /// The SPZ reader. v4 plaintext NGSP header (verified against the
 /// reference implementation): magic, version, and the reference's own
 /// point-count bound. Legacy v1–v3 files are gzip-wrapped with the header
-/// INSIDE the compressed stream: that variant is refused explicitly here
-/// (no in-process decode, no sidecar) because the `nianticlabs/spz`
-/// licence is unresolved and this slice does not adopt a decoder.
+/// INSIDE the compressed stream: like the old header-only gate, this
+/// accepts an opaque gzip envelope of at least `SPZ_GZIP_MIN_BYTES` bytes
+/// and rejects a shorter one as truncated — no decode, no header peek,
+/// no sidecar, because the `nianticlabs/spz` licence is unresolved.
 ///
-/// The admission verdict for v4 is unchanged from the header-only gate
-/// this replaces: the facts are reported as FIELDS, never as new reject
-/// codes.
+/// The admission verdict is unchanged from the header-only gate this
+/// replaces: the v4 facts are reported as FIELDS, never as new reject
+/// codes, and the gzip envelope reports no version and no facts.
 pub(super) fn validate_spz(
     bytes: &[u8],
     row: &'static FormatInfo,
@@ -124,13 +127,18 @@ pub(super) fn validate_spz(
         };
         Ok((Some(version), facts))
     } else if bytes.len() >= 3 && bytes[0] == 0x1f && bytes[1] == 0x8b && bytes[2] == 0x08 {
-        // Legacy v1–v3: the 16-byte header lives inside the gzip stream.
-        // Refused explicitly (no decode): the nianticlabs/spz licence is
-        // unresolved, so this slice does not adopt a decoder or sidecar.
-        Err(ModelReject::UnsupportedVariant {
-            format: "spz",
-            detail: "legacy gzip-wrapped SPZ v1-v3 envelope not decoded in this slice (header lives inside the compressed stream)".to_owned(),
-        })
+        // Legacy v1–v3: the header lives inside the gzip stream. Match
+        // the old header-only gate exactly: accept the envelope opaquely
+        // once it is long enough, reporting no version and no facts. No
+        // decode (the nianticlabs/spz licence is unresolved).
+        if bytes.len() < SPZ_GZIP_MIN_BYTES {
+            return Err(ModelReject::Truncated {
+                detail: "the gzip envelope is truncated (a gzip stream carries at least a \
+                         10-byte header and an 8-byte trailer)"
+                    .to_owned(),
+            });
+        }
+        Ok((None, SplatFacts::default()))
     } else {
         Err(ModelReject::HeaderInvalid {
             detail: "the bytes are not an spz container (no NGSP header, no gzip envelope)"
