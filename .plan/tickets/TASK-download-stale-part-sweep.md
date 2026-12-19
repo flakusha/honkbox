@@ -80,3 +80,21 @@ Status remains `in-progress`: acceptance box `bun run test:server` (`:36`) is le
 
 - `bun run test:server` — NOT RUN (full server suite, out of light-gate scope; the only unticked acceptance box at `:36`).
 - Not run in this closeout: `bun run codegen:check`, `bun run check`.
+
+## Suite blocker (2026-12-19)
+
+- `bun run test:server` (`bun scripts/cargo.ts test --locked -p honkbox-server`) ran once as
+  the shared gate: build OK, EXIT 101 at `--test discovery_inference` (683 passed; 2
+  failed; 1 ignored). Failing:
+  `checksum_mismatch_refused_on_inference_and_bytes_kept` (expected 409, got 200) and
+  `checksum_mismatch_refused_on_chat_stream_and_bytes_kept` (expected 409, got 200).
+- Standalone rerun of both: deterministic, same 2 failures (0.07s). Not ENOSPC, sccache,
+  Bus error or lock: the registry rlib was rebuilt 19:51 today from the current source.
+- Attribution: unrelated to this ticket (discovery/checksum admission, not `.part` sweep).
+  The deferred admission fill (`registry::admit_pending`, spawned only from `main.rs`)
+  landed on master `41101485` (`.tmp/intercom/FIXED-startup-hashing-2026-12-18.md`); the
+  ported test assumes scan/refresh-time admission (it was green at
+  `.tmp/gates-bughunt-full-test-server-lane5-final.log:1605,1610` in
+  `tree/fix-bughunt-2026-12-18`). Fixing it belongs to that lane, not this one.
+- Logs: `.tmp/gates-wave9/test-server-retry2.log`,
+  `.tmp/gates-wave9/discovery-inference-checksum.log`. Box `:36` stays unticked.

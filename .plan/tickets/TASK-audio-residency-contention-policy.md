@@ -132,3 +132,18 @@ Disclosed gates NOT run this lane: full `cargo test --locked -p honkbox-server` 
 --all-targets -- -D warnings`, `bun run lint:rs`, `bun run check`, `bun run codegen:check`
 (out of light-gate scope; clippy/lint:rs recorded green on wave4 tip at
 `.tmp/intercom/FIXED-wave4-land-2026-12-18.md:33-34`).
+
+## Suite blocker (2026-12-19)
+
+- Ticket Verification `cargo test --locked -p honkbox-server` (= `bun run test:server`) ran
+  once as the shared gate: build OK, EXIT 101 at `--test discovery_inference` (683 passed;
+  2 failed; 1 ignored):
+  `checksum_mismatch_refused_on_inference_and_bytes_kept` and
+  `checksum_mismatch_refused_on_chat_stream_and_bytes_kept` (expected 409, got 200).
+- Standalone rerun deterministic (same 2, 0.07s); not an environment error (registry rlib
+  rebuilt from current source). Unrelated to the residency/audio policy: deferred admission
+  fill (`registry::admit_pending`, spawned only from `main.rs`) landed on master
+  `41101485` (`.tmp/intercom/FIXED-startup-hashing-2026-12-18.md`) and the ported test
+  assumes scan/refresh-time admission (green in the bughunt worktree:
+  `.tmp/gates-bughunt-full-test-server-lane5-final.log:1605,1610`). Out of scope here.
+- Logs: `.tmp/gates-wave9/test-server-retry2.log`. Status stays `in-progress`.
