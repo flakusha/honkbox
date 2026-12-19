@@ -14,7 +14,7 @@ use super::common::ModelReject;
 pub(super) fn validate_glb_artifact(
     bytes: &[u8],
     row: &'static FormatInfo,
-) -> Result<Option<u32>, ModelReject> {
+) -> Result<(Option<u32>, Option<serde_json::Value>), ModelReject> {
     if bytes.len() < 12 {
         return Err(ModelReject::Truncated {
             detail: "the 12-byte glb header is truncated".to_owned(),
@@ -62,7 +62,11 @@ pub(super) fn validate_glb_artifact(
     // The container walk passed: now parse the JSON document and its
     // buffer/bufferView/accessor/mesh tables, under the same budgets.
     super::glb_doc::validate_gltf_document(bytes, container_limits(row))?;
-    Ok(Some(info.version))
+    // Decode hand-off: the bounded geometry decoder reads POSITION +
+    // triangle indices out of the validated BIN chunk and screens them.
+    // `None` = nothing decodable (an honest outcome, not a fake pass).
+    let geometry = super::geometry::screen_glb(bytes, container_limits(row))?;
+    Ok((Some(info.version), geometry))
 }
 
 /// Map the bounded reader's verdicts onto the gate's named codes. Size

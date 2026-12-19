@@ -15,11 +15,11 @@
 //! The metric names below are the contract: `docs/decisions/geometry-screener-metrics.md`
 //! names exactly these fields and nothing else.
 //!
-//! Not wired into the model-format gate — that seam is
-//! `FEAT-model-format-gate-wiring`'s job.
-//! Compiled into the bin via `main.rs` but has no production caller; the
-//! `FEAT-geometry-screener-metrics` wiring blocker is the missing GLB/PLY
-//! geometry decoder, with `model_formats::validate_model` as the intended seam.
+//! Wired through the model-format gate: the bounded GLB geometry decoder
+//! (`model_formats/geometry.rs`) decodes POSITION + triangle indices and
+//! calls [`screen`] on the blender ingest seam
+//! (`routes/blender.rs::validate_input_artifact`), which persists the
+//! measurements and rejection codes in the validation sidecar.
 
 use std::collections::HashMap;
 

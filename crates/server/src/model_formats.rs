@@ -98,6 +98,9 @@
 
 #[path = "model_formats/common.rs"]
 mod common;
+
+#[path = "model_formats/geometry.rs"]
+mod geometry;
 #[path = "model_formats/glb.rs"]
 mod glb;
 #[path = "model_formats/glb_accessors.rs"]

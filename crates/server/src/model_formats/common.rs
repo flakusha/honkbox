@@ -62,7 +62,9 @@ pub(super) const PLY_MAX_ELEMENTS: usize = 1024;
 
 /// Provenance record for a validated artifact: everything the sidecar
 /// records and the caller needs to label the artifact.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// `serde_json::Value` (never `Eq`): the geometry section carries
+/// measurements, so the record keeps `PartialEq` only.
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ValidatedModel {
     /// Canonical registry name of the format ("glb", "ply", "splat",
     /// "spz") — the sniffed/validated truth, never the claimed extension.
@@ -81,6 +83,11 @@ pub(crate) struct ValidatedModel {
     /// as FIELDS, never as a new rejection code: the accept/reject set is
     /// unchanged by them.
     pub splat: SplatFacts,
+    /// The `geometry_screening` sidecar section for a GLB with a decodable
+    /// triangle mesh (decode facts, the ten metrics, the named rejection
+    /// codes); `None` when nothing was decoded — also FIELDS, never a new
+    /// rejection code, and never a verdict.
+    pub geometry: Option<serde_json::Value>,
 }
 
 /// What a splat container's header says about its payload: the point
@@ -289,11 +296,20 @@ fn validate_export_format(
     {
         return Err(ModelReject::TooLarge { limit, found: size });
     }
-    let (format_version, splat) = match row.name {
-        "glb" => (validate_glb_artifact(bytes, row)?, SplatFacts::default()),
-        "ply" => (validate_ply(bytes, row)?, SplatFacts::default()),
-        "splat" => validate_splat(bytes, row)?,
-        "spz" => validate_spz(bytes, row)?,
+    let (format_version, splat, geometry) = match row.name {
+        "glb" => {
+            let (version, geometry) = validate_glb_artifact(bytes, row)?;
+            (version, SplatFacts::default(), geometry)
+        }
+        "ply" => (validate_ply(bytes, row)?, SplatFacts::default(), None),
+        "splat" => {
+            let (version, splat) = validate_splat(bytes, row)?;
+            (version, splat, None)
+        }
+        "spz" => {
+            let (version, splat) = validate_spz(bytes, row)?;
+            (version, splat, None)
+        }
         // Locked: `model_export` rows are exactly these four (the
         // allowlist invariant test fails first if the registry drifts).
         other => unreachable!("unhandled exportable model format {other}"),
@@ -304,6 +320,7 @@ fn validate_export_format(
         sha256: sha256_hex(bytes),
         size,
         splat,
+        geometry,
     })
 }
 
@@ -312,13 +329,17 @@ fn validate_export_format(
 /// convention, jobs.rs JSON shape). Format version is `null` when the
 /// header does not carry one.
 pub(crate) fn validation_sidecar(validated: &ValidatedModel) -> serde_json::Value {
-    serde_json::json!({
+    let mut sidecar = serde_json::json!({
         "format": validated.format,
         "format_version": validated.format_version,
         "validator_version": VALIDATOR_VERSION,
         "sha256": validated.sha256,
         "size_bytes": validated.size,
-    })
+    });
+    if let Some(geometry) = &validated.geometry {
+        sidecar["geometry_screening"] = geometry.clone();
+    }
+    sidecar
 }
 
 /// Lowercase-hex SHA-256 — the established per-module digest form

@@ -12,9 +12,6 @@ mod container;
 mod downloads;
 mod engine_bundle;
 mod formats;
-#[allow(dead_code)]
-// FEAT-geometry-screener-metrics: needs a GLB/PLY geometry decoder; no production caller yet
-mod geometry_screener;
 mod gguf_merge_cli;
 mod job_journal;
 #[cfg(test)]

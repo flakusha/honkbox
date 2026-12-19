@@ -5,7 +5,7 @@
 
 <!-- markdownlint-disable MD013 MD034 -->
 
-Status: done (module + tests landed; route wiring NOT landed — `geometry_screener::screen` has no production caller and still needs decoded geometry)
+Status: done (module + tests landed; GLB route wiring landed 2026-12-19 — `geometry_screener::screen` is called from the blender ingest seam via the bounded geometry decoder; ASCII-PLY decode remains future work)
 Priority: P1
 Epic: epic-binary-formats
 Owner: unassigned
@@ -73,6 +73,49 @@ corpus that does not exist (`TASK-fixture-license-allowlist` and the deferred co
   GLB/PLY geometry decoder (`model_formats::validate_model` as the intended seam).
   `crates/server/src/routes/blender.rs:652-673` calls only
   `model_formats::validate_model` (`FEAT-model-format-gate-wiring` is in-progress, not `proposed`).
+- Wired (2026-12-19, this worktree): the bounded GLB geometry decoder
+  `crates/server/src/model_formats/geometry.rs` (`screen_glb`) reads the POSITION (vec3 f32)
+  and triangle-index accessors out of the already-validated BIN chunk — every offset, stride,
+  count and span checked against the bufferView/BIN lengths and the container budgets BEFORE
+  any slice or allocation — and calls `geometry_screener::screen`; the hand-off is
+  `crates/server/src/model_formats/glb.rs:64-68` (after `validate_gltf_document`), carried on
+  `ValidatedModel.geometry: Option<serde_json::Value>`
+  (`crates/server/src/model_formats/common.rs:84-90`) and persisted by
+  `validation_sidecar` (`common.rs:326-337`) as a `geometry_screening` section. The sidecar
+  reader in the wire tests reads the rejection codes back
+  (`crates/server/tests/geometry_screen_wire.rs:296-300, 318-322`), so the vocabulary is live
+  under `clippy -D warnings`. Honest notes: ASCII-PLY decode is NOT part of this slice (GLB
+  only, per the slice brief); a GLB with no decodable triangle mesh records NO
+  `geometry_screening` section (`Ok(None)`) rather than a fake pass; screening rejections are
+  measurements only and never reject the request (no threshold, no 400-on-rejection); the
+  route call site (`routes/blender.rs::validate_input_artifact`) is UNCHANGED because the
+  section flows through `ValidatedModel` into the sidecar that path already writes; the
+  screener is included RELATIVELY inside `model_formats/geometry.rs` so the ~80 `#[path]`
+  test harnesses that compile `model_formats` standalone still build, and the
+  `#[allow(dead_code)]` at `main.rs:15-17` is removed (production caller exists).
+  Gates (CARGO_TARGET_DIR=/tmp/honkbox/cargo, --locked, serial): `cargo test -p
+  honkbox-server --bin honkbox model_formats` 0 (74 passed incl. 9 new decoder unit tests),
+  `--bin honkbox geometry_screener` 0, `--test geometry_screener` 0, `--test model_formats` 0,
+  `--test geometry_screen_wire` 0 (691 passed incl. 2 new route tests), `cargo fmt --all --
+  --check` 0, `cargo clippy -p honkbox-server --bin honkbox -- -D warnings` 0;
+  `cargo clippy -p honkbox-server --all-targets -- -D warnings` 101 with the ONLY
+  findings in the sibling lane's reserved files (`tests/bootstrap_plans.rs` E0603/E0062
+  against `src/downloads/bootstrap.rs`; `tests/policy_decisions.rs:562` extension comparison) —
+- Follow-ups from final review (2026-12-20, same worktree): (1) `triangle_primitive`
+  (`model_formats/geometry.rs:198-227`) now also requires a PRESENT indices accessor to be
+  non-sparse/non-normalized before the primitive is declared readable, so `decoded: true`
+  never overstates what was read (sparse indices → `Ok(None)`); new unit test
+  `a_sparse_index_accessor_decodes_nothing`; the out-of-range indices-reference test became
+  `an_out_of_range_index_accessor_reference_decodes_nothing` (honest skip, per the same rule).
+  (2) `accessor_span`'s misleading `start` variable (it held the span END) renamed to `end`
+  with a clarifying comment (:282-295). Gates re-run: `cargo test --locked -p honkbox-server
+  --bin honkbox model_formats` 0 (75 passed, incl. 10 geometry decoder unit tests),
+  `--test geometry_screen_wire` 0 (692 passed), `--test model_formats` 0,
+  `cargo clippy -p honkbox-server --all-targets -- -D warnings` 0 (clean, including the
+  sibling lanes' targets after their compile-fix landed), `cargo fmt --all -- --check` 0.
+  One environmental note: the first bin-test reruns hit E0063 `EngineBundleManifest` missing
+  fields from a concurrent lane's mid-edit state poaching the shared target dir; a scoped
+  `cargo clean -p honkbox-server -p honkbox-api-types` cleared it and the gate went green.
   No cargo gate run in this reconciliation lane. Codegen wave gates: `rustfmt --edition 2024 --check
   crates/server/src/main.rs crates/server/src/geometry_screener.rs` exit 0; `CARGO_TARGET_DIR=/tmp/cargo-honkbox
   cargo check --locked -p honkbox-server --no-default-features --all-targets` exit 0 (0 errors, 29 pre-existing
