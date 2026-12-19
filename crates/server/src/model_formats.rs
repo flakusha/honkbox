@@ -21,8 +21,12 @@
 //!   and a declared-vs-present payload-size crosscheck. The crosscheck is
 //!   EXACT only for binary files whose elements carry no list property
 //!   (fixed row width); with list properties only a minimum size is
-//!   derivable, and ASCII payloads have no derivable length at all — those
-//!   are validated as far as the header allows and no further.
+//!   derivable, and ASCII payloads have no derivable length at all.
+//!   Beyond the header, the payload itself is decoded with every
+//!   element/list width bounds-checked BEFORE any row is allocated
+//!   (truncated records, over-declared list lengths and malformed ASCII
+//!   values are named rejections); a canonical little-endian binary
+//!   writer round-trips what the decode accepts.
 //! - **splat** — headerless by spec (the antimatter15/PlayCanvas layout is
 //!   a fixed 32-byte record dump: position 3×f32, scale 3×f32, color 4×u8,
 //!   quaternion 4×u8): the whole contract is a nonempty size that is a
@@ -85,8 +89,10 @@
 //! [`common`] holds the shared vocabulary (the provenance record, the
 //! rejection vocabulary, the format constants, the digest and the
 //! per-format dispatch), [`glb`] the GLB header gate and container
-//! limits, [`ply`] the PLY header grammar and size crosscheck, and
-//! [`splat_spz`] the splat and SPZ gates. This module stays the facade:
+//! limits, [`ply`] the PLY gate (header + bounded payload decode) with
+//! [`ply_header`] the grammar, [`ply_reader`] the bounded decode and
+//! [`ply_writer`] the canonical serializer, and [`splat_spz`] the splat
+//! and SPZ gates. This module stays the facade:
 //! every `crate::model_formats::…` path keeps resolving through the
 //! re-exports below.
 
@@ -101,7 +107,13 @@ mod glb_doc;
 #[path = "model_formats/glb_tables.rs"]
 mod glb_tables;
 #[path = "model_formats/ply.rs"]
-mod ply;
+pub(crate) mod ply;
+#[path = "model_formats/ply_header.rs"]
+pub(crate) mod ply_header;
+#[path = "model_formats/ply_reader.rs"]
+pub(crate) mod ply_reader;
+#[path = "model_formats/ply_writer.rs"]
+pub(crate) mod ply_writer;
 #[path = "model_formats/splat_spz.rs"]
 mod splat_spz;
 

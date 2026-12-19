@@ -264,7 +264,7 @@ fn ply_header_grammar_is_strict() {
     // Tab-separated tokens are legal header whitespace: they parse.
     let bytes = b"ply\nformat ascii 1.0\nelement\tvertex\t3\n".to_vec();
     let mut bytes = bytes;
-    bytes.extend_from_slice(b"property\tfloat\tx\nend_header\n0 0\n1 0\n0 1\n");
+    bytes.extend_from_slice(b"property\tfloat\tx\nend_header\n0\n1\n0\n");
     let validated = validate_model(&bytes, "ply").expect("tab-separated header parses");
     assert_eq!(validated.format, "ply");
 
@@ -1096,4 +1096,113 @@ fn fixture_corpus_has_valid_and_truncated_per_export_row() {
         let err = validate_model(&truncated, row).expect_err("truncated fixture accepted");
         assert_eq!(err.code(), truncated_code, "truncated {row}");
     }
+}
+// --- PLY bounded payload decode + canonical writer (TASK-ply-reader-writer-hardening) ---
+
+use crate::formats::FormatInfo;
+use crate::model_formats::{ply::decode_validated, ply_writer::write_ply};
+
+/// The registry's static `ply` row (its budgets feed the gate).
+fn ply_row() -> &'static FormatInfo {
+    crate::formats::model_row_for_extension("ply").expect("ply is a registered format")
+}
+
+/// A tiny triangle mesh as ASCII PLY: three float32 vertices and one
+/// triangle face (list property).
+const PLY_TRIANGLE_ASCII: &[u8] = b"ply\nformat ascii 1.0\nelement vertex 3\n\
+property float x\nproperty float y\nproperty float z\n\
+element face 1\nproperty list uchar int vertex_indices\nend_header\n\
+0 0 0\n1 0 0\n0 1 0\n3 0 1 2\n";
+
+#[test]
+fn ply_writer_output_matches_the_golden_fixture_byte_for_byte() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/model_formats");
+    let golden = std::fs::read(dir.join("ply.writer.golden"))
+        .unwrap_or_else(|err| panic!("read golden ply writer fixture: {err}"));
+    let validated = validate_model(&golden, "ply").expect("golden fixture is a valid ply");
+    assert_eq!(validated.format, "ply");
+    let data = decode_validated(&golden, ply_row()).expect("golden fixture decodes");
+    assert_eq!(
+        write_ply(&data),
+        golden,
+        "the canonical writer must reproduce the committed fixture byte-for-byte"
+    );
+}
+
+#[test]
+fn ply_ascii_round_trips_through_the_canonical_writer() {
+    let data = decode_validated(PLY_TRIANGLE_ASCII, ply_row()).expect("ascii fixture decodes");
+    let bytes = write_ply(&data);
+    validate_model(&bytes, "ply").expect("writer output is a valid binary ply");
+    let reparsed = decode_validated(&bytes, ply_row()).expect("writer output decodes");
+    for (before, after) in data.elements.iter().zip(&reparsed.elements) {
+        // Property TYPES may canonize (list counts become uint32); the
+        // decoded VALUES must round-trip exactly.
+        assert_eq!(before.name, after.name);
+        assert_eq!(before.rows, after.rows, "ascii round trip is lossless");
+    }
+}
+
+#[test]
+fn ply_binary_round_trips_through_the_canonical_writer() {
+    let mut bytes = Vec::from(
+        &b"ply\nformat binary_little_endian 1.0\nelement vertex 2\n\
+property float x\nproperty uint8 flag\nelement face 1\n\
+property list ushort uint vertex_indices\nend_header\n"[..],
+    );
+    bytes.extend_from_slice(&1.5f32.to_le_bytes());
+    bytes.push(7);
+    bytes.extend_from_slice(&(-2.25f32).to_le_bytes());
+    bytes.push(0);
+    bytes.extend_from_slice(&2u16.to_le_bytes());
+    bytes.extend_from_slice(&0u32.to_le_bytes());
+    bytes.extend_from_slice(&1u32.to_le_bytes());
+    let data = decode_validated(&bytes, ply_row()).expect("binary fixture decodes");
+    let out = write_ply(&data);
+    validate_model(&out, "ply").expect("writer output is a valid binary ply");
+    let reparsed = decode_validated(&out, ply_row()).expect("writer output decodes");
+    for (before, after) in data.elements.iter().zip(&reparsed.elements) {
+        assert_eq!(before.name, after.name);
+        assert_eq!(before.rows, after.rows, "binary round trip is lossless");
+    }
+}
+
+#[test]
+fn ply_truncated_ascii_payload_is_a_named_truncation() {
+    // ASCII has no derivable payload length, so the decode is the only
+    // gate: it finds the payload ending before the declared rows.
+    let bytes = b"ply\nformat ascii 1.0\nelement vertex 3\n\
+property float x\nend_header\n1.0\n";
+    let err = validate_model(bytes, "ply").expect_err("ascii payload is cut short");
+    assert_eq!(err.code(), "model_truncated", "{err}");
+    assert!(err.detail().contains("ends before the next"), "{err}");
+}
+
+#[test]
+fn ply_list_length_overflow_is_named_too_large() {
+    // A uint32 count of 0xFFFFFFFF cannot fit in the remaining bytes.
+    let mut bytes = Vec::from(
+        &b"ply\nformat binary_little_endian 1.0\nelement vertex 1\n\
+property list uint float v\nend_header\n"[..],
+    );
+    bytes.extend_from_slice(&u32::MAX.to_le_bytes());
+    let err = validate_model(&bytes, "ply").expect_err("over-declared list length");
+    assert_eq!(err.code(), "model_too_large", "{err}");
+}
+
+#[test]
+fn ply_ascii_list_length_overflow_is_named_too_large() {
+    let bytes = b"ply\nformat ascii 1.0\nelement vertex 1\n\
+property list uchar int v\nend_header\n99999999\n";
+    let err = validate_model(bytes, "ply").expect_err("over-declared ascii list");
+    assert_eq!(err.code(), "model_too_large", "{err}");
+}
+
+#[test]
+fn ply_big_endian_reject_names_the_encoding() {
+    let bytes = b"ply\nformat binary_big_endian 1.0\nelement vertex 1\n\
+property float x\nend_header\n";
+    let err = validate_model(bytes, "ply").expect_err("big-endian is rejected");
+    assert_eq!(err.code(), "model_header_invalid");
+    assert!(err.detail().contains("binary_big_endian"), "{err}");
 }
