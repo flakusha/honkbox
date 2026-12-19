@@ -2839,6 +2839,91 @@ export type LocationPanoramaManifest = {
    */
   panorama_model: string;
 };
+export type VideoFramesRequest = {
+  /**
+   * Init image: an artifact reference or a bounded data URI.
+   */
+  init_image: VideoFramesInitImage;
+  /**
+   * Prompt the init image was generated from (recorded verbatim in the
+   * sidecar; empty/whitespace or over 4000 bytes is a 400).
+   */
+  prompt: string;
+  /**
+   * Requested frame count (5..=97; outside is a 400, never clamped).
+   */
+  frames: number;
+  /**
+   * Deterministic interpolation seed; omitted = 0.
+   */
+  seed?: bigint | null;
+  /**
+   * Recorded frames per second (1..=30); omitted = 24.
+   */
+  fps?: number | null;
+  /**
+   * Frame width in pixels; omitted = init image width. Must match the
+   * init image when provided (1..=1024).
+   */
+  width?: number | null;
+  /**
+   * Frame height in pixels; omitted = init image height. Must match the
+   * init image when provided (1..=1024).
+   */
+  height?: number | null;
+  /**
+   * Checkpoint slug that produced the init image, if known (recorded in
+   * the sidecar; bounded to 200 bytes).
+   */
+  checkpoint?: string | null;
+};
+export type VideoFramesInitImage = { "data_uri": string; } | {
+  "artifact": VideoFramesArtifactRef;
+};
+export type VideoFramesArtifactRef = {
+  /**
+   * Bundle id (ULID string) reported by a prior job response.
+   */
+  bundle: string;
+  /**
+   * Top-level PNG file name in that bundle (e.g. `"final_00.png"`).
+   */
+  name: string;
+};
+export type VideoFramesAccepted = {
+  /**
+   * Registry id of the accepted job.
+   */
+  job_id: string;
+  /**
+   * Fixed `"queued"` acceptance state.
+   */
+  status: string;
+  /**
+   * Frame width in pixels (decoded init image width).
+   */
+  width: number;
+  /**
+   * Frame height in pixels (decoded init image height).
+   */
+  height: number;
+  /**
+   * Recorded frames per second.
+   */
+  fps: number;
+  /**
+   * Committed frame file names in generation order (`frame_00.png` …).
+   */
+  frames: Array<string>;
+  /**
+   * Frame-parameter sidecar file name (`"timeline.json"`).
+   */
+  timeline: string;
+  /**
+   * OTIO interchange sidecar file name (`"timeline.otio"`).
+   */
+  otio: string;
+};
 export type JobEventType =
   | "job_registered"
   | "job_cancelled"

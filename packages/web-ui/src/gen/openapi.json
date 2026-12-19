@@ -2668,6 +2668,75 @@
         }
       }
     },
+    "/v1/jobs/video-frames": {
+      "post": {
+        "tags": [],
+        "summary": "`POST /v1/jobs/video-frames`: admit one video frame-sequence job and\nanswer `202` with its id and the deterministic frame file names. The\nframes and both sidecars land in `<data_dir>/jobs/<ulid>/`.",
+        "operationId": "post_video_frames",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VideoFramesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Job accepted; frame_*.png + timeline.json + timeline.otio land in the job bundle",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoFramesAccepted"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid bounds or bad init image (`invalid_video_frames_request`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenAiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body exceeds the byte cap",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenAiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Admission queue full or wait exceeded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenAiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No data dir for the job bundle (`video_storage_unavailable`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenAiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/jobs/{id}": {
       "delete": {
         "tags": [],
@@ -16502,6 +16571,182 @@
             "description": "Crate version, from `CARGO_PKG_VERSION`."
           }
         }
+      },
+      "VideoFramesAccepted": {
+        "type": "object",
+        "description": "`202` acceptance body (`POST /v1/jobs/video-frames`). The job id is also\nsent as `X-Job-Id`; `frames` lists the deterministic frame file names the\nbundle commits in order, and the sidecar names are `timeline.json` and\n`timeline.otio`.",
+        "required": [
+          "job_id",
+          "status",
+          "width",
+          "height",
+          "fps",
+          "frames",
+          "timeline",
+          "otio"
+        ],
+        "properties": {
+          "fps": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Recorded frames per second.",
+            "minimum": 0
+          },
+          "frames": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Committed frame file names in generation order (`frame_00.png` …)."
+          },
+          "height": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Frame height in pixels (decoded init image height).",
+            "minimum": 0
+          },
+          "job_id": {
+            "type": "string",
+            "description": "Registry id of the accepted job."
+          },
+          "otio": {
+            "type": "string",
+            "description": "OTIO interchange sidecar file name (`\"timeline.otio\"`)."
+          },
+          "status": {
+            "type": "string",
+            "description": "Fixed `\"queued\"` acceptance state."
+          },
+          "timeline": {
+            "type": "string",
+            "description": "Frame-parameter sidecar file name (`\"timeline.json\"`)."
+          },
+          "width": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Frame width in pixels (decoded init image width).",
+            "minimum": 0
+          }
+        }
+      },
+      "VideoFramesArtifactRef": {
+        "type": "object",
+        "description": "A generated job artifact PNG written by this server under\n`<data_dir>/jobs/{bundle}/{name}`. The bundle id must be a 26-character\nCrockford ULID and `name` a bounded top-level `.png` file name.",
+        "required": [
+          "bundle",
+          "name"
+        ],
+        "properties": {
+          "bundle": {
+            "type": "string",
+            "description": "Bundle id (ULID string) reported by a prior job response."
+          },
+          "name": {
+            "type": "string",
+            "description": "Top-level PNG file name in that bundle (e.g. `\"final_00.png\"`)."
+          }
+        },
+        "additionalProperties": false
+      },
+      "VideoFramesInitImage": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "`data:image/png;base64,…` (other image containers the server decodes\nare accepted too); bounded by the route's byte cap.",
+            "required": [
+              "data_uri"
+            ],
+            "properties": {
+              "data_uri": {
+                "type": "string",
+                "description": "`data:image/png;base64,…` (other image containers the server decodes\nare accepted too); bounded by the route's byte cap."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "A prior job bundle's PNG artifact (see [`VideoFramesArtifactRef`]).",
+            "required": [
+              "artifact"
+            ],
+            "properties": {
+              "artifact": {
+                "$ref": "#/components/schemas/VideoFramesArtifactRef",
+                "description": "A prior job bundle's PNG artifact (see [`VideoFramesArtifactRef`])."
+              }
+            }
+          }
+        ],
+        "description": "Init image source for one video frame-sequence job: either a bounded\ninline data URI or a reference to a PNG artifact in an existing job\nbundle under `<data_dir>/jobs/{bundle}/`."
+      },
+      "VideoFramesRequest": {
+        "type": "object",
+        "description": "`POST /v1/jobs/video-frames` request: an init image plus the bounded\nframe-sequence parameters. `frames` is required and bounded by the\nsd-core video contract (5..=97); `fps` defaults to 24 (1..=30); `width`\nand `height` default to the decoded init image edges and, when given,\nmust match them (the init image is used as-is). `seed` defaults to 0.",
+        "required": [
+          "init_image",
+          "prompt",
+          "frames"
+        ],
+        "properties": {
+          "checkpoint": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Checkpoint slug that produced the init image, if known (recorded in\nthe sidecar; bounded to 200 bytes)."
+          },
+          "fps": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Recorded frames per second (1..=30); omitted = 24.",
+            "minimum": 0
+          },
+          "frames": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Requested frame count (5..=97; outside is a 400, never clamped).",
+            "minimum": 0
+          },
+          "height": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Frame height in pixels; omitted = init image height. Must match the\ninit image when provided (1..=1024).",
+            "minimum": 0
+          },
+          "init_image": {
+            "$ref": "#/components/schemas/VideoFramesInitImage",
+            "description": "Init image: an artifact reference or a bounded data URI."
+          },
+          "prompt": {
+            "type": "string",
+            "description": "Prompt the init image was generated from (recorded verbatim in the\nsidecar; empty/whitespace or over 4000 bytes is a 400)."
+          },
+          "seed": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Deterministic interpolation seed; omitted = 0.",
+            "minimum": 0
+          },
+          "width": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Frame width in pixels; omitted = init image width. Must match the\ninit image when provided (1..=1024).",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
       },
       "VisionFeature": {
         "type": "object",
