@@ -1,6 +1,7 @@
 # EPIC: Media timeline interchange
 
-Status: proposed
+Status: in progress
+Child evidence (2026-12-19): 2 child tickets - 1 done, 1 in progress.
 Priority: P2
 Owner: unassigned
 Research: `.tmp/research/media-video-normalization-and-repair-2026-11-24.md`,

@@ -1,6 +1,7 @@
 # EPIC: Vector and material assets
 
-Status: proposed
+Status: in progress
+Child evidence (2026-12-19): 6 child tickets - 2 done, 4 in progress.
 Priority: P2
 Owner: unassigned
 Research: `.tmp/research/texture-creation-workflows.md`,

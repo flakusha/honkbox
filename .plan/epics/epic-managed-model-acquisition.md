@@ -2,7 +2,8 @@
 
 <!-- markdownlint-disable MD013 -->
 
-Status: proposed
+Status: in progress
+Child evidence (2026-12-19): 9 child tickets - 5 done, 2 in progress, 2 proposed.
 Priority: P1
 Owner: unassigned
 Research: `.tmp/research/model-downloads-and-management-deep-dive-2026-12-13.md`,

@@ -1,6 +1,7 @@
 # EPIC: LLM training support and tool-call research model
 
-**Status:** proposed
+**Status:** done
+Child evidence (2026-12-19): 2 child tickets - 2 done (all children done).
 **Priority:** P1
 **Effort:** Large
 **Type:** epic

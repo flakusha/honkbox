@@ -1,6 +1,7 @@
 # EPIC: Video support (gated)
 
-Status: proposed
+Status: in progress
+Child evidence (2026-12-19): 8 child tickets - 1 done, 5 in progress, 1 postponed, 1 proposed.
 Priority: P2
 Owner: unassigned
 Research: `.tmp/research/native-video-backend-refresh-2026-11-25.md`,

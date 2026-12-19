@@ -1,6 +1,7 @@
 # EPIC: Voice identity (consent-gated)
 
-Status: proposed
+Status: in progress
+Child evidence (2026-12-19): 3 child tickets - 3 in progress.
 Priority: P2
 Owner: unassigned
 Research: `.tmp/research/model-identity-license-download-2026-11-25.md`,
