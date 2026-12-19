@@ -53,11 +53,16 @@ fn canonical_root() -> Option<PathBuf> {
     ))
 )]
 #[salvo::handler]
-pub(crate) fn docs_index(res: &mut Response) {
-    let entries = match canonical_root() {
+pub(crate) async fn docs_index(res: &mut Response) {
+    // The recursive walk reads a heading from every markdown file under the
+    // root: blocking work, so it runs on the blocking pool (same pattern as
+    // `job_records::get_job_records`).
+    let entries = tokio::task::spawn_blocking(move || match canonical_root() {
         Some(root) => list_entries(&root),
         None => Vec::new(),
-    };
+    })
+    .await
+    .unwrap_or_default();
     let payload = json!({
         "root": ROOT_LABEL,
         "entries": entries
@@ -98,7 +103,7 @@ pub(crate) fn docs_index(res: &mut Response) {
     )
 )]
 #[salvo::handler]
-pub(crate) fn docs_file(req: &mut Request, res: &mut Response) {
+pub(crate) async fn docs_file(req: &mut Request, res: &mut Response) {
     let Some(requested) = requested_path(req) else {
         *res = not_found();
         return;
@@ -107,15 +112,20 @@ pub(crate) fn docs_file(req: &mut Request, res: &mut Response) {
         *res = not_found();
         return;
     };
-    let Some(root) = canonical_root() else {
-        *res = not_found();
-        return;
-    };
-    let Some(resolved) = resolve_under(&root, &segments) else {
-        *res = not_found();
-        return;
-    };
-    let Ok(bytes) = fs::read(&resolved) else {
+    // Canonicalize + confined resolve + file read are blocking: they run on
+    // the blocking pool, keeping the identical not-found mapping on every
+    // refusal path.
+    let read = tokio::task::spawn_blocking(move || {
+        canonical_root()
+            .and_then(|root| resolve_under(&root, &segments))
+            .and_then(|resolved| fs::read(&resolved).ok())
+    })
+    .await
+    .unwrap_or_else(|err| {
+        tracing::warn!(error = %err, "docs file task failed");
+        None
+    });
+    let Some(bytes) = read else {
         *res = not_found();
         return;
     };

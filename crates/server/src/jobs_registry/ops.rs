@@ -39,14 +39,37 @@ impl Registry {
         let id = format!("job_{}", ulid::Ulid::new());
         let token = CancellationToken::new();
         let started_at_ms = now_ms();
-        // Central emit stamps `seq`; the entry keys its oldest-first order
-        // on the registered event `seq` (timestamps tie at ms resolution).
+        let entry = JobEntry {
+            id: id.clone(),
+            token: token.clone(),
+            kind,
+            model: model.clone(),
+            started_at_ms,
+            seq: 0,
+            interruptible,
+            artifacts: Vec::new(),
+            device,
+            external: ExternalJobRecord::new(&id),
+        };
+        // Insert BEFORE the event: anything that observes the
+        // `job_registered` event (a racing `cancel` or `list`) must also
+        // observe the entry — the reverse window made a cancel against the
+        // announced id a spurious 404. Publishing touches only the bus, so
+        // holding the entries lock across it inverts no lock order (`cancel`
+        // does exactly the same). Central emit stamps `seq`; the entry keys
+        // its oldest-first order on the registered event `seq` (timestamps
+        // tie at ms resolution).
+        let mut entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        entries.insert(id.clone(), entry);
         let assigned = self.bus.publish(JobEvent {
             seq: 0,
             event: JobEventType::Registered,
             id: id.clone(),
             kind: kind.label().to_owned(),
-            model: model.clone(),
+            model,
             started_at_ms,
             interruptible,
             cancelled: false,
@@ -64,22 +87,10 @@ impl Registry {
             stage_index: None,
             stage_id: None,
         });
-        let entry = JobEntry {
-            id: id.clone(),
-            token: token.clone(),
-            kind,
-            model,
-            started_at_ms,
-            seq: assigned,
-            interruptible,
-            artifacts: Vec::new(),
-            device,
-            external: ExternalJobRecord::new(&id),
-        };
-        self.entries
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(id.clone(), entry);
+        if let Some(stored) = entries.get_mut(&id) {
+            stored.seq = assigned;
+        }
+        drop(entries);
         // The bounded job-kind counter (no user data reaches the label).
         crate::metrics::note_job_started(kind.label());
         JobGuard {
@@ -179,6 +190,15 @@ impl Registry {
     /// predates the window — the route owes one `events_dropped` frame.
     pub(crate) fn replay_since(&self, cursor: u64) -> Result<Vec<JobEvent>, u64> {
         self.bus.replay_since(cursor)
+    }
+
+    /// Whether a reconnect cursor points past the newest event head. `seq`
+    /// restarts at 0 on every process boot, so such a cursor is from a
+    /// previous process and replaying it would silently swallow every
+    /// future event; the route refuses it (409 `job_events_cursor_stale`)
+    /// so the client resyncs from `GET /v1/jobs` instead.
+    pub(crate) fn cursor_is_stale(&self, cursor: u64) -> bool {
+        self.bus.cursor_is_stale(cursor)
     }
 
     /// Emit an incremental `job_progress` event for a live job. Fire-and-forget

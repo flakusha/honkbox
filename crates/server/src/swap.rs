@@ -1765,14 +1765,20 @@ impl EmbedCache {
     /// mismatch (the weights changed on disk mid-load) drops the fresh
     /// pipeline and retries once before failing by name — bytes A are never
     /// cached under identity B. Per-request `keep_alive` advice raises the
-    /// idle window, pins or unloads the resident.
+    /// idle window, pins or unloads the resident. A pinned resident is
+    /// never evicted: when the single slot holds a pinned different-model
+    /// pipeline, the request fails by name (unload the pinned model
+    /// first) instead of silently dropping it. The entries lock is never
+    /// held across the load: the residency readout and concurrent gets
+    /// stay responsive while a model loads.
     ///
     /// # Errors
     ///
     /// The resolver's or loader's error string (identity verification,
     /// capability refusal, load failure, or a model that changed on disk
     /// across both attempts); the cache stays consistent — nothing is
-    /// inserted on failure.
+    /// inserted on failure. Loading a different model while the slot is
+    /// pinned fails with the pinned-resident refusal.
     #[allow(clippy::needless_pass_by_value)] // cache API takes owned advice; callers forward it
     pub fn get(
         &self,
@@ -1784,43 +1790,57 @@ impl EmbedCache {
             KeepAlive::Unload => Duration::ZERO,
             KeepAlive::Seconds(secs) => Duration::from_secs(*secs).min(self.ttl),
         };
-        let mut entries = self
-            .entries
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut first = (self.identity)(entry)?;
-        if let Some(cached) = entries.get_mut(&first.key) {
-            let now = Instant::now();
-            cached.requested_keep_alive = keep_alive.clone().echo();
-            if !cached.pinned {
-                match &keep_alive {
-                    KeepAlive::Pin => cached.pinned = true,
-                    KeepAlive::Unload => {}
-                    _ => {
-                        let remaining = cached
-                            .ttl
-                            .saturating_sub(now.duration_since(cached.last_use));
-                        cached.ttl = remaining.max(requested).min(self.ttl);
+        {
+            let mut entries = self
+                .entries
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(cached) = entries.get_mut(&first.key) {
+                let now = Instant::now();
+                cached.requested_keep_alive = keep_alive.clone().echo();
+                if !cached.pinned {
+                    match &keep_alive {
+                        KeepAlive::Pin => cached.pinned = true,
+                        KeepAlive::Unload => {}
+                        _ => {
+                            let remaining = cached
+                                .ttl
+                                .saturating_sub(now.duration_since(cached.last_use));
+                            cached.ttl = remaining.max(requested).min(self.ttl);
+                        }
                     }
                 }
+                cached.last_use = now;
+                if cached.slug != entry.slug {
+                    cached.slug.clone_from(&entry.slug);
+                }
+                let pipe = Arc::clone(&cached.pipe);
+                if matches!(&keep_alive, KeepAlive::Unload) && !cached.pinned {
+                    entries.remove(&first.key);
+                }
+                return Ok(pipe);
             }
-            cached.last_use = now;
-            if cached.slug != entry.slug {
-                cached.slug.clone_from(&entry.slug);
+            // Capacity 1, pin outranks capacity (as everywhere in the
+            // residency layer): a pinned different-model resident is never
+            // the LRU victim — the request is refused by name instead.
+            if let Some(resident) = entries.values().find(|candidate| candidate.pinned) {
+                let pinned_slug = resident.slug.clone();
+                drop(entries);
+                return Err(format!(
+                    "embedding model {pinned_slug:?} is resident and pinned; \
+                     unload it before loading {:?}",
+                    entry.slug
+                ));
             }
-            let pipe = Arc::clone(&cached.pipe);
-            if matches!(&keep_alive, KeepAlive::Unload) && !cached.pinned {
-                entries.remove(&first.key);
-            }
-            return Ok(pipe);
-        }
-        // Capacity 1: any other resident embedding pipeline is the LRU
-        // victim by construction. At most two load attempts: if the
-        // identity re-resolved after the load no longer matches the one
-        // this request started with, the weights were replaced mid-load —
-        // drop the fresh pipeline and retry against the new identity.
-        for _ in 0..2 {
             entries.clear();
+        }
+        // At most two load attempts: if the identity re-resolved after the
+        // load no longer matches the one this request started with, the
+        // weights were replaced mid-load — drop the fresh pipeline and
+        // retry against the new identity. The lock is NOT held across the
+        // load (see the doc comment above).
+        for _ in 0..2 {
             let load_start = Instant::now();
             let pipe = (self.loader)(entry)?;
             crate::metrics::note_model_load(
@@ -1831,6 +1851,22 @@ impl EmbedCache {
             let now_identity = (self.identity)(entry)?;
             if now_identity.key == first.key {
                 if !matches!(&keep_alive, KeepAlive::Unload) {
+                    let mut entries = self
+                        .entries
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    // A concurrent request may have pinned a different
+                    // model while this one loaded: pin still outranks the
+                    // incoming load.
+                    if let Some(resident) = entries.values().find(|candidate| candidate.pinned) {
+                        let pinned_slug = resident.slug.clone();
+                        drop(entries);
+                        return Err(format!(
+                            "embedding model {pinned_slug:?} is resident and pinned; \
+                             unload it before loading {:?}",
+                            entry.slug
+                        ));
+                    }
                     entries.insert(
                         now_identity.key.clone(),
                         EmbedEntry {

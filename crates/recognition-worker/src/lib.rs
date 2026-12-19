@@ -213,6 +213,39 @@ impl fmt::Display for RecError {
 
 impl std::error::Error for RecError {}
 
+/// Hard ceiling on one decoded image's edge, in pixels. The backends work at
+/// far smaller fixed inputs (640-edge letterboxes, 224 tag blobs), so this
+/// bounds only the container decode, not the pipelines.
+pub(crate) const IMAGE_MAX_EDGE: u32 = 4096;
+
+/// Hard ceiling on the decode buffer, in bytes (a full 4096×4096 RGB8 fits
+/// with headroom). Hostile container headers cannot push the decoder past
+/// this allocation.
+pub(crate) const IMAGE_MAX_ALLOC_BYTES: u64 = 64 * 1024 * 1024;
+
+/// The one image-container decode behind every recognition backend
+/// (barcode/OCR/face/tag): `ImageReader` with hard `Limits` so a hostile
+/// header (a PNG claiming 100k×100k) is a named [`RecError::Invalid`] —
+/// never an unbounded allocation inside `spawn_blocking`.
+pub(crate) fn decode_limited(bytes: &[u8]) -> Result<image::DynamicImage, RecError> {
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|e| RecError::Invalid(format!("image container did not decode: {e}")))?;
+    // `image::Limits` is `#[non_exhaustive]`: build it from the default
+    // and set the caps instead of a struct literal.
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(IMAGE_MAX_EDGE);
+    limits.max_image_height = Some(IMAGE_MAX_EDGE);
+    limits.max_alloc = Some(IMAGE_MAX_ALLOC_BYTES);
+    reader.limits(limits);
+    reader.decode().map_err(|e| {
+        RecError::Invalid(format!(
+            "image container did not decode (or exceeds the \
+                 {IMAGE_MAX_EDGE}px/{IMAGE_MAX_ALLOC_BYTES}B decode cap): {e}"
+        ))
+    })
+}
+
 /// Stable cache-engine token for FEAT-ocr-ingest (`sha256(source)` +
 /// `ocrs` + model version + language + dpi + mode).
 pub const OCR_CACHE_ENGINE: &str = "ocrs";

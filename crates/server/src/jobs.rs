@@ -1438,6 +1438,11 @@ pub fn gc_jobs(jobs_root: Option<&Path>, max_age: Duration, max_bytes: u64) {
         // cannot grow forever; each root has its own size cap.
         if let Some(base) = root.parent() {
             gc_dir(&base.join("fizgig"), max_age, max_bytes);
+            // Recovery journals + stage evidence (`job-journal/`) age out
+            // with the same retention: only TERMINAL records are removed
+            // (with their evidence); Running/Interrupted records — which
+            // own resume/recovery — are never touched.
+            sweep_stale_journal_records(&base.join("job-journal"), max_age);
         }
     }
     sweep_stale_temp_pngs(max_age, SystemTime::now());
@@ -1563,6 +1568,77 @@ fn sweep_stale_ocr_work_dirs_in(ocr_root: &Path, max_age: Duration, now: SystemT
             debug!("gc: swept stale ocr work dir {}", path.display());
             note_gc_reclaim(GcReason::TempSweep, size);
         }
+    }
+}
+
+/// Sweep stale TERMINAL journals under `<data_dir>/job-journal/`: a
+/// `*.json` record whose `status` is `succeeded`/`failed`/`cancelled` and
+/// whose mtime is older than `max_age` is removed together with its
+/// `<job_id>.*.evidence` files (written beside it by `complete_stage`).
+/// `running` and `interrupted` records are never touched — they own
+/// resume/recovery — and an unparseable record is left in place. Never
+/// fails: entries that cannot be removed are counted and logged at
+/// `warn!`, the sweep continues.
+fn sweep_stale_journal_records(journal_root: &Path, max_age: Duration) {
+    const TERMINAL: [&str; 3] = ["succeeded", "failed", "cancelled"];
+    let Ok(entries) = fs::read_dir(journal_root) else {
+        return;
+    };
+    let now = SystemTime::now();
+    let mut removed = 0usize;
+    let mut failed = 0usize;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !entry.file_type().is_ok_and(|t| t.is_file()) {
+            continue;
+        }
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let is_record = path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("json"));
+        let is_evidence = name.ends_with(".evidence");
+        if !is_record && !is_evidence {
+            continue;
+        }
+        if is_record {
+            let terminal = fs::read(&path)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+                .and_then(|record| {
+                    record
+                        .get("status")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_owned)
+                })
+                .is_some_and(|status| TERMINAL.contains(&status.as_str()));
+            // Running/Interrupted/unparseable: never swept.
+            if !terminal {
+                continue;
+            }
+        }
+        let mtime = entry
+            .metadata()
+            .and_then(|meta| meta.modified())
+            .unwrap_or(SystemTime::UNIX_EPOCH);
+        if now.duration_since(mtime).unwrap_or(Duration::ZERO) <= max_age {
+            continue;
+        }
+        if fs::remove_file(&path).is_ok() {
+            removed += 1;
+            debug!("gc: removed stale journal record {}", path.display());
+        } else {
+            failed += 1;
+        }
+    }
+    if failed > 0 {
+        warn!(
+            "gc: could not remove {failed} stale journal file(s) in {}",
+            journal_root.display()
+        );
+    }
+    if removed > 0 {
+        debug!("gc: swept {removed} stale journal file(s)");
     }
 }
 

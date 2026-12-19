@@ -18,7 +18,7 @@ use tokio_stream::{
     wrappers::{BroadcastStream, IntervalStream, errors::BroadcastStreamRecvError},
 };
 
-use super::openai_constraints::json_response;
+use super::openai_constraints::{json_response, openai_error_response};
 
 /// `GET /v1/jobs` (NEW-3): the in-flight registry — admitted GPU requests
 /// (running, or waiting in the admission queue), oldest first. Entries
@@ -152,6 +152,26 @@ pub(crate) async fn get_events(
         .get("since")
         .and_then(|s| s.parse().ok())
         .or_else(|| last_event_id.as_deref().and_then(|s| s.parse().ok()));
+    // The event `seq` is an in-process counter that restarts at 0 on every
+    // boot, so a cursor PAST the current head can only come from a previous
+    // process: replaying it would silently drop every future event until
+    // the counter re-reaches the old cursor. Refuse it (409,
+    // `job_events_cursor_stale`) so the client knows to resync from
+    // `GET /v1/jobs` and reconnect without a cursor — never a silent
+    // "caught up".
+    if let Some(cursor) = cursor
+        && registry.cursor_is_stale(cursor)
+    {
+        return openai_error_response(
+            StatusCode::CONFLICT,
+            format!(
+                "event cursor {cursor} is ahead of this process's event sequence; \
+                 the event counter restarted (server restart?) — resync \
+                 from GET /v1/jobs and reconnect without a cursor",
+            ),
+            Some("job_events_cursor_stale"),
+        );
+    }
     // Subscribe BEFORE replaying so events admitted between the replay
     // snapshot and the subscription are not lost; de-duplicate by seq.
     let receiver = registry.subscribe();

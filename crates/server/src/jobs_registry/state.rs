@@ -279,6 +279,23 @@ impl EventBus {
         seq
     }
 
+    /// Whether `cursor` is ahead of the newest event head. `seq` is an
+    /// in-process counter that restarts at 0 on every boot, so a cursor
+    /// greater than the head can only come from a previous process (or a
+    /// fabricated client): replaying it would silently drop every future
+    /// event until the counter re-reaches the old cursor. An empty
+    /// history has no head — any positive cursor is stale by the same
+    /// argument (an idle fresh process has emitted nothing to miss).
+    pub(super) fn cursor_is_stale(&self, cursor: u64) -> bool {
+        let history = self
+            .history
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        history
+            .back()
+            .map_or(cursor > 0, |event| cursor > event.seq)
+    }
+
     /// Events after `cursor`, oldest first. `Err(skipped)` when the cursor
     /// predates the retained window: the caller owes one `events_dropped`
     /// gap marker naming `skipped` instead of a replay.

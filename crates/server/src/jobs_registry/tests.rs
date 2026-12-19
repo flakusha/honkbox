@@ -452,14 +452,29 @@ fn replay_since_returns_missed_tail_oldest_first() {
 fn replay_since_at_head_is_empty_ok() {
     let registry = fresh();
     let _held = registry.register(JobKind::Chat, None, false);
+    // Cursor == head: caught up, nothing to replay.
     assert_eq!(registry.replay_since(0).expect("cursor at head").len(), 0);
-    // A cursor past the head is also empty, not an error.
-    assert_eq!(
-        registry
-            .replay_since(10_000)
-            .expect("cursor past head")
-            .len(),
-        0
+    assert!(!registry.cursor_is_stale(0));
+    // Cursor < head: inside the window, plain replay (old behavior).
+    // Three registrations stamp seq 0,1,2, so a cursor of 1 selects seq 2.
+    let registry_full = fresh();
+    let _held = (0..3)
+        .map(|_| registry_full.register(JobKind::Chat, None, false))
+        .collect::<Vec<_>>();
+    let tail = registry_full.replay_since(1).expect("cursor < head");
+    assert_eq!(tail.iter().map(|event| event.seq).collect::<Vec<_>>(), [2]);
+    assert!(!registry_full.cursor_is_stale(1));
+    // Cursor > head: a previous process's counter — stale, never a silent
+    // "caught up" (the route answers 409 `job_events_cursor_stale`).
+    assert!(registry_full.cursor_is_stale(10_000));
+    let registry_idle = fresh();
+    assert!(
+        !registry_idle.cursor_is_stale(0),
+        "no events, cursor 0 caught up"
+    );
+    assert!(
+        registry_idle.cursor_is_stale(1),
+        "positive cursor on an idle fresh process is stale"
     );
 }
 

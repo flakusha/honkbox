@@ -368,6 +368,56 @@ fn gc_jobs_sweeps_fizgig_work_dirs() {
     fs::remove_dir_all(&base).ok();
 }
 
+/// Terminal journals and their stage evidence age out with the job
+/// retention window; fresh terminal and Running/Interrupted records stay.
+#[test]
+fn gc_sweeps_stale_terminal_journals_only() {
+    let base = fresh_root("journal-gc");
+    let jobs = base.join("jobs");
+    fs::create_dir_all(&jobs).expect("jobs root");
+    let journal_root = base.join("job-journal");
+    // Minimal journal records: the sweeper keys on the `status` string, so
+    // hand-written fixtures (harness-independent — some test harnesses
+    // include only `jobs.rs`) exercise the same retention rule.
+    let record =
+        |status: &str| format!("{{\n  \"status\": \"{status}\",\n  \"job_id\": \"job_x\"\n}}");
+
+    // Old terminal (failed): journal + evidence are removed.
+    fs::create_dir_all(&journal_root).expect("journal root");
+    fs::write(journal_root.join("job_old.json"), record("failed")).expect("old journal written");
+    fs::write(journal_root.join("job_old.prep.0.evidence"), b"ev").expect("evidence written");
+    backdate(&journal_root.join("job_old.json"), 7200);
+    backdate(&journal_root.join("job_old.prep.0.evidence"), 7200);
+
+    // Fresh terminal: kept (inside the retention window).
+    fs::write(journal_root.join("job_fresh.json"), record("failed"))
+        .expect("fresh journal written");
+
+    // Running: kept no matter how old — it owns resume/recovery.
+    fs::write(journal_root.join("job_run.json"), record("running"))
+        .expect("running journal written");
+    backdate(&journal_root.join("job_run.json"), 7200);
+
+    gc_jobs(Some(&jobs), Duration::from_secs(1), u64::MAX);
+    assert!(
+        !journal_root.join("job_old.json").exists(),
+        "old terminal journal removed"
+    );
+    assert!(
+        !journal_root.join("job_old.prep.0.evidence").exists(),
+        "old terminal evidence removed"
+    );
+    assert!(
+        journal_root.join("job_fresh.json").exists(),
+        "fresh terminal journal kept"
+    );
+    assert!(
+        journal_root.join("job_run.json").exists(),
+        "running journal kept"
+    );
+    fs::remove_dir_all(&base).ok();
+}
+
 /// A live publish staging dir shares the jobs root but is not a job
 /// bundle: it is neither charged to retention nor evicted under a live
 /// rename. Once expired, the same sweep removes it.
@@ -729,7 +779,7 @@ fn jpeg_bundle_preserves_png_master_and_manifest_is_deterministic() {
 fn speech_bundle_streams_wav_master_records_derived_final_and_rejects_over_cap() {
     let root = scratch_dir("jobs-speech-bundle").expect("root");
     let pcm: Vec<i16> = (0..160i16).map(|i| i.wrapping_mul(17)).collect();
-    let expected_wav = honkbox_audio_worker::encode_wav(24_000, &pcm);
+    let expected_wav = honkbox_audio_worker::encode_wav(24_000, &pcm).expect("encode wav");
     let spec_wav = media_manifest::SpeechBundleSpec {
         input_text: "hello world".to_owned(),
         model: "tts:kokoro".to_owned(),

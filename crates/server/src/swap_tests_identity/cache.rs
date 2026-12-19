@@ -66,7 +66,9 @@ fn embed_residency_projects_readout_fields() {
     assert!(pinned.pinned);
     assert_eq!(pinned.ttl_secs, None);
 
-    // Capacity 1: a second identity evicts the first resident outright.
+    // Capacity 1, but pin outranks capacity: a second identity is
+    // refused by name while the slot is pinned, and the pinned model
+    // stays resident.
     let other = dir.join("other.gguf");
     write_file(&other, b"cccc");
     let second = entry(
@@ -75,10 +77,117 @@ fn embed_residency_projects_readout_fields() {
         &other,
         honkbox_api_types::ModelKind::Embedding,
     );
-    let _second = cache.get(&second, KeepAlive::Default).expect("second load");
+    let error = cache
+        .get(&second, KeepAlive::Default)
+        .err()
+        .expect("pinned resident refuses the second model");
+    assert!(
+        error.contains("llm:embed.gguf"),
+        "names the pinned model: {error}"
+    );
+    assert!(error.contains("pinned"), "refusal names the pin: {error}");
     let resident = cache.residency();
-    assert_eq!(resident.len(), 1, "capacity 1: evict-on-conflict");
-    assert_eq!(resident[0].slug, "llm:other.gguf");
+    assert_eq!(resident.len(), 1, "the pinned model was not evicted");
+    assert_eq!(resident[0].slug, "llm:embed.gguf");
+}
+
+/// A pinned resident (R1-3) is never evicted: a request for a different
+/// model while the slot is pinned fails with the pinned-resident refusal
+/// and the pinned entry stays resident.
+#[test]
+fn pinned_embed_resident_refuses_second_model() {
+    let dir = scratch("embed-pin-refusal");
+    let weights = dir.join("embed.gguf");
+    write_file(&weights, b"aaaa");
+    let pinned_entry = entry(
+        "emb",
+        "llm:embed.gguf",
+        &weights,
+        honkbox_api_types::ModelKind::Embedding,
+    );
+    let other = dir.join("other.gguf");
+    write_file(&other, b"bbbb");
+    let second = entry(
+        "emb2",
+        "llm:other.gguf",
+        &other,
+        honkbox_api_types::ModelKind::Embedding,
+    );
+    let (loader, count) = counting_loader();
+    let cache = EmbedCache::with_identity(
+        loader,
+        Duration::from_secs(3600),
+        catalog_embed_identity_resolver(),
+    );
+    cache
+        .get(&pinned_entry, KeepAlive::Pin)
+        .expect("pin the first model");
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+
+    let error = cache
+        .get(&second, KeepAlive::Default)
+        .err()
+        .expect("pinned resident refuses the second model");
+    assert!(error.contains("pinned"), "refusal names the pin: {error}");
+    assert!(
+        error.contains("llm:embed.gguf"),
+        "names the pinned model: {error}"
+    );
+    // No load happened for the refused model.
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+    let resident = cache.residency();
+    assert_eq!(resident.len(), 1, "the pinned model is still resident");
+    assert_eq!(resident[0].slug, "llm:embed.gguf");
+    assert!(resident[0].pinned);
+}
+
+/// The entries lock is never held across the load (R1-4): the residency
+/// readout returns while a model load is in progress.
+#[test]
+fn embed_cache_load_does_not_block_residency() {
+    let dir = scratch("embed-lock-scope");
+    let weights = dir.join("embed.gguf");
+    write_file(&weights, b"aaaa");
+    let e = entry(
+        "emb",
+        "llm:embed.gguf",
+        &weights,
+        honkbox_api_types::ModelKind::Embedding,
+    );
+    // The loader parks until the test releases it; the started signal
+    // proves the load is in flight when residency() is called.
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    // `EmbedLoader` is `Send + Sync`; wrap the receiver so the parked
+    // loader closure satisfies the `Sync` bound.
+    let release_rx = std::sync::Mutex::new(release_rx);
+    let loader: EmbedLoader = Arc::new(move |_| {
+        let _ = started_tx.send(());
+        let _ = release_rx.lock().expect("release lock").recv();
+        Ok(Arc::new(honkbox_llm_worker::StubEmbed))
+    });
+    let cache = Arc::new(EmbedCache::with_identity(
+        loader,
+        Duration::from_secs(3600),
+        catalog_embed_identity_resolver(),
+    ));
+    let worker = {
+        let cache = Arc::clone(&cache);
+        std::thread::spawn(move || cache.get(&e, KeepAlive::Default))
+    };
+    started_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("load started");
+    // While the loader is parked, the readout must not block on the
+    // entries mutex.
+    let resident = cache.residency();
+    assert!(resident.is_empty(), "nothing resident mid-load");
+    release_tx.send(()).expect("release the loader");
+    worker
+        .join()
+        .expect("worker thread")
+        .expect("load completed");
+    assert_eq!(cache.residency().len(), 1, "loaded entry is resident");
 }
 
 #[test]

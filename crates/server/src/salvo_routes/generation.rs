@@ -463,10 +463,10 @@ async fn post_rag_eval(req: &mut Request, depot: &mut Depot, res: &mut Response)
 }
 
 #[salvo::handler]
-fn get_rag_index(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+async fn get_rag_index(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     let id = match path::<String>(req, "id") {
         Ok(id) => id,
         Err(error) => return bad_request(res, error),
     };
-    respond(res, rag::get_index(&config(depot), id));
+    respond(res, rag::get_index(&config(depot), id).await);
 }

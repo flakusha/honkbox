@@ -347,26 +347,32 @@ pub(crate) fn post_eval(config: &AppConfig, body: &[u8]) -> Response {
     params(("id" = String, Path, description = "Index id")),
     responses((status = 200, description = "Stored index status", body = RagIndexStatus))
 )]
-pub(crate) fn get_index(config: &AppConfig, id: String) -> Response {
-    let Some(data_dir) = config.data_dir.as_deref() else {
+pub(crate) async fn get_index(config: &AppConfig, id: String) -> Response {
+    let Some(data_dir) = config.data_dir.as_deref().map(std::path::Path::to_path_buf) else {
         return no_data_dir();
     };
-    let index = match IndexStore::new(data_dir).load(&id) {
-        Ok(index) => index,
-        Err(error) => return error_response(&error),
+    // `load` reads the whole index from disk: blocking work, so it runs on
+    // the blocking pool like the sibling ingest/query/eval handlers.
+    let loaded = tokio::task::spawn_blocking(move || {
+        IndexStore::new(&data_dir).load(&id).map(|index| {
+            let pipeline = index.pipeline();
+            RagIndexStatus {
+                index: id,
+                format_version: honkbox_rag::records::INDEX_FORMAT_VERSION,
+                parser: pipeline.parser.clone(),
+                chunker: pipeline.chunker.clone(),
+                embedding: identity_dto(&pipeline.embedding),
+                reranker: pipeline.reranker.clone(),
+                documents: index.documents().len(),
+                chunks: index.chunk_count(),
+            }
+        })
+    })
+    .await;
+    let status = match loaded {
+        Ok(Ok(status)) => status,
+        Ok(Err(error)) => return error_response(&error),
+        Err(error) => return error_response(&RagError::Io(error.to_string())),
     };
-    let pipeline = index.pipeline();
-    json_response(
-        StatusCode::OK,
-        RagIndexStatus {
-            index: id,
-            format_version: honkbox_rag::records::INDEX_FORMAT_VERSION,
-            parser: pipeline.parser.clone(),
-            chunker: pipeline.chunker.clone(),
-            embedding: identity_dto(&pipeline.embedding),
-            reranker: pipeline.reranker.clone(),
-            documents: index.documents().len(),
-            chunks: index.chunk_count(),
-        },
-    )
+    json_response(StatusCode::OK, status)
 }
