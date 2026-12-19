@@ -156,10 +156,10 @@ Resources: CPU-only synthetic fixtures in a unique `.tmp/ash-gemma.*` directory;
 - [ ] G3/G4 remain blocked until G2 evidence and E4B unknowns are accepted;
   synthetic E4B and real greedy parity pass before `AshLlmPipeline` is extended.
 - [ ] Results say “text-only embeddinggemma-2 proof” and, only when earned,
-
-Deferred 2026-12-19: G2 needs a user-supplied GGUF and G3/G4 stay blocked on it; only the G1 synthetic proof is verified.
   “dense Gemma 4 E4B text proof”; no 26B, multimodal, quality, throughput or
   whole-family readiness claim is made.
+
+Deferred 2026-12-19: G2 needs a user-supplied GGUF and G3/G4 stay blocked on it; only the G1 synthetic proof is verified.
 
 ## Verification
 

@@ -139,9 +139,9 @@ Resources: deterministic CPU fixtures in a unique `.tmp/ash-lfm25.*` directory; 
 - [ ] No GGUF parser, tokenizer framework, cache, residency system, registry,
   availability path, sampler, projector or multimodal route is duplicated.
 - [ ] Evidence says “experimental LFM2.5 dense text proof”; it does not claim
+  LFM2.5 vision, 1.6B, LFM3, production routing, quality or throughput readiness.
 
 Deferred 2026-12-19: L3 needs a user-supplied model and the [PENDING] note in the ticket says the cargo commands were not run (quiet cargo slot); L1/L2 evidence is recorded.
-  LFM2.5 vision, 1.6B, LFM3, production routing, quality or throughput readiness.
 
 ## Verification
 

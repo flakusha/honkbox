@@ -38,10 +38,10 @@ Resources: operator machine with torch + gguf-py; model + corpus paths
   UNKNOWN, operator rerun outstanding. Revision mismatch fails closed
   with `converter_revision_mismatch` (unit-tested).
 - [x] No vendored Python, no workspace dependency, no HTTP surface;
-
-Deferred 2026-12-19: the operator rerun is UNKNOWN per the status line (quiet cargo slot).
   conversion documented as license-preserving (base-model license
   survives conversion).
+
+Deferred 2026-12-19: the operator rerun is UNKNOWN per the status line (quiet cargo slot).
 
 [FACT] Resolved: converter and gguf-py pin is llama.cpp
 `1c2adc75f619d05efc5d49ce08eaaa96272ebfa2` (b12388 / v1.0.0), vendored

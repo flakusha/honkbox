@@ -62,9 +62,9 @@ Resources: deterministic in-memory f32 Q/K/V and unique gitignored `.tmp/qwen-im
 - [ ] Commercial, missing-record and unsupported-conditioning admissions remain
   unimplemented; moved to `TASK-ash-qwen-image21-admission-hardening.md`.
 - [x] Tests initialize no Vulkan device, load no checkpoint, use no temp paths or
+  globals, and make no generation, memory, performance or availability claim.
 
 Deferred 2026-12-19: the CPU slice is verified 2026-11-26, but the admission boxes wait on owner license decisions (out of scope here) recorded as [UNKNOWN].
-  globals, and make no generation, memory, performance or availability claim.
 
 ## Verification
 
