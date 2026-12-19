@@ -8000,13 +8000,79 @@
           "state"
         ],
         "properties": {
+          "downloads": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DownloadProfileAccepted"
+            },
+            "description": "One acceptance per unique artifact when `profile` is set."
+          },
           "id": {
             "type": "string",
             "description": "Download id (`dl_<ulid>`); poll/cancel with it."
           },
+          "profile": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Named curated bootstrap profile when this acceptance came from one."
+          },
           "state": {
             "$ref": "#/components/schemas/DownloadStatus",
             "description": "State at acceptance: `queued` normally, `done` when the target file\nalready existed (`already_present`), or the in-flight state when an\nidentical download is already running (single-flight join)."
+          }
+        }
+      },
+      "DownloadBootstrapItemState": {
+        "type": "string",
+        "description": "State of one artifact in a named-profile aggregate dry-run.",
+        "enum": [
+          "transfer",
+          "already_present",
+          "duplicate"
+        ]
+      },
+      "DownloadBootstrapPlanItem": {
+        "type": "object",
+        "description": "One role in a named-profile aggregate dry-run report.",
+        "required": [
+          "role",
+          "state"
+        ],
+        "properties": {
+          "duplicate_of": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "First role carrying the same verified identity, when duplicate."
+          },
+          "role": {
+            "type": "string",
+            "description": "Curated role label."
+          },
+          "state": {
+            "$ref": "#/components/schemas/DownloadBootstrapItemState",
+            "description": "Aggregate state for this role."
+          }
+        }
+      },
+      "DownloadBootstrapUnknownSize": {
+        "type": "object",
+        "description": "One artifact whose source reported no byte size in an aggregate plan.",
+        "required": [
+          "role",
+          "path"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "File path as reported by the per-item dry-run."
+          },
+          "role": {
+            "type": "string",
+            "description": "Role owning the file."
           }
         }
       },
@@ -8075,6 +8141,24 @@
           "notes"
         ],
         "properties": {
+          "bytes_already_present": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Actual bytes already present and verified (aggregate profile plans only).",
+            "minimum": 0
+          },
+          "bytes_to_transfer": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Known bytes that must transfer (aggregate profile plans only).",
+            "minimum": 0
+          },
           "files": {
             "type": "array",
             "items": {
@@ -8082,12 +8166,26 @@
             },
             "description": "Files the plan would fetch."
           },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DownloadBootstrapPlanItem"
+            },
+            "description": "Per-role aggregate states (aggregate profile plans only)."
+          },
           "notes": {
             "type": "array",
             "items": {
               "type": "string"
             },
             "description": "Option rejections/warnings gathered while planning (never secrets)."
+          },
+          "profile": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Named curated bootstrap profile when this plan aggregates a profile."
           },
           "provider": {
             "$ref": "#/components/schemas/DownloadProvider",
@@ -8099,6 +8197,13 @@
               "null"
             ],
             "description": "Resolved revision; `None` means the mutable default (`main`) and no\nfull commit SHA is invented."
+          },
+          "unknown_sizes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DownloadBootstrapUnknownSize"
+            },
+            "description": "Files whose source reported no size; never coerced to zero."
           }
         }
       },
@@ -8153,6 +8258,29 @@
               "$ref": "#/components/schemas/DownloadState"
             },
             "description": "Known downloads, sorted by id."
+          }
+        }
+      },
+      "DownloadProfileAccepted": {
+        "type": "object",
+        "description": "One acceptance inside a named-profile bootstrap submission.",
+        "required": [
+          "role",
+          "id",
+          "state"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Download id (`dl_<ulid>`) for this role."
+          },
+          "role": {
+            "type": "string",
+            "description": "Curated role label."
+          },
+          "state": {
+            "$ref": "#/components/schemas/DownloadStatus",
+            "description": "State at acceptance for this role."
           }
         }
       },

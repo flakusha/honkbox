@@ -193,6 +193,39 @@ pub struct DownloadDryRunFile {
     pub expected_sha256: Option<String>,
 }
 
+/// State of one artifact in a named-profile aggregate dry-run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DownloadBootstrapItemState {
+    /// Artifact is missing and would transfer.
+    Transfer,
+    /// Artifact is already present with verified bytes.
+    AlreadyPresent,
+    /// Duplicate of an earlier item's verified identity; collapsed.
+    Duplicate,
+}
+
+/// One role in a named-profile aggregate dry-run report.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
+pub struct DownloadBootstrapPlanItem {
+    /// Curated role label.
+    pub role: String,
+    /// Aggregate state for this role.
+    pub state: DownloadBootstrapItemState,
+    /// First role carrying the same verified identity, when duplicate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duplicate_of: Option<String>,
+}
+
+/// One artifact whose source reported no byte size in an aggregate plan.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
+pub struct DownloadBootstrapUnknownSize {
+    /// Role owning the file.
+    pub role: String,
+    /// File path as reported by the per-item dry-run.
+    pub path: String,
+}
+
 /// Dry-run plan (`POST /v1/downloads` with `dry_run: true`): everything the
 /// enqueue would do, without touching disk and without creating a download
 /// id. Option problems ride `notes` as rejections; a plan with notes is
@@ -211,6 +244,21 @@ pub struct DownloadDryRunPlan {
     pub files: Vec<DownloadDryRunFile>,
     /// Option rejections/warnings gathered while planning (never secrets).
     pub notes: Vec<String>,
+    /// Named curated bootstrap profile when this plan aggregates a profile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    /// Known bytes that must transfer (aggregate profile plans only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes_to_transfer: Option<u64>,
+    /// Actual bytes already present and verified (aggregate profile plans only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes_already_present: Option<u64>,
+    /// Files whose source reported no size; never coerced to zero.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unknown_sizes: Vec<DownloadBootstrapUnknownSize>,
+    /// Per-role aggregate states (aggregate profile plans only).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<DownloadBootstrapPlanItem>,
 }
 
 /// Start one managed download (`POST /v1/downloads`).
@@ -298,6 +346,24 @@ pub struct DownloadRequest {
     /// expected digest all match. Omitted keeps the legacy behavior.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume: Option<bool>,
+    /// Named curated bootstrap profile (`starter`, `tts-kokoro`, or
+    /// `chat-tiny`). When set, the request expands that profile through the
+    /// same managed download path and may not be combined with artifact
+    /// source fields (`repo`, `file`, `url`, `kind`, `provider`, `revision`,
+    /// `path`, patterns, destination, tokens, or expected digest).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+}
+
+/// One acceptance inside a named-profile bootstrap submission.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
+pub struct DownloadProfileAccepted {
+    /// Curated role label.
+    pub role: String,
+    /// Download id (`dl_<ulid>`) for this role.
+    pub id: String,
+    /// State at acceptance for this role.
+    pub state: DownloadStatus,
 }
 
 /// 202 acceptance body (`POST /v1/downloads`).
@@ -309,6 +375,12 @@ pub struct DownloadAccepted {
     /// already existed (`already_present`), or the in-flight state when an
     /// identical download is already running (single-flight join).
     pub state: DownloadStatus,
+    /// Named curated bootstrap profile when this acceptance came from one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    /// One acceptance per unique artifact when `profile` is set.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub downloads: Vec<DownloadProfileAccepted>,
 }
 
 /// One managed download's progress (`GET /v1/downloads[/id]`).

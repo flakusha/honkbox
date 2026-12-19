@@ -2218,6 +2218,31 @@ export type DownloadDryRunFile = {
    */
   expected_sha256?: string | null;
 };
+export type DownloadBootstrapItemState = "transfer" | "already_present" | "duplicate";
+export type DownloadBootstrapPlanItem = {
+  /**
+   * Curated role label.
+   */
+  role: string;
+  /**
+   * Aggregate state for this role.
+   */
+  state: DownloadBootstrapItemState;
+  /**
+   * First role carrying the same verified identity, when duplicate.
+   */
+  duplicate_of?: string | null;
+};
+export type DownloadBootstrapUnknownSize = {
+  /**
+   * Role owning the file.
+   */
+  role: string;
+  /**
+   * File path as reported by the per-item dry-run.
+   */
+  path: string;
+};
 export type DownloadDryRunPlan = {
   /**
    * Provider the request resolved to (`hf`, `direct`, or
@@ -2238,6 +2263,26 @@ export type DownloadDryRunPlan = {
    * Option rejections/warnings gathered while planning (never secrets).
    */
   notes: Array<string>;
+  /**
+   * Named curated bootstrap profile when this plan aggregates a profile.
+   */
+  profile?: string | null;
+  /**
+   * Known bytes that must transfer (aggregate profile plans only).
+   */
+  bytes_to_transfer?: bigint | null;
+  /**
+   * Actual bytes already present and verified (aggregate profile plans only).
+   */
+  bytes_already_present?: bigint | null;
+  /**
+   * Files whose source reported no size; never coerced to zero.
+   */
+  unknown_sizes?: Array<DownloadBootstrapUnknownSize>;
+  /**
+   * Per-role aggregate states (aggregate profile plans only).
+   */
+  items?: Array<DownloadBootstrapPlanItem>;
 };
 export type DownloadVerifyRequest = {
   /**
@@ -2485,6 +2530,14 @@ export type DownloadRequest = {
    * expected digest all match. Omitted keeps the legacy behavior.
    */
   resume?: boolean | null;
+  /**
+   * Named curated bootstrap profile (`starter`, `tts-kokoro`, or
+   * `chat-tiny`). When set, the request expands that profile through the
+   * same managed download path and may not be combined with artifact
+   * source fields (`repo`, `file`, `url`, `kind`, `provider`, `revision`,
+   * `path`, patterns, destination, tokens, or expected digest).
+   */
+  profile?: string | null;
 };
 export type DownloadAccepted = {
   /**
@@ -2495,6 +2548,28 @@ export type DownloadAccepted = {
    * State at acceptance: `queued` normally, `done` when the target file
    * already existed (`already_present`), or the in-flight state when an
    * identical download is already running (single-flight join).
+   */
+  state: DownloadStatus;
+  /**
+   * Named curated bootstrap profile when this acceptance came from one.
+   */
+  profile?: string | null;
+  /**
+   * One acceptance per unique artifact when `profile` is set.
+   */
+  downloads?: Array<DownloadProfileAccepted>;
+};
+export type DownloadProfileAccepted = {
+  /**
+   * Curated role label.
+   */
+  role: string;
+  /**
+   * Download id (`dl_<ulid>`) for this role.
+   */
+  id: string;
+  /**
+   * State at acceptance for this role.
    */
   state: DownloadStatus;
 };

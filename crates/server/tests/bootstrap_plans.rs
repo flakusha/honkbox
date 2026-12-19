@@ -16,16 +16,27 @@ mod jobs {
 #[allow(dead_code)]
 #[path = "../src/config.rs"]
 mod config;
-// Minimal harness includes `downloads` without the routes/catalog/metrics
-// callers; helpers used only by those production modules are unseen here.
+// Minimal harness includes `downloads` (and its production `bootstrap`
+// submodule) without the routes/catalog/metrics callers; helpers used only
+// by those production modules are unseen here. Harness-scoped only.
 #[allow(dead_code)]
 #[path = "../src/downloads.rs"]
 mod downloads;
-// Bootstrap profiles have no production caller yet (no new HTTP wire surface
-// allowed); compile the planner at the harness root so it is exercised by
-// these integration tests without shipping dead code in the server binary.
-#[path = "../src/downloads/bootstrap.rs"]
-mod bootstrap;
+
+// Minimal route wiring for HTTP-level tests: the production download route
+// handler and its OpenAI error envelope, mounted on a Salvo router.
+#[derive(Clone)]
+struct AppConfig {
+    downloads: Arc<downloads::DownloadManager>,
+}
+#[allow(dead_code, clippy::unused_async)]
+#[path = "../src/routes/downloads.rs"]
+mod downloads_routes;
+#[path = "support/listener.rs"]
+mod listener;
+#[allow(dead_code)]
+#[path = "../src/routes/openai_constraints.rs"]
+mod openai_constraints;
 
 use std::fmt::Write as _;
 use std::io::{Read, Write};
@@ -36,9 +47,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use honkbox_api_types::{DownloadKind, DownloadProvider, DownloadRequest, DownloadStatus};
+use reqwest::StatusCode;
+use salvo::prelude::*;
 use sha2::{Digest, Sha256};
 
-use bootstrap::{BootstrapError, BootstrapItem, BootstrapItemState, BootstrapUnknownSize};
+use downloads::bootstrap::{
+    self, BootstrapError, BootstrapItem, BootstrapItemState, BootstrapUnknownSize,
+};
 
 // Curated table constants (mirrored so the fixture proves expansion).
 const CHAT_SHA: &str = "270cba1bd5109f42d03350f60406024560464db173c0e387d91f0426d3bd256d";
@@ -48,6 +63,22 @@ const VOICE_SHA: &str = "0ab5709b8ffab19bfd849cd11d98f75b60af7733253ad0d67b12382
 const REV_A: &str = "1111111111111111111111111111111111111111";
 const REV_B: &str = "2222222222222222222222222222222222222222";
 const REV_TREE: &str = "3333333333333333333333333333333333333333";
+
+/// Test-only pinned single-file item builder backed by the production pin
+/// validator, so a real pin-validation regression fails this suite.
+fn pinned_item(
+    role: &str,
+    repo: &str,
+    file: &str,
+    kind: DownloadKind,
+    revision: &str,
+    sha256: &str,
+) -> Result<BootstrapItem, BootstrapError> {
+    Ok(BootstrapItem {
+        role: role.to_owned(),
+        request: bootstrap::pinned_request(role, repo, file, kind, revision, sha256, false)?,
+    })
+}
 
 // ---------------------------------------------------------------- fixture
 
@@ -203,6 +234,43 @@ fn hf_manager(root: &Path, base: &str) -> Arc<downloads::DownloadManager> {
     Arc::new(manager)
 }
 
+fn http_app(root: &Path, base: &str) -> Arc<AppConfig> {
+    let manager = hf_manager(root, base);
+    Arc::new(AppConfig {
+        downloads: Arc::clone(&manager),
+    })
+}
+
+struct PostDownloadHandler {
+    config: Arc<AppConfig>,
+}
+
+#[async_trait]
+impl Handler for PostDownloadHandler {
+    async fn handle(
+        &self,
+        req: &mut Request,
+        _depot: &mut Depot,
+        res: &mut Response,
+        _ctrl: &mut FlowCtrl,
+    ) {
+        let body = match req.payload_with_max_size(1024 * 1024).await {
+            Ok(bytes) => bytes.to_vec(),
+            Err(_) => Vec::new(),
+        };
+        let config = (*self.config).clone();
+        *res = downloads_routes::post_download(config, body).await;
+    }
+}
+
+fn downloads_router(config: &Arc<AppConfig>) -> Router {
+    Router::new().push(
+        Router::with_path("/v1/downloads").post(PostDownloadHandler {
+            config: Arc::clone(config),
+        }),
+    )
+}
+
 fn sha256_hex(data: &[u8]) -> String {
     let digest = Sha256::digest(data);
     let mut out = String::with_capacity(64);
@@ -355,23 +423,25 @@ fn curated_roles_and_profiles_are_pinned_and_resolve() {
         );
     }
 
-    let err = bootstrap::pinned_item(
+    let err = bootstrap::pinned_request(
         "mutable",
         "owner/repo",
         "model.bin",
         DownloadKind::Llm,
         "main",
         CHAT_SHA,
+        false,
     )
     .expect_err("mutable revision refused");
     assert_eq!(err.code(), bootstrap::ERROR_CODE_UNPINNED_ARTIFACT);
-    let err = bootstrap::pinned_item(
+    let err = bootstrap::pinned_request(
         "unpinned",
         "owner/repo",
         "model.bin",
         DownloadKind::Llm,
         REV_A,
         "deadbeef",
+        false,
     )
     .expect_err("short digest refused");
     assert_eq!(err.code(), bootstrap::ERROR_CODE_UNPINNED_ARTIFACT);
@@ -462,7 +532,7 @@ async fn aggregate_dry_run_reports_transfer_present_and_unknown_bytes() {
     std::fs::write(&a_dest, &alpha).expect("seed a");
 
     let items = vec![
-        bootstrap::pinned_item(
+        pinned_item(
             "a",
             "fixture/multi",
             "a.bin",
@@ -471,7 +541,7 @@ async fn aggregate_dry_run_reports_transfer_present_and_unknown_bytes() {
             &sha_a,
         )
         .expect("item a"),
-        bootstrap::pinned_item(
+        pinned_item(
             "b",
             "fixture/multi",
             "b.bin",
@@ -480,7 +550,7 @@ async fn aggregate_dry_run_reports_transfer_present_and_unknown_bytes() {
             &sha_b,
         )
         .expect("item b"),
-        bootstrap::pinned_item(
+        pinned_item(
             "c",
             "fixture/multi",
             "c.bin",
@@ -535,7 +605,7 @@ async fn aggregate_dry_run_dedupes_by_verified_identity() {
     });
     let root = temp_root("dedupe");
     let manager = hf_manager(&root, &server.base);
-    let item_a = bootstrap::pinned_item(
+    let item_a = pinned_item(
         "a",
         "fixture/dedupe",
         "a.bin",
@@ -544,7 +614,7 @@ async fn aggregate_dry_run_dedupes_by_verified_identity() {
         &sha_a,
     )
     .expect("item a");
-    let item_b = bootstrap::pinned_item(
+    let item_b = pinned_item(
         "b",
         "fixture/dedupe",
         "b.bin",
@@ -662,7 +732,7 @@ async fn submit_enqueues_each_artifact_once_through_existing_path() {
     });
     let root = temp_root("submit");
     let manager = hf_manager(&root, &server.base);
-    let item_a = bootstrap::pinned_item(
+    let item_a = pinned_item(
         "a",
         "fixture/submit",
         "a.bin",
@@ -671,7 +741,7 @@ async fn submit_enqueues_each_artifact_once_through_existing_path() {
         &sha_a,
     )
     .expect("item a");
-    let item_b = bootstrap::pinned_item(
+    let item_b = pinned_item(
         "b",
         "fixture/submit",
         "b.bin",
@@ -715,7 +785,7 @@ async fn submit_enqueues_each_artifact_once_through_existing_path() {
     // The existing `POST /v1/downloads` handler calls
     // `config.downloads.enqueue(request)` directly: one more artifact registers
     // in the same supervisor and is fetched once, with no second downloader.
-    let item_d = bootstrap::pinned_item(
+    let item_d = pinned_item(
         "d",
         "fixture/submit",
         "d.bin",
@@ -802,6 +872,7 @@ async fn cancelling_submit_leaves_no_published_partial_tree() {
             expected_sha256: None,
             dry_run: None,
             resume: None,
+            profile: None,
         },
     };
     let submission = bootstrap::submit_items(&manager, "fixture-tree", std::slice::from_ref(&item))
@@ -839,5 +910,158 @@ async fn cancelling_submit_leaves_no_published_partial_tree() {
         leftovers.is_empty(),
         "cancelled staged tree left entries behind: {leftovers:?}"
     );
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[tokio::test]
+async fn http_profile_dry_run_returns_aggregate_plan_and_writes_nothing() {
+    let server = MockServer::new(|req| {
+        if req.path.contains("blobs=true") && req.path.contains("ggml-org/models") {
+            MockResponse::once(
+                200,
+                Vec::new(),
+                metadata_body(&[("tinyllamas/stories260K.gguf", Some(120), CHAT_SHA)]),
+            )
+        } else if req.path.contains("blobs=true") && req.path.contains("hexgrad/Kokoro-82M") {
+            MockResponse::once(
+                200,
+                Vec::new(),
+                metadata_body(&[
+                    ("kokoro-v1_0.pth", Some(300), KOKORO_SHA),
+                    ("voices/af_heart.pt", None, VOICE_SHA),
+                ]),
+            )
+        } else {
+            MockResponse::once(404, Vec::new(), Vec::new())
+        }
+    });
+    let root = temp_root("http-dry");
+    let app = http_app(&root, &server.base);
+    let http = listener::TestServer::start(downloads_router(&app)).await;
+    let response = http
+        .post_json(
+            "/v1/downloads",
+            &serde_json::json!({"profile": "starter", "dry_run": true}),
+        )
+        .await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    let body: serde_json::Value = response.json().expect("aggregate plan json");
+    assert_eq!(body["profile"], "starter");
+    assert_eq!(body["items"].as_array().map(Vec::len), Some(3));
+    assert_eq!(body["bytes_to_transfer"], 420);
+    assert_eq!(body["bytes_already_present"], 0);
+    assert_eq!(body["unknown_sizes"][0]["role"], "tts-kokoro-voice");
+    assert!(
+        app.downloads.states().is_empty(),
+        "dry run creates no download"
+    );
+    assert!(!root.join("models").exists(), "dry run wrote nothing");
+    http.shutdown().await;
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[tokio::test]
+async fn http_profile_submit_enqueues_through_existing_path() {
+    let payload = b"tiny-gguf".to_vec();
+    let body_payload = payload.clone();
+    let metadata = serde_json::to_vec(&serde_json::json!({
+        "siblings": [{"rfilename": "tinyllamas/stories260K.gguf", "size": 9}]
+    }))
+    .expect("metadata json");
+    let server = MockServer::new(move |req| {
+        if req.path.contains("blobs=true") && req.path.contains("ggml-org/models") {
+            MockResponse::once(200, Vec::new(), metadata.clone())
+        } else if req.path.ends_with("/stories260K.gguf") {
+            MockResponse::once(200, Vec::new(), body_payload.clone())
+        } else {
+            MockResponse::once(404, Vec::new(), Vec::new())
+        }
+    });
+    let root = temp_root("http-submit");
+    let app = http_app(&root, &server.base);
+    let http = listener::TestServer::start(downloads_router(&app)).await;
+    let response = http
+        .post_json(
+            "/v1/downloads",
+            &serde_json::json!({"profile": "chat-tiny"}),
+        )
+        .await;
+    assert_eq!(response.status, StatusCode::ACCEPTED, "{}", response.text());
+    let body: serde_json::Value = response.json().expect("acceptance json");
+    assert_eq!(body["profile"], "chat-tiny");
+    assert_eq!(body["downloads"].as_array().map(Vec::len), Some(1));
+    assert_eq!(body["downloads"][0]["role"], "chat-tiny");
+    let id = body["downloads"][0]["id"]
+        .as_str()
+        .expect("accepted id")
+        .to_owned();
+    assert_eq!(body["id"], id);
+    assert_eq!(
+        app.downloads.states().len(),
+        1,
+        "one enqueue in the manager"
+    );
+    // The fixture bytes disagree with the pinned curated digest, so the
+    // accepted download must fail verification and publish no target file.
+    let terminal = wait_state(&app.downloads, &id, |state| {
+        matches!(state, DownloadStatus::Done | DownloadStatus::Failed)
+    })
+    .await;
+    assert_eq!(terminal.state, DownloadStatus::Failed);
+    assert!(!root.join("models/llm/stories260K.gguf").exists());
+    assert_eq!(app.downloads.states().len(), 1);
+    http.shutdown().await;
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[tokio::test]
+async fn http_profile_unknown_and_mixed_requests_are_refused_by_name() {
+    let server = MockServer::new(|_req| MockResponse::once(404, Vec::new(), Vec::new()));
+    let root = temp_root("http-refuse");
+    let app = http_app(&root, &server.base);
+    let http = listener::TestServer::start(downloads_router(&app)).await;
+
+    let unknown = http
+        .post_json(
+            "/v1/downloads",
+            &serde_json::json!({"profile": "no-such-profile", "dry_run": true}),
+        )
+        .await;
+    assert_eq!(
+        unknown.status,
+        StatusCode::BAD_REQUEST,
+        "{}",
+        unknown.text()
+    );
+    assert!(
+        unknown
+            .text()
+            .contains(bootstrap::ERROR_CODE_UNKNOWN_PROFILE),
+        "named unknown-profile code: {}",
+        unknown.text()
+    );
+
+    let mixed = http
+        .post_json(
+            "/v1/downloads",
+            &serde_json::json!({
+                "profile": "chat-tiny",
+                "repo": "ggml-org/models",
+                "file": "tinyllamas/stories260K.gguf",
+                "kind": "llm"
+            }),
+        )
+        .await;
+    assert_eq!(mixed.status, StatusCode::BAD_REQUEST, "{}", mixed.text());
+    assert!(
+        mixed.text().contains(bootstrap::ERROR_CODE_MIXED_REQUEST),
+        "named mixed-request code: {}",
+        mixed.text()
+    );
+    assert!(
+        app.downloads.states().is_empty(),
+        "refusals enqueue nothing"
+    );
+    http.shutdown().await;
     std::fs::remove_dir_all(&root).ok();
 }

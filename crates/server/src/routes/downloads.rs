@@ -36,6 +36,23 @@ fn text_response(status: StatusCode, message: String) -> Response {
     super::openai_constraints::openai_error_response(status, message, None)
 }
 
+/// Map a bootstrap planning/enqueue failure onto the HTTP contract with the
+/// named machine-readable error code preserved in the message.
+fn bootstrap_rejection(err: &crate::downloads::bootstrap::BootstrapError) -> Response {
+    use crate::downloads::bootstrap::BootstrapError;
+    let message = format!("{}: {err}", err.code());
+    let status = match err {
+        BootstrapError::UnknownProfile(_) | BootstrapError::UnpinnedArtifact { .. } => {
+            StatusCode::BAD_REQUEST
+        }
+        BootstrapError::DestinationConflict { .. } => StatusCode::CONFLICT,
+        BootstrapError::Plan { source, .. } | BootstrapError::Enqueue { source, .. } => {
+            enqueue_rejection(source).0
+        }
+    };
+    text_response(status, message)
+}
+
 /// `POST /v1/downloads`: start one managed download into the configured
 /// models root. `{repo, file, kind}` derives the `HuggingFace` resolve URL
 /// (and enforces the LFS sha256 when the repo API publishes one); `url` is
@@ -53,12 +70,53 @@ fn text_response(status: StatusCode, message: String) -> Response {
     )
 )]
 pub(crate) async fn post_download(config: AppConfig, body: Vec<u8>) -> Response {
-    let request: DownloadRequest = match serde_json::from_slice(&body) {
+    let mut value: serde_json::Value = match serde_json::from_slice(&body) {
+        Ok(value) => value,
+        Err(err) => {
+            return text_response(StatusCode::BAD_REQUEST, format!("invalid JSON body: {err}"));
+        }
+    };
+    // Additive optional `profile` field on the existing route: named curated
+    // profiles expand to exact download requests. Dry-run aggregates per-item
+    // plans; submit loops the existing manager enqueue path. A profile request
+    // may carry only `profile` and optional `dry_run`; combining it with any
+    // ordinary artifact field is refused rather than silently ignoring a side.
+    if value.get("profile").is_some() {
+        if let Some(object) = value.as_object() {
+            let mut extras: Vec<&str> = object
+                .keys()
+                .map(String::as_str)
+                .filter(|key| !matches!(*key, "profile" | "dry_run"))
+                .collect();
+            if !extras.is_empty() {
+                extras.sort_unstable();
+                return text_response(
+                    StatusCode::BAD_REQUEST,
+                    format!(
+                        "{}: profile cannot be combined with download fields ({})",
+                        crate::downloads::bootstrap::ERROR_CODE_MIXED_REQUEST,
+                        extras.join(", ")
+                    ),
+                );
+            }
+        }
+        // Profile bodies omit `kind`; inject a placeholder so the shared
+        // `DownloadRequest` deserializer still validates the wire shape.
+        if let Some(object) = value.as_object_mut() {
+            object
+                .entry("kind")
+                .or_insert_with(|| serde_json::Value::String("llm".to_owned()));
+        }
+    }
+    let request: DownloadRequest = match serde_json::from_value(value) {
         Ok(request) => request,
         Err(err) => {
             return text_response(StatusCode::BAD_REQUEST, format!("invalid JSON body: {err}"));
         }
     };
+    if let Some(profile) = request.profile.clone() {
+        return post_bootstrap(&config, &profile, request.dry_run).await;
+    }
     // Dry-run plans never touch disk and never create a download id: the
     // resolved plan rides a plain 200, not the 202 acceptance shape.
     if request.dry_run == Some(true) {
@@ -76,6 +134,20 @@ pub(crate) async fn post_download(config: AppConfig, body: Vec<u8>) -> Response 
             let (status, message) = enqueue_rejection(&err);
             text_response(status, message)
         }
+    }
+}
+
+async fn post_bootstrap(config: &AppConfig, profile: &str, dry_run: Option<bool>) -> Response {
+    if dry_run == Some(true) {
+        return match crate::downloads::bootstrap::dry_run_profile(&config.downloads, profile).await
+        {
+            Ok(report) => json_response(StatusCode::OK, report.to_download_plan()),
+            Err(err) => bootstrap_rejection(&err),
+        };
+    }
+    match crate::downloads::bootstrap::submit_profile(&config.downloads, profile).await {
+        Ok(submission) => json_response(StatusCode::ACCEPTED, submission.to_download_accepted()),
+        Err(err) => bootstrap_rejection(&err),
     }
 }
 
