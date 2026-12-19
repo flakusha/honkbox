@@ -943,6 +943,21 @@ impl AshLlmPipeline {
         self
     }
 
+    /// Bound the one cached prompt prefix by `budget_bytes` (the
+    /// operator's `[models] vram_budget_bytes`). `0` keeps the cache off:
+    /// every request prefills from scratch. Setting it drops any cached
+    /// prefix.
+    #[must_use]
+    pub fn with_prefix_cache_budget(mut self, budget_bytes: u64) -> Self {
+        let cache = self
+            .prefix
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        cache.budget_bytes = budget_bytes;
+        cache.entry = None;
+        self
+    }
+
     /// Cumulative prefix-reuse counters since load or the last
     /// [`Self::clear_prefix_cache`].
     #[must_use]

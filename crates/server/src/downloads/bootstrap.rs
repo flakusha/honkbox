@@ -9,7 +9,11 @@ use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use honkbox_api_types::{DownloadDryRunPlan, DownloadKind, DownloadProvider, DownloadRequest};
+use honkbox_api_types::{
+    DownloadAccepted, DownloadBootstrapItemState, DownloadBootstrapPlanItem,
+    DownloadBootstrapUnknownSize, DownloadDryRunPlan, DownloadKind, DownloadProfileAccepted,
+    DownloadProvider, DownloadRequest, DownloadStatus,
+};
 
 use crate::downloads::{DownloadManager, EnqueueError};
 
@@ -327,22 +331,6 @@ fn pinned_request(
     })
 }
 
-/// Build one pinned single-file bootstrap item (used by tests and curated
-/// expansion). Refuses mutable revisions and missing digests.
-pub(crate) fn pinned_item(
-    role: &str,
-    repo: &str,
-    file: &str,
-    kind: DownloadKind,
-    revision: &str,
-    sha256: &str,
-) -> Result<BootstrapItem, BootstrapError> {
-    Ok(BootstrapItem {
-        role: role.to_owned(),
-        request: pinned_request(role, repo, file, kind, revision, sha256, false)?,
-    })
-}
-
 fn role_by_name(name: &str) -> Option<&'static CuratedRole> {
     CURATED_ROLES.iter().find(|role| role.role == name)
 }
@@ -394,8 +382,10 @@ fn resolve_dest(
     let base = request.destination_root.as_deref();
     let mut out = Vec::with_capacity(dry.files.len());
     for file in &dry.files {
-        let rel = if tree || request.path.is_some() {
+        let rel = if tree {
             file.path.clone()
+        } else if let Some(path) = request.path.as_deref() {
+            path.to_owned()
         } else if let Some(name) = request.file.as_deref() {
             name.rsplit('/').next().unwrap_or(name).to_owned()
         } else {
@@ -641,4 +631,82 @@ pub(crate) async fn submit_profile(
 ) -> Result<BootstrapSubmission, BootstrapError> {
     let items = expand_profile(profile)?;
     submit_items(manager, profile, &items).await
+}
+
+impl BootstrapDryRun {
+    /// Project the aggregate report onto the existing HTTP dry-run DTO using
+    /// additive optional fields; no new route or response family is added.
+    pub(crate) fn to_download_plan(&self) -> DownloadDryRunPlan {
+        let mut files = Vec::new();
+        let mut notes = Vec::new();
+        let mut items = Vec::with_capacity(self.items.len());
+        for item in &self.items {
+            if item.state == BootstrapItemState::Duplicate {
+                notes.push(format!(
+                    "{}: duplicate of {}",
+                    item.role,
+                    item.duplicate_of.as_deref().unwrap_or("<unknown>")
+                ));
+            } else {
+                files.extend(item.dry_run.files.iter().cloned());
+                for note in &item.dry_run.notes {
+                    notes.push(format!("{}: {note}", item.role));
+                }
+            }
+            items.push(DownloadBootstrapPlanItem {
+                role: item.role.clone(),
+                state: match item.state {
+                    BootstrapItemState::Transfer => DownloadBootstrapItemState::Transfer,
+                    BootstrapItemState::AlreadyPresent => {
+                        DownloadBootstrapItemState::AlreadyPresent
+                    }
+                    BootstrapItemState::Duplicate => DownloadBootstrapItemState::Duplicate,
+                },
+                duplicate_of: item.duplicate_of.clone(),
+            });
+        }
+        DownloadDryRunPlan {
+            provider: self
+                .items
+                .first()
+                .map_or(DownloadProvider::Hf, |item| item.dry_run.provider),
+            revision: None,
+            files,
+            notes,
+            profile: Some(self.profile.clone()),
+            bytes_to_transfer: Some(self.bytes_to_transfer),
+            bytes_already_present: Some(self.bytes_already_present),
+            unknown_sizes: self
+                .unknown_sizes
+                .iter()
+                .map(|unknown| DownloadBootstrapUnknownSize {
+                    role: unknown.role.clone(),
+                    path: unknown.path.clone(),
+                })
+                .collect(),
+            items,
+        }
+    }
+}
+
+impl BootstrapSubmission {
+    /// Project the submission onto the additive profile acceptance DTO.
+    pub(crate) fn to_download_accepted(&self) -> DownloadAccepted {
+        let downloads: Vec<DownloadProfileAccepted> = self
+            .accepted
+            .iter()
+            .map(|item| DownloadProfileAccepted {
+                role: item.role.clone(),
+                id: item.accepted.id.clone(),
+                state: item.accepted.state,
+            })
+            .collect();
+        let first = downloads.first();
+        DownloadAccepted {
+            id: first.map_or_else(String::new, |item| item.id.clone()),
+            state: first.map_or(DownloadStatus::Queued, |item| item.state),
+            profile: Some(self.profile.clone()),
+            downloads,
+        }
+    }
 }

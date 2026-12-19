@@ -367,9 +367,8 @@ impl DownloadManager {
     }
 
     /// Resolve the internal validated [`Plan`] together with its public
-    /// [`DownloadDryRunPlan`]. Shared by [`DownloadManager::dry_run`] and the
-    /// bootstrap-profile aggregate planner, so both use one per-item planning
-    /// path.
+    /// [`DownloadDryRunPlan`]. Used by [`DownloadManager::dry_run`], so every
+    /// aggregate planner built on dry-run shares one per-item planning path.
     pub(super) async fn plan_and_dry_run(
         self: &Arc<Self>,
         request: DownloadRequest,
@@ -1028,7 +1027,12 @@ impl DownloadManager {
                 if !guard.is_terminal() {
                     let state = guard.state;
                     drop(guard);
-                    return Ok(DownloadAccepted { id: owner, state });
+                    return Ok(DownloadAccepted {
+                        id: owner,
+                        state,
+                        profile: None,
+                        downloads: Vec::new(),
+                    });
                 }
             }
             // Terminal owner: drop its stale claim and take over (loop back
@@ -1262,6 +1266,8 @@ impl DownloadManager {
         Ok(DownloadAccepted {
             id,
             state: DownloadStatus::Queued,
+            profile: None,
+            downloads: Vec::new(),
         })
     }
 
@@ -1362,6 +1368,8 @@ impl DownloadManager {
         DownloadAccepted {
             id,
             state: DownloadStatus::Done,
+            profile: None,
+            downloads: Vec::new(),
         }
     }
 
@@ -1599,8 +1607,8 @@ impl DownloadManager {
     }
 }
 
-/// Public dry-run projection of an internal [`Plan`]. Shared by
-/// [`DownloadManager::dry_run`] and the bootstrap aggregate planner.
+/// Public dry-run projection of an internal [`Plan`], returned by
+/// [`DownloadManager::dry_run`].
 fn dry_run_plan(plan: &Plan) -> DownloadDryRunPlan {
     let mut notes = Vec::new();
     if plan.provider == DownloadProvider::Hf && plan.revision.is_none() {
@@ -1633,6 +1641,11 @@ fn dry_run_plan(plan: &Plan) -> DownloadDryRunPlan {
         revision: plan.revision.clone(),
         files,
         notes,
+        profile: None,
+        bytes_to_transfer: None,
+        bytes_already_present: None,
+        unknown_sizes: Vec::new(),
+        items: Vec::new(),
     }
 }
 

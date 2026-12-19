@@ -272,9 +272,20 @@ pub fn make_llm(
                 let device = Arc::new(crate::or_exit(
                     honkbox_ash_backend::device::VulkanDevice::headless(),
                 ));
-                Arc::new(crate::or_exit(
-                    honkbox_ash_backend::llm::AshLlmPipeline::load(&path, device),
-                ))
+                // Opt-in like the llama.cpp path: the flag alone is not
+                // enough, the `[models] vram_budget_bytes` ceiling must
+                // bound the cache too (0 = off).
+                let prefix_cache_budget = if prefix_kv_reuse {
+                    vram_budget_bytes.unwrap_or(0)
+                } else {
+                    0
+                };
+                Arc::new(
+                    crate::or_exit(honkbox_ash_backend::llm::AshLlmPipeline::load(
+                        &path, device,
+                    ))
+                    .with_prefix_cache_budget(prefix_cache_budget),
+                )
             }
         }
     }

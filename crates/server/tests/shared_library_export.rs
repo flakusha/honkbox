@@ -168,7 +168,10 @@ fn no_staging_files(dir: &Path) {
     for entry in entries.filter_map(Result::ok) {
         let name = entry.file_name().to_string_lossy().into_owned();
         assert!(
-            !name.contains(".export.") && !name.ends_with(".tmp"),
+            !name.contains(".export.")
+                && !Path::new(&name)
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("tmp")),
             "staging file left behind: {}",
             entry.path().display()
         );
@@ -674,6 +677,7 @@ fn app(loaded: &config::LoadedConfig, root: &Path) -> Arc<AppConfig> {
 }
 
 #[tokio::test]
+#[allow(clippy::too_many_lines)]
 async fn http_export_requires_admin_and_dry_run_reports_without_writing() {
     let dir = TempDir::new("http");
     let loaded = scoped_config(dir.path());
