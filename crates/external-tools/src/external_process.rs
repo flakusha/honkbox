@@ -227,7 +227,10 @@ fn terminate_group(child: &mut Child) -> Option<i32> {
 /// is dropped, detaching the thread, and that pipe's output is discarded.
 // ponytail: one lingering thread per abandoned pipe until its holder
 // exits; the group SIGKILL makes this the rare no-setsid fallback path.
-fn join_bounded(handle: Option<thread::JoinHandle<String>>, deadline: Instant) -> String {
+pub(crate) fn join_bounded(
+    handle: Option<thread::JoinHandle<String>>,
+    deadline: Instant,
+) -> String {
     let Some(handle) = handle else {
         return String::new();
     };

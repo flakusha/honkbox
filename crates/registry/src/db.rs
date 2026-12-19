@@ -268,10 +268,16 @@ impl Db {
         Ok(Self { conn })
     }
 
-    /// Upsert catalog entries keyed by slug, stamping `now_ts` as the size
-    /// observation time. Path, size, or kind changes invalidate provenance;
-    /// the whole batch is one transaction.
-    pub fn upsert_entries(&self, entries: &[crate::CatalogEntry], now_ts: u64) -> DbResult<()> {
+    /// Upsert catalog entries keyed by slug. Path, size, kind, or the
+    /// file's modification-time stamp changes invalidate provenance — a
+    /// same-size in-place replacement moves the mtime, so its verdict must
+    /// re-validate. The stamp lives in the existing `size_ts` column (its
+    /// meaning tightens from "scan wall-clock" to "observed file mtime in
+    /// nanoseconds"; databases from older builds re-validate once on the
+    /// first scan after the change). A missing or unreadable file stamps
+    /// `0`. The whole batch is one transaction; `now_ts` is superseded by
+    /// the per-file stamp and kept for call-site compatibility.
+    pub fn upsert_entries(&self, entries: &[crate::CatalogEntry], _now_ts: u64) -> DbResult<()> {
         let tx = self.conn.unchecked_transaction()?;
         {
             let mut stmt = tx.prepare(
@@ -290,11 +296,20 @@ impl Db {
                 // Empty vec → NULL: ungrouped entries carry no components row.
                 let components_json = components_json_for(e);
                 let bytes = i64::try_from(e.bytes).unwrap_or(i64::MAX);
+                // SQLite (rusqlite ToSql) has no u64 binding: clamp the
+                // nanosecond mtime stamp to i64 like the bytes field above.
+                let stamp = i64::try_from(entry_mtime_nanos(&e.path)).unwrap_or(i64::MAX);
                 let unchanged = tx
                     .query_row(
                         "SELECT 1 FROM entries WHERE slug = ?1 AND path = ?2 AND bytes = ?3 \
-                         AND kind = ?4",
-                        rusqlite::params![e.slug.as_str(), path.as_ref(), bytes, kind_str(e.kind)],
+                         AND kind = ?4 AND size_ts = ?5",
+                        rusqlite::params![
+                            e.slug.as_str(),
+                            path.as_ref(),
+                            bytes,
+                            kind_str(e.kind),
+                            stamp
+                        ],
                         |_| Ok(()),
                     )
                     .is_ok();
@@ -307,7 +322,7 @@ impl Db {
                     e.category.as_str(),
                     path.as_ref(),
                     bytes,
-                    i64::try_from(now_ts).unwrap_or(i64::MAX),
+                    stamp,
                     components_json.as_deref(),
                 ))?;
             }
@@ -510,6 +525,19 @@ impl Db {
             .query_row("SELECT COUNT(*) FROM entries", [], |r| r.get::<_, i64>(0))
             .map_or(0, |n| usize::try_from(n).unwrap_or(0))
     }
+}
+
+/// The file's modification time in nanoseconds since the Unix epoch, or
+/// `0` when the file is missing or its stamp is unavailable (an unreadable
+/// stamp invalidates provenance like any other change: fail towards
+/// re-validation, never towards stale trust).
+fn entry_mtime_nanos(path: &std::path::Path) -> u64 {
+    path.metadata()
+        .and_then(|meta| meta.modified())
+        .ok()
+        .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
+        .and_then(|elapsed| u64::try_from(elapsed.as_nanos()).ok())
+        .unwrap_or(0)
 }
 
 /// 3 → 4 migration: add the nullable `components_json` column to `entries`

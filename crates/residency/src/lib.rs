@@ -848,7 +848,10 @@ impl Ledger {
 
     /// Install a resolved configuration. Serve startup calls this once
     /// before the router accepts traffic; mid-traffic swaps are not
-    /// supported (already-queued tickets keep their original bounds).
+    /// supported (already-queued tickets keep their original bounds). With
+    /// the default single-device inventory the swap also REBUILDS that
+    /// device state, discarding live slot/VRAM/lease accounting — safe only
+    /// while no lease is held (the startup contract; not enforced here).
     pub fn configure(&self, config: LedgerConfig) {
         let mut inner = lock(&self.inner);
         if inner.devices.len() <= 1 {
@@ -1263,24 +1266,26 @@ impl Ledger {
     /// Poll a queued ticket (see [`Ticket::poll`]). Grant rule: the ticket
     /// is at ITS kind's queue head, un-expired, and capacity is free — then
     /// it commits and leaves the queue (strict FIFO within a kind; the
-    /// fast path may still barge, a queued waiter may not).
+    /// fast path may still barge, a queued waiter may not). Expiry is
+    /// per-ticket, not per-head: a non-head waiter past its TTL is evicted
+    /// in place and reports [`PollOutcome::Expired`] on its own poll.
     fn poll_ticket(&self, id: u64, kind: ResourceKind) -> PollOutcome<'_> {
         let mut inner = lock(&self.inner);
         let slot = kind.slot();
         let Some(waiter_index) = inner.queues[slot].iter().position(|w| w.id == id) else {
             return PollOutcome::Cancelled;
         };
-        if waiter_index != 0 {
-            return PollOutcome::Waiting;
-        }
         let ttl = inner.config.kinds[slot].ttl;
-        let enqueued_at = inner.queues[slot][0].enqueued_at;
+        let enqueued_at = inner.queues[slot][waiter_index].enqueued_at;
         if ttl > Duration::ZERO && enqueued_at.elapsed() >= ttl {
-            inner.queues[slot].pop_front();
+            inner.queues[slot].remove(waiter_index);
             inner.counters.evictions[slot] += 1;
             inner.counters.queue_depth[slot] =
                 u64::try_from(inner.queues[slot].len()).unwrap_or(u64::MAX);
             return PollOutcome::Expired;
+        }
+        if waiter_index != 0 {
+            return PollOutcome::Waiting;
         }
         let request =
             DeviceDemand::new(inner.queues[slot][0].demand, inner.queues[slot][0].affinity);

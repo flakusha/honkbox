@@ -681,13 +681,24 @@ fn classify(kind: RootKind, path: &Path, rel: &str, ext: &str) -> Option<(String
     }
 }
 
+/// POSIX-relative path of `path` under `root`, `/`-separated. `None` when
+/// any component is not valid UTF-8: a lossy slug would collapse distinct
+/// names onto U+FFFD and could collide, so the entry is skipped instead
+/// (with a warning, matching the scan's other skip paths).
 fn rel_posix(root: &Path, path: &Path) -> Option<String> {
-    path.strip_prefix(root).ok().map(|rel| {
-        rel.components()
-            .map(|c| c.as_os_str().to_string_lossy())
-            .collect::<Vec<_>>()
-            .join("/")
-    })
+    let rel = path.strip_prefix(root).ok()?;
+    let mut parts = Vec::new();
+    for component in rel.components() {
+        let Some(part) = component.as_os_str().to_str() else {
+            tracing::warn!(
+                path = %path.display(),
+                "skipping model file with a non-UTF-8 path component"
+            );
+            return None;
+        };
+        parts.push(part.to_owned());
+    }
+    Some(parts.join("/"))
 }
 
 /// Scan all configured roots, returning hits sorted by slug for determinism.

@@ -341,6 +341,32 @@ fn provenance_invalidated_on_byte_change() {
     );
 }
 
+/// A same-size in-place replacement moves the file's mtime even though
+/// path/bytes/kind are identical; the stamp comparison must invalidate the
+/// old verdict. (std has no mtime setter, so the rewrite itself moves it.)
+#[test]
+fn provenance_invalidated_on_same_size_mtime_change() {
+    let tag = "prov-mtime";
+    let dir = temp_dir(tag);
+    let path = dir.join("m.gguf");
+    std::fs::write(&path, b"aaa").expect("write v1");
+    let path_str = path.to_string_lossy().into_owned();
+    let db = Db::open(&temp_db(tag)).expect("open");
+    db.upsert_entries(&[entry("llm:m.gguf", ModelKind::Llm, &path_str, 3)], 1)
+        .expect("upsert");
+    db.upsert_provenance(&[provenance("llm:m.gguf", 7)])
+        .expect("provenance");
+    assert_eq!(db.load_provenance().expect("load").len(), 1);
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    std::fs::write(&path, b"bbb").expect("write v2");
+    db.upsert_entries(&[entry("llm:m.gguf", ModelKind::Llm, &path_str, 3)], 2)
+        .expect("same-size replacement");
+    assert_eq!(
+        db.load_provenance().expect("after same-size replacement"),
+        Vec::<crate::provenance::ProvenanceRecord>::new()
+    );
+}
+
 #[test]
 fn provenance_invalidated_on_kind_reclassification() {
     let tag = "prov-kind";

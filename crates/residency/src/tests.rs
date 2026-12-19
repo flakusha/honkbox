@@ -45,6 +45,27 @@ fn holder_blocks_other_threads() {
     assert!(blocked);
 }
 
+/// Expiry is per-ticket, not per-head: a non-head waiter past its TTL
+/// reports `Expired` on its own poll instead of waiting forever behind a
+/// head that never polls.
+#[test]
+fn ttl_expires_a_non_head_waiter_on_its_own_poll() {
+    let mut config = LedgerConfig::new();
+    config.kind_mut(ResourceKind::Rag).queue_cap = 2;
+    config.kind_mut(ResourceKind::Rag).ttl = Duration::from_millis(20);
+    let ledger = Ledger::with_config(config);
+    let head = ledger.enqueue(ResourceKind::Rag).expect("head ticket");
+    let tail = ledger.enqueue(ResourceKind::Rag).expect("tail ticket");
+    assert!(matches!(tail.poll(), PollOutcome::Waiting));
+    std::thread::sleep(Duration::from_millis(40));
+    // The non-head waiter expires on ITS poll, without the head moving.
+    assert!(matches!(tail.poll(), PollOutcome::Expired));
+    assert_eq!(ledger.stats(ResourceKind::Rag).evictions, 1);
+    // The head waiter expires on its poll too.
+    assert!(matches!(head.poll(), PollOutcome::Expired));
+    assert_eq!(ledger.stats(ResourceKind::Rag).queue_depth, 0);
+}
+
 /// The defaults preserve the pre-ledger topology exactly: `embed` (which
 /// serves a GPU pipeline today) contends with an `sd` lease for the one
 /// shared slot, and every budget stays unmanaged.

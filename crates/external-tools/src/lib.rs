@@ -28,6 +28,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+/// Bound on how long the probe path waits for its drain threads after the
+/// child is gone (a grandchild holding the pipes keeps them alive; past this
+/// grace the output is discarded and the probe returns). Mirrors the process
+/// supervisor's RF-F4 join bound.
+const DRAIN_JOIN_GRACE: Duration = Duration::from_secs(2);
+
 mod blender_addons;
 mod blender_assets;
 pub mod blender_rigging;
@@ -1069,6 +1075,7 @@ fn probe_media_tool(
 }
 
 /// What one bounded process run produced, including a nonzero exit.
+#[derive(Debug)]
 pub(crate) struct ToolOutput {
     pub stdout: String,
     pub stderr: String,
@@ -1145,8 +1152,7 @@ fn run_tool_output(
                 if Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
-                    let _ = out_handle.join();
-                    let _ = err_handle.join();
+                    join_drains([out_handle, err_handle]);
                     return Err(Unavailable::ProbeFailed(format!(
                         "timed out after {timeout:?}"
                     )));
@@ -1154,15 +1160,13 @@ fn run_tool_output(
                 std::thread::sleep(Duration::from_millis(10));
             }
             Err(err) => {
-                let _ = out_handle.join();
-                let _ = err_handle.join();
+                join_drains([out_handle, err_handle]);
                 return Err(Unavailable::ProbeFailed(format!("wait failed: {err}")));
             }
         }
     };
 
-    let stdout = out_handle.join().unwrap_or_default();
-    let stderr = err_handle.join().unwrap_or_default();
+    let [stdout, stderr] = join_drains([out_handle, err_handle]);
     Ok(ToolOutput {
         stdout,
         stderr,
@@ -1171,11 +1175,24 @@ fn run_tool_output(
     })
 }
 
-/// Read a pipe to the end (tool output is bytes; invalid UTF-8 is replaced).
-fn drain_stream(mut stream: impl Read) -> String {
-    let mut buf = Vec::new();
-    let _ = stream.read_to_end(&mut buf);
-    String::from_utf8_lossy(&buf).into_owned()
+/// Join the two drain threads with a bounded wait (RF-F4, shared with the
+/// process supervisor). A grandchild that inherits the pipe write ends and
+/// outlives the killed direct child must not hang the probe past the grace
+/// bound; on timeout the thread is detached and that stream's output is
+/// discarded. Returns `[stdout, stderr]` in spawn order.
+fn join_drains(handles: [std::thread::JoinHandle<String>; 2]) -> [String; 2] {
+    let [stdout_handle, stderr_handle] = handles;
+    let deadline = Instant::now() + DRAIN_JOIN_GRACE;
+    let stdout = crate::external_process::join_bounded(Some(stdout_handle), deadline);
+    let stderr = crate::external_process::join_bounded(Some(stderr_handle), deadline);
+    [stdout, stderr]
+}
+
+/// Read a pipe to the end through the shared capped drain (tool output is
+/// bytes; invalid UTF-8 is replaced; output past [`crate::recipe::DRAIN_CAP_BYTES`]
+/// is silently discarded — see [`crate::recipe::drain`]).
+fn drain_stream(stream: impl Read) -> String {
+    crate::recipe::drain(stream)
 }
 
 /// Parse the `Blender <version>` token out of `blender --version` output.

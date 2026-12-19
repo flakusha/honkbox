@@ -218,11 +218,34 @@ pub fn spawn_error(bin: &Path, err: &std::io::Error) -> RecipeError {
     }
 }
 
-/// Read a pipe to the end (tool output is bytes; invalid UTF-8 is replaced).
+/// Drain cap shared by every tool-output reader (the process supervisor's
+/// `external_process::run` drains and the `run_tool_output` probe path). A
+/// chatty child is killed by its deadline, not by its byte count, so the
+/// buffer must be bounded independently: past this cap the drain keeps
+/// reading to EOF but discards. The result types have no room for a
+/// `truncated` flag and this crate has no logging dependency, so
+/// truncation is silent by design (parsers here only read progress
+/// headers and small diagnostic text, well under the cap).
+pub const DRAIN_CAP_BYTES: usize = 1024 * 1024;
+
+/// Read a pipe to the end (tool output is bytes; invalid UTF-8 is replaced),
+/// buffering at most [`DRAIN_CAP_BYTES`] and silently discarding anything
+/// beyond it (this crate has no logging dependency, so truncation is not
+/// otherwise observable; tool messages are progress/diagnostic text, and
+/// the first megabyte is what every parser here reads).
 #[must_use]
 pub fn drain(mut stream: impl Read) -> String {
     let mut buffer = Vec::new();
-    let _ = stream.read_to_end(&mut buffer);
+    let mut chunk = [0u8; 8192];
+    loop {
+        match stream.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                let keep = n.min(DRAIN_CAP_BYTES.saturating_sub(buffer.len()));
+                buffer.extend_from_slice(&chunk[..keep]);
+            }
+        }
+    }
     String::from_utf8_lossy(&buffer).into_owned()
 }
 

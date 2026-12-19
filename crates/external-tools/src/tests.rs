@@ -425,6 +425,48 @@ async fn blender_probe_times_out_on_a_hanging_tool() {
     assert!(reason.contains("timed out"), "reason was {reason:?}");
 }
 
+/// A tool whose direct child exits on schedule but whose backgrounded
+/// grandchild inherits the stdout/stderr write ends: the killed probe must
+/// still return "timed out" within the deadline + drain grace instead of
+/// blocking forever on the pipe drain (RF-F4 for the probe path).
+#[cfg(unix)]
+#[test]
+fn probe_times_out_even_when_a_grandchild_holds_the_pipes() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scratch_dir("grandchild-pipes");
+    let script = dir.join("leaky");
+    std::fs::write(&script, "#!/bin/sh\nsleep 30 &\nsleep 30\n").expect("script");
+    let mut perms = std::fs::metadata(&script).expect("stat").permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&script, perms).expect("chmod");
+    let started = Instant::now();
+    let err = run_tool_output(&script, &[], Duration::from_millis(300))
+        .expect_err("the leaky tool must time out");
+    // The bound is the 300 ms deadline plus the 2 s drain grace; the old
+    // unbounded join waited for the 30 s grandchild instead.
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "probe hung on the drain threads for {:?}",
+        started.elapsed()
+    );
+    let Unavailable::ProbeFailed(reason) = err else {
+        panic!("expected a probe failure, got {err:?}");
+    };
+    assert!(reason.contains("timed out"), "reason was {reason:?}");
+}
+
+/// The shared drain never buffers more than `DRAIN_CAP_BYTES`, no matter
+/// how much the tool writes before its deadline kills it.
+#[test]
+fn drain_caps_buffered_tool_output() {
+    let exceeded = u64::try_from(crate::recipe::DRAIN_CAP_BYTES + 4096).expect("cap fits u64");
+    let out = crate::recipe::drain(std::io::repeat(b'a').take(exceeded));
+    assert_eq!(out.len(), crate::recipe::DRAIN_CAP_BYTES);
+    // Output under the cap still passes through untouched.
+    let small = crate::recipe::drain(&b"ok"[..]);
+    assert_eq!(small, "ok");
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn blender_probe_reports_a_failing_exit_status() {

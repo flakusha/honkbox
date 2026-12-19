@@ -35,19 +35,18 @@ pub fn tmp_root() -> PathBuf {
 /// When the directory cannot be created.
 pub fn bucket_dir(subsystem: &str) -> std::io::Result<PathBuf> {
     let root = tmp_root();
-    std::fs::create_dir_all(&root)?;
-    restrict(&root);
+    create_private(&root, true)?;
     let dir = root.join(subsystem);
-    std::fs::create_dir_all(&dir)?;
-    restrict(&dir);
+    create_private(&dir, true)?;
     Ok(dir)
 }
 
 /// A unique scratch directory: `<root>/<subsystem>/<pid>-<nanos>`.
 ///
 /// `subsystem` is one path segment. The parents are created with mode
-/// `0700`; the leaf uses `create_dir` (fail-if-exists, a few nanos retries)
-/// so two processes can never share it. The caller owns cleanup.
+/// `0700`; the leaf is created non-recursively with mode `0700` and
+/// fail-if-exists (a few nanos retries) so two processes can never share
+/// it. The caller owns cleanup.
 ///
 /// # Errors
 /// When no unique leaf can be created.
@@ -64,11 +63,10 @@ pub fn scratch_dir(subsystem: &str) -> std::io::Result<PathBuf> {
             format!("{pid}-{stamp}-{attempt}")
         };
         let dir = parent.join(leaf);
-        match std::fs::create_dir(&dir) {
-            Ok(()) => {
-                restrict(&dir);
-                return Ok(dir);
-            }
+        // Fail-if-exists is preserved: a non-recursive `DirBuilder::create`
+        // is `create_dir` under the hood and errors on an existing leaf.
+        match create_private(&dir, false) {
+            Ok(()) => return Ok(dir),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(e) => return Err(e),
         }
@@ -77,6 +75,37 @@ pub fn scratch_dir(subsystem: &str) -> std::io::Result<PathBuf> {
         std::io::ErrorKind::AlreadyExists,
         format!("no unique scratch dir under {}", parent.display()),
     ))
+}
+
+/// Create a directory with mode `0700` applied by the creating syscall
+/// itself (no umask-wide window between `create` and `chmod`). Existing
+/// directories keep their mode; `restrict` below still clamps those
+/// best-effort. Non-recursive (`recursive = false`) preserves the
+/// fail-if-exists contract of the scratch leaf.
+#[cfg(unix)]
+fn create_private(dir: &std::path::Path, recursive: bool) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    let mut builder = std::fs::DirBuilder::new();
+    builder.mode(0o700);
+    if recursive {
+        builder.recursive(true);
+    }
+    builder.create(dir)?;
+    restrict(dir);
+    Ok(())
+}
+
+/// Non-Unix std cannot set a creation mode; the post-create chmod remains
+/// the best available option there.
+#[cfg(not(unix))]
+fn create_private(dir: &std::path::Path, recursive: bool) -> std::io::Result<()> {
+    if recursive {
+        std::fs::create_dir_all(dir)?;
+    } else {
+        std::fs::create_dir(dir)?;
+    }
+    restrict(dir);
+    Ok(())
 }
 
 /// Best-effort `0700` on a directory this process just created.

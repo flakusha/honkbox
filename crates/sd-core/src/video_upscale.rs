@@ -146,6 +146,16 @@ impl VideoUpscaleRequest {
                 "`RelayVSR` upscale_factor must be 0 (engine default), 2, or 4".into(),
             ));
         }
+        // The scaled output must stay addressable: bound the factor against
+        // the (shared) frame dimensions before any backend multiplies.
+        if self.upscale_factor > 1
+            && (first.width.checked_mul(self.upscale_factor).is_none()
+                || first.height.checked_mul(self.upscale_factor).is_none())
+        {
+            return Err(VideoError::InvalidRequest(
+                "upscaled frame size overflow".into(),
+            ));
+        }
         Ok(ValidatedVideoUpscale {
             width: first.width,
             height: first.height,
@@ -407,7 +417,12 @@ impl VideoUpscaleBackend for StubVideoUpscaler {
             if cancel.load(Ordering::Acquire) {
                 return Err(VideoError::Cancelled);
             }
-            frames.push(nearest_neighbour(frame, factor));
+            let Some(upscaled) = nearest_neighbour(frame, factor) else {
+                return Err(VideoError::InvalidRequest(
+                    "upscaled frame size overflow".into(),
+                ));
+            };
+            frames.push(upscaled);
         }
         Ok(VideoClip {
             frames,
@@ -422,12 +437,16 @@ impl VideoUpscaleBackend for StubVideoUpscaler {
     }
 }
 
-fn nearest_neighbour(frame: &ClipFrame, factor: u32) -> ClipFrame {
+/// Nearest-neighbour upscale of one frame. `None` when the scaled
+/// dimensions overflow `u32` — unreachable through
+/// [`VideoUpscaleRequest::validate`], which rejects the overflow first; the
+/// `Option` keeps this helper panic- and wrap-free on its own.
+fn nearest_neighbour(frame: &ClipFrame, factor: u32) -> Option<ClipFrame> {
     if factor <= 1 {
-        return frame.clone();
+        return Some(frame.clone());
     }
-    let width = frame.width * factor;
-    let height = frame.height * factor;
+    let width = frame.width.checked_mul(factor)?;
+    let height = frame.height.checked_mul(factor)?;
     let mut rgba = Vec::with_capacity(width as usize * height as usize * 4);
     for y in 0..height {
         let src_y = (y / factor) as usize;
@@ -437,11 +456,11 @@ fn nearest_neighbour(frame: &ClipFrame, factor: u32) -> ClipFrame {
             rgba.extend_from_slice(&frame.rgba[offset..offset + 4]);
         }
     }
-    ClipFrame {
+    Some(ClipFrame {
         width,
         height,
         rgba,
-    }
+    })
 }
 
 /// User-supplied local weight paths for one upscaler context.
@@ -534,6 +553,33 @@ mod tests {
             window_size: None,
             upscale_factor: 0,
         }
+    }
+
+    #[test]
+    fn validate_rejects_upscaled_size_overflow() {
+        let mut req = request(VideoUpscaleKind::SeedVr2);
+        req.upscale_factor = u32::MAX;
+        let err = req
+            .validate()
+            .expect_err("an overflowing upscale factor must be rejected");
+        assert!(
+            matches!(err, VideoError::InvalidRequest(ref msg) if msg.contains("overflow")),
+            "error was {err:?}"
+        );
+    }
+
+    #[test]
+    fn stub_upscale_rejects_oversized_factor_without_wrapping() {
+        let mut req = request(VideoUpscaleKind::SeedVr2);
+        req.upscale_factor = u32::MAX;
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let err = StubVideoUpscaler
+            .upscale_clip(&req, &cancel)
+            .expect_err("an overflowing factor must be refused, not wrapped");
+        assert!(
+            matches!(err, VideoError::InvalidRequest(ref msg) if msg.contains("overflow")),
+            "error was {err:?}"
+        );
     }
 
     #[test]
