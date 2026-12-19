@@ -74,7 +74,9 @@ tokio-util = { workspace = true }
 sha2 = { workspace = true }
 # Supervised external processes (TASK-process-supervisor): the process-group
 # teardown (rustix) and the artifact globs (glob).
-rustix = { workspace = true }
+# `termios` (feature-only, already locked): the safe `tcgetwinsize` ioctl
+# behind the `models show` width probe (`models_table.rs`).
+rustix = { workspace = true, features = ["termios"] }
 glob = { workspace = true }
 # Pixel ops (`POST /v1/image-ops`): the same workspace-pinned `image` the
 # sd-core encoders use (png/jpeg/webp features, no new codecs).

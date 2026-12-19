@@ -379,3 +379,74 @@ fn other_extensions_and_missing_files_are_none() {
     assert_eq!(probe(Path::new("/nonexistent"), "ckpt"), None);
     assert_eq!(probe(Path::new("/nonexistent"), "gguf"), None);
 }
+
+fn gguf_meta(architecture: Option<&str>, file_type: Option<u64>) -> ModelFileMetadata {
+    ModelFileMetadata::Gguf(GgufMetadata {
+        version: 3,
+        tensor_count: 1,
+        name: None,
+        architecture: architecture.map(str::to_owned),
+        context_length: None,
+        general_type: None,
+        file_type,
+        quantization_version: None,
+        arch: None,
+        geometry: None,
+    })
+}
+
+#[test]
+fn family_normalization_case_whitespace_and_unknown() {
+    assert_eq!(gguf_meta(Some(" Qwen35 "), Some(15)).family_id(), Some("qwen35"));
+    assert_eq!(gguf_meta(Some("qwen35moe"), None).family_id(), Some("qwen35moe"));
+    assert_eq!(gguf_meta(Some("muse_glimmer"), None).family_id(), Some("muse_glimmer"));
+    let unknown = gguf_meta(Some("mistral5"), None);
+    assert_eq!(unknown.family_id(), None);
+    assert_eq!(unknown.arch_raw(), Some("mistral5"));
+    assert_eq!(gguf_meta(Some("granitehybrid"), None).family_id(), None);
+    assert_eq!(gguf_meta(None, None).family_id(), None);
+}
+
+#[test]
+fn quant_label_unknown_file_types_stay_none() {
+    assert_eq!(
+        gguf_meta(Some("qwen35"), Some(15)).quant_label().as_deref(),
+        Some("Q4_K_M")
+    );
+    // file_type >= 20 is not transcribed here: honest None, never guessed.
+    assert_eq!(gguf_meta(Some("qwen35"), Some(24)).quant_label(), None);
+    assert_eq!(gguf_meta(Some("qwen35"), None).quant_label(), None);
+}
+
+#[test]
+fn safetensors_dominant_dtype_and_tag_family() {
+    let meta = ModelFileMetadata::Safetensors(SafetensorsMetadata {
+        tensor_count: 3,
+        dtypes: vec!["BF16".to_owned(), "F16".to_owned()],
+        dtype_counts: vec![("BF16".to_owned(), 2), ("F16".to_owned(), 1)],
+        base_model: Some("sdxl".to_owned()),
+        identity_name: None,
+        identity_model_name: None,
+        identity_model_id: None,
+        raw_identity: vec![],
+    });
+    assert_eq!(meta.family_id(), Some("sdxl"));
+    assert_eq!(meta.arch_raw(), Some("sdxl"));
+    assert_eq!(meta.quant_label().as_deref(), Some("BF16"));
+
+    let tied = ModelFileMetadata::Safetensors(SafetensorsMetadata {
+        dtype_counts: vec![("BF16".to_owned(), 1), ("F16".to_owned(), 1)],
+        ..SafetensorsMetadata {
+            tensor_count: 2,
+            dtypes: vec!["BF16".to_owned(), "F16".to_owned()],
+            dtype_counts: vec![],
+            base_model: None,
+            identity_name: None,
+            identity_model_name: None,
+            identity_model_id: None,
+            raw_identity: vec![],
+        }
+    });
+    assert_eq!(tied.quant_label(), None);
+    assert_eq!(tied.family_id(), None);
+}

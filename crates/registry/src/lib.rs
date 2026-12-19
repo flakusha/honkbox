@@ -33,6 +33,7 @@ pub use fit::{
     analyze_fit, detect_local_machine_profile,
 };
 pub use kv_guidance::{KvGuidance, kv_guidance, kv_guidance_for};
+pub use metadata::canonical_family_id;
 pub use metadata::probe_model_file;
 pub use metadata::probe_quant_label;
 pub use metadata::{

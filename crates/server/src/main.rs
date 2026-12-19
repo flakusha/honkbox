@@ -486,6 +486,10 @@ enum ModelsAction {
         /// Emit the `GET /v1/models` catalog JSON (`{object, data}`) instead of the human table.
         #[arg(long)]
         json: bool,
+        /// Human-table width in columns (`0` = auto: `COLUMNS`, then the
+        /// terminal size, then 100; clamped to 20..=1000).
+        #[arg(long)]
+        width: Option<u16>,
     },
     /// Inspect an `ash-sd` checkpoint, its stage widths and device readiness.
     #[cfg(feature = "ash-sd")]
@@ -626,7 +630,7 @@ async fn main() {
             println!("gc done");
         }
         Command::Models { action } => match action {
-            ModelsAction::Show { json } => models_show(config, data_dir, json),
+            ModelsAction::Show { json, width } => models_show(config, data_dir, json, width),
             #[cfg(feature = "ash-sd")]
             ModelsAction::InspectAsh { slug, all_missing } => {
                 models_inspect_ash(config, data_dir, &slug, all_missing);
@@ -1313,6 +1317,9 @@ fn emit_config_warnings(warnings: &[String]) {
 
 #[path = "models_cmds.rs"]
 mod models_cmds;
+
+#[path = "models_table.rs"]
+mod models_table;
 
 #[cfg(feature = "ash-sd")]
 use models_cmds::models_inspect_ash;

@@ -4,22 +4,31 @@
 use super::*;
 
 /// `models show`: load config (loud exit-1 on error), scan, print table/`--json`.
-pub(crate) fn models_show(config: Option<PathBuf>, data_dir: Option<PathBuf>, json: bool) {
+/// The `--json` branch is the `GET /v1/models` catalog, byte-identical;
+/// the human branch renders the adaptive table (`models_table`) from
+/// one-probe catalog entries (classified kind, arch/quant labels).
+pub(crate) fn models_show(
+    config: Option<PathBuf>,
+    data_dir: Option<PathBuf>,
+    json: bool,
+    width: Option<u16>,
+) {
     let loaded = or_exit(config::load(config, data_dir));
     // No subscriber here (stdout is the product); warnings go to stderr.
     for warning in &loaded.warnings {
         eprintln!("warn: {warning}");
     }
     let cfg = loaded.models;
-    let mut found = honkbox_registry::scan_roots(&honkbox_registry::ModelRoots {
+    let roots = honkbox_registry::ModelRoots {
         llm_dirs: cfg.llm_dirs,
         comfyui_dirs: cfg.comfyui_dirs,
         stt_dirs: cfg.stt_dirs,
         tts_dirs: cfg.tts_dirs,
         ocr_dirs: cfg.ocr_dirs,
-    });
-    found.sort_by(|a, b| a.slug.cmp(&b.slug));
+    };
     if json {
+        let mut found = honkbox_registry::scan_roots(&roots);
+        found.sort_by(|a, b| a.slug.cmp(&b.slug));
         // Same shape as `GET /v1/models` (P0 exit of the parity plan) with
         // the operator bindings applied (REQ-2); a binding conflict is the
         // same hard error the server exits on.
@@ -30,51 +39,73 @@ pub(crate) fn models_show(config: Option<PathBuf>, data_dir: Option<PathBuf>, js
                 .expect("serialize models")
         );
     } else {
-        println!(
-            "{:<64} {:<6} {:>10} {:<30} PATH",
-            "SLUG", "KIND", "SIZE", "KV GUIDANCE (24G / 12G)"
-        );
-        for m in &found {
-            let kind = match m.root {
-                honkbox_registry::RootKind::Llm => "llm",
-                honkbox_registry::RootKind::Comfy => "comfy",
-                honkbox_registry::RootKind::Stt => "stt",
-                honkbox_registry::RootKind::Tts => "tts",
-                honkbox_registry::RootKind::Ocr => "ocr",
-            };
-            let metadata = honkbox_registry::probe_model_file(&m.path);
-            let guidance = format!(
-                "24G:{} 12G:{}",
-                kv_hint(metadata.as_ref(), m.bytes, 24),
-                kv_hint(metadata.as_ref(), m.bytes, 12)
-            );
-            println!(
-                "{:<64} {:<6} {:>10} {:<30} {}",
-                m.slug,
-                kind,
-                human_size(m.bytes),
-                guidance,
-                m.path.display()
-            );
-        }
+        let entries = honkbox_registry::catalog(&roots);
+        let rows: Vec<crate::models_table::TableRow> =
+            entries.iter().map(table_row).collect();
+        let total = human_size(entries.iter().map(|entry| entry.bytes).sum());
+        let mode = crate::models_table::detect_mode();
+        let width = crate::models_table::probe_width(width);
+        println!("{}", crate::models_table::render_list(&rows, width, &mode, &total));
     }
 }
 
-/// One guidance cell: a context bound and KV type that fit this VRAM tier,
-/// or `none` when the header lacks geometry or the weights leave no room.
-/// Pure advice only — no request is clamped.
-fn kv_hint(
-    metadata: Option<&honkbox_registry::ModelFileMetadata>,
-    weight_bytes: u64,
-    budget_gib: u64,
-) -> String {
-    match honkbox_registry::kv_guidance_for(
-        metadata,
-        weight_bytes,
-        budget_gib.saturating_mul(1 << 30),
-    ) {
-        Some(guidance) => format!("ctx<={} {}", guidance.context, guidance.kv_quant),
-        None => "none".to_owned(),
+/// Catalog entry → printable table row: classified kind (not the root
+/// kind), canonical arch family when known (raw header value when the
+/// family is unlisted), header quant label, fit at a fixed 8 GiB budget.
+fn table_row(entry: &honkbox_registry::CatalogEntry) -> crate::models_table::TableRow {
+    let (arch, quant) = match &entry.metadata {
+        Some(metadata) => (
+            metadata
+                .family_id()
+                .map(str::to_owned)
+                .or_else(|| metadata.arch_raw().map(str::to_owned)),
+            metadata.quant_label(),
+        ),
+        None => (None, None),
+    };
+    crate::models_table::TableRow {
+        name: entry.slug.clone(),
+        kind: kind_label(entry.kind),
+        arch,
+        quant,
+        size: human_size(entry.bytes),
+        fit: fit_label(entry),
+        backend: None, // no support verdicts yet (K-P1); never guessed
+        path: entry.path.display().to_string(),
+    }
+}
+
+/// Modality label matching `ModelKind` wire serialization.
+fn kind_label(kind: honkbox_registry::ModelKind) -> String {
+    serde_json::to_value(kind)
+        .ok()
+        .and_then(|value| value.as_str().map(str::to_owned))
+        .unwrap_or_else(|| "unknown".to_owned())
+}
+
+/// Fit band against a fixed 8 GiB VRAM budget (comparable across
+/// machines; the budget is stated in the table as `fit@8GiB`).
+/// `None` when the analysis cannot assert a band.
+fn fit_label(entry: &honkbox_registry::CatalogEntry) -> Option<String> {
+    let profile = honkbox_registry::MachineProfile {
+        total_ram_bytes: None,
+        available_ram_bytes: None,
+        vram_bytes: Some(8 << 30),
+        cpu_cores: None,
+        cpu_arch: std::env::consts::ARCH.to_owned(),
+        accelerator: honkbox_registry::AcceleratorKind::Vulkan,
+        unified_memory: false,
+    };
+    let report = honkbox_registry::analyze_fit(
+        &profile,
+        &honkbox_registry::ModelFitInput::from_catalog_entry(entry),
+    );
+    match report.fit_level {
+        honkbox_registry::FitLevel::Perfect => Some("Perfect".to_owned()),
+        honkbox_registry::FitLevel::Good => Some("Good".to_owned()),
+        honkbox_registry::FitLevel::Marginal => Some("Marginal".to_owned()),
+        honkbox_registry::FitLevel::TooTight => Some("TooTight".to_owned()),
+        honkbox_registry::FitLevel::Unknown => None,
     }
 }
 

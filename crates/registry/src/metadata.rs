@@ -153,6 +153,113 @@ pub enum ModelFileMetadata {
     Safetensors(SafetensorsMetadata),
 }
 
+/// Canonical architecture family id for a raw `general.architecture`
+/// string: lowercase + trim, then exact match against the known table
+/// (Appendix B of the discovery plan). Unlisted values (e.g. a future
+/// `mistral5`) yield `None`; the raw string stays available via
+/// [`ModelFileMetadata::arch_raw`] and is never normalized away.
+/// No fuzzy or prefix matching: `qwen35moe` must never collapse into
+/// `qwen35`, and `granitehybrid` is not `granite`.
+#[must_use]
+pub fn canonical_family_id(raw: &str) -> Option<&'static str> {
+    let key = raw.trim().to_ascii_lowercase();
+    let id = match key.as_str() {
+        "llama" => "llama",
+        "llama4" => "llama4",
+        "qwen" => "qwen",
+        "qwen2" => "qwen2",
+        "qwen2moe" => "qwen2moe",
+        "qwen2vl" => "qwen2vl",
+        "qwen3" => "qwen3",
+        "qwen3moe" => "qwen3moe",
+        "qwen3next" => "qwen3next",
+        "qwen3vl" => "qwen3vl",
+        "qwen35" => "qwen35",
+        "qwen35moe" => "qwen35moe",
+        "qwen4exp" => "qwen4exp",
+        "gemma3" => "gemma3",
+        "gemma4" => "gemma4",
+        "mistral3" => "mistral3",
+        "mistral4" => "mistral4",
+        "granite" => "granite",
+        "lfm2" => "lfm2",
+        "lfm2moe" => "lfm2moe",
+        "lfm3" => "lfm3",
+        "muse_glimmer" => "muse_glimmer",
+        "inkling2" => "inkling2",
+        "inkling2-loop" => "inkling2-loop",
+        "deepseek2" => "deepseek2",
+        "phi3" => "phi3",
+        "bert" => "bert",
+        "nomic-bert" => "nomic-bert",
+        "gemma-embedding" => "gemma-embedding",
+        _ => return None,
+    };
+    Some(id)
+}
+
+impl ModelFileMetadata {
+    /// Verbatim architecture string from the header, when present:
+    /// GGUF `general.architecture`, or the safetensors base-model tag.
+    /// Never normalized away.
+    #[must_use]
+    pub fn arch_raw(&self) -> Option<&str> {
+        match self {
+            Self::Gguf(gguf) => gguf.architecture.as_deref(),
+            Self::Safetensors(st) => st.base_model.as_deref(),
+        }
+    }
+
+    /// Canonical family id (see [`canonical_family_id`]); `None` =
+    /// unknown honestly (no arch in header, or an unlisted raw value).
+    /// Safetensors families are the `__metadata__` base-model tag only
+    /// (`sd15`/`sdxl`/`sd3` as normalized at probe time); shape-based
+    /// inference is a later slice.
+    #[must_use]
+    pub fn family_id(&self) -> Option<&'static str> {
+        match self {
+            Self::Gguf(gguf) => gguf.architecture.as_deref().and_then(canonical_family_id),
+            Self::Safetensors(st) => match st.base_model.as_deref() {
+                Some("sd15") => Some("sd15"),
+                Some("sdxl") => Some("sdxl"),
+                Some("sd3") => Some("sd3"),
+                _ => None,
+            },
+        }
+    }
+
+    /// Display quant label: the nominal GGUF label from
+    /// `general.file_type` (never guessed from the file name;
+    /// `file_type >= 20` and other unknown numbers stay `None`), or
+    /// for safetensors the dominant tensor dtype (`None` on a tie or
+    /// an empty header). Presence is a label, not loadability proof.
+    #[must_use]
+    pub fn quant_label(&self) -> Option<String> {
+        match self {
+            Self::Gguf(gguf) => gguf.quant_label().map(str::to_owned),
+            Self::Safetensors(st) => {
+                let mut best: Option<(&str, u64)> = None;
+                let mut tied = false;
+                for (dtype, count) in &st.dtype_counts {
+                    match best {
+                        Some((_, best_count)) if *count == best_count => tied = true,
+                        Some((_, best_count)) if *count < best_count => {}
+                        _ => {
+                            best = Some((dtype.as_str(), *count));
+                            tied = false;
+                        }
+                    }
+                }
+                if tied {
+                    None
+                } else {
+                    best.map(|(dtype, _)| dtype.to_owned())
+                }
+            }
+        }
+    }
+}
+
 /// Probe one weight file header plus the optional classifier tensor-name view:
 /// probed metadata and (safetensors only) names from the same header read.
 /// One header read serves both so catalog builds never parse a header twice;
