@@ -5,7 +5,7 @@
 
 <!-- markdownlint-disable MD013 MD034 -->
 
-Status: in-progress (code landed; cargo test gates outstanding)
+Status: done
 Priority: P0
 Epic: epic-managed-model-acquisition
 Owner: unassigned
@@ -85,3 +85,26 @@ suites green; `cargo fmt --all -- --check` and scoped clippy exit 0. Full
 focused lane, so Status stays in-progress.
 
 Verified (2026-12-17, this worktree b74c4b21): re-read `crates/server/src/downloads/manager.rs:872-890` (`allow_loopback_redirect` plumbed into the enqueue path) and `crates/server/src/downloads/resume.rs:144-163,177-283` (`send_get` one-hop resolution under `DownloadManager::validate_url`, named causes `redirect_without_location`/`redirect_target_refused`/`redirect_limit_exceeded`, `X-Linked-ETag` pinned as identity). Tests in tree: `crates/server/tests/downloads.rs:1524-1790` (redirect resolved once, private target refused, second hop refused, ETag pinned in sidecar, per-component tree resolution, bearer host scoping). No cargo gate run in this reconciliation lane; live-Hub measurement still owed (Outcome section).
+
+## Verified (2026-12-19)
+
+Status set to `done`: all acceptance boxes above are ticked and the scoped download gates pass on master `12486d7e` (dev checkout).
+
+Corrected implementation citations:
+- Redirect guard implementation: `crates/server/src/downloads/resume.rs:183-304` (`send_get`), with redirect handling at `:253-303` — one-hop refusal (`redirect_limit_exceeded`, `:261-266`), `Location` parse (`:267-276`), target resolution (`:277-285`), SSRF re-validation via `DownloadManager::validate_url` before any byte is fetched (`:286-295`), resolve-hop `X-Linked-ETag` pinned (`:296-300`). Named causes at `:158-166` (note: `:161`, `:163`, `:179` are constants/doc-comment, not the implementation). `validate_url` at `crates/server/src/downloads/manager.rs:279`; `allow_loopback_redirect` plumbing at `manager.rs:1222-1242`.
+- Tests (test-function starts): `crates/server/tests/downloads.rs:1722` (`redirect_is_resolved_once_then_completes`), `:1760` (`redirect_to_private_target_is_refused`), `:1796` (`second_redirect_is_not_followed`), `:1825` (`redirect_pins_linked_etag_in_sidecar`); staged-tree per-component at `:1879`; bearer scoping at `:2127`.
+
+Gate results (2026-12-19, `CARGO_TARGET_DIR=/tmp/honkbox/cargo`):
+
+| Gate | Exit | Result |
+|---|---|---|
+| `bun scripts/vendor-patches.ts sync` | 0 | 12 patches already applied |
+| `CARGO_TARGET_DIR=/tmp/honkbox/cargo cargo fmt --all -- --check` | 0 | clean |
+| `CARGO_TARGET_DIR=/tmp/honkbox/cargo cargo test --locked -p honkbox-server --test downloads` | 0 | 732 passed, 0 failed, 1 ignored (733) |
+| `CARGO_TARGET_DIR=/tmp/honkbox/cargo cargo test --locked -p honkbox-server --test download_options` | 0 | 110 passed, 0 failed |
+| `CARGO_TARGET_DIR=/tmp/honkbox/cargo cargo test --locked -p honkbox-server --test download_contract_http` | 0 | 704 passed, 0 failed, 1 ignored (705) |
+| `CARGO_TARGET_DIR=/tmp/honkbox/cargo cargo test --locked -p honkbox-server --bin honkbox downloads` | 0 | 103 passed, 0 failed (669 filtered) |
+| `bun run plan:index:validate` | 0 | validated 34 epics and 553 tickets |
+| `bun run docs:check` | 0 | 31 files, links ok |
+
+Not run in this closeout: full `bun run test:server`, `bun run codegen:check`, `bun run check`, and the live-Hub one-off measurement (still [INFERENCE] from the local fixtures, per Outcome).

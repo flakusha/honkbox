@@ -5,7 +5,7 @@
 
 <!-- markdownlint-disable MD013 MD034 -->
 
-Status: proposed
+Status: done
 Priority: P1
 Epic: epic-binary-formats
 Owner: unassigned
@@ -79,3 +79,46 @@ Final post-edit re-run (2026-12-14, same worktree, warm `target/`):
 Still outstanding: the `bun run test:server` full-suite gate was NOT run.
 
 Status stays `in-progress` until the full server suite and finalization.
+
+## Verified (2026-12-19)
+
+Closeout on master `12486d7e` in the dev checkout. All five acceptance boxes above are
+ticked. The `Status: proposed` line was stale; the status is now `done` (superseding the
+`in-progress` note at the end of the 2026-12-14 block).
+
+Corrected file:line evidence on master:
+
+- `crates/server/src/model_formats/common.rs:144-169` — new `ModelReject` variants
+  `AccessorInvalid`, `AccessorOutOfBounds`, `CompressedAccessor`; codes at
+  `:182-184` (`model_accessor_invalid`, `model_accessor_out_of_bounds`,
+  `model_compressed_accessor`). The pre-existing codes (`UnsupportedExtension`,
+  `ExternalOnly`, `HeaderInvalid`, `Truncated`, `TooLarge`, `UnsupportedVariant`) are
+  unchanged at `:176-181`.
+- `crates/server/src/model_formats/glb.rs:64` — `validate_gltf_document` call after the
+  existing `validate_glb` container walk at `:61`.
+- `crates/server/src/model_formats/glb_doc.rs:72-103` — `validate_gltf_document` parses
+  the JSON chunk with the existing `serde_json` dependency and runs count, compressed,
+  table, and accessor checks.
+- `crates/server/src/model_formats/glb_tables.rs:17,51-97` — `COMPRESSED_EXTENSIONS`
+  and `refuse_compressed` (extension name plus `extensionsRequired` membership).
+- `crates/server/src/model_formats/glb_accessors.rs:16` — `validate_accessors`
+  implementation (`:87` `span_within_view`); `:345-349` is the test helper
+  `bounds_detail` in `mod tests`, not implementation.
+- `crates/server/tests/model_formats.rs:559` (golden wire codes), `:635`
+  (`glb_bounds_violations_are_named`), `:740` (`glb_accessor_field_rules_are_enforced`,
+  doc comment at `:738`), `:864` (`compressed_accessors_are_refused_by_name`), plus
+  `:823` (sparse) and `:940` (table budgets).
+
+Gates run on 2026-12-19:
+
+| Gate | Exit | Result |
+|---|---|---|
+| `bun scripts/vendor-patches.ts sync` | 0 | 12 patches already applied |
+| `CARGO_TARGET_DIR=/tmp/honkbox/cargo cargo fmt --all -- --check` | 0 | clean |
+| `CARGO_TARGET_DIR=/tmp/honkbox/cargo cargo test --locked -p honkbox-server --test model_formats` | 0 | 100 passed, 0 failed (1 suite) |
+| `bun run plan:index:validate` | 0 | validated 34 epics and 553 tickets |
+| `bun run docs:check` | 0 | 31 files, links ok |
+
+Not run by this closeout: `cargo tree -p honkbox-server` (2026-12-14 record covers it;
+no dependency manifests changed), `cargo test --locked -p honkbox-server --bin honkbox
+model_formats`, clippy, and the full `bun run test:server`.

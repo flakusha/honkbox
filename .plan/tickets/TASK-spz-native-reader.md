@@ -51,3 +51,62 @@ may be adopted until it is read.
 - `rustfmt --edition 2024 --check` on touched Rust files: see closeout (run in this lane).
 - Scoped cargo tests (2026-12-14, worktree `tree/feat-next-lane-d-2026-12-13`, `CARGO_TARGET_DIR=/tmp/cargo-honkbox-fin`): `cargo test --locked -p honkbox-server --test model_formats` EXIT 0 (26 passed, 0 failed); `cargo clippy --locked -p honkbox-server --all-targets -- -D warnings` EXIT 0. `bun run test:server` not run (lane closeout-batch scope, not per slot).
 - `bun run docs:check`: EXIT 0.
+
+## Verified (2026-12-19)
+
+Closeout on master `12486d7e` in the dev checkout. The single unchecked acceptance box
+(`:31`, exact accept/reject parity with the header-only gate) is **accepted behavior, not
+an open gap**: the v4 NGSP accept/reject fixture set is identical to the old header gate
+(`splat_spz.rs:70-125`), while the legacy v1-v3 gzip-wrapped envelope the old gate
+accepted minimally is explicitly refused via `ModelReject::UnsupportedVariant` (stable
+code `model_unsupported_variant`) per AC3 (`splat_spz.rs:126-133`). The checklist line is
+left as recorded; this block closes the delta explicitly.
+
+Evidence on master:
+
+- `crates/server/src/model_formats/splat_spz.rs:66` — `validate_spz`; v4 checks at
+  `:70-125`, facts (`point_count`, `sh_degree`, `coordinate_system`,
+  `coordinate_family`) at `:118-124`.
+- `crates/server/src/model_formats/splat_spz.rs:126-133` — explicit refusal of legacy
+  gzip-wrapped v1-v3 (`UnsupportedVariant { format: "spz", .. }`).
+- `crates/server/src/model_formats/splat_spz.rs:172-181` — `coordinate_system`;
+  `:188-216` — `v4_coordinate_extension` honours `SPZ_FLAG_HAS_EXTENSIONS` at `:191`.
+- `crates/server/tests/model_formats.rs:418` — `spz_v4_ngsp_reports_facts_as_fields`;
+  `:459` — `spz_legacy_gzip_envelope_is_refused_explicitly`; existing v4 validation
+  cases at `:369`.
+
+Gates run on 2026-12-19:
+
+| Gate | Exit | Result |
+|---|---|---|
+| `bun scripts/vendor-patches.ts sync` | 0 | 12 patches already applied |
+| `CARGO_TARGET_DIR=/tmp/honkbox/cargo cargo fmt --all -- --check` | 0 | clean |
+| `CARGO_TARGET_DIR=/tmp/honkbox/cargo cargo test --locked -p honkbox-server --test model_formats` | 0 | 100 passed, 0 failed (1 suite) |
+| `bun run plan:index:validate` | 0 | validated 34 epics and 553 tickets |
+| `bun run docs:check` | 0 | 31 files, links ok |
+
+Status set to `done` (all boxes ticked or explicitly accepted, scoped gate green).
+
+Not run by this closeout: `cargo test --locked -p honkbox-server --bin honkbox splat`,
+clippy, and the full `bun run test:server`.
+
+## Correction (2026-12-19)
+
+The `Status: done` and the `accepted behavior, not an open gap` wording in the
+`Verified (2026-12-19)` block above are retracted. Acceptance box `:31` stays unticked:
+the parity claim is factually false for legacy gzip. The old header-only gate
+(`git show d7f6c9ee^:crates/server/src/model_formats/splat_spz.rs`) returned `Ok(None)`
+for a gzip-magic stream of at least `SPZ_GZIP_MIN_BYTES` (and `Truncated` for a shorter
+one), whereas the new reader refuses ALL gzip-magic streams with
+`ModelReject::UnsupportedVariant` (`model_unsupported_variant`, `splat_spz.rs:126-133`).
+So the accept/reject set changed: AC3 permits explicit refusal, but AC1/box `:31` demands
+parity; the two criteria conflict, and `done` with an unchecked acceptance box is not
+honest.
+
+Status is set back to `in-progress`. Box `:31` remains `- [ ]` until an operator decides
+between two honest ways to close it:
+(a) amend AC1 to record the deliberate gzip delta explicitly, then tick the box; or
+(b) implement legacy-gzip parity (accept the valid gzip envelope as the old gate did).
+Both are operator decisions, not lane decisions.
+
+All gate results recorded above stand unchanged.

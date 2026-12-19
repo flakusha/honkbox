@@ -56,3 +56,27 @@ Gates: `cargo test ... --bin honkbox downloads` 49 passed; `--test downloads` 50
 1 ignored; `cargo clippy -p honkbox-server --no-default-features --all-targets -D warnings`
 exit 0; `cargo fmt --all -- --check` exit 0. One broad gate remains unchecked: full
 `bun run test:server` (default features) was not run in this focused lane.
+
+## Verified (2026-12-19)
+
+Scoped gates green on master `12486d7e` (dev checkout, `CARGO_TARGET_DIR=/tmp/honkbox/cargo`):
+
+| Gate | Exit | Result |
+|---|---|---|
+| `bun scripts/vendor-patches.ts sync` | 0 | 12 patches already applied |
+| `CARGO_TARGET_DIR=/tmp/honkbox/cargo cargo fmt --all -- --check` | 0 | clean |
+| `CARGO_TARGET_DIR=/tmp/honkbox/cargo cargo test --locked -p honkbox-server --test downloads` | 0 | 732 passed, 0 failed, 1 ignored (733) |
+| `CARGO_TARGET_DIR=/tmp/honkbox/cargo cargo test --locked -p honkbox-server --test download_options` | 0 | 110 passed, 0 failed |
+| `CARGO_TARGET_DIR=/tmp/honkbox/cargo cargo test --locked -p honkbox-server --test download_contract_http` | 0 | 704 passed, 0 failed, 1 ignored (705) |
+| `CARGO_TARGET_DIR=/tmp/honkbox/cargo cargo test --locked -p honkbox-server --bin honkbox downloads` | 0 | 103 passed, 0 failed, 669 filtered; includes `downloads::sidecars::tests::{sweep_walks_a_bounded_depth_and_reports_final_targets,no_root_removes_nothing,a_partial_newer_than_now_is_kept,the_sweep_age_threshold_is_inclusive}` |
+| `bun run plan:index:validate` | 0 | validated 34 epics and 553 tickets |
+| `bun run docs:check` | 0 | 31 files, links ok |
+
+Code evidence: `crates/server/src/downloads/sidecars.rs:81` (`STALE_PART_MAX_AGE`), `:100-138` (`sweep_stale_parts`), sweep tests at `sidecars.rs:477,502,521,524,533,553` and orphan/live-job fixtures at `crates/server/src/downloads/tests.rs:304,324,344,358`; startup call/log at `crates/server/src/main.rs:1229-1242`; `DownloadManager::live_destinations` at `crates/server/src/downloads/state.rs:590`.
+
+Status remains `in-progress`: acceptance box `bun run test:server` (`:36`) is left unticked because the full server suite was NOT run in this light-gate closeout. The scoped suites above are green, but the full suite remains owed before that box can be ticked and Status set to `done`.
+
+## Owed gates (2026-12-19)
+
+- `bun run test:server` — NOT RUN (full server suite, out of light-gate scope; the only unticked acceptance box at `:36`).
+- Not run in this closeout: `bun run codegen:check`, `bun run check`.
