@@ -1,6 +1,6 @@
 # TASK: Build-time shaders plus persisted pipeline cache
 
-Status: in-progress
+Status: in progress
 Priority: P3
 Epic: epic-ash-native-families
 Owner: comfy-lane

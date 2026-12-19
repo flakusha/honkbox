@@ -1,6 +1,6 @@
 # FEAT: LLM train route (trainer-profile sibling of Fizgig)
 
-**Status:** Not Started
+**Status:** not started
 **Priority:** high
 **Effort:** Large
 **Epic:** epic-llm-training

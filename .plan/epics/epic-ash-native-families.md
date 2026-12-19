@@ -1,6 +1,6 @@
 # EPIC: Ash native inference families
 
-Status: in-progress
+Status: in progress
 Priority: P1
 Owner: unassigned
 Acceptance: shared S1-S9 substrates have passing focused proofs before any family starts; each family proves only its named smallest slice; family diagnostics reuse readiness markers and never imply availability from a header.

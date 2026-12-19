@@ -3,7 +3,7 @@
 
 # TASK: upscale-license-manifest-gate-wiring
 
-**Status:** Not Started
+**Status:** not started
 **Priority:** medium
 **Effort:** Medium
 **Epic:** epic-sd-native-backend

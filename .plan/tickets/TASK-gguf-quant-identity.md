@@ -1,6 +1,6 @@
 # TASK: Surface GGUF quant identity in registry metadata
 
-Status: Done
+Status: done
 **Scope:** GGUF quant identity + safetensors dtype distribution
 Priority: P2
 Epic: epic-binary-formats

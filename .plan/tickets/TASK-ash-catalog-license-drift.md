@@ -1,6 +1,6 @@
 # TASK: Fix ash-related catalog license drift
 
-Status: in-progress
+Status: in progress
 Priority: low
 Effort: Small
 Owner: p3-infra-contracts lane

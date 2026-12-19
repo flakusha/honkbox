@@ -1,6 +1,6 @@
 # FEAT: Tool-router model registration
 
-**Status:** Not Started
+**Status:** not started
 **Priority:** medium
 **Effort:** Medium
 **Epic:** epic-llm-training

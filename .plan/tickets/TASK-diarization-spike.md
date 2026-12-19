@@ -1,6 +1,6 @@
 # TASK: Diarization spike (sherpa-onnx)
 
-Status: in-progress
+Status: in progress
 Priority: P2
 Epic: epic-voice-identity
 Owner: spike2-lane (epic-voice-identity)

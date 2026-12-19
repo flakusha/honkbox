@@ -1,6 +1,6 @@
 # TASK: Krita pykrita plugin fixture
 
-Status: in-progress
+Status: in progress
 Priority: P2
 Epic: epic-editor-integration
 Owner: unassigned

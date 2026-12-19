@@ -1,6 +1,6 @@
 # TASK: Constrained-output eval with checked-in goldens
 
-Status: in-progress
+Status: in progress
 Priority: P2
 Epic: epic-llm-expansion
 Owner: unassigned

@@ -3,7 +3,7 @@
 
 # TASK: validator-properties-2test-residual
 
-**Status:** Not Started
+**Status:** not started
 **Priority:** low
 **Effort:** Medium
 **Epic:** epic-capabilities-contract

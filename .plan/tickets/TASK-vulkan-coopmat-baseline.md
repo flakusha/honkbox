@@ -1,6 +1,6 @@
 # TASK: Capability-gated RDNA3/RDNA4 Vulkan cooperative-matrix baseline
 
-Status: in_progress
+Status: in progress
 Priority: P1
 Epic: epic-full-ai-cycle
 Owner: honkbox-loop-fast (lane feat/ash-int8-coopmat-baseline)

@@ -3,7 +3,7 @@
 
 # TASK: Persistent prompt/KV cache integration for LLM chat
 
-**Status:** Not Started
+**Status:** not started
 **Priority:** high
 **Effort:** Medium
 **Epic:** epic-persistent-inference-cache

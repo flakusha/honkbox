@@ -1,6 +1,6 @@
 # FEAT: Lossless media masters and derived final artifacts
 
-Status: in-progress
+Status: in progress
 Priority: P1
 Epic: epic-output-formats
 Owner: surfaces-lane

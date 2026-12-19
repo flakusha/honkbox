@@ -1,6 +1,6 @@
 # TASK: loop-lore job-event fixture conformance
 
-Status: in-progress
+Status: in progress
 Priority: P2
 Epic: epic-cross-app-integration
 Owner: docs-contracts-lane

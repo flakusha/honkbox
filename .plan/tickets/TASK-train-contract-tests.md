@@ -1,6 +1,6 @@
 # TASK: Train route contract tests
 
-**Status:** Not Started
+**Status:** not started
 **Priority:** high
 **Effort:** Medium
 **Epic:** epic-llm-training

@@ -1,6 +1,6 @@
 # TASK: Research note — dense Qwen4 / Coder / Embedding / Image successors
 
-Status: in-progress
+Status: in progress
 Priority: P3
 Epic: epic-qwen4-support
 Owner: docs-contracts-lane

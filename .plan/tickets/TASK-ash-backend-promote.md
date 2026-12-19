@@ -1,6 +1,6 @@
 # TASK: Make the Ash backend compile-reachable and HTTP-selectable
 
-Status: Done
+Status: done
 Priority: P0
 Epic: epic-sd-native-backend
 Owner: unassigned

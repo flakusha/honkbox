@@ -3,7 +3,7 @@
 
 # TASK: ash-moe-host-storage
 
-**Status:** Not Started
+**Status:** not started
 **Priority:** high
 **Effort:** Medium
 **Epic:** epic-ash-native-families

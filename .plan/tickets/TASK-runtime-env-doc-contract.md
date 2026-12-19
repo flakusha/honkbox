@@ -1,6 +1,6 @@
 # TASK: document runtime env vars read outside config load
 
-Status: Done
+Status: done
 **Scope:** Document runtime env vars read outside config load in configuration guide
 Priority: P2
 Epic: (none)

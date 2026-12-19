@@ -5,7 +5,7 @@
 
 <!-- markdownlint-disable MD013 MD034 -->
 
-Status: in-progress (helper, offline proof and pilot landed; see Landed 2026-12-18 below for what is still owed)
+Status: in progress (helper, offline proof and pilot landed; see Landed 2026-12-18 below for what is still owed)
 Priority: P3
 Epic: epic-managed-model-acquisition
 Owner: unassigned

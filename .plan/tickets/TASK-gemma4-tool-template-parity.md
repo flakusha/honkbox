@@ -1,6 +1,6 @@
 # TASK: Gemma 4 tool-template parity through the merged GGUF
 
-**Status:** Not Started
+**Status:** not started
 **Priority:** medium
 **Effort:** Small
 **Epic:** epic-llm-training

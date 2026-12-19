@@ -1,6 +1,6 @@
 # TASK: Safety policy decision audit trail
 
-Status: in-progress (landed slice verified 2026-12-18; `voice_consent`
+Status: in progress (landed slice verified 2026-12-18; `voice_consent`
 outstanding)
 
 - Verified 2026-12-18 (lane plan-scout-impl): `cargo test --locked -p

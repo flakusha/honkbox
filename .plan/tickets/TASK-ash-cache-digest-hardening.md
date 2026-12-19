@@ -1,6 +1,6 @@
 # TASK: Harden ash cache key with model and tokenizer digests
 
-**Status:** Done (2026-11-24, implementation on feat/ash-next-wave)
+**Status:** done (2026-11-24, implementation on feat/ash-next-wave)
 **Priority:** high
 **Effort:** Small
 **Epic:** epic-full-ai-cycle

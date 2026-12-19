@@ -1,6 +1,6 @@
 # FEAT: Rust trainer — `honkbox train` via llama_opt
 
-**Status:** Not Started
+**Status:** not started
 **Priority:** medium
 **Effort:** Large
 **Epic:** epic-llm-training

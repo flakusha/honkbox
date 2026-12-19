@@ -1,6 +1,6 @@
 # TASK: Audio/LLM residency slot-contention policy
 
-Status: in-progress
+Status: in progress
 Priority: P2
 Epic: epic-audio-streaming
 Owner: unassigned

@@ -1,6 +1,6 @@
 # TASK: Vulkan GGUF dequant kernel against the host oracle
 
-Status: Done
+Status: done
 **Scope:** Q8_0 Vulkan dequant kernel with host-oracle parity
 Priority: P2
 Epic: epic-ash-native-families

@@ -1,6 +1,6 @@
 # TASK: Deterministic OTIO sidecar
 
-Status: in-progress
+Status: in progress
 Priority: P2
 Epic: epic-media-timeline
 Owner: unassigned

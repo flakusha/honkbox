@@ -1,6 +1,6 @@
 # TASK: Pin ComfyUI template loader weights at load time
 
-Status: In Progress
+Status: in progress
 **Scope:** ComfyUI video/audio templates, typed workflow surface
 Priority: P3
 Epic: epic-comfyui-managed-runtime

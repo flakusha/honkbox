@@ -1,6 +1,6 @@
 # EPIC: Truthful capabilities and version contract
 
-Status: in-progress
+Status: in progress
 Priority: P0
 Owner: unassigned
 Research: `.tmp/research/model-identity-license-download-2026-11-25.md`,

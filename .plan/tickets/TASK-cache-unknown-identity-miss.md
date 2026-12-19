@@ -1,6 +1,6 @@
 # TASK: Fail closed to a miss on unknown inline-image cache identity
 
-Status: implemented (verification bounded; see Verification)
+Status: done (verification bounded; see Verification)
 Priority: P0
 Epic: epic-llm-expansion
 Owner: n1-cacheid-good (lane N1 / D3)

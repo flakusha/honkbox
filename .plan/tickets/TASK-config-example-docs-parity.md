@@ -1,6 +1,6 @@
 # TASK: align config example/docs with FileConfig surface
 
-Status: Done
+Status: done
 **Scope:** Align honkbox.example.toml and docs/guide/configuration.md with FileConfig surface + parity guard
 Priority: P2
 Epic: (none)

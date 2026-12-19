@@ -1,6 +1,6 @@
 # TASK: Vulkan full-FT spike via llama_opt
 
-**Status:** Not Started
+**Status:** not started
 **Priority:** medium
 **Effort:** Medium
 **Epic:** epic-llm-training

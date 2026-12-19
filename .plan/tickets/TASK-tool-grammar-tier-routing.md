@@ -1,6 +1,6 @@
 # TASK: Tier A tool routing — named tool choice + per-tool grammar
 
-**Status:** Not Started
+**Status:** not started
 **Priority:** medium
 **Effort:** Medium
 **Epic:** epic-llm-training

@@ -1,6 +1,6 @@
 # TASK: Video FFI support spike (current pin)
 
-Status: in-progress
+Status: in progress
 Priority: P2
 Epic: epic-video-support
 Owner: video-lane

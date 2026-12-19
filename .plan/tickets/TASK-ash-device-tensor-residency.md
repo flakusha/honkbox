@@ -3,7 +3,7 @@
 
 # TASK: ash-device-tensor-residency
 
-Status: in-progress
+Status: in progress
 Priority: P1
 Epic: epic-ash-native-families
 Owner: unassigned

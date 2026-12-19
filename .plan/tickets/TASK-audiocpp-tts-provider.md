@@ -1,6 +1,6 @@
 # TASK: audio.cpp TTS provider
 
-Status: in-progress
+Status: in progress
 Priority: P2
 Epic: epic-audio-streaming
 Owner: unassigned

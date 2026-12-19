@@ -2,7 +2,7 @@
 
 <!-- markdownlint-disable MD013 MD034 -->
 
-Status: Done
+Status: done
 Priority: P2
 Epic: epic-model-discovery
 Owner: unassigned

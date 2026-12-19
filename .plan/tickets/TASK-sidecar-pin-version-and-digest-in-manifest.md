@@ -5,7 +5,7 @@
 
 <!-- markdownlint-disable MD013 MD034 -->
 
-Status: in-progress
+Status: in progress
 Priority: P1
 Epic: epic-external-tools
 Owner: unassigned

@@ -3,7 +3,7 @@
 
 # BUG: Blender QuadriFlow stage silently skips on missing operator
 
-**Status:** Done
+**Status:** done
 **Priority:** high
 **Effort:** Medium
 **Epic:** epic-blender-assets

@@ -1,6 +1,6 @@
 # TASK: Record the executed Ash sampler, not the requested name
 
-**Status:** Done
+**Status:** done
 **Priority:** high
 **Effort:** Small
 **Epic:** epic-sd-native-backend

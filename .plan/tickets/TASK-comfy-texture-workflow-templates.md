@@ -1,6 +1,6 @@
 # TASK: Curated ComfyUI texture workflow templates
 
-Status: in-progress
+Status: in progress
 Priority: P0
 Epic: epic-comfyui-managed-runtime
 Owner: unassigned

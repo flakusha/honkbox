@@ -5,7 +5,7 @@
 
 <!-- markdownlint-disable MD013 MD034 -->
 
-Status: in-progress (real synthesis dogfooded 2026-12-16; staged-download defect open)
+Status: in progress (real synthesis dogfooded 2026-12-16; staged-download defect open)
 Priority: P2
 Epic: epic-audio-streaming
 Owner: unassigned

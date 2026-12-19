@@ -3,7 +3,7 @@
 
 # FEAT: Typed OpenSCAD job route
 
-**Status:** In Progress
+**Status:** in progress
 **Priority:** high
 **Effort:** Medium
 **Epic:** epic-external-tools

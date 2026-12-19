@@ -1,6 +1,6 @@
 # TASK: Ash sigma tables
 
-Status: Done
+Status: done
 Priority: P3
 Epic: epic-ash-native-families
 Owner: unassigned

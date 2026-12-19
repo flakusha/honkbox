@@ -1,6 +1,6 @@
 # TASK: Vendor llama.cpp rev bump to ≥ 74e7f44 (v1.1.1)
 
-Status: in-progress (bump to 74e7f44 landed on master; box 4 KLD-vs-0.12.0-baseline + GPU smoke deferred; further bump to d3178706 HELD — Vulkan SIGSEGV, verdicts 90a9148b/713d3f99/47f58486)
+Status: in progress (bump to 74e7f44 landed on master; box 4 KLD-vs-0.12.0-baseline + GPU smoke deferred; further bump to d3178706 HELD — Vulkan SIGSEGV, verdicts 90a9148b/713d3f99/47f58486)
 Priority: P0
 Epic: epic-qwen4-support
 Owner: vendor-ledger owner (operator-confirmed 2026-12-11)

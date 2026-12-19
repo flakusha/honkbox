@@ -1,6 +1,6 @@
 # FEAT: GGUF embedding and rerank family on ash
 
-**Status:** Not Started
+**Status:** not started
 **Priority:** medium
 **Effort:** Medium
 **Epic:** epic-full-ai-cycle

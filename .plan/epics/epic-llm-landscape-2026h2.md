@@ -2,7 +2,7 @@
 
 <!-- markdownlint-disable MD013 MD060 -->
 
-Status: in-progress
+Status: in progress
 Priority: P0
 Owner: unassigned
 Research: `.tmp/research/llm-landscape-review-2026-12-05.md` (§0 vendored baseline, §1 family rows, §2 ranked shortlist, §3 gap table, §4 ticket table)

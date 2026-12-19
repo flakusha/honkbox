@@ -1,6 +1,6 @@
 # TASK: Opt-in remote image URLs for vision
 
-Status: in-progress
+Status: in progress
 Priority: P2
 Epic: epic-llm-expansion
 Owner: decision-lane

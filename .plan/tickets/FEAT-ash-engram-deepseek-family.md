@@ -3,7 +3,7 @@
 
 # FEAT: ash-engram-deepseek-family
 
-**Status:** Not Started
+**Status:** not started
 **Priority:** medium
 **Effort:** Medium
 **Epic:** epic-ash-native-families

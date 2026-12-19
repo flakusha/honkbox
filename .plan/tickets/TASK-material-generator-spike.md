@@ -2,7 +2,7 @@
 
 <!-- markdownlint-disable MD013 MD060 -->
 
-Status: in-progress
+Status: in progress
 Priority: P3
 Epic: epic-vector-materials
 Owner: next-codegen

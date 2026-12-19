@@ -6,7 +6,7 @@
 <!-- markdownlint-disable MD013 MD034 -->
 
 // hint: Logic changed on both sides. Requires understanding intent of each change.
-Status: in-progress (module wired into the server crate; the ticket's listed verification commands are outstanding)
+Status: in progress (module wired into the server crate; the ticket's listed verification commands are outstanding)
 Priority: P1
 Epic: epic-model-feedback
 Owner: unassigned

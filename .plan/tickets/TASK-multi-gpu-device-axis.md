@@ -1,6 +1,6 @@
 # TASK: Device-aware GPU slots
 
-Status: in-progress
+Status: in progress
 Priority: P2
 Epic: epic-external-tools
 Owner: surfaces-lane

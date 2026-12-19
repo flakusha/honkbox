@@ -4,7 +4,7 @@
 > Salvo serves all traffic, and WS chat is already mounted in
 > `salvo_routes/specials.rs`. Text below is retained as history.
 
-Status: Done
+Status: done
 **Scope:** Closeout: run named gates for landed WS chat stream, update ticket honestly
 Priority: P2
 Epic: epic-full-ai-cycle

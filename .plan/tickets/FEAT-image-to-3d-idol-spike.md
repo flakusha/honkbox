@@ -2,7 +2,7 @@
 
 <!-- markdownlint-disable MD013 MD060 -->
 
-Status: in-progress (code half delivered 2026-12-12; license decision + real run outstanding)
+Status: in progress (code half delivered 2026-12-12; license decision + real run outstanding)
 Priority: P2
 Epic: epic-3d-capture
 Owner: next-codegen

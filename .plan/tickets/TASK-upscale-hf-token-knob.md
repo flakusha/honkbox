@@ -5,7 +5,7 @@
 
 <!-- markdownlint-disable MD013 MD034 MD037 MD050 -->
 
-**Status:** Done
+**Status:** done
 **Follow-up:** host scoping is tracked by BUG-download-bearer-host-scoping (an `Authorization` header must not be forwarded to a redirect host that is not the provider).
 **Priority:** low
 **Effort:** Medium

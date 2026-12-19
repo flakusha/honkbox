@@ -5,7 +5,7 @@
 
 <!-- markdownlint-disable MD013 -->
 
-**Status:** In Progress
+**Status:** in progress
 **Priority:** high
 **Effort:** Medium
 **Epic:** epic-blender-assets

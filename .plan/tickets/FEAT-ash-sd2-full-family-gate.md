@@ -3,7 +3,7 @@
 
 # FEAT: ash-sd2-full-family-gate
 
-**Status:** Not Started
+**Status:** not started
 **Priority:** high
 **Effort:** Medium
 **Epic:** epic-ash-native-families

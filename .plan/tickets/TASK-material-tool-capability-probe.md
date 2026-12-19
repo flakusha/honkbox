@@ -1,6 +1,6 @@
 # TASK: Material tool capability probe
 
-Status: in-progress
+Status: in progress
 Priority: P2
 Epic: epic-vector-materials
 Owner: unassigned

@@ -1,6 +1,6 @@
 # TASK: Tesseract CLI engine (external supervisor lane)
 
-Status: in-progress
+Status: in progress
 Priority: P2
 Epic: epic-external-tools
 Owner: p3-infra-contracts lane

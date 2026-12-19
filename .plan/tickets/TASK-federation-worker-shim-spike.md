@@ -5,7 +5,7 @@
 
 <!-- markdownlint-disable MD013 -->
 
-**Status:** Not Started
+**Status:** not started
 **Priority:** low
 **Effort:** Small
 **Caveats:** TOCTOU, security, authorization, parallelism, lock/unlock lifecycle, partial failure, rollback, stale state, data races, idempotency, observability

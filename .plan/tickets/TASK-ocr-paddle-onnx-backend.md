@@ -1,6 +1,6 @@
 # TASK: OCR backend — PaddleOCR ONNX via ort
 
-**Status:** Done
+**Status:** done
 **Priority:** P2
 **Effort:** Large
 **Epic:** epic-full-ai-cycle

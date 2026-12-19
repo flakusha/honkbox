@@ -1,6 +1,6 @@
 # EPIC: Full AI cycle
 
-Status: in-progress
+Status: in progress
 Priority: P1
 Owner: unassigned
 Research: `.tmp/research/llm-runtime-memory-2026-11-25.md`,

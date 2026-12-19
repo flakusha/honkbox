@@ -1,6 +1,6 @@
 # TASK: Manifest-last image-op publication
 
-Status: In Progress
+Status: in progress
 **Scope:** Manifest-last image-op bundle publication with verified manifest gate
 Priority: P1
 Epic: epic-editor-integration

@@ -1,6 +1,6 @@
 # TASK: Caption/alt-text output for generated images
 
-Status: in-progress
+Status: in progress
 Priority: P2
 Epic: epic-full-ai-cycle
 Owner: unassigned

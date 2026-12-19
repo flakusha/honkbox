@@ -1,6 +1,6 @@
 # TASK: Spike RRDB and PixelShuffle shapes on Ash
 
-Status: in-progress
+Status: in progress
 Priority: P2
 Epic: epic-sd-native-backend
 Owner: unassigned

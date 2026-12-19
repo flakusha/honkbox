@@ -1,6 +1,6 @@
 # TASK: Video ComfyUI spike (Wan 2.1 1.3B T2V)
 
-Status: In Progress
+Status: in progress
 **Scope:** ComfyUI video/audio templates, typed workflow surface
 Priority: P2
 Epic: epic-video-support

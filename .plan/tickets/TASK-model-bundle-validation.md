@@ -1,6 +1,6 @@
 # TASK: Model bundle validation gate
 
-Status: Done
+Status: done
 **Scope:** 3D/assets external-tool jobs and bundles: render-critique-loop, splat-turntable-job, model-bundle-validation, blender-rigging, polyhaven-cc0-seed-library
 Priority: P2
 Epic: epic-model-feedback

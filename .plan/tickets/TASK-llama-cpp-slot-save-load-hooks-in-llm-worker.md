@@ -3,7 +3,7 @@
 
 # TASK: llama.cpp slot save/load hooks in llm-worker
 
-**Status:** Not Started
+**Status:** not started
 **Priority:** medium
 **Effort:** Medium
 **Epic:** epic-persistent-inference-cache

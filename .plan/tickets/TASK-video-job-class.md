@@ -1,6 +1,6 @@
 # TASK: Video job class and admission
 
-Status: in-progress
+Status: in progress
 Priority: P2
 Epic: epic-video-support
 Owner: video-lane

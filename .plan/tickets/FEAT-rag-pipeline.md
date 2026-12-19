@@ -1,6 +1,6 @@
 # FEAT: Local RAG pipeline
 
-**Status:** Done
+**Status:** done
 **Priority:** P1
 **Effort:** Large
 **Epic:** epic-full-ai-cycle

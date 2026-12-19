@@ -1,6 +1,6 @@
 # BUG: prompt_tokens reports resident-window length, not true prompt length, on spill/prefix paths
 
-Status: Done
+Status: done
 **Scope:** F1 windows dir-fsync + F2 prompt_tokens true length
 Priority: P2
 Epic: epic-llm-expansion

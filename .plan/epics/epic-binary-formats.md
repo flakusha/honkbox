@@ -1,6 +1,6 @@
 # EPIC: Binary formats and containers
 
-Status: in-progress
+Status: in progress
 Priority: P1
 Owner: unassigned
 Research: `.tmp/research/media-handling-consolidated-2026-11-24.md`,

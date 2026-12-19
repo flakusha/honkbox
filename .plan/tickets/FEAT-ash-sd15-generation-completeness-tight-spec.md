@@ -3,7 +3,7 @@
 
 # FEAT: ash-sd15-generation-completeness tight spec
 
-**Status:** Not Started
+**Status:** not started
 **Priority:** high
 **Effort:** Medium
 **Epic:** epic-ash-native-families

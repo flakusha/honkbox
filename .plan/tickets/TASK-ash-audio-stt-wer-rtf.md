@@ -3,7 +3,7 @@
 
 # TASK: ash-audio-stt-wer-rtf
 
-**Status:** Not Started
+**Status:** not started
 **Priority:** high
 **Effort:** Medium
 **Epic:** epic-audio-streaming

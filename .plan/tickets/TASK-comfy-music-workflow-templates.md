@@ -1,6 +1,6 @@
 # TASK: ComfyUI music/ambient workflow templates
 
-Status: in-progress
+Status: in progress
 Priority: P3
 Epic: epic-audio-streaming
 Owner: comfy-lane

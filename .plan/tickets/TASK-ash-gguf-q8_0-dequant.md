@@ -2,7 +2,7 @@
 
 // hint: Structural and logic conflict. Both design and behavior differ.
 // hint: Structural change (rename/retype). Check callers of this entity.
-Status: in-progress
+Status: in progress
 Priority: high
 Epic: epic-ash-native-families
 Owner: unassigned

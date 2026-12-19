@@ -5,7 +5,7 @@
 
 <!-- markdownlint-disable MD013 MD034 MD037 MD050 -->
 
-**Status:** Not Started
+**Status:** not started
 **Priority:** high
 **Epic:** epic-full-ai-cycle
 **Effort:** Medium

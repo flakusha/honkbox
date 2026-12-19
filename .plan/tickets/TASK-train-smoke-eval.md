@@ -1,6 +1,6 @@
 # TASK: Train smoke-eval stage
 
-**Status:** Not Started
+**Status:** not started
 **Priority:** medium
 **Effort:** Medium
 **Epic:** epic-llm-training

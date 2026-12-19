@@ -13,7 +13,7 @@
 > `crates/server/tests/comfy_workflows.rs`. Prior proposed/P0 text below is
 > retained as history.
 
-Status: implemented (2026-12-01; route, mount and integration tests above)
+Status: done (2026-12-01; route, mount and integration tests above)
 Priority: P0 (original; first slice implemented 2026-12-01)
 Epic: epic-comfyui-managed-runtime
 Owner: unassigned

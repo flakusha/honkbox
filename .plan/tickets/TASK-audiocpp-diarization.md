@@ -1,6 +1,6 @@
 # TASK: audio.cpp speaker diarization
 
-Status: in-progress
+Status: in progress
 Priority: P3
 Epic: epic-voice-identity
 Owner: feat/p3-comfy-media

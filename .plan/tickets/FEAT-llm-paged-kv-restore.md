@@ -1,6 +1,6 @@
 # FEAT: Paged KV restore for over-budget prompt prefixes
 
-Status: in-progress
+Status: in progress
 Priority: P2
 Epic: epic-llm-expansion
 Owner: unassigned

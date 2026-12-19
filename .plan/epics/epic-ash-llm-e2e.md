@@ -1,6 +1,6 @@
 # EPIC: Ash LLM end-to-end decode (llama.cpp lane as oracle)
 
-Status: in-progress
+Status: in progress
 Priority: P0
 Owner: unassigned
 Research: `.tmp/research/ash-e2e-testing-required-actions-2026-12-03.md` (§0 verdict, §1 inventory, §2 oracle, §3 ranked actions A1–A9, §4 ticket table)

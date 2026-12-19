@@ -1,6 +1,6 @@
 # TASK: VLM recognition profile (OCR/handwriting/charts via mtmd)
 
-**Status:** Done
+**Status:** done
 **Priority:** P2
 **Effort:** Medium
 **Epic:** epic-full-ai-cycle

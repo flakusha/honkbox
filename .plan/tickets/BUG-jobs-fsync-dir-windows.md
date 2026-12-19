@@ -1,6 +1,6 @@
 # BUG: Windows dir-fsync after rename reports committed artifact as error
 
-Status: Done
+Status: done
 **Scope:** F1 windows dir-fsync + F2 prompt_tokens true length
 Priority: P2
 Epic: epic-persistent-inference-cache

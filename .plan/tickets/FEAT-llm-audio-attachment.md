@@ -1,6 +1,6 @@
 # FEAT: Audio attachment in the chat contract
 
-**Status:** Not Started
+**Status:** not started
 **Priority:** low
 **Effort:** Large
 **Epic:** epic-llm-training

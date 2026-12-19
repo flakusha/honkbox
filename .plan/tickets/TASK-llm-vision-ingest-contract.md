@@ -1,6 +1,6 @@
 # TASK: Vision-ingest tested contract (fixture + mmproj-less refusal)
 
-Status: in-progress
+Status: in progress
 Priority: P2
 Epic: epic-llm-expansion
 Owner: unassigned

@@ -1,6 +1,6 @@
 # TASK: LOD naming contract
 
-Status: in-progress
+Status: in progress
 Priority: P3
 Epic: epic-model-feedback
 Owner: p3-infra-contracts lane

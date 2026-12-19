@@ -1,6 +1,6 @@
 # FEAT: Video generation spike (ComfyUI + ffmpeg)
 
-Status: In Progress
+Status: in progress
 **Scope:** ComfyUI video/audio templates, typed workflow surface
 Priority: P3
 Epic: epic-video-support

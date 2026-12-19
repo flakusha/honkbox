@@ -5,7 +5,7 @@
 
 <!-- markdownlint-disable MD013 MD034 -->
 
-Status: in-progress
+Status: in progress
 Priority: P2
 Epic: epic-model-discovery
 Owner: auth-fixtures (lane feat/auth-fixtures-2026-12-18)

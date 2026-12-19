@@ -3,7 +3,7 @@
 
 # TASK: redaction-residual-decision
 
-**Status:** Not Started
+**Status:** not started
 **Priority:** low
 **Effort:** Medium
 **Epic:** epic-capabilities-contract

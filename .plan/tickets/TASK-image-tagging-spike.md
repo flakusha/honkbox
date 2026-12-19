@@ -1,6 +1,6 @@
 # TASK: Image tagging/classification spike via ort
 
-**Status:** Done
+**Status:** done
 **Priority:** P3
 **Effort:** Small
 **Epic:** epic-full-ai-cycle

@@ -1,6 +1,6 @@
 # TASK: ImageMagick CLI contact-sheet spike
 
-Status: in-progress
+Status: in progress
 Priority: P2
 Epic: epic-external-tools
 Owner: unassigned

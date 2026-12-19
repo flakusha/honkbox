@@ -1,6 +1,6 @@
 # FEAT: Typed Blender job route
 
-Status: Done
+Status: done
 
 Status evidence: FIXED-FEAT-blender-job-route.md, commits f710cfa/8367b42 (reconciled 2026-11-29)
 **Priority:** P1

@@ -1,6 +1,6 @@
 # EPIC: GIMP/Krita editor integration
 
-Status: in-progress
+Status: in progress
 Priority: P1
 Owner: unassigned
 Research: `.tmp/research/media-image-intermediates-and-enhancement-2026-11-24.md`,

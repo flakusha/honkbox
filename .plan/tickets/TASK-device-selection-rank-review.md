@@ -1,6 +1,6 @@
 # TASK: Device selection ranking review
 
-**Status:** Not Started
+**Status:** not started
 **Priority:** low
 **Effort:** Small
 **Epic:** epic-full-ai-cycle

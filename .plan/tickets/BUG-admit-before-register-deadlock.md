@@ -1,6 +1,6 @@
 # BUG: `admit_before_register` test binary hangs at default parallelism
 
-Status: Done
+Status: done
 **Scope:** crates/server/tests/admit_before_register.rs + cfg(test) suites mutating `residency::global()`
 Priority: P1
 Epic: epic-full-ai-cycle

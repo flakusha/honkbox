@@ -3,7 +3,7 @@
 
 # TASK: ash-image-backend-routing-policy
 
-**Status:** Done
+**Status:** done
 **Priority:** high
 **Effort:** Medium
 **Epic:** epic-sd-native-backend

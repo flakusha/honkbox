@@ -1,6 +1,6 @@
 # TASK: Stage-granular voice barge-in contract
 
-Status: in-progress
+Status: in progress
 Priority: P1
 Epic: epic-audio-streaming
 Owner: p1-lane

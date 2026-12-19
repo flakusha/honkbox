@@ -3,7 +3,7 @@
 
 # TASK: ash-profiling-implementation
 
-**Status:** Not Started
+**Status:** not started
 **Priority:** medium
 **Effort:** Medium
 **Epic:** epic-ash-native-families

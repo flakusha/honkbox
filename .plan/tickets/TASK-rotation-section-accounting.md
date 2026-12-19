@@ -1,6 +1,6 @@
 # TASK: Rotation-shaped prompt accounting
 
-**Status:** Not Started
+**Status:** not started
 **Priority:** medium
 **Effort:** Small
 **Epic:** epic-llm-training

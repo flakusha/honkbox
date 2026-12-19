@@ -1,6 +1,6 @@
 # FEAT: Location panorama job (text → equirect sky)
 
-Status: in-progress
+Status: in progress
 Priority: P1
 Epic: epic-3d-capture
 Owner: p1-lane

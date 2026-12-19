@@ -1,6 +1,6 @@
 # FEAT: Engine-agnostic export bundles
 
-Status: in-progress
+Status: in progress
 Priority: P2
 Epic: epic-game-engine-export
 Owner: unassigned

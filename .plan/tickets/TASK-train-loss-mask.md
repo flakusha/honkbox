@@ -1,6 +1,6 @@
 # TASK: Completion-only loss masking for llama_opt
 
-**Status:** Not Started
+**Status:** not started
 **Priority:** medium
 **Effort:** Medium
 **Epic:** epic-llm-training

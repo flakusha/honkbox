@@ -1,6 +1,6 @@
 # TASK: Embed-cache residency parity in the shared readout
 
-Status: implemented (2026-12-06)
+Status: done (2026-12-06)
 Priority: P2
 Epic: epic-llm-expansion
 Owner: embed-cache-parity lane (feat/p2-embed-cache-parity)

@@ -1,6 +1,6 @@
 # TASK: Ash Q4_K_XL 176-byte block decode primitive
 
-Status: in-progress
+Status: in progress
 Priority: high
 Epic: epic-ash-native-families
 Owner: unassigned

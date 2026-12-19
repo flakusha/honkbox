@@ -1,6 +1,6 @@
 # TASK: warn on unknown config keys during load
 
-Status: Done
+Status: done
 **Scope:** Warn on unknown/typoed honkbox.toml keys during config load
 Priority: P3
 Epic: (none)

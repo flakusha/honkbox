@@ -1,6 +1,6 @@
 # TASK: Ash SD numeric-parity harness with tolerance bands
 
-Status: in-progress
+Status: in progress
 Priority: P1
 Epic: epic-sd-native-backend
 Owner: unassigned

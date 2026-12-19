@@ -1,6 +1,6 @@
 # EPIC: Cross-app heavy-lifting contract
 
-Status: in-progress
+Status: in progress
 Priority: P2
 Owner: unassigned
 Research: `.tmp/research/llama-swap-loop-lore-gaps-2026-11-22.md`,

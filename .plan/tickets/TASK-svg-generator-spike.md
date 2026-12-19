@@ -1,6 +1,6 @@
 # TASK: SVG generator spike
 
-Status: in-progress
+Status: in progress
 Priority: P3
 Epic: epic-vector-materials
 Owner: svg-generator-spike (epic-vector-materials)

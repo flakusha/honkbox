@@ -1,6 +1,6 @@
 # TASK: Mesh-from-splat watch (no build)
 
-Status: in-progress
+Status: in progress
 Priority: P3
 Epic: epic-3d-capture
 Owner: docs-contracts-lane

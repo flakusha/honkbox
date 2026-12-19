@@ -1,6 +1,6 @@
 # TASK: Split LLM load-plan from run (admit before load)
 
-Status: Done
+Status: done
 Priority: P0
 Epic: epic-llm-expansion
 Owner: unassigned

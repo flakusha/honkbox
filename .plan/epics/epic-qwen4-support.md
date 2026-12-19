@@ -1,6 +1,6 @@
 # EPIC: Qwen4 support
 
-Status: in-progress
+Status: in progress
 Priority: P0
 Owner: unassigned
 Research: `.tmp/research/qwen4-support-2026-12-05.md` (family facts and ticket breakdown); `.tmp/research/ash-moe-engram-cpu-offload-2026-12-11.md` (host sparse weights, routed-expert CPU placement, DeepSeek Engram comparison)
