@@ -202,11 +202,14 @@ pub fn plan_prompt_kv(
 }
 
 /// A diagnostic spill file: a temp-dir file holding a KV snapshot of the
-/// dropped prefix, deleted on drop. Decode never reads it back — no
-/// restore, no paging; it exists only to account for the dropped bytes.
+/// dropped prefix. Decode never reads it back — no restore, no paging; it
+/// exists only to account for the dropped bytes. Deleted on drop unless
+/// [`Self::keep`] is called (diagnostic snapshots reported to the operator
+/// must outlive this handle).
 #[derive(Debug)]
 pub struct SpillFile {
     path: PathBuf,
+    kept: bool,
 }
 
 impl SpillFile {
@@ -233,13 +236,19 @@ impl SpillFile {
                 path.display()
             ))
         })?;
-        Ok(Self { path })
+        Ok(Self { path, kept: false })
     }
 
     /// The spill file's path (opened by the caller when it writes bytes).
     #[must_use]
     pub fn path(&self) -> &std::path::Path {
         &self.path
+    }
+
+    /// Keep the spill file on disk after drop (diagnostic snapshots reported
+    /// to the operator must outlive this handle).
+    pub fn keep(&mut self) {
+        self.kept = true;
     }
 
     /// Append one snapshot's bytes to the spill file.
@@ -312,6 +321,9 @@ pub fn spill_ops(spilled: usize, n_ctx: usize) -> Vec<SpillOp> {
 
 impl Drop for SpillFile {
     fn drop(&mut self) {
+        if self.kept {
+            return;
+        }
         // Best-effort deletion: a leftover temp file is not an error the
         // caller can act on, and panicking in drop would be worse.
         let _ = std::fs::remove_file(&self.path);

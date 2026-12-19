@@ -202,6 +202,13 @@ impl PrefixKvStore {
         self.order.push_back(*key);
     }
 
+    /// A matched entry failed to restore: retract the optimistic hit and
+    /// count it as a miss so stats never report a hit for a failed restore.
+    pub fn retract_hit_as_miss(&mut self) {
+        self.hits = self.hits.saturating_sub(1);
+        self.misses += 1;
+    }
+
     /// Cumulative hits (diagnostics on the response path).
     #[must_use]
     pub fn hits(&self) -> u64 {
@@ -327,6 +334,18 @@ mod tests {
         let _ = s.get("id", 1, 5);
         let _ = s.get("id", 2, 5);
         assert_eq!(s.hits(), 2);
+        assert_eq!(s.misses(), 1);
+    }
+
+    #[test]
+    fn failed_restore_retracts_hit_into_miss() {
+        let mut s = store(1024);
+        s.put("id", 1, 5, vec![0; 10]);
+        let _ = s.get("id", 1, 5); // optimistic hit
+        assert_eq!(s.hits(), 1);
+        assert_eq!(s.misses(), 0);
+        s.retract_hit_as_miss();
+        assert_eq!(s.hits(), 0);
         assert_eq!(s.misses(), 1);
     }
 }

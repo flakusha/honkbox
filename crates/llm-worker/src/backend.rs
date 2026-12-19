@@ -1390,6 +1390,7 @@ impl LlamaCppLlm {
                     // A partial restore — or a hit whose last cell could not
                     // be removed — is a silent corruption risk: drop what it
                     // wrote before the full decode (reported as a miss).
+                    store.retract_hit_as_miss();
                     let _ = ctx.clear_kv_cache_seq(Some(0), None, None);
                 }
                 let decode_start = Instant::now();
@@ -1466,7 +1467,7 @@ impl LlamaCppLlm {
         report: &mut PrefillReport,
     ) -> Result<i32, LlmError> {
         let label = self.backend_id();
-        let spill_file = SpillFile::create(label)?;
+        let mut spill_file = SpillFile::create(label)?;
         let n_ctx = (self.opts.n_ctx as usize).max(1);
         let spilled = usize::try_from(plan.tokens_spilled).unwrap_or(0);
         // The oldest prefix, in processing pages: the KV cache is cleared
@@ -1492,6 +1493,7 @@ impl LlamaCppLlm {
                     let copied = ctx.state_seq_get_data_ext(&mut buf, 0, 0);
                     buf.truncate(copied);
                     spill_file.write(&buf)?;
+                    spill_file.keep();
                 }
             }
         }
