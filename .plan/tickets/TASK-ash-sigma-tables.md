@@ -1,6 +1,7 @@
 # TASK: Ash sigma tables
 
-Status: done
+Status: in progress
+Reopened 2026-12-19: No evidence for pinned digests or CPU golden vectors.
 Priority: P3
 Epic: epic-ash-native-families
 Owner: unassigned

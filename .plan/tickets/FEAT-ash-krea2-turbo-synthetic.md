@@ -1,6 +1,7 @@
 # FEAT: Ash Krea 2 Turbo synthetic MMDiT proof
 
-Status: done
+Status: in progress
+Reopened 2026-12-19: Verified 2026-11-30 holds facts and unknowns, not the parity/schedule proofs the boxes demand.
 Priority: high
 Epic: epic-ash-native-families
 Owner: unassigned

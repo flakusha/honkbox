@@ -16,7 +16,7 @@ Resources: synthetic split fixtures (renamed tiny GGUFs); no GPU, no network, no
 
 ## Acceptance criteria
 
-- [ ] Three renamed fixture parts group into one entry with three components; removing one part reverts the remainder to ungrouped without data loss.
+- [x] Three renamed fixture parts group into one entry with three components; removing one part reverts the remainder to ungrouped without data loss.
 - [x] Merge wrapper passes stdout through; merged file re-probes with the union tensor count. No HTTP surface.
 
 [UNKNOWN] Exact stem pattern coverage (`-00001-of-00005` vs `.part1of3` conventions) — support the llama.cpp convention first, refuse others by name.

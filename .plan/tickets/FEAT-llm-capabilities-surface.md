@@ -1,6 +1,7 @@
 # FEAT: LLM capabilities + measured ceilings surface
 
-Status: done
+Status: in progress
+Reopened 2026-12-19: No verification evidence for the DTO/codegen/UI boxes in the ticket.
 Priority: P1
 Epic: epic-llamacpp-vulkan-perf
 Owner: unassigned

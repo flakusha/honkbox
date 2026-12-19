@@ -1,6 +1,7 @@
 # TASK: Add portable Ash decoder operations
 
-Status: done
+Status: in progress
+Reopened 2026-12-19: Verified 2026-11-25 records only pre-implementation facts; no evidence the five decoder ops landed.
 
 Status evidence: FIXED-ash-decoder-ops-2026-11-25.md (commit 36b465d11, merged via feat/ash-next-wave) — RMSNorm/QK-norm/RoPE/SwiGLU/ShortConv kernels + parity tests recorded (reconciled 2026-11-29)
 Priority: P1

@@ -1,6 +1,7 @@
 # TASK: MoE expert cache exposure (wrapper builder + llm-worker policy)
 
-Status: done
+Status: in progress
+Reopened 2026-12-19: The boxes themselves say NOT DONE / NOT RUN / out of this slice.
 Priority: P1
 Epic: epic-llamacpp-vulkan-perf
 Owner: unassigned

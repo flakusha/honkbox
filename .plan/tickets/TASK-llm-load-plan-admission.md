@@ -1,6 +1,7 @@
 # TASK: Split LLM load-plan from run (admit before load)
 
-Status: done
+Status: in progress
+Reopened 2026-12-19: No evidence recorded for the admission-path boxes.
 Priority: P0
 Epic: epic-llm-expansion
 Owner: unassigned

@@ -1,6 +1,7 @@
 # FEAT: Ash Inkling-2-Mini synthetic loop core
 
-Status: done
+Status: in progress
+Reopened 2026-12-19: Verified 2026-11-30 documents model facts and [UNKNOWN]s only; no loop/mask parity evidence.
 Priority: high
 Epic: epic-ash-native-families
 Owner: unassigned

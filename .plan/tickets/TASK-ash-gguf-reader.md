@@ -1,6 +1,7 @@
 # TASK: Add a strict shared GGUF metadata and tensor reader
 
-Status: done
+Status: in progress
+Reopened 2026-12-19: Verified 2026-11-25 documents a safetensors-only strict map and a lenient registry GGUF probe; the GGUF verification commands are explicitly proposed, not run.
 
 Status evidence: `crates/ash-backend/src/checkpoint/gguf.rs:666` `pub fn read_array(&self, path: &Path, key: &str) -> io::Result<Option<Vec<GgufValue>>>` on the strict `GgufMap` reader; the same reader validates tensor offsets at `:540`, resolves aliases at `:612` (`get_aliased`) and reads validated payload ranges at `:738` (`read_tensor`). Reader landed ae0899e4; `read_array` landed 99612b0d. Clippy history: the gguf_bpe/tokenizer clippy findings from that port were cleared in 291bce7b.
 Priority: P1

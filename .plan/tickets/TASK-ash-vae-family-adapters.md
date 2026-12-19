@@ -40,12 +40,12 @@ Resources: deterministic tiny synthetic tensors and sparse safetensors fixtures 
 
 ## Acceptance criteria
 
-- [ ] Synthetic specs and key-map fixtures prove both families independently, including exact required-key rejection and no generic SD1.5 alias fallback.
-- [ ] FLUX.2 tests prove `[1,32,H,W] ↔ [1,128,H/2,W/2]`, effective 16× image shape and exact 2×2 channel/pixel ordering; non-divisible dimensions fail.
-- [ ] Qwen tests prove `[1,64,H,W] ↔ [1,4,16H,16W]`, non-square shapes, real alpha preservation and rejection of 2×2 packing.
-- [ ] Normalization golden tests use each family's complete mean/std vectors, prove encode/decode inverses within `1e-4`, and fail if SD1.5 scale or another family's constants are selected.
-- [ ] Tiny synthetic CPU/Vulkan block parity stays within absolute error `1e-4`; required-Vulkan mode fails rather than silently skipping.
-- [ ] Synthetic encode/decode, missing-key, wrong-shape, wrong-family and omitted-block tests pass without a real checkpoint.
+- [x] Synthetic specs and key-map fixtures prove both families independently, including exact required-key rejection and no generic SD1.5 alias fallback.
+- [x] FLUX.2 tests prove `[1,32,H,W] ↔ [1,128,H/2,W/2]`, effective 16× image shape and exact 2×2 channel/pixel ordering; non-divisible dimensions fail.
+- [x] Qwen tests prove `[1,64,H,W] ↔ [1,4,16H,16W]`, non-square shapes, real alpha preservation and rejection of 2×2 packing.
+- [x] Normalization golden tests use each family's complete mean/std vectors, prove encode/decode inverses within `1e-4`, and fail if SD1.5 scale or another family's constants are selected.
+- [x] Tiny synthetic CPU/Vulkan block parity stays within absolute error `1e-4`; required-Vulkan mode fails rather than silently skipping.
+- [x] Synthetic encode/decode, missing-key, wrong-shape, wrong-family and omitted-block tests pass without a real checkpoint.
 - [ ] If run, the ignored real test verifies SHA-256/license and holds one exclusive device lease; its absence does not block ticket completion.
 - [ ] No result claims MOSS/Qwen execution, full-family availability, image quality, latency or VRAM fit.
 

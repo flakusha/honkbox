@@ -1,6 +1,7 @@
 # TASK: Ash VAE tiling retry on oversized decode
 
-Status: done
+Status: in progress
+Reopened 2026-12-19: No evidence for tiled retry or byte-identical decode.
 
 Status evidence: `crates/ash-backend/src/lib.rs:405` `pub mod vae_tiling;`; `crates/ash-backend/src/vae_tiling.rs:126` `pub fn decode_with_tiling_retry` performs the full-frame-first, half-size spatial-tile retry with overlap blend; the typed OOM refusal is `VaeOomError` at `crates/ash-backend/src/vae_tiling/types.rs:126`; contract tests live in `crates/ash-backend/tests/vae_tiling_retry.rs`. Landed 7af7e853. Clippy history: the port's clippy 1.100 `similar_names` finding in `vae_tiling.rs` was cleared in bc463495.
 Priority: P3

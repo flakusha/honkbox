@@ -1,6 +1,7 @@
 # TASK: Host Ash sigma grids (dispatch follow-up open)
 
-**Status:** done
+**Status:** in progress
+Reopened 2026-12-19: No test evidence for byte-identical ddim output.
 **Slice:** Work in progress (2026-11-29, `feat/ash-sampler-dispatch`, issue `7fe0daf`): `sampler_plan.rs` maps the shared SD1.5 row plus request names to DDIM / Euler-a / DPM++ 2M and the sigma grid, `generate` dispatches the landed host steps while `euler` and DDIM stay on the unchanged kernel, and the sidecar kernel is resolved from the request via `SdPipeline::executed_kernel_for`. The canonical SD1.5 row now comes from `honkbox_sd_core::SD15_RECIPE` in both `sampler_defaults.rs` and `images_recipe.rs`.
 **Priority:** high
 **Effort:** Medium

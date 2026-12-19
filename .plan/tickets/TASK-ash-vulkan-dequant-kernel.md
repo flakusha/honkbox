@@ -1,6 +1,7 @@
 # TASK: Vulkan GGUF dequant kernel against the host oracle
 
-Status: done
+Status: in progress
+Reopened 2026-12-19: No evidence section and no oracle/kernel run recorded.
 **Scope:** Q8_0 Vulkan dequant kernel with host-oracle parity
 Priority: P2
 Epic: epic-ash-native-families

@@ -2,7 +2,8 @@
 
 <!-- markdownlint-disable MD013 MD034 -->
 
-Status: done
+Status: in progress
+Reopened 2026-12-19: The Owed verification section lists five unrun cargo/bun gates; no box is proven.
 Priority: P2
 Epic: epic-model-discovery
 Owner: unassigned

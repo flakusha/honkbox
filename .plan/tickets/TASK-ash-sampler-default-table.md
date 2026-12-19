@@ -17,9 +17,9 @@ Resources: CPU-only synthetic fixtures; no GPU, no weights, no downloads
 
 ## Acceptance criteria
 
-- [ ] SD1.5 family resolves to its default row without caller-supplied sampler args.
-- [ ] Unlanded sampler/scheduler names are refused by name, never defaulted silently.
-- [ ] No new scheduler, kernel, RNG, or download in this ticket. [UNKNOWN] future-family rows pending those lanes.
+- [x] SD1.5 family resolves to its default row without caller-supplied sampler args.
+- [x] Unlanded sampler/scheduler names are refused by name, never defaulted silently.
+- [x] No new scheduler, kernel, RNG, or download in this ticket. [UNKNOWN] future-family rows pending those lanes.
 
 Non-goals: `TASK-ash-sampling-contract.md` is an LLM-token sampling contract (temperature/top-p/top-k) and a false cognate — it is explicitly not the diffusion recipe table and is neither closed nor reused here.
 

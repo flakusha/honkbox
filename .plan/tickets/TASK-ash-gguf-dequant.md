@@ -1,6 +1,7 @@
 # TASK: Add reference GGUF dequantization for the initial Ash dtype set
 
-Status: done
+Status: in progress
+Reopened 2026-12-19: The Verified section holds only pre-work facts and the verification commands are proposed, not run.
 
 Status evidence: `crates/ash-backend/src/checkpoint/gguf_dequant.rs:206` `fn decode_q5_k` and `:250` `fn decode_q6_k`; the dtype table at `:39-52` admits `13 => (Q5_K_VALUES=256, Q5_K_BYTES=176)` and `14 => (Q6_K_VALUES=256, Q6_K_BYTES=210)`, so Q6_K is a supported dtype. Landed 982db2b8 (port 2a9369b0). Clippy history: the port's clippy run was green apart from the pre-existing `device.rs:273` and `pipeline_cache.rs:171` findings, which live outside this ticket and were left untouched.
 Priority: P1
