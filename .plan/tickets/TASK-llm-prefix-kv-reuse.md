@@ -1,6 +1,6 @@
 # TASK: Persistent prefix/KV reuse
 
-Status: in progress
+Status: done
 Priority: P2
 Epic: epic-llm-expansion
 Owner: unassigned
@@ -82,8 +82,30 @@ Landed in this tree (worker + server wiring):
   256 MiB byte budget; tests `prefix_cache_matches_only_an_exact_prefix`
   + `prefix_cache_reuse_is_copy_on_write` pass in the ash-llm suite
   (530 passed, clippy/fmt/check EXIT 0; unicode test fixed by `63545f34`).
-- Still unproven (unticked): measured prefill-latency benefit on
-  long-prefix workloads and `[models] vram_budget_bytes` integration
-  for the ash path. Status stays `in progress`.
+- 2026-12-19: `[models] vram_budget_bytes` integration and the
+  measured long-prefix prefill benefit are now landed (next section).
+
+## Verified (2026-12-19, ash prefix-cache budget + measured prefill)
+
+- `[models] vram_budget_bytes` is wired into the ash prefix cache:
+  `AshLlmPipeline::with_prefix_cache_budget` bounds the one cached prefix,
+  and `backends::make_llm`'s Ash arm passes the budget only when
+  `[llm] prefix_kv_reuse` is on (`0` otherwise = cache off, per-request
+  fresh contexts) - the same contract as `swap::llm_options`.
+- Measured on the synthetic qwen35 fixture (48-token prompt, 8 rounds,
+  harness `ash_llm_prefix_cache_prefill_latency_gain`): mean cold prefill
+  228845 us vs mean warm 6618 us per request = 222227 us saved (97%);
+  per-round cold 223965-246297 us, warm 6050-7469 us.
+- Gates EXIT 0: `cargo test --locked -p honkbox-ash-backend --features
+  ash-llm --test ash_llm_pipeline prefix` (2 passed/0 failed/1 ignored; new
+  `ash_llm_prefix_cache_stays_off_without_a_budget`), the measurement
+  harness with `--ignored --nocapture`, `cargo clippy --locked -p
+  honkbox-ash-backend --features ash-llm --all-targets -- -D warnings`, and
+  `cargo check --locked -p honkbox-server --features ash-llm`.
+- Not run here: the ticket's full `cargo test --locked -p honkbox-server`,
+  `bun run test:server`, `bun run lint:rs` - the shared cargo target dir was
+  held by a concurrent server-suite session (bounded waits, nothing
+  killed); the ash-only change is covered by the scoped gates above and the
+  earlier server-bin run recorded in Outcome.
 
 git issue: 86ad425

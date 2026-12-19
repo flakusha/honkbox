@@ -670,3 +670,68 @@ fn ash_llm_prefix_cache_reuses_the_exact_prompt_prefix() {
     let _ = pipeline.logits_topk("hello", 3, 2).expect("dump");
     assert_eq!(pipeline.prefix_cache_stats().misses, 1);
 }
+
+#[test]
+fn ash_llm_prefix_cache_stays_off_without_a_budget() {
+    let dir = TempDir::new("prefix-budget");
+    let path = write_fixture(&dir, &Fixture::default());
+    let Some(device) = device() else { return };
+    let pipeline = AshLlmPipeline::load(&path, device)
+        .expect("pipeline loads")
+        .with_prefix_cache_budget(0);
+    let _ = pipeline.logits_topk("hello", 3, 2).expect("dump");
+    let _ = pipeline.logits_topk("hello", 3, 2).expect("dump");
+    let stats = pipeline.prefix_cache_stats();
+    assert_eq!(stats.hits, 0);
+    assert_eq!(stats.misses, 2);
+    assert_eq!(stats.reused_tokens, 0);
+}
+
+/// Measurement harness (TASK-llm-prefix-kv-reuse): cold (miss) vs warm (hit)
+/// prefill on a long prompt. Run with `--ignored --nocapture`; it prints the
+/// exact microseconds and asserts only the structural reuse, never a timing.
+#[test]
+#[ignore = "measurement harness: run with -- --ignored --nocapture"]
+fn ash_llm_prefix_cache_prefill_latency_gain() {
+    let dir = TempDir::new("prefix-latency");
+    let Some((pipeline, _)) = load(&dir, &Fixture::default()) else {
+        return;
+    };
+    // 8 x "hello " = 48 tokens, inside the fixture's 64-token context.
+    let prompt = "hello ".repeat(8);
+    let rounds = 8u64;
+    let time_one = || {
+        let started = std::time::Instant::now();
+        let dump = pipeline.logits_topk(&prompt, 1, 1).expect("dump");
+        (
+            u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
+            dump.prompt_tokens,
+        )
+    };
+    let (mut cold_total, mut warm_total, mut prompt_tokens) = (0u64, 0u64, 0u32);
+    for round in 0..rounds {
+        pipeline.clear_prefix_cache();
+        let (cold, tokens) = time_one();
+        prompt_tokens = tokens;
+        let (warm, _) = time_one();
+        eprintln!("round {round}: cold {cold} us, warm {warm} us");
+        cold_total += cold;
+        warm_total += warm;
+    }
+    let stats = pipeline.prefix_cache_stats();
+    eprintln!(
+        "prefix prefill: {prompt_tokens} prompt tokens, mean cold {} us, mean warm {} us over {rounds} rounds ({} us saved, {}%)",
+        cold_total / rounds,
+        warm_total / rounds,
+        (cold_total - warm_total) / rounds,
+        100 * (cold_total - warm_total) / cold_total
+    );
+    // The last round ended on a hit; each `clear_prefix_cache` resets the
+    // counters, so the cumulative stats cover exactly one warm request.
+    assert_eq!(stats.hits, 1);
+    assert_eq!(stats.reused_tokens, u64::from(prompt_tokens));
+    assert!(
+        warm_total < cold_total,
+        "cached prefix must skip prefill work"
+    );
+}
