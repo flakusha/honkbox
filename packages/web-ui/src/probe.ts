@@ -30,6 +30,8 @@ import {
 
 import { fetchDocument, probeRequest } from "./probe-http";
 
+import { safeStorageGet, safeStorageSet } from "./util";
+
 const DOC_URL = "/v1/openapi.json";
 
 // The operator deadline choice, kept in seconds (what the input shows).
@@ -64,7 +66,7 @@ export function mountProbe(host: HTMLElement): void {
   timeoutInput.min = String(MIN_TIMEOUT_SECONDS);
   timeoutInput.max = String(MAX_TIMEOUT_SECONDS);
   timeoutInput.step = "1";
-  const stored = localStorage.getItem(TIMEOUT_KEY);
+  const stored = safeStorageGet(TIMEOUT_KEY);
   timeoutInput.value = stored === null || stored === ""
     ? String(DEFAULT_PROBE_TIMEOUT_MS / 1000)
     : stored;
@@ -266,7 +268,7 @@ export function mountProbe(host: HTMLElement): void {
   // visit; the note names the deadline in force and says when the clamp
   // changed it.
   timeoutInput.addEventListener("change", () => {
-    localStorage.setItem(TIMEOUT_KEY, timeoutInput.value);
+    safeStorageSet(TIMEOUT_KEY, timeoutInput.value);
     showDeadline();
   });
 

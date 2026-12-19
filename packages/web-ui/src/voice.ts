@@ -1,9 +1,15 @@
-import { errMessage, openaiErrorMessage, swapObjectUrl } from "./util";
+import {
+  errMessage,
+  openaiErrorMessage,
+  safeStorageGet,
+  safeStorageSet,
+  swapObjectUrl,
+} from "./util";
 
 const MODEL_KEY = "honkbox.voice.model";
 
 function loadModel(): string {
-  return localStorage.getItem(MODEL_KEY) ?? "";
+  return safeStorageGet(MODEL_KEY) ?? "";
 }
 
 const RATE = 16000;
@@ -47,10 +53,12 @@ async function responseError(res: Response, what: string): Promise<never> {
 // fly when the device runs at a higher rate.
 async function record16k(stop: () => Promise<void>): Promise<Float32Array> {
   const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-  // Everything after getUserMedia is wrapped so a failure (unsupported
-  // sample rate, node creation, …) can never leave the mic tracks running.
-  const ctx = new AudioContext({ sampleRate: RATE });
+  // Everything after getUserMedia is wrapped — including the AudioContext
+  // construction itself — so a failure (unsupported sample rate, node
+  // creation, …) can never leave the mic tracks running.
+  let ctx: AudioContext | null = null;
   try {
+    ctx = new AudioContext({ sampleRate: RATE });
     const src = ctx.createMediaStreamSource(stream);
     // Deprecated but dependency-free and universally supported; a
     // worklet would need a separate module file for the same capture.
@@ -91,7 +99,7 @@ async function record16k(stop: () => Promise<void>): Promise<Float32Array> {
     return out;
   } finally {
     stream.getTracks().forEach((t) => t.stop());
-    await ctx.close();
+    if (ctx !== null) await ctx.close();
   }
 }
 
@@ -100,7 +108,7 @@ export function mountVoice(host: HTMLElement): void {
   const slug = document.createElement("input");
   slug.placeholder = "model slug";
   slug.value = loadModel();
-  slug.addEventListener("change", () => localStorage.setItem(MODEL_KEY, slug.value));
+  slug.addEventListener("change", () => safeStorageSet(MODEL_KEY, slug.value));
   const lang = document.createElement("input");
   lang.placeholder = "language (optional)";
   // TTS voice picker: populated from GET /v1/audio/voices (the loaded
@@ -109,21 +117,31 @@ export function mountVoice(host: HTMLElement): void {
   const voice = document.createElement("select");
   voice.setAttribute("aria-label", "voice");
   voice.append(new Option("voice (default)", ""));
+  const voiceNote = document.createElement("p");
+  voiceNote.style.color = "#cf222e";
   fetch("/v1/audio/voices")
-    .then((res) => (res.ok ? res.json() : { data: [] }))
-    .then((list: { data?: { id: string; language: string; gender: string; }[]; }) => {
+    .then(async (res) => {
+      if (!res.ok) throw new Error(`voices ${res.status}`);
+      return (await res.json()) as { data?: { id: string; language: string; gender: string; }[]; };
+    })
+    .then((list) => {
       for (const v of list.data ?? []) {
         voice.append(new Option(`${v.id} (${v.language}/${v.gender})`, v.id));
       }
     })
-    .catch(() => {}); // dropdown stays on "default" without the route
+    .catch((err: unknown) => {
+      // The dropdown stays on "default", but the failure must be visible.
+      voiceNote.textContent = `voices unavailable: ${errMessage(err)}`;
+    });
 
   const btn = document.createElement("button");
   btn.textContent = "Record";
   const status = document.createElement("p");
   const player = document.createElement("audio");
   player.controls = true;
-  host.append(slug, lang, voice, btn, status, player);
+  // The voices note goes last: sibling code and tests address the status
+  // line as the panel's first <p>.
+  host.append(slug, lang, voice, btn, status, player, voiceNote);
 
   let stopFn: (() => void) | null = null;
   let objectUrl: string | null = null;
@@ -133,7 +151,7 @@ export function mountVoice(host: HTMLElement): void {
       return;
     }
 
-    localStorage.setItem(MODEL_KEY, slug.value);
+    safeStorageSet(MODEL_KEY, slug.value);
     // One controller per turn: its signal covers every fetch in the
     // transcribe → chat → synthesize chain, so Cancel frees the GPU slot
     // instead of letting the chain run on.

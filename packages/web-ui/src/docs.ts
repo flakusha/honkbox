@@ -38,7 +38,12 @@ export function docsIndexPath(): string {
 /** `/v1/docs/<path>` with each segment percent-encoded; suffixes are dropped. */
 export function docsEntryPath(path: string): string {
   const { path: bare } = splitDocArg(path);
-  const segments = bare.split("/").filter((segment) => segment !== "" && segment !== ".");
+  // ".." is dropped too, like rewriteDocLink: a crafted hash must not climb
+  // out of the docs root on the client side.
+  const segments = bare
+    .split("/")
+    .filter((segment) => segment !== "" && segment !== "." && segment !== "..");
+
   return `${docsIndexPath()}/${segments.map(encodeURIComponent).join("/")}`;
 }
 

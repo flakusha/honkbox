@@ -39,6 +39,10 @@ async function loadVersion(): Promise<Version | null> {
   }
 }
 
+// Bound on the version probe: a stalled /api/version must not keep the
+// whole UI blank past a few seconds.
+const VERSION_TIMEOUT_MS = 5_000;
+
 function render(version: Version | null): void {
   const app = document.querySelector("#app");
   if (app === null) {
@@ -101,4 +105,15 @@ function render(version: Version | null): void {
   route();
 }
 
-await loadVersion().then(render);
+// The shell renders immediately; the version line fills in when the probe
+// settles, so a hung /api/version cannot block the app.
+render(null);
+const versionTimeout = new Promise<null>((resolve) =>
+  setTimeout(() => resolve(null), VERSION_TIMEOUT_MS)
+);
+
+void Promise.race([loadVersion(), versionTimeout]).then((version) => {
+  if (version === null) return;
+  const status = document.querySelector(".app-status");
+  if (status !== null) status.textContent = `server: ${version.name} ${version.version}`;
+});

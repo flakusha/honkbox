@@ -220,12 +220,16 @@ export function mountDownloads(host: HTMLElement): DownloadsPanel {
   }
 
   // Poll every 1s while any download is non-terminal; idle otherwise.
+  // While the tab is hidden the loop parks (mirrors the jobs.ts pattern):
+  // the visibilitychange handler nudges it back when the panel is visible
+  // again.
   let polling = false;
   async function poll(): Promise<void> {
     if (polling) return;
     polling = true;
     try {
       for (;;) {
+        if (document.hidden) return;
         if (!(await pollOnce())) break;
         await new Promise((resolve) => setTimeout(resolve, POLL_MS));
       }
@@ -237,6 +241,8 @@ export function mountDownloads(host: HTMLElement): DownloadsPanel {
   function nudge(): void {
     void poll();
   }
+
+  document.addEventListener("visibilitychange", nudge);
 
   host.append(el("h2", "Downloads"), form, status, errorLine, activeBox, doneBox);
   nudge();

@@ -55,6 +55,11 @@ describe("path building", () => {
     expect(docsEntryPath("guide/a b.md#models")).toBe("/v1/docs/guide/a%20b.md");
   });
 
+  test("entry path drops .. segments from a crafted hash", () => {
+    expect(docsEntryPath("../../etc/x.md")).toBe("/v1/docs/etc/x.md");
+    expect(docsEntryPath("guide/../../x.md")).toBe("/v1/docs/guide/x.md");
+  });
+
   test("hash mirrors the selection and keeps the suffix", () => {
     expect(docsHash("guide/configuration.md")).toBe("#/docs/guide/configuration.md");
     expect(docsHash("guide/configuration.md#models")).toBe("#/docs/guide/configuration.md#models");

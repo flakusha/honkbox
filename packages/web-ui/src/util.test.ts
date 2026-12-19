@@ -6,6 +6,8 @@ import {
   humanBytes,
   num,
   openaiErrorMessage,
+  safeStorageGet,
+  safeStorageSet,
   swapObjectUrl,
 } from "./util";
 
@@ -108,4 +110,41 @@ test("swapObjectUrl revokes the previous blob URL", () => {
 
 test("httpJson still returns JSON bodies on success", async () => {
   expect(await httpJson(testUrl("/ok"))).toEqual({ ok: true });
+});
+
+test("safeStorage degrades to null/no-op where storage access throws", () => {
+  const original = globalThis.localStorage;
+  const throwing = {
+    getItem: (): string => {
+      throw new Error("blocked");
+    },
+    setItem: (): void => {
+      throw new Error("blocked");
+    },
+  };
+  globalThis.localStorage = throwing as unknown as Storage;
+  try {
+    expect(safeStorageGet("k")).toBeNull();
+    expect(() => safeStorageSet("k", "v")).not.toThrow();
+  } finally {
+    globalThis.localStorage = original;
+  }
+});
+
+test("safeStorage passes values through when storage works", () => {
+  const store = new Map<string, string>();
+  const original = globalThis.localStorage;
+  globalThis.localStorage = {
+    getItem: (key: string): string | null => store.get(key) ?? null,
+    setItem: (key: string, value: string): void => {
+      store.set(key, value);
+    },
+  } as unknown as Storage;
+  try {
+    expect(safeStorageGet("k")).toBeNull();
+    safeStorageSet("k", "v");
+    expect(safeStorageGet("k")).toBe("v");
+  } finally {
+    globalThis.localStorage = original;
+  }
 });

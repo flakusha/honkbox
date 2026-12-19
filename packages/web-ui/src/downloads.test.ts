@@ -70,12 +70,16 @@ function textOf(node: FakeEl | FakeText): string {
     : node.textContent + node.children.map(textOf).join("");
 }
 
+const docListener: Array<() => void> = [];
 const doc = {
   createElement(tag: string): FakeEl {
     return new FakeEl(tag);
   },
   createTextNode(text: string): FakeText {
     return new FakeText(text);
+  },
+  addEventListener(_type: string, fn: () => void): void {
+    docListener.push(fn);
   },
 };
 
@@ -106,6 +110,7 @@ beforeEach(() => {
   // cannot poll through the next test's fetch double.
   jest.clearAllTimers();
   calls.length = 0;
+  docListener.length = 0;
   list = { downloads: [] };
 });
 
@@ -244,6 +249,41 @@ test("an error before the first successful poll keeps retrying", async () => {
     jest.advanceTimersByTime(5000);
     await flush();
     expect(attempts).toBeGreaterThan(early);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test("a hidden tab parks the poll loop until visibility returns", async () => {
+  const original = globalThis.fetch;
+  let attempts = 0;
+  globalThis.fetch = (async () => {
+    attempts += 1;
+    return Response.json(list);
+  }) as unknown as typeof fetch;
+
+  try {
+    const host = new FakeEl("section");
+    mountDownloads(host as unknown as HTMLElement);
+    await flush();
+    expect(attempts).toBe(1);
+
+    // Hidden: the loop parks after its in-flight pass and no 1 Hz spin runs.
+    const docRecord = doc as unknown as Record<string, unknown>;
+    docRecord["hidden"] = true;
+    try {
+      jest.advanceTimersByTime(10_000);
+      await flush();
+      expect(attempts).toBe(1);
+
+      // Visible again: the visibilitychange nudge restarts exactly one poll.
+      docRecord["hidden"] = false;
+      for (const handler of docListener) handler();
+      await flush();
+      expect(attempts).toBe(2);
+    } finally {
+      delete docRecord["hidden"];
+    }
   } finally {
     globalThis.fetch = original;
   }

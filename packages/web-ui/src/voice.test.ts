@@ -317,6 +317,43 @@ test("recording routes the mic through a muted gain, never straight to the outpu
   }
 });
 
+test("a throwing AudioContext constructor still stops the mic tracks", async () => {
+  const stops: string[] = [];
+  const savedNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", {
+    value: {
+      mediaDevices: {
+        getUserMedia: (): Promise<{ getTracks: () => Array<{ stop: () => void; }>; }> =>
+          Promise.resolve({ getTracks: () => [{ stop: () => stops.push("track") }] }),
+      },
+    },
+    configurable: true,
+    writable: true,
+  });
+
+  // Construction itself fails (unsupported sample rate, exhausted device):
+  // the guard must still release the mic before the error propagates.
+  const globals = globalThis as unknown as Record<string, unknown>;
+  const boomAudio = globals.AudioContext;
+  globals.AudioContext = function boomAudioContext(): never {
+    throw new Error("no such sample rate");
+  };
+  const host = mount();
+  try {
+    await flush();
+    first(host, "button").click();
+    await flush();
+    expect(stops).toEqual(["track"]);
+    expect(first(host, "p").textContent).toContain("error:");
+    expect(first(host, "button").textContent).toBe("Record");
+  } finally {
+    globals.AudioContext = boomAudio;
+    if (savedNavigator !== undefined) {
+      Object.defineProperty(globalThis, "navigator", savedNavigator);
+    }
+  }
+});
+
 test("a failed recording setup still stops the mic tracks", async () => {
   const stops: string[] = [];
   const savedNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");

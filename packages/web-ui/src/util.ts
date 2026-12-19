@@ -21,6 +21,24 @@ export function humanBytes(value: number | bigint): string {
   return `${shown} ${units[unit]}`;
 }
 
+/** localStorage read that returns null where storage access throws (private mode). */
+export function safeStorageGet(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+/** localStorage write that degrades to a no-op where storage access throws. */
+export function safeStorageSet(key: string, value: string): void {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // Storage unavailable (private mode, quota): the value stays in-memory only.
+  }
+}
+
 export function errMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }

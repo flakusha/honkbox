@@ -1,6 +1,6 @@
 // size-allow: 306
 import type { ContentPart, OpenAiChatCompletion, OpenAiChunk } from "./gen/api-types";
-import { openaiErrorMessage } from "./util";
+import { openaiErrorMessage, safeStorageGet, safeStorageSet } from "./util";
 
 export type Role = "user" | "assistant" | "system";
 // One conversation message as the UI holds it: text plus optional image
@@ -13,7 +13,7 @@ export type ChatParams = { max_tokens?: number; temperature?: number; };
 const MODEL_KEY = "honkbox.chat.model";
 
 function loadModel(): string {
-  return localStorage.getItem(MODEL_KEY) ?? "";
+  return safeStorageGet(MODEL_KEY) ?? "";
 }
 
 export function el<K extends keyof HTMLElementTagNameMap>(
@@ -97,6 +97,12 @@ export async function streamChat(
   }
 
   const reader = res.body.getReader();
+  // Release the stream when we stop early ([DONE] or an error frame), like
+  // the OpenAI path: the server may keep the connection alive otherwise.
+  const cancelReader = (): void => {
+    void reader.cancel().catch(() => {});
+  };
+
   const decoder = new TextDecoder();
   let buf = "";
   let out = "";
@@ -118,8 +124,16 @@ export async function streamChat(
       const data = line.slice(5).trim();
       const name = event;
       event = "message";
-      if (data === "[DONE]") return out;
-      if (name === "error") throw new Error(data);
+      if (data === "[DONE]") {
+        cancelReader();
+        return out;
+      }
+
+      if (name === "error") {
+        cancelReader();
+        throw new Error(data);
+      }
+
       let frame: unknown;
       try {
         frame = JSON.parse(data);
@@ -134,7 +148,11 @@ export async function streamChat(
       const obj = frame as { token?: string; error?: unknown; };
       if (typeof obj.token !== "string") {
         // The server's terminal error frame is a plain data: frame.
-        if ("error" in obj) throw new Error(String(obj.error));
+        if ("error" in obj) {
+          cancelReader();
+          throw new Error(String(obj.error));
+        }
+
         continue;
       }
 
@@ -419,12 +437,12 @@ export function mountChat(host: HTMLElement): void {
   const slug = el("input");
   slug.placeholder = "model slug";
   slug.value = loadModel();
-  slug.addEventListener("change", () => localStorage.setItem(MODEL_KEY, slug.value));
+  slug.addEventListener("change", () => safeStorageSet(MODEL_KEY, slug.value));
   const core = el("div");
   host.append(slug, core);
   mountChatCore(core, {
     getModel: () => {
-      localStorage.setItem(MODEL_KEY, slug.value);
+      safeStorageSet(MODEL_KEY, slug.value);
       return slug.value;
     },
   });
