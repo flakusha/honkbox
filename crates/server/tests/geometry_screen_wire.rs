@@ -155,9 +155,9 @@ async fn app_with(data_dir: Option<PathBuf>) -> TestServer {
 }
 
 /// The typed request for the mesh with the given digest.
-fn job_request(sha: &str) -> Value {
+fn job_request(sha: &str, format: &str) -> Value {
     json!({
-        "input": {"asset_id": sha, "format": "glb", "sha256": sha},
+        "input": {"asset_id": sha, "format": format, "sha256": sha},
         "stages": [{"op": "export_glb"}],
         "params": {"seed": 7},
         "engine": {
@@ -183,12 +183,17 @@ async fn post_job(server: &TestServer, body: Value) -> (StatusCode, Value, Heade
 }
 
 async fn upload(server: &TestServer, bytes: &[u8]) -> String {
+    upload_as(server, bytes, "model/gltf-binary").await
+}
+
+/// Upload with a claimed content type (identification stays magic-first).
+async fn upload_as(server: &TestServer, bytes: &[u8], ctype: &str) -> String {
     let response = server
         .request(
             TestServer::client()
                 .post(server.url("/v1/artifacts"))
                 .header("content-type", "application/octet-stream")
-                .header("x-artifact-content-type", "model/gltf-binary")
+                .header("x-artifact-content-type", ctype)
                 .body(bytes.to_vec()),
         )
         .await;
@@ -196,7 +201,6 @@ async fn upload(server: &TestServer, bytes: &[u8]) -> String {
     let info: Value = serde_json::from_slice(&response.body).expect("artifact info");
     info["sha256"].as_str().expect("sha256").to_owned()
 }
-
 fn chunk(bytes: &[u8], kind: [u8; 4]) -> Vec<u8> {
     let mut out = u32::try_from(bytes.len())
         .expect("chunk fits")
@@ -276,7 +280,7 @@ async fn sidecar_carries_geometry_screening_for_a_screened_mesh() {
     let server = app_with(Some(data.clone())).await;
     let bytes = closed_glb();
     let sha = upload(&server, &bytes).await;
-    let (status, body, headers) = post_job(&server, job_request(&sha)).await;
+    let (status, body, headers) = post_job(&server, job_request(&sha, "glb")).await;
     assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "no engine: {body}");
     assert_eq!(body["error"]["code"], "blender_unavailable");
     assert!(
@@ -313,7 +317,7 @@ async fn degenerate_mesh_records_rejections_and_is_still_accepted() {
     let server = app_with(Some(data.clone())).await;
     let bytes = degenerate_glb();
     let sha = upload(&server, &bytes).await;
-    let (status, body, headers) = post_job(&server, job_request(&sha)).await;
+    let (status, body, headers) = post_job(&server, job_request(&sha, "glb")).await;
     assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "no engine: {body}");
     assert_eq!(body["error"]["code"], "blender_unavailable");
     assert!(
@@ -331,6 +335,99 @@ async fn degenerate_mesh_records_rejections_and_is_still_accepted() {
         "{rejections:?}"
     );
     // The measurements stay honest: the collapsed triangle still counted.
+    assert_eq!(screening["triangle_count"], 4);
+    server.shutdown().await;
+}
+
+/// A PLY triangle mesh: 4 vertices, 12 triangle corners from `faces`.
+fn ply_ascii(faces: &[[u8; 3]]) -> Vec<u8> {
+    let mut out = format!(
+        "ply\nformat ascii 1.0\nelement vertex 4\nproperty float x\n\
+property float y\nproperty float z\nelement face {}\n\
+property list uchar int vertex_indices\nend_header\n",
+        faces.len()
+    )
+    .into_bytes();
+    for v in [
+        [0.0f32, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 0.0, 1.0],
+    ] {
+        let row: Vec<String> = v.iter().map(|c| c.to_string()).collect();
+        out.extend_from_slice(row.join(" ").as_bytes());
+        out.push(b'\n');
+    }
+    for f in faces {
+        let corners: Vec<String> = f.iter().map(u8::to_string).collect();
+        out.extend_from_slice(format!("3 {}\n", corners.join(" ")).as_bytes());
+    }
+    out
+}
+
+/// A closed tetrahedron: 4 closed triangles, no degenerate corners.
+fn closed_ply() -> Vec<u8> {
+    ply_ascii(&[[0, 1, 2], [0, 3, 1], [0, 2, 3], [1, 3, 2]])
+}
+
+/// Triangle 0 collapsed onto the edge 0-1: measured, not rejected.
+fn degenerate_ply() -> Vec<u8> {
+    ply_ascii(&[[0, 1, 1], [0, 2, 3], [0, 3, 1], [0, 1, 3]])
+}
+
+/// A screened PLY gets its `geometry_screening` section in the sidecar.
+#[tokio::test]
+async fn sidecar_carries_geometry_screening_for_a_screened_ply() {
+    let data = tmp_dir("screened-ply");
+    let server = app_with(Some(data.clone())).await;
+    let bytes = closed_ply();
+    let sha = upload_as(&server, &bytes, "application/octet-stream").await;
+    let (status, body) = post_job(&server, job_request(&sha, "ply")).await;
+    assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "no engine: {body}");
+    assert_eq!(body["error"]["code"], "blender_unavailable");
+    let sidecar: Value =
+        serde_json::from_slice(&std::fs::read(sidecar_path(&data, &sha)).expect("sidecar"))
+            .expect("sidecar json");
+    let screening = &sidecar["geometry_screening"];
+    assert_eq!(screening["decoded"], true);
+    assert_eq!(screening["vertex_count"], 4);
+    assert_eq!(screening["triangle_count"], 4);
+    assert_eq!(
+        screening["metrics"]["bounding_box"]["max"],
+        json!([1.0, 1.0, 1.0])
+    );
+    assert_eq!(screening["metrics"]["manifold_edge_count"], 6);
+    assert!(
+        screening["rejections"]
+            .as_array()
+            .expect("rejections")
+            .is_empty(),
+        "a closed mesh carries no rejections"
+    );
+    server.shutdown().await;
+}
+
+/// A degenerate PLY is MEASURED — its rejection codes are recorded in the
+/// sidecar — and the request is still accepted up to the engine check.
+#[tokio::test]
+async fn degenerate_ply_records_rejections_and_is_still_accepted() {
+    let data = tmp_dir("degenerate-ply");
+    let server = app_with(Some(data.clone())).await;
+    let bytes = degenerate_ply();
+    let sha = upload_as(&server, &bytes, "application/octet-stream").await;
+    let (status, body) = post_job(&server, job_request(&sha, "ply")).await;
+    assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "no engine: {body}");
+    assert_eq!(body["error"]["code"], "blender_unavailable");
+    let sidecar: Value =
+        serde_json::from_slice(&std::fs::read(sidecar_path(&data, &sha)).expect("sidecar"))
+            .expect("sidecar json");
+    let screening = &sidecar["geometry_screening"];
+    assert_eq!(screening["metrics"]["degenerate_triangle_count"], 1);
+    let rejections = screening["rejections"].as_array().expect("rejections");
+    assert!(
+        rejections.contains(&json!("geometry_degenerate_triangle")),
+        "{rejections:?}"
+    );
     assert_eq!(screening["triangle_count"], 4);
     server.shutdown().await;
 }

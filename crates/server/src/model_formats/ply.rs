@@ -15,7 +15,7 @@ use super::ply_reader::decode_ply;
 pub(crate) fn validate_ply(
     bytes: &[u8],
     row: &'static FormatInfo,
-) -> Result<Option<u32>, ModelReject> {
+) -> Result<(Option<u32>, Option<serde_json::Value>), ModelReject> {
     let header_end = ply_header_end(bytes)?;
     let (encoding, elements) = parse_ply_header(&bytes[..header_end], row)?;
 
@@ -64,19 +64,19 @@ pub(crate) fn validate_ply(
     // Bounded decode: walks every element and list with widths enforced
     // against the bytes (or ASCII tokens) present BEFORE each row is
     // allocated. The values are not consumed by the gate itself; the
-    // walk IS the payload validation.
-    // The bounded decode walks every element and list with widths
-    // enforced against the bytes (or ASCII tokens) present BEFORE each
-    // row is allocated. The values are not consumed by the gate itself;
-    // the walk IS the payload validation.
-    // The bounded decode walks every element and list with widths
-    // enforced against the bytes (or ASCII tokens) present BEFORE each
-    // row is allocated. The values are not consumed by the gate itself;
-    // the walk IS the payload validation. The header is re-parsed by
+    // walk IS the payload validation. The header is re-parsed by
     // [`decode_validated`], which is the same walk without this
     // crosscheck — one shared decode path.
     let _decoded = decode_validated(bytes, row)?;
-    Ok(Some(1))
+    let geometry = super::ply_geometry::screen_ply(
+        bytes,
+        crate::container::ContainerLimits {
+            max_entries: row.budget.entries.unwrap_or(u64::MAX),
+            max_entry_bytes: row.budget.uncompressed_bytes.unwrap_or(u64::MAX),
+            max_total_bytes: row.budget.uncompressed_bytes.unwrap_or(u64::MAX),
+        },
+    )?;
+    Ok((Some(1), geometry))
 }
 
 /// Header parse + bounded decode without the size crosscheck — the
@@ -145,14 +145,14 @@ mod tests {
     #[test]
     fn valid_ascii_ply_is_accepted_without_a_size_crosscheck() {
         let bytes = b"ply\nformat ascii 1.0\nelement vertex 1\nproperty float x\nend_header\n1.0\n";
-        assert_eq!(validate_ply(bytes, row()), Ok(Some(1)));
+        assert_eq!(validate_ply(bytes, row()).map(|(v, _)| v), Ok(Some(1)));
     }
 
     #[test]
     fn crlf_headers_are_tolerated() {
         let bytes = b"ply\r\nformat ascii 1.0\r\nelement vertex 1\r\nproperty float x\r\n\
 end_header\r\n1.0\r\n";
-        assert_eq!(validate_ply(bytes, row()), Ok(Some(1)));
+        assert_eq!(validate_ply(bytes, row()).map(|(v, _)| v), Ok(Some(1)));
     }
 
     #[test]
@@ -377,7 +377,7 @@ end_header\r\n1.0\r\n";
     fn comment_and_obj_info_lines_are_skipped() {
         let bytes = b"ply\ncomment hello\nformat ascii 1.0\nobj_info note\n\
 element vertex 1\nproperty float x\nend_header\n1.0\n";
-        assert_eq!(validate_ply(bytes, row()), Ok(Some(1)));
+        assert_eq!(validate_ply(bytes, row()).map(|(v, _)| v), Ok(Some(1)));
     }
 
     #[test]
@@ -416,7 +416,7 @@ property float x\nend_header\n";
 property float x\nend_header\n";
         let mut bytes = Vec::from(&header[..]);
         bytes.extend_from_slice(&[0u8; 4]);
-        assert_eq!(validate_ply(&bytes, row()), Ok(Some(1)));
+        assert_eq!(validate_ply(&bytes, row()).map(|(v, _)| v), Ok(Some(1)));
     }
 
     #[test]

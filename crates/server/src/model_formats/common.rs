@@ -301,7 +301,10 @@ fn validate_export_format(
             let (version, geometry) = validate_glb_artifact(bytes, row)?;
             (version, SplatFacts::default(), geometry)
         }
-        "ply" => (validate_ply(bytes, row)?, SplatFacts::default(), None),
+        "ply" => {
+            let (version, geometry) = validate_ply(bytes, row)?;
+            (version, SplatFacts::default(), geometry)
+        }
         "splat" => {
             let (version, splat) = validate_splat(bytes, row)?;
             (version, splat, None)

@@ -120,3 +120,30 @@ corpus that does not exist (`TASK-fixture-license-allowlist` and the deferred co
   crates/server/src/main.rs crates/server/src/geometry_screener.rs` exit 0; `CARGO_TARGET_DIR=/tmp/cargo-honkbox
   cargo check --locked -p honkbox-server --no-default-features --all-targets` exit 0 (0 errors, 29 pre-existing
   dependency warnings, no diagnostics mentioning `geometry_screener` or `main.rs`).
+- PLY decode follow-up (2026-12-20, branch `feat/wave15-ply-geometry-2026-12-20`, stacked on
+  `feat/wave14-2026-12-19`): PLY meshes are now screened through `geometry_screener::screen`
+  by a new three-module slice — `crates/server/src/model_formats/ply_geometry.rs` (facade:
+  `screen_ply` (:32) + the same `record()` section shape as the GLB lane (:61-95),
+  `ply_elements.rs` (header re-walk for property NAMES/types + vertex/face role match),
+  `ply_payload.rs` (bounded `ascii` and `binary_little_endian` payload decode: x/y/z
+  float/double vertex properties + one integer-typed face list of corner indices; caps
+  from the ply registry `entries`/`uncompressed_bytes` budgets via `ContainerLimits`,
+  list-length and byte-span bounds checked BEFORE any slice or allocation; unsupported
+  layouts → honest `Ok(None)`; malformed payload → the existing `Truncated`/`HeaderInvalid`
+  vocabulary, never a panic). Hand-off is ONE call in `ply.rs::validate_ply` after the
+  existing header/size gate (ply.rs:82-89) flowing through
+  `ValidatedModel.geometry` → `validation_sidecar` (common.rs:301-306, unchanged shape);
+  no `geometry.rs`/`glb*`/`geometry_screener.rs`/`routes/**` edit and no private helper of
+  `geometry.rs` was needed. Unit tests: 6 in `ply_geometry.rs` (good tetra ASCII + binary
+  LE, truncated ASCII + binary payloads, face list length > cap → `TooLarge`, colors-only
+  unknown layout → `None`). Route tests: 2 in `tests/geometry_screen_wire.rs` mirroring the
+  GLB pair (`sidecar_carries_geometry_screening_for_a_screened_ply`,
+  `degenerate_ply_records_rejections_and_is_still_accepted`).
+  GATES NOT RUN (operator hold, 2026-12-20): no box above is ticked on the strength of this
+  slice. Pre-hold partial evidence only: `cargo test --locked -p honkbox-server --bin
+  honkbox model_formats` EXIT 0 (on the pre-split single-file version of the decoder, before
+  the ply_geometry/ply_elements/ply_payload split — the split itself is UNVERIFIED),
+  `cargo fmt --all` EXIT 0 (formatting only). Owed gates: the same bin test on the split,
+  `cargo test --locked -p honkbox-server --test geometry_screen_wire`,
+  `--test geometry_screener`, `cargo clippy --locked -p honkbox-server --all-targets --
+  -D warnings`, `cargo fmt --all -- --check`, `bun run plan:index:validate`.

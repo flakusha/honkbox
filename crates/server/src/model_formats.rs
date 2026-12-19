@@ -111,6 +111,15 @@ mod glb_doc;
 mod glb_tables;
 #[path = "model_formats/ply.rs"]
 pub(crate) mod ply;
+
+#[path = "model_formats/ply_elements.rs"]
+mod ply_elements;
+
+#[path = "model_formats/ply_geometry.rs"]
+mod ply_geometry;
+
+#[path = "model_formats/ply_payload.rs"]
+mod ply_payload;
 #[path = "model_formats/ply_header.rs"]
 pub(crate) mod ply_header;
 #[path = "model_formats/ply_reader.rs"]
