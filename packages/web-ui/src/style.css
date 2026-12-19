@@ -132,6 +132,25 @@ a {
   color: var(--color-accent);
 }
 
+.splat-viewer-canvas {
+  display: block;
+  width: 100%;
+  max-width: 640px;
+  height: auto;
+  aspect-ratio: 640 / 420;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  background: var(--color-surface);
+  touch-action: none;
+  cursor: grab;
+}
+
+.splat-viewer-note,
+.splat-viewer-status {
+  color: var(--color-muted);
+  font-size: 0.9rem;
+}
+
 button,
 input,
 textarea,

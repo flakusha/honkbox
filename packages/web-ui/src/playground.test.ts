@@ -11,6 +11,8 @@ import {
   routeFromHash,
   runCheck,
 } from "./playground-checks";
+import { mountSplatViewer } from "./splat-viewer";
+import { SPLAT_FIXTURE, SPLAT_FIXTURE_NAME } from "./splat-viewer-fixture";
 
 function fixture(overrides: Partial<Capabilities> = {}): Capabilities {
   const base: Capabilities = {
@@ -278,13 +280,19 @@ describe("contentPath", () => {
     });
   });
 
-  test("glb and splat artifacts produce safe download descriptors", () => {
+  test("glb artifacts stay downloads while splat/ply/spz route to the viewer", () => {
     expect(contentPath(id, "mesh.glb")).toEqual({
       kind: "download",
       url: `/v1/jobs/${id}/content/mesh.glb`,
       name: "mesh.glb",
     });
-    expect(contentPath(id, "cloud.splat")?.kind).toBe("download");
+    expect(contentPath(id, "cloud.splat")).toEqual({
+      kind: "splat",
+      url: `/v1/jobs/${id}/content/cloud.splat`,
+      name: "cloud.splat",
+    });
+    expect(contentPath(id, "scene.ply")?.kind).toBe("splat");
+    expect(contentPath(id, "scene.spz")?.kind).toBe("splat");
   });
 
   test("traversal and junk ids are rejected", () => {
@@ -422,6 +430,7 @@ class FakeEl {
   download = "";
   style: Record<string, string> = {};
   children: FakeEl[] = [];
+  parent: FakeEl | null = null;
   private html = "";
   private handlers = new Map<string, Array<() => void>>();
 
@@ -437,7 +446,14 @@ class FakeEl {
   }
 
   append(...nodes: FakeEl[]): void {
+    for (const node of nodes) node.parent = this;
     this.children.push(...nodes);
+  }
+
+  remove(): void {
+    if (this.parent === null) return;
+    this.parent.children = this.parent.children.filter((child) => child !== this);
+    this.parent = null;
   }
 
   addEventListener(type: string, fn: () => void): void {
@@ -552,5 +568,45 @@ describe("artifactPanel", () => {
     mintDefs[0]?.resolve(Response.json({ url: "/v1/first.png" }));
     await flush();
     expect(collect(host, "img")).toEqual([]);
+  });
+
+  test("splat artifacts mount the read-only viewer and report absent WebGL honestly", async () => {
+    const host = await mount();
+    const [job, name] = collect(host, "input");
+    job!.value = JOB;
+    name!.value = "cloud.splat";
+    buttonByText(host, "Preview").click();
+    await flush();
+    expect(mintDefs.length).toBe(1);
+    mintDefs[0]?.resolve(Response.json({ url: "/v1/cloud.splat" }));
+    await flush();
+    expect(collect(host, "canvas").length).toBe(1);
+    expect(
+      collect(host, "p").some((p) => p.textContent.includes("WebGL unavailable")),
+    ).toBe(true);
+    expect(
+      collect(host, "p").some((p) => p.textContent.includes("Read-only splat preview")),
+    ).toBe(true);
+  });
+
+  test("the local static fixture preview is wired to the viewer", async () => {
+    const host = await mount();
+    buttonByText(host, "Preview local fixture").click();
+    await flush();
+    expect(collect(host, "canvas").length).toBe(1);
+    expect(
+      collect(host, "p").some((p) => p.textContent.includes("WebGL unavailable")),
+    ).toBe(true);
+  });
+
+  test("dispose removes every DOM node the viewer created", () => {
+    const host = new FakeEl("div");
+    const viewer = mountSplatViewer(
+      host as unknown as HTMLElement,
+      { bytes: SPLAT_FIXTURE, name: SPLAT_FIXTURE_NAME },
+    );
+    expect(host.children.map((child) => child.tag)).toEqual(["canvas", "p", "p"]);
+    viewer.dispose();
+    expect(host.children).toEqual([]);
   });
 });

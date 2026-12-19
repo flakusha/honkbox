@@ -3,6 +3,8 @@
 // Pure, DOM-free core exported for tests; mount helpers at the bottom.
 import { el } from "./chat";
 import type { Capabilities } from "./gen/api-types";
+import { mountSplatViewer } from "./splat-viewer";
+import { SPLAT_FIXTURE, SPLAT_FIXTURE_NAME } from "./splat-viewer-fixture";
 import { errMessage, HttpError, jsonInit } from "./util";
 
 export type BackendId = "llm" | "images" | "threed" | "audio" | "models" | "downloads" | "queue";
@@ -31,6 +33,7 @@ export type CheckResult = {
 
 export type ArtifactPreview =
   | { kind: "png"; url: string; }
+  | { kind: "splat"; url: string; name: string; }
   | { kind: "download"; url: string; name: string; }
   | { kind: "invalid"; reason: string; };
 
@@ -193,7 +196,12 @@ export function contentPath(jobId: string, name: string): ArtifactPreview {
   }
 
   const url = `/v1/jobs/${jobId}/content/${name}`;
-  if (name.toLowerCase().endsWith(".png")) return { kind: "png", url };
+  const lower = name.toLowerCase();
+  if (lower.endsWith(".png")) return { kind: "png", url };
+  if (lower.endsWith(".splat") || lower.endsWith(".ply") || lower.endsWith(".spz")) {
+    return { kind: "splat", url, name };
+  }
+
   return { kind: "download", url, name };
 }
 
@@ -323,7 +331,18 @@ function artifactPanel(caps: Capabilities): HTMLElement {
   name.placeholder = "artifact name (final_00.png, mesh.glb, cloud.splat)";
   const out = el("div");
   const show = el("button", "Preview");
+  const fixture = el("button", "Preview local fixture");
   let previewSeq = 0;
+  fixture.addEventListener("click", () => {
+    previewSeq += 1;
+    out.innerHTML = "";
+    void mountSplatViewer(
+      out,
+      { bytes: SPLAT_FIXTURE, name: SPLAT_FIXTURE_NAME },
+      fetch,
+    ).load();
+  });
+
   show.addEventListener("click", () => {
     const seq = ++previewSeq;
     const preview = contentPath(job.value.trim(), name.value.trim());
@@ -341,7 +360,9 @@ function artifactPanel(caps: Capabilities): HTMLElement {
       // A newer click superseded this one while the mint was in flight.
       if (seq !== previewSeq) return;
       const url = minted ?? preview.url;
-      if (preview.kind === "png") {
+      if (preview.kind === "splat") {
+        void mountSplatViewer(out, { url, name: preview.name }, fetch).load();
+      } else if (preview.kind === "png") {
         const img = el("img");
         img.src = url;
         img.alt = artifact;
@@ -364,6 +385,6 @@ function artifactPanel(caps: Capabilities): HTMLElement {
   );
 
   const wrap = el("div");
-  wrap.append(job, name, show, hint, out);
+  wrap.append(job, name, show, fixture, hint, out);
   return wrap;
 }
