@@ -1,7 +1,8 @@
 export {};
 
 // Runs the Vite dev server (:5173) and the Rust server (:8080) together.
-// Ctrl-C kills both; either process exiting lets the other one finish.
+// Ctrl-C (and SIGTERM/SIGHUP from a process manager) kills both; when either
+// child exits first, the other is killed too so no orphan is left behind.
 const vite = Bun.spawn(["vite", "--port", "5173", "packages/web-ui"], {
   stdio: ["inherit", "inherit", "inherit"],
 });
@@ -14,10 +15,24 @@ const server = Bun.spawn(
 );
 
 function shutdown(): void {
-  vite.kill();
-  server.kill();
+  try {
+    vite.kill();
+  } catch {
+    // Already gone.
+  }
+
+  try {
+    server.kill();
+  } catch {
+    // Already gone.
+  }
 }
 
 process.on("SIGINT", shutdown);
+process.on("SIGTERM", shutdown);
+process.on("SIGHUP", shutdown);
 process.on("exit", shutdown);
-await Promise.all([vite.exited, server.exited]);
+// Race, not all: a dead child must not leave its sibling (and this wrapper)
+// running forever.
+await Promise.race([vite.exited, server.exited]);
+shutdown();

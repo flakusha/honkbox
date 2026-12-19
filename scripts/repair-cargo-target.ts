@@ -13,7 +13,7 @@ import { optional } from "@optique/core/modifiers";
 import { option } from "@optique/core/primitives";
 import { string } from "@optique/core/valueparser";
 import { existsSync, lstatSync, readdirSync, readFileSync, rmSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { runCli } from "./lib/cli";
 
 export type RepairCounts = {
@@ -125,7 +125,9 @@ function resolveTarget(explicit?: string): string {
 
   const raw = explicit ?? fromEnv ?? "/tmp/honkbox/cargo";
 
-  if (!raw.startsWith("/")) {
+  // Platform-absolute (isAbsolute), not a POSIX-only "/" check: the CI
+  // matrix builds on Windows and macOS too.
+  if (!isAbsolute(raw)) {
     throw new Error(
       `repair-cargo-target: ${explicit ? "--target" : "CARGO_TARGET_DIR"} must be absolute: ${raw}`,
     );

@@ -653,6 +653,7 @@ function ensureCrate(c: Crate, dryRun: boolean): string {
   });
 
   if (download.exitCode !== 0) {
+    rmSync(tmp, { force: true });
     fail(
       `cannot download ${crateUrl(c)} (network?): ${
         new TextDecoder().decode(download.stderr).trim()
