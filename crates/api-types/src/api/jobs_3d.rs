@@ -405,8 +405,10 @@ pub struct OpenScadJobCompletionStats {
     pub max_mm: [f64; 3],
 }
 
-/// Schema version of [`EngineBundleManifest`]; bump on any wire-shape change
-/// so importers can refuse manifests they do not understand.
+/// Schema version of [`EngineBundleManifest`]; bump on any breaking
+/// wire-shape change so importers can refuse manifests they do not
+/// understand. Additive optional fields keep the version: a reader must
+/// default absent fields to unknown.
 pub const ENGINE_BUNDLE_SCHEMA_VERSION: u32 = 1;
 
 /// Engine target profile of an export bundle
@@ -507,7 +509,7 @@ pub struct EngineBundleTexture {
 /// the artifacts and consumed by loop-lore/Godot (honkbox emits it, never
 /// imports engine projects). Every listed file is hash-pinned; the verifier
 /// re-hashes each one from disk.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EngineBundleManifest {
     /// Manifest schema version ([`ENGINE_BUNDLE_SCHEMA_VERSION`]).
@@ -525,6 +527,29 @@ pub struct EngineBundleManifest {
     /// Producing tool and version (e.g. `"blender:4.2"`, `"oiiotool:3.0"`,
     /// `"honkbox-synthetic:1"` for test fixtures).
     pub producer: String,
+    /// Unit system of the geometry (`origin` offsets and LOD levels are in
+    /// it). Omitted when the producer did not record it: absent means
+    /// unknown, not zero and not an implied unit. An importer MAY choose a
+    /// fallback (glTF's default is metres) but the manifest does not imply
+    /// one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub units: Option<String>,
+    /// Up axis the geometry was authored against; omitted when unrecorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub up_axis: Option<EngineBundleUpAxis>,
+    /// Import-time origin offset; omitted when no offset is recorded (never
+    /// an implicit zero triple).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<EngineBundleOrigin>,
+    /// The LOD fragment shipped beside the manifest, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lod_set: Option<EngineBundleLodSetRef>,
+    /// Source-asset provenance, if the producer recorded it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provenance: Option<EngineBundleProvenance>,
+    /// Animation readiness, if the producer assessed it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub animation_readiness: Option<EngineBundleAnimationReadiness>,
 }
 
 /// The verification result for one bundle directory: what was checked. Any
@@ -537,8 +562,75 @@ pub struct EngineBundleReport {
     pub schema_version: u32,
     /// Engine target profile that verified.
     pub profile: EngineBundleProfile,
-    /// Files re-hashed from disk (GLB + textures + splats).
+    /// Files re-hashed from disk (GLB + textures + splats + LOD fragment).
     pub files_checked: u64,
+}
+
+/// Up axis a bundle's geometry was authored against. glTF, Godot and Bevy
+/// are Y-up; Blender and OpenSCAD are Z-up. Closed set: any other value is
+/// refused at parse time, never silently reinterpreted as Y-up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EngineBundleUpAxis {
+    /// `+Y` up (glTF 2.0, Godot, Bevy).
+    YUp,
+    /// `+Z` up (Blender, OpenSCAD).
+    ZUp,
+}
+
+/// Import-time origin offset of a bundle's geometry, expressed in the
+/// manifest's `units` and against its `up_axis`. Every component must be
+/// finite; the writer and verifier refuse NaN/±Infinity by name.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, TS, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EngineBundleOrigin {
+    /// X offset.
+    pub x: f64,
+    /// Y offset.
+    pub y: f64,
+    /// Z offset.
+    pub z: f64,
+}
+
+/// Reference to the versioned LOD fragment shipped beside the manifest: the
+/// `LodSet` shape from `honkbox-external-tools::lod`, with the fragment
+/// version carried here so a future ladder shape is not mistaken for this
+/// one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EngineBundleLodSetRef {
+    /// LOD fragment manifest version (`LOD_MANIFEST_VERSION` at write time).
+    pub manifest_version: u32,
+    /// Bundle-relative fragment file name (never a path).
+    pub name: String,
+    /// Lowercase hex SHA-256 of the fragment bytes.
+    pub sha256: String,
+}
+
+/// Where a bundle came from. Content-addressed and path-free: the source is
+/// named by digest, never by a filesystem location.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EngineBundleProvenance {
+    /// Lowercase hex SHA-256 of the source asset, when the producer can
+    /// attest it; omitted when unknown (never a zero digest).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_sha256: Option<String>,
+    /// Ordered tool chain, each entry `<tool>:<version>`.
+    #[serde(default)]
+    pub toolchain: Vec<String>,
+}
+
+/// What an importer can expect from a bundle's animation data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EngineBundleAnimationReadiness {
+    /// No rig and no clips: a static mesh.
+    Static,
+    /// A skeleton/skin is present; no clips are exported.
+    Rigged,
+    /// A rig plus exported animation clips.
+    Animated,
 }
 
 /// Admission request for `POST /v1/scene-specs/plan`

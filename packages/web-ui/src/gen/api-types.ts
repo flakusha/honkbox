@@ -5303,6 +5303,47 @@ export type EngineBundleTexture = {
    */
   height: number;
 };
+export type EngineBundleUpAxis = "y_up" | "z_up";
+export type EngineBundleOrigin = {
+  /**
+   * X offset.
+   */
+  x: number;
+  /**
+   * Y offset.
+   */
+  y: number;
+  /**
+   * Z offset.
+   */
+  z: number;
+};
+export type EngineBundleLodSetRef = {
+  /**
+   * LOD fragment manifest version (`LOD_MANIFEST_VERSION` at write time).
+   */
+  manifest_version: number;
+  /**
+   * Bundle-relative fragment file name (never a path).
+   */
+  name: string;
+  /**
+   * Lowercase hex SHA-256 of the fragment bytes.
+   */
+  sha256: string;
+};
+export type EngineBundleProvenance = {
+  /**
+   * Lowercase hex SHA-256 of the source asset, when the producer can
+   * attest it; omitted when unknown (never a zero digest).
+   */
+  source_sha256?: string | null;
+  /**
+   * Ordered tool chain, each entry `<tool>:<version>`.
+   */
+  toolchain: Array<string>;
+};
+export type EngineBundleAnimationReadiness = "static" | "rigged" | "animated";
 export type EngineBundleManifest = {
   /**
    * Manifest schema version ([`ENGINE_BUNDLE_SCHEMA_VERSION`]).
@@ -5333,6 +5374,35 @@ export type EngineBundleManifest = {
    * `"honkbox-synthetic:1"` for test fixtures).
    */
   producer: string;
+  /**
+   * Unit system of the geometry (`origin` offsets and LOD levels are in
+   * it). Omitted when the producer did not record it: absent means
+   * unknown, not zero and not an implied unit. An importer MAY choose a
+   * fallback (glTF's default is metres) but the manifest does not imply
+   * one.
+   */
+  units?: string | null;
+  /**
+   * Up axis the geometry was authored against; omitted when unrecorded.
+   */
+  up_axis?: EngineBundleUpAxis | null;
+  /**
+   * Import-time origin offset; omitted when no offset is recorded (never
+   * an implicit zero triple).
+   */
+  origin?: EngineBundleOrigin | null;
+  /**
+   * The LOD fragment shipped beside the manifest, if any.
+   */
+  lod_set?: EngineBundleLodSetRef | null;
+  /**
+   * Source-asset provenance, if the producer recorded it.
+   */
+  provenance?: EngineBundleProvenance | null;
+  /**
+   * Animation readiness, if the producer assessed it.
+   */
+  animation_readiness?: EngineBundleAnimationReadiness | null;
 };
 export type EngineBundleReport = {
   /**
@@ -5344,7 +5414,7 @@ export type EngineBundleReport = {
    */
   profile: EngineBundleProfile;
   /**
-   * Files re-hashed from disk (GLB + textures + splats).
+   * Files re-hashed from disk (GLB + textures + splats + LOD fragment).
    */
   files_checked: bigint;
 };

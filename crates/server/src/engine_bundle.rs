@@ -16,7 +16,8 @@
 //! `.part` + fsync + rename contract (manifest last) without depending on it.
 
 use honkbox_api_types::{
-    ENGINE_BUNDLE_SCHEMA_VERSION, EngineBundleManifest, EngineBundleProfile, EngineBundleReport,
+    ENGINE_BUNDLE_SCHEMA_VERSION, EngineBundleAnimationReadiness, EngineBundleManifest,
+    EngineBundleProfile, EngineBundleReport,
 };
 use sha2::{Digest as _, Sha256};
 use std::{
@@ -70,6 +71,9 @@ pub enum BundleError {
     MissingFile(String),
     /// A listed file's bytes do not match its recorded SHA-256.
     ChecksumMismatch(String),
+    /// Optional metadata ([`EngineBundleManifest::units`] and friends) that
+    /// is present but unusable.
+    Metadata(String),
 }
 
 impl fmt::Display for BundleError {
@@ -97,6 +101,7 @@ impl fmt::Display for BundleError {
             Self::ChecksumMismatch(name) => {
                 write!(f, "bundle file {name:?} does not match its recorded sha256")
             }
+            Self::Metadata(detail) => write!(f, "bundle metadata invalid: {detail}"),
         }
     }
 }
@@ -113,6 +118,14 @@ fn sha256_hex(bytes: &[u8]) -> String {
         out.push(HEX[usize::from(byte & 0x0f)] as char);
     }
     out
+}
+
+/// `true` for a 64-character lowercase hex digest.
+fn is_sha256_hex(hash: &str) -> bool {
+    hash.len() == 64
+        && hash
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
 }
 
 /// Bundle-relative names are flat file names: nonempty, never the manifest
@@ -149,7 +162,81 @@ fn listed_sha<'a>(manifest: &'a EngineBundleManifest, name: &str) -> Option<&'a 
     if let Some(splat) = manifest.splats.iter().find(|entry| entry.name == name) {
         return Some(splat.sha256.as_str());
     }
+    if let Some(lod) = &manifest.lod_set
+        && lod.name == name
+    {
+        return Some(lod.sha256.as_str());
+    }
     None
+}
+
+/// Validate the optional metadata block: every present field must carry a
+/// usable value (never an empty token or a malformed digest), and claims the
+/// manifest can contradict itself on are refused. Absent fields are unknown,
+/// not zero: an old manifest verifies unchanged.
+fn validate_metadata(manifest: &EngineBundleManifest) -> Result<(), BundleError> {
+    if let Some(units) = &manifest.units
+        && units.trim().is_empty()
+    {
+        return Err(BundleError::Metadata("units is empty".to_owned()));
+    }
+    if let Some(origin) = &manifest.origin
+        && !(origin.x.is_finite() && origin.y.is_finite() && origin.z.is_finite())
+    {
+        return Err(BundleError::Metadata(format!(
+            "origin ({}, {}, {}) is not finite",
+            origin.x, origin.y, origin.z
+        )));
+    }
+    if let Some(lod) = &manifest.lod_set {
+        check_name(&lod.name)?;
+        if lod.manifest_version == 0 {
+            return Err(BundleError::Metadata(
+                "lod_set manifest_version is 0".to_owned(),
+            ));
+        }
+        if !is_sha256_hex(&lod.sha256) {
+            return Err(BundleError::Metadata(format!(
+                "lod_set sha256 {:?} is not 64 lowercase hex digits",
+                lod.sha256
+            )));
+        }
+    }
+    if let Some(provenance) = &manifest.provenance {
+        if provenance.source_sha256.is_none() && provenance.toolchain.is_empty() {
+            return Err(BundleError::Metadata(
+                "provenance records neither a source digest nor a toolchain".to_owned(),
+            ));
+        }
+        if let Some(source) = &provenance.source_sha256
+            && !is_sha256_hex(source)
+        {
+            return Err(BundleError::Metadata(format!(
+                "provenance source_sha256 {source:?} is not 64 lowercase hex digits"
+            )));
+        }
+        if provenance
+            .toolchain
+            .iter()
+            .any(|entry| entry.trim().is_empty())
+        {
+            return Err(BundleError::Metadata(
+                "provenance toolchain holds an empty entry".to_owned(),
+            ));
+        }
+    }
+    if manifest.animation_readiness == Some(EngineBundleAnimationReadiness::Static)
+        && manifest
+            .glb
+            .extensions
+            .iter()
+            .any(|extension| extension == "KHR_animation_pointer")
+    {
+        return Err(BundleError::Metadata(
+            "animation_readiness is static but the glb uses KHR_animation_pointer".to_owned(),
+        ));
+    }
+    Ok(())
 }
 
 /// Write one bundle: hash every supplied file against the manifest listing,
@@ -160,6 +247,7 @@ pub fn write_bundle(
     manifest: &EngineBundleManifest,
     files: &[(&str, &[u8])],
 ) -> Result<(), BundleError> {
+    validate_metadata(manifest)?;
     for (name, bytes) in files {
         check_name(name)?;
         let Some(want) = listed_sha(manifest, name) else {
@@ -175,6 +263,7 @@ pub fn write_bundle(
     for name in std::iter::once(manifest.glb.name.as_str())
         .chain(manifest.textures.iter().map(|entry| entry.name.as_str()))
         .chain(manifest.splats.iter().map(|entry| entry.name.as_str()))
+        .chain(manifest.lod_set.iter().map(|lod| lod.name.as_str()))
     {
         if !files.iter().any(|(supplied, _)| *supplied == name) {
             missing = Some(name.to_owned());
@@ -236,13 +325,37 @@ fn gate_glb(bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+/// `extensionsUsed` of the GLB's first (JSON) chunk. `gate_glb` has already
+/// validated the header and chunk table, so the slice is in bounds.
+fn glb_extensions(bytes: &[u8]) -> Result<Vec<String>, String> {
+    let chunk_len = u32::from_le_bytes(bytes[12..16].try_into().expect("4 chunk bytes"));
+    let end = 20usize.saturating_add(usize::try_from(chunk_len).unwrap_or(usize::MAX));
+    let value: serde_json::Value = serde_json::from_slice(&bytes[20..end])
+        .map_err(|err| format!("the glb json chunk is not json: {err}"))?;
+    let Some(entries) = value.get("extensionsUsed") else {
+        return Ok(Vec::new());
+    };
+    let array = entries
+        .as_array()
+        .ok_or_else(|| "the glb extensionsUsed is not an array".to_owned())?;
+    array
+        .iter()
+        .map(|entry| {
+            entry
+                .as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| "the glb extensionsUsed holds a non-string".to_owned())
+        })
+        .collect()
+}
+
 /// Read one listed file or name the absence.
 fn read_listed(dir: &Path, name: &str) -> Result<Vec<u8>, BundleError> {
     std::fs::read(dir.join(name)).map_err(|_| BundleError::MissingFile(name.to_owned()))
 }
 
 /// Verify one bundle directory against its `manifest.json`: schema, the
-/// per-profile extension allowlist (Bevy denies compression/animation
+/// optional metadata block, the per-profile extension allowlist (Bevy denies compression/animation
 /// extensions and every splat), the GLB header gate, and a SHA-256 re-hash
 /// of every listed file.
 pub fn verify_bundle(dir: &Path) -> Result<EngineBundleReport, BundleError> {
@@ -256,6 +369,7 @@ pub fn verify_bundle(dir: &Path) -> Result<EngineBundleReport, BundleError> {
             got: manifest.schema_version,
         });
     }
+    validate_metadata(&manifest)?;
     if manifest.profile == EngineBundleProfile::Bevy {
         for extension in &manifest.glb.extensions {
             if BEVY_DENIED_EXTENSIONS.contains(&extension.as_str()) {
@@ -275,6 +389,17 @@ pub fn verify_bundle(dir: &Path) -> Result<EngineBundleReport, BundleError> {
         return Err(BundleError::ChecksumMismatch(manifest.glb.name.clone()));
     }
     gate_glb(&glb_bytes).map_err(BundleError::Glb)?;
+    if manifest.animation_readiness == Some(EngineBundleAnimationReadiness::Static) {
+        let extensions = glb_extensions(&glb_bytes).map_err(BundleError::Glb)?;
+        if extensions
+            .iter()
+            .any(|extension| extension == "KHR_animation_pointer")
+        {
+            return Err(BundleError::Metadata(
+                "animation_readiness is static but the glb uses KHR_animation_pointer".to_owned(),
+            ));
+        }
+    }
     checked += 1;
     for texture in &manifest.textures {
         let bytes = read_listed(dir, texture.name.as_str())?;
@@ -287,6 +412,13 @@ pub fn verify_bundle(dir: &Path) -> Result<EngineBundleReport, BundleError> {
         let bytes = read_listed(dir, splat.name.as_str())?;
         if sha256_hex(&bytes) != splat.sha256 {
             return Err(BundleError::ChecksumMismatch(splat.name.clone()));
+        }
+        checked += 1;
+    }
+    if let Some(lod) = &manifest.lod_set {
+        let bytes = read_listed(dir, lod.name.as_str())?;
+        if sha256_hex(&bytes) != lod.sha256 {
+            return Err(BundleError::ChecksumMismatch(lod.name.clone()));
         }
         checked += 1;
     }
@@ -373,6 +505,12 @@ mod tests {
             splats: Vec::new(),
             honkbox_version: "test".to_owned(),
             producer: "honkbox-synthetic:1".to_owned(),
+            units: None,
+            up_axis: None,
+            origin: None,
+            lod_set: None,
+            provenance: None,
+            animation_readiness: None,
         };
         (manifest, glb, albedo)
     }
