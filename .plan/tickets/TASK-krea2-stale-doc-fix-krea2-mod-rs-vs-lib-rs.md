@@ -5,7 +5,7 @@
 
 <!-- markdownlint-disable MD013 MD034 MD037 MD050 -->
 
-**Status:** Not Started
+**Status:** done
 **Priority:** low
 **Effort:** Medium
 **Caveats:** TOCTOU, security, authorization, parallelism, lock/unlock lifecycle, partial failure, rollback, stale state, data races, idempotency, observability
@@ -23,3 +23,5 @@ Fix one stale doc comment: crates/ash-backend/src/krea2/mod.rs:1-4 claims no mod
 - [ ] Implementation complete
 - [ ] Tests passing
 - [ ] Documentation updated
+
+Superseded by TASK-ash-krea2-module-doc-correction (duplicate; kept ticket owns the work).

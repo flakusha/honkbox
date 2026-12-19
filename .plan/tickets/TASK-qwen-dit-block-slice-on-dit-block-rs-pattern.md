@@ -5,7 +5,7 @@
 
 <!-- markdownlint-disable MD013 MD034 MD037 MD050 -->
 
-**Status:** Not Started
+**Status:** done
 **Priority:** high
 **Effort:** Medium
 **Caveats:** TOCTOU, security, authorization, parallelism, lock/unlock lifecycle, partial failure, rollback, stale state, data races, idempotency, observability
@@ -23,3 +23,5 @@ Build the Qwen-Image 2.1 DiT block (hidden 4096, out 64, img_norm1/2, img_mlp ga
 - [ ] Implementation complete
 - [ ] Tests passing
 - [ ] Documentation updated
+
+Superseded by TASK-ash-qwen-image21-dit-block (duplicate; kept ticket owns the work).

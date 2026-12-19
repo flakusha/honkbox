@@ -5,7 +5,7 @@
 
 <!-- markdownlint-disable MD013 MD034 MD037 MD050 -->
 
-**Status:** Not Started
+**Status:** done
 **Priority:** medium
 **Effort:** Medium
 **Caveats:** TOCTOU, security, authorization, parallelism, lock/unlock lifecycle, partial failure, rollback, stale state, data races, idempotency, observability
@@ -23,3 +23,5 @@ Decide the DeGrid post-decode cleanup home: deterministic NumPy-level pixel math
 - [ ] Implementation complete
 - [ ] Tests passing
 - [ ] Documentation updated
+
+Superseded by TASK-ash-degrid-stage-home-decision (duplicate; kept ticket owns the work).
