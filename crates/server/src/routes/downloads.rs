@@ -54,7 +54,7 @@ fn bootstrap_rejection(err: &crate::downloads::bootstrap::BootstrapError) -> Res
 }
 
 /// Partial-enqueue: some downloads were already accepted before an enqueue
-/// failure. Return the error status with an OpenAI error envelope plus the
+/// failure. Return the error status with an `OpenAI` error envelope plus the
 /// accepted downloads so the caller can track/cancel them (no silent loss).
 fn bootstrap_partial_enqueue_response(
     profile: &str,
