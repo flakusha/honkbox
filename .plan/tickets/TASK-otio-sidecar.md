@@ -94,3 +94,53 @@ Gates (worktree `feat/dev-items-6-2026-12-18`, `CARGO_TARGET_DIR=/tmp/cargo-honk
   ENVIRONMENT, not code: concurrent `/tmp/cargo-honkbox` target-dir cleanup
   made rustc fail to create object files ("No such file or directory"); the
   narrower targets above pass.
+
+## Verified (2026-12-19)
+
+Closeout lane `wave5-closeout-2026-12-19` (dev checkout, master `c9a8da0b`). Gates run from the repo root; cargo with `CARGO_TARGET_DIR=/tmp/honkbox/cargo` and `--locked`.
+
+| Gate | Command | Exit | Result |
+|---|---|---|---|
+| V | `bun scripts/vendor-patches.ts sync` | 0 | `patches already applied (12), applied now (0), deferred now (0), total 12` |
+| F | `CARGO_TARGET_DIR=/tmp/honkbox/cargo cargo fmt --all -- --check` | 0 | clean |
+| C | `CARGO_TARGET_DIR=/tmp/honkbox/cargo cargo test --locked -p honkbox-server --test otio_sidecar --test video_frames` | 0 | `327 passed; 0 failed` across 2 suites |
+| C1 | `CARGO_TARGET_DIR=/tmp/honkbox/cargo cargo test --locked -p honkbox-server --test otio_sidecar` | 0 | `6 passed; 0 failed` |
+| C2 | `CARGO_TARGET_DIR=/tmp/honkbox/cargo cargo test --locked -p honkbox-server --test video_frames` | 0 | `321 passed; 0 failed` |
+| P | `bun run plan:index:validate` | 0 | `ok: validated 34 epics and 553 tickets` |
+| E | `bun run docs:check` | 0 | `docs:check: 31 files, links ok` |
+
+Note: the wave5 record cited 7 `otio_sidecar` tests; current master has 6 `#[test]` functions in that file and all 6 pass. `video_frames` remains 321 passed.
+
+Code evidence corrected on master `c9a8da0b`:
+- `crates/server/src/jobs.rs:39-42` module registration: `#[path = "timeline_otio.rs"]` + `pub(crate) mod timeline_otio;`
+- `crates/server/src/timeline_otio.rs:109` `timeline_otio_json`, `:181-196` `frame_sequence_timeline` (one clip per frame, `:189` `name: format!("frame-{index:02}")`, `:190` relative `media_path`, `:191-192` start/count)
+- `crates/server/src/jobs/video_frames.rs:67` `OTIO_SIDECAR_NAME = "timeline.otio"`, `:245-254` `bundle_sidecars` computes both sidecar byte buffers, `:292-293` writes `FRAME_SIDECAR_NAME` (`timeline.json`) then `OTIO_SIDECAR_NAME` (`timeline.otio`) after frames. Actual write order on master is frames -> `timeline.json` -> `timeline.otio` (the earlier Outcome text saying `timeline.json` last is inaccurate; the later wiring-slice Outcome matches the code).
+- `crates/server/tests/otio_sidecar.rs:47` byte-identical bundles, `:76` order/paths/rate/duration, `:109` nested paths + multi-frame durations, `:158` non-relative rejection, `:174` malformed rejection, `:212` frame-sequence bundle mapping.
+
+Scoped gates are green and the acceptance behavior (OTIO sidecar with clip order, relative paths, frame rate, duration, byte-identical across identical bundles) is proven by C/C1/C2; Status moves to `done` with the wider gates below recorded as owed.
+
+## Owed gates (2026-12-19)
+
+Not run in this light-gate lane:
+- `bun run test:server`
+- full `cargo test --locked -p honkbox-server`
+- `bun run check`, `bun run codegen:check`, `bun run ci`, workspace clippy/rustdoc gates
+- the `#[ignore]` live `video` feature bundle test
+- `bunx markdownlint-cli2` on touched docs/ticket
+
+## Correction (2026-12-19)
+
+The 2026-12-19 `done` flip above is RETRACTED; Status returns to `in-progress`.
+
+Reason: the ticket Verification line at `:8` names `bun run test:server` and `cargo test --locked -p honkbox-server`; neither was run by this lane (see Owed gates above), and the existing text at `:69-72` says Status stays in-progress until the ticket Verification gates run.
+
+Scoped gates that DID pass in this lane (verbatim from `## Verified (2026-12-19)` above):
+- `bun scripts/vendor-patches.ts sync` -> exit 0: `patches already applied (12), applied now (0), deferred now (0), total 12`
+- `CARGO_TARGET_DIR=/tmp/honkbox/cargo cargo fmt --all -- --check` -> exit 0: clean
+- `CARGO_TARGET_DIR=/tmp/honkbox/cargo cargo test --locked -p honkbox-server --test otio_sidecar --test video_frames` -> exit 0: `327 passed; 0 failed` across 2 suites
+- `CARGO_TARGET_DIR=/tmp/honkbox/cargo cargo test --locked -p honkbox-server --test otio_sidecar` -> exit 0: `6 passed; 0 failed`
+- `CARGO_TARGET_DIR=/tmp/honkbox/cargo cargo test --locked -p honkbox-server --test video_frames` -> exit 0: `321 passed; 0 failed`
+- `bun run plan:index:validate` -> exit 0: `ok: validated 34 epics and 553 tickets`
+- `bun run docs:check` -> exit 0: `docs:check: 31 files, links ok`
+
+Status returns to `done` once those named Verification commands (`bun run test:server` and full `cargo test --locked -p honkbox-server`) are green.

@@ -89,3 +89,50 @@ Known risks / gaps:
 - `packages/web-ui/src/gen/` untouched (codegen owed at finalization).
 
 git issue: 69b1c1a
+
+## Verified (2026-12-19) — scoped gates, dev checkout
+
+Status stays `in-progress`: the ticket Verification commands `bun run codegen:check` and
+`bun run check` (plus finalization commands `cargo clippy --workspace --all-targets -- -D warnings`,
+`cargo test --locked -p honkbox-server --test capabilities`, and the broad
+`cargo test --locked -p honkbox-server`) are outside light-gate scope and were not run.
+The scoped residency and `voice_admission` suites are green; this ticket has no acceptance
+checkboxes, and the header Acceptance statements are covered by the passing tests below.
+
+| Gate | Exit | Result |
+|---|---:|---|
+| `bun scripts/vendor-patches.ts sync` | 0 | 4 crate patches + 12 repo patches already applied (0 applied now, 0 deferred) |
+| `CARGO_TARGET_DIR=/tmp/honkbox/cargo cargo fmt --all -- --check` | 0 | clean |
+| `CARGO_TARGET_DIR=/tmp/honkbox/cargo cargo test --locked -p honkbox-residency` | 0 | lib 77 passed; 0 failed; 0 ignored (includes `multi_lease::tests::joint_busy_and_oversized_commit_nothing`, `joint_gpu_grant_never_double_books_a_device`, `joint_grant_holds_every_member_and_releases_all_on_drop`); `lease_fuzz` 2 passed; 0 failed; doc-tests 0 |
+| `CARGO_TARGET_DIR=/tmp/honkbox/cargo cargo test --locked -p honkbox-server --test audio_contention --test voice_admission` | 0 | `audio_contention` 683 passed; 0 failed; 1 ignored; `voice_admission` 688 passed; 0 failed; 1 ignored (all 7 voice tests passed) |
+| `CARGO_TARGET_DIR=/tmp/honkbox/cargo cargo test --locked -p honkbox-server --bin honkbox metrics` | 0 | 16 passed; 0 failed; 0 ignored; 756 filtered out |
+| `bun run plan:index:validate` | 0 | validated 34 epics and 553 tickets |
+| `bun run docs:check` | 0 | 31 files, links ok |
+
+Corrected/confirmed file:line evidence on current master:
+
+- `crates/residency/src/multi_lease.rs:119` `Ledger::try_acquire_joint`, `:181`
+  `Ledger::join_leases`, `:176` returns `MultiLease`; re-exported at
+  `crates/residency/src/lib.rs:56` (`pub use multi_lease::{JointError, Member, MultiLease};`).
+  The earlier scope citation `crates/residency/src/lib.rs:185-188` is `Demand::with_affinity`
+  (generic demand builder, not voice admission); the queued path entry point is
+  `enqueue_with_demand` at `crates/residency/src/lib.rs:997`.
+- `crates/server/src/routes/voice_admission.rs:38` `VoiceProfile` (DEFAULT at `:53-74`,
+  members `:77-92`), `:193` `voice_holds`, `:211` `VoiceLease` (Drop `:241-248`),
+  `:253` `acquire_voice`, `:259` `ledger.try_acquire_joint(&members)`, `:297-302`
+  `wait_in_queue` (enqueue `:334`, poll `:354`, `join_leases` `:368`, cancel `:370-372`,
+  queue-wait timeout `:373-377`).
+- `/v1/memory` exposure: `crates/server/src/routes/runtime.rs:335`
+  (`voice_holds: super::voice_admission::voice_holds()`), DTO
+  `crates/api-types/src/api/runtime.rs:194,197,199`.
+- Tests: `crates/server/tests/voice_admission.rs` first test starts at `:116` (`#[test]`) /
+  `:117` (`one_decision_acquires_the_whole_triple_before_any_frame`); the assertion at `:199`
+  (`refusal.reason(), "voice_admission_busy"`) is inside the test starting at `:186` (`#[test]`) /
+  `:187` (`contention_with_no_wait_is_a_bounded_429_that_queues_nothing`). Full test set at
+  `:117,148,187,216,239,274,295` (7 tests). In-module `multi_lease.rs` tests are in
+  `crates/residency/src/multi_lease.rs:196-310`.
+
+Disclosed gates NOT run this lane: `bun run codegen:check`, `bun run check`,
+`cargo clippy --workspace --all-targets -- -D warnings`,
+`cargo test --locked -p honkbox-server --test capabilities`, full
+`cargo test --locked -p honkbox-server` (all outside light-gate scope / owed by finalization).

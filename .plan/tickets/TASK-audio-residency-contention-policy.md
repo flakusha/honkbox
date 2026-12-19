@@ -89,3 +89,46 @@ Status stays `in-progress`: only the full ticket Verification server suite remai
 ## Owed gates (2026-12-19)
 
 - `cargo test --locked -p honkbox-server`
+
+## Verified (2026-12-19) — scoped closeout gates, dev checkout
+
+Status stays `in-progress`: the only open item is the full ticket Verification command
+`cargo test --locked -p honkbox-server`, which is outside light-gate scope and was not run.
+All three acceptance boxes are ticked and proven by the scoped gates below.
+
+| Gate | Exit | Result |
+|---|---:|---|
+| `bun scripts/vendor-patches.ts sync` | 0 | 4 crate patches + 12 repo patches already applied (0 applied now, 0 deferred) |
+| `CARGO_TARGET_DIR=/tmp/honkbox/cargo cargo fmt --all -- --check` | 0 | clean |
+| `CARGO_TARGET_DIR=/tmp/honkbox/cargo cargo test --locked -p honkbox-residency` | 0 | lib 77 passed; 0 failed; 0 ignored; `lease_fuzz` 2 passed; 0 failed; doc-tests 0 |
+| `CARGO_TARGET_DIR=/tmp/honkbox/cargo cargo test --locked -p honkbox-server --test audio_contention --test voice_admission` | 0 | `audio_contention` 683 passed; 0 failed; 1 ignored; `voice_admission` 688 passed; 0 failed; 1 ignored (both named tests passed) |
+| `CARGO_TARGET_DIR=/tmp/honkbox/cargo cargo test --locked -p honkbox-server --bin honkbox metrics` | 0 | 16 passed; 0 failed; 0 ignored; 756 filtered out |
+| `bun run plan:index:validate` | 0 | validated 34 epics and 553 tickets |
+| `bun run docs:check` | 0 | 31 files, links ok |
+
+Corrected/confirmed file:line evidence on current master:
+
+- `crates/residency/src/audio_contention.rs:87` (`AudioContentionPolicy`), `:163`
+  (`exposition`), `:215` `stt_and_tts_queue_behind_active_llm_lease_in_fifo_order`, `:269`
+  `llm_queues_behind_active_audio_lease_and_exposes_metrics`; re-exported at
+  `crates/residency/src/lib.rs:47-50`.
+- `crates/server/src/metrics.rs:753` `AUDIO_WAIT_ROUTES`, `:771` `note_audio_admission_wait`,
+  `:781` `push_audio_wait_family`, `:1168` call inside `exposition()`.
+- Wait-recording call sites: `crates/server/src/routes/audio_transcriptions.rs:159,301,526`
+  (admission at `:157,:299,:524`) and `crates/server/src/routes/audio_speech.rs:144`
+  (the stale `:141,282,506` refs in the earlier Read-verified block remain superseded).
+- Tests: `crates/server/tests/audio_contention.rs:338` `speech_admission_wait_is_route_labeled`,
+  `:375` `contended_speech_queues_then_extra_request_gets_gpu_slot_busy`;
+  `crates/server/src/metrics/tests.rs:367-368,637,727`.
+- `AudioContentionPolicy::exposition()` is NOT mounted in `/metrics` and has no production
+  caller: only the definition (`audio_contention.rs:163`) and its in-module test calls
+  (`:281,:294`); `/metrics` mounts `metrics::exposition()` + `downloads::exposition()` +
+  `Ledger::exposition()` (`crates/server/src/routes/health.rs:117-119`). `Ledger::exposition`
+  (`crates/residency/src/lib.rs:1510`) is a separate renderer. This matches the Outcome statement.
+
+Disclosed gates NOT run this lane: full `cargo test --locked -p honkbox-server` (owed above);
+`cargo test --locked -p honkbox-audio-worker` (ticket Verification; recorded green 39p at
+`.tmp/intercom/FIXED-wave4-2026-12-18.md:34`, not rerun); `cargo clippy -p honkbox-server
+--all-targets -- -D warnings`, `bun run lint:rs`, `bun run check`, `bun run codegen:check`
+(out of light-gate scope; clippy/lint:rs recorded green on wave4 tip at
+`.tmp/intercom/FIXED-wave4-land-2026-12-18.md:33-34`).

@@ -77,3 +77,54 @@ Known risks / gaps:
 - `packages/web-ui/src/gen/` untouched (codegen owed at finalization).
 
 git issue: 2241053
+
+## Verified (2026-12-19)
+
+Closeout lane `wave5-closeout-2026-12-19` (dev checkout, master `c9a8da0b`). Gates run from the repo root; cargo with `CARGO_TARGET_DIR=/tmp/honkbox/cargo` and `--locked`.
+
+| Gate | Command | Exit | Result |
+|---|---|---|---|
+| V | `bun scripts/vendor-patches.ts sync` | 0 | `patches already applied (12), applied now (0), deferred now (0), total 12` |
+| F | `CARGO_TARGET_DIR=/tmp/honkbox/cargo cargo fmt --all -- --check` | 0 | clean |
+| D | `CARGO_TARGET_DIR=/tmp/honkbox/cargo cargo test --locked -p honkbox-server --test voice_barge_in --test realtime_envelopes` | 0 | `693 passed; 1 ignored` across 2 suites (0 failed) |
+| D1 | `CARGO_TARGET_DIR=/tmp/honkbox/cargo cargo test --locked -p honkbox-server --test voice_barge_in` | 0 | `8 passed; 0 failed` |
+| D2 | `CARGO_TARGET_DIR=/tmp/honkbox/cargo cargo test --locked -p honkbox-server --test realtime_envelopes` | 0 | `685 passed; 1 ignored; 0 failed` |
+| P | `bun run plan:index:validate` | 0 | `ok: validated 34 epics and 553 tickets` |
+| E | `bun run docs:check` | 0 | `docs:check: 31 files, links ok` |
+
+Verification-target substitution (explicit, Verification line above unchanged): the ticket Verification names `cargo test --locked -p honkbox-server --test realtime_events`, but `crates/server/tests/realtime_events.rs` does NOT exist on master `c9a8da0b` (the file is absent, as the Known risks section already noted). The existing `crates/server/tests/realtime_envelopes.rs` target was run instead and is recorded as D/D2 above; `--test realtime_events` cannot be run until such a target exists.
+
+Counts note: the wave5 record cited 10 `voice_barge_in` tests; current master has 8 `#[test]` functions in `crates/server/tests/voice_barge_in.rs` (matching the Outcome "8 tests") and all 8 pass.
+
+Code evidence corrected on master `c9a8da0b`:
+- `crates/server/src/voice_barge_in.rs:220-255` `VoiceTurn::on_user_speech` (the previous `:220-231` range stops at the decision branches; the method ends at `:255`). Decision/backchannel at `:227-244`, decision event emit at `:245`, TTS/LLM stage token mark + named `stage_cancelled` emits at `:246-253`; STT prefix/token untouched.
+- `crates/server/tests/voice_barge_in.rs:253` `played_audio_timestamps_are_published_for_consumer_aec`, `:268-269` wire `event == "played_audio"` and `aec_required == true`; sustained speech / backchannel / stage-cancel tests at `:88`, `:140`, `:178`, `:196`, `:213`, `:231`, `:279`.
+
+Scoped gates are green and the acceptance behavior (cancel TTS+LLM, keep STT prefix, ignore short blip, publish played-audio timestamps with `aec_required`, named per-stage cancels, no whole-job kill) is proven by D/D1; Status moves to `done` with the wider gates below recorded as owed.
+
+## Owed gates (2026-12-19)
+
+Not run in this light-gate lane:
+- `bun run codegen:check` and `bun run codegen` (generated `packages/web-ui/src/gen/` untouched)
+- `bun run check` (includes workspace clippy)
+- `cargo clippy --workspace --all-targets -- -D warnings`
+- `bun run test:server`, `bun run ci`, full `cargo test --locked -p honkbox-server`
+- `bunx markdownlint-cli2` on touched docs/ticket
+- `cargo test --locked -p honkbox-server --test realtime_events` — unavailable target; substituted by `--test realtime_envelopes` above
+
+## Correction (2026-12-19)
+
+The 2026-12-19 `done` flip above is RETRACTED; Status returns to `in-progress`.
+
+Reason: the ticket Verification line at `:11-13` names `cargo test --locked -p honkbox-server --test voice_barge_in`, `cargo test --locked -p honkbox-server --test realtime_events`, `bun run codegen:check`, and `bun run check`; `bun run codegen:check` and `bun run check` were NOT run by this lane (see Owed gates above). The `realtime_events` target is absent on master and its substitution by `--test realtime_envelopes` is recorded unchanged at `:95`; the Verification line itself is unchanged.
+
+Scoped gates that DID pass in this lane (verbatim from `## Verified (2026-12-19)` above):
+- `bun scripts/vendor-patches.ts sync` -> exit 0: `patches already applied (12), applied now (0), deferred now (0), total 12`
+- `CARGO_TARGET_DIR=/tmp/honkbox/cargo cargo fmt --all -- --check` -> exit 0: clean
+- `CARGO_TARGET_DIR=/tmp/honkbox/cargo cargo test --locked -p honkbox-server --test voice_barge_in --test realtime_envelopes` -> exit 0: `693 passed; 1 ignored` across 2 suites (0 failed)
+- `CARGO_TARGET_DIR=/tmp/honkbox/cargo cargo test --locked -p honkbox-server --test voice_barge_in` -> exit 0: `8 passed; 0 failed`
+- `CARGO_TARGET_DIR=/tmp/honkbox/cargo cargo test --locked -p honkbox-server --test realtime_envelopes` -> exit 0: `685 passed; 1 ignored; 0 failed`
+- `bun run plan:index:validate` -> exit 0: `ok: validated 34 epics and 553 tickets`
+- `bun run docs:check` -> exit 0: `docs:check: 31 files, links ok`
+
+Status returns to `done` once those named Verification commands (`bun run codegen:check` and `bun run check`, plus the `voice_barge_in` / substituted `realtime_envelopes` target gates already green) are green.

@@ -1,6 +1,6 @@
 # TASK: Perplexity / KLD scoreboard CLI for quant validation
 
-Status: in-progress
+Status: done
 Priority: P2
 Epic: epic-llm-expansion
 Owner: decision-lane
@@ -50,3 +50,29 @@ The implementation surface exists on master e542a176 (`crates/server/src/perplex
 - The `bunx markdownlint-cli2` doc gate was not run here (uncertain offline availability).
 
 Status therefore stays `in-progress`; only an executed test run can close it.
+
+## Verified (2026-12-19)
+
+Closeout lane `wave5-closeout-2026-12-19` (dev checkout, master `c9a8da0b`). Gates run from the repo root; cargo with `CARGO_TARGET_DIR=/tmp/honkbox/cargo` and `--locked`.
+
+| Gate | Command | Exit | Result |
+|---|---|---|---|
+| V | `bun scripts/vendor-patches.ts sync` | 0 | `patches already applied (12), applied now (0), deferred now (0), total 12` |
+| F | `CARGO_TARGET_DIR=/tmp/honkbox/cargo cargo fmt --all -- --check` | 0 | clean |
+| B | `CARGO_TARGET_DIR=/tmp/honkbox/cargo cargo test --locked -p honkbox-server --bin honkbox perplexity` | 0 | `12 passed; 2 ignored; 758 filtered out` (1 suite; 0 failed) |
+| P | `bun run plan:index:validate` | 0 | `ok: validated 34 epics and 553 tickets` |
+| E | `bun run docs:check` | 0 | `docs:check: 31 files, links ok` |
+
+Gate B closes the previously unverified fixture test: the `perplexity` filter runs the `perplexity::tests` module (`tiny_fixture_scores_match_hand_computation`, `single_step_has_zero_spread`, `row_encodes_single_line_jsonl`, `dumps_pair_into_fixture_lines`, and the named-error cases) with 0 failed; the 2 ignored are the live/slow cases. Note: the wave5 record cited 14 passed; current master has 12 passed + 2 ignored under the same filter.
+
+Code evidence corrected on master `c9a8da0b`:
+- `crates/server/src/main.rs:32` `mod perplexity;`, `:138` `Perplexity(llama_cli::PerplexityArgs),`, `:589` `Command::Perplexity(args) => or_exit(llama_cli::perplexity(args)),`
+- `crates/server/src/perplexity.rs:187-218` `ScoreboardRow` (full upstream stat set), `:220-239` `to_jsonl` single-line JSONL, `:371-396` `print_row` stdout + append to scoreboard file. The previous reference to `:76-90` is `softmax` (`:72-87`), not the scoreboard emitter.
+- Acceptance boxes `:21-23` were already ticked; fixture gate B is now executed green, so Status moves to `done`.
+
+## Owed gates (2026-12-19)
+
+Not run in this light-gate lane:
+- `bunx markdownlint-cli2` on touched docs/ticket (not run; offline availability unconfirmed)
+- `bun run test:server`, `bun run check`, `bun run codegen:check`, `bun run ci`
+- full `cargo test --locked -p honkbox-server` and workspace clippy/rustdoc gates
