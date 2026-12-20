@@ -147,3 +147,40 @@ corpus that does not exist (`TASK-fixture-license-allowlist` and the deferred co
   `cargo test --locked -p honkbox-server --test geometry_screen_wire`,
   `--test geometry_screener`, `cargo clippy --locked -p honkbox-server --all-targets --
   -D warnings`, `cargo fmt --all -- --check`, `bun run plan:index:validate`.
+
+### CORRECTION 2026-12-20 (land job `w15-land`): gates RUN and GREEN — the "GATES NOT RUN" statement above is superseded
+
+Context: branch re-anchored onto the landed PLY reader/writer by merging
+`feat/wave15-ply-2026-12-20` (tip `7f46c4a9`, = master `fb20b321` + wave15 PLY
+commits) into this branch; merge commit `097a5c6d` (conflict resolutions:
+`ply.rs` takes A's bounded reader/writer and appends `screen_ply` after the
+bounded decode, `validate_ply` widened to return
+`(Option<u32>, Option<serde_json::Value>)`; `downloads/bootstrap.rs` takes the
+master/A side of the `ERROR_CODE_MIXED_REQUEST` doc dedup;
+`TASK-safety-audit-trail.md` keeps this branch's richer verified status).
+Branch remains stacked on `feat/wave14-2026-12-19` @ `8008bbdf` + wave14's
+other commits + A; NOT merged to master.
+
+| Gate (all `--locked`, `CARGO_TARGET_DIR=/tmp/honkbox/cargo`, tip `01733cf7`) | Exit | Result |
+|---|---|---|
+| `cargo test -p honkbox-server --test model_formats` | 0 | all passed |
+| `cargo test -p honkbox-server --bin honkbox model_formats` | 0 | all passed (incl. `model_formats::ply::tests`) |
+| `cargo test -p honkbox-server --test geometry_screen_wire` | 0 | both wire tests pass |
+| `cargo test -p honkbox-server --test geometry_screener` | 0 | untouched module stays green |
+| `cargo clippy -p honkbox-server --all-targets -- -D warnings` | 0 | clean after `01733cf7` |
+| `cargo fmt --all -- --check` | 0 | clean |
+| `bun run plan:index:validate` | 0 | valid |
+
+Fixes committed for the green run (`01733cf7`):
+- `ply_payload.rs` — doc backticks, `malformed(&str)`, `ScreenedMesh` type
+  alias (type_complexity x2), `u8::is_ascii_whitespace` method paths,
+  face-list skip's `Result` deliberately dropped (`let _`; exhaustion is
+  caught by the next row's read).
+- `ply_geometry.rs` — `#[allow(clippy::duplicate_mod)]` on the relative
+  `geometry_screener.rs` include: the same file is intentionally loaded under
+  two module paths (here and in `geometry.rs`, which this lane must not
+  modify).
+- `tests/geometry_screen_wire.rs:349` — `ToString` method path.
+
+The six unit tests and two wire tests named above are all green on the
+re-anchored tree; the pre-hold "split UNVERIFIED" caveat is closed.
