@@ -7,7 +7,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use honkbox_api_types::{CatalogList, ModelCatalog, ModelDeleteResult, OpenAiError, UnloadResult};
+use honkbox_api_types::{
+    CatalogList, ModelCatalog, ModelComponent, ModelDeleteResult, OpenAiError, UnloadResult,
+};
 use salvo::http::StatusCode;
 use salvo::prelude::Response;
 
@@ -151,7 +153,9 @@ pub(crate) async fn post_model_unload(config: AppConfig, model: String) -> Respo
 /// `DELETE /v1/models/{slug}` (`NewItems` §1): explicit, **permanent** model
 /// deletion — the weight file (or directory) is removed from disk and the
 /// catalog entry is dropped; there is no trash and no undo, recovery means
-/// downloading the model again. Guardrails: an unknown slug (alias or
+/// downloading the model again. For a complete split-GGUF group
+/// (`TASK-split-gguf-group-merge`) the scan-recorded sibling parts are
+/// removed with the primary. Guardrails: an unknown slug (alias or
 /// registry slug) is a 404; a resident or busy model (chat warm-set
 /// residency: resident, pinned, or in-flight) is refused with 409 — unload
 /// it first (`POST /v1/models/{slug}/unload`). Success removes the file(s),
@@ -184,6 +188,12 @@ pub(crate) async fn delete_model(config: AppConfig, model: String) -> Response {
     };
     let slug = entry.slug.clone();
     let path = PathBuf::from(&entry.path);
+    // Split-GGUF group (`TASK-split-gguf-group-merge`): the scan-recorded
+    // sibling parts. Only these exact paths are removed — never anything
+    // globbed from the directory — and only after the primary removal
+    // succeeded. An ungrouped entry has an empty list and behaves exactly
+    // like the pre-grouping single-file deletion.
+    let components = entry.components.clone();
     // Resident/busy guard: the swap manager is the chat warm set; any entry
     // it holds is either pinned, idle-resident, or in flight — all three
     // refuse (audio pipelines are startup-loaded and own no residency slot,
@@ -242,6 +252,12 @@ pub(crate) async fn delete_model(config: AppConfig, model: String) -> Response {
             );
         }
     };
+    // The primary is gone; now remove the recorded sibling parts. A skipped
+    // part (escaped, missing, or not a regular file) never fails the
+    // request — it is logged, not reported in the response body.
+    let mut removed = removed;
+    let root = path.parent().map_or_else(PathBuf::new, Path::to_path_buf);
+    removed.extend(delete_split_components(&root, &components).await);
     // Catalog rows: the file walk is the source of truth, so a rescan is
     // the honest row drop (it also syncs/prunes the registry SQLite cache).
     // Best-effort: if the rescan falls back to the cache (empty roots), the
@@ -280,4 +296,75 @@ async fn delete_model_path(path: &Path) -> std::io::Result<Vec<String>> {
         crate::downloads::remove_artifact_meta(path).await;
     }
     Ok(vec![path.display().to_string()])
+}
+
+/// Remove the scan-recorded non-primary parts of a split-GGUF group after
+/// its primary file is already gone. Destructive path, so maximally
+/// conservative: only the exact component paths the registry scan recorded
+/// are candidates (nothing is globbed from the directory); a component
+/// whose path escapes the model root, is missing, or is not a regular file
+/// is skipped with a warning and never fails the request. Each removed
+/// part's provenance sidecar is cleared via the same helper the primary
+/// uses. Returns the display paths actually removed.
+async fn delete_split_components(root: &Path, components: &[ModelComponent]) -> Vec<String> {
+    let mut removed = Vec::new();
+    for component in components {
+        let path = PathBuf::from(&component.path);
+        // Root containment mirrors the resolution the route applies to the
+        // primary `entry.path`: a recorded sibling part always lives beside
+        // it, so anything outside that directory is stale catalog data.
+        if !path.starts_with(root) {
+            tracing::warn!(
+                path = %component.path,
+                slug = %component.slug,
+                "split-gguf part skipped: recorded path escapes the model root"
+            );
+            continue;
+        }
+        let meta = match tokio::fs::metadata(&path).await {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                tracing::warn!(
+                    path = %component.path,
+                    slug = %component.slug,
+                    "split-gguf part skipped: already gone (stale snapshot)"
+                );
+                continue;
+            }
+            Err(err) => {
+                tracing::warn!(
+                    %err,
+                    path = %component.path,
+                    slug = %component.slug,
+                    "split-gguf part skipped: metadata unreadable"
+                );
+                continue;
+            }
+        };
+        if !meta.is_file() {
+            tracing::warn!(
+                path = %component.path,
+                slug = %component.slug,
+                "split-gguf part skipped: not a regular file"
+            );
+            continue;
+        }
+        match tokio::fs::remove_file(&path).await {
+            Ok(()) => {
+                // Same rule as the primary: the sidecar must not outlive
+                // its file.
+                crate::downloads::remove_artifact_meta(&path).await;
+                removed.push(path.display().to_string());
+            }
+            Err(err) => {
+                tracing::warn!(
+                    %err,
+                    path = %component.path,
+                    slug = %component.slug,
+                    "split-gguf part skipped: removal failed"
+                );
+            }
+        }
+    }
+    removed
 }

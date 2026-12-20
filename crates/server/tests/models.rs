@@ -835,3 +835,181 @@ async fn chat_stream_prefix_layout_checksum_mismatch_is_409() {
     server.shutdown().await;
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// One `ModelComponent` pointing at `path`, for grouped delete fixtures.
+fn split_component(
+    path: &std::path::Path,
+    index: u32,
+    total: u32,
+) -> honkbox_api_types::ModelComponent {
+    honkbox_api_types::ModelComponent {
+        path: path.display().to_string(),
+        slug: format!(
+            "llm:{}",
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default()
+        ),
+        bytes: 1,
+        part_index: index,
+        part_total: total,
+    }
+}
+
+/// A grouped entry whose primary is `primary` and whose components list the
+/// given sibling paths (part indices 2..=total).
+fn grouped_entry(
+    slug: &str,
+    primary: &std::path::Path,
+    parts: &[std::path::PathBuf],
+) -> ModelCatalogEntry {
+    let mut entry = entry_with(slug, slug);
+    entry.path = primary.display().to_string();
+    entry.bytes = parts.len() as u64 + 1;
+    entry.components = parts
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let index = u32::try_from(i + 2).expect("few parts");
+            let total = u32::try_from(parts.len() + 1).expect("few parts");
+            split_component(p, index, total)
+        })
+        .collect();
+    entry
+}
+
+/// Deleting a complete split-GGUF group removes the primary AND every
+/// recorded sibling part with its sidecar, and the post-delete rescan
+/// leaves no phantom entry behind (`TASK-split-gguf-group-merge` defect:
+/// only part 1 was ever removed).
+#[tokio::test]
+async fn delete_split_gguf_group_removes_all_parts_and_sidecars() {
+    // Keep the test's temp-file models out of the real/default cache DB.
+    honkbox_registry::db::set_db_override(None);
+    let dir = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-delete-split-{}", ulid::Ulid::new()));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let part1 = dir.join("family-7b-00001-of-00003.gguf");
+    let part2 = dir.join("family-7b-00002-of-00003.gguf");
+    let part3 = dir.join("family-7b-00003-of-00003.gguf");
+    let slug = "llm:family-7b-00001-of-00003.gguf";
+    for part in [&part1, &part2, &part3] {
+        std::fs::write(part, b"weights").expect("write part");
+        let sidecar = format!("{}.sha256.json", part.display());
+        std::fs::write(&sidecar, b"{}").expect("write sidecar");
+    }
+
+    let mut catalog = catalog_with(&[slug]);
+    catalog.data[0] = grouped_entry(slug, &part1, &[part2.clone(), part3.clone()]);
+    let app = delete_app(catalog, None);
+
+    let (status, body) = delete_model(app.clone(), slug).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    for part in [&part1, &part2, &part3] {
+        assert!(!part.exists(), "{} must be gone", part.display());
+        let sidecar = format!("{}.sha256.json", part.display());
+        assert!(
+            !std::path::Path::new(&sidecar).exists(),
+            "{sidecar} must be gone"
+        );
+    }
+    // Unrelated files in the same directory are never touched: only the
+    // recorded components are candidates, nothing is globbed.
+    let bystander = dir.join("bystander.gguf");
+    std::fs::write(&bystander, b"keep").expect("write bystander");
+
+    let parsed: serde_json::Value = serde_json::from_str(&body).expect("delete body");
+    assert_eq!(parsed["deleted"], true);
+    assert_eq!(parsed["slug"], slug);
+    let removed = parsed["removed"].as_array().expect("removed list");
+    assert_eq!(removed.len(), 3, "{parsed}");
+    assert_eq!(
+        removed[0].as_str().map(str::to_owned),
+        Some(part1.display().to_string()),
+        "primary first",
+    );
+    assert_eq!(
+        removed[1].as_str().map(str::to_owned),
+        Some(part2.display().to_string()),
+    );
+    assert_eq!(
+        removed[2].as_str().map(str::to_owned),
+        Some(part3.display().to_string()),
+    );
+
+    // No phantom entry: the rescan over the empty roots swapped in an empty
+    // snapshot, so neither the group slug nor a part slug is listed.
+    let server = TestServer::start(salvo_app::router(&app)).await;
+    let response = server.get("/v1/models").await;
+    assert_eq!(response.status, StatusCode::OK);
+    let list: serde_json::Value = response.json().expect("catalog list");
+    assert_eq!(list["data"].as_array().map(Vec::len), Some(0), "{list}");
+    server.shutdown().await;
+    assert!(bystander.exists(), "unrelated file must survive");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// An entry with no components (single-file model) deletes exactly one file:
+/// behaviour is byte-identical to the pre-grouping deletion.
+#[tokio::test]
+async fn delete_single_file_model_still_removes_exactly_one_path() {
+    let dir = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-delete-single-{}", ulid::Ulid::new()));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let file = dir.join("solo.gguf");
+    std::fs::write(&file, b"weights").expect("write weight file");
+
+    let mut catalog = catalog_with(&["llm:solo.gguf"]);
+    catalog.data[0].path = file.display().to_string();
+    assert!(catalog.data[0].components.is_empty(), "ungrouped entry");
+    let app = delete_app(catalog, None);
+
+    let (status, body) = delete_model(app, "llm:solo.gguf").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(!file.exists(), "weight file must be gone");
+    let parsed: serde_json::Value = serde_json::from_str(&body).expect("delete body");
+    let removed = parsed["removed"].as_array().expect("removed list");
+    assert_eq!(removed.len(), 1, "{parsed}");
+    assert_eq!(
+        removed[0].as_str().map(str::to_owned),
+        Some(file.display().to_string()),
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A stale component path (part already gone) never fails the delete: the
+/// remaining parts and the primary are still removed and the request is a
+/// 200 listing only what was actually removed.
+#[tokio::test]
+async fn delete_split_group_with_missing_part_still_succeeds() {
+    let dir = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!(
+            "honkbox-delete-split-missing-{}",
+            ulid::Ulid::new()
+        ));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let part1 = dir.join("family-3b-00001-of-00002.gguf");
+    let part2 = dir.join("family-3b-00002-of-00002.gguf");
+    let slug = "llm:family-3b-00001-of-00002.gguf";
+    std::fs::write(&part1, b"weights").expect("write part1");
+    // part2 was recorded by the scan but vanished before the delete.
+
+    let mut catalog = catalog_with(&[slug]);
+    catalog.data[0] = grouped_entry(slug, &part1, std::slice::from_ref(&part2));
+    let app = delete_app(catalog, None);
+
+    let (status, body) = delete_model(app, slug).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(!part1.exists(), "primary must be gone");
+    let parsed: serde_json::Value = serde_json::from_str(&body).expect("delete body");
+    let removed = parsed["removed"].as_array().expect("removed list");
+    assert_eq!(removed.len(), 1, "only the primary was on disk: {parsed}");
+    assert_eq!(
+        removed[0].as_str().map(str::to_owned),
+        Some(part1.display().to_string()),
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
