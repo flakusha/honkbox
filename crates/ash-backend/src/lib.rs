@@ -242,6 +242,7 @@ pub mod conditioning;
 pub mod conv2d;
 #[cfg(feature = "ash-compute")]
 pub mod conv_transpose;
+pub mod convrot;
 #[cfg(feature = "coopmat")]
 pub mod coopmat;
 #[cfg(feature = "ash-compute")]
