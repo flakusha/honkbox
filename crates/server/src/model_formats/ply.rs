@@ -61,13 +61,17 @@ pub(crate) fn validate_ply(
         }
     }
 
-    // Bounded decode: walks every element and list with widths enforced
+    // The bounded decode (via [`decode_validated`], which re-parses the
+    // header — one shared decode path, the same walk without this
+    // crosscheck) walks every element and list with widths enforced
     // against the bytes (or ASCII tokens) present BEFORE each row is
     // allocated. The values are not consumed by the gate itself; the
-    // walk IS the payload validation. The header is re-parsed by
-    // [`decode_validated`], which is the same walk without this
-    // crosscheck — one shared decode path.
+    // walk IS the payload validation.
     let _decoded = decode_validated(bytes, row)?;
+
+    // Geometry screening of the first decodable mesh (wave15 PLY
+    // geometry lane): an independent bounded walk of the same payload.
+    // `Ok(None)` is honest "nothing screenable", never a fake pass.
     let geometry = super::ply_geometry::screen_ply(
         bytes,
         crate::container::ContainerLimits {
