@@ -591,9 +591,9 @@ The `kind` label is FOUR disjoint namespaces that must not be joined:
 
 | Namespace | Size | Closed set defined at |
 | --- | --- | --- |
-| model (`api-types::ModelKind`) | 17 | `metrics.rs:185-203` (`KIND_LABELS`; enum in `crates/api-types`) |
+| model (`api-types::ModelKind`) | 17 | `metrics.rs` — `KIND_LABELS` (`KIND_LABELS[kind_slot(k)]`; enum in `crates/api-types`) |
 | ledger (`ResourceKind`) | 10 | `crates/residency/src/lib.rs:61-119` (`ALL`, `label`) |
-| job (`JobKind`) | 14 | `metrics.rs:208-223` (`JOB_KIND_LABELS`) |
+| job (`JobKind`) | 14 | `metrics.rs` — `JOB_KIND_LABELS` |
 | download (`DownloadKind`) | 7 | `crates/server/src/downloads/metrics.rs:7-28` (`KIND_LABELS`, `kind_slot`) |
 
 `embedding` is a model kind while `embed` is the ledger kind, and the `ocr`

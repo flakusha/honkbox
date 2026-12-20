@@ -25,7 +25,7 @@ This matrix describes how vision (image input to chat) is advertised and enforce
 
 - `features.vision.built`: build/runtime path can serve vision under its preconditions.
 - `features.vision.models`: count of live catalog entries currently advertising `capabilities.vision`.
-- `features.vision.remote_urls`: whether remote `http(s)` image URLs are fetched for chat image parts (`[vision] remote_image_urls`); default off (`data:`-only). Vision gate still applies before fetch.
+- `features.vision.remote_urls`: whether remote `http(s)` image URLs are fetched for chat image parts (`[vision] remote_image_urls`); default off (`data:`-only). Fetching additionally requires a non-empty `remote_image_allowlist`: only hosts matching an exact-hostname or IP/CIDR entry are fetched, invalid allowlist entries are ignored fail-closed, and with an empty allowlist every remote URL is refused with `image_url_host_not_allowed` (`config/vision.rs` `VisionConfig`; `routes/remote_images.rs::fetch_remote_images`). Vision gate still applies before fetch.
 
 Evidence: `api-types/src/api/capabilities.rs` `VisionFeature`; `routes/capabilities.rs` builder.
 
