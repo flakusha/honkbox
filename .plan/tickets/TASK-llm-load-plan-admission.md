@@ -30,11 +30,30 @@ Plan/recipe split from `kryptic-sh/infr` (MIT — one `Backend` trait per model 
 
 ## Acceptance criteria
 
-- [ ] No load path bypasses admission; refusal precedes any allocation.
+- [x] No load path bypasses admission; refusal precedes any allocation.
 - [ ] llama.cpp, stub, and any future backend share the one admission path.
-- [ ] No GPU, checkpoint, download, or new dependency in any test.
+- [x] No GPU, checkpoint, download, or new dependency in any test.
 
 
 git issue: b7bc2db
+
+## Verified (wave24 D2, 2026-12-20 — tests written, not run)
+
+The startup eager construction no longer bypasses admission (lane wave24-D2, worktree `wave24-2026-12-20`, all uncommitted):
+
+- `crates/server/src/main.rs:505-576` `admit_eager_llm` + `EagerAdmission`: the local-weight backends (llama.cpp, Ash) resolve the slug through `swap::catalog_llm_inputs` (the swap loader's one source) and admit the concrete `LlmLoadPlan` via `plan.admit(honkbox_residency::global())` BEFORE any model bytes are touched.
+- `crates/server/src/main.rs:1221-1311` eager region: the lease is held across `backends::make_llm` and dropped on return (swap-loader ordering); a refusal (Busy / Oversized) logs and installs `StubLlm`, clears `startup_identity` so a refused load is never swap-seeded; stub / attached / llama-server / unresolved-slug paths are byte-for-byte the old behaviour.
+- Box 1 TICKED 2026-12-20 (follow-up: every weighted LLM load path in `crates/server/src/main.rs` now admits before any allocation; inventory re-done by reading every load call after the `chat` CLI fix):
+  - :1253 `make_llm` serve eager, `Admitted` arm - admitted at :1228 via `admit_eager_llm`, lease held across the load. OK.
+  - :1281 `make_llm` Attached arm (spawn_blocking) - no local weights touched; `NotApplicable`. OK.
+  - :1299 `make_llm` stub / llama-server / unresolved-slug arm - stub and llama-server touch no weights; an unresolved slug fails by name before any load. OK.
+  - :629 `swap::catalog_llm_loader` (swap manager) - admits before load, holds the lease. OK.
+  - :1654-1667 + :1668 `chat` CLI - FIXED: for LlamaCpp/Ash, `try_acquire(ResourceKind::Llm)` now runs BEFORE `make_llm` and exits with "gpu slot busy: another load or inference is running; not loading <model>" on a busy slot; the lease stays held across load + inference. OK.
+  - :1743-1744 + :1753 `logits` CLI - `try_acquire` reserves BEFORE `make_llm`. OK (coarse kind-level admission, not plan demand).
+  - :659 `run_probe_child` - dedicated one-shot probe process with its own ledger; isolation is the probe's documented design.
+  - :1312/:1318/:1324/:1544/:1834/:1901 stt/tts/sd constructors - non-LLM modalities, outside this ticket's LLM load-plan seam.
+- Box 2 stays unticked: routing the eager llama.cpp path through the shared loader satisfies the lane's slice, but a full all-backends audit beyond main.rs is out of lane scope.
+- Box 3: tests use only a few scratch bytes under `honkbox_residency::tmp_root()` — no GPU, checkpoint, download, or new dependency (`crates/server/src/main.rs:1945-2062` inline `eager_admission_tests`, run with `cargo test --locked -p honkbox-server --bin honkbox eager_admission_tests`; an earlier external harness mirroring `main.rs` as a submodule duplicated every module type and was dropped in finalization).
+- Not covered: `serve()` startup itself (the eager region is not reachable from a `TestServer` without refactor beyond the lane's owned files); the tests pin the decision helper against the real process ledger (held slot → `Busy`, free slot → admitted lease holds the slot) and the refusal outcome at the server surface (`GET /v1/memory` with the stub outcome app reports no resident llm).
 
 **Resolved:** 2026-11-29 registry-driven close: git issue b7bc2db (registry tip: 746a851 Konstantin Fedotov Auto-closed: ticket TASK-LLM-LOAD-PLAN-ADMISSION marked done in index.jso)

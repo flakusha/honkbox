@@ -593,6 +593,17 @@ impl DownloadManager {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
     }
+
+    /// `cfg(test)` only: replace the retry backoff sleep with an instant
+    /// future, so retry fixtures exercise the policy without real time.
+    /// Absent from the shipped binary.
+    #[cfg(test)]
+    #[allow(dead_code)] // integration retry fixtures only
+    pub fn set_retry_sleep(sleep: RetrySleep) {
+        *RETRY_SLEEP_OVERRIDE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(sleep);
+    }
 }
 
 /// Test-only override seam for the `token_env` lookup (integration tests
@@ -601,6 +612,21 @@ impl DownloadManager {
 /// `DownloadManager::set_token_env_override` (`cfg(test)`).
 #[cfg(test)]
 pub(crate) static TOKEN_ENV_OVERRIDES: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
+
+/// Injectable sleep for the downloads transfer-path retry backoff:
+/// production falls through to real tokio time; fixtures replace it so the
+/// backoff policy is exercised instantly (`retry_sleep` in `fetch`).
+#[cfg(test)]
+pub(crate) type RetrySleep = Arc<
+    dyn Fn(Duration) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>
+        + Send
+        + Sync,
+>;
+
+/// Test-only override seam for the retry sleep (see `RetrySleep`); only
+/// ever populated by `DownloadManager::set_retry_sleep` (`cfg(test)`).
+#[cfg(test)]
+pub(crate) static RETRY_SLEEP_OVERRIDE: Mutex<Option<RetrySleep>> = Mutex::new(None);
 
 /// Resolve the credential VALUE behind a `token_env` NAME at fetch time
 /// (the only place the value is ever read; it is never stored, logged or
@@ -649,9 +675,13 @@ pub(super) enum Outcome {
         /// Operator-visible failure taxonomy.
         failure_class: DownloadFailureClass,
     },
-    /// Resume response unusable (416 / wrong offset / wrong `ETag`). Resolved
-    /// inside `fetch` by deleting sidecars and retrying cold once; the saved
-    /// checksum is carried over so the retry still enforces it.
+    /// Resume response unusable (416 / wrong offset / wrong `ETag`). The
+    /// fetch primitives now signal this via `AttemptError::RetryCold`,
+    /// resolved inside `fetch_one` (delete sidecars, retry cold once, carry
+    /// the saved checksum over so the retry still enforces it). This
+    /// variant remains only for the defensive terminal arms in
+    /// `run_download` / the staged-tree runner.
+    #[allow(dead_code)]
     RetryCold {
         /// sha256 recorded by the sidecar, if any.
         saved_sha: Option<String>,
@@ -676,6 +706,120 @@ impl Outcome {
             failure_class,
         }
     }
+}
+
+/// Retry/backoff policy for the downloads seam, adopted verbatim from
+/// TASK-job-retry-resumability-contract: jittered exponential, base 1 s
+/// (matches the admission `RETRY_AFTER_HINT_SECS`), ×2, cap 30 s, at most
+/// three synchronous retries; a larger upstream `Retry-After` wins.
+pub(super) const RETRY_BASE: Duration = Duration::from_secs(1);
+/// Backoff cap: one retry never waits longer than 30 s.
+pub(super) const RETRY_CAP: Duration = Duration::from_secs(30);
+/// Retry budget: retries AFTER the initial attempt (so at most four
+/// attempts per resume pass).
+pub(super) const RETRY_MAX: u32 = 3;
+/// Sanity clamp on an upstream `Retry-After` hint: a hostile or
+/// misconfigured source must not park one of the two semaphore slots for
+/// hours. Larger hints are honored up to this bound.
+pub(super) const RETRY_AFTER_MAX: Duration = Duration::from_secs(300);
+
+/// Parse a `Retry-After` header value (seconds form only; the HTTP-date
+/// form is deliberately ignored — a download source date-muxing its
+/// answers is not a supported scenario) and clamp it to `RETRY_AFTER_MAX`.
+pub(super) fn parse_retry_after(value: Option<&str>) -> Option<Duration> {
+    let seconds = value?.trim().parse::<u64>().ok()?;
+    Some(Duration::from_secs(seconds).min(RETRY_AFTER_MAX))
+}
+
+/// Pure backoff decision for a retryable failure: equal-jitter exponential
+/// (`[step/2, step)` around `base × 2^attempt`, capped), then a larger
+/// `Retry-After` hint wins. `attempt` counts retries ALREADY scheduled
+/// (0 = the first retry is being planned); `None` = budget exhausted.
+/// Unit-tested with an injected `jitter` so no test ever really sleeps.
+pub(super) fn retry_delay(
+    attempt: u32,
+    retry_after: Option<Duration>,
+    jitter: f64,
+) -> Option<Duration> {
+    if attempt >= RETRY_MAX {
+        return None;
+    }
+    let step = RETRY_BASE.saturating_mul(1u32 << attempt).min(RETRY_CAP);
+    let fraction = jitter.clamp(0.0, 1.0);
+    let jittered = step.div_f64(2.0) + Duration::from_secs_f64(step.as_secs_f64() / 2.0 * fraction);
+    Some(jittered.max(retry_after.unwrap_or_default()))
+}
+
+/// Cheap non-crypto jitter source for production (no `rand` dependency):
+/// the wall-clock sub-second nanos through an integer mixer, reduced to
+/// `[0, 1)`. Injected as a parameter into `retry_delay` in tests.
+pub(super) fn clock_jitter() -> f64 {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |t| t.subsec_nanos());
+    let mixed = nanos.wrapping_mul(0x9E37_79B9);
+    f64::from(mixed >> 8) / f64::from(1u32 << 24)
+}
+
+/// Attempt-level failure with retry-policy inputs, produced by the fetch
+/// primitives (`send_get` / `negotiate_response` / the streamed tail) and
+/// resolved inside `fetch_one`'s retry loop. It never escapes the seam:
+/// the terminal form is `Outcome::Failed` via `From`.
+#[derive(Debug)]
+pub(super) struct AttemptFailure {
+    /// Human-readable cause for the DTO (already redacted).
+    pub(super) error: String,
+    /// Operator-visible failure taxonomy.
+    pub(super) failure_class: DownloadFailureClass,
+    /// False only after a checksum mismatch deleted the sidecars.
+    pub(super) keep_part: bool,
+    /// Retryable class per the ticket contract: 429 / 5xx upstream status
+    /// or a transport error. Digest mismatch, disk-full and 404 are
+    /// permanent and never set this.
+    pub(super) retryable: bool,
+    /// Clamped upstream `Retry-After` hint, when the failure carried one.
+    pub(super) retry_after: Option<Duration>,
+}
+
+impl AttemptFailure {
+    /// Permanent failure: never retried by the backoff loop.
+    pub(super) fn permanent(error: String, failure_class: DownloadFailureClass) -> Self {
+        Self {
+            error,
+            failure_class,
+            keep_part: true,
+            retryable: false,
+            retry_after: None,
+        }
+    }
+}
+
+impl From<AttemptFailure> for Outcome {
+    fn from(failure: AttemptFailure) -> Self {
+        Self::Failed {
+            error: failure.error,
+            keep_part: failure.keep_part,
+            failure_class: failure.failure_class,
+        }
+    }
+}
+
+/// Why one fetch attempt did not complete. `fetch_one` turns the retryable
+/// arm into a warn-log + backoff sleep + reattempt; the other arms are
+/// resolved locally (cold pass / terminal outcome).
+#[derive(Debug)]
+pub(super) enum AttemptError {
+    /// The cancel token fired mid-attempt; terminal `Outcome::Cancelled`.
+    Cancelled,
+    /// The saved resume prefix is unusable (416 / wrong offset / wrong
+    /// `ETag`): drop the sidecars and retry cold — outside the backoff
+    /// budget, so a poisoned prefix never eats retry attempts.
+    RetryCold {
+        /// sha256 recorded by the sidecar, if any.
+        saved_sha: Option<String>,
+    },
+    /// Failure with retry-policy classification.
+    Failure(AttemptFailure),
 }
 
 #[cfg(test)]
@@ -719,5 +863,59 @@ mod tests {
         assert_eq!(resolve_token_env("BLANK"), None);
         assert_eq!(resolve_token_env("MISSING"), None);
         assert_eq!(resolve_token_env("GOOD").as_deref(), Some("token123"));
+    }
+
+    // ------------------------------------------ retry policy (pure fn)
+
+    use super::{RETRY_AFTER_MAX, parse_retry_after, retry_delay};
+    use std::time::Duration;
+
+    #[test]
+    fn retry_budget_is_three_retries() {
+        assert_eq!(retry_delay(0, None, 0.0), Some(Duration::from_millis(500)));
+        assert_eq!(retry_delay(2, None, 0.0), Some(Duration::from_secs(2)));
+        assert_eq!(retry_delay(3, None, 0.0), None, "budget exhausted");
+        assert_eq!(retry_delay(10, None, 0.0), None);
+    }
+
+    #[test]
+    fn backoff_doubles_from_the_base() {
+        // With base 1 s and a budget of 3 retries the 30 s cap cannot bind
+        // (largest step is 4 s); it guards the contract if RETRY_MAX or
+        // RETRY_BASE ever grow.
+        assert_eq!(retry_delay(0, None, 0.0), Some(Duration::from_millis(500)));
+        assert_eq!(retry_delay(1, None, 0.0), Some(Duration::from_secs(1)));
+        assert_eq!(retry_delay(2, None, 0.0), Some(Duration::from_secs(2)));
+    }
+
+    #[test]
+    fn jitter_spreads_over_half_the_step() {
+        let delay = retry_delay(0, None, 0.999).expect("within budget");
+        assert!(delay >= Duration::from_millis(500));
+        assert!(delay < Duration::from_secs(1), "upper edge is exclusive");
+    }
+
+    #[test]
+    fn larger_retry_after_wins_smaller_does_not() {
+        let hint = Duration::from_secs(45);
+        assert_eq!(retry_delay(0, Some(hint), 0.0), Some(hint));
+        let tiny = Duration::from_millis(50);
+        assert_eq!(
+            retry_delay(0, Some(tiny), 0.0),
+            Some(Duration::from_millis(500)),
+            "computed backoff outranks a smaller hint"
+        );
+    }
+
+    #[test]
+    fn retry_after_parses_seconds_and_clamps() {
+        assert_eq!(parse_retry_after(None), None);
+        assert_eq!(parse_retry_after(Some("not-a-number")), None);
+        assert_eq!(parse_retry_after(Some(" 2 ")), Some(Duration::from_secs(2)));
+        assert_eq!(
+            parse_retry_after(Some("999999")),
+            Some(RETRY_AFTER_MAX),
+            "hostile hints are clamped"
+        );
     }
 }

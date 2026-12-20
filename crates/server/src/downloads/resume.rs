@@ -6,7 +6,10 @@ use tokio_util::sync::CancellationToken;
 
 use super::options::redact_error;
 use super::sidecars::read_meta;
-use super::state::{DownloadManager, Job, Outcome, PART_OPEN_FAILED, PartMeta, resolve_token_env};
+use super::state::{
+    AttemptError, AttemptFailure, DownloadManager, Job, PART_OPEN_FAILED, PartMeta,
+    parse_retry_after, resolve_token_env,
+};
 use honkbox_api_types::DownloadFailureClass;
 
 /// Post-header negotiation result (what to write, from where, with which
@@ -67,14 +70,16 @@ pub(super) struct ResumeInputs {
 
 /// Post-header negotiation: from the response status/validators decide
 /// append-vs-restart, the byte offsets, and the checksum expectation.
-/// `Err` is a terminal fetch outcome (unexpected status / offset mismatch).
+/// `Err` is an attempt-level error (`AttemptError`): a retryable or
+/// permanent status failure, or the cold-retry signal for a poisoned
+/// resume prefix.
 pub(super) fn negotiate_response(
     status: reqwest::StatusCode,
     headers: &reqwest::header::HeaderMap,
     content_length: Option<u64>,
     pinned_etag: Option<&str>,
     inputs: &ResumeInputs,
-) -> Result<Negotiated, Outcome> {
+) -> Result<Negotiated, AttemptError> {
     // The pinned identity (X-Linked-ETag from the resolve hop) wins over the
     // CDN response's own ETag: the saved prefix was fetched under it.
     let etag = pinned_etag.map(str::to_owned).or_else(|| {
@@ -91,7 +96,7 @@ pub(super) fn negotiate_response(
     // 416 means the saved prefix no longer describes this source: stop
     // asking for that Range — `fetch` drops the sidecars and retries cold.
     if inputs.resume && status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
-        return Err(Outcome::RetryCold {
+        return Err(AttemptError::RetryCold {
             saved_sha: inputs.saved_sha.clone(),
         });
     }
@@ -100,9 +105,47 @@ pub(super) fn negotiate_response(
     let ranged_ok = inputs.resume && status == reqwest::StatusCode::PARTIAL_CONTENT;
     let restart = !ranged_ok && status == reqwest::StatusCode::OK;
     if !ranged_ok && !restart {
-        // Transient (429/5xx) or permanent (404) — keep sidecars either
-        // way; a retry re-decides freshness via `If-Range`.
-        return Err(Outcome::failed(format!("unexpected HTTP status {status}")));
+        // Failure classes (TASK-job-retry-resumability-contract): 429 and
+        // 5xx are retryable — the sidecars stay and `fetch_one` re-attempts
+        // with backoff (a larger upstream `Retry-After` wins over the
+        // computed delay). 404 is a PERMANENT class — the caller's URL
+        // names a missing source, never `network_transient` — and every
+        // other status is permanent too: re-asking cannot change the
+        // answer. Sidecars are kept either way; a later resume re-decides
+        // freshness via `If-Range`.
+        if status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
+            return Err(AttemptError::Failure(AttemptFailure {
+                error: format!("retryable HTTP status {status}"),
+                failure_class: DownloadFailureClass::NetworkTransient,
+                keep_part: true,
+                retryable: true,
+                retry_after: parse_retry_after(
+                    headers
+                        .get(reqwest::header::RETRY_AFTER)
+                        .and_then(|value| value.to_str().ok()),
+                ),
+            }));
+        }
+        let (error, failure_class) = if status == reqwest::StatusCode::NOT_FOUND {
+            (
+                format!("source not found (HTTP {status})"),
+                DownloadFailureClass::InvalidRequest,
+            )
+        } else if status.is_client_error() {
+            (
+                format!("unexpected HTTP status {status}"),
+                DownloadFailureClass::InvalidRequest,
+            )
+        } else {
+            (
+                format!("unexpected HTTP status {status}"),
+                DownloadFailureClass::Unknown,
+            )
+        };
+        return Err(AttemptError::Failure(AttemptFailure::permanent(
+            error,
+            failure_class,
+        )));
     }
     let content_range = headers
         .get(reqwest::header::CONTENT_RANGE)
@@ -118,7 +161,7 @@ pub(super) fn negotiate_response(
             .as_deref()
             .is_some_and(|saved| etag.as_deref() == Some(saved));
         if !offset_ok || !etag_ok {
-            return Err(Outcome::RetryCold {
+            return Err(AttemptError::RetryCold {
                 saved_sha: inputs.saved_sha.clone(),
             });
         }
@@ -178,7 +221,7 @@ fn host_of(url: &str) -> Option<String> {
 /// before any byte is fetched, the resolved URL serves the bytes, and the
 /// hop's `X-Linked-ETag` is pinned as the download identity. A bearer
 /// credential is only re-attached when the target host is the original one.
-/// `None` from the cancel race maps to `Outcome::Cancelled`.
+/// `None` from the cancel race maps to `AttemptError::Cancelled`.
 #[allow(clippy::too_many_lines)]
 pub(super) async fn send_get(
     client: &reqwest::Client,
@@ -187,7 +230,7 @@ pub(super) async fn send_get(
     saved: Option<&PartMeta>,
     resumed_size: u64,
     resume: bool,
-) -> Result<Resolved, Outcome> {
+) -> Result<Resolved, AttemptError> {
     let origin_host = host_of(&job.url);
     let mut url = job.url.clone();
     let mut first = true;
@@ -219,10 +262,10 @@ pub(super) async fn send_get(
                             .header(reqwest::header::AUTHORIZATION, format!("Bearer {value}"));
                     }
                     None => {
-                        return Err(Outcome::failed_as(
+                        return Err(AttemptError::Failure(AttemptFailure::permanent(
                             "token_env names a variable that is not set".to_owned(),
                             DownloadFailureClass::InvalidRequest,
-                        ));
+                        )));
                     }
                 }
             } else {
@@ -234,7 +277,7 @@ pub(super) async fn send_get(
             }
         }
         let response = match token.run_until_cancelled(request.send()).await {
-            None => return Err(Outcome::Cancelled),
+            None => return Err(AttemptError::Cancelled),
             // Transport errors can embed the fetched URL; redact it (query
             // and fragment stripped) before the text reaches a DTO or log.
             // After a redirect hop the error text carries the TARGET url,
@@ -246,7 +289,16 @@ pub(super) async fn send_get(
             Some(Err(err)) => {
                 let message = format!("request failed: {err}");
                 let message = redact_error(message, &job.url);
-                return Err(Outcome::failed(redact_error(message, &url)));
+                // Transport errors are the ticket's retryable network
+                // class: `fetch_one` re-attempts with backoff. No
+                // `Retry-After` exists for a failed transport.
+                return Err(AttemptError::Failure(AttemptFailure {
+                    error: redact_error(message, &url),
+                    failure_class: DownloadFailureClass::NetworkTransient,
+                    keep_part: true,
+                    retryable: true,
+                    retry_after: None,
+                }));
             }
             Some(Ok(response)) => response,
         };
@@ -259,39 +311,39 @@ pub(super) async fn send_get(
             });
         }
         if !first {
-            return Err(Outcome::failed_as(
+            return Err(AttemptError::Failure(AttemptFailure::permanent(
                 REDIRECT_LIMIT_EXCEEDED.to_owned(),
                 DownloadFailureClass::InvalidRequest,
-            ));
+            )));
         }
         let location = response
             .headers()
             .get(reqwest::header::LOCATION)
             .and_then(|value| value.to_str().ok())
             .ok_or_else(|| {
-                Outcome::failed_as(
+                AttemptError::Failure(AttemptFailure::permanent(
                     REDIRECT_WITHOUT_LOCATION.to_owned(),
                     DownloadFailureClass::InvalidRequest,
-                )
+                ))
             })?;
         let target = reqwest::Url::parse(&url)
             .ok()
             .and_then(|base| base.join(location).ok())
             .ok_or_else(|| {
-                Outcome::failed_as(
+                AttemptError::Failure(AttemptFailure::permanent(
                     REDIRECT_TARGET_REFUSED.to_owned(),
                     DownloadFailureClass::InvalidRequest,
-                )
+                ))
             })?;
         // Re-validate BEFORE any byte is fetched: a private/loopback target
         // is refused with a named code and never followed.
         DownloadManager::validate_url(target.as_str(), job.allow_loopback_redirect)
             .await
             .map_err(|_| {
-                Outcome::failed_as(
+                AttemptError::Failure(AttemptFailure::permanent(
                     REDIRECT_TARGET_REFUSED.to_owned(),
                     DownloadFailureClass::InvalidRequest,
-                )
+                ))
             })?;
         pinned_etag = response
             .headers()
@@ -312,7 +364,7 @@ pub(super) async fn open_part(
     append: bool,
     resumed_size: u64,
     expected: Option<&String>,
-) -> Result<(tokio::fs::File, Option<Sha256>), Outcome> {
+) -> Result<(tokio::fs::File, Option<Sha256>), AttemptError> {
     let opened = if append {
         tokio::fs::OpenOptions::new().append(true).open(part).await
     } else {
@@ -328,7 +380,12 @@ pub(super) async fn open_part(
         Ok(file) => file,
         Err(err) => {
             tracing::warn!(path = %part.display(), %err, "part open failed");
-            return Err(Outcome::failed(PART_OPEN_FAILED.to_owned()));
+            // Local IO, not the network: a permanent local-cause failure
+            // (previously misreported as `network_transient`).
+            return Err(AttemptError::Failure(AttemptFailure::permanent(
+                PART_OPEN_FAILED.to_owned(),
+                DownloadFailureClass::Unknown,
+            )));
         }
     };
     let mut hasher = expected.map(|_| Sha256::new());
@@ -336,8 +393,9 @@ pub(super) async fn open_part(
         && let Some(hash) = hasher.as_mut()
         && let Err(err) = hash_prefix(part, resumed_size, hash).await
     {
-        return Err(Outcome::failed(format!(
-            "cannot hash existing .part: {err}"
+        return Err(AttemptError::Failure(AttemptFailure::permanent(
+            format!("cannot hash existing .part: {err}"),
+            DownloadFailureClass::Unknown,
         )));
     }
     Ok((file, hasher))
@@ -435,6 +493,6 @@ mod tests {
             None,
             &inputs(true),
         );
-        assert!(matches!(outcome, Err(Outcome::RetryCold { .. })));
+        assert!(matches!(outcome, Err(AttemptError::RetryCold { .. })));
     }
 }

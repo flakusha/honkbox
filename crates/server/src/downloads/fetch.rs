@@ -2,6 +2,7 @@ use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 
 use honkbox_api_types::{DownloadFailureClass, DownloadStatus, DownloadVerificationState};
 use sha2::{Digest, Sha256};
@@ -17,8 +18,8 @@ use super::resume::{
 };
 use super::sidecars::{record_meta, remove_sidecars, with_suffix};
 use super::state::{
-    ARTIFACT_META_SUFFIX, DownloadManager, Entry, Job, META_SUFFIX, Outcome, PART_FLUSH_FAILED,
-    PART_SUFFIX,
+    ARTIFACT_META_SUFFIX, AttemptError, AttemptFailure, DownloadManager, Entry, Job, META_SUFFIX,
+    Outcome, PART_FLUSH_FAILED, PART_SUFFIX, RETRY_MAX, clock_jitter, retry_delay,
 };
 
 /// Remove the single-flight mapping only when it is still ours (a newer
@@ -219,7 +220,11 @@ async fn commit(job: &Job, part: &Path, verified: Option<String>) -> Outcome {
         return Outcome::AlreadyPresent;
     }
     if let Err(err) = commit_rename(part, &job.target, sync_directory).await {
-        return Outcome::failed(format!("commit rename failed: {err}"));
+        // Local IO, not the network: permanent.
+        return Outcome::failed_as(
+            format!("commit rename failed: {err}"),
+            DownloadFailureClass::Unknown,
+        );
     }
     let _ = tokio::fs::remove_file(with_suffix(&job.target, META_SUFFIX)).await;
     if let Some(sha256) = verified {
@@ -281,7 +286,9 @@ async fn finalize(
 ) -> Outcome {
     if let Err(err) = file.sync_all().await {
         tracing::warn!(path = %part.display(), %err, "part flush failed");
-        return Outcome::failed(PART_FLUSH_FAILED.to_owned());
+        // Local IO, not the network: permanent (previously misreported as
+        // `network_transient`).
+        return Outcome::failed_as(PART_FLUSH_FAILED.to_owned(), DownloadFailureClass::Unknown);
     }
     drop(file);
     // A short-but-clean stream must never be committed as complete: with no
@@ -317,11 +324,42 @@ async fn finalize(
     outcome
 }
 
+/// Test hook (`tests/download_retry.rs`): `HONKBOX_TEST_RETRY_SLEEP_MS`
+/// caps the inter-attempt backoff sleep so fixture runs never really wait
+/// out the policy delay (the delay MATH is unit-tested on the pure
+/// `retry_delay` with an injected jitter). Read once per process; unset
+/// (the production default) honors the computed delay. Never set outside
+/// tests; every download harness leaves it unset.
+static RETRY_SLEEP_CAP_MS: OnceLock<Option<u64>> = OnceLock::new();
+
+/// Backoff sleep between retry attempts: the computed policy delay, capped
+/// by the test hook when armed. Cancellation-aware (the caller wraps it in
+/// `run_until_cancelled`).
+async fn retry_sleep(delay: Duration) {
+    let cap = RETRY_SLEEP_CAP_MS
+        .get_or_init(|| {
+            std::env::var("HONKBOX_TEST_RETRY_SLEEP_MS")
+                .ok()
+                .and_then(|value| value.parse::<u64>().ok())
+        })
+        .map(Duration::from_millis);
+    if cap.is_some_and(|cap| cap < delay) {
+        tokio::time::sleep(cap.expect("checked")).await;
+    } else {
+        tokio::time::sleep(delay).await;
+    }
+}
+
 /// The actual ranged fetch: ETag-gated resume negotiation, streamed writes
-/// with cancel-at-chunk-boundary, checksum verification, fsync + rename. An
-/// unusable resume response (416 / wrong offset / wrong `ETag`) self-heals:
-/// sidecars are dropped and the fetch is retried cold once. Also drives
-/// staged tree components (staged-tree runner calls it per component).
+/// with cancel-at-chunk-boundary, checksum verification, fsync + rename. A
+/// poisoned resume prefix (416 / wrong offset / wrong `ETag`) self-heals:
+/// sidecars are dropped and the fetch retried cold once (outside the
+/// backoff budget). Retryable failures (429 / 5xx / transport errors) are
+/// retried with the ticket's jittered exponential backoff (base 1 s, ×2,
+/// cap 30 s, at most `RETRY_MAX` retries, a larger upstream `Retry-After`
+/// honored); permanent failures (404, checksum mismatch, disk full, …)
+/// return immediately. Also drives staged tree components (the staged-tree
+/// runner calls it per component).
 pub(super) async fn fetch_one(
     client: &reqwest::Client,
     job: &Job,
@@ -331,24 +369,52 @@ pub(super) async fn fetch_one(
     let meta_path = with_suffix(&job.target, META_SUFFIX);
     let mut cold_sha = None;
     for cold_retry in [false, true] {
-        let outcome = fetch_attempt(
-            client,
-            job,
-            token,
-            &part,
-            &meta_path,
-            cold_retry,
-            cold_sha.clone(),
-        )
-        .await;
-        match outcome {
-            Outcome::RetryCold { saved_sha } => {
-                // Drop the poisoned prefix; carry its checksum into the cold
-                // retry so verification cannot silently disappear.
-                remove_sidecars(&job.target).await;
-                cold_sha = saved_sha;
+        let mut retries: u32 = 0;
+        loop {
+            match fetch_attempt(
+                client,
+                job,
+                token,
+                &part,
+                &meta_path,
+                cold_retry,
+                cold_sha.clone(),
+            )
+            .await
+            {
+                Ok(outcome) => return outcome,
+                Err(AttemptError::Cancelled) => return Outcome::Cancelled,
+                Err(AttemptError::RetryCold { saved_sha }) => {
+                    // Drop the poisoned prefix; carry its checksum into the
+                    // cold retry so verification cannot silently disappear.
+                    remove_sidecars(&job.target).await;
+                    cold_sha = saved_sha;
+                    break;
+                }
+                Err(AttemptError::Failure(failure)) if failure.retryable && retries < RETRY_MAX => {
+                    let Some(delay) = retry_delay(retries, failure.retry_after, clock_jitter())
+                    else {
+                        return failure.into();
+                    };
+                    retries += 1;
+                    // One warn-log per attempt: attempt / reason / next delay.
+                    tracing::warn!(
+                        download = %job.id,
+                        attempt = retries,
+                        reason = %failure.error,
+                        delay_ms = u64::try_from(delay.as_millis()).unwrap_or(u64::MAX),
+                        "download attempt failed; retrying with backoff"
+                    );
+                    if token
+                        .run_until_cancelled(retry_sleep(delay))
+                        .await
+                        .is_none()
+                    {
+                        return Outcome::Cancelled;
+                    }
+                }
+                Err(AttemptError::Failure(failure)) => return failure.into(),
             }
-            terminal => return terminal,
         }
     }
     // Unreachable: without a resume there is no Range to reject.
@@ -384,7 +450,9 @@ fn part_write_fault(part: &Path) -> Option<std::io::Error> {
         .then(|| std::io::Error::from_raw_os_error(28))
 }
 
-/// One fetch attempt; `cold_retry` ignores the sidecar entirely.
+/// One fetch attempt; `cold_retry` ignores the sidecar entirely. Returns
+/// the terminal outcome, or an attempt-level error (`AttemptError`) whose
+/// retryable arm `fetch_one` resolves with the backoff loop.
 // Setup → negotiate → stream → finalize stays in one function so cancel
 // handling and sidecar state cannot drift apart.
 #[allow(clippy::too_many_lines)]
@@ -396,11 +464,11 @@ async fn fetch_attempt(
     meta_path: &Path,
     cold_retry: bool,
     cold_sha: Option<String>,
-) -> Outcome {
+) -> Result<Outcome, AttemptError> {
     // Another pull (or process) committed the file while we waited.
     if job.target.is_file() {
         remove_sidecars(&job.target).await;
-        return Outcome::AlreadyPresent;
+        return Ok(Outcome::AlreadyPresent);
     }
     let (saved, resumed_size) = if cold_retry {
         (None, 0)
@@ -440,7 +508,7 @@ async fn fetch_attempt(
 
     let resolved = match send_get(client, job, token, saved.as_ref(), resumed_size, resume).await {
         Ok(resolved) => resolved,
-        Err(outcome) => return outcome,
+        Err(err) => return Err(err),
     };
     let negotiated = match negotiate_response(
         resolved.response.status(),
@@ -460,7 +528,7 @@ async fn fetch_attempt(
         },
     ) {
         Ok(negotiated) => negotiated,
-        Err(outcome) => return outcome,
+        Err(err) => return Err(err),
     };
 
     patch_entry(&job.entry, |e| {
@@ -499,7 +567,7 @@ async fn fetch_attempt(
     .await
     {
         Ok(opened) => opened,
-        Err(outcome) => return outcome,
+        Err(err) => return Err(err),
     };
 
     let stream = resolved.response.bytes_stream();
@@ -510,7 +578,7 @@ async fn fetch_attempt(
             biased;
             () = token.cancelled() => {
                 drop(file);
-                return Outcome::Cancelled;
+                return Err(AttemptError::Cancelled);
             }
             item = stream.next() => match item {
                 Some(Ok(chunk)) => chunk,
@@ -518,11 +586,17 @@ async fn fetch_attempt(
                     drop(file);
                     // Transport errors can embed the fetched URL; redact it
                     // (query/fragment stripped) before the text reaches a
-                    // DTO or the log.
-                    return Outcome::failed(redact_error(
-                        format!("transfer failed: {err}"),
-                        &job.url,
-                    ));
+                    // DTO or the log. They are the ticket's retryable
+                    // network class: the sidecars stay and `fetch_one`
+                    // re-attempts with backoff (a resume re-decides
+                    // freshness via `If-Range`).
+                    return Err(AttemptError::Failure(AttemptFailure {
+                        error: redact_error(format!("transfer failed: {err}"), &job.url),
+                        failure_class: DownloadFailureClass::NetworkTransient,
+                        keep_part: true,
+                        retryable: true,
+                        retry_after: None,
+                    }));
                 }
                 None => break,
             }
@@ -537,11 +611,20 @@ async fn fetch_attempt(
         };
         if let Err(err) = written {
             drop(file);
-            // Disk full is actionable, not a generic transient failure.
+            // Disk full is actionable and FATAL per the ticket contract:
+            // never retried (the sidecars stay for a later resume).
             if classify_io(&err) == DownloadFailureClass::DiskFull {
-                return Outcome::failed_as(disk_full_message(), DownloadFailureClass::DiskFull);
+                return Err(AttemptError::Failure(AttemptFailure::permanent(
+                    disk_full_message(),
+                    DownloadFailureClass::DiskFull,
+                )));
             }
-            return Outcome::failed(redact_error(format!("write failed: {err}"), &job.url));
+            // Other write errors are local IO, not the network: permanent
+            // too (previously misreported as `network_transient`).
+            return Err(AttemptError::Failure(AttemptFailure::permanent(
+                redact_error(format!("write failed: {err}"), &job.url),
+                DownloadFailureClass::Unknown,
+            )));
         }
         if let Some(hash) = hasher.as_mut() {
             hash.update(&chunk);
@@ -551,7 +634,7 @@ async fn fetch_attempt(
         DOWNLOAD_BYTES[kind_slot(job.kind)].fetch_add(chunk_len, Ordering::Relaxed);
         patch_entry(&job.entry, |e| e.bytes_done = done);
     }
-    finalize(
+    Ok(finalize(
         job,
         part,
         file,
@@ -560,7 +643,7 @@ async fn fetch_attempt(
         done,
         negotiated.total,
     )
-    .await
+    .await)
 }
 
 #[cfg(test)]

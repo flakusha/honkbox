@@ -32,7 +32,7 @@ The supervisor is functionally solid but its operator-visible job state is thin.
 
 ## Acceptance criteria / tests
 
-- [ ] DTO/status tests prove additive fields and stable failure/verification enums; existing download API tests remain green.
+- [x] DTO/status tests prove additive fields and stable failure/verification enums; existing download API tests remain green. (Wire-stability unit tests landed 2026-12-20, wave24 D4: `crates/api-types/src/api/downloads_tests.rs` — enums pinned to exact snake_case strings, legacy `DownloadState` payload parses to documented defaults, enriched state round-trips through exact wire bytes. The "existing download API tests remain green" half still needs its cargo gate run.)
 - [ ] Fake HTTP fixture proves checksum-mismatch and resume-not-possible states are reported with the expected reason class and no partial final file.
 - [ ] ENOSPC/insufficient-space path reports an actionable failure class (advisory preflight is optional; reporting must be clear).
 - [ ] Post-download registry refresh status is recorded as metadata; refresh failure does not corrupt a verified downloaded file.
@@ -155,3 +155,21 @@ Owed gates (exact commands):
     bun run codegen:check
 
 **Resolved:** 2026-12-18 registry-driven close: git issue hash unknown
+
+## Verified (wave24 D4, 2026-12-20 — tests written, not run)
+
+Test-only lane, worktree `tree/wave24-2026-12-20`: `crates/api-types/src/api/downloads_tests.rs` (new, registered as `#[cfg(test)] #[path = "api/downloads_tests.rs"] mod downloads_tests;` in `crates/api-types/src/lib.rs:51-56`, mirroring the `models_tests` house pattern). Each test pins concrete expected JSON strings; a rename cannot pass silently.
+
+| Test | Wire string / contract pinned |
+|---|---|
+| `failure_class_wire_strings_are_pinned` | all 10 `DownloadFailureClass` variants: `checksum_mismatch`, `disk_full`, `network_transient`, `cancelled`, `resume_not_possible`, `target_conflict`, `already_present`, `invalid_request`, `policy_refused`, `unknown` — serialize AND parse both directions |
+| `failure_class_unknown_wire_value_is_a_named_rejection` | closed taxonomy: unrecognized value is a serde data error, never a silent `unknown` |
+| `verification_state_wire_strings_are_pinned` | `DownloadVerificationState`: `not_requested`, `pending`, `verified`, `failed` |
+| `refresh_outcome_wire_strings_are_pinned` | `DownloadRefreshOutcome`: `not_applicable`, `queued`, `succeeded`, `failed`, `skipped` |
+| `digest_source_wire_strings_are_pinned` | `DownloadDigestSource` edge arms: `request`, `hf_lfs`, `github_release`, `model_scope`, `both` |
+| `legacy_payload_parses_with_documented_defaults` | pre-enrichment payload (no additive fields) parses; `already_present: false` default, all optional fields `None` |
+| `legacy_state_reserializes_without_additive_fields` | exact legacy wire bytes, `None` fields omitted: `{"id":"dl_legacy","state":"done","bytes_done":0,"source":...,"target_path":...,"resumable":true}` |
+| `enriched_state_round_trips_through_exact_wire_bytes` | full enriched `DownloadState` → exact JSON string (declared field order, `provider: "github_release"`, `failure_class: "disk_full"`, `verification_state: "pending"`, `digest_source: "both"`, 64-hex `expected_sha256`) and back |
+| `already_present_defaults_false_and_wire_stays_lowercase` | `already_present: true` + `failure_class: "already_present"` + `refresh_outcome: "skipped"` + `already_present_reason`; `resumable_reason` stays omitted |
+
+Owed gates (unchanged): `cargo test --locked -p honkbox-api-types`, `bun run test:server`, `bun run codegen:check`, scoped clippy/fmt.

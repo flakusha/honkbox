@@ -53,6 +53,12 @@ mod downloads;
 
 pub use downloads::*;
 
+/// Wire-contract tests for the `/v1/downloads` DTOs: pinned snake_case
+/// enum wire strings and `DownloadState` legacy-default parsing.
+#[cfg(test)]
+#[path = "api/downloads_tests.rs"]
+mod downloads_tests;
+
 #[path = "api/jobs.rs"]
 mod jobs;
 

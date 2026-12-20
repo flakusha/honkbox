@@ -503,6 +503,89 @@ enum ModelsAction {
     },
 }
 
+/// Eager startup LLM admission decision (TASK-llm-load-plan-admission):
+/// the local-weight backends (llama.cpp, Ash) build a real pipeline from
+/// registry GGUF bytes at startup, so the construction goes through the
+/// same residency admission as the swap path: the concrete `LlmLoadPlan`
+/// admits to the process GPU slot BEFORE any model bytes are touched and
+/// the caller holds the returned lease across the load, dropping it on
+/// every return path. Backends that touch no local weights (stub,
+/// attached/managed llama-server) are [`EagerAdmission::NotApplicable`]
+/// and keep their exact previous behaviour. The slug resolves through
+/// `swap::catalog_llm_inputs` — the one source the swap loader uses — so
+/// eager and swap admission can never disagree about the plan.
+pub(crate) enum EagerAdmission {
+    /// Admitted: hold the lease across the construction.
+    Admitted(honkbox_residency::Lease<'static>),
+    /// No startup local load happens for this backend; nothing to admit.
+    NotApplicable,
+    /// The GPU slot is busy: refuse the eager load (the swap path's
+    /// `SwapError::Busy`, a 429 on the request route).
+    Busy,
+    /// The plan can never fit the configured capacity: refuse (the swap
+    /// path's `SwapError::OverBudget`, a 503 on the request route).
+    Oversized {
+        /// What part of the configured capacity the demand overshoots.
+        what: String,
+    },
+    /// The slug is not a resolvable LLM catalog entry: the construction
+    /// keeps its existing fail-by-name path, unadmitted.
+    Unresolved,
+}
+
+impl EagerAdmission {
+    /// Whether this decision refuses the eager construction (the server
+    /// then starts without an eager LLM, logged).
+    #[must_use]
+    pub(crate) fn refused(&self) -> bool {
+        matches!(
+            self,
+            EagerAdmission::Busy | EagerAdmission::Oversized { .. }
+        )
+    }
+}
+
+/// Classify the eager startup LLM construction: admit the concrete load
+/// plan to the process GPU slot when this backend will load local weights.
+pub(crate) fn admit_eager_llm(
+    llm_backend: backends::LlmBackend,
+    llm_model: Option<&str>,
+    catalog: &Arc<RwLock<Arc<honkbox_api_types::ModelCatalog>>>,
+    cache_policy: &swap::CachePolicy,
+) -> EagerAdmission {
+    if !matches!(
+        llm_backend,
+        backends::LlmBackend::LlamaCpp | backends::LlmBackend::Ash
+    ) {
+        // Stub and the llama-server forms touch no local weights at
+        // startup: nothing to admit.
+        return EagerAdmission::NotApplicable;
+    }
+    let Some(slug) = llm_model else {
+        // No model configured: `make_llm` keeps its existing loud
+        // fail-by-name path; there is nothing to admit.
+        return EagerAdmission::Unresolved;
+    };
+    let Ok((entry, opts)) = swap::catalog_llm_inputs(catalog, cache_policy, slug, None) else {
+        // Not a resolvable LLM catalog entry (unknown slug, or weights of
+        // another kind): keep the construction's existing behaviour; it
+        // fails by name at the same point it always did.
+        return EagerAdmission::Unresolved;
+    };
+    // Admit the concrete load BEFORE touching the model file — identical
+    // ordering to `swap::catalog_llm_loader`.
+    let path = std::path::PathBuf::from(&entry.path);
+    let quant = honkbox_registry::probe_quant_label(std::path::Path::new(&entry.path));
+    let plan = honkbox_llm_worker::LlmLoadPlan::new(path, opts).with_quant(quant);
+    match plan.admit(honkbox_residency::global()) {
+        Ok(lease) => EagerAdmission::Admitted(lease),
+        Err(honkbox_residency::AcquireError::Busy) => EagerAdmission::Busy,
+        Err(honkbox_residency::AcquireError::Oversized { what }) => EagerAdmission::Oversized {
+            what: what.to_string(),
+        },
+    }
+}
+
 /// P1 swap manager for the chat modality: load-on-demand + TTL/LRU
 /// eviction, active only with the real llama backend (a stub server keeps
 /// its single zero-cost stub pipeline; SD/audio stay startup-loaded — their
@@ -1115,7 +1198,7 @@ async fn serve(args: ServeArgs, config: Option<PathBuf>, data_dir_flag: Option<P
     // it: a stable same-path replacement across the load must never seed the
     // old pipeline under the new bytes' identity.
     let swap_identity = swap::catalog_identity_resolver(Arc::clone(&catalog), cache_policy.clone());
-    let startup_identity = if swap_cfg.enabled
+    let mut startup_identity = if swap_cfg.enabled
         && matches!(llm_backend, backends::LlmBackend::LlamaCpp)
     {
         llm_model.as_deref().and_then(|slug| match swap_identity(slug, None) {
@@ -1135,33 +1218,85 @@ async fn serve(args: ServeArgs, config: Option<PathBuf>, data_dir_flag: Option<P
         let snapshot = catalog.read().expect("catalog lock");
         cache_policy.for_request(&snapshot, llm_model.as_deref().unwrap_or(""))
     };
-    let llm = if matches!(llm_backend, backends::LlmBackend::Attached) {
-        // Attached construction probes loopback HTTP with a blocking client;
-        // keep it off the async startup worker. Other backends (and the sync
-        // CLI `make_llm` call) keep their existing inline path.
-        let url = attach_url.clone();
-        let model = llm_model.clone();
-        let found = found.clone();
-        let spec_decode = llm_spec_decode.clone();
-        or_exit(
-            tokio::task::spawn_blocking(move || {
-                backends::make_llm(
-                    backends::LlmBackend::Attached,
-                    model.as_deref(),
-                    url.as_deref(),
-                    &|slug| resolve_model(&found, slug),
-                    llm_cache,
-                    vram_budget,
-                    moe_cache,
-                    llm_kv_quant,
-                    spec_decode,
-                    llm_prefix_kv_reuse,
-                )
-            })
-            .await,
-        )
-    } else {
-        backends::make_llm(
+    // Eager LLM admission (TASK-llm-load-plan-admission): the local-weight
+    // backends load real model bytes at startup, so the construction is
+    // admitted to the GPU slot BEFORE any model bytes are touched and the
+    // lease is held across the load, dropped on every return path — the
+    // same ordering as `swap::catalog_llm_loader`. A refusal starts the
+    // server without an eager LLM and logs, matching how the swap path
+    // reports its `Busy` (429) / over-budget (503) refusals.
+    let eager = admit_eager_llm(llm_backend, llm_model.as_deref(), &catalog, &cache_policy);
+    if eager.refused() {
+        // Refused: never seed the refused construction into the swap cache.
+        startup_identity = None;
+        match &eager {
+            EagerAdmission::Busy => warn!(
+                slug = llm_model.as_deref().unwrap_or(""),
+                "startup model not loaded eagerly: gpu slot busy: another load or inference \
+                 is running; retry later; starting without an eager model"
+            ),
+            EagerAdmission::Oversized { what } => warn!(
+                slug = llm_model.as_deref().unwrap_or(""),
+                %what,
+                "startup model not loaded eagerly: resource demand for the eager load exceeds \
+                 the configured capacity; no admission queue can ever grant it; starting \
+                 without an eager model"
+            ),
+            _ => {}
+        }
+    }
+    let llm = match eager {
+        // Admitted: hold the lease across the construction and release it
+        // on return, exactly like the swap loader holds it across
+        // `LlamaCppLlm::load`.
+        EagerAdmission::Admitted(lease) => {
+            let built = backends::make_llm(
+                llm_backend,
+                llm_model.as_deref(),
+                attach_url.as_deref(),
+                &resolve,
+                llm_cache,
+                vram_budget,
+                moe_cache,
+                llm_kv_quant,
+                llm_spec_decode.clone(),
+                llm_prefix_kv_reuse,
+            );
+            drop(lease);
+            built
+        }
+        EagerAdmission::Busy | EagerAdmission::Oversized { .. } => {
+            Arc::new(honkbox_llm_worker::StubLlm::default())
+        }
+        // The Attached construction probes loopback HTTP with a blocking
+        // client; keep it off the async startup worker. No local weights
+        // are touched, so there is nothing to admit.
+        EagerAdmission::NotApplicable if matches!(llm_backend, backends::LlmBackend::Attached) => {
+            let url = attach_url.clone();
+            let model = llm_model.clone();
+            let found = found.clone();
+            let spec_decode = llm_spec_decode.clone();
+            or_exit(
+                tokio::task::spawn_blocking(move || {
+                    backends::make_llm(
+                        backends::LlmBackend::Attached,
+                        model.as_deref(),
+                        url.as_deref(),
+                        &|slug| resolve_model(&found, slug),
+                        llm_cache,
+                        vram_budget,
+                        moe_cache,
+                        llm_kv_quant,
+                        spec_decode,
+                        llm_prefix_kv_reuse,
+                    )
+                })
+                .await,
+            )
+        }
+        // Stub, llama-server, and the unresolved-slug fail-by-name paths
+        // keep their existing inline construction unchanged.
+        EagerAdmission::NotApplicable | EagerAdmission::Unresolved => backends::make_llm(
             llm_backend,
             llm_model.as_deref(),
             attach_url.as_deref(),
@@ -1172,7 +1307,7 @@ async fn serve(args: ServeArgs, config: Option<PathBuf>, data_dir_flag: Option<P
             llm_kv_quant,
             llm_spec_decode.clone(),
             llm_prefix_kv_reuse,
-        )
+        ),
     };
     let stt = backends::make_stt(
         stt_backend,
@@ -1510,6 +1645,26 @@ fn chat(args: ChatArgs, config: Option<PathBuf>, data_dir_flag: Option<PathBuf>)
         LlmBackend::LlamaCpp | LlmBackend::Ash => scan_models(cfg),
     };
     let resolve = |slug: &str| resolve_model(&found, slug);
+    // Admit BEFORE the model loads (TASK-llm-load-plan-admission): the
+    // local-weight backends take the process GPU slot across the
+    // construction and fail loudly on a busy slot instead of loading;
+    // stub/attached/llama-server touch no weights at construction and skip
+    // it. Same ordering as the `logits` subcommand and the serve eager
+    // path (`admit_eager_llm`).
+    let _lease = if matches!(llm_backend, LlmBackend::LlamaCpp | LlmBackend::Ash) {
+        Some(or_exit(
+            honkbox_residency::global()
+                .try_acquire(honkbox_residency::ResourceKind::Llm)
+                .map_err(|err| {
+                    format!(
+                        "gpu slot busy: another load or inference is running; \
+                         not loading {model}: {err}"
+                    )
+                }),
+        ))
+    } else {
+        None
+    };
     let pipe = backends::make_llm(
         llm_backend,
         Some(model.as_str()),
@@ -1522,10 +1677,9 @@ fn chat(args: ChatArgs, config: Option<PathBuf>, data_dir_flag: Option<PathBuf>)
         loaded.llm.spec_decode.clone(),
         loaded.llm.prefix_kv_reuse,
     );
-    // Reserve BEFORE the model loads; the chat CLI is an `llm` job in the
-    // ledger's fixed kind vocabulary.
-    let _lease =
-        or_exit(honkbox_residency::global().try_acquire(honkbox_residency::ResourceKind::Llm));
+    // The lease taken before the load above stays held across the
+    // inference: the chat CLI is an `llm` job in the ledger's fixed kind
+    // vocabulary.
     let reply = or_exit(pipe.complete(&honkbox_llm_worker::ChatRequest {
         model,
         messages: vec![honkbox_llm_worker::ChatMessage {
@@ -1782,3 +1936,127 @@ fn synthesize(args: SynthesizeArgs, config: Option<PathBuf>, data_dir_flag: Opti
 #[cfg(test)]
 #[path = "tests.rs"]
 mod tests;
+
+/// Unit tests for the eager startup admission decision
+/// (TASK-llm-load-plan-admission): stub/llama-server backends are never
+/// admitted, a held GPU slot refuses the eager load, and the admitted
+/// lease holds the slot across the construction. Serialized on
+/// `TEST_LEDGER_LOCK` like every suite that leases the process ledger.
+#[cfg(test)]
+mod eager_admission_tests {
+    use super::*;
+
+    fn llm_catalog(path: &std::path::Path) -> Arc<RwLock<Arc<honkbox_api_types::ModelCatalog>>> {
+        Arc::new(RwLock::new(Arc::new(honkbox_api_types::ModelCatalog {
+            object: "list".to_owned(),
+            data: vec![honkbox_api_types::ModelCatalogEntry {
+                provenance: None,
+                aliases: Vec::new(),
+                modality: honkbox_api_types::ModelModalities::empty(),
+                id: "llm:eager.gguf".to_owned(),
+                slug: "llm:eager.gguf".to_owned(),
+                kind: honkbox_api_types::ModelKind::Llm,
+                owned_by: "local".to_owned(),
+                context_length: None,
+                max_output: None,
+                thinking: false,
+                tool_calling: false,
+                modalities: vec!["text".to_owned()],
+                capabilities: honkbox_api_types::ModelCapabilities::for_kind(
+                    honkbox_api_types::ModelKind::Llm,
+                ),
+                category: "root".to_owned(),
+                path: path.display().to_string(),
+                bytes: 8,
+                metadata: None,
+                components: Vec::new(),
+            }],
+        })))
+    }
+
+    /// A few bytes of non-model scratch under the honkbox temp root: the
+    /// admission path stats it for the weight estimate and never loads it.
+    fn tiny_model_file() -> std::path::PathBuf {
+        let dir = honkbox_residency::tmp_root().join("eager-admission-tests");
+        std::fs::create_dir_all(&dir).expect("scratch dir");
+        let path = dir.join(format!("eager-{}.gguf", std::process::id()));
+        std::fs::write(&path, b"not-a-checkpoint").expect("write scratch model");
+        path
+    }
+
+    #[test]
+    fn stub_and_llama_server_backends_are_never_admitted() {
+        for backend in [
+            backends::LlmBackend::Stub,
+            backends::LlmBackend::Attached,
+            backends::LlmBackend::LlamaServer,
+        ] {
+            let catalog = llm_catalog(std::path::Path::new("/models/unused.gguf"));
+            let decision = admit_eager_llm(
+                backend,
+                Some("llm:eager.gguf"),
+                &catalog,
+                &swap::CachePolicy::default(),
+            );
+            assert!(matches!(decision, EagerAdmission::NotApplicable));
+            assert!(!decision.refused());
+        }
+    }
+
+    #[test]
+    fn refusal_classification_covers_busy_and_oversized() {
+        assert!(EagerAdmission::Busy.refused());
+        assert!(
+            (EagerAdmission::Oversized {
+                what: "vram".to_owned(),
+            })
+            .refused()
+        );
+        assert!(!EagerAdmission::NotApplicable.refused());
+        assert!(!EagerAdmission::Unresolved.refused());
+    }
+
+    #[test]
+    fn held_slot_refuses_eager_load_and_free_slot_admits_then_holds() {
+        let _ledger = crate::admission::TEST_LEDGER_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let path = tiny_model_file();
+        let catalog = llm_catalog(&path);
+        let policy = swap::CachePolicy::default();
+        // Slot already held: the eager load is refused with `Busy` before
+        // any load, exactly like the swap loader's busy refusal.
+        let holder = honkbox_residency::global()
+            .try_reserve()
+            .expect("reserve the slot as a competing job");
+        let refused = admit_eager_llm(
+            backends::LlmBackend::LlamaCpp,
+            Some("llm:eager.gguf"),
+            &catalog,
+            &policy,
+        );
+        assert!(matches!(refused, EagerAdmission::Busy));
+        drop(holder);
+        // Slot free: the eager load is admitted and the lease holds the
+        // slot across the construction (a concurrent job now sees Busy).
+        let admitted = admit_eager_llm(
+            backends::LlmBackend::LlamaCpp,
+            Some("llm:eager.gguf"),
+            &catalog,
+            &policy,
+        );
+        let EagerAdmission::Admitted(lease) = admitted else {
+            panic!("a free slot must admit the eager load");
+        };
+        assert!(
+            honkbox_residency::global().is_busy(),
+            "the admitted lease must hold the GPU slot across the load"
+        );
+        drop(lease);
+        assert!(
+            !honkbox_residency::global().is_busy(),
+            "dropping the lease must free the slot"
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+}
