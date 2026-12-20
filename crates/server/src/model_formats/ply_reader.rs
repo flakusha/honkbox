@@ -4,8 +4,6 @@
 //! or a malformed ASCII value is a named [`ModelReject`], never a panic
 //! and never an allocation past the header-declared sizes.
 
-#![allow(dead_code)]
-
 use super::common::ModelReject;
 use super::ply_header::{PlyElement, PlyEncoding, PlyPropType, PlyType};
 
