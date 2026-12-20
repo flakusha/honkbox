@@ -72,7 +72,9 @@ pub struct ConversionProvenance {
     pub input_sha256: String,
     /// `--outtype` used for the exported GGUF.
     pub outtype: String,
-    /// SHA-256 of the imatrix file, when one was applied.
+    /// SHA-256 of the imatrix file, when one was applied. Older records
+    /// without the field deserialize as `None`.
+    #[serde(default)]
     pub imatrix_sha256: Option<String>,
 }
 
@@ -84,6 +86,15 @@ impl ConversionProvenance {
         } else {
             Err(CONVERTER_REVISION_MISMATCH)
         }
+    }
+
+    /// Attach the applied imatrix artifact digest: lowercase hex SHA-256 over
+    /// the raw file bytes (see `honkbox_ash_backend::checkpoint::sha256_file`).
+    /// Pass `None` when no imatrix was applied.
+    #[must_use]
+    pub fn with_imatrix_sha256(mut self, imatrix_sha256: Option<String>) -> Self {
+        self.imatrix_sha256 = imatrix_sha256;
+        self
     }
 }
 

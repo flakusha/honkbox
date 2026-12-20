@@ -15,10 +15,15 @@ use std::path::Path;
 pub(crate) mod fixture;
 mod gguf;
 mod gguf_dequant;
+mod imatrix;
 mod sparse_rows;
 
 pub use gguf::{GgufMap, GgufTensor, GgufType, GgufValue};
 pub use gguf_dequant::{SUPPORTED_GGML_DTYPES, decode_gguf_row, decode_gguf_tensor, row_block};
+pub use imatrix::{
+    DEFAULT_STATS_SCHEMA, GgufImatrix, Imatrix, ImatrixEntry, ImatrixError, ImatrixMetadata,
+    parse_legacy, read_legacy, sha256_file,
+};
 pub use sparse_rows::SparseRows;
 
 /// Safetensors header cap, same bound as the catalog probe.

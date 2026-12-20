@@ -274,3 +274,22 @@ fn converter_revision_mismatch_has_named_error() {
         Err(CONVERTER_REVISION_MISMATCH),
     );
 }
+
+#[test]
+fn conversion_carries_imatrix_digest_through_serde() {
+    let conversion = conversion().with_imatrix_sha256(Some(DIGEST.to_owned()));
+    assert_eq!(conversion.imatrix_sha256.as_deref(), Some(DIGEST));
+    let json = serde_json::to_string(&conversion).expect("serialize conversion");
+    assert!(json.contains(DIGEST));
+    let round_trip: ConversionProvenance = serde_json::from_str(&json).expect("deserialize");
+    assert_eq!(round_trip, conversion);
+}
+
+#[test]
+fn conversion_json_without_imatrix_field_still_deserializes() {
+    // Records persisted before the field existed keep loading.
+    let json =
+        format!(r#"{{"converter_revision":"{REV}","input_sha256":"{DIGEST}","outtype":"bf16"}}"#);
+    let conversion: ConversionProvenance = serde_json::from_str(&json).expect("legacy json");
+    assert_eq!(conversion.imatrix_sha256, None);
+}
