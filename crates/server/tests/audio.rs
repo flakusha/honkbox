@@ -1371,3 +1371,67 @@ async fn translations_rejections_are_envelopes() {
         "{parsed}"
     );
 }
+
+/// Numeric tail of the first exposition line with the given prefix (same
+/// shape as `audio_contention.rs::series_value`; metric counters are
+/// process-wide, so assertions compare `>=`).
+#[allow(dead_code)] // only caller is the audio-cpp-diarization-gated test below
+fn audio_wait_series_value(body: &str, prefix: &str) -> u64 {
+    body.lines()
+        .find(|line| line.starts_with(prefix))
+        .unwrap_or_else(|| panic!("missing series line: {prefix}"))
+        .rsplit(' ')
+        .next()
+        .expect("series line has a value")
+        .parse()
+        .expect("series value parses as u64")
+}
+
+/// TASK-audio-residency-contention-policy: the diarize route records its
+/// admission wait on its own `/v1/audio/diarize` label (not the
+/// transcriptions bucket). Feature-on stub run (no
+/// `HONKBOX_AUDIOCPP_DIAR_MODEL`): admission precedes the engine call, so
+/// even the named 503 proves the wait was observed.
+#[cfg(feature = "audio-cpp-diarization")]
+#[tokio::test]
+async fn diarize_admission_wait_is_route_labeled() {
+    let _slot = SLOT_LOCK.lock().await;
+    if std::env::var_os("HONKBOX_AUDIOCPP_DIAR_MODEL").is_some() {
+        return;
+    }
+    let (content_type, body) = multipart_body(&[Part {
+        name: "file",
+        filename: Some("two-speakers.wav"),
+        content_type: Some("audio/wav"),
+        data: test_wav(),
+    }]);
+    let (status, _, bytes) = send(
+        test_app(),
+        Request::builder()
+            .method("POST")
+            .uri("/v1/audio/diarize")
+            .header("content-type", &content_type)
+            .body(Body::from(body)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(text.contains("diarization_unavailable"), "{text}");
+
+    let (_, _, metrics) = send(
+        test_app(),
+        Request::builder().uri("/metrics").body(Body::empty()),
+    )
+    .await;
+    let metrics = String::from_utf8_lossy(&metrics);
+    let count_line = "honkbox_audio_admission_wait_seconds_count{route=\"/v1/audio/diarize\"}";
+    assert!(
+        audio_wait_series_value(&metrics, count_line) >= 1,
+        "{metrics}"
+    );
+    let sum_line = "honkbox_audio_admission_wait_seconds_sum{route=\"/v1/audio/diarize\"}";
+    assert!(
+        metrics.lines().any(|line| line.starts_with(sum_line)),
+        "{metrics}"
+    );
+}

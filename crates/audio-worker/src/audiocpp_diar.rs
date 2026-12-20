@@ -262,7 +262,7 @@ mod compiled {
             })
             .as_ref()
             .cloned()
-            .map_err(DiarizationError::Unsupported)
+            .map_err(|e| DiarizationError::Unsupported(e.to_string()))
     }
 
     pub(super) fn run(pcm16: &[i16], sample_rate: u32) -> Result<Diarization, DiarizationError> {
@@ -336,6 +336,9 @@ mod compiled {
         assert!(matches!(missing, DiarizationError::Model(_)));
     }
 }
+
+#[cfg(all(feature = "audio-cpp", feature = "audio-cpp-sortformer-diar-v2"))]
+pub use compiled::AudioCppDiar;
 
 #[cfg(test)]
 #[path = "audiocpp_diar/tests.rs"]
