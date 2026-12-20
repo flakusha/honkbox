@@ -253,6 +253,54 @@ async function streamChatOpenAI(
   return out;
 }
 
+// A turn the operator cancelled: keep whatever arrived, mark the turn
+// cancelled, and never re-run anything over the aborted signal. Returns
+// true when the signal was aborted and the turn was handled.
+function renderCancelled(
+  signal: AbortSignal,
+  streamed: boolean,
+  partial: string,
+  reply: HTMLElement,
+  history: ChatMessage[],
+): boolean {
+  if (!signal.aborted) return false;
+
+  if (streamed) {
+    history.push({ role: "assistant", content: partial });
+    reply.textContent = `assistant: ${partial}`;
+    const note = el("span", " cancelled");
+    note.style.fontStyle = "italic";
+    reply.append(note);
+
+    return true;
+  }
+
+  // No token ever arrived: an empty "assistant: " line would read as a
+  // blank turn, so a single italic note stands in for the whole reply.
+  reply.textContent = "cancelled before any output";
+  reply.style.fontStyle = "italic";
+
+  return true;
+}
+
+// A failed turn: with partial output the error replaces what the user is
+// already reading (never re-run the whole generation over it); with no
+// output yet, fall back to the non-streaming endpoint once.
+function recoverFailure(
+  err: unknown,
+  streamed: boolean,
+  fail: (err: unknown) => void,
+  post: () => Promise<string>,
+  finish: (final: string) => void,
+): void {
+  if (streamed) {
+    fail(err);
+    return;
+  }
+
+  post().then(finish).catch(fail);
+}
+
 export type ChatControls = {
   // Model id for ChatRequest.model; "" = server default.
   getModel: () => string;
@@ -432,25 +480,8 @@ export function mountChatCore(host: HTMLElement, controls: ChatControls): ChatCo
     stream(model, history, append, params, signal)
       .then(finish)
       .catch((err: unknown) => {
-        // The operator pressed Cancel: keep whatever arrived, mark the turn
-        // cancelled, and never re-run anything over the aborted signal.
-        if (signal.aborted) {
-          if (streamed) history.push({ role: "assistant", content: partial });
-          reply.textContent = `assistant: ${partial}`;
-          const note = el("span", " cancelled");
-          note.style.fontStyle = "italic";
-          reply.append(note);
-          return;
-        }
-
-        // Never re-run the whole generation over partial output: it doubles GPU
-        // work and replaces what the user is already reading.
-        if (streamed) {
-          fail(err);
-          return;
-        }
-
-        post(model, history, params, signal).then(finish).catch(fail);
+        if (renderCancelled(signal, streamed, partial, reply, history)) return;
+        recoverFailure(err, streamed, fail, () => post(model, history, params, signal), finish);
       })
       .finally(release);
   });

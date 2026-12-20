@@ -129,6 +129,36 @@ function stubStalledFetch(): void {
   }) as unknown as typeof fetch;
 }
 
+// Stream that hangs before emitting any token; the reader rejects on
+// abort. Any later call completes normally over an SSE body, and every
+// request body is recorded so a test can inspect the history sent.
+function stubStalledEmptyFetch(bodies: string[]): void {
+  let calls = 0;
+  globalThis.fetch = (async (_url: string | URL, init?: RequestInit) => {
+    bodies.push(String(init?.body ?? ""));
+    calls += 1;
+    if (calls > 1) {
+      return new Response("data: {\"token\":\"ok\"}\n\ndata: [DONE]\n\n", { status: 200 });
+    }
+    const signal = init?.signal;
+    signals.push(signal ?? undefined);
+    const abortErr = (): DOMException =>
+      new DOMException("The operation was aborted.", "AbortError");
+    let { promise, reject } = Promise.withResolvers<{ done: boolean; value?: Uint8Array; }>();
+    signal?.addEventListener("abort", () => reject(abortErr()), { once: true });
+    const body = {
+      getReader: () => ({
+        read: (): Promise<{ done: boolean; value?: Uint8Array; }> => promise,
+        cancel: async (): Promise<void> => {
+          cancelled += 1;
+          reject(abortErr());
+        },
+      }),
+    };
+    return { ok: true, body, status: 200 } as unknown as Response;
+  }) as unknown as typeof fetch;
+}
+
 function stubSseFetch(body: string): void {
   globalThis.fetch = (async (_url: string | URL, init?: RequestInit) => {
     signals.push(init?.signal ?? undefined);
@@ -225,6 +255,38 @@ test("normal completion is unaffected: final text, Send released, Cancel idle", 
   expect(cancel.disabled).toBe(true);
   expect(cancelled).toBe(0);
   expect(signals[0]?.aborted).toBe(false);
+});
+
+test("cancel before any token: italic note, no assistant text, no assistant history entry", async () => {
+  const bodies: string[] = [];
+  stubStalledEmptyFetch(bodies);
+  const { host, input, send, cancel } = mount();
+
+  const form = collect(host, "form")[0];
+  input.value = "hi";
+  form?.emit("submit", { preventDefault(): void {} });
+  await flush();
+
+  const reply = paragraphWith(host, "assistant:");
+  cancel.click();
+  await untilSendEnabled(send);
+
+  expect(reply.textContent).toBe("cancelled before any output");
+  expect(reply.style.fontStyle).toBe("italic");
+  expect(reply.children.some((child) => child.style.fontStyle === "italic")).toBe(false);
+  expect(send.disabled).toBe(false);
+  expect(cancel.disabled).toBe(true);
+  expect(cancelled).toBe(1);
+  expect(signals[0]?.aborted).toBe(true);
+
+  // The next turn's request carries only user messages: the cancelled
+  // turn left no assistant entry behind.
+  input.value = "again";
+  form?.emit("submit", { preventDefault(): void {} });
+  await untilSendEnabled(send);
+
+  const request = JSON.parse(bodies[1] ?? "{}") as { messages?: Array<{ role: string; }>; };
+  expect(request.messages?.every((message) => message.role === "user")).toBe(true);
 });
 
 test("error path still renders the error and re-enables Send", async () => {
