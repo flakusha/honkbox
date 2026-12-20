@@ -5,7 +5,7 @@
 
 <!-- markdownlint-disable MD013 -->
 
-**Status:** in-progress
+**Status:** done
 **Priority:** medium
 **Effort:** Small
 **Caveats:** TOCTOU, security, authorization, parallelism, lock/unlock lifecycle, partial failure, rollback, stale state, data races, idempotency, observability
@@ -74,3 +74,7 @@ Full evidence: `.tmp/intercom/LANE-mesh-manifest-2026-12-20.md`.
 Unproven: no HTTP-level request against the mounted endpoint was made (the
 builder is unit-tested; the mount is covered by OpenAPI route coverage and the
 metrics parity test).
+
+Post-commit verification (2026-12-20): after commit `d5712cfc`,
+`bun run codegen:check` is EXIT 0 (101 mounted routes, dprint OK, drift clean),
+so the pre-commit EXIT 1 recorded above is superseded.
