@@ -65,7 +65,17 @@ pub(crate) fn validate_ply(
     // against the bytes (or ASCII tokens) present BEFORE each row is
     // allocated. The values are not consumed by the gate itself; the
     // walk IS the payload validation.
-    let _decoded = decode_ply(bytes, header_end, encoding, &elements)?;
+    // The bounded decode walks every element and list with widths
+    // enforced against the bytes (or ASCII tokens) present BEFORE each
+    // row is allocated. The values are not consumed by the gate itself;
+    // the walk IS the payload validation.
+    // The bounded decode walks every element and list with widths
+    // enforced against the bytes (or ASCII tokens) present BEFORE each
+    // row is allocated. The values are not consumed by the gate itself;
+    // the walk IS the payload validation. The header is re-parsed by
+    // [`decode_validated`], which is the same walk without this
+    // crosscheck — one shared decode path.
+    let _decoded = decode_validated(bytes, row)?;
     Ok(Some(1))
 }
 
@@ -123,9 +133,9 @@ fn ply_header_end_within(bytes: &[u8]) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::common::PLY_MAX_ELEMENTS;
     use super::*;
     use crate::formats::model_row_for_extension;
-    use crate::model_formats::common::PLY_MAX_ELEMENTS;
 
     /// The registry's static `ply` row (its budgets feed the gate).
     fn row() -> &'static FormatInfo {

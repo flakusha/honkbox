@@ -73,10 +73,10 @@ fn write_element(out: &mut Vec<u8>, element: &PlyElementData) {
                     let count = u32::try_from(count).expect("bounded list count");
                     out.extend_from_slice(&count.to_le_bytes());
                     slot += 1;
-                    for index in 0..usize::from(count) {
+                    for index in 0..count as usize {
                         write_value(out, *item, row[slot + index]);
                     }
-                    slot += usize::from(count);
+                    slot += count as usize;
                 }
             }
         }
@@ -84,7 +84,7 @@ fn write_element(out: &mut Vec<u8>, element: &PlyElementData) {
 }
 
 /// Append one scalar in the given on-disk type (little-endian).
-#[allow(clippy::cast_possible_trunc)] // f64 -> f32 IS the declared on-disk type
+#[allow(clippy::cast_possible_truncation)] // f64 -> f32 IS the declared on-disk type
 fn write_value(out: &mut Vec<u8>, ty: PlyType, value: PlyValue) {
     match value {
         PlyValue::Float(f) => match ty {

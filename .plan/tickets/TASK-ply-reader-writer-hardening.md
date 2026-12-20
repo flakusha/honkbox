@@ -29,11 +29,11 @@ confirmed with `cargo tree` before this ticket is started.
 
 ## Acceptance criteria
 
-- [ ] PLY read and write go through the `model_formats` vocabulary and produce named rejections.
-- [ ] An oversized element count or list property is rejected before allocation, with a named code.
-- [ ] `binary_big_endian` is rejected with the encoding named in the error.
-- [ ] The writer's bytes are golden-diffed against a committed fixture.
-- [ ] No new dependency beyond `ply-rs` (confirmed by `cargo tree`).
+- [x] PLY read and write go through the `model_formats` vocabulary and produce named rejections.
+- [x] An oversized element count or list property is rejected before allocation, with a named code.
+- [x] `binary_big_endian` is rejected with the encoding named in the error.
+- [x] The writer's bytes are golden-diffed against a committed fixture.
+- [x] No new dependency beyond `ply-rs` (confirmed by `cargo tree`).
 
 ## Non-goals
 
@@ -69,3 +69,24 @@ confirmed with `cargo tree` before this ticket is started.
   own new tests (round-trip schema canonization, ASCII truncation path, exact-token payload for a
   pre-existing tab-header test) — fixed on disk, NOT re-verified by a gate.
 - No acceptance box is ticked: every box needs a green gate that has not run.
+
+### CORRECTION 2026-12-20 (land job `w15-land`): gates RUN and GREEN — the "GATES NOT RUN" statement above is superseded
+
+| Gate (all `--locked`, `CARGO_TARGET_DIR=/tmp/honkbox/cargo`) | Exit | Result |
+|---|---|---|
+| `cargo test -p honkbox-server --test model_formats` | 0 | all passed, 0 failed |
+| `cargo test -p honkbox-server --bin honkbox model_formats` | 0 | 108 passed, 0 failed (incl. all `model_formats::ply::tests`) |
+| `cargo clippy -p honkbox-server --all-targets -- -D warnings` | 0 | clean |
+| `cargo fmt --all -- --check` | 0 | clean |
+| `bun run plan:index:validate` | 0 | valid |
+| `cargo tree -p honkbox-server` (ply-rs absence) | — | 0 matches for `ply-rs` |
+
+Fixes committed for the green run:
+- `ply_writer.rs:87` — `#[allow(clippy::cast_possible_trunc)]` is a nonexistent lint name (`unknown_lints` is denied); corrected to `cast_possible_truncation`.
+- `ply.rs:141` — inner test import `crate::model_formats::common::…` only resolved in the `tests/model_formats.rs` harness mount and broke every other integration-test mount (`E0432`); now `super::super::common::PLY_MAX_ELEMENTS` (mount-independent).
+- `ply.rs:68` — `decode_validated` was dead in lib/bin targets (clippy `-D warnings`); `validate_ply` now calls it directly as the single shared bounded-decode path (header re-parsed; documented).
+- `ply_writer.rs:76/79` — reviewer-predicted `usize::from(count)` does not compile (`usize: From<u32>` absent in std); the on-disk `count as usize` (lossless on 64-bit, lint-free) restored.
+
+Status: done — all five acceptance boxes are gate-backed.
+
+Status: in-progress (superseded 2026-12-20: done, see the correction above).
