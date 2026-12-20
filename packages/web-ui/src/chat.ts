@@ -153,6 +153,7 @@ export async function streamChat(
       done = true;
       return SSE_DONE;
     }
+
     if (name === "error") throw new Error(data);
     let frame: unknown;
     try {
