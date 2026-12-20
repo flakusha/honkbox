@@ -43,6 +43,9 @@ pub fn validate(bytes: &[u8], elements: usize) -> Result<usize, VkError> {
 }
 
 /// CPU dequantize Q8_0 blocks into flat f32 in GGUF storage order.
+/// Only the ash-llm loader/tests consume the host oracle; under
+/// ash-compute/ash-sd alone it would be dead code.
+#[cfg(any(feature = "ash-llm", test))]
 pub(crate) fn dequant_q8_0_cpu(bytes: &[u8], elements: usize) -> Result<Vec<f32>, VkError> {
     let _blocks = validate(bytes, elements)?;
     let mut out = Vec::with_capacity(elements);
