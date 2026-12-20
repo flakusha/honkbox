@@ -18,6 +18,44 @@ export type ProbeResponse = {
   body: string;
 };
 
+// The largest probe body the panel will buffer. A hostile or broken endpoint
+// can stream an unbounded body; the deadline bounds the wait, this bounds the
+// memory. A body over the cap fails the probe through the ordinary error path.
+export const PROBE_BODY_CAP_BYTES = 8 * 1024 * 1024;
+
+// Read the response body under the byte cap. Chunks are summed as they arrive;
+// the moment the cap would be exceeded the stream is cancelled and the probe
+// fails. A body without a stream (null) reads as empty. Under-cap bodies come
+// back byte-identical to an unbounded read.
+async function readBodyUnderCap(res: Response): Promise<Uint8Array> {
+  const reader = res.body?.getReader();
+  if (reader === undefined) return new Uint8Array(0);
+
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done === true) break;
+    if (value === undefined) continue;
+    total += value.byteLength;
+    if (total > PROBE_BODY_CAP_BYTES) {
+      await reader.cancel("probe body cap exceeded");
+      throw new Error("response exceeded the 8 MiB probe body cap");
+    }
+
+    chunks.push(value);
+  }
+
+  const buffer = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    buffer.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+
+  return buffer;
+}
+
 // Run `run` under a bounded deadline. The deadline settles before the
 // abort, so a timed-out request reports the timeout instead of the abort
 // error a real fetch raises. An external signal (the operator's Cancel)
@@ -73,13 +111,13 @@ export async function probeRequest(
 ): Promise<ProbeResponse> {
   return await withDeadline(timeoutMs, async (signal) => {
     const res = await fetch(url, { ...init, signal });
-    const buffer = await res.arrayBuffer();
+    const bytes = await readBodyUnderCap(res);
     const contentType = res.headers.get("content-type") ?? "";
     return {
       status: res.status,
       contentType,
-      bodyBytes: buffer.byteLength,
-      body: isBinaryContentType(contentType) ? "" : new TextDecoder().decode(buffer),
+      bodyBytes: bytes.byteLength,
+      body: isBinaryContentType(contentType) ? "" : new TextDecoder().decode(bytes),
     };
   }, external);
 }
@@ -93,6 +131,7 @@ export async function fetchDocument(
 ): Promise<{ status: number; body: string; }> {
   return await withDeadline(timeoutMs, async (signal) => {
     const res = await fetch(url, { signal });
-    return { status: res.status, body: await res.text() };
+    const bytes = await readBodyUnderCap(res);
+    return { status: res.status, body: new TextDecoder().decode(bytes) };
   }, external);
 }

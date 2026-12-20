@@ -29,7 +29,7 @@ import {
   streamHint,
   streamRowNote,
 } from "./probe-doc";
-import { fetchDocument, probeRequest } from "./probe-http";
+import { fetchDocument, PROBE_BODY_CAP_BYTES, probeRequest } from "./probe-http";
 
 // A trimmed OpenAPI 3.1 document with the shapes the panel reads:
 // `paths.<path>.<method>` → `requestBody.content["application/json"].schema`
@@ -370,14 +370,16 @@ test("probeRequest gives up on a hanging response instead of waiting forever", a
 
 test("probeRequest gives up when the headers arrive but the body never ends", async () => {
   const original = globalThis.fetch;
-  globalThis.fetch = (async () => ({
-    status: 200,
-    headers: new Headers({ "content-type": "text/event-stream" }),
-    arrayBuffer: () =>
-      new Promise<ArrayBuffer>(() => {
-        // never settles - the shape of an endless stream body
+  globalThis.fetch = (async () =>
+    new Response(
+      new ReadableStream<Uint8Array>({
+        pull: () =>
+          new Promise<never>(() => {
+            // never settles - the shape of an endless stream body
+          }),
       }),
-  })) as unknown as typeof fetch;
+      { status: 200, headers: { "content-type": "text/event-stream" } },
+    )) as unknown as typeof fetch;
   try {
     const error = await probeRequest("/v1/events", { method: "GET" }, 20).catch(
       (err: unknown) => err,
@@ -440,6 +442,143 @@ test("probeRequest stops when the operator cancels the request", async () => {
     controller.abort();
     const error = await pending.catch((err: unknown) => err);
     expect(error).toBeInstanceOf(ProbeCancelledError);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+// A fetch double backed by a ReadableStream body, the shape the bounded
+// reader consumes. `onCancel` records the stream cancellation.
+function streamedResponse(
+  chunks: Uint8Array[],
+  contentType: string,
+  onCancel?: () => void,
+): Response {
+  let next = 0;
+  const stream = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      const chunk = chunks[next];
+      next += 1;
+      if (chunk === undefined) {
+        controller.close();
+      } else {
+        controller.enqueue(chunk);
+      }
+    },
+    cancel() {
+      onCancel?.();
+    },
+  });
+  return new Response(stream, { status: 200, headers: { "content-type": contentType } });
+}
+
+function utf8(text: string): Uint8Array {
+  return new TextEncoder().encode(text);
+}
+
+function filled(count: number, byte = 0x61): Uint8Array {
+  const chunk = new Uint8Array(count);
+  chunk.fill(byte);
+  return chunk;
+}
+
+test("probeRequest reads a small streamed body byte-identically", async () => {
+  const original = globalThis.fetch;
+  globalThis.fetch =
+    (async () =>
+      streamedResponse([utf8("he"), utf8("llo")], "application/json")) as unknown as typeof fetch;
+  try {
+    const res = await probeRequest("/v1/capabilities", { method: "GET" }, 1000);
+    expect(res.status).toBe(200);
+    expect(res.bodyBytes).toBe(5);
+    expect(res.body).toBe("hello");
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test("probeRequest accepts a body of exactly the cap bytes", async () => {
+  const original = globalThis.fetch;
+  globalThis.fetch = (async () =>
+    streamedResponse(
+      [filled(PROBE_BODY_CAP_BYTES)],
+      "application/octet-stream",
+    )) as unknown as typeof fetch;
+  try {
+    const res = await probeRequest("/v1/capabilities", { method: "GET" }, 1000);
+    expect(res.bodyBytes).toBe(PROBE_BODY_CAP_BYTES);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test("probeRequest fails a body one byte over the cap with the cap message", async () => {
+  const original = globalThis.fetch;
+  globalThis.fetch = (async () =>
+    streamedResponse(
+      [filled(PROBE_BODY_CAP_BYTES), filled(1, 0x62)],
+      "application/octet-stream",
+    )) as unknown as typeof fetch;
+  try {
+    const error = await probeRequest("/v1/capabilities", { method: "GET" }, 1000).catch(
+      (err: unknown) => err,
+    );
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toContain("8 MiB probe body cap");
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test("probeRequest cancels the stream when a multi-chunk body crosses the cap mid-stream", async () => {
+  // The second chunk is produced only one tick later: the default queuing
+  // strategy counts bytes, so an eager pull would drain and close the stream
+  // before the over-cap cancel could reach it.
+  let cancelled = false;
+  let next = 0;
+  const chunks = [filled(PROBE_BODY_CAP_BYTES - 3), filled(10, 0x62)];
+  const stream = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      if (next === 1) await new Promise((resolve) => setTimeout(resolve, 0));
+      const chunk = chunks[next];
+      next += 1;
+      if (chunk === undefined) controller.close();
+      else controller.enqueue(chunk);
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  const original = globalThis.fetch;
+  globalThis.fetch = (async () =>
+    new Response(stream, {
+      status: 200,
+      headers: { "content-type": "application/octet-stream" },
+    })) as unknown as typeof fetch;
+  try {
+    const error = await probeRequest("/v1/capabilities", { method: "GET" }, 1000).catch(
+      (err: unknown) => err,
+    );
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toContain("8 MiB probe body cap");
+    // The over-cap stream was torn down, not left running underneath.
+    expect(cancelled).toBe(true);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test("fetchDocument fails an over-cap document body with the cap message", async () => {
+  const original = globalThis.fetch;
+  globalThis.fetch = (async () =>
+    streamedResponse(
+      [filled(PROBE_BODY_CAP_BYTES), filled(1, 0x62)],
+      "application/json",
+    )) as unknown as typeof fetch;
+  try {
+    const error = await fetchDocument("/v1/openapi.json", 1000).catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toContain("8 MiB probe body cap");
   } finally {
     globalThis.fetch = original;
   }
