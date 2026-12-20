@@ -1427,7 +1427,8 @@ pub(crate) async fn post_images_generations(
                 } else {
                     format!("final_00.{}", format.extension())
                 };
-                if !multi_mode {
+                let single_mode = !multi_mode;
+                if single_mode {
                     let media = crate::jobs::BundleMediaMeta {
                         master_png: master_png.as_deref(),
                         final_artifact_id: Some(info.id.as_str()),

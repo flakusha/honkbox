@@ -664,7 +664,7 @@ fn push_metadata_transform(
         tool_version: env!("CARGO_PKG_VERSION").to_owned(),
         params,
     };
-    if !transforms.iter().any(|existing| *existing == transform) {
+    if !transforms.contains(&transform) {
         transforms.push(transform);
     }
 }
@@ -1022,7 +1022,9 @@ pub fn write_batch_bundle_with_media(
     if let Some(log) = policy.as_deref_mut() {
         policy_decisions::attach_to_bundle(&dir, log)?;
     }
-    let pointer = policy.as_deref().and_then(|log| log.pointer());
+    let pointer = policy
+        .as_deref()
+        .and_then(policy_decisions::PolicyDecisionLog::pointer);
     for (position, ((input, bytes), index)) in inputs.iter().zip(images).zip(indices).enumerate() {
         // Failed variants leave gaps: keep the original slot number in the
         // filename so a cell stays attributable to its request position.
@@ -1091,12 +1093,12 @@ fn build_batch_media_manifest(
         transforms: &mut Vec<ManifestTransform>,
         transform: ManifestTransform,
     ) {
-        if !transforms.iter().any(|existing| *existing == transform) {
+        if !transforms.contains(&transform) {
             transforms.push(transform);
         }
     }
     fn push_unique_source(sources: &mut Vec<ManifestSource>, source: ManifestSource) {
-        if !sources.iter().any(|existing| *existing == source) {
+        if !sources.contains(&source) {
             sources.push(source);
         }
     }
@@ -1879,6 +1881,7 @@ fn sync_directory(dir: &Path) -> Result<(), String> {
 fn sync_directory(_dir: &Path) -> Result<(), String> {
     Ok(())
 }
+
 /// Directory-entry flush. On Unix a directory can be opened and synced;
 /// elsewhere (Windows) this is a no-op.
 #[cfg(unix)]

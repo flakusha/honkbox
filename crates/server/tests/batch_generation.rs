@@ -277,6 +277,7 @@ fn write_preset_manifest(data_dir: &std::path::Path) {
 }
 
 #[tokio::test]
+#[allow(clippy::too_many_lines)]
 async fn grid_sweep_renders_labeled_sheet_with_canonical_cell_hashes_and_presets() {
     let _slot = SLOT_LOCK.lock().await;
     let data = TempDirGuard::new("honkbox-grid-sweep");
@@ -582,6 +583,7 @@ async fn grid_sweep_rejects_invalid_axes_oversized_sweeps_and_unknown_presets_be
 /// each derived final to that master in a deterministic manifest, and publish
 /// every manifest artifact id as the same content-addressed bytes.
 #[tokio::test]
+#[allow(clippy::too_many_lines)]
 async fn jpeg_batch_bundle_writes_masters_manifest_links_and_resolvable_artifacts() {
     let _slot = SLOT_LOCK.lock().await;
     let data = TempDirGuard::new("honkbox-batch-jpeg-manifest");
