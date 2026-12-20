@@ -376,9 +376,11 @@ fn manifest_written_before_metadata_fields_still_verifies() {
 fn bad_metadata_value_fails_verification_whole() {
     let dir = scratch_dir();
     // An empty `units` token is present but unusable.
-    let mut bundle = sample_bundle(EngineBundleProfile::Web, Vec::new(), false);
-    bundle.manifest.units = Some("   ".to_owned());
+    let bundle = sample_bundle(EngineBundleProfile::Web, Vec::new(), false);
     bundle.write(&dir);
+    let mut bad = bundle.manifest.clone();
+    bad.units = Some("   ".to_owned());
+    rewrite_manifest(&dir, &bad);
     assert!(matches!(
         verify_bundle(&dir),
         Err(BundleError::Metadata(detail)) if detail.contains("units")
@@ -423,12 +425,14 @@ fn bad_metadata_value_fails_verification_whole() {
         Err(BundleError::ChecksumMismatch(name)) if name == "lod.json"
     ));
     // A provenance digest that is not a sha256.
-    let mut bundle = sample_bundle(EngineBundleProfile::Web, Vec::new(), false);
-    bundle.manifest.provenance = Some(EngineBundleProvenance {
+    let bundle = sample_bundle(EngineBundleProfile::Web, Vec::new(), false);
+    bundle.write(&dir);
+    let mut bad = bundle.manifest.clone();
+    bad.provenance = Some(EngineBundleProvenance {
         source_sha256: Some("not-a-digest".to_owned()),
         toolchain: Vec::new(),
     });
-    bundle.write(&dir);
+    rewrite_manifest(&dir, &bad);
     assert!(matches!(
         verify_bundle(&dir),
         Err(BundleError::Metadata(detail)) if detail.contains("source_sha256")
@@ -476,15 +480,16 @@ fn writer_refuses_invalid_metadata() {
 fn metadata_field_edges_are_refused() {
     let dir = scratch_dir();
     let lod = b"lod-fragment".to_vec();
-    let mut bundle = sample_bundle(EngineBundleProfile::Web, Vec::new(), false);
-    bundle.extras.push(("lod.json".to_owned(), lod.clone()));
-    bundle.write(&dir);
-    let good = bundle.manifest.clone();
     let lod_ref = |version: u32, name: &str, sha256: String| EngineBundleLodSetRef {
         manifest_version: version,
         name: name.to_owned(),
         sha256,
     };
+    let mut bundle = sample_bundle(EngineBundleProfile::Web, Vec::new(), false);
+    bundle.manifest.lod_set = Some(lod_ref(1, "lod.json", sha256_hex(&lod)));
+    bundle.extras.push(("lod.json".to_owned(), lod.clone()));
+    bundle.write(&dir);
+    let good = bundle.manifest.clone();
 
     let mut bad = good.clone();
     bad.lod_set = Some(lod_ref(0, "lod.json", sha256_hex(&lod)));

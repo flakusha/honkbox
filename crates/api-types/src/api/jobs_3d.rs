@@ -567,14 +567,14 @@ pub struct EngineBundleReport {
 }
 
 /// Up axis a bundle's geometry was authored against. glTF, Godot and Bevy
-/// are Y-up; Blender and OpenSCAD are Z-up. Closed set: any other value is
+/// are Y-up; Blender and `OpenSCAD` are Z-up. Closed set: any other value is
 /// refused at parse time, never silently reinterpreted as Y-up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum EngineBundleUpAxis {
     /// `+Y` up (glTF 2.0, Godot, Bevy).
     YUp,
-    /// `+Z` up (Blender, OpenSCAD).
+    /// `+Z` up (Blender, `OpenSCAD`).
     ZUp,
 }
 
