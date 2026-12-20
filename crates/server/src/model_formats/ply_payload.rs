@@ -51,7 +51,7 @@ fn le_uint(bytes: &[u8]) -> Result<u64, ModelReject> {
     }
     let mut out = 0u64;
     for &b in bytes.iter().rev() {
-        out = out << 8 | u64::from(b);
+        out = (out << 8) | u64::from(b);
     }
     Ok(out)
 }
