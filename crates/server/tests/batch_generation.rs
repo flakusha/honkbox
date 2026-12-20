@@ -480,6 +480,29 @@ async fn grid_sweep_partial_failure_names_failed_cell_and_marks_sheet_empty() {
     let sheet_png = std::fs::read(bundle.join("contact_sheet.png")).expect("sheet png");
     let sheet_chunk = read_png_generation_record(&sheet_png).expect("sheet png text chunk");
     assert_eq!(sheet_chunk["grid_sweep"]["cells"][1]["status"], "failed");
+
+    // The failed cell is absent from the batch manifest as well.
+    let manifest: Value = serde_json::from_str(
+        &std::fs::read_to_string(bundle.join("manifest.json")).expect("grid manifest"),
+    )
+    .expect("parse manifest");
+    let artifact_names: Vec<&str> = manifest["artifacts"]
+        .as_array()
+        .expect("manifest artifacts")
+        .iter()
+        .map(|entry| entry["name"].as_str().expect("artifact name"))
+        .collect();
+    assert_eq!(
+        artifact_names,
+        vec![
+            "final_00.png",
+            "final_00.png",
+            "final_02.png",
+            "final_02.png",
+            "contact_sheet.png",
+        ],
+        "failed cell absent from the manifest"
+    );
 }
 
 #[tokio::test]

@@ -1683,6 +1683,47 @@ async fn batch_bundle_has_every_variant_and_bounded_sheet() {
             .unwrap();
     assert_eq!(sheet_record["kind"], "contact_sheet");
     assert_eq!(sheet_record["variants"].as_array().unwrap().len(), 4);
+
+    // PNG finals are already lossless: no duplicate master bytes are written,
+    // and the manifest lists each final twice (master + derived final).
+    assert!(
+        !bundle.join("master_00.png").exists(),
+        "PNG finals must not gain duplicate master bytes"
+    );
+    let manifest: Value = serde_json::from_str(
+        &std::fs::read_to_string(bundle.join("manifest.json")).expect("manifest.json"),
+    )
+    .expect("parse manifest");
+    assert_eq!(manifest["schema"], "honkbox.media-manifest/1");
+    let entries = manifest["artifacts"]
+        .as_array()
+        .expect("manifest artifacts");
+    let names: Vec<&str> = entries
+        .iter()
+        .map(|entry| entry["name"].as_str().expect("artifact name"))
+        .collect();
+    assert_eq!(
+        names,
+        vec![
+            "final_00.png",
+            "final_00.png",
+            "final_01.png",
+            "final_01.png",
+            "final_02.png",
+            "final_02.png",
+            "final_03.png",
+            "final_03.png",
+            "contact_sheet.png",
+        ],
+        "four dual-role PNG finals plus the sheet"
+    );
+    assert_eq!(entries[0]["role"], "master");
+    assert_eq!(entries[0]["lossless"], true);
+    assert_eq!(entries[1]["role"], "derived_final");
+    assert_eq!(
+        entries[8]["lossless"], false,
+        "a thumbnail is never lossless"
+    );
     std::fs::remove_dir_all(&data_dir).ok();
 }
 
@@ -1738,6 +1779,45 @@ async fn batch_names_failed_variant_and_keeps_results() {
         sheet.dimensions(),
         (384, 128),
         "3 columns x 128px thumbnails"
+    );
+
+    // JPEG slots retain masters only for successful cells; the failed slot is
+    // absent from both the file set and the manifest.
+    let (status, body) = images_with_delivery(
+        &app,
+        &json!({"prompt": "partial batch", "batch": 3, "size": "32x32", "seed": 42, "output_format": "jpeg"}),
+        "artifact",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let bundle = std::path::PathBuf::from(body["bundle"].as_str().expect("jpeg bundle path"));
+    assert!(bundle.join("master_00.png").exists());
+    assert!(
+        !bundle.join("master_01.png").exists(),
+        "failed slot retains no master"
+    );
+    assert!(bundle.join("master_02.png").exists());
+    assert!(!bundle.join("final_01.jpg").exists());
+    let manifest: Value = serde_json::from_str(
+        &std::fs::read_to_string(bundle.join("manifest.json")).expect("manifest.json"),
+    )
+    .expect("parse manifest");
+    let names: Vec<&str> = manifest["artifacts"]
+        .as_array()
+        .expect("manifest artifacts")
+        .iter()
+        .map(|entry| entry["name"].as_str().expect("artifact name"))
+        .collect();
+    assert_eq!(
+        names,
+        vec![
+            "master_00.png",
+            "final_00.jpg",
+            "master_02.png",
+            "final_02.jpg",
+            "contact_sheet.png",
+        ],
+        "failed slot absent from manifest: {names:?}"
     );
     std::fs::remove_dir_all(&data_dir).ok();
 }
