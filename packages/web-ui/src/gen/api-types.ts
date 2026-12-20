@@ -5553,7 +5553,6 @@ export type MeshExternalCapability = {
    */
   stale: boolean;
 };
-
 export type MeshProviderManifest = {
   /**
    * [`MESH_PROVIDER_MANIFEST_SCHEMA`].
@@ -5570,7 +5569,6 @@ export type MeshProviderManifest = {
    */
   admitting_routes: Array<MeshAdmittingRoute>;
 };
-
 export type MeshProviderModel = {
   /**
    * Served model id (operator alias when configured, else registry slug).
@@ -5581,7 +5579,6 @@ export type MeshProviderModel = {
    */
   kind: ModelKind;
 };
-
 export type MeshAdmittingRoute = {
   /**
    * Admission kind label (`llm`, `sd`, ...), the same label the
