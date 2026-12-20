@@ -21,6 +21,18 @@ pub(crate) static ELEMENTWISE_SPIRV: &[u8] =
 pub(crate) static MATMUL_SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/matmul.spv"));
 pub(crate) static MATMUL_Q8_0_SPIRV: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/matmul_q8_0.spv"));
+#[cfg(feature = "shader-q4k")]
+pub(crate) static MATMUL_Q4K_SPIRV: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/matmul_q4k.spv"));
+#[cfg(feature = "shader-q6k")]
+pub(crate) static MATMUL_Q6K_SPIRV: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/matmul_q6k.spv"));
+#[cfg(feature = "shader-q5k")]
+pub(crate) static MATMUL_Q5K_SPIRV: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/matmul_q5k.spv"));
+#[cfg(feature = "shader-f16-storage")]
+pub(crate) static MATMUL_F16_STORAGE_SPIRV: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/matmul_f16_storage.spv"));
 #[cfg(feature = "coopmat")]
 pub(crate) static COOPMAT_SPIRV: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/coopmat_matmul.spv"));

@@ -16,6 +16,9 @@ layout(std430, binding = 1) readonly buffer RightPacked { uint rhs_words[]; };
 layout(std430, binding = 2) buffer Out { float result[]; };
 layout(std430, binding = 3) readonly buffer Shape { uint dims[3]; }; // m, k, n
 
+// The host binds a zero-padded, word-aligned range: a final 34-byte block
+// can end mid-word, so these reads stay inside the descriptor only because
+// of that padding.
 uint byte_at(uint byte_index) {
     uint word = rhs_words[byte_index >> 2u];
     return (word >> ((byte_index & 3u) * 8u)) & 0xffu;

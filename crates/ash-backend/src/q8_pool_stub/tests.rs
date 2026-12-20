@@ -1,7 +1,7 @@
 use super::*;
 
 fn q8_0_block(scale_bits: u16, quants: &[i8]) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(Q8_0_BYTES);
+    let mut bytes = Vec::with_capacity(Q8_0_BLOCK_BYTES);
     bytes.extend_from_slice(&scale_bits.to_le_bytes());
     bytes.extend(quants.iter().map(|&quant| quant.cast_unsigned()));
     bytes
@@ -10,7 +10,7 @@ fn q8_0_block(scale_bits: u16, quants: &[i8]) -> Vec<u8> {
 #[test]
 #[allow(clippy::float_cmp)] // exact ggml decode values
 fn q8_0_matches_hand_computed_multiblock_values() {
-    let mut quants = [0_i8; Q8_0_VALUES];
+    let mut quants = [0_i8; Q8_0_BLOCK_VALUES];
     for (index, quant) in quants.iter_mut().enumerate() {
         *quant = match index % 5 {
             0 => -2,
@@ -22,7 +22,7 @@ fn q8_0_matches_hand_computed_multiblock_values() {
     }
     let mut bytes = q8_0_block(0x3800, &quants);
     bytes.extend(q8_0_block(0x4000, &quants));
-    bytes.extend(q8_0_block(0xc000, &[1_i8; Q8_0_VALUES]));
+    bytes.extend(q8_0_block(0xc000, &[1_i8; Q8_0_BLOCK_VALUES]));
 
     assert_eq!(validate_q8_0(&bytes, 96).expect("valid"), 3);
     let values = decode_q8_0(&bytes, 96).expect("decode");
@@ -30,7 +30,7 @@ fn q8_0_matches_hand_computed_multiblock_values() {
         .iter()
         .map(|&quant| f32::from(quant) * 0.5)
         .chain(quants.iter().map(|&quant| f32::from(quant) * 2.0))
-        .chain([-2.0_f32; Q8_0_VALUES])
+        .chain([-2.0_f32; Q8_0_BLOCK_VALUES])
         .collect();
     assert_eq!(values, expected);
 }
@@ -57,14 +57,14 @@ fn q8_0_f16_scale_conversion_preserves_ieee_bits() {
 
 #[test]
 fn q8_0_rejects_malformed_payloads_and_non_finite_scales() {
-    let valid = q8_0_block(0x3800, &[1_i8; Q8_0_VALUES]);
+    let valid = q8_0_block(0x3800, &[1_i8; Q8_0_BLOCK_VALUES]);
     assert!(validate_q8_0(&valid, 0).is_err());
     assert!(validate_q8_0(&valid, 31).is_err());
-    assert!(validate_q8_0(&valid[..33], Q8_0_VALUES).is_err());
-    assert!(validate_q8_0(&[valid.as_slice(), &[0]].concat(), Q8_0_VALUES).is_err());
+    assert!(validate_q8_0(&valid[..33], Q8_0_BLOCK_VALUES).is_err());
+    assert!(validate_q8_0(&[valid.as_slice(), &[0]].concat(), Q8_0_BLOCK_VALUES).is_err());
     for bits in [0x7c00, 0xfc00, 0x7e00] {
-        let bytes = q8_0_block(bits, &[1_i8; Q8_0_VALUES]);
-        assert!(decode_q8_0(&bytes, Q8_0_VALUES).is_err());
+        let bytes = q8_0_block(bits, &[1_i8; Q8_0_BLOCK_VALUES]);
+        assert!(decode_q8_0(&bytes, Q8_0_BLOCK_VALUES).is_err());
     }
 }
 
@@ -108,8 +108,8 @@ fn l2_normalize_matches_reference_and_zero_policy() {
 #[test]
 #[allow(clippy::float_cmp)] // exact decoded/pooled fixture
 fn q8_0_decode_feeds_pooling_and_l2_parity() {
-    let bytes = q8_0_block(0x4000, &[1_i8; Q8_0_VALUES]);
-    let values = decode_q8_0(&bytes, Q8_0_VALUES).expect("decode");
+    let bytes = q8_0_block(0x4000, &[1_i8; Q8_0_BLOCK_VALUES]);
+    let values = decode_q8_0(&bytes, Q8_0_BLOCK_VALUES).expect("decode");
     let mut pooled = pool_rows(&values[..8], 2, 4, &[true, false], PoolMode::Last).expect("pool");
     assert_eq!(pooled, [2.0_f32; 4]);
     l2_normalize(&mut pooled).expect("normalize");

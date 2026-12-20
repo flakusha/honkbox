@@ -32,9 +32,27 @@ default = []
 # Compute kernels need only `ash`; keeping this separate lets the first slice
 # build and test without pulling the vendored diffusion-rs stack.
 ash-compute = ["dep:ash", "dep:honkbox-residency"]
+# Shader build group (build.rs OPTIONAL_GROUPS): coopmat_* sources compile
+# only when this is on, and compute.rs cfg-gates their includes on it.
 # Test-only int8 cooperative-matrix baseline. NOT forwarded by any server
 # feature: this is a measurement path, not a public inference opt-in.
 coopmat = ["ash-compute"]
+# Shader build group (build.rs OPTIONAL_GROUPS): matmul_f16_storage.comp
+# compiles only when this is on, and compute.rs cfg-gates its include.
+# F16-storage rhs unpacked to F32; accumulation stays F32.
+shader-f16-storage = ["ash-compute"]
+# Shader build group (build.rs OPTIONAL_GROUPS): matmul_q4k.comp
+# compiles only when this is on, and compute.rs cfg-gates its include.
+# Q4_K packed rhs decoded inside the kernel; accumulation stays F32.
+shader-q4k = ["ash-compute"]
+# Shader build group (build.rs OPTIONAL_GROUPS): matmul_q6k.comp
+# compiles only when this is on, and compute.rs cfg-gates its include.
+# Q6_K packed rhs decoded inside the kernel; accumulation stays F32.
+shader-q6k = ["ash-compute"]
+# Shader build group (build.rs OPTIONAL_GROUPS): matmul_q5k.comp
+# compiles only when this is on, and compute.rs cfg-gates its include.
+# Q5_K packed rhs decoded inside the kernel; accumulation stays F32.
+shader-q5k = ["ash-compute"]
 # Portable decoder primitives and their optional Vulkan implementations.
 ash_decoder_ops = ["ash-compute"]
 # Experimental direct-Vulkan path: one flag for the whole ash surface.

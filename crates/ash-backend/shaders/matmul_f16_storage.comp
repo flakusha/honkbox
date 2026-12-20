@@ -1,0 +1,40 @@
+// Provenance: original (F16-storage rhs x F32 lhs GEMM, F32 accumulation).
+// License: AGPL-3.0-or-later via REUSE.toml (repo has no per-file SPDX headers).
+#version 450
+
+// One thread per output element. rhs holds F16 halves in file layout [n, k]
+// (n output rows, k input cols), contiguous along k, packed two per 32-bit
+// word (low half first). Each half is unpacked to F32 on read and multiplied
+// by the F32 lhs; the accumulator and output stay F32. No native F16
+// arithmetic (no float16_t), so only storage is reduced precision.
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(std430, binding = 0) readonly buffer Left { float lhs[]; };
+layout(std430, binding = 1) readonly buffer RightHalves { uint rhs_words[]; };
+layout(std430, binding = 2) buffer Out { float result[]; };
+layout(std430, binding = 3) readonly buffer Shape { uint dims[3]; }; // m, k, n
+
+// The host binds a zero-padded, word-aligned range: an odd half count ends
+// two bytes into a word, so these reads stay inside the descriptor only
+// because of that padding.
+float half_at(uint index) {
+    vec2 pair = unpackHalf2x16(rhs_words[index >> 1u]);
+    return (index & 1u) == 0u ? pair.x : pair.y;
+}
+
+void main() {
+    uint row = gl_GlobalInvocationID.x;
+    uint col = gl_GlobalInvocationID.y;
+    uint m = dims[0];
+    uint k = dims[1];
+    uint n = dims[2];
+    if (row >= m || col >= n) {
+        return;
+    }
+    uint rhs_row_base = col * k;
+    float sum = 0.0;
+    for (uint i = 0; i < k; ++i) {
+        sum += lhs[row * k + i] * half_at(rhs_row_base + i);
+    }
+    result[row * n + col] = sum;
+}

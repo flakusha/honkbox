@@ -5,10 +5,8 @@
 //! Q8_0 is the ggml layout: 32 signed int8 values after one little-endian f16
 //! scale, 34 bytes per block. Pooling and L2 behaviour remain host-side.
 
+use crate::dequant_q8_0::{Q8_0_BLOCK_BYTES, Q8_0_BLOCK_VALUES};
 use std::io;
-
-pub const Q8_0_VALUES: usize = 32;
-pub const Q8_0_BYTES: usize = 34;
 
 /// Which rows of a `tokens × dim` matrix form the embedding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,17 +51,17 @@ fn half_bits_to_f32(bits: u16) -> f32 {
 
 /// Refuse malformed blocks and non-finite scales before any device work.
 pub fn validate_q8_0(bytes: &[u8], elements: usize) -> Result<usize, io::Error> {
-    if elements == 0 || !elements.is_multiple_of(Q8_0_VALUES) {
+    if elements == 0 || !elements.is_multiple_of(Q8_0_BLOCK_VALUES) {
         return Err(invalid("element count must be a non-zero multiple of 32"));
     }
-    let blocks = elements / Q8_0_VALUES;
+    let blocks = elements / Q8_0_BLOCK_VALUES;
     let expected = blocks
-        .checked_mul(Q8_0_BYTES)
+        .checked_mul(Q8_0_BLOCK_BYTES)
         .ok_or_else(|| invalid("payload length overflow"))?;
     if bytes.len() != expected {
         return Err(invalid("payload must hold exactly 34 bytes per 32 values"));
     }
-    for (index, block) in bytes.as_chunks::<Q8_0_BYTES>().0.iter().enumerate() {
+    for (index, block) in bytes.as_chunks::<Q8_0_BLOCK_BYTES>().0.iter().enumerate() {
         let bits = u16::from_le_bytes([block[0], block[1]]);
         if !half_bits_to_f32(bits).is_finite() {
             return Err(invalid(format!("non-finite scale in block {index}")));
@@ -78,7 +76,7 @@ pub fn decode_q8_0(bytes: &[u8], elements: usize) -> Result<Vec<f32>, io::Error>
     let mut out = Vec::new();
     out.try_reserve_exact(elements)
         .map_err(|_| invalid("allocation failed"))?;
-    for block in bytes.as_chunks::<Q8_0_BYTES>().0 {
+    for block in bytes.as_chunks::<Q8_0_BLOCK_BYTES>().0 {
         let scale = half_bits_to_f32(u16::from_le_bytes([block[0], block[1]]));
         for &quant in &block[2..] {
             out.push(f32::from(i8::from_le_bytes([quant])) * scale);

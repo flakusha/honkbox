@@ -1,0 +1,85 @@
+// Provenance: original (fused Q6_K dequant + row-major GEMM); Q6_K block layout
+// from pinned MIT llama.cpp ggml/include/ggml-common.h (block_q6_K: ql, qh,
+// scales, d); decode equations from ggml/src/ggml-quants.c
+// (dequantize_row_q6_K).
+// Written from first principles with checked Vulkan buffers.
+// License: AGPL-3.0-or-later via REUSE.toml (repo has no per-file SPDX headers).
+#version 450
+
+// One thread per output element. rhs is Q6_K super-blocks in file layout
+// [n, k] (n output rows, k input cols), contiguous along k; k is a multiple
+// of 256. lhs is F32, accumulation is F32, output is F32.
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(std430, binding = 0) readonly buffer Left { float lhs[]; };
+layout(std430, binding = 1) readonly buffer RightPacked { uint rhs_words[]; };
+layout(std430, binding = 2) buffer Out { float result[]; };
+layout(std430, binding = 3) readonly buffer Shape { uint dims[3]; }; // m, k, n
+
+// One GGML Q6_K super-block: 256 values in 210 bytes.
+const uint Q6_K_VALUES = 256u;
+const uint Q6_K_BYTES = 210u;
+// The F16 super-block scale is the last field of the block.
+const uint Q6_K_D_OFFSET = 208u;
+
+// The host binds a word-padded range: a 210-byte block is 52.5 words, so the
+// last data byte (index len - 1) shares its word with up to two zero pad
+// bytes, and every word read below ends inside the descriptor.
+uint byte_at(uint byte_index) {
+    uint word = rhs_words[byte_index >> 2u];
+    return (word >> ((byte_index & 3u) * 8u)) & 0xffu;
+}
+
+// One signed int8 scale, sign-extended from a stored byte.
+float signed_scale(uint byte_index) {
+    int value = int(byte_at(byte_index));
+    return float(value >= 128 ? value - 256 : value);
+}
+
+// F16 bits at `byte_index` (little endian) as F32.
+float half_at(uint byte_index) {
+    return unpackHalf2x16(byte_at(byte_index) | (byte_at(byte_index + 1u) << 8u)).x;
+}
+
+void main() {
+    uint row = gl_GlobalInvocationID.x;
+    uint col = gl_GlobalInvocationID.y;
+    uint m = dims[0];
+    uint k = dims[1];
+    uint n = dims[2];
+    if (row >= m || col >= n) {
+        return;
+    }
+    uint blocks_per_row = k / Q6_K_VALUES;
+    uint row_block_base = col * blocks_per_row;
+    float sum = 0.0;
+    for (uint b = 0; b < blocks_per_row; ++b) {
+        uint base = (row_block_base + b) * Q6_K_BYTES;
+        float d = half_at(base + Q6_K_D_OFFSET);
+        uint k_base = b * Q6_K_VALUES;
+        // Two 128-value chunks; each has 64 low-nibble bytes, 32 two-bit
+        // high bytes and 8 signed scales.
+        for (uint chunk = 0u; chunk < 2u; ++chunk) {
+            uint ql = base + chunk * 64u;
+            uint qh = base + 128u + chunk * 32u;
+            uint sc = base + 192u + chunk * 8u;
+            uint k_chunk = k_base + chunk * 128u;
+            for (uint l = 0u; l < 32u; ++l) {
+                uint is = l / 16u;
+                uint low = byte_at(ql + l);
+                uint low2 = byte_at(ql + l + 32u);
+                uint high = byte_at(qh + l);
+                // q = 6-bit value in 0..63, recentered to -32..31.
+                float q1 = float((low & 0x0fu) | (((high >> 0u) & 3u) << 4u)) - 32.0;
+                float q2 = float((low2 & 0x0fu) | (((high >> 2u) & 3u) << 4u)) - 32.0;
+                float q3 = float((low >> 4u) | (((high >> 4u) & 3u) << 4u)) - 32.0;
+                float q4 = float((low2 >> 4u) | (((high >> 6u) & 3u) << 4u)) - 32.0;
+                sum += lhs[row * k + k_chunk + l] * d * signed_scale(sc + is) * q1;
+                sum += lhs[row * k + k_chunk + l + 32u] * d * signed_scale(sc + is + 2u) * q2;
+                sum += lhs[row * k + k_chunk + l + 64u] * d * signed_scale(sc + is + 4u) * q3;
+                sum += lhs[row * k + k_chunk + l + 96u] * d * signed_scale(sc + is + 6u) * q4;
+            }
+        }
+    }
+    result[row * n + col] = sum;
+}

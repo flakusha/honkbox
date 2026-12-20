@@ -7,8 +7,14 @@ use crate::{
 };
 use std::sync::Arc;
 
-const VALUES_PER_BLOCK: usize = 32;
-const BYTES_PER_BLOCK: usize = 34;
+/// `Q8_0` block layout: 32 signed `int8` quants after one little-endian `f16`
+/// scale (GGUF-compatible: `[scale: 2 bytes][qs: 32 bytes] = 34 bytes`).
+pub(crate) const Q8_0_BLOCK_VALUES: usize = 32;
+/// Bytes of the `f16` scale that precedes each `Q8_0` block's quants.
+pub(crate) const Q8_0_BLOCK_SCALE_BYTES: usize = 2;
+/// Bytes per `Q8_0` block: `f16` scale plus 32 `int8` quants.
+pub(crate) const Q8_0_BLOCK_BYTES: usize = Q8_0_BLOCK_SCALE_BYTES + Q8_0_BLOCK_VALUES;
+
 const LOCAL_SIZE: u32 = 64;
 
 fn invalid(message: impl Into<String>) -> VkError {
@@ -17,17 +23,17 @@ fn invalid(message: impl Into<String>) -> VkError {
 
 /// Refuse malformed blocks and non-finite scales before any device work.
 pub fn validate(bytes: &[u8], elements: usize) -> Result<usize, VkError> {
-    if elements == 0 || !elements.is_multiple_of(VALUES_PER_BLOCK) {
+    if elements == 0 || !elements.is_multiple_of(Q8_0_BLOCK_VALUES) {
         return Err(invalid("element count must be a non-zero multiple of 32"));
     }
-    let blocks = elements / VALUES_PER_BLOCK;
+    let blocks = elements / Q8_0_BLOCK_VALUES;
     let expected = blocks
-        .checked_mul(BYTES_PER_BLOCK)
+        .checked_mul(Q8_0_BLOCK_BYTES)
         .ok_or_else(|| invalid("payload length overflow"))?;
     if bytes.len() != expected {
         return Err(invalid("payload must hold exactly 34 bytes per 32 values"));
     }
-    for (index, block) in bytes.as_chunks::<BYTES_PER_BLOCK>().0.iter().enumerate() {
+    for (index, block) in bytes.as_chunks::<Q8_0_BLOCK_BYTES>().0.iter().enumerate() {
         let bits = u16::from_le_bytes([block[0], block[1]]);
         if !crate::checkpoint::half_bits_to_f32(bits).is_finite() {
             return Err(invalid(format!("non-finite scale in block {index}")));
@@ -40,7 +46,7 @@ pub fn validate(bytes: &[u8], elements: usize) -> Result<usize, VkError> {
 pub(crate) fn dequant_q8_0_cpu(bytes: &[u8], elements: usize) -> Result<Vec<f32>, VkError> {
     let _blocks = validate(bytes, elements)?;
     let mut out = Vec::with_capacity(elements);
-    for block in bytes.as_chunks::<BYTES_PER_BLOCK>().0 {
+    for block in bytes.as_chunks::<Q8_0_BLOCK_BYTES>().0 {
         let scale = crate::checkpoint::half_bits_to_f32(u16::from_le_bytes([block[0], block[1]]));
         for &raw in &block[2..] {
             let q = i8::from_le_bytes([raw]);

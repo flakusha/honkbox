@@ -1,0 +1,89 @@
+// Provenance: original (fused Q4_K dequant + row-major GEMM); Q4_K block layout
+// from pinned MIT llama.cpp ggml/include/ggml-common.h (block_q4_K: d, dmin,
+// 12 packed 6-bit scales/mins, 128 bytes of 4-bit quants); decode equations
+// from ggml/src/ggml-quants.c (get_scale_min_k4, dequantize_row_q4_K).
+// Written from first principles with checked Vulkan buffers.
+// License: AGPL-3.0-or-later via REUSE.toml (repo has no per-file SPDX headers).
+#version 450
+
+// One thread per output element. rhs is Q4_K super-blocks in file layout
+// [n, k] (n output rows, k input cols), contiguous along k; k is a multiple
+// of 256. lhs is F32, accumulation is F32, output is F32. This computes
+// C[m,n] = A[m,k] * B_file[n,k]^T equivalent to the f32 reference
+// C[row,col] = sum_i lhs[row*k+i] * rhs_ref[i*n+col].
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(std430, binding = 0) readonly buffer Left { float lhs[]; };
+layout(std430, binding = 1) readonly buffer RightPacked { uint rhs_words[]; };
+layout(std430, binding = 2) buffer Out { float result[]; };
+layout(std430, binding = 3) readonly buffer Shape { uint dims[3]; }; // m, k, n
+
+// One GGML Q4_K super-block: 256 values in 144 bytes.
+const uint Q4_K_VALUES = 256u;
+const uint Q4_K_BYTES = 144u;
+
+// The host binds the exact byte range: a 144-byte block is a whole number of
+// 32-bit words, so every word read below ends inside the descriptor (the
+// last byte of the last block is word index (len - 1) / 4 = len / 4 - 1).
+uint byte_at(uint byte_index) {
+    uint word = rhs_words[byte_index >> 2u];
+    return (word >> ((byte_index & 3u) * 8u)) & 0xffu;
+}
+
+// (scale, min) for one 32-value group from the 12 packed scale bytes
+// (get_scale_min_k4): groups 0..3 keep 6 bits in bytes g / g+4, groups 4..7
+// join the high 2 bits of the earlier bytes with the low/high nibbles of
+// bytes g+4.
+uvec2 scale_min(uint scales_base, uint group) {
+    if (group < 4u) {
+        return uvec2(
+            byte_at(scales_base + group) & 63u,
+            byte_at(scales_base + group + 4u) & 63u
+        );
+    }
+    return uvec2(
+        (byte_at(scales_base + group + 4u) & 0x0fu) |
+            ((byte_at(scales_base + group - 4u) >> 6u) << 4u),
+        (byte_at(scales_base + group + 4u) >> 4u) |
+            ((byte_at(scales_base + group) >> 6u) << 4u)
+    );
+}
+
+void main() {
+    uint row = gl_GlobalInvocationID.x;
+    uint col = gl_GlobalInvocationID.y;
+    uint m = dims[0];
+    uint k = dims[1];
+    uint n = dims[2];
+    if (row >= m || col >= n) {
+        return;
+    }
+    uint blocks_per_row = k / Q4_K_VALUES;
+    uint row_block_base = col * blocks_per_row;
+    float sum = 0.0;
+    for (uint b = 0; b < blocks_per_row; ++b) {
+        uint base = (row_block_base + b) * Q4_K_BYTES;
+        float d = unpackHalf2x16(byte_at(base) | (byte_at(base + 1u) << 8u)).x;
+        float dmin = unpackHalf2x16(byte_at(base + 2u) | (byte_at(base + 3u) << 8u)).x;
+        uint scales_base = base + 4u;
+        uint qs_base = base + 16u;
+        uint k_base = b * Q4_K_VALUES;
+        // Each 64-value chunk is 32 low-nibble values (group 2c) then 32
+        // high-nibble values (group 2c+1) from the same 32 quant bytes.
+        for (uint chunk = 0u; chunk < 4u; ++chunk) {
+            uvec2 lo = scale_min(scales_base, chunk * 2u);
+            uvec2 hi = scale_min(scales_base, chunk * 2u + 1u);
+            float d_lo = d * float(lo.x);
+            float min_lo = dmin * float(lo.y);
+            float d_hi = d * float(hi.x);
+            float min_hi = dmin * float(hi.y);
+            uint k_chunk = k_base + chunk * 64u;
+            for (uint l = 0u; l < 32u; ++l) {
+                uint q = byte_at(qs_base + chunk * 32u + l);
+                sum += lhs[row * k + k_chunk + l] * (d_lo * float(q & 0x0fu) - min_lo);
+                sum += lhs[row * k + k_chunk + 32u + l] * (d_hi * float(q >> 4u) - min_hi);
+            }
+        }
+    }
+    result[row * n + col] = sum;
+}

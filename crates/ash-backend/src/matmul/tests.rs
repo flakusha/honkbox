@@ -234,6 +234,23 @@ fn q8_0_layout_dequant_roundtrip_cpu() {
     assert_close(&back2, &back, 0.0, 0.0);
 }
 
+#[test]
+fn q8_0_descriptor_range_covers_word_reads_for_odd_block_counts() {
+    // 34-byte blocks: an odd count ends two bytes into the final word, so the
+    // exact byte count would let `byte_at` read a word past the descriptor.
+    for blocks in [1usize, 2, 3, 4, 5] {
+        let bytes = blocks * crate::dequant_q8_0::Q8_0_BLOCK_BYTES;
+        let range = q8_0_word_padded_bytes(bytes);
+        assert_eq!(range % 4, 0, "descriptor range must be word sized");
+        // The last word `byte_at` can touch holds the final data byte.
+        let last_word_end = (bytes - 1) / 4 * 4 + 4;
+        assert!(last_word_end <= range, "blocks={blocks}");
+        if bytes.is_multiple_of(4) {
+            assert_eq!(range, bytes, "aligned payload keeps the exact range");
+        }
+    }
+}
+
 // Fixture indices are bounded by small moduli, exact in f32.
 #[allow(clippy::cast_precision_loss)]
 #[test]
@@ -252,6 +269,9 @@ fn q8_0_matmul_matches_cpu_dequant_reference_on_vulkan_device() {
         (1usize, 64usize, 5usize),  // decode-like rows=1, tail-ish cols
         (3usize, 64usize, 9usize),  // prefill-like rows>1, odd cols
         (2usize, 128usize, 1usize), // GEMV-ish tail output col
+        (1usize, 32usize, 1usize),  // 1 block: odd count ends mid-word
+        (2usize, 32usize, 3usize),  // 3 blocks
+        (1usize, 32usize, 5usize),  // 5 blocks
     ];
     for (rows, inner, cols) in cases {
         let lhs: Vec<f32> = (0..rows * inner)
@@ -345,4 +365,522 @@ fn scratch_reuses_lhs_output_shape_buffers() {
     let dequant = dequant_q8_0_file_to_reference(&q8_rhs, inner, cols);
     let q8_expected = cpu_matmul_ref(&lhs_a, &dequant, rows, inner, cols);
     assert_close(&q8_out, &q8_expected, 1e-4, 1e-3);
+}
+
+#[cfg(feature = "shader-f16-storage")]
+fn encode_f16_file_layout(reference_inner_cols: &[f32], inner: usize, cols: usize) -> Vec<u16> {
+    // reference layout [inner, cols] -> file layout [cols, inner]
+    assert_eq!(reference_inner_cols.len(), inner * cols);
+    let mut halves = Vec::with_capacity(inner * cols);
+    for col in 0..cols {
+        for i in 0..inner {
+            halves.push(f32_to_f16_bits(reference_inner_cols[i * cols + col]));
+        }
+    }
+    halves
+}
+
+#[cfg(feature = "shader-f16-storage")]
+fn dequant_f16_file_to_reference(halves: &[u16], inner: usize, cols: usize) -> Vec<f32> {
+    let mut reference = vec![0.0f32; inner * cols];
+    for row in 0..cols {
+        for column in 0..inner {
+            reference[column * cols + row] =
+                crate::checkpoint::half_bits_to_f32(halves[row * inner + column]);
+        }
+    }
+    reference
+}
+
+#[cfg(feature = "shader-f16-storage")]
+#[test]
+fn f16_storage_descriptor_range_covers_word_reads_for_odd_half_counts() {
+    // F16 halves are 2 bytes: an odd count ends two bytes into the final word,
+    // so the exact byte count would let `half_at` read a word past the
+    // descriptor.
+    for halves in [1usize, 2, 3, 4, 5] {
+        let bytes = halves * std::mem::size_of::<u16>();
+        let range = f16_word_padded_bytes(bytes);
+        assert_eq!(range % 4, 0, "descriptor range must be word sized");
+        assert!(range >= bytes, "halves={halves}");
+        if bytes.is_multiple_of(4) {
+            assert_eq!(range, bytes, "aligned payload keeps the exact range");
+        }
+    }
+}
+
+#[cfg(feature = "shader-f16-storage")]
+#[test]
+fn f16_storage_requires_storage_buffer_16_bit_access() {
+    let supported = crate::device::DeviceFeatures {
+        storage_8_bit: false,
+        storage_16_bit: true,
+        shader_float16: false,
+        shader_int8: false,
+        subgroup_size: 0,
+    };
+    assert!(require_storage_16(&supported).is_ok());
+    let missing = crate::device::DeviceFeatures {
+        storage_16_bit: false,
+        ..supported
+    };
+    match require_storage_16(&missing) {
+        Err(VkError::InsufficientCapacity { capability, .. }) => {
+            assert_eq!(capability, "storageBuffer16BitAccess");
+        }
+        other => panic!("expected the named storage feature error, got {other:?}"),
+    }
+}
+
+// Fixture indices are bounded by small moduli and their F16 encodings are
+// exact, so the CPU reference and GPU F32 accumulation see the same values.
+#[cfg(feature = "shader-f16-storage")]
+#[allow(clippy::cast_precision_loss)]
+#[test]
+fn f16_storage_matmul_matches_cpu_dequant_reference_on_vulkan_device() {
+    let device = match VulkanDevice::headless() {
+        Ok(device) => Arc::new(device),
+        Err(VkError::Loader(_) | VkError::NoDevices | VkError::NoComputeQueue) => {
+            eprintln!("skipping: no usable Vulkan environment");
+            return;
+        }
+        Err(e) => panic!("vulkan api failed: {e:?}"),
+    };
+    if !device.info.features.storage_16_bit {
+        // The production path refuses with the same named capability.
+        match require_storage_16(&device.info.features) {
+            Err(VkError::InsufficientCapacity { capability, .. }) => {
+                assert_eq!(capability, "storageBuffer16BitAccess");
+            }
+            other => panic!("expected the named storage feature error, got {other:?}"),
+        }
+        eprintln!("skipping: device lacks storageBuffer16BitAccess");
+        return;
+    }
+    let kernel = MatMul::new(Arc::clone(&device)).expect("pipeline creation");
+
+    let cases = [
+        (1usize, 64usize, 5usize),  // decode-like rows=1, even inner, tail cols
+        (3usize, 64usize, 9usize),  // prefill-like rows>1, odd cols
+        (2usize, 128usize, 1usize), // GEMV-ish tail output col
+        (1usize, 33usize, 1usize),  // odd inner: last word half-filled
+        (2usize, 31usize, 3usize),  // odd inner and odd cols
+        (1usize, 1usize, 1usize),   // smallest odd half count
+    ];
+    for (rows, inner, cols) in cases {
+        let lhs: Vec<f32> = (0..rows * inner)
+            .map(|i| ((i % 23) as f32 - 11.0) * 0.03125)
+            .collect();
+        let reference_rhs: Vec<f32> = (0..inner * cols)
+            .map(|i| ((i % 41) as f32) - 20.0)
+            .collect();
+        let halves = encode_f16_file_layout(&reference_rhs, inner, cols);
+        let dequant_ref = dequant_f16_file_to_reference(&halves, inner, cols);
+        let expected = cpu_matmul_ref(&lhs, &dequant_ref, rows, inner, cols);
+
+        let actual = kernel
+            .run_f16_storage(&lhs, &halves, rows, inner, cols)
+            .expect("f16 storage gpu dispatch");
+        assert_close(&actual, &expected, 1e-4, 1e-3);
+
+        let resident =
+            PreparedMatMul::resident_f16_storage(Arc::clone(&device), &halves, inner, cols)
+                .expect("resident f16 storage rhs");
+        let via_resident = kernel
+            .run_prepared(&resident, &lhs, rows)
+            .expect("f16 storage resident dispatch");
+        assert_close(&via_resident, &expected, 1e-4, 1e-3);
+    }
+    // Shape mismatch is rejected before any dispatch.
+    assert!(matches!(
+        kernel.run_f16_storage(&[1.0], &[0u16], 1, 2, 1),
+        Err(VkError::Device(_))
+    ));
+}
+
+#[cfg(feature = "shader-q4k")]
+// The fixture truncates the LCG seed to a byte; the block layout is the point.
+#[allow(clippy::cast_possible_truncation)]
+fn q4k_test_bytes(inner: usize, cols: usize) -> Vec<u8> {
+    assert_eq!(inner % Q4_K_BLOCK_VALUES, 0);
+    let mut seed = 0x9e37_79b9u32;
+    let mut bytes = Vec::with_capacity(cols * inner / Q4_K_BLOCK_VALUES * Q4_K_BLOCK_BYTES);
+    for _ in 0..cols * inner / Q4_K_BLOCK_VALUES {
+        let mut block = [0u8; Q4_K_BLOCK_BYTES];
+        // d = 0.5 and dmin = 0.25, exact in f16: decoded values stay finite
+        // and exercise every 6-bit scale/min branch and both nibbles.
+        block[..2].copy_from_slice(&0x3800u16.to_le_bytes());
+        block[2..4].copy_from_slice(&0x3400u16.to_le_bytes());
+        for byte in &mut block[4..] {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            *byte = (seed >> 16) as u8;
+        }
+        bytes.extend_from_slice(&block);
+    }
+    bytes
+}
+
+#[cfg(feature = "shader-q4k")]
+fn dequant_q4k_file_to_reference(bytes: &[u8], inner: usize, cols: usize) -> Vec<f32> {
+    let elements = inner * cols;
+    // Reuse the crate's existing disconnected Q4_K CPU decode (ggml type 12)
+    // instead of adding a second copy under src/dequant_q4k.rs.
+    let file = crate::q4k_stub::decode(bytes, 12).expect("q4k dequant");
+    assert_eq!(file.len(), elements);
+    let mut reference = vec![0.0f32; elements];
+    for row in 0..cols {
+        for column in 0..inner {
+            reference[column * cols + row] = file[row * inner + column];
+        }
+    }
+    reference
+}
+
+#[cfg(feature = "shader-q4k")]
+#[test]
+fn q4k_rejects_malformed_blocks() {
+    let block = [0u8; Q4_K_BLOCK_BYTES];
+    assert!(validated_q4k_bytes(&block, 256, 1).is_ok());
+    assert!(
+        validated_q4k_bytes(&block[..Q4_K_BLOCK_BYTES - 1], 256, 1).is_err(),
+        "truncated payload"
+    );
+    let mut trailing = block.to_vec();
+    trailing.push(0);
+    assert!(
+        validated_q4k_bytes(&trailing, 256, 1).is_err(),
+        "trailing bytes"
+    );
+    assert!(
+        validated_q4k_bytes(&block, 128, 2).is_err(),
+        "inner must be a multiple of 256"
+    );
+    assert!(validated_q4k_bytes(&block, 0, 1).is_err(), "zero inner");
+    assert!(validated_q4k_bytes(&block, 256, 0).is_err(), "zero cols");
+    let mut non_finite = block;
+    non_finite[..2].copy_from_slice(&0x7c00u16.to_le_bytes());
+    assert!(
+        validated_q4k_bytes(&non_finite, 256, 1).is_err(),
+        "non-finite d"
+    );
+    non_finite[..2].copy_from_slice(&0u16.to_le_bytes());
+    non_finite[2..4].copy_from_slice(&0x7c00u16.to_le_bytes());
+    assert!(
+        validated_q4k_bytes(&non_finite, 256, 1).is_err(),
+        "non-finite dmin"
+    );
+}
+
+#[cfg(feature = "shader-q4k")]
+#[test]
+fn q4k_descriptor_range_is_word_aligned_for_every_block_count() {
+    // A 144-byte block is 36 whole words: the last byte the shader can read
+    // is word (len - 1) / 4 = len / 4 - 1, so the exact byte range is safe.
+    for blocks in [1usize, 2, 3, 5, 7] {
+        let bytes = blocks * Q4_K_BLOCK_BYTES;
+        assert_eq!(bytes % 4, 0, "blocks={blocks}");
+        let last_word_end = (bytes - 1) / 4 * 4 + 4;
+        assert_eq!(last_word_end, bytes, "blocks={blocks}");
+    }
+}
+
+// Fixture indices are bounded by small moduli, exact in f32.
+#[cfg(feature = "shader-q4k")]
+#[allow(clippy::cast_precision_loss)]
+#[test]
+fn q4k_matmul_matches_cpu_dequant_reference_on_vulkan_device() {
+    let device = match VulkanDevice::headless() {
+        Ok(device) => Arc::new(device),
+        Err(VkError::Loader(_) | VkError::NoDevices | VkError::NoComputeQueue) => {
+            eprintln!("skipping: no usable Vulkan environment");
+            return;
+        }
+        Err(e) => panic!("vulkan api failed: {e:?}"),
+    };
+    let kernel = MatMul::new(Arc::clone(&device)).expect("pipeline creation");
+
+    let cases = [
+        (1usize, 256usize, 5usize), // decode-like rows=1, tail-ish cols
+        (3usize, 256usize, 9usize), // prefill-like rows>1, odd cols
+        (2usize, 512usize, 1usize), // two blocks per row, tail output col
+        (5usize, 256usize, 3usize), // rows and cols both off the 8x8 tile
+    ];
+    for (rows, inner, cols) in cases {
+        let lhs: Vec<f32> = (0..rows * inner)
+            .map(|i| ((i % 23) as f32 - 11.0) * 0.03125)
+            .collect();
+        let q4k_bytes = q4k_test_bytes(inner, cols);
+        let dequant_ref = dequant_q4k_file_to_reference(&q4k_bytes, inner, cols);
+        let expected = cpu_matmul_ref(&lhs, &dequant_ref, rows, inner, cols);
+
+        let actual = kernel
+            .run_q4k(&lhs, &q4k_bytes, rows, inner, cols)
+            .expect("q4k gpu dispatch");
+        assert_close(&actual, &expected, 1e-4, 1e-3);
+
+        let resident = PreparedMatMul::resident_q4k(Arc::clone(&device), &q4k_bytes, inner, cols)
+            .expect("resident q4k rhs");
+        let via_resident = kernel
+            .run_prepared(&resident, &lhs, rows)
+            .expect("q4k resident dispatch");
+        assert_close(&via_resident, &expected, 1e-4, 1e-3);
+    }
+}
+
+#[cfg(feature = "shader-q6k")]
+// The fixture truncates the LCG seed to a byte; the block layout is the point.
+#[allow(clippy::cast_possible_truncation)]
+fn q6k_test_bytes(inner: usize, cols: usize) -> Vec<u8> {
+    assert_eq!(inner % Q6_K_BLOCK_VALUES, 0);
+    let mut seed = 0x9e37_79b9u32;
+    let mut bytes = Vec::with_capacity(cols * inner / Q6_K_BLOCK_VALUES * Q6_K_BLOCK_BYTES);
+    for _ in 0..cols * inner / Q6_K_BLOCK_VALUES {
+        let mut block = [0u8; Q6_K_BLOCK_BYTES];
+        // d = 0.5, exact in f16: decoded values stay finite and exercise
+        // signed scales and all four two-bit high fields.
+        block[208..210].copy_from_slice(&0x3800u16.to_le_bytes());
+        for byte in &mut block[..208] {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            *byte = (seed >> 16) as u8;
+        }
+        bytes.extend_from_slice(&block);
+    }
+    bytes
+}
+
+#[cfg(feature = "shader-q6k")]
+fn dequant_q6k_file_to_reference(bytes: &[u8], inner: usize, cols: usize) -> Vec<f32> {
+    let elements = inner * cols;
+    // Reuse the crate's GGUF Q6_K CPU row decode (dtype 14) instead of adding
+    // a second copy under src/dequant_q6k.rs.
+    let mut file = vec![0.0f32; elements];
+    crate::checkpoint::decode_gguf_row(14, bytes, &mut file).expect("q6k dequant");
+    let mut reference = vec![0.0f32; elements];
+    for row in 0..cols {
+        for column in 0..inner {
+            reference[column * cols + row] = file[row * inner + column];
+        }
+    }
+    reference
+}
+
+#[cfg(feature = "shader-q6k")]
+#[test]
+fn q6k_rejects_malformed_blocks() {
+    let block = [0u8; Q6_K_BLOCK_BYTES];
+    assert!(validated_q6k_bytes(&block, 256, 1).is_ok());
+    assert!(
+        validated_q6k_bytes(&block[..Q6_K_BLOCK_BYTES - 1], 256, 1).is_err(),
+        "truncated payload"
+    );
+    let mut trailing = block.to_vec();
+    trailing.push(0);
+    assert!(
+        validated_q6k_bytes(&trailing, 256, 1).is_err(),
+        "trailing bytes"
+    );
+    assert!(
+        validated_q6k_bytes(&block, 128, 2).is_err(),
+        "inner must be a multiple of 256"
+    );
+    assert!(validated_q6k_bytes(&block, 0, 1).is_err(), "zero inner");
+    assert!(validated_q6k_bytes(&block, 256, 0).is_err(), "zero cols");
+    let mut non_finite = block;
+    non_finite[208..210].copy_from_slice(&0x7c00u16.to_le_bytes());
+    assert!(
+        validated_q6k_bytes(&non_finite, 256, 1).is_err(),
+        "non-finite d"
+    );
+}
+
+#[cfg(feature = "shader-q6k")]
+#[test]
+fn q6k_descriptor_range_covers_word_reads_for_every_block_count() {
+    // A 210-byte block is 52.5 words: an odd block count ends two bytes into
+    // the final word, so the exact byte count would let `byte_at` read a word
+    // past the descriptor.
+    for blocks in [1usize, 2, 3, 5, 7] {
+        let bytes = blocks * Q6_K_BLOCK_BYTES;
+        let range = q6k_word_padded_bytes(bytes);
+        assert_eq!(range % 4, 0, "descriptor range must be word sized");
+        // The last word `byte_at` can touch holds the final data byte.
+        let last_word_end = (bytes - 1) / 4 * 4 + 4;
+        assert!(last_word_end <= range, "blocks={blocks}");
+        assert!(range - bytes < 4, "padding is at most one partial word");
+        if bytes.is_multiple_of(4) {
+            assert_eq!(range, bytes, "aligned payload keeps the exact range");
+        }
+    }
+}
+
+// Fixture indices are bounded by small moduli, exact in f32.
+#[cfg(feature = "shader-q6k")]
+#[allow(clippy::cast_precision_loss)]
+#[test]
+fn q6k_matmul_matches_cpu_dequant_reference_on_vulkan_device() {
+    let device = match VulkanDevice::headless() {
+        Ok(device) => Arc::new(device),
+        Err(VkError::Loader(_) | VkError::NoDevices | VkError::NoComputeQueue) => {
+            eprintln!("skipping: no usable Vulkan environment");
+            return;
+        }
+        Err(e) => panic!("vulkan api failed: {e:?}"),
+    };
+    let kernel = MatMul::new(Arc::clone(&device)).expect("pipeline creation");
+
+    let cases = [
+        (1usize, 256usize, 5usize), // decode-like rows=1, tail-ish cols
+        (3usize, 256usize, 9usize), // prefill-like rows>1, odd cols
+        (2usize, 512usize, 1usize), // two blocks per row, tail output col
+        (5usize, 256usize, 3usize), // rows and cols both off the 8x8 tile
+    ];
+    for (rows, inner, cols) in cases {
+        let lhs: Vec<f32> = (0..rows * inner)
+            .map(|i| ((i % 23) as f32 - 11.0) * 0.03125)
+            .collect();
+        let q6k_bytes = q6k_test_bytes(inner, cols);
+        let dequant_ref = dequant_q6k_file_to_reference(&q6k_bytes, inner, cols);
+        let expected = cpu_matmul_ref(&lhs, &dequant_ref, rows, inner, cols);
+
+        let actual = kernel
+            .run_q6k(&lhs, &q6k_bytes, rows, inner, cols)
+            .expect("q6k gpu dispatch");
+        assert_close(&actual, &expected, 1e-4, 1e-3);
+
+        let resident = PreparedMatMul::resident_q6k(Arc::clone(&device), &q6k_bytes, inner, cols)
+            .expect("resident q6k rhs");
+        let via_resident = kernel
+            .run_prepared(&resident, &lhs, rows)
+            .expect("q6k resident dispatch");
+        assert_close(&via_resident, &expected, 1e-4, 1e-3);
+    }
+}
+
+#[cfg(feature = "shader-q5k")]
+// The fixture truncates the LCG seed to a byte; the block layout is the point.
+#[allow(clippy::cast_possible_truncation)]
+fn q5k_test_bytes(inner: usize, cols: usize) -> Vec<u8> {
+    assert_eq!(inner % Q5_K_BLOCK_VALUES, 0);
+    let mut seed = 0x9e37_79b9u32;
+    let mut bytes = Vec::with_capacity(cols * inner / Q5_K_BLOCK_VALUES * Q5_K_BLOCK_BYTES);
+    for _ in 0..cols * inner / Q5_K_BLOCK_VALUES {
+        let mut block = [0u8; Q5_K_BLOCK_BYTES];
+        // d = 0.5 and dmin = 0.25, exact in f16: decoded values stay finite
+        // and exercise every 6-bit scale/min branch and both nibbles.
+        block[..2].copy_from_slice(&0x3800u16.to_le_bytes());
+        block[2..4].copy_from_slice(&0x3400u16.to_le_bytes());
+        for byte in &mut block[4..] {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            *byte = (seed >> 16) as u8;
+        }
+        bytes.extend_from_slice(&block);
+    }
+    bytes
+}
+
+#[cfg(feature = "shader-q5k")]
+fn dequant_q5k_file_to_reference(bytes: &[u8], inner: usize, cols: usize) -> Vec<f32> {
+    let elements = inner * cols;
+    // Reuse the crate's GGUF Q5_K CPU row decode (dtype 13) instead of adding
+    // a second copy under src/dequant_q5k.rs.
+    let mut file = vec![0.0f32; elements];
+    crate::checkpoint::decode_gguf_row(13, bytes, &mut file).expect("q5k dequant");
+    let mut reference = vec![0.0f32; elements];
+    for row in 0..cols {
+        for column in 0..inner {
+            reference[column * cols + row] = file[row * inner + column];
+        }
+    }
+    reference
+}
+
+#[cfg(feature = "shader-q5k")]
+#[test]
+fn q5k_rejects_malformed_blocks() {
+    let block = [0u8; Q5_K_BLOCK_BYTES];
+    assert!(validated_q5k_bytes(&block, 256, 1).is_ok());
+    assert!(
+        validated_q5k_bytes(&block[..Q5_K_BLOCK_BYTES - 1], 256, 1).is_err(),
+        "truncated payload"
+    );
+    let mut trailing = block.to_vec();
+    trailing.push(0);
+    assert!(
+        validated_q5k_bytes(&trailing, 256, 1).is_err(),
+        "trailing bytes"
+    );
+    assert!(
+        validated_q5k_bytes(&block, 128, 2).is_err(),
+        "inner must be a multiple of 256"
+    );
+    assert!(validated_q5k_bytes(&block, 0, 1).is_err(), "zero inner");
+    assert!(validated_q5k_bytes(&block, 256, 0).is_err(), "zero cols");
+    let mut non_finite = block;
+    non_finite[..2].copy_from_slice(&0x7c00u16.to_le_bytes());
+    assert!(
+        validated_q5k_bytes(&non_finite, 256, 1).is_err(),
+        "non-finite d"
+    );
+    non_finite[..2].copy_from_slice(&0u16.to_le_bytes());
+    non_finite[2..4].copy_from_slice(&0x7c00u16.to_le_bytes());
+    assert!(
+        validated_q5k_bytes(&non_finite, 256, 1).is_err(),
+        "non-finite dmin"
+    );
+}
+
+#[cfg(feature = "shader-q5k")]
+#[test]
+fn q5k_descriptor_range_is_word_aligned_for_every_block_count() {
+    // A 176-byte block is 44 whole words: the last byte the shader can read
+    // is word (len - 1) / 4 = len / 4 - 1, so the exact byte range is safe.
+    for blocks in [1usize, 2, 3, 5, 7] {
+        let bytes = blocks * Q5_K_BLOCK_BYTES;
+        assert_eq!(bytes % 4, 0, "blocks={blocks}");
+        let last_word_end = (bytes - 1) / 4 * 4 + 4;
+        assert_eq!(last_word_end, bytes, "blocks={blocks}");
+    }
+}
+
+// Fixture indices are bounded by small moduli, exact in f32.
+#[cfg(feature = "shader-q5k")]
+#[allow(clippy::cast_precision_loss)]
+#[test]
+fn q5k_matmul_matches_cpu_dequant_reference_on_vulkan_device() {
+    let device = match VulkanDevice::headless() {
+        Ok(device) => Arc::new(device),
+        Err(VkError::Loader(_) | VkError::NoDevices | VkError::NoComputeQueue) => {
+            eprintln!("skipping: no usable Vulkan environment");
+            return;
+        }
+        Err(e) => panic!("vulkan api failed: {e:?}"),
+    };
+    let kernel = MatMul::new(Arc::clone(&device)).expect("pipeline creation");
+
+    let cases = [
+        (1usize, 256usize, 5usize), // decode-like rows=1, tail-ish cols
+        (3usize, 256usize, 9usize), // prefill-like rows>1, odd cols
+        (2usize, 512usize, 1usize), // two blocks per row, tail output col
+        (5usize, 256usize, 3usize), // rows and cols both off the 8x8 tile
+    ];
+    for (rows, inner, cols) in cases {
+        let lhs: Vec<f32> = (0..rows * inner)
+            .map(|i| ((i % 23) as f32 - 11.0) * 0.03125)
+            .collect();
+        let q5k_bytes = q5k_test_bytes(inner, cols);
+        let dequant_ref = dequant_q5k_file_to_reference(&q5k_bytes, inner, cols);
+        let expected = cpu_matmul_ref(&lhs, &dequant_ref, rows, inner, cols);
+
+        let actual = kernel
+            .run_q5k(&lhs, &q5k_bytes, rows, inner, cols)
+            .expect("q5k gpu dispatch");
+        assert_close(&actual, &expected, 1e-4, 1e-3);
+
+        let resident = PreparedMatMul::resident_q5k(Arc::clone(&device), &q5k_bytes, inner, cols)
+            .expect("resident q5k rhs");
+        let via_resident = kernel
+            .run_prepared(&resident, &lhs, rows)
+            .expect("q5k resident dispatch");
+        assert_close(&via_resident, &expected, 1e-4, 1e-3);
+    }
 }

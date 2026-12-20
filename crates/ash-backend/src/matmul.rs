@@ -4,20 +4,53 @@
 //! shape metadata and workgroup geometry differ. Correctness first: the shader
 //! is one thread per output element, no tiling or subgroup reduction yet.
 
+#[cfg(feature = "shader-q4k")]
+use crate::compute::MATMUL_Q4K_SPIRV;
+#[cfg(feature = "shader-q5k")]
+use crate::compute::MATMUL_Q5K_SPIRV;
+#[cfg(feature = "shader-q6k")]
+use crate::compute::MATMUL_Q6K_SPIRV;
 use crate::{
     VkError,
     compute::{
         GpuBuffer, Kernel, MATMUL_Q8_0_SPIRV, MATMUL_SPIRV, f32_bytes, f32_from_bytes, spirv_words,
     },
+    dequant_q8_0::{Q8_0_BLOCK_BYTES, Q8_0_BLOCK_VALUES},
     device::{CapacityRequirements, VulkanDevice},
+};
+#[cfg(feature = "shader-f16-storage")]
+use crate::{
+    compute::MATMUL_F16_STORAGE_SPIRV,
+    device::{DeviceFeatures, RequestedFeatures},
 };
 use std::sync::{Arc, Mutex};
 
-const Q8_0_BLOCK_VALUES: usize = 32;
-const Q8_0_BLOCK_BYTES: usize = 34;
-
 /// `local_size.x` and `local_size.y` from `shaders/matmul.comp`.
 const TILE: u32 = 8;
+
+/// Values per GGML `Q4_K` super-block.
+#[cfg(feature = "shader-q4k")]
+const Q4_K_BLOCK_VALUES: usize = 256;
+/// Bytes per GGML `Q4_K` super-block: `d`/`dmin` f16, 12 packed 6-bit
+/// scales/mins and 128 bytes of 4-bit quants.
+#[cfg(feature = "shader-q4k")]
+const Q4_K_BLOCK_BYTES: usize = 144;
+
+/// Values per GGML `Q6_K` super-block.
+#[cfg(feature = "shader-q6k")]
+const Q6_K_BLOCK_VALUES: usize = 256;
+/// Bytes per GGML `Q6_K` super-block: 128 low-nibble bytes, 64 two-bit high
+/// bytes, 16 signed int8 scales and `d` f16 at the end.
+#[cfg(feature = "shader-q6k")]
+const Q6_K_BLOCK_BYTES: usize = 210;
+
+/// Values per GGML `Q5_K` super-block.
+#[cfg(feature = "shader-q5k")]
+const Q5_K_BLOCK_VALUES: usize = 256;
+/// Bytes per GGML `Q5_K` super-block: `d`/`dmin` f16, 12 packed 6-bit
+/// scales/mins, 32 high-bit bytes and 128 low-nibble bytes.
+#[cfg(feature = "shader-q5k")]
+const Q5_K_BLOCK_BYTES: usize = 176;
 
 fn invalid_shape() -> VkError {
     VkError::Device("matmul: shapes must be non-zero and match both input lengths".into())
@@ -40,7 +73,30 @@ enum PreparedRhs {
     Resident(GpuBuffer<'static>),
     /// Q8_0 blocks in file layout `[cols, inner]` (output rows × input cols),
     /// contiguous along `inner`. Kept resident; never materialized to f32.
+    /// Zero-padded to a 32-bit word so the shader's word-based byte reads
+    /// cannot cross the descriptor range on an odd block count.
     Q8_0Resident(GpuBuffer<'static>),
+    /// F16 halves in file layout `[cols, inner]`, packed two per 32-bit word
+    /// (low half first) and kept resident. The shader unpacks each half to
+    /// F32 and accumulates in F32; zero-padded to a word for the same
+    /// descriptor reason as Q8_0.
+    #[cfg(feature = "shader-f16-storage")]
+    F16StorageResident(GpuBuffer<'static>),
+    /// Q4_K super-blocks in file layout `[cols, inner]`, kept resident and
+    /// never materialized to f32. 144-byte blocks are whole words, so the
+    /// exact byte range is already safe for the shader's word-based reads.
+    #[cfg(feature = "shader-q4k")]
+    Q4KResident(GpuBuffer<'static>),
+    /// Q6_K super-blocks in file layout `[cols, inner]`, kept resident and
+    /// never materialized to f32. A 210-byte block is 52.5 words, so the
+    /// descriptor range is zero-padded to a word boundary.
+    #[cfg(feature = "shader-q6k")]
+    Q6KResident(GpuBuffer<'static>),
+    /// Q5_K super-blocks in file layout `[cols, inner]`, kept resident and
+    /// never materialized to f32. 176-byte blocks are whole words, so the
+    /// exact byte range is already safe for the shader's word-based reads.
+    #[cfg(feature = "shader-q5k")]
+    Q5KResident(GpuBuffer<'static>),
 }
 
 /// rhs source for one dispatch: host bytes or an already-resident buffer.
@@ -101,8 +157,116 @@ impl PreparedMatMul {
         cols: usize,
     ) -> Result<Self, VkError> {
         validated_q8_0_bytes(rhs, inner, cols)?;
+        // The shader reads whole words: pad the 34-byte block tail to a word.
+        let padded = q8_0_word_padded_bytes(rhs.len());
+        let buffer = GpuBuffer::resident_zeroed(device, padded)?;
+        buffer.write(rhs)?;
         Ok(Self {
-            rhs: PreparedRhs::Q8_0Resident(GpuBuffer::resident(device, rhs)?),
+            rhs: PreparedRhs::Q8_0Resident(buffer),
+            inner,
+            cols,
+        })
+    }
+
+    /// Upload Q4_K-packed `rhs` super-blocks once. `rhs` is file-layout
+    /// `[cols, inner]` (one output row per `inner` values), contiguous along
+    /// `inner`, with 256 values per Q4_K block. The buffer stays resident and
+    /// is never materialized to f32.
+    ///
+    /// # Errors
+    ///
+    /// Shape/length/layout errors, plus any buffer allocation or upload failure.
+    #[cfg(feature = "shader-q4k")]
+    pub fn resident_q4k(
+        device: Arc<VulkanDevice>,
+        rhs: &[u8],
+        inner: usize,
+        cols: usize,
+    ) -> Result<Self, VkError> {
+        validated_q4k_bytes(rhs, inner, cols)?;
+        Ok(Self {
+            rhs: PreparedRhs::Q4KResident(GpuBuffer::resident(device, rhs)?),
+            inner,
+            cols,
+        })
+    }
+
+    /// Upload Q6_K-packed `rhs` super-blocks once. `rhs` is file-layout
+    /// `[cols, inner]` (one output row per `inner` values), contiguous along
+    /// `inner`, with 256 values per Q6_K block. The buffer stays resident and
+    /// is never materialized to f32.
+    ///
+    /// # Errors
+    ///
+    /// Shape/length/layout errors, plus any buffer allocation or upload failure.
+    #[cfg(feature = "shader-q6k")]
+    pub fn resident_q6k(
+        device: Arc<VulkanDevice>,
+        rhs: &[u8],
+        inner: usize,
+        cols: usize,
+    ) -> Result<Self, VkError> {
+        validated_q6k_bytes(rhs, inner, cols)?;
+        // The shader reads whole words and 210 bytes is 52.5 words: bind the
+        // zero-padded word range so no read crosses the descriptor.
+        let padded = q6k_word_padded_bytes(rhs.len());
+        let buffer = GpuBuffer::resident_zeroed(device, padded)?;
+        buffer.write(rhs)?;
+        Ok(Self {
+            rhs: PreparedRhs::Q6KResident(buffer),
+            inner,
+            cols,
+        })
+    }
+
+    /// Upload Q5_K-packed `rhs` super-blocks once. `rhs` is file-layout
+    /// `[cols, inner]` (one output row per `inner` values), contiguous along
+    /// `inner`, with 256 values per Q5_K block. The buffer stays resident and
+    /// is never materialized to f32.
+    ///
+    /// # Errors
+    ///
+    /// Shape/length/layout errors, plus any buffer allocation or upload failure.
+    #[cfg(feature = "shader-q5k")]
+    pub fn resident_q5k(
+        device: Arc<VulkanDevice>,
+        rhs: &[u8],
+        inner: usize,
+        cols: usize,
+    ) -> Result<Self, VkError> {
+        validated_q5k_bytes(rhs, inner, cols)?;
+        Ok(Self {
+            rhs: PreparedRhs::Q5KResident(GpuBuffer::resident(device, rhs)?),
+            inner,
+            cols,
+        })
+    }
+
+    /// Upload F16 `rhs` halves once. `rhs` is file-layout `[cols, inner]`
+    /// (one output row per `inner` values) contiguous along `inner`, packed
+    /// two per 32-bit word. The shader unpacks to F32 and accumulates in
+    /// F32; the buffer stays resident and is never expanded to F32 on the
+    /// host.
+    ///
+    /// # Errors
+    ///
+    /// Shape/length errors, a device that does not report
+    /// `storageBuffer16BitAccess`, or any buffer allocation/upload failure.
+    #[cfg(feature = "shader-f16-storage")]
+    pub fn resident_f16_storage(
+        device: Arc<VulkanDevice>,
+        rhs: &[u16],
+        inner: usize,
+        cols: usize,
+    ) -> Result<Self, VkError> {
+        validated_f16_storage(rhs, inner, cols)?;
+        require_storage_16(&device.info.features)?;
+        let bytes: Vec<u8> = rhs.iter().flat_map(|half| half.to_le_bytes()).collect();
+        let padded = f16_word_padded_bytes(bytes.len());
+        let buffer = GpuBuffer::resident_zeroed(device, padded)?;
+        buffer.write(&bytes)?;
+        Ok(Self {
+            rhs: PreparedRhs::F16StorageResident(buffer),
             inner,
             cols,
         })
@@ -141,6 +305,145 @@ fn validated_q8_0_bytes(rhs: &[u8], inner: usize, cols: usize) -> Result<(), VkE
         }
     }
     Ok(())
+}
+
+/// Descriptor-range length for packed Q8_0 bytes.
+///
+/// `byte_at` in the Q8_0 shaders reads whole 32-bit words, but a 34-byte block
+/// count can end two bytes into a word (odd block counts). Rounding the bound
+/// range up to a word keeps every read inside the descriptor; the extra bytes
+/// are zero padding, never part of a block.
+fn q8_0_word_padded_bytes(bytes: usize) -> usize {
+    bytes.next_multiple_of(std::mem::size_of::<u32>())
+}
+
+#[cfg(feature = "shader-q4k")]
+fn validated_q4k_bytes(rhs: &[u8], inner: usize, cols: usize) -> Result<(), VkError> {
+    let rhs_len = inner.checked_mul(cols).ok_or_else(invalid_shape)?;
+    if inner == 0 || cols == 0 || !inner.is_multiple_of(Q4_K_BLOCK_VALUES) {
+        return Err(VkError::Device(
+            "matmul: q4_k rhs requires non-zero dims and inner multiple of 256".into(),
+        ));
+    }
+    let blocks = rhs_len / Q4_K_BLOCK_VALUES;
+    let expected = blocks
+        .checked_mul(Q4_K_BLOCK_BYTES)
+        .ok_or_else(invalid_shape)?;
+    if rhs.len() != expected {
+        return Err(invalid_shape());
+    }
+    // Reject non-finite super-block scales before device work (same contract
+    // as q4k_stub::decode).
+    for (index, block) in rhs.as_chunks::<Q4_K_BLOCK_BYTES>().0.iter().enumerate() {
+        let d = crate::checkpoint::half_bits_to_f32(u16::from_le_bytes([block[0], block[1]]));
+        let dmin = crate::checkpoint::half_bits_to_f32(u16::from_le_bytes([block[2], block[3]]));
+        if !d.is_finite() || !dmin.is_finite() {
+            return Err(VkError::Device(format!(
+                "matmul: q4_k non-finite scale in block {index}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Descriptor-range length for packed Q6_K bytes.
+///
+/// A 210-byte block is 52.5 words, so an odd block count ends two bytes into
+/// a word. Rounding the bound range up to a word keeps every `byte_at` read
+/// inside the descriptor; the extra bytes are zero padding, never part of a
+/// block.
+#[cfg(feature = "shader-q6k")]
+fn q6k_word_padded_bytes(bytes: usize) -> usize {
+    bytes.next_multiple_of(std::mem::size_of::<u32>())
+}
+
+#[cfg(feature = "shader-q6k")]
+fn validated_q6k_bytes(rhs: &[u8], inner: usize, cols: usize) -> Result<(), VkError> {
+    let rhs_len = inner.checked_mul(cols).ok_or_else(invalid_shape)?;
+    if inner == 0 || cols == 0 || !inner.is_multiple_of(Q6_K_BLOCK_VALUES) {
+        return Err(VkError::Device(
+            "matmul: q6_k rhs requires non-zero dims and inner multiple of 256".into(),
+        ));
+    }
+    let blocks = rhs_len / Q6_K_BLOCK_VALUES;
+    let expected = blocks
+        .checked_mul(Q6_K_BLOCK_BYTES)
+        .ok_or_else(invalid_shape)?;
+    if rhs.len() != expected {
+        return Err(invalid_shape());
+    }
+    // Reject non-finite super-block scales before device work (same contract
+    // as the GGUF row decode).
+    for (index, block) in rhs.as_chunks::<Q6_K_BLOCK_BYTES>().0.iter().enumerate() {
+        let d = crate::checkpoint::half_bits_to_f32(u16::from_le_bytes([block[208], block[209]]));
+        if !d.is_finite() {
+            return Err(VkError::Device(format!(
+                "matmul: q6_k non-finite scale in block {index}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "shader-q5k")]
+fn validated_q5k_bytes(rhs: &[u8], inner: usize, cols: usize) -> Result<(), VkError> {
+    let rhs_len = inner.checked_mul(cols).ok_or_else(invalid_shape)?;
+    if inner == 0 || cols == 0 || !inner.is_multiple_of(Q5_K_BLOCK_VALUES) {
+        return Err(VkError::Device(
+            "matmul: q5_k rhs requires non-zero dims and inner multiple of 256".into(),
+        ));
+    }
+    let blocks = rhs_len / Q5_K_BLOCK_VALUES;
+    let expected = blocks
+        .checked_mul(Q5_K_BLOCK_BYTES)
+        .ok_or_else(invalid_shape)?;
+    if rhs.len() != expected {
+        return Err(invalid_shape());
+    }
+    // Reject non-finite super-block scales before device work (same contract
+    // as the GGUF row decode).
+    for (index, block) in rhs.as_chunks::<Q5_K_BLOCK_BYTES>().0.iter().enumerate() {
+        let d = crate::checkpoint::half_bits_to_f32(u16::from_le_bytes([block[0], block[1]]));
+        let dmin = crate::checkpoint::half_bits_to_f32(u16::from_le_bytes([block[2], block[3]]));
+        if !d.is_finite() || !dmin.is_finite() {
+            return Err(VkError::Device(format!(
+                "matmul: q5_k non-finite scale in block {index}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "shader-f16-storage")]
+fn validated_f16_storage(rhs: &[u16], inner: usize, cols: usize) -> Result<(), VkError> {
+    let rhs_len = inner.checked_mul(cols).ok_or_else(invalid_shape)?;
+    if inner == 0 || cols == 0 || rhs.len() != rhs_len {
+        return Err(invalid_shape());
+    }
+    Ok(())
+}
+
+/// Descriptor-range length for F16 halves: the shader reads whole 32-bit
+/// words, so an odd half count (last word half-filled) needs the byte range
+/// rounded up to a word; the extra bytes are zero padding.
+#[cfg(feature = "shader-f16-storage")]
+fn f16_word_padded_bytes(bytes: usize) -> usize {
+    bytes.next_multiple_of(std::mem::size_of::<u32>())
+}
+
+/// Request `storageBuffer16BitAccess` through the existing
+/// [`RequestedFeatures`] API. Device creation currently enables no optional
+/// features (a separate lane owns that), so this is an admission check: the
+/// shader keeps F16 in 32-bit words and does every multiply/accumulate in
+/// F32, and a device without the bit is refused instead of silently falling
+/// back.
+#[cfg(feature = "shader-f16-storage")]
+fn require_storage_16(features: &DeviceFeatures) -> Result<(), VkError> {
+    RequestedFeatures {
+        storage_16_bit: true,
+        ..RequestedFeatures::NONE
+    }
+    .validate(features)
 }
 
 struct ScratchSlot {
@@ -182,6 +485,14 @@ impl MatMulScratch {
 pub struct MatMul {
     kernel: Kernel,
     q8_kernel: Kernel,
+    #[cfg(feature = "shader-f16-storage")]
+    f16_storage_kernel: Kernel,
+    #[cfg(feature = "shader-q4k")]
+    q4k_kernel: Kernel,
+    #[cfg(feature = "shader-q6k")]
+    q6k_kernel: Kernel,
+    #[cfg(feature = "shader-q5k")]
+    q5k_kernel: Kernel,
     scratch: Mutex<MatMulScratch>,
 }
 
@@ -189,9 +500,26 @@ impl MatMul {
     /// Build the pipeline from the compile-time-embedded SPIR-V.
     pub fn new(device: Arc<VulkanDevice>) -> Result<Self, VkError> {
         let q8_kernel = Kernel::new(Arc::clone(&device), &spirv_words(MATMUL_Q8_0_SPIRV))?;
+        #[cfg(feature = "shader-f16-storage")]
+        let f16_storage_kernel =
+            Kernel::new(Arc::clone(&device), &spirv_words(MATMUL_F16_STORAGE_SPIRV))?;
+        #[cfg(feature = "shader-q4k")]
+        let q4k_kernel = Kernel::new(Arc::clone(&device), &spirv_words(MATMUL_Q4K_SPIRV))?;
+        #[cfg(feature = "shader-q6k")]
+        let q6k_kernel = Kernel::new(Arc::clone(&device), &spirv_words(MATMUL_Q6K_SPIRV))?;
+        #[cfg(feature = "shader-q5k")]
+        let q5k_kernel = Kernel::new(Arc::clone(&device), &spirv_words(MATMUL_Q5K_SPIRV))?;
         Ok(Self {
             kernel: Kernel::new(device, &spirv_words(MATMUL_SPIRV))?,
             q8_kernel,
+            #[cfg(feature = "shader-f16-storage")]
+            f16_storage_kernel,
+            #[cfg(feature = "shader-q4k")]
+            q4k_kernel,
+            #[cfg(feature = "shader-q6k")]
+            q6k_kernel,
+            #[cfg(feature = "shader-q5k")]
+            q5k_kernel,
             scratch: Mutex::new(MatMulScratch::default()),
         })
     }
@@ -251,6 +579,22 @@ impl MatMul {
             PreparedRhs::Q8_0Resident(buffer) => {
                 self.run_rhs_q8_0(lhs, buffer, rows, prepared.inner, prepared.cols)
             }
+            #[cfg(feature = "shader-f16-storage")]
+            PreparedRhs::F16StorageResident(buffer) => {
+                self.run_rhs_f16_storage(lhs, buffer, rows, prepared.inner, prepared.cols)
+            }
+            #[cfg(feature = "shader-q4k")]
+            PreparedRhs::Q4KResident(buffer) => {
+                self.run_rhs_q4k(lhs, buffer, rows, prepared.inner, prepared.cols)
+            }
+            #[cfg(feature = "shader-q6k")]
+            PreparedRhs::Q6KResident(buffer) => {
+                self.run_rhs_q6k(lhs, buffer, rows, prepared.inner, prepared.cols)
+            }
+            #[cfg(feature = "shader-q5k")]
+            PreparedRhs::Q5KResident(buffer) => {
+                self.run_rhs_q5k(lhs, buffer, rows, prepared.inner, prepared.cols)
+            }
         }
     }
 
@@ -279,6 +623,115 @@ impl MatMul {
         self.run_prepared(&prepared, lhs, rows)
     }
 
+    /// Multiply `lhs` (rows × inner) by an F16-storage rhs in file layout
+    /// `[cols, inner]` (one output row per `inner` values), unpacked to F32
+    /// with F32 accumulation. Uploads rhs for this call only; use
+    /// [`PreparedMatMul::resident_f16_storage`] + [`MatMul::run_prepared`] to
+    /// keep it resident across calls.
+    ///
+    /// # Errors
+    ///
+    /// Shape/layout errors, a device without `storageBuffer16BitAccess`, or
+    /// any Vulkan dispatch failure.
+    #[cfg(feature = "shader-f16-storage")]
+    pub fn run_f16_storage(
+        &self,
+        lhs: &[f32],
+        rhs_f16: &[u16],
+        rows: usize,
+        inner: usize,
+        cols: usize,
+    ) -> Result<Vec<f32>, VkError> {
+        let prepared = PreparedMatMul::resident_f16_storage(
+            Arc::clone(&self.f16_storage_kernel.device),
+            rhs_f16,
+            inner,
+            cols,
+        )?;
+        self.run_prepared(&prepared, lhs, rows)
+    }
+
+    /// Multiply `lhs` (rows × inner) by a Q4_K-packed rhs in file layout
+    /// `[cols, inner]` (one output row per `inner` values), decoded directly
+    /// in the kernel with F32 accumulation. Uploads rhs for this call only;
+    /// use [`PreparedMatMul::resident_q4k`] + [`MatMul::run_prepared`] to keep
+    /// it resident across calls.
+    ///
+    /// # Errors
+    ///
+    /// Shape/layout errors or any Vulkan dispatch failure.
+    #[cfg(feature = "shader-q4k")]
+    pub fn run_q4k(
+        &self,
+        lhs: &[f32],
+        rhs_q4k: &[u8],
+        rows: usize,
+        inner: usize,
+        cols: usize,
+    ) -> Result<Vec<f32>, VkError> {
+        let prepared = PreparedMatMul::resident_q4k(
+            Arc::clone(&self.q4k_kernel.device),
+            rhs_q4k,
+            inner,
+            cols,
+        )?;
+        self.run_prepared(&prepared, lhs, rows)
+    }
+
+    /// Multiply `lhs` (rows × inner) by a Q6_K-packed rhs in file layout
+    /// `[cols, inner]` (one output row per `inner` values), decoded directly
+    /// in the kernel with F32 accumulation. Uploads rhs for this call only;
+    /// use [`PreparedMatMul::resident_q6k`] + [`MatMul::run_prepared`] to keep
+    /// it resident across calls.
+    ///
+    /// # Errors
+    ///
+    /// Shape/layout errors or any Vulkan dispatch failure.
+    #[cfg(feature = "shader-q6k")]
+    pub fn run_q6k(
+        &self,
+        lhs: &[f32],
+        rhs_q6k: &[u8],
+        rows: usize,
+        inner: usize,
+        cols: usize,
+    ) -> Result<Vec<f32>, VkError> {
+        let prepared = PreparedMatMul::resident_q6k(
+            Arc::clone(&self.q6k_kernel.device),
+            rhs_q6k,
+            inner,
+            cols,
+        )?;
+        self.run_prepared(&prepared, lhs, rows)
+    }
+
+    /// Multiply `lhs` (rows × inner) by a Q5_K-packed rhs in file layout
+    /// `[cols, inner]` (one output row per `inner` values), decoded directly
+    /// in the kernel with F32 accumulation. Uploads rhs for this call only;
+    /// use [`PreparedMatMul::resident_q5k`] + [`MatMul::run_prepared`] to keep
+    /// it resident across calls.
+    ///
+    /// # Errors
+    ///
+    /// Shape/layout errors or any Vulkan dispatch failure.
+    #[cfg(feature = "shader-q5k")]
+    pub fn run_q5k(
+        &self,
+        lhs: &[f32],
+        rhs_q5k: &[u8],
+        rows: usize,
+        inner: usize,
+        cols: usize,
+    ) -> Result<Vec<f32>, VkError> {
+        let prepared = PreparedMatMul::resident_q5k(
+            Arc::clone(&self.q5k_kernel.device),
+            rhs_q5k,
+            inner,
+            cols,
+        )?;
+        self.run_prepared(&prepared, lhs, rows)
+    }
+
     fn run_rhs_q8_0(
         &self,
         lhs: &[f32],
@@ -299,9 +752,13 @@ impl MatMul {
             return Err(invalid_shape());
         }
         let rhs_blocks = rhs_elements / Q8_0_BLOCK_VALUES;
-        let rhs_bytes = rhs_blocks
-            .checked_mul(Q8_0_BLOCK_BYTES)
-            .ok_or_else(invalid_shape)?;
+        // Word-based shader reads: bind the zero-padded word range, not the
+        // exact 34-byte block count (an odd count ends two bytes into a word).
+        let rhs_bytes = q8_0_word_padded_bytes(
+            rhs_blocks
+                .checked_mul(Q8_0_BLOCK_BYTES)
+                .ok_or_else(invalid_shape)?,
+        );
         let dims = [
             u32::try_from(rows).map_err(|_| invalid_shape())?,
             u32::try_from(inner).map_err(|_| invalid_shape())?,
@@ -350,6 +807,357 @@ impl MatMul {
         lhs_buf.write(&lhs_data)?;
         shape_buf.write(&dims_bytes)?;
         let bytes = self.q8_kernel.dispatch(
+            &[lhs_buf, rhs, out_buf, shape_buf],
+            sizes,
+            2,
+            output_bytes,
+            [groups_x, groups_y, 1],
+        )?;
+        if reused {
+            scratch.reused_upload_bytes += (lhs_data.len() + dims_bytes.len()) as u64;
+        }
+        drop(scratch);
+        Ok(f32_from_bytes(&bytes))
+    }
+
+    #[cfg(feature = "shader-q4k")]
+    fn run_rhs_q4k(
+        &self,
+        lhs: &[f32],
+        rhs: &GpuBuffer<'_>,
+        rows: usize,
+        inner: usize,
+        cols: usize,
+    ) -> Result<Vec<f32>, VkError> {
+        let lhs_len = rows.checked_mul(inner).ok_or_else(invalid_shape)?;
+        let output_len = rows.checked_mul(cols).ok_or_else(invalid_shape)?;
+        let rhs_elements = inner.checked_mul(cols).ok_or_else(invalid_shape)?;
+        if rows == 0
+            || inner == 0
+            || cols == 0
+            || lhs.len() != lhs_len
+            || !inner.is_multiple_of(Q4_K_BLOCK_VALUES)
+        {
+            return Err(invalid_shape());
+        }
+        let rhs_blocks = rhs_elements / Q4_K_BLOCK_VALUES;
+        // A 144-byte block is a whole number of words, so the exact byte
+        // count is already word aligned: `byte_at` can never read past the
+        // descriptor (last byte -> word (len-1)/4 = len/4 - 1).
+        let rhs_bytes = rhs_blocks
+            .checked_mul(Q4_K_BLOCK_BYTES)
+            .ok_or_else(invalid_shape)?;
+        let dims = [
+            u32::try_from(rows).map_err(|_| invalid_shape())?,
+            u32::try_from(inner).map_err(|_| invalid_shape())?,
+            u32::try_from(cols).map_err(|_| invalid_shape())?,
+        ];
+        let dims_bytes: Vec<u8> = dims.iter().flat_map(|d| d.to_le_bytes()).collect();
+        let lhs_bytes = lhs_len
+            .checked_mul(size_of::<f32>())
+            .ok_or_else(invalid_shape)?;
+        let output_bytes = output_len
+            .checked_mul(size_of::<f32>())
+            .ok_or_else(invalid_shape)?;
+        let tile = usize::try_from(TILE).expect("8 fits usize");
+        let groups_x = u32::try_from(rows.div_ceil(tile)).map_err(|_| invalid_shape())?;
+        let groups_y = u32::try_from(cols.div_ceil(tile)).map_err(|_| invalid_shape())?;
+        let as_u64 = |len: usize| {
+            u64::try_from(len).map_err(|_| VkError::Device("matmul: buffer too large".into()))
+        };
+        self.q4k_kernel.device.info.admit(&CapacityRequirements {
+            workgroup_count: [groups_x, groups_y, 1],
+            storage_range: as_u64(lhs_bytes.max(rhs_bytes).max(output_bytes))?,
+            ..CapacityRequirements::default()
+        })?;
+
+        let lhs_data = f32_bytes(lhs);
+        let sizes = [
+            as_u64(lhs_bytes)?,
+            as_u64(rhs_bytes)?,
+            as_u64(output_bytes)?,
+            as_u64(dims_bytes.len())?,
+        ];
+        let mut scratch = self
+            .scratch
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let device = &self.q4k_kernel.device;
+        let mut allocs = 0u64;
+        MatMulScratch::ensure_slot(&mut scratch.lhs, device, lhs_bytes, &mut allocs)?;
+        MatMulScratch::ensure_slot(&mut scratch.output, device, output_bytes, &mut allocs)?;
+        MatMulScratch::ensure_slot(&mut scratch.shape, device, dims_bytes.len(), &mut allocs)?;
+        scratch.alloc_count += allocs;
+        let reused = allocs == 0;
+        let lhs_buf = &scratch.lhs.as_ref().expect("ensured").buf;
+        let out_buf = &scratch.output.as_ref().expect("ensured").buf;
+        let shape_buf = &scratch.shape.as_ref().expect("ensured").buf;
+        lhs_buf.write(&lhs_data)?;
+        shape_buf.write(&dims_bytes)?;
+        let bytes = self.q4k_kernel.dispatch(
+            &[lhs_buf, rhs, out_buf, shape_buf],
+            sizes,
+            2,
+            output_bytes,
+            [groups_x, groups_y, 1],
+        )?;
+        if reused {
+            scratch.reused_upload_bytes += (lhs_data.len() + dims_bytes.len()) as u64;
+        }
+        drop(scratch);
+        Ok(f32_from_bytes(&bytes))
+    }
+
+    #[cfg(feature = "shader-q6k")]
+    fn run_rhs_q6k(
+        &self,
+        lhs: &[f32],
+        rhs: &GpuBuffer<'_>,
+        rows: usize,
+        inner: usize,
+        cols: usize,
+    ) -> Result<Vec<f32>, VkError> {
+        let lhs_len = rows.checked_mul(inner).ok_or_else(invalid_shape)?;
+        let output_len = rows.checked_mul(cols).ok_or_else(invalid_shape)?;
+        let rhs_elements = inner.checked_mul(cols).ok_or_else(invalid_shape)?;
+        if rows == 0
+            || inner == 0
+            || cols == 0
+            || lhs.len() != lhs_len
+            || !inner.is_multiple_of(Q6_K_BLOCK_VALUES)
+        {
+            return Err(invalid_shape());
+        }
+        let rhs_blocks = rhs_elements / Q6_K_BLOCK_VALUES;
+        // Word-based shader reads: bind the zero-padded word range, not the
+        // exact 210-byte block count (52.5 words per block).
+        let rhs_bytes = q6k_word_padded_bytes(
+            rhs_blocks
+                .checked_mul(Q6_K_BLOCK_BYTES)
+                .ok_or_else(invalid_shape)?,
+        );
+        let dims = [
+            u32::try_from(rows).map_err(|_| invalid_shape())?,
+            u32::try_from(inner).map_err(|_| invalid_shape())?,
+            u32::try_from(cols).map_err(|_| invalid_shape())?,
+        ];
+        let dims_bytes: Vec<u8> = dims.iter().flat_map(|d| d.to_le_bytes()).collect();
+        let lhs_bytes = lhs_len
+            .checked_mul(size_of::<f32>())
+            .ok_or_else(invalid_shape)?;
+        let output_bytes = output_len
+            .checked_mul(size_of::<f32>())
+            .ok_or_else(invalid_shape)?;
+        let tile = usize::try_from(TILE).expect("8 fits usize");
+        let groups_x = u32::try_from(rows.div_ceil(tile)).map_err(|_| invalid_shape())?;
+        let groups_y = u32::try_from(cols.div_ceil(tile)).map_err(|_| invalid_shape())?;
+        let as_u64 = |len: usize| {
+            u64::try_from(len).map_err(|_| VkError::Device("matmul: buffer too large".into()))
+        };
+        self.q6k_kernel.device.info.admit(&CapacityRequirements {
+            workgroup_count: [groups_x, groups_y, 1],
+            storage_range: as_u64(lhs_bytes.max(rhs_bytes).max(output_bytes))?,
+            ..CapacityRequirements::default()
+        })?;
+
+        let lhs_data = f32_bytes(lhs);
+        let sizes = [
+            as_u64(lhs_bytes)?,
+            as_u64(rhs_bytes)?,
+            as_u64(output_bytes)?,
+            as_u64(dims_bytes.len())?,
+        ];
+        let mut scratch = self
+            .scratch
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let device = &self.q6k_kernel.device;
+        let mut allocs = 0u64;
+        MatMulScratch::ensure_slot(&mut scratch.lhs, device, lhs_bytes, &mut allocs)?;
+        MatMulScratch::ensure_slot(&mut scratch.output, device, output_bytes, &mut allocs)?;
+        MatMulScratch::ensure_slot(&mut scratch.shape, device, dims_bytes.len(), &mut allocs)?;
+        scratch.alloc_count += allocs;
+        let reused = allocs == 0;
+        let lhs_buf = &scratch.lhs.as_ref().expect("ensured").buf;
+        let out_buf = &scratch.output.as_ref().expect("ensured").buf;
+        let shape_buf = &scratch.shape.as_ref().expect("ensured").buf;
+        lhs_buf.write(&lhs_data)?;
+        shape_buf.write(&dims_bytes)?;
+        let bytes = self.q6k_kernel.dispatch(
+            &[lhs_buf, rhs, out_buf, shape_buf],
+            sizes,
+            2,
+            output_bytes,
+            [groups_x, groups_y, 1],
+        )?;
+        if reused {
+            scratch.reused_upload_bytes += (lhs_data.len() + dims_bytes.len()) as u64;
+        }
+        drop(scratch);
+        Ok(f32_from_bytes(&bytes))
+    }
+
+    #[cfg(feature = "shader-q5k")]
+    fn run_rhs_q5k(
+        &self,
+        lhs: &[f32],
+        rhs: &GpuBuffer<'_>,
+        rows: usize,
+        inner: usize,
+        cols: usize,
+    ) -> Result<Vec<f32>, VkError> {
+        let lhs_len = rows.checked_mul(inner).ok_or_else(invalid_shape)?;
+        let output_len = rows.checked_mul(cols).ok_or_else(invalid_shape)?;
+        let rhs_elements = inner.checked_mul(cols).ok_or_else(invalid_shape)?;
+        if rows == 0
+            || inner == 0
+            || cols == 0
+            || lhs.len() != lhs_len
+            || !inner.is_multiple_of(Q5_K_BLOCK_VALUES)
+        {
+            return Err(invalid_shape());
+        }
+        let rhs_blocks = rhs_elements / Q5_K_BLOCK_VALUES;
+        // A 176-byte block is a whole number of words, so the exact byte
+        // count is already word aligned: `byte_at` can never read past the
+        // descriptor (last byte -> word (len-1)/4 = len/4 - 1).
+        let rhs_bytes = rhs_blocks
+            .checked_mul(Q5_K_BLOCK_BYTES)
+            .ok_or_else(invalid_shape)?;
+        let dims = [
+            u32::try_from(rows).map_err(|_| invalid_shape())?,
+            u32::try_from(inner).map_err(|_| invalid_shape())?,
+            u32::try_from(cols).map_err(|_| invalid_shape())?,
+        ];
+        let dims_bytes: Vec<u8> = dims.iter().flat_map(|d| d.to_le_bytes()).collect();
+        let lhs_bytes = lhs_len
+            .checked_mul(size_of::<f32>())
+            .ok_or_else(invalid_shape)?;
+        let output_bytes = output_len
+            .checked_mul(size_of::<f32>())
+            .ok_or_else(invalid_shape)?;
+        let tile = usize::try_from(TILE).expect("8 fits usize");
+        let groups_x = u32::try_from(rows.div_ceil(tile)).map_err(|_| invalid_shape())?;
+        let groups_y = u32::try_from(cols.div_ceil(tile)).map_err(|_| invalid_shape())?;
+        let as_u64 = |len: usize| {
+            u64::try_from(len).map_err(|_| VkError::Device("matmul: buffer too large".into()))
+        };
+        self.q5k_kernel.device.info.admit(&CapacityRequirements {
+            workgroup_count: [groups_x, groups_y, 1],
+            storage_range: as_u64(lhs_bytes.max(rhs_bytes).max(output_bytes))?,
+            ..CapacityRequirements::default()
+        })?;
+
+        let lhs_data = f32_bytes(lhs);
+        let sizes = [
+            as_u64(lhs_bytes)?,
+            as_u64(rhs_bytes)?,
+            as_u64(output_bytes)?,
+            as_u64(dims_bytes.len())?,
+        ];
+        let mut scratch = self
+            .scratch
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let device = &self.q5k_kernel.device;
+        let mut allocs = 0u64;
+        MatMulScratch::ensure_slot(&mut scratch.lhs, device, lhs_bytes, &mut allocs)?;
+        MatMulScratch::ensure_slot(&mut scratch.output, device, output_bytes, &mut allocs)?;
+        MatMulScratch::ensure_slot(&mut scratch.shape, device, dims_bytes.len(), &mut allocs)?;
+        scratch.alloc_count += allocs;
+        let reused = allocs == 0;
+        let lhs_buf = &scratch.lhs.as_ref().expect("ensured").buf;
+        let out_buf = &scratch.output.as_ref().expect("ensured").buf;
+        let shape_buf = &scratch.shape.as_ref().expect("ensured").buf;
+        lhs_buf.write(&lhs_data)?;
+        shape_buf.write(&dims_bytes)?;
+        let bytes = self.q5k_kernel.dispatch(
+            &[lhs_buf, rhs, out_buf, shape_buf],
+            sizes,
+            2,
+            output_bytes,
+            [groups_x, groups_y, 1],
+        )?;
+        if reused {
+            scratch.reused_upload_bytes += (lhs_data.len() + dims_bytes.len()) as u64;
+        }
+        drop(scratch);
+        Ok(f32_from_bytes(&bytes))
+    }
+
+    #[cfg(feature = "shader-f16-storage")]
+    fn run_rhs_f16_storage(
+        &self,
+        lhs: &[f32],
+        rhs: &GpuBuffer<'_>,
+        rows: usize,
+        inner: usize,
+        cols: usize,
+    ) -> Result<Vec<f32>, VkError> {
+        let lhs_len = rows.checked_mul(inner).ok_or_else(invalid_shape)?;
+        let output_len = rows.checked_mul(cols).ok_or_else(invalid_shape)?;
+        let rhs_elements = inner.checked_mul(cols).ok_or_else(invalid_shape)?;
+        if rows == 0 || inner == 0 || cols == 0 || lhs.len() != lhs_len {
+            return Err(invalid_shape());
+        }
+        // Word-based shader reads: bind the zero-padded word range, not the
+        // exact half count (an odd count ends two bytes into a word).
+        let rhs_bytes = f16_word_padded_bytes(
+            rhs_elements
+                .checked_mul(size_of::<u16>())
+                .ok_or_else(invalid_shape)?,
+        );
+        let dims = [
+            u32::try_from(rows).map_err(|_| invalid_shape())?,
+            u32::try_from(inner).map_err(|_| invalid_shape())?,
+            u32::try_from(cols).map_err(|_| invalid_shape())?,
+        ];
+        let dims_bytes: Vec<u8> = dims.iter().flat_map(|d| d.to_le_bytes()).collect();
+        let lhs_bytes = lhs_len
+            .checked_mul(size_of::<f32>())
+            .ok_or_else(invalid_shape)?;
+        let output_bytes = output_len
+            .checked_mul(size_of::<f32>())
+            .ok_or_else(invalid_shape)?;
+        let tile = usize::try_from(TILE).expect("8 fits usize");
+        let groups_x = u32::try_from(rows.div_ceil(tile)).map_err(|_| invalid_shape())?;
+        let groups_y = u32::try_from(cols.div_ceil(tile)).map_err(|_| invalid_shape())?;
+        let as_u64 = |len: usize| {
+            u64::try_from(len).map_err(|_| VkError::Device("matmul: buffer too large".into()))
+        };
+        self.f16_storage_kernel
+            .device
+            .info
+            .admit(&CapacityRequirements {
+                workgroup_count: [groups_x, groups_y, 1],
+                storage_range: as_u64(lhs_bytes.max(rhs_bytes).max(output_bytes))?,
+                ..CapacityRequirements::default()
+            })?;
+
+        let lhs_data = f32_bytes(lhs);
+        let sizes = [
+            as_u64(lhs_bytes)?,
+            as_u64(rhs_bytes)?,
+            as_u64(output_bytes)?,
+            as_u64(dims_bytes.len())?,
+        ];
+        let mut scratch = self
+            .scratch
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let device = &self.f16_storage_kernel.device;
+        let mut allocs = 0u64;
+        MatMulScratch::ensure_slot(&mut scratch.lhs, device, lhs_bytes, &mut allocs)?;
+        MatMulScratch::ensure_slot(&mut scratch.output, device, output_bytes, &mut allocs)?;
+        MatMulScratch::ensure_slot(&mut scratch.shape, device, dims_bytes.len(), &mut allocs)?;
+        scratch.alloc_count += allocs;
+        let reused = allocs == 0;
+        let lhs_buf = &scratch.lhs.as_ref().expect("ensured").buf;
+        let out_buf = &scratch.output.as_ref().expect("ensured").buf;
+        let shape_buf = &scratch.shape.as_ref().expect("ensured").buf;
+        lhs_buf.write(&lhs_data)?;
+        shape_buf.write(&dims_bytes)?;
+        let bytes = self.f16_storage_kernel.dispatch(
             &[lhs_buf, rhs, out_buf, shape_buf],
             sizes,
             2,
