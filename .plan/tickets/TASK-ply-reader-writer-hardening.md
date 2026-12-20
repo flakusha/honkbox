@@ -5,7 +5,15 @@
 
 <!-- markdownlint-disable MD013 MD034 -->
 
-Status: in-progress
+<!-- NOTE 2026-12-20 (docs lane `docs/plan-ply-ticket-2026-12-20`): the title and the Context/Change
+     sections below still describe wrapping `ply-rs`; they are kept verbatim for issue-binding
+     stability. The recorded decision supersedes them: the landed reader/writer is NATIVE (no new
+     dependency; `cargo tree` shows no `ply-rs`), per the DECISION 2026-12-20 entry below and the
+     CORRECTION 2026-12-20 in Verified. The `ply-rs` wrapper implementation on lane
+     `lane/wave16-2026-12-20` (wave16 commit `9303546c`) is superseded by the native implementation
+     and must NOT land. -->
+
+Status: done
 Priority: P2
 Epic: epic-binary-formats
 Owner: unassigned

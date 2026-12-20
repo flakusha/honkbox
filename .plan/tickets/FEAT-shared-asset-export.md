@@ -5,7 +5,7 @@
 
 <!-- markdownlint-disable MD013 MD034 -->
 
-Status: in progress (every acceptance box code-verified with a green scoped gate; only the ticket's own `--bin honkbox models` filter and wide `bun run test:server` remain, NOT RUN — operator hold 2026-12-20)
+Status: in-progress (every acceptance box code-verified with a green scoped gate; only the ticket's own `--bin honkbox models` filter and wide `bun run test:server` remain, NOT RUN — operator hold 2026-12-20)
 Priority: P2
 Epic: epic-managed-model-acquisition
 Owner: unassigned
