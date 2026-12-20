@@ -29,11 +29,11 @@ No engine SDK, engine build command, or MCP concept in honkbox code or DTOs.
 Godot headless import is demonstrated externally with `godot --headless
 --path <proj> --import`; loop-lore owns export profiles and MCP calls.
 
-- [ ] A bundle whose manifest carries `units`, `up_axis`, `origin`, `lod_set`,
+- [x] A bundle whose manifest carries `units`, `up_axis`, `origin`, `lod_set`,
   `provenance` and `animation_readiness` validates (one fixture).
-- [ ] A bundle written before those fields existed still validates (one
+- [x] A bundle written before those fields existed still validates (one
   fixture).
-- [ ] The verifier still fails whole on a bad value in one of the new fields
+- [x] The verifier still fails whole on a bad value in one of the new fields
   (one fixture).
 
 ## OpenSCAD producer addendum (2026-11-26)
@@ -178,3 +178,15 @@ honkbox-server --test engine_bundle_verify` EXIT 0; `bunx dprint check
 packages/web-ui/src/gen/api-types.ts` EXIT 0; `bun run plan:index:validate`
 EXIT 0 (34 epics / 553 tickets); `bun run docs:check` EXIT 0 (31 files). The
 `--test engine_bundle_verify` RUN remains owed to the base bin breakage.
+
+## Landing gates (2026-12-20)
+
+Committed on `lane/wave15-2026-12-19` as `91b312f5` (follow-up `4e24a412`), rebased onto master `c240d29d`.
+
+- Acceptance fixtures, run by name: `manifest_with_engine_metadata_verifies` EXIT 0; `manifest_written_before_metadata_fields_still_verifies` EXIT 0; `bad_metadata_value_fails_verification_whole` EXIT 0 (the three boxes above are now ticked).
+- `cargo test --locked -p honkbox-server --test engine_bundle_verify`: EXIT 0, 17 passed / 2 ignored.
+- `cargo test --locked -p honkbox-api-types`: EXIT 0, 61 passed. It regenerates raw TS; `bunx dprint fmt` restores exactly the committed file (`git diff --exit-code` clean) and `dprint check` EXIT 0.
+- `cargo clippy --locked -p honkbox-server --all-targets -- -D warnings`: EXIT 0.
+- `cargo fmt --all -- --check`: EXIT 0. `bun run plan:index:validate`: EXIT 0. `bun run docs:check`: EXIT 0.
+
+Still Owed: `gltf-transform inspect/validate` and `godot --headless --import` (external binaries not available), `bun run check`, and the full `cargo test --locked -p honkbox-server`. Status stays `in-progress`.

@@ -69,3 +69,14 @@ postponed — no further 3D buildout by default.
   browser is likewise unverified.
 - Full ticket verification command `bun run check` NOT run in this lane
   (per lane brief); only the scoped gates above were run.
+
+## Landing gates (2026-12-20)
+
+Committed on `lane/wave15-2026-12-19` as `bb6474e0`, then rebased onto master `c240d29d`.
+
+- `bun test --isolate packages/web-ui/src/splat-viewer.test.ts packages/web-ui/src/playground.test.ts`: EXIT 0, 35 pass / 0 fail.
+- `bun run typecheck`: EXIT 0.
+- `bunx dprint check` on the six touched TS files: EXIT 0.
+- `bunx oxlint --max-warnings=0` on the six touched TS files: EXIT 0.
+
+Still Owed (unchanged): browser/WebGL check against the fixture, SPZ decode, pre-trained scene load, and the ticket's full `bun run check`. Status stays `in-progress`.

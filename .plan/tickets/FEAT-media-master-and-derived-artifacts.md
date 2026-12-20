@@ -225,3 +225,14 @@ written, UNVERIFIED (no build/test by operator order).
 - `git diff --name-only master...fix/bughunt-wave13-2026-12-19` and `git log --oneline -5`: not run because harness rule `no-git-state-investigation` interrupted git-state commands; hazard overlap unverified.
 - ZIP determinism is NOT claimed (known limitation): the flat bundle ZIP includes every top-level regular file (`crates/server/src/routes/job_content.rs:404-437`), among them `policy-decisions.jsonl` and `policy-decisions.pointer.json`; each policy record carries the job ULID (`job_id`, `crates/server/src/jobs/policy_decisions.rs:33`) and wall time (`wall_time_ms`, `:61`), so two identical requests produce different ZIP bytes. Acceptance item 5's "ZIP determinism remains intact" is therefore unproven; only `manifest.json` bytes are deterministic.
 - The new batch/grid ordering and truthfulness assertions have not executed: `--test batch_generation` and `--test images` still stop at the pre-existing sibling compile errors above, so the mtime-order check and the manifest-field checks are code-read only.
+
+## Landing gates (2026-12-20)
+
+Committed on `lane/wave15-2026-12-19` as `430828f3` (follow-up `f0158c52`), rebased onto master `c240d29d`, whose server crate compiles.
+
+- `cargo test --locked -p honkbox-server --test batch_generation`: EXIT 0, 685 passed / 1 ignored. The new mtime-order and manifest-field assertions now execute.
+- `cargo test --locked -p honkbox-server --test images`: EXIT 0, 724 passed / 1 ignored.
+- `cargo clippy --locked -p honkbox-server --all-targets -- -D warnings`: EXIT 0 (only warnings from generated third-party bindings).
+- `cargo fmt --all -- --check`: EXIT 0. `bun run plan:index:validate`: EXIT 0. `bun run docs:check`: EXIT 0.
+
+Still Owed: `cargo test -p honkbox-sd-core`, `--test edits`, `--test image_ops`, `--test audio`, `--test job_content`, `bun run codegen:check`, `bun run check`. ZIP determinism remains unclaimed: the policy trail files carry the job ULID and wall time. Status stays `in-progress`.
