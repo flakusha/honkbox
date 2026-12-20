@@ -17,7 +17,7 @@ Resources: fixture templates + tiny weight files; fake ComfyUI; no live instance
 
 ## Acceptance criteria
 
-- [ ] Fixture template loads with a complete node→digest map; swapping one weight file makes reload fail with the digest mismatch named.
+- [x] Fixture template loads with a complete node→digest map; swapping one weight file makes reload fail with the digest mismatch named.
 - [ ] No per-job re-resolution, no upstream fetch, no graph passthrough, no proxy-boundary change; fake-server tests only.
 
 [UNKNOWN] Full loader-node class list — cover the five named classes first, refuse unknown loader classes by name until enumerated.
@@ -149,3 +149,61 @@ The one bounded server-test attempt, 2026-12-06:
   verdict: no test binary was built, and this lane's Rust is uncompiled.
   Timeline: `FEAT-comfy-video-audio-templates.md`, Outcome. The other
   finalization commands above were not run.
+
+## Verified (w17-ticket-closeout-docs, 2026-12-20 — re-read on branch `wave17-2026-12-20`, base master `ca4a52b0d`)
+
+Citation check (dated, no silent rewrite): the addendum's claims all hold,
+but the test citation `tests/comfy_workflows.rs:1430+` has shifted — the
+weight-pinning tests now sit at `crates/server/tests/comfy_workflows.rs:1374`
+(`placeholder_weight_loads_unpinned_and_runs_are_refused`), `:1675`
+(`swapped_weight_fails_reload_with_the_digest_mismatch_named`), `:1742`
+(`job_manifest_cites_pinned_weights`) and `:1800`
+(`unenumerated_loader_classes_are_refused_by_name`).
+
+Code evidence read on this branch:
+
+- `crates/server/src/routes/apps/workflow_weights.rs:72-117` — `LOADERS`
+  enumerates the five named classes plus the others (`CheckpointLoader`,
+  `LoraLoader`(+ModelOnly), `VAELoader`, `UNETLoader`, `CLIPLoader`,
+  `DualCLIPLoader`, `CLIPVisionLoader`, `StyleModelLoader`, `GLIGENLoader`,
+  `ChordLoadModel` :99) and the addendum's four
+  (`TripleCLIPLoader` :101, `ImageOnlyCheckpointLoader` :109,
+  `UpscaleModelLoader` :112, `LatentUpscaleModelLoader` :114); unknown
+  loader classes are refused by name (`:181`), per the inline test
+  `loader_classes_are_enumerated_or_refused_by_name` (:457).
+- `crates/server/src/routes/apps/workflow_templates.rs:230` (`weights:
+  Vec<WeightRef>` collected at parse) and `:233` (`pins: Vec<WeightPin>`
+  filled at load).
+- `workflow_weights.rs:246` (`probe` resolves against staged roots), `:29`
+  (`weights.lock.json`), `:31` (`honkbox.comfy-weight-pins.v1` schema),
+  `:323-328` (unreadable/malformed/foreign-schema lock is an error, never a
+  fresh start), `:404-412` (`check_lock` digest-mismatch path; `template.pins`
+  set only after the lock agrees), `:152-153` (`StampDigestMemo` digest
+  memoization by file version).
+- Slot guard and job-manifest rows: `job_manifest_cites_pinned_weights`
+  (`comfy_workflows.rs:1742`); placeholder path `:1374` matches the
+  follow-up `bb9abef65` description.
+
+Both acceptance boxes stay UNTICKED: the behaviour is fully implemented and
+read-verified above, but each box is asserted only by tests whose gate has
+never passed — the 2026-12-06 attempt was FAILED-environment (no test binary
+built). Owed commands, in order:
+
+- `cargo test --locked -p honkbox-registry metadata`
+- `cargo test --locked -p honkbox-server --test comfy_workflows` (covers both
+  boxes: pin map + swap mismatch, plus slot guard / placeholder / cache reuse)
+- `cargo test --locked -p honkbox-server --bin honkbox downloads::tests`
+- `bun run codegen:check` (should be a no-op: no DTO/route change)
+
+Status stays `in progress` until those gates are run by the finalizer; the
+implementation itself is confirmed landed on this branch.
+
+## Verified (w17 finalizer, 2026-12-20)
+
+- `cargo test --locked -p honkbox-server --features no-vulkan-tests --test
+  comfy_workflows` PASS (exit 0, worktree `tree/wave17-2026-12-20`). Box 1
+  ticked: its asserting tests (`swapped_weight_fails_reload_with_the_digest_mismatch_named`
+  :1675, `job_manifest_cites_pinned_weights` :1742) ran.
+- Box 2 stays UNTICKED: it additionally names `bun run codegen:check`, which
+  has not been run in this lane (no DTO/route change expected, still owed).
+- Status stays `in progress` pending box 2's `bun run codegen:check`.
