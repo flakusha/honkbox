@@ -210,33 +210,34 @@ impl ExpertCache {
         Some(value)
     }
 
-    fn insert(&mut self, expert: usize, weights: Arc<Qwen4ExpertWeights>) -> CacheInsert {
+    fn insert(&mut self, expert: usize, weights: Arc<Qwen4ExpertWeights>) -> (CacheInsert, usize) {
         let bytes = dequantized_expert_bytes_for(&weights);
         if self.budget_bytes == 0 {
-            return CacheInsert::Disabled;
+            return (CacheInsert::Disabled, 0);
         }
         if bytes > self.budget_bytes {
-            return CacheInsert::ExceedsBudget;
+            return (CacheInsert::ExceedsBudget, 0);
         }
         if self.entries.contains_key(&expert) {
             // Same key: keep existing value (deterministic), just refresh recency.
             self.touch(expert);
-            return CacheInsert::Cached;
+            return (CacheInsert::Cached, 0);
         }
+        let mut evicted_bytes = 0usize;
         while self.used_bytes.saturating_add(bytes) > self.budget_bytes {
             let Some(evict) = self.order.pop() else {
                 break;
             };
             if let Some(removed) = self.entries.remove(&evict) {
-                self.used_bytes = self
-                    .used_bytes
-                    .saturating_sub(dequantized_expert_bytes_for(&removed));
+                let removed_bytes = dequantized_expert_bytes_for(&removed);
+                self.used_bytes = self.used_bytes.saturating_sub(removed_bytes);
+                evicted_bytes = evicted_bytes.saturating_add(removed_bytes);
             }
         }
         self.order.insert(0, expert);
         self.used_bytes = self.used_bytes.saturating_add(bytes);
         self.entries.insert(expert, weights);
-        CacheInsert::Cached
+        (CacheInsert::Cached, evicted_bytes)
     }
 
     fn touch(&mut self, expert: usize) {
@@ -371,7 +372,11 @@ impl HostExperts {
         cache.get(expert)
     }
 
-    fn cache_expert(&self, expert: usize, weights: Arc<Qwen4ExpertWeights>) -> CacheInsert {
+    fn cache_expert(
+        &self,
+        expert: usize,
+        weights: Arc<Qwen4ExpertWeights>,
+    ) -> (CacheInsert, usize) {
         let mut cache = self
             .cache
             .lock()
@@ -448,6 +453,8 @@ pub struct MoeOffloadStats {
     /// Cache insertions refused because one expert exceeds the configured
     /// non-zero budget (these experts are re-read on every call).
     pub cache_budget_rejections: usize,
+    /// Dequantized f32 expert bytes evicted to stay within the cache budget.
+    pub cache_evicted_bytes: u64,
     /// Staging bytes for one expert read (per miss buffer size).
     pub staged_bytes: usize,
     /// Total packed bytes read from host storage this call.
@@ -530,6 +537,7 @@ fn apply_hosted_on(
     let mut experts_read = 0usize;
     let mut cache_hits = 0usize;
     let mut cache_budget_rejections = 0usize;
+    let mut cache_evicted_bytes = 0u64;
     let mut host_read_bytes = 0u64;
     let mut dequantized_bytes = 0u64;
     let mut start = 0;
@@ -551,9 +559,11 @@ fn apply_hosted_on(
             dequantized_bytes =
                 dequantized_bytes.saturating_add(host.dequantized_expert_bytes() as u64);
             let arc = Arc::new(weights.clone());
-            if host.cache_expert(expert, arc) == CacheInsert::ExceedsBudget {
+            let (inserted, evicted) = host.cache_expert(expert, arc);
+            if inserted == CacheInsert::ExceedsBudget {
                 cache_budget_rejections += 1;
             }
+            cache_evicted_bytes = cache_evicted_bytes.saturating_add(evicted as u64);
             &weights
         };
         for &(_, row, weight) in &picks[start..end] {
@@ -585,6 +595,7 @@ fn apply_hosted_on(
         experts_read,
         cache_hits,
         cache_budget_rejections,
+        cache_evicted_bytes,
         staged_bytes: host.staging_bytes(),
         host_read_bytes,
         dequantized_bytes,

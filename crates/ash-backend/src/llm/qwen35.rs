@@ -157,19 +157,22 @@ impl From<Vec<f32>> for ProjectionWeight {
 }
 
 /// Device-resident dense projections keyed by the host weight slice each was
-/// uploaded from.
+/// uploaded from and the registry generation it was written at.
 ///
 /// One [`PreparedMatMul::resident`] per body weight: the upload happens once
 /// and [`MatMul::run_prepared`] reuses the device buffer for every token.
 /// Slices keep their address and length for the lifetime of the caller-owned
-/// weight tables, so `(as_ptr, len)` identifies a weight matrix.
+/// weight tables, so `(as_ptr, len)` identifies a weight matrix; the
+/// generation makes a mutated weight miss instead of reusing stale device
+/// bytes ([`Self::bump_generation`]).
 pub struct ResidentWeights {
     entries: Vec<ResidentEntry>,
     device: Arc<VulkanDevice>,
+    generation: u64,
 }
 
 struct ResidentEntry {
-    key: (usize, usize),
+    key: (usize, usize, u64),
     prepared: PreparedMatMul,
 }
 
@@ -180,6 +183,7 @@ impl ResidentWeights {
         Self {
             entries: Vec::new(),
             device,
+            generation: 1,
         }
     }
 
@@ -197,13 +201,14 @@ impl ResidentWeights {
         if self.entry(rhs).is_some() {
             return Ok(());
         }
+        let generation = self.generation;
         let (key, prepared) = match rhs {
             ProjectionWeight::F32(v) => (
-                (v.as_ptr().addr(), v.len()),
+                (v.as_ptr().addr(), v.len(), generation),
                 PreparedMatMul::resident(Arc::clone(&self.device), v, inner, cols)?,
             ),
             ProjectionWeight::Q8_0 { bytes, .. } => (
-                (bytes.as_ptr().addr(), bytes.len()),
+                (bytes.as_ptr().addr(), bytes.len(), generation),
                 PreparedMatMul::resident_q8_0(Arc::clone(&self.device), bytes, inner, cols)?,
             ),
         };
@@ -242,15 +247,17 @@ impl ResidentWeights {
     /// Compat for f32-only callers (qwen4 path).
     #[cfg(test)]
     pub(crate) fn contains_f32(&self, rhs: &[f32]) -> bool {
-        let key = (rhs.as_ptr().addr(), rhs.len());
+        let key = (rhs.as_ptr().addr(), rhs.len(), self.generation);
         self.entries.iter().any(|entry| entry.key == key)
     }
 
     /// Resident handle for `rhs`, when it was uploaded.
     fn entry(&self, rhs: &ProjectionWeight) -> Option<&PreparedMatMul> {
         let key = match rhs {
-            ProjectionWeight::F32(v) => (v.as_ptr().addr(), v.len()),
-            ProjectionWeight::Q8_0 { bytes, .. } => (bytes.as_ptr().addr(), bytes.len()),
+            ProjectionWeight::F32(v) => (v.as_ptr().addr(), v.len(), self.generation),
+            ProjectionWeight::Q8_0 { bytes, .. } => {
+                (bytes.as_ptr().addr(), bytes.len(), self.generation)
+            }
         };
         self.entries
             .iter()
@@ -268,7 +275,7 @@ impl ResidentWeights {
         inner: usize,
         cols: usize,
     ) -> Result<Vec<f32>, VkError> {
-        let key = (rhs.as_ptr().addr(), rhs.len());
+        let key = (rhs.as_ptr().addr(), rhs.len(), self.generation);
         if let Some(entry) = self.entries.iter().find(|entry| entry.key == key) {
             return matmul.run_prepared(&entry.prepared, lhs, rows);
         }
@@ -277,13 +284,23 @@ impl ResidentWeights {
 
     /// Compat for f32-only callers (qwen4 path).
     pub fn insert_f32(&mut self, rhs: &[f32], inner: usize, cols: usize) -> Result<(), VkError> {
-        let key = (rhs.as_ptr().addr(), rhs.len());
+        let key = (rhs.as_ptr().addr(), rhs.len(), self.generation);
         if self.entries.iter().any(|entry| entry.key == key) {
             return Ok(());
         }
         let prepared = PreparedMatMul::resident(Arc::clone(&self.device), rhs, inner, cols)?;
         self.entries.push(ResidentEntry { key, prepared });
         Ok(())
+    }
+
+    /// Invalidate every resident entry: later lookups miss and re-upload.
+    ///
+    /// Call after mutating a weight's host bytes in place. The stale device
+    /// buffers are released here, so a mutated weight can never alias the
+    /// pre-mutation device data.
+    pub fn bump_generation(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.entries.clear();
     }
 
     /// Upload every dense projection of `weights` for `geometry`.

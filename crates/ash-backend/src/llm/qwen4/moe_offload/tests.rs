@@ -8,6 +8,7 @@ use crate::llm::qwen4::tests::{dense_weights, expert, geometry, matmul, values};
 use crate::llm::qwen4::{Qwen4ExpertWeights, Qwen4Geometry, Qwen4MoeWeights};
 use crate::llm::qwen4::{Qwen4FfnWeights, prefill};
 use honkbox_residency::MemoryDemand;
+use std::sync::Arc;
 
 fn approx(actual: &[f32], expected: &[f32], tolerance: f32) {
     assert_eq!(actual.len(), expected.len());
@@ -575,4 +576,33 @@ fn qwen4_cpu_moe_cache_budget_counts_dequantized_bytes_only() {
     // Cache lives in RAM only: VRAM and the per-read staging are unchanged.
     assert_eq!(cached.vram_total_bytes(), uncached.vram_total_bytes());
     assert_eq!(cached.scratch_bytes, uncached.scratch_bytes);
+}
+
+#[test]
+fn qwen4_expert_cache_evicts_in_recency_order_and_reports_bytes() {
+    let weights = Qwen4ExpertWeights {
+        gate_up: vec![0.0; 4],
+        down: vec![0.0; 2],
+    };
+    let bytes = dequantized_expert_bytes_for(&weights);
+    assert!(bytes > 0);
+    let mut cache = ExpertCache::new(2 * bytes);
+
+    assert_eq!(
+        cache.insert(1, Arc::new(weights.clone())),
+        (CacheInsert::Cached, 0)
+    );
+    assert_eq!(
+        cache.insert(2, Arc::new(weights.clone())),
+        (CacheInsert::Cached, 0)
+    );
+    // A hit on 1 makes it most-recent, so 2 is the next eviction victim.
+    assert!(cache.get(1).is_some());
+    assert_eq!(
+        cache.insert(3, Arc::new(weights)),
+        (CacheInsert::Cached, bytes)
+    );
+    assert!(cache.get(2).is_none());
+    assert!(cache.get(1).is_some());
+    assert!(cache.get(3).is_some());
 }

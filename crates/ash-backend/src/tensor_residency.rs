@@ -46,6 +46,38 @@ fn refuse(capability: &'static str, required: u64, available: u64) -> VkError {
     }
 }
 
+/// Split a transfer of `len` bytes at `offset` into binding ranges of at most
+/// `limit` bytes.
+///
+/// Refuses an empty transfer or a zero limit, naming the bounding capability,
+/// so an oversized binding is either chunked explicitly or rejected with the
+/// limit that refused it.
+fn binding_ranges(
+    offset: u64,
+    len: u64,
+    limit: u64,
+) -> Result<impl Iterator<Item = Region>, VkError> {
+    if len == 0 {
+        return Err(refuse("tensorBindingBytes", 1, 0));
+    }
+    if limit == 0 {
+        return Err(refuse("tensorBindingLimit", 1, 0));
+    }
+    let end = offset
+        .checked_add(len)
+        .ok_or_else(|| refuse("tensorBindingBytes", offset, u64::MAX))?;
+    let mut next = offset;
+    Ok(std::iter::from_fn(move || {
+        if next >= end {
+            return None;
+        }
+        let size = (end - next).min(limit);
+        let range = Region { offset: next, size };
+        next += size;
+        Some(range)
+    }))
+}
+
 /// A byte span inside the pool.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Region {
@@ -71,6 +103,125 @@ impl TensorSpec {
     /// A tensor of `bytes` payload bytes under `name`.
     pub const fn new(name: &'static str, bytes: u64) -> Self {
         Self { name, bytes }
+    }
+}
+
+/// Storage type of a resident tensor region.
+///
+/// Only layouts the native backend can already name are listed; a new GGUF
+/// code is added here with its block geometry instead of a per-code weight
+/// enum and loader copy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StorageDtype {
+    /// Opaque bytes with no element interpretation.
+    Bytes,
+    /// 32-bit float, 4 bytes per element.
+    F32,
+    /// IEEE 16-bit float, 2 bytes per element.
+    F16,
+    /// bfloat16, 2 bytes per element.
+    Bf16,
+    /// Q8_0 blocks: 32 values in 34 bytes (16-bit scale plus 32 `i8`).
+    Q8_0,
+}
+
+impl StorageDtype {
+    /// Bytes needed for `elements` values.
+    ///
+    /// `None` when the dtype has no fixed element layout ([`Self::Bytes`]) or
+    /// the size overflows `u64`.
+    pub fn byte_len(self, elements: u64) -> Option<u64> {
+        match self {
+            Self::Bytes => None,
+            Self::F32 => elements.checked_mul(4),
+            Self::F16 | Self::Bf16 => elements.checked_mul(2),
+            Self::Q8_0 => elements.checked_add(31)?.checked_div(32)?.checked_mul(34),
+        }
+    }
+}
+
+/// Typed metadata for one resident tensor region.
+///
+/// `generation` is the store generation the bytes were written at. Lookup is
+/// keyed by identity plus generation ([`TensorIdentity`]), so a mutated tensor
+/// can never resolve to stale device data: mutation bumps the generation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TensorMeta {
+    dtype: StorageDtype,
+    elements: u64,
+    byte_len: u64,
+    generation: u64,
+}
+
+impl TensorMeta {
+    /// Validate typed metadata: non-empty storage that fits `dtype`'s layout.
+    pub fn new(
+        dtype: StorageDtype,
+        elements: u64,
+        byte_len: u64,
+        generation: u64,
+    ) -> Result<Self, VkError> {
+        if byte_len == 0 {
+            return Err(refuse("tensorMetaBytes", 1, 0));
+        }
+        if let Some(required) = dtype.byte_len(elements)
+            && required > byte_len
+        {
+            return Err(refuse("tensorMetaBytes", required, byte_len));
+        }
+        Ok(Self {
+            dtype,
+            elements,
+            byte_len,
+            generation,
+        })
+    }
+
+    /// Storage type of the region.
+    pub const fn dtype(&self) -> StorageDtype {
+        self.dtype
+    }
+
+    /// Number of logical elements.
+    pub const fn elements(&self) -> u64 {
+        self.elements
+    }
+
+    /// Payload bytes (the unaligned size the region was allocated for).
+    pub const fn byte_len(&self) -> u64 {
+        self.byte_len
+    }
+
+    /// Store generation these bytes were written at.
+    pub const fn generation(&self) -> u64 {
+        self.generation
+    }
+}
+
+/// Identity of one resident tensor at one generation.
+///
+/// A lookup with the same name but an older generation misses, so a bumped
+/// (mutated) weight is never served from stale device buffers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TensorIdentity {
+    name: &'static str,
+    generation: u64,
+}
+
+impl TensorIdentity {
+    /// Identity of the tensor called `name` as written at `generation`.
+    pub const fn new(name: &'static str, generation: u64) -> Self {
+        Self { name, generation }
+    }
+
+    /// Diagnostic tensor name.
+    pub const fn name(&self) -> &'static str {
+        self.name
+    }
+
+    /// Generation the caller expects the bytes to be from.
+    pub const fn generation(&self) -> u64 {
+        self.generation
     }
 }
 
@@ -368,6 +519,7 @@ struct Slot {
     region: Region,
     generation: u64,
     alive: bool,
+    meta: Option<TensorMeta>,
 }
 
 /// The transfer backend a [`TensorStore`] drives.
@@ -425,6 +577,29 @@ impl<B: TensorBackend> TensorStore<B> {
     /// Reserve an aligned region, refusing before any backend work when the
     /// pool cannot hold it.
     pub fn allocate(&mut self, spec: TensorSpec) -> Result<TensorHandle, VkError> {
+        self.allocate_with_meta(spec, None)
+    }
+
+    /// Reserve an aligned region and record typed metadata for it.
+    ///
+    /// # Errors
+    ///
+    /// Metadata validation errors, plus everything [`Self::allocate`] refuses.
+    pub fn allocate_typed(
+        &mut self,
+        spec: TensorSpec,
+        dtype: StorageDtype,
+        elements: u64,
+    ) -> Result<TensorHandle, VkError> {
+        let meta = TensorMeta::new(dtype, elements, spec.bytes, self.generation)?;
+        self.allocate_with_meta(spec, Some(meta))
+    }
+
+    fn allocate_with_meta(
+        &mut self,
+        spec: TensorSpec,
+        meta: Option<TensorMeta>,
+    ) -> Result<TensorHandle, VkError> {
         if self.released {
             return Err(VkError::Device("tensor store already released".into()));
         }
@@ -446,6 +621,7 @@ impl<B: TensorBackend> TensorStore<B> {
                 region,
                 generation,
                 alive: true,
+                meta,
             };
             index
         } else {
@@ -456,6 +632,7 @@ impl<B: TensorBackend> TensorStore<B> {
                 region,
                 generation,
                 alive: true,
+                meta,
             });
             index
         };
@@ -501,6 +678,67 @@ impl<B: TensorBackend> TensorStore<B> {
         Ok(bytes)
     }
 
+    /// Upload `bytes` in binding ranges of at most the staging limit.
+    ///
+    /// [`Self::upload`] refuses a transfer larger than one binding; this
+    /// splits it into explicit chunks instead, each a separate backend
+    /// transfer counted in [`TensorStats`].
+    ///
+    /// # Errors
+    ///
+    /// A range past the region or an empty transfer, plus backend failures.
+    pub fn upload_chunked(&mut self, handle: TensorHandle, bytes: &[u8]) -> Result<(), VkError> {
+        let region = self.resolve(handle)?;
+        let len = u64::try_from(bytes.len())
+            .map_err(|_| VkError::Device("tensor upload too large".into()))?;
+        if len > region.size {
+            return Err(refuse("tensorRegionBytes", len, region.size));
+        }
+        let started = Instant::now();
+        let mut done = 0_usize;
+        for range in binding_ranges(region.offset, len, self.config.staging())? {
+            let chunk = usize::try_from(range.size).expect("binding range fits usize");
+            self.backend
+                .upload(range.offset, &bytes[done..done + chunk])?;
+            done += chunk;
+            self.stats.uploads = self.stats.uploads.saturating_add(1);
+            self.stats.upload_bytes = self.stats.upload_bytes.saturating_add(range.size);
+            self.stats.peak_transfer_bytes = self.stats.peak_transfer_bytes.max(range.size);
+        }
+        self.stats.upload_time += started.elapsed();
+        Ok(())
+    }
+
+    /// Read `len` bytes back in binding ranges of at most the staging limit.
+    ///
+    /// # Errors
+    ///
+    /// A range past the region, plus backend failures.
+    pub fn readback_chunked(
+        &mut self,
+        handle: TensorHandle,
+        len: usize,
+    ) -> Result<Vec<u8>, VkError> {
+        let region = self.resolve(handle)?;
+        let len =
+            u64::try_from(len).map_err(|_| VkError::Device("tensor readback too large".into()))?;
+        if len > region.size {
+            return Err(refuse("tensorRegionBytes", len, region.size));
+        }
+        let capacity = usize::try_from(len).expect("u64 len fits usize");
+        let mut bytes = Vec::with_capacity(capacity);
+        let started = Instant::now();
+        for range in binding_ranges(region.offset, len, self.config.staging())? {
+            let chunk = usize::try_from(range.size).expect("binding range fits usize");
+            bytes.extend_from_slice(&self.backend.readback(range.offset, chunk)?);
+            self.stats.readbacks = self.stats.readbacks.saturating_add(1);
+            self.stats.readback_bytes = self.stats.readback_bytes.saturating_add(range.size);
+            self.stats.peak_transfer_bytes = self.stats.peak_transfer_bytes.max(range.size);
+        }
+        self.stats.readback_time += started.elapsed();
+        Ok(bytes)
+    }
+
     /// Return a region. The handle is dead afterwards; a later allocation may
     /// reuse the slot with a new generation.
     pub fn free(&mut self, handle: TensorHandle) -> Result<(), VkError> {
@@ -541,6 +779,61 @@ impl<B: TensorBackend> TensorStore<B> {
             )));
         }
         Ok(slot.region)
+    }
+
+    /// Typed metadata behind a live handle, when it was allocated typed.
+    ///
+    /// # Errors
+    ///
+    /// The same stale/foreign-handle errors as [`Self::resolve`].
+    pub fn meta(&self, handle: TensorHandle) -> Result<Option<TensorMeta>, VkError> {
+        self.resolve(handle)?;
+        let index = usize::try_from(handle.slot).expect("slot index fits usize");
+        Ok(self.slots[index].meta)
+    }
+
+    /// The live handle matching `identity` exactly (name and generation).
+    ///
+    /// A stale generation never matches, so a mutated tensor is not found.
+    pub fn find(&self, identity: TensorIdentity) -> Option<TensorHandle> {
+        self.slots
+            .iter()
+            .enumerate()
+            .find(|(_, slot)| {
+                slot.alive && slot.name == identity.name && slot.generation == identity.generation
+            })
+            .map(|(index, slot)| TensorHandle {
+                slot: u32::try_from(index).expect("slot index fits u32"),
+                generation: slot.generation,
+                request: self.request,
+            })
+    }
+
+    /// Record an in-place mutation of the handle's region.
+    ///
+    /// The slot generation is bumped, so every outstanding handle for it
+    /// (including `handle`) becomes stale and the returned handle is the only
+    /// live one. Recorded metadata follows the bump, so identity-plus-
+    /// generation lookups can never alias the pre-mutation bytes.
+    ///
+    /// # Errors
+    ///
+    /// The same stale/foreign-handle errors as [`Self::resolve`].
+    pub fn invalidate(&mut self, handle: TensorHandle) -> Result<TensorHandle, VkError> {
+        self.resolve(handle)?;
+        let generation = self.generation;
+        self.generation = self.generation.wrapping_add(1);
+        let index = usize::try_from(handle.slot).expect("slot index fits usize");
+        let slot = &mut self.slots[index];
+        slot.generation = generation;
+        if let Some(meta) = &mut slot.meta {
+            meta.generation = generation;
+        }
+        Ok(TensorHandle {
+            slot: handle.slot,
+            generation,
+            request: self.request,
+        })
     }
 
     /// Current counters.

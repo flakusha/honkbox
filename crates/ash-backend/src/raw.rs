@@ -13,7 +13,7 @@
 //! outlives both as the last-dropped field).
 #![allow(unsafe_code)]
 
-use crate::VkError;
+use crate::{VkError, device::RequestedFeatures};
 use ash::{Device, Entry, Instance, vk};
 
 /// dlopen the system Vulkan loader (`libvulkan.so.1` / `vulkan-1.dll`).
@@ -146,19 +146,52 @@ pub fn physical_device_subgroup_properties(
     unsafe { instance.get_physical_device_properties2(physical_device, &mut properties2) };
 }
 
-/// Create a logical device owning exactly one compute queue from
-/// `queue_family`, and retrieve that queue.
-pub fn create_logical_device(
+/// Create a logical device from `queue_family`, chaining exactly the feature
+/// structs whose bits are set in `requested`, plus `extensions` and the
+/// optional cooperative-matrix feature, then retrieve the queue.
+///
+/// `requested` is validated by
+/// [`crate::device::RequestedFeatures::validate`] before the call, so every
+/// chained bit is one the device reports; nothing is enabled implicitly.
+fn create_device_with(
     instance: &Instance,
     physical_device: vk::PhysicalDevice,
     queue_family: u32,
+    requested: RequestedFeatures,
+    extensions: &[*const std::ffi::c_char],
+    coopmat: Option<&mut vk::PhysicalDeviceCooperativeMatrixFeaturesKHR<'_>>,
 ) -> Result<(Device, vk::Queue), VkError> {
     let priorities = [1.0_f32];
     let queue_info = vk::DeviceQueueCreateInfo::default()
         .queue_family_index(queue_family)
         .queue_priorities(&priorities);
-    let info =
+    // One struct per feature group; a group is chained only when it holds a
+    // requested bit, so the no-feature device keeps its original (empty)
+    // pNext chain.
+    let mut storage8 = vk::PhysicalDevice8BitStorageFeatures::default()
+        .storage_buffer8_bit_access(requested.storage_8_bit);
+    let mut storage16 = vk::PhysicalDevice16BitStorageFeatures::default()
+        .storage_buffer16_bit_access(requested.storage_16_bit);
+    let mut shader = vk::PhysicalDeviceShaderFloat16Int8Features::default()
+        .shader_float16(requested.shader_float16)
+        .shader_int8(requested.shader_int8);
+    let mut info =
         vk::DeviceCreateInfo::default().queue_create_infos(std::slice::from_ref(&queue_info));
+    if !extensions.is_empty() {
+        info = info.enabled_extension_names(extensions);
+    }
+    if let Some(coopmat) = coopmat {
+        info = info.push_next(coopmat);
+    }
+    if requested.storage_8_bit {
+        info = info.push_next(&mut storage8);
+    }
+    if requested.storage_16_bit {
+        info = info.push_next(&mut storage16);
+    }
+    if requested.shader_float16 || requested.shader_int8 {
+        info = info.push_next(&mut shader);
+    }
     // SAFETY: `physical_device` was enumerated from this live `instance`;
     // `queue_family` is a valid family index of that device whose COMPUTE
     // bit the caller verified (see `PhysicalDeviceInfo::enumerate`). `info`
@@ -171,6 +204,24 @@ pub fn create_logical_device(
     // family with one queue (priorities table index 0).
     let queue = unsafe { device.get_device_queue(queue_family, 0) };
     Ok((device, queue))
+}
+
+/// Create a logical device owning exactly one compute queue from
+/// `queue_family`, enabling exactly `requested` and no extension.
+pub fn create_logical_device(
+    instance: &Instance,
+    physical_device: vk::PhysicalDevice,
+    queue_family: u32,
+    requested: RequestedFeatures,
+) -> Result<(Device, vk::Queue), VkError> {
+    create_device_with(
+        instance,
+        physical_device,
+        queue_family,
+        requested,
+        &[],
+        None,
+    )
 }
 
 /// Destroy a previously created logical device (before its instance).
@@ -749,34 +800,30 @@ pub fn cooperative_matrix_properties(
         .collect())
 }
 
-/// Logical device with `VK_KHR_cooperative_matrix` + its feature bit enabled.
+/// Logical device with `VK_KHR_cooperative_matrix`, its feature bit, and
+/// exactly `requested`: the int8 baseline shaders also need 8-bit storage and
+/// int8 arithmetic enabled in the same create call.
 ///
-/// Called only when the selected device advertised both; the baseline never
-/// enables the extension on a device that did not report it.
+/// Called only when the selected device advertised the extension, the
+/// feature and the shape, and `requested` was validated against its
+/// reported features; the baseline never enables the extension on a device
+/// that did not report it.
 #[cfg(feature = "coopmat")]
 pub fn create_logical_device_coopmat(
     instance: &Instance,
     physical_device: vk::PhysicalDevice,
     queue_family: u32,
+    requested: RequestedFeatures,
 ) -> Result<(Device, vk::Queue), VkError> {
-    let priorities = [1.0_f32];
-    let queue_info = vk::DeviceQueueCreateInfo::default()
-        .queue_family_index(queue_family)
-        .queue_priorities(&priorities);
     let extensions = [c"VK_KHR_cooperative_matrix".as_ptr()];
     let mut coopmat =
         vk::PhysicalDeviceCooperativeMatrixFeaturesKHR::default().cooperative_matrix(true);
-    let info = vk::DeviceCreateInfo::default()
-        .queue_create_infos(std::slice::from_ref(&queue_info))
-        .enabled_extension_names(&extensions)
-        .push_next(&mut coopmat);
-    // SAFETY: `physical_device` was enumerated from this live `instance`;
-    // `queue_family` is compute-capable (verified by the caller). `info`
-    // borrows only stack data alive for the call, including the chained
-    // feature struct; the returned `Device` is owned by the caller.
-    let device = unsafe { instance.create_device(physical_device, &info, None) }
-        .map_err(|res| VkError::device("vkCreateDevice", res))?;
-    // SAFETY: queue index 0 exists — one queue was just created for the family.
-    let queue = unsafe { device.get_device_queue(queue_family, 0) };
-    Ok((device, queue))
+    create_device_with(
+        instance,
+        physical_device,
+        queue_family,
+        requested,
+        &extensions,
+        Some(&mut coopmat),
+    )
 }

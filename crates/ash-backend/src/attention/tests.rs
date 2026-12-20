@@ -275,3 +275,258 @@ fn resident_kv_matches_staged_attention_and_uploads_constant_bytes() {
         u64::try_from((heads * head_dim + 2 * kv_width) * size_of::<f32>()).expect("small");
     assert_eq!(&uploads[1..], &[per_step; 5][..]);
 }
+
+/// Coarse f32 -> f16 encoder for test data. The test values are multiples of
+/// 0.125, exactly representable, so truncating the mantissa loses nothing.
+fn half(value: f32) -> u16 {
+    let bits = value.to_bits();
+    let sign = u16::try_from((bits >> 16) & 0x8000).expect("sign fits");
+    let exponent = i32::try_from((bits >> 23) & 0xff).expect("exponent fits") - 127 + 15;
+    if exponent <= 0 {
+        return sign;
+    }
+    if exponent >= 0x1f {
+        return sign | 0x7c00;
+    }
+    let mantissa = u16::try_from((bits >> 13) & 0x3ff).expect("mantissa fits");
+    sign | (u16::try_from(exponent).expect("exponent fits") << 10) | mantissa
+}
+
+#[test]
+fn resident_f16_kv_matches_staged_attention_and_uploads_constant_bytes() {
+    let device = match VulkanDevice::headless() {
+        Ok(device) => Arc::new(device),
+        Err(VkError::Loader(_) | VkError::NoDevices | VkError::NoComputeQueue) => {
+            eprintln!("skipping: no usable Vulkan environment");
+            return;
+        }
+        Err(e) => panic!("vulkan api failed: {e:?}"),
+    };
+    let attention = MaskedAttention::new(device).expect("attention pipeline");
+    let (heads, kv_heads, head_dim) = (4usize, 2usize, 8usize);
+    let kv_width = kv_heads * head_dim;
+    let row_bytes = kv_width * size_of::<u16>();
+    let value = |i: usize| f32::from(u8::try_from(i % 11).expect("0..11")) * 0.125 - 0.5;
+    let q: Vec<f32> = (0..heads * head_dim).map(value).collect();
+    let mut keys = Vec::new();
+    let mut values = Vec::new();
+    let mut resident = ResidentKvBlocks::empty();
+    let mut uploads = Vec::new();
+    let mut capacities = Vec::new();
+    // One step past the initial allocation forces a growth re-stage.
+    for step in 1..=(MIN_RESIDENT_ROWS + 1) {
+        keys.extend((0..kv_width).map(|i| half(value(i + step))));
+        values.extend((0..kv_width).map(|i| half(value(i + 3 * step))));
+        let mask = vec![0.0_f32; step];
+        let shape = MaskedAttentionShape {
+            query_rows: 1,
+            key_rows: step,
+            heads,
+            kv_heads,
+            head_dim,
+        };
+        let staged = attention
+            .run_f16(&q, &keys, &values, &mask, shape)
+            .expect("staged f16 attention");
+        let before = resident.uploaded();
+        let decoded = attention
+            .run_f16_resident(&mut resident, &q, &keys, &values, &mask, shape)
+            .expect("resident f16 attention");
+        uploads.push(resident.uploaded() - before);
+        capacities.push(resident.capacity());
+        assert_close(&decoded, &staged);
+    }
+    // Between reallocations every step uploads exactly the query plus one K/V
+    // row, never the growing key prefix.
+    let per_step = u64::try_from(2 * row_bytes).expect("small");
+    let growth = (1..uploads.len())
+        .find(|&step| uploads[step] != per_step)
+        .expect("growth must re-stage within MIN_RESIDENT_ROWS + 1 steps");
+    assert!(uploads[1..growth].iter().all(|&upload| upload == per_step));
+    // The growth step re-stages the whole allocation once (the retained prefix
+    // is copied from the old buffer) and then appends the new row.
+    assert!(capacities[growth] > capacities[growth - 1]);
+    let allocation = u64::try_from(((capacities[growth] * row_bytes * 2) + 3) & !3).expect("small");
+    assert_eq!(uploads[growth], allocation + per_step);
+    // A rewind re-stages exactly the retained prefix instead of trusting the
+    // stale rows still present on the device.
+    resident.truncate(3);
+    assert_eq!(resident.synced(), 3);
+    keys.truncate(3 * kv_width);
+    values.truncate(3 * kv_width);
+    let mask = vec![0.0_f32; 3];
+    let shape = MaskedAttentionShape {
+        query_rows: 1,
+        key_rows: 3,
+        heads,
+        kv_heads,
+        head_dim,
+    };
+    let staged = attention
+        .run_f16(&q, &keys, &values, &mask, shape)
+        .expect("staged f16 attention");
+    let before = resident.uploaded();
+    let decoded = attention
+        .run_f16_resident(&mut resident, &q, &keys, &values, &mask, shape)
+        .expect("resident f16 attention");
+    assert_close(&decoded, &staged);
+    let restaged = u64::try_from(2 * 3 * row_bytes).expect("small");
+    assert_eq!(resident.uploaded() - before, restaged);
+}
+
+#[test]
+fn resident_q8_0_kv_matches_staged_attention_and_uploads_constant_bytes() {
+    let device = match VulkanDevice::headless() {
+        Ok(device) => Arc::new(device),
+        Err(VkError::Loader(_) | VkError::NoDevices | VkError::NoComputeQueue) => {
+            eprintln!("skipping: no usable Vulkan environment");
+            return;
+        }
+        Err(e) => panic!("vulkan api failed: {e:?}"),
+    };
+    let attention = MaskedAttention::new(device).expect("attention pipeline");
+    let (heads, kv_heads, head_dim) = (4usize, 2usize, 8usize);
+    let block_bytes = q8_0_block_bytes(head_dim);
+    let row_bytes = kv_heads * block_bytes;
+    let value = |i: usize| f32::from(u8::try_from(i % 11).expect("0..11")) * 0.125 - 0.5;
+    let q: Vec<f32> = (0..heads * head_dim).map(value).collect();
+    let block = |seed: usize| -> Vec<u8> {
+        let mut block = Vec::with_capacity(block_bytes);
+        block.extend_from_slice(&half(0.25).to_le_bytes());
+        for index in 0..32 {
+            let quant = i8::try_from((index + seed) % 9).expect("0..9") - 4;
+            block.push(u8::from_le_bytes(quant.to_le_bytes()));
+        }
+        block
+    };
+    let mut keys = Vec::new();
+    let mut values = Vec::new();
+    let mut resident = ResidentKvBlocks::empty();
+    let mut uploads = Vec::new();
+    let mut capacities = Vec::new();
+    // One step past the initial allocation forces a growth re-stage.
+    for step in 1..=(MIN_RESIDENT_ROWS + 1) {
+        for head in 0..kv_heads {
+            keys.extend(block(step + head));
+            values.extend(block(step + 3 * head));
+        }
+        let mask = vec![0.0_f32; step];
+        let shape = MaskedAttentionShape {
+            query_rows: 1,
+            key_rows: step,
+            heads,
+            kv_heads,
+            head_dim,
+        };
+        let staged = attention
+            .run_q8_0(&q, &keys, &values, &mask, shape)
+            .expect("staged q8_0 attention");
+        let before = resident.uploaded();
+        let decoded = attention
+            .run_q8_0_resident(&mut resident, &q, &keys, &values, &mask, shape)
+            .expect("resident q8_0 attention");
+        uploads.push(resident.uploaded() - before);
+        capacities.push(resident.capacity());
+        assert_close(&decoded, &staged);
+    }
+    // Between reallocations every step uploads exactly one K/V row.
+    let per_step = u64::try_from(2 * row_bytes).expect("small");
+    let growth = (1..uploads.len())
+        .find(|&step| uploads[step] != per_step)
+        .expect("growth must re-stage within MIN_RESIDENT_ROWS + 1 steps");
+    assert!(uploads[1..growth].iter().all(|&upload| upload == per_step));
+    assert!(capacities[growth] > capacities[growth - 1]);
+    let allocation = u64::try_from(((capacities[growth] * row_bytes * 2) + 3) & !3).expect("small");
+    assert_eq!(uploads[growth], allocation + per_step);
+    // A rewind re-stages exactly the retained prefix instead of trusting the
+    // stale rows still present on the device.
+    resident.truncate(3);
+    assert_eq!(resident.synced(), 3);
+    keys.truncate(3 * row_bytes);
+    values.truncate(3 * row_bytes);
+    let mask = vec![0.0_f32; 3];
+    let shape = MaskedAttentionShape {
+        query_rows: 1,
+        key_rows: 3,
+        heads,
+        kv_heads,
+        head_dim,
+    };
+    let staged = attention
+        .run_q8_0(&q, &keys, &values, &mask, shape)
+        .expect("staged q8_0 attention");
+    let before = resident.uploaded();
+    let decoded = attention
+        .run_q8_0_resident(&mut resident, &q, &keys, &values, &mask, shape)
+        .expect("resident q8_0 attention");
+    assert_close(&decoded, &staged);
+    let restaged = u64::try_from(2 * 3 * row_bytes).expect("small");
+    assert_eq!(resident.uploaded() - before, restaged);
+    // Clearing drops the buffer (the caller sets the resident to None): the
+    // next dispatch allocates and re-stages the whole prefix.
+    resident = ResidentKvBlocks::empty();
+    let before = resident.uploaded();
+    let decoded = attention
+        .run_q8_0_resident(&mut resident, &q, &keys, &values, &mask, shape)
+        .expect("resident q8_0 attention");
+    assert_close(&decoded, &staged);
+    let allocation =
+        u64::try_from(((resident.capacity() * row_bytes * 2) + 3) & !3).expect("small");
+    assert_eq!(resident.uploaded() - before, allocation + restaged);
+}
+
+#[test]
+fn resident_capacity_failure_falls_back_to_staged_attention() {
+    let device = match VulkanDevice::headless() {
+        Ok(device) => Arc::new(device),
+        Err(VkError::Loader(_) | VkError::NoDevices | VkError::NoComputeQueue) => {
+            eprintln!("skipping: no usable Vulkan environment");
+            return;
+        }
+        Err(e) => panic!("vulkan api failed: {e:?}"),
+    };
+    let attention = MaskedAttention::new(device).expect("attention pipeline");
+    let (heads, kv_heads, head_dim) = (4usize, 2usize, 8usize);
+    let kv_width = kv_heads * head_dim;
+    let value = |i: usize| f32::from(u8::try_from(i % 11).expect("0..11")) * 0.125 - 0.5;
+    let q: Vec<f32> = (0..heads * head_dim).map(value).collect();
+    let key_rows = 3;
+    let keys: Vec<u16> = (0..key_rows * kv_width)
+        .map(|i| half(value(i + 1)))
+        .collect();
+    let values: Vec<u16> = (0..key_rows * kv_width)
+        .map(|i| half(value(i + 4)))
+        .collect();
+    let mask = vec![0.0_f32; key_rows];
+    let shape = MaskedAttentionShape {
+        query_rows: 1,
+        key_rows,
+        heads,
+        kv_heads,
+        head_dim,
+    };
+    let expected = attention
+        .run_f16_resident(
+            &mut ResidentKvBlocks::empty(),
+            &q,
+            &keys,
+            &values,
+            &mask,
+            shape,
+        )
+        .expect("resident f16 attention");
+    let mut resident = ResidentKvBlocks::empty();
+    resident.force_capacity_failure();
+    let failed = attention.run_f16_resident(&mut resident, &q, &keys, &values, &mask, shape);
+    assert!(
+        matches!(&failed, Err(VkError::InsufficientCapacity { .. })),
+        "expected a capacity failure, got {failed:?}"
+    );
+    // Caller contract (llm/qwen35/attention.rs): drop the resident buffer and
+    // take the staged path on InsufficientCapacity.
+    drop(resident);
+    let staged = attention
+        .run_f16(&q, &keys, &values, &mask, shape)
+        .expect("staged fallback");
+    assert_close(&staged, &expected);
+}

@@ -1,5 +1,7 @@
 //! KV storage helpers (f16, q8_0). No deps; encode/decode only.
 
+use crate::dequant_q8_0::{Q8_0_BLOCK_BYTES, Q8_0_BLOCK_VALUES};
+
 /// Encode one f32 to f16 bits (round-to-nearest-even).
 #[allow(
     clippy::cast_possible_truncation,
@@ -46,13 +48,13 @@ pub fn f32_to_f16(value: f32) -> u16 {
     }
 
     // Subnormal or zero (exp < -14, so exp <= -15)
-    if exp < -24 {
+    if exp < -25 {
         return sign; // underflow to signed zero
     }
     let mant = (abs & 0x007f_ffff) | 0x0080_0000;
     let shift = (-exp - 1) as u32; // 14..=24
-    let hmant = mant >> (shift + 13);
-    let round_bit = 1u32 << (shift + 12);
+    let hmant = mant >> shift;
+    let round_bit = 1u32 << (shift - 1);
     let round = if (mant & round_bit) != 0 && ((mant & (round_bit - 1)) != 0 || (hmant & 1) != 0) {
         hmant + 1
     } else {
@@ -101,11 +103,6 @@ pub fn encode_f16(values: &[f32]) -> Vec<u16> {
 pub fn decode_f16_into(bits: &[u16], out: &mut Vec<f32>) {
     out.extend(bits.iter().copied().map(f16_to_f32));
 }
-
-/// Q8_0 block: 32 i8 quants with one f16 scale (GGUF-compatible layout).
-/// Layout: [scale: f16 bits as le u16][qs: 32 x i8] = 34 bytes.
-pub const Q8_0_BLOCK_VALUES: usize = 32;
-pub const Q8_0_BLOCK_BYTES: usize = 2 + Q8_0_BLOCK_VALUES;
 
 /// Encoded byte length for `n` f32 values in Q8_0 blocks (zero-padded tail).
 #[must_use]
@@ -237,5 +234,55 @@ mod tests {
         let mut dec = Vec::new();
         decode_q8_0_into(&enc, values.len(), &mut dec);
         assert!(dec.iter().all(|&v| v == 0.0));
+    }
+
+    #[test]
+    fn f16_subnormals_round_to_nearest_even() {
+        // (f32 bits, expected f16 bits), independently derived from exact
+        // 24-bit significand rounding.
+        let cases: [(u32, u16); 10] = [
+            (0x3800_0000, 0x0200), // 2^-15
+            (0x37fb_a882, 0x01f7), // 3e-5
+            (0x3880_0000, 0x0400), // 2^-14, smallest normal
+            (0x3380_0000, 0x0001), // 2^-24, smallest subnormal
+            (0x3300_0000, 0x0000), // 2^-25, tie rounds to even zero
+            (0x3340_0000, 0x0001), // 1.5 * 2^-25 rounds up
+            (0x3800_2000, 0x0200), // tie rounds down to even
+            (0x3800_6000, 0x0202), // tie rounds up to even
+            (0x387f_ffff, 0x0400), // largest subnormal rounds up to normal
+            (0xb800_0000, 0x8200), // sign is preserved
+        ];
+        for (bits, expected) in cases {
+            assert_eq!(
+                f32_to_f16(f32::from_bits(bits)),
+                expected,
+                "bits={bits:#010x}"
+            );
+        }
+    }
+
+    #[test]
+    fn q8_0_subnormal_scale_keeps_the_block() {
+        // Smallest f16 subnormal quantum (2^-24): a block whose amax is
+        // 127 * 2^-24 gets exactly that scale instead of flushing to zero.
+        let quantum = f32::from_bits(0x3380_0000);
+        let amax = 127.0 * quantum;
+        let values: Vec<f32> = (0..32)
+            .map(|i| {
+                let centered = f32::from(u8::try_from(i).expect("0..32")) - 16.0;
+                amax * centered / 16.0
+            })
+            .collect();
+        let enc = encode_q8_0(&values);
+        assert_eq!(u16::from_le_bytes([enc[0], enc[1]]), 0x0001);
+        let mut dec = Vec::new();
+        decode_q8_0_into(&enc, values.len(), &mut dec);
+        assert!(
+            dec.iter().any(|&v| v != 0.0),
+            "subnormal amax must not flush the block"
+        );
+        for (i, (&a, &b)) in values.iter().zip(&dec).enumerate() {
+            assert!((a - b).abs() <= quantum, "i={i} a={a} b={b}");
+        }
     }
 }

@@ -397,3 +397,115 @@ fn drop_releases_the_backend_without_an_explicit_release() {
     }
     assert_eq!(recorder.0.borrow().releases, 1);
 }
+
+#[test]
+fn typed_meta_validates_dtype_layout() {
+    assert!(TensorMeta::new(StorageDtype::F32, 4, 16, 1).is_ok());
+    assert!(matches!(
+        TensorMeta::new(StorageDtype::F32, 4, 15, 1),
+        Err(VkError::InsufficientCapacity {
+            capability: "tensorMetaBytes",
+            required: 16,
+            available: 15
+        })
+    ));
+    assert!(matches!(
+        TensorMeta::new(StorageDtype::Bytes, 1, 0, 1),
+        Err(VkError::InsufficientCapacity { .. })
+    ));
+    assert_eq!(StorageDtype::Q8_0.byte_len(1), Some(34));
+    assert_eq!(StorageDtype::Q8_0.byte_len(32), Some(34));
+    assert_eq!(StorageDtype::Q8_0.byte_len(33), Some(68));
+    assert_eq!(StorageDtype::F16.byte_len(3), Some(6));
+    assert_eq!(StorageDtype::Bytes.byte_len(1), None);
+}
+
+#[test]
+fn generation_bump_invalidates_typed_residency_lookup() {
+    let (mut store, _) = store();
+    let handle = store
+        .allocate_typed(TensorSpec::new("weight", 64), StorageDtype::F32, 16)
+        .expect("typed region");
+    let meta = store.meta(handle).expect("meta").expect("typed");
+    assert_eq!(meta.dtype(), StorageDtype::F32);
+    assert_eq!(meta.elements(), 16);
+    assert_eq!(meta.generation(), handle.generation);
+    let identity = TensorIdentity::new("weight", meta.generation());
+    assert_eq!(store.find(identity), Some(handle));
+
+    let bumped = store.invalidate(handle).expect("invalidate");
+    assert!(store.meta(handle).is_err(), "old handle is stale");
+    assert_eq!(store.find(identity), None, "old generation misses");
+    let fresh = store.meta(bumped).expect("meta").expect("typed");
+    assert_eq!(fresh.generation(), bumped.generation);
+    assert!(fresh.generation() > meta.generation());
+    assert_eq!(
+        store.find(TensorIdentity::new("weight", fresh.generation())),
+        Some(bumped)
+    );
+}
+
+#[test]
+fn chunked_transfer_splits_at_the_staging_limit() {
+    let (mut store, recorder) = store();
+    let handle = store
+        .allocate(TensorSpec::new("wide", 4096))
+        .expect("region");
+    let bytes: Vec<u8> = (0..3072)
+        .map(|index| u8::try_from(index % 251).expect("fits"))
+        .collect();
+    store
+        .upload_chunked(handle, &bytes)
+        .expect("chunked upload");
+    assert_eq!(
+        recorder.0.borrow().uploads,
+        vec![(0, 1024), (1024, 1024), (2048, 1024)]
+    );
+    let stats = store.stats();
+    assert_eq!(stats.peak_transfer_bytes, 1024, "no chunk exceeds staging");
+    assert_eq!(stats.upload_bytes, 3072);
+    let readback = store
+        .readback_chunked(handle, bytes.len())
+        .expect("chunked readback");
+    assert_eq!(readback, bytes);
+    assert_eq!(
+        recorder.0.borrow().readbacks,
+        vec![(0, 1024), (1024, 1024), (2048, 1024)]
+    );
+}
+
+#[test]
+fn binding_ranges_chunk_exactly_or_refuse_the_limit() {
+    let ranges: Vec<Region> = binding_ranges(256, 2500, 1024).expect("chunked").collect();
+    assert_eq!(
+        ranges,
+        vec![
+            Region {
+                offset: 256,
+                size: 1024
+            },
+            Region {
+                offset: 1280,
+                size: 1024
+            },
+            Region {
+                offset: 2304,
+                size: 452
+            },
+        ]
+    );
+    assert!(matches!(
+        binding_ranges(0, 16, 0),
+        Err(VkError::InsufficientCapacity {
+            capability: "tensorBindingLimit",
+            ..
+        })
+    ));
+    assert!(matches!(
+        binding_ranges(0, 0, 16),
+        Err(VkError::InsufficientCapacity {
+            capability: "tensorBindingBytes",
+            ..
+        })
+    ));
+}

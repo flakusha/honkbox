@@ -26,6 +26,7 @@
 //! `honkbox.ash.tokenizer_metadata` ([`TokenizerMetadata`] JSON).
 
 use crate::checkpoint::{GgufMap, GgufTensor, GgufValue, decode_gguf_tensor};
+use crate::dequant_q8_0::{Q8_0_BLOCK_BYTES, Q8_0_BLOCK_VALUES};
 use crate::llm::qwen35::{
     ProjectionWeight, Qwen35AttentionWeights, Qwen35DenseWeights, Qwen35GdnWeights, Qwen35Geometry,
     Qwen35LayerWeights,
@@ -46,6 +47,40 @@ pub const TOKENIZER_METADATA_KEY: &str = "honkbox.ash.tokenizer_metadata";
 /// rewind snapshots, so a 262144-token native context is not a usable cap here.
 pub const MAX_CONTEXT_TOKENS: usize = 1 << 16;
 
+/// Why a Q8_0 projection tensor cannot stay on the packed kernel path and is
+/// dequantized to f32 instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Q8FallbackReason {
+    /// The inner (`input`) dimension is not a multiple of the 32-value Q8_0
+    /// block, so packed rows cannot be addressed by the kernel.
+    InnerDimNotMultipleOf32,
+}
+
+/// Decide whether a Q8_0 projection with this inner dimension stays packed.
+///
+/// Only consulted for `dtype == 8` tensors; other dtypes take the ordinary f32
+/// decode path and are not a fallback.
+///
+/// # Errors
+///
+/// [`Q8FallbackReason::InnerDimNotMultipleOf32`] when `input` is not a whole
+/// number of 32-value Q8_0 blocks.
+pub fn q8_0_packed_shape(input: usize) -> Result<(), Q8FallbackReason> {
+    if input.is_multiple_of(Q8_0_BLOCK_VALUES) {
+        Ok(())
+    } else {
+        Err(Q8FallbackReason::InnerDimNotMultipleOf32)
+    }
+}
+
+/// Fallback counters observed while loading a dense Qwen3.5 model.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Qwen35LoadStats {
+    /// Q8_0 projections dequantized to f32 because the inner dimension was not
+    /// a multiple of 32.
+    pub q8_0_projection_fallbacks: usize,
+}
+
 /// Geometry and f32 weights of one loaded dense Qwen3.5 reference.
 #[derive(Debug)]
 pub struct Qwen35Model {
@@ -53,6 +88,8 @@ pub struct Qwen35Model {
     pub geometry: Qwen35Geometry,
     /// Validated f32 weights.
     pub weights: Qwen35DenseWeights,
+    /// Fallback counters observed during load.
+    pub stats: Qwen35LoadStats,
 }
 
 /// Tokenizer and its EOS id, read from the bundle's metadata keys.
@@ -98,39 +135,58 @@ fn values(path: &Path, map: &GgufMap, name: &str, shape: &[usize]) -> Result<Vec
         .map_err(|error| load_error(path, format!("tensor '{name}' decode failed: {error}")))
 }
 
-/// `[in, out]` row-major projection: GGUF `ne = [in, out]` is `out`-major.
-///
-/// Q8_0 tensors keep packed file-layout bytes (`[output, input]`, contiguous
-/// along input) for the direct GPU kernel; other supported dtypes dequantize to
-/// f32 in reference row-major `[input, output]` layout.
-fn matrix(
+/// Read and validate a packed Q8_0 projection tensor.
+fn read_packed_q8_0(
     path: &Path,
     map: &GgufMap,
     name: &str,
     input: usize,
     output: usize,
 ) -> Result<ProjectionWeight, LlmError> {
+    let bytes = map
+        .read_tensor(path, name)
+        .map_err(|error| load_error(path, format!("tensor '{name}' read failed: {error}")))?;
+    let expected = (input * output / Q8_0_BLOCK_VALUES) * Q8_0_BLOCK_BYTES;
+    if bytes.len() != expected {
+        return Err(load_error(
+            path,
+            format!("tensor '{name}' q8_0 payload length mismatch"),
+        ));
+    }
+    // Validate scales before keeping the bytes.
+    crate::dequant_q8_0::validate(&bytes, input * output)
+        .map_err(|error| load_error(path, format!("tensor '{name}' q8_0 invalid: {error}")))?;
+    Ok(ProjectionWeight::Q8_0 {
+        bytes,
+        inner: input,
+        cols: output,
+    })
+}
+
+/// `[in, out]` row-major projection: GGUF `ne = [in, out]` is `out`-major.
+///
+/// Q8_0 tensors keep packed file-layout bytes (`[output, input]`, contiguous
+/// along input) for the direct GPU kernel when [`q8_0_packed_shape`] accepts;
+/// other supported dtypes and unsupported Q8_0 shapes dequantize to f32 in
+/// reference row-major `[input, output]` layout. Unsupported Q8_0 shapes are
+/// counted in `stats`.
+fn matrix(
+    path: &Path,
+    map: &GgufMap,
+    name: &str,
+    input: usize,
+    output: usize,
+    stats: &mut Qwen35LoadStats,
+) -> Result<ProjectionWeight, LlmError> {
     let entry = tensor(path, map, name)?;
     expect_shape(path, entry, &[input, output])?;
-    if entry.dtype == 8 && input.is_multiple_of(32) {
-        let bytes = map
-            .read_tensor(path, name)
-            .map_err(|error| load_error(path, format!("tensor '{name}' read failed: {error}")))?;
-        let expected = (input * output / 32) * 34;
-        if bytes.len() != expected {
-            return Err(load_error(
-                path,
-                format!("tensor '{name}' q8_0 payload length mismatch"),
-            ));
+    if entry.dtype == 8 {
+        match q8_0_packed_shape(input) {
+            Ok(()) => return read_packed_q8_0(path, map, name, input, output),
+            Err(Q8FallbackReason::InnerDimNotMultipleOf32) => {
+                stats.q8_0_projection_fallbacks += 1;
+            }
         }
-        // Validate scales before keeping the bytes.
-        crate::dequant_q8_0::validate(&bytes, input * output)
-            .map_err(|error| load_error(path, format!("tensor '{name}' q8_0 invalid: {error}")))?;
-        return Ok(ProjectionWeight::Q8_0 {
-            bytes,
-            inner: input,
-            cols: output,
-        });
     }
     let file = values(path, map, name, &[input, output])?;
     let mut out = vec![0.0; file.len()];
@@ -345,8 +401,16 @@ fn layer_matrix(
     role: &str,
     input: usize,
     output: usize,
+    stats: &mut Qwen35LoadStats,
 ) -> Result<ProjectionWeight, LlmError> {
-    matrix(path, map, &format!("blk.{index}.{role}"), input, output)
+    matrix(
+        path,
+        map,
+        &format!("blk.{index}.{role}"),
+        input,
+        output,
+        stats,
+    )
 }
 
 fn gdn_layer(
@@ -354,6 +418,7 @@ fn gdn_layer(
     map: &GgufMap,
     index: usize,
     geometry: &Qwen35Geometry,
+    stats: &mut Qwen35LoadStats,
 ) -> Result<Qwen35GdnWeights, LlmError> {
     let hidden = geometry.hidden;
     let channels = 3 * hidden;
@@ -367,7 +432,7 @@ fn gdn_layer(
         None => vec![0.0; channels],
     };
     Ok(Qwen35GdnWeights {
-        qkv: layer_matrix(path, map, index, "ssm_qkv.weight", hidden, channels)?,
+        qkv: layer_matrix(path, map, index, "ssm_qkv.weight", hidden, channels, stats)?,
         conv: values(
             path,
             map,
@@ -375,9 +440,9 @@ fn gdn_layer(
             &[geometry.gdn_kernel, channels],
         )?,
         conv_bias,
-        gate: layer_matrix(path, map, index, "ssm_gate.weight", hidden, hidden)?,
-        beta: layer_matrix(path, map, index, "ssm_beta.weight", hidden, hidden)?,
-        alpha: layer_matrix(path, map, index, "ssm_alpha.weight", hidden, hidden)?,
+        gate: layer_matrix(path, map, index, "ssm_gate.weight", hidden, hidden, stats)?,
+        beta: layer_matrix(path, map, index, "ssm_beta.weight", hidden, hidden, stats)?,
+        alpha: layer_matrix(path, map, index, "ssm_alpha.weight", hidden, hidden, stats)?,
         a: values(path, map, &format!("blk.{index}.ssm_a"), &[geometry.heads])?,
         dt: values(
             path,
@@ -385,7 +450,7 @@ fn gdn_layer(
             &format!("blk.{index}.ssm_dt.bias"),
             &[geometry.heads],
         )?,
-        out: layer_matrix(path, map, index, "ssm_out.weight", hidden, hidden)?,
+        out: layer_matrix(path, map, index, "ssm_out.weight", hidden, hidden, stats)?,
         norm: Vec::new(),
     })
 }
@@ -395,6 +460,7 @@ fn attention_layer(
     map: &GgufMap,
     index: usize,
     geometry: &Qwen35Geometry,
+    stats: &mut Qwen35LoadStats,
 ) -> Result<Qwen35AttentionWeights, LlmError> {
     let hidden = geometry.hidden;
     let kv_dim = geometry.kv_heads * geometry.head_dim;
@@ -414,11 +480,12 @@ fn attention_layer(
             "attn_qkv.weight",
             hidden,
             hidden + 2 * kv_dim,
+            stats,
         )?,
-        gate: layer_matrix(path, map, index, "attn_gate.weight", hidden, hidden)?,
+        gate: layer_matrix(path, map, index, "attn_gate.weight", hidden, hidden, stats)?,
         q_norm: norm("attn_q_norm.weight")?,
         k_norm: norm("attn_k_norm.weight")?,
-        out: layer_matrix(path, map, index, "attn_out.weight", hidden, hidden)?,
+        out: layer_matrix(path, map, index, "attn_out.weight", hidden, hidden, stats)?,
     })
 }
 
@@ -503,10 +570,18 @@ pub fn load_with_budget(
     let layers = uint(&map, path, "block_count")?;
     let interval = optional_uint(&map, path, "full_attention_interval")?.unwrap_or(layers);
     let vocab = tensor(path, &map, "token_embd.weight")?.shape[1];
+    let mut stats = Qwen35LoadStats::default();
     let output_head = match map.get("output.weight") {
         // `output.weight` is `ne = [hidden, vocab]` (file-major token rows);
         // `project_logits` consumes `[hidden, vocab]`, hence the transpose.
-        Some(_) => Some(matrix(path, &map, "output.weight", hidden, vocab)?),
+        Some(_) => Some(matrix(
+            path,
+            &map,
+            "output.weight",
+            hidden,
+            vocab,
+            &mut stats,
+        )?),
         None => None,
     };
     let mut blocks = Vec::with_capacity(layers);
@@ -517,10 +592,10 @@ pub fn load_with_budget(
             pre_norm: gain("attn_norm.weight")?,
             ffn_norm: gain("post_attention_norm.weight")?,
             gdn: (!attention)
-                .then(|| gdn_layer(path, &map, index, &geometry))
+                .then(|| gdn_layer(path, &map, index, &geometry, &mut stats))
                 .transpose()?,
             attention: attention
-                .then(|| attention_layer(path, &map, index, &geometry))
+                .then(|| attention_layer(path, &map, index, &geometry, &mut stats))
                 .transpose()?,
             gate_up: fused_gate_up(path, &map, index, &geometry)?,
             down: layer_matrix(
@@ -530,6 +605,7 @@ pub fn load_with_budget(
                 "ffn_down.weight",
                 geometry.ffn_width,
                 hidden,
+                &mut stats,
             )?,
         });
     }
@@ -539,7 +615,11 @@ pub fn load_with_budget(
         final_norm: values(path, &map, "output_norm.weight", &[hidden])?,
         output_head,
     };
-    let model = Qwen35Model { geometry, weights };
+    let model = Qwen35Model {
+        geometry,
+        weights,
+        stats,
+    };
     check_budget(path, &model, budget_bytes)?;
     Ok((model, read_tokenizer(&map, path)?))
 }
@@ -634,6 +714,7 @@ mod budget_tests {
                 final_norm: vec![0.0; 2],
                 output_head: None,
             },
+            stats: Qwen35LoadStats::default(),
         }
     }
 
@@ -641,6 +722,51 @@ mod budget_tests {
     fn weights_bytes_counts_four_bytes_per_value() {
         assert_eq!(weights_bytes(&model()), 40);
         assert_eq!(DEVICE_BUDGET_BYTES, 24 * (1 << 30));
+    }
+
+    #[test]
+    fn q8_0_projection_falls_back_only_for_unsupported_inner_dim() {
+        use crate::checkpoint::GgufMap;
+        use crate::checkpoint::fixture::{Scratch, kv_str, tensor, write_gguf};
+
+        assert_eq!(q8_0_packed_shape(64), Ok(()));
+        assert_eq!(
+            q8_0_packed_shape(48),
+            Err(Q8FallbackReason::InnerDimNotMultipleOf32)
+        );
+
+        // 48 * 2 = 96 elements = 3 whole Q8_0 blocks, but rows are not 32-aligned.
+        let unsupported = Scratch::new("q8-unsupported");
+        write_gguf(
+            &unsupported.path,
+            &[kv_str("general.architecture", ARCHITECTURE)],
+            &[tensor("w.weight", &[48, 2], 8, vec![0; 3 * 34])],
+        );
+        let map = GgufMap::read(&unsupported.path).expect("gguf map");
+        let mut stats = Qwen35LoadStats::default();
+        let weight = matrix(&unsupported.path, &map, "w.weight", 48, 2, &mut stats)
+            .expect("f32 fallback loads");
+        assert!(matches!(weight, ProjectionWeight::F32(values) if values.len() == 96));
+        assert_eq!(stats.q8_0_projection_fallbacks, 1);
+
+        let supported = Scratch::new("q8-supported");
+        write_gguf(
+            &supported.path,
+            &[kv_str("general.architecture", ARCHITECTURE)],
+            &[tensor("w.weight", &[64, 2], 8, vec![0; 4 * 34])],
+        );
+        let map = GgufMap::read(&supported.path).expect("gguf map");
+        let weight =
+            matrix(&supported.path, &map, "w.weight", 64, 2, &mut stats).expect("packed loads");
+        assert!(matches!(
+            weight,
+            ProjectionWeight::Q8_0 {
+                inner: 64,
+                cols: 2,
+                ..
+            }
+        ));
+        assert_eq!(stats.q8_0_projection_fallbacks, 1);
     }
 
     #[test]

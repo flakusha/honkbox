@@ -6,7 +6,7 @@ use super::{
     validate_attention_weights,
 };
 use crate::VkError;
-use crate::attention::ResidentKv;
+use crate::attention::{ResidentKv, ResidentKvBlocks};
 use crate::llm::state::{
     KvPlan, LayerPlan, LayerUpdate, MaskMode, SequenceState, StatePlan, TokenUpdate, check_cancel,
 };
@@ -54,6 +54,8 @@ pub struct Qwen35AttentionState {
     sequence: SequenceState,
     /// Device-resident f32 K/V staging for the masked-attention decode path.
     resident: Option<ResidentKv>,
+    /// Device-resident stored-form (f16/Q8_0) K/V staging for decode.
+    resident_blocks: Option<ResidentKvBlocks>,
 }
 
 // Copies never share device K/V: the resident staging is request-scoped and is
@@ -66,6 +68,7 @@ impl Clone for Qwen35AttentionState {
         Self {
             sequence: self.sequence.clone(),
             resident: None,
+            resident_blocks: None,
         }
     }
 }
@@ -113,6 +116,7 @@ impl Qwen35AttentionState {
         Ok(Self {
             sequence: SequenceState::new(plan, 0).map_err(state_error)?,
             resident: None,
+            resident_blocks: None,
         })
     }
 
@@ -142,6 +146,7 @@ impl Qwen35AttentionState {
         Self {
             sequence: self.sequence.copy(),
             resident: None,
+            resident_blocks: None,
         }
     }
 
@@ -151,12 +156,18 @@ impl Qwen35AttentionState {
         if let Some(resident) = &mut self.resident {
             resident.truncate(0);
         }
+        if let Some(resident) = &mut self.resident_blocks {
+            resident.truncate(0);
+        }
     }
 
     /// Rewind to an exact logical token count.
     pub fn rewind(&mut self, target: usize) -> Result<(), VkError> {
         self.sequence.rewind(target).map_err(state_error)?;
         if let Some(resident) = &mut self.resident {
+            resident.truncate(target);
+        }
+        if let Some(resident) = &mut self.resident_blocks {
             resident.truncate(target);
         }
         Ok(())
@@ -299,7 +310,24 @@ impl Qwen35AttentionState {
                                 .copy_from_slice(&halves.values[head][source..source + head_dim]);
                         }
                     }
-                    attention.run_f16(&qr, &half_keys, &half_values, &mask, shape)?
+                    let resident = self
+                        .resident_blocks
+                        .get_or_insert_with(ResidentKvBlocks::empty);
+                    match attention.run_f16_resident(
+                        resident,
+                        &qr,
+                        &half_keys,
+                        &half_values,
+                        &mask,
+                        shape,
+                    ) {
+                        Ok(rows) => rows,
+                        Err(VkError::InsufficientCapacity { .. }) => {
+                            self.resident_blocks = None;
+                            attention.run_f16(&qr, &half_keys, &half_values, &mask, shape)?
+                        }
+                        Err(error) => return Err(error),
+                    }
                 }
                 Some(attention) if kv_element_bytes == Qwen35KvDtype::Q8_0.element_bytes() => {
                     let blocks = self
@@ -321,7 +349,24 @@ impl Qwen35AttentionState {
                             );
                         }
                     }
-                    attention.run_q8_0(&qr, &key_blocks, &value_blocks, &mask, shape)?
+                    let resident = self
+                        .resident_blocks
+                        .get_or_insert_with(ResidentKvBlocks::empty);
+                    match attention.run_q8_0_resident(
+                        resident,
+                        &qr,
+                        &key_blocks,
+                        &value_blocks,
+                        &mask,
+                        shape,
+                    ) {
+                        Ok(rows) => rows,
+                        Err(VkError::InsufficientCapacity { .. }) => {
+                            self.resident_blocks = None;
+                            attention.run_q8_0(&qr, &key_blocks, &value_blocks, &mask, shape)?
+                        }
+                        Err(error) => return Err(error),
+                    }
                 }
                 Some(attention) => {
                     let resident = self.resident.get_or_insert_with(ResidentKv::empty);
@@ -388,8 +433,12 @@ impl Qwen35AttentionState {
 
     /// Drop resident rows the restored sequence no longer owns.
     fn truncate_resident(&mut self) {
+        let rows = self.sequence.len();
         if let Some(resident) = &mut self.resident {
-            resident.truncate(self.sequence.len());
+            resident.truncate(rows);
+        }
+        if let Some(resident) = &mut self.resident_blocks {
+            resident.truncate(rows);
         }
     }
 

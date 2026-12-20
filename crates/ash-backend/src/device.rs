@@ -61,6 +61,77 @@ pub struct DeviceFeatures {
     pub subgroup_size: u32,
 }
 
+/// Features to request at logical-device creation.
+///
+/// [`DeviceFeatures`] is what the driver *reports*; this is what the device is
+/// *created with*. Requested bits are enabled exactly as asked: a bit the
+/// device does not report is an error ([`Self::validate`]), never silently
+/// dropped or silently enabled.
+#[allow(clippy::struct_excessive_bools)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RequestedFeatures {
+    /// Enable `storageBuffer8BitAccess`.
+    pub storage_8_bit: bool,
+    /// Enable `storageBuffer16BitAccess`.
+    pub storage_16_bit: bool,
+    /// Enable `shaderFloat16`.
+    pub shader_float16: bool,
+    /// Enable `shaderInt8`.
+    pub shader_int8: bool,
+}
+
+impl RequestedFeatures {
+    /// The baseline F32 device: no optional feature enabled.
+    pub const NONE: Self = Self {
+        storage_8_bit: false,
+        storage_16_bit: false,
+        shader_float16: false,
+        shader_int8: false,
+    };
+
+    /// The int8 cooperative-matrix baseline: its shaders hold `int8_t`
+    /// operands in storage buffers, so 8-bit storage and int8 shader
+    /// arithmetic are both required (the matrix feature itself is enabled
+    /// separately together with the device extension).
+    pub const COOPMAT_INT8: Self = Self {
+        storage_8_bit: true,
+        storage_16_bit: false,
+        shader_float16: false,
+        shader_int8: true,
+    };
+
+    /// First requested feature `supported` does not report, by Vulkan spec
+    /// name, or `None` when every requested bit is supported.
+    pub fn missing(&self, supported: &DeviceFeatures) -> Option<&'static str> {
+        if self.storage_8_bit && !supported.storage_8_bit {
+            return Some("storageBuffer8BitAccess");
+        }
+        if self.storage_16_bit && !supported.storage_16_bit {
+            return Some("storageBuffer16BitAccess");
+        }
+        if self.shader_float16 && !supported.shader_float16 {
+            return Some("shaderFloat16");
+        }
+        if self.shader_int8 && !supported.shader_int8 {
+            return Some("shaderInt8");
+        }
+        None
+    }
+
+    /// Reject the request unless the device reports every requested bit,
+    /// naming the first missing feature.
+    pub fn validate(&self, supported: &DeviceFeatures) -> Result<(), VkError> {
+        match self.missing(supported) {
+            Some(capability) => Err(VkError::InsufficientCapacity {
+                capability,
+                required: 1,
+                available: 0,
+            }),
+            None => Ok(()),
+        }
+    }
+}
+
 /// Minimum capabilities a model needs on the selected device before its
 /// load is reserved. Defaults mean "no additional requirement".
 // Each flag maps to a separate driver capability; zero defaults mean "optional".
@@ -350,6 +421,9 @@ pub struct VulkanDevice {
     pub instance_version: Option<u32>,
     /// The selected physical device.
     pub info: PhysicalDeviceInfo,
+    /// Optional device features enabled when the logical device was created
+    /// ([`RequestedFeatures::NONE`] for the baseline F32 device).
+    enabled_features: RequestedFeatures,
     /// Test-only cooperative-matrix capability of the selected device.
     /// `None` without the `coopmat` feature or when the driver lacks the
     /// extension/feature/shape needed by the baseline shader.
@@ -374,6 +448,7 @@ impl std::fmt::Debug for VulkanDevice {
             .field("vram_bytes", &self.info.vram_bytes)
             .field("queue_family", &self.queue_family)
             .field("instance_version", &self.instance_version)
+            .field("enabled_features", &self.enabled_features)
             .finish_non_exhaustive()
     }
 }
@@ -407,13 +482,30 @@ impl VulkanDevice {
         #[cfg(feature = "coopmat")]
         let coopmat = crate::coopmat::probe(&entry, &instance, &info);
         #[cfg(feature = "coopmat")]
-        let (device, queue) = if coopmat.is_some() {
-            raw::create_logical_device_coopmat(&instance, info.handle, queue_family)?
+        let enabled_features = if coopmat.is_some() {
+            RequestedFeatures::COOPMAT_INT8
         } else {
-            raw::create_logical_device(&instance, info.handle, queue_family)?
+            RequestedFeatures::NONE
         };
         #[cfg(not(feature = "coopmat"))]
-        let (device, queue) = raw::create_logical_device(&instance, info.handle, queue_family)?;
+        let enabled_features = RequestedFeatures::NONE;
+        // Queried support is not enabled support: refuse a request the device
+        // does not report instead of creating a device without it.
+        enabled_features.validate(&info.features)?;
+        #[cfg(feature = "coopmat")]
+        let (device, queue) = if coopmat.is_some() {
+            raw::create_logical_device_coopmat(
+                &instance,
+                info.handle,
+                queue_family,
+                enabled_features,
+            )?
+        } else {
+            raw::create_logical_device(&instance, info.handle, queue_family, enabled_features)?
+        };
+        #[cfg(not(feature = "coopmat"))]
+        let (device, queue) =
+            raw::create_logical_device(&instance, info.handle, queue_family, enabled_features)?;
         // Seed the pipeline cache. An unknown driver, an absent or foreign
         // file and a driver that refuses the data all leave an empty cache:
         // every pipeline is still created, only uncached.
@@ -445,6 +537,7 @@ impl VulkanDevice {
             queue_family,
             instance_version,
             info,
+            enabled_features,
             #[cfg(feature = "coopmat")]
             coopmat,
             cache_identity,
@@ -482,6 +575,12 @@ impl VulkanDevice {
     /// workgroup-count or storage-range limits.
     pub fn dispatch_plan(&self, workgroups: [u32; 3], storage_range: u64) -> Option<DispatchPlan> {
         self.info.bound_dispatch(workgroups, storage_range)
+    }
+
+    /// Optional device features enabled at logical-device creation
+    /// ([`RequestedFeatures::NONE`] for the baseline F32 device).
+    pub fn enabled_features(&self) -> RequestedFeatures {
+        self.enabled_features
     }
 
     /// The cache every pipeline of this device is created against (a null
@@ -648,6 +747,55 @@ pub(crate) mod tests {
     fn admit_accepts_default_requirements() {
         let dev = fake_info(DeviceType::Cpu, 1 << 30, 1, true);
         assert_eq!(dev.admit(&CapacityRequirements::default()), Ok(()));
+    }
+
+    #[test]
+    fn requested_features_default_is_none() {
+        assert_eq!(RequestedFeatures::default(), RequestedFeatures::NONE);
+    }
+
+    #[test]
+    fn requested_features_validate_reported_bits() {
+        let dev = fake_info(DeviceType::Cpu, 1 << 30, 1, true);
+        assert_eq!(RequestedFeatures::NONE.validate(&dev.features), Ok(()));
+        assert_eq!(
+            RequestedFeatures::COOPMAT_INT8.validate(&dev.features),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn requested_features_name_each_missing_bit() {
+        let all = RequestedFeatures {
+            storage_8_bit: true,
+            storage_16_bit: true,
+            shader_float16: true,
+            shader_int8: true,
+        };
+        let names = [
+            "storageBuffer8BitAccess",
+            "storageBuffer16BitAccess",
+            "shaderFloat16",
+            "shaderInt8",
+        ];
+        for (i, name) in names.iter().enumerate() {
+            let mut features = fake_info(DeviceType::Cpu, 1 << 30, 1, true).features;
+            match i {
+                0 => features.storage_8_bit = false,
+                1 => features.storage_16_bit = false,
+                2 => features.shader_float16 = false,
+                _ => features.shader_int8 = false,
+            }
+            assert_eq!(
+                all.validate(&features),
+                Err(VkError::InsufficientCapacity {
+                    capability: name,
+                    required: 1,
+                    available: 0,
+                }),
+                "{name} must be reported missing"
+            );
+        }
     }
 
     #[test]
