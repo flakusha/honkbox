@@ -73,10 +73,10 @@ fn write_element(out: &mut Vec<u8>, element: &PlyElementData) {
                     let count = u32::try_from(count).expect("bounded list count");
                     out.extend_from_slice(&count.to_le_bytes());
                     slot += 1;
-                    for index in 0..count as usize {
+                    for index in 0..usize::from(count) {
                         write_value(out, *item, row[slot + index]);
                     }
-                    slot += count as usize;
+                    slot += usize::from(count);
                 }
             }
         }
