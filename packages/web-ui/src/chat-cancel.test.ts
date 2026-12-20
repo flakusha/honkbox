@@ -167,6 +167,37 @@ function stubSseFetch(body: string): void {
   }) as unknown as typeof fetch;
 }
 
+// Same SSE body as stubSseFetch but over a fake body whose reader records
+// `cancel()` in the shared `cancelled` counter, so a test can assert the
+// connection handle is released even when the turn ends by the server. Any
+// later call (the non-streaming fallback) answers with `fallback`.
+function stubSseReaderFetch(body: string, fallback?: Response): void {
+  const enc = new TextEncoder();
+  let calls = 0;
+  globalThis.fetch = (async (_url: string | URL, init?: RequestInit) => {
+    signals.push(init?.signal ?? undefined);
+    calls += 1;
+    if (calls > 1 && fallback) return fallback;
+    let served = false;
+    const frame = enc.encode(body);
+    const bodyObj = {
+      getReader: () => ({
+        read: (): Promise<{ done: boolean; value?: Uint8Array; }> => {
+          if (served) return Promise.resolve({ done: true });
+          served = true;
+
+          return Promise.resolve({ done: false, value: frame });
+        },
+        cancel: async (): Promise<void> => {
+          cancelled += 1;
+        },
+      }),
+    };
+
+    return { ok: true, body: bodyObj, status: 200 } as unknown as Response;
+  }) as unknown as typeof fetch;
+}
+
 function stubErrorFetch(): void {
   globalThis.fetch =
     (async () =>
@@ -300,4 +331,45 @@ test("error path still renders the error and re-enables Send", async () => {
   expect(paragraphWith(host, "error:").textContent).toBe("error: gpu_slot_busy");
   expect(send.disabled).toBe(false);
   expect(cancel.disabled).toBe(true);
+});
+
+test("DONE frame releases the reader: text kept, reader cancelled, Send released", async () => {
+  stubSseReaderFetch(
+    ["data: {\"token\":\"a\"}", "", "data: {\"token\":\"b\"}", "", "data: [DONE]", ""].join(
+      "\n",
+    ),
+  );
+  const { host, input, send, cancel } = mount();
+  const form = collect(host, "form")[0];
+  input.value = "hi";
+  form?.emit("submit", { preventDefault(): void {} });
+  await untilSendEnabled(send);
+
+  expect(paragraphWith(host, "assistant:").textContent).toBe("assistant: ab");
+  expect(send.disabled).toBe(false);
+  expect(cancel.disabled).toBe(true);
+  expect(signals[0]?.aborted).toBe(false);
+  // The turn ended by the server, not the operator: the reader is still
+  // released instead of holding the connection until the peer closes it.
+  expect(cancelled).toBe(1);
+});
+
+test("error frame aborts cleanly: error shown, reader cancelled, Send released", async () => {
+  stubSseReaderFetch(
+    ["event: error", "data: boom", ""].join("\n"),
+    // The fallback POST answers with the same OpenAI envelope: the surfaced
+    // error names the frame's reason either way.
+    Response.json({ error: { message: "boom", type: "server_error" } }, { status: 500 }),
+  );
+  const { host, input, send, cancel } = mount();
+  const form = collect(host, "form")[0];
+  input.value = "hi";
+  form?.emit("submit", { preventDefault(): void {} });
+  await untilSendEnabled(send);
+
+  expect(paragraphWith(host, "error:").textContent).toBe("error: boom");
+  expect(send.disabled).toBe(false);
+  expect(cancel.disabled).toBe(true);
+  expect(signals[0]?.aborted).toBe(false);
+  expect(cancelled).toBe(1);
 });

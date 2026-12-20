@@ -79,6 +79,42 @@ async function postChat(
   return body.text;
 }
 
+// SSE line sentinel: the per-line handler returns this to end the stream
+// early (the `[DONE]` frame).
+const SSE_DONE = Symbol("sse-done");
+
+// Reads `reader` to EOF (or until `onLine` returns `SSE_DONE`), feeding it
+// each newline-stripped SSE line. On every exit — completion, `[DONE]`, a
+// thrown error frame, or the caller's abort — the underlying stream is
+// released instead of holding the response body until the peer closes it.
+async function readSseLines(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  onLine: (line: string) => typeof SSE_DONE | undefined,
+): Promise<void> {
+  const decoder = new TextDecoder();
+  let buf = "";
+  let stop = false;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      const lines = buf.split("\n");
+      buf = lines.pop() ?? "";
+      for (const line of lines) {
+        if (onLine(line.trim()) === SSE_DONE) {
+          stop = true;
+          break;
+        }
+      }
+
+      if (stop) break;
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+}
+
 // Streams SSE `data: {"token":"..."}` frames, `event: error` frames and
 // `data: [DONE]`; throws if unusable so the caller falls back to POST /v1/chat.
 export async function streamChat(
@@ -100,60 +136,50 @@ export async function streamChat(
     throw new Error(detail ?? `stream ${res.status}`);
   }
 
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder();
-  let buf = "";
   let out = "";
+  let done = false;
   let event = "message";
-  // Whatever way the loop exits — [DONE], a server error frame, or the
-  // caller's abort — the underlying stream is released instead of holding
-  // the response body until the peer closes it.
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buf += decoder.decode(value, { stream: true });
-      let idx: number;
-      while ((idx = buf.indexOf("\n")) >= 0) {
-        const line = buf.slice(0, idx).trim();
-        buf = buf.slice(idx + 1);
-        if (line.startsWith("event:")) {
-          event = line.slice(6).trim();
-          continue;
-        }
-
-        if (!line.startsWith("data:")) continue;
-        const data = line.slice(5).trim();
-        const name = event;
-        event = "message";
-        if (data === "[DONE]") return out;
-        if (name === "error") throw new Error(data);
-        let frame: unknown;
-        try {
-          frame = JSON.parse(data);
-        } catch {
-          // Skip keep-alive / partial frames.
-          continue;
-        }
-
-        // A frame is a JSON object: null, arrays and scalars are not frames
-        // and must not throw (RF-F9).
-        if (typeof frame !== "object" || frame === null) continue;
-        const obj = frame as { token?: string; error?: unknown; };
-        if (typeof obj.token !== "string") {
-          // The server's terminal error frame is a plain data: frame.
-          if ("error" in obj) throw new Error(String(obj.error));
-          continue;
-        }
-
-        out += obj.token;
-        onToken(obj.token);
-      }
+  await readSseLines(res.body.getReader(), (line) => {
+    if (line.startsWith("event:")) {
+      event = line.slice(6).trim();
+      return undefined;
     }
-  } finally {
-    await reader.cancel().catch(() => {});
-  }
 
+    if (!line.startsWith("data:")) return undefined;
+    const data = line.slice(5).trim();
+    const name = event;
+    event = "message";
+    if (data === "[DONE]") {
+      done = true;
+      return SSE_DONE;
+    }
+    if (name === "error") throw new Error(data);
+    let frame: unknown;
+    try {
+      frame = JSON.parse(data);
+    } catch {
+      // Skip keep-alive / partial frames.
+      return undefined;
+    }
+
+    // A frame is a JSON object: null, arrays and scalars are not frames
+    // and must not throw (RF-F9).
+    if (typeof frame !== "object" || frame === null) return undefined;
+    const obj = frame as { token?: string; error?: unknown; };
+    if (typeof obj.token !== "string") {
+      // The server's terminal error frame is a plain data: frame.
+      if ("error" in obj) throw new Error(String(obj.error));
+      return undefined;
+    }
+
+    out += obj.token;
+    onToken(obj.token);
+    return undefined;
+  });
+
+  // `[DONE]` ends the turn with whatever arrived, even nothing; a stream
+  // that closed without it produced no turn at all.
+  if (done) return out;
   if (!out) throw new Error("empty stream");
   return out;
 }
@@ -208,46 +234,24 @@ async function streamChatOpenAI(
     throw new Error(message);
   }
 
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder();
-  let buf = "";
   let out = "";
-  let sawDone = false;
-  // [DONE], a thrown error or the caller's abort: release the underlying
-  // stream instead of waiting for the peer to close the connection.
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buf += decoder.decode(value, { stream: true });
-      let idx: number;
-      while ((idx = buf.indexOf("\n")) >= 0) {
-        const line = buf.slice(0, idx).trim();
-        buf = buf.slice(idx + 1);
-        if (!line.startsWith("data:")) continue;
-        const data = line.slice(5).trim();
-        if (data === "[DONE]") {
-          sawDone = true;
-          break;
-        }
-
-        try {
-          const chunk = JSON.parse(data) as OpenAiChunk;
-          const piece = chunk.choices[0]?.delta.content;
-          if (piece) {
-            out += piece;
-            onToken(piece);
-          }
-        } catch {
-          // Skip keep-alive / partial frames.
-        }
+  await readSseLines(res.body.getReader(), (line) => {
+    if (!line.startsWith("data:")) return undefined;
+    const data = line.slice(5).trim();
+    if (data === "[DONE]") return SSE_DONE;
+    try {
+      const chunk = JSON.parse(data) as OpenAiChunk;
+      const piece = chunk.choices[0]?.delta.content;
+      if (piece) {
+        out += piece;
+        onToken(piece);
       }
-
-      if (sawDone) break;
+    } catch {
+      // Skip keep-alive / partial frames.
     }
-  } finally {
-    await reader.cancel().catch(() => {});
-  }
+
+    return undefined;
+  });
 
   if (!out) throw new Error("empty stream");
   return out;
