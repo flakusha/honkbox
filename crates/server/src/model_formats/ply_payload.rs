@@ -1,5 +1,5 @@
 //! The PLY payload decoders for geometry decoding — the bounded ASCII and
-//! binary_little_endian walks that feed [`super::ply_geometry`]
+//! `binary_little_endian` walks that feed [`super::ply_geometry`]
 //! ([FEAT-geometry-screener-metrics] follow-up).
 //!
 //! Bounds before bytes: every count and byte span is checked against the
@@ -7,6 +7,10 @@
 //! allocation. Every failure is a named existing [`ModelReject`] — never a
 //! panic, never a new code. Unsupported element layouts honestly bail with
 //! `Ok(None)`.
+
+/// One screened mesh: the first decodable triangle mesh's corner
+/// positions and triangle-corner indices.
+type ScreenedMesh = (Vec<[f64; 3]>, Vec<u32>);
 
 use super::common::ModelReject;
 use super::ply_elements::Element;
@@ -19,7 +23,7 @@ fn truncated(detail: &str) -> ModelReject {
     }
 }
 
-fn malformed(detail: String) -> ModelReject {
+fn malformed(detail: &str) -> ModelReject {
     ModelReject::HeaderInvalid {
         detail: format!("the ply payload is malformed: {detail}"),
     }
@@ -44,7 +48,7 @@ fn capped(count: u64, limits: &ContainerLimits) -> Result<u32, ModelReject> {
 /// the wild) is malformed, not huge.
 fn le_uint(bytes: &[u8]) -> Result<u64, ModelReject> {
     if bytes.len() > 8 || bytes.last().copied().unwrap_or(0) & 0x80 != 0 {
-        return Err(malformed(format!(
+        return Err(malformed(&format!(
             "a {}-byte integer with its top bit set",
             bytes.len()
         )));
@@ -98,7 +102,7 @@ pub(super) fn decode_binary(
     vertex: usize,
     faces: usize,
     limits: &ContainerLimits,
-) -> Result<Option<(Vec<[f64; 3]>, Vec<u32>)>, ModelReject> {
+) -> Result<Option<ScreenedMesh>, ModelReject> {
     let mut cur = payload;
     let mut positions = Vec::new();
     let mut indices = Vec::new();
@@ -127,17 +131,16 @@ pub(super) fn decode_binary(
             let mut offset = 0u64;
             for ((_, s), axis) in elem.scalars.iter().zip(ax) {
                 if let Some(axis) = axis {
-                    offs[usize::from(axis)] = usize::try_from(offset)
-                        .map_err(|_| malformed("vertex row layout".into()))?;
+                    offs[usize::from(axis)] =
+                        usize::try_from(offset).map_err(|_| malformed("vertex row layout"))?;
                     wide[usize::from(axis)] = s.width == 8;
                 }
                 offset = offset.saturating_add(s.width);
             }
-            let stride =
-                usize::try_from(offset).map_err(|_| malformed("vertex row layout".into()))?;
+            let stride = usize::try_from(offset).map_err(|_| malformed("vertex row layout"))?;
             let count = capped(elem.count, limits)?;
             let total = u64::try_from(stride)
-                .map_err(|_| malformed("vertex row layout".into()))?
+                .map_err(|_| malformed("vertex row layout"))?
                 .saturating_mul(u64::from(count));
             let base = take(&mut cur, total)?;
             let count = usize::try_from(count).map_err(|_| truncated("vertex count"))?;
@@ -175,7 +178,7 @@ pub(super) fn decode_ascii(
     vertex: usize,
     faces: usize,
     limits: &ContainerLimits,
-) -> Result<Option<(Vec<[f64; 3]>, Vec<u32>)>, ModelReject> {
+) -> Result<Option<ScreenedMesh>, ModelReject> {
     let mut tok = Tokens { rest: payload };
     let mut positions = Vec::new();
     let mut indices = Vec::new();
@@ -188,7 +191,12 @@ pub(super) fn decode_ascii(
                         indices.push(capped(tok.number()?, limits)?);
                     }
                 } else {
-                    tok.take(usize::try_from(n).map_err(|_| truncated("face list length"))?);
+                    // Skip the non-triangle corner indices; token
+                    // exhaustion is caught by the next row's read, so
+                    // the skip's truncation signal is deliberately
+                    // dropped here.
+                    let _ =
+                        tok.take(usize::try_from(n).map_err(|_| truncated("face list length"))?);
                 }
             }
             continue;
@@ -223,13 +231,13 @@ struct Tokens<'a> {
 
 impl Tokens<'_> {
     fn next(&mut self) -> Option<&[u8]> {
-        while self.rest.first().is_some_and(|b| b.is_ascii_whitespace()) {
+        while self.rest.first().is_some_and(u8::is_ascii_whitespace) {
             self.rest = &self.rest[1..];
         }
         let end = self
             .rest
             .iter()
-            .position(|b| b.is_ascii_whitespace())
+            .position(u8::is_ascii_whitespace)
             .unwrap_or(self.rest.len());
         if end == 0 {
             return None;
@@ -253,12 +261,12 @@ fn parse_f64(tok: &[u8]) -> Result<f64, ModelReject> {
     std::str::from_utf8(tok)
         .ok()
         .and_then(|t| t.parse().ok())
-        .ok_or_else(|| malformed(format!("{} is not a number", String::from_utf8_lossy(tok))))
+        .ok_or_else(|| malformed(&format!("{} is not a number", String::from_utf8_lossy(tok))))
 }
 
 fn parse_u64(tok: &[u8]) -> Result<u64, ModelReject> {
     std::str::from_utf8(tok)
         .ok()
         .and_then(|t| t.parse().ok())
-        .ok_or_else(|| malformed(format!("{} is not a number", String::from_utf8_lossy(tok))))
+        .ok_or_else(|| malformed(&format!("{} is not a number", String::from_utf8_lossy(tok))))
 }

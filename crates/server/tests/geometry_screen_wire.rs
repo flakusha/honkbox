@@ -354,7 +354,7 @@ property list uchar int vertex_indices\nend_header\n",
         [0.0, 1.0, 0.0],
         [0.0, 0.0, 1.0],
     ] {
-        let row: Vec<String> = v.iter().map(|c| c.to_string()).collect();
+        let row: Vec<String> = v.iter().map(std::string::ToString::to_string).collect();
         out.extend_from_slice(row.join(" ").as_bytes());
         out.push(b'\n');
     }

@@ -24,6 +24,10 @@ use crate::container::ContainerLimits;
 
 // The pure screener, included RELATIVELY like `geometry.rs` does, so every
 // `#[path]` harness that compiles `model_formats` gets the same pair.
+// The file is intentionally loaded twice (here and inside `geometry.rs`,
+// which this lane must not modify): each copy lives under a different
+// module path, which `duplicate_mod` cannot see.
+#[allow(clippy::duplicate_mod)]
 #[path = "../geometry_screener.rs"]
 mod geometry_screener;
 
