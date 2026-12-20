@@ -10,7 +10,7 @@ use super::*;
 pub(crate) fn models_show(
     config: Option<PathBuf>,
     data_dir: Option<PathBuf>,
-    slug: Option<String>,
+    slug: Option<&str>,
     json: bool,
     width: Option<u16>,
 ) {
@@ -35,12 +35,12 @@ pub(crate) fn models_show(
         // the operator bindings applied (REQ-2); a binding conflict is the
         // same hard error the server exits on.
         let bindings = or_exit(routes::bind_entries(&cfg.entries, &found));
-        if let Some(slug) = &slug {
+        if let Some(slug) = slug {
             // Unknown slug: same loud exit-1 as `resolve_model`; known slug
             // prints the single catalog entry object (no list envelope).
             resolve_model(&found, slug);
             let one: Vec<honkbox_registry::FoundModel> =
-                found.into_iter().filter(|m| &m.slug == slug).collect();
+                found.into_iter().filter(|m| m.slug == slug).collect();
             let catalog = routes::build_catalog(&one, &bindings);
             println!(
                 "{}",
@@ -57,14 +57,14 @@ pub(crate) fn models_show(
         let entries = honkbox_registry::catalog(&roots);
         let mode = crate::models_table::detect_mode();
         let width = crate::models_table::probe_width(width);
-        if let Some(slug) = &slug {
+        if let Some(slug) = slug {
             let entry = entry_by_slug(&entries, slug).unwrap_or_else(|| {
                 eprintln!("error: unknown model {slug:?}; see `honkbox models show`");
                 std::process::exit(1);
             });
             println!(
                 "{}",
-                crate::models_table::render_show(&show_detail(entry, &entries), width, &mode)
+                crate::models_table::render_show(&show_detail(entry, &entries), width, mode)
             );
         } else {
             let rows: Vec<crate::models_table::TableRow> = entries.iter().map(table_row).collect();
@@ -74,7 +74,7 @@ pub(crate) fn models_show(
                 crate::models_table::render_list_with_roots(
                     &rows,
                     width,
-                    &mode,
+                    mode,
                     &total,
                     &root_infos
                 )

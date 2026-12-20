@@ -635,7 +635,7 @@ async fn main() {
         }
         Command::Models { action } => match action {
             ModelsAction::Show { slug, json, width } => {
-                models_show(config, data_dir, slug, json, width)
+                models_show(config, data_dir, slug.as_deref(), json, width);
             }
             #[cfg(feature = "ash-sd")]
             ModelsAction::InspectAsh { slug, all_missing } => {

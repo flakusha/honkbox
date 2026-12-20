@@ -52,12 +52,12 @@ fn sign_glyphs_follow_terminal_plan_mapping() {
         (SupportState::StubOnly, '~'),
         (SupportState::NotApplicable, '-'),
     ] {
-        let out = render_list(&[styled(state, false)], 80, &ASCII, "1MB");
+        let out = render_list(&[styled(state, false)], 80, ASCII, "1MB");
         assert!(
             out.contains(glyph),
             "{state:?} should render {glyph:?}: {out}"
         );
-        let measured = render_list(&[styled(state, true)], 80, &ASCII, "1MB");
+        let measured = render_list(&[styled(state, true)], 80, ASCII, "1MB");
         assert!(measured.contains(glyph), "measured {state:?}: {measured}");
     }
     // Color mode: proven green, refused red, plausible supported plain.
@@ -65,14 +65,14 @@ fn sign_glyphs_follow_terminal_plan_mapping() {
         ascii: false,
         color: true,
     };
-    let proven = render_list(&[styled(SupportState::Supported, true)], 80, &color, "1MB");
+    let proven = render_list(&[styled(SupportState::Supported, true)], 80, color, "1MB");
     assert!(proven.contains("\x1b[32m✓"));
-    let plausible = render_list(&[styled(SupportState::Supported, false)], 80, &color, "1MB");
+    let plausible = render_list(&[styled(SupportState::Supported, false)], 80, color, "1MB");
     assert!(plausible.contains('✓') && !plausible.contains("\x1b[32m"));
     let refused = render_list(
         &[styled(SupportState::UnsupportedArch, false)],
         80,
-        &color,
+        color,
         "1MB",
     );
     assert!(refused.contains("\x1b[31m✗"));
@@ -92,7 +92,7 @@ fn band_boundaries() {
 fn every_line_fits_every_width() {
     let rows = sample_rows();
     for width in [20u16, 40, 59, 60, 80, 99, 100, 120, 159, 160, 200] {
-        let out = render_list(&rows, width, &ASCII, "22.0GB");
+        let out = render_list(&rows, width, ASCII, "22.0GB");
         for line in out.lines() {
             assert!(
                 display_width(line) <= usize::from(width),
@@ -108,7 +108,7 @@ fn every_line_fits_every_width() {
 fn p0_columns_survive_the_narrowest_widths() {
     let rows = sample_rows();
     for width in [20u16, 40, 60] {
-        let out = render_list(&rows, width, &ASCII, "22.0GB");
+        let out = render_list(&rows, width, ASCII, "22.0GB");
         assert!(out.contains('?'), "width {width}: sign missing");
         assert!(out.contains("5.4GB"), "width {width}: size missing");
         // At width 20 the card head hard-breaks the long name
@@ -126,7 +126,7 @@ fn p0_columns_survive_the_narrowest_widths() {
 #[test]
 fn column_drop_order_path_first_kind_below_full() {
     let rows = sample_rows();
-    let compact = render_list(&rows, 80, &ASCII, "22.0GB");
+    let compact = render_list(&rows, 80, ASCII, "22.0GB");
     assert!(
         compact.contains("llm"),
         "compact keeps kind as group header"
@@ -135,7 +135,7 @@ fn column_drop_order_path_first_kind_below_full() {
         !compact.contains("/home/flak"),
         "compact drops the path column"
     );
-    let wide = render_list(&rows, 200, &ASCII, "22.0GB");
+    let wide = render_list(&rows, 200, ASCII, "22.0GB");
     assert!(
         wide.contains("/home/flak/models/llm/qwen35.gguf"),
         "wide shows the flex path"
@@ -145,7 +145,7 @@ fn column_drop_order_path_first_kind_below_full() {
 #[test]
 fn ascii_mode_has_no_escapes_or_unicode_marks() {
     let rows = sample_rows();
-    let out = render_list(&rows, 120, &ASCII, "22.0GB");
+    let out = render_list(&rows, 120, ASCII, "22.0GB");
     assert!(!out.contains('\x1b'));
     assert!(!out.contains('—'));
     assert!(!out.contains('…'));
@@ -193,7 +193,7 @@ fn detail() -> ShowDetail {
 fn show_view_fits_and_keeps_p0_at_120_and_80() {
     let detail = detail();
     for width in [120u16, 80] {
-        let out = render_show(&detail, width, &ASCII);
+        let out = render_show(&detail, width, ASCII);
         for line in out.lines() {
             assert!(
                 display_width(line) <= usize::from(width),
@@ -243,7 +243,7 @@ fn summary_counts_header_footer_and_roots() {
             SupportState::NotApplicable,
         ),
     ];
-    let full = render_list(&rows, 120, &ASCII, "3MB");
+    let full = render_list(&rows, 120, ASCII, "3MB");
     for token in [
         "2 supported",
         "1 unsupported",
@@ -257,7 +257,7 @@ fn summary_counts_header_footer_and_roots() {
             "120 header/footer missing {token:?}: {full}"
         );
     }
-    let compact = render_list(&rows, 80, &ASCII, "3MB");
+    let compact = render_list(&rows, 80, ASCII, "3MB");
     assert!(
         compact.contains("2 supported"),
         "80 footer counts: {compact}"
@@ -271,7 +271,7 @@ fn summary_counts_header_footer_and_roots() {
         path: Some("/home/flak/models/llm".to_owned()),
         missing: false,
     }];
-    let wide = render_list_with_roots(&rows, 200, &ASCII, "3MB", &roots);
+    let wide = render_list_with_roots(&rows, 200, ASCII, "3MB", &roots);
     assert!(
         wide.contains("roots: llm=/home/flak/models/llm"),
         "wide roots: {wide}"
@@ -297,7 +297,7 @@ fn empty_list_renders_roots_by_state() {
             missing: false,
         },
     ];
-    let out = render_list_with_roots(&[], 80, &ASCII, "0B", &roots);
+    let out = render_list_with_roots(&[], 80, ASCII, "0B", &roots);
     for token in [
         "0 found",
         "no model files",
@@ -312,6 +312,6 @@ fn empty_list_renders_roots_by_state() {
         assert!(display_width(line) <= 80, "empty line too wide: {line:?}");
     }
     // Roots-less callers (legacy render_list) still render the empty state.
-    let bare = render_list(&[], 80, &ASCII, "0B");
+    let bare = render_list(&[], 80, ASCII, "0B");
     assert!(bare.contains("no model files"), "bare empty: {bare}");
 }

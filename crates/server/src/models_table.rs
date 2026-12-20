@@ -103,13 +103,13 @@ pub(crate) struct Mode {
 }
 
 impl Mode {
-    fn dash(&self) -> &'static str {
+    fn dash(self) -> &'static str {
         if self.ascii { "-" } else { "—" }
     }
-    fn ellipsis(&self) -> &'static str {
+    fn ellipsis(self) -> &'static str {
         if self.ascii { "..." } else { "…" }
     }
-    fn dot(&self) -> &'static str {
+    fn dot(self) -> &'static str {
         if self.ascii { "-" } else { "·" }
     }
     /// Plain sign glyph for a row (terminal plan §2.2); `measured` never
@@ -146,12 +146,12 @@ impl Mode {
 
     /// SGR color code for the sign (`"32"` proven, `"31"` refused, `"2"`
     /// dim), or `""` for plain. Applied only in color mode.
-    fn sign_paint(&self, row: &TableRow) -> &'static str {
+    fn sign_paint(self, row: &TableRow) -> &'static str {
         self.paint_for(row.support_state, row.support_measured)
     }
 
     fn paint_for(
-        &self,
+        self,
         support_state: crate::support::SupportState,
         measured: bool,
     ) -> &'static str {
@@ -173,7 +173,7 @@ impl Mode {
     }
 
     /// Support sign cell with paint applied (color mode only).
-    fn sign_cell(&self, row: &TableRow) -> String {
+    fn sign_cell(self, row: &TableRow) -> String {
         let glyph = self.sign_glyph(row);
         let paint = self.sign_paint(row);
         if paint.is_empty() {
@@ -319,7 +319,7 @@ fn suffix_by_width(text: &str, width: usize) -> String {
 
 /// Middle-ellipsis to `width` columns; second result reports whether
 /// anything was cut (drives the footer note).
-fn ellipsize_mid(text: &str, width: usize, mode: &Mode) -> (String, bool) {
+fn ellipsize_mid(text: &str, width: usize, mode: Mode) -> (String, bool) {
     if display_width(text) <= width {
         return (text.to_owned(), false);
     }
@@ -332,7 +332,7 @@ fn ellipsize_mid(text: &str, width: usize, mode: &Mode) -> (String, bool) {
 }
 
 /// End-truncate to `width` columns (fixed small columns: arch/kind/…).
-fn truncate_end(text: &str, width: usize, mode: &Mode) -> String {
+fn truncate_end(text: &str, width: usize, mode: Mode) -> String {
     if display_width(text) <= width {
         return text.to_owned();
     }
@@ -380,11 +380,11 @@ fn wrap_text(text: &str, width: usize, first_prefix: &str, cont_prefix: &str) ->
                     break;
                 }
                 lines.push(std::mem::take(&mut cur));
-                cur = cont_prefix.to_owned();
+                cont_prefix.clone_into(&mut cur);
                 continue;
             }
             lines.push(std::mem::take(&mut cur));
-            cur = cont_prefix.to_owned();
+            cont_prefix.clone_into(&mut cur);
         }
     }
     if !cur.trim().is_empty() || lines.is_empty() {
@@ -445,27 +445,28 @@ fn tail_name(name: &str) -> &str {
     name.split_once(':').map_or(name, |(_, tail)| tail)
 }
 
-fn field(value: &Option<String>, mode: &Mode) -> String {
-    value
-        .as_deref()
-        .map_or_else(|| mode.dash().to_owned(), sanitize)
+fn field(value: Option<&str>, mode: Mode) -> String {
+    value.map_or_else(|| mode.dash().to_owned(), sanitize)
 }
 
 /// Render the full list (header, rows/groups/cards, footer) at
 /// `width`. Every line is ≤ `width` display columns; the P0 columns
 /// (sign, name, size) are present at every width and never cut.
-pub(crate) fn render_list(rows: &[TableRow], width: u16, mode: &Mode, total: &str) -> String {
+#[cfg(test)]
+pub(crate) fn render_list(rows: &[TableRow], width: u16, mode: Mode, total: &str) -> String {
     render_list_with_roots(rows, width, mode, total, &[])
 }
 
 pub(crate) fn render_list_with_roots(
     rows: &[TableRow],
     width: u16,
-    mode: &Mode,
+    mode: Mode,
     total: &str,
     roots: &[RootInfo],
 ) -> String {
-    let width = usize::from(width.clamp(20, 1000));
+    let width = width.clamp(20, 1000);
+    let band = band_for(width);
+    let width = usize::from(width);
     let mut sorted: Vec<&TableRow> = rows.iter().collect();
     sorted.sort_by(|a, b| {
         kind_rank(&a.kind)
@@ -474,7 +475,6 @@ pub(crate) fn render_list_with_roots(
     });
     let mut ellipsized = false;
     let mut lines: Vec<String> = Vec::new();
-    let band = band_for(width as u16);
     if sorted.is_empty() {
         return render_empty(width, mode, roots);
     }
@@ -496,7 +496,7 @@ pub(crate) fn render_list_with_roots(
             lines.push(header);
         }
     }
-    match band_for(width as u16) {
+    match band {
         Band::Card => {
             for row in &sorted {
                 lines.extend(card_lines(row, width, mode));
@@ -521,13 +521,13 @@ pub(crate) fn render_list_with_roots(
             }
         }
         Band::Full => {
-            lines.push(full_header(width, mode, false));
+            lines.push(full_header(width, false));
             for row in &sorted {
                 lines.push(full_line(row, width, mode, &mut ellipsized));
             }
         }
         Band::Wide => {
-            lines.push(full_header(width, mode, true));
+            lines.push(full_header(width, true));
             for row in &sorted {
                 lines.push(wide_line(row, width, mode, &mut ellipsized));
             }
@@ -605,14 +605,14 @@ fn by_kind_segments(rows: &[&TableRow]) -> Vec<String> {
     segs
 }
 
-fn counts_line(n: usize, counts: &Counts, total: &str, mode: &Mode) -> String {
+fn counts_line(n: usize, counts: &Counts, total: &str, mode: Mode) -> String {
     let mut parts = vec![format!("honkbox models {} {} found", mode.dash(), n)];
     parts.extend(count_segments(counts));
     parts.push(format!("{} total", sanitize(total)));
     parts.join(&format!(" {} ", mode.dot()))
 }
 
-fn roots_line(roots: &[RootInfo], mode: &Mode) -> String {
+fn roots_line(roots: &[RootInfo], mode: Mode) -> String {
     let segs: Vec<String> = roots
         .iter()
         .map(|root| {
@@ -650,8 +650,8 @@ fn duplicate_hint(rows: &[&TableRow]) -> Option<String> {
             .trim_matches(|c| c == '-' || c == '_')
             .to_owned();
         for ext in [".gguf", ".safetensors"] {
-            if let Some(stripped) = base.strip_suffix(ext) {
-                base = stripped.to_owned();
+            if let Some(stripped) = base.strip_suffix(ext).map(str::to_owned) {
+                base = stripped;
             }
         }
         if base.is_empty() {
@@ -681,13 +681,7 @@ fn duplicate_hint(rows: &[&TableRow]) -> Option<String> {
     None
 }
 
-fn footer_line(
-    rows: &[&TableRow],
-    counts: &Counts,
-    total: &str,
-    band: Band,
-    mode: &Mode,
-) -> String {
+fn footer_line(rows: &[&TableRow], counts: &Counts, total: &str, band: Band, mode: Mode) -> String {
     let mut parts = vec![format!("{} models", rows.len()), sanitize(total)];
     match band {
         Band::Card => parts.push("total".to_owned()),
@@ -706,7 +700,7 @@ fn footer_line(
 
 /// Empty scan (plan §4.4): roots exist vs missing vs not configured,
 /// from config dirs the caller already loaded.
-fn render_empty(width: usize, mode: &Mode, roots: &[RootInfo]) -> String {
+fn render_empty(width: usize, mode: Mode, roots: &[RootInfo]) -> String {
     let mut lines = vec![
         ellipsize_mid(
             &format!("honkbox models {} 0 found", mode.dash()),
@@ -736,19 +730,18 @@ fn render_empty(width: usize, mode: &Mode, roots: &[RootInfo]) -> String {
 
 /// Single-model detail view (plan §4.2/§4.3): label:value lines;
 /// values wrap (never ellipsize) so no field is cut at any width.
-pub(crate) fn render_show(detail: &ShowDetail, width: u16, mode: &Mode) -> String {
+pub(crate) fn render_show(detail: &ShowDetail, width: u16, mode: Mode) -> String {
     let width = usize::from(width.clamp(20, 1000));
     let mut lines: Vec<String> = Vec::new();
     let glyph = mode.glyph_for(detail.support_state);
     let head = format!("{} {}", glyph, sanitize(&detail.name));
     let mut head_lines = wrap_text(&head, width, "", "  ");
     let paint = mode.paint_for(detail.support_state, detail.support_measured);
-    if !paint.is_empty() {
-        if let Some(first) = head_lines.first_mut() {
-            if let Some(stripped) = first.strip_prefix(glyph) {
-                *first = format!("\x1b[{paint}m{glyph}\x1b[0m{stripped}");
-            }
-        }
+    if !paint.is_empty()
+        && let Some(first) = head_lines.first_mut()
+        && let Some(stripped) = first.strip_prefix(glyph)
+    {
+        *first = format!("\x1b[{paint}m{glyph}\x1b[0m{stripped}");
     }
     lines.extend(head_lines);
     let support = {
@@ -765,12 +758,12 @@ pub(crate) fn render_show(detail: &ShowDetail, width: u16, mode: &Mode) -> Strin
     };
     let mut fields: Vec<(&str, String)> = vec![
         ("kind", sanitize(&detail.kind)),
-        ("arch", field(&detail.arch, mode)),
-        ("quant", field(&detail.quant, mode)),
+        ("arch", field(detail.arch.as_deref(), mode)),
+        ("quant", field(detail.quant.as_deref(), mode)),
         ("size", sanitize(&detail.size)),
-        ("fit@8GiB", field(&detail.fit, mode)),
-        ("backend", field(&detail.backend, mode)),
-        ("support", field(&support, mode)),
+        ("fit@8GiB", field(detail.fit.as_deref(), mode)),
+        ("backend", field(detail.backend.as_deref(), mode)),
+        ("support", field(support.as_deref(), mode)),
     ];
     for (label, value) in [
         ("context", &detail.context),
@@ -798,7 +791,7 @@ pub(crate) fn render_show(detail: &ShowDetail, width: u16, mode: &Mode) -> Strin
     lines.join("\n")
 }
 
-fn compact_line(row: &TableRow, width: usize, mode: &Mode, ellipsized: &mut bool) -> String {
+fn compact_line(row: &TableRow, width: usize, mode: Mode, ellipsized: &mut bool) -> String {
     // Fixed: S(1) ARCH(10) QUANT(7) SIZE(8) FIT(9) + 5 seps = 40.
     let name_w = width.saturating_sub(40);
     let (name, cut) = ellipsize_mid(&sanitize(tail_name(&row.name)), name_w, mode);
@@ -806,15 +799,21 @@ fn compact_line(row: &TableRow, width: usize, mode: &Mode, ellipsized: &mut bool
     [
         mode.sign_cell(row),
         pad_end(&name, name_w),
-        pad_end(&truncate_end(&field(&row.arch, mode), 10, mode), 10),
-        pad_end(&truncate_end(&field(&row.quant, mode), 7, mode), 7),
+        pad_end(
+            &truncate_end(&field(row.arch.as_deref(), mode), 10, mode),
+            10,
+        ),
+        pad_end(
+            &truncate_end(&field(row.quant.as_deref(), mode), 7, mode),
+            7,
+        ),
         pad_start(&sanitize(&row.size), 8),
-        pad_end(&truncate_end(&field(&row.fit, mode), 9, mode), 9),
+        pad_end(&truncate_end(&field(row.fit.as_deref(), mode), 9, mode), 9),
     ]
     .join(" ")
 }
 
-fn full_header(width: usize, mode: &Mode, wide: bool) -> String {
+fn full_header(width: usize, wide: bool) -> String {
     let (name_w, backend_w) = if wide {
         (30, 14)
     } else {
@@ -836,7 +835,7 @@ fn full_header(width: usize, mode: &Mode, wide: bool) -> String {
     cols.join(" ")
 }
 
-fn full_line(row: &TableRow, width: usize, mode: &Mode, ellipsized: &mut bool) -> String {
+fn full_line(row: &TableRow, width: usize, mode: Mode, ellipsized: &mut bool) -> String {
     // Fixed excl. NAME: S(1) KIND(16) ARCH(10) QUANT(7) SIZE(8) FIT(9)
     // BACKEND(10) + 7 seps = 68.
     let name_w = width.saturating_sub(68);
@@ -846,16 +845,25 @@ fn full_line(row: &TableRow, width: usize, mode: &Mode, ellipsized: &mut bool) -
         mode.sign_cell(row),
         pad_end(&name, name_w),
         pad_end(&truncate_end(&sanitize(&row.kind), 16, mode), 16),
-        pad_end(&truncate_end(&field(&row.arch, mode), 10, mode), 10),
-        pad_end(&truncate_end(&field(&row.quant, mode), 7, mode), 7),
+        pad_end(
+            &truncate_end(&field(row.arch.as_deref(), mode), 10, mode),
+            10,
+        ),
+        pad_end(
+            &truncate_end(&field(row.quant.as_deref(), mode), 7, mode),
+            7,
+        ),
         pad_start(&sanitize(&row.size), 8),
-        pad_end(&truncate_end(&field(&row.fit, mode), 9, mode), 9),
-        pad_end(&truncate_end(&field(&row.backend, mode), 10, mode), 10),
+        pad_end(&truncate_end(&field(row.fit.as_deref(), mode), 9, mode), 9),
+        pad_end(
+            &truncate_end(&field(row.backend.as_deref(), mode), 10, mode),
+            10,
+        ),
     ]
     .join(" ")
 }
 
-fn wide_line(row: &TableRow, width: usize, mode: &Mode, ellipsized: &mut bool) -> String {
+fn wide_line(row: &TableRow, width: usize, mode: Mode, ellipsized: &mut bool) -> String {
     // NAME fixed 30, BACKEND 14, PATH flexes: fixed total 104.
     let path_w = width.saturating_sub(104);
     let (name, cut) = ellipsize_mid(&sanitize(&row.name), 30, mode);
@@ -866,38 +874,46 @@ fn wide_line(row: &TableRow, width: usize, mode: &Mode, ellipsized: &mut bool) -
         mode.sign_cell(row),
         pad_end(&name, 30),
         pad_end(&truncate_end(&sanitize(&row.kind), 16, mode), 16),
-        pad_end(&truncate_end(&field(&row.arch, mode), 10, mode), 10),
-        pad_end(&truncate_end(&field(&row.quant, mode), 7, mode), 7),
+        pad_end(
+            &truncate_end(&field(row.arch.as_deref(), mode), 10, mode),
+            10,
+        ),
+        pad_end(
+            &truncate_end(&field(row.quant.as_deref(), mode), 7, mode),
+            7,
+        ),
         pad_start(&sanitize(&row.size), 8),
-        pad_end(&truncate_end(&field(&row.fit, mode), 9, mode), 9),
-        pad_end(&truncate_end(&field(&row.backend, mode), 14, mode), 14),
+        pad_end(&truncate_end(&field(row.fit.as_deref(), mode), 9, mode), 9),
+        pad_end(
+            &truncate_end(&field(row.backend.as_deref(), mode), 14, mode),
+            14,
+        ),
         path,
     ]
     .join(" ")
 }
 
-fn card_lines(row: &TableRow, width: usize, mode: &Mode) -> Vec<String> {
+fn card_lines(row: &TableRow, width: usize, mode: Mode) -> Vec<String> {
     let mut out = Vec::new();
     let glyph = mode.sign_glyph(row);
     let head = format!("{glyph} {}", sanitize(&row.name));
     let mut head_lines = wrap_text(&head, width, "", "  ");
     let paint = mode.sign_paint(row);
-    if !paint.is_empty() {
-        if let Some(first) = head_lines.first_mut() {
-            if let Some(stripped) = first.strip_prefix(glyph) {
-                *first = format!("\x1b[{paint}m{glyph}\x1b[0m{stripped}");
-            }
-        }
+    if !paint.is_empty()
+        && let Some(first) = head_lines.first_mut()
+        && let Some(stripped) = first.strip_prefix(glyph)
+    {
+        *first = format!("\x1b[{paint}m{glyph}\x1b[0m{stripped}");
     }
     out.extend(head_lines);
     let arch_line = format!(
         "arch {} {} quant {}",
-        field(&row.arch, mode),
+        field(row.arch.as_deref(), mode),
         mode.dot(),
-        field(&row.quant, mode)
+        field(row.quant.as_deref(), mode)
     );
     out.extend(wrap_text(&arch_line, width, "  ", "  "));
-    let fit = field(&row.fit, mode);
+    let fit = field(row.fit.as_deref(), mode);
     let fit_suffix = if row.fit.is_some() { " @8GiB" } else { "" };
     let size_line = format!(
         "size {} {} fit {}{fit_suffix}",

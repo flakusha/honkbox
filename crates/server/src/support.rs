@@ -58,6 +58,9 @@ impl SupportVerdict {
 }
 
 /// The compiled facts a verdict may use, one fabrication point for tests.
+// Legit flag bundle: one bool per independently-compiled backend, set
+// only at the `from_cfg` fabrication point.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct CompiledSet {
     pub(crate) ash_llm: bool,
@@ -190,9 +193,7 @@ fn llm_verdict(input: &VerdictInput<'_>, compiled: &CompiledSet) -> SupportVerdi
         return SupportVerdict::new(SupportState::Supported, backends);
     }
     let real_compiled = compiled.llama_cpp || compiled.ash_llm;
-    let state = if ash_arch && ash_quant == Some(false) {
-        SupportState::UnsupportedQuant
-    } else if llama_quant_bad {
+    let state = if (ash_arch && ash_quant == Some(false)) || llama_quant_bad {
         SupportState::UnsupportedQuant
     } else if ash_arch && ash_quant.is_none() {
         SupportState::UnknownQuant
