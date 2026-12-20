@@ -129,6 +129,11 @@ pub fn run(req: &RunRequest, cancel: &AtomicBool) -> Result<RunResult, ProcessEr
     }
     argv.extend(req.args.iter().cloned());
 
+    // Identity snapshot taken at spawn: the ownership guard re-checks this
+    // before any post-exit group signal so a recycled pid can never inherit
+    // it (R2-7).
+    let child_identity = spawn_identity(child.id());
+
     let started = Instant::now();
     let mut marker_written = false;
     let (status, timed_out) = loop {
@@ -146,11 +151,11 @@ pub fn run(req: &RunRequest, cancel: &AtomicBool) -> Result<RunResult, ProcessEr
             // Kill-on-cancel: same group termination as the deadline path.
             // The marker above lets a cooperative child exit during the
             // TERM grace; a child that never reads it still dies here.
-            let status = terminate_group(&mut child);
+            let status = terminate_group(&mut child, &child_identity);
             break (status, false);
         }
         if started.elapsed() >= req.deadline {
-            let _ = terminate_group(&mut child);
+            let _ = terminate_group(&mut child, &child_identity);
             break (None, true);
         }
         thread::sleep(Duration::from_millis(20));
@@ -205,10 +210,107 @@ fn signal_group(pid: u32, signal: &str) {
     }
 }
 
+/// Identity of a process as observed in procfs: its process group, its
+/// `argv[0]` and its scheduler start time. The start time is what actually
+/// pins a pid: a recycled pid gets a fresh start time even if the new owner
+/// coincidentally runs the same binary in the same group.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ProcIdentity {
+    pgrp: u32,
+    argv0: String,
+    start_ticks: u64,
+}
+
+/// Pure ownership predicate, deliberately separate from the procfs read so
+/// it can be tested without processes: until we reap the child the pid
+/// cannot be recycled (a zombie still holds it), so a record — live or
+/// zombie, no state requirement — whose pgrp is the pid itself and whose
+/// start time matches the spawn snapshot is sufficient proof. An empty
+/// `argv[0]` (zombie, or a kernel-thread-style record) is acceptable; a
+/// non-empty one must match. A missing record fails closed — a pid whose
+/// record is gone (reaped, so potentially recycled) never inherits the
+/// group signal.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn group_is_child(live: Option<&ProcIdentity>, pid: u32, expected: &ProcIdentity) -> bool {
+    match live {
+        Some(live) => {
+            live.pgrp == pid
+                && live.start_ticks == expected.start_ticks
+                && (live.argv0.is_empty() || live.argv0 == expected.argv0)
+        }
+        None => false,
+    }
+}
+
+/// Read the live identity of `pid` from procfs. `None` (process gone, or an
+/// unparsable record) makes the caller fail closed.
+#[cfg(target_os = "linux")]
+fn proc_identity(pid: u32) -> Option<ProcIdentity> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // Field 2 (comm) may contain spaces and parentheses, so everything up to
+    // the last ')' is the command name; the fields after it are state (3),
+    // ppid (4), pgrp (5), ... starttime (22).
+    let after_comm = stat.rsplit_once(')')?.1;
+    let fields: Vec<&str> = after_comm.split_whitespace().collect();
+    let pgrp = fields.get(2)?.parse::<u32>().ok()?;
+    let start_ticks = fields.get(19)?.parse::<u64>().ok()?;
+    let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+    let argv0 =
+        String::from_utf8_lossy(cmdline.split(|byte: &u8| *byte == 0).next().unwrap_or(&[]))
+            .into_owned();
+    Some(ProcIdentity {
+        pgrp,
+        argv0,
+        start_ticks,
+    })
+}
+
+/// Snapshot the child's identity right after spawn (fail-closed defaults if
+/// the very first procfs read fails, so the guard can only ever under-signal).
+#[cfg(target_os = "linux")]
+fn spawn_identity(pid: u32) -> ProcIdentity {
+    proc_identity(pid).unwrap_or(ProcIdentity {
+        pgrp: pid,
+        argv0: String::new(),
+        start_ticks: 0,
+    })
+}
+
+/// No procfs read is available without a new dependency, so the snapshot is
+/// a placeholder on other platforms and the guard is trivially true there.
+#[cfg(not(target_os = "linux"))]
+fn spawn_identity(_pid: u32) -> ProcIdentity {
+    ProcIdentity {
+        pgrp: 0,
+        argv0: String::new(),
+        start_ticks: 0,
+    }
+}
+
+/// Whether the pid still provably belongs to the child recorded at spawn.
+/// Linux consults procfs and fails closed; other platforms are unchanged.
+fn child_owns_group(pid: u32, expected: &ProcIdentity) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        group_is_child(proc_identity(pid).as_ref(), pid, expected)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (pid, expected);
+        true
+    }
+}
+
 /// Terminate the whole group: SIGTERM, bounded grace (a cooperative child
 /// may still exit on its own and report its status), then SIGKILL the
 /// group and the direct child so the reap can never block forever.
-fn terminate_group(child: &mut Child) -> Option<i32> {
+///
+/// The group SIGKILL is ownership-guarded (R2-7): the child may have exited
+/// during the grace, and only a live group leader with the recorded
+/// identity is provably ours. The direct-child kill below is unaffected —
+/// the pid cannot be recycled while we hold it unreaped, so the reap never
+/// blocks.
+fn terminate_group(child: &mut Child, expected: &ProcIdentity) -> Option<i32> {
     signal_group(child.id(), "-TERM");
     let grace = Instant::now();
     while grace.elapsed() < Duration::from_secs(5) {
@@ -217,7 +319,9 @@ fn terminate_group(child: &mut Child) -> Option<i32> {
         }
         thread::sleep(Duration::from_millis(20));
     }
-    signal_group(child.id(), "-KILL");
+    if child_owns_group(child.id(), expected) {
+        signal_group(child.id(), "-KILL");
+    }
     let _ = child.kill();
     let _ = child.wait();
     None

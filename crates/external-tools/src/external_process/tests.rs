@@ -194,3 +194,78 @@ fn a_child_ignoring_sigterm_still_returns_bounded_after_the_deadline() {
         "deadline+grace+kill must bound a TERM-ignoring child: {elapsed:?}"
     );
 }
+
+// --- R2-7 ownership guard: pure predicate tests, no processes spawned ---
+
+#[test]
+fn guard_accepts_a_matching_record() {
+    let expected = ProcIdentity {
+        pgrp: 4_711,
+        argv0: "/opt/tools/upscaler".to_owned(),
+        start_ticks: 123_456,
+    };
+    let live = expected.clone();
+    assert!(group_is_child(Some(&live), 4_711, &expected));
+}
+
+#[test]
+fn guard_accepts_an_empty_argv0() {
+    // A zombie (exited, not yet reaped by us) has an empty cmdline; its pid
+    // cannot have been recycled while we hold it, so pgrp + starttime alone
+    // prove ownership.
+    let expected = ProcIdentity {
+        pgrp: 4_711,
+        argv0: "/opt/tools/upscaler".to_owned(),
+        start_ticks: 123_456,
+    };
+    let live = ProcIdentity {
+        pgrp: 4_711,
+        argv0: String::new(),
+        start_ticks: 123_456,
+    };
+    assert!(group_is_child(Some(&live), 4_711, &expected));
+}
+
+#[test]
+fn guard_rejects_a_changed_start_time() {
+    // A recycled pid keeps nothing: even a same-argv same-group owner with a
+    // different scheduler start time must fail the guard.
+    let expected = ProcIdentity {
+        pgrp: 4_711,
+        argv0: "/opt/tools/upscaler".to_owned(),
+        start_ticks: 123_456,
+    };
+    let live = ProcIdentity {
+        pgrp: 4_711,
+        argv0: "/opt/tools/upscaler".to_owned(),
+        start_ticks: 654_321,
+    };
+    assert!(!group_is_child(Some(&live), 4_711, &expected));
+}
+
+#[test]
+fn guard_rejects_a_changed_argv() {
+    let expected = ProcIdentity {
+        pgrp: 4_711,
+        argv0: "/opt/tools/upscaler".to_owned(),
+        start_ticks: 123_456,
+    };
+    let live = ProcIdentity {
+        pgrp: 4_711,
+        argv0: "/usr/bin/other-binary".to_owned(),
+        start_ticks: 123_456,
+    };
+    assert!(!group_is_child(Some(&live), 4_711, &expected));
+}
+
+#[test]
+fn guard_rejects_a_missing_record() {
+    // Fail closed: no procfs record (child already gone, or unparsable)
+    // means the group signal is skipped.
+    let expected = ProcIdentity {
+        pgrp: 4_711,
+        argv0: "/opt/tools/upscaler".to_owned(),
+        start_ticks: 123_456,
+    };
+    assert!(!group_is_child(None, 4_711, &expected));
+}
