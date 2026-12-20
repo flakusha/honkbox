@@ -457,7 +457,7 @@ fn batch_variant_manifests_carry_the_policy_pointer() {
         5,
         None,
         None,
-        Some(&expected),
+        Some(&mut log),
     )
     .expect("batch bundle");
     // Same order as the route: trail file plus bundle-level pointer land
