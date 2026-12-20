@@ -446,3 +446,160 @@ async fn contended_speech_queues_then_extra_request_gets_gpu_slot_busy() {
 
     admission::configure(Duration::ZERO);
 }
+
+/// `POST /v1/transcribe` (stub STT; raw `audio/pcm-s16le` upload, no model
+/// param so the default model passes validation); returns (status, headers,
+/// body text — transcript JSON on 200, the error text on failure).
+async fn transcribe(app: Arc<AppConfig>) -> (StatusCode, HeaderMap, String) {
+    let server = TestServer::start(salvo_app::router(&app)).await;
+    let response = server
+        .request(
+            TestServer::client()
+                .post(server.url("/v1/transcribe?sample_rate=8000"))
+                .header("content-type", "audio/pcm-s16le")
+                .body(vec![0u8, 0]),
+        )
+        .await;
+    let result = (response.status, response.headers.clone(), response.text());
+    server.shutdown().await;
+    result
+}
+
+/// `POST /v1/synthesize` (stub TTS); returns (status, headers, body text —
+/// wav bytes on 200, the error text on 429).
+async fn synthesize(app: Arc<AppConfig>) -> (StatusCode, HeaderMap, String) {
+    let server = TestServer::start(salvo_app::router(&app)).await;
+    let response = server
+        .request(
+            TestServer::client()
+                .post(server.url("/v1/synthesize"))
+                .json(&json!({
+                    "model": "llm:tts-fake.gguf",
+                    "text": "hello"
+                })),
+        )
+        .await;
+    let result = (response.status, response.headers.clone(), response.text());
+    server.shutdown().await;
+    result
+}
+
+/// The native `/v1/transcribe` admission wait is recorded under the real
+/// route label in the shared histogram family (the handler previously
+/// acquired the `llm` slot without recording anything).
+#[allow(clippy::await_holding_lock)] // the lock IS the point: no sibling suite may touch the ledger meanwhile
+#[tokio::test]
+async fn native_transcribe_admission_wait_is_route_labeled() {
+    let _slot = SLOT_LOCK.lock().await;
+    // Lock order (documented on TEST_LEDGER_LOCK): SLOT_LOCK first, then the
+    // ledger lock shared with the idol/admission suites in this binary.
+    let _ledger = admission::TEST_LEDGER_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+
+    let (status, _, body) = transcribe(test_app(Arc::new(StubLlm::default()))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let server =
+        TestServer::start(salvo_app::router(&test_app(Arc::new(StubLlm::default())))).await;
+    let metrics = server.get("/metrics").await;
+    assert_eq!(metrics.status, StatusCode::OK);
+    let body = metrics.text();
+    server.shutdown().await;
+
+    let count_line = "honkbox_audio_admission_wait_seconds_count{route=\"/v1/transcribe\"}";
+    assert!(series_value(&body, count_line) >= 1, "{body}");
+    assert!(
+        !body.contains("honkbox_audio_admission_wait_seconds_count{route=\"other\"}"),
+        "audio waits must never fall into the other bucket: {body}"
+    );
+}
+
+/// The native `/v1/synthesize` admission wait is recorded under the real
+/// route label in the shared histogram family.
+#[allow(clippy::await_holding_lock)] // the lock IS the point: no sibling suite may touch the ledger meanwhile
+#[tokio::test]
+async fn native_synthesize_admission_wait_is_route_labeled() {
+    let _slot = SLOT_LOCK.lock().await;
+    let _ledger = admission::TEST_LEDGER_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+
+    let (status, _, body) = synthesize(test_app(Arc::new(StubLlm::default()))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let server =
+        TestServer::start(salvo_app::router(&test_app(Arc::new(StubLlm::default())))).await;
+    let metrics = server.get("/metrics").await;
+    let body = metrics.text();
+    server.shutdown().await;
+
+    let count_line = "honkbox_audio_admission_wait_seconds_count{route=\"/v1/synthesize\"}";
+    assert!(series_value(&body, count_line) >= 1, "{body}");
+    assert!(
+        !body.contains("honkbox_audio_admission_wait_seconds_count{route=\"other\"}"),
+        "audio waits must never fall into the other bucket: {body}"
+    );
+}
+
+/// Contention: a chat holding the shared `llm` slot makes the native
+/// transcribe request QUEUE and, once granted, record a NON-ZERO admission
+/// wait on the `/v1/transcribe` label (the busy-slot wait path).
+#[allow(clippy::await_holding_lock)] // the lock IS the point: no sibling suite may touch the ledger meanwhile
+#[tokio::test]
+async fn contended_native_transcribe_records_nonzero_wait() {
+    let _slot = SLOT_LOCK.lock().await;
+    let _ledger = admission::TEST_LEDGER_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    admission::configure(Duration::from_secs(10));
+
+    let gate = Arc::new(Gate::new());
+    let _reset = ScopeReset {
+        gate: Arc::clone(&gate),
+    };
+    let llm = Arc::new(ParkOnceLlm {
+        gate: Arc::clone(&gate),
+        parked: AtomicBool::new(false),
+    });
+    let app = test_app(llm.clone());
+
+    // A: chat takes the slot and parks.
+    let first = tokio::spawn(chat(app.clone(), chat_body()));
+    wait_parked(&llm.parked).await;
+
+    // B: transcribe sees the busy slot and queues; sync on the ledger queue
+    // depth, not a sleep.
+    let second = tokio::spawn(transcribe(app.clone()));
+    wait_queued().await;
+
+    // Release A: the queued transcribe acquires the freed slot → 200, and
+    // its grant observed a real wait.
+    gate.open();
+    let (status_b, _, body_b) = tokio::time::timeout(Duration::from_secs(5), second)
+        .await
+        .expect("queued transcribe acquires within the window")
+        .unwrap();
+    assert_eq!(status_b, StatusCode::OK, "{body_b}");
+    let (status_a, _, body_a) = tokio::time::timeout(Duration::from_secs(5), first)
+        .await
+        .expect("first completes")
+        .unwrap();
+    assert_eq!(status_a, StatusCode::OK, "{body_a}");
+
+    let server =
+        TestServer::start(salvo_app::router(&test_app(Arc::new(StubLlm::default())))).await;
+    let metrics = server.get("/metrics").await;
+    let body = metrics.text();
+    server.shutdown().await;
+    let count_line = "honkbox_audio_admission_wait_seconds_count{route=\"/v1/transcribe\"}";
+    assert!(series_value(&body, count_line) >= 1, "{body}");
+    let sum_line = "honkbox_audio_admission_wait_seconds_sum{route=\"/v1/transcribe\"}";
+    assert!(
+        body.lines()
+            .any(|line| line.starts_with(sum_line) && !line.ends_with(" 0.000000000")),
+        "the queued transcribe grant must record a non-zero wait: {body}"
+    );
+
+    admission::configure(Duration::ZERO);
+}

@@ -95,6 +95,22 @@ fn decode_transcribe_audio(
     }
 }
 
+/// Acquire the shared `llm` residency slot for one of this file's native
+/// audio routes, recording the admission wait on that route's label in
+/// `honkbox_audio_admission_wait_seconds` when the lease is granted (the
+/// same timed-acquire shape as `audio_transcriptions`; unknown labels are
+/// ignored by the metric, keeping the series set bounded).
+async fn acquire_llm_admission(
+    route: &str,
+) -> Result<crate::admission::GpuLease, (StatusCode, String)> {
+    let admit_start = std::time::Instant::now();
+    let admitted = crate::admission::acquire(honkbox_residency::ResourceKind::Llm).await;
+    if admitted.is_ok() {
+        crate::metrics::note_audio_admission_wait(route, admit_start.elapsed());
+    }
+    admitted
+}
+
 async fn transcribe(
     config: AppConfig,
     query: AudioTranscribeQuery,
@@ -139,9 +155,10 @@ async fn transcribe(
     // Admission first, registration second: a rejected request never enters
     // the registry and carries no job id. Audio uses the `llm` bucket (see
     // `run_transcription`); one blocking FFI call, never interruptible.
+    let admitted = acquire_llm_admission("/v1/transcribe").await;
     let (lease, job) = admit_then_register(
         crate::jobs_registry::global(),
-        crate::admission::acquire(honkbox_residency::ResourceKind::Llm).await,
+        admitted,
         crate::jobs_registry::JobKind::Transcribe,
         (!worker_req.model.is_empty()).then_some(worker_req.model.clone()),
         false,
@@ -256,9 +273,10 @@ async fn synthesize(
     // Admission first, registration second: a rejected request never enters
     // the registry and carries no job id. Audio uses the `llm` bucket; one
     // blocking FFI call, never interruptible.
+    let admitted = acquire_llm_admission("/v1/synthesize").await;
     let (lease, job) = admit_then_register(
         crate::jobs_registry::global(),
-        crate::admission::acquire(honkbox_residency::ResourceKind::Llm).await,
+        admitted,
         crate::jobs_registry::JobKind::Synthesize,
         (!worker_req.model.is_empty()).then_some(worker_req.model.clone()),
         false,

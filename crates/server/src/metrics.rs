@@ -776,12 +776,14 @@ pub(crate) fn note_model_load_duration(kind: ModelKind, elapsed: Duration) {
 /// Audio routes sharing the `Llm` residency slot
 /// (TASK-audio-residency-contention-policy): the `route` labels of the
 /// `honkbox_audio_admission_wait_seconds` histogram below. Bounded by the
-/// four contending routes — no user data can reach a label.
-pub(crate) const AUDIO_WAIT_ROUTES: [&str; 4] = [
+/// six contending routes — no user data can reach a label.
+pub(crate) const AUDIO_WAIT_ROUTES: [&str; 6] = [
     "/v1/audio/transcriptions",
     "/v1/audio/translations",
     "/v1/audio/diarize",
     "/v1/audio/speech",
+    "/v1/transcribe",
+    "/v1/synthesize",
 ];
 
 /// Per-audio-route admission-wait histograms: time from the start of
@@ -804,7 +806,7 @@ pub(crate) fn note_audio_admission_wait(route: &str, elapsed: Duration) {
 }
 
 /// Render the audio admission-wait histogram: one route-labeled row set
-/// per contending audio route (bounded: four fixed labels).
+/// per contending audio route (bounded: six fixed labels).
 fn push_audio_wait_family(out: &mut String) {
     push_family(
         out,

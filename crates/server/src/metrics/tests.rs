@@ -744,6 +744,52 @@ fn audio_admission_wait_records_by_route() {
     assert!(!body.contains("route=\"/v1/audio/nope\""));
 }
 
+/// The native audio routes (`POST /v1/transcribe`, `POST /v1/synthesize`)
+/// record admission waits exactly like the OpenAI-shaped audio routes: each
+/// granted label gets count/sum/bucket rows, and an unknown label is still
+/// ignored, keeping the series set bounded.
+#[test]
+fn native_audio_admission_wait_records_by_route() {
+    note_audio_admission_wait("/v1/transcribe", Duration::from_millis(4));
+    note_audio_admission_wait("/v1/synthesize", Duration::from_millis(4));
+    note_audio_admission_wait("/v1/audio/still-nope", Duration::from_millis(4));
+    let body = exposition();
+
+    for route in ["/v1/transcribe", "/v1/synthesize"] {
+        let count = format!("honkbox_audio_admission_wait_seconds_count{{route=\"{route}\"}}");
+        assert!(series_value(&body, &count) >= 1, "missing {count}: {body}");
+        let bucket = format!(
+            "honkbox_audio_admission_wait_seconds_bucket{{route=\"{route}\",le=\"0.005\"}}"
+        );
+        assert!(
+            body.contains(&bucket),
+            "4ms observation missing from the le=0.005 bucket for {route}: {body}"
+        );
+        let sum = format!("honkbox_audio_admission_wait_seconds_sum{{route=\"{route}\"}}");
+        assert!(body.contains(&sum), "missing {sum}: {body}");
+    }
+    assert!(!body.contains("route=\"/v1/audio/still-nope\""));
+}
+
+/// The audio admission-wait label vocabulary holds exactly the six
+/// contending audio routes: the four OpenAI-shaped mounts plus the two
+/// native `/v1/transcribe` and `/v1/synthesize` paths, so a renamed or new
+/// audio route cannot silently fall out of (or slip into) the histogram.
+#[test]
+fn audio_wait_route_vocabulary_is_six_contending_routes() {
+    assert_eq!(
+        AUDIO_WAIT_ROUTES,
+        [
+            "/v1/audio/transcriptions",
+            "/v1/audio/translations",
+            "/v1/audio/diarize",
+            "/v1/audio/speech",
+            "/v1/transcribe",
+            "/v1/synthesize",
+        ]
+    );
+}
+
 /// Closed-vocabulary guard (R5-5): every streaming route label must be a
 /// member of `ROUTES`, so the counter grid stays bounded and a renamed or
 /// removed mount cannot silently add a label or strand the const.
