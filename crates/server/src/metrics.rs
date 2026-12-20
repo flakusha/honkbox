@@ -154,6 +154,20 @@ const ROUTES: [&str; 100] = [
     "/v1/docs/{**path}",
 ];
 
+/// Route labels whose response body outlives the handler (R5-5): SSE,
+/// streaming, and WebSocket mounts where the Salvo hoop unwinds at
+/// time-to-first-byte, so a measured duration would only be TTFB. These
+/// routes are counted in `honkbox_requests_total` but deliberately
+/// excluded from the `honkbox_request_duration_seconds` histogram — a
+/// 20-minute SSE feed must not be recorded as a sub-10 ms request. Must
+/// stay a subset of [`ROUTES`]; the unit tests guard that.
+pub(crate) const STREAM_ROUTE_LABELS: [&str; 4] = [
+    "/v1/events",
+    "/v1/chat/stream",
+    "/v1/chat/websocket",
+    "/v1/mesh/reroute",
+];
+
 /// Status codes tracked verbatim; any other code counts under `"other"`.
 const CODES: [&str; 11] = [
     "200", "400", "401", "403", "404", "409", "413", "415", "429", "500", "503",
@@ -659,6 +673,16 @@ pub(crate) fn record_request(route: &'static str, code: u16, elapsed: Duration) 
     REQUESTS[route_slot(route)][code_slot(code)].fetch_add(1, Ordering::Relaxed);
     let nanos = u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX);
     REQUEST_DURATION.observe(nanos);
+}
+
+/// Count one request on a streaming route ([`STREAM_ROUTE_LABELS`]):
+/// route/code counter only, NO duration observation. The Salvo hoop
+/// unwinds at time-to-first-byte on these mounts, so the measured elapsed
+/// time would be TTFB, not response time — the sample would mislead any
+/// latency alerting on the stream families, so it is skipped by design.
+/// Same counter cells as [`record_request`]; no allocation, no lock.
+pub(crate) fn record_request_count(route: &'static str, code: u16) {
+    REQUESTS[route_slot(route)][code_slot(code)].fetch_add(1, Ordering::Relaxed);
 }
 
 /// Count one 429 GPU-slot-busy rejection (call at the rejection site).

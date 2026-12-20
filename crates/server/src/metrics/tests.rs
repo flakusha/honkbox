@@ -742,3 +742,58 @@ fn audio_admission_wait_records_by_route() {
     assert!(body.contains("honkbox_audio_admission_wait_seconds_sum{route=\"/v1/audio/speech\"} "));
     assert!(!body.contains("route=\"/v1/audio/nope\""));
 }
+
+/// Closed-vocabulary guard (R5-5): every streaming route label must be a
+/// member of `ROUTES`, so the counter grid stays bounded and a renamed or
+/// removed mount cannot silently add a label or strand the const.
+#[test]
+fn stream_route_labels_are_within_routes_vocabulary() {
+    for stream_route in STREAM_ROUTE_LABELS {
+        assert!(
+            ROUTES.contains(&stream_route),
+            "STREAM_ROUTE_LABELS entry {stream_route} is not a ROUTES member"
+        );
+    }
+    // The mounts known to stream at HEAD must all be labeled: SSE events,
+    // the streamed chat response, the WS chat upgrade, and the mesh SSE
+    // reroute proxy.
+    for expected in [
+        "/v1/events",
+        "/v1/chat/stream",
+        "/v1/chat/websocket",
+        "/v1/mesh/reroute",
+    ] {
+        assert!(
+            STREAM_ROUTE_LABELS.contains(&expected),
+            "streaming mount {expected} missing from STREAM_ROUTE_LABELS"
+        );
+    }
+}
+
+/// `record_request_count` bumps exactly the counter/status cell
+/// `record_request` bumps (one increment per call on the same cell) while
+/// leaving the duration histogram sample count untouched. Parallel tests
+/// share the process-wide statics, so the duration delta is the only
+/// ordering-sensitive equality here; run with `--test-threads=1` if it
+/// ever flakes.
+#[test]
+fn record_request_count_skips_duration_histogram() {
+    let route = "/v1/chat/stream";
+    let code = 200u16;
+    let label = format!("honkbox_requests_total{{route=\"{route}\",code=\"{code}\"}}");
+
+    let counter_before = series_value(&exposition(), &label);
+    let duration_before = series_value(&exposition(), "honkbox_request_duration_seconds_count");
+
+    record_request_count(route, code);
+    record_request_count(route, code);
+
+    let counter_after = series_value(&exposition(), &label);
+    let duration_after = series_value(&exposition(), "honkbox_request_duration_seconds_count");
+
+    // Same cell semantics as `record_request`: exactly +2 for +2 calls.
+    assert_eq!(counter_after - counter_before, 2);
+    // And zero duration samples for the same observations (the whole
+    // point: TTFB-only elapsed must not reach the histogram).
+    assert_eq!(duration_after, duration_before);
+}

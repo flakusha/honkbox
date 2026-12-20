@@ -99,11 +99,14 @@ impl Handler for TrackMetrics {
                 crate::admission::retry_after_header_value(),
             );
         }
-        crate::metrics::record_request(
-            route,
-            res.status_code.unwrap_or(StatusCode::OK).as_u16(),
-            started.elapsed(),
-        );
+        let code = res.status_code.unwrap_or(StatusCode::OK).as_u16();
+        if crate::metrics::STREAM_ROUTE_LABELS.contains(&route) {
+            // Streaming bodies outlive the hoop: elapsed is TTFB only, so
+            // skip the duration histogram (see `STREAM_ROUTE_LABELS`).
+            crate::metrics::record_request_count(route, code);
+        } else {
+            crate::metrics::record_request(route, code, started.elapsed());
+        }
     }
 }
 
