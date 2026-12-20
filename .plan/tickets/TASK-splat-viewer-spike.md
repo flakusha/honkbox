@@ -80,3 +80,43 @@ Committed on `lane/wave15-2026-12-19` as `bb6474e0`, then rebased onto master `c
 - `bunx oxlint --max-warnings=0` on the six touched TS files: EXIT 0.
 
 Still Owed (unchanged): browser/WebGL check against the fixture, SPZ decode, pre-trained scene load, and the ticket's full `bun run check`. Status stays `in-progress`.
+
+## Remaining items (2026-12-20)
+
+No product code changed in this pass: the two open format/asset items are
+blocked, and the browser check was performed. Status stays `in-progress`
+because loading a PRE-TRAINED scene is still unproven.
+
+- SPZ decode: BLOCKED, no decoder exists in the repo.
+  `crates/server/src/model_formats/splat_spz.rs` only validates the 32-byte
+  NGSP v4 header (no decode, by policy: the `nianticlabs/spz` licence is
+  unresolved). SPZ v4 payloads are zstd-compressed (the repo's own comment in
+  `crates/server/src/model_formats/common.rs`: `MIN_ZSTD_SPZ_HEADER_VERSION ==
+  4`), and headless Chrome reports `new DecompressionStream("zstd")`
+  unsupported (probed: `data-zstd="unsupported"`; only gzip/deflate are
+  native). Decoding would need a zstd implementation, i.e. a NEW npm
+  dependency, so the item is stopped per the lane rule (no dependencies
+  added). The web UI keeps refusing `NGSP` with an explicit unsupported
+  error.
+- Real pre-trained scene: BLOCKED by missing asset. No `.ply`/`.spz`/`.splat`
+  (or `.glb`) file exists in the worktree or in the data dir
+  (`$HONKBOX_DATA_DIR` unset; `~/.local/share/honkbox` holds only `bin`/`lib`).
+  Nothing was downloaded from the network.
+- Browser/WebGL check: PERFORMED with `/usr/bin/google-chrome-stable`
+  (`--headless=new --enable-unsafe-swiftshader --use-angle=swiftshader`)
+  against `vite packages/web-ui --port 5199`. The playground route
+  (`http://localhost:5199/#playground`) rendered (fallback "catalog
+  unavailable" with no backend) with no page JS errors. A scratch page
+  importing `mountSplatViewer` + `SPLAT_FIXTURE` reported
+  `canvas=true webgl=true status="splat scene — 24 points (read-only)"`: the
+  synthetic 24-point fixture really mounts and draws under WebGL in a real
+  browser (software rasterisation). This proves the FIXTURE renders, not a
+  pre-trained scene.
+- Orbit/zoom pointer and wheel events were not exercised in the browser (no
+  input automation without a new dependency); they remain unit-tested only.
+- Re-ran scoped gates in the worktree: `bun test --isolate
+  packages/web-ui/src/splat-viewer.test.ts packages/web-ui/src/playground.test.ts`
+  EXIT 0 (35 pass / 0 fail); `bun run typecheck` EXIT 0; `bunx dprint check`
+  on the four TS files EXIT 0; `bunx oxlint --max-warnings=0` on the four TS
+  files EXIT 0.
+- Still not run: the ticket's full `bun run check`.

@@ -236,3 +236,17 @@ Committed on `lane/wave15-2026-12-19` as `430828f3` (follow-up `f0158c52`), reba
 - `cargo fmt --all -- --check`: EXIT 0. `bun run plan:index:validate`: EXIT 0. `bun run docs:check`: EXIT 0.
 
 Still Owed: `cargo test -p honkbox-sd-core`, `--test edits`, `--test image_ops`, `--test audio`, `--test job_content`, `bun run codegen:check`, `bun run check`. ZIP determinism remains unclaimed: the policy trail files carry the job ULID and wall time. Status stays `in-progress`.
+
+## Media slice gates (2026-12-20)
+
+Worktree `tree/lane-wave15-2026-12-19`, branch `lane/wave15-2026-12-19`, tip `1fdd988b` (rebased on master `c240d29d`). `CARGO_TARGET_DIR=/tmp/honkbox/cargo`, `--locked`.
+
+- `cargo test --locked -p honkbox-sd-core`: EXIT 0, 74 passed / 2 ignored (4 suites).
+- `cargo test --locked -p honkbox-server --test edits --test image_ops --test audio --test job_content`: EXIT 0, 2820 passed / 4 ignored. Per target (each also EXIT 0): `edits` 718 passed / 1 ignored; `image_ops` 710 passed / 1 ignored; `audio` 700 passed / 1 ignored; `job_content` 692 passed / 1 ignored. Combined and per-target runs agree exactly.
+- `bun run codegen:check`: EXIT 1. The `honkbox-api-types` Rust tests pass (61 passed) and the OpenAPI/ash-shader checks pass ("openapi covers all 100 mounted routes", "ash shaders align: 29 sources, 29 includes"), but the final `git diff --exit-code -- packages/web-ui/src/gen/` fails on `packages/web-ui/src/gen/openapi.json`: the regenerated document gains the `DownloadRequest.profile` property (description "Named curated bootstrap profile ..."). That field is the sibling downloads/bootstrap change in `crates/api-types`, not this slice; `packages/web-ui/src/gen/api-types.ts` itself is unchanged after regeneration and dprint. Nothing was committed or restored.
+
+### ZIP determinism finding (code-read)
+
+The bundle ZIP writer is byte-deterministic for identical bundle file contents: `build_zip` in `crates/server/src/routes/job_content.rs:400-461` sorts entries by name (`:438`), and `zip_options` (`:327-334`) pins deflate level 6, `zip::DateTime::default()` (no wall clock), `0o644`, and no ZIP64. The existing test `zip_bytes_are_deterministic_across_runs` (`crates/server/tests/job_content.rs:181`) proves identical file contents, creation order and mtimes produce identical ZIP bytes. The whole-archive bytes are NOT reproducible across identical logical requests because the flat snapshot includes `policy-decisions.jsonl` and `policy-decisions.pointer.json`, whose records embed the job ULID (`job_id`, `crates/server/src/jobs/policy_decisions.rs:33`) and wall time (`wall_time_ms`, `:61`). `manifest.json` bytes remain deterministic (canonical serialization, `BTreeMap` params). Making the archive deterministic would require normalizing or dropping that audit trail, which would falsify the audit record; `policy_decisions.rs` and the ZIP route are outside this slice's owned files, so the finding is recorded rather than changed.
+
+Remaining Owed: `bun run check` (not run in this slice), and `bun run codegen:check` is red only on the sibling `DownloadRequest.profile` OpenAPI drift above. Status stays `in-progress`.

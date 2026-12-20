@@ -190,3 +190,44 @@ Committed on `lane/wave15-2026-12-19` as `91b312f5` (follow-up `4e24a412`), reba
 - `cargo fmt --all -- --check`: EXIT 0. `bun run plan:index:validate`: EXIT 0. `bun run docs:check`: EXIT 0.
 
 Still Owed: `gltf-transform inspect/validate` and `godot --headless --import` (external binaries not available), `bun run check`, and the full `cargo test --locked -p honkbox-server`. Status stays `in-progress`.
+
+## Wave-15 verification (2026-12-20)
+
+Worktree `tree/lane-wave15-2026-12-19`, shared target dir `/tmp/honkbox/cargo`.
+External binaries: `godot` PRESENT (`/usr/bin/godot`, 4.8.stable.gentoo);
+`gltf-transform` ABSENT.
+
+- `cargo test --locked -p honkbox-server --bin honkbox engine_bundle`: EXIT 0,
+  7 passed / 1 ignored / 767 filtered out.
+- `cargo test --locked -p honkbox-server --test engine_bundle_verify`: EXIT 0,
+  17 passed / 2 ignored.
+- `live_godot_headless_import` (opt-in `#[ignore]`, run with `--ignored
+  --exact`): EXIT 0, 1 passed / 18 filtered out. The real `godot --headless
+  --path <proj> --import` over the synthetic Godot-profile bundle succeeded
+  (Godot 4.8.stable.gentoo).
+- `cargo test --locked -p honkbox-server` (full crate): EXIT 101. Two
+  nondeterministic failures, both `crates/server/tests/scene_spec_admission.rs:230`
+  (`assert_no_jobs`: `GET /v1/jobs` returned one entry, expected none) in
+  `a_parenting_cycle_is_a_named_400` and
+  `a_non_finite_transform_is_a_named_400`. Rerunning that binary alone: EXIT
+  0, 694 passed / 1 ignored. The binary compiles `jobs`/`jobs_registry` in via
+  `#[path]`, so the assertion races other parallel tests on one shared
+  registry; nothing in this slice (`engine_bundle.rs`, the verify test,
+  `jobs_3d.rs`) registers a job. Attributed as pre-existing/nondeterministic,
+  not slice-caused.
+- `cargo test --locked -p honkbox-api-types`: EXIT 0, 61 passed / 0 failed.
+
+BLOCKED:
+
+- `gltf-transform inspect/validate <bundle.glb>`: binary absent
+  (`command -v` empty), so the opt-in test would skip. Nothing installed or
+  downloaded.
+- Later cargo runs hit `rustc-LLVM ERROR: IO failure on output stream: No
+  space left on device`; `df -h /tmp` = 85G used / 0 available (zram). Stopped
+  per assignment, deleted nothing. Before that, one stale-artifact symptom:
+  the server bin could not see the new manifest fields until `touch
+  crates/api-types/src/api/jobs_3d.rs` forced a rebuild (file content
+  unchanged).
+
+Still owed: `gltf-transform inspect/validate`, `bun run check`. Status stays
+`in-progress`.
