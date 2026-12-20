@@ -206,6 +206,21 @@ async fn mesh_reroute_endpoint(req: &mut Request, depot: &mut Depot, res: &mut R
     .await;
 }
 
+/// GET /mesh/v1/models: read-only inbound provider manifest derived from the
+/// live catalog and the capability document (advisory snapshot, never a
+/// reservation or scheduling hint).
+#[salvo::handler]
+#[allow(clippy::unused_async_trait_impl)] // the manifest handler does no async work
+async fn mesh_models_endpoint(_req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    let config = config(depot);
+    let capabilities = crate::routes::capabilities::capabilities_document(&config);
+    res.render(Json(crate::routes::mesh::provider_manifest(
+        &config.catalog_snapshot(),
+        &capabilities.queue.kinds,
+        crate::routes::capabilities::ADMITTING_ROUTES,
+    )));
+}
+
 /// Route table; Salvo keeps `{param}` paths verbatim.
 pub fn router() -> Router {
     let mesh_state = Arc::new(
@@ -241,4 +256,5 @@ pub fn router() -> Router {
                 .hoop(affix_state::inject(mesh_state))
                 .post(mesh_reroute_endpoint),
         )
+        .push(Router::with_path("/mesh/v1/models").get(mesh_models_endpoint))
 }

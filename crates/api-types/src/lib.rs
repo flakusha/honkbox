@@ -28,6 +28,11 @@ mod capabilities;
 
 pub use capabilities::*;
 
+#[path = "api/mesh_manifest.rs"]
+mod mesh_manifest;
+
+pub use mesh_manifest::*;
+
 #[path = "api/commands.rs"]
 mod commands;
 

@@ -5553,6 +5553,46 @@ export type MeshExternalCapability = {
    */
   stale: boolean;
 };
+
+export type MeshProviderManifest = {
+  /**
+   * [`MESH_PROVIDER_MANIFEST_SCHEMA`].
+   */
+  schema: string;
+  /**
+   * Models in the catalog snapshot, sorted by id.
+   */
+  models: Array<MeshProviderModel>;
+  /**
+   * Admission kinds with an admitting route, in the capabilities
+   * document's order; reserved kinds (capacity without a route) are
+   * omitted.
+   */
+  admitting_routes: Array<MeshAdmittingRoute>;
+};
+
+export type MeshProviderModel = {
+  /**
+   * Served model id (operator alias when configured, else registry slug).
+   */
+  id: string;
+  /**
+   * Modality of the entry.
+   */
+  kind: ModelKind;
+};
+
+export type MeshAdmittingRoute = {
+  /**
+   * Admission kind label (`llm`, `sd`, ...), the same label the
+   * `/v1/capabilities` queue rows use.
+   */
+  kind: string;
+  /**
+   * Path that admits a job of this kind.
+   */
+  path: string;
+};
 export type SignedUrlCapability = {
   /**
    * `true` when signed URLs are enabled.

@@ -399,7 +399,7 @@ const EXPECTED_FAMILIES: [&str; 30] = [
 
 /// Independent copy of the closed route vocabulary: drift in `ROUTES` must
 /// fail this golden, not silently update it.
-const EXPECTED_ROUTES: [&str; 100] = [
+const EXPECTED_ROUTES: [&str; 101] = [
     "/health",
     "/api/version",
     "/v1/openapi.json",
@@ -454,6 +454,7 @@ const EXPECTED_ROUTES: [&str; 100] = [
     "/v1/model-catalog/search",
     "/v1/model-catalog/{source}/{**id}",
     "/v1/mesh/reroute",
+    "/mesh/v1/models",
     // generation
     "/v1/rerank",
     "/v1/rerank/",

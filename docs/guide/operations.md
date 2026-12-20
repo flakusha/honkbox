@@ -99,6 +99,20 @@ Never point two of them at one bind address. Router mode stays an explicit
 non-goal — a second GPU/VRAM scheduler next to honkbox's swap ledger and
 residency lease is two schedulers for one device.
 
+### Mesh provider manifest
+
+`GET /mesh/v1/models` is a read-only manifest of what this instance can
+serve: catalog model ids and kinds, plus the admission kinds that have an
+admitting route. It sits behind the same auth middleware as `/v1/*`, and is
+derived per request from the model registry and `/v1/capabilities`. It is an
+observational snapshot - not a reservation, lease, or scheduling hint - and
+may lag a model load/unload; admission stays authoritative.
+
+The supported federation shape is a gateway/router in front of honkbox's
+`/v1/*`: an operator-managed sidecar handles peer auth, discovery, and traffic
+shaping. honkbox stays a local-first single binary and never schedules,
+discovers, or mutates peers in-process.
+
 ## ComfyUI management and reads
 
 `POST /v1/apps/comfyui/start` explicitly starts the declared managed `comfyui`

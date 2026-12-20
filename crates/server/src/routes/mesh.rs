@@ -20,6 +20,10 @@ use crate::config::mesh::{
     MESH_SCOPE_HEADER, MESH_TARGET_HEADER, MeshConfig, MeshError, MeshMetricKind, MeshProxy,
     RerouteHints, model_group, parse_name_list, parse_scope, record_mesh_metric, select_upstreams,
 };
+use honkbox_api_types::{
+    MESH_PROVIDER_MANIFEST_SCHEMA, MeshAdmittingRoute, MeshProviderManifest, MeshProviderModel,
+    ModelCatalog, QueueKindCapacity,
+};
 
 /// Route path of the mesh reroute handler. The Salvo mount spells the
 /// literal so the `OpenAPI` coverage gate can see it; integration tests use
@@ -147,6 +151,51 @@ fn fail(err: MeshError) -> Response {
         _ => {}
     }
     error_response(err)
+}
+
+/// Derive the read-only inbound provider manifest: catalog ids/kinds plus the
+/// admission kinds that already have an admitting route. Observation only -
+/// no reservation, scheduling, or peer mutation, and the snapshot may lag the
+/// live load/unload state.
+#[utoipa::path(
+    get,
+    path = "/mesh/v1/models",
+    responses((status = 200, description = "Read-only provider manifest (advisory snapshot, not a reservation)", body = MeshProviderManifest)),
+    tag = "mesh"
+)]
+pub(crate) fn provider_manifest(
+    catalog: &ModelCatalog,
+    queue_kinds: &[QueueKindCapacity],
+    admitting_routes: &[(&str, &str)],
+) -> MeshProviderManifest {
+    let mut models: Vec<MeshProviderModel> = catalog
+        .data
+        .iter()
+        .map(|entry| MeshProviderModel {
+            id: entry.id.clone(),
+            kind: entry.kind,
+        })
+        .collect();
+    models.sort_unstable_by(|a, b| a.id.cmp(&b.id));
+    models.dedup();
+    let admitting_routes = queue_kinds
+        .iter()
+        .filter(|row| !row.reserved)
+        .filter_map(|row| {
+            admitting_routes
+                .iter()
+                .find(|(kind, _)| *kind == row.kind.as_str())
+                .map(|(kind, path)| MeshAdmittingRoute {
+                    kind: (*kind).to_owned(),
+                    path: (*path).to_owned(),
+                })
+        })
+        .collect();
+    MeshProviderManifest {
+        schema: MESH_PROVIDER_MANIFEST_SCHEMA.to_owned(),
+        models,
+        admitting_routes,
+    }
 }
 
 /// `POST /v1/mesh/reroute` — one chat turn, bounded scope-aware fallback.

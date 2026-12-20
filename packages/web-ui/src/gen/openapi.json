@@ -233,6 +233,27 @@
         }
       }
     },
+    "/mesh/v1/models": {
+      "get": {
+        "tags": [
+          "mesh"
+        ],
+        "summary": "Derive the read-only inbound provider manifest: catalog ids/kinds plus the\nadmission kinds that already have an admitting route. Observation only -\nno reservation, scheduling, or peer mutation, and the snapshot may lag the\nlive load/unload state.",
+        "operationId": "provider_manifest",
+        "responses": {
+          "200": {
+            "description": "Read-only provider manifest (advisory snapshot, not a reservation)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MeshProviderManifest"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/metrics": {
       "get": {
         "tags": [],
@@ -11556,6 +11577,24 @@
           }
         }
       },
+      "MeshAdmittingRoute": {
+        "type": "object",
+        "description": "One live admission route: the kind it admits and the path that admits it.",
+        "required": [
+          "kind",
+          "path"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "description": "Admission kind label (`llm`, `sd`, ...), the same label the\n`/v1/capabilities` queue rows use."
+          },
+          "path": {
+            "type": "string",
+            "description": "Path that admits a job of this kind."
+          }
+        }
+      },
       "MeshExternalCapability": {
         "type": "object",
         "description": "External mesh capability (`Capabilities::mesh`): the external mesh\ngenerators/upstreams this server knows about.",
@@ -11594,6 +11633,53 @@
             "type": "integer",
             "description": "Number of reachable upstreams.",
             "minimum": 0
+          }
+        }
+      },
+      "MeshProviderManifest": {
+        "type": "object",
+        "description": "The provider manifest document served by `GET /mesh/v1/models`.",
+        "required": [
+          "schema",
+          "models",
+          "admitting_routes"
+        ],
+        "properties": {
+          "admitting_routes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MeshAdmittingRoute"
+            },
+            "description": "Admission kinds with an admitting route, in the capabilities\ndocument's order; reserved kinds (capacity without a route) are\nomitted."
+          },
+          "models": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MeshProviderModel"
+            },
+            "description": "Models in the catalog snapshot, sorted by id."
+          },
+          "schema": {
+            "type": "string",
+            "description": "[`MESH_PROVIDER_MANIFEST_SCHEMA`]."
+          }
+        }
+      },
+      "MeshProviderModel": {
+        "type": "object",
+        "description": "One advertised model: id and kind only. Paths, sizes, and provenance stay\nout of the document.",
+        "required": [
+          "id",
+          "kind"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Served model id (operator alias when configured, else registry slug)."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ModelKind",
+            "description": "Modality of the entry."
           }
         }
       },

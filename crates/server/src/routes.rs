@@ -183,7 +183,9 @@ pub(super) mod mesh;
 #[allow(unused_imports)] // main.rs installs the operator config at startup
 pub(crate) use self::mesh::install_mesh_config;
 #[allow(unused_imports)] // the OpenApi derive references the generated path symbol
-use self::mesh::{__path_post_mesh_reroute, post_mesh_reroute};
+use self::mesh::{
+    __path_post_mesh_reroute, __path_provider_manifest, post_mesh_reroute, provider_manifest,
+};
 
 #[path = "routes/shader_validate.rs"]
 pub(super) mod shader_validate;
