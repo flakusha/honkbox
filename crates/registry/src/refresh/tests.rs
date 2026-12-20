@@ -212,6 +212,84 @@ fn same_digest_resolves_once_across_slugs() {
 }
 
 #[test]
+fn known_digest_repeat_is_filled_without_a_rewrite_of_complete_records() {
+    let fake = Fake::always(found("owner/model"));
+    let mut complete = record("llm:complete", Some(DIGEST), IdentityStatus::Unknown);
+    complete.repo_id = Some("owner/model".to_owned());
+    let fresh = record("llm:fresh", Some(DIGEST), IdentityStatus::Unknown);
+    let fresh2 = record("llm:fresh2", Some(DIGEST), IdentityStatus::Unknown);
+    // Order matters: the known map seeds only on a real `Updated` lookup,
+    // so a fresh record must resolve first; the second fresh repeat is
+    // then filled from the batch-known answer without a second call, and
+    // the locally complete record stays untouched (SameKnownArtifact).
+    let (updated, report) = refresh_provenance(
+        &[fresh, fresh2, complete.clone()],
+        &fake,
+        &RefreshOptions::default(),
+    );
+    assert_eq!(report.slugs[0].outcome, RefreshOutcome::Updated);
+    assert_eq!(report.slugs[1].outcome, RefreshOutcome::SkippedKnown);
+    assert_eq!(updated[1].repo_id.as_deref(), Some("owner/model"));
+    assert_eq!(updated[1].provider, "hf");
+    assert_eq!(updated[1].source_path.as_deref(), Some("model.gguf"));
+    assert_eq!(
+        updated[1].evidence,
+        [super::REMOTE_HASH_LOOKUP.to_owned()],
+        "batch-known answer fills the same evidence token"
+    );
+    assert_eq!(report.slugs[2].outcome, RefreshOutcome::SameKnownArtifact);
+    assert_eq!(updated[2].evidence, [] as [std::string::String; 0]);
+    assert_eq!(fake.call_count(), 1, "no second provider call");
+    assert_eq!(updated[1].declared_name, complete.declared_name);
+}
+
+#[test]
+fn digest_with_no_stored_source_stays_unfilled() {
+    let fake = Fake::always(LookupOutcome::NotFound);
+    let records = ["llm:a", "llm:b"]
+        .iter()
+        .map(|slug| record(slug, Some(DIGEST), IdentityStatus::Unknown))
+        .collect::<Vec<_>>();
+    let (updated, report) = refresh_provenance(&records, &fake, &RefreshOptions::default());
+    assert_eq!(report.slugs[0].outcome, RefreshOutcome::NoMatch);
+    assert_eq!(report.slugs[1].outcome, RefreshOutcome::NoMatch);
+    for record in &updated {
+        assert_eq!(record.repo_id, None);
+        assert_eq!(record.evidence, [] as [std::string::String; 0]);
+    }
+    assert_eq!(
+        fake.call_count(),
+        2,
+        "a NotFound answer is never stored, so both rows are looked up"
+    );
+}
+
+#[test]
+fn placeholder_source_is_never_merged_from_the_known_map() {
+    let empty_repo = LookupOutcome::Found(IdentifiedSource {
+        provider: "hf".to_owned(),
+        repo_id: String::new(),
+        revision: None,
+        source_path: Some("model.gguf".to_owned()),
+        license: None,
+    });
+    let fake = Fake::always(empty_repo);
+    let records = ["llm:a", "llm:b"]
+        .iter()
+        .map(|slug| record(slug, Some(DIGEST), IdentityStatus::Unknown))
+        .collect::<Vec<_>>();
+    let (updated, report) = refresh_provenance(&records, &fake, &RefreshOptions::default());
+    assert_eq!(report.slugs[0].outcome, RefreshOutcome::Updated);
+    assert_eq!(
+        report.slugs[1].outcome,
+        RefreshOutcome::Updated,
+        "empty source never seeds the known map; the repeat resolves directly"
+    );
+    assert_eq!(fake.call_count(), 2);
+    assert_eq!(updated[0].repo_id.as_deref(), Some(""));
+}
+
+#[test]
 fn established_local_identity_is_never_overwritten() {
     let mut agree = record("llm:agree", Some(DIGEST), IdentityStatus::Unknown);
     agree.repo_id = Some("owner/model".to_owned());

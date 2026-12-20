@@ -233,20 +233,27 @@ pub fn refresh_provenance(
     let mut looked_up = 0usize;
     let mut consecutive_failures = 0usize;
     let mut aborted = false;
-    // Digest -> repo identity already resolved in this batch: identity
-    // reconciliation dedupes repeats without a second provider call.
-    let mut known: BTreeMap<String, String> = BTreeMap::new();
+    // Digest -> provider source already resolved in this batch: identity
+    // reconciliation dedupes repeats without a second provider call, and
+    // repeats without local identity are filled from the stored answer.
+    let mut known: BTreeMap<String, IdentifiedSource> = BTreeMap::new();
     for (index, record) in updated.iter_mut().enumerate() {
-        let outcome = if let Some(repo) = record
+        let outcome = if let Some(source) = record
             .file_sha256
             .as_deref()
             .and_then(|d| known.get(d).cloned())
         {
-            if record.repo_id.as_deref() == Some(repo.as_str()) {
+            if record.repo_id.as_deref() == Some(source.repo_id.as_str()) {
                 RefreshOutcome::SameKnownArtifact
             } else if record.repo_id.is_some() {
                 RefreshOutcome::LocalConflictKept
             } else {
+                // No repeated lookup happened, but the batch already holds
+                // the provider answer for this exact digest: fill the
+                // record's remote fields exactly as a direct `Found` would
+                // have. `SkippedKnown` means "no repeated lookup, identity
+                // filled from the batch-known answer".
+                merge_found(record, &source);
                 RefreshOutcome::SkippedKnown
             }
         } else if record.file_sha256.is_none() {
@@ -264,9 +271,10 @@ pub fn refresh_provenance(
                 LookupOutcome::Found(source) => {
                     let outcome = merge_found(record, &source);
                     if outcome == RefreshOutcome::Updated
+                        && !source.repo_id.is_empty()
                         && let Some(digest) = record.file_sha256.clone()
                     {
-                        known.insert(digest, source.repo_id.clone());
+                        known.insert(digest, source);
                     }
                     outcome
                 }
