@@ -42,3 +42,10 @@ written, UNVERIFIED (no build/test by operator order).
 - Added `TtsBackend::AudioCpp` in `crates/server/src/backends.rs` and `--tts-audiocpp-family` wiring in `crates/server/src/main.rs`.
 - Finalization commands: `cargo test --locked -p honkbox-audio-worker`, `cargo test --locked -p honkbox-server`, `bun run test:server`, `bun run codegen:check`.
 - Known risks: uncompiled/unrun under no-cargo operator order; `audio_cpp` crate's `Request::with_text` / `opts::VOICE` / `response.audio` field names should be verified against the vendored `audio-cpp` 0.9.0 crate when compiling with `--features audio-cpp`.
+
+## Verified (wave23-research-writeback, 2026-12-20 — base master d816e633)
+
+Research-map pointers only (`.tmp/intercom/RESEARCH-audio-inference-integration-2026-12-20.md`), not gate results — a map, not a measurement; nothing was run for this appendix.
+- Per-call session evidence (map §2.5, map line 70): audio.cpp TTS creates a new offline CPU session per call, hardcoded `Backend::Cpu, 0, 4, None` (`audiocpp_tts.rs:140-143`).
+- Smallest evidence-producing next slice (map §4, map lines 95-100): record stage timings on existing TTS paths and measure audio.cpp session-creation cost before any reuse; do not touch speculative/diffusion/NFE work without a new runtime (map lines 97-100).
+- Wave23 lane C2 is implementing an audio.cpp session thread-count knob; its ticket is `TASK-audiocpp-session-thread-knob` (epic-audio-streaming).

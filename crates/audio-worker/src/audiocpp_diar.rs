@@ -283,7 +283,14 @@ mod compiled {
             .lock()
             .map_err(|e| DiarizationError::Inference(format!("model mutex poisoned: {e}")))?;
         let session = model
-            .create_task_session(TaskKind::Diar, RunMode::Offline, Backend::Cpu, 0, 4, None)
+            .create_task_session(
+                TaskKind::Diar,
+                RunMode::Offline,
+                Backend::Cpu,
+                0,
+                crate::audiocpp::audiocpp_session_threads(),
+                None,
+            )
             .map_err(|e| DiarizationError::Inference(format!("session create failed: {e}")))?;
         let result = session
             .run_offline(Request::diar(wav))

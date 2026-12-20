@@ -385,6 +385,86 @@ struct StreamWindow {
     end_ms: u32,
 }
 
+/// How one `?stream=true` run ended. Observability only — never serialized
+/// onto the wire, so SSE frames stay byte-identical.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StreamExitReason {
+    Completed,
+    Cancelled,
+    Deadline,
+    ClientDisconnected,
+    TranscribeError,
+}
+
+/// Classifies the between-windows break: the cancel token and the deadline
+/// share one `break`, but they are distinct outcomes for callers debugging
+/// truncated streams.
+fn stream_exit_on_break(cancelled: bool) -> StreamExitReason {
+    if cancelled {
+        StreamExitReason::Cancelled
+    } else {
+        StreamExitReason::Deadline
+    }
+}
+
+/// Whether the plan came from speech-aligned VAD windows or the fixed-size
+/// fallback (VAD off, unconfigured, unloadable, or silent). The `Vad` arm
+/// exists only with the feature, mirroring `vad_windows`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StreamWindowSource {
+    #[cfg(feature = "audio-vad")]
+    Vad,
+    Fixed,
+}
+
+/// Pure, model-free summary of one stream's window plan: how many windows
+/// the chunker produced, how many the frame ceiling allows through, the
+/// per-window length, and the chunker source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct StreamWindowPlan {
+    windows_planned: usize,
+    windows_allowed: usize,
+    window_ms: u32,
+    source: StreamWindowSource,
+}
+
+impl StreamWindowPlan {
+    fn from_planned(planned: usize, source: StreamWindowSource) -> Self {
+        Self {
+            windows_planned: planned,
+            windows_allowed: planned.min(STREAM_MAX_FRAMES),
+            window_ms: STREAM_WINDOW_MS,
+            source,
+        }
+    }
+
+    /// Fixed-fallback plan for `pcm_len` samples at `rate`; identical to
+    /// what the handler executes when VAD is off or falls back. Test-only
+    /// because the handler plans from the actual chunker result.
+    #[cfg(test)]
+    fn fixed(pcm_len: usize, rate: u32) -> Self {
+        Self::from_planned(
+            fixed_windows(pcm_len, rate, STREAM_WINDOW_MS).len(),
+            StreamWindowSource::Fixed,
+        )
+    }
+}
+
+/// One structured event per stream run, at whichever exit it took. Counted
+/// windows are those the loop entered: a transcribe error still counts its
+/// window (the attempt ran and emitted the error frame), a disconnect does
+/// not (its frame never reached the channel).
+fn note_stream_exit(plan: &StreamWindowPlan, executed: usize, reason: StreamExitReason) {
+    tracing::info!(
+        exit_reason = ?reason,
+        windows_planned = plan.windows_planned,
+        windows_executed = executed,
+        window_ms = plan.window_ms,
+        window_source = ?plan.source,
+        "stt stream finished"
+    );
+}
+
 fn ms_to_samples(ms: u32, rate: u32) -> usize {
     usize::try_from(u64::from(ms) * u64::from(rate) / 1000).unwrap_or(usize::MAX)
 }
@@ -440,14 +520,17 @@ fn vad_windows(pcm: &[i16], rate: u32) -> Option<Vec<StreamWindow>> {
     (!windows.is_empty()).then_some(windows)
 }
 
-fn stream_windows(pcm: &[i16], rate: u32) -> Vec<StreamWindow> {
+/// Windows for one stream plus the chunker that produced them, so the run
+/// can report VAD-aligned vs fixed-fallback honestly.
+fn stream_windows(pcm: &[i16], rate: u32) -> (Vec<StreamWindow>, StreamWindowSource) {
     #[cfg(feature = "audio-vad")]
-    {
-        if let Some(windows) = vad_windows(pcm, rate) {
-            return windows;
-        }
+    if let Some(windows) = vad_windows(pcm, rate) {
+        return (windows, StreamWindowSource::Vad);
     }
-    fixed_windows(pcm.len(), rate, STREAM_WINDOW_MS)
+    (
+        fixed_windows(pcm.len(), rate, STREAM_WINDOW_MS),
+        StreamWindowSource::Fixed,
+    )
 }
 
 /// `?stream=true` mode of `/v1/audio/transcriptions`: ordered SSE partial
@@ -523,7 +606,10 @@ pub(super) async fn post_audio_transcriptions_stream(
     let admit_start = std::time::Instant::now();
     let admitted = crate::admission::acquire(honkbox_residency::ResourceKind::Llm).await;
     if admitted.is_ok() {
-        crate::metrics::note_audio_admission_wait("/v1/audio/diarize", admit_start.elapsed());
+        crate::metrics::note_audio_admission_wait(
+            "/v1/audio/transcriptions",
+            admit_start.elapsed(),
+        );
     }
     let (lease, job) = match admit_then_register(
         crate::jobs_registry::global(),
@@ -552,13 +638,18 @@ pub(super) async fn post_audio_transcriptions_stream(
         let _job = job;
         let _lease = lease;
         let deadline = Instant::now() + STREAM_DEADLINE;
-        let windows = stream_windows(&pcm, sample_rate);
-        let total = windows.len().min(STREAM_MAX_FRAMES);
+        let (windows, window_source) = stream_windows(&pcm, sample_rate);
+        let plan = StreamWindowPlan::from_planned(windows.len(), window_source);
+        let total = plan.windows_allowed;
+        let mut exit = StreamExitReason::Completed;
+        let mut executed = total;
         let mut seq = 0u32;
         let mut last_ms = samples_to_ms(pcm.len(), sample_rate);
         let mut sent_final = false;
         for (idx, window) in windows.into_iter().take(total).enumerate() {
+            executed = idx;
             if cancel.is_cancelled() || Instant::now() >= deadline {
+                exit = stream_exit_on_break(cancel.is_cancelled());
                 break;
             }
             let is_final = idx + 1 == total;
@@ -575,6 +666,9 @@ pub(super) async fn post_audio_transcriptions_stream(
                     };
                     let data = serde_json::to_string(&frame).unwrap_or_default();
                     let _ = tx.blocking_send(Ok(BytesFrame::data(format!("data:{data}\n\n"))));
+                    executed = idx + 1;
+                    exit = StreamExitReason::TranscribeError;
+                    note_stream_exit(&plan, executed, exit);
                     return;
                 }
             };
@@ -594,11 +688,18 @@ pub(super) async fn post_audio_transcriptions_stream(
                 .blocking_send(Ok(BytesFrame::data(format!("data:{data}\n\n"))))
                 .is_err()
             {
-                return; // client disconnected: the slot frees here
+                // Client disconnected: the slot frees here.
+                exit = StreamExitReason::ClientDisconnected;
+                note_stream_exit(&plan, executed, exit);
+                return;
             }
             seq += 1;
             last_ms = window.end_ms;
             sent_final = is_final;
+            // The window's frame reached the channel: count it. Leaving
+            // `executed` at `idx` would make the normal completion path
+            // report one fewer window than the plan executed.
+            executed = idx + 1;
         }
         if !sent_final {
             let frame = TranscriptionStreamEvent {
@@ -611,6 +712,7 @@ pub(super) async fn post_audio_transcriptions_stream(
             let data = serde_json::to_string(&frame).unwrap_or_default();
             let _ = tx.blocking_send(Ok(BytesFrame::data(format!("data:{data}\n\n"))));
         }
+        note_stream_exit(&plan, executed, exit);
     });
     let mut res = Response::new();
     res.status_code = Some(StatusCode::OK);

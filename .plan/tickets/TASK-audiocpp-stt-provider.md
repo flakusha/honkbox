@@ -75,3 +75,10 @@ test pins it); feature-on error paths (unknown family, missing slug,
 missing weights, translate request) surface as named `SttError` variants at
 the CLI seam; the wire-level advertisement contract lands with
 TASK-audiocpp-capabilities.
+
+## Verified (wave23-research-writeback, 2026-12-20 — base master d816e633)
+
+Research-map pointers only (`.tmp/intercom/RESEARCH-audio-inference-integration-2026-12-20.md`), not gate results — a map, not a measurement; nothing was run for this appendix.
+- Per-call session evidence (map §2.2, map line 36): audio.cpp STT creates a new offline CPU task session per call, hardcoded `Backend::Cpu, 0, 4, None` (`audiocpp.rs:155-158`).
+- Smallest evidence-producing next slice (map §4, map lines 95-100): record stage timings on existing STT paths; fixed-5s vs VAD-window RTF comparison; measure audio.cpp session-creation cost before any reuse (map lines 97-99).
+- Wave23 lane C1 is implementing STT streaming-run observability; its ticket is `TASK-stt-streaming-run-observability` (epic-audio-streaming).

@@ -26,3 +26,10 @@ with it chunks speech without unbounded buffering.
 Turn detection (silence timeout plus semantic-stop composition) is owned by
 `TASK-voice-turn-detection.md`; this ticket remains done for VAD-to-STT
 chunking.
+
+## Verified (wave23-research-writeback, 2026-12-20 — base master d816e633)
+
+Research-map pointers only (`.tmp/intercom/RESEARCH-audio-inference-integration-2026-12-20.md`), not gate results — a map, not a measurement; nothing was run for this appendix.
+- VAD surface today (map §2.4, map lines 57-61): Silero VAD is an optional non-default `vad` feature, ort session, 16k mono 512-sample windows, mutex-guarded (`vad.rs:1-59, 61-237`); consumed via streaming STT chunking, no standalone route (`audio_diarize.rs:35-143` is diarization).
+- Streaming VAD behavior (map §2.3, map line 51): VAD-bounded spans when `vad` feature + `HONKBOX_VAD_MODEL` load and yield speech; otherwise fixed windows, including the speechless-VAD fallback (`audio_transcriptions.rs:372-451`).
+- Map §4 item 2 (map line 98) proposes the fixed-5s vs VAD-window RTF/stability comparison as the smallest next evidence slice; map §5 (map line 108) notes the external-model dependency and fallback.

@@ -55,3 +55,59 @@ fn stream_query_flag_defaults_off() {
     let query: AudioSampleRateQuery = serde_json::from_str(r#"{"stream":true}"#).unwrap();
     assert_eq!(query.stream, Some(true));
 }
+
+#[test]
+fn fixed_plan_counts_windows_and_caps_allowed() {
+    let plan = StreamWindowPlan::fixed(200_000, 16_000);
+    assert_eq!(plan.windows_planned, 3);
+    assert_eq!(plan.windows_allowed, 3);
+    assert_eq!(plan.window_ms, STREAM_WINDOW_MS);
+    assert_eq!(plan.source, StreamWindowSource::Fixed);
+}
+
+#[test]
+fn plan_caps_allowed_at_frame_ceiling() {
+    let plan = StreamWindowPlan::from_planned(STREAM_MAX_FRAMES + 5, StreamWindowSource::Fixed);
+    assert_eq!(plan.windows_planned, STREAM_MAX_FRAMES + 5);
+    assert_eq!(plan.windows_allowed, STREAM_MAX_FRAMES);
+}
+
+#[test]
+fn fixed_plan_matches_chunker_for_degenerate_inputs() {
+    let plan = StreamWindowPlan::fixed(0, 16_000);
+    assert_eq!(plan.windows_planned, 0);
+    assert_eq!(plan.windows_allowed, 0);
+    assert_eq!(plan.source, StreamWindowSource::Fixed);
+}
+
+#[cfg(feature = "audio-vad")]
+#[test]
+fn plan_from_vad_source_keeps_counts_and_labels_source() {
+    let plan = StreamWindowPlan::from_planned(12, StreamWindowSource::Vad);
+    assert_eq!(plan.windows_planned, 12);
+    assert_eq!(plan.windows_allowed, 12);
+    assert_eq!(plan.source, StreamWindowSource::Vad);
+}
+
+#[test]
+fn break_classification_splits_cancel_from_deadline() {
+    assert_eq!(stream_exit_on_break(true), StreamExitReason::Cancelled);
+    assert_eq!(stream_exit_on_break(false), StreamExitReason::Deadline);
+    assert_ne!(stream_exit_on_break(true), stream_exit_on_break(false));
+}
+
+#[test]
+fn exit_reasons_are_distinct_outcomes() {
+    let all = [
+        StreamExitReason::Completed,
+        StreamExitReason::Cancelled,
+        StreamExitReason::Deadline,
+        StreamExitReason::ClientDisconnected,
+        StreamExitReason::TranscribeError,
+    ];
+    for (i, a) in all.iter().enumerate() {
+        for b in all.iter().skip(i + 1) {
+            assert_ne!(a, b, "{a:?} and {b:?} must stay distinct");
+        }
+    }
+}

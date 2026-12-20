@@ -117,7 +117,14 @@ impl TtsPipeline for AudioCppTts {
             .lock()
             .map_err(|e| TtsError::Inference(format!("model mutex poisoned: {e}")))?;
         let session = model
-            .create_task_session(TaskKind::Tts, RunMode::Offline, Backend::Cpu, 0, 4, None)
+            .create_task_session(
+                TaskKind::Tts,
+                RunMode::Offline,
+                Backend::Cpu,
+                0,
+                crate::audiocpp::audiocpp_session_threads(),
+                None,
+            )
             .map_err(|e| TtsError::Inference(format!("session create failed: {e}")))?;
         let result = session
             .run_offline(request)

@@ -70,3 +70,10 @@ Model-based speculative decoding landed behind the default-off
   already covers it; generated files stay valid).
 
 NOT DONE - measurement: `--features llm-spec-decode` now compiles and passes clippy `-D warnings` cleanly (`SpecSession` error mapping, `build_draft_context` lifetime split, `accept`/`u16` fixes). Local MTP-head GGUFs are available (discover with `honkbox models show`: a 35B-A3B MoE Q4_K_S GGUF with MTP head and a 27B Q4_K_S GGUF with MTP head); acceptance-rate and t/s measurement not yet run — the earlier `gguf_init_from_reader` `SIGABRT` blocker was fixed by the multi-ggml COMDAT isolation patches `0008`/`2101`. The feature stays opt-in config + opt-in request, never a default.
+
+## Verified (wave23-research-writeback, 2026-12-20 — base master d816e633)
+
+These are research-map pointers, not gate results — a map, not a measurement; nothing was run for this appendix. Source: `.tmp/intercom/RESEARCH-dflash-integration-2026-12-20.md`.
+- Seams present today (map §2.1, map lines 69-76): `SpecType::{Mtp,Eagle3,Dflash}`, `DraftPairing`/`DraftDepth` (`spec_decode.rs:34-66, 68-167, 169-247`); llama.cpp session wiring incl. `new_dflash_with_config` and separate draft-GGUF load (`backend.rs:233-295, 875-904`); server config/capability/validation plumbing (`config/llm.rs:19-315`, `capabilities.rs:189-342`, `chat_prep.rs:465-507`); registry draft classification (`registry/src/lib.rs:438-475`).
+- Gaps (map §2.2, map lines 77-84): acceptance-rate/tps measurement not run; `DraftPairing` refuses Dflash2 and Qwen4-MTP-sidecar pairings (`spec_decode.rs:134-167`); vendored wrapper semantics unconfirmed (`vendor/` not inspected, map line 81); no Ash DFlash seam, capability gated on llama.cpp serving chat (`capabilities.rs:322-341`, map line 82); no auto target/draft pairing beyond kind classification (map line 83).
+- Smallest evidence-producing slice (map §5, map lines 162-170): one manual DFlash measurement through existing knobs; wrapper/vendor work only after that evidence.
