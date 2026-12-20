@@ -382,9 +382,13 @@ async fn sidecar_carries_geometry_screening_for_a_screened_ply() {
     let server = app_with(Some(data.clone())).await;
     let bytes = closed_ply();
     let sha = upload_as(&server, &bytes, "application/octet-stream").await;
-    let (status, body) = post_job(&server, job_request(&sha, "ply")).await;
+    let (status, body, headers) = post_job(&server, job_request(&sha, "ply")).await;
     assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "no engine: {body}");
     assert_eq!(body["error"]["code"], "blender_unavailable");
+    assert!(
+        headers.get("x-job-id").is_none(),
+        "refused before the job: the request never reached the slot"
+    );
     let sidecar: Value =
         serde_json::from_slice(&std::fs::read(sidecar_path(&data, &sha)).expect("sidecar"))
             .expect("sidecar json");
@@ -415,9 +419,13 @@ async fn degenerate_ply_records_rejections_and_is_still_accepted() {
     let server = app_with(Some(data.clone())).await;
     let bytes = degenerate_ply();
     let sha = upload_as(&server, &bytes, "application/octet-stream").await;
-    let (status, body) = post_job(&server, job_request(&sha, "ply")).await;
+    let (status, body, headers) = post_job(&server, job_request(&sha, "ply")).await;
     assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "no engine: {body}");
     assert_eq!(body["error"]["code"], "blender_unavailable");
+    assert!(
+        headers.get("x-job-id").is_none(),
+        "refused before the job: the request never reached the slot"
+    );
     let sidecar: Value =
         serde_json::from_slice(&std::fs::read(sidecar_path(&data, &sha)).expect("sidecar"))
             .expect("sidecar json");

@@ -82,6 +82,8 @@ const PINNED_NO_SLOT: Record<string, string[]> = {
   "geometry_screen_wire.rs": [
     "sidecar_carries_geometry_screening_for_a_screened_mesh",
     "degenerate_mesh_records_rejections_and_is_still_accepted",
+    "sidecar_carries_geometry_screening_for_a_screened_ply",
+    "degenerate_ply_records_rejections_and_is_still_accepted",
   ],
 };
 
