@@ -1,6 +1,7 @@
 use std::path::Path;
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use honkbox_api_types::{DownloadFailureClass, DownloadStatus, DownloadVerificationState};
 use sha2::{Digest, Sha256};
@@ -354,6 +355,35 @@ pub(super) async fn fetch_one(
     Outcome::failed("cold retry after unusable resume failed".to_owned())
 }
 
+/// Test hook (`tests/download_disk_full.rs`): `HONKBOX_TEST_PART_FAULT_PREFIX`
+/// names a `.part` FILE-NAME prefix whose first streamed body write must
+/// fail once with raw `errno 28` (`ENOSPC`) — the exact error shape
+/// `classify_io` maps to `DiskFull`. Read once per process; unset (the
+/// production default) disables the hook. Never set outside tests, and
+/// every download harness leaves it unset: the sentinel scope keeps the
+/// blast radius to destinations a fixture itself names.
+static PART_FAULT_PREFIX: OnceLock<Option<String>> = OnceLock::new();
+
+/// One-shot flag so an armed fault fires exactly once per process.
+static PART_FAULT_TAKEN: AtomicBool = AtomicBool::new(false);
+
+/// Runtime-armed ENOSPC injection point on the `.part` body-write path
+/// (read-once env arm, then a cheap `OnceLock` lookup per write): the
+/// first streamed write against a sentinel-named part fails with raw
+/// `errno 28` (`ENOSPC`). Returns `None` (write proceeds) whenever the
+/// hook is unset or already consumed.
+fn part_write_fault(part: &Path) -> Option<std::io::Error> {
+    let prefix = PART_FAULT_PREFIX
+        .get_or_init(|| std::env::var("HONKBOX_TEST_PART_FAULT_PREFIX").ok())
+        .as_deref()?;
+    let armed = part
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str)
+        .is_some_and(|name| name.starts_with(prefix));
+    (armed && !PART_FAULT_TAKEN.swap(true, Ordering::SeqCst))
+        .then(|| std::io::Error::from_raw_os_error(28))
+}
+
 /// One fetch attempt; `cold_retry` ignores the sidecar entirely.
 // Setup → negotiate → stream → finalize stays in one function so cancel
 // handling and sidecar state cannot drift apart.
@@ -497,7 +527,15 @@ async fn fetch_attempt(
                 None => break,
             }
         };
-        if let Err(err) = file.write_all(&chunk).await {
+        // Runtime ENOSPC seam: an armed sentinel-named `.part` fails its
+        // first body write so the real fetch path exercises the DiskFull
+        // classification (see tests/download_disk_full.rs); unset by
+        // default, `part_write_fault` then returns `None` here.
+        let written = match part_write_fault(part) {
+            Some(fault) => Err(fault),
+            None => file.write_all(&chunk).await,
+        };
+        if let Err(err) = written {
             drop(file);
             // Disk full is actionable, not a generic transient failure.
             if classify_io(&err) == DownloadFailureClass::DiskFull {
