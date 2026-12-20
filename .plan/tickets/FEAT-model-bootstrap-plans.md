@@ -5,7 +5,7 @@
 
 <!-- markdownlint-disable MD013 MD034 -->
 
-Status: in progress
+Status: done (2026-12-20)
 Priority: P2
 Epic: epic-model-discovery
 Owner: unassigned
@@ -72,11 +72,11 @@ File:line evidence:
 
 ## Correction (2026-12-19)
 
-This section corrects the stale/contradictory evidence in `## Verified (2026-12-19)` above. Status remains `in-progress`.
+This section corrects the stale/contradictory evidence in `## Verified (2026-12-19)` above. Superseded by `## Outcome (2026-12-20)` below.
 
 - The wire surface now DOES include additive profile fields on existing DTOs (the earlier “no new wire DTOs” claim was false): `DownloadRequest.profile: Option<String>` (`crates/api-types/src/api/downloads.rs:355`), plus existing aggregate fields `DownloadDryRunPlan.profile` (`:249`) / `bytes_to_transfer` (`:252`) / `bytes_already_present` (`:255`) / `unknown_sizes` (`:258`) / `items` (`:261`) and `DownloadAccepted.profile` (`:380`) / `downloads` (`:383`). Existing wire types were extended rather than replacing them.
 - `POST /v1/downloads` now deserializes `DownloadRequest` normally in `post_download` (`crates/server/src/routes/downloads.rs:72-118`), branches on `request.profile` (`:117`), and delegates aggregate dry-run/submit to `post_bootstrap` (`:140-152`). The profile/submit path still loops the existing manager enqueue path through `DownloadManager::enqueue`; no second downloader or route family exists.
-- Mixed-request rule: a request carrying `profile` may contain only `profile` and optional `dry_run`; any other download field is refused before planning/enqueue with named error `bootstrap_mixed_request` (`crates/server/src/downloads/bootstrap.rs:31`, enforced at `crates/server/src/routes/downloads.rs:81-101`).
+- Mixed-request rule: a request carrying `profile` may contain only `profile` and optional `dry_run`; any other download field is refused before planning/enqueue with named error `bootstrap_mixed_request` (`crates/server/src/downloads/bootstrap.rs:23`, enforced at `crates/server/src/routes/downloads.rs:81-101`).
 - Corrected file:line evidence after the review fixes:
   - Curated roles/profiles and pin validation: `crates/server/src/downloads/bootstrap.rs:54-105`, `:281-332`; production `pinned_request` is exercised directly by pin-refusal tests (`crates/server/tests/bootstrap_plans.rs:395-447`).
   - Aggregate dry-run/dedupe/byte accounting/conflict handling: `crates/server/src/downloads/bootstrap.rs:436-584`.
@@ -108,4 +108,8 @@ This section corrects the stale/contradictory evidence in `## Verified (2026-12-
 | `bun run plan:index:validate` | 0 | ok: validated 34 epics and 553 tickets |
 | `bun run docs:check` | 0 | 31 files, links ok |
 
-- Remaining owed: `bun run test:server`, full `cargo test --locked -p honkbox-server`, `bun run check`, `bun run lint:rs`; `bun run codegen:check` is expected to stay exit 1 until the regenerated `packages/web-ui/src/gen/openapi.json` diff is committed by the owning codegen/commit step.
+- Remaining owed at that time: `bun run test:server`, full `cargo test --locked -p honkbox-server`, `bun run check`, `bun run lint:rs`. See `## Outcome (2026-12-20)` for the cleanup reruns.
+
+## Outcome (2026-12-20)
+
+Feature code landed on master independently of this branch (wave14 profile wiring `6f14bcf2`; master already carries the profile DTOs, bootstrap implementation, and single `ERROR_CODE_MIXED_REQUEST` at `crates/server/src/downloads/bootstrap.rs:23`). This branch was rebased at `54b5bc24`; its remaining delta vs master was a duplicate const, this ticket correction, and a committed generated `openapi.json`. Cleanup on this branch: dropped the duplicate const (kept master definition), kept the openapi copy only as regenerated output (master tracks `packages/web-ui/src/gen/openapi.json`; its committed copy lacks `DownloadRequest.profile`), and corrected this ticket. Current anchors superseding stale route ranges above: mixed-request refusal `crates/server/src/routes/downloads.rs:145`, profile branch `:165-166`, `post_bootstrap` `:188`. Cleanup reruns (worktree `tree/lane-bootstrap-profiles-2026-12-19`, `CARGO_TARGET_DIR=/tmp/honkbox/cargo-bootstrap`): vendor sync 0; `rustfmt --edition 2024 --check crates/server/src/downloads/bootstrap.rs` 0; `cargo test --locked -p honkbox-server --test bootstrap_plans` 0 (203 passed, incl. the 11 named bootstrap tests at the anchors above); `bun run codegen:check` 0 (api-types 61 passed, openapi covers all 100 mounted routes, regenerated openapi identical to this branch copy, drift 0). Not rerun in cleanup: full `test:server`/`bun run check`/`lint:rs` (scoped per cleanup assignment). Status done contingent on finalization of this branch; if final rebase shows master already regenerated the same openapi hunk, drop the openapi file from the delta at finalize.
