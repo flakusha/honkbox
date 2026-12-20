@@ -848,13 +848,24 @@ impl Ledger {
 
     /// Install a resolved configuration. Serve startup calls this once
     /// before the router accepts traffic; mid-traffic swaps are not
-    /// supported (already-queued tickets keep their original bounds). With
-    /// the default single-device inventory the swap also REBUILDS that
-    /// device state, discarding live slot/VRAM/lease accounting — safe only
-    /// while no lease is held (the startup contract; not enforced here).
+    /// supported (already-queued tickets keep their original bounds).
+    ///
+    /// Enforced contract: the capacity/kind knobs in `config` are always
+    /// applied. The device inventory is rebuilt from the new capacities
+    /// only while NO lease is live. With a live lease the rebuild is
+    /// skipped — the existing inventory keeps its committed slot/VRAM/lease
+    /// accounting (a warning names the skip). To get the inventory rebuilt,
+    /// drop every lease and call `configure` again.
     pub fn configure(&self, config: LedgerConfig) {
         let mut inner = lock(&self.inner);
-        if inner.devices.len() <= 1 {
+        let live = Self::live_leases(&inner.devices);
+        if live > 0 {
+            eprintln!(
+                "warn: configure kept the existing device inventory because {live} lease(s) \
+                 are live; capacity knobs applied, slot/VRAM accounting preserved (drop all \
+                 leases and reconfigure to rebuild the inventory)"
+            );
+        } else if inner.devices.len() <= 1 {
             inner.devices = Self::default_devices(&config.capacities);
         }
         inner.config = config;
@@ -862,8 +873,26 @@ impl Ledger {
 
     /// Install an explicit GPU device inventory (updates `capacities.gpu_slots`
     /// to match the sum of configured device slots).
+    ///
+    /// Enforced contract: with zero live leases the inventory is replaced
+    /// and `capacities.gpu_slots` is updated to match. With a live lease
+    /// the replacement is skipped entirely — the existing inventory, its
+    /// committed slot/VRAM/lease accounting, and the current
+    /// `capacities.gpu_slots` all stay as-is (a warning names the skip);
+    /// the sum knob is NOT applied alone, because capacities derived from
+    /// an inventory that was never installed would misreport occupancy.
+    /// Drop every lease and call again to install the new inventory.
     pub fn configure_devices(&self, devices: Vec<DeviceSlot>) {
         let mut inner = lock(&self.inner);
+        let live = Self::live_leases(&inner.devices);
+        if live > 0 {
+            eprintln!(
+                "warn: configure_devices kept the existing device inventory because {live} \
+                 lease(s) are live; capacities.gpu_slots left unchanged (drop all leases \
+                 and reconfigure to install the new inventory)"
+            );
+            return;
+        }
         if devices.is_empty() {
             inner.devices = Self::default_devices(&inner.config.capacities);
         } else {
@@ -872,6 +901,13 @@ impl Ledger {
                 .fold(0u32, |acc, dev| acc.saturating_add(dev.gpu_slots));
             inner.devices = devices.into_iter().map(device::DeviceState::new).collect();
         }
+    }
+
+    /// Total live leases across the device inventory, read from the
+    /// per-device ledger state under the caller's existing lock (no
+    /// separate counter).
+    fn live_leases(devices: &[device::DeviceState]) -> u32 {
+        devices.iter().map(|dev| dev.running_leases).sum()
     }
 
     /// Read-only snapshot of every configured GPU device and its current occupancy.
@@ -1668,3 +1704,108 @@ mod resource_snapshot_tests;
 mod device_tests;
 
 mod audio_contention;
+
+/// Configure-guard contract (R2-10): `configure`/`configure_devices` must
+/// never replace the device inventory while a lease is live.
+#[cfg(test)]
+mod configure_guard_tests {
+    use super::{DeviceId, DeviceSlot, Ledger, LedgerConfig};
+
+    /// A live lease pins the inventory: same device identities, slots,
+    /// VRAM budgets, and committed/running accounting before and after,
+    /// while the capacity knob is still applied (second slot wins).
+    #[test]
+    fn configure_with_live_lease_keeps_inventory_and_applies_knobs() {
+        let ledger = Ledger::new();
+        let lease = ledger.try_reserve().expect("lease on gpu:0");
+        let before = ledger.devices();
+        assert_eq!(before.len(), 1);
+        assert_eq!(before[0].committed_gpu_slots, 1);
+        assert_eq!(before[0].running_leases, 1);
+
+        let mut config = LedgerConfig::new();
+        config.capacities.gpu_slots = 3;
+        ledger.configure(config);
+
+        assert_eq!(ledger.devices(), before, "inventory must survive");
+        // The ledger-level knob was applied (committed 1 < 3, so the busy
+        // flag clears), but the KEPT device still has its original single
+        // slot, so a second reservation is refused at device admission —
+        // the wider slot count arrives only with the post-lease rebuild.
+        assert!(!ledger.is_busy());
+        assert!(
+            ledger.try_reserve().is_err(),
+            "kept device still has one slot"
+        );
+        drop(lease);
+    }
+
+    /// Zero leases: configure rebuilds the default inventory from the new
+    /// capacities exactly as before the guard.
+    #[test]
+    fn configure_without_leases_rebuilds_default_inventory() {
+        let ledger = Ledger::new();
+        let mut config = LedgerConfig::new();
+        config.capacities.gpu_slots = 2;
+        config.capacities.vram_bytes = 4096;
+        ledger.configure(config);
+
+        let devs = ledger.devices();
+        assert_eq!(devs.len(), 1);
+        assert_eq!(devs[0].id, DeviceId::new(0));
+        assert_eq!(devs[0].name, "gpu:0");
+        assert_eq!(devs[0].gpu_slots, 2);
+        assert_eq!(devs[0].vram_bytes, 4096);
+        assert_eq!(devs[0].committed_gpu_slots, 0);
+        assert_eq!(devs[0].running_leases, 0);
+    }
+
+    /// A live lease blocks `configure_devices`: the old slots and their
+    /// accounting are untouched (the capacities sum knob is skipped with
+    /// them, per the doc contract).
+    #[test]
+    fn configure_devices_with_live_lease_keeps_old_slots() {
+        let ledger = Ledger::new();
+        let lease = ledger.try_reserve().expect("lease on gpu:0");
+        let before = ledger.devices();
+        assert_eq!(before[0].gpu_slots, 1);
+
+        ledger.configure_devices(vec![DeviceSlot::with_capacity(
+            DeviceId::new(5),
+            "gpu:5",
+            8,
+            1 << 20,
+        )]);
+        assert_eq!(ledger.devices(), before, "inventory must survive");
+
+        // Zero-lease path still installs the new inventory.
+        drop(lease);
+        ledger.configure_devices(vec![DeviceSlot::with_capacity(
+            DeviceId::new(5),
+            "gpu:5",
+            8,
+            1 << 20,
+        )]);
+        let devs = ledger.devices();
+        assert_eq!(devs.len(), 1);
+        assert_eq!(devs[0].id, DeviceId::new(5));
+        assert_eq!(devs[0].name, "gpu:5");
+        assert_eq!(devs[0].gpu_slots, 8);
+        assert_eq!(devs[0].vram_bytes, 1 << 20);
+        assert_eq!(devs[0].committed_gpu_slots, 0);
+        assert_eq!(devs[0].running_leases, 0);
+    }
+
+    /// Empty replacement with a live lease is refused the same way: the
+    /// default-inventory reset would equally clobber live accounting.
+    #[test]
+    fn configure_devices_empty_with_live_lease_keeps_inventory() {
+        let ledger = Ledger::new();
+        let lease = ledger.try_reserve().expect("lease on gpu:0");
+        let before = ledger.devices();
+
+        ledger.configure_devices(Vec::new());
+        assert_eq!(ledger.devices(), before, "reset must be refused");
+        drop(lease);
+    }
+}
