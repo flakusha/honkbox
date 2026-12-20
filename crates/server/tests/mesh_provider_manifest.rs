@@ -125,6 +125,10 @@ fn manifest_lists_ids_kinds_and_admitting_routes_only() {
         !wire.contains("/private/models"),
         "catalog paths must never be advertised: {wire}"
     );
+    assert!(
+        !wire.contains("x-job-id"),
+        "read-only manifest observation: no job was created, never reached the slot"
+    );
 
     let empty = provider_manifest(
         &ModelCatalog {
