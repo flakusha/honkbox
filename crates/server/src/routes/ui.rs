@@ -48,22 +48,42 @@ pub fn resolve_model_slug<'a>(model: &str, catalog: &'a ModelCatalog) -> Option<
     resolve_model_entry(model, catalog).map(|e| e.slug.as_str())
 }
 
-/// Embedded `web-dist/` asset when present, dev-disk file in `--dev`,
-/// otherwise the static fallback page.
+/// Embedded `web-dist/` asset when present, dev-disk file in `--dev`, the
+/// static fallback page for extension-less SPA routes, otherwise 404 for
+/// asset-like paths (the fallback page must not mask a missing file).
 pub(crate) async fn fallback(config: AppConfig, uri: salvo::http::uri::Uri) -> salvo::Response {
     let raw = uri.path().trim_start_matches('/');
     let file = if raw.is_empty() { "index.html" } else { raw };
-    if config.dev {
-        if let Some(response) = serve_from_disk(&config.web_dist_dir, file).await {
-            return response;
-        }
-    } else if let Some(asset) = super::EmbeddedUi::get(file) {
-        return asset_response(file, asset.data.into_owned());
+    let served = if config.dev {
+        serve_from_disk(&config.web_dist_dir, file).await
+    } else {
+        super::EmbeddedUi::get(file).map(|asset| asset_response(file, asset.data.into_owned()))
+    };
+    if let Some(response) = served {
+        return response;
+    }
+    if looks_like_file(raw) {
+        let mut response = Response::new();
+        response.status_code(StatusCode::NOT_FOUND);
+        response.render(Text::Plain(if raw.starts_with("api-docs/") {
+            format!(
+                "404: {raw} is not served; the API docs build artifact is missing — produce it with `bun run docs:api`"
+            )
+        } else {
+            format!("404: {raw} not found")
+        }));
+        return response;
     }
     let mut response = Response::new();
     response.status_code(StatusCode::OK);
     response.render(Text::Html(include_str!("../../fallback.html")));
     response
+}
+
+/// True when the request path's last segment contains a `.`, i.e. it looks
+/// like a real file/asset rather than an SPA client route.
+fn looks_like_file(path: &str) -> bool {
+    path.rsplit('/').next().is_some_and(|s| s.contains('.'))
 }
 
 /// Serve one file from the dev web-dist directory; `None` = miss or escape attempt.

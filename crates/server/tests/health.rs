@@ -142,6 +142,35 @@ async fn health_with_accept(accept: Option<&str>) -> (StatusCode, String, String
     (status, content_type, body)
 }
 
+/// A missing asset-like path (`/api-docs/index.html`) 404s with a hint
+/// naming the docs build command instead of answering 200 with the fallback
+/// page; extension-less SPA deep routes still get the 200 fallback (non-dev).
+#[tokio::test]
+async fn ui_fallback_404s_asset_paths_keeps_spa_routes() {
+    let server = TestServer::start(salvo_app::router(&Arc::new(test_app()))).await;
+    let client = TestServer::client();
+
+    let response = server
+        .request(client.get(server.url("/api-docs/index.html")))
+        .await;
+    assert_eq!(response.status, StatusCode::NOT_FOUND);
+    assert!(
+        response.text().contains("bun run docs:api"),
+        "{}",
+        response.text()
+    );
+
+    let status = server
+        .request(client.get(server.url("/some/ui/page")))
+        .await
+        .status;
+    assert_eq!(status, StatusCode::OK);
+    let status = server.request(client.get(server.url("/"))).await.status;
+    assert_eq!(status, StatusCode::OK);
+
+    server.shutdown().await;
+}
+
 /// Release-shaped default: JSON `Health` (no Accept header at all).
 #[tokio::test]
 async fn health_returns_ok() {

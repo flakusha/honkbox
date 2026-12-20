@@ -1,6 +1,6 @@
 # TASK: GPU-slot audit follow-up for commit d02f932f
 
-Status: in progress
+Status: done
 Priority: P2
 Epic: none
 Owner: unassigned
@@ -37,8 +37,8 @@ initializer sites outside the commit's files
 
 - [x] `bun run audit:gpu-slot` exits 0 — observed EXIT 0 in lane worktree `tree/lane-wave16-2026-12-20` (branch `lane/wave16-2026-12-20`, base `c240d29d`); not yet on master.
 - [x] `bun test scripts/lib/rust-text.test.ts scripts/audit-gpu-slot.test.ts` passes, including the line-continuation regression test — 31 pass / 0 fail across 2 files, EXIT 0.
-- [ ] `cargo test --locked -p honkbox-server --test e2e_model_discovery` compiles and passes after the download-profile drift is resolved. NOT RUN: both cargo gates (`cargo test` and `cargo clippy --locked -p honkbox-server --test e2e_model_discovery -- -D warnings`) were deliberately NOT run in this lane and are deferred to finalization.
-- [ ] `d02f932f`'s changes are on master or explicitly superseded. Equivalent changes exist on the old branch `fix/check-reds-2026-12-19` (commit `d02f932f`) and are reimplemented on `lane/wave16-2026-12-20`, which supersedes `d02f932f` on landing. No master landing is claimed.
+- [x] `cargo test --locked -p honkbox-server --test e2e_model_discovery` compiles and passes after the download-profile drift is resolved. ~~NOT RUN: both cargo gates (`cargo test` and `cargo clippy --locked -p honkbox-server --test e2e_model_discovery -- -D warnings`) were deliberately NOT run in this lane and are deferred to finalization.~~ Correction 2026-12-20 (worktree `tree/fix-server-followups-2026-12-20`, branch `fix/server-followups-2026-12-20`, base master `262b5947`): `cargo test --locked -p honkbox-server --test e2e_model_discovery` EXIT 0 (686 passed / 0 failed / 1 ignored); `cargo clippy --locked -p honkbox-server --test e2e_model_discovery -- -D warnings` EXIT 0. First `cargo test` attempt hit environment ENOSPC (`/tmp` zram 88%, error 28) and passed on retry with no code change.
+- [x] `d02f932f`'s changes are on master or explicitly superseded. Equivalent changes exist on the old branch `fix/check-reds-2026-12-19` (commit `d02f932f`) and are reimplemented on `lane/wave16-2026-12-20`, which supersedes `d02f932f` on landing. No master landing is claimed. Correction 2026-12-20: the equivalents are now on master — `crates/server/tests/e2e_model_discovery.rs` has `SLOT_LOCK` (introducing commit `ddb94d45`, `git log -1 --format=%h -S SLOT_LOCK`) and `scripts/lib/rust-text.ts:10` has the continuation-tolerant `STR_RE` (`\\[\s\S`).
 
 ## Outcome (wave16)
 
