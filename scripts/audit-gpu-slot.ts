@@ -79,6 +79,10 @@ const PINNED_NO_SLOT: Record<string, string[]> = {
   ],
   "location_panorama.rs": ["invalid_requests_are_named_400s", "no_data_dir_is_a_named_503"],
   "policy_decisions.rs": ["face_consent_denial_is_recorded_with_its_named_reason"],
+  "geometry_screen_wire.rs": [
+    "sidecar_carries_geometry_screening_for_a_screened_mesh",
+    "degenerate_mesh_records_rejections_and_is_still_accepted",
+  ],
 };
 
 const GATED_BEFORE_SLOT = new Map<string, string>(

@@ -83,6 +83,7 @@ use honkbox_audio_worker::{StubStt, StubTts};
 use honkbox_llm_worker::StubLlm;
 use listener::TestServer;
 use reqwest::StatusCode;
+use reqwest::header::HeaderMap;
 use serde_json::{Value, json};
 
 use routes::{AppConfig, AuthConfig};
@@ -168,7 +169,7 @@ fn job_request(sha: &str) -> Value {
     })
 }
 
-async fn post_job(server: &TestServer, body: Value) -> (StatusCode, Value) {
+async fn post_job(server: &TestServer, body: Value) -> (StatusCode, Value, HeaderMap) {
     let response = server
         .request(
             TestServer::client()
@@ -178,7 +179,7 @@ async fn post_job(server: &TestServer, body: Value) -> (StatusCode, Value) {
         )
         .await;
     let value = serde_json::from_slice(&response.body).unwrap_or(Value::Null);
-    (response.status, value)
+    (response.status, value, response.headers)
 }
 
 async fn upload(server: &TestServer, bytes: &[u8]) -> String {
@@ -275,9 +276,13 @@ async fn sidecar_carries_geometry_screening_for_a_screened_mesh() {
     let server = app_with(Some(data.clone())).await;
     let bytes = closed_glb();
     let sha = upload(&server, &bytes).await;
-    let (status, body) = post_job(&server, job_request(&sha)).await;
+    let (status, body, headers) = post_job(&server, job_request(&sha)).await;
     assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "no engine: {body}");
     assert_eq!(body["error"]["code"], "blender_unavailable");
+    assert!(
+        headers.get("x-job-id").is_none(),
+        "refused before the job: the request never reached the slot"
+    );
     let sidecar: Value =
         serde_json::from_slice(&std::fs::read(sidecar_path(&data, &sha)).expect("sidecar"))
             .expect("sidecar json");
@@ -308,9 +313,13 @@ async fn degenerate_mesh_records_rejections_and_is_still_accepted() {
     let server = app_with(Some(data.clone())).await;
     let bytes = degenerate_glb();
     let sha = upload(&server, &bytes).await;
-    let (status, body) = post_job(&server, job_request(&sha)).await;
+    let (status, body, headers) = post_job(&server, job_request(&sha)).await;
     assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "no engine: {body}");
     assert_eq!(body["error"]["code"], "blender_unavailable");
+    assert!(
+        headers.get("x-job-id").is_none(),
+        "refused before the job: the request never reached the slot"
+    );
     let sidecar: Value =
         serde_json::from_slice(&std::fs::read(sidecar_path(&data, &sha)).expect("sidecar"))
             .expect("sidecar json");
