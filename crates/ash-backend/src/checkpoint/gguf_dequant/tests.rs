@@ -180,6 +180,7 @@ fn gguf_dequant_q4_k_scale_boundaries_and_nibble_order() {
 }
 
 #[test]
+#[allow(clippy::float_cmp)] // exact decoded block values
 fn gguf_dequant_q4_k_signed_scales_and_multiple_blocks() {
     let scales = [2, 2, 2, 2, 3, 3, 3, 3, 0x32, 0x32, 0x32, 0x32];
     let bytes = block(0xb800, 0x3400, scales, 0xf0);

@@ -363,6 +363,7 @@ fn decode_iq4_nl(bytes: &[u8], elements: usize, name: &str) -> io::Result<Vec<f3
     Ok(out)
 }
 
+#[allow(clippy::unnecessary_wraps)] // uniform BlockDecoder signature; MXFP4 blocks cannot fail
 fn mxfp4_block(block: &[u8], out: &mut [f32], _name: &str, _index: usize) -> io::Result<()> {
     let scale = e8m0_to_f32_half(block[0]);
     for (j, &quant) in block[1..].iter().enumerate() {
@@ -1115,5 +1116,6 @@ fn q3_k_scales(bytes: &[u8]) -> [i8; 16] {
     }
     scales
 }
+#[cfg(test)]
 #[path = "gguf_dequant/tests.rs"]
 mod tests;
