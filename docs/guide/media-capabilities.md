@@ -196,13 +196,20 @@ cross-kind ordering is best-effort, not a promised FIFO
 (`admission.rs:9-15`). 503 is reserved for demand that can never fit the
 configured capacity, never for transient contention (`admission.rs:17-25`).
 
-Every wait is observable: the four contending audio routes
-(`/v1/audio/{transcriptions,translations,diarize,speech}`) record the time
-from admission start to lease grant in the
+Every wait is observable: the six contending audio routes
+(`/v1/audio/{transcriptions,translations,diarize,speech}` plus the native
+`POST /v1/transcribe` and `POST /v1/synthesize`) record the time from
+admission start to lease grant in the
 `honkbox_audio_admission_wait_seconds{route}` histogram, one series per
-fixed route label with unknown labels ignored
-(`crates/server/src/metrics.rs:753-777`, recorded at
-`routes/audio_transcriptions.rs:159,301,526` and `routes/audio_speech.rs:144`).
+fixed route label with unknown labels ignored (the `AUDIO_WAIT_ROUTES`
+label set and `note_audio_admission_wait` observer in
+`crates/server/src/metrics.rs:776-806`, recorded at
+`routes/audio_transcriptions.rs:159,301,609`, `routes/audio_speech.rs:144`,
+`routes/audio_diarize.rs:89`,
+and in `routes/audio_upload.rs` via the shared `acquire_llm_admission`
+helper, which times the acquire for both native routes).
+[CORRECTED 2026-12-20, base e518d39d: widened from four to six routes when
+`/v1/transcribe` and `/v1/synthesize` joined the `llm` slot.]
 The `workload`-labeled counters (`honkbox_audio_llm_queue_depth`,
 `honkbox_audio_llm_queued_total`, `honkbox_audio_llm_wait_micros_total`)
 exist in the residency policy module but are not mounted into `/metrics`
