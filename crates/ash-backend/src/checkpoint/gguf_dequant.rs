@@ -668,7 +668,9 @@ fn decode_iq4_xs(bytes: &[u8], elements: usize, name: &str) -> io::Result<Vec<f3
 /// ggml type ids the decoders in this module accept. [`row_block`] is the
 /// match both decoders dispatch through; this list is pinned against it by
 /// test so the server support verdict can read coverage from one place.
-pub const SUPPORTED_GGML_DTYPES: &[u32] = &[0, 1, 2, 3, 6, 7, 8, 10, 11, 12, 13, 14, 17, 18, 20, 23, 30, 39];
+pub const SUPPORTED_GGML_DTYPES: &[u32] = &[
+    0, 1, 2, 3, 6, 7, 8, 10, 11, 12, 13, 14, 17, 18, 20, 23, 30, 39,
+];
 
 /// Values and payload bytes in one quant block of `dtype`, when a row of it
 /// can be decoded by [`decode_gguf_row`]. `None` names an unsupported type.
