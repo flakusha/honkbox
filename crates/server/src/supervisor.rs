@@ -50,8 +50,11 @@ const DEFAULT_LOG_BYTES: usize = 64 * 1024;
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 /// How long the supervisor waits for a log reader to finish after the child
-/// is reaped. The group is killed on every path, so the pipes close at once;
-/// the bound only covers a helper that escaped the group.
+/// is reaped. The group is killed on every path — the post-reap kill fires
+/// when the leader record still matches the child or the pid is gone from
+/// procfs, and is skipped only when a present record is malformed or a
+/// recycled pid occupies it — so the bound covers only the rare skipped
+/// case where a helper that escaped the group still holds the pipes.
 const LOG_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// One supervised run: what to execute and how it is bounded.
@@ -230,6 +233,14 @@ pub fn run(spec: Spec) -> Result<Outcome, RunError> {
     })?;
     let group = Pid::from_child(&child);
     let pid = child.id();
+    // The group leader's identity at spawn (procfs): the post-reap group
+    // kill is guarded by it, because a reaped pid can have been recycled
+    // before the second kill fires. `None` = no record (non-Linux, or the
+    // entry was unreadable at spawn).
+    let spawned_leader = match leader_record(pid) {
+        LeaderRecord::Present(record) => Some(record),
+        _ => None,
+    };
     let stdout = child.stdout.take().map(|pipe| reader(pipe, log_bytes));
     let stderr = child.stderr.take().map(|pipe| reader(pipe, log_bytes));
 
@@ -260,8 +271,35 @@ pub fn run(spec: Spec) -> Result<Outcome, RunError> {
     };
 
     // Deterministic teardown on EVERY path: a helper that outlived the
-    // child dies with the group, and the log pipes close with it.
-    kill_group(group);
+    // child dies with the group, and the log pipes close with it. The
+    // post-reap kill fires when the re-read record still identifies the
+    // group leader as the supervised child (live-or-zombie: same group,
+    // same start time, argv0 secondary) OR when the pid is GONE from
+    // procfs entirely: a missing entry (ENOENT) means the pid is not in
+    // use at all, so the group kill can only signal escaped group members
+    // or hit ESRCH — skipping it there is the escaped-helper regression.
+    // It is skipped ONLY when a record exists and does not match (a
+    // recycled pid necessarily carries a different start time) or when a
+    // record exists but is unreadable/malformed (fail closed: a present
+    // record we cannot interpret might be a stranger).
+    let kill_allowed = match leader_record(pid) {
+        LeaderRecord::Missing => true,
+        LeaderRecord::Unreadable => false,
+        LeaderRecord::Present(record) => match &spawned_leader {
+            Some(spawned) => leader_matches(
+                Some(&record),
+                pid,
+                spawned.start_ticks,
+                spawned.argv0.as_deref().unwrap_or_default(),
+            ),
+            // No spawn-time baseline (no procfs at spawn): a record that
+            // exists now cannot be verified — fail closed.
+            None => false,
+        },
+    };
+    if kill_allowed {
+        kill_group(group);
+    }
     // The lease is released here — after the child is reaped, before the
     // caller sees the outcome.
     drop(lease);
@@ -292,6 +330,127 @@ fn termination_of(status: ExitStatus) -> Termination {
 /// `unsafe`.
 fn kill_group(group: Pid) {
     let _ = rustix::process::kill_process_group(group, Signal::KILL);
+}
+
+/// The procfs identity of a process-group leader, recorded at spawn and
+/// re-read before the post-reap group kill: after the child is reaped, the
+/// numeric group id (its pid) can have been recycled by an unrelated new
+/// process-group leader, and a blind second kill would signal that
+/// stranger.
+struct LeaderIdentity {
+    /// The process group the entry belongs to; the supervised child leads
+    /// its own group, so this equals the child's pid.
+    pgrp: u32,
+    /// The process's start time in clock ticks since boot (stat field 22):
+    /// a recycled pid carries a different start time.
+    start_ticks: u64,
+    /// The argv[0] the process was exec'd with, from `/proc/<pid>/cmdline`.
+    /// `None` when the cmdline is empty — the kernel keeps the stat record
+    /// (with a start time) for a zombie, but its cmdline is empty.
+    argv0: Option<String>,
+}
+
+/// The re-read procfs record for the group leader's pid.
+enum LeaderRecord {
+    /// `/proc/<pid>` does not exist (ENOENT): the pid is not in use at
+    /// all, so a group kill against it can only signal escaped group
+    /// members (whose pgid still points at the dead leader) or hit ESRCH
+    /// — it cannot hit a stranger.
+    Missing,
+    /// `/proc/<pid>` exists but the record is unreadable or malformed:
+    /// a present record we cannot interpret — the caller fails closed
+    /// and skips the kill.
+    Unreadable,
+    /// A readable live-or-zombie record for the pid.
+    Present(LeaderIdentity),
+}
+
+/// Read the procfs record for the group leader's pid (Linux). `Missing`
+/// only on ENOENT (the pid is not in use at all); any other read failure
+/// or a malformed record is `Unreadable`, never `Missing`. An EMPTY
+/// cmdline is not a failure — a zombie (or kernel thread) keeps its stat
+/// record but has no argv0, recorded as `None` and accepted by the
+/// predicate on a matching pgrp + start time.
+fn leader_record(pid: u32) -> LeaderRecord {
+    let stat = match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return LeaderRecord::Missing;
+        }
+        // A record may exist but cannot be read: fail closed.
+        Err(_) => return LeaderRecord::Unreadable,
+        Ok(stat) => stat,
+    };
+    let Some((pgrp, start_ticks)) = parse_stat_leader_fields(&stat) else {
+        // Present but malformed: fail closed.
+        return LeaderRecord::Unreadable;
+    };
+    let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).ok();
+    let argv0 = cmdline.as_deref().and_then(argv0_of);
+    LeaderRecord::Present(LeaderIdentity {
+        pgrp,
+        start_ticks,
+        argv0,
+    })
+}
+
+/// The group-leader fields of a `/proc/<pid>/stat` record: the `pgrp`
+/// (field 5) and `starttime` (field 22). The `comm` field may itself
+/// contain spaces and parentheses, so the numeric fields are read after
+/// the LAST `)`. `None` on a malformed or truncated record.
+fn parse_stat_leader_fields(stat: &str) -> Option<(u32, u64)> {
+    let mut fields = stat.rsplit_once(')')?.1.split_whitespace();
+    // After `comm`, `state` is field 3 (index 0 here), so `pgrp` (field 5)
+    // is index 2 and `starttime` (field 22) is index 19.
+    let pgrp: u32 = fields.clone().nth(2)?.parse().ok()?;
+    let start_ticks: u64 = fields.nth(19)?.parse().ok()?;
+    Some((pgrp, start_ticks))
+}
+
+/// The first NUL-terminated argument of a raw `/proc/<pid>/cmdline` read:
+/// the argv[0] the process was exec'd with. `None` when the record is
+/// empty (kernel threads, zombies, recycled ids).
+fn argv0_of(cmdline: &[u8]) -> Option<String> {
+    let first = cmdline.split(|byte| *byte == 0).next()?;
+    if first.is_empty() {
+        return None;
+    }
+    Some(String::from_utf8_lossy(first).into_owned())
+}
+
+/// Whether the post-reap group kill may fire.
+///
+/// - `None` (the `/proc/<pid>` entry is missing, ENOENT): the pid is NOT
+///   in use at all, so a group kill against it can only signal escaped
+///   group members or hit ESRCH — it cannot hit a stranger. Returns
+///   `true`: skipping the kill there is the escaped-helper regression.
+/// - `Some(record)`: the entry must still BE the process-group leader
+///   (`pgrp` equal to the child's pid) and carry the start time recorded
+///   at spawn (a recycled pid necessarily carries a different start
+///   time). The argv[0] is only a SECONDARY check: an unreaped child's
+///   pid cannot be recycled, so a matching pgrp + start time is
+///   sufficient proof, and a child that died to a zombie keeps its stat
+///   record but has an EMPTY cmdline — an empty argv0 passes, a
+///   non-empty one must match the spawn record.
+///
+/// A record that exists but is unreadable/malformed never reaches this
+/// predicate: the reader maps it to a fail-closed skip at the call site.
+/// `false` on any mismatch — the caller then skips the group kill rather
+/// than risk signalling an unrelated process.
+fn leader_matches(
+    record: Option<&LeaderIdentity>,
+    expected_pgrp: u32,
+    expected_start_ticks: u64,
+    expected_argv0: &str,
+) -> bool {
+    let Some(record) = record else {
+        return true;
+    };
+    record.pgrp == expected_pgrp
+        && record.start_ticks == expected_start_ticks
+        && record
+            .argv0
+            .as_deref()
+            .is_none_or(|argv0| argv0 == expected_argv0)
 }
 
 /// The group leader's resident memory in bytes (procfs). `None` when the
@@ -359,4 +518,133 @@ fn collect_artifacts(work_dir: &Path, patterns: &[String]) -> Vec<PathBuf> {
     found.sort();
     found.dedup();
     found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LeaderIdentity, argv0_of, leader_matches, parse_stat_leader_fields};
+
+    /// The supervised child's fixed identity for the predicate tests.
+    const PID: u32 = 4242;
+    const START_TICKS: u64 = 987_654;
+    const ARGV0: &str = "/usr/bin/blender";
+
+    fn record(pgrp: u32, start_ticks: u64, argv0: Option<&str>) -> LeaderIdentity {
+        LeaderIdentity {
+            pgrp,
+            start_ticks,
+            argv0: argv0.map(str::to_owned),
+        }
+    }
+
+    /// A realistic `/proc/<pid>/stat` record: after `comm` (with spaces and
+    /// parentheses inside), `state` is index 0, `pgrp` index 2 and
+    /// `starttime` index 19.
+    fn stat_line(comm: &str, state: &str) -> String {
+        format!(
+            "{PID} ({comm}) {state} 1 {PID} {PID} 0 -1 4194560 0 0 0 0 0 0 0 20 0 1 0 50 {START_TICKS} 0 0"
+        )
+    }
+
+    #[test]
+    fn stat_fields_parse_after_a_comm_with_spaces_and_parens() {
+        let (pgrp, start_ticks) =
+            parse_stat_leader_fields(&stat_line("blender render (main)", "S")).expect("parses");
+        assert_eq!(pgrp, PID);
+        assert_eq!(start_ticks, START_TICKS);
+    }
+
+    #[test]
+    fn malformed_stat_records_do_not_parse() {
+        assert_eq!(parse_stat_leader_fields(""), None);
+        // No `comm` parentheses: field positions would be untrustworthy.
+        assert_eq!(parse_stat_leader_fields("4242 S 1 4242"), None);
+        // Truncated before `starttime` (index 19): the record ends after
+        // field 21 (`itrealvalue`).
+        assert_eq!(
+            parse_stat_leader_fields(&stat_line("x", "S").replace(" 987654 0 0", "")),
+            None
+        );
+    }
+
+    #[test]
+    fn zombie_record_parses_and_passes_the_predicate_with_an_empty_cmdline() {
+        // A zombie keeps its stat record (same pgrp, same start time) but
+        // its cmdline is empty; the state letter is not a rejection
+        // criterion.
+        let (pgrp, start_ticks) =
+            parse_stat_leader_fields(&stat_line("blender", "Z")).expect("parses");
+        assert_eq!((pgrp, start_ticks), (PID, START_TICKS));
+        // Empty cmdline => argv0 `None`; the predicate must still pass.
+        assert!(leader_matches(
+            Some(&record(pgrp, start_ticks, None)),
+            PID,
+            START_TICKS,
+            ARGV0
+        ));
+    }
+
+    #[test]
+    fn missing_record_allows_the_post_reap_kill() {
+        // `/proc/<pid>` is gone (ENOENT): the pid is not in use at all, so
+        // the group kill can only signal escaped group members or hit
+        // ESRCH — it cannot hit a stranger, so it must fire.
+        assert!(leader_matches(None, PID, START_TICKS, ARGV0));
+    }
+
+    #[test]
+    fn cmdline_argv0_is_the_first_nul_terminated_chunk() {
+        assert_eq!(
+            argv0_of(b"/usr/bin/blender\0--background\0--factory-startup\0"),
+            Some(ARGV0.to_owned())
+        );
+    }
+
+    #[test]
+    fn empty_or_missing_cmdline_records_yield_no_argv0() {
+        // Missing /proc entry read: empty byte buffer.
+        assert_eq!(argv0_of(b""), None);
+        // Zombie / kernel thread: leading NUL, empty argv[0].
+        assert_eq!(argv0_of(b"\0/usr/bin/blender\0"), None);
+    }
+
+    #[test]
+    fn predicate_accepts_the_matching_leader_record() {
+        assert!(leader_matches(
+            Some(&record(PID, START_TICKS, Some(ARGV0))),
+            PID,
+            START_TICKS,
+            ARGV0
+        ));
+    }
+
+    #[test]
+    fn predicate_rejects_a_recycled_pid_via_start_time() {
+        assert!(!leader_matches(
+            Some(&record(PID, START_TICKS + 1, Some(ARGV0))),
+            PID,
+            START_TICKS,
+            ARGV0
+        ));
+    }
+
+    #[test]
+    fn predicate_rejects_a_changed_argv_when_one_is_present() {
+        assert!(!leader_matches(
+            Some(&record(PID, START_TICKS, Some("/bin/sh"))),
+            PID,
+            START_TICKS,
+            ARGV0
+        ));
+    }
+
+    #[test]
+    fn predicate_rejects_an_entry_that_no_longer_leads_the_group() {
+        assert!(!leader_matches(
+            Some(&record(1, START_TICKS, Some(ARGV0))),
+            PID,
+            START_TICKS,
+            ARGV0
+        ));
+    }
 }
