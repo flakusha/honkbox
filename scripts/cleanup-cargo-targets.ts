@@ -102,6 +102,7 @@ function inUse(dir: string): boolean {
       } catch {
         // Another user's process has an unreadable cwd; its cmdline still counts.
       }
+
       procs.push(snapshotFrom(cmdline, cwd));
     } catch {
       // Process exited between readdir and read.
