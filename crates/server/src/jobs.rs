@@ -1882,18 +1882,6 @@ fn sync_directory(_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Directory-entry flush. On Unix a directory can be opened and synced;
-/// elsewhere (Windows) this is a no-op.
-#[cfg(unix)]
-fn sync_directory(dir: &Path) -> Result<(), String> {
-    fs::File::open(dir)
-        .and_then(|directory| directory.sync_all())
-        .map_err(|e| format!("cannot flush {}: {e}", dir.display()))
-}
-#[cfg(not(unix))]
-fn sync_directory(_dir: &Path) -> Result<(), String> {
-    Ok(())
-}
 /// Startup garbage collection over `<data_dir>/jobs` and the temp dir.
 ///
 /// Removes: job dirs whose mtime is older than `max_age`; then, oldest
