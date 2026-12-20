@@ -26,7 +26,7 @@ pub(crate) enum SupportState {
     NotApplicable,
 }
 
- /// One verdict: `measured` stays separate from `supported` forever.
+/// One verdict: `measured` stays separate from `supported` forever.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SupportVerdict {
     pub(crate) state: SupportState,
@@ -48,7 +48,12 @@ impl SupportVerdict {
             SupportState::StubOnly => Some("stub-backend"),
             SupportState::NotApplicable => Some("component"),
         };
-        Self { state, backends, measured: false, reason }
+        Self {
+            state,
+            backends,
+            measured: false,
+            reason,
+        }
     }
 }
 
@@ -157,7 +162,10 @@ pub(crate) fn verdict_for(entry: &CatalogEntry) -> SupportVerdict {
 /// when the walk is incomplete (quant unproven, never failed outright).
 fn ash_quant(input: &VerdictInput<'_>, compiled: &CompiledSet) -> Option<bool> {
     (!input.tensor_dtypes.is_empty()).then(|| {
-        input.tensor_dtypes.iter().all(|dtype| compiled.ash_dtypes.contains(dtype))
+        input
+            .tensor_dtypes
+            .iter()
+            .all(|dtype| compiled.ash_dtypes.contains(dtype))
     })
 }
 
@@ -193,7 +201,11 @@ fn llm_verdict(input: &VerdictInput<'_>, compiled: &CompiledSet) -> SupportVerdi
     } else {
         SupportState::StubOnly
     };
-    let backends = if state == SupportState::StubOnly { vec!["stub"] } else { Vec::new() };
+    let backends = if state == SupportState::StubOnly {
+        vec!["stub"]
+    } else {
+        Vec::new()
+    };
     SupportVerdict::new(state, backends)
 }
 
@@ -202,7 +214,9 @@ fn llm_verdict(input: &VerdictInput<'_>, compiled: &CompiledSet) -> SupportVerdi
 fn sd_verdict(input: &VerdictInput<'_>, compiled: &CompiledSet) -> SupportVerdict {
     let mut backends: Vec<&'static str> = Vec::new();
     if compiled.ash_sd
-        && input.family_id.is_some_and(|family| crate::backends::SD_FAMILIES.contains(&family))
+        && input
+            .family_id
+            .is_some_and(|family| crate::backends::SD_FAMILIES.contains(&family))
     {
         backends.push("ash-sd");
     }
@@ -220,7 +234,11 @@ fn sd_verdict(input: &VerdictInput<'_>, compiled: &CompiledSet) -> SupportVerdic
     } else {
         SupportState::StubOnly
     };
-    let backends = if state == SupportState::StubOnly { vec!["stub"] } else { Vec::new() };
+    let backends = if state == SupportState::StubOnly {
+        vec!["stub"]
+    } else {
+        Vec::new()
+    };
     SupportVerdict::new(state, backends)
 }
 
@@ -251,7 +269,11 @@ pub(crate) fn verdict(input: &VerdictInput<'_>, compiled: &CompiledSet) -> Suppo
             kind_level(backends)
         }
         ModelKind::Ocr => {
-            let backends = if compiled.ocr_ocrs { vec!["ocrs"] } else { Vec::new() };
+            let backends = if compiled.ocr_ocrs {
+                vec!["ocrs"]
+            } else {
+                Vec::new()
+            };
             kind_level(backends)
         }
         // Components need no verdict of their own (plan §4.1).

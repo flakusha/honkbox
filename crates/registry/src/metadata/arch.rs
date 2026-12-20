@@ -107,11 +107,6 @@ pub(crate) fn walk_tensor_infos(file: &mut File, tensor_count: u64) -> (Option<u
     (first, if complete { dtypes } else { Vec::new() })
 }
 
-/// Lowest tensor block; see [`walk_tensor_infos`].
-pub(crate) fn first_tensor_block(file: &mut File, tensor_count: u64) -> Option<u32> {
-    walk_tensor_infos(file, tensor_count).0
-}
-
 #[cfg(test)]
 mod tests {
     use std::fs::{File, OpenOptions};

@@ -260,7 +260,7 @@ impl ModelFileMetadata {
 
     /// Display quant label: the nominal GGUF label from
     /// `general.file_type` (never guessed from the file name;
-    /// numbers outside the vendored llama_ftype enum stay `None`), or
+    /// numbers outside the vendored `llama_ftype` enum stay `None`), or
     /// for safetensors the dominant tensor dtype (`None` on a tie or
     /// an empty header). Presence is a label, not loadability proof.
     #[must_use]
@@ -329,7 +329,7 @@ pub(crate) fn sniff_format(path: &Path) -> Option<&'static str> {
     }
     let mut first = [0u8; 1];
     file.read_exact(&mut first).ok()?;
-    (first == [b'{']).then_some("safetensors")
+    (first == *b"{").then_some("safetensors")
 }
 
 /// GGUF magic (`GGUF`).

@@ -23,7 +23,13 @@ fn input<'a>(
     quant_known: bool,
     tensor_dtypes: &'a [u32],
 ) -> VerdictInput<'a> {
-    VerdictInput { kind, family_id, file_type, quant_known, tensor_dtypes }
+    VerdictInput {
+        kind,
+        family_id,
+        file_type,
+        quant_known,
+        tensor_dtypes,
+    }
 }
 
 fn check(v: &SupportVerdict, state: SupportState, backends: &[&'static str]) {
@@ -36,7 +42,10 @@ fn check(v: &SupportVerdict, state: SupportState, backends: &[&'static str]) {
 #[test]
 fn llm_known_arch_and_quant_is_supported_by_both_backends() {
     let dtypes = [0, 8, 12];
-    let v = verdict(&input(ModelKind::Llm, Some("qwen35"), Some(15), true, &dtypes), &compiled());
+    let v = verdict(
+        &input(ModelKind::Llm, Some("qwen35"), Some(15), true, &dtypes),
+        &compiled(),
+    );
     check(&v, SupportState::Supported, &["ash-llm", "llama-cpp"]);
 }
 
@@ -44,7 +53,10 @@ fn llm_known_arch_and_quant_is_supported_by_both_backends() {
 fn llm_quant_unsupported_by_ash_but_supported_by_llama() {
     // dtype 6 (Q6_K) is llama-decodable but outside ash coverage.
     let dtypes = [0, 6];
-    let v = verdict(&input(ModelKind::Llm, Some("qwen35"), Some(16), true, &dtypes), &compiled());
+    let v = verdict(
+        &input(ModelKind::Llm, Some("qwen35"), Some(16), true, &dtypes),
+        &compiled(),
+    );
     check(&v, SupportState::Supported, &["llama-cpp"]);
 }
 
@@ -53,7 +65,10 @@ fn llm_ash_only_build_with_unsupported_quant_refuses() {
     let dtypes = [6];
     let mut set = compiled();
     set.llama_cpp = false;
-    let v = verdict(&input(ModelKind::Llm, Some("qwen35"), Some(16), true, &dtypes), &set);
+    let v = verdict(
+        &input(ModelKind::Llm, Some("qwen35"), Some(16), true, &dtypes),
+        &set,
+    );
     check(&v, SupportState::UnsupportedQuant, &[]);
 }
 
@@ -61,7 +76,10 @@ fn llm_ash_only_build_with_unsupported_quant_refuses() {
 fn llm_incomplete_tensor_walk_leaves_ash_quant_unknown() {
     let mut set = compiled();
     set.llama_cpp = false;
-    let v = verdict(&input(ModelKind::Llm, Some("qwen35"), Some(15), true, &[]), &set);
+    let v = verdict(
+        &input(ModelKind::Llm, Some("qwen35"), Some(15), true, &[]),
+        &set,
+    );
     check(&v, SupportState::UnknownQuant, &[]);
 }
 
@@ -82,10 +100,16 @@ fn llm_untranscribed_file_type_refuses_llama_but_not_ash() {
     // Nominal label unknown to the vendored enum: llama leg refuses, but
     // ash judges the complete tensor walk (F32 covered) and serves.
     let dtypes = [0];
-    let v = verdict(&input(ModelKind::Llm, Some("qwen35"), Some(999), false, &dtypes), &compiled());
+    let v = verdict(
+        &input(ModelKind::Llm, Some("qwen35"), Some(999), false, &dtypes),
+        &compiled(),
+    );
     check(&v, SupportState::Supported, &["ash-llm"]);
     // Without a complete walk the unknown nominal quant refuses outright.
-    let bare = verdict(&input(ModelKind::Llm, Some("qwen35"), Some(999), false, &[]), &compiled());
+    let bare = verdict(
+        &input(ModelKind::Llm, Some("qwen35"), Some(999), false, &[]),
+        &compiled(),
+    );
     check(&bare, SupportState::UnsupportedQuant, &[]);
 }
 
@@ -95,15 +119,24 @@ fn llm_no_compiled_backend_is_stub_only() {
     let mut set = compiled();
     set.llama_cpp = false;
     set.ash_llm = false;
-    let v = verdict(&input(ModelKind::Llm, Some("gemma3"), Some(15), true, &dtypes), &set);
+    let v = verdict(
+        &input(ModelKind::Llm, Some("gemma3"), Some(15), true, &dtypes),
+        &set,
+    );
     check(&v, SupportState::StubOnly, &["stub"]);
 }
 
 #[test]
 fn sd_families_track_implemented_and_kind_level_backends() {
-    let sd15 = verdict(&input(ModelKind::Sd, Some("sd15"), None, true, &[]), &compiled());
+    let sd15 = verdict(
+        &input(ModelKind::Sd, Some("sd15"), None, true, &[]),
+        &compiled(),
+    );
     check(&sd15, SupportState::Supported, &["ash-sd", "sd-cpp"]);
-    let sdxl = verdict(&input(ModelKind::Sd, Some("sdxl"), None, true, &[]), &compiled());
+    let sdxl = verdict(
+        &input(ModelKind::Sd, Some("sdxl"), None, true, &[]),
+        &compiled(),
+    );
     check(&sdxl, SupportState::Supported, &["sd-cpp"]);
     let mut set = compiled();
     set.sd_cpp = false;
@@ -140,7 +173,10 @@ fn kind_level_and_component_verdicts() {
         &[],
     );
     check(
-        &verdict(&input(ModelKind::Unknown, Some("qwen35"), Some(15), true, &[]), &set),
+        &verdict(
+            &input(ModelKind::Unknown, Some("qwen35"), Some(15), true, &[]),
+            &set,
+        ),
         SupportState::UnsupportedKind,
         &[],
     );
@@ -188,10 +224,35 @@ fn input_of_and_verdict_for_read_catalog_entry() {
 /// every one must exist in the vendored `LLM_ARCH_NAMES` table, and the
 /// table's size is pinned so a vendor bump fails here, not silently.
 const EXPECTED_VENDOR_SPELLINGS: &[&str] = &[
-    "llama", "llama4", "qwen", "qwen2", "qwen2moe", "qwen2vl", "qwen3", "qwen3moe",
-    "qwen3next", "qwen3vl", "qwen35", "qwen35moe", "qwen4exp", "gemma3", "gemma4",
-    "gemma-embedding", "mistral3", "mistral4", "granite", "lfm2", "lfm2moe", "lfm3",
-    "muse-glimmer", "inkling2", "inkling2_loop", "deepseek2", "phi3", "bert", "nomic-bert",
+    "llama",
+    "llama4",
+    "qwen",
+    "qwen2",
+    "qwen2moe",
+    "qwen2vl",
+    "qwen3",
+    "qwen3moe",
+    "qwen3next",
+    "qwen3vl",
+    "qwen35",
+    "qwen35moe",
+    "qwen4exp",
+    "gemma3",
+    "gemma4",
+    "gemma-embedding",
+    "mistral3",
+    "mistral4",
+    "granite",
+    "lfm2",
+    "lfm2moe",
+    "lfm3",
+    "muse-glimmer",
+    "inkling2",
+    "inkling2_loop",
+    "deepseek2",
+    "phi3",
+    "bert",
+    "nomic-bert",
 ];
 
 #[test]
@@ -218,7 +279,11 @@ fn canonical_families_exist_in_vendored_llama_arch_names() {
         };
         names.push(&rest[..close]);
     }
-    assert_eq!(names.len(), 187, "vendored LLM_ARCH_NAMES drifted; reconcile");
+    assert_eq!(
+        names.len(),
+        187,
+        "vendored LLM_ARCH_NAMES drifted; reconcile"
+    );
     for expected in EXPECTED_VENDOR_SPELLINGS {
         assert!(names.contains(expected), "vendor lacks {expected}");
         assert!(
@@ -235,6 +300,9 @@ fn from_cfg_ash_tables_match_compiled_facts() {
     #[cfg(feature = "ash-llm")]
     {
         assert_eq!(set.ash_llm_arches, honkbox_ash_backend::llm::ASH_LLM_ARCHES);
-        assert_eq!(set.ash_dtypes, honkbox_ash_backend::checkpoint::SUPPORTED_GGML_DTYPES);
+        assert_eq!(
+            set.ash_dtypes,
+            honkbox_ash_backend::checkpoint::SUPPORTED_GGML_DTYPES
+        );
     }
 }

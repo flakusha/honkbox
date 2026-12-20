@@ -67,13 +67,16 @@ pub(crate) fn models_show(
                 crate::models_table::render_show(&show_detail(entry, &entries), width, &mode)
             );
         } else {
-            let rows: Vec<crate::models_table::TableRow> =
-                entries.iter().map(table_row).collect();
+            let rows: Vec<crate::models_table::TableRow> = entries.iter().map(table_row).collect();
             let total = human_size(entries.iter().map(|entry| entry.bytes).sum());
             println!(
                 "{}",
                 crate::models_table::render_list_with_roots(
-                    &rows, width, &mode, &total, &root_infos
+                    &rows,
+                    width,
+                    &mode,
+                    &total,
+                    &root_infos
                 )
             );
         }
@@ -102,8 +105,7 @@ fn table_row(entry: &honkbox_registry::CatalogEntry) -> crate::models_table::Tab
         quant,
         size: human_size(entry.bytes),
         fit: fit_label(entry),
-        backend: (!verdict.backends.is_empty())
-            .then(|| verdict.backends.join(",")),
+        backend: (!verdict.backends.is_empty()).then(|| verdict.backends.join(",")),
         support_state: verdict.state,
         support_measured: verdict.measured,
         path: entry.path.display().to_string(),
@@ -241,16 +243,15 @@ fn show_detail(
 ) -> crate::models_table::ShowDetail {
     use honkbox_registry::ModelFileMetadata;
     let verdict = crate::support::verdict_for(entry);
-    let arch = entry.metadata.as_ref().and_then(|meta| {
-        match (meta.arch_raw(), meta.family_id()) {
-            (Some(raw), Some(family)) if raw != family => {
-                Some(format!("{raw} (family {family})"))
-            }
+    let arch = entry
+        .metadata
+        .as_ref()
+        .and_then(|meta| match (meta.arch_raw(), meta.family_id()) {
+            (Some(raw), Some(family)) if raw != family => Some(format!("{raw} (family {family})")),
             (Some(raw), _) => Some(raw.to_owned()),
             (_, Some(family)) => Some(family.to_owned()),
             _ => None,
-        }
-    });
+        });
     let quant = entry.metadata.as_ref().and_then(|meta| {
         meta.quant_label().map(|label| match meta {
             ModelFileMetadata::Gguf(gguf) => match gguf.file_type {
@@ -287,9 +288,7 @@ fn show_detail(
                 geometry,
             )
         }
-        Some(ModelFileMetadata::Safetensors(st)) => {
-            (None, Some(st.tensor_count.to_string()), None)
-        }
+        Some(ModelFileMetadata::Safetensors(st)) => (None, Some(st.tensor_count.to_string()), None),
         None => (None, None, None),
     };
     let report = fit_report(entry);
@@ -297,21 +296,6 @@ fn show_detail(
         Some(ctx) => format!("{band} (try ctx<={ctx})"),
         None => band,
     });
-    let measured = if verdict.measured {
-        "measured"
-    } else {
-        "unmeasured"
-    };
-    let support = match verdict.reason {
-        Some(reason) => format!(
-            "{} \u{00b7} {reason} \u{00b7} {measured}",
-            crate::models_table::state_label(verdict.state)
-        ),
-        None => format!(
-            "{} \u{00b7} {measured}",
-            crate::models_table::state_label(verdict.state)
-        ),
-    };
     let components = (!entry.components.is_empty()).then(|| {
         let parts: Vec<String> = entry
             .components
@@ -341,9 +325,7 @@ fn show_detail(
         quant,
         size: format!("{} ({} bytes)", human_size(entry.bytes), entry.bytes),
         fit,
-        backend: (!verdict.backends.is_empty())
-            .then(|| verdict.backends.join(", ")),
-        support: Some(support),
+        backend: (!verdict.backends.is_empty()).then(|| verdict.backends.join(", ")),
         context,
         tensors,
         geometry,
@@ -582,12 +564,9 @@ mod tests {
         assert_eq!(detail.tensors.as_deref(), Some("501"));
         assert_eq!(detail.checksum, "unknown");
         assert!(
-            detail
-                .support
-                .as_deref()
-                .is_some_and(|s| s.contains("unmeasured")),
-            "{:?}",
-            detail.support
+            !detail.support_measured,
+            "state {:?} reason {:?}",
+            detail.support_state, detail.support_reason
         );
         assert!(
             detail

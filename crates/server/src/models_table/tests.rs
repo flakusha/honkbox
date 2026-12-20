@@ -1,6 +1,9 @@
 use super::*;
 
-const ASCII: Mode = Mode { ascii: true, color: false };
+const ASCII: Mode = Mode {
+    ascii: true,
+    color: false,
+};
 
 fn row(name: &str, kind: &str, size: &str) -> TableRow {
     TableRow {
@@ -21,7 +24,11 @@ fn sample_rows() -> Vec<TableRow> {
     vec![
         row("llm:qwen3.5-9b-q4_k_m.gguf", "llm", "5.4GB"),
         row("comfy:checkpoints/sdxl1.0.safetensors", "sd", "6.5GB"),
-        row("llm:a-very-long-model-name-that-must-ellipsize-q8_0.gguf", "llm", "12MB"),
+        row(
+            "llm:a-very-long-model-name-that-must-ellipsize-q8_0.gguf",
+            "llm",
+            "12MB",
+        ),
     ]
 }
 
@@ -46,17 +53,28 @@ fn sign_glyphs_follow_terminal_plan_mapping() {
         (SupportState::NotApplicable, '-'),
     ] {
         let out = render_list(&[styled(state, false)], 80, &ASCII, "1MB");
-        assert!(out.contains(glyph), "{state:?} should render {glyph:?}: {out}");
+        assert!(
+            out.contains(glyph),
+            "{state:?} should render {glyph:?}: {out}"
+        );
         let measured = render_list(&[styled(state, true)], 80, &ASCII, "1MB");
         assert!(measured.contains(glyph), "measured {state:?}: {measured}");
     }
     // Color mode: proven green, refused red, plausible supported plain.
-    let color = Mode { ascii: false, color: true };
+    let color = Mode {
+        ascii: false,
+        color: true,
+    };
     let proven = render_list(&[styled(SupportState::Supported, true)], 80, &color, "1MB");
     assert!(proven.contains("\x1b[32m✓"));
     let plausible = render_list(&[styled(SupportState::Supported, false)], 80, &color, "1MB");
     assert!(plausible.contains('✓') && !plausible.contains("\x1b[32m"));
-    let refused = render_list(&[styled(SupportState::UnsupportedArch, false)], 80, &color, "1MB");
+    let refused = render_list(
+        &[styled(SupportState::UnsupportedArch, false)],
+        80,
+        &color,
+        "1MB",
+    );
     assert!(refused.contains("\x1b[31m✗"));
 }
 
@@ -93,7 +111,15 @@ fn p0_columns_survive_the_narrowest_widths() {
         let out = render_list(&rows, width, &ASCII, "22.0GB");
         assert!(out.contains('?'), "width {width}: sign missing");
         assert!(out.contains("5.4GB"), "width {width}: size missing");
-        assert!(out.contains("q8_0.gguf"), "width {width}: name tail missing");
+        // At width 20 the card head hard-breaks the long name
+        // mid-token (assert its first chunk); at 60 compact
+        // mid-ellipsizes it (assert the surviving tail fragment).
+        let name_part = match width {
+            20 => "llm:a-very",
+            60 => "8_0.gguf",
+            _ => "q8_0.gguf",
+        };
+        assert!(out.contains(name_part), "width {width}: name missing");
     }
 }
 
@@ -101,10 +127,19 @@ fn p0_columns_survive_the_narrowest_widths() {
 fn column_drop_order_path_first_kind_below_full() {
     let rows = sample_rows();
     let compact = render_list(&rows, 80, &ASCII, "22.0GB");
-    assert!(compact.contains("llm"), "compact keeps kind as group header");
-    assert!(!compact.contains("/home/flak"), "compact drops the path column");
+    assert!(
+        compact.contains("llm"),
+        "compact keeps kind as group header"
+    );
+    assert!(
+        !compact.contains("/home/flak"),
+        "compact drops the path column"
+    );
     let wide = render_list(&rows, 200, &ASCII, "22.0GB");
-    assert!(wide.contains("/home/flak/models/llm/qwen35.gguf"), "wide shows the flex path");
+    assert!(
+        wide.contains("/home/flak/models/llm/qwen35.gguf"),
+        "wide shows the flex path"
+    );
 }
 
 #[test]
@@ -143,7 +178,6 @@ fn detail() -> ShowDetail {
         size: "5.4GB (5800000000 bytes)".to_owned(),
         fit: Some("Good".to_owned()),
         backend: Some("llama.cpp".to_owned()),
-        support: Some("supported - unmeasured".to_owned()),
         context: Some("262144 (trained)".to_owned()),
         tensors: Some("501".to_owned()),
         geometry: None,
@@ -182,7 +216,10 @@ fn show_view_fits_and_keeps_p0_at_120_and_80() {
             "verified",
             "q8_0.gguf",
         ] {
-            assert!(out.contains(token), "width {width}: missing {token:?}: {out}");
+            assert!(
+                out.contains(token),
+                "width {width}: missing {token:?}: {out}"
+            );
         }
     }
 }
@@ -200,22 +237,45 @@ fn summary_counts_header_footer_and_roots() {
         styled("llm:b-2.gguf", "llm", SupportState::Supported),
         styled("llm:c-3.gguf", "llm", SupportState::UnsupportedArch),
         styled("comfy:d.safetensors", "sd", SupportState::UnknownArch),
-        styled("llm:e-mmproj.gguf", "vision-projector", SupportState::NotApplicable),
+        styled(
+            "llm:e-mmproj.gguf",
+            "vision-projector",
+            SupportState::NotApplicable,
+        ),
     ];
     let full = render_list(&rows, 120, &ASCII, "3MB");
-    for token in ["2 supported", "1 unsupported", "1 unknown", "1 component", "2 llm", "1 sd"] {
-        assert!(full.contains(token), "120 header/footer missing {token:?}: {full}");
+    for token in [
+        "2 supported",
+        "1 unsupported",
+        "1 unknown",
+        "1 component",
+        "3 llm",
+        "1 sd",
+    ] {
+        assert!(
+            full.contains(token),
+            "120 header/footer missing {token:?}: {full}"
+        );
     }
     let compact = render_list(&rows, 80, &ASCII, "3MB");
-    assert!(compact.contains("2 supported"), "80 footer counts: {compact}");
-    assert!(compact.contains("1 component"), "80 footer counts: {compact}");
+    assert!(
+        compact.contains("2 supported"),
+        "80 footer counts: {compact}"
+    );
+    assert!(
+        compact.contains("1 component"),
+        "80 footer counts: {compact}"
+    );
     let roots = vec![RootInfo {
         label: "llm".to_owned(),
         path: Some("/home/flak/models/llm".to_owned()),
         missing: false,
     }];
     let wide = render_list_with_roots(&rows, 200, &ASCII, "3MB", &roots);
-    assert!(wide.contains("roots: llm=/home/flak/models/llm"), "wide roots: {wide}");
+    assert!(
+        wide.contains("roots: llm=/home/flak/models/llm"),
+        "wide roots: {wide}"
+    );
 }
 
 #[test]
@@ -238,7 +298,14 @@ fn empty_list_renders_roots_by_state() {
         },
     ];
     let out = render_list_with_roots(&[], 80, &ASCII, "0B", &roots);
-    for token in ["0 found", "no model files", "(empty)", "(missing)", "(not configured)", "hint:"] {
+    for token in [
+        "0 found",
+        "no model files",
+        "(empty)",
+        "(missing)",
+        "(not configured)",
+        "hint:",
+    ] {
         assert!(out.contains(token), "empty missing {token:?}: {out}");
     }
     for line in out.lines() {

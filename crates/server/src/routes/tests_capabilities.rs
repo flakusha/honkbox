@@ -10,7 +10,19 @@ use honkbox_api_types::ModelKind;
 /// emitted `kind` (embedding GGUF discoverability).
 #[test]
 fn capabilities_override_kind_defaults() {
-    let found = vec![scan_hit("llm:e/embed.gguf", "/r/e/embed.gguf")];
+    // Real file: unreadable/missing paths classify as Unknown, so a
+    // synthetic path would not derive the kinds asserted below.
+    let base = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-capabilities-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).expect("test dir");
+    let model_path = base.join("embed.gguf");
+    std::fs::write(&model_path, b"e").expect("write model file");
+    let found = vec![scan_hit(
+        "llm:e/embed.gguf",
+        &model_path.display().to_string(),
+    )];
     let entries = vec![model_entry(
         Some("llm:e/embed.gguf"),
         None,
@@ -51,6 +63,7 @@ fn capabilities_override_kind_defaults() {
     assert!(entry.capabilities.vision);
     assert_eq!(entry.modalities, vec!["text", "vision"]);
     assert!(entry.tool_calling);
+    std::fs::remove_dir_all(&base).ok();
 }
 
 /// Default-on vision chat: a chat model with a sibling `mmproj*.gguf`

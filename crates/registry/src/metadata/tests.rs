@@ -401,7 +401,7 @@ fn other_extensions_and_missing_files_are_none() {
     assert_eq!(probe(Path::new("/nonexistent"), "gguf"), None);
 }
 
-fn gguf_meta(architecture: Option<&str>, file_type: Option<u64>) -> ModelFileMetadata {
+fn gguf_file_meta(architecture: Option<&str>, file_type: Option<u64>) -> ModelFileMetadata {
     ModelFileMetadata::Gguf(GgufMetadata {
         version: 3,
         tensor_count: 1,
@@ -419,23 +419,43 @@ fn gguf_meta(architecture: Option<&str>, file_type: Option<u64>) -> ModelFileMet
 
 #[test]
 fn family_normalization_case_whitespace_and_unknown() {
-    assert_eq!(gguf_meta(Some(" Qwen35 "), Some(15)).family_id(), Some("qwen35"));
-    assert_eq!(gguf_meta(Some("qwen35moe"), None).family_id(), Some("qwen35moe"));
-    assert_eq!(gguf_meta(Some("muse_glimmer"), None).family_id(), Some("muse_glimmer"));
+    assert_eq!(
+        gguf_file_meta(Some(" Qwen35 "), Some(15)).family_id(),
+        Some("qwen35")
+    );
+    assert_eq!(
+        gguf_file_meta(Some("qwen35moe"), None).family_id(),
+        Some("qwen35moe")
+    );
+    assert_eq!(
+        gguf_file_meta(Some("muse_glimmer"), None).family_id(),
+        Some("muse_glimmer")
+    );
     // Vendor spellings (`muse-glimmer`, `inkling2_loop`) map to the same ids.
-    assert_eq!(gguf_meta(Some("muse-glimmer"), None).family_id(), Some("muse_glimmer"));
-    assert_eq!(gguf_meta(Some("inkling2_loop"), None).family_id(), Some("inkling2-loop"));
-    let unknown = gguf_meta(Some("mistral5"), None);
+    assert_eq!(
+        gguf_file_meta(Some("muse-glimmer"), None).family_id(),
+        Some("muse_glimmer")
+    );
+    assert_eq!(
+        gguf_file_meta(Some("inkling2_loop"), None).family_id(),
+        Some("inkling2-loop")
+    );
+    let unknown = gguf_file_meta(Some("mistral5"), None);
     assert_eq!(unknown.family_id(), None);
     assert_eq!(unknown.arch_raw(), Some("mistral5"));
-    assert_eq!(gguf_meta(Some("granitehybrid"), None).family_id(), None);
-    assert_eq!(gguf_meta(None, None).family_id(), None);
+    assert_eq!(
+        gguf_file_meta(Some("granitehybrid"), None).family_id(),
+        None
+    );
+    assert_eq!(gguf_file_meta(None, None).family_id(), None);
 }
 
 #[test]
 fn quant_label_transcription_and_unknown_file_types() {
     assert_eq!(
-        gguf_meta(Some("qwen35"), Some(15)).quant_label().as_deref(),
+        gguf_file_meta(Some("qwen35"), Some(15))
+            .quant_label()
+            .as_deref(),
         Some("Q4_K_M")
     );
     // Transcribed from vendored `llama.h` LLAMA_FTYPE_* (20+ included).
@@ -450,16 +470,18 @@ fn quant_label_transcription_and_unknown_file_types() {
         (42, "F8_E4M3"),
     ] {
         assert_eq!(
-            gguf_meta(Some("qwen35"), Some(number)).quant_label().as_deref(),
+            gguf_file_meta(Some("qwen35"), Some(number))
+                .quant_label()
+                .as_deref(),
             Some(label),
             "file_type {number}"
         );
     }
     // Removed (4-6, 33-35) and beyond-enum numbers stay honest None.
-    assert_eq!(gguf_meta(Some("qwen35"), Some(4)).quant_label(), None);
-    assert_eq!(gguf_meta(Some("qwen35"), Some(33)).quant_label(), None);
-    assert_eq!(gguf_meta(Some("qwen35"), Some(43)).quant_label(), None);
-    assert_eq!(gguf_meta(Some("qwen35"), None).quant_label(), None);
+    assert_eq!(gguf_file_meta(Some("qwen35"), Some(4)).quant_label(), None);
+    assert_eq!(gguf_file_meta(Some("qwen35"), Some(33)).quant_label(), None);
+    assert_eq!(gguf_file_meta(Some("qwen35"), Some(43)).quant_label(), None);
+    assert_eq!(gguf_file_meta(Some("qwen35"), None).quant_label(), None);
 }
 
 #[test]
@@ -495,13 +517,18 @@ fn quant_label_matches_vendored_llama_ftype_enum() {
         let label = name.strip_prefix("MOSTLY_").unwrap_or(name);
         let expected = if name == "ALL_F32" { "F32" } else { label };
         assert_eq!(
-            gguf_meta(Some("qwen35"), Some(number)).quant_label().as_deref(),
+            gguf_file_meta(Some("qwen35"), Some(number))
+                .quant_label()
+                .as_deref(),
             Some(expected),
             "file_type {number}"
         );
         checked += 1;
     }
-    assert!(checked >= 30, "vendored enum parse found only {checked} entries");
+    assert!(
+        checked >= 30,
+        "vendored enum parse found only {checked} entries"
+    );
 }
 
 #[test]

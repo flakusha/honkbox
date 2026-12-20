@@ -18,9 +18,7 @@ mod gguf_dequant;
 mod sparse_rows;
 
 pub use gguf::{GgufMap, GgufTensor, GgufType, GgufValue};
-pub use gguf_dequant::{
-    SUPPORTED_GGML_DTYPES, decode_gguf_row, decode_gguf_tensor, row_block,
-};
+pub use gguf_dequant::{SUPPORTED_GGML_DTYPES, decode_gguf_row, decode_gguf_tensor, row_block};
 pub use sparse_rows::SparseRows;
 
 /// Safetensors header cap, same bound as the catalog probe.

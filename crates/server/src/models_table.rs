@@ -190,9 +190,15 @@ pub(crate) fn detect_mode() -> Mode {
     let no_color = std::env::var_os("NO_COLOR").is_some();
     let dumb = std::env::var("TERM").is_ok_and(|term| term == "dumb");
     if tty && !no_color && !dumb {
-        Mode { ascii: false, color: true }
+        Mode {
+            ascii: false,
+            color: true,
+        }
     } else {
-        Mode { ascii: true, color: false }
+        Mode {
+            ascii: true,
+            color: false,
+        }
     }
 }
 
@@ -219,7 +225,11 @@ fn tty_winsize() -> Option<u16> {
         return None;
     }
     let size = rustix::termios::tcgetwinsize(std::io::stdout().as_fd()).ok()?;
-    if size.ws_col == 0 { None } else { Some(size.ws_col) }
+    if size.ws_col == 0 {
+        None
+    } else {
+        Some(size.ws_col)
+    }
 }
 
 #[cfg(not(unix))]
@@ -436,7 +446,9 @@ fn tail_name(name: &str) -> &str {
 }
 
 fn field(value: &Option<String>, mode: &Mode) -> String {
-    value.as_deref().map_or_else(|| mode.dash().to_owned(), sanitize)
+    value
+        .as_deref()
+        .map_or_else(|| mode.dash().to_owned(), sanitize)
 }
 
 /// Render the full list (header, rows/groups/cards, footer) at
@@ -629,8 +641,8 @@ fn duplicate_hint(rows: &[&TableRow]) -> Option<String> {
         };
         let before_ok = pos == 0 || matches!(tail.as_bytes()[pos - 1], b'-' | b'_' | b'/');
         let after = pos + needle.len();
-        let after_ok = after == tail.len()
-            || matches!(tail.as_bytes()[after], b'-' | b'_' | b'.' | b'/');
+        let after_ok =
+            after == tail.len() || matches!(tail.as_bytes()[after], b'-' | b'_' | b'.' | b'/');
         if !before_ok || !after_ok {
             continue;
         }
@@ -695,12 +707,14 @@ fn footer_line(
 /// Empty scan (plan §4.4): roots exist vs missing vs not configured,
 /// from config dirs the caller already loaded.
 fn render_empty(width: usize, mode: &Mode, roots: &[RootInfo]) -> String {
-    let mut lines = vec![ellipsize_mid(
-        &format!("honkbox models {} 0 found", mode.dash()),
-        width,
-        mode,
-    )
-    .0];
+    let mut lines = vec![
+        ellipsize_mid(
+            &format!("honkbox models {} 0 found", mode.dash()),
+            width,
+            mode,
+        )
+        .0,
+    ];
     lines.push(ellipsize_mid("no model files under configured roots:", width, mode).0);
     for root in roots {
         let (path, suffix) = match &root.path {
@@ -737,6 +751,18 @@ pub(crate) fn render_show(detail: &ShowDetail, width: u16, mode: &Mode) -> Strin
         }
     }
     lines.extend(head_lines);
+    let support = {
+        let measured = if detail.support_measured {
+            "measured"
+        } else {
+            "unmeasured"
+        };
+        let label = state_label(detail.support_state);
+        Some(match &detail.support_reason {
+            Some(reason) => format!("{label} \u{00b7} {reason} \u{00b7} {measured}"),
+            None => format!("{label} \u{00b7} {measured}"),
+        })
+    };
     let mut fields: Vec<(&str, String)> = vec![
         ("kind", sanitize(&detail.kind)),
         ("arch", field(&detail.arch, mode)),
@@ -744,7 +770,7 @@ pub(crate) fn render_show(detail: &ShowDetail, width: u16, mode: &Mode) -> Strin
         ("size", sanitize(&detail.size)),
         ("fit@8GiB", field(&detail.fit, mode)),
         ("backend", field(&detail.backend, mode)),
-        ("support", field(&detail.support, mode)),
+        ("support", field(&support, mode)),
     ];
     for (label, value) in [
         ("context", &detail.context),
@@ -789,7 +815,11 @@ fn compact_line(row: &TableRow, width: usize, mode: &Mode, ellipsized: &mut bool
 }
 
 fn full_header(width: usize, mode: &Mode, wide: bool) -> String {
-    let (name_w, backend_w) = if wide { (30, 14) } else { (width.saturating_sub(68), 10) };
+    let (name_w, backend_w) = if wide {
+        (30, 14)
+    } else {
+        (width.saturating_sub(68), 10)
+    };
     let mut cols = vec![
         "S".to_owned(),
         pad_end("NAME", name_w),
@@ -869,10 +899,20 @@ fn card_lines(row: &TableRow, width: usize, mode: &Mode) -> Vec<String> {
     out.extend(wrap_text(&arch_line, width, "  ", "  "));
     let fit = field(&row.fit, mode);
     let fit_suffix = if row.fit.is_some() { " @8GiB" } else { "" };
-    let size_line = format!("size {} {} fit {}{fit_suffix}", sanitize(&row.size), mode.dot(), fit);
+    let size_line = format!(
+        "size {} {} fit {}{fit_suffix}",
+        sanitize(&row.size),
+        mode.dot(),
+        fit
+    );
     out.extend(wrap_text(&size_line, width, "  ", "  "));
     if let Some(backend) = &row.backend {
-        out.extend(wrap_text(&format!("backend {}", sanitize(backend)), width, "  ", "  "));
+        out.extend(wrap_text(
+            &format!("backend {}", sanitize(backend)),
+            width,
+            "  ",
+            "  ",
+        ));
     }
     out
 }

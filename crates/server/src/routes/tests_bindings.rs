@@ -36,9 +36,21 @@ pub(super) fn model_entry(
 
 #[test]
 fn bind_binds_slug_and_match_targets() {
+    // Real files: unreadable/missing paths classify as Unknown, so
+    // synthetic paths would not derive the Llm kind this test asserts.
+    let base = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-bind-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(base.join("a/snap/sha1")).expect("test dir");
+    std::fs::create_dir_all(base.join("b")).expect("test dir");
+    let m_path = base.join("a/snap/sha1/m.gguf");
+    std::fs::write(&m_path, b"m").expect("write model file");
+    let w_path = base.join("b/w.bin");
+    std::fs::write(&w_path, b"w").expect("write model file");
     let found = vec![
-        scan_hit("llm:a/snap/sha1/m.gguf", "/r/a/snap/sha1/m.gguf"),
-        scan_hit("llm:b/w.bin", "/r/b/w.bin"),
+        scan_hit("llm:a/snap/sha1/m.gguf", &m_path.display().to_string()),
+        scan_hit("llm:b/w.bin", &w_path.display().to_string()),
     ];
     let entries = vec![
         model_entry(
@@ -68,6 +80,7 @@ fn bind_binds_slug_and_match_targets() {
     assert_eq!(catalog.data[0].context_length, None);
     assert_eq!(catalog.data[0].max_output, None);
     assert!(!catalog.data[0].thinking);
+    std::fs::remove_dir_all(&base).ok();
 }
 
 /// Alias conflicts are hard errors naming both paths (binding owner

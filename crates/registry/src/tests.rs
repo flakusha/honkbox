@@ -386,7 +386,7 @@ fn symlink_cycle_in_one_root_is_guarded() {
 /// are skipped, ordinary layouts keep the parent-dir category.
 #[test]
 fn unknown_extension_gguf_magic_discovered_as_unknown_kind() {
-    let root = bucket_dir("registry-tests")
+    let root = honkbox_residency::bucket_dir("registry-tests")
         .expect("tmp bucket")
         .join(format!("honkbox-unknown-ext-{}", std::process::id()));
     std::fs::create_dir_all(&root).expect("create root");
@@ -410,8 +410,11 @@ fn unknown_extension_gguf_magic_discovered_as_unknown_kind() {
     let Some(ModelFileMetadata::Gguf(meta)) = &found.metadata else {
         panic!("expected gguf metadata, got {:?}", found.metadata);
     };
-    assert_eq!(meta.family_id(), Some("qwen35"));
-    assert_eq!(meta.quant_label().as_deref(), Some("Q4_K_M"));
+    assert_eq!(
+        found.metadata.as_ref().expect("gguf metadata").family_id(),
+        Some("qwen35")
+    );
+    assert_eq!(meta.quant_label(), Some("Q4_K_M"));
     assert!(!entries.iter().any(|e| e.slug == "llm:notes.txt"));
     std::fs::remove_dir_all(&root).ok();
 }
@@ -419,12 +422,11 @@ fn unknown_extension_gguf_magic_discovered_as_unknown_kind() {
 #[cfg(unix)]
 #[test]
 fn dangling_symlink_listed_as_unknown() {
-    let root = bucket_dir("registry-tests")
+    let root = honkbox_residency::bucket_dir("registry-tests")
         .expect("tmp bucket")
         .join(format!("honkbox-dangling-{}", std::process::id()));
     std::fs::create_dir_all(&root).expect("create root");
-    std::os::unix::fs::symlink("weights.gguf.missing", root.join("weights.gguf"))
-        .expect("symlink");
+    std::os::unix::fs::symlink("weights.gguf.missing", root.join("weights.gguf")).expect("symlink");
     let entries = catalog(&ModelRoots {
         llm_dirs: vec![root.clone()],
         comfyui_dirs: Vec::new(),
@@ -444,7 +446,7 @@ fn dangling_symlink_listed_as_unknown() {
 
 #[test]
 fn corrupt_gguf_still_listed_with_folder_kind() {
-    let root = bucket_dir("registry-tests")
+    let root = honkbox_residency::bucket_dir("registry-tests")
         .expect("tmp bucket")
         .join(format!("honkbox-corrupt-{}", std::process::id()));
     std::fs::create_dir_all(&root).expect("create root");
@@ -457,7 +459,10 @@ fn corrupt_gguf_still_listed_with_folder_kind() {
         tts_dirs: Vec::new(),
         ocr_dirs: Vec::new(),
     });
-    let found = entries.iter().find(|e| e.slug == "llm:bad.gguf").expect("corrupt listed");
+    let found = entries
+        .iter()
+        .find(|e| e.slug == "llm:bad.gguf")
+        .expect("corrupt listed");
     // Readable-but-corrupt keeps the folder kind (the narrow unreadable
     // rule only demotes files that cannot be opened at all); no metadata
     // is fabricated from the bad header.
