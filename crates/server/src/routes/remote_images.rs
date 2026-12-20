@@ -11,7 +11,11 @@
 //! URLs and this module is never reached. When on, an `http(s)` image URL
 //! whose host matches `remote_image_allowlist` is fetched with a pinned
 //! address, a 10 MiB body cap, a 10 s per-hop timeout, and
-//! `image/png|jpeg|webp`-only MIME — then re-wrapped as a `data:` URI so
+//! `image/png|jpeg|webp`-only MIME — at most 8 remote images per message
+//! and 40 MiB
+//! aggregate bytes per request (`VISION_MAX_REMOTE_IMAGES_PER_MESSAGE` /
+//! `VISION_MAX_REMOTE_BYTES_PER_REQUEST`) — then re-wrapped as a `data:`
+//! URI so
 //! the existing decoder (`chat_prep::decode_image_url`) stays the single
 //! parser. The journal then hashes turns that embed the fetched bytes, so
 //! the bytes land in the job sidecar record without any journal change.
@@ -34,15 +38,18 @@ use salvo::http::StatusCode;
 
 use crate::config::{
     REMOTE_IMAGE_MAX_BYTES, REMOTE_IMAGE_MAX_REDIRECTS, REMOTE_IMAGE_MIME_TYPES,
-    REMOTE_IMAGE_TIMEOUT_SECS, VisionConfig,
+    REMOTE_IMAGE_TIMEOUT_SECS, VISION_MAX_REMOTE_BYTES_PER_REQUEST,
+    VISION_MAX_REMOTE_IMAGES_PER_MESSAGE, VisionConfig,
 };
 
 /// Rejection of one remote image: the HTTP status the route answers, the
 /// named `code` the `OpenAI` envelope carries, and the message. Names:
 /// `image_url_host_not_allowed`, `image_url_too_large`, `image_url_timeout`
 /// (ticket trio) plus `image_url_fetch_failed` (non-2xx, DNS, redirect
-/// overflow) and `image_url_unsupported` (non-`http(s)` scheme, bad MIME,
-/// or a `Content-Encoding` that would bypass the size check).
+/// overflow), `image_url_too_many` (a message carrying more than
+/// `VISION_MAX_REMOTE_IMAGES_PER_MESSAGE` remote images) and
+/// `image_url_unsupported` (non-`http(s)` scheme, bad MIME, or a
+/// `Content-Encoding` that would bypass the size check).
 #[derive(Debug)]
 pub struct FetchError {
     /// Route status (`400`/`413`/`504`/`502`).
@@ -259,15 +266,34 @@ pub async fn fetch_remote_images(
             "vision.remote_image_allowlist ignores invalid entries (fail-closed)"
         );
     }
+    // Aggregate budget: every fetched body draws from one per-request pool.
+    let mut budget_left = VISION_MAX_REMOTE_BYTES_PER_REQUEST;
     let mut out = Vec::with_capacity(messages.len());
     for message in messages {
         let Some(parts) = message.content.ordered_parts() else {
             out.push(message.clone());
             continue;
         };
-        if !parts.iter().any(
-            |part| matches!(part, ContentPart::ImageUrl { image_url } if is_remote(&image_url.url)),
-        ) {
+        // Count cap per message, before fetching anything for it: history
+        // messages may carry remote images in total, but no single message
+        // may exceed `VISION_MAX_REMOTE_IMAGES_PER_MESSAGE`.
+        let remote_count = parts
+            .iter()
+            .filter(|part| {
+                matches!(part, ContentPart::ImageUrl { image_url } if is_remote(&image_url.url))
+            })
+            .count();
+        if remote_count > VISION_MAX_REMOTE_IMAGES_PER_MESSAGE {
+            return Err(denied(
+                StatusCode::BAD_REQUEST,
+                "image_url_too_many",
+                format!(
+                    "image_url_too_many: {remote_count} remote images in one message exceed the \
+                     {VISION_MAX_REMOTE_IMAGES_PER_MESSAGE}-image per-message limit"
+                ),
+            ));
+        }
+        if remote_count == 0 {
             out.push(message.clone());
             continue;
         }
@@ -275,7 +301,7 @@ pub async fn fetch_remote_images(
         for part in parts {
             match part {
                 ContentPart::ImageUrl { image_url } if is_remote(&image_url.url) => {
-                    let uri = fetch_one(&image_url.url, &entries).await?;
+                    let uri = fetch_one(&image_url.url, &entries, &mut budget_left).await?;
                     rewritten.push(ContentPart::ImageUrl {
                         image_url: honkbox_api_types::ImageUrl { url: uri },
                     });
@@ -312,11 +338,18 @@ pub async fn fetch_chat_images(
 
 /// Fetch one URL into a `data:` URI, following at most
 /// `REMOTE_IMAGE_MAX_REDIRECTS` hops with fresh authorization + pin each.
-async fn fetch_one(url: &str, entries: &[AllowEntry]) -> Result<String, FetchError> {
+/// `budget` is the request-wide aggregate byte pool this body draws from.
+async fn fetch_one(
+    url: &str,
+    entries: &[AllowEntry],
+    budget: &mut u64,
+) -> Result<String, FetchError> {
     let mut current = url.to_owned();
     for _ in 0..=REMOTE_IMAGE_MAX_REDIRECTS {
         match fetch_hop(&current, entries).await? {
-            (final_url, Hop::Body(response)) => return read_body(&final_url, response).await,
+            (final_url, Hop::Body(response)) => {
+                return read_body(&final_url, response, budget).await;
+            }
             (_, Hop::Redirect(target)) => current = target,
         }
     }
@@ -467,6 +500,20 @@ fn not_allowlisted(current: &str) -> FetchError {
     )
 }
 
+/// Shared refusal for a fetch that would push the request past the
+/// `VISION_MAX_REMOTE_BYTES_PER_REQUEST` aggregate cap.
+fn aggregate_too_large(url: &str, budget: u64) -> FetchError {
+    denied(
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "image_url_too_large",
+        format!(
+            "image_url_too_large: {url:?} would exceed the \
+             {VISION_MAX_REMOTE_BYTES_PER_REQUEST}-byte aggregate cap per request \
+             ({budget} bytes left)"
+        ),
+    )
+}
+
 /// Map a `reqwest` send error: timeouts are the named 504, the rest is a
 /// 502 carrying the cause.
 fn classify_send_error(url: &str, err: reqwest::Error) -> FetchError {
@@ -484,10 +531,15 @@ fn classify_send_error(url: &str, err: reqwest::Error) -> FetchError {
     )
 }
 
-/// Check MIME + encoding, then stream the body under the 10 MiB cap (the
-/// `Content-Length` header is advisory only — a lying server still hits
-/// the cap while streaming).
-async fn read_body(url: &str, mut response: reqwest::Response) -> Result<String, FetchError> {
+/// Check MIME + encoding, then stream the body under the 10 MiB per-image
+/// cap and the request-wide aggregate budget (`budget`, decremented by the
+/// bytes actually read; the `Content-Length` header is advisory only — a
+/// lying server still hits the caps while streaming).
+async fn read_body(
+    url: &str,
+    mut response: reqwest::Response,
+    budget: &mut u64,
+) -> Result<String, FetchError> {
     if let Some(encoding) = response.headers().get(reqwest::header::CONTENT_ENCODING) {
         let encoding = encoding.as_bytes();
         if !encoding.eq_ignore_ascii_case(b"identity") {
@@ -527,15 +579,20 @@ async fn read_body(url: &str, mut response: reqwest::Response) -> Result<String,
             ),
         ));
     }
+    // Aggregate cap: a declared body the remaining per-request budget
+    // cannot hold is rejected before a byte is read.
+    if response.content_length().is_some_and(|len| len > *budget) {
+        return Err(aggregate_too_large(url, *budget));
+    }
     let mut body = Vec::new();
+    let mut read: u64 = 0;
     loop {
         match response.chunk().await {
             Err(err) => return Err(classify_send_error(url, err)),
             Ok(None) => break,
             Ok(Some(chunk)) => {
-                let len = u64::try_from(body.len()).unwrap_or(u64::MAX)
-                    + u64::try_from(chunk.len()).unwrap_or(u64::MAX);
-                if len > REMOTE_IMAGE_MAX_BYTES {
+                read = read.saturating_add(u64::try_from(chunk.len()).unwrap_or(u64::MAX));
+                if read > REMOTE_IMAGE_MAX_BYTES {
                     return Err(denied(
                         StatusCode::PAYLOAD_TOO_LARGE,
                         "image_url_too_large",
@@ -544,10 +601,14 @@ async fn read_body(url: &str, mut response: reqwest::Response) -> Result<String,
                         ),
                     ));
                 }
+                if read > *budget {
+                    return Err(aggregate_too_large(url, *budget));
+                }
                 body.extend_from_slice(&chunk);
             }
         }
     }
+    *budget -= read;
     use base64::Engine as _;
     let encoded = base64::engine::general_purpose::STANDARD.encode(&body);
     Ok(format!("data:{mime};base64,{encoded}"))

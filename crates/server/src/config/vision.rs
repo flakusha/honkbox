@@ -16,6 +16,14 @@ use super::file::FileVision;
 
 /// Cap one fetched image body at 10 MiB (ticket cap).
 pub const REMOTE_IMAGE_MAX_BYTES: u64 = 10 * 1024 * 1024;
+/// Cap the remote images one chat request may fetch at 8 (module
+/// constant, deliberately not a config knob).
+pub const VISION_MAX_REMOTE_IMAGES_PER_MESSAGE: usize = 8;
+
+/// Cap the aggregate remote bytes one chat request may fetch at 40 MiB
+/// (4× the per-image cap; module constant, deliberately not a config
+/// knob).
+pub const VISION_MAX_REMOTE_BYTES_PER_REQUEST: u64 = 4 * REMOTE_IMAGE_MAX_BYTES;
 
 /// Per-hop fetch timeout: connect + headers + body (ticket cap).
 pub const REMOTE_IMAGE_TIMEOUT_SECS: u64 = 10;

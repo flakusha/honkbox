@@ -52,7 +52,10 @@ unless `[vision] remote_image_urls = true`, which defaults off; when on,
 each URL host must match a `[vision] remote_image_allowlist` entry (exact
 hostname or IP/CIDR), and the server fetches it with a pinned address,
 10 MiB body cap, 10 s per-hop timeout, up to 3 redirects re-authorized per
-hop, and `image/png|jpeg|webp`-only MIME. The vision gate still applies: a
+hop, and `image/png|jpeg|webp`-only MIME. A message may carry at most 8
+remote images, and the request as a whole may fetch at most 40 MiB of
+remote image data (over either limit the request is refused). The vision
+gate still applies: a
 vision-less model 400s (`vision_unsupported`) before any fetch; the named
 codes are the OpenAI envelope on `/v1/chat/completions`, while `/v1/chat`
 and `/v1/chat/stream` return the same message as a plain-text 400. Media

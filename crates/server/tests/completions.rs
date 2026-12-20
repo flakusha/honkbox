@@ -1293,6 +1293,201 @@ async fn remote_image_url_is_400_named_on_vision_entry() {
     );
 }
 
+/// Remote-image message caps (wave19): a per-message count cap (8) and a
+/// per-request aggregate byte cap (40 MiB) around `fetch_remote_images`.
+/// These drive the fetch step directly: the HTTP surface gates the same
+/// code behind the `[vision] remote_image_urls` OnceLock global, which a
+/// single test binary cannot flip per test. Fake loopback origins only —
+/// no external network.
+mod remote_image_caps {
+    use std::io::{Read, Write};
+    use std::net::{SocketAddr, TcpListener};
+
+    use honkbox_api_types::{ChatContent, ChatMessage, ChatRole, ContentPart, ImageUrl};
+
+    use super::StatusCode;
+    use super::config::{
+        REMOTE_IMAGE_MAX_BYTES, VISION_MAX_REMOTE_BYTES_PER_REQUEST,
+        VISION_MAX_REMOTE_IMAGES_PER_MESSAGE, VisionConfig,
+    };
+    use super::routes::remote_images::fetch_remote_images;
+
+    fn enabled() -> VisionConfig {
+        VisionConfig {
+            remote_image_urls: true,
+            remote_image_allowlist: vec!["127.0.0.1".to_owned()],
+        }
+    }
+
+    fn image_message(urls: &[String]) -> ChatMessage {
+        let mut parts = vec![ContentPart::Text {
+            text: "see ".to_owned(),
+        }];
+        for url in urls {
+            parts.push(ContentPart::ImageUrl {
+                image_url: ImageUrl { url: url.clone() },
+            });
+        }
+        ChatMessage {
+            role: ChatRole::User,
+            content: ChatContent::from_parts(parts),
+            tool_calls: None,
+            tool_call_id: None,
+        }
+    }
+
+    /// Loopback fake image server: one canned response per connection, in
+    /// order, then the listener closes.
+    fn serve_each(responses: Vec<Vec<u8>>) -> (SocketAddr, std::thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener.local_addr().expect("loopback addr");
+        let handle = std::thread::spawn(move || {
+            for response in responses {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let mut buf = [0u8; 4096];
+                    let _ = stream.read(&mut buf);
+                    let _ = stream.write_all(&response);
+                } else {
+                    break;
+                }
+            }
+        });
+        (addr, handle)
+    }
+
+    fn png_response(body: &[u8], declared_len: Option<&str>) -> Vec<u8> {
+        let mut head = String::from("HTTP/1.1 200 OK\r\ncontent-type: image/png\r\n");
+        if let Some(len) = declared_len {
+            head.push_str(&format!("content-length: {len}\r\n"));
+        }
+        head.push_str("connection: close\r\n\r\n");
+        let mut out = head.into_bytes();
+        out.extend_from_slice(body);
+        out
+    }
+
+    /// Over the count cap: 9 remote images in one message are refused
+    /// before any fetch (the URLs point nowhere; no connection is made).
+    #[tokio::test]
+    async fn over_count_is_400_image_url_too_many() {
+        let urls: Vec<String> = (0..VISION_MAX_REMOTE_IMAGES_PER_MESSAGE + 1)
+            .map(|index| format!("http://127.0.0.1:1/img{index}.png"))
+            .collect();
+        let err = fetch_remote_images(&enabled(), &[image_message(&urls)])
+            .await
+            .expect_err("over-count refused");
+        assert_eq!(err.status, StatusCode::BAD_REQUEST, "{err:?}");
+        assert_eq!(err.code, "image_url_too_many", "{err:?}");
+        assert!(err.message.contains("image_url_too_many"), "{err:?}");
+        assert!(err.message.contains("in one message"), "{err:?}");
+        assert!(
+            err.message.contains(&format!(
+                "{}-image per-message limit",
+                VISION_MAX_REMOTE_IMAGES_PER_MESSAGE
+            )),
+            "{err:?}"
+        );
+    }
+
+    /// Over the aggregate budget: four 9 MiB bodies (under the 10 MiB
+    /// per-image cap) draw the 40 MiB pool down to under one more 9 MiB
+    /// body; the fifth is refused 413 on its declared Content-Length
+    /// before a byte of it is read.
+    #[tokio::test]
+    async fn over_aggregate_budget_is_413_naming_the_cap() {
+        let body_len = REMOTE_IMAGE_MAX_BYTES * 9 / 10;
+        let body = vec![0u8; usize::try_from(body_len).expect("fits usize")];
+        let len = body.len().to_string();
+        let mut responses = Vec::new();
+        for _ in
+            0..(VISION_MAX_REMOTE_BYTES_PER_REQUEST / u64::try_from(body.len()).expect("fits u64"))
+        {
+            responses.push(png_response(&body, Some(&len)));
+        }
+        // The fifth response only *declares* the oversized body.
+        responses.push(png_response(b"tiny", Some(&len)));
+        let (addr, handle) = serve_each(responses);
+        let urls: Vec<String> = (0..5)
+            .map(|index| format!("http://{addr}/img{index}.png"))
+            .collect();
+        let err = fetch_remote_images(&enabled(), &[image_message(&urls)])
+            .await
+            .expect_err("over-budget refused");
+        handle.join().expect("server done");
+        assert_eq!(err.status, StatusCode::PAYLOAD_TOO_LARGE, "{err:?}");
+        assert_eq!(err.code, "image_url_too_large", "{err:?}");
+        assert!(err.message.contains("aggregate cap"), "{err:?}");
+        assert!(
+            err.message
+                .contains(&VISION_MAX_REMOTE_BYTES_PER_REQUEST.to_string()),
+            "{err:?}"
+        );
+    }
+
+    /// Two in-limit images still succeed (off-by-one guard): both parts
+    /// come back as `data:` URIs.
+    #[tokio::test]
+    async fn two_images_still_succeed() {
+        let (addr, handle) = serve_each(vec![
+            png_response(b"PNG07", Some("5")),
+            png_response(b"PNG07", Some("5")),
+        ]);
+        let urls: Vec<String> = (0..2)
+            .map(|index| format!("http://{addr}/img{index}.png"))
+            .collect();
+        let out = fetch_remote_images(&enabled(), &[image_message(&urls)])
+            .await
+            .expect("in-limit fetch serves");
+        handle.join().expect("server done");
+        let parts = out[0].content.ordered_parts().expect("parts");
+        assert_eq!(parts.len(), 3);
+        for part in &parts[1..] {
+            let ContentPart::ImageUrl { image_url } = part else {
+                panic!("expected an image part, got {part:?}");
+            };
+            assert!(
+                image_url.url.starts_with("data:image/png;base64,"),
+                "{}",
+                image_url.url
+            );
+        }
+    }
+
+    /// The count cap is per message: 5 + 5 remote images across two
+    /// messages (10 in total) still succeed — history messages are not
+    /// summed. Ten small loopback PNGs.
+    #[tokio::test]
+    async fn five_plus_five_across_messages_still_succeed() {
+        let png = png_response(b"PNG07", Some("5"));
+        let (addr, handle) = serve_each(vec![png; 10]);
+        let first: Vec<String> = (0..5)
+            .map(|index| format!("http://{addr}/a{index}.png"))
+            .collect();
+        let second: Vec<String> = (0..5)
+            .map(|index| format!("http://{addr}/b{index}.png"))
+            .collect();
+        let out = fetch_remote_images(&enabled(), &[image_message(&first), image_message(&second)])
+            .await
+            .expect("per-message count cap not hit");
+        handle.join().expect("server done");
+        assert_eq!(out.len(), 2);
+        for message in &out {
+            let parts = message.content.ordered_parts().expect("parts");
+            assert_eq!(parts.len(), 6);
+            for part in &parts[1..] {
+                let ContentPart::ImageUrl { image_url } = part else {
+                    panic!("expected an image part, got {part:?}");
+                };
+                assert!(
+                    image_url.url.starts_with("data:image/png;base64,"),
+                    "{}",
+                    image_url.url
+                );
+            }
+        }
+    }
+}
+
 /// REQ-8 acceptance: a non-base64 (or empty) `data:` payload is a 400
 /// naming the decode failure (`invalid_image_data`) on a vision-capable
 /// entry — the gate passes, the payload itself is unusable.
