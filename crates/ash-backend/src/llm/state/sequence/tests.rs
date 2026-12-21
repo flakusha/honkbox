@@ -246,14 +246,14 @@ fn clone_is_cow_and_growth_not_full_snapshot_per_token() {
     let (orig_conv, orig_mat) = match &state.layers[2] {
         LayerState::Recurrent(r) => (
             r.journal.last().unwrap().convolution.clone(),
-            r.journal.last().unwrap().matrices[0].clone(),
+            r.journal.last().unwrap().matrices.clone(),
         ),
         _ => panic!("recurrent"),
     };
     let (clone_conv, clone_mat) = match &cloned.layers[2] {
         LayerState::Recurrent(r) => (
             r.journal.last().unwrap().convolution.clone(),
-            r.journal.last().unwrap().matrices[0].clone(),
+            r.journal.last().unwrap().matrices.clone(),
         ),
         _ => panic!("recurrent"),
     };
@@ -317,6 +317,69 @@ fn rewind_uses_sparse_checkpoint_restore() {
     assert_eq!(state3.len(), 0);
     let rec = state3.recurrent_views("r").expect("rec");
     assert!(rec.convolution.iter().all(|v| *v == 0.0));
+}
+
+#[test]
+fn recurrent_append_and_rewind_share_payloads_by_refcount() {
+    let plan = mixed_plan();
+    let cancel = RequestCancel::new();
+    let mut state = SequenceState::new(plan.clone(), 0).expect("state");
+    for i in 0..3u64 {
+        state
+            .decode(token_update(&plan, i, 1), &cancel)
+            .expect("decode");
+    }
+    let LayerState::Recurrent(rec) = &state.layers[2] else {
+        panic!("recurrent");
+    };
+    // Append journaled the slot by refcount: current and tip are one payload.
+    assert!(Arc::ptr_eq(&rec.convolution, &rec.journal[3].convolution));
+    assert!(Arc::ptr_eq(&rec.matrices, &rec.journal[3].matrices));
+    let tip = Arc::clone(&rec.journal[3].convolution);
+
+    state.rewind(1).expect("rewind");
+    let LayerState::Recurrent(rec) = &state.layers[2] else {
+        panic!("recurrent");
+    };
+    // Rewind re-points at the retained entry instead of copying values.
+    assert!(Arc::ptr_eq(&rec.convolution, &rec.journal[1].convolution));
+    assert!(!Arc::ptr_eq(&rec.convolution, &tip));
+    assert_eq!(rec.journal.len(), 2);
+}
+
+#[test]
+fn clone_isolated_from_clear_and_rewind() {
+    let plan = mixed_plan();
+    let cancel = RequestCancel::new();
+    let mut state = SequenceState::new(plan.clone(), 0).expect("state");
+    for i in 0..5u64 {
+        state
+            .decode(token_update(&plan, i, 1), &cancel)
+            .expect("decode");
+    }
+    let reference = state.copy();
+    let cloned = state.copy();
+    let expected = reference.recurrent_views("r").expect("reference");
+    let expected_conv = expected.convolution.to_vec();
+    let expected_mats = expected.matrices.to_vec();
+
+    // make_mut in clear()/rewind() must not corrupt a live clone.
+    state.clear();
+    let got = cloned.recurrent_views("r").expect("clone after clear");
+    assert_eq!(got.convolution, expected_conv);
+    assert_eq!(got.matrices.to_vec(), expected_mats);
+    assert_state_eq(&cloned, &reference);
+
+    for i in 5..10u64 {
+        state
+            .decode(token_update(&plan, i, 1), &cancel)
+            .expect("decode again");
+    }
+    state.rewind(2).expect("rewind");
+    let got = cloned.recurrent_views("r").expect("clone after rewind");
+    assert_eq!(got.convolution, expected_conv);
+    assert_eq!(got.matrices.to_vec(), expected_mats);
+    assert_state_eq(&cloned, &reference);
 }
 
 #[test]

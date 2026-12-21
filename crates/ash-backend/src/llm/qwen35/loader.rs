@@ -491,14 +491,25 @@ fn attention_layer(
 
 /// Fuse file-major `ffn_gate` and `ffn_up` into row-major `[hidden, 2 * ffn]`.
 ///
-/// Q8_0 sources are dequantized to f32 for the fuse (fallback, not packed).
+/// Q8_0 sources with a 32-aligned inner dimension stay packed: the fused file
+/// layout `[2 * ffn, hidden]` is exactly the gate blocks followed by the up
+/// blocks, so no f32 materialization happens. Otherwise the sources are
+/// decoded to f32 for the fuse (fallback, not packed); a Q8_0 source whose
+/// inner dimension is not a whole block is counted in `stats`.
 fn fused_gate_up(
     path: &Path,
     map: &GgufMap,
     index: usize,
     geometry: &Qwen35Geometry,
+    stats: &mut Qwen35LoadStats,
 ) -> Result<ProjectionWeight, LlmError> {
     let (hidden, ffn) = (geometry.hidden, geometry.ffn_width);
+    let gate_name = format!("blk.{index}.ffn_gate.weight");
+    let up_name = format!("blk.{index}.ffn_up.weight");
+    if let Some(packed) = packed_gate_up(path, map, &gate_name, &up_name, hidden, ffn, stats)? {
+        return Ok(packed);
+    }
+
     let read = |role: &str| values(path, map, &format!("blk.{index}.{role}"), &[hidden, ffn]);
     let gate = read("ffn_gate.weight")?;
     let up = read("ffn_up.weight")?;
@@ -511,6 +522,53 @@ fn fused_gate_up(
         }
     }
     Ok(ProjectionWeight::F32(fused))
+}
+
+/// Read both FFN halves as packed Q8_0 when possible.
+///
+/// `None` when either half is not Q8_0 or the inner dimension is not a whole
+/// block; a block-misaligned Q8_0 half is counted in `stats`.
+fn packed_gate_up(
+    path: &Path,
+    map: &GgufMap,
+    gate_name: &str,
+    up_name: &str,
+    hidden: usize,
+    ffn: usize,
+    stats: &mut Qwen35LoadStats,
+) -> Result<Option<ProjectionWeight>, LlmError> {
+    let mut packable = 0usize;
+    for name in [gate_name, up_name] {
+        let entry = tensor(path, map, name)?;
+        expect_shape(path, entry, &[hidden, ffn])?;
+        if entry.dtype == 8 {
+            match q8_0_packed_shape(hidden) {
+                Ok(()) => packable += 1,
+                Err(Q8FallbackReason::InnerDimNotMultipleOf32) => {
+                    stats.q8_0_projection_fallbacks += 1;
+                }
+            }
+        }
+    }
+    if packable != 2 {
+        return Ok(None);
+    }
+    let ProjectionWeight::Q8_0 { mut bytes, .. } =
+        read_packed_q8_0(path, map, gate_name, hidden, ffn)?
+    else {
+        return Err(load_error(path, "ffn_gate q8_0 read returned f32"));
+    };
+    let ProjectionWeight::Q8_0 { bytes: up, .. } =
+        read_packed_q8_0(path, map, up_name, hidden, ffn)?
+    else {
+        return Err(load_error(path, "ffn_up q8_0 read returned f32"));
+    };
+    bytes.extend_from_slice(&up);
+    Ok(Some(ProjectionWeight::Q8_0 {
+        bytes,
+        inner: hidden,
+        cols: 2 * ffn,
+    }))
 }
 
 /// Load one dense Qwen3.5 reference GGUF.
@@ -597,7 +655,7 @@ pub fn load_with_budget(
             attention: attention
                 .then(|| attention_layer(path, &map, index, &geometry, &mut stats))
                 .transpose()?,
-            gate_up: fused_gate_up(path, &map, index, &geometry)?,
+            gate_up: fused_gate_up(path, &map, index, &geometry, &mut stats)?,
             down: layer_matrix(
                 path,
                 &map,
@@ -781,5 +839,72 @@ mod budget_tests {
             ),
             other => panic!("expected a named load error, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn fused_gate_up_stays_packed_for_q8_0_halves() {
+        use crate::checkpoint::GgufMap;
+        use crate::checkpoint::fixture::{Scratch, kv_str, tensor, write_gguf};
+
+        let geometry = Qwen35Geometry {
+            hidden: 64,
+            ffn_width: 2,
+            ..model().geometry
+        };
+        let gate = vec![1u8; 4 * 34];
+        let up = vec![2u8; 4 * 34];
+        let scratch = Scratch::new("q8-gate-up");
+        write_gguf(
+            &scratch.path,
+            &[kv_str("general.architecture", ARCHITECTURE)],
+            &[
+                tensor("blk.0.ffn_gate.weight", &[64, 2], 8, gate.clone()),
+                tensor("blk.0.ffn_up.weight", &[64, 2], 8, up.clone()),
+            ],
+        );
+        let map = GgufMap::read(&scratch.path).expect("gguf map");
+        let mut stats = Qwen35LoadStats::default();
+        let weight =
+            fused_gate_up(&scratch.path, &map, 0, &geometry, &mut stats).expect("packed fuse");
+        match weight {
+            ProjectionWeight::Q8_0 { bytes, inner, cols } => {
+                assert_eq!((inner, cols), (64, 4));
+                let mut expected = gate;
+                expected.extend_from_slice(&up);
+                assert_eq!(
+                    bytes, expected,
+                    "fused file layout is gate rows then up rows"
+                );
+            }
+            ProjectionWeight::F32(_) => panic!("expected packed q8_0"),
+        }
+        assert_eq!(stats.q8_0_projection_fallbacks, 0);
+    }
+
+    #[test]
+    fn fused_gate_up_falls_back_for_unaligned_q8_0_inner() {
+        use crate::checkpoint::GgufMap;
+        use crate::checkpoint::fixture::{Scratch, kv_str, tensor, write_gguf};
+
+        let geometry = Qwen35Geometry {
+            hidden: 48,
+            ffn_width: 2,
+            ..model().geometry
+        };
+        let scratch = Scratch::new("q8-gate-up-unaligned");
+        write_gguf(
+            &scratch.path,
+            &[kv_str("general.architecture", ARCHITECTURE)],
+            &[
+                tensor("blk.0.ffn_gate.weight", &[48, 2], 8, vec![0; 3 * 34]),
+                tensor("blk.0.ffn_up.weight", &[48, 2], 8, vec![0; 3 * 34]),
+            ],
+        );
+        let map = GgufMap::read(&scratch.path).expect("gguf map");
+        let mut stats = Qwen35LoadStats::default();
+        let weight =
+            fused_gate_up(&scratch.path, &map, 0, &geometry, &mut stats).expect("f32 fallback");
+        assert!(matches!(weight, ProjectionWeight::F32(values) if values.len() == 192));
+        assert_eq!(stats.q8_0_projection_fallbacks, 2);
     }
 }

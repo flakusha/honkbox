@@ -81,7 +81,7 @@ pub struct RecurrentViews<'a> {
 pub struct StateBytes {
     /// Allocated unique-head K/V element storage.
     pub kv_bytes: u64,
-    /// Current recurrent slots plus retained exact rewind snapshots.
+    /// COW-shared recurrent slots and retained exact rewind snapshots.
     pub recurrent_bytes: u64,
     /// Token positions and per-segment position counters.
     pub position_bytes: u64,
@@ -260,14 +260,16 @@ impl KvState {
 
 #[derive(Debug, Clone)]
 struct RecurrentSnapshot {
-    convolution: Arc<[f32]>,
-    matrices: Vec<Arc<[f32]>>,
+    convolution: Arc<Vec<f32>>,
+    matrices: Arc<Vec<Vec<f32>>>,
 }
 
 #[derive(Debug, Clone)]
 pub(super) struct RecurrentState {
-    convolution: Vec<f32>,
-    matrices: Vec<Vec<f32>>,
+    // COW slots: appends move the caller vectors into fresh Arcs and journal
+    // entries share them by refcount instead of deep-copying per token.
+    convolution: Arc<Vec<f32>>,
+    matrices: Arc<Vec<Vec<f32>>>,
     // Append journal of post-token states (index 0 = initial state). Entries
     // are COW-shared so sequence checkpoints clone without deep-copying data.
     journal: Vec<RecurrentSnapshot>,
@@ -343,7 +345,7 @@ impl SequenceState {
         &self.positions
     }
 
-    /// Deep-copy this sequence, including all buffers and rewind snapshots.
+    /// Clone this sequence; payloads are copy-on-write shared, not duplicated.
     #[must_use]
     pub fn copy(&self) -> Self {
         self.clone()
@@ -358,12 +360,13 @@ impl SequenceState {
                 LayerState::Stateless => {}
                 LayerState::Kv(kv) => kv.clear(),
                 LayerState::Recurrent(recurrent) => {
-                    recurrent.convolution.fill(0.0);
-                    for matrix in &mut recurrent.matrices {
+                    // Drop journal sharing first so make_mut reuses the slots.
+                    recurrent.journal.clear();
+                    Arc::make_mut(&mut recurrent.convolution).fill(0.0);
+                    for matrix in Arc::make_mut(&mut recurrent.matrices).iter_mut() {
                         matrix.fill(0.0);
                     }
                     let snapshot = snapshot_from_current(recurrent);
-                    recurrent.journal.clear();
                     recurrent.journal.push(snapshot);
                     recurrent.checkpoint_indices.clear();
                     recurrent.checkpoint_indices.push(0);
@@ -564,8 +567,10 @@ impl SequenceState {
                         ..
                     },
                 ) => {
-                    recurrent.convolution = convolution;
-                    recurrent.matrices = matrices;
+                    // Move the caller payloads into COW slots; the journal
+                    // entry below shares them by refcount, never a deep copy.
+                    recurrent.convolution = Arc::new(convolution);
+                    recurrent.matrices = Arc::new(matrices);
                     let snapshot = snapshot_from_current(recurrent);
                     recurrent.journal.try_reserve(1).map_err(|_| {
                         error(op, &plan.name, "recurrent journal", "allocation failed")
@@ -875,8 +880,8 @@ impl SequenceState {
             return Err(error("views", layer, "layer", "must be recurrent"));
         };
         Ok(RecurrentViews {
-            convolution: &recurrent.convolution,
-            matrices: &recurrent.matrices,
+            convolution: recurrent.convolution.as_slice(),
+            matrices: recurrent.matrices.as_slice(),
         })
     }
 
@@ -1173,32 +1178,8 @@ impl SequenceState {
                     }
                 },
                 (LayerPlan::Recurrent(_), LayerState::Recurrent(recurrent)) => {
-                    recurrent_bytes = add_bytes(
-                        recurrent_bytes,
-                        allocated_bytes(
-                            recurrent.convolution.capacity(),
-                            size_of::<f32>(),
-                            "bytes",
-                            name,
-                            "convolution",
-                        )?,
-                        name,
-                        "convolution",
-                    )?;
-                    for matrix in &recurrent.matrices {
-                        recurrent_bytes = add_bytes(
-                            recurrent_bytes,
-                            allocated_bytes(
-                                matrix.capacity(),
-                                size_of::<f32>(),
-                                "bytes",
-                                name,
-                                "matrix",
-                            )?,
-                            name,
-                            "matrix",
-                        )?;
-                    }
+                    // Current slots are COW-shared with a journal entry, so
+                    // each journal payload is counted exactly once.
                     recurrent_bytes = add_bytes(
                         recurrent_bytes,
                         allocated_bytes(
@@ -1224,10 +1205,24 @@ impl SequenceState {
                         "recurrent checkpoints",
                     )?;
                     for snapshot in &recurrent.journal {
+                        // ArcInner strong/weak counters: one header per Arc
+                        // payload (convolution and outer matrix-slot buffer).
                         recurrent_bytes = add_bytes(
                             recurrent_bytes,
                             allocated_bytes(
-                                snapshot.convolution.len(),
+                                2,
+                                size_of::<usize>(),
+                                "bytes",
+                                name,
+                                "snapshot arc headers",
+                            )?,
+                            name,
+                            "snapshot arc headers",
+                        )?;
+                        recurrent_bytes = add_bytes(
+                            recurrent_bytes,
+                            allocated_bytes(
+                                snapshot.convolution.capacity(),
                                 size_of::<f32>(),
                                 "bytes",
                                 name,
@@ -1240,7 +1235,7 @@ impl SequenceState {
                             recurrent_bytes,
                             allocated_bytes(
                                 snapshot.matrices.capacity(),
-                                size_of::<Arc<[f32]>>(),
+                                size_of::<Vec<f32>>(),
                                 "bytes",
                                 name,
                                 "matrix snapshot slots",
@@ -1248,11 +1243,11 @@ impl SequenceState {
                             name,
                             "matrix snapshot slots",
                         )?;
-                        for matrix in &snapshot.matrices {
+                        for matrix in snapshot.matrices.as_slice() {
                             recurrent_bytes = add_bytes(
                                 recurrent_bytes,
                                 allocated_bytes(
-                                    matrix.len(),
+                                    matrix.capacity(),
                                     size_of::<f32>(),
                                     "bytes",
                                     name,
@@ -1336,7 +1331,7 @@ impl SequenceState {
         bytes = add_bytes(bytes, self.plan.metadata_bytes()?, "sequence", "plan")?;
         for state in &self.layers {
             match state {
-                LayerState::Stateless => {}
+                LayerState::Stateless | LayerState::Recurrent(_) => {}
                 LayerState::Kv(kv) => {
                     let (key_heads, value_heads, slot_size) = match kv {
                         KvState::F32 { keys, values } => (
@@ -1373,58 +1368,6 @@ impl SequenceState {
                         "sequence",
                         "value heads",
                     )?;
-                }
-                LayerState::Recurrent(recurrent) => {
-                    bytes = add_bytes(
-                        bytes,
-                        allocated_bytes(
-                            recurrent.matrices.capacity(),
-                            size_of::<Vec<f32>>(),
-                            "bytes",
-                            "sequence",
-                            "matrices",
-                        )?,
-                        "sequence",
-                        "matrices",
-                    )?;
-                    bytes = add_bytes(
-                        bytes,
-                        allocated_bytes(
-                            recurrent.journal.capacity(),
-                            size_of::<RecurrentSnapshot>(),
-                            "bytes",
-                            "sequence",
-                            "recurrent journal",
-                        )?,
-                        "sequence",
-                        "recurrent journal",
-                    )?;
-                    bytes = add_bytes(
-                        bytes,
-                        allocated_bytes(
-                            recurrent.checkpoint_indices.capacity(),
-                            size_of::<usize>(),
-                            "bytes",
-                            "sequence",
-                            "recurrent checkpoints",
-                        )?,
-                        "sequence",
-                        "recurrent checkpoints",
-                    )?;
-                    for snapshot in &recurrent.journal {
-                        bytes = add_bytes(
-                            bytes,
-                            allocated_bytes(
-                                snapshot.matrices.capacity(),
-                                size_of::<Arc<[f32]>>(),
-                                "bytes",
-                                "sequence",
-                                "matrix snapshot slots",
-                            )?,
-                            "sequence",
-                            "matrix snapshot slots",
-                        )?;
-                    }
                 }
             }
         }
@@ -1511,25 +1454,17 @@ impl SequenceState {
 }
 
 fn snapshot_from_current(recurrent: &RecurrentState) -> RecurrentSnapshot {
+    // COW: refcount bumps only; no payload is copied per token.
     RecurrentSnapshot {
-        convolution: Arc::from(recurrent.convolution.as_slice()),
-        matrices: recurrent
-            .matrices
-            .iter()
-            .map(|matrix| Arc::<[f32]>::from(matrix.as_slice()))
-            .collect(),
+        convolution: Arc::clone(&recurrent.convolution),
+        matrices: Arc::clone(&recurrent.matrices),
     }
 }
 
 fn restore_recurrent(recurrent: &mut RecurrentState, snapshot: &RecurrentSnapshot) {
-    recurrent.convolution.clear();
-    recurrent
-        .convolution
-        .extend_from_slice(snapshot.convolution.as_ref());
-    for (dst, src) in recurrent.matrices.iter_mut().zip(&snapshot.matrices) {
-        dst.clear();
-        dst.extend_from_slice(src.as_ref());
-    }
+    // COW: rewind re-points the slots at the journal entry, no payload copy.
+    recurrent.convolution = Arc::clone(&snapshot.convolution);
+    recurrent.matrices = Arc::clone(&snapshot.matrices);
 }
 
 fn nearest_checkpoint(checkpoints: &[usize], target: usize) -> usize {

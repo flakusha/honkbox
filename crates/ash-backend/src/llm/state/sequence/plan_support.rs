@@ -164,8 +164,12 @@ pub(crate) fn empty_layers(plan: &StatePlan) -> Result<Vec<LayerState>, LlmError
                     .convolution
                     .as_ref()
                     .map_or(0, |convolution| convolution.channels * convolution.history);
-                let convolution =
-                    zero_vec(convolution_len, "construct", &plan.name, "convolution")?;
+                let convolution = std::sync::Arc::new(zero_vec(
+                    convolution_len,
+                    "construct",
+                    &plan.name,
+                    "convolution",
+                )?);
                 let mut matrices = Vec::new();
                 matrices
                     .try_reserve_exact(plan.matrix_slots.len())
@@ -174,12 +178,10 @@ pub(crate) fn empty_layers(plan: &StatePlan) -> Result<Vec<LayerState>, LlmError
                     let len = checked_mul(slot.rows, slot.cols, "construct", &plan.name, "matrix")?;
                     matrices.push(zero_vec(len, "construct", &plan.name, "matrix")?);
                 }
+                let matrices = std::sync::Arc::new(matrices);
                 let snapshot = super::RecurrentSnapshot {
-                    convolution: std::sync::Arc::from(convolution.as_slice()),
-                    matrices: matrices
-                        .iter()
-                        .map(|matrix| std::sync::Arc::<[f32]>::from(matrix.as_slice()))
-                        .collect(),
+                    convolution: std::sync::Arc::clone(&convolution),
+                    matrices: std::sync::Arc::clone(&matrices),
                 };
                 LayerState::Recurrent(RecurrentState {
                     convolution,
