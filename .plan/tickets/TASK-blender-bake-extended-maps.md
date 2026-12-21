@@ -1,6 +1,6 @@
 # TASK: Blender bake extension (metallic/AO/height + thumbnail)
 
-Status: done
+Status: in progress
 Priority: P0
 Epic: epic-model-feedback (see also `epic-blender-assets.md`)
 Owner: main session
@@ -8,6 +8,18 @@ Acceptance: asset jobs bake metallic, AO, and height maps and emit a thumbnail/t
 Verification: `cargo test --locked -p honkbox-external-tools`, `cargo test --locked -p honkbox-server --test blender_jobs`, `bun run codegen:check`; live-Blender cases stay opt-in
 Links: `.tmp/research/texture-creation-workflows.md` §5, `.tmp/research/creative-pipeline-promotion-2026-11-25.md`, `.tmp/research/dcc-closed-loop-honkbox-2026-11-25.md` (H-DCC5), `TASK-bake-job-contract.md`, `FEAT-blender-asset-preflight.md`, `FEAT-blender-job-route.md`; loop-lore `TASK-mesh-qa-and-repair-chain.md` (named consumer)
 Resources: per-test tmp job dirs; no shared Blender process
+
+> Note (2026-12-20, ompwave-c4 reopen-reconcile, base master f138a773): the registry
+> auto-closed this ticket done in the index on 2026-11-29 (History below), but the
+> body open items remain: no `crates/server` path calls
+> `build_bake_manifest`/`write_bake_manifest` (both live only in
+> `crates/external-tools/src/blender_assets.rs`; the only call site is the prepare
+> path at :488, definitions at :712 and :824), so no route emits
+> `bake-manifest.json`; and `crates/external-tools/src/blender_asset.py:36` and
+> :38 still map `metallic`→`METALLIC` and `height`→`DISPLACEMENT` with only the
+> map-name allowlist raise at :203-204 before the bake call at :215 — no named
+> unsupported-pass guard. `epic-blender-assets.md:86` agrees the ticket is open
+> again.
 
 ## Change
 
@@ -78,3 +90,34 @@ pinned fixture per map and a named failure for an unsupported pass.
 **History:** 2026-11-25 registry-driven close: git issue 2cb7655 (registry tip: 67ed2cd Konstantin Fedotov Auto-closed: ticket TASK-BLENDER-BAKE-EXTENDED-MAPS marked done in index). Reopened 2026-11-26 on source re-verification: the DTO, route bounds and recipe half had landed, the route-side sidecar and the per-map bake-pass proof had not.
 
 **Resolved:** 2026-11-29 registry-driven close: git issue 2cb7655 (registry tip: 67ed2cd Konstantin Fedotov Auto-closed: ticket TASK-BLENDER-BAKE-EXTENDED-MAPS marked done in index.)
+
+**Re-reconciled 2026-12-20 (ompwave-c4):** the 2026-11-29 registry close was
+automatic, not earned; Status reset to `in progress`. Master `f138a773` still has
+zero `crates/server` consumers of `build_bake_manifest`/`write_bake_manifest`
+(`crates/external-tools/src/blender_assets.rs:488` prepare-path call only;
+definitions :712/:824), and `crates/external-tools/src/blender_asset.py:36`/:38
+still select `METALLIC`/`DISPLACEMENT` with no named pre-flight guard before
+`bpy.ops.object.bake` at :215 (only the map-name raise at :203-204).
+`epic-blender-assets.md:86` already records the reopen.
+
+**Re-reconciled 2026-12-21 (finalize):** wave32 landed on master (`5c30f4bb`):
+route-side `bake-manifest.json` emission (`blender_exec/run.rs` +
+`publish.rs`) and the recipe named unsupported-pass guard (`blender_asset.py`
+`BAKE_UNSUPPORTED`). Still open: per-map bake-pass proof and thumbnail
+container — Status stays `in progress`.
+
+## Verified (ompwave-c4 reopen-reconcile, 2026-12-20 — base master f138a773)
+
+- Docs reconciliation from code reads only; no gates run, no boxes changed.
+- Status `done` on :3 was a registry auto-close (History above, git issue
+  2cb7655, 2026-11-25 and 2026-11-29), while the body (:49-72) lists the
+  route-side sidecar, per-map bake-pass proof and thumbnail container as open.
+- `grep build_bake_manifest|write_bake_manifest|bake-manifest` over
+  `crates/server` → zero hits; only `crates/external-tools/src/blender_assets.rs`
+  (`:488` call in prepare, `:712` build, `:824` write, `:865` internal caller).
+- `crates/external-tools/src/blender_asset.py:36` `"metallic": "METALLIC"` and
+  `:38` `"height": "DISPLACEMENT"`; guard is only the `BAKE_TYPES` membership
+  raise at :203-204; bake executes at :215 — no named METALLIC/DISPLACEMENT
+  pre-flight error.
+- `epic-blender-assets.md:86` ("open again") agrees with this reopen;
+  `epic-model-feedback.md:46` corrected to match.

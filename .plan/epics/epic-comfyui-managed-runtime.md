@@ -1,6 +1,6 @@
 # EPIC: Managed ComfyUI runtime and typed surface
 
-Status: in progress (2026-11-25; runtime/reads landed, workflow pipeline open)
+Status: in progress (2026-11-25; runtime/reads landed, workflow pipeline and custom-node gate done 2026-12-01)
 Priority: P1
 Owner: unassigned
 Research: `.tmp/research/comfyui-workflow-sidecar-2026-11-25.md`,
@@ -34,8 +34,11 @@ protocol details never become public honkbox routes.
   `TASK-comfyui-operator-lifecycle.md`). History now returns typed status,
   progress and view-ready image/gif references; detached discovery is
   `detached-unverified`; raw history graphs are not exposed.
-- Open: `FEAT-comfyui-workflow-pipeline.md`, its P0 custom-node gate and the
-  video-audio templates.
+- Done 2026-12-01: `FEAT-comfyui-workflow-pipeline.md` and its P0 custom-node
+  gate `TASK-comfy-custom-node-capability-gate.md` — `POST /v1/jobs/comfyui`
+  on master (`crates/server/src/routes/apps.rs:329-333`, mounted
+  `crates/server/src/salvo_routes/generation.rs:45`). Video-audio templates
+  were already done (see Tickets).
 
 ## Typed execution boundary
 
@@ -64,10 +67,11 @@ protocol details never become public honkbox routes.
   status and detached truth.
 - `TASK-comfyui-operator-lifecycle.md` — P1: config example, rev pins, shared
   model dirs, honest version and operator policy note.
-- `FEAT-comfyui-workflow-pipeline.md` — P0, proposed; owns template manifest,
-  typed slots, submission/observation/recovery, cancel, bounds and artifacts.
-  This is the single ticket; `epic-full-ai-cycle` references the same feature.
-- `TASK-comfy-custom-node-capability-gate.md` — P0, proposed; class visibility
+- `FEAT-comfyui-workflow-pipeline.md` — P0, done 2026-12-01; template manifest,
+  typed slots, submission/observation/recovery, cancel, bounds and artifacts
+  landed (`POST /v1/jobs/comfyui` on master). This is the single ticket;
+  `epic-full-ai-cycle` references the same feature.
+- `TASK-comfy-custom-node-capability-gate.md` — P0, done; class visibility
   versus pack/ref/digest truth and no auto-install/runtime fetch.
 - `FEAT-comfy-video-audio-templates.md` — P1, done; pinned native
   LTX-2.5/H3 audio-video graphs and LTX-2.3 Foley V2A through the typed pipeline.
@@ -121,3 +125,16 @@ Scope amendment (2026-11-27): a future `comfy.template.run` block may wrap
 `FEAT-comfyui-workflow-pipeline.md`. The command core owned by
 `epic-full-ai-cycle` does not gain upstream graph passthrough, custom-node
 loading, runtime installation, or a second scheduler.
+
+## Verified (ompwave-c1 epic-refresh, 2026-12-20 — base master f138a773)
+
+Docs reconciliation from code reads in the worktree; no gates run.
+- `FEAT-comfyui-workflow-pipeline.md:16` `Status: done (2026-12-01; route,
+  mount and integration tests above)`; implemented notice :8-14.
+- `TASK-comfy-custom-node-capability-gate.md:5` `Status: done`.
+- Code: `POST /v1/jobs/comfyui` Salvo adapter `crates/server/src/routes/apps.rs:329-333`
+  (utoipa path at :333), mounted `crates/server/src/salvo_routes/generation.rs:45`.
+- Drift note: the ticket's 2026-12-01 anchors (`apps.rs:331`,
+  `generation.rs:33`) have since moved to the lines above; only the :3/:37
+  claims and the child-table rows above were refreshed. Epic Status stays
+  `in progress` (no flip; no other prose touched).

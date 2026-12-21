@@ -43,7 +43,7 @@ future agent policy; neither side needs an agent framework to replay a bundle.
 ## Tickets
 
 - `TASK-bake-job-contract.md` — bake inputs/outputs/log contract (P2, done for the internal contract lane).
-- `TASK-blender-bake-extended-maps.md` — metallic/AO/height + thumbnail delta (P0, done; ticket `Status: Done` since the registry close 2026-11-29).
+- `TASK-blender-bake-extended-maps.md` — metallic/AO/height + thumbnail delta (P0, in progress; reopened 2026-12-20 — the registry close 2026-11-29 was automatic, the route-side `bake-manifest.json` sidecar and the named unsupported-pass guard landed with wave32 (2026-12-21); the per-map bake-pass proof and thumbnail container remain open).
 - `TASK-texture-postprocess-oiio.md` — mip/tile/colorspace/ORM sidecar (P0, done in crate/tooling; upstream of scene materials).
 - `TASK-material-map-validation.md` — map roles/dimensions/colorspaces/hashes (P2, done in crate/tooling; consume rather than duplicate).
 - `TASK-scene-spec-schema.md` — `scene-spec/v1`, semantic pre-admission validation, canonical persistence, deterministic view/seed plan (P2, done).
@@ -89,6 +89,18 @@ future agent policy; neither side needs an agent framework to replay a bundle.
 `bun run test:server`, `bun run codegen:check`; opt-in Blender fixture and
 external `gltf-transform inspect/validate <bundle.glb>`. No engine SDK or model
 download in CI.
+
+## Verified (ompwave-c4 reopen-reconcile, 2026-12-20 — base master f138a773)
+
+- The bake-maps child row above was corrected from `done` to `in progress`;
+  no other row or status changed, no gates run.
+- Evidence: `TASK-blender-bake-extended-maps.md` Status line (now `in
+  progress`) and its Verified block; `epic-blender-assets.md:86` ("open
+  again"); zero `crates/server` callers of `build_bake_manifest`/
+  `write_bake_manifest` (prepare-path call only at
+  `crates/external-tools/src/blender_assets.rs:488`); no named
+  METALLIC/DISPLACEMENT guard before the bake at
+  `crates/external-tools/src/blender_asset.py:215`.
 
 ## Non-goals
 

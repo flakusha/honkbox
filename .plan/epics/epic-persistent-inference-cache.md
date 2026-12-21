@@ -14,15 +14,15 @@ conventions, and artifact store; do not create a second service or database.
 
 ## Ordered dependencies
 
-1. `TASK-inference-cache-correctness.md` (P0, active sibling lane) verifies
+1. `TASK-inference-cache-correctness.md` (P0, done) verifies
    weight/tokenizer/template/projector identity and same-path replacement safety.
-   Any model-backed cache lookup remains blocked until that work lands.
+   Model-backed cache lookups are unblocked; the gated job journal is on master.
 2. `TASK-persistent-cache-store.md` (P0, done) supplies the private
    schema/checksum/TTL/quota/atomic-write foundation.
-3. `TASK-ocr-persistent-result-cache.md` (P1, in progress) is the first
+3. `TASK-ocr-persistent-result-cache.md` (P1, done) is the first
    end-to-end consumer because its source/engine/version/parameter key is
    already complete and does not depend on model-weight identity.
-4. `TASK-durable-inference-job-journal.md` (P0, proposed) adds restart-safe
+4. `TASK-durable-inference-job-journal.md` (P0, done) adds restart-safe
    stage recovery without promoting partial output.
 5. `TASK-managed-llama-server-persistent-cache.md` (P1, done) is version
    probed before any engine-owned disk cache is enabled.
@@ -56,5 +56,24 @@ data dirs and no GPU/model downloads.
 Approximate sampler caches presented as exact hits; cross-tenant reuse; a second
 cache database; persisting generated-token/sampler state before RNG, grammar,
 and tool-parser recovery exist; changing public artifact or replay semantics.
+
+## Verified (ompwave-c2 epic-refresh, 2026-12-20 — base master f138a773)
+
+Docs reconciliation from code reads in the worktree; no gates run.
+- `TASK-inference-cache-correctness.md:3` `Status: done` (final green runs
+  recorded in its verification block, :135).
+- `TASK-persistent-cache-store.md:3` and
+  `TASK-managed-llama-server-persistent-cache.md:3` already said done; rows 2
+  and 5 unchanged.
+- `TASK-ocr-persistent-result-cache.md:3` `Status: done`; all six acceptance
+  boxes ticked (:27-32); "None remaining" caveat at :90.
+- `TASK-durable-inference-job-journal.md:3` `Status: done`; journal implemented
+  (`crates/server/src/job_journal.rs`; `main.rs:16` mod decl, `main.rs:707-712`
+  `resume_job_journal`, `main.rs:1057` `job_journal::reconcile`;
+  `job_journal_stub.rs:3-6` points at the landed implementation), CI-gated by
+  `audit:job-journal` (`.github/workflows/ci.yml:70`; gate commit `31db933d`).
+- ALL five children are now done. Epic `Status:` deliberately NOT flipped to
+  `done` per lane instruction (reported instead); status line left `in progress`.
+- Left as-is: none — every row's truth was established by ticket/code reads.
 
 git issue: 1c40638

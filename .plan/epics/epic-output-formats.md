@@ -18,12 +18,16 @@ external ComfyUI workflows do not change that truth.
 
 - `FEAT-image-output-formats.md` — done: JPEG/lossless WebP, quality semantics and EXR image-ops ingest/preview.
 - `FEAT-audio-output-formats.md` — finished: WAV/PCM/FLAC/Opus; MP3 remains blocked.
-- `FEAT-media-master-and-derived-artifacts.md` — proposed P1: deterministic per-job `manifest.json`, exact worker master plus derived finals, source/transform/tool/color/audio metadata, no silent correction.
+- `FEAT-media-master-and-derived-artifacts.md` — in progress P1: single-image/ops/speech masters, derived finals and deterministic `manifest.json` landed; batch/grid manifest landed (batch_generation EXIT 0 685 passed, 2026-12-20); remaining Owed items per ticket (`bun run check`, codegen:check on sibling OpenAPI drift, ZIP determinism unclaimed).
 - `TASK-speech-input-cap.md` — cap `SpeechRequest.input` (blocking-grade).
 - `FEAT-job-bundle-zip.md` — done: downloadable deterministic flat job ZIP and manifest-listed single-file content.
 - `FEAT-response-compression.md` — gzip/brotli layer, SSE excluded (S).
 - `TASK-texture-postprocess-oiio.md` — OIIO mip/tile/colorspace/ORM post-process + per-map sidecar (P0).
 - `FEAT-comfy-video-audio-templates.md` — done: external ComfyUI media templates; owned by `epic-comfyui-managed-runtime`, not native video support.
+
+## Verified (ompwave-c3 output-formats-row, 2026-12-20 — base master f138a773)
+
+Docs reconciliation from code reads; NO gates run (operator hold). The child row for `FEAT-media-master-and-derived-artifacts.md` read "proposed P1" while the ticket header (`FEAT-media-master-and-derived-artifacts.md:3-4`) says `Status: in progress`, `Priority: P1`; row corrected to in progress. Ticket truth: landed halves recorded in `## Verified (2026-12-19)` (:211-218) and `## Landing gates (2026-12-20)` (:229-238, batch_generation EXIT 0 685 passed); code anchors confirmed in the worktree: `crates/server/src/jobs.rs:358` `BatchBundleMedia`, `:973` `write_batch_bundle_with_media`, `:1080` `build_batch_media_manifest`. Other child rows checked against ticket headers: rows `FEAT-image-output-formats`(:19), `FEAT-audio-output-formats`(:20), `FEAT-job-bundle-zip`(:24), `FEAT-comfy-video-audio-templates`(:27) say done and match `Status: done`; rows `TASK-speech-input-cap`(:22), `FEAT-response-compression`(:25), `TASK-texture-postprocess-oiio`(:26) state no status — left as-is (all three ticket headers say done, noted here for the next sweep). No ticket file edited; epic `Status:` line unchanged.
 
 ## Acceptance
 
