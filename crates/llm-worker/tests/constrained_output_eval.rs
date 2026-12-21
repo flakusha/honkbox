@@ -193,6 +193,104 @@ fn canonical(reply: &str) -> Value {
     serde_json::from_str(reply).expect("stub reply parses as JSON")
 }
 
+/// Kind of divergence at the first differing field.
+#[derive(Debug, PartialEq, Eq)]
+enum FieldDiff {
+    /// Key present on the expected side only.
+    Missing,
+    /// Key present on the actual side only.
+    Extra,
+    /// Key present on both sides but with different JSON kinds.
+    Type,
+    /// Same JSON kind, different value.
+    Value,
+}
+
+/// Pure recursive diff of two JSON trees: `Some((path, kind))` for the
+/// first differing field, `None` when the trees are equal. Paths are
+/// dotted with `[n]` array indices, e.g. `answer.items[2].id`.
+fn first_diff(expected: &Value, actual: &Value) -> Option<(String, FieldDiff)> {
+    diff_at("", expected, actual)
+}
+
+fn diff_at(path: &str, expected: &Value, actual: &Value) -> Option<(String, FieldDiff)> {
+    if expected == actual {
+        return None;
+    }
+    match (expected, actual) {
+        (Value::Object(exp), Value::Object(act)) => {
+            for (key, exp_v) in exp {
+                let child = join(path, key);
+                let Some(act_v) = act.get(key) else {
+                    return Some((child, FieldDiff::Missing));
+                };
+                if let Some(diff) = diff_at(&child, exp_v, act_v) {
+                    return Some(diff);
+                }
+            }
+            for key in act.keys() {
+                if !exp.contains_key(key) {
+                    return Some((join(path, key), FieldDiff::Extra));
+                }
+            }
+            // Every key and nested value compared equal, yet the top-level
+            // values differ: unreachable for serde_json objects, but stay
+            // total rather than assuming it.
+            None
+        }
+        (Value::Array(exp), Value::Array(act)) => {
+            for (i, (exp_v, act_v)) in exp.iter().zip(act.iter()).enumerate() {
+                let child = index(path, i);
+                if let Some(diff) = diff_at(&child, exp_v, act_v) {
+                    return Some(diff);
+                }
+            }
+            // Common prefix equal, lengths differ: the first divergence is
+            // the first index only one side has.
+            let idx = exp.len().min(act.len());
+            let kind = if exp.len() > act.len() {
+                FieldDiff::Missing
+            } else {
+                FieldDiff::Extra
+            };
+            Some((index(path, idx), kind))
+        }
+        _ => {
+            let kind = if std::mem::discriminant(expected) == std::mem::discriminant(actual) {
+                FieldDiff::Value
+            } else {
+                FieldDiff::Type
+            };
+            Some((path.to_owned(), kind))
+        }
+    }
+}
+
+fn join(path: &str, key: &str) -> String {
+    if path.is_empty() {
+        key.to_owned()
+    } else {
+        format!("{path}.{key}")
+    }
+}
+
+fn index(path: &str, i: usize) -> String {
+    format!("{path}[{i}]")
+}
+
+/// Human-readable first-divergence note for a failure message. Parses the
+/// expected raw JSON with `serde_json`; if either side is not valid JSON
+/// the message says so instead of naming a field.
+fn diff_note(expected_raw: &str, actual: &Value) -> String {
+    let Ok(expected) = serde_json::from_str::<Value>(expected_raw) else {
+        return "expected side is not valid JSON".to_owned();
+    };
+    match first_diff(&expected, actual) {
+        Some((path, kind)) => format!("first diverging field `{path}` ({kind:?})"),
+        None => "canonical JSON trees compare equal (divergence is textual only)".to_owned(),
+    }
+}
+
 #[test]
 fn eval_goldens_match_on_stub() {
     let fixture: Value = serde_json::from_str(GOLDENS).expect("goldens fixture parses");
@@ -211,14 +309,17 @@ fn eval_goldens_match_on_stub() {
         assert_eq!(
             parsed.to_string(),
             expected_json,
-            "{id}: canonical JSON diverged from the checked-in golden"
+            "{id}: canonical JSON diverged from the checked-in golden; {}",
+            diff_note(expected_json, &parsed)
         );
         let expected_hash = golden["sha256"].as_str().expect("sha256");
         let actual_hash = sha256::hex(parsed.to_string().as_bytes());
         assert_eq!(
-            actual_hash, expected_hash,
+            actual_hash,
+            expected_hash,
             "{id}: SHA-256 of canonical JSON diverged (golden {expected_hash}, actual \
-             {actual_hash}); if the stub contract changed intentionally, re-lock the goldens"
+             {actual_hash}); {}; if the stub contract changed intentionally, re-lock the goldens",
+            diff_note(expected_json, &parsed)
         );
     }
 }
@@ -334,5 +435,85 @@ fn real_backend_eval_matches_schema_contract() {
             }
         }
         println!("{id}: ok ({} tokens)", resp.tokens);
+    }
+}
+
+/// Unit tests for the pure `first_diff` helper itself.
+mod diff_tests {
+    use super::{FieldDiff, first_diff};
+    use serde_json::json;
+
+    #[test]
+    fn equal_trees_yield_none() {
+        let a = json!({"answer": {"items": [1, 2], "ok": true}});
+        let b = json!({"answer": {"items": [1, 2], "ok": true}});
+        assert_eq!(first_diff(&a, &b), None);
+    }
+
+    #[test]
+    fn nested_object_value_diff_names_path() {
+        let a = json!({"answer": {"items": [{"id": "a"}, {"id": "b"}, {"id": "c"}]}});
+        let b = json!({"answer": {"items": [{"id": "a"}, {"id": "b"}, {"id": "x"}]}});
+        assert_eq!(
+            first_diff(&a, &b),
+            Some(("answer.items[2].id".to_owned(), FieldDiff::Value))
+        );
+    }
+
+    #[test]
+    fn missing_key_is_reported() {
+        let a = json!({"answer": {"id": 1, "note": "x"}});
+        let b = json!({"answer": {"id": 1}});
+        assert_eq!(
+            first_diff(&a, &b),
+            Some(("answer.note".to_owned(), FieldDiff::Missing))
+        );
+    }
+
+    #[test]
+    fn extra_key_is_reported() {
+        let a = json!({"answer": {"id": 1}});
+        let b = json!({"answer": {"id": 1, "extra": true}});
+        assert_eq!(
+            first_diff(&a, &b),
+            Some(("answer.extra".to_owned(), FieldDiff::Extra))
+        );
+    }
+
+    #[test]
+    fn type_change_is_reported() {
+        let a = json!({"answer": {"count": 3}});
+        let b = json!({"answer": {"count": "3"}});
+        assert_eq!(
+            first_diff(&a, &b),
+            Some(("answer.count".to_owned(), FieldDiff::Type))
+        );
+    }
+
+    #[test]
+    fn array_length_change_reports_first_missing_or_extra_index() {
+        let a = json!({"items": [1, 2, 3]});
+        let b = json!({"items": [1, 2]});
+        assert_eq!(
+            first_diff(&a, &b),
+            Some(("items[2]".to_owned(), FieldDiff::Missing))
+        );
+        assert_eq!(
+            first_diff(&b, &a),
+            Some(("items[2]".to_owned(), FieldDiff::Extra))
+        );
+    }
+
+    #[test]
+    fn object_key_order_does_not_matter() {
+        let a = json!({"a": 1, "b": 2});
+        let b = json!({"b": 2, "a": 1});
+        assert_eq!(first_diff(&a, &b), None);
+    }
+
+    #[test]
+    fn non_json_expected_side_is_named_not_diffed() {
+        let note = super::diff_note("not json{", &json!({}));
+        assert!(note.contains("not valid JSON"), "{note}");
     }
 }

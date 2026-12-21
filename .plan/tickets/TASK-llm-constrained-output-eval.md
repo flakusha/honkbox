@@ -88,3 +88,29 @@ NO gates were run in this wave (no cargo/build/test/git commands).
 - Owed gate commands:
   - `cargo test --locked -p honkbox-llm-worker`
   - `cargo test --locked -p honkbox-llm-worker -- --ignored` (opt-in real-backend eval; needs `HONKBOX_EVAL_LLM_MODEL`)
+
+## Outcome (wave26 F1, 2026-12-20 — tests written, not run)
+
+Implemented in the wave26 worktree (`tree/wave26-2026-12-20`), file
+`crates/llm-worker/tests/constrained_output_eval.rs`, left uncommitted; no gates run
+(operator hold). Addresses the box-1 half "mismatch names the prompt and field":
+
+- New pure helper `first_diff(expected, actual) -> Option<(String, FieldDiff)>` plus
+  `diff_at`/`join`/`index` and enum `FieldDiff` {Missing, Extra, Type, Value}:
+  `constrained_output_eval.rs:197-279`. First differing field path is dotted with
+  `[n]` array indices (e.g. `answer.items[2].id`); object traversal walks expected
+  keys first (missing), then extra actual keys; array length divergence reports the
+  first index only one side has; kind change vs value change distinguished by
+  `std::mem::discriminant`.
+- New message-formatter `diff_note(expected_raw, actual)`: parses the expected raw
+  JSON with `serde_json`; if a side is not valid JSON the message says so instead of
+  naming a field (`constrained_output_eval.rs:281-293`).
+- Both failure messages in `eval_goldens_match_on_stub` now append the note — the
+  JSON-divergence assert (`:309-314`) and the SHA-256-divergence assert
+  (`:317-323`) — so a hash-only drift that also diverges by field names it, and a
+  pure hash-implementation drift reports "trees compare equal".
+- Helper unit-tested in `mod diff_tests` (`:442-518`): nested object path, missing
+  key, extra key, type change, array length missing/extra, key-order independence,
+  equal trees -> None, and non-JSON expected side message.
+- No behaviour change to the eval itself; goldens fixture untouched; no boxes
+  ticked (the run half of box 1 is still owed).

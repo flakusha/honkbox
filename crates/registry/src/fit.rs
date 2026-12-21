@@ -1049,4 +1049,176 @@ mod tests {
             assert_eq!(report.available_bytes, Some(36_850_000_000));
         }
     }
+
+    // --- wave26 F3: env-override hardening (pure, no env mutation, no IO) ---
+
+    #[test]
+    fn parse_accelerator_covers_every_documented_spelling() {
+        assert_eq!(parse_accelerator("cuda"), Some(AcceleratorKind::Cuda));
+        assert_eq!(parse_accelerator("rocm"), Some(AcceleratorKind::Rocm));
+        assert_eq!(parse_accelerator("hip"), Some(AcceleratorKind::Rocm));
+        assert_eq!(parse_accelerator("metal"), Some(AcceleratorKind::Metal));
+        assert_eq!(parse_accelerator("vulkan"), Some(AcceleratorKind::Vulkan));
+        assert_eq!(parse_accelerator("cpu"), Some(AcceleratorKind::CpuOnly));
+        assert_eq!(
+            parse_accelerator("cpu-only"),
+            Some(AcceleratorKind::CpuOnly)
+        );
+        assert_eq!(parse_accelerator("none"), Some(AcceleratorKind::CpuOnly));
+    }
+
+    #[test]
+    fn parse_accelerator_is_case_and_whitespace_insensitive() {
+        assert_eq!(parse_accelerator("HIP"), Some(AcceleratorKind::Rocm));
+        assert_eq!(
+            parse_accelerator("  None  "),
+            Some(AcceleratorKind::CpuOnly)
+        );
+        assert_eq!(
+            parse_accelerator("CPU-ONLY"),
+            Some(AcceleratorKind::CpuOnly)
+        );
+        assert_eq!(
+            parse_accelerator("\tVulkan\n"),
+            Some(AcceleratorKind::Vulkan)
+        );
+    }
+
+    #[test]
+    fn parse_accelerator_unknown_text_is_none() {
+        assert_eq!(parse_accelerator("toaster"), None);
+        assert_eq!(parse_accelerator(""), None);
+        assert_eq!(parse_accelerator("gpugpu"), None);
+        assert_eq!(parse_accelerator("cpuonly"), None);
+        assert_eq!(parse_accelerator("off"), None);
+    }
+
+    #[test]
+    fn vram_override_empty_garbage_and_overflow_leave_vram_unchanged() {
+        let mut profile = gpu_profile(4_096, 32_000_000_000, None);
+        for raw in [
+            "",
+            "   ",
+            "garbage",
+            "12abc",
+            "-1",
+            "18446744073709551616",
+            "1e12",
+        ] {
+            apply_env_overrides(&mut profile, None, Some(raw), None);
+            assert_eq!(
+                profile.vram_bytes,
+                Some(4_096),
+                "raw {raw:?} must be ignored"
+            );
+        }
+    }
+
+    #[test]
+    fn vram_override_accepts_trimmed_and_boundary_values() {
+        let mut profile = gpu_profile(4_096, 32_000_000_000, None);
+        apply_env_overrides(&mut profile, None, Some(" 8192 "), None);
+        assert_eq!(profile.vram_bytes, Some(8_192));
+        // u64::MAX itself parses fine; saturating math downstream is pinned by
+        // the active u64-edge test (wave28 H1, landed ahead of this lane).
+        let mut maxed = gpu_profile(1, 32_000_000_000, None);
+        apply_env_overrides(&mut maxed, None, Some("18446744073709551615"), None);
+        assert_eq!(maxed.vram_bytes, Some(u64::MAX));
+    }
+
+    #[test]
+    fn unified_memory_flag_accepts_only_the_documented_literals() {
+        let base = gpu_profile(4_096, 32_000_000_000, None);
+        let mut set = base.clone();
+        for raw in ["1", "true", "TRUE", "True", " 1 ", " true "] {
+            set.unified_memory = false;
+            apply_env_overrides(&mut set, None, None, Some(raw));
+            assert!(set.unified_memory, "raw {raw:?} must force unified memory");
+        }
+        let mut clear = base.clone();
+        clear.unified_memory = true;
+        for raw in ["0", "false", "FALSE", "False", " 0 ", " false "] {
+            clear.unified_memory = true;
+            apply_env_overrides(&mut clear, None, None, Some(raw));
+            assert!(
+                !clear.unified_memory,
+                "raw {raw:?} must clear unified memory"
+            );
+        }
+        // Garbage leaves the detected flag exactly as it stands.
+        let mut untouched = base.clone();
+        for raw in ["yes", "no", "", "2", "on", "off", "  "] {
+            untouched.unified_memory = true;
+            apply_env_overrides(&mut untouched, None, None, Some(raw));
+            assert!(untouched.unified_memory, "raw {raw:?} must be ignored");
+        }
+        let mut other = base;
+        other.unified_memory = false;
+        apply_env_overrides(&mut other, None, None, Some("garbage"));
+        assert!(!other.unified_memory);
+    }
+
+    #[test]
+    fn overrides_take_precedence_over_detected_profile_values() {
+        let mut profile = gpu_profile(4_096, 32_000_000_000, None);
+        assert_eq!(profile.accelerator, AcceleratorKind::Cuda);
+        assert!(!profile.unified_memory);
+        apply_env_overrides(&mut profile, Some("vulkan"), Some("1000000000"), Some("1"));
+        assert_eq!(profile.accelerator, AcceleratorKind::Vulkan);
+        assert_eq!(profile.vram_bytes, Some(1_000_000_000));
+        assert!(profile.unified_memory);
+        // CpuOnly and None are only reachable through the override hook.
+        let mut forced_cpu = gpu_profile(4_096, 32_000_000_000, None);
+        apply_env_overrides(&mut forced_cpu, Some("cpu-only"), None, None);
+        assert_eq!(forced_cpu.accelerator, AcceleratorKind::CpuOnly);
+        assert_eq!(forced_cpu.vram_bytes, Some(4_096));
+    }
+
+    #[test]
+    fn unknown_override_text_preserves_every_detected_field() {
+        let mut profile = gpu_profile(4_096, 32_000_000_000, None);
+        profile.unified_memory = false;
+        apply_env_overrides(&mut profile, Some("toaster"), Some("abc"), Some("perhaps"));
+        assert_eq!(profile.accelerator, AcceleratorKind::Cuda);
+        assert_eq!(profile.vram_bytes, Some(4_096));
+        assert!(!profile.unified_memory);
+    }
+
+    #[test]
+    fn vram_override_of_zero_is_accepted_and_fits_nothing() {
+        let mut profile = gpu_profile(4_096, 32_000_000_000, None);
+        apply_env_overrides(&mut profile, None, Some("0"), None);
+        assert_eq!(profile.vram_bytes, Some(0));
+        let report = analyze_fit(&profile, &input(1_000));
+        // A zeroed VRAM budget can never admit the GPU path.
+        assert_ne!(report.run_mode, RunMode::Gpu);
+    }
+
+    #[test]
+    fn large_but_safe_model_sizes_saturate_without_panic() {
+        // 100 PB: required (~120 PB) stays under the `required * 100` overflow
+        // threshold, so this pins the sane upper range end-to-end today.
+        let profile = gpu_profile(8_000_000_000, 64_000_000_000, Some(32_000_000_000));
+        let report = analyze_fit(&profile, &input(100_000_000_000_000_000));
+        assert_eq!(report.required_bytes, 120_000_000_000_000_000);
+        assert_eq!(report.fit_level, FitLevel::TooTight);
+        assert_eq!(report.run_mode, RunMode::CpuGpu);
+    }
+
+    #[test]
+    fn huge_model_with_quant_label_recommends_without_overflow() {
+        // Exercises the quant step-down multiply (`bytes * bpw`) at a large
+        // but safe magnitude: no panic, no bogus recommendation.
+        let profile = gpu_profile(8_000_000_000, 64_000_000_000, Some(32_000_000_000));
+        let mut model = input(10_000_000_000_000_000); // 10 PB
+        model.quantization = Some("Q8_0".to_owned());
+        let report = analyze_fit(&profile, &model);
+        assert_eq!(report.fit_level, FitLevel::TooTight);
+        // Even Q2_K (26/85 of Q8_0) is ~3 PB: no rung can fit 6.8 GiB VRAM.
+        assert_eq!(report.recommended_quant, None);
+    }
+
+    // The u64-edge saturating pin (max_u64_model_bytes_saturates_without_panic)
+    // landed active in wave28 H1 ahead of this lane; F3's ignored duplicate
+    // was removed at finalization to avoid a duplicate definition.
 }

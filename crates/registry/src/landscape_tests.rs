@@ -7,7 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use super::*;
 use crate::fixtures::{
     GgufHeader, Kv, draft_arch, gemma4_26b_a4b, gemma4_31b, gemma4_e2b, gemma4_e4b, granite_30b,
-    lfm2moe_8b_a1b, lfm3_1_7b, lfm3_omni_2b, mistral3_24b, mmproj, qwen4_35b_a3b,
+    lfm2moe_8b_a1b, lfm3_1_7b, lfm3_omni_2b, mistral3_24b, mmproj, muse_glimmer, qwen4_35b_a3b,
     qwen4_35b_a3b_mtp_sidecar, qwen35_27b, qwen35moe_35b_a3b,
 };
 
@@ -220,6 +220,44 @@ fn shortlist_fixtures_classify_and_report_geometry() {
             meta.arch.as_ref().and_then(|arch| arch.block_count),
             Some(blocks),
             "{name}"
+        );
+    }
+}
+
+/// `Muse-Glimmer-30B` classifies as an LLM through the generic GGUF path:
+/// exactly one entry, `kind == Llm`, the raw header architecture is
+/// preserved while `family_id` normalizes to `muse_glimmer`, and the
+/// vendor-spelled `muse-glimmer` header (REVIEW :25, metadata.rs:216-218)
+/// behaves identically. Geometry per REVIEW :26 / plan :490-495.
+#[test]
+fn muse_glimmer_fixture_classifies_as_llm_with_canonical_family() {
+    for arch in ["muse_glimmer", "muse-glimmer"] {
+        let header = muse_glimmer().str("general.architecture", arch);
+        let bytes = header.bytes();
+        let root = LlmRoot::new(
+            "muse-glimmer",
+            &[("Muse-Glimmer-30B.gguf", bytes.as_slice())],
+        );
+        let entries = root.catalog();
+        assert_eq!(entries.len(), 1, "{arch}: {entries:?}");
+        let entry = &entries[0];
+        assert_eq!(entry.kind, ModelKind::Llm, "{arch}");
+        let Some(ModelFileMetadata::Gguf(meta)) = entry.metadata.as_ref() else {
+            panic!("{arch}: expected gguf metadata, got {:?}", entry.metadata);
+        };
+        // The probe normalizes the architecture spelling at read time, so
+        // both spellings land on the canonical raw value.
+        assert_eq!(meta.architecture.as_deref(), Some("muse_glimmer"), "{arch}");
+        assert_eq!(
+            entry.metadata.as_ref().map(ModelFileMetadata::family_id),
+            Some(Some("muse_glimmer")),
+            "{arch}"
+        );
+        assert_eq!(meta.context_length, Some(131_072), "{arch}");
+        assert_eq!(
+            meta.arch.as_ref().and_then(|arch| arch.block_count),
+            Some(52),
+            "{arch}"
         );
     }
 }

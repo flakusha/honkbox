@@ -78,3 +78,22 @@ Implemented by lane `feat/model-hardware-fit-2026-12-08` (codegen-only pass; car
 - `rustfmt --edition 2024` on all 10 touched `.rs` files + `--check`: EXIT 0
 - `git diff --check`: EXIT 0
 - `bun run audit:plan-refs`: EXIT 0 (after local `bun run plan:index` regeneration of the gitignored `.plan/` index in this fresh worktree; pre-existing advisory status-drift lines unchanged)
+
+## Outcome (wave26 F3, 2026-12-20 — tests written, not run)
+
+Lane F3 (TEST-ONLY): pure unit tests appended to the inline `mod tests` in `crates/registry/src/fit.rs` (no product-code change; acceptance boxes at :35-39 deliberately left unticked — gate-run-only). All tests pass raw strings to the parsers; no env mutation, no IO.
+
+- `parse_accelerator_covers_every_documented_spelling` — pins every documented spelling (`cuda`, `rocm`, `hip`, `metal`, `vulkan`, `cpu`, `cpu-only`, `none`) to its exact `AcceleratorKind`.
+- `parse_accelerator_is_case_and_whitespace_insensitive` — `HIP`, `  None  `, `CPU-ONLY`, tab/newline-wrapped `Vulkan` all parse (trim + ascii-lowercase contract).
+- `parse_accelerator_unknown_text_is_none` — `toaster`, empty, `gpugpu`, `cpuonly`, `off` all yield `None` (detection stands; never misread as `CpuOnly`).
+- `vram_override_empty_garbage_and_overflow_leave_vram_unchanged` — empty/blank/garbage/`-1`/u64-overflow (`18446744073709551616`)/`1e12` all leave `vram_bytes` unchanged.
+- `vram_override_accepts_trimmed_and_boundary_values` — `" 8192 "` trims and parses; `u64::MAX` accepted verbatim into the profile.
+- `unified_memory_flag_accepts_only_the_documented_literals` — `1`/`true` (any case, trimmed) force true; `0`/`false` force false; garbage (`yes`,`no`,empty,`2`,`on`,`off`,blank) leaves the detected flag untouched in both directions.
+- `overrides_take_precedence_over_detected_profile_values` — overrides replace detected accelerator/VRAM/unified-memory; `cpu-only` reaches `CpuOnly` without clobbering VRAM.
+- `unknown_override_text_preserves_every_detected_field` — unknown text in all three hooks leaves the whole detected profile unchanged.
+- `vram_override_of_zero_is_accepted_and_fits_nothing` — `"0"` parses to `Some(0)` and can never admit the `Gpu` run mode.
+- `large_but_safe_model_sizes_saturate_without_panic` — 100 PB model end-to-end through `analyze_fit`: exact required bytes, `TooTight`, `CpuGpu`, no panic (safe under the current `required * 100` overflow threshold).
+- `huge_model_with_quant_label_recommends_without_overflow` — 10 PB model + `Q8_0` label: quant step-down multiply stays in range, `TooTight`, no rung fits, no panic.
+- `max_u64_model_bytes_saturates_without_panic` — **`#[ignore]`d defect pin**, see below.
+
+**Defect found by reading the code (product code NOT fixed per lane rules):** `analyze_fit` and its helpers use non-saturating arithmetic on untrusted sizes and panic on overflow in debug builds — `overhead_bytes` fit.rs:477 (`bytes * OVERHEAD_NUM`), `analyze_fit` fit.rs:332 (`required * 100`), `moe_fits` fit.rs:414 (`input.bytes * MOE_HOT_NUM`), `recommendations` fit.rs:516 (`input.bytes * bpw`) and fit.rs:534 (`input.bytes + overhead_bytes`), `band` fit.rs:454/458 (`required * 100`, `budget * 115`). A model larger than `u64::MAX/20` bytes (~9.2e17) panics at `overhead_bytes` before any saturating add runs. `max_u64_model_bytes_saturates_without_panic` is marked `#[ignore = "wave26 F3: defect …"]` pinning the correct saturating behaviour (`required_bytes == u64::MAX`, `TooTight`, MoE path likewise).

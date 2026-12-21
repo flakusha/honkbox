@@ -450,3 +450,15 @@ pub fn mmproj(name: &str, file_type: u32) -> GgufHeader {
         .u32("general.file_type", file_type)
         .u32("clip.vision.projection_dim", 2048)
 }
+
+/// `Muse-Glimmer-30B`: the vendor spells the arch `muse_glimmer` (the GGUF
+/// header form; `metadata.rs` also accepts `muse-glimmer`). Numbers per
+/// REVIEW-llm-plan-muse-glimmer-2026-12-20 `:25-26` and plan
+/// PLAN-inkling-nemochonk `:490-495`: dense 52 layers (`case 52:
+/// LLM_TYPE_30B`), a "120K+" context claim — 131072 used here; no real
+/// header has been read yet (REVIEW `:74`), so these are claim-shaped, not
+/// captured. Quant 15 follows the sibling shortlist fixtures.
+#[must_use]
+pub fn muse_glimmer() -> GgufHeader {
+    landscape("muse_glimmer", 52, 131_072, 15, "Muse-Glimmer-30B")
+}
