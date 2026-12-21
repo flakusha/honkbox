@@ -6,7 +6,8 @@ use honkbox_api_types::{
     BlenderJobCompletionJob, BlenderJobCompletionProgress, BlenderStage, JobEventType,
 };
 use honkbox_external_tools::{
-    AssetArtifact, AssetJob, AssetSource, MeshFormat, Primitive, ProgressEvent,
+    AssetArtifact, AssetJob, AssetSource, AssetStage, BakeMap, MeshFormat, Primitive,
+    ProgressEvent, RecipeFiles,
 };
 
 use super::super::errors::structured_exit_outcome;
@@ -274,6 +275,193 @@ fn nonzero_exit_preserves_the_structured_failed_stage() {
     };
     std::fs::remove_dir_all(&dir).expect("clean scratch");
     assert_eq!(reason, "stage quadriflow failed: quadriflow_remesh failed");
+}
+
+/// A minimal PNG: signature + IHDR header — the 24 leading bytes the
+/// bake-manifest builder probes for dimensions and nothing more.
+fn png_bytes(width: u32, height: u32) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(24);
+    bytes.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+    bytes.extend_from_slice(&[0, 0, 0, 13]); // IHDR chunk length
+    bytes.extend_from_slice(b"IHDR");
+    bytes.extend_from_slice(&width.to_be_bytes());
+    bytes.extend_from_slice(&height.to_be_bytes());
+    bytes.extend_from_slice(&[8, 6, 0, 0, 0]); // bit depth, RGBA, palette flags
+    bytes
+}
+
+/// One fake recipe result the manifest builders read back.
+fn write_result(staging: &Path, artifacts: &serde_json::Value) {
+    std::fs::write(
+        staging.join("result.json"),
+        serde_json::json!({
+            "artifacts": artifacts,
+            "warnings": [],
+            "cancelled": false,
+            "blender_version": "fake 4.5",
+        })
+        .to_string(),
+    )
+    .expect("result json");
+}
+
+/// A bake job carries `bake-manifest.json` — roles and colorspaces —
+/// from the staging dir into the published bundle, the same record the
+/// built-in runner writes beside `manifest.json`.
+#[test]
+fn a_bake_job_publishes_the_bake_sidecar_with_roles_and_colorspaces() {
+    let root = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-blender-bake-{}", ulid::Ulid::new()));
+    let _cleanup = TempRoot(root.clone());
+    let bundle = root.join("bundle");
+    let staging = bundle.join(".staging");
+    std::fs::create_dir_all(&staging).expect("staging dir");
+
+    let mesh = staging.join("mesh.glb");
+    std::fs::write(&mesh, b"mesh-bytes").expect("mesh");
+    let map = staging.join("output_color.png");
+    std::fs::write(&map, png_bytes(4, 4)).expect("map png");
+    let model = staging.join("output.glb");
+    std::fs::write(&model, b"glb-bytes").expect("model");
+    write_result(
+        &staging,
+        &serde_json::json!([
+            {"path": map.clone(), "kind": "map"},
+            {"path": model.clone(), "kind": "model"},
+        ]),
+    );
+
+    let job = AssetJob {
+        source: AssetSource::File {
+            path: mesh,
+            format: MeshFormat::Glb,
+        },
+        stages: vec![
+            AssetStage::UvUnpack { margin: 0.01 },
+            AssetStage::Bake {
+                maps: vec![BakeMap::Color],
+                resolution: 64,
+            },
+        ],
+        output_dir: staging.clone(),
+        prefix: "output".to_owned(),
+        seed: 7,
+    };
+    let files = RecipeFiles {
+        script: staging.join("blender_asset.py"),
+        job: staging.join("job.json"),
+        result: staging.join("result.json"),
+        cancel: staging.join("cancel"),
+    };
+    super::super::run::emit_bake_manifest(&job, Path::new("blender-fake"), &files, &staging)
+        .expect("bake manifest");
+    let sidecar: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(staging.join("bake-manifest.json")).expect("staged bake manifest"),
+    )
+    .expect("bake manifest json");
+    let rows = sidecar["artifacts"].as_array().expect("artifacts");
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["role"], "albedo");
+    assert_eq!(rows[0]["colorspace"], "srgb");
+    assert_eq!(rows[0]["width"], 4);
+    assert_eq!(rows[0]["height"], 4);
+    assert_eq!(rows[1]["role"], "model");
+    assert_eq!(rows[1]["colorspace"], "linear");
+
+    let manifest = test_manifest(vec![AssetArtifact {
+        path: model,
+        kind: "model".to_owned(),
+        bytes: 8,
+        sha256: "c".repeat(64),
+    }]);
+    let plan = JobPlan {
+        stages: job.stages.clone(),
+        echo: vec![BlenderStage::ExportGlb],
+        input: PathBuf::from("mesh.glb"),
+        format: MeshFormat::Glb,
+        input_id: "a".repeat(64),
+        prefix: "output".to_owned(),
+        seed: 7,
+        timeout: Duration::from_secs(600),
+        max_output_bytes: 1024,
+        artifacts: Arc::new(crate::artifacts::Registry::new(Some(root.clone()), 10_000)),
+        job_id: "01J00000000000000000000000".to_owned(),
+    };
+    publish(&plan, &bundle, Outcome::Done(manifest), |_| Ok(())).expect("publish bundle");
+    let published: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(bundle.join("bake-manifest.json")).expect("published bake manifest"),
+    )
+    .expect("published json");
+    assert_eq!(published, sidecar);
+    assert!(
+        bundle.join("manifest.json").exists(),
+        "manifest still written"
+    );
+}
+
+/// An export-only job resolves no image targets: no sidecar is written
+/// and the published bundle is unchanged from the pre-sidecar shape.
+#[test]
+fn an_export_only_job_publishes_no_bake_sidecar() {
+    let root = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-blender-no-bake-{}", ulid::Ulid::new()));
+    let _cleanup = TempRoot(root.clone());
+    let bundle = root.join("bundle");
+    let staging = bundle.join(".staging");
+    std::fs::create_dir_all(&staging).expect("staging dir");
+
+    let mesh = staging.join("mesh.glb");
+    std::fs::write(&mesh, b"mesh-bytes").expect("mesh");
+    let model = staging.join("output.glb");
+    std::fs::write(&model, b"glb-bytes").expect("model");
+    write_result(
+        &staging,
+        &serde_json::json!([{"path": model.clone(), "kind": "model"}]),
+    );
+
+    let job = AssetJob {
+        source: AssetSource::File {
+            path: mesh,
+            format: MeshFormat::Glb,
+        },
+        stages: vec![AssetStage::ExportGlb],
+        output_dir: staging.clone(),
+        prefix: "output".to_owned(),
+        seed: 7,
+    };
+    let files = RecipeFiles {
+        script: staging.join("blender_asset.py"),
+        job: staging.join("job.json"),
+        result: staging.join("result.json"),
+        cancel: staging.join("cancel"),
+    };
+    super::super::run::emit_bake_manifest(&job, Path::new("blender-fake"), &files, &staging)
+        .expect("no sidecar for an export-only job");
+    assert!(!staging.join("bake-manifest.json").exists());
+
+    let manifest = test_manifest(vec![AssetArtifact {
+        path: model,
+        kind: "model".to_owned(),
+        bytes: 8,
+        sha256: "c".repeat(64),
+    }]);
+    let plan = JobPlan {
+        stages: job.stages.clone(),
+        echo: vec![BlenderStage::ExportGlb],
+        input: PathBuf::from("mesh.glb"),
+        format: MeshFormat::Glb,
+        input_id: "a".repeat(64),
+        prefix: "output".to_owned(),
+        seed: 7,
+        timeout: Duration::from_secs(600),
+        max_output_bytes: 1024,
+        artifacts: Arc::new(crate::artifacts::Registry::new(Some(root.clone()), 10_000)),
+        job_id: "01J00000000000000000000000".to_owned(),
+    };
+    publish(&plan, &bundle, Outcome::Done(manifest), |_| Ok(())).expect("publish bundle");
+    assert!(!bundle.join("bake-manifest.json").exists());
 }
 
 #[test]

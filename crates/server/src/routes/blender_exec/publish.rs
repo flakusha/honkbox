@@ -106,6 +106,7 @@ pub(crate) fn publish(
     let result = match outcome {
         Outcome::Done(manifest) => stage_and_publish(
             plan,
+            &bundle.join(".staging"),
             &staged,
             bundle,
             &manifest,
@@ -149,12 +150,13 @@ pub(crate) fn publish(
     result
 }
 
-/// Stage every artifact and the manifest, publish the bundle, promote its
-/// blobs, then write the terminal record LAST. The byte cap is checked
-/// before anything is staged.
+/// Stage every artifact, the manifest and — when the run wrote one — the
+/// bake sidecar, publish the bundle, promote its blobs, then write the
+/// terminal record LAST. The byte cap is checked before anything is staged.
 #[allow(clippy::too_many_lines)] // one ordered stage → publish → promote flow
 fn stage_and_publish(
     plan: &JobPlan,
+    staging: &Path,
     staged: &Path,
     bundle: &Path,
     manifest: &AssetManifest,
@@ -245,6 +247,14 @@ fn stage_and_publish(
         .map_err(|err| format!("cannot encode the manifest: {err}"))?;
     crate::jobs::write_atomic(staged, "manifest.json", &bytes)
         .map_err(|err| format!("cannot write the manifest: {err}"))?;
+    // The bake sidecar the run wrote into the job staging (when the job
+    // has image stages) rides along, so the published bundle carries the
+    // roles and colorspaces beside manifest.json.
+    let bake = staging.join("bake-manifest.json");
+    if bake.exists() {
+        crate::jobs::copy_file_atomic(staged, "bake-manifest.json", &bake)
+            .map_err(|err| format!("cannot copy the bake manifest: {err}"))?;
+    }
     checkpoint(PublishStep::Publish)?;
     // Artifacts and manifest become visible together in one rename.
     publish_bundle(staged, bundle)?;

@@ -1,6 +1,9 @@
 use std::path::{Path, PathBuf};
 
-use honkbox_external_tools::{AssetError, AssetJob, AssetSource, build_manifest, prepare};
+use honkbox_external_tools::{
+    AssetError, AssetJob, AssetSource, RecipeFiles, build_bake_manifest, build_manifest, plan_bake,
+    prepare, write_bake_manifest,
+};
 use tokio_util::sync::CancellationToken;
 
 use crate::admission::GpuLease;
@@ -182,7 +185,20 @@ fn execute(
                     Ok(result) => {
                         let hash = hash_parts(&[&result]);
                         match journal.complete_stage("blender", &hash, &[result.as_slice()]) {
-                            Ok(()) => Outcome::Done(manifest),
+                            Ok(()) => match emit_bake_manifest(&job, binary, &files, staging) {
+                                Ok(()) => Outcome::Done(manifest),
+                                Err(err) => {
+                                    tracing::error!(
+                                        error = %err,
+                                        job_id = %plan.job_id,
+                                        "cannot write the bake manifest"
+                                    );
+                                    Outcome::Failed(format!(
+                                        "cannot write the bake manifest: {}",
+                                        asset_error_message(&err)
+                                    ))
+                                }
+                            },
                             Err(err) => Outcome::Failed(err),
                         }
                     }
@@ -208,4 +224,24 @@ fn execute(
         }
         Termination::RssExceeded => Outcome::Failed("the job exceeded its memory cap".to_string()),
     }
+}
+
+/// Build and write the Godot-facing bake sidecar into `staging`, the same
+/// record the built-in runner writes beside `manifest.json`
+/// (`honkbox_external_tools::run`). A job with no image stages resolves an
+/// empty contract and writes nothing, so an export-only bundle stays
+/// byte-identical to the pre-sidecar shape. A failure here fails the job:
+/// the sidecar is part of the contract, never best-effort.
+pub(super) fn emit_bake_manifest(
+    job: &AssetJob,
+    binary: &Path,
+    files: &RecipeFiles,
+    staging: &Path,
+) -> Result<(), AssetError> {
+    let contract = plan_bake(job, binary, files)?;
+    if contract.targets.is_empty() {
+        return Ok(());
+    }
+    let bake = build_bake_manifest(&contract, &files.result)?;
+    write_bake_manifest(staging, &bake)
 }

@@ -548,6 +548,26 @@ fn every_bake_map_has_a_pass_in_the_embedded_recipe() {
             "recipe BAKE_TYPES misses {needle}"
         );
     }
+    // metallic/height still resolve in the drift table above, but the recipe
+    // refuses them by name before any bake work starts: Blender offers no
+    // METALLIC and no DISPLACEMENT pass on any supported build.
+    assert!(RECIPE.contains("BAKE_UNSUPPORTED = (\"metallic\", \"height\")"));
+    assert!(RECIPE.contains("BAKE_SUPPORTED = (\"color\", \"normal\", \"roughness\", \"ao\")"));
+    let unsupported_message = "unsupported bake map: %s (Blender has no %s bake pass on any";
+    assert!(
+        RECIPE.contains(unsupported_message)
+            && RECIPE.contains("supported bake maps: %s")
+            && RECIPE.contains("% (map_name, BAKE_TYPES[map_name]"),
+        "the recipe must refuse unsupported maps with a named message"
+    );
+    let guard = RECIPE.find("BAKE_UNSUPPORTED").expect("refuse list");
+    let bake_call = RECIPE
+        .find("bpy.ops.object.bake(type=BAKE_TYPES[map_name])")
+        .expect("bake dispatch");
+    assert!(
+        guard < bake_call,
+        "the unsupported-pass guard must precede bpy.ops.object.bake"
+    );
     // The recipe pins the data view transform for every bake.
     assert!(RECIPE.contains("BAKE_VIEW_TRANSFORM = \"Standard\""));
     assert!(RECIPE.contains("BAKE_DISPLAY_DEVICE = \"sRGB\""));

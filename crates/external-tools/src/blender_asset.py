@@ -38,6 +38,13 @@ BAKE_TYPES = {
     "height": "DISPLACEMENT",
 }
 
+# Map names the recipe knows but Blender cannot bake: the bake_pass_type_items
+# enum on every supported build (2.83/3.6/4.5) has no METALLIC and no
+# DISPLACEMENT pass, so honoring them would only die later inside
+# bpy.ops.object.bake with an unclassified Python error.
+BAKE_UNSUPPORTED = ("metallic", "height")
+BAKE_SUPPORTED = ("color", "normal", "roughness", "ao")
+
 
 # The view/device settings every PBR map bake runs under. Baking a data map
 # under a filmic or AgX view transform bakes the curve into the pixels, and
@@ -202,6 +209,12 @@ def bake_maps(obj, maps, resolution, output_dir, prefix):
     for map_name in maps:
         if map_name not in BAKE_TYPES:
             raise RecipeError("unsupported bake map: %s" % map_name)
+        if map_name in BAKE_UNSUPPORTED:
+            raise RecipeError(
+                "unsupported bake map: %s (Blender has no %s bake pass on any"
+                " supported build; supported bake maps: %s)"
+                % (map_name, BAKE_TYPES[map_name], ", ".join(BAKE_SUPPORTED))
+            )
         image = bpy.data.images.new(
             name="honkbox_%s" % map_name, width=int(resolution), height=int(resolution)
         )
