@@ -1731,10 +1731,18 @@ function flagValue(args: string[], name: string): string | undefined {
 async function main(): Promise<number> {
   const args = process.argv.slice(2);
   const stubOnly = args.includes("--stub-only");
+  const ashOnly = args.includes("--ash-only");
   const scratchFlag = args.includes("--scratch");
   const full = args.includes("--full");
   const binary = resolveBinary(flagValue(args, "--binary"), process.env.HONKBOX_DOGFOOD_BIN);
   const ashBinary = flagValue(args, "--ash-binary") ?? process.env.HONKBOX_DOGFOOD_ASH_BIN;
+
+  if (ashOnly && (ashBinary === undefined || ashBinary === "")) {
+    console.error("dogfood: --ash-only requires --ash-binary / HONKBOX_DOGFOOD_ASH_BIN");
+
+    return 2;
+  }
+
   const port = process.env.HONKBOX_DOGFOOD_PORT ?? "18472";
   const base = `http://127.0.0.1:${port}`;
   const repoRoot = import.meta.dir.replace(/\/scripts$/, "");
@@ -1896,7 +1904,8 @@ async function main(): Promise<number> {
     // process, so a boot-2 health failure drops the llm (then sd) family
     // as SKIP load-failed-arch and relaunches without it — one bad model
     // must not lose the remaining families.
-    let boot2Decisions = decisions.filter((d) => d.action === "run");
+    // --ash-only: boot-1 discovery only, then straight to the ash legs.
+    let boot2Decisions = ashOnly ? [] : decisions.filter((d) => d.action === "run");
     let boot2Caps: unknown = capabilities;
     while (boot2Decisions.length > 0) {
       const flags = backendFlags(boot2Decisions);
@@ -1972,31 +1981,33 @@ async function main(): Promise<number> {
 
     // ---- External tools: probed presence only; tiny typed jobs need an
     // artifact-store input, so an unsafe/absent job is an honest SKIP. ----
-    const toolsLower = externalToolsText.toLowerCase();
-    await runner.record(
-      "external",
-      "blender",
-      "external-tools",
-      "/v1/jobs/blender",
-      "dogfood-external",
-      "skip",
-      null,
-      `SKIP: blender probe=${toolsLower.includes("blender") ? "mentioned" : "not mentioned"}; `
-        + "no tiny typed job attempted (needs an artifact-store input mesh). "
-        + `probe=${externalToolsText.slice(0, 120)}`,
-    );
+    if (!ashOnly) {
+      const toolsLower = externalToolsText.toLowerCase();
+      await runner.record(
+        "external",
+        "blender",
+        "external-tools",
+        "/v1/jobs/blender",
+        "dogfood-external",
+        "skip",
+        null,
+        `SKIP: blender probe=${toolsLower.includes("blender") ? "mentioned" : "not mentioned"}; `
+          + "no tiny typed job attempted (needs an artifact-store input mesh). "
+          + `probe=${externalToolsText.slice(0, 120)}`,
+      );
 
-    await runner.record(
-      "external",
-      "comfyui",
-      "external-tools",
-      "/v1/jobs/comfyui",
-      "dogfood-external",
-      "skip",
-      null,
-      "SKIP: ComfyUI not probed as configured/running; workflow leg skipped. "
-        + `probe=${externalToolsText.slice(0, 120)}`,
-    );
+      await runner.record(
+        "external",
+        "comfyui",
+        "external-tools",
+        "/v1/jobs/comfyui",
+        "dogfood-external",
+        "skip",
+        null,
+        "SKIP: ComfyUI not probed as configured/running; workflow leg skipped. "
+          + `probe=${externalToolsText.slice(0, 120)}`,
+      );
+    }
 
     if (scratch !== undefined) {
       await rm(scratch, { recursive: true, force: true });
