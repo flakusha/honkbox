@@ -310,15 +310,15 @@ async function main(): Promise<number> {
 
   const log: LogSink = (line) => process.stdout.write(`${line}\n`);
   const seen = new SeenJobs();
-  let running = true;
+  const state = { running: true };
   const stop = (): void => {
-    running = false;
+    state.running = false;
   };
 
   process.on("SIGINT", stop);
   process.on("SIGTERM", stop);
 
-  while (running) {
+  while (state.running) {
     try {
       await pollOnce({ fetch, config, seen, log });
     } catch (error) {
@@ -326,7 +326,7 @@ async function main(): Promise<number> {
       log(`poll_error=${name}`);
     }
 
-    if (!running) break;
+    if (!state.running) break;
     await Bun.sleep(config.poll_interval_ms);
   }
 
