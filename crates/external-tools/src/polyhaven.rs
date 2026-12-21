@@ -10,6 +10,7 @@
 #![allow(clippy::module_name_repetitions)]
 
 use std::fmt;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
@@ -142,6 +143,14 @@ pub fn check_entry(entry: &SeedEntry) -> Result<(), SeedError> {
 
 /// Download one pinned seed, verify it and write its source/license manifest.
 pub fn fetch(request: &SeedFetch, cancel: &AtomicBool) -> Result<serde_json::Value, SeedError> {
+    fetch_with_cap(request, cancel, MAX_SEED_BYTES)
+}
+
+fn fetch_with_cap(
+    request: &SeedFetch,
+    cancel: &AtomicBool,
+    cap: usize,
+) -> Result<serde_json::Value, SeedError> {
     check_entry(&request.entry)?;
     if !crate::external_process::binary_available(&request.curl) {
         return Err(SeedError::Unavailable(request.curl.display().to_string()));
@@ -178,6 +187,8 @@ pub fn fetch(request: &SeedFetch, cancel: &AtomicBool) -> Result<serde_json::Val
         "--show-error".to_owned(),
         "--max-time".to_owned(),
         "300".to_owned(),
+        "--max-filesize".to_owned(),
+        cap.to_string(),
         "--output".to_owned(),
         part.display().to_string(),
         request.entry.url.clone(),
@@ -201,15 +212,26 @@ pub fn fetch(request: &SeedFetch, cancel: &AtomicBool) -> Result<serde_json::Val
             crate::recipe::tail(&result.stderr, 8)
         )));
     }
-    let bytes = match std::fs::read(&part) {
-        Ok(bytes) => bytes,
+    let size = match std::fs::metadata(&part) {
+        Ok(meta) => meta.len(),
         Err(error) => {
             let _ = std::fs::remove_file(&part);
             return Err(SeedError::Io(error.to_string()));
         }
     };
+    if size == 0 || size > cap as u64 {
+        let _ = std::fs::remove_file(&part);
+        return Err(SeedError::Digest(request.entry.id.clone()));
+    }
+    let mut bytes = Vec::new();
+    let read = std::fs::File::open(&part)
+        .and_then(|file| file.take(cap as u64 + 1).read_to_end(&mut bytes));
+    if let Err(error) = read {
+        let _ = std::fs::remove_file(&part);
+        return Err(SeedError::Io(error.to_string()));
+    }
     let digest = sha256_hex(&bytes);
-    if bytes.is_empty() || bytes.len() > MAX_SEED_BYTES || digest != request.entry.sha256 {
+    if bytes.is_empty() || bytes.len() > cap || digest != request.entry.sha256 {
         let _ = std::fs::remove_file(&part);
         return Err(SeedError::Digest(request.entry.id.clone()));
     }

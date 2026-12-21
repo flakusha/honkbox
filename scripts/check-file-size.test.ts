@@ -90,6 +90,15 @@ describe("markComments (TS)", () => {
   test("escaped quote inside a string does not end it", () => {
     expect(noneMarked("let s = \"a\\\"b//c\";\n", false)).toBe(true);
   });
+
+  test("JSX text containing r#\" does not open a raw string and hide a later // comment", () => {
+    // Raw mode (hashes=1) would scan for a closing \"# that never appears and
+    // swallow the comment; quote mode pairs the two stray quotes instead.
+    const text = "const x = <p>r#\"</p> \";\n// comment\nconst y = 1;\n";
+    // "// comment" starts at index 24 and spans 24..33.
+    expect(marked(text, false)).toEqual([24, 25, 26, 27, 28, 29, 30, 31, 32, 33]);
+    expect(codeLines(text, false)).toBe(2);
+  });
 });
 
 describe("codeLines", () => {

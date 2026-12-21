@@ -126,6 +126,14 @@ fn screen_rejects_danger_classes_and_accepts_a_trace() {
     let screen = validate_svg(SAFE_SVG.as_bytes()).expect("safe trace");
     assert_eq!(screen.elements, 2); // <svg> and <path>; the XML decl is not an element
     assert!(screen.has_view_box);
+    // A later plain `http://` reference is rejected even when the first one
+    // is the allowed W3C namespace.
+    let trailing_ref =
+        "<svg xmlns=\"http://www.w3.org/2000/svg\"><image href=\"http://evil.example/x\"/></svg>";
+    assert!(matches!(
+        validate_svg(trailing_ref.as_bytes()),
+        Err(SvgGeneratorError::Output(_))
+    ));
 }
 
 #[cfg(unix)]
@@ -174,6 +182,32 @@ fn a_doctype_only_trace_is_recoverable() {
     // A declaration that never closes is left alone (verbatim passthrough).
     assert_eq!(strip_doctype(b"<!DOCTYPE svg"), b"<!DOCTYPE svg".to_vec());
     assert_eq!(strip_doctype(b"<svg/>"), b"<svg/>".to_vec());
+}
+
+const DTD_SUBSET_SVG: &str = "<!DOCTYPE svg [ <!ENTITY x \"y\"> ]><svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 4 4\"><path d=\"M1 1z\"/></svg>\n";
+
+#[test]
+fn a_dtd_internal_subset_is_not_stripped_and_never_recovers() {
+    assert_eq!(
+        strip_doctype(DTD_SUBSET_SVG.as_bytes()),
+        DTD_SUBSET_SVG.as_bytes().to_vec()
+    );
+    assert!(matches!(
+        validate_svg(&strip_doctype(DTD_SUBSET_SVG.as_bytes())),
+        Err(SvgGeneratorError::Output(_))
+    ));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_dtd_internal_subset_fails_without_a_sidecar() {
+    let binary = fake("dtd-subset", DTD_SUBSET_SVG);
+    let job = job("dtd-subset", binary);
+    assert!(matches!(
+        run(&job, &AtomicBool::new(false)),
+        Err(SvgGeneratorError::Output(_))
+    ));
+    assert!(!job.output.with_extension("sidecar.json").exists());
 }
 
 #[cfg(unix)]

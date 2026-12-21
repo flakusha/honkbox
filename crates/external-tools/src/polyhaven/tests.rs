@@ -107,6 +107,23 @@ fn an_absent_curl_is_named() {
     assert!(error.to_string().contains("curl-does-not-exist"), "{error}");
 }
 
+#[cfg(unix)]
+#[test]
+fn an_over_cap_seed_is_rejected_without_promotion_or_manifest() {
+    let bytes = b"seventeen bytes!!";
+    let curl = fake_curl("overcap", bytes);
+    let request = fetch("overcap", curl, crate::recipe::sha256_hex(bytes));
+    let result = super::fetch_with_cap(&request, &AtomicBool::new(false), 16);
+    match &result {
+        Err(SeedError::Digest(id)) => assert_eq!(id, &request.entry.id),
+        other => panic!("expected digest rejection, got {other:?}"),
+    }
+    let dir = request.assets_dir.join("textures");
+    assert!(!dir.join("brick_wall_01.jpg").exists());
+    assert!(!dir.join("brick_wall_01.jpg.part").exists());
+    assert!(!dir.join("brick_wall_01.seed.json").exists());
+}
+
 fn fetch_request(request: &SeedFetch) -> Result<serde_json::Value, SeedError> {
     super::fetch(request, &AtomicBool::new(false))
 }

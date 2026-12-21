@@ -266,11 +266,15 @@ pub fn validate_svg(bytes: &[u8]) -> Result<SvgScreen, SvgGeneratorError> {
     }
     // External references by scheme: a generated trace never needs one. The
     // W3C namespace identifiers (`http://www.w3.org/...`) are names, not
-    // fetches, and are the one allowed `http://` occurrence.
-    if let Some(at) = find(&lower, b"http://")
-        && !starts_at(&lower, at, b"http://www.w3.org/")
-    {
-        return Err(SvgGeneratorError::Output("external reference".to_owned()));
+    // fetches, and are the only allowed `http://` occurrences; every one is
+    // inspected, not just the first.
+    let mut search = 0;
+    while let Some(offset) = find(&lower[search..], b"http://") {
+        let at = search + offset;
+        if !starts_at(&lower, at, b"http://www.w3.org/") {
+            return Err(SvgGeneratorError::Output("external reference".to_owned()));
+        }
+        search = at + b"http://".len();
     }
     if find(&lower, b"https://").is_some() || find(&lower, b"file:").is_some() {
         return Err(SvgGeneratorError::Output("external reference".to_owned()));
@@ -304,18 +308,25 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
     find(haystack, needle).is_some()
 }
 
-/// Drop the first `<!DOCTYPE ...>` declaration from an SVG source. The
-/// declaration carries no inline entities here, so byte-matching to the
-/// closing angle bracket is safe; everything else is copied verbatim.
+/// Drop the first simple `<!DOCTYPE ...>` declaration from an SVG source.
+///
+/// Only a plain declaration (no internal subset) is stripped: if any `[` or
+/// nested `<` appears between `<!DOCTYPE` and the closing `>`, the input is
+/// returned unchanged so the strict screen rejects it. Everything else is
+/// copied verbatim.
 #[must_use]
 pub fn strip_doctype(bytes: &[u8]) -> Vec<u8> {
     let Some(start) = find(bytes, b"<!DOCTYPE") else {
         return bytes.to_vec();
     };
-    let Some(end) = find(&bytes[start..], b">") else {
+    let Some(offset) = find(&bytes[start..], b">") else {
         return bytes.to_vec();
     };
-    let end = start + end + 1;
+    let inner = &bytes[start + b"<!DOCTYPE".len()..start + offset];
+    if inner.contains(&b'[') || inner.contains(&b'<') {
+        return bytes.to_vec();
+    }
+    let end = start + offset + 1;
     let mut out = Vec::with_capacity(bytes.len());
     out.extend_from_slice(&bytes[..start]);
     out.extend_from_slice(&bytes[end..]);

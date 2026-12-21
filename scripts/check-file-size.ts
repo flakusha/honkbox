@@ -79,7 +79,7 @@ export function markComments(text: string, rust: boolean): Uint8Array {
       continue;
     }
 
-    const raw = /^r(#*)"/.exec(text.slice(i));
+    const raw = rust ? /^r(#*)"/.exec(text.slice(i)) : null;
     if (raw?.[0]) {
       rawHashes = raw[1]!.length;
       i += raw[0].length;
